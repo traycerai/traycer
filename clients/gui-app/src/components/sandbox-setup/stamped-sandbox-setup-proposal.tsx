@@ -1,4 +1,3 @@
-import type { ReactNode } from "react";
 import type { ToolCallSandboxSetupProposalStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useMaybeChatTranscript } from "@/components/chat/chat-transcript-context";
@@ -20,8 +19,6 @@ interface StampedSetupProps {
   readonly stamp: ToolCallSandboxSetupProposalStamp;
   readonly nextStepActions: NextStepActionHandler | null;
   readonly findUnitId: string;
-  /** The ordinary row this call draws as while setup has not answered on. */
-  readonly toolRow: ReactNode;
 }
 
 export function StampedSandboxSetupProposal(props: StampedSetupProps) {
@@ -86,13 +83,18 @@ function ProposalTranscriptRow(
   const settings = useSandboxSetupSettings(
     os === null ? null : { environmentId, os },
   );
-  // One drawing at the call's place: the card once the account service has
-  // said setup is on, the ordinary tool row before that and after a later
-  // answer of off or no such route. A failed read keeps the last answer.
-  const on =
-    os !== null &&
-    (settings.data === undefined || isSandboxSetupOn(settings.data));
-  if (!on) return props.toolRow;
+  // Once the version read says setup is on, the settings read decides, in
+  // three states. An answer of on draws the card. A read still pending, or an
+  // answer of off or no such route, draws nothing. A read that failed with no
+  // answer yet draws the card's head with its "Could not load setup." line,
+  // which tells the person why they cannot save, and turns into the card or
+  // into nothing with the next poll's answer. A failed later read keeps the
+  // last answer. Never a tool row: the host writes this block itself beside
+  // the agent's own call. In a transcript written before it did, the stamp
+  // sat on the agent's own call, which then draws only the card, by decision.
+  const settingsFailed = settings.data === undefined && settings.isError;
+  const on = os !== null && (isSandboxSetupOn(settings.data) || settingsFailed);
+  if (!on) return null;
   // The card paints live setup state rather than the transcript's text, so
   // find indexes none of it (`toolSegmentSearchText`) and skips all of it.
   return (

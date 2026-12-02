@@ -40,6 +40,7 @@ import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import {
   classifyEpicWriteCommandFailure,
   EpicWriteCommandTransportUnavailableError,
+  readWriteCommandIntent,
   type EpicWriteCommandIntent,
 } from "../epic-write-command";
 import { dispatchEpicWriteCommand } from "../epic-write-command-dispatch";
@@ -143,6 +144,20 @@ function openPoolRequester(messenger: IHostMessenger<typeof hostRpcRegistry>) {
     requester: spine.createRequesterForHostId(POOL_HOST_ID),
   };
 }
+
+describe("readWriteCommandIntent", () => {
+  it("refuses a status update to cancelled, which the host's request does not take", () => {
+    const update = (status: number) => ({
+      kind: "update-artifact-status",
+      artifactId: "artifact-1",
+      artifactType: "ticket",
+      status,
+    });
+
+    expect(readWriteCommandIntent(update(2))).toEqual(update(2));
+    expect(readWriteCommandIntent(update(3))).toBeNull();
+  });
+});
 
 describe("classifyEpicWriteCommandFailure", () => {
   it("keeps a queued title unknown after the exact received pool wire answer", async () => {

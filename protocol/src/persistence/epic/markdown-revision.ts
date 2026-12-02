@@ -1,7 +1,10 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { getRecordSchema } from "@traycer/protocol/framework/versioned-record";
-import { commonRecordRegistry } from "@traycer/protocol/common/registry";
+import {
+  commonRecordRegistry,
+  TicketStatusSchemaPreCancelled,
+} from "@traycer/protocol/common/registry";
 import type { ArtifactRevisionKind } from "@traycer/protocol/persistence/epic/artifact-revision";
 import {
   canonicalJsonStringify,
@@ -170,12 +173,8 @@ const ticketStatusSchema = getRecordSchema(
   "latest",
 );
 
-/**
- * The frontmatter fields the index entry carries, so lists and tiles read a
- * revision without parsing its body.
- */
-export const markdownRevisionScalarsSchema = lazySchema(() =>
-  z.discriminatedUnion("kind", [
+function markdownRevisionScalarsWith<Status extends z.ZodType>(status: Status) {
+  return z.discriminatedUnion("kind", [
     z
       .object({
         kind: z.enum(["spec", "review"]),
@@ -187,10 +186,22 @@ export const markdownRevisionScalarsSchema = lazySchema(() =>
         kind: z.enum(["ticket", "story"]),
         title: z.string(),
         assignee: z.string(),
-        status: ticketStatusSchema,
+        status,
       })
       .strict(),
-  ]),
+  ]);
+}
+
+/**
+ * The frontmatter fields the index entry carries, so lists and tiles read a
+ * revision without parsing its body.
+ */
+export const markdownRevisionScalarsSchema = lazySchema(() =>
+  markdownRevisionScalarsWith(ticketStatusSchema),
+);
+/** The scalars of the epic and state lines that predate Cancelled. */
+export const markdownRevisionScalarsSchemaPreCancelled = lazySchema(() =>
+  markdownRevisionScalarsWith(TicketStatusSchemaPreCancelled),
 );
 export type MarkdownRevisionScalars = z.infer<
   typeof markdownRevisionScalarsSchema

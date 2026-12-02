@@ -31,6 +31,7 @@ import {
 import { LINK_DOWN_ESCALATION_MS } from "@/lib/link-down-escalation";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { LONG_PRESS_MS } from "@/hooks/ui/use-long-press";
 
 // The live tile icon is covered by the tab-strip tests; stub it here so this
 // test targets the bar's own composition (the title it reads).
@@ -76,14 +77,19 @@ vi.mock("@/hooks/terminal/use-terminal-display-title", () => ({
 interface TerminalAuthorityTestState {
   capability: "unknown" | "legacy" | "capable";
   displayTitle: string | null;
+  canMutate: boolean;
   readonly tabHostIds: Array<string>;
+  readonly renames: Array<unknown>;
 }
 
 const terminalAuthority = vi.hoisted((): TerminalAuthorityTestState => ({
   capability: "legacy",
   displayTitle: null,
+  canMutate: false,
   /** The tab-scoped host each authority read resolved against. */
   tabHostIds: [] as Array<string>,
+  /** What the plain rename verb was sent. */
+  renames: [] as Array<unknown>,
 }));
 
 // The authority's one dependency on the bar is the tab-scoped host binding
@@ -115,12 +121,16 @@ function terminalAuthorityResult() {
             activeProcessName: null,
             liveCwd: null,
           },
-    canMutate: false,
+    canMutate: terminalAuthority.canMutate,
     migrationPending: false,
     migrationError: null,
     retryMigration: () => undefined,
     ensureRunning: {},
-    rename: { mutate: () => undefined },
+    rename: {
+      mutate: (request: unknown) => {
+        terminalAuthority.renames.push(request);
+      },
+    },
     close: { isPending: false, mutateAsync: () => Promise.resolve() },
   };
 }
@@ -141,9 +151,12 @@ const mocks = vi.hoisted(() => ({
 let queryClient: QueryClient;
 
 function render(ui: ReactNode) {
-  return renderTestingLibrary(
-    <QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>,
-  );
+  // As a wrapper, so a `rerender` keeps the client the bar's mutations need.
+  return renderTestingLibrary(ui, {
+    wrapper: ({ children }: { readonly children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    ),
+  });
 }
 
 // The display title's live-artifact read resolves through the open session.
@@ -220,7 +233,9 @@ function encodeBase64(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes));
 }
 
-function makeMeta(): SnapshotMetaEpic {
+function makeMeta(
+  permissionRole: SnapshotMetaEpic["permissionRole"],
+): SnapshotMetaEpic {
   return {
     schemaVersion: "1.0",
     epicLight: {
@@ -237,7 +252,7 @@ function makeMeta(): SnapshotMetaEpic {
       createdBy: "u",
       version: "1",
     },
-    permissionRole: "editor",
+    permissionRole,
     repos: [],
     workspaces: [],
     repoMapping: [],
@@ -248,7 +263,9 @@ function makeMeta(): SnapshotMetaEpic {
 }
 
 /** A live session for "epic-1" with no nodes seeded. */
-function newSession(): OpenedStoreForTest {
+function newSession(
+  permissionRole: SnapshotMetaEpic["permissionRole"],
+): OpenedStoreForTest {
   const captured: { value: EpicStreamCallbacks | null } = { value: null };
   const factory: EpicStreamClientFactory = (_id, callbacks) => {
     captured.value = callbacks;
@@ -278,7 +295,10 @@ function newSession(): OpenedStoreForTest {
     writeCommand: null,
   });
   if (captured.value === null) throw new Error("factory not invoked");
-  captured.value.onSnapshot(makeMeta(), Y.encodeStateAsUpdate(new Y.Doc()));
+  captured.value.onSnapshot(
+    makeMeta(permissionRole),
+    Y.encodeStateAsUpdate(new Y.Doc()),
+  );
   return handle;
 }
 
@@ -290,8 +310,12 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
         mutations: { retry: false },
       },
     });
-    mocks.handle.current = newSession();
+    mocks.handle.current = newSession("editor");
     useSelectionAuthorityStore.getState().reset();
+    terminalAuthority.capability = "legacy";
+    terminalAuthority.displayTitle = null;
+    terminalAuthority.canMutate = false;
+    terminalAuthority.renames.length = 0;
   });
   afterEach(() => {
     cleanup();
@@ -306,6 +330,7 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
     render(
       <MobileCurrentTileBar
         epicId="epic-1"
+        tabId="tab-1"
         tile={SPEC_TILE}
         onSwitch={null}
         trailing={null}
@@ -316,19 +341,133 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
     expect(screen.getByTestId("tab-icon")).not.toBeNull();
   });
 
-  it("renders the title as a plain label that a tap never turns into an editor", () => {
-    render(
-      <MobileCurrentTileBar
-        epicId="epic-1"
-        tile={CHAT_TILE}
-        onSwitch={null}
-        trailing={null}
-      />,
-    );
-    const title = screen.getByTestId("mobile-current-tile-title");
-    expect(title.tagName).toBe("SPAN");
-    fireEvent.click(title);
-    expect(screen.queryByRole("textbox")).toBeNull();
+  describe("renaming from the title", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    function hold(title: HTMLElement): void {
+      fireEvent.pointerDown(title, {
+        pointerType: "touch",
+        pointerId: 1,
+        isPrimary: true,
+        button: 0,
+      });
+      act(() => {
+        vi.advanceTimersByTime(LONG_PRESS_MS);
+      });
+    }
+
+    it("opens the title for editing on a hold, never on a tap", () => {
+      render(
+        <MobileCurrentTileBar
+          epicId="epic-1"
+          tabId="tab-1"
+          tile={CHAT_TILE}
+          onSwitch={null}
+          trailing={null}
+        />,
+      );
+      fireEvent.click(screen.getByTestId("mobile-current-tile-title"));
+      expect(screen.queryByRole("textbox")).toBeNull();
+
+      hold(screen.getByTestId("mobile-current-tile-title"));
+      const input = screen.getByRole<HTMLInputElement>("textbox", {
+        name: "Tab title",
+      });
+      expect(input.value).toBe("Chat title");
+    });
+
+    it("sends a held terminal title's edit to the terminal's host", () => {
+      terminalAuthority.capability = "capable";
+      terminalAuthority.canMutate = true;
+      terminalAuthority.displayTitle = "Authority title";
+      render(
+        <MobileCurrentTileBar
+          epicId="epic-1"
+          tabId="tab-1"
+          tile={TERMINAL_TILE}
+          onSwitch={null}
+          trailing={null}
+        />,
+      );
+      hold(screen.getByTestId("mobile-current-tile-title"));
+      const input = screen.getByRole("textbox", { name: "Tab title" });
+      fireEvent.change(input, { target: { value: "  Build log  " } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(terminalAuthority.renames).toEqual([
+        {
+          hostId: "host-A",
+          terminalId: "terminal-1",
+          manualTitle: "Build log",
+        },
+      ]);
+    });
+
+    it("drops an open edit when another tile takes the bar", () => {
+      const view = render(
+        <MobileCurrentTileBar
+          epicId="epic-1"
+          tabId="tab-1"
+          tile={CHAT_TILE}
+          onSwitch={null}
+          trailing={null}
+        />,
+      );
+      hold(screen.getByTestId("mobile-current-tile-title"));
+      fireEvent.change(screen.getByRole("textbox", { name: "Tab title" }), {
+        target: { value: "Meant for the chat" },
+      });
+      view.rerender(
+        <MobileCurrentTileBar
+          epicId="epic-1"
+          tabId="tab-1"
+          tile={SPEC_TILE}
+          onSwitch={null}
+          trailing={null}
+        />,
+      );
+      expect(screen.queryByRole("textbox")).toBeNull();
+      expect(screen.getByTestId("mobile-current-tile-title").textContent).toBe(
+        "Life Philosophy",
+      );
+    });
+
+    it("keeps the title a label while the person's role is not known", () => {
+      mocks.handle.current?.dispose();
+      mocks.handle.current = newSession(null);
+      render(
+        <MobileCurrentTileBar
+          epicId="epic-1"
+          tabId="tab-1"
+          tile={SPEC_TILE}
+          onSwitch={null}
+          trailing={null}
+        />,
+      );
+      hold(screen.getByTestId("mobile-current-tile-title"));
+      expect(screen.queryByRole("textbox")).toBeNull();
+    });
+
+    it("keeps the wide pane's title a control that opens the tab list", () => {
+      const onSwitch = vi.fn();
+      render(
+        <MobileCurrentTileBar
+          epicId="epic-1"
+          tabId="tab-1"
+          tile={SPEC_TILE}
+          onSwitch={onSwitch}
+          trailing={null}
+        />,
+      );
+      hold(screen.getByTestId("mobile-current-tile-title"));
+      expect(screen.queryByRole("textbox")).toBeNull();
+      fireEvent.click(screen.getByTestId("mobile-tile-title-trigger"));
+      expect(onSwitch).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("keeps an opened chat title header free of the pool label while the pool serves", () => {
@@ -336,6 +475,7 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
     render(
       <MobileCurrentTileBar
         epicId="epic-1"
+        tabId="tab-1"
         tile={CHAT_TILE}
         onSwitch={null}
         trailing={null}
@@ -364,6 +504,7 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
       render(
         <MobileCurrentTileBar
           epicId="epic-1"
+          tabId="tab-1"
           tile={TERMINAL_TILE}
           onSwitch={null}
           trailing={null}
@@ -381,6 +522,7 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
       render(
         <MobileCurrentTileBar
           epicId="epic-1"
+          tabId="tab-1"
           tile={TERMINAL_TILE}
           onSwitch={null}
           trailing={null}
@@ -400,6 +542,7 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
       render(
         <MobileCurrentTileBar
           epicId="epic-1"
+          tabId="tab-1"
           tile={TERMINAL_TILE}
           onSwitch={null}
           trailing={null}
@@ -417,6 +560,7 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
       render(
         <MobileCurrentTileBar
           epicId="epic-1"
+          tabId="tab-1"
           tile={TERMINAL_TILE}
           onSwitch={null}
           trailing={null}
@@ -441,6 +585,7 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
         <PersonMembersContext.Provider value={terminalDirectoryResolver}>
           <MobileCurrentTileBar
             epicId="epic-1"
+            tabId="tab-1"
             tile={TERMINAL_TILE}
             onSwitch={null}
             trailing={null}
@@ -474,7 +619,7 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
       render(
         <MobileCurrentTileBar
           epicId="epic-1"
-
+          tabId="tab-1"
           tile={input.tile}
           onSwitch={null}
           trailing={null}
@@ -571,6 +716,7 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
       const view = render(
         <MobileCurrentTileBar
           epicId="epic-1"
+          tabId="tab-1"
           tile={CHAT_TILE}
           onSwitch={null}
           trailing={null}
@@ -598,6 +744,7 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
         const view = render(
           <MobileCurrentTileBar
             epicId="epic-1"
+            tabId="tab-1"
             tile={aTile}
             onSwitch={null}
             trailing={null}
@@ -613,6 +760,7 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
         view.rerender(
           <MobileCurrentTileBar
             epicId="epic-1"
+            tabId="tab-1"
             tile={bTile}
             onSwitch={null}
             trailing={null}

@@ -2,6 +2,7 @@ import { resolve as resolveTestSetup } from "node:path";
 import { configDefaults, defineConfig } from "vitest/config";
 import os from "node:os";
 import path from "path";
+import { vitestRunTemp } from "../scripts/vitest-run-temp";
 
 // Cap of 2, the same cap gui-app's config carries. A fork per core holds the
 // whole contract in memory: a multi-file run on a 14-core laptop passed 50 GB
@@ -72,6 +73,7 @@ if (freshIsolateFiles.length !== 18 || lockClockFiles.length !== 3) {
 const projectExclude = [...configDefaults.exclude];
 
 export default defineConfig({
+  plugins: [vitestRunTemp()],
   resolve: {
     alias: [
       {

@@ -89,6 +89,8 @@ import {
 } from "@/components/epic-canvas/dnd/sidebar-agent-reparent-route";
 import { appLogger } from "@/lib/logger";
 import { toastFromHostError } from "@/lib/host-error-toast";
+import { noticeWriteEndedWithReplacedSession } from "@/lib/registries/notice-write-ended-with-replaced-session";
+import { EpicSessionEndedError } from "@/stores/epics/open-epic/store";
 import { toHostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { epicNodeRefForNodeId } from "@/lib/epic-selectors";
 import { copyEpicSidebarTabState } from "@/lib/epics/copy-epic-sidebar-tab-state";
@@ -914,44 +916,58 @@ export async function commitSidebarReparentDrop(
     // by this file's own rule, and two reads of one tree disagreeing is an
     // internal invariant mismatch the user cannot act on.
     if (evaluation.node.family === "artifact") {
-      // The RESULT is discarded - the queue mints its id over the bridge and
-      // the surface reacts to the projected write-command list, so nothing
-      // here reads it - but the REJECTION is not. That distinction is the
-      // whole point of the `catch`: `enqueueWriteCommand` is async and rejects
-      // on a worker-handler or bridge-response fault, and a bare `void` turned
-      // every one of those into an unhandled rejection that also lost the only
-      // record that this drop recorded no command at all. Exactly what the
-      // sibling branch below already says about its own `await`.
+      // The surface reacts to the projected write-command list; the RESULT,
+      // the id the queue mints over the bridge, is read only to follow the
+      // move across a session replaced under it, which ends the move's wait
+      // unanswered and is never listed by the successor's sync status. The
+      // REJECTION is handled in the same `then`: `enqueueWriteCommand` is
+      // async and rejects on a worker-handler or bridge-response fault, and a
+      // bare `void` turned every one of those into an unhandled rejection that
+      // also lost the only record that this drop recorded no command at all.
+      // Exactly what the sibling branch below already says about its own
+      // `await`.
       const submission = handle.store.getState().submitWriteCommand({
         kind: "reparent-artifact",
         artifactId: input.sourceNodeId,
         parentId: input.newParentId,
       });
       if (submission === "busy") return;
-      void submission.catch((error: unknown) => {
-        // No teardown arm here, deliberately. Teardown is already absorbed
-        // UPSTREAM: `enqueueWriteCommand` runs through
-        // `callOrNullOnTeardown`, which maps `BridgeDisposedError` to a
-        // `null` answer and rethrows everything else. So a rejection that
-        // reaches this point is by construction a genuine fault - a worker
-        // handler that threw, a bridge response that did not match - and
-        // every one of them is worth the log. (`EpicSessionEndedError` is
-        // raised only by `waitForWriteCommand`, never on this path, so a
-        // cancellation branch here would be unreachable code asserting a
-        // teardown story that belongs one layer down.)
-        //
-        // Logged, never toasted - this file's own rule for a reparent that
-        // does not commit, stated in the comment above.
-        appLogger.error(
-          "[epic-dnd] artifact reparent enqueue rejected",
-          {
-            epicId: input.epicId,
-            sourceNodeId: input.sourceNodeId,
-            newParentId: input.newParentId,
-          },
-          error,
-        );
-      });
+      void submission.then(
+        (commandId) => {
+          if (commandId === null) return;
+          void handle.store
+            .getState()
+            .waitForWriteCommand(commandId)
+            .catch((error: unknown) => {
+              if (error instanceof EpicSessionEndedError)
+                noticeWriteEndedWithReplacedSession(handle);
+            });
+        },
+        (error: unknown) => {
+          // No teardown arm here, deliberately. Teardown is already absorbed
+          // UPSTREAM: `enqueueWriteCommand` runs through
+          // `callOrNullOnTeardown`, which maps `BridgeDisposedError` to a
+          // `null` answer and rethrows everything else. So a rejection that
+          // reaches this point is by construction a genuine fault - a worker
+          // handler that threw, a bridge response that did not match - and
+          // every one of them is worth the log. (`EpicSessionEndedError` is
+          // raised only by `waitForWriteCommand`, never on this path, so a
+          // cancellation branch here would be unreachable code asserting a
+          // teardown story that belongs one layer down.)
+          //
+          // Logged, never toasted - this file's own rule for a reparent that
+          // does not commit, stated in the comment above.
+          appLogger.error(
+            "[epic-dnd] artifact reparent enqueue rejected",
+            {
+              epicId: input.epicId,
+              sourceNodeId: input.sourceNodeId,
+              newParentId: input.newParentId,
+            },
+            error,
+          );
+        },
+      );
     } else {
       try {
         // AWAITED, and that is load-bearing rather than tidiness. The member

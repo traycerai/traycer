@@ -12,6 +12,8 @@ import type { DesktopMenuEntry } from "@/lib/windows/types";
 /** Menu content and commands originate in Electron; this owns presentation only. */
 export function DesktopMenuEntries(props: {
   readonly items: readonly DesktopMenuEntry[];
+  /** The projection is being re-read: it may already be obsolete, so nothing in it runs. */
+  readonly refreshing: boolean;
   readonly onSelect: (itemId: string) => void;
 }): ReactNode {
   return props.items.map((item) => {
@@ -38,13 +40,14 @@ export function DesktopMenuEntries(props: {
     if (item.type === "submenu")
       return (
         <MenubarSub key={item.id}>
-          <MenubarSubTrigger disabled={!item.enabled}>
+          <MenubarSubTrigger disabled={!item.enabled || props.refreshing}>
             {label}
             <ChevronRightIcon className="ml-auto size-3" />
           </MenubarSubTrigger>
           <MenubarSubContent>
             <DesktopMenuEntries
               items={item.children}
+              refreshing={props.refreshing}
               onSelect={props.onSelect}
             />
           </MenubarSubContent>
@@ -53,7 +56,7 @@ export function DesktopMenuEntries(props: {
     return (
       <MenubarItem
         key={item.id}
-        disabled={!item.enabled}
+        disabled={!item.enabled || props.refreshing}
         role={menuItemRole(item.type)}
         aria-checked={
           item.type === "checkbox" || item.type === "radio"

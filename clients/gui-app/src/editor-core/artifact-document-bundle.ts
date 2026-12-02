@@ -25,6 +25,7 @@ import { ArtifactImageNode } from "./nodes/image/artifact-image-node";
 import { ArtifactCodeBlock } from "./nodes/code-block/artifact-code-block";
 import { BlockBreakAsText } from "./extensions/block-break-as-text";
 import { readArtifactDocument } from "./read-artifact-document";
+import { ArtifactReferenceNode } from "./nodes/reference/artifact-reference-node";
 
 const lowlight = createLowlight(common);
 
@@ -99,22 +100,13 @@ const extensions: AnyExtension[] = [
   // Inline mark anchoring artifact comment threads. It belongs in the shared
   // document schema so editor and export serialization cannot drift.
   ThreadAnchor,
+  // Last, so it is the last member of the inline group and changes no
+  // default the schema picks for another node.
+  ArtifactReferenceNode,
 ];
 
 const schema = getSchema(extensions);
 
-/**
- * Elements the host writes that this schema has no node for, and that export
- * leaves out of the file rather than failing on.
- *
- * The host turns a raw reference in agent-written Markdown (`spec:…`,
- * `ticket:…`, `file:…` and the like) into an inline `mention` element. Export
- * always produced the file without it: the binding's reader deleted the
- * element it could not build. Leaving it out of the decoded copy keeps that
- * file content and no longer writes to the body. Writing the reference out as
- * text would change the exported file and is not decided here.
- */
-const EXPORT_OMITTED_ELEMENTS: ReadonlySet<string> = new Set(["mention"]);
 // One long-lived manager for export/import; its private `marked` keeps its
 // tokenizer registrations off the module singleton like the editors do.
 const markdownManager = new MarkdownManager({
@@ -141,7 +133,9 @@ export const artifactDocumentBundle = {
       try {
         json = readArtifactDocument(fragment, schema, {
           trackNode: undefined,
-          omitElements: EXPORT_OMITTED_ELEMENTS,
+          // The schema has a node for every element the host writes, the
+          // reference included, so export writes each one out.
+          omitElements: new Set(),
         }).toJSON();
       } catch (cause: unknown) {
         throw new Error("Artifact document could not be serialized.", {

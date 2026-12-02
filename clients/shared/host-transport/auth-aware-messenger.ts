@@ -21,6 +21,7 @@ import {
 } from "./host-messenger";
 import {
   withEarlierAttemptDispatch,
+  withEarlierRefusal,
   withEpisodeDispatch,
 } from "./retrying-messenger";
 
@@ -234,7 +235,10 @@ export function createAuthAwareMessenger<Registry extends VersionedRpcRegistry>(
         return await answered();
       } catch (retryCause) {
         await reportRefusedAgain(auth, authority, retryCause);
-        throw withEarlierAttemptDispatch(retryCause, method, sentEarlier);
+        throw withEarlierRefusal(
+          withEarlierAttemptDispatch(retryCause, method, sentEarlier),
+          cause,
+        );
       }
     }
   };

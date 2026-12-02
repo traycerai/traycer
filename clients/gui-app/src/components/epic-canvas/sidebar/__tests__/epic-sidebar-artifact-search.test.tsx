@@ -115,8 +115,8 @@ vi.mock("@/hooks/use-epic-store", () => ({
       },
     }),
 }));
-vi.mock("@/stores/epics/left-panel-store", () => ({
-  ARTIFACT_READ: { All: "all", Read: "read", Unread: "unread" },
+vi.mock("@/stores/epics/left-panel-store", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   useArtifactFilter: () => harness.artifactFilter,
 }));
 vi.mock("@/stores/epics/artifact-read-state-store", () => {
@@ -442,6 +442,31 @@ describe("ArtifactSearchBox", () => {
     expect(harness.lastArgs?.kinds).toEqual(["ticket"]);
     expect(harness.lastArgs?.statuses).toEqual([1]);
     expect(harness.lastArgs?.subtreePath).toBeNull();
+  });
+
+  it("asks for cancelled artifacts with Done, keeping that array while the filter is unchanged", () => {
+    harness.artifactFilter = { statuses: [2], kinds: [], read: "all" };
+    harness.result = loadingResult();
+    const view = renderBox({
+      tabId: DEFAULT_TAB_ID,
+      searchQuery: "auth",
+      debouncedQuery: "auth",
+      epicId: "epic-1",
+    });
+    const asked = harness.lastArgs?.statuses;
+    expect(asked).toEqual([2, 3]);
+
+    view.rerender(
+      <BoxHarness
+        epicId="epic-1"
+        tabId={DEFAULT_TAB_ID}
+        searchQuery="auth flow"
+        debouncedQuery="auth flow"
+      />,
+    );
+
+    expect(harness.lastArgs?.query).toBe("auth flow");
+    expect(harness.lastArgs?.statuses).toBe(asked);
   });
 
   it("passes null filter axes when no sidebar filter is set", () => {

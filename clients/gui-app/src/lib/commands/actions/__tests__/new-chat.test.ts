@@ -59,6 +59,9 @@ const registryMock = vi.hoisted(() => {
   return {
     getOpenEpicRegistry: () => ({
       get: () => handle,
+      peek: () => handle,
+      // The one session never changes here, so the registry never notifies.
+      subscribe: () => () => undefined,
     }),
     projectChat: (chat: { readonly id: string; readonly title: string }) => {
       state.chats.byId = {

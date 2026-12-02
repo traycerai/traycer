@@ -321,11 +321,11 @@ These commands need [agent context](#agent-context).
 
 | Command | Purpose |
 | --- | --- |
-| `traycer task create --message <text> --harness <id> --model <id>` | Start a Task and send its first message. Prints the Task id and the first agent's id. See [Task Create Options](#task-create-options). |
+| `traycer task create --message <text> --harness <id> [--model <id>]` | Start a Task and send its first message. Prints the Task id and the first agent's id. See [Task Create Options](#task-create-options). |
 
 `task create` runs as the person signed in with `traycer login`. The default is a personal Task on this machine's running host (`traycer host ensure`). If you select a team computer or sandbox with `--host`, or create a team sandbox with `--sandbox --team`, the Task belongs to that team and its first message is billed to the team. Run this command from your own shell outside an [agent session](#agent-context).
 
-Exit code 0 means the Task and its first agent exist and the host accepted the message. With `--json`, the result includes `taskId`, `agentId`, and `alreadyCreated`. For a sandbox selected with `--host` or created with `--sandbox`, the result includes `sandboxName` when a name is available.
+Exit code 0 means the Task and its first agent exist and the host accepted the message. With `--json`, the result includes `taskId`, `agentId`, and `alreadyCreated`. For a sandbox selected with `--host` or created with `--sandbox`, the result includes `sandboxName` when a name is available. If you omit `--model`, the command prints the model it picked and includes it as `model` in the JSON result.
 
 ### Task Create Options
 
@@ -333,7 +333,7 @@ Exit code 0 means the Task and its first agent exist and the host accepted the m
 | --- | --- |
 | `--message <text>` | The first agent's first message. Required. |
 | `--harness <id>` | Coding agent for the first agent. `traycer agent list-harnesses` lists the ids. Required. |
-| `--model <id>` | Model. `traycer agent list-harness-models <harness>` lists them. Required. |
+| `--model <id>` | Model. Omit to use the selected computer's default for the harness. Use `traycer agent list-harness-models <harness> --host <name-or-id>` to find models on another computer. |
 | `--host <name-or-id>` | Run on an existing computer or sandbox. Use its ID if more than one has the same name. A resting sandbox wakes before the Task starts. |
 | `--sandbox` | Run on a new sandbox at your saved default size. The command prints the size and hourly price before creating it. Choose either `--sandbox` or `--host`. |
 | `--team <slug>` | Use with `--sandbox` to create the sandbox for your team. The team pays for the sandbox. |
@@ -375,7 +375,7 @@ Agent commands are for agents that Traycer launches. They read the Task and the 
 | `traycer monitor` | Stream this agent's incoming messages as they arrive. It keeps running, and each message it prints is marked as delivered. `--agent-id <id>` monitors a different agent. |
 | `traycer agent selection-guide` | Print the agent selection guide, which says which coding agent, model, and reasoning effort to use. See [Settings › Agent selection](/settings/agents). |
 | `traycer agent list-harnesses` | List the coding agents enabled on this host, with the ids `--harness` accepts. |
-| `traycer agent list-harness-models <harness>` | List a coding agent's models and their options. |
+| `traycer agent list-harness-models <harness> [--host <name-or-id>]` | List a coding agent's models and their options. Use `--host` to list models on another computer or sandbox. A resting sandbox wakes before the models are listed. |
 | `traycer agent list-profiles <harness>` | List the accounts available for a coding agent, with their cached usage status. |
 | `traycer agent profile-rate-limits <harness> --profile <profile>` | Read current usage limits for an account on a supported provider. |
 
@@ -383,17 +383,18 @@ Agent commands are for agents that Traycer launches. They read the Task and the 
 
 ### Create Options
 
-The new agent's parent is the calling agent. Settings you leave out are inherited from the calling agent where they apply, and the permission mode defaults to `full_access`.
+The new agent's parent is the calling agent. Settings you leave out are inherited from the calling agent where they apply, and the permission mode defaults to `full_access`. With `--host`, folder paths refer to the selected computer.
 
 | Option | Purpose |
 | --- | --- |
+| `--host <name-or-id>` | Run on an existing computer or sandbox. Use its ID if more than one has the same name. A resting sandbox wakes before the agent starts. |
 | `--surface <surface>` | `gui` for the Chat interface or `tui` for the Terminal interface. `tui` works only with `--harness claude`. Without `--surface`, the new agent uses the calling agent's interface. |
 | `--harness <id>` | Coding agent. `traycer agent list-harnesses` lists the ids. Required when `--surface` is set; otherwise, omitting it uses the calling agent's coding agent. |
 | `--model <id>` | Model. `traycer agent list-harness-models <harness>` lists them. |
 | `--name <name>` | Display name. |
 | `--reasoning-effort <effort>` | Reasoning effort, for models that support it. |
 | `--fast` | Fast mode, for supported models on the Chat interface. It can use more credits. |
-| `--profile <profile>` | Account: `ambient` for the coding agent's own CLI sign-in (the default), or a profile id from `traycer agent list-profiles`. |
+| `--profile <profile>` | Use `ambient` for the coding agent's own CLI sign-in, or a profile id from `traycer agent list-profiles`. If omitted, `--host` uses the selected computer's default account. On this computer, the default is `ambient`. |
 | `--cwd <path>` | Absolute path of the working directory, such as a path from `traycer worktree create`. |
 | `--workspace-path <path>` | Another existing folder the agent can use. Repeatable. |
 | `--workspace-entry <source>=<run>` | Exact binding of a workspace to the worktree the agent runs in. A path on its own binds that folder as is. Repeatable. |

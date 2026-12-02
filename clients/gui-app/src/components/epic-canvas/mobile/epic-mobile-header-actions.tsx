@@ -181,6 +181,7 @@ export function MobileEpicHeaderTitle(props: {
             );
           },
           source: "Epic mobile header",
+          handle,
         });
         return;
       }

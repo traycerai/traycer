@@ -5,6 +5,12 @@ import { TeardownForceDeleteDialog } from "@/components/worktree/teardown-force-
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { INERT_ROOT_STATE_PORT } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
+import {
+  chatListRow,
+  mountEpicSession,
+  openLoadedEpicSession,
+  replaceMountedEpicSession,
+} from "@/lib/registries/test-support/epic-session-swap-test-support";
 
 const HOLDER: WorktreeBusyHolder = {
   ownerRef: {
@@ -107,5 +113,44 @@ describe("useTeardownAgentNames", () => {
     expect(
       screen.getByTestId("teardown-holder-label").textContent,
     ).not.toContain("Old title");
+  });
+
+  it("shows a rename made in the session swapped in under an open dialog", () => {
+    const outgoing = openLoadedEpicSession("epic-1");
+    outgoing.store
+      .getState()
+      .applyChatRecords([chatListRow("chat-1", "Old title", 1)], null);
+    mountEpicSession(outgoing);
+    render(
+      <TeardownForceDeleteDialog
+        open
+        worktreeLabel="feat-busy"
+        holders={[HOLDER]}
+        onConfirm={() => undefined}
+        onDismiss={() => undefined}
+      />,
+    );
+    const label = () => screen.getByTestId("teardown-holder-label").textContent;
+    expect(label()).toContain("Old title");
+    // Same titles, so the swap itself gives the dialog nothing to render.
+    const successor = openLoadedEpicSession("epic-1");
+    successor.store
+      .getState()
+      .applyChatRecords([chatListRow("chat-1", "Old title", 1)], null);
+    act(() => {
+      replaceMountedEpicSession(outgoing, successor);
+    });
+    expect(label()).toContain("Old title");
+
+    act(() => {
+      successor.store
+        .getState()
+        .applyChatRecords([chatListRow("chat-1", "Renamed title", 2)], null);
+    });
+
+    expect(successor.store.getState().chats.byId["chat-1"].title).toBe(
+      "Renamed title",
+    );
+    expect(label()).toContain("Renamed title");
   });
 });

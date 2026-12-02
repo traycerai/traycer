@@ -580,6 +580,7 @@ function createDirtyEpicHandle(
     tuiAgentRecordListAuthoritative: true,
     tuiAgentRecordListFailed: false,
     chatRetractions: {},
+    holdsPendingChatCreations: false,
     tuiAgentRecords: EMPTY_PROJECTED_SLICES.tuiAgents,
     tuiAgentRetractions: {},
     // Empty is this field's TRUE value on a legacy connection - the `@1` wire
@@ -697,6 +698,8 @@ function createDirtyEpicHandle(
     applyTuiAgentRecordDelta: () => undefined,
     republishChatRecordsForCurrentUser: () => undefined,
     beginPendingChatCreation: () => undefined,
+    carryPendingChatCreations: () => undefined,
+    readPendingChatCreations: () => Promise.resolve(null),
     clearPendingChatCreation: () => undefined,
     expirePendingChatCreationForCloudRow: () => undefined,
     dispose: () => undefined,

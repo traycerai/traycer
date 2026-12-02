@@ -606,6 +606,13 @@ async function serve(
           transfer: reply.transfer,
         };
       }
+      case "chat-creations/read": {
+        const reply = await handlers["chat-creations/read"](call.request);
+        return {
+          result: { outcome: "ok", value: reply.value },
+          transfer: reply.transfer,
+        };
+      }
       case "root/encode": {
         const reply = await handlers["root/encode"](call.request);
         return {

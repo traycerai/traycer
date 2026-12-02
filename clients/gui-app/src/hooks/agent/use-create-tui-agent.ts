@@ -27,6 +27,7 @@ import { displayTitle } from "@/lib/display-title";
 import { worktreeCreateEntries } from "@/lib/worktree/worktree-create-request";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { subscribeToRegisteredEpics } from "@/lib/registries/subscribe-to-registered-epics";
 import {
   clearPreparedTerminalAgentLaunch,
   stashPreparedTerminalAgentLaunch,
@@ -47,10 +48,17 @@ function waitForTuiAgentProjected(
   epicId: string,
   tuiAgentId: string,
 ): Promise<void> {
-  const handle = getOpenEpicRegistry().get(epicId);
-  if (handle === null) return Promise.resolve();
-  const isProjected = (): boolean =>
-    Object.hasOwn(handle.store.getState().tuiAgents.byId, tuiAgentId);
+  const registry = getOpenEpicRegistry();
+  if (registry.get(epicId) === null) return Promise.resolve();
+  // Read from the mounted session at each check: one that replaces it in
+  // place can be the one the agent's record reaches.
+  const isProjected = (): boolean => {
+    const handle = registry.peek(epicId);
+    return (
+      handle !== null &&
+      Object.hasOwn(handle.store.getState().tuiAgents.byId, tuiAgentId)
+    );
+  };
   if (isProjected()) return Promise.resolve();
   return new Promise<void>((resolve) => {
     let settled = false;
@@ -61,7 +69,7 @@ function waitForTuiAgentProjected(
       window.clearTimeout(timer);
       resolve();
     };
-    const unsubscribe = handle.store.subscribe(() => {
+    const unsubscribe = subscribeToRegisteredEpics(registry, [epicId], () => {
       if (isProjected()) finish();
     });
     const timer = window.setTimeout(finish, TUI_AGENT_PROJECTION_WAIT_MS);

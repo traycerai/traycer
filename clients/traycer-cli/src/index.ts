@@ -3197,9 +3197,9 @@ function registerTaskCommands(program: Command): void {
         "--harness <id>",
         `Harness for the first agent: ${AGENT_FACING_HARNESS_ID_LIST}`,
       )
-      .requiredOption(
+      .option(
         "--model <id>",
-        "Model for the first agent. Use 'traycer agent list-harness-models <harness>' to find one.",
+        "Model for the first agent. Omit to use the selected computer's default. Use 'traycer agent list-harness-models <harness> --host <name-or-id>' to find models on another computer.",
       )
       .option("--host <name-or-id>", "Run on an existing computer or sandbox.")
       .option("--sandbox", "Create a sandbox and run the Task on it.")
@@ -3334,6 +3334,7 @@ function registerAgentCommands(
       .description(
         "Create a child agent. When some params are omitted, they are inherited from the sender or default values used.",
       )
+      .option("--host <name-or-id>", "Run on an existing computer or sandbox.")
       .option("--surface <surface>", "Child surface: 'gui' or 'tui'")
       .option("--name <name>", "Display name for the child agent")
       .option("--harness <id>", harnessHelp)
@@ -3374,6 +3375,7 @@ function registerAgentCommands(
     (opts) =>
       buildAgentCreateCommand({
         epicId: null,
+        host: typeof opts.host === "string" ? opts.host : null,
         permissionMode:
           typeof opts.permissionMode === "string" ? opts.permissionMode : null,
         senderAgentId: null,
@@ -3499,6 +3501,10 @@ function registerAgentCommands(
       .description("List available models (and params) for one harness.")
       .argument("<harness>", harnessHelp)
       .option(
+        "--host <name-or-id>",
+        "List models on an existing computer or sandbox.",
+      )
+      .option(
         "--profile <ambient|id>",
         "Provider profile whose models and service tiers to list. Omit to use the ambient login.",
       ),
@@ -3508,6 +3514,7 @@ function registerAgentCommands(
         senderAgentId: null,
         harnessId: expectRequiredPositional(args[0], "harness"),
         profileId: typeof opts.profile === "string" ? opts.profile : null,
+        host: typeof opts.host === "string" ? opts.host : null,
       }),
   );
 

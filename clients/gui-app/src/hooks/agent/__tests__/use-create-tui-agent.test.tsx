@@ -63,13 +63,26 @@ vi.mock("@/lib/host/runtime", () => ({
 // The placeholder open goes through the one `openTile` seam, so the spy
 // receives the whole intent (target tab, gesture, placement, dedupe) and the
 // assertions below read the placement decision straight off it.
-vi.mock("@/stores/epics/canvas/store", () => ({
-  useEpicCanvasStore: <T,>(selector: (s: unknown) => T): T =>
-    selector({
-      markArtifactPendingCreate: hookMocks.markArtifactPendingCreate,
-      unmarkArtifactPendingCreate: hookMocks.unmarkArtifactPendingCreate,
-    }),
-}));
+// Only the hook's selector reads are stubbed. The epic registry's own modules
+// read and watch the real store outside React.
+vi.mock("@/stores/epics/canvas/store", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/stores/epics/canvas/store")>();
+  return {
+    ...actual,
+    useEpicCanvasStore: Object.assign(
+      <T,>(selector: (s: unknown) => T): T =>
+        selector({
+          markArtifactPendingCreate: hookMocks.markArtifactPendingCreate,
+          unmarkArtifactPendingCreate: hookMocks.unmarkArtifactPendingCreate,
+        }),
+      {
+        getState: actual.useEpicCanvasStore.getState,
+        subscribe: actual.useEpicCanvasStore.subscribe,
+      },
+    ),
+  };
+});
 
 // `useEpicTileNavigation` itself stays REAL, so the test also proves the hook
 // commits through the nested-focus route boundary rather than mutating
@@ -121,6 +134,13 @@ import {
 } from "@/hooks/agent/use-create-tui-agent";
 import { TuiForkProfileRejectedError } from "@/lib/tui-fork-profile-rejection";
 import { peekPreparedTerminalAgentLaunch } from "@/stores/terminals/prepared-terminal-agent-launch-store";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import {
+  mountEpicSession,
+  openLoadedEpicSession,
+  replaceMountedEpicSession,
+  tuiAgentListRow,
+} from "@/lib/registries/test-support/epic-session-swap-test-support";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
@@ -215,7 +235,73 @@ describe("useCreateTuiAgent", () => {
 
   afterEach(() => {
     cleanup();
+    __getOpenEpicRegistryForTests().disposeAll();
   });
+
+  it.each(["after", "before"] as const)(
+    "finishes the launch when the agent lands only in a session swapped in during the wait, %s the swap",
+    async (landed) => {
+      setupSequencedMock();
+      const outgoing = openLoadedEpicSession(EPIC_ID);
+      mountEpicSession(outgoing);
+      // Spied after the mount, so the next subscriber is the launch's own wait.
+      const waitSubscribed = vi.spyOn(outgoing.store, "subscribe");
+      const queryClient = makeQueryClient();
+      const { result } = renderHook(() => useCreateTuiAgent(), {
+        wrapper: queryClientWrapper(queryClient),
+      });
+
+      const created = result.current.create({
+        epicId: EPIC_ID,
+        tabId: TAB_ID,
+        parentId: null,
+        title: "",
+        placement: null,
+        harnessId: "claude",
+        model: null,
+        reasoningEffort: null,
+        forkSourceHarnessSessionId: null,
+        sourceTuiAgentId: null,
+        sourceProfileId: null,
+        onStatusChange: null,
+        workspaceMode: "inherit",
+        worktreeIntent: null,
+        terminalAgentArgs: null,
+        profileId: null,
+      });
+      await waitFor(() => expect(waitSubscribed).toHaveBeenCalled());
+      expect(hookMocks.markArtifactPendingCreate).toHaveBeenCalledTimes(1);
+      expect(hookMocks.unmarkArtifactPendingCreate).not.toHaveBeenCalled();
+      const tuiAgentId: unknown =
+        hookMocks.markArtifactPendingCreate.mock.calls[0][0];
+      if (typeof tuiAgentId !== "string") {
+        throw new Error("expected the minted terminal agent id");
+      }
+
+      const successor = openLoadedEpicSession(EPIC_ID);
+      const landInSuccessor = (): void => {
+        successor.store
+          .getState()
+          .applyTuiAgentRecords([tuiAgentListRow(tuiAgentId, "")], null);
+        expect(successor.store.getState().tuiAgents.allIds).toEqual([
+          tuiAgentId,
+        ]);
+      };
+      act(() => {
+        if (landed === "before") landInSuccessor();
+        replaceMountedEpicSession(outgoing, successor);
+        if (landed === "after") landInSuccessor();
+      });
+
+      // This wait gives up long before the launch's own 30 s bound.
+      await waitFor(() =>
+        expect(hookMocks.unmarkArtifactPendingCreate).toHaveBeenCalledWith(
+          tuiAgentId,
+        ),
+      );
+      await expect(created).resolves.toBe(tuiAgentId);
+    },
+  );
 
   it("aborts the launch when worktree.create reports a per-entry failure", async () => {
     const calls: CapturedCall[] = [];
