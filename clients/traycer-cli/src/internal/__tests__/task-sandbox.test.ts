@@ -346,7 +346,7 @@ describe("planTaskSandbox", () => {
 });
 
 describe("createTaskSandbox", () => {
-  it("sends the Task id as the cloud create key and prints the quote", async () => {
+  it("sends the Task id as the cloud create key and as the task the sandbox is for, and prints the quote", async () => {
     const accepted = summary({ hostId: "host-sbx-1" });
     createMock.mockResolvedValue({
       kind: "ok",
@@ -368,6 +368,7 @@ describe("createTaskSandbox", () => {
     expect(createMock).toHaveBeenCalledTimes(1);
     const request = createMock.mock.calls[0][3];
     expect(request.clientRequestId).toBe("task-1");
+    expect(request.createdByTaskId).toBe("task-1");
     expect(request.displayName).toBe(PLAN.name);
     expect(context.output.humanRequired).toHaveBeenCalledWith(
       `${PLAN.name} · ${PLAN.quote}`,

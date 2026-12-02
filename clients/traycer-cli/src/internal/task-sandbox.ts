@@ -164,15 +164,18 @@ async function requireOfferedAgent(
 export async function createTaskSandbox(
   cloud: TaskCloud,
   plan: TaskSandboxPlan,
-  key: string,
+  taskId: string,
   ctx: CommandContext,
 ): Promise<SandboxSummary> {
+  // The task id names the task this sandbox is created for, as the app's
+  // first send does, and is also the request's retry key: a rerun of the same
+  // create sends the same id for both.
   const request = stagedSandboxCreateRequest(
     plan.shape,
     plan.name,
     plan.environmentId,
-    null,
-    key,
+    taskId,
+    taskId,
   );
   const proxy = await cliIapProxyToken();
   const message = `${plan.name} · ${plan.quote}`;
