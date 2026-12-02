@@ -2148,6 +2148,18 @@ function createEpicSessionController(): EpicSessionController {
         transfer ?? Promise.resolve(false),
         creations ?? Promise.resolve(null),
       ]).then(([transferred, read]) => {
+        // The candidate's updates were not looked at while the outgoing
+        // session was read, and the pool watcher only sees transitions after
+        // install, so a pool candidate's readiness is decided again here.
+        if (
+          !run.cancelled &&
+          entries.get(epicId) === entry &&
+          targetHostId === POOL_HOST_ID
+        ) {
+          settled = false;
+          if (!candidateReady()) return;
+          settled = true;
+        }
         completeReplacement(current, transferred, read);
       });
     };

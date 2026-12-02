@@ -6,7 +6,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, waitFor } from "@testing-library/react";
 import * as Y from "yjs";
-import type { BridgeMessageEventLike } from "@traycer-clients/shared/replica-runtime/worker/bridge-transports";
 import {
   getEpicSessionController,
   type EpicSessionController,
@@ -24,6 +23,7 @@ import {
   openTestEpicTab,
   type ControlledTestEpicStream,
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
+import { tapRuntimeWorkerFatals } from "@/lib/registries/test-support/runtime-worker-fatal-tap";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { resetFakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
 import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
@@ -34,43 +34,6 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
 const EPIC_ID = "epic-replaced-worker-fatal";
 const TAB_ID = "tab-replaced-worker-fatal";
-
-/** One `fatal` trigger per spawned worker, in spawn order. */
-function tapRuntimeWorkerFatals(): Array<() => void> {
-  const spawn = getEpicRuntimeWorkerFactoryOverride();
-  if (spawn === null) throw new Error("expected an installed worker factory");
-  const fatals: Array<() => void> = [];
-  __setEpicRuntimeWorkerFactoryForTests(() => {
-    const worker = spawn();
-    const listeners = new Set<(event: BridgeMessageEventLike) => void>();
-    fatals.push(() => {
-      for (const listener of [...listeners]) {
-        listener({
-          data: {
-            frame: "event",
-            event: {
-              kind: "fatal",
-              message: "the runtime worker died",
-              stack: null,
-            },
-          },
-        });
-      }
-    });
-    return {
-      ...worker,
-      addEventListener: (type, listener) => {
-        listeners.add(listener);
-        worker.addEventListener(type, listener);
-      },
-      removeEventListener: (type, listener) => {
-        listeners.delete(listener);
-        worker.removeEventListener(type, listener);
-      },
-    };
-  });
-  return fatals;
-}
 
 interface RepointedTab {
   readonly controller: EpicSessionController;

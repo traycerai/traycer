@@ -4360,8 +4360,9 @@ export function createOpenEpicStore(
                 runtime.port.call("chat-creations/read", {}, NO_TRANSFER),
               ),
               timedOut,
-            ]);
-            window.clearTimeout(timer.id);
+            ]).finally(() => {
+              window.clearTimeout(timer.id);
+            });
             if (answer === null) return null;
             return {
               creations: answer.creations,
