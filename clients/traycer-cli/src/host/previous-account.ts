@@ -58,10 +58,7 @@ export async function readPreviousAccountHold(): Promise<DiagnosticHold> {
   }
 }
 
-type RemovalTarget =
-  | PreviousAccountHold
-  | { readonly kind: "cleared" }
-  | { readonly kind: "timed_out" };
+type RemovalTarget = PreviousAccountHold | { readonly kind: "timed_out" };
 
 export async function readPreviousAccountRemovalTarget(): Promise<RemovalTarget> {
   const first = await toAgentCliError(
@@ -72,9 +69,7 @@ export async function readPreviousAccountRemovalTarget(): Promise<RemovalTarget>
   );
   if (first !== null) return first;
 
-  const answer = await waitForPreviousAccountHost();
-  if (answer === null) return { kind: "timed_out" };
-  return answer.kind === "not_held" ? { kind: "cleared" } : answer;
+  return (await waitForPreviousAccountHost()) ?? { kind: "timed_out" };
 }
 
 async function requestPreviousAccountHold(

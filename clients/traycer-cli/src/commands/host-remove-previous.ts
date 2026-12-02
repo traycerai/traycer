@@ -21,7 +21,6 @@ export const hostRemovePreviousCommand: CommandFn = async (
   if (hold.kind === "unsupported") throw hostRpcToCliError(hold.error);
   let outcome: RemovePreviousOutcome = "failed";
   if (hold.kind === "not_held") outcome = "not_held";
-  if (hold.kind === "cleared") outcome = "removed";
   if (
     hold.kind === "held" &&
     !ctx.runtime.json &&
@@ -36,7 +35,7 @@ export const hostRemovePreviousCommand: CommandFn = async (
         callHostRpc("host.previousAccount.remove", {}),
       );
       if (answer.outcome !== "failed" && (await waitForPreviousAccountPurge()))
-        outcome = "removed";
+        outcome = answer.outcome;
     }
   }
   return {

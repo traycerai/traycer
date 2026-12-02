@@ -542,7 +542,7 @@ describe("buildHostEnsureCommand", () => {
     expect(result.exitCode).toBe(0);
   });
 
-  it("reports the host's restart message when the previous-account read stays refused and no pid is published", async () => {
+  it("fails with the host's restart message when the previous-account read stays refused and no pid is published", async () => {
     vi.useFakeTimers();
     try {
       mocks.ensureHostMock.mockResolvedValue(
@@ -559,6 +559,7 @@ describe("buildHostEnsureCommand", () => {
         "The host is restarting and expects to be back shortly",
       );
       expect(result.data).toMatchObject({ hostResponsive: false });
+      expect(result.exitCode).toBe(1);
     } finally {
       vi.useRealTimers();
     }
@@ -1306,7 +1307,7 @@ describe("host ensure over a running host that does not respond (traycer#1563 D3
     }
   });
 
-  it("reports a host that answers the loopback probe but stays restarting as not responding", async () => {
+  it("fails with the restart message, never advising a forced restart, for a host that answers the loopback probe but stays restarting", async () => {
     const { createServer } = await import("node:http");
     const server = createServer((_request, response) => {
       response.writeHead(200, { "content-type": "application/json" });
@@ -1337,8 +1338,9 @@ describe("host ensure over a running host that does not respond (traycer#1563 D3
 
       expect(result.data).toMatchObject({ hostResponsive: false });
       expect(result.human).toBe(
-        "host is installed and running (pid=4242) but not responding - run 'traycer host restart --force' to restart it (running terminal sessions and in-flight agent work will be killed)",
+        "The host is restarting and expects to be back shortly",
       );
+      expect(result.exitCode).toBe(1);
     } finally {
       vi.useRealTimers();
       server.closeAllConnections();

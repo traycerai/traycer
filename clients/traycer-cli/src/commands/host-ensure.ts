@@ -272,6 +272,7 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
           // non-zero exit and already maps `postSwapError` to a failed converge.
           exitCode:
             previousAccountHeld ||
+            restartMessage !== null ||
             result.postSwapError !== null ||
             (args.team !== null &&
               teamBinding === null &&
@@ -350,10 +351,10 @@ function buildHuman(
   restartMessage: string | null,
 ): string {
   let base =
-    responsiveness !== null &&
-    (!responsiveness.responsive || restartMessage !== null)
+    restartMessage ??
+    (responsiveness !== null && !responsiveness.responsive
       ? `host is installed and running (pid=${String(responsiveness.pid)}) but not responding - run 'traycer host restart --force' to restart it (running terminal sessions and in-flight agent work will be killed)`
-      : (restartMessage ?? describeAction(result));
+      : describeAction(result));
   if (result.postSwapError !== null && result.serviceLifecycle !== null) {
     base = `${base}; ${formatServiceLifecycleWarning(result.serviceLifecycle.postSwapAction, result.postSwapError)}`;
   }

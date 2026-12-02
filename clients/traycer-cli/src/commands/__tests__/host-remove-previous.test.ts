@@ -115,7 +115,7 @@ afterEach(() => {
 });
 
 describe("traycer host remove-previous", () => {
-  it("asks once, sends one remove on yes, and says removed only once a serving host holds nothing", async () => {
+  it("asks once, sends one remove on yes, and says removed only after that remove is answered removed and a serving host holds nothing", async () => {
     vi.useFakeTimers();
     mocks.question.mockResolvedValue("yes");
     const finalRead = Promise.withResolvers<{ readonly held: false }>();
@@ -225,6 +225,23 @@ describe("traycer host remove-previous", () => {
       data: { outcome: "failed" },
       human: FAILED_LINE,
       exitCode: 1,
+    });
+  });
+
+  it("says there is nothing to remove when the remove it sent is answered not held and a serving host holds nothing", async () => {
+    mocks.question.mockResolvedValue("yes");
+    mocks.remove.mockResolvedValue({ outcome: "not_held" });
+    mocks.read
+      .mockResolvedValueOnce(HELD_PREVIOUS_ACCOUNT)
+      .mockResolvedValueOnce({ held: false });
+
+    const result = await hostRemovePreviousCommand(makeCtx());
+
+    expect(mocks.remove).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({
+      data: { outcome: "not_held" },
+      human: "Nothing to remove.",
+      exitCode: 0,
     });
   });
 
@@ -354,7 +371,7 @@ describe("traycer host remove-previous", () => {
     },
   );
 
-  it("says removed, asking and writing nothing, once a restarting host comes back holding nothing", async () => {
+  it("says there is nothing to remove, asking and writing nothing, once a restarting host comes back holding nothing", async () => {
     mocks.read
       .mockRejectedValueOnce(previousAccountRestartRefusal())
       .mockResolvedValueOnce({ held: false });
@@ -364,8 +381,8 @@ describe("traycer host remove-previous", () => {
     expect(mocks.question).not.toHaveBeenCalled();
     expect(mocks.remove).not.toHaveBeenCalled();
     expect(result).toMatchObject({
-      data: { outcome: "removed" },
-      human: "✓ Removed.",
+      data: { outcome: "not_held" },
+      human: "Nothing to remove.",
       exitCode: 0,
     });
   });
