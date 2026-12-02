@@ -63,7 +63,10 @@ import {
 } from "../host/host-paths";
 import { devDesktopSlotForEnvironment } from "../host/dev-desktop-slot";
 import { createPendingActivationIdleMonitor } from "../host/pending-activation-idle-monitor";
-import { probeHostBusyVerdict } from "../host/host-state";
+import {
+  probeHostBusyVerdict,
+  readHostActivationTarget,
+} from "../host/host-state";
 import {
   readHostNameSettings,
   writeHostNameSettings,
@@ -76,6 +79,7 @@ import {
 import { classifyLocalHostIdentity } from "../host/local-host-identity";
 
 export const LONG_OP_TIMEOUT_MS = 10 * 60_000;
+
 const REGISTRY_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 /**
@@ -1154,14 +1158,28 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
     probeHostBusy: () => probeHostBusyVerdict(activeLayout()),
     intervalMs: undefined,
   });
+  bridge.readActivationPollGeneration = (status) =>
+    process.platform === "darwin"
+      ? activationIdleMonitor.armedGenerationForStatus(status)
+      : null;
+  const offIdleHandoff =
+    bridge.options.hostController.onIdleActivationHandoff?.((target) => {
+      activationIdleMonitor.armBound(target);
+    });
   bridge.disposeFns.push(() => {
+    offIdleHandoff?.();
     activationIdleMonitor.dispose();
+    bridge.readActivationPollGeneration = null;
   });
 
   bridge.handleInvoke(
     RunnerHostInvoke.traycerHostControllerStatusGet,
     async () => {
-      return bridge.options.hostController.getStatus();
+      const status = await bridge.options.hostController.getStatus();
+      const generation = bridge.readActivationPollGeneration?.(status) ?? null;
+      return generation === null
+        ? status
+        : { ...status, activationPollGeneration: generation };
     },
   );
 
@@ -1226,19 +1244,58 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
     RunnerHostInvoke.traycerHostActivateInstalled,
     async (_event, raw: unknown) => {
       const force = optionalBoolean(raw, "force");
+      const rawTarget = isPlainObject(raw) ? raw.handoff : undefined;
+      const target =
+        rawTarget === undefined ? null : readHostActivationTarget(rawTarget);
+      if (rawTarget !== undefined && target === null) {
+        return { kind: "ok", value: { activated: false } };
+      }
       // "Restart when idle": the busy dialog's answer for an update that is
       // installed and waiting on a restart. The monitor makes the idle-gated
-      // attempt now and keeps making it while the host stays busy. `force`
-      // wins when both are set, since a Force restart supersedes the wait.
+      // attempt now and keeps making it while the host stays busy. Force
+      // takes priority when the same request carries both flags.
       if (!force && optionalBoolean(raw, "retryWhenIdle")) {
-        return activationIdleMonitor.arm();
+        if (target !== null) return activationIdleMonitor.armExisting(target);
+        return activationIdleMonitor.arm(() =>
+          bridge.options.hostController.armIdleActivation?.(),
+        );
       }
       if (force) activationIdleMonitor.disarm();
+      if (target !== null) {
+        return (
+          (await bridge.options.hostController.activateIdleHandoff?.(
+            target,
+            force,
+          )) ?? { kind: "ok", value: { activated: false } }
+        );
+      }
       // Explicit user activate/Update: keep the "ready update supersedes
       // activation debt" promotion (`promoteReadyStage: true`). Only the
       // implicit launch reconcile suppresses promotion, and it does so for
       // every launch activation.
       return bridge.options.hostController.activateInstalled(force, true);
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.traycerHostDeferIdleActivation,
+    async (_event, raw: unknown) => {
+      if (
+        !isPlainObject(raw) ||
+        typeof raw.generation !== "number" ||
+        !Number.isSafeInteger(raw.generation) ||
+        raw.generation <= 0
+      )
+        return false;
+      if (raw.kind === "desktop")
+        return activationIdleMonitor.defer(raw.generation);
+      const target = readHostActivationTarget(raw);
+      if (target === null) return false;
+      const cancelled =
+        (await bridge.options.hostController.deferIdleActivation?.(target)) ??
+        false;
+      if (cancelled) activationIdleMonitor.disarmBound(target);
+      return cancelled;
     },
   );
 
@@ -1603,11 +1660,11 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
       // and submits in the next can be overtaken by the banner, the tray or
       // the background reconciler, and its install lands right after theirs.
       //
-      // Main is single-threaded and `installVersion` registers on the tail
+      // Main is single-threaded and the install registers on the tail
       // synchronously, so testing the lane and calling it with NO await in
       // between admits no interleaving. Do not insert one: an `await
       // clearHostRemovalIfSet()` here (as the sibling handler does) would
-      // reopen exactly the window this exists to close — `installVersion`
+      // reopen exactly the window this exists to close — the version pin
       // clears the removed-by-user sentinel inside the mutation body anyway.
       const installBlock =
         bridge.options.hostController.lifecycleAdmissionBlock;
@@ -1621,10 +1678,11 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
           message: admissionBlockRestartMessage(installBlock),
         };
       }
-      const outcome = await bridge.options.hostController.installVersion(
-        version,
-        force,
-      );
+      const outcome =
+        await bridge.options.hostController.installVersionFromSettingsFallback(
+          version,
+          force,
+        );
       if (outcome.kind === "ok") {
         // Same forced re-probe as `traycerHostInstallVersion` above, for the
         // same stale-cache reason: the install record on disk now names the

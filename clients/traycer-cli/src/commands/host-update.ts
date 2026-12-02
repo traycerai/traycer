@@ -8,6 +8,7 @@ import { reportBoundedWait } from "../runner/bounded-wait-progress";
 import type { CommandFn, CommandResult } from "../runner/runner";
 import {
   runHostUpdate,
+  type HostUpdateOriginBindingArgs,
   type HostUpdateRunOutcome,
   type LegacyHostUpdateResult,
 } from "../host/update-run";
@@ -33,6 +34,7 @@ export interface HostUpdateArgs {
   /** Explicit installs may downgrade; automatic update callers never opt in. */
   readonly allowDowngrade: boolean;
   readonly force: boolean;
+  readonly requireCooperativeStop?: true;
   /** See `HostUpdateRunArgs.acceptStoreFormatLoss`. Forwarded verbatim. */
   readonly acceptStoreFormatLoss: boolean;
   /** `null` stages the latest registry version; an explicit value is a pin. */
@@ -63,6 +65,7 @@ export interface HostUpdateArgs {
    */
   readonly expectGeneration: string | null;
   readonly expectSequence: string | null;
+  readonly originBindingArgs?: HostUpdateOriginBindingArgs;
 }
 
 export type {
@@ -92,6 +95,9 @@ export function buildHostUpdateCommand(args: HostUpdateArgs): CommandFn {
         versionRequest: args.versionRequest ?? null,
         allowDowngrade: args.allowDowngrade,
         force: args.force,
+        ...(args.requireCooperativeStop === true
+          ? { requireCooperativeStop: true as const }
+          : {}),
         acceptStoreFormatLoss: args.acceptStoreFormatLoss,
         ackNonce: args.ackNonce,
         // RAW. The pairing rule and the legal-value check live inside the run,
@@ -102,6 +108,9 @@ export function buildHostUpdateCommand(args: HostUpdateArgs): CommandFn {
         expectAttempt: args.expectAttempt,
         expectGeneration: args.expectGeneration,
         expectSequence: args.expectSequence,
+        ...(args.originBindingArgs === undefined
+          ? {}
+          : { originBindingArgs: args.originBindingArgs }),
         registryClient: null,
         verifyBudgetMs: null,
         verifyPollIntervalMs: null,

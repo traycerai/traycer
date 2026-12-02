@@ -2,6 +2,7 @@ import { useMobileHeaderActive } from "@/components/layout/header/use-mobile-hea
 import { useCallHotkey } from "@/hooks/composer/use-dictation-hotkey";
 import {
   callToggleAction,
+  ownsLastCall,
   useVoiceSessionStore,
   type CallTarget,
   type VoiceSessionState,
@@ -51,13 +52,17 @@ export function useComposerCall(
   return { target, barShown: placedHere && !phoneLayout };
 }
 
-/** Whether the call running now, or the last one's line, was placed from `target`. */
+/**
+ * Whether the call running now, or the last one's line, was placed from
+ * `target` under the sign-in now current.
+ */
 export function callPlacedFrom(
   state: VoiceSessionState,
   target: CallTarget,
 ): boolean {
   const placed = state.placedFrom;
   return (
+    ownsLastCall(state) &&
     placed !== null &&
     placed.botId === target.botId &&
     placed.threadId === target.threadId

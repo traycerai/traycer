@@ -11,6 +11,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
 } from "vitest";
 import { HOST_STORE_FORMAT_REFUSAL_MESSAGE } from "@traycer-clients/shared/host-update/store-format-refusal-copy";
@@ -193,6 +194,10 @@ const mocks = vi.hoisted(() => ({
   // this alone, no supervisor.json/supervisor-run.json pair). Absent by
   // default, so every pin outside the §46f block is unaffected.
   readHostPidMetadataEvidence: vi.fn(),
+  originRegistrationWait: vi.fn(),
+  linuxServiceStartable: vi.fn(),
+  macosServiceStartable: vi.fn(),
+  findForegroundHostRun: vi.fn(),
 }));
 
 // A PASS-THROUGH wrapper, not a stand-in: the real commit runs and the real
@@ -386,6 +391,37 @@ vi.mock("../pid-metadata", () => ({
   readHostPidMetadata: mocks.readHostPidMetadata,
   readHostPidMetadataEvidence: mocks.readHostPidMetadataEvidence,
 }));
+vi.mock("../cgroup-relocation", () => ({
+  acknowledgeRelocationEntry: () => undefined,
+  relocateOutOfHostCgroupIfNeeded: async () => ({
+    kind: "not-needed" as const,
+  }),
+}));
+vi.mock("../foreground-host-run", () => ({
+  findForegroundHostRun: mocks.findForegroundHostRun,
+}));
+vi.mock("../../service/platforms/linux", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../service/platforms/linux")>();
+  return {
+    ...actual,
+    linuxServiceIsStartable: async () => {
+      await mocks.originRegistrationWait();
+      return mocks.linuxServiceStartable();
+    },
+  };
+});
+vi.mock("../../service/platforms/macos", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../service/platforms/macos")>();
+  return {
+    ...actual,
+    macosServiceIsStartable: async () => {
+      await mocks.originRegistrationWait();
+      return mocks.macosServiceStartable();
+    },
+  };
+});
 // Partial: this suite reaches `src/index.ts`, whose `host start` command
 // binds `isProcessAlive` into its default deps at module load, so the mock
 // must carry every export the module has and override only the verdict.
@@ -410,6 +446,7 @@ vi.mock("../../service/platforms/windows", async (importOriginal) => {
   return {
     ...actual,
     readWindowsServiceTaskOwnership: async () => {
+      await mocks.originRegistrationWait();
       const answer = await mocks.ownServiceDisabled();
       if (answer?.kind === "not-owned") {
         return {
@@ -540,10 +577,15 @@ vi.mock("../update-recovery-evidence", async (importOriginal) => {
 
 import {
   acquireUpdateAttemptLock,
+  advanceParkSequenceWithCapability,
+  attemptIdentityOf,
+  commitAttemptMutation,
+  isUpdateAttemptLockHeldInProcess,
   readHostUpdateLastAttempt,
   readUpdateAttemptRecord,
   updateAttemptLockPath,
   updateAttemptRecordPath,
+  withLifecycleTeardownContender,
   type HostUpdateAttemptRecord,
   type UpdateAttemptLockHandle,
 } from "@traycer-clients/shared/host-update";
@@ -555,6 +597,7 @@ import {
 import {
   runHostUpdate,
   verifyBudgetFor,
+  type HostUpdateRunOutcome,
   type HostUpdateRunArgs,
 } from "../update-run";
 import { LAUNCHD_THROTTLE_INTERVAL_SECONDS } from "../../service/spawn-edge-bounds";
@@ -575,6 +618,7 @@ import {
 import { hostStagedDir } from "../../store/paths";
 import { CLI_ERROR_CODES, CliError, cliError } from "../../runner/errors";
 import { probeAttemptHolder } from "@traycer-clients/shared/host-update";
+import * as updateOriginBinding from "../update-origin-binding";
 import { describeUpdateLockHolder } from "../update-contender";
 import { SERVICE_KEPT_DISABLED_WARNING } from "../../service/registration-owner";
 import { SERVICE_TASK_NOT_OWNED_MESSAGE } from "../../service/platforms/windows-task-gate";
@@ -724,6 +768,30 @@ function pidMetadata(version: string): HostPidMetadata {
   };
 }
 
+const RELEASED_ORIGIN_STAMP = "linux:fixture-boot 21";
+
+function publishReleasedChannelOrigin(startIdentity: string): void {
+  mocks.readHostPidMetadata.mockImplementation(async () =>
+    world.runningVersion === null
+      ? null
+      : {
+          ...pidMetadata(world.runningVersion),
+          processStartIdentity: startIdentity,
+          processStartIdentityRead: "present",
+        },
+  );
+}
+
+function allowReleasedChannelOrigin(): void {
+  publishReleasedChannelOrigin(RELEASED_ORIGIN_STAMP);
+  const check = vi
+    .spyOn(updateOriginBinding, "checkUpdateOrigin")
+    .mockResolvedValueOnce("eligible");
+  onTestFinished(() => {
+    check.mockRestore();
+  });
+}
+
 /** The evidence both the recovery arm and the verification loop read. */
 function observationOfWorld(): AttemptRecoveryEvidenceObservation {
   const installed = world.installedVersion;
@@ -838,6 +906,10 @@ function fakeLogger(): ILogger {
 interface RunOverrides {
   readonly expectGeneration?: string | null;
   readonly expectSequence?: string | null;
+  readonly originBindingArgs?: {
+    readonly pid: string | null;
+    readonly startIdentity: string | null;
+  };
   readonly versionRequest?: string | null;
   readonly allowDowngrade?: boolean;
   readonly force?: boolean;
@@ -854,6 +926,7 @@ interface RunOverrides {
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly onProgress?: (info: ProgressInfo) => void;
   readonly onUpdateLockWait?: (notice: string) => void;
+  readonly lockWaitMs?: number;
 }
 
 let logger: ILogger;
@@ -864,7 +937,7 @@ function runArgs(overrides: RunOverrides): HostUpdateRunArgs {
     logger,
     onProgress: overrides.onProgress ?? ((): void => {}),
     onUpdateLockWait: overrides.onUpdateLockWait ?? ((): void => {}),
-    lockWaitMs: 40,
+    lockWaitMs: overrides.lockWaitMs ?? 40,
     versionRequest: overrides.versionRequest ?? null,
     allowDowngrade: overrides.allowDowngrade ?? false,
     force: overrides.force ?? false,
@@ -874,6 +947,9 @@ function runArgs(overrides: RunOverrides): HostUpdateRunArgs {
     expectAttempt: overrides.expectAttempt ?? null,
     expectGeneration: overrides.expectGeneration ?? null,
     expectSequence: overrides.expectSequence ?? null,
+    ...(overrides.originBindingArgs === undefined
+      ? {}
+      : { originBindingArgs: overrides.originBindingArgs }),
     registryClient:
       overrides.registryClient === undefined
         ? fakeRegistry()
@@ -1147,6 +1223,10 @@ function armWorld(): void {
   );
   mocks.identityVerdict.mockResolvedValue("current");
   mocks.ownServiceDisabled.mockResolvedValue({ kind: "not-disabled" });
+  mocks.originRegistrationWait.mockResolvedValue(undefined);
+  mocks.linuxServiceStartable.mockResolvedValue(true);
+  mocks.macosServiceStartable.mockResolvedValue(true);
+  mocks.findForegroundHostRun.mockResolvedValue(null);
   mocks.readHostPidMetadataEvidence.mockResolvedValue({ kind: "absent" });
   // A no-op by default: the seam exists, and nothing happens in it.
   mocks.beforeAttemptMutation.mockResolvedValue(undefined);
@@ -1531,6 +1611,24 @@ describe("runHostUpdate - the activation-debt arm, decided under the lock", () =
 });
 
 describe("runHostUpdate - bound intents", () => {
+  it("rejects the cooperative-only dispatch guard on an ordinary install before entering an attempt", async () => {
+    await expect(
+      runHostUpdate(
+        {
+          ...runArgs({ versionRequest: "2.0.0" }),
+          requireCooperativeStop: true,
+        },
+        {},
+      ),
+    ).rejects.toMatchObject({ code: CLI_ERROR_CODES.INVALID_ARGUMENT });
+
+    expect(await readUpdateAttemptRecord(currentHome.value)).toMatchObject({
+      kind: "absent",
+    });
+    expect(mocks.downloadAndStageHostInSegment).not.toHaveBeenCalled();
+    expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
+  });
+
   /** Park an upgrade at `waiting-for-work` and return its attempt id. */
   async function parkUpgrade(target: string): Promise<string> {
     world.latest = target;
@@ -1548,6 +1646,434 @@ describe("runHostUpdate - bound intents", () => {
     mocks.transferStageIds.length = 0;
     return record.attemptId;
   }
+
+  async function parkActivation(target: string): Promise<string> {
+    await seedInstalled(target);
+    world.latest = target;
+    world.runningVersion = "1.0.0";
+    mocks.assertHostNotBusy.mockRejectedValueOnce(busyError());
+    await expect(runUpdate({})).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_BUSY,
+    });
+    const record = await requireRecord();
+    expect(record.phase).toBe("waiting-to-activate");
+    expect(record.continuation).toBe("activate");
+    return record.attemptId;
+  }
+
+  async function seedInstalledWorkPark(): Promise<void> {
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+  }
+
+  function registryUnavailableDuringPlanning(): CliError {
+    return cliError({
+      code: CLI_ERROR_CODES.REGISTRY_UNAVAILABLE,
+      message: "host update: the registry is unavailable during planning",
+      details: { environment: ENVIRONMENT },
+      exitCode: 1,
+    });
+  }
+
+  async function parkThenCompleteWinner(parkKind: "work" | "activation") {
+    if (parkKind === "work") await seedInstalledWorkPark();
+    const parkAttemptId =
+      parkKind === "work"
+        ? await parkUpgrade("2.0.0")
+        : await parkActivation("2.0.0");
+    const attemptPath = updateAttemptRecordPath(currentHome.value);
+    const parkedBytes = await readFile(attemptPath, "utf8");
+    await rm(attemptPath, { force: true });
+
+    const priorInstalled = parkKind === "work" ? "1.0.0" : "2.0.0";
+    await seedInstalled(priorInstalled);
+    world.runningVersion = "1.0.0";
+    world.latest = "2.0.0";
+    await seedStaged(null);
+    await runUpdate({ versionRequest: "2.0.0" });
+
+    const winner = await requireRecord();
+    expect(winner.phase).toBe("complete");
+    const winnerBytes = await readFile(attemptPath, "utf8");
+    const winnerLastAttempt = await readHostUpdateLastAttempt(
+      currentHome.value,
+    );
+    expect(winner.attemptId).not.toBe(parkAttemptId);
+    expect(winnerLastAttempt).toMatchObject({
+      outcome: "complete",
+      attemptId: winner.attemptId,
+      targetVersion: "2.0.0",
+    });
+
+    await writeFile(attemptPath, parkedBytes);
+    await seedInstalled(priorInstalled);
+    world.runningVersion = "1.0.0";
+    await seedStaged(null);
+    mocks.downloadAndStageHostInSegment.mockClear();
+    mocks.applyHostWithAttempt.mockClear();
+    mocks.stopHostForRestartWithAttempt.mockClear();
+    mocks.relaunchHostAfterRestartWithAttempt.mockClear();
+    mocks.writes.length = 0;
+
+    return { winner, winnerBytes, winnerLastAttempt };
+  }
+
+  async function pickAfterParkWinnerChanges(input: {
+    readonly parkKind: "work" | "activation";
+    readonly versionRequest: string;
+    readonly failFirstResolution: boolean;
+    readonly failRebuildResolution: boolean;
+    readonly fakeLockPoll: boolean;
+  }) {
+    const winner = await parkThenCompleteWinner(input.parkKind);
+    mocks.beforeAttemptMutation.mockClear();
+    mocks.createUpdateProgressMarkerIfAbsent.mockClear();
+    const lastAttemptPath = join(currentHome.value, "update-last-attempt.json");
+    const winnerLastAttemptBytes = await readFile(lastAttemptPath, "utf8");
+    const registry = fakeRegistry();
+    const registryFailure = registryUnavailableDuringPlanning();
+    const planStarted = Promise.withResolvers<void>();
+    const releasePlan = Promise.withResolvers<void>();
+    const lockWaitStarted = Promise.withResolvers<void>();
+    const planLockObservations: boolean[] = [];
+    let assetResolutions = 0;
+    let fakeClockActive = false;
+    const registryClient: RegistryClient = {
+      ...registry,
+      resolveAsset: async (versionRequest, platformKey) => {
+        assetResolutions += 1;
+        const resolution = assetResolutions;
+        planLockObservations.push(
+          isUpdateAttemptLockHeldInProcess(currentHome.value),
+        );
+        if (resolution === 1) {
+          planStarted.resolve();
+          await releasePlan.promise;
+        }
+        if (
+          (resolution === 1 && input.failFirstResolution) ||
+          (resolution === 2 && input.failRebuildResolution)
+        ) {
+          throw registryFailure;
+        }
+        return registry.resolveAsset(versionRequest, platformKey);
+      },
+    };
+    const run = runUpdate({
+      versionRequest: input.versionRequest,
+      registryClient,
+      lockWaitMs: 5_000,
+      onUpdateLockWait: () => {
+        if (input.fakeLockPoll) {
+          vi.useFakeTimers();
+          fakeClockActive = true;
+        }
+        lockWaitStarted.resolve();
+      },
+    });
+
+    await planStarted.promise;
+    const acquired = await acquireUpdateAttemptLock({
+      hostHomeDir: currentHome.value,
+      reason: "host-update",
+      waitMs: 0,
+      pollIntervalMs: 25,
+    });
+    if (acquired.kind !== "acquired") {
+      releasePlan.resolve();
+      throw new Error("the winner lock was not free");
+    }
+    const publishWinner = async (): Promise<void> => {
+      await seedInstalled("2.0.0");
+      world.runningVersion = "2.0.0";
+      await writeFile(
+        updateAttemptRecordPath(currentHome.value),
+        winner.winnerBytes,
+      );
+    };
+    try {
+      if (input.failFirstResolution) {
+        await publishWinner();
+        releasePlan.resolve();
+        await lockWaitStarted.promise;
+      } else {
+        releasePlan.resolve();
+        await lockWaitStarted.promise;
+        await publishWinner();
+      }
+    } finally {
+      releasePlan.resolve();
+      await acquired.handle.release();
+    }
+
+    let outcome: HostUpdateRunOutcome | null = null;
+    let failure: unknown | null = null;
+    try {
+      if (fakeClockActive) await vi.advanceTimersByTimeAsync(1_000);
+      try {
+        outcome = await run;
+      } catch (error: unknown) {
+        failure = error;
+      }
+    } finally {
+      if (fakeClockActive) vi.useRealTimers();
+    }
+    return {
+      outcome,
+      failure,
+      registryFailure,
+      winner,
+      winnerLastAttemptBytes,
+      assetResolutions,
+      planLockObservations,
+    };
+  }
+
+  it.each([
+    { parkKind: "work", phase: "waiting-for-work" },
+    { parkKind: "activation", phase: "waiting-to-activate" },
+  ] as const)(
+    "a manual version pick replaces an existing $phase park",
+    async ({ parkKind }) => {
+      if (parkKind === "work") await seedInstalledWorkPark();
+      const oldAttemptId =
+        parkKind === "work"
+          ? await parkUpgrade("2.0.0")
+          : await parkActivation("2.0.0");
+      world.latest = "3.0.0";
+
+      await runUpdate({ versionRequest: "3.0.0" });
+
+      const record = await requireRecord();
+      expect(record.phase).toBe("complete");
+      expect(record.targetVersion).toBe("3.0.0");
+      expect(record.attemptId).not.toBe(oldAttemptId);
+    },
+  );
+
+  it.each([
+    { parkKind: "work", versionRequest: "3.0.0" },
+    { parkKind: "activation", versionRequest: "3.0.0" },
+  ] as const)(
+    "rebuilds a manual pick under the lock when its $parkKind park and install move",
+    async ({ parkKind, versionRequest }) => {
+      const result = await pickAfterParkWinnerChanges({
+        parkKind,
+        versionRequest,
+        failFirstResolution: false,
+        failRebuildResolution: false,
+        fakeLockPoll: false,
+      });
+
+      expect(result.assetResolutions).toBe(2);
+      expect(result.planLockObservations).toEqual([false, true]);
+      expect(result.failure).toBeNull();
+      if (result.outcome === null)
+        throw new Error("expected a successful version-pick rebuild");
+      expect(result.outcome.releasedReason).toBeNull();
+      expect(result.outcome.legacy.version).toBe(versionRequest);
+      const record = await requireRecord();
+      expect(record.phase).toBe("complete");
+      expect(record.targetVersion).toBe(versionRequest);
+      expect(record.attemptId).not.toBe(result.winner.winner.attemptId);
+    },
+  );
+
+  it("rebuilds to no-op for the winner's running target without replacing its attempt or last-attempt receipt", async () => {
+    const result = await pickAfterParkWinnerChanges({
+      parkKind: "work",
+      versionRequest: "2.0.0",
+      failFirstResolution: false,
+      failRebuildResolution: false,
+      fakeLockPoll: true,
+    });
+
+    expect(result.assetResolutions).toBe(1);
+    expect(result.planLockObservations).toEqual([false]);
+    expect(result.failure).toBeNull();
+    if (result.outcome === null)
+      throw new Error("expected the winning target to become a no-op");
+    expect(result.outcome.releasedReason).toBe("nothing-to-do");
+    expect(
+      await readFile(updateAttemptRecordPath(currentHome.value), "utf8"),
+    ).toBe(result.winner.winnerBytes);
+    expect(await readHostUpdateLastAttempt(currentHome.value)).toEqual(
+      result.winner.winnerLastAttempt,
+    );
+    expect(mocks.downloadAndStageHostInSegment).not.toHaveBeenCalled();
+    expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+    expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
+    expect(mocks.writes).toEqual([]);
+    expect(mocks.disk.current).toBeNull();
+  });
+
+  it.each([
+    { attemptRecordMode: "unchanged", replacementBytes: null },
+    {
+      attemptRecordMode: "unreadable",
+      replacementBytes: "not a valid update attempt record\n",
+    },
+  ] as const)(
+    "returns the same typed advisory error without waiting when the fresh attempt read is $attemptRecordMode",
+    async ({ replacementBytes }) => {
+      await parkThenCompleteWinner("work");
+      mocks.beforeAttemptMutation.mockClear();
+      mocks.createUpdateProgressMarkerIfAbsent.mockClear();
+      mocks.writes.length = 0;
+      const attemptPath = updateAttemptRecordPath(currentHome.value);
+      const originalAttemptBytes = await readFile(attemptPath, "utf8");
+      const installBefore = await readHostInstallRecord(ENVIRONMENT);
+      const expectedAttemptBytes = replacementBytes ?? originalAttemptBytes;
+      const registryFailure = registryUnavailableDuringPlanning();
+      const registry = fakeRegistry();
+      const planStarted = Promise.withResolvers<void>();
+      const releasePlan = Promise.withResolvers<void>();
+      const planLockObservations: boolean[] = [];
+      let assetResolutions = 0;
+      const registryClient: RegistryClient = {
+        ...registry,
+        resolveAsset: async (versionRequest, platformKey) => {
+          assetResolutions += 1;
+          planLockObservations.push(
+            isUpdateAttemptLockHeldInProcess(currentHome.value),
+          );
+          planStarted.resolve();
+          await releasePlan.promise;
+          await registry.resolveAsset(versionRequest, platformKey);
+          throw registryFailure;
+        },
+      };
+      const notices: string[] = [];
+      const run = runUpdate({
+        versionRequest: "3.0.0",
+        registryClient,
+        onUpdateLockWait: (notice) => notices.push(notice),
+      });
+
+      await planStarted.promise;
+      const held = await acquireUpdateAttemptLock({
+        hostHomeDir: currentHome.value,
+        reason: "stage-maintenance",
+        waitMs: 0,
+        pollIntervalMs: 25,
+      });
+      if (held.kind !== "acquired") {
+        releasePlan.resolve();
+        throw new Error("the maintenance lock was not free");
+      }
+      try {
+        if (replacementBytes !== null) {
+          await writeFile(attemptPath, replacementBytes);
+        }
+        releasePlan.resolve();
+        await expect(run).rejects.toBe(registryFailure);
+        expect(isUpdateAttemptLockHeldInProcess(currentHome.value)).toBe(true);
+      } finally {
+        releasePlan.resolve();
+        await held.handle.release();
+      }
+
+      expect(assetResolutions).toBe(1);
+      expect(planLockObservations).toEqual([false]);
+      expect(notices).toEqual([]);
+      expect(mocks.beforeAttemptMutation).not.toHaveBeenCalled();
+      expect(mocks.createUpdateProgressMarkerIfAbsent).not.toHaveBeenCalled();
+      expect(mocks.writes).toEqual([]);
+      expect(await readFile(attemptPath, "utf8")).toBe(expectedAttemptBytes);
+      expect(await readHostInstallRecord(ENVIRONMENT)).toEqual(installBefore);
+    },
+  );
+
+  it("rebuilds once under the lock and proceeds after an advisory registry error and a moved park/install basis", async () => {
+    const result = await pickAfterParkWinnerChanges({
+      parkKind: "work",
+      versionRequest: "3.0.0",
+      failFirstResolution: true,
+      failRebuildResolution: false,
+      fakeLockPoll: false,
+    });
+
+    expect(result.assetResolutions).toBe(2);
+    expect(result.planLockObservations).toEqual([false, true]);
+    expect(result.failure).toBeNull();
+    if (result.outcome === null)
+      throw new Error("expected the rebuilt version pick to complete");
+    expect(result.outcome.releasedReason).toBeNull();
+    expect(result.outcome.legacy.version).toBe("3.0.0");
+    const record = await requireRecord();
+    expect(record.phase).toBe("complete");
+    expect(record.targetVersion).toBe("3.0.0");
+    expect(record.attemptId).not.toBe(result.winner.winner.attemptId);
+  });
+
+  it("preserves the winner's exact record and last-attempt bytes when its under-lock rebuild fails typed", async () => {
+    const result = await pickAfterParkWinnerChanges({
+      parkKind: "work",
+      versionRequest: "3.0.0",
+      failFirstResolution: true,
+      failRebuildResolution: true,
+      fakeLockPoll: false,
+    });
+
+    expect(result.assetResolutions).toBe(2);
+    expect(result.planLockObservations).toEqual([false, true]);
+    expect(result.outcome).toBeNull();
+    expect(result.failure).toBe(result.registryFailure);
+    expect(result.failure).toMatchObject({
+      code: CLI_ERROR_CODES.REGISTRY_UNAVAILABLE,
+      exitCode: 1,
+    });
+    expect(
+      await readFile(updateAttemptRecordPath(currentHome.value), "utf8"),
+    ).toBe(result.winner.winnerBytes);
+    expect(
+      await readFile(
+        join(currentHome.value, "update-last-attempt.json"),
+        "utf8",
+      ),
+    ).toBe(result.winnerLastAttemptBytes);
+    expect(mocks.beforeAttemptMutation).not.toHaveBeenCalled();
+    expect(mocks.writes).toEqual([]);
+    expect(mocks.disk.current).toBeNull();
+  });
+
+  it("keeps the existing update-lock timeout and text for a version pick", async () => {
+    await parkThenCompleteWinner("work");
+    const attemptPath = updateAttemptRecordPath(currentHome.value);
+    const priorAttemptBytes = await readFile(attemptPath, "utf8");
+    const lastAttemptPath = join(currentHome.value, "update-last-attempt.json");
+    const priorLastAttemptBytes = await readFile(lastAttemptPath, "utf8");
+    const held = await acquireUpdateAttemptLock({
+      hostHomeDir: currentHome.value,
+      reason: "desktop:host-apply",
+      waitMs: 0,
+      pollIntervalMs: 25,
+    });
+    if (held.kind !== "acquired") throw new Error("the lock was not free");
+    const notices: string[] = [];
+    try {
+      await expect(
+        runUpdate({
+          versionRequest: "2.0.0",
+          onUpdateLockWait: (notice) => notices.push(notice),
+        }),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.CLI_LOCK_BUSY,
+        exitCode: 75,
+        message: expect.stringContaining(
+          "The Traycer app is installing a host update",
+        ),
+      });
+    } finally {
+      await held.handle.release();
+    }
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toContain("traycer host status");
+    expect(await readFile(attemptPath, "utf8")).toBe(priorAttemptBytes);
+    expect(await readFile(lastAttemptPath, "utf8")).toBe(priorLastAttemptBytes);
+    expect(mocks.downloadAndStageHostInSegment).not.toHaveBeenCalled();
+    expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+  });
 
   // ---- P1 window B: the dispatcher's observed position ---------------------
   //
@@ -1577,6 +2103,320 @@ describe("runHostUpdate - bound intents", () => {
 
     expect(outcome.legacy.version).toBe("2.0.0");
     expect((await requireRecord()).phase).toBe("complete");
+  });
+
+  it("resumes an exact origin-bound park when the origin and service remain eligible", async () => {
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+    const attemptId = await parkUpgrade("2.0.0");
+    const parked = await requireRecord();
+    const originStartIdentity = "linux:fixture-boot 21";
+    const originHost = {
+      ...pidMetadata("1.0.0"),
+      processStartIdentity: originStartIdentity,
+      processStartIdentityRead: "present" as const,
+    };
+    mocks.readHostPidMetadata.mockResolvedValue(originHost);
+    mocks.originRegistrationWait.mockClear();
+    mocks.findForegroundHostRun.mockClear();
+    mocks.ackWrites.length = 0;
+
+    const outcome = await runUpdate({
+      intent: "continue",
+      expectAttempt: attemptId,
+      expectGeneration: String(parked.generation),
+      expectSequence: String(parked.sequence),
+      ackNonce: "nonce-origin-exact",
+      originBindingArgs: {
+        pid: String(originHost.pid),
+        startIdentity: originStartIdentity,
+      },
+      versionRequest: "2.0.0",
+    });
+
+    expect(outcome.legacy.version).toBe("2.0.0");
+    expect(outcome.releasedReason).toBeNull();
+    expect(mocks.originRegistrationWait).toHaveBeenCalledTimes(1);
+    expect(mocks.findForegroundHostRun).toHaveBeenCalledTimes(1);
+    expect(mocks.ackWrites).toEqual(["claimed"]);
+    expect((await requireRecord()).phase).toBe("complete");
+  });
+
+  it("rechecks the published host after the service proof and refuses before claiming the park", async () => {
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+    const attemptId = await parkUpgrade("2.0.0");
+    const parked = await requireRecord();
+    const originStartIdentity = "linux:fixture-boot 21";
+    const originalHost = {
+      ...pidMetadata("1.0.0"),
+      processStartIdentity: originStartIdentity,
+      processStartIdentityRead: "present" as const,
+    };
+    const replacementHost = {
+      ...originalHost,
+      pid: originalHost.pid + 1,
+      processStartIdentity: "linux:fixture-boot 22",
+    };
+    mocks.readHostPidMetadata.mockResolvedValue(originalHost);
+
+    let releaseRegistration: () => void = () => undefined;
+    let signalRegistrationEntered: () => void = () => undefined;
+    const registrationGate = new Promise<void>((resolve) => {
+      releaseRegistration = resolve;
+    });
+    const registrationEntered = new Promise<void>((resolve) => {
+      signalRegistrationEntered = resolve;
+    });
+    mocks.originRegistrationWait.mockImplementation(async () => {
+      signalRegistrationEntered();
+      await registrationGate;
+    });
+
+    const beforeLastAttempt = await readHostUpdateLastAttempt(
+      currentHome.value,
+    );
+    mocks.writes.length = 0;
+    mocks.ackWrites.length = 0;
+    mocks.applyHostWithAttempt.mockClear();
+    mocks.stopHostForRestartWithAttempt.mockClear();
+    const run = runUpdate({
+      intent: "continue",
+      expectAttempt: attemptId,
+      expectGeneration: String(parked.generation),
+      expectSequence: String(parked.sequence),
+      ackNonce: "nonce-origin-race",
+      originBindingArgs: {
+        pid: String(originalHost.pid),
+        startIdentity: originStartIdentity,
+      },
+      versionRequest: "2.0.0",
+    }).then(
+      () => ({ kind: "resolved" as const }),
+      (error: unknown) => ({ kind: "rejected" as const, error }),
+    );
+
+    try {
+      await registrationEntered;
+      expect(isUpdateAttemptLockHeldInProcess(currentHome.value)).toBe(true);
+      mocks.readHostPidMetadata.mockResolvedValue(replacementHost);
+    } finally {
+      releaseRegistration();
+    }
+
+    const result = await run;
+    expect(result.kind).toBe("rejected");
+    if (result.kind !== "rejected") return;
+    expect(result.error).toMatchObject({
+      code: CLI_ERROR_CODES.HOST_NOT_RUNNING,
+      details: { reason: "refused-origin-changed" },
+    });
+    expect(await requireRecord()).toEqual(parked);
+    expect(mocks.writes).toEqual([]);
+    expect(mocks.ackWrites).toEqual(["refused-origin-changed"]);
+    expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+    expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
+    expect(await readHostUpdateLastAttempt(currentHome.value)).toEqual(
+      beforeLastAttempt,
+    );
+  });
+
+  it("rejects partial or inapplicable origin bindings before service checks or attempt writes", async () => {
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+    const attemptId = await parkUpgrade("2.0.0");
+    const parked = await requireRecord();
+    const beforeLastAttempt = await readHostUpdateLastAttempt(
+      currentHome.value,
+    );
+    const originStartIdentity = "linux:fixture-boot 21";
+    const exactPosition = {
+      expectAttempt: attemptId,
+      expectGeneration: String(parked.generation),
+      expectSequence: String(parked.sequence),
+    };
+    const fullOrigin = {
+      pid: "4242",
+      startIdentity: originStartIdentity,
+    };
+    mocks.originRegistrationWait.mockClear();
+    mocks.assertHostNotBusy.mockClear();
+    mocks.ackWrites.length = 0;
+
+    await expect(
+      runUpdate({
+        ...exactPosition,
+        intent: "continue",
+        ackNonce: "nonce-origin-partial",
+        originBindingArgs: { pid: "4242", startIdentity: null },
+        versionRequest: "2.0.0",
+      }),
+    ).rejects.toMatchObject({ code: CLI_ERROR_CODES.INVALID_ARGUMENT });
+    await expect(
+      runUpdate({
+        ackNonce: "nonce-origin-no-intent",
+        originBindingArgs: fullOrigin,
+        versionRequest: "2.0.0",
+      }),
+    ).rejects.toMatchObject({ code: CLI_ERROR_CODES.INVALID_ARGUMENT });
+    await expect(
+      runUpdate({
+        ...exactPosition,
+        intent: "continue",
+        ackNonce: "nonce-origin-forced",
+        originBindingArgs: fullOrigin,
+        force: true,
+        versionRequest: "2.0.0",
+      }),
+    ).rejects.toMatchObject({ code: CLI_ERROR_CODES.INVALID_ARGUMENT });
+
+    expect(await requireRecord()).toEqual(parked);
+    expect(mocks.writes).toEqual([]);
+    expect(mocks.ackWrites).toEqual([
+      "refused-e-invalid-argument",
+      "refused-e-invalid-argument",
+      "refused-e-invalid-argument",
+    ]);
+    expect(mocks.originRegistrationWait).not.toHaveBeenCalled();
+    expect(mocks.assertHostNotBusy).not.toHaveBeenCalled();
+    expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+    expect(await readHostUpdateLastAttempt(currentHome.value)).toEqual(
+      beforeLastAttempt,
+    );
+  });
+
+  it("refuses a surviving origin when its service registration is no longer startable", async () => {
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+    const attemptId = await parkUpgrade("2.0.0");
+    const parked = await requireRecord();
+    const originStartIdentity = "linux:fixture-boot 21";
+    const host = {
+      ...pidMetadata("1.0.0"),
+      processStartIdentity: originStartIdentity,
+      processStartIdentityRead: "present" as const,
+    };
+    mocks.readHostPidMetadata.mockResolvedValue(host);
+    mocks.findForegroundHostRun.mockResolvedValue(null);
+    mocks.linuxServiceStartable.mockResolvedValue(false);
+    mocks.macosServiceStartable.mockResolvedValue(false);
+    mocks.ownServiceDisabled.mockResolvedValue({ kind: "disabled" });
+    const beforeLastAttempt = await readHostUpdateLastAttempt(
+      currentHome.value,
+    );
+    mocks.writes.length = 0;
+    mocks.ackWrites.length = 0;
+
+    await expect(
+      runUpdate({
+        intent: "continue",
+        expectAttempt: attemptId,
+        expectGeneration: String(parked.generation),
+        expectSequence: String(parked.sequence),
+        ackNonce: "nonce-origin-unstartable",
+        originBindingArgs: {
+          pid: String(host.pid),
+          startIdentity: originStartIdentity,
+        },
+        versionRequest: "2.0.0",
+      }),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.SERVICE_REGISTRATION_DISABLED,
+      details: { reason: "refused-origin-service-unstartable" },
+    });
+
+    expect(await requireRecord()).toEqual(parked);
+    expect(mocks.writes).toEqual([]);
+    expect(mocks.ackWrites).toEqual(["refused-origin-service-unstartable"]);
+    expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+    expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
+    expect(await readHostUpdateLastAttempt(currentHome.value)).toEqual(
+      beforeLastAttempt,
+    );
+  });
+
+  it("refuses an exact origin-bound request when its exact attempt is active, leaving it and last-attempt untouched", async () => {
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+    const attemptId = await parkUpgrade("2.0.0");
+    const parked = await requireRecord();
+    const lock = await acquireUpdateAttemptLock({
+      hostHomeDir: currentHome.value,
+      reason: "test-active-origin-binding",
+      waitMs: 0,
+      pollIntervalMs: 25,
+    });
+    if (lock.kind !== "acquired") {
+      throw new Error(`expected the fixture lock, got ${lock.kind}`);
+    }
+    if (parked.claim === undefined) {
+      throw new Error("park fixture did not carry a claim");
+    }
+    let active: HostUpdateAttemptRecord | null = null;
+    try {
+      const resumed = await commitAttemptMutation({
+        handle: lock.handle,
+        intent: {
+          kind: "resume",
+          request: {
+            targetVersion: parked.targetVersion,
+            trigger: parked.trigger,
+            action: "resume-apply",
+            expected: {
+              attemptId: parked.attemptId,
+              generation: parked.generation,
+              sequence: parked.sequence,
+            },
+            newAttemptId: parked.attemptId,
+            initialPhase: "preparing",
+            initialContinuation: null,
+            claim: parked.claim,
+            nowIso: "2026-01-01T00:02:00.000Z",
+          },
+        },
+      });
+      if (resumed.kind !== "committed") {
+        throw new Error(`expected active fixture, got ${resumed.kind}`);
+      }
+      active = resumed.record;
+    } finally {
+      await lock.handle.release();
+    }
+    if (active === null) throw new Error("active fixture was not created");
+    const beforeLastAttempt = await readHostUpdateLastAttempt(
+      currentHome.value,
+    );
+    mocks.writes.length = 0;
+    mocks.ackWrites.length = 0;
+    mocks.originRegistrationWait.mockClear();
+
+    await expect(
+      runUpdate({
+        intent: "continue",
+        expectAttempt: attemptId,
+        expectGeneration: String(active.generation),
+        expectSequence: String(active.sequence),
+        ackNonce: "nonce-origin-active",
+        originBindingArgs: {
+          pid: "4242",
+          startIdentity: "linux:fixture-boot 21",
+        },
+        versionRequest: "2.0.0",
+      }),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+      details: { reason: "refused-attempt-moved" },
+    });
+
+    expect(await requireRecord()).toEqual(active);
+    expect(mocks.writes).toEqual([]);
+    expect(mocks.ackWrites).toEqual(["refused-attempt-moved"]);
+    expect(mocks.originRegistrationWait).not.toHaveBeenCalled();
+    expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+    expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
+    expect(await readHostUpdateLastAttempt(currentHome.value)).toEqual(
+      beforeLastAttempt,
+    );
   });
 
   it("P1: a bound continue whose observed GENERATION has moved is refused", async () => {
@@ -1938,6 +2778,37 @@ describe("runHostUpdate - bound intents", () => {
     expect((await requireRecord()).phase).toBe("complete");
   });
 
+  it("fails an activation when start is refused after an exact cooperative exit", async () => {
+    await seedInstalled("2.0.0");
+    world.runningVersion = "1.0.0";
+    mocks.assertHostNotBusy.mockRejectedValueOnce(busyError());
+    await expect(runUpdate({})).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_BUSY,
+    });
+    const parked = await requireRecord();
+
+    const failure = cliError({
+      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+      message: "The service manager could not start the host.",
+      details: null,
+      exitCode: 1,
+    });
+    mocks.relaunchHostAfterRestartWithAttempt.mockRejectedValueOnce(failure);
+
+    await expect(
+      runUpdate({
+        intent: "activate",
+        expectAttempt: parked.attemptId,
+        registryClient: unreachableRegistry(),
+      }),
+    ).rejects.toBe(failure);
+    expect(await requireRecord()).toMatchObject({
+      attemptId: parked.attemptId,
+      phase: "failed",
+      execution: "terminal",
+    });
+  });
+
   it("Q3: a bound activate on a park whose target is ALREADY RUNNING settles without restarting", async () => {
     // The reconciler dispatches exactly this when an out-of-band restart
     // brought the host up on the placed bytes. Its whole close depends on
@@ -1947,6 +2818,8 @@ describe("runHostUpdate - bound intents", () => {
     // survives untouched, and the level-triggered reconciler re-dispatches
     // every tick forever. Routed here rather than through the dispatch side
     // because this file is where the transition table is exercised.
+    const targetRuntime = "2.0.0-staging.7.local.3";
+    world.runtimeVersion = targetRuntime;
     await seedInstalled("2.0.0");
     world.runningVersion = "1.0.0";
     mocks.assertHostNotBusy.mockRejectedValueOnce(busyError());
@@ -1961,13 +2834,33 @@ describe("runHostUpdate - bound intents", () => {
     mocks.relaunchHostAfterRestartWithAttempt.mockClear();
 
     // The out-of-band restart: the host came back up on the placed bytes.
-    world.runningVersion = "2.0.0";
+    world.runningVersion = targetRuntime;
+    const originStartIdentity = "linux:fixture-boot 22";
+    const successor = {
+      ...pidMetadata(targetRuntime),
+      processStartIdentity: originStartIdentity,
+      processStartIdentityRead: "present" as const,
+    };
+    mocks.readHostPidMetadata.mockResolvedValue(successor);
 
-    await runUpdate({
-      intent: "activate",
-      expectAttempt: parked.attemptId,
-      registryClient: unreachableRegistry(),
-    });
+    await runHostUpdate(
+      {
+        ...runArgs({
+          intent: "activate",
+          expectAttempt: parked.attemptId,
+          expectGeneration: String(parked.generation),
+          expectSequence: String(parked.sequence),
+          originBindingArgs: {
+            pid: String(successor.pid),
+            startIdentity: originStartIdentity,
+          },
+          versionRequest: parked.targetVersion,
+          registryClient: unreachableRegistry(),
+        }),
+        requireCooperativeStop: true,
+      },
+      { TRAYCER_HOST_UPDATE_TRIGGER: "automatic" },
+    );
 
     // The dispatch is EVIDENCE, not a disruption: `activationArm`'s under-lock
     // reading is `activated`, so it returns before the gate, the stop and the
@@ -1977,6 +2870,7 @@ describe("runHostUpdate - bound intents", () => {
     expect(mocks.relaunchHostAfterRestartWithAttempt).not.toHaveBeenCalled();
 
     const record = await requireRecord();
+    expect(record.attemptId).toBe(parked.attemptId);
     expect(record.execution).toBe("terminal");
     // `superseded`, NOT `complete`: `canReachVerifying` admits an `activate`
     // continuation only from `restarting`/`verifying`, and this route wrote
@@ -2267,6 +3161,7 @@ describe("runHostUpdate - bound intents", () => {
     world.runningVersion = installedVersion;
     world.latest = "2.0.0";
     mocks.applyHostWithAttempt.mockRejectedValueOnce(busyError());
+    allowReleasedChannelOrigin();
     await expect(
       runUpdate({ env: { TRAYCER_HOST_UPDATE_TRIGGER: "automatic" } }),
     ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_BUSY });
@@ -2708,6 +3603,207 @@ describe("runHostUpdate - bound intents", () => {
     });
     expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
   });
+
+  it("channel origin refuses a delayed child after teardown fences the newly published park", async () => {
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+    const planning = Promise.withResolvers<void>();
+    const releasePlan = Promise.withResolvers<void>();
+    const registry = fakeRegistry();
+    const detached = runHostUpdate(
+      {
+        ...runArgs({
+          ackNonce: "nonce-channel-origin",
+          versionRequest: "2.0.0",
+          registryClient: {
+            ...registry,
+            fetchManifest: async () => {
+              planning.resolve();
+              await releasePlan.promise;
+              return registry.fetchManifest();
+            },
+          },
+        }),
+        originBindingArgs: {
+          pid: String(pidMetadata("1.0.0").pid),
+          startIdentity: "linux:fixture-boot 21",
+        },
+      },
+      { TRAYCER_HOST_UPDATE_TRIGGER: "automatic" },
+    );
+    const path = updateAttemptRecordPath(currentHome.value);
+    try {
+      await Promise.race([planning.promise, detached]);
+      expect(await readRecord()).toBeNull();
+      await parkUpgrade("2.0.0");
+      const parked = await requireRecord();
+      const fence = await withLifecycleTeardownContender(
+        {
+          hostHomeDir: currentHome.value,
+          reason: "test-channel-teardown",
+          waitMs: 0,
+          pollIntervalMs: 25,
+          readInstalledIdentity: async () => null,
+        },
+        async (capability) => {
+          world.runningVersion = null;
+          return advanceParkSequenceWithCapability(
+            capability,
+            attemptIdentityOf(parked),
+          );
+        },
+      );
+      expect(fence).toEqual({
+        kind: "ran",
+        result: {
+          kind: "advanced",
+          record: { ...parked, sequence: parked.sequence + 1 },
+        },
+      });
+      const fencedBytes = await readFile(path, "utf8");
+      const last = await readHostUpdateLastAttempt(currentHome.value);
+      releasePlan.resolve();
+
+      await expect(detached).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_NOT_RUNNING,
+        exitCode: 75,
+      });
+      await expectAck("nonce-channel-origin", {
+        kind: "no-attempt",
+        reason: "refused-origin-changed",
+      });
+      expect(await readFile(path, "utf8")).toBe(fencedBytes);
+      expect(await readHostUpdateLastAttempt(currentHome.value)).toEqual(last);
+      expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+      expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
+    } finally {
+      releasePlan.resolve();
+      await detached.catch(() => undefined);
+    }
+  });
+
+  it("channel origin allows a forced install to adopt a same-target park while the origin is eligible", async () => {
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+    await parkUpgrade("2.0.0");
+    const parked = await requireRecord();
+    const origin = {
+      pid: pidMetadata("1.0.0").pid,
+      startIdentity: "linux:fixture-boot 21",
+    };
+    const check = vi
+      .spyOn(updateOriginBinding, "checkUpdateOrigin")
+      .mockImplementationOnce(async () => {
+        const holder = await probeAttemptHolder({
+          hostHomeDir: currentHome.value,
+          nowMs: Date.now(),
+          cacheTtlMs: 0,
+        });
+        expect(holder).toMatchObject({
+          kind: "holder-live",
+          holder: { pid: process.pid },
+        });
+        return "eligible";
+      });
+    try {
+      await runHostUpdate(
+        {
+          ...runArgs({ force: true, versionRequest: "2.0.0" }),
+          originBindingArgs: {
+            pid: String(origin.pid),
+            startIdentity: origin.startIdentity,
+          },
+        },
+        { TRAYCER_HOST_UPDATE_TRIGGER: "automatic" },
+      );
+      expect(check).toHaveBeenCalledWith(ENVIRONMENT, origin);
+    } finally {
+      check.mockRestore();
+    }
+
+    expect(await requireRecord()).toMatchObject({
+      attemptId: parked.attemptId,
+      generation: parked.generation + 1,
+      phase: "complete",
+    });
+  });
+
+  it("channel origin leaves a newly encountered park to the next exact tick when the old caller sent no origin", async () => {
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+    await parkUpgrade("2.0.0");
+    allowReleasedChannelOrigin();
+    const path = updateAttemptRecordPath(currentHome.value);
+    const before = await readFile(path, "utf8");
+
+    const outcome = await runUpdate({
+      ackNonce: "nonce-legacy-channel",
+      versionRequest: "2.0.0",
+      env: { TRAYCER_HOST_UPDATE_TRIGGER: "support-floor" },
+    });
+
+    expect(outcome.releasedReason).toBe("park-requires-bound-resume");
+    await expectAck("nonce-legacy-channel", {
+      kind: "no-attempt",
+      reason: "park-requires-bound-resume",
+    });
+    expect(await readFile(path, "utf8")).toBe(before);
+    expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+    expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
+  });
+
+  it.each(["live", "stopped", "moved"] as const)(
+    "checks the released channel origin after planning when it is %s",
+    async (state) => {
+      await seedInstalled("1.0.0");
+      world.runningVersion = "1.0.0";
+      if (state === "live") allowReleasedChannelOrigin();
+      else publishReleasedChannelOrigin(RELEASED_ORIGIN_STAMP);
+      const registry = fakeRegistry();
+      const last = await readHostUpdateLastAttempt(currentHome.value);
+      const detached = runUpdate({
+        ackNonce: "nonce-released-channel",
+        versionRequest: "2.0.0",
+        env: { TRAYCER_HOST_UPDATE_TRIGGER: "automatic" },
+        registryClient: {
+          ...registry,
+          fetchManifest: async () => {
+            if (state === "stopped") world.runningVersion = null;
+            if (state === "moved")
+              publishReleasedChannelOrigin("linux:fixture-boot 22");
+            return registry.fetchManifest();
+          },
+        },
+      });
+
+      if (state === "live") {
+        await expect(detached).resolves.toMatchObject({
+          legacy: { version: "2.0.0" },
+        });
+        const record = await requireRecord();
+        expect(record.phase).toBe("complete");
+        expect(await readAck("nonce-released-channel")).toMatchObject({
+          kind: "claimed",
+          attemptId: record.attemptId,
+        });
+      } else {
+        await expect(detached).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.HOST_NOT_RUNNING,
+          exitCode: 75,
+        });
+        await expectAck("nonce-released-channel", {
+          kind: "no-attempt",
+          reason: "refused-origin-changed",
+        });
+        expect(await readRecord()).toBeNull();
+        expect(await readHostUpdateLastAttempt(currentHome.value)).toEqual(
+          last,
+        );
+        expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+        expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
+      }
+    },
+  );
 });
 
 describe("runHostUpdate - the writer's own contract", () => {
@@ -2904,6 +4000,7 @@ describe("runHostUpdate - the dispatch ACK and the trigger", () => {
     world.runningVersion = "1.0.0";
     mocks.applyHostWithAttempt.mockRejectedValue(busyError());
 
+    allowReleasedChannelOrigin();
     await expect(
       runUpdate({ env: { TRAYCER_HOST_UPDATE_TRIGGER: "automatic" } }),
     ).rejects.toThrow();
@@ -2930,6 +4027,10 @@ describe("runHostUpdate - the dispatch ACK and the trigger", () => {
 
     expect(outcome.releasedReason).toBeNull();
     expect(mocks.stopHostForRestartWithAttempt).toHaveBeenCalledTimes(1);
+    expect(mocks.stopHostForRestartWithAttempt.mock.calls[0]?.[4]).toEqual({
+      force: false,
+      shutdownMode: "require-cooperative",
+    });
   });
 
   // EXACTLY ONCE, per exit, asserted on the SEQUENCE and not on the file. The
@@ -3430,6 +4531,51 @@ describe("ported: buildHostUpdateCommand composite", () => {
     // names - read once, inside the same lock span the busy decision was
     // made in, never a later re-read that could disagree with it.
     expect(record.claim).toMatchObject({ stageFingerprint: world.stageId });
+  });
+
+  it("a typed busy deferral after the committed swap re-parks at waiting-to-activate with the installed target intact", async () => {
+    await seedInstalled("1.0.0");
+    await seedStaged("2.0.0");
+    world.runningVersion = "1.0.0";
+    let restartingAttemptId: string | null = null;
+    mocks.applyHostWithAttempt.mockImplementationOnce(
+      async (
+        _capability: unknown,
+        _contenderOptions: unknown,
+        _origin: unknown,
+        options: ApplyMockOptions,
+      ) => {
+        options.onWillDisruptHost?.();
+        await options.hooks.beforeSwapCommit();
+        await seedInstalled("2.0.0");
+        await seedStaged(null);
+        await options.hooks.afterSwap();
+        const restarting = await requireRecord();
+        if (restarting === null) {
+          throw new Error("restarting attempt was not written");
+        }
+        restartingAttemptId = restarting.attemptId;
+        throw busyError();
+      },
+    );
+
+    await expect(runUpdate({ versionRequest: "2.0.0" })).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_BUSY,
+    });
+
+    const record = await requireRecord();
+    expect(record.phase).toBe("waiting-to-activate");
+    expect(record.execution).toBe("parked");
+    expect(record.continuation).toBe("activate");
+    expect(record.targetVersion).toBe("2.0.0");
+    expect(record.attemptId).toBe(restartingAttemptId);
+    expect(phaseTrace().slice(-3)).toEqual([
+      "applying",
+      "restarting",
+      "waiting-to-activate",
+    ]);
+    expect(world.installedVersion).toBe("2.0.0");
+    expect(world.stagedVersion).toBeNull();
   });
 
   it("propagates E_HOST_NOT_INSTALLED thrown by downloadAndStageHost's own precondition", async () => {
@@ -4947,7 +6093,7 @@ describe("ported: activation debt (installed-up-to-date short-circuit)", () => {
     );
   });
 
-  it("the running host VANISHES under the lock (pid gone, not replaced): relaunched through the stop → relaunch pair, busy gate not asked, health probed, reported as the update", async () => {
+  it("the running host VANISHES under the lock: strict stop receives the exact host and the relaunch stays non-recycling", async () => {
     await seedInstalled("2.0.0");
     world.runningVersion = "1.0.0";
     mocks.readHostPidMetadata
@@ -4960,7 +6106,18 @@ describe("ported: activation debt (installed-up-to-date short-circuit)", () => {
     // that is GONE has no live work to protect.
     expect(mocks.assertHostNotBusy).not.toHaveBeenCalled();
     expect(mocks.stopHostForRestartWithAttempt).toHaveBeenCalledTimes(1);
+    expect(
+      mocks.stopHostForRestartWithAttempt.mock.calls[0]?.[4],
+    ).toMatchObject({
+      force: false,
+      shutdownMode: "require-cooperative",
+    });
     expect(mocks.relaunchHostAfterRestartWithAttempt).toHaveBeenCalledTimes(1);
+    expect(
+      mocks.relaunchHostAfterRestartWithAttempt.mock.calls[0]?.[5],
+    ).toEqual({
+      forcedRecycle: false,
+    });
     // Nothing was running to name, so the plan's last-seen running version is
     // the best fact about "before".
     expect(outcome.legacy.previousVersion).toBe("1.0.0");
@@ -7971,11 +9128,12 @@ describe("fixup: cold review B", () => {
     expect(result.exitCode).toBe(0);
   });
 
-  it("D2: the host DIES in the gap - main's other arm, unchanged: no gate, one stop, complete", async () => {
+  it("D2: the host DIES in the gap: the strict stop facade still receives the restart request", async () => {
     // The sibling cell, pinned so main's predicate cannot be over-applied:
-    // `no-live-host` IS this command's to act on. The gate is skipped because
-    // a host that is gone has no live work to protect, and the stop reports a
-    // forced recycle that the relaunch repairs.
+    // `no-live-host` IS this command's to act on. The gate and stop are both
+    // skipped because a host that is gone has no live work to protect. The
+    // exact no-host proof remains the adapter's responsibility, so the
+    // activation arm still routes through its strict stop facade.
     await seedInstalled("2.0.0");
     world.runningVersion = "1.0.0";
     mocks.beforeAttemptMutation.mockImplementation((reason: string) => {
@@ -7986,7 +9144,18 @@ describe("fixup: cold review B", () => {
 
     expect(mocks.assertHostNotBusy).not.toHaveBeenCalled();
     expect(mocks.stopHostForRestartWithAttempt).toHaveBeenCalledTimes(1);
+    expect(
+      mocks.stopHostForRestartWithAttempt.mock.calls[0]?.[4],
+    ).toMatchObject({
+      force: false,
+      shutdownMode: "require-cooperative",
+    });
     expect(mocks.relaunchHostAfterRestartWithAttempt).toHaveBeenCalledTimes(1);
+    expect(
+      mocks.relaunchHostAfterRestartWithAttempt.mock.calls[0]?.[5],
+    ).toEqual({
+      forcedRecycle: false,
+    });
     expect(outcome.foreignRuntimeVersion).toBeNull();
     expect((await requireRecord()).phase).toBe("complete");
   });
@@ -9396,6 +10565,7 @@ describe("runHostUpdate - every exit records the attempt", () => {
   it("an update that finished names its attempt, target and initiator", async () => {
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";
+    allowReleasedChannelOrigin();
     await runUpdate({ env: { TRAYCER_HOST_UPDATE_TRIGGER: "automatic" } });
     expect(await last()).toEqual({
       command: "host update",
