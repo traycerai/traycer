@@ -56,6 +56,9 @@ interface ComposerHarnessMemoryStore {
   // hostId -> that host's memory. Writes ALWAYS land here (never in
   // `legacy`), keyed by the composer's target host.
   byHost: Record<string, ComposerHarnessMemoryHostBucket>;
+  // Only explicit picks advance this cross-host default. Per-host settings
+  // records alone do not say when, or whether, someone picked their account.
+  lastExplicitProfileByHarness: Partial<Record<GuiHarnessId, string | null>>;
   // Frozen pre-host-scoping data (v2 and earlier), kept as a read-only
   // per-key fallback so the common single-host install keeps its remembered
   // selections across the migration. A migration cannot know which host the
@@ -70,6 +73,10 @@ interface ComposerHarnessMemoryStore {
   // WRITE — selection commits call this immediately, before model resolution.
   recordProfileSelection: (
     hostId: string | null,
+    harnessId: GuiHarnessId,
+    profileId: string | null,
+  ) => void;
+  recordExplicitProfilePick: (
     harnessId: GuiHarnessId,
     profileId: string | null,
   ) => void;
@@ -126,6 +133,17 @@ function harnessModelKey(harnessId: string, modelSlug: string): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function readProfileMemory(persisted: unknown): Record<string, string | null> {
+  if (!isRecord(persisted)) return {};
+  return Object.fromEntries(
+    Object.entries(persisted).flatMap(([harnessId, profileId]) =>
+      typeof profileId === "string" || profileId === null
+        ? [[harnessId, profileId]]
+        : [],
+    ),
+  );
 }
 
 function isUnknownArray(value: unknown): value is ReadonlyArray<unknown> {
@@ -253,16 +271,9 @@ export function migrateComposerHarnessMemoryPersistedState(
       effortByHarnessModel: {},
     };
   }
-  const lastProfileByHarness = isRecord(persisted.lastProfileByHarness)
-    ? Object.entries(persisted.lastProfileByHarness).reduce<
-        Record<string, string | null>
-      >((profiles, [harnessId, profileId]) => {
-        if (typeof profileId === "string" || profileId === null) {
-          profiles[harnessId] = profileId;
-        }
-        return profiles;
-      }, {})
-    : {};
+  const lastProfileByHarness = readProfileMemory(
+    persisted.lastProfileByHarness,
+  );
   const legacyEffortEntries = isRecord(persisted.effortByHarnessModel)
     ? Object.entries(persisted.effortByHarnessModel).flatMap(([key, value]) => {
         const parsedKey = parseLegacyHarnessModelKey(key);
@@ -375,6 +386,7 @@ export const useComposerHarnessMemoryStore =
     persist(
       (set, get) => ({
         byHost: {},
+        lastExplicitProfileByHarness: {},
         legacy: EMPTY_HOST_BUCKET,
         record: (hostId, settings) => {
           if (hostId === null) return;
@@ -446,6 +458,16 @@ export const useComposerHarnessMemoryStore =
                   [harnessId]: profileId,
                 },
               },
+            },
+          });
+        },
+        recordExplicitProfilePick: (harnessId, profileId) => {
+          const remembered = get().lastExplicitProfileByHarness;
+          if (remembered[harnessId] === profileId) return;
+          set({
+            lastExplicitProfileByHarness: {
+              ...remembered,
+              [harnessId]: profileId,
             },
           });
         },
@@ -531,6 +553,7 @@ export const useComposerHarnessMemoryStore =
         resetForTests: () => {
           set({
             byHost: {},
+            lastExplicitProfileByHarness: {},
             legacy: EMPTY_HOST_BUCKET,
           });
         },
@@ -542,9 +565,24 @@ export const useComposerHarnessMemoryStore =
         partialize: (state) => ({
           byHost: state.byHost,
           legacy: state.legacy,
+          lastExplicitProfileByHarness: state.lastExplicitProfileByHarness,
         }),
-        migrate: (persisted) =>
-          migrateComposerHarnessMemoryPersistedStateV3(persisted),
+        // An older user bucket lacks the new field. Rehydrating it must
+        // clear a previous signed-in user's explicit picks.
+        merge: (persisted, current) => {
+          const stored = isRecord(persisted) ? persisted : {};
+          return {
+            ...current,
+            ...stored,
+            lastExplicitProfileByHarness: readProfileMemory(
+              stored.lastExplicitProfileByHarness,
+            ),
+          };
+        },
+        migrate: (persisted) => ({
+          ...migrateComposerHarnessMemoryPersistedStateV3(persisted),
+          lastExplicitProfileByHarness: {},
+        }),
       },
     ),
   );
