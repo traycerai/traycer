@@ -1,5 +1,7 @@
 import { ChevronRight } from "lucide-react";
-import { useCallback, type ReactNode } from "react";
+import { useCallback, useContext, type ReactNode } from "react";
+import { ChatStickyOffsetContext } from "@/components/chat/chat-sticky-offset-context";
+import { useMeasuredElementHeight } from "@/hooks/ui/use-measured-element-height";
 import {
   Collapsible,
   CollapsibleContent,
@@ -190,6 +192,10 @@ function ExpandableSegmentRow({ className, ...props }: SegmentRowProps) {
     bodyFindUnitId,
   } = props;
   const { footer } = props;
+  const pinned = stickyHeader && open;
+  const stickyOffset = useContext(ChatStickyOffsetContext);
+  const { setElement: setHeaderElement, height: headerHeight } =
+    useMeasuredElementHeight();
   return (
     <Collapsible
       open={open}
@@ -204,13 +210,15 @@ function ExpandableSegmentRow({ className, ...props }: SegmentRowProps) {
           containing block is the row, whose `CollapsibleContent` is what
           scrolls past. */}
       <div
+        ref={pinned ? setHeaderElement : undefined}
+        data-legend-list-anchor-skip={pinned ? "" : undefined}
+        style={pinned ? { top: stickyOffset } : undefined}
         className={cn(
           "flex w-full items-center",
           // Opaque background: the pinned header floats over scrolled content,
           // and a translucent one lets that content bleed through.
-          stickyHeader &&
-            open &&
-            "sticky top-0 z-20 border-b border-border/40 bg-background shadow-sm",
+          pinned &&
+            "sticky z-20 border-b border-border/40 bg-background shadow-sm",
         )}
       >
         <CollapsibleTrigger
@@ -236,13 +244,17 @@ function ExpandableSegmentRow({ className, ...props }: SegmentRowProps) {
         </CollapsibleTrigger>
         {props.headerAction}
       </div>
-      <CollapsibleContent>
-        <div
-          data-chat-find-unit={bodyFindUnitId ?? undefined}
-          className="mt-1 mb-1.5 ml-4"
+      <CollapsibleContent className={stickyHeader ? "isolate" : undefined}>
+        <ChatStickyOffsetContext
+          value={stickyOffset + (pinned ? headerHeight : 0)}
         >
-          {body}
-        </div>
+          <div
+            data-chat-find-unit={bodyFindUnitId ?? undefined}
+            className="mt-1 mb-1.5 ml-4"
+          >
+            {body}
+          </div>
+        </ChatStickyOffsetContext>
       </CollapsibleContent>
       {footer !== null ? (
         <div data-testid="segment-row-footer" className="ml-5 pb-1">

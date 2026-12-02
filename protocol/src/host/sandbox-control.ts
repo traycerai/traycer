@@ -1019,7 +1019,7 @@ export interface SandboxCreateRequest {
    * on a patch, and `null` takes the configuration's default.
    */
   readonly destroyAfterRestingMinutes: number | null;
-  /** The task an agent creates the sandbox for; `null` from the GUI. */
+  /** The task the sandbox is created for; `null` when it is for none. */
   readonly createdByTaskId: string | null;
   /**
    * The client's idempotency key for one send: a repeat create with the same
