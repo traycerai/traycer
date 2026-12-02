@@ -936,11 +936,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     mayStore: () => false,
   };
 
-  function tokenAt(
-    label: string,
-    iat: number,
-    expiresAtMs: number,
-  ): HostToken {
+  function tokenAt(label: string, iat: number, expiresAtMs: number): HostToken {
     return {
       token: `${label}.${Buffer.from(
         JSON.stringify({ exp: 2_000_000_000, iat }),
@@ -1937,12 +1933,10 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
         },
       };
       const relay = new E17RelayHost(null);
-      const pending = await startPendingRelayMint(
-        hostId,
-        persistence,
-        relay,
-        { kind: "provided", source: tokens },
-      );
+      const pending = await startPendingRelayMint(hostId, persistence, relay, {
+        kind: "provided",
+        source: tokens,
+      });
 
       try {
         (await pending.request(0)).answer(

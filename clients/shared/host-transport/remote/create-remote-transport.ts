@@ -333,7 +333,9 @@ export function createRemoteHostTransport<
         if (own === null || own.era !== era) return held?.token ?? null;
         if (held !== null && hostTokenIssuedLater(held, own.token))
           return held.token;
-        return isUsableHostToken(own.token, Date.now()) ? own.token.token : null;
+        return isUsableHostToken(own.token, Date.now())
+          ? own.token.token
+          : null;
       };
       const onState: HostTokenStateSink = (stateHostId, kind) => {
         if (!sessionClosed) options.onState(stateHostId, kind);
