@@ -6196,24 +6196,54 @@ describe("<HarnessModelPicker />", () => {
       expect(chipText(EXCLUDING.label)).not.toContain("Ultracode");
     });
 
-    it("an excluded Claude default names itself as plain Default in the hint", async () => {
+    it("keeps an existing Claude default until a named model is chosen", async () => {
       const claudeDefault = model({
         harnessId: "claude",
         slug: "default",
         label: "Default (Sonnet 4.6)",
         metadata: { ultracodeOffered: false },
       });
-      installClaudeCatalog([claudeDefault]);
-      renderPickerWith(
+      const models = [claudeDefault, OFFERING];
+      installClaudeCatalog(models);
+      recordMemory({
+        harnessId: "claude",
+        model: OFFERING.slug,
+        reasoningEffort: null,
+        serviceTier: null,
+      });
+      const harness = renderPickerWith(
         {
           selection: claudeSelection(claudeDefault.slug),
-          storeModels: [claudeDefault],
+          storeModels: models,
         },
         { withUltracode: true, ultracode: true, carried: true },
       );
-      await openPickerByTriggerName(/^Default/);
+      const search = await openPickerByTriggerName(/^Claude’s choice/);
 
-      expect(screen.getByText("Not offered for Default")).toBeDefined();
+      expect(chipText("Claude’s choice")).toContain("Claude’s choice");
+      expect(screen.getByText("Not offered for Claude’s choice")).toBeDefined();
+      expect(screen.queryByRole("option", { name: /Default/ })).toBeNull();
+      expect(
+        screen.getByRole("option", { name: OFFERING.label, selected: false }),
+      ).toBeDefined();
+
+      fireEvent.click(screen.getByRole("tab", { name: "Claude" }));
+      fireEvent.change(search, { target: { value: "Sonnet" } });
+      expect(
+        screen
+          .getByRole("option", { name: "No Claude models match" })
+          .getAttribute("aria-disabled"),
+      ).toBe("true");
+      expect(harness.store.getState().values.selection).toEqual(
+        claudeSelection(claudeDefault.slug),
+      );
+
+      fireEvent.change(search, { target: { value: "" } });
+      fireEvent.click(screen.getByRole("option", { name: OFFERING.label }));
+      expect(harness.store.getState().values.selection).toEqual(
+        claudeSelection(OFFERING.slug),
+      );
+      expect(chipText(OFFERING.label)).toContain(OFFERING.label);
     });
 
     it("a model with unknown metadata is disabled with the normal hint and keeps the request", async () => {
