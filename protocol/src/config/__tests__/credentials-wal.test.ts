@@ -270,7 +270,8 @@ describe("credentials WAL", () => {
     // sign-out is lost, so nothing is recorded as dropped.
     await signOut("user-1");
     expect(state.accountRetirements).toHaveLength(64);
-    expect(state.retirementsEvictedThrough).toBeUndefined();
+    // A full list says it has dropped nothing.
+    expect(state.retirementsEvictedThrough).toBe(0);
 
     await signOut("user-64");
     expect(state.accountRetirements).toHaveLength(64);
@@ -293,6 +294,57 @@ describe("credentials WAL", () => {
       }),
     ).state;
     expect(signedIn.retirementsEvictedThrough).toBe(first?.epoch);
+  });
+
+  it("bounds what an older writer may have dropped from its full receipt list", async () => {
+    const receipts = Array.from({ length: 64 }, (_, index) => ({
+      accountHash: index.toString(16).padStart(16, "0"),
+      id: `00000000-0000-4000-8000-${index.toString(16).padStart(12, "0")}`,
+      epoch: 2 * index + 10,
+    }));
+    // What a writer that predates the watermark leaves: the list, capped.
+    writeFileSync(
+      paths.metaPath,
+      JSON.stringify({
+        epoch: 200,
+        lastMutation: "signIn",
+        mtimeFloorMs: 0,
+        pending: null,
+        accountRetirements: receipts,
+      }),
+    );
+    const read = await readSidecar(paths.metaPath);
+    expect(read).toMatchObject({
+      kind: "present",
+      state: { retirementsEvictedThrough: 9 },
+    });
+    if (read.kind !== "present") throw new Error("sidecar did not read");
+
+    // The next writer keeps that bound.
+    const signedIn = committed(
+      await commitMutation({
+        paths,
+        op: "signIn",
+        target: { kind: "write", credentials: CREDS },
+        currentState: read.state,
+      }),
+    ).state;
+    expect(signedIn.retirementsEvictedThrough).toBe(9);
+
+    // A list that is not full has dropped nothing.
+    writeFileSync(
+      paths.metaPath,
+      JSON.stringify({
+        epoch: 200,
+        lastMutation: "signIn",
+        mtimeFloorMs: 0,
+        pending: null,
+        accountRetirements: receipts.slice(1),
+      }),
+    );
+    const partial = await readSidecar(paths.metaPath);
+    if (partial.kind !== "present") throw new Error("sidecar did not read");
+    expect(partial.state.retirementsEvictedThrough).toBeUndefined();
   });
 
   describe("digestCredentials", () => {

@@ -72,7 +72,9 @@ export interface SidecarState {
   readonly accountRetirements?: readonly CredentialAccountRetirement[];
   /**
    * The newest epoch among receipts the cap has dropped. A reader that judged
-   * receipts only through an older epoch may have missed a sign-out.
+   * receipts only through an older epoch may have missed a sign-out. Written
+   * whenever the kept list is full, so a full list without it was last
+   * written by an older writer, which keeps the list but not this.
    */
   readonly retirementsEvictedThrough?: number;
 }
@@ -442,7 +444,24 @@ function evictionWatermark(
     previous ?? 0,
     ...dropped.map((receipt) => receipt.epoch),
   );
-  return through === 0 ? {} : { retirementsEvictedThrough: through };
+  return through === 0 && receipts.length < MAX_ACCOUNT_RETIREMENTS
+    ? {}
+    : { retirementsEvictedThrough: through };
+}
+
+/**
+ * An older writer keeps the receipts, oldest first and capped, but not the
+ * watermark. The list never shrinks, so a full one may have dropped any
+ * receipt older than its oldest: the newest epoch that can have been dropped
+ * is the one before it.
+ */
+function watermarkFromList(
+  receipts: readonly CredentialAccountRetirement[],
+): number | undefined {
+  const oldestKept = receipts.at(-MAX_ACCOUNT_RETIREMENTS);
+  return receipts.length < MAX_ACCOUNT_RETIREMENTS || oldestKept === undefined
+    ? undefined
+    : oldestKept.epoch - 1;
 }
 
 /** Receipt in a committed removal or in an intent recovery will finish. */
@@ -508,7 +527,7 @@ function parseSidecar(raw: string): SidecarState | null {
     isEpoch(obj.retirementsEvictedThrough) &&
     obj.retirementsEvictedThrough <= obj.epoch
       ? obj.retirementsEvictedThrough
-      : undefined;
+      : watermarkFromList(parsedReceipts);
   return {
     epoch: obj.epoch,
     lastMutation: obj.lastMutation,

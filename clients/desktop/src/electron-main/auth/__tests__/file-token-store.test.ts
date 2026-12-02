@@ -594,6 +594,45 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       expect(await savedPick(restarted, IDENTITY.id)).toBeNull();
     }, 60_000);
 
+    it("serves none of an account's records when an older writer last rewrote the WAL", async () => {
+      const store = makeStore();
+      await store.signIn(
+        { token: "a-token", refreshToken: "a-refresh" },
+        IDENTITY,
+      );
+      const before = openState(store);
+      await savePick(before, IDENTITY.id);
+      await before.observeAccountRetirements(
+        await store.readAccountRetirements(),
+      );
+      await before.flush();
+      await store.deleteIfAccount(IDENTITY.id);
+      await signOthersInAndOut(store, () => Promise.resolve());
+      await store.signIn(
+        { token: "a-token-again", refreshToken: "a-refresh" },
+        IDENTITY,
+      );
+      // A writer that predates the watermark keeps the receipts, not it.
+      const metaPath = `${credentialsPath()}.meta.json`;
+      const sidecar: unknown = JSON.parse(readFileSync(metaPath, "utf8"));
+      if (sidecar === null || typeof sidecar !== "object")
+        throw new Error("no credentials WAL");
+      const olderWrite = Object.fromEntries(
+        Object.entries(sidecar).filter(
+          ([field]) => field !== "retirementsEvictedThrough",
+        ),
+      );
+      writeFileSync(metaPath, JSON.stringify(olderWrite));
+
+      const restarted = openState(store);
+      await restarted.load();
+      await restarted.observeAccountRetirements(
+        await store.readAccountRetirements(),
+      );
+      await restarted.flush();
+      expect(await savedPick(restarted, IDENTITY.id)).toBeNull();
+    }, 60_000);
+
     it("keeps an account's records when every dropped receipt was judged", async () => {
       const store = makeStore();
       await store.signIn(
