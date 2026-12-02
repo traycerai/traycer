@@ -361,10 +361,9 @@ export class BrowserDebugSession {
    * For a command the desktop answers without sending it, about the frame
    * `target` names: `answer` runs only once that frame resolves to a current
    * route, and gets {@link FrameReads}, which each check the route again
-   * before and after they read. A frame
-   * that is gone, stale or under another parent at any of those points, or a
-   * read that fails, fails the command as {@link dispatch} would, whatever
-   * `answer` then returns.
+   * before and after they read. A frame that is gone, stale or under another
+   * parent at any of those points, or a read that fails, fails the command as
+   * {@link dispatch} would, whatever `answer` then returns.
    */
   async answerForFrame(
     target: Extract<BrowserCdpTarget, { kind: "frame" }>,

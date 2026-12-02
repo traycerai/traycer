@@ -120,6 +120,22 @@ import { BrowserViewViewport } from "./manager/browser-view-viewport";
 const DEVTOOLS_TITLE = "Traycer Browser DevTools";
 /** What `Page.captureScreenshot` encodes a JPEG at when no quality is given. */
 const CDP_DEFAULT_JPEG_QUALITY = 80;
+
+/**
+ * How long one read of a frame's place, or one wait for its documents to
+ * draw, may take. Each waits a frame or two; a document that has not drawn by
+ * then has stopped drawing.
+ */
+export const FRAME_READ_DEADLINE_MS = 2_000;
+
+/** `read`, or a rejection with `late` once {@link FRAME_READ_DEADLINE_MS} passes. */
+function withinFrameDeadline<T>(read: Promise<T>, late: Error): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(late), FRAME_READ_DEADLINE_MS);
+  });
+  return Promise.race([read, expired]).finally(() => clearTimeout(timer));
+}
 const GUEST_INPUT_EXPIRED_MESSAGE =
   "The input was not sent: the tab did not draw in time.";
 
@@ -1094,24 +1110,30 @@ export class BrowserViewManager {
         frame === null
           ? null
           : {
+              // A read that waits on a document no longer drawn (a
+              // cross-origin frame out of the viewport runs no animation
+              // frames) answers with the refusal instead.
               beforeCopy: async () => {
-                measured.region = await frame.measure();
+                measured.region = await withinFrameDeadline(
+                  frame.measure(),
+                  notVisible,
+                );
                 if (measured.region === null) throw notVisible;
-                await frame.settle();
+                await withinFrameDeadline(frame.settle(), notVisible);
               },
               afterCopy: async () => {
                 const before = measured.region;
-                await frame.settle();
-                const after = await frame.measure();
+                await withinFrameDeadline(frame.settle(), moved);
+                const after = await withinFrameDeadline(frame.measure(), moved);
                 if (before === null || !sameRegion(before, after)) throw moved;
               },
             },
       );
     } catch (error) {
-      if (error === notVisible || error === moved) {
-        const refusal = error === moved ? moved : notVisible;
-        return screenshotFailure(command, refusal.message);
+      if (error === notVisible) {
+        return screenshotFailure(command, notVisible.message);
       }
+      if (error === moved) return screenshotFailure(command, moved.message);
       return screenshotFailure(
         command,
         `The tab could not be captured: ${error instanceof Error ? error.message : "unknown error"}`,

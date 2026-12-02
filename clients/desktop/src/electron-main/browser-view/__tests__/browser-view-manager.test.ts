@@ -19,7 +19,10 @@ import {
   BrowserViewDownloads,
   type BrowserDownloadItem,
 } from "../browser-download";
-import { BrowserViewManager } from "../browser-view-manager";
+import {
+  BrowserViewManager,
+  FRAME_READ_DEADLINE_MS,
+} from "../browser-view-manager";
 import type { CssRect } from "../debug/browser-frame-geometry";
 import type { BrowserViewNativeDialogEvent } from "../manager/browser-view-native-capture";
 import { BrowserSessionsRegistry } from "../../browser-sessions/browser-sessions-owner";
@@ -518,7 +521,8 @@ class FakeWebContents extends EventEmitter implements BrowserViewWebContents {
   devToolsWebContentsId: number | null = null;
   openDevToolsCalls: unknown[] = [];
   windowOpenHandler:
-    Parameters<BrowserViewWebContents["setWindowOpenHandler"]>[0] | null = null;
+    | Parameters<BrowserViewWebContents["setWindowOpenHandler"]>[0]
+    | null = null;
   private url = "about:blank";
 
   constructor(
@@ -784,8 +788,8 @@ class FakeWindow implements BrowserViewWindow {
 
 class FakePopupWebContents extends EventEmitter {
   windowOpenHandler:
-    Parameters<BrowserViewPopupWebContents["setWindowOpenHandler"]>[0] | null =
-    null;
+    | Parameters<BrowserViewPopupWebContents["setWindowOpenHandler"]>[0]
+    | null = null;
 
   constructor(readonly id: number) {
     super();
@@ -7942,29 +7946,44 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
      */
     ownerStyles: Record<string, Record<string, string>>;
     ownerAncestors: Record<string, FakeAncestor[]>;
-    /** The body's computed style beyond the defaults, in an owner's document. */
-    bodyStyles: Record<string, Record<string, string>>;
+    /** The body of an owner's document, when it has a box of its own. */
+    bodies: Record<string, FakeAncestor>;
+    /** The root element's computed style beyond the defaults. */
+    rootStyles: Record<string, Record<string, string>>;
     /** Owners `checkVisibility` reads as not shown. */
     hiddenOwners: string[];
     /**
-     * The viewport of the document an owner is in, as its script reads it:
-     * `[innerWidth, innerHeight, visualViewport.width, .height, right to
-     * left]`. Without one it has no classic scrollbars.
+     * Where Chromium's `IntersectionObserver` says an owner's border box
+     * shows in its document, null for nowhere; whole without one. The fake's
+     * client px are its reported px.
      */
-    documentViewports: Record<
-      string,
-      readonly [number, number, number, number, boolean]
-    >;
+    shownByChromium: Record<string, CssRect | null>;
+    /** An owner's document's scrollport; unbounded without one. */
+    documentBounds: Record<string, CssRect>;
     /** The tab's copy's width in device px; its CSS width is 160. */
     viewportDeviceWidth: number;
     /** Run once, at the first command sent after the copy. */
     afterCopy: (() => void) | null;
+    /**
+     * Each measure, fence (by session) and the copy, in the order the
+     * debugger sees them.
+     */
+    steps: string[];
+    /** A fence the page's script throws in. */
+    fenceThrows: boolean;
+    /** Fences sent after the copy never settle: the document stopped drawing. */
+    fencesStallAfterCopy: boolean;
   }
 
   /** An element above a frame owner in its document's flat tree. */
   interface FakeAncestor {
+    localName: string;
     /** Its computed style beyond the defaults. */
     style: Record<string, string>;
+    /** A details element's `::details-content` style beyond the defaults. */
+    detailsContent: Record<string, string>;
+    /** It is a modal dialog, an open popover or full screen. */
+    topLayer: boolean;
     /** Its content box less any scrollbar, in its document's reported px. */
     content: CssRect;
     /** Its padding on each side, in its own px. */
@@ -7980,7 +7999,10 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
   }
 
   const ANCESTOR: FakeAncestor = {
+    localName: "div",
     style: {},
+    detailsContent: {},
+    topLayer: false,
     content: { x: 0, y: 0, width: 160, height: 90 },
     padding: 0,
     scrollbar: 0,
@@ -8023,6 +8045,8 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     paddingRight: "0px",
     paddingBottom: "0px",
     paddingLeft: "0px",
+    backfaceVisibility: "visible",
+    scrollbarGutter: "auto",
   };
 
   interface FakeNode {
@@ -8045,6 +8069,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     ancestor: FakeAncestor | null,
     shown: boolean,
   ): FakeNode {
+    const topLayer = ancestor?.topLayer ?? false;
     return {
       nodeType: 1,
       namespaceURI: "http://www.w3.org/1999/xhtml",
@@ -8056,7 +8081,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       ancestor,
       closedSlotted: false,
       checkVisibility: () => shown,
-      matches: () => false,
+      matches: () => topLayer,
     };
   }
 
@@ -8107,20 +8132,12 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     functionDeclaration: string,
     objects: Map<string, unknown>,
   ): unknown {
-    const viewport = frames.documentViewports[key] ?? [
-      1000,
-      1000,
-      1000,
-      1000,
-      false,
-    ];
-    const html = fakeNode(
-      "html",
-      viewport[4] ? { direction: "rtl" } : {},
-      null,
-      true,
-    );
-    const body = fakeNode("body", frames.bodyStyles[key] ?? {}, null, true);
+    const html = fakeNode("html", frames.rootStyles[key] ?? {}, null, true);
+    const bodyBox = frames.bodies[key];
+    const body =
+      bodyBox === undefined
+        ? fakeNode("body", {}, null, true)
+        : fakeNode("body", ancestorStyle(bodyBox), bodyBox, true);
     body.parentNode = html;
     const owner = fakeNode(
       "iframe",
@@ -8130,7 +8147,12 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     );
     let below = owner;
     for (const ancestor of frames.ownerAncestors[key] ?? []) {
-      const node = fakeNode("div", ancestorStyle(ancestor), ancestor, true);
+      const node = fakeNode(
+        ancestor.localName,
+        ancestorStyle(ancestor),
+        ancestor,
+        true,
+      );
       below.parentNode = ancestor.hostsShadowOfChild
         ? { nodeType: 11, host: node }
         : node;
@@ -8141,16 +8163,15 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     const read: unknown = new Function(
       "getComputedStyle",
       "document",
-      "innerWidth",
-      "innerHeight",
-      "visualViewport",
       `return ${functionDeclaration};`,
     )(
-      (node: FakeNode) => ({ ...DEFAULT_STYLE, ...node.style }),
+      (node: FakeNode, pseudo: string | undefined) => ({
+        ...DEFAULT_STYLE,
+        ...(pseudo === "::details-content"
+          ? node.ancestor?.detailsContent
+          : node.style),
+      }),
       { documentElement: html, body },
-      viewport[0],
-      viewport[1],
-      { width: viewport[2], height: viewport[3] },
     );
     if (typeof read !== "function") throw new Error("Not a function.");
     const answer: unknown = Reflect.apply(read, owner, []);
@@ -8163,6 +8184,15 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
 
   function isFakeNode(value: unknown): value is FakeNode {
     return typeof value === "object" && value !== null && "ancestor" in value;
+  }
+
+  /** The rectangle a quad's points span. */
+  function bounds(quad: readonly number[]): CssRect {
+    const xs = quad.filter((_, index) => index % 2 === 0);
+    const ys = quad.filter((_, index) => index % 2 === 1);
+    const x = Math.min(...xs);
+    const y = Math.min(...ys);
+    return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
   }
 
   /** The box's quad as Chromium reports it: drawn, so transformed. */
@@ -8198,11 +8228,16 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       ownerFailure: null,
       ownerStyles: {},
       ownerAncestors: {},
-      bodyStyles: {},
+      bodies: {},
+      rootStyles: {},
       hiddenOwners: [],
-      documentViewports: {},
+      shownByChromium: {},
+      documentBounds: {},
       viewportDeviceWidth: 320,
       afterCopy: null,
+      steps: [],
+      fenceThrows: false,
+      fencesStallAfterCopy: false,
     };
     const objects = new Map<string, unknown>();
     const owners: string[] = [];
@@ -8213,15 +8248,33 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       const box = key === undefined ? undefined : frames.ownerBoxes[key];
       return key === undefined || box === undefined ? null : { key, box };
     };
+    const ownerBoxModel = (owner: {
+      key: string;
+      box: CssRect;
+    }): { content: number[]; border: number[] } => {
+      const transform = frames.ownerTransforms[owner.key] ?? IDENTITY;
+      const padding = frames.ownerPaddings[owner.key] ?? 0;
+      return {
+        content: transformedQuad(owner.box, transform),
+        border: transformedQuad(
+          {
+            x: owner.box.x - padding,
+            y: owner.box.y - padding,
+            width: owner.box.width + 2 * padding,
+            height: owner.box.height + 2 * padding,
+          },
+          transform,
+        ),
+      };
+    };
     const sendCommand = view.debugger.sendCommand.bind(view.debugger);
     vi.spyOn(view.debugger, "sendCommand").mockImplementation(
       (method, params, sessionId) => {
         const sent = sendCommand(method, params, sessionId);
         const session = sessionId ?? "root";
-        if (
-          frames.afterCopy !== null &&
-          view.lifecycle.includes("capturePage")
-        ) {
+        const copied = view.lifecycle.includes("capturePage");
+        if (copied && !frames.steps.includes("copy")) frames.steps.push("copy");
+        if (frames.afterCopy !== null && copied) {
           frames.afterCopy();
           frames.afterCopy = null;
         }
@@ -8238,7 +8291,20 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
             return Promise.resolve({
               sessionId: `oopif:${String(params.targetId)}`,
             });
+          case "Runtime.evaluate": {
+            if (params.contextId === undefined) return sent;
+            frames.steps.push(`fence:${session}`);
+            if (frames.fencesStallAfterCopy && copied) {
+              return new Promise<never>(() => undefined);
+            }
+            return Promise.resolve(
+              frames.fenceThrows
+                ? { exceptionDetails: { text: "Uncaught" } }
+                : { result: { type: "boolean", value: true } },
+            );
+          }
           case "Page.getLayoutMetrics":
+            frames.steps.push("measure");
             return Promise.resolve({
               visualViewport: {
                 clientWidth: frames.viewportDeviceWidth,
@@ -8261,22 +8327,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
             if (owner === null) {
               return Promise.reject(new Error("Could not compute box model."));
             }
-            const transform = frames.ownerTransforms[owner.key] ?? IDENTITY;
-            const padding = frames.ownerPaddings[owner.key] ?? 0;
-            return Promise.resolve({
-              model: {
-                content: transformedQuad(owner.box, transform),
-                border: transformedQuad(
-                  {
-                    x: owner.box.x - padding,
-                    y: owner.box.y - padding,
-                    width: owner.box.width + 2 * padding,
-                    height: owner.box.height + 2 * padding,
-                  },
-                  transform,
-                ),
-              },
-            });
+            return Promise.resolve({ model: ownerBoxModel(owner) });
           }
           case "DOM.resolveNode":
             return Promise.resolve({
@@ -8314,14 +8365,38 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
             if (owner === null) {
               return Promise.reject(new Error("Could not find node."));
             }
+            const declaration = String(params.functionDeclaration);
+            if (declaration.includes("IntersectionObserver")) {
+              // The border box as drawn, bounded, which is the client rect.
+              const border = bounds(ownerBoxModel(owner).border);
+              const shown = frames.shownByChromium[owner.key];
+              const intersection = shown === undefined ? border : shown;
+              const root = frames.documentBounds[owner.key] ?? {
+                x: -1e6,
+                y: -1e6,
+                width: 2e6,
+                height: 2e6,
+              };
+              const rect = ({ x, y, width, height }: CssRect): number[] => [
+                x,
+                y,
+                width,
+                height,
+              ];
+              return Promise.resolve({
+                result: {
+                  value: [
+                    intersection !== null,
+                    rect(intersection ?? { x: 0, y: 0, width: 0, height: 0 }),
+                    rect(root),
+                    rect(border),
+                  ],
+                },
+              });
+            }
             if (params.returnByValue !== true) {
               return Promise.resolve(
-                runOwnerRead(
-                  frames,
-                  owner.key,
-                  String(params.functionDeclaration),
-                  objects,
-                ),
+                runOwnerRead(frames, owner.key, declaration, objects),
               );
             }
             // Runs the desktop's own read against the owner's computed style,
@@ -8940,6 +9015,19 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
 
   const WIDE_FRAME = { x: 10, y: 20, width: 100, height: 30 };
 
+  /** WIDE_FRAME as the 60 px wide HIDING_BOX leaves it. */
+  const HIDDEN_PAST_60 = { x: 10, y: 20, width: 50, height: 30 };
+
+  /** A crop of the tab's copy, drawn at twice its CSS px, back in CSS px. */
+  function inCssPx(crop: CssRect): CssRect {
+    return {
+      x: crop.x / 2,
+      y: crop.y / 2,
+      width: crop.width / 2,
+      height: crop.height / 2,
+    };
+  }
+
   const HIDING_BOX = {
     ...ANCESTOR,
     style: { overflowX: "hidden", overflowY: "hidden" },
@@ -9052,6 +9140,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
         WIDE_FRAME,
         (frames) => {
           frames.ownerAncestors["root:FRAME-2"] = ancestors;
+          frames.shownByChromium["root:FRAME-2"] = inCssPx(crop);
         },
       );
 
@@ -9064,13 +9153,13 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     name: string;
     owner: Record<string, string>;
     ancestors: FakeAncestor[];
-    body: Record<string, string>;
+    body: FakeAncestor;
   }>([
     {
       name: "an absolutely positioned frame the box does not contain",
       owner: { position: "absolute" },
       ancestors: [HIDING_BOX],
-      body: {},
+      body: ANCESTOR,
     },
     {
       name: "a fixed frame",
@@ -9078,13 +9167,44 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       ancestors: [
         { ...HIDING_BOX, style: { ...HIDING_BOX.style, position: "relative" } },
       ],
-      body: {},
+      body: ANCESTOR,
     },
     {
-      name: "a frame in a box whose overflow is the viewport's",
+      name: "a fixed frame in a modal dialog, which the box lays out",
+      owner: { position: "fixed" },
+      ancestors: [
+        { ...ANCESTOR, topLayer: true },
+        {
+          ...HIDING_BOX,
+          style: { ...HIDING_BOX.style, transform: "matrix(1, 0, 0, 1, 0, 0)" },
+        },
+      ],
+      body: ANCESTOR,
+    },
+    {
+      name: "a frame in a body whose overflow is the viewport's",
       owner: {},
       ancestors: [],
-      body: { overflowX: "hidden", overflowY: "hidden" },
+      body: { ...HIDING_BOX, localName: "body" },
+    },
+    {
+      name: "a frame in an inline box, which overflow does not apply to",
+      owner: {},
+      ancestors: [
+        { ...HIDING_BOX, style: { ...HIDING_BOX.style, display: "inline" } },
+      ],
+      body: ANCESTOR,
+    },
+    {
+      name: "a frame in an inline box, which paint containment does not apply to",
+      owner: {},
+      ancestors: [
+        {
+          ...HIDING_BOX,
+          style: { contain: "paint", display: "inline" },
+        },
+      ],
+      body: ANCESTOR,
     },
   ])(
     "leaves a CDP screenshot of $name uncut by an overflow: hidden box",
@@ -9094,7 +9214,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
         (frames) => {
           frames.ownerStyles["root:FRAME-2"] = owner;
           frames.ownerAncestors["root:FRAME-2"] = ancestors;
-          frames.bodyStyles["root:FRAME-2"] = body;
+          frames.bodies["root:FRAME-2"] = body;
         },
       );
 
@@ -9103,17 +9223,69 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     },
   );
 
-  it("cuts an absolutely positioned frame by the positioned box that contains it", async () => {
+  it("crops a CDP screenshot of an absolutely positioned frame to the positioned box that contains it", async () => {
     const { result, view } = await screenshotCutFrame(WIDE_FRAME, (frames) => {
       frames.ownerStyles["root:FRAME-2"] = { position: "absolute" };
       frames.ownerAncestors["root:FRAME-2"] = [
         ANCESTOR,
         { ...HIDING_BOX, style: { ...HIDING_BOX.style, position: "relative" } },
       ];
+      frames.shownByChromium["root:FRAME-2"] = HIDDEN_PAST_60;
     });
 
     expect(result).toEqual(CROPPED_SCREENSHOT);
     expect(view.crops).toEqual([{ x: 20, y: 40, width: 100, height: 60 }]);
+  });
+
+  it.each<{
+    name: string;
+    root: Record<string, string>;
+    body: Record<string, string>;
+  }>([
+    {
+      name: "the body is a size container",
+      root: {},
+      body: { containerType: "inline-size" },
+    },
+    {
+      name: "the body applies layout containment",
+      root: {},
+      body: { contain: "layout" },
+    },
+    {
+      name: "the root applies layout containment",
+      root: { contain: "layout" },
+      body: {},
+    },
+  ])(
+    "crops a CDP screenshot of a frame to its body's overflow where $name",
+    async ({ root, body }) => {
+      const { result, view } = await screenshotCutFrame(
+        WIDE_FRAME,
+        (frames) => {
+          frames.rootStyles["root:FRAME-2"] = root;
+          frames.bodies["root:FRAME-2"] = {
+            ...HIDING_BOX,
+            localName: "body",
+            style: { ...HIDING_BOX.style, ...body },
+          };
+          frames.shownByChromium["root:FRAME-2"] = HIDDEN_PAST_60;
+        },
+      );
+
+      expect(result).toEqual(CROPPED_SCREENSHOT);
+      expect(view.crops).toEqual([{ x: 20, y: 40, width: 100, height: 60 }]);
+    },
+  );
+
+  it("refuses a CDP screenshot of a frame Chromium shows less of than the walk reads, and copies nothing", async () => {
+    // As a fieldset's legend or a details element's content slot cut it.
+    const { result, view } = await screenshotCutFrame(WIDE_FRAME, (frames) => {
+      frames.shownByChromium["root:FRAME-2"] = HIDDEN_PAST_60;
+    });
+
+    expect(result).toEqual(INEXACT_FRAME);
+    expect(view.lifecycle).not.toContain("capturePage");
   });
 
   it.each<{
@@ -9200,6 +9372,37 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       owner: {},
       ancestors: [{ ...ANCESTOR, closedSlotsChild: true }],
     },
+    {
+      name: "whose back face may be hidden",
+      owner: { backfaceVisibility: "hidden" },
+      ancestors: [],
+    },
+    {
+      name: "in a box whose back face may be hidden",
+      owner: {},
+      ancestors: [{ ...ANCESTOR, style: { backfaceVisibility: "hidden" } }],
+    },
+    {
+      name: "in a box with a reserved scrollbar gutter",
+      owner: {},
+      ancestors: [
+        {
+          ...HIDING_BOX,
+          style: { ...HIDING_BOX.style, scrollbarGutter: "stable" },
+        },
+      ],
+    },
+    {
+      name: "in a details element whose content slot cuts",
+      owner: {},
+      ancestors: [
+        {
+          ...ANCESTOR,
+          localName: "details",
+          detailsContent: { overflowY: "hidden" },
+        },
+      ],
+    },
   ])(
     "refuses a CDP screenshot of a frame $name, and copies nothing",
     async ({ owner, ancestors }) => {
@@ -9229,6 +9432,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
         frames.ownerAncestors["root:FRAME-2"] = [
           { ...HIDING_BOX, content: { x: 120, y: 0, width: 30, height: 90 } },
         ];
+        frames.shownByChromium["root:FRAME-2"] = null;
       },
     },
   ])(
@@ -9257,6 +9461,18 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
         frames.ownerAncestors["oopif:FRAME-2:FRAME-3"] = [
           { ...HIDING_BOX, content: { x: 0, y: 0, width: 100, height: 20 } },
         ];
+        frames.shownByChromium["root:FRAME-2"] = {
+          x: 20,
+          y: 10,
+          width: 50,
+          height: 50,
+        };
+        frames.shownByChromium["oopif:FRAME-2:FRAME-3"] = {
+          x: 0,
+          y: 0,
+          width: 100,
+          height: 20,
+        };
       },
     );
 
@@ -9264,54 +9480,31 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     expect(view.crops).toEqual([{ x: 40, y: 20, width: 100, height: 40 }]);
   });
 
-  it("crops a CDP screenshot of a frame clear of a scrollbar only the frame above it reaches", async () => {
+  it("crops a CDP screenshot of a frame to its document's scrollport, less its scrollbars", async () => {
     const { result, view } = await screenshotInsideOutOfProcessFrame(
-      { x: 0, y: 0, width: 50, height: 20 },
-      // FRAME-2 runs from CSS x 20 to 150, into the band where the tab's
-      // right-to-left scrollbars may be.
-      { ...PLAIN_OWNER, size: { width: 130, height: 50 } },
+      { x: 40, y: 0, width: 60, height: 20 },
+      PLAIN_OWNER,
       (frames) => {
-        frames.documentViewports["root:FRAME-2"] = [160, 90, 145, 90, true];
+        frames.documentBounds["oopif:FRAME-2:FRAME-3"] = {
+          x: 0,
+          y: 0,
+          width: 85,
+          height: 35,
+        };
+        frames.shownByChromium["oopif:FRAME-2:FRAME-3"] = {
+          x: 40,
+          y: 0,
+          width: 45,
+          height: 20,
+        };
       },
     );
 
     expect(result).toEqual(CROPPED_SCREENSHOT);
-    expect(view.crops).toEqual([{ x: 40, y: 20, width: 100, height: 40 }]);
+    // FRAME-3 shows in FRAME-2 from x 40 to its scrollbar at 85: CSS x 60
+    // to 105.
+    expect(view.crops).toEqual([{ x: 120, y: 20, width: 90, height: 40 }]);
   });
-
-  it.each([
-    {
-      name: "reaches its document's scrollbar",
-      viewport: [100, 50, 85, 35, false] as const,
-      box: { x: 40, y: 0, width: 60, height: 20 },
-      expected: INEXACT_FRAME,
-    },
-    {
-      name: "reaches its right-to-left document's left scrollbar",
-      viewport: [100, 50, 85, 50, true] as const,
-      box: { x: 0, y: 0, width: 30, height: 20 },
-      expected: INEXACT_FRAME,
-    },
-    {
-      name: "stays clear of its document's scrollbars",
-      viewport: [100, 50, 85, 35, false] as const,
-      box: { x: 10, y: 0, width: 60, height: 20 },
-      expected: CROPPED_SCREENSHOT,
-    },
-  ])(
-    "answers a CDP screenshot of a frame that $name only where it is exact",
-    async ({ viewport, box, expected }) => {
-      const { result } = await screenshotInsideOutOfProcessFrame(
-        box,
-        PLAIN_OWNER,
-        (frames) => {
-          frames.documentViewports["oopif:FRAME-2:FRAME-3"] = viewport;
-        },
-      );
-
-      expect(result).toEqual(expected);
-    },
-  );
 
   it.each([
     {
@@ -9324,6 +9517,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       name: "was cut",
       change: (frames: FrameFixture) => {
         frames.ownerAncestors["root:FRAME-2"] = [HIDING_BOX];
+        frames.shownByChromium["root:FRAME-2"] = HIDDEN_PAST_60;
       },
     },
     {
@@ -9354,6 +9548,137 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       expect(view.crops).toEqual([]);
     },
   );
+
+  it("measures a frame, has its documents draw it, copies, has them draw again, and measures it again", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attach(harness);
+    const frames = serveFrameTree(view);
+    frames.ownerBoxes["root:FRAME-2"] = WIDE_FRAME;
+    await readFrameTree(harness, capability, ROOT_TARGET);
+
+    await expect(
+      harness.manager.dispatchElectronTabCdp(
+        frameScreenshotDispatch(capability, "FRAME-2", "FRAME-1"),
+      ),
+    ).resolves.toEqual(CROPPED_SCREENSHOT);
+    expect(frames.steps).toEqual([
+      "measure",
+      "fence:root",
+      "copy",
+      "fence:root",
+      "measure",
+    ]);
+  });
+
+  it("has each renderer a frame is measured in draw once, however many of its documents it holds", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attach(harness);
+    const frames = serveFrameTree(view);
+    // FRAME-4 in FRAME-3 in out-of-process FRAME-2: FRAME-3's document is
+    // drawn by FRAME-2's renderer.
+    frames.outOfProcess = ["FRAME-2"];
+    frames.subframes["FRAME-2"] = ["FRAME-3"];
+    frames.subframes["FRAME-3"] = ["FRAME-4"];
+    frames.ownerBoxes["root:FRAME-2"] = {
+      x: 20,
+      y: 10,
+      width: 100,
+      height: 50,
+    };
+    frames.ownerBoxes["oopif:FRAME-2:FRAME-3"] = {
+      x: 0,
+      y: 0,
+      width: 80,
+      height: 40,
+    };
+    frames.ownerBoxes["oopif:FRAME-2:FRAME-4"] = {
+      x: 0,
+      y: 0,
+      width: 40,
+      height: 20,
+    };
+    await readFrameTree(harness, capability, ROOT_TARGET);
+    await readFrameTree(harness, capability, {
+      kind: "frame",
+      frameId: "FRAME-2",
+      parentFrameId: "FRAME-1",
+    });
+
+    await expect(
+      harness.manager.dispatchElectronTabCdp(
+        frameScreenshotDispatch(capability, "FRAME-4", "FRAME-3"),
+      ),
+    ).resolves.toEqual(CROPPED_SCREENSHOT);
+    const fences = frames.steps.filter((step) => step.startsWith("fence:"));
+    expect(fences.slice(0, 2).sort()).toEqual([
+      "fence:oopif:FRAME-2",
+      "fence:root",
+    ]);
+    expect(fences.slice(2).sort()).toEqual([
+      "fence:oopif:FRAME-2",
+      "fence:root",
+    ]);
+  });
+
+  it("fails a CDP screenshot whose fence the page's script threw in, and copies nothing", async () => {
+    const { result, view } = await screenshotCutFrame(WIDE_FRAME, (frames) => {
+      frames.fenceThrows = true;
+    });
+
+    expect(result).toEqual({
+      kind: "cdpCaptureScreenshot",
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message: "Malformed CDP response: Runtime.evaluate.result",
+        code: null,
+      },
+    });
+    expect(view.lifecycle).not.toContain("capturePage");
+  });
+
+  it("refuses a CDP screenshot of a frame whose documents stop drawing after the copy, at the frame read deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const harness = createHarness();
+      const { capability, view } = await attach(harness);
+      const frames = serveFrameTree(view);
+      frames.ownerBoxes["root:FRAME-2"] = WIDE_FRAME;
+      frames.fencesStallAfterCopy = true;
+      await readFrameTree(harness, capability, ROOT_TARGET);
+
+      const dispatch = harness.manager.dispatchElectronTabCdp(
+        frameScreenshotDispatch(capability, "FRAME-2", "FRAME-1"),
+      );
+      let answered = false;
+      void dispatch.then(() => {
+        answered = true;
+      });
+      // Runs what is due now, without moving the clock that
+      // `vi.waitFor` would move.
+      while (
+        !frames.steps.includes("fence:root") ||
+        !frames.steps.includes("copy")
+      ) {
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      await vi.advanceTimersByTimeAsync(FRAME_READ_DEADLINE_MS - 1);
+      expect(answered).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(dispatch).resolves.toEqual({
+        kind: "cdpCaptureScreenshot",
+        ok: false,
+        error: {
+          kind: "cdp_error",
+          message: "The frame moved while the tab was captured.",
+          code: null,
+        },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it.each([
     {
