@@ -101,6 +101,7 @@ export type SandboxControlFailure =
       readonly code: string;
       /** The code's own detail (`shape_not_offered`'s bound, the gate's verdict). */
       readonly reason: string | null;
+      readonly failureCode?: string | null;
       readonly shortfallMc: number | null;
       readonly creditSource?: SandboxCreditSource | null;
       readonly newRateMcPerHour: number | null;
@@ -359,6 +360,9 @@ function failureOf(status: number, body: unknown): SandboxControlFailure {
       status,
       code: refusal.data.code,
       reason: refusal.data.reason ?? null,
+      ...(refusal.data.failureCode === undefined
+        ? {}
+        : { failureCode: refusal.data.failureCode }),
       shortfallMc: refusal.data.shortfallMc ?? null,
       creditSource: refusal.data.creditSource ?? null,
       newRateMcPerHour: refusal.data.newRateMcPerHour ?? null,

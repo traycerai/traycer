@@ -907,15 +907,10 @@ describe("forgetHostTokensOnSignOut with a late initial read", () => {
   });
 
   it("keeps a returning account's tokens when its sign-out notification arrives late", async () => {
-    let observeRetirement = false;
-    const retirementStarted = deferred<void>();
     const persistence = createHostTokenFilePersistence({
       environment: "host-token-file-returning-owner",
       lockWaitMs: 1_000,
       lockPollIntervalMs: 25,
-      beforeChange: async () => {
-        if (observeRetirement) retirementStarted.resolve(undefined);
-      },
       readCurrentUserId: async () => USER_A,
     });
     const tokens = createHostTokenSource({
@@ -954,10 +949,109 @@ describe("forgetHostTokensOnSignOut with a late initial read", () => {
     ]);
     await persistence.update(() => newTable);
     const priorEra = tokens.era(USER_A);
-    observeRetirement = true;
+    let stopRetirement = (): void => undefined;
+    const retiredA = new Promise<void>((resolve) => {
+      stopRetirement = tokens.subscribe((change) => {
+        if (change.userId === USER_A && change.replaced === null) {
+          stopRetirement();
+          resolve();
+        }
+      });
+    });
+    onTestFinished(() => stopRetirement());
     signedIn.emit(null);
     expect(tokens.era(USER_A)).toBe(priorEra + 1);
-    await retirementStarted.promise;
+    await retiredA;
+    expect(await persistence.update((table) => table)).toEqual(newTable);
+    expect(tokens.heldFor(USER_A)).toEqual(
+      new Map([["computer-a", freshToken]]),
+    );
+  }, 2_000);
+
+  it("keeps a returning account's tokens when the sweep takes the lock before the late sign-out's retirement", async () => {
+    const file = createHostTokenFilePersistence({
+      environment: "host-token-file-returning-owner-sweep-first",
+      lockWaitMs: 1_000,
+      lockPollIntervalMs: 25,
+      readCurrentUserId: async () => USER_A,
+    });
+    const fileUpdateForCurrentUser = file.updateForCurrentUser;
+    if (fileUpdateForCurrentUser === undefined) {
+      throw new Error("the file persistence reads the current user");
+    }
+    let gating = false;
+    let gatedCalls = 0;
+    const sweepFinished = deferred<void>();
+    const finishedUpdates: string[] = [];
+    // The first update after the emit is the late sign-out's retirement; it is
+    // held until the sweep's own update has finished.
+    const persistence: HostTokenPersistence = {
+      load: () => file.load(),
+      update: (change) => file.update(change),
+      updateForCurrentUser: async (change) => {
+        if (!gating) return fileUpdateForCurrentUser(change);
+        gatedCalls += 1;
+        if (gatedCalls === 1) {
+          await sweepFinished.promise;
+          const table = await fileUpdateForCurrentUser(change);
+          finishedUpdates.push("retirement");
+          return table;
+        }
+        const table = await fileUpdateForCurrentUser(change);
+        finishedUpdates.push("sweep");
+        sweepFinished.resolve(undefined);
+        return table;
+      },
+    };
+    const tokens = createHostTokenSource({
+      persistence,
+      mint: () => Promise.resolve({ kind: "no-sign-in" }),
+      signIn: null,
+      now: () => 0,
+    });
+    const oldToken = { token: "old-a", expiresAtMs: 9_000 };
+    const initialEra = tokens.era(USER_A);
+    await tokens.adopt(USER_A, "computer-a", oldToken, initialEra, () => true);
+    await tokens.adopt(
+      USER_A,
+      "computer-old",
+      oldToken,
+      initialEra,
+      () => true,
+    );
+    const signedIn = deferredSignedInWatch();
+    const unsubscribe = forgetHostTokensOnSignOut(signedIn.watch, tokens);
+    onTestFinished(unsubscribe);
+    signedIn.settleCurrent(USER_A);
+    await signedIn.settled;
+    await persistence.update((table) => table);
+
+    const freshToken = { token: "fresh-a", expiresAtMs: 10_000 };
+    const newTable = new Map([
+      [
+        USER_A,
+        new Map([
+          ["computer-a", freshToken],
+          ["computer-old", oldToken],
+        ]),
+      ],
+    ]);
+    await persistence.update(() => newTable);
+    let stopRetirement = (): void => undefined;
+    const retiredA = new Promise<void>((resolve) => {
+      stopRetirement = tokens.subscribe((change) => {
+        if (change.userId === USER_A && change.replaced === null) {
+          stopRetirement();
+          resolve();
+        }
+      });
+    });
+    onTestFinished(() => stopRetirement());
+    gating = true;
+    signedIn.emit(null);
+    await retiredA;
+
+    expect(finishedUpdates).toEqual(["sweep", "retirement"]);
     expect(await persistence.update((table) => table)).toEqual(newTable);
     expect(tokens.heldFor(USER_A)).toEqual(
       new Map([["computer-a", freshToken]]),
