@@ -558,6 +558,18 @@ function writesTo(
   );
 }
 
+interface HeldCollection {
+  readonly kind: "map" | "set";
+  readonly keys: readonly ts.Expression[];
+  readonly values: readonly ts.Expression[];
+}
+
+/** What a name is followed to: the values it may be, and what is read only for the names it reads. */
+interface Sources {
+  readonly values: ts.Expression[];
+  readonly reached: ts.Expression[];
+}
+
 /**
  * The keys and values a Map or Set receiver holds, through any local alias
  * of it: the entries it is built with and every write to it, by its declared
@@ -567,11 +579,7 @@ function writesTo(
 function collectionOf(
   receiver: ts.Expression,
   index: KeyIndex,
-): {
-  readonly kind: "map" | "set";
-  readonly keys: readonly ts.Expression[];
-  readonly values: readonly ts.Expression[];
-} | null {
+): HeldCollection | null {
   const read = withoutWrappers(receiver);
   const store = ts.isNewExpression(read)
     ? null
@@ -618,20 +626,36 @@ function collectionOf(
 }
 
 /**
- * The items a for-of hands its variable, or element `slot` of each when the
- * variable is destructured: a Set's items, a Map's keys (0) and values (1),
- * else the collection itself.
+ * Element `slot` of each item of a Map or a Set, or the whole item when
+ * `slot` is null: a Set's items, a Map's keys (0) and values (1), as written
+ * to it. The collection is reached, not a value: its name may be all that
+ * reads a host id, and an item is never the collection.
  */
-function loopItems(
+function itemsOf(
+  collection: ts.Expression,
+  held: HeldCollection,
+  slot: number | null,
+): Sources {
+  let values: readonly ts.Expression[] = [];
+  if (held.kind === "set" && slot === null) values = held.keys;
+  else if (held.kind === "map" && slot === 0) values = held.keys;
+  else if (held.kind === "map" && slot === 1) values = held.values;
+  return { values: [...values], reached: [collection] };
+}
+
+/**
+ * What a for-of hands its variable, or element `slot` of each item when the
+ * variable is destructured. An array's item is the array; element `slot` of
+ * it is nothing the scan reads.
+ */
+function loopSources(
   loop: ts.ForOfStatement,
   slot: number | null,
   index: KeyIndex,
-): readonly ts.Expression[] {
-  const collection = collectionOf(loop.expression, index);
-  if (collection?.kind === "set" && slot === null) return collection.keys;
-  if (collection?.kind === "map" && slot === 0) return collection.keys;
-  if (collection?.kind === "map" && slot === 1) return collection.values;
-  return slot === null ? [loop.expression] : [];
+): Sources {
+  const held = collectionOf(loop.expression, index);
+  if (held !== null) return itemsOf(loop.expression, held, slot);
+  return { values: slot === null ? [loop.expression] : [], reached: [] };
 }
 
 /** The parameter position that receives each item, for an array method that takes a callback. */
@@ -651,17 +675,18 @@ const CALLBACK_ITEM: ReadonlyMap<string, number> = new Map([
 ]);
 
 /**
- * A parameter's values: the argument each call or `new` in the program
- * passes, or the items a callback's item parameter receives (a Map's or a
- * Set's as written to it, an array's as the array itself); and `open` when a caller the scan does not show can pass
- * another, because the function is exported, a class member that is not
- * private (an object literal's method counts as one, since its object can
- * be handed anywhere), or used other than by being called.
+ * A parameter's sources: the argument each call or `new` in the program
+ * passes, or what a callback's item parameter receives ({@link itemsOf} for
+ * a Map or a Set, the array itself for an array); and `open` when a caller
+ * the scan does not show can pass another, because the function is
+ * exported, a class member that is not private (an object literal's method
+ * counts as one, since its object can be handed anywhere), or used other
+ * than by being called.
  */
 function argumentsFor(
   parameter: ts.ParameterDeclaration,
   index: KeyIndex,
-): { readonly values: ts.Expression[]; readonly open: boolean } {
+): Sources & { readonly open: boolean } {
   const fn = parameter.parent;
   const position = fn.parameters.indexOf(parameter);
   const call = fn.parent;
@@ -674,21 +699,17 @@ function argumentsFor(
     const method = call.expression.name.text;
     const receiver = call.expression.expression;
     if (method === "forEach" && position <= 1) {
-      const collection = collectionOf(receiver, index);
+      const held = collectionOf(receiver, index);
       // A Map's forEach passes (value, key); a Set's passes (item, item).
-      if (collection !== null) {
+      if (held !== null) {
         return {
-          values: [
-            ...(collection.kind === "map" && position === 0
-              ? collection.values
-              : collection.keys),
-          ],
+          ...itemsOf(receiver, held, held.kind === "map" ? 1 - position : null),
           open: false,
         };
       }
     }
     if (CALLBACK_ITEM.get(method) === position) {
-      return { values: [receiver], open: false };
+      return { values: [receiver], reached: [], open: false };
     }
   }
   const callable = callableOf(fn);
@@ -697,7 +718,7 @@ function argumentsFor(
     name === undefined ||
     !(ts.isIdentifier(name) || ts.isPrivateIdentifier(name))
   ) {
-    return { values: [], open: true };
+    return { values: [], reached: [], open: true };
   }
   const values: ts.Expression[] = [];
   let open =
@@ -711,7 +732,7 @@ function argumentsFor(
     if (caller === null) open = true;
     else if (argument !== undefined) values.push(argument);
   }
-  return { values, open };
+  return { values, reached: [], open };
 }
 
 /** The names a composite key reads, leaving out callees, property names, types and nested functions. */
@@ -751,8 +772,9 @@ interface WrittenKey {
  * Follows a key (`whole`) or a name it reads to each value its variable or
  * field is declared, destructured or assigned with, to the items of the
  * collection a loop variable iterates, and to each argument a call or `new`
- * in the program passes its parameter. A parameter another file can pass, or a field
- * another file can write, keeps its own name as a value.
+ * in the program passes its parameter. A Map or a Set is only read, for the
+ * names it reads. A parameter another file can pass, or a field another file
+ * can write, keeps its own name as a value.
  */
 function follow(
   expression: ts.Expression,
@@ -785,12 +807,17 @@ function follow(
   if (declaration !== undefined && !seen.has(declaration)) {
     seen.add(declaration);
     const sources: ts.Expression[] = [];
+    const reachedOnly: ts.Expression[] = [];
+    const take = (taken: Sources): void => {
+      sources.push(...taken.values);
+      reachedOnly.push(...taken.reached);
+    };
     if (ts.isVariableDeclaration(declaration)) {
       const loop = declaration.parent.parent;
       if (declaration.initializer !== undefined) {
         sources.push(declaration.initializer);
       } else if (ts.isForOfStatement(loop)) {
-        sources.push(...loopItems(loop, null, index));
+        take(loopSources(loop, null, index));
       } else if (ts.isForInStatement(loop)) {
         sources.push(loop.expression);
       }
@@ -801,8 +828,8 @@ function follow(
       ts.isVariableDeclaration(declaration.parent.parent) &&
       ts.isForOfStatement(declaration.parent.parent.parent.parent)
     ) {
-      sources.push(
-        ...loopItems(
+      take(
+        loopSources(
           declaration.parent.parent.parent.parent,
           declaration.parent.elements.indexOf(declaration),
           index,
@@ -829,7 +856,7 @@ function follow(
     }
     if (ts.isParameter(declaration)) {
       const passed = argumentsFor(declaration, index);
-      sources.push(...passed.values);
+      take(passed);
       open = passed.open;
     }
     for (const assigned of index.assignments.get(name.text) ?? []) {
@@ -838,6 +865,7 @@ function follow(
       }
     }
     for (const source of sources) follow(source, index, seen, key, whole);
+    for (const source of reachedOnly) follow(source, index, seen, key, false);
   }
   if (whole && (open || key.values.length === valuesBefore)) {
     key.values.push(read.getText());

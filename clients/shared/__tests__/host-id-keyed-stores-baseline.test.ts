@@ -956,6 +956,36 @@ describe("host-id-keyed stores of host and mint answers", () => {
       ]);
     });
 
+    it("finds a store fed from a Map's or a Set's items when only the collection's own name reads a host id", () => {
+      expect(
+        scan(`
+          const looped = new Set<string>();
+          export function a(hostIds: ReadonlySet<string>) { for (const id of hostIds) looped.add(id); }
+          const each = new Set<string>();
+          export function b(hostIds: Set<string>) { hostIds.forEach((id) => each.add(id)); }
+          const keyed = new Set<string>();
+          export function c(hostIds: Map<string, number>) { for (const [id] of hostIds) keyed.add(id); }
+          const methods = new Map<string, number>();
+          export function d(hostId: string) { for (const [method] of Object.entries(manifestOf(hostId))) methods.set(method, 1); }
+        `).sort(),
+      ).toEqual(["each", "keyed", "looped"]);
+    });
+
+    it("passes a store keyed by the owner keys a Set holds, read by a for-of or a forEach", () => {
+      expect(
+        scan(`
+          const pending = new Set<string>();
+          const flights = new Map<string, number>();
+          const minted = new Map<string, number>();
+          function ask(owner: HostInstance) { pending.add(ownerKey(owner)); }
+          function run() {
+            for (const key of pending) flights.set(key, 1);
+            pending.forEach((key) => minted.set(key, 1));
+          }
+        `),
+      ).toEqual([]);
+    });
+
     it("finds a store whose key a caller in another scanned file passes a host id", () => {
       expect(
         scanHostIdKeyedStores(CROSS_FILE_CLIENTS_ROOT).map(
