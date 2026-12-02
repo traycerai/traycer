@@ -1022,8 +1022,9 @@ export function createScreencastController(options: {
     if (gesture === null) return false;
     const aimed = pressStillAimed(gesture.surface);
     if (dropsStalePress(aimed)) {
-      // A press still held goes no further either.
-      suppressPointerId = pointerId;
+      // A press still held goes no further either. A gesture that already
+      // ended holds no pointer, and a later press may own the suppression.
+      if (pointerId !== null) suppressPointerId = pointerId;
       bufferedMousePointerId = null;
       return false;
     }
