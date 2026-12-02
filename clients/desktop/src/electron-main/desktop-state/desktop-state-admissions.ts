@@ -39,8 +39,8 @@ interface WindowBinding {
  * - A write is accepted only when it was made under the current admission,
  *   from a window bound under it to the session's account, so a copy from a
  *   previous admission writes nothing, even after its window binds again.
- * - A delete needs no binding at all: it can only remove data, and a
- *   sign-out's delete reaches the main process after the session has left.
+ * - A renderer's account delete takes the same binding as an edit. Main
+ *   owns the record deletions for account retirement.
  * - Results for an account's records go to the windows bound to it under the
  *   current admission.
  */
@@ -148,9 +148,18 @@ export class DesktopStateAdmissions {
     return this.admission.writeAdmissionId ?? this.admission.admissionId;
   }
 
-  /** Bind `windowId` to the current admission's account; `false` when `admissionId` is not current or names another account. */
-  bind(windowId: string, admissionId: number, accountId: string): boolean {
-    if (!this.isCurrent(admissionId, accountId)) return false;
+  /** Bind only after the window has applied the Clear this admission follows. */
+  bind(
+    windowId: string,
+    admissionId: number,
+    accountId: string,
+    appliedClearRevision: number,
+  ): boolean {
+    if (
+      appliedClearRevision !== (this.admission.clearRevision ?? 0) ||
+      !this.isCurrent(admissionId, accountId)
+    )
+      return false;
     this.bindings.set(windowId, {
       admissionId,
       accountId,

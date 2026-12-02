@@ -123,8 +123,6 @@ import {
 } from "@/stores/composer/staged-sandbox-store";
 import { isWindowComposerSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
-import { captureAccountWriteLifetime } from "@/lib/persist/preference-storage";
-import { applyWorktreeStagingWrite } from "@/stores/worktree/worktree-intent-staging-store";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { runSettingsFromDraftEcho } from "@/lib/drafts/draft-write-codec";
 import {
@@ -368,7 +366,7 @@ interface LandingDraftStoreState {
    * Explicit destroy — local row plus host delete when adopted.
    * Submit/replace-with-epic also uses it. Close does not.
    */
-  deleteDraft: (id: string) => void;
+  deleteDraft: (draft: string | { readonly pendingLaunchId: string }) => void;
   /**
    * Destroy the local row for a delete the HOST already performed. Same
    * removal as `deleteDraft` minus the outbound `drafts.delete`: routing one
@@ -1023,7 +1021,9 @@ function retireLandingDraftStage(id: string): StagedSandboxTarget | null {
   return null;
 }
 
-function retireDesktopDraftRunSelection(draft: LandingDraftTab): void {
+export function retireDesktopDraftRunSelection(
+  draft: Pick<LandingDraftTab, "id" | "ownershipEpoch">,
+): void {
   if (accountPreferencesServedByMainProcess())
     publishLandingLineage({
       kind: "retire",
@@ -1032,41 +1032,54 @@ function retireDesktopDraftRunSelection(draft: LandingDraftTab): void {
     });
 }
 
+function retireRemovedLandingDraft(
+  draft: LandingDraftTab,
+  routeHostDelete: boolean,
+): boolean {
+  // An adopted replica cannot issue drafts.delete through its adoption host.
+  const routeDelete = routeHostDelete && !landingRowIsForeign(draft);
+  const hostId =
+    routeDelete && draft.adoption.state === "adopted"
+      ? draft.adoption.hostId
+      : null;
+  if (!retireLandingDraft(draft.id, hostId)) return false;
+  if (!routeDelete && !desktopLandingSends())
+    completeLandingDraftDelete(draft.id);
+  if (routeHostDelete) retireDesktopDraftRunSelection(draft);
+  return true;
+}
+
 function destroyLandingDraft(
   get: () => LandingDraftStoreState,
   set: (partial: Partial<LandingDraftStoreState>) => void,
   id: string,
-  routeHostDelete: boolean,
+  cause: "discard" | "host-delete" | "pending-launch",
 ): void {
   const { drafts, activeDraftId } = get();
   const closing = drafts.find((d) => d.id === id);
-  // A local delete needs a row to route its host request. A host tombstone is
-  // already authoritative even when its local mirror was evicted.
-  if (closing === undefined && routeHostDelete) return;
-  // A foreign row is never deleted THROUGH its adoption host's session: that
-  // session's `drafts.delete` names a row the host holds for another owner
-  // (or none). Its receipt completes locally; the coordinator is still told,
-  // and retracts the owner's cloud row on a best-effort basis instead.
-  const routeDelete =
-    routeHostDelete && closing !== undefined && !landingRowIsForeign(closing);
+  if (closing === undefined) {
+    if (cause === "host-delete") {
+      if (!desktopLandingSends()) completeLandingDraftDelete(id);
+      pruneRecoveryDraft(id);
+    }
+    return;
+  }
+  const retireAfterLaunch = cause === "pending-launch" && desktopLandingSends();
+  const routeHostDelete = cause !== "host-delete";
   if (
-    closing !== undefined &&
-    !retireLandingDraft(
-      id,
-      routeDelete && closing.adoption.state === "adopted"
-        ? closing.adoption.hostId
-        : null,
-    )
+    !retireAfterLaunch &&
+    !retireRemovedLandingDraft(closing, routeHostDelete)
   )
     return;
-  if (!routeDelete && !desktopLandingSends()) completeLandingDraftDelete(id);
   pruneRecoveryDraft(id);
-  if (closing === undefined) return;
-  if (routeHostDelete) retireDesktopDraftRunSelection(closing);
   draftRuntimeRegistry.close(id);
   // Route the host delete while the row still exists: `routeLocalDelete`
   // resolves the session via `hostIdForDraft`, which reads this store.
-  if (routeHostDelete && closing.adoption.state === "adopted") {
+  if (
+    routeHostDelete &&
+    !retireAfterLaunch &&
+    closing.adoption.state === "adopted"
+  ) {
     notifyDraftLocalDelete(id);
   }
   set({
@@ -1381,7 +1394,12 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           // An empty foreign row is dropped locally only: the owner's row
           // is the owner's to keep, and nothing here was edited (an edit
           // would have forked it first).
-          destroyLandingDraft(get, set, id, !landingRowIsForeign(closing));
+          destroyLandingDraft(
+            get,
+            set,
+            id,
+            landingRowIsForeign(closing) ? "host-delete" : "discard",
+          );
           return;
         }
         if (closing.closed) {
@@ -1422,7 +1440,9 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         scheduleLandingImageReconcile();
       },
 
-      deleteDraft: (id) => {
+      deleteDraft: (input) => {
+        const pendingLaunch = typeof input !== "string";
+        const id = pendingLaunch ? input.pendingLaunchId : input;
         // The copy a Send delivered (placing its epic deletes it): only this
         // copy goes, as a delivery takes it.
         const draft = get().drafts.find((d) => d.id === id);
@@ -1430,11 +1450,16 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           removeDeliveredCopy(id);
           return;
         }
-        destroyLandingDraft(get, set, id, true);
+        destroyLandingDraft(
+          get,
+          set,
+          id,
+          pendingLaunch ? "pending-launch" : "discard",
+        );
       },
 
       applyHostDelete: (id) => {
-        destroyLandingDraft(get, set, id, false);
+        destroyLandingDraft(get, set, id, "host-delete");
       },
 
       openDraft: (id) => {
@@ -2048,23 +2073,13 @@ export function resetLandingDraftsForTests(): void {
   useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
 }
 
-/**
- * Empty this window's drafts for the clear `revision`, with their runtimes,
- * and each one's staging slot with it: a pick made for one after the clear's
- * admission and before this window applied the clear would otherwise outlive
- * its draft.
- */
+/** Retire the runtimes before they can project content from before the Clear. */
 function emptyForClear(revision: number): void {
   landingClearFence = revision;
-  const emptied = useLandingDraftStore.getState().drafts.map(({ id }) => id);
   // Their runtimes go first, so none writes back what it held.
   draftRuntimeRegistry.clearAll();
   useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
   landingDraftClearApplied(revision);
-  if (emptied.length === 0) return;
-  applyWorktreeStagingWrite(captureAccountWriteLifetime(), (staging) => {
-    staging.releaseLandingDrafts(emptied);
-  });
 }
 
 /**

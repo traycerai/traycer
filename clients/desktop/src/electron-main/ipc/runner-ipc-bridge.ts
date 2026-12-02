@@ -160,7 +160,10 @@ import { registerDesktopStateIpc } from "./desktop-state-ipc";
 import { registerDraftImagesIpc } from "./draft-images-ipc";
 import type { DraftImageStore } from "../draft-images/draft-image-store";
 import type { DesktopStateAdmissions } from "../desktop-state/desktop-state-admissions";
-import type { DesktopStateService } from "../desktop-state/desktop-state-service";
+import type {
+  DesktopStateService,
+  LandingStagingRetirements,
+} from "../desktop-state/desktop-state-service";
 import { registerZoomIpc } from "./zoom-ipc";
 import { zoomPercentToFactor } from "../windows/window-zoom";
 import { registerBrowserViewIpc } from "./browser-view-ipc";
@@ -716,6 +719,19 @@ export class RunnerIpcBridge {
   pinHostAbsentFromCompleteFleet: (hostId: string) => boolean = () => false;
   /** The selection authority's current snapshot; `null` before it exists. */
   selectionSnapshot: () => SelectionAuthoritySnapshot | null = () => null;
+  private readonly selectionPlacementListeners = new Set<() => void>();
+
+  onSelectionPlacementChanged(listener: () => void): () => void {
+    this.selectionPlacementListeners.add(listener);
+    return () => {
+      this.selectionPlacementListeners.delete(listener);
+    };
+  }
+
+  notifySelectionPlacementChanged(): void {
+    for (const listener of this.selectionPlacementListeners) listener();
+  }
+
   readonly options: RunnerIpcBridgeOptions;
   readonly windowRegistry: IpcWindowRegistry;
   readonly ownership: IpcEpicWindowOwnership;
@@ -868,8 +884,9 @@ export class RunnerIpcBridge {
   installDesktopState(
     service: DesktopStateService,
     accounts: DesktopStateAdmissions,
+    retirements: LandingStagingRetirements | null,
   ): void {
-    registerDesktopStateIpc(this, service, accounts);
+    registerDesktopStateIpc(this, service, accounts, retirements);
   }
 
   /**

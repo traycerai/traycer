@@ -393,6 +393,28 @@ describe("worktree-intent-staging-store", () => {
     );
   });
 
+  it("persists script edits on the targeted staged worktree", () => {
+    const store = useWorktreeIntentStagingStore.getState();
+    store.stageEntry(LANDING_KEY, worktreeEntry("/worktree"));
+    const empty = { default: "", macos: null, windows: null, linux: null };
+    const scripts = {
+      setup: { ...empty, default: "bun install" },
+      teardown: empty,
+    };
+    store.stageScripts(LANDING_KEY, "/worktree", scripts);
+
+    const stored = window.localStorage.getItem(worktreeIntentStagingKey(null));
+    expect(JSON.parse(stored ?? "null")).toMatchObject({
+      state: {
+        intentByKey: {
+          [worktreeStagingKeyString(LANDING_KEY)]: {
+            entries: [{ ...worktreeEntry("/worktree"), scripts }],
+          },
+        },
+      },
+    });
+  });
+
   it("clear removes only the targeted key", () => {
     const store = useWorktreeIntentStagingStore.getState();
     store.stageEntry(LANDING_KEY, localEntry("/a", true));
@@ -598,7 +620,9 @@ describe("worktree-intent-staging-store", () => {
     const store = useWorktreeIntentStagingStore.getState();
     store.stageEntry(LANDING_KEY, localEntry("/b", true));
     const narrated: string[] = [];
-    store.clearObserved(LANDING_KEY, () => narrated.push("released"));
+    store.releaseRepointedLandingDraft(LANDING_KEY, HOST_B, () =>
+      narrated.push("released"),
+    );
     await vi.waitFor(() => {
       expect(narrated).toEqual(["released"]);
     });

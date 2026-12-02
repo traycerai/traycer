@@ -92,6 +92,7 @@ describe("desktop state own proto field", () => {
       },
       service,
       accounts,
+      null,
     );
     const sent = ownProtoLibrary();
     expect(Object.hasOwn(sent, "__proto__")).toBe(true);
