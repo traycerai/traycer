@@ -2152,13 +2152,11 @@ function createEpicSessionController(): EpicSessionController {
     function candidateReady(): boolean {
       const state = nextHandle.store.getState();
       if (targetHostId !== POOL_HOST_ID) return state.snapshotLoaded;
-      if (state.accessLost || state.epicDeleted !== null) {
-        // A replacement that proves the task gone is installed, so the mounted
-        // session carries the verdict and the access coordinator closes the tab.
-        if (current !== null) return true;
-        failPending(false);
-        return false;
-      }
+      // A session that proves the task gone is installed, first open or
+      // replacement, so the mounted session carries the verdict and the access
+      // coordinator closes the tab. Presenting it "failed" offered a Retry
+      // that meets the same verdict.
+      if (state.accessLost || state.epicDeleted !== null) return true;
       if (
         state.poolTaskStatus === "failed" ||
         isEpicSessionHandleDead(nextHandle)
