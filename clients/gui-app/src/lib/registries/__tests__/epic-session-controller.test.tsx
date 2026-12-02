@@ -21061,12 +21061,11 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
       },
     );
 
-    // An acknowledged archive settles only through a write admission
-    // (`writableCarryGeneration`), so a read-only successor could take the
-    // display but never settle the archive. The position does not release the
-    // display there: it stays held, as before the position, and nothing is
-    // sent.
-    it("stays held, sending nothing, on a read-only seed past the word", async () => {
+    // An acknowledged archive settles with a read check, no write admission
+    // (`creditArchiveByRead`), so the position releases the display onto a
+    // read-only successor too. The window then shows the successor's copy,
+    // the archive settles, and nothing is sent.
+    it("settles with no write and follows a read-only seed past the word", async () => {
       const { rig, pool, guid } = await readOnlyTakeover(
         "positioned-mounted-read-only",
         1381,
@@ -21076,23 +21075,19 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
           rig.artifactId
         ],
       ).toBe(true);
-      await flushSuccessor(pool);
-      expect(
-        rig.registry.bodyProgressForTests(rig.epicId, rig.artifactId),
-      ).toMatchObject({ placing: false, awaiting: "admission" });
-      expect(
-        pool.firstLane.updates.filter((update) => update.docGuid === guid),
-      ).toHaveLength(0);
-      expect(rig.registry.bodyCarrySources(rig.epicId)).toContain(
-        rig.sourceHandle,
-      );
-      expect(archivedPositions(rig)).toEqual([5]);
+      await expectSettled(rig, pool, guid);
       expect(
         rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
-      ).not.toBeNull();
+      ).toBeNull();
+      expect(shownBy(pool.handle, rig.artifactId)).toEqual([
+        PUBLISHED,
+        "tk1",
+        "other window",
+      ]);
+      expect(pool.firstLane.updates).toHaveLength(0);
     });
 
-    /** A read-only successor at 6: the display waits for admission. */
+    /** A read-only successor at 6, past the word at 5. */
     async function readOnlyTakeover(name: string, clientId: number) {
       const rig = await openMountedRig(name, clientId);
       await acknowledgeWords(rig, name, clientId, [
@@ -21104,61 +21099,56 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         publishedSeq: 6,
         readOnly: true,
       });
-      await waitFor(() =>
-        expect(
-          rig.registry.bodyProgressForTests(rig.epicId, rig.artifactId),
-        ).toMatchObject({ placing: false, awaiting: "admission" }),
-      );
-      expect(
-        rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
-      ).not.toBeNull();
       return { rig, ...served };
     }
 
-    // Coverage and admission are separate: the position proves the display
-    // on the read-only seed, so it waits for admission, and the admission
-    // wake alone releases it. Driven on the successor store's room state,
-    // with the same binding, attachment and seed generation and no body
-    // update. That transition only releases the display: the worker's carry
-    // admissions stay revoked by the read-only seed, so the archive is not
-    // credited here. The shipped replica clears read-only only with a new
-    // snapshot, which re-admits and settles (the next witness).
-    it("waits for admission on a read-only seed past the word, and the admission wake alone releases it", async () => {
-      const { rig, pool } = await readOnlyTakeover(
-        "positioned-mounted-admitted",
-        1391,
+    // A read-only successor behind the word keeps it: the position proves
+    // nothing, nothing is retired and nothing is sent. The refresh that
+    // brings the word raises the position on the same read-only document
+    // (design C §8), and that alone releases and settles it, with no write.
+    it("stays held on a read-only seed below the word, and a read-only refresh past it settles it with no write", async () => {
+      const name = "positioned-mounted-read-only-behind";
+      const rig = await openMountedRig(name, 1391);
+      await acknowledgeWords(rig, name, 1391, [
+        { word: null, publishedSeq: 5 },
+      ]);
+      const { pool, epoch, guid, seed } = await takeOver(rig, name, {
+        clientId: 1392,
+        words: [],
+        publishedSeq: 4,
+        readOnly: true,
+      });
+      await expectKept(rig, pool, guid, [5]);
+      expect(
+        rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+      ).not.toBeNull();
+      const before = Y.encodeStateVector(seed);
+      const body = seed.getXmlFragment(
+        artifactBodyFragmentName(rig.artifactId),
       );
-      const rooms = pool.handle.store.getState().artifactRooms;
-      const generation = rooms.bodyGenerationByArtifactId?.[rig.artifactId];
-      const attachment = rooms.attachmentByArtifactId?.[rig.artifactId];
+      appendArtifactParagraph(body, "tk1");
+      appendArtifactParagraph(body, "other window");
       await act(async () => {
-        pool.handle.store.setState((state) => ({
-          artifactRooms: {
-            ...state.artifactRooms,
-            readOnlyByArtifactId: {},
-          },
-        }));
+        deliverPositionedDocUpdate(pool.firstLane, epoch, {
+          docGuid: guid,
+          update: Y.encodeStateAsUpdate(seed, before),
+          publishedSeq: 6,
+        });
         await pool.worker.flush();
       });
-      const after = pool.handle.store.getState().artifactRooms;
-      expect(after.bodyGenerationByArtifactId?.[rig.artifactId]).toBe(
-        generation,
-      );
-      expect(after.attachmentByArtifactId?.[rig.artifactId]).toBe(attachment);
       await flushSuccessor(pool);
-      await waitFor(() =>
-        expect(
-          rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
-        ).toBeNull(),
-      );
+      expect(
+        pool.handle.store.getState().artifactRooms.readOnlyByArtifactId?.[
+          rig.artifactId
+        ],
+      ).toBe(true);
+      await expectSettled(rig, pool, guid);
+      expect(pool.firstLane.updates).toHaveLength(0);
       expect(shownBy(pool.handle, rig.artifactId)).toEqual([
         PUBLISHED,
         "tk1",
         "other window",
       ]);
-      expect(pool.firstLane.updates).toHaveLength(0);
-      // The archive is left with the outgoing source, not retired unproved.
-      expect(archivedPositions(rig)).toEqual([5]);
     });
 
     it("is released and settled when a writable seed at the same position follows the read-only one", async () => {
@@ -21219,5 +21209,376 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         "other window",
       ]);
     });
+  });
+});
+
+describe("EpicSessionController: confirmed words settled on a read-only successor", () => {
+  const PUBLISHED = "published words";
+  let previousWorkerFactory: (() => RuntimeWorkerLike) | null = null;
+
+  beforeEach(() => {
+    poolReplacementDisposition.current = null;
+    window.localStorage.clear();
+    __getOpenEpicRegistryForTests().disposeAll();
+    __resetEpicParkingForTests();
+    __setAgentActivityPlaneAnsweringForTests();
+    resetFakeDurableStreamTransports();
+    installTestEpicSessionEnvironment(defaultTestEpicSessionEnvironment());
+    setTestEffectiveHost("host-a", true);
+    previousWorkerFactory = getEpicRuntimeWorkerFactoryOverride();
+  });
+
+  afterEach(() => {
+    poolReplacementDisposition.current = null;
+    cleanup();
+    __getOpenEpicRegistryForTests().disposeAll();
+    resetCanvasStore();
+    __resetEpicParkingForTests();
+    __resetAgentActivityStoreForTests();
+    useSelectionAuthorityStore.getState().reset();
+    __setEpicRuntimeWorkerFactoryForTests(previousWorkerFactory);
+    setDesktopEpicOwnershipBridge(null);
+    resetAuth("signed-out", null);
+    vi.useRealTimers();
+  });
+
+  /** The window's source: mounted (display held at the swap) or not. */
+  function openRig(name: string, clientId: number, mounted: boolean) {
+    return openDirtyComputerBodyRig({
+      epicId: `epic-${name}`,
+      tabId: `tab-${name}`,
+      artifactId: `spec-${name}`,
+      sourceEpoch: `${name}-computer-epoch`,
+      sourceGuid: `${name}-computer-guid`,
+      sourceClientId: clientId,
+      sourceEdit: "tk1",
+      ...(mounted ? {} : { mountedSourceHold: false }),
+    });
+  }
+
+  /** Types each word after the rig's first and has the host confirm it. */
+  async function acknowledgeWords(
+    rig: DirtyComputerBodyRig,
+    name: string,
+    clientId: number,
+    acknowledgements: readonly {
+      readonly word: string | null;
+      readonly publishedSeq: number | undefined;
+    }[],
+  ): Promise<void> {
+    const sourceWorker = rig.spy.workers.at(0);
+    assertTestFixture(sourceWorker, "expected the computer's worker");
+    const fragment = rig.sourceHandle.store
+      .getState()
+      .getArtifactFragment(rig.artifactId);
+    assertTestFixture(fragment, "expected the shown body");
+    for (const { word } of acknowledgements) {
+      if (word === null) continue;
+      appendArtifactParagraph(fragment, word);
+      await act(async () => {
+        await sourceWorker.flush();
+      });
+    }
+    const copy = paragraphBodyDoc(rig.artifactId, PUBLISHED, clientId);
+    onTestFinished(() => copy.destroy());
+    for (const [index, { publishedSeq }] of acknowledgements.entries()) {
+      await waitFor(() =>
+        expect(rig.sourceLane.updates.length).toBeGreaterThan(index),
+      );
+      const write = rig.sourceLane.updates[index];
+      assertTestFixture(write, "expected the window's write");
+      Y.applyUpdate(copy, write.update);
+      await act(async () => {
+        deliverPositionedDocAck(rig.sourceLane, `${name}-computer-epoch`, {
+          docGuid: `${name}-computer-guid`,
+          coverageStateVectorBase64: encodeDocStateVectorBase64(copy),
+          publishedSeq,
+        });
+        await sourceWorker.flush();
+      });
+    }
+    await waitFor(() =>
+      expect(rig.sourceHandle.readOwedBodyCuts?.(rig.artifactId)).toHaveLength(
+        0,
+      ),
+    );
+  }
+
+  function archivedPositions(rig: DirtyComputerBodyRig) {
+    return (
+      rig.sourceHandle.readAcknowledgedBodyCarry?.(rig.artifactId) ?? []
+    ).map((entry) => entry.publishedSeq);
+  }
+
+  async function flushSuccessor(successor: PoolCarrySuccessorRig) {
+    for (let pass = 0; pass < 6; pass += 1)
+      await act(async () => {
+        await successor.worker.flush();
+      });
+  }
+
+  /** Takes over onto a pool whose seed holds `words` at `publishedSeq`. */
+  async function takeOver(
+    rig: DirtyComputerBodyRig,
+    name: string,
+    {
+      clientId,
+      words,
+      publishedSeq,
+      readOnly,
+    }: {
+      readonly clientId: number;
+      readonly words: readonly string[];
+      readonly publishedSeq: number | undefined;
+      readonly readOnly?: true;
+    },
+  ) {
+    const epoch = `${name}-pool-epoch`;
+    const guid = `${name}-pool-guid`;
+    rig.releaseSourceBody?.();
+    const pool = await openPoolCarrySuccessor(rig, epoch);
+    expect(rig.registry.bodyCarrySources(rig.epicId)).toContain(
+      rig.sourceHandle,
+    );
+    const seed = paragraphBodyDoc(
+      rig.artifactId,
+      [PUBLISHED, ...words],
+      clientId,
+    );
+    onTestFinished(() => seed.destroy());
+    await act(async () => {
+      deliverPositionedDoc(pool.firstLane, epoch, {
+        docGuid: guid,
+        doc: seed,
+        publishedSeq,
+        ...(readOnly === undefined ? {} : { readOnly }),
+      });
+      await pool.worker.flush();
+    });
+    await flushSuccessor(pool);
+    return { pool, epoch, guid, seed };
+  }
+
+  function sentOnSuccessor(pool: PoolCarrySuccessorRig, guid: string) {
+    return pool.firstLane.updates.filter((update) => update.docGuid === guid);
+  }
+
+  function shownBy(pool: PoolCarrySuccessorRig, artifactId: string) {
+    const shown = pool.handle.store.getState().getArtifactFragment(artifactId);
+    assertTestFixture(shown, "expected a shown body");
+    return artifactParagraphTexts(shown);
+  }
+
+  function expectReadOnly(pool: PoolCarrySuccessorRig, artifactId: string) {
+    expect(
+      pool.handle.store.getState().artifactRooms.readOnlyByArtifactId?.[
+        artifactId
+      ],
+    ).toBe(true);
+  }
+
+  /** Settled with no write: nothing carried, nothing sent, synced. */
+  async function expectSettledUnsent(
+    rig: DirtyComputerBodyRig,
+    pool: PoolCarrySuccessorRig,
+    guid: string,
+  ): Promise<void> {
+    await waitFor(() => {
+      expect(rig.registry.bodyCarrySources(rig.epicId)).toEqual([]);
+      expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
+    });
+    expect(sentOnSuccessor(pool, guid)).toHaveLength(0);
+  }
+
+  /** The archive is kept, the display held, and nothing sent. */
+  async function expectKeptHeldUnsent(
+    rig: DirtyComputerBodyRig,
+    pool: PoolCarrySuccessorRig,
+    guid: string,
+    positions: readonly (number | null)[],
+  ): Promise<void> {
+    await flushSuccessor(pool);
+    expect(sentOnSuccessor(pool, guid)).toHaveLength(0);
+    expect(rig.registry.bodyCarrySources(rig.epicId)).toContain(
+      rig.sourceHandle,
+    );
+    expect(archivedPositions(rig)).toEqual(positions);
+  }
+
+  it("settles an archive with no write when a read-only successor is at the confirmed word", async () => {
+    const name = "ro-archive-settles";
+    const rig = await openRig(name, 1411, false);
+    await acknowledgeWords(rig, name, 1411, [{ word: null, publishedSeq: 5 }]);
+    expect(archivedPositions(rig)).toEqual([5]);
+    const { pool, guid } = await takeOver(rig, name, {
+      clientId: 1412,
+      words: ["tk1", "other window"],
+      publishedSeq: 6,
+      readOnly: true,
+    });
+    expectReadOnly(pool, rig.artifactId);
+    await expectSettledUnsent(rig, pool, guid);
+  });
+
+  it.each([
+    { label: "at", seedSeq: 5 },
+    { label: "past", seedSeq: 6 },
+  ])(
+    "releases a window whose only work is a confirmed word onto a read-only successor $label it, and settles with no write",
+    async ({ seedSeq }) => {
+      const name = `ro-mounted-releases-${String(seedSeq)}`;
+      const rig = await openRig(name, 1421, true);
+      await acknowledgeWords(rig, name, 1421, [
+        { word: null, publishedSeq: 5 },
+      ]);
+      const { pool, guid } = await takeOver(rig, name, {
+        clientId: 1422,
+        words: ["tk1", "other window"],
+        publishedSeq: seedSeq,
+        readOnly: true,
+      });
+      expectReadOnly(pool, rig.artifactId);
+      await waitFor(() =>
+        expect(
+          rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+        ).toBeNull(),
+      );
+      expect(shownBy(pool, rig.artifactId)).toEqual([
+        PUBLISHED,
+        "tk1",
+        "other window",
+      ]);
+      await expectSettledUnsent(rig, pool, guid);
+    },
+  );
+
+  it("never retires a word the read-only successor does not hold: a word at 8 on a seed at 6 is kept and held", async () => {
+    const name = "ro-beyond-seed";
+    const rig = await openRig(name, 1431, true);
+    await acknowledgeWords(rig, name, 1431, [{ word: null, publishedSeq: 8 }]);
+    const { pool, guid } = await takeOver(rig, name, {
+      clientId: 1432,
+      words: ["other window"],
+      publishedSeq: 6,
+      readOnly: true,
+    });
+    expectReadOnly(pool, rig.artifactId);
+    await expectKeptHeldUnsent(rig, pool, guid, [8]);
+    expect(
+      rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+    ).not.toBeNull();
+  });
+
+  it("keeps and holds a word at 5 on a read-only seed at 4, then releases and settles it with no write when a refresh reaches 6", async () => {
+    const name = "ro-behind-then-refreshed";
+    const rig = await openRig(name, 1441, true);
+    await acknowledgeWords(rig, name, 1441, [{ word: null, publishedSeq: 5 }]);
+    const { pool, epoch, guid } = await takeOver(rig, name, {
+      clientId: 1442,
+      words: ["other window"],
+      publishedSeq: 4,
+      readOnly: true,
+    });
+    expectReadOnly(pool, rig.artifactId);
+    await expectKeptHeldUnsent(rig, pool, guid, [5]);
+    expect(
+      rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+    ).not.toBeNull();
+    await act(async () => {
+      deliverPositionedDocUpdate(pool.firstLane, epoch, {
+        docGuid: guid,
+        update: Y.encodeStateAsUpdate(new Y.Doc()),
+        publishedSeq: 6,
+      });
+      await pool.worker.flush();
+    });
+    await flushSuccessor(pool);
+    await waitFor(() =>
+      expect(
+        rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+      ).toBeNull(),
+    );
+    await expectSettledUnsent(rig, pool, guid);
+  });
+
+  it("does not release a window that also owes a word the host never confirmed, on a read-only successor past the confirmed word", async () => {
+    const name = "ro-owes-unconfirmed";
+    const rig = await openRig(name, 1451, true);
+    await acknowledgeWords(rig, name, 1451, [{ word: null, publishedSeq: 5 }]);
+    const sourceWorker = rig.spy.workers.at(0);
+    assertTestFixture(sourceWorker, "expected the computer's worker");
+    const fragment = rig.sourceHandle.store
+      .getState()
+      .getArtifactFragment(rig.artifactId);
+    assertTestFixture(fragment, "expected the shown body");
+    appendArtifactParagraph(fragment, "tk2");
+    await act(async () => {
+      await sourceWorker.flush();
+    });
+    expect(
+      rig.sourceHandle.mountedBodyOwesUnacknowledgedWork?.(rig.artifactId),
+    ).toBe(true);
+    const { pool, guid } = await takeOver(rig, name, {
+      clientId: 1452,
+      words: ["tk1", "other window"],
+      publishedSeq: 9,
+      readOnly: true,
+    });
+    expectReadOnly(pool, rig.artifactId);
+    await flushSuccessor(pool);
+    expect(sentOnSuccessor(pool, guid)).toHaveLength(0);
+    expect(
+      rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+    ).not.toBeNull();
+    const held = rig.sourceHandle.store
+      .getState()
+      .getArtifactFragment(rig.artifactId);
+    assertTestFixture(held, "expected the held display");
+    expect(artifactParagraphTexts(held)).toEqual([PUBLISHED, "tk1", "tk2"]);
+  });
+
+  it("settles with no write a word confirmed at 5 from an unmounted source on a read-only seed at 6", async () => {
+    const name = "ro-unmounted-settles";
+    const rig = await openRig(name, 1461, false);
+    await acknowledgeWords(rig, name, 1461, [{ word: null, publishedSeq: 5 }]);
+    expect(
+      rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+    ).toBeNull();
+    const { pool, guid } = await takeOver(rig, name, {
+      clientId: 1462,
+      words: ["tk1", "other window"],
+      publishedSeq: 6,
+      readOnly: true,
+    });
+    expectReadOnly(pool, rig.artifactId);
+    await expectSettledUnsent(rig, pool, guid);
+  });
+
+  it("keeps a confirmed word that has no position on a read-only seed that states one", async () => {
+    const name = "ro-unpositioned";
+    const rig = await openRig(name, 1471, false);
+    await acknowledgeWords(rig, name, 1471, [
+      { word: null, publishedSeq: undefined },
+    ]);
+    const { pool, guid } = await takeOver(rig, name, {
+      clientId: 1472,
+      words: ["tk1", "other window"],
+      publishedSeq: 99,
+      readOnly: true,
+    });
+    expectReadOnly(pool, rig.artifactId);
+    await expectKeptHeldUnsent(rig, pool, guid, [null]);
+  });
+
+  it("control: settles a word confirmed at 5 on a writable seed at 6, as before", async () => {
+    const name = "writable-control";
+    const rig = await openRig(name, 1481, false);
+    await acknowledgeWords(rig, name, 1481, [{ word: null, publishedSeq: 5 }]);
+    const { pool, guid } = await takeOver(rig, name, {
+      clientId: 1482,
+      words: ["tk1", "other window"],
+      publishedSeq: 6,
+    });
+    await expectSettledUnsent(rig, pool, guid);
   });
 });

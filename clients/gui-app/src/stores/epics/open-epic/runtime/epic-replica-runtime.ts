@@ -2434,6 +2434,8 @@ export function createEpicReplicaRuntime(
       tier.cancelCarryAvailability(docKey),
     acceptArtifactBodyCarry: async (input, isCurrentTarget) => {
       const { artifactId, docGuid, generation } = input;
+      // A read check needs the lane served, not writable.
+      const readsOnly = input.admission === "read";
       function isCurrentAttachment(): boolean {
         const rooms = roomsSink.read().artifactRooms;
         return (
@@ -2443,7 +2445,7 @@ export function createEpicReplicaRuntime(
           rooms.docGuidByArtifactId?.[artifactId] === docGuid &&
           rooms.bodyGenerationByArtifactId?.[artifactId] === generation &&
           rooms.reconnectingByArtifactId?.[artifactId] !== true &&
-          rooms.readOnlyByArtifactId?.[artifactId] !== true &&
+          (readsOnly || rooms.readOnlyByArtifactId?.[artifactId] !== true) &&
           isCurrentTarget()
         );
       }

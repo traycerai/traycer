@@ -2911,8 +2911,8 @@ export function createOpenEpicStore(
      * shows may be older on the seed, as for any display that owes nothing.
      * With no position, or a word past it, the outgoing body must still be
      * covered by receipt or equality. Such a display follows the seed through
-     * `followHeldBody`, which never seals its writer, and only once the
-     * successor admits writes (`followByPosition`).
+     * `followHeldBody`, which never seals its writer, and only while the
+     * successor's room serves the seed's document (`followByPosition`).
      */
     function positionProvesHeldDisplay(
       held: HeldArtifactBody,
@@ -2939,11 +2939,12 @@ export function createOpenEpicStore(
       /** Asked live at adoption: the display may still take the seed. */
       readonly releasable: () => boolean;
       /**
-       * Whether the display waits for the successor to admit writes before
-       * it may take the seed. Asked before adoption and when it is refused,
-       * so the wait is named for the admission wake that ends it.
+       * Whether the display waits for the successor's room to serve the
+       * seed's document before it may take the seed. Asked before adoption
+       * and when it is refused. A read-only room serves it: the editor then
+       * refuses typing, as for any read-only room.
        */
-      readonly awaitsAdmission: () => boolean;
+      readonly awaitsService: () => boolean;
     }
 
     /**
@@ -2951,12 +2952,12 @@ export function createOpenEpicStore(
      * archive is proved against this candidate only, and `releasable` asks
      * the position again against the live archive and display.
      *
-     * Coverage and admission are separate decisions. The archive left with
-     * the outgoing source settles only through a write admission
-     * (`writableCarryGeneration`), so the display is released only onto a
-     * successor that admits writes. Until then it waits for admission, as
-     * the display stays held without a position, and the admission wake
-     * releases it with no new seed.
+     * Coverage and settlement are separate decisions. The archive left with
+     * the outgoing source holds only acknowledged words, so it settles with
+     * a read check and no write admission (`creditArchiveByRead`), on a
+     * read-only successor too. The display therefore waits only while the
+     * room does not serve the seed's document, or is reconnecting
+     * (`servedCarryGeneration`): the read check cannot run then.
      */
     function followByPosition({
       held,
@@ -2977,22 +2978,22 @@ export function createOpenEpicStore(
         !proveArchivedSources(archived, seed, new Map())
       )
         return null;
-      const awaitsAdmission = () =>
-        writableCarryGeneration(artifactId, seed.docGuid) === undefined;
+      const awaitsService = () =>
+        servedCarryGeneration(artifactId, seed.docGuid) !== seed.generation;
       return {
         kind: "follow",
         held,
         seed,
         isFresh,
         releasable: () =>
-          !awaitsAdmission() &&
+          !awaitsService() &&
           positionProvesHeldDisplay(
             held,
             owedCuts,
             readAcknowledgedSources(),
             seed,
           ),
-        awaitsAdmission,
+        awaitsService,
       };
     }
 
@@ -3032,11 +3033,12 @@ export function createOpenEpicStore(
      * editor and the word is carried once instead of refused or orphaned.
      */
     async function followHeldBody(
-      { held, seed, isFresh, releasable, awaitsAdmission }: HeldBodyFollow,
+      { held, seed, isFresh, releasable, awaitsService }: HeldBodyFollow,
       signal: AbortSignal,
     ): Promise<BodyProgressResult> {
-      if (!isFresh()) return { kind: "wait", for: "proof" };
-      if (awaitsAdmission()) return { kind: "wait", for: "admission" };
+      // The room serves the document again only with a seed or a room
+      // change, which wakes the proof.
+      if (!isFresh() || awaitsService()) return { kind: "wait", for: "proof" };
       if (!releasable()) return { kind: "wait", for: "capture" };
       const placed = await placeHeldBodyCarry(artifactId, seed, [], {
         signal,
@@ -3047,8 +3049,7 @@ export function createOpenEpicStore(
           releasable(),
         adopt: (publish) => heldContext.adoptHeldBody(held, publish),
       });
-      if (!placed)
-        return { kind: "wait", for: awaitsAdmission() ? "admission" : "proof" };
+      if (!placed) return { kind: "wait", for: "proof" };
       // The outgoing handle stays a carry source until the registry finds
       // nothing left in it once its writer has gone; this asks for that scan.
       heldContext.retireCoveredSource(held.source);
@@ -3106,8 +3107,8 @@ export function createOpenEpicStore(
           seed,
           isFresh,
           releasable: () => heldDisplayOwesNothing(following, owedCuts),
-          // Nothing is left to settle, so no write admission is needed.
-          awaitsAdmission: () => false,
+          // Nothing is left to settle, so the display takes the seed as served.
+          awaitsService: () => false,
         };
       // A body holding content the replay schema does not declare can never
       // be proved or placed by this app version. Said here, instead of
@@ -3333,8 +3334,14 @@ export function createOpenEpicStore(
             artifactId,
             target.docGuid,
           );
+          // Words still to be written wait for the write admission; a capture
+          // of acknowledged words alone settles with a read check.
           if (generation === undefined)
-            return { settlement: { kind: "wait", for: "admission" } };
+            return (
+              creditArchiveByRead(capture) ?? {
+                settlement: { kind: "wait", for: "admission" },
+              }
+            );
           // The body the edits would be placed into, as this window holds it
           // when staging. Recorded so a refusal for undeclared content is
           // reported as that, not as a wait for a proof.
@@ -3493,6 +3500,115 @@ export function createOpenEpicStore(
           return { settlement };
         }
 
+        /**
+         * Settles a capture made only of acknowledged words, every one proved
+         * against this candidate's seed, on a successor that admits no write:
+         * read-only, or not yet writable. Null when any placement is not
+         * acknowledged: those words still need a writable successor, and the
+         * whole capture waits for the write admission as before.
+         *
+         * Nothing is written or sent. The worker answers whether the
+         * successor's covered copy, served at this generation and document,
+         * is still the proved seed (`admission: "read"`). The credit is
+         * given only if, after that answer, this candidate is still fresh
+         * (binding, target, seed read, generation and document), the room
+         * still serves that generation, not reconnecting, and the capture is
+         * still current, so no acknowledgement has landed since it was taken.
+         * A cut the seed does not hold is never proved here, so never
+         * retired.
+         */
+        function creditArchiveByRead(
+          capture: ProgressCapture,
+        ): PlacementSettlement | null {
+          const proved = provedArchiveSnapshot(capture.placements);
+          if (proved === null) return null;
+          if (proved === "unproved")
+            return { settlement: { kind: "wait", for: "capture" } };
+          const generation = servedCarryGeneration(artifactId, target.docGuid);
+          const ownsCredit = () =>
+            generation !== undefined &&
+            seed?.generation === generation &&
+            isFresh() &&
+            capture.isCurrent() &&
+            servedCarryGeneration(artifactId, target.docGuid) === generation;
+          if (generation === undefined || !ownsCredit())
+            return {
+              settlement: {
+                kind: "wait",
+                for: capture.isCurrent() ? "proof" : "capture",
+              },
+            };
+          return {
+            settlement: settleArchiveByRead({
+              request: {
+                artifactId,
+                binding,
+                target,
+                docGuid: target.docGuid,
+                generation,
+                update: null,
+                seedSnapshot: proved,
+                admission: "read",
+              },
+              placements: capture.placements,
+              ownsCredit,
+              capture,
+            }),
+          };
+        }
+
+        /**
+         * The proved seed's snapshot when every placement is an acknowledged
+         * word this candidate's proof holds; "unproved" when one is
+         * acknowledged but not proved (acknowledged since the proof); null
+         * when any placement is not acknowledged at all.
+         */
+        function provedArchiveSnapshot(
+          placements: readonly OpenEpicBodyCarryPlacement[],
+        ): Uint8Array | "unproved" | null {
+          let seedSnapshot: Uint8Array | null = null;
+          for (const { acknowledged } of placements) {
+            if (acknowledged === undefined) return null;
+            const proof = archives.get(acknowledged.origin);
+            if (proof?.cuts.get(acknowledged.cutId) !== true) return "unproved";
+            seedSnapshot = proof.seedSnapshot;
+          }
+          return seedSnapshot;
+        }
+
+        async function settleArchiveByRead({
+          request,
+          placements,
+          ownsCredit,
+          capture,
+        }: {
+          readonly request: RuntimeWorkerCallRequest<"body/accept-carry">;
+          readonly placements: readonly OpenEpicBodyCarryPlacement[];
+          readonly ownsCredit: () => boolean;
+          readonly capture: ProgressCapture;
+        }): Promise<BodyProgressResult> {
+          const answer = await callOrNullOnTeardown(() =>
+            runtime.port.call("body/accept-carry", request, NO_TRANSFER),
+          ).catch((cause: unknown) => {
+            appLogger.error(
+              "[open-epic] could not check acknowledged words against the served copy",
+              { artifactId },
+              cause,
+            );
+            return null;
+          });
+          if (answer?.covered !== true || !ownsCredit())
+            return {
+              kind: "wait",
+              for: capture.isCurrent() ? "proof" : "capture",
+            };
+          for (const carry of placements) carry.covered();
+          capture.covered();
+          if (isCurrent())
+            bodyProgressDestinations.get(artifactId)?.onCaptureReady();
+          return { kind: "wait", for: "capture" };
+        }
+
         function placeUnheld({
           generation,
           stage,
@@ -3616,11 +3732,26 @@ export function createOpenEpicStore(
     artifactId: string,
     docGuid: string,
   ): number | undefined {
+    return storeApi?.getState().artifactRooms.readOnlyByArtifactId?.[
+      artifactId
+    ] === true
+      ? undefined
+      : servedCarryGeneration(artifactId, docGuid);
+  }
+
+  /**
+   * The generation the room serves `docGuid` at, read-only or not: what a
+   * credit that writes nothing needs (`creditArchiveByRead`). Undefined while
+   * the room serves another document or is reconnecting.
+   */
+  function servedCarryGeneration(
+    artifactId: string,
+    docGuid: string,
+  ): number | undefined {
     const rooms = storeApi?.getState().artifactRooms;
     if (
       rooms?.docGuidByArtifactId?.[artifactId] !== docGuid ||
-      rooms.reconnectingByArtifactId?.[artifactId] === true ||
-      rooms.readOnlyByArtifactId?.[artifactId] === true
+      rooms.reconnectingByArtifactId?.[artifactId] === true
     ) {
       return undefined;
     }

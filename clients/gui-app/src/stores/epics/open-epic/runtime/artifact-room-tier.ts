@@ -1111,6 +1111,26 @@ export function createArtifactRoomTier(
     );
   }
 
+  /**
+   * `coveredSeedMatches` for a credit that writes nothing: the replica that
+   * serves `docGuid` still holds exactly the proved seed. Neither the role
+   * nor a write admission is asked, so a read-only lane, or one whose role
+   * is not yet known, answers too. Nothing is reserved, placed or sent, and
+   * nothing waits: a copy that differs answers false, and the next seed or
+   * refresh is proved again.
+   */
+  function servedCoveredSeedMatches(
+    artifactRoomId: string,
+    docGuid: string,
+    seedSnapshot: Uint8Array,
+  ): boolean {
+    const entry =
+      docGuidByRoom.get(artifactRoomId) === docGuid
+        ? replicas.get(artifactRoomId)
+        : undefined;
+    return entry !== undefined && coveredSeedMatches(entry, seedSnapshot);
+  }
+
   function reserveCarryAdmission(
     target: ArtifactRoomReplicaEntry,
     input: RuntimeWorkerCallRequest<"body/accept-carry"> & BodyCarryAdmission,
@@ -3036,6 +3056,11 @@ export function createArtifactRoomTier(
 
     acceptExternalCarry(input, isCurrentAttachment) {
       const { artifactId, docGuid, admission } = input;
+      if (admission === "read")
+        return Promise.resolve(
+          isCurrentAttachment() &&
+            servedCoveredSeedMatches(artifactId, docGuid, input.seedSnapshot),
+        );
       const target = isCurrentAttachment()
         ? writableReplayTarget(artifactId, docGuid)
         : undefined;

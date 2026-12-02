@@ -1254,6 +1254,18 @@ export interface RuntimeWorkerCallMap {
           readonly admission: "prepare" | "commit" | "cancel";
           readonly attemptId: CompletionId;
         }
+      /**
+       * A read check, with no write admission: whether the named lane's
+       * covered copy, as served at this generation and document, is still
+       * `seedSnapshot`. It answers on a read-only lane and before a writable
+       * role alike, and nothing is placed, reserved or sent. For acknowledged
+       * words already proved against that seed.
+       */
+      | {
+          readonly admission: "read";
+          readonly attemptId?: undefined;
+          readonly update: null;
+        }
     );
     readonly response: {
       readonly covered: boolean;

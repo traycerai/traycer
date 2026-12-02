@@ -1431,6 +1431,106 @@ describe("zero-byte carry authority coverage", () => {
   });
 });
 
+// The credit for acknowledged words proved against a seed (`admission:
+// "read"`): a read of the served copy, with no role, no write admission and
+// no wait, so a read-only successor settles them without a write.
+describe("read check of a served copy for acknowledged words", () => {
+  function withServedCopy() {
+    const harness = createHarness();
+    const { tier } = harness;
+    trackTierDisposal(tier);
+    const artifactId = "carry-read-check";
+    const docGuid = "served-guid";
+    const seed = makeSnapshotBytes("served words");
+    tier.acquireSync(artifactId);
+    tier.applySnapshot({
+      artifactRoomId: artifactId,
+      snapshotBytes: seed.bytes,
+      hostStateVectorBase64: seed.hostStateVectorBase64,
+      seed: "full",
+      docGuid,
+    });
+    const entry = requireHotEntry(tier, artifactId);
+    const request = {
+      artifactId,
+      docGuid,
+      binding: "binding",
+      target: { docGuid, attachment: "attachment", hold: "hold" },
+      generation: 1,
+      update: null,
+      seedSnapshot: Y.encodeSnapshot(Y.snapshot(entry.doc)),
+      admission: "read",
+    } as const;
+    return { ...harness, entry, request, docGuid };
+  }
+
+  it("answers for the proved seed with no writable role and sends nothing", async () => {
+    const { tier, session, sent, entry, request } = withServedCopy();
+    session.state.permissionRole = null;
+    session.state.canSendBodyWrites = false;
+    tier.revokeCarryAdmissions(request.artifactId);
+    expect(await tier.acceptExternalCarry(request, () => true)).toBe(true);
+    // The write-admitted path refuses the same request in the same state.
+    const unadmitted = { ...request, admission: undefined };
+    expect(await tier.acceptExternalCarry(unadmitted, () => true)).toBe(false);
+    expect(sent).toHaveLength(0);
+    expect(entry.carryAdmission).toBeNull();
+    expect(entry.carryWaiters.size).toBe(0);
+    expect(entry.pendingCarrySeed).toBeNull();
+  });
+
+  it("refuses at once a seed the served copy does not equal", async () => {
+    const { tier, sent, request } = withServedCopy();
+    const other = new Y.Doc();
+    other.getText("body").insert(0, "a word the copy lacks");
+    const seedSnapshot = Y.encodeSnapshot(Y.snapshot(other));
+    other.destroy();
+    expect(
+      await tier.acceptExternalCarry({ ...request, seedSnapshot }, () => true),
+    ).toBe(false);
+    expect(sent).toHaveLength(0);
+  });
+
+  it("refuses once a refresh changed the copy after the proof, and answers for the refreshed seed", async () => {
+    const { tier, sent, entry, request, docGuid } = withServedCopy();
+    tier.applyUpdate(
+      request.artifactId,
+      makeSnapshotBytes("refreshed").bytes,
+      null,
+      docGuid,
+    );
+    expect(await tier.acceptExternalCarry(request, () => true)).toBe(false);
+    const refreshed = {
+      ...request,
+      seedSnapshot: Y.encodeSnapshot(Y.snapshot(entry.doc)),
+    };
+    expect(await tier.acceptExternalCarry(refreshed, () => true)).toBe(true);
+    expect(sent).toHaveLength(0);
+  });
+
+  it("refuses another document, and an attachment that is no longer current", async () => {
+    const { tier, request } = withServedCopy();
+    expect(
+      await tier.acceptExternalCarry(
+        { ...request, docGuid: "superseded-guid" },
+        () => true,
+      ),
+    ).toBe(false);
+    expect(await tier.acceptExternalCarry(request, () => false)).toBe(false);
+  });
+
+  it("refuses while the copy holds a local edit no coverage has confirmed", async () => {
+    const { tier, entry, request } = withServedCopy();
+    entry.doc.getText("body").insert(0, "unconfirmed ");
+    const local = {
+      ...request,
+      seedSnapshot: Y.encodeSnapshot(Y.snapshot(entry.doc)),
+    };
+    expect(await tier.acceptExternalCarry(local, () => true)).toBe(false);
+    expect(entry.pendingCarrySeed).toBeNull();
+  });
+});
+
 describe("permission-loss fallback receipt fence", () => {
   it.each(["local observer", "queue flush"])(
     "retires the sent batch before clearing it through the %s",
