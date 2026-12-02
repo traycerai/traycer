@@ -2196,7 +2196,7 @@ describe("a landing Send on the desktop", () => {
     await pressSend(window, "epic-a", ALICE, DRAFT);
     const transfer = main.windows.moveLandingDraft("w1", "w2", DRAFT);
     if (transfer === null) throw new Error("not moved");
-    await landed(transfer.durable);
+    await landed(transfer.accepted);
     expect(main.draftIds("w2")).toEqual([DRAFT]);
     expect(Object.keys(main.stamps())).toEqual([DRAFT]);
     other.drive();

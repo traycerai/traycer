@@ -383,7 +383,7 @@ async function openDraftInNewWindow(
           throw new Error("The source draft is no longer open");
         }
         move.transfer = transfer;
-        await transfer.durable;
+        await transfer.accepted;
       },
     });
     bridge.windowRegistry.focusById(destinationWindowId);
@@ -401,7 +401,7 @@ async function openDraftInNewWindow(
           await bridge.windowRegistry.forceCloseById(destinationWindowId);
         return refused;
       }
-      await move.transfer.durable;
+      await move.transfer.accepted;
     }
     return { result: "moved", windowId: destinationWindowId };
   } catch (error) {

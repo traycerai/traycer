@@ -659,7 +659,7 @@ export class DesktopStateStore {
       windows: { ...this.payload.windows, [windowId]: snapshot },
     };
     this.unread?.windows.set(windowId, snapshot);
-    return this.answerWrite([snapshot]);
+    return this.answerWrite([snapshot], null);
   }
 
   setWindowSnapshots(
@@ -690,9 +690,7 @@ export class DesktopStateStore {
         this.unread.windows.set(windowId, snapshot);
       this.unread.landingLineageEdits.push(...lineageEdits);
     }
-    if (publication !== null)
-      this.owedPublications.set(publication.draftId, publication);
-    return this.answerWrite(Object.values(entries));
+    return this.answerWrite(Object.values(entries), publication);
   }
 
   /**
@@ -700,9 +698,17 @@ export class DesktopStateStore {
    * An accepted Clear still has to prove its write before landing rows
    * can receive a durable acknowledgement.
    */
-  private answerWrite(written: readonly PerWindowSnapshot[]): Promise<void> {
+  private answerWrite(
+    written: readonly PerWindowSnapshot[],
+    publication: WindowSnapshotPublication | null,
+  ): Promise<void> {
+    if (publication !== null)
+      this.owedPublications.set(publication.draftId, publication);
     if (this.indexUnread()) {
       this.dirty = true;
+      // The destination can load as soon as this resolves. Relinquish the
+      // source projection now even though both snapshots still owe a write.
+      if (publication !== null) this.publishSnapshot(publication);
       return Promise.resolve();
     }
     const pending = this.scheduleWrite();
@@ -797,7 +803,8 @@ export class DesktopStateStore {
         this.retryAttempt = 0;
         this.unreadable = null;
         for (const waiter of waiters) waiter.resolve();
-        this.publishDurableSnapshots(publications);
+        for (const publication of publications)
+          this.publishSnapshot(publication);
         if (this.recoveryUnwritten) {
           this.recoveryUnwritten = false;
           for (const listener of [...this.recoveredListeners]) listener();
@@ -839,21 +846,15 @@ export class DesktopStateStore {
     });
   }
 
-  private publishDurableSnapshots(
-    publications: readonly WindowSnapshotPublication[],
-  ): void {
-    for (const publication of publications) {
-      if (this.owedPublications.get(publication.draftId) !== publication)
-        continue;
-      this.owedPublications.delete(publication.draftId);
-      try {
-        publication.publish();
-      } catch (err) {
-        this.logger.error(
-          "[desktop-state] could not publish the saved draft ownership",
-          { err: loggableError(err) },
-        );
-      }
+  private publishSnapshot(publication: WindowSnapshotPublication): void {
+    if (this.owedPublications.get(publication.draftId) !== publication) return;
+    this.owedPublications.delete(publication.draftId);
+    try {
+      publication.publish();
+    } catch (err) {
+      this.logger.error("[desktop-state] could not publish draft ownership", {
+        err: loggableError(err),
+      });
     }
   }
 

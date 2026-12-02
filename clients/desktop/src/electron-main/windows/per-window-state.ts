@@ -74,7 +74,8 @@ export interface LandingDraftTransfer {
   readonly destinationWindowId: string;
   readonly draft: PerWindowLandingDraft;
   readonly wasActive: boolean;
-  readonly durable: Promise<void>;
+  /** Resolves after ownership is published, even if startup owes the write. */
+  readonly accepted: Promise<void>;
 }
 
 interface TransferredDraftOwner {
@@ -1092,7 +1093,7 @@ export class PerWindowState {
       epoch: draft.ownershipEpoch,
     };
     this.transferredDrafts.set(draftId, owner);
-    const durable = this.commitSnapshots(
+    const accepted = this.commitSnapshots(
       {
         [sourceWindowId]: withoutDraft(
           this.storedSnapshot(sourceWindowId),
@@ -1118,7 +1119,7 @@ export class PerWindowState {
       destinationWindowId,
       draft,
       wasActive: source.activeLandingDraftId === draft.id,
-      durable,
+      accepted,
     };
   }
 
@@ -1146,6 +1147,7 @@ export class PerWindowState {
     this.transferredDrafts.set(draft.id, restoredOwner);
     return this.commitSnapshots(
       {
+        [destinationWindowId]: withoutDraft(destination, draft.id),
         [sourceWindowId]: {
           ...source,
           revision: (source.revision ?? 0) + 1,
@@ -1157,7 +1159,6 @@ export class PerWindowState {
             source.activeLandingDraftId ??
             (transfer.wasActive ? draft.id : null),
         },
-        [destinationWindowId]: withoutDraft(destination, draft.id),
       },
       { draftId: draft.id, owner: restoredOwner },
     );
@@ -1191,8 +1192,8 @@ export class PerWindowState {
                 transfer.owner,
               ),
           };
-    // The IPC reply follows the first write attempt, while main still owes
-    // the ownership notice until a successful write, including a retry.
+    // The store publishes on acceptance under the startup hold. Otherwise
+    // the first write attempt answers IPC and a successful write publishes.
     if (this.store === null) publication?.publish();
     else await this.store.setWindowSnapshots(entries, [], publication);
     if (publication !== null) return;
