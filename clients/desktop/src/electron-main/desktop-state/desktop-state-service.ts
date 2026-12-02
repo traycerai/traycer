@@ -1934,7 +1934,10 @@ export class DesktopStateService {
         draftImagesFrom: previous.draftImagesFrom,
         receiptsJudgedThrough: previous.receiptsJudgedThrough,
         accountsProven: proven,
-        legacyMarks: this.retiredUndecided(previous.legacyMarks, generation),
+        legacyMarks: this.retiredUndecided(
+          recovered?.cutoffs.legacyMarks ?? this.ledger.cutoffs.legacyMarks,
+          generation,
+        ),
       },
       () => {
         this.settleGap(gap, size);
@@ -2024,6 +2027,11 @@ export class DesktopStateService {
     };
     try {
       await this.retireStagedLegacySends(hash);
+      const prefix = `${legacyStem("sends")}.`;
+      for (const name of await this.listDirectory()) {
+        if (name.startsWith(prefix) && name.endsWith(".tmp"))
+          await this.unlinkIfPresent(join(this.options.directory, name));
+      }
       for (const cleanup of this.accountRetirementCleanups)
         await cleanup(hash, fence);
       return true;
@@ -3001,7 +3009,8 @@ export class DesktopStateService {
     await this.load();
     return this.turn(async () => {
       const fence = this.clearFence();
-      if (fence === null) return { kind: "unsettled" };
+      if (fence === null || this.ledger.syncOwed !== null)
+        return { kind: "unsettled" };
       const kept: LegacyImportAnswer = {
         kind: "kept",
         revision: fence.revision,
@@ -3038,8 +3047,10 @@ export class DesktopStateService {
     // What is staged is what a replay reads: the batch as its stage holds it.
     const body = stagedBatchBody(
       family === "sends"
-        ? withoutRetiredLegacySends(admitted, (entries) =>
-            this.legacySendAccountsToRetire(entries),
+        ? withoutRetiredLegacySends(
+            admitted,
+            (entries) => this.legacySendAccountsToRetire(entries),
+            "remove",
           )
         : admitted,
     );
@@ -3156,8 +3167,15 @@ export class DesktopStateService {
   }
 
   private async retireStagedLegacySends(hash: string): Promise<void> {
+    if (!this.legacyStagesRead || this.ledger.syncOwed !== null)
+      throw new Error("the sends import decision is unproven");
+    const stem = legacyStem("sends");
     const held = this.legacyPending.get("sends");
-    if (held === undefined) return;
+    if (held === undefined) {
+      if (!this.ledger.cutoffs.legacyMarks.has("sends"))
+        await this.unlinkRevokedSendsStage(stem);
+      return;
+    }
     const pending = await this.readPendingStage("sends", held);
     if (pending === "gone") {
       this.settleLegacy("sends");
@@ -3165,21 +3183,17 @@ export class DesktopStateService {
     }
     if (pending === null || pending.stage.kind === "unread")
       throw new Error("the legacy sends stage is not read");
-    const stem = legacyStem("sends");
     if (pending.stage.kind === "undecodable") {
-      const removed = await this.unlinkStemFile(this.pathOf(stem));
-      if (removed.kind !== "committed")
-        throw new Error("could not remove the legacy sends stage", {
-          cause: removed.error,
-        });
-      // The source can be offered again. The retirement cutoff will screen it.
-      if (!(await this.unmarkLegacy("sends")))
-        throw new Error("could not unmark the legacy sends stage");
+      // A missing stage under an import mark tells Chromium to delete its source.
+      if (!(await this.unmarkLegacy("sends")) || this.ledger.syncOwed !== null)
+        throw new Error("could not prove the legacy sends stage was unmarked");
+      await this.unlinkRevokedSendsStage(stem);
       return;
     }
     const batch = withoutRetiredLegacySends(
       pending.stage.batch,
       () => new Set([hash]),
+      "keep",
     );
     if (batch === pending.stage.batch) return;
     const outcome = await this.writeStemFile(
@@ -3194,6 +3208,14 @@ export class DesktopStateService {
       ...pending,
       stage: { kind: "read", batch },
     });
+  }
+
+  private async unlinkRevokedSendsStage(stem: string): Promise<void> {
+    const removed = await this.unlinkStemFile(this.pathOf(stem));
+    if (removed.kind !== "committed")
+      throw new Error("could not remove the legacy sends stage", {
+        cause: removed.error,
+      });
   }
 
   /**
@@ -3231,7 +3253,7 @@ export class DesktopStateService {
    * Take back the mark of a family whose stage holds no batch this build can
    * read: its source is kept and taken in again. The stage, unmarked, is
    * deleted unread at the next load or replaced by the next publication.
-   * Answers whether the ledger write was not refused.
+   * Answers once the ledger's new decision is proven on disk.
    */
   private async unmarkLegacy(family: LegacyFamily): Promise<boolean> {
     const previous = this.ledger.cutoffs;
@@ -3248,7 +3270,7 @@ export class DesktopStateService {
       this.noteOutcome(this.legacyWork, `legacy-${family}`, outcome);
       return false;
     }
-    return true;
+    return outcome.kind === "committed";
   }
 
   /**
@@ -5465,11 +5487,12 @@ function envelopeGeneration(envelope: DesktopStateRecordValue): number {
 function withoutRetiredLegacySends(
   batch: JsonValue,
   retire: (entries: ReadonlyMap<string, string>) => ReadonlySet<string>,
+  orphanedStages: "keep" | "remove",
 ): JsonValue {
   const entries = new Map(
     Object.entries(legacyBatchSchemas.sends.parse(batch).entries),
   );
-  const removed = accountSendKeys(entries, retire(entries));
+  const removed = accountSendKeys(entries, retire(entries), orphanedStages);
   if (removed.size === 0) return batch;
   for (const key of removed) entries.delete(key);
   return { entries: Object.fromEntries(entries) };

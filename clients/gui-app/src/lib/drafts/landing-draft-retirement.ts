@@ -177,35 +177,45 @@ export function landingDraftAdmission(draftId: string): LandingDraftAdmission {
     false,
   )
     ? "retired"
-    : "unavailable";
+    : current;
 }
 
 export function landingDraftMayRestore(draftId: string): boolean {
   return landingDraftAdmission(draftId) === "allowed";
 }
 
-const legacyDesktopRetirements = new Set<string>();
+const LEGACY_RETIREMENT_RETRY_MS = 1_000;
 let migrationScheduled = false;
 
 function scheduleLegacyRetirementMigration(): void {
   if (!desktopLandingSends() || migrationScheduled) return;
-  for (const id of retiredIds()) legacyDesktopRetirements.add(id);
   migrationScheduled = true;
   queueMicrotask(() => {
     migrationScheduled = false;
     if (useLandingDraftRetirements.getState().retiredIds === null) return;
-    for (const id of legacyDesktopRetirements) {
+    let retry = false;
+    for (const id of retiredIds()) {
       const receipt = readRetirement(id);
       if (
         receipt === undefined ||
         desktopLandingDraftPresentation(id, undefined) === "retired"
       )
         continue;
-      recordDesktopLandingDraftRetirement(
-        id,
-        receipt.retract ? null : receipt.hostId,
-        false,
-      );
+      if (
+        !recordDesktopLandingDraftRetirement(
+          id,
+          receipt.retract ? null : receipt.hostId,
+          false,
+        )
+      )
+        retry = true;
+    }
+    if (retry) {
+      migrationScheduled = true;
+      setTimeout(() => {
+        migrationScheduled = false;
+        scheduleLegacyRetirementMigration();
+      }, LEGACY_RETIREMENT_RETRY_MS);
     }
   });
 }
@@ -224,7 +234,6 @@ export function landingDraftPresentation(
 ): LandingDraftAdmission {
   if (!desktopLandingSends())
     return readRetirement(draftId) === undefined ? "allowed" : "retired";
-  if (legacyDesktopRetirements.has(draftId)) return "retired";
   return desktopLandingDraftPresentation(draftId, view);
 }
 
@@ -267,5 +276,4 @@ export function resetLandingDraftRetirementsForTests(): void {
     window.localStorage.removeItem(retirementKey(draftId));
   }
   volatileRetirements.clear();
-  legacyDesktopRetirements.clear();
 }

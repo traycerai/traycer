@@ -639,6 +639,176 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     }
   });
 
+  it("keeps the legacy source when a sign-out cannot revoke an undecodable stage", async () => {
+    const auth = makeStore();
+    const options = { seedPicks: false, sharedRecords: true } as const;
+    const token = "before-stage-revoke";
+    await auth.signIn({ token, refreshToken: "fixture-refresh" }, IDENTITY);
+    const [initial] = UNDELIVERED_SEND_STORE_NAMES;
+    const outgoing = undeliveredSendRecordKey(
+      initial,
+      IDENTITY.id + "\u001flegacy",
+    );
+    const healthy = undeliveredSendRecordKey(
+      initial,
+      "other-account\u001flegacy",
+    );
+    const kept = JSON.stringify({
+      userId: "other-account",
+      content: "only copy of B's send",
+    });
+    const batch = {
+      family: "sends",
+      scan: {
+        kind: "complete",
+        batch: {
+          entries: {
+            [outgoing]: JSON.stringify({
+              userId: IDENTITY.id,
+              content: "outgoing staged text",
+            }),
+            [healthy]: kept,
+          },
+        },
+      },
+    } as const;
+    const app = await registerAccountRetirement(auth, token, options);
+    try {
+      if (app.shared === null) throw new Error("missing shared stores");
+      vi.spyOn(app.shared.undelivered, "applyLegacy").mockImplementation(() => {
+        throw new Error("destination unavailable");
+      });
+      expect(await app.state.importLegacy(batch)).toEqual({
+        kind: "unsettled",
+      });
+    } finally {
+      await app.dispose();
+    }
+    const stage = join(homeDir, "desktop-state", "legacy-sends.staged.json");
+    writeFileSync(stage, "{");
+    expect((await auth.deleteIfAccount(IDENTITY.id)).kind).toBe("deleted");
+
+    const faulted = await registerAccountRetirement(makeStore(), null, {
+      ...options,
+      fs: {
+        ...nodeDesktopStateFs,
+        writeFile: (path, data) => {
+          if (isStoreTemp(path, "import"))
+            throw Object.assign(new Error("ledger revoke refused"), {
+              code: "EIO",
+            });
+          return nodeDesktopStateFs.writeFile(path, data);
+        },
+      },
+    });
+    try {
+      expect(faulted.state.sharedAccountRecordsReady()).toBe(false);
+    } finally {
+      await faulted.dispose();
+    }
+    const restarted = await registerAccountRetirement(
+      makeStore(),
+      null,
+      options,
+    );
+    try {
+      expect(
+        await restarted.state.importLegacy({
+          family: "sends",
+          scan: { kind: "status" },
+        }),
+      ).toMatchObject({ kind: "kept" });
+      expect(await restarted.state.importLegacy(batch)).toEqual({
+        kind: "done",
+      });
+      const writer = { windowId: "w1", liveWindowIds: ["w1"] };
+      const listed = restarted.shared?.undelivered.call(
+        { kind: "list", name: initial },
+        writer,
+      ).response;
+      expect(listed).toMatchObject({
+        kind: "list",
+        entries: { [healthy]: kept },
+      });
+      expect(listed).not.toMatchObject({
+        entries: { [outgoing]: expect.anything() },
+      });
+    } finally {
+      await restarted.dispose();
+    }
+  });
+
+  it("retires outgoing handoff bytes from malformed send envelopes while keeping recoverable sibling records", async () => {
+    const auth = makeStore();
+    const options = { seedPicks: false, sharedRecords: true } as const;
+    const token = "before-quarantine-retirement";
+    await auth.signIn({ token, refreshToken: "fixture-refresh" }, IDENTITY);
+    const [initial] = UNDELIVERED_SEND_STORE_NAMES;
+    const outgoing = undeliveredSendRecordKey(
+      initial,
+      IDENTITY.id + "\u001fprivate",
+    );
+    const healthy = undeliveredSendRecordKey(
+      initial,
+      "other-account\u001fprivate",
+    );
+    const keep = JSON.stringify({
+      userId: "other-account",
+      content: "recoverable sibling text",
+    });
+    const writer = { windowId: "w1", liveWindowIds: ["w1"] };
+    const app = await registerAccountRetirement(auth, token, options);
+    try {
+      expect(
+        app.shared?.undelivered.call(
+          {
+            kind: "write",
+            clearRevision: 0,
+            writes: [
+              {
+                kind: "create",
+                key: outgoing,
+                value: JSON.stringify({
+                  userId: IDENTITY.id,
+                  content: "outgoing private text",
+                }),
+              },
+              { kind: "create", key: healthy, value: keep },
+            ],
+          },
+          writer,
+        ).response.kind,
+      ).toBe("written");
+    } finally {
+      await app.dispose();
+    }
+    const directory = join(homeDir, "desktop-state");
+    const path = join(directory, UNDELIVERED_SENDS_FILE_NAME);
+    writeFileSync(path, readFileSync(path, "utf8").trimEnd().slice(0, -3));
+    expect((await auth.deleteIfAccount(IDENTITY.id)).kind).toBe("deleted");
+
+    const restarted = await registerAccountRetirement(
+      makeStore(),
+      null,
+      options,
+    );
+    try {
+      expect(restarted.state.sharedAccountRecordsReady()).toBe(true);
+      const archives = readdirSync(directory).filter((name) =>
+        name.startsWith("undelivered-sends.unreadable-"),
+      );
+      expect(archives).toHaveLength(1);
+      const archive = readFileSync(join(directory, archives[0] ?? ""), "utf8");
+      expect(archive).not.toContain("outgoing private text");
+      expect(archive).not.toContain(IDENTITY.id);
+      expect(JSON.parse(archive)).toMatchObject({
+        body: { entries: { [healthy]: keep } },
+      });
+    } finally {
+      await restarted.dispose();
+    }
+  });
+
   it.each(["live", "while quit", "while quit with unread WAL"] as const)(
     "retires shared account records after real sign-out (%s)",
     async (when) => {
@@ -1275,9 +1445,11 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
             name.startsWith("undelivered-sends.unreadable-"),
           );
           expect(copies).toHaveLength(1);
-          expect(readFileSync(join(directory, copies[0] ?? ""), "utf8")).toBe(
-            "{",
+          const archive = readFileSync(
+            join(directory, copies[0] ?? ""),
+            "utf8",
           );
+          expect(JSON.parse(archive)).toMatchObject({ body: { entries: {} } });
         } finally {
           await next.dispose();
         }

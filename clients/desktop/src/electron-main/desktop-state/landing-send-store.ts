@@ -287,10 +287,12 @@ export class LandingSendStore {
       clearedStampIds.delete(id);
       this.createWindows.delete(id);
     }
-    if (stamps.size === state.stamps.size) return true;
+    const deliveries = withoutConfirmedDeleteTargets(state);
+    if (stamps.size === state.stamps.size && deliveries === state.deliveries)
+      return true;
     if (
       this.commitAtGeneration(
-        { ...state, stamps, clearedStampIds },
+        { ...state, stamps, clearedStampIds, deliveries },
         "retire-account",
         fence.generation,
       )
@@ -743,7 +745,8 @@ export class LandingSendStore {
   private prune(): void {
     if (this.status.kind !== "ready") return;
     const { state } = this.status;
-    const deliveries = state.deliveries.filter(
+    const scrubbed = withoutConfirmedDeleteTargets(state);
+    const deliveries = scrubbed.filter(
       ({ draftId, revision }) =>
         revision > this.removalsWrittenUpTo ||
         !hostDeleteConfirmed(state, draftId),
@@ -753,6 +756,7 @@ export class LandingSendStore {
       this.options.clock.now(),
     );
     if (
+      scrubbed !== state.deliveries ||
       deliveries.length !== state.deliveries.length ||
       next.retirements !== state.retirements
     )
@@ -819,10 +823,15 @@ export class LandingSendStore {
     what: LandingSendWrite,
     generation: number,
   ): boolean {
+    const deliveries = withoutConfirmedDeleteTargets(proposed);
+    const scrubbed =
+      deliveries === proposed.deliveries
+        ? proposed
+        : { ...proposed, deliveries };
     const next =
       what === "prune"
-        ? proposed
-        : boundRetirements(proposed, this.options.clock.now());
+        ? scrubbed
+        : boundRetirements(scrubbed, this.options.clock.now());
     try {
       this.options.fs.writeFile(this.tmpPath, fileText(next, generation));
       this.options.fs.rename(this.tmpPath, this.path);
@@ -967,6 +976,22 @@ function hostDeleteConfirmed(
   draftId: string,
 ): boolean {
   return state.retirements.entries.get(draftId)?.hostDeleteConfirmedAt != null;
+}
+
+function withoutConfirmedDeleteTargets(
+  state: LandingSendsState,
+): readonly StoredDelivery[] {
+  const deliveries = state.deliveries.map((delivery) =>
+    delivery.deleteTarget !== null &&
+    hostDeleteConfirmed(state, delivery.draftId)
+      ? { ...delivery, deleteTarget: null }
+      : delivery,
+  );
+  return deliveries.some(
+    (delivery, index) => delivery !== state.deliveries[index],
+  )
+    ? deliveries
+    : state.deliveries;
 }
 
 function fileText(state: LandingSendsState, generation: number): string {

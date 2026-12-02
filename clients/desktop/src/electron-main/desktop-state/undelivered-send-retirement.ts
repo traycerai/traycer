@@ -67,6 +67,7 @@ export function undeliveredSendAccountHashes(
 export function accountSendKeys(
   entries: ReadonlyMap<string, string>,
   hashes: ReadonlySet<string>,
+  orphanedStages: "keep" | "remove",
 ): Set<string> {
   const keys = new Set<string>();
   if (hashes.size === 0) return keys;
@@ -76,6 +77,7 @@ export function accountSendKeys(
     );
     const stageId = decodedRecordId(key, STAGED_PREFIX);
     if (
+      orphanedStages === "remove" &&
       stageId?.startsWith(PENDING_STAGE) &&
       typeof readSendEntry(value)?.userId !== "string"
     ) {
