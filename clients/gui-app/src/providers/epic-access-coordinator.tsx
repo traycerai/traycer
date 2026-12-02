@@ -299,7 +299,7 @@ export function EpicAccessCoordinator() {
         if (activeEpicIdRef.current === epicId) anyWasActive = true;
         announceEpicLoss(epicId, {
           kind: "deleted",
-          attribution: null,
+          attribution: deleterOfOwnNotification(notification),
           title: readEpicTitle(epicTitlesById, epicId),
         });
       }
@@ -518,6 +518,27 @@ export function EpicAccessCoordinator() {
   }, [navigate, queryClient]);
 
   return null;
+}
+
+/**
+ * Who deleted the epics of a notification this app's own windows sent: the
+ * account signed in here, which is the only one whose notifications are
+ * applied. Named as a computer names the deleter of its own delete, by the
+ * account's profile name, so this window reads the same words whichever of
+ * the two closes it first.
+ */
+function deleterOfOwnNotification(
+  notification: DeletedEpicNotification,
+): EpicDeletedAttribution {
+  const profile = useAuthStore.getState().profile;
+  const name =
+    profile !== null && profile.userId === notification.userId
+      ? profile.userName.trim()
+      : "";
+  return {
+    deletedByTraycerUserId: notification.userId,
+    deletedByDisplayName: name.length > 0 ? name : null,
+  };
 }
 
 type DeadEpicReason =
