@@ -642,7 +642,9 @@ afterEach(() => {
   useAuthStore.getState().setSignedOut();
 });
 
-function renderSettingsWithFailedApproval(failureKind: "script" | "platform") {
+function renderSettingsWithFailedApproval(
+  failureKind: "script" | "platform" | "stopped",
+) {
   const { versionId, environmentId } = sandboxSetupProposalStamp;
   const repositories = [{ owner: "acme", repo: "widget" }];
   const previousVersionId = "55555555-5555-4555-8555-555555555555";
@@ -674,7 +676,7 @@ function renderSettingsWithFailedApproval(failureKind: "script" | "platform") {
     os: "linux",
     state: "failed",
     failureKind,
-    failedStep: failureKind === "script" ? "system" : "create-sandbox",
+    failedStep: failureKind === "platform" ? "create-sandbox" : "system",
     buildNumber: 1,
     reason: "approved",
     turnOnCount: 4,
@@ -818,16 +820,22 @@ describe("sandbox setup build failure in Settings", () => {
     });
   });
 
-  it("shows a failed approved platform build without Fix while the older image runs", async () => {
-    renderSettingsWithFailedApproval("platform");
+  it.each([
+    { failureKind: "platform", status: "Build failed" },
+    { failureKind: "stopped", status: "Set up" },
+  ] as const)(
+    "shows $status without Fix for an approved $failureKind build while the older image runs",
+    async ({ failureKind, status }) => {
+      renderSettingsWithFailedApproval(failureKind);
 
-    const repositories = await setupSettingsCard("Repositories");
-    const repository = repositories.getByRole("listitem");
-    expect(within(repository).getByText("Build failed")).toBeTruthy();
-    expect(
-      within(repository).queryByRole("button", { name: "Fix with an agent" }),
-    ).toBeNull();
-  });
+      const repositories = await setupSettingsCard("Repositories");
+      const repository = repositories.getByRole("listitem");
+      expect(repository.textContent).toBe(`acme/widget${status}`);
+      expect(
+        within(repository).queryByRole("button", { name: "Fix with an agent" }),
+      ).toBeNull();
+    },
+  );
 });
 
 describe("sandbox setup task transcript projection", () => {
