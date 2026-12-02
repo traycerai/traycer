@@ -1,5 +1,5 @@
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
-import { environmentCloudQueryKey } from "@/hooks/environment/use-environment-cloud";
+import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import { removalLabel } from "@/components/settings/details/details-copy";
 import { hostListEnvironmentId } from "@/hooks/environment/environment-host-list-key";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -223,7 +223,7 @@ async function readSecretsList(
   // `environmentCloud` is the sign-in of the viewer the key already names.
   // eslint-disable-next-line @tanstack/query/exhaustive-deps
   return context.queryClient.fetchQuery({
-    queryKey: environmentCloudQueryKey(
+    ...environmentCloudQuery(
       "environment.secrets.list",
       { environmentId },
       viewerId,
