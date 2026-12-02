@@ -363,11 +363,11 @@ export function registerBrowserViewIpc(
         bridge.windowRegistry.getRecordById(windowId)?.window,
       ),
     isRemoteDebuggingOn,
-    runReloadKey: (windowId, input) => {
+    runReloadKey: (windowId, guest, input) => {
       const window = bridge.windowRegistry.getRecordById(windowId)?.window;
       return (
         isElectronBrowserWindow(window) &&
-        runUnregisteredReloadKey(input, process.platform, window)
+        runUnregisteredReloadKey(input, process.platform, window, guest)
       );
     },
     getFocusWindow: (windowId) => {

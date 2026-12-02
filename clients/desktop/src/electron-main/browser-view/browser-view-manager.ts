@@ -159,7 +159,11 @@ interface BrowserViewManagerOptions {
   /** `isRemoteDebuggingOn` in `app/remote-debugging-port.ts`. */
   readonly isRemoteDebuggingOn: () => boolean;
   /** `runUnregisteredReloadKey` in `menu/reload-keys.ts`, for that window. */
-  readonly runReloadKey: (windowId: string, input: Input) => boolean;
+  readonly runReloadKey: (
+    windowId: string,
+    guest: object,
+    input: Input,
+  ) => boolean;
   /**
    * Whether a host window is actually in front of a person: open, not hidden
    * to the tray and not minimized. A tile in a window that is not shown keeps
@@ -501,7 +505,11 @@ export class BrowserViewManager {
       },
       isRemoteDebuggingOn: options.isRemoteDebuggingOn,
       runReloadKey: (entry, input) =>
-        options.runReloadKey(entry.identity.lifecycleWindowId, input),
+        options.runReloadKey(
+          entry.identity.lifecycleWindowId,
+          entry.webContents,
+          input,
+        ),
       observeNavigation: (entry, event) => {
         this.nativeCapture.observeNavigation(entry, event);
       },

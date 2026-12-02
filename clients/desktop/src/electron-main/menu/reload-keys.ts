@@ -1,4 +1,4 @@
-import { Menu, type BrowserWindow } from "electron";
+import { Menu, webContents, type BrowserWindow } from "electron";
 import {
   hostPlatformFromProcessPlatform,
   keyTypesChord,
@@ -25,16 +25,21 @@ export function unregisteredReloadItemFor(
 }
 
 /**
- * A focused guest's key, run as clicking its View reload item in `window`'s
- * live application menu runs it. True when the key was that item's.
+ * `guest`'s key, run as clicking its View reload item in `window`'s live
+ * application menu runs it. The click reloads the window's focused page, so
+ * a key reaching a guest without focus (an agent's) is left to its page.
+ * True when the key was that item's and ran.
  */
 export function runUnregisteredReloadKey(
   input: BrowserViewKeyInput,
   platform: NodeJS.Platform,
   window: BrowserWindow,
+  guest: object,
 ): boolean {
   const item = unregisteredReloadItemFor(input, platform);
   if (item === undefined) return false;
+  const frame = window.webContents.focusedFrame;
+  if (frame === null || webContents.fromFrame(frame) !== guest) return false;
   Menu.getApplicationMenu()
     ?.getMenuItemById(item.command)
     ?.click(undefined, window, window.webContents);

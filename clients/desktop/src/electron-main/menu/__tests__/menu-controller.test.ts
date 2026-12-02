@@ -1219,12 +1219,32 @@ describe("MenuController", () => {
     electronState.fromFrame.mockImplementation((frame: unknown) =>
       frame === guestFrame ? guest : undefined,
     );
-    expect(runUnregisteredReloadKey(ctrlR, "linux", window as never)).toBe(
-      true,
-    );
+    expect(
+      runUnregisteredReloadKey(ctrlR, "linux", window as never, guest),
+    ).toBe(true);
 
     expect(guest.reload).toHaveBeenCalledTimes(2);
     expect(window.webContents.reload).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("leaves Ctrl+R to the page of a guest that does not have focus, and reloads nothing", () => {
+    const { window, guest, controller } = heldGuestWindows("linux");
+    // An agent's key reaches its tab while the person types in the app.
+    noteHeldGuestFocus(guest, false);
+
+    expect(
+      runUnregisteredReloadKey(
+        { ...debuggerKey("r", "KeyR"), control: true },
+        "linux",
+        window as never,
+        guest,
+      ),
+    ).toBe(false);
+
+    expect(guest.reload).not.toHaveBeenCalled();
+    expect(window.webContents.reload).not.toHaveBeenCalled();
+    expect(window.webContents.reloadIgnoringCache).not.toHaveBeenCalled();
     controller.dispose();
   });
 
@@ -1246,6 +1266,7 @@ describe("MenuController", () => {
         key("r", { control: false, meta: true, shift: false }),
         "darwin",
         window as never,
+        window.webContents,
       ),
     ).toBe(false);
     expect(
@@ -1253,6 +1274,7 @@ describe("MenuController", () => {
         key("R", { control: true, meta: false, shift: true }),
         "linux",
         window as never,
+        window.webContents,
       ),
     ).toBe(false);
     expect(
@@ -1260,6 +1282,7 @@ describe("MenuController", () => {
         key("r", { control: false, meta: false, shift: false }),
         "linux",
         window as never,
+        window.webContents,
       ),
     ).toBe(false);
     expect(window.webContents.reload).not.toHaveBeenCalled();
