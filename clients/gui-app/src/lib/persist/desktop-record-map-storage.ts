@@ -14,6 +14,7 @@ import {
   listUndeliveredSends,
   markUndeliveredSendsLoaded,
   requestUndeliveredSendsReload,
+  takeMintedUndeliveredSend,
   writeUndeliveredSends,
   type UndeliveredSendsWriteResult,
 } from "@/lib/persist/undelivered-sends-port";
@@ -40,6 +41,21 @@ function isRecordStorageHeader(raw: string): boolean {
     "recordStorage" in header &&
     header.recordStorage === true
   );
+}
+
+/**
+ * A compare-and-set against what this window saw, or a create for a record
+ * whose key this gesture minted: a key no record ever held needs no list of
+ * the store, so a window main has fenced still creates it.
+ */
+function recordWrite(
+  key: string,
+  value: string,
+  expected: string | null,
+): UndeliveredSendWrite {
+  return expected === null && takeMintedUndeliveredSend(key)
+    ? { kind: "create", key, value }
+    : { kind: "put", key, value, expected };
 }
 
 function storeName(name: string): UndeliveredSendStoreName {
@@ -71,7 +87,16 @@ export function createDesktopRecordMapStorage(
 ): RecordMapStorage {
   let revision = 0;
   let observed = new Map<string, string>();
+  // Tombstones this window's last list showed: a new record in their place
+  // is a compare-and-set against the tombstone. One it wrote itself is not
+  // kept: main knows the writer, so this stays within the list main bounds.
+  let removed = new Set<string>();
   let header: string | null = null;
+
+  // What main last showed this window for a record: its text, its listed
+  // tombstone, or nothing.
+  const lastSeen = (id: string): string | null =>
+    observed.get(id) ?? (removed.has(id) ? UNDELIVERED_SEND_TOMBSTONE : null);
 
   const fold = (name: string, raw: string | null, at: number): void => {
     // A whole-map value from Local Storage: one record per entry, written
@@ -113,14 +138,19 @@ export function createDesktopRecordMapStorage(
       const prefix = recordMapStoragePrefix(name);
       const records: Record<string, unknown> = {};
       const seen = new Map<string, string>();
+      const gone = new Set<string>();
       for (const [key, record] of Object.entries(listing.entries)) {
-        if (!key.startsWith(prefix) || record === UNDELIVERED_SEND_TOMBSTONE)
-          continue;
+        if (!key.startsWith(prefix)) continue;
         const id = decodeURIComponent(key.slice(prefix.length));
+        if (record === UNDELIVERED_SEND_TOMBSTONE) {
+          gone.add(id);
+          continue;
+        }
         records[id] = JSON.parse(record);
         seen.set(id, record);
       }
       observed = seen;
+      removed = gone;
       revision = listing.revision;
       header = Object.hasOwn(listing.entries, name)
         ? listing.entries[name]
@@ -143,12 +173,9 @@ export function createDesktopRecordMapStorage(
       const ids: (string | null)[] = [];
       for (const [id, record] of next) {
         if (observed.get(id) === record) continue;
-        writes.push({
-          kind: "put",
-          key: recordMapStorageKey(name, id),
-          value: record,
-          expected: observed.get(id) ?? null,
-        });
+        writes.push(
+          recordWrite(recordMapStorageKey(name, id), record, lastSeen(id)),
+        );
         ids.push(id);
       }
       for (const [id, record] of observed) {
@@ -193,6 +220,7 @@ export function createDesktopRecordMapStorage(
           header = nextHeader;
         } else {
           const record = next.get(id);
+          removed.delete(id);
           if (record === undefined) observed.delete(id);
           else observed.set(id, record);
         }
@@ -206,6 +234,7 @@ export function createDesktopRecordMapStorage(
       );
       if (result.kind === "fenced") requestUndeliveredSendsReload(name);
       observed = new Map();
+      removed = new Set();
       header = null;
     },
   };

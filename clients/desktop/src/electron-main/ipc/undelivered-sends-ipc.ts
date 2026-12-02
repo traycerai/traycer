@@ -29,8 +29,10 @@ export interface UndeliveredSendsIpcBridge {
 
 /**
  * One synchronous channel for every read and write of the undelivered sends.
- * A change reaches every other window as its keys; the writer already holds
- * the answer.
+ * A change reaches every other window as its keys. The writer already holds
+ * the answer for what it put, and hears only what the delivered cap evicted,
+ * its own puts included: it lists them, so its view of them is current and
+ * its observation stops holding back their tombstones.
  */
 export function registerUndeliveredSendsIpc(
   bridge: UndeliveredSendsIpcBridge,
@@ -43,17 +45,23 @@ export function registerUndeliveredSendsIpc(
       if (!request.success) {
         return { kind: "unavailable", reason: "not a request" };
       }
-      const answer = store.call(request.data);
+      const writer =
+        bridge.windowRegistry.getRecordByWebContentsId(event.sender.id)
+          ?.windowId ?? null;
+      const windows = bridge.windowRegistry.records();
+      const answer = store.call(request.data, {
+        windowId: writer,
+        liveWindowIds: windows.map(({ windowId }) => windowId),
+      });
       if (answer.changedKeys.length > 0) {
-        const writer =
-          bridge.windowRegistry.getRecordByWebContentsId(event.sender.id)
-            ?.windowId ?? null;
-        for (const { windowId } of bridge.windowRegistry.records()) {
-          if (windowId === writer) continue;
+        for (const { windowId } of windows) {
+          const keys =
+            windowId === writer ? answer.evictedKeys : answer.changedKeys;
+          if (keys.length === 0) continue;
           bridge.safeSendToWindow(
             windowId,
             RunnerHostEvent.undeliveredSendsChange,
-            answer.changedKeys,
+            keys,
           );
         }
       }

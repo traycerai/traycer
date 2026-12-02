@@ -4,6 +4,7 @@ import {
 } from "@/hooks/sandbox-setup/use-sandbox-setup-actions";
 import {
   knownSandboxSetupFailureKind,
+  sandboxSetupVersionBuild,
   type SandboxSetupBuild,
 } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import {
@@ -145,7 +146,6 @@ function ReadProposalCard(
         environmentId={environmentId}
         version={version}
         repositories={repositories}
-        turnOnCount={settings.setup.turnOnCount}
         isCurrentApproval={settings.approved?.versionId === version.versionId}
         readFailed={props.readFailed}
       />
@@ -184,26 +184,15 @@ function ApprovedSandboxSetup(props: {
   readonly environmentId: string;
   readonly version: SandboxSetupVersionStatus;
   readonly repositories: readonly SandboxSetupRepository[];
-  readonly turnOnCount: number;
   readonly isCurrentApproval: boolean;
   readonly readFailed: boolean;
 }) {
-  const {
-    environmentId,
-    version,
-    repositories,
-    turnOnCount,
-    isCurrentApproval,
-  } = props;
+  const { environmentId, version, repositories, isCurrentApproval } = props;
   const builds = useSandboxSetupBuilds(environmentId, true);
   // No builds answer (loading, or no such route): the card without a build pill.
   const known = builds.data ?? null;
-  const build = known?.find(
-    (entry) =>
-      entry.versionId === version.versionId &&
-      entry.os === version.os &&
-      entry.turnOnCount === turnOnCount,
-  );
+  const build =
+    known === null ? undefined : sandboxSetupVersionBuild(known, version);
   const missingBuildPill =
     known !== null && isCurrentApproval ? "building" : null;
   const pill = build === undefined ? missingBuildPill : buildPill(build);

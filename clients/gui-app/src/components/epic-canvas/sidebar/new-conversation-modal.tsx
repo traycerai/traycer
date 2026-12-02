@@ -257,7 +257,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
-  registerInitialChatHandoff,
+  registerFirstMessageHandoff,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
 import {
@@ -1763,7 +1763,7 @@ export function NewConversationModalBody(props: {
       // A message this device did not save is not sent; the draft stays, and
       // nothing is remembered for a chat that is never created.
       if (
-        !registerInitialChatHandoff({
+        !registerFirstMessageHandoff({
           hostId: activeHostId,
           userId,
           epicId,

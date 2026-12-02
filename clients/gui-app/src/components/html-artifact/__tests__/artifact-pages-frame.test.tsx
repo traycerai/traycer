@@ -378,6 +378,54 @@ describe("the floating controls chip", () => {
   });
 });
 
+describe("the reader's place across a reload", () => {
+  const PLACE = {
+    top: 1200,
+    left: 0,
+    anchor: { tag: "H2", text: "Findings", offset: 40 },
+  };
+
+  /** A page that proves itself on `path` with the bridge ready, as a load does. */
+  function load(
+    report: (
+      what: (
+        navigation: NonNullable<SandboxFrameProps["pageNavigation"]>,
+      ) => void,
+    ) => void,
+    path: string,
+  ): void {
+    report((page) => page.onNavigate(path));
+    act(() => frameProps().onStatus("ready"));
+  }
+
+  it("opens the document that replaces a page where the reader was on it", () => {
+    const { report } = renderPages({ pages: TWO_PAGES });
+    const bridge = realBridge();
+    const restore = vi.spyOn(bridge, "restoreHtmlScroll");
+    act(() => frameProps().onBridge?.(bridge));
+    load(report, "index.html");
+    act(() => frameProps().onHtmlScroll?.(PLACE));
+
+    load(report, "index.html");
+
+    expect(restore).toHaveBeenCalledExactlyOnceWith(PLACE);
+  });
+
+  it("opens a page the reader left and came back to at its top", () => {
+    const { report } = renderPages({ pages: TWO_PAGES });
+    const bridge = realBridge();
+    const restore = vi.spyOn(bridge, "restoreHtmlScroll");
+    act(() => frameProps().onBridge?.(bridge));
+    load(report, "index.html");
+    act(() => frameProps().onHtmlScroll?.(PLACE));
+
+    load(report, "report.html");
+    load(report, "index.html");
+
+    expect(restore).not.toHaveBeenCalled();
+  });
+});
+
 describe("the More actions menu", () => {
   it("keeps Actual size for a page that fills its tile, enabled only once the page is ready and off 100%", () => {
     renderPages({});
