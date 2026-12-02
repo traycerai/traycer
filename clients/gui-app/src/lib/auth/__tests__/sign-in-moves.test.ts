@@ -138,7 +138,9 @@ describe("sign-in read re-asking", () => {
       meta: signInReadMeta("viewer", null),
       queryFn: () => {
         reads += 1;
-        return reads === 1 ? firstRead.promise : "new sign-in";
+        return reads === 1
+          ? firstRead.promise
+          : Promise.resolve("new sign-in");
       },
     });
 
@@ -167,7 +169,9 @@ describe("sign-in read re-asking", () => {
       ),
       queryFn: () => {
         reads += 1;
-        return reads === 1 ? { kind: "unauthorized" } : { kind: "ok" };
+        return Promise.resolve(
+          reads === 1 ? { kind: "unauthorized" } : { kind: "ok" },
+        );
       },
     });
 
@@ -216,7 +220,7 @@ describe("sign-in read re-asking", () => {
       meta: signInReadMeta("viewer", null),
       queryFn: () => {
         reads.set("settled-success", (reads.get("settled-success") ?? 0) + 1);
-        return "current";
+        return Promise.resolve("current");
       },
     });
     await waitFor(() =>

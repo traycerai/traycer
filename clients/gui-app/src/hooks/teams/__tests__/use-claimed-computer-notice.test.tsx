@@ -30,7 +30,8 @@ import { authQueryKeys } from "@/lib/query-keys/auth-query-keys";
 const mocks = vi.hoisted(() => {
   const read =
     vi.fn<
-      (environmentId: string, signal: AbortSignal | null) => Promise<unknown>
+      (environmentId: string, signal: AbortSignal | null) =>
+        Promise<ClaimedComputersResult>
     >();
   let era: AuthEra = { identity: "user-a", credentialGeneration: 1 };
   const changes = new Set<RequestContextListener>();
@@ -59,10 +60,12 @@ const mocks = vi.hoisted(() => {
       listClaimedComputers: read,
       currentAuthEra,
       getRequestContextProvider: () => requestContextProvider,
-    }) satisfies Pick<
-      AuthService,
-      "listClaimedComputers" | "currentAuthEra" | "getRequestContextProvider"
-    >;
+    }) satisfies Pick<AuthService, "listClaimedComputers" | "currentAuthEra"> & {
+      getRequestContextProvider: () => Pick<
+        RequestContextProvider,
+        "onChange" | "onBearerRotated" | "onSessionVerified"
+      >;
+    };
   const auth = {
     current: createAuth(),
     resetService: () => {
@@ -202,15 +205,17 @@ function signIn(userId: string): void {
   });
 }
 
-function answer(result: ClaimedComputersResult): Promise<unknown> {
+function answer(
+  result: ClaimedComputersResult,
+): Promise<ClaimedComputersResult> {
   return Promise.resolve(result);
 }
 
 function heldUntilAborted(
   _environmentId: string,
   signal: AbortSignal | null,
-): Promise<unknown> {
-  return new Promise((_resolve, reject) => {
+): Promise<ClaimedComputersResult> {
+  return new Promise<ClaimedComputersResult>((_resolve, reject) => {
     signal?.addEventListener("abort", () => {
       reject(new Error("aborted"));
     });
@@ -704,7 +709,7 @@ describe("useClaimedComputerNotice beside a claimed computer's cover", () => {
   });
 
   it("repeats an in-flight claim refusal under the rotated bearer", async () => {
-    const oldAnswer = Promise.withResolvers<unknown>();
+    const oldAnswer = Promise.withResolvers<ClaimedComputersResult>();
     const generations: number[] = [];
     mocks.read.mockImplementation(() => {
       generations.push(
