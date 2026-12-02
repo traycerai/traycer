@@ -4,6 +4,7 @@ import {
   keyTypesChord,
   type BrowserViewKeyInput,
 } from "../browser-view/manager/browser-view-chords";
+import { browserViewIpcPayload } from "../ipc/browser-view-ipc-payload";
 import { viewReloadItems, type ViewReloadItem } from "./menu-builder";
 
 /**
@@ -25,21 +26,18 @@ export function unregisteredReloadItemFor(
 }
 
 /**
- * Runs `input`'s View reload item as clicking it in `window`'s live
- * application menu does, while `guest` has the window's keyboard focus: the
+ * Runs a View reload item as clicking it in `window`'s live application
+ * menu does, while `guest` has the window's keyboard focus: the
  * click reloads the window's focused page, so a key reaching a guest without
  * focus (an agent's) is left to its page. With `inIframe`, only while that
  * focus is in one of the page's iframes. True when it ran.
  */
 function runFocusedReloadKey(
-  input: BrowserViewKeyInput,
-  platform: NodeJS.Platform,
+  item: ViewReloadItem,
   window: BrowserWindow,
   guest: object,
   inIframe: boolean,
 ): boolean {
-  const item = unregisteredReloadItemFor(input, platform);
-  if (item === undefined) return false;
   const frame = window.webContents.focusedFrame;
   if (frame === null || webContents.fromFrame(frame) !== guest) return false;
   if (inIframe && frame.parent === null) return false;
@@ -51,7 +49,7 @@ function runFocusedReloadKey(
 
 /**
  * `guest`'s key, before its page has it, when it is typed in one of the
- * page's iframes. The main frame answers for its own keys (`runPageLeftKey`);
+ * page's iframes. The main frame answers for its own keys (`runGuestPageKeyReport`);
  * no preload runs below it, so a key there reloads as the menu would.
  */
 export function runUnregisteredReloadKey(
@@ -60,15 +58,28 @@ export function runUnregisteredReloadKey(
   window: BrowserWindow,
   guest: object,
 ): boolean {
-  return runFocusedReloadKey(input, platform, window, guest, true);
+  const item = unregisteredReloadItemFor(input, platform);
+  return item !== undefined && runFocusedReloadKey(item, window, guest, true);
 }
 
-/** A key `guest`'s page left to the browser (`GUEST_PAGE_KEY_CHANNEL`). */
-export function runPageLeftKey(
-  key: BrowserViewKeyInput,
+/**
+ * A report on `GUEST_PAGE_KEY_CHANNEL` that `sender`'s page left a key to the
+ * browser, run as its View reload item while `sender` has the focus of
+ * `tileWindow(sender)`, the window holding it as a tile's guest. The report
+ * comes from the page's process, so it is parsed as untrusted.
+ */
+export function runGuestPageKeyReport<Sender extends object>(
+  report: unknown,
+  sender: Sender,
   platform: NodeJS.Platform,
-  window: BrowserWindow,
-  guest: object,
+  tileWindow: (sender: Sender) => BrowserWindow | null,
 ): void {
-  runFocusedReloadKey(key, platform, window, guest, false);
+  const key = browserViewIpcPayload.guestKey.safeParse(report);
+  const item = key.success
+    ? unregisteredReloadItemFor(key.data, platform)
+    : undefined;
+  // Ahead of the window lookup: nearly every report is another chord.
+  if (item === undefined) return;
+  const window = tileWindow(sender);
+  if (window !== null) runFocusedReloadKey(item, window, sender, false);
 }

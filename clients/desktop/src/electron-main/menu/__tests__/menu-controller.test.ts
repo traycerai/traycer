@@ -197,9 +197,13 @@ import {
   noteAppKeyHolder,
   noteHeldGuestFocus,
 } from "../../app/held-guest-focus";
-import { runPageLeftKey, runUnregisteredReloadKey } from "../reload-keys";
+import {
+  runGuestPageKeyReport,
+  runUnregisteredReloadKey,
+} from "../reload-keys";
 import { sendKeysLeftToBrowser } from "../../../electron-preload/guest-page-keys";
 import { JSDOM } from "jsdom";
+import type { BrowserViewGuestHeldKey } from "@traycer-clients/shared/platform/browser-view";
 import { implForWrapper } from "jsdom/lib/generated/idl/utils.js";
 import * as JsdomKeyboardEvent from "jsdom/lib/generated/idl/KeyboardEvent.js";
 import { fireAnEvent } from "jsdom/lib/jsdom/living/helpers/events.js";
@@ -851,37 +855,59 @@ function focusGuestFrame(
 
 /**
  * `heldGuestWindows`' guest with focus in its page's main frame, the page
- * a DOM with its preload's key listener, whose reports reach main as the
- * page-key channel delivers them.
+ * a DOM with its preload's key listener, whose reports go to main's handler
+ * for the page-key channel as from the guest's process.
+ * `reopenDocument` runs the page's `document.open()`, which in Chromium also
+ * erases every listener on the page's window; jsdom keeps them, so this
+ * erases the preload's itself. It settles with the reopened page's field
+ * once the page has run its next task.
  */
 function focusedGuestPage(platform: NodeJS.Platform): {
   readonly window: FakeAppWindow;
   readonly guest: FakeGuestContents;
   readonly controller: MenuController;
   readonly field: HTMLElement;
+  readonly reopenDocument: () => Promise<HTMLElement>;
 } {
   const { window, guest, controller } = heldGuestWindows(platform);
   noteHeldGuestFocus(guest, false);
   focusGuestFrame(window, guest, { parent: null });
   const page = new JSDOM(`<input id="field">`).window;
+  const listening = vi.spyOn(page, "addEventListener");
   sendKeysLeftToBrowser(page, (key) => {
-    runPageLeftKey(key, platform, window as never, guest);
+    runGuestPageKeyReport(key, guest, platform, (sender) =>
+      sender === guest ? (window as never) : null,
+    );
   });
-  const field = page.document.getElementById("field");
-  if (field === null) throw new Error("expected the page's field");
-  return { window, guest, controller, field };
+  const pageField = (): HTMLElement => {
+    const field = page.document.getElementById("field");
+    if (field === null) throw new Error("expected the page's field");
+    return field;
+  };
+  const reopenDocument = async (): Promise<HTMLElement> => {
+    for (const [type, listener, options] of listening.mock.calls) {
+      page.removeEventListener(type, listener, options);
+    }
+    page.document.open();
+    page.document.write(`<input id="field">`);
+    page.document.close();
+    const field = pageField();
+    await pageTasksRun(field);
+    return field;
+  };
+  return { window, guest, controller, field: pageField(), reopenDocument };
 }
 
 /**
  * A key-down typed into `target`'s page: `trusted` as the browser fires a
- * person's key, or else as the page's own `dispatchEvent`. Settles once the
- * page has run the tasks queued by then, the preload's check among them.
+ * person's key, or else as the page's own `dispatchEvent`. The browser runs
+ * the microtasks queued by then before its next task.
  */
-async function typeInPage(
+function pressInPage(
   target: HTMLElement,
   init: KeyboardEventInit,
   trusted: boolean,
-): Promise<void> {
+): void {
   const page = target.ownerDocument.defaultView;
   if (page === null) throw new Error("expected a page window");
   const attributes = { bubbles: true, cancelable: true, ...init };
@@ -892,7 +918,23 @@ async function typeInPage(
   } else {
     target.dispatchEvent(new page.KeyboardEvent("keydown", attributes));
   }
+}
+
+/** Settles once `target`'s page has run the tasks queued by now. */
+async function pageTasksRun(target: HTMLElement): Promise<void> {
+  const page = target.ownerDocument.defaultView;
+  if (page === null) throw new Error("expected a page window");
   await new Promise((resolve) => page.setTimeout(resolve, 0));
+}
+
+/** `pressInPage`, settled once the preload's check has run. */
+async function typeInPage(
+  target: HTMLElement,
+  init: KeyboardEventInit,
+  trusted: boolean,
+): Promise<void> {
+  pressInPage(target, init, trusted);
+  await pageTasksRun(target);
 }
 
 function requestIdFromCommand(payload: unknown): string {
@@ -1279,7 +1321,7 @@ describe("MenuController", () => {
     // leaves the key to the browser.
     noteHeldGuestFocus(guest, false);
     focusGuestFrame(window, guest, { parent: null });
-    runPageLeftKey(ctrlR, "linux", window as never, guest);
+    runGuestPageKeyReport(ctrlR, guest, "linux", () => window as never);
 
     expect(guest.reload).toHaveBeenCalledTimes(2);
     expect(window.webContents.reload).not.toHaveBeenCalled();
@@ -1386,6 +1428,15 @@ describe("MenuController", () => {
   });
 
   const pageCtrlR = { key: "r", code: "KeyR", ctrlKey: true };
+  const heldCtrlR: BrowserViewGuestHeldKey = {
+    key: "r",
+    code: "KeyR",
+    control: true,
+    meta: false,
+    shift: false,
+    alt: false,
+    isAutoRepeat: false,
+  };
 
   it("reloads a focused page once for a Ctrl+R it leaves to the browser", async () => {
     const { window, guest, field, controller } = focusedGuestPage("linux");
@@ -1442,6 +1493,49 @@ describe("MenuController", () => {
 
     expect(guest.reload).not.toHaveBeenCalled();
     expect(window.webContents.reload).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("reads the page's answer in a task after its dispatch, not in a microtask", async () => {
+    const { guest, field, controller } = focusedGuestPage("linux");
+
+    pressInPage(field, pageCtrlR, true);
+    await Promise.resolve();
+    expect(guest.reload).not.toHaveBeenCalled();
+    await pageTasksRun(field);
+
+    expect(guest.reload).toHaveBeenCalledOnce();
+    controller.dispose();
+  });
+
+  it("still reloads a page for its Ctrl+R after the page reopens its document", async () => {
+    const { guest, reopenDocument, controller } = focusedGuestPage("linux");
+
+    const field = await reopenDocument();
+    await typeInPage(field, pageCtrlR, true);
+
+    expect(guest.reload).toHaveBeenCalledOnce();
+    controller.dispose();
+  });
+
+  it("reloads nothing for a malformed report on the page-key channel", () => {
+    const { window, guest, controller } = focusedGuestPage("linux");
+    const tileWindow = (): never => window as never;
+
+    for (const report of [null, "r", { key: "r", control: true }]) {
+      runGuestPageKeyReport(report, guest, "linux", tileWindow);
+    }
+
+    expect(guest.reload).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("reloads nothing for a focused page that is not a tile guest's", () => {
+    const { guest, controller } = focusedGuestPage("linux");
+
+    runGuestPageKeyReport(heldCtrlR, guest, "linux", () => null);
+
+    expect(guest.reload).not.toHaveBeenCalled();
     controller.dispose();
   });
 

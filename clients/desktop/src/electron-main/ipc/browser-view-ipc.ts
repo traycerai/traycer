@@ -13,8 +13,6 @@ import {
   powerMonitor,
   screen,
   type BrowserWindowConstructorOptions,
-  ipcMain,
-  type IpcMainEvent,
   type IpcMainInvokeEvent,
   type Session,
   type WebContents,
@@ -29,8 +27,7 @@ import {
 } from "./browser-view-ipc-payload";
 import type { IpcManagedWindow } from "./runner-ipc-bridge";
 import { BrowserViewManager } from "../browser-view/browser-view-manager";
-import { runPageLeftKey, runUnregisteredReloadKey } from "../menu/reload-keys";
-import { GUEST_PAGE_KEY_CHANNEL } from "../../ipc-contracts/guest-page-channels";
+import { runUnregisteredReloadKey } from "../menu/reload-keys";
 import type {
   BrowserViewGuestAttachResult,
   BrowserViewPopupCreateWindowOptions,
@@ -152,6 +149,8 @@ export interface BrowserViewIpcRegistration {
   readonly manager: BrowserViewManager;
   readonly sessions: BrowserSessionsRegistry;
   readonly preparation: BrowserDesktopControl;
+  /** The window holding `guest` as a tile's guest, if it is one. */
+  readonly tileGuestWindow: (guest: WebContents) => BrowserWindow | null;
 }
 
 export function registerBrowserViewIpc(
@@ -1415,20 +1414,7 @@ export function registerBrowserViewIpc(
     },
   );
 
-  // Only a live tile guest's page runs a key, in the window holding it.
-  // The report comes from the page's process, so it is parsed as untrusted.
-  const onPageLeftKey = (event: IpcMainEvent, report: unknown): void => {
-    const key = browserViewIpcPayload.guestKey.safeParse(report);
-    const windowId = manager.tileGuestWindowId(event.sender.id);
-    const window = windowId === null ? null : electronWindow(windowId);
-    if (key.success && window !== null) {
-      runPageLeftKey(key.data, process.platform, window, event.sender);
-    }
-  };
-  ipcMain.on(GUEST_PAGE_KEY_CHANNEL, onPageLeftKey);
-
   bridge.disposeFns.push(() => {
-    ipcMain.removeListener(GUEST_PAGE_KEY_CHANNEL, onPageLeftKey);
     bridge.options.host.off("change", observeHostInstance);
     // Before the manager goes: no answer can arrive once the plane is down,
     // and an unanswered dangerous download must not stay on disk.
@@ -1439,7 +1425,15 @@ export function registerBrowserViewIpc(
     manager.dispose();
     clearAllAttachmentGrants();
   });
-  return { manager, sessions, preparation: desktopControl };
+  return {
+    manager,
+    sessions,
+    preparation: desktopControl,
+    tileGuestWindow: (guest) => {
+      const windowId = manager.tileGuestWindowId(guest.id);
+      return windowId === null ? null : electronWindow(windowId);
+    },
+  };
 }
 
 export function requestRendererGuestMount(

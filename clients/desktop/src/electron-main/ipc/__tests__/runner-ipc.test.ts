@@ -1,5 +1,8 @@
 import { EventEmitter } from "node:events";
-import { GUEST_PROMPT_RELAYED_CHANNEL } from "../../../ipc-contracts/guest-page-channels";
+import {
+  GUEST_PAGE_KEY_CHANNEL,
+  GUEST_PROMPT_RELAYED_CHANNEL,
+} from "../../../ipc-contracts/guest-page-channels";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6270,6 +6273,25 @@ describe("RunnerIpcBridge", () => {
     expect(invokeSyncWithSender(GUEST_PROMPT_RELAYED_CHANNEL, 77)).toBe(false);
     bridge.dispose();
     expect(() => invokeSync(GUEST_PROMPT_RELAYED_CHANNEL)).toThrow();
+  });
+
+  it("hears a guest page's key reports, a malformed one without throwing, until disposed", async () => {
+    const mod = await import("../register-runner-ipc");
+    const bridge = new mod.RunnerIpcBridge({
+      host: new FakeHost(),
+      hostController: new FakeHostController(),
+      authnBaseUrl: "https://authn.example.invalid",
+      authRedirectUri: null,
+      tray: null,
+      zoomController: undefined,
+      authTokenStore: undefined,
+      window: buildWindow(),
+    });
+    bridge.install();
+
+    invokeSyncWithSenderAndArgs(GUEST_PAGE_KEY_CHANNEL, 77, null);
+    bridge.dispose();
+    expect(() => invokeSync(GUEST_PAGE_KEY_CHANNEL)).toThrow();
   });
 
   it("serves windowId synchronously and replays current bridge state to that window", async () => {
