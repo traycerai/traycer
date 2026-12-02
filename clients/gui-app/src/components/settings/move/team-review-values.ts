@@ -17,6 +17,8 @@ import type {
   ReviewHeldEntry,
   ReviewHeldProjectionInput,
 } from "@traycer-clients/shared/environment/environment-review";
+import { AGENT_MEMORIES } from "@/components/settings/panels/agent-memories.definitions";
+import { BROWSER_AGENT_ACCESS } from "@/components/settings/panels/browser-agent-access.definitions";
 import {
   configurationPackValueSchema,
   configurationProfileValueSchema,
@@ -38,6 +40,12 @@ export type TeamReviewValue =
   | { readonly kind: "unreadable" }
   | { readonly kind: "facts"; readonly facts: HeldFacts }
   | { readonly kind: "text"; readonly text: string }
+  /** A page's one switch, named as its own row names it. */
+  | {
+      readonly kind: "switch";
+      readonly label: string;
+      readonly enabled: boolean;
+    }
   | {
       readonly kind: "profile";
       readonly name: string;
@@ -186,6 +194,26 @@ function factsValue(
   };
 }
 
+const switchValueSchema = z.object({ enabled: z.boolean() });
+
+/** The kinds that are a page's one switch, by that row's label. */
+const SWITCH_LABELS: ReadonlyMap<string, string> = new Map([
+  ["agent_memory", AGENT_MEMORIES.definitions.traycerMemories.label],
+  [
+    "browser_agent_access",
+    BROWSER_AGENT_ACCESS.definitions.agentBrowserAccess.label,
+  ],
+]);
+
+/** A switch kind's value; any other kind, or a malformed value, is unreadable. */
+function switchValue(kind: string, value: unknown): TeamReviewValue {
+  const label = SWITCH_LABELS.get(kind);
+  const parsed = switchValueSchema.safeParse(value);
+  return label !== undefined && parsed.success
+    ? { kind: "switch", label, enabled: parsed.data.enabled }
+    : UNREADABLE;
+}
+
 function reviewValue(
   kind: string,
   key: string,
@@ -241,7 +269,7 @@ function reviewValue(
     case "setup_script":
       return factsValue(kind, key, value);
     default:
-      return UNREADABLE;
+      return switchValue(kind, value);
   }
 }
 

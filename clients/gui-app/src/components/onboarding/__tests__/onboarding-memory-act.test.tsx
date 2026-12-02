@@ -191,6 +191,7 @@ describe("the Memory act: host gates", () => {
         "providers.list": { major: 10, minor: 8 },
         "config.agentMemories.get": { major: 1, minor: 0 },
         "config.agentMemories.set": { major: 1, minor: 0 },
+        "environment.status": { major: 1, minor: 2 },
       },
     ],
     [
@@ -200,6 +201,7 @@ describe("the Memory act: host gates", () => {
         "providers.setNativeMemory": { major: 1, minor: 0 },
         "config.agentMemories.get": { major: 1, minor: 0 },
         "config.agentMemories.set": { major: 1, minor: 0 },
+        "environment.status": { major: 1, minor: 2 },
       },
     ],
   ])("offers no provider switches when %s", async (_name, manifest) => {
@@ -216,6 +218,41 @@ describe("the Memory act: host gates", () => {
     await clickAdvance();
     await expectOnStep("session-import");
     expect(paramsOf("providers.setNativeMemory")).toEqual([]);
+  });
+});
+
+describe("the Memory act: whose settings the host runs", () => {
+  async function expectRefusedWithNoChoice(): Promise<void> {
+    const label = (await screen.findByTestId("onboarding-host-name"))
+      .textContent;
+    expect(
+      (await screen.findByTestId("onboarding-host-unavailable")).textContent,
+    ).toContain(`${label} can't turn on common memory for agents`);
+    expect(screen.queryByTestId("onboarding-memory-use")).toBeNull();
+
+    await clickAdvance();
+    await expectOnStep("session-import");
+    await settled();
+    expect(paramsOf("config.agentMemories.set")).toEqual([]);
+  }
+
+  it("refuses the choice on a computer that runs a team's settings", async () => {
+    world.principal = { kind: "team", teamName: "Acme" };
+    await walkToMemoryAct();
+
+    await expectRefusedWithNoChoice();
+  });
+
+  it("refuses the choice on a computer too old to report whose settings it runs", async () => {
+    negotiateManifest({
+      "providers.list": { major: 10, minor: 8 },
+      "providers.setNativeMemory": { major: 1, minor: 0 },
+      "config.agentMemories.get": { major: 1, minor: 0 },
+      "config.agentMemories.set": { major: 1, minor: 0 },
+    });
+    await walkToMemoryAct();
+
+    await expectRefusedWithNoChoice();
   });
 });
 
