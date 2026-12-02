@@ -45,7 +45,6 @@ import {
   isActivationKey,
   type BrowserViewUserActivation,
 } from "./browser-view-user-activation";
-import { notePageKey } from "../../menu/accelerator-keys";
 
 /** Chromium's `net::ERR_ABORTED`: the navigation was cancelled, not refused. */
 const ERR_ABORTED = -3;
@@ -529,11 +528,10 @@ export class BrowserViewEntryFactory {
       event.preventDefault();
       return;
     }
-    // The person's own, or one a DevTools client sent (an agent's).
-    notePageKey(
-      entry.webContents,
-      entry.identity.lifecycleWindowId,
-      this.agentFocus.takePersonsKey(entry.webContents, input),
+    // The person's own, or one a DevTools client sent (an agent's), which
+    // runs no menu item.
+    entry.webContents.setIgnoreMenuShortcuts(
+      !this.agentFocus.takePersonsKey(entry.webContents, input),
     );
   }
 

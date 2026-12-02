@@ -30,7 +30,6 @@ import type { BrowserViewEntryRegistry } from "./browser-view-entry-registry";
 import type { BrowserViewDebugSessions } from "./debug-session-for";
 import { heldKeyEvents } from "./held-key-events";
 import { noteAppKeyHolder } from "../../app/held-guest-focus";
-import { notePageKey, sendAgentKey } from "../../menu/accelerator-keys";
 
 /**
  * The curated commands that inject input, and so can move keyboard focus.
@@ -79,7 +78,7 @@ export interface BrowserViewFocusHostWebContents {
   /** The frame holding the window's keyboard focus, in this page or a tile. */
   readonly focusedFrame: BrowserViewFocusedFrame | null;
   isDestroyed(): boolean;
-  /** `notePageKey` in `menu/accelerator-keys.ts`. */
+  /** Whether a key the page leaves runs the window's menu items: Electron's. */
   setIgnoreMenuShortcuts(ignore: boolean): void;
   on: NodeJS.EventEmitter["on"];
   off: NodeJS.EventEmitter["off"];
@@ -480,12 +479,6 @@ export class BrowserViewAgentFocus {
         ? { kind: "cdpDispatchPointerEvent", ok: true }
         : { kind: "cdpDispatchMouseEvent", ok: true };
     }
-    // An agent's key counts as going into its window from its raw send until
-    // the menu has had it (`sendAgentKey`).
-    const counted = (send: () => Promise<unknown>): (() => Promise<unknown>) =>
-      inputKind(command) === "key"
-        ? () => sendAgentKey(entry.identity.lifecycleWindowId, send)
-        : send;
     const window = this.windowFocus(entry.identity.lifecycleWindowId);
     if (window === null || !this.ensureHost(window)) {
       // A window whose page runs the guard never gets an unguarded input. A
@@ -502,7 +495,7 @@ export class BrowserViewAgentFocus {
         target,
         command,
         issuedAt,
-        (send) => counted(send)(),
+        (send) => send(),
         refusal,
       );
     }
@@ -519,7 +512,6 @@ export class BrowserViewAgentFocus {
         command,
         issuedAt,
         refusal,
-        counted,
       );
     } finally {
       window.inputs -= 1;
@@ -539,7 +531,6 @@ export class BrowserViewAgentFocus {
     command: BrowserCdpInputCommand,
     issuedAt: number,
     refusal: () => string | null,
-    counted: (send: () => Promise<unknown>) => () => Promise<unknown>,
   ): Promise<BrowserCdpResult> {
     // Preparation waits: the tab or its window may have closed meanwhile.
     if (!this.isLive(window, entry)) return notSent(command);
@@ -572,7 +563,7 @@ export class BrowserViewAgentFocus {
               this.signal(window, { kind: "end", bracketId });
             });
           if (!opened) throw new Error(NOT_SENT_MESSAGE);
-          return this.inject(window, entry, kind, moved.resolve, counted(send));
+          return this.inject(window, entry, kind, moved.resolve, send);
         },
         refusal,
       );
@@ -2318,14 +2309,12 @@ export class BrowserViewAgentFocus {
       input: Input,
     ): void => {
       if (input.type !== "keyDown" && input.type !== "keyUp") return;
-      if (isFromDebugger(input)) {
-        if (input.type === "keyDown") {
-          notePageKey(app, windowId, this.takePersonsKey(app, input));
-        }
-        return;
+      // An agent's key runs no menu item.
+      if (input.type === "keyDown") {
+        app.setIgnoreMenuShortcuts(!this.takePersonsKey(app, input));
       }
+      if (isFromDebugger(input)) return;
       if (!isHolding()) {
-        if (input.type === "keyDown") notePageKey(app, windowId, true);
         // Typed where focus is the person's or app code's: a take-back
         // answered after it leaves focus there.
         const owner = this.resolveOwner(state);

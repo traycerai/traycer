@@ -117,12 +117,15 @@ local checks and watch automatic CI.
   macOS a registered menu accelerator fires only for a key the focused page,
   the app's or a tile guest's, leaves unconsumed, so a page or terminal that
   takes Ctrl+R keeps it, and Reload's Ctrl+R runs only while a tile has the
-  focus. A key an agent sends comes back the same way, so each key-down
-  going to a page sets whether that page ignores menu shortcuts
-  (`notePageKey` in `menu/accelerator-keys.ts`): no menu item runs on an
-  agent's key, nor on the person's while an agent's key into the window is
-  unanswered. While a guest's focus is held, `MenuController` runs Reload for
-  that key itself. Editing
+  focus. A DevTools client's key that carries a native key code comes back
+  the same way, so each key-down going to a page sets whether that page
+  ignores menu shortcuts (the entry factory's `before-input-event` for a
+  tile, agent-focus's `onAppKey` for the app page): no menu item runs on
+  it. The app's own agent key commands carry no native key code, so
+  Chromium never hands them up. Only with the DevTools port opted in can a
+  tool's key and the person's into one page race, the person's clearing the
+  setting before the tool's comes back. While a guest's focus is held,
+  `MenuController` runs Reload for that key itself. Editing
   roles (cut/copy/paste, select-all) remain native.
   Help → Toggle Developer Tools is app-scoped and resolves a registered
   Traycer window in `MenuController`; never use the guest-focused Electron
