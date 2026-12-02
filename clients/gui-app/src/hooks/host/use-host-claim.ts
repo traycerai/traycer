@@ -100,25 +100,20 @@ function claimedComputersOptions(
     staleTime: Number.POSITIVE_INFINITY,
     gcTime: Number.POSITIVE_INFINITY,
     retry: false,
-    // Sent only under `userId`'s own sign-in, and read again when the
-    // sign-in was someone else's while it was out, so no answer is another
-    // person's. A failure under a sign-in that moved is read again by the
-    // state that sent it (`settleRead`).
+    // Sent only under `userId`'s own sign-in. An answer to a read that was
+    // out while the sign-in was someone else's is nobody's, so it is
+    // discarded as a read that did not get through, and the state that sent
+    // it reads again once the sign-in is theirs (`rereadIfMoved`).
     queryFn: async ({ signal }): Promise<ClaimedComputersResult> => {
-      if (auth === null) return { kind: "unauthorized" };
-      for (;;) {
-        if (userId === null || auth.currentAuthEra().identity !== userId)
-          return { kind: "unauthorized" };
-        const mark = markSignIn(auth);
-        let answer: ClaimedComputersResult;
-        try {
-          answer = await auth.listClaimedComputers(environmentId, signal);
-        } catch (error) {
-          if (signal.aborted || !signInSwitchedSince(auth, mark)) throw error;
-          continue;
-        }
-        if (signal.aborted || !signInSwitchedSince(auth, mark)) return answer;
-      }
+      if (
+        auth === null ||
+        userId === null ||
+        auth.currentAuthEra().identity !== userId
+      )
+        return { kind: "unauthorized" };
+      const mark = markSignIn(auth);
+      const answer = await auth.listClaimedComputers(environmentId, signal);
+      return signInSwitchedSince(auth, mark) ? { kind: "unauthorized" } : answer;
     },
   });
 }

@@ -929,6 +929,93 @@ describe("useClaimedComputerNotice beside a claimed computer's cover", () => {
     remounted.unmount();
   });
 
+  it("reads once under A2 after an A to B to A2 round trip", async () => {
+    const a1Read = Promise.withResolvers<ClaimedComputersResult>();
+    const a2Read = Promise.withResolvers<ClaimedComputersResult>();
+    const dispatches: Array<{
+      readonly identity: string | null;
+      readonly generation: number;
+    }> = [];
+    mocks.read.mockImplementation(() => {
+      const era = mocks.auth.current.currentAuthEra();
+      dispatches.push({
+        identity: era.identity,
+        generation: era.credentialGeneration,
+      });
+      if (dispatches.length === 1) return a1Read.promise;
+      if (
+        era.credentialGeneration === 2 &&
+        dispatches.filter((read) => read.generation === 2).length === 1
+      )
+        return a2Read.promise;
+      if (era.credentialGeneration === 3) {
+        return answer({ kind: "ok", claims: [CLAIM] });
+      }
+      return answer({ kind: "unauthorized" });
+    });
+    const queryClient = newQueryClient();
+    const state: HostDoorState = {
+      hostId: "host-1",
+      kind: "host-claimed",
+      detail: null,
+    };
+    noteHostDoorState(state);
+    const view = renderHook(() => useHostClaim("host-1", state), {
+      wrapper: (props: { readonly children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>
+          {props.children}
+        </QueryClientProvider>
+      ),
+    });
+    const queryKey = claimedEntryKey();
+
+    await waitFor(() =>
+      expect(dispatches).toEqual([{ identity: "user-a", generation: 1 }]),
+    );
+    act(() => {
+      mocks.auth.switchIdentity("user-b");
+      mocks.auth.switchIdentity("user-a");
+      mocks.auth.rotateBearer();
+    });
+    expect(dispatches).toEqual([{ identity: "user-a", generation: 1 }]);
+    await act(async () => {
+      a1Read.resolve({ kind: "unauthorized" });
+      await a1Read.promise;
+    });
+    await waitFor(() => expect(dispatches).toHaveLength(2));
+    expect(dispatches).toEqual([
+      { identity: "user-a", generation: 1 },
+      { identity: "user-a", generation: 2 },
+    ]);
+    await act(async () => {
+      a2Read.resolve({ kind: "unauthorized" });
+      await a2Read.promise;
+    });
+    await waitFor(() =>
+      expect(queryClient.getQueryState(queryKey)?.fetchStatus).toBe("idle"),
+    );
+    expect(queryClient.getQueryData(queryKey)).toEqual({
+      kind: "unauthorized",
+    });
+    expect(dispatches).toEqual([
+      { identity: "user-a", generation: 1 },
+      { identity: "user-a", generation: 2 },
+    ]);
+
+    act(() => mocks.auth.rotateBearer());
+    await waitFor(() =>
+      expect(view.result.current).toEqual({
+        claimantName: "Ada",
+        teamName: "Acme",
+      }),
+    );
+    expect(dispatches).toEqual([
+      { identity: "user-a", generation: 1 },
+      { identity: "user-a", generation: 2 },
+      { identity: "user-a", generation: 3 },
+    ]);
+  });
+
   it("does not re-read A's held claim after B signs in", async () => {
     const heldQueryClient = newQueryClient();
     mocks.read.mockImplementationOnce(() => answer({ kind: "unauthorized" }));
