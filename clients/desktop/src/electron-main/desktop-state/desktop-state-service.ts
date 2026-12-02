@@ -1450,6 +1450,12 @@ export class DesktopStateService {
       const generation = previous.clearGeneration + 1;
       const accountRetirements = new Map(previous.accountRetirements);
       const accountChoiceCutoffs = new Map(previous.accountChoiceCutoffs);
+      // Clear leaves standalone account choices (the preferred host) on disk,
+      // so a WAL gap's fence outlives it; each account this clear retires
+      // joins the proven set.
+      const gap = this.pendingGap ?? previous.accountsProven;
+      const accountsProven = gap === null ? null : new Set(gap);
+      const clearedAccounts: string[] = [];
       for (const { account } of this.scopedDeletes) {
         if (account === null) continue;
         // As at `commitScopedDeletes`: a receipt the ledger holds is retired.
@@ -1461,6 +1467,8 @@ export class DesktopStateService {
         accountChoiceCutoffs.set(account.hash, generation);
         if (account.receipt !== undefined)
           accountRetirements.set(account.hash, account.receipt);
+        accountsProven?.add(account.hash);
+        clearedAccounts.push(account.hash);
       }
       let revision = 0;
       const outcome = await this.commitCutoff(
@@ -1474,11 +1482,12 @@ export class DesktopStateService {
           clearFiles: files,
           draftImagesFrom: previous.draftImagesFrom,
           receiptsJudgedThrough: previous.receiptsJudgedThrough,
-          accountsProven: null,
+          accountsProven,
         },
         () => {
           revision = this.nextRevision();
-          this.pendingGap = null;
+          // A pending gap is still installed with its judged mark.
+          for (const hash of clearedAccounts) this.pendingGap?.add(hash);
           this.acceptClear(request.requestId, revision, files);
         },
       );

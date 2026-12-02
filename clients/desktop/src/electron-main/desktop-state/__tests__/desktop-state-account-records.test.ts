@@ -1,5 +1,13 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -471,6 +479,55 @@ describe("account records", () => {
     expect(preferred.save(ACCOUNT_A, "new-host")).toEqual({ ok: true });
     expect(preferred.load(ACCOUNT_A)).toBe("new-host");
   });
+
+  it.each([
+    { gap: "still pending", written: false },
+    { gap: "already written", written: true },
+  ])(
+    "keeps a WAL gap's fence, $gap, on a preferred host that Clear leaves on disk",
+    async ({ written }) => {
+      const dir = requireDirectory();
+      const { service } = start(dir, new FsControl());
+      const standalone = join(dir, "standalone");
+      await mkdir(standalone);
+      const file = join(standalone, "desktop-preferred-host.json");
+      const writer = new DesktopPreferredHostStore(file, new RecordingLogger());
+      expect(writer.save(ACCOUNT_A, "retired-host")).toEqual({ ok: true });
+      // The preferred-host file cannot be read while the gap is judged, so its
+      // accounts cannot be listed for retirement.
+      const aside = join(standalone, "parked-preferred-host.json");
+      await rename(file, aside);
+      await mkdir(file);
+      const preferred = new DesktopPreferredHostStore(
+        file,
+        new RecordingLogger(),
+      );
+      const cutoff = (accountId: string) =>
+        service.accountChoiceRetirementCutoff(accountId);
+      preferred.fenceByRetirement(cutoff);
+      const stop = service.onRetirementLifetimeChanged(() =>
+        preferred.pruneRetired(cutoff),
+      );
+      try {
+        await service.load();
+        await service.observeAccountRetirements(droppedHistory());
+        expect(preferred.pruneRetired(cutoff)).toBe(false);
+        if (written) await service.flush();
+        await service.clear({ requestId: "clear" });
+        await service.flush();
+        await rm(file, { recursive: true });
+        await rename(aside, file);
+        preferred.pruneRetired(cutoff);
+        expect(preferred.load(ACCOUNT_A)).toBeNull();
+        await service.flush();
+        // A choice made after the retirement is A's own.
+        expect(preferred.save(ACCOUNT_A, "new-host")).toEqual({ ok: true });
+        expect(preferred.load(ACCOUNT_A)).toBe("new-host");
+      } finally {
+        stop();
+      }
+    },
+  );
 
   it("unlinks a transient read-error account file on retirement, and a later write starts a new record", async () => {
     const dir = requireDirectory();
