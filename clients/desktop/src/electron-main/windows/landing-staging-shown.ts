@@ -1,6 +1,11 @@
 import type { SelectionAuthoritySnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { isSurfacePinDeposed } from "@traycer-clients/shared/host-selection/surface-pin-deposed";
 import type { PerWindowLandingDraft } from "../../ipc-contracts/window-types";
+import {
+  landingStagingSlot,
+  stagingKeyHostSegment,
+} from "@/stores/worktree/worktree-intent-staging-persisted";
+import type { LandingStagingPlacement } from "../desktop-state/desktop-state-service";
 import type { PerWindowState } from "./per-window-state";
 
 /**
@@ -9,15 +14,6 @@ import type { PerWindowState } from "./per-window-state";
  */
 function landingPinKey(windowId: string): string {
   return `composer\u001f${windowId}`;
-}
-
-/** The host and draft a landing staging slot names; `null` for another surface's slot. */
-function landingSlot(
-  slot: string,
-): { readonly hostId: string; readonly draftId: string } | null {
-  const match = /^landing:([^:]+):(.+)$/u.exec(slot);
-  if (match === null) return null;
-  return { hostId: decodeURIComponent(match[1]), draftId: match[2] };
 }
 
 /**
@@ -44,32 +40,42 @@ function landingPlacement(
 }
 
 /**
- * Whether an open window other than `windowId` still shows the landing draft
- * `slot` names on `slot`'s host. A closed window's saved snapshot and a draft
- * closed to History show nothing.
+ * A saved row only counts as a placement while its window and draft are open.
+ * A registered window closing is evidence of a placement leaving; a saved
+ * window still waiting to open at startup is not.
  */
-export function landingStagingShownElsewhere(
-  windows: Pick<PerWindowState, "savedLandingSnapshots"> | null,
-  windowId: string | null,
+export function reconcileLandingPlacement(
+  windows: Pick<PerWindowState, "savedLandingSnapshots">,
   isOpen: (windowId: string) => boolean,
   selection: () => SelectionAuthoritySnapshot | null,
-): (slot: string, pins: ReadonlyMap<string, string>) => boolean {
+): LandingStagingPlacement {
+  const registered = new Set<string>();
   return (slot, pins) => {
-    const landing = landingSlot(slot);
-    if (windows === null || landing === null) return false;
-    for (const [other, snapshot] of windows.savedLandingSnapshots()) {
-      if (other === windowId || !isOpen(other)) continue;
+    const landing = landingStagingSlot(slot);
+    if (landing === null) return "pending";
+    const authority = selection();
+    let known = false;
+    let pending = false;
+    for (const [windowId, snapshot] of windows.savedLandingSnapshots()) {
+      const open = isOpen(windowId);
+      if (open) registered.add(windowId);
       const draft = snapshot.landingDrafts.find(
         ({ id }) => id === landing.draftId,
       );
-      if (
-        draft !== undefined &&
-        draft.closed !== true &&
-        landingPlacement(draft, pins.get(landingPinKey(other)), selection()) ===
-          landing.hostId
-      )
-        return true;
+      if (draft === undefined || !registered.has(windowId)) continue;
+      known = true;
+      if (!open || draft.closed === true) continue;
+      const placement = landingPlacement(
+        draft,
+        pins.get(landingPinKey(windowId)),
+        authority,
+      );
+      if (stagingKeyHostSegment(placement) === landing.hostSegment)
+        return "shown";
+      if (placement === null) pending = true;
     }
-    return false;
+    // A draft can stage before its first projection, or drop its row
+    // temporarily while a launch is pending. Wait for a placement or a retirement.
+    return known && !pending ? "unshown" : "pending";
   };
 }

@@ -44,18 +44,6 @@ export type DraftImageWriteOutcome =
   | { readonly kind: "fenced"; readonly revision: number };
 
 /**
- * Whether the IndexedDB partitions an earlier desktop build kept may be
- * imported: never once a clear has retired every draft they belonged to.
- */
-export type DraftImageLegacyImport =
-  | { readonly kind: "retired" }
-  | {
-      readonly kind: "importable";
-      readonly revision: number;
-      readonly imported: readonly string[];
-    };
-
-/**
  * The desktop main process's draft image store (`window.runnerHost.draftImages`):
  * the bytes landing, composer and bot drafts name by sha256, kept in main so
  * they survive Chromium losing its storage.
@@ -72,11 +60,6 @@ export interface DraftImagesBridge {
   ): Promise<DraftImageWriteOutcome>;
   get(hash: string): Promise<DraftImageRead>;
   list(): Promise<DraftImageList>;
-  legacyImport(): Promise<DraftImageLegacyImport>;
-  markImported(
-    partition: string,
-    clearRevision: number,
-  ): Promise<DraftImageWriteOutcome>;
   /**
    * Resolves once every image of the clear main accepted is deleted ("Clear
    * local app state"); rejects when that attempt failed, and main retries.

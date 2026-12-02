@@ -99,11 +99,6 @@ export const undeliveredSendWriteSchema = z.discriminatedUnion("kind", [
 export type UndeliveredSendWrite = z.infer<typeof undeliveredSendWriteSchema>;
 
 export const undeliveredSendsRequestSchema = z.discriminatedUnion("kind", [
-  /** Local Storage's entries for the three stores, taken only once per install. */
-  z.strictObject({
-    kind: z.literal("import"),
-    entries: z.record(keySchema, valueSchema),
-  }),
   z.strictObject({ kind: z.literal("list"), name: nameSchema }),
   z.strictObject({ kind: z.literal("get"), key: keySchema }),
   /** `clearRevision`: the clear this window last loaded under. */
@@ -131,7 +126,6 @@ export type UndeliveredSendWriteOutcome =
   | "refused";
 
 export type UndeliveredSendsResponse =
-  | { readonly kind: "imported" }
   | {
       readonly kind: "list";
       readonly revision: number;

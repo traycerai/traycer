@@ -102,6 +102,12 @@ interface DesktopStatePayload {
    * under; a file from before it has none and reads as generation 0.
    */
   readonly landingClearGeneration?: number;
+  /**
+   * The ledger generation of the legacy prompt stash's import this file
+   * took, written in the same write as its rows: a replay of the stash's
+   * stage then puts nothing back.
+   */
+  readonly legacyStash?: number;
 }
 
 /** What the window file needs from the import ledger's clear state. */
@@ -181,6 +187,8 @@ export class DesktopStateStore {
   /** Set while the file on disk holds windows this process could not read. */
   private unread: UnreadChanges | null = null;
   private durableLandingDraftLineage: LandingDraftLineage = {};
+  /** The stash import's receipt as the file on disk holds it. */
+  private durableLegacyStash: number | null = null;
   private readonly landingLineageListeners = new Set<() => void>();
   private clearFence: LandingClearFence | null = null;
   private heldLanding: HeldLandingRows | null = null;
@@ -225,6 +233,7 @@ export class DesktopStateStore {
       case "payload":
         this.payload = read.payload;
         this.durableLandingDraftLineage = this.getLandingDraftLineage();
+        this.durableLegacyStash = read.payload.legacyStash ?? null;
         this.authoritative = true;
         if (read.settledUndo) void this.scheduleWrite().catch(() => undefined);
         break;
@@ -508,6 +517,19 @@ export class DesktopStateStore {
     };
   }
 
+  /**
+   * The generation of the stash import the file on disk holds; `null`
+   * without one. A receipt only carried by a write still owed is not one.
+   */
+  getDurableLegacyStash(): number | null {
+    return this.durableLegacyStash;
+  }
+
+  /** Carried by the next write, with the rows the stash import put. */
+  recordLegacyStash(generation: number): void {
+    this.payload = { ...this.payload, legacyStash: generation };
+  }
+
   getLegacyLandingAccount(): string | null {
     return this.payload.legacyLandingAccount ?? null;
   }
@@ -751,6 +773,7 @@ export class DesktopStateStore {
       throw err;
     }
     await syncDirectory(directory);
+    this.durableLegacyStash = written.legacyStash ?? null;
     const lineage = written.landingDraftLineage;
     if (lineage !== undefined && lineage !== this.durableLandingDraftLineage) {
       this.durableLandingDraftLineage = lineage;
@@ -1085,6 +1108,11 @@ function parseDesktopStatePayload(value: unknown): DesktopStatePayload {
       : {}),
     ...(typeof obj.legacyLandingAccount === "string"
       ? { legacyLandingAccount: obj.legacyLandingAccount }
+      : {}),
+    ...(typeof obj.legacyStash === "number" &&
+    Number.isSafeInteger(obj.legacyStash) &&
+    obj.legacyStash >= 0
+      ? { legacyStash: obj.legacyStash }
       : {}),
   };
 }

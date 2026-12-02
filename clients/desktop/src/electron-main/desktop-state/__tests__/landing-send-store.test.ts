@@ -522,7 +522,7 @@ it("refuses a discard before its window has applied an accepted Clear", async ()
   await service.clear({ requestId: "clear" });
   expect(store.call(request, "w1", NO_COPIES).response.kind).toBe("stale");
   expect(store.retiredState("account-draft")).toBe("live");
-  const clearRevision = service.acceptedClearRevision();
+  const clearRevision = service.publishedClearRevision();
   expect(
     store.call({ ...request, clearRevision }, "w1", NO_COPIES).response.kind,
   ).toBe("draft-retired");

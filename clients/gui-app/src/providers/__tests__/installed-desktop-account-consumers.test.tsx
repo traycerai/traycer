@@ -28,6 +28,7 @@ import {
 } from "@/stores/host/surface-host-selection-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
 import { LandingDraftMirrorMount } from "@/hooks/drafts/use-landing-draft-mirror";
 
 const { mirror } = vi.hoisted(() => ({
@@ -403,98 +404,88 @@ describe("installed desktop account consumers", () => {
   });
 
   it.each(["after", "before"] as const)(
-    "empties a draft with the folder added to it between the clear's admission and its notice, its metadata arriving %s the notice, and seeds a draft opened after",
+    "applies Clear on renewed admission and seeds a fresh draft when old metadata arrives %s the delayed notice",
     async (metadata) => {
       await openWithSavedPin(main);
       const store = useLandingDraftStore;
       const draftId = store.getState().createDraft(null);
-      const workspacePath = "/repo/added-in-the-gap";
+      const workspacePath = "/repo/before-clear";
       const freshPath = "/repo/fresh-after-clear";
-      const tree = (seeded: string, path: string, metadataReady: boolean) => (
+      const addFolder = (id: string, path: string): void => {
+        store.getState().addDraftResolvedFolders(id, [
+          {
+            path,
+            name: path,
+            repoIdentifier: null,
+            hostId: "saved-host",
+          },
+        ]);
+      };
+      const tree = (id: string, path: string, metadataReady: boolean) => (
         <FolderSeedRuntime
-          draftId={seeded}
+          draftId={id}
           workspacePath={path}
           metadataReady={metadataReady}
         />
       );
 
       try {
+        addFolder(draftId, workspacePath);
         const view = render(tree(draftId, workspacePath, false));
         await act(nextInstalled);
+        expect(screen.getByText(workspacePath)).toBeTruthy();
 
-        const before = await main.bridge.admission();
-        const sibling = main.openWindow("window-2");
+        const load = main.bridge.loadAccount.bind(main.bridge);
+        const draftAtLoad = vi.fn();
+        vi.spyOn(main.bridge, "loadAccount").mockImplementation((request) => {
+          draftAtLoad(store.getState().drafts.some(({ id }) => id === draftId));
+          return load(request);
+        });
         main.bridge.holdCleared = true;
         await act(async () => {
-          const cleared = await sibling.clear({
-            requestId: "clear-before-add",
-          });
-          expect(cleared.admission.admissionId).toBeGreaterThan(
-            before.admissionId,
-          );
+          await main
+            .openWindow("window-2")
+            .clear({ requestId: "clear-before-add" });
           await nextInstalled();
         });
-        act(() => {
-          store.getState().addDraftResolvedFolders(draftId, [
-            {
-              path: workspacePath,
-              name: "gap",
-              repoIdentifier: null,
-              hostId: "saved-host",
-            },
-          ]);
-        });
-        expect(screen.getByText(workspacePath)).toBeTruthy();
-        if (metadata === "before") {
-          view.rerender(tree(draftId, workspacePath, true));
-          await vi.waitFor(async () => {
-            expect(await stagedOnDisk(main)).toContain(workspacePath);
-          });
-        }
+        expect(draftAtLoad.mock.calls).toEqual([[false]]);
 
-        act(() => main.bridge.releaseCleared());
-        expect(store.getState().drafts.some(({ id }) => id === draftId)).toBe(
-          false,
-        );
-        const fresh = store.getState().createDraft(null);
+        if (metadata === "before")
+          view.rerender(tree(draftId, workspacePath, true));
+        let fresh = "";
         act(() => {
-          store.getState().addDraftResolvedFolders(fresh, [
-            {
-              path: freshPath,
-              name: "fresh",
-              repoIdentifier: null,
-              hostId: "saved-host",
-            },
-          ]);
+          fresh = store.getState().createDraft(null);
+          addFolder(fresh, freshPath);
         });
         view.rerender(tree(fresh, freshPath, true));
-
-        await vi.waitFor(async () => {
-          expect(await stagedOnDisk(main)).toContain(freshPath);
-        });
-        expect(await stagedOnDisk(main)).not.toContain(workspacePath);
+        await vi.waitFor(async () =>
+          expect(await stagedOnDisk(main)).toContain(freshPath),
+        );
+        act(() => main.bridge.releaseCleared());
+        expect(store.getState().drafts.some(({ id }) => id === fresh)).toBe(
+          true,
+        );
+        if (metadata === "after") {
+          view.rerender(tree(draftId, workspacePath, true));
+          expect(screen.getByText("empty workspace")).toBeTruthy();
+        }
+        const staging = await stagedOnDisk(main);
+        expect(staging).toContain(freshPath);
+        expect(staging).not.toContain(workspacePath);
       } finally {
         cleanup();
       }
     },
   );
 
-  it("removes a cleared draft's staging from main that another window wrote after the clear, whose notice has not reached this window", async () => {
-    let deliverGapWrite = (): void => {
-      throw new Error("the gap write's notice was not held");
-    };
-    const subscribe = main.bridge.onChange.bind(main.bridge);
-    main.bridge.onChange = (listener) =>
-      subscribe((change) => {
-        if (change.kind === "record" && change.requestId === "gap-write") {
-          deliverGapWrite = () => listener(change);
-          return;
-        }
-        listener(change);
-      });
+  it("refuses a staged folder sent before Clear when it arrives after the window binds again", async () => {
     await openWithSavedPin(main);
-    const store = useLandingDraftStore;
-    const draftId = store.getState().createDraft(null);
+    const draftId = useLandingDraftStore.getState().createDraft(null);
+    const staging = useWorktreeIntentStagingStore;
+    const release = Promise.withResolvers<void>();
+    const arrived = Promise.withResolvers<void>();
+    const decided = Promise.withResolvers<string>();
+    const setItem = main.bridge.setItem.bind(main.bridge);
     try {
       render(
         <AccountPreferencesGate>
@@ -502,51 +493,62 @@ describe("installed desktop account consumers", () => {
         </AccountPreferencesGate>,
       );
       await act(nextInstalled);
-      const sibling = main.openWindow("window-2");
+      const write = vi
+        .spyOn(main.bridge, "setItem")
+        .mockImplementationOnce(async (request) => {
+          arrived.resolve();
+          await release.promise;
+          try {
+            const result = await setItem(request);
+            decided.resolve(result.outcome ?? "unknown");
+            return result;
+          } catch (error) {
+            decided.resolve("rejected");
+            throw error;
+          }
+        });
+      const slot = {
+        surface: "landing",
+        hostId: "saved-host",
+        draftId,
+      } as const;
+      const entry = {
+        kind: "local",
+        workspacePath: "/repo/old-staged-folder",
+        repoIdentifier: null,
+        isPrimary: true,
+      } as const;
+      act(() => staging.getState().stageEntry(slot, entry));
+      await arrived.promise;
       main.bridge.holdCleared = true;
-      let revision = 0;
       await act(async () => {
-        ({ revision } = await sibling.clear({ requestId: "clear-before-gap" }));
+        await main
+          .openWindow("window-2")
+          .clear({ requestId: "clear-before-queued-stage" });
         await nextInstalled();
       });
-      await act(async () => {
-        await main.service.setItem({
-          requestId: "gap-write",
-          id: {
-            key: "traycer-gui-app:worktree-intent-staging",
-            accountId: ACCOUNT,
-          },
-          clearRevision: revision,
-          edit: {
-            version: 2,
-            fields: [],
-            operation: {
-              kind: "staging-merge",
-              slot: `landing:saved-host:${draftId}`,
-              onlyMissing: false,
-              entries: [
-                {
-                  kind: "local",
-                  workspacePath: "/repo/written-in-the-gap",
-                  repoIdentifier: null,
-                  isPrimary: true,
-                },
-              ],
-            },
-          },
-        });
-      });
-      expect(await stagedOnDisk(main)).toContain("/repo/written-in-the-gap");
+      act(() => release.resolve());
+      expect(await decided.promise).toBe("rejected");
+      write.mockRestore();
 
-      act(() => main.bridge.releaseCleared());
-      expect(store.getState().drafts.some(({ id }) => id === draftId)).toBe(
-        false,
-      );
-      act(deliverGapWrite);
-      expect(await stagedOnDisk(main)).not.toContain(
-        "/repo/written-in-the-gap",
-      );
+      let freshId = "";
+      act(() => {
+        freshId = useLandingDraftStore.getState().createDraft(null);
+        staging
+          .getState()
+          .stageEntry(
+            { ...slot, draftId: freshId },
+            { ...entry, workspacePath: "/repo/new-staged-folder" },
+          );
+        main.bridge.releaseCleared();
+      });
+      await vi.waitFor(async () => {
+        const saved = await stagedOnDisk(main);
+        expect(saved).toContain("/repo/new-staged-folder");
+        expect(saved).not.toContain("/repo/old-staged-folder");
+      });
     } finally {
+      release.resolve();
       cleanup();
     }
   });

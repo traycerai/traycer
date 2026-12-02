@@ -18,6 +18,7 @@ import {
   type LandingSendsIpcBridge,
   type LandingSendContents,
 } from "../../../../../desktop/src/electron-main/ipc/landing-sends-ipc";
+import { reconcileLandingPlacement } from "../../../../../desktop/src/electron-main/windows/landing-staging-shown";
 import { DesktopStateStore } from "../../../../../desktop/src/electron-main/windows/desktop-state-store";
 import {
   PerWindowState,
@@ -167,7 +168,17 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
     this.store = store;
     this.fs = parts.fs;
     this.clock = parts.clock;
+    const staging = service.trackLandingStaging(
+      store,
+      reconcileLandingPlacement(
+        windows,
+        (id) => this.windowsById.has(id),
+        () => null,
+      ),
+    );
+    this.disposeFns.push(staging.dispose);
     windows.bindDeliveredLandingDrafts(store);
+    windows.followAcceptedClear(() => service.publishedClearRevision());
     registerLandingSendsIpc(this, store, windows);
     const onChange = (change: PerWindowStateChange): void => {
       // A window's own update is not echoed back to it, as in production.

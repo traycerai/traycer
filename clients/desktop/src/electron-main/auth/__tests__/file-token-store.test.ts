@@ -58,6 +58,7 @@ import {
   RunnerHostInvoke,
 } from "../../../ipc-contracts/ipc-channels";
 
+import { sendsLegacyApplier } from "../../desktop-state/legacy-appliers";
 import { bindDesktopAccountRetirement } from "../../desktop-state/desktop-account-retirement";
 import {
   UndeliveredSendsStore,
@@ -273,6 +274,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       ...options,
       staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
     });
+    state.registerLegacyFamily("sends", sendsLegacyApplier(undelivered));
     const landing = new LandingSendStore(options);
     const windows = new DesktopStateStore({
       filePath: join(homeDir, "desktop-windows.json"),
@@ -384,6 +386,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       },
       state,
       admissions,
+      null,
     );
 
     const authBridge = {
@@ -521,17 +524,19 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       const now = send(IDENTITY.id, "new after sign-in");
       const writer = { windowId: "w1", liveWindowIds: ["w1"] };
       expect(
-        undelivered.call(
-          {
-            kind: "import",
-            entries: {
-              [old]: send(IDENTITY.id, "outgoing legacy text"),
-              [healthy]: keep,
+        await second.state.importLegacy({
+          family: "sends",
+          scan: {
+            kind: "complete",
+            batch: {
+              entries: {
+                [old]: send(IDENTITY.id, "outgoing legacy text"),
+                [healthy]: keep,
+              },
             },
           },
-          writer,
-        ).response.kind,
-      ).toBe("imported");
+        }),
+      ).toEqual({ kind: "done" });
       expect(
         undelivered.call(
           {
@@ -556,6 +561,72 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       ).not.toContain("outgoing legacy text");
     } finally {
       await second.dispose();
+    }
+  });
+
+  it("retires outgoing text in a legacy sends stage awaiting replay", async () => {
+    const auth = makeStore();
+    const token = "before-sign-out";
+    const options = { seedPicks: false, sharedRecords: true } as const;
+    await auth.signIn({ token, refreshToken: "fixture-refresh" }, IDENTITY);
+    const app = await registerAccountRetirement(auth, token, options);
+    try {
+      if (app.shared === null) throw new Error("missing shared stores");
+      const { undelivered } = app.shared;
+      const [initial] = UNDELIVERED_SEND_STORE_NAMES;
+      const old = undeliveredSendRecordKey(
+        initial,
+        IDENTITY.id + "\u001flegacy",
+      );
+      const healthy = undeliveredSendRecordKey(
+        initial,
+        "other-account\u001flegacy",
+      );
+      const outgoing = JSON.stringify({
+        userId: IDENTITY.id,
+        content: "outgoing staged text",
+      });
+      const keep = JSON.stringify({
+        userId: "other-account",
+        content: "healthy staged text",
+      });
+      const apply = vi
+        .spyOn(undelivered, "applyLegacy")
+        .mockImplementation(() => {
+          throw new Error("destination is temporarily unavailable");
+        });
+      expect(
+        await app.state.importLegacy({
+          family: "sends",
+          scan: {
+            kind: "complete",
+            batch: { entries: { [old]: outgoing, [healthy]: keep } },
+          },
+        }),
+      ).toEqual({ kind: "unsettled" });
+      const pending = join(
+        homeDir,
+        "desktop-state",
+        "legacy-sends.staged.json",
+      );
+      expect(readFileSync(pending, "utf8")).toContain("outgoing staged text");
+
+      await expect(
+        app.invoke(RunnerHostInvoke.authTokenStoreDeleteIfAccount, IDENTITY.id),
+      ).resolves.toMatchObject({ kind: "deleted" });
+      await app.state.flush();
+
+      const staged = readFileSync(pending, "utf8");
+      expect(staged).not.toContain("outgoing staged text");
+      expect(staged).toContain("healthy staged text");
+      apply.mockRestore();
+      await app.state.recoverLegacy();
+      const writer = { windowId: "w1", liveWindowIds: ["w1"] };
+      expect(
+        undelivered.call({ kind: "list", name: initial }, writer).response,
+      ).toMatchObject({ kind: "list", entries: { [healthy]: keep } });
+    } finally {
+      await app.dispose();
     }
   });
 
@@ -609,30 +680,32 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           content: dropText,
         });
       expect(
-        undelivered.call(
-          {
-            kind: "import",
-            entries: {
-              [failed]: sendText("failed"),
-              [active]: sendText("pending"),
-              [send]: sendText("sending"),
-              [stage]: JSON.stringify({ target: "connected-stage" }),
-              [oldOrphan]: JSON.stringify({ target: "legacy-orphan-pick" }),
-              [ownedOrphan]: JSON.stringify({
-                target: "owned-orphan-pick",
-                userId: IDENTITY.id,
-              }),
-              [otherSend]: JSON.stringify({ userId: other }),
-              [otherStage]: JSON.stringify({
-                target: "healthy-connected-pick",
-              }),
-              [retry]: JSON.stringify({ id: "own-retry" }),
-              [keep]: JSON.stringify({ userId: other, content: "keep this" }),
+        await first.state.importLegacy({
+          family: "sends",
+          scan: {
+            kind: "complete",
+            batch: {
+              entries: {
+                [failed]: sendText("failed"),
+                [active]: sendText("pending"),
+                [send]: sendText("sending"),
+                [stage]: JSON.stringify({ target: "connected-stage" }),
+                [oldOrphan]: JSON.stringify({ target: "legacy-orphan-pick" }),
+                [ownedOrphan]: JSON.stringify({
+                  target: "owned-orphan-pick",
+                  userId: IDENTITY.id,
+                }),
+                [otherSend]: JSON.stringify({ userId: other }),
+                [otherStage]: JSON.stringify({
+                  target: "healthy-connected-pick",
+                }),
+                [retry]: JSON.stringify({ id: "own-retry" }),
+                [keep]: JSON.stringify({ userId: other, content: "keep this" }),
+              },
             },
           },
-          writer,
-        ).response.kind,
-      ).toBe("imported");
+        }),
+      ).toEqual({ kind: "done" });
       const stamp = {
         epicId: "created-epic",
         hostId: "owner-host",

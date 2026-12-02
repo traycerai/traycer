@@ -1111,7 +1111,7 @@ describe("local auth-session restore", () => {
         registry.add("window-a", 101, window);
         const admissions = new DesktopStateAdmissions(authSession);
         bridge.install();
-        bridge.installDesktopState(desktopState, admissions);
+        bridge.installDesktopState(desktopState, admissions, null);
         bridge.disposeFns.push(() => admissions.dispose());
         await awaitFleetMembership(window, remote);
         return { bridge, desktopState };
@@ -1210,7 +1210,7 @@ describe("local auth-session restore", () => {
       registry.add("window-a", 101, window);
       const admissions = new DesktopStateAdmissions(authSession);
       bridge.install();
-      bridge.installDesktopState(desktopState, admissions);
+      bridge.installDesktopState(desktopState, admissions, null);
       bridge.disposeFns.push(() => admissions.dispose());
       await awaitFleetMembership(window, remote);
       return { bridge, desktopState };

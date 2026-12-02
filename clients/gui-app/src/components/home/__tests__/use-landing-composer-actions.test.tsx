@@ -1,3 +1,6 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import {
   useLandingComposerActions,
   type LandingComposerActions,
@@ -3552,7 +3555,7 @@ describe("useLandingComposerActions", () => {
     queryClient.clear();
   });
 
-  it("does not chain the terminal agent onto a REFUSED create", async () => {
+  it("keeps a terminal launch pick and does not chain the agent when create is refused", async () => {
     // The terminal-agent flow is the dangerous half: it navigates and opens
     // its placeholder tile BEFORE the round-trip, so the refusal cannot undo
     // the navigation - what it must prevent is the CHAINED
@@ -3572,6 +3575,19 @@ describe("useLandingComposerActions", () => {
           })
         : Promise.resolve({}),
     );
+    const draftId = useLandingDraftStore.getState().createDraft(null);
+    const stagingKey = {
+      surface: "landing",
+      hostId: TEST_HOST_ID,
+      draftId,
+    } as const;
+    const pick = {
+      kind: "local",
+      workspacePath: WORKSPACE_PATH,
+      repoIdentifier: null,
+      isPrimary: true,
+    } as const;
+    useWorktreeIntentStagingStore.getState().stageEntry(stagingKey, pick);
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
     });
@@ -3591,7 +3607,7 @@ describe("useLandingComposerActions", () => {
           terminalAgentArgs: "",
           profileId: null,
         },
-        draftId: null,
+        draftId,
         owner: null,
         teamSandboxHarnessBlocked: false,
         settled: null,
@@ -3619,6 +3635,11 @@ describe("useLandingComposerActions", () => {
     // for the wrong reason.
     expect(typeof refusedEpicId).toBe("string");
     expect(wasEpicCreatedThisSession(refusedEpicId ?? "")).toBe(false);
+    expect(
+      useWorktreeIntentStagingStore.getState().intentByKey[
+        worktreeStagingKeyString(stagingKey)
+      ],
+    ).toEqual({ entries: [pick] });
     queryClient.clear();
   });
 
@@ -4787,6 +4808,114 @@ describe("useLandingComposerActions", () => {
       );
     }
 
+    it.each(["refused", "confirmed"])(
+      "keeps staging through an optimistic terminal create until the %s answer",
+      async (mode) => {
+        const desktop = await openDesktopWindow();
+        const draftId = "terminal-launch";
+        openDraftTab(draftId);
+        const accountId = "user-landing";
+        const slot = worktreeStagingKeyString({
+          surface: "landing",
+          hostId: TEST_HOST_ID,
+          draftId,
+        });
+        await desktop.service.setItem({
+          requestId: "stage-terminal",
+          id: { key: "traycer-gui-app:worktree-intent-staging", accountId },
+          edit: {
+            version: 2,
+            fields: [],
+            operation: {
+              kind: "staging-merge",
+              slot,
+              onlyMissing: false,
+              entries: [
+                {
+                  kind: "local",
+                  workspacePath: WORKSPACE_PATH,
+                  repoIdentifier: null,
+                  isPrimary: true,
+                },
+              ],
+            },
+          },
+        });
+        await desktop.service.flush();
+        const path = join(
+          desktop.directory,
+          `worktree-intent-staging.${credentialAccountHash(accountId)}.json`,
+        );
+        const reply = deferred<unknown>();
+        landingMocks.request.mockImplementation((method) =>
+          method === "epic.create" ? reply.promise : Promise.resolve({}),
+        );
+        const queryClient = new QueryClient({
+          defaultOptions: { queries: { retry: false, gcTime: 0 } },
+        });
+        const { result } = renderHook(
+          () => useLandingComposerActions(useTestPlacementTarget()),
+          { wrapper: queryClientWrapper(queryClient) },
+        );
+        try {
+          act(() => {
+            result.current.selectTerminalAgent({
+              launch: {
+                harnessId: "claude",
+                model: null,
+                reasoningEffort: null,
+                terminalAgentArgs: "",
+                profileId: null,
+              },
+              draftId,
+              owner: null,
+              teamSandboxHarnessBlocked: false,
+              settled: null,
+            });
+          });
+          await waitFor(() => {
+            expect(createCalls()).toHaveLength(1);
+            expect(desktop.draftIds("w1")).toEqual([]);
+          });
+          expect(desktop.store.retiredState(draftId)).toBe("live");
+          expect(await readFile(path, "utf8")).toContain(slot);
+          if (mode === "confirmed") desktop.fs.failNext = "rename";
+          await act(async () => {
+            reply.resolve(
+              mode === "confirmed"
+                ? { roomInfo: null }
+                : {
+                    roomInfo: null,
+                    refusal: {
+                      kind: "local-store-unavailable",
+                      message: "Unable to create epic.",
+                      remedy: "Retry.",
+                    },
+                  },
+            );
+            await reply.promise;
+          });
+
+          if (mode === "refused") {
+            await waitFor(() => expect(toast.error).toHaveBeenCalled());
+            expect(desktop.store.retiredState(draftId)).toBe("live");
+            expect(await readFile(path, "utf8")).toContain(slot);
+          } else {
+            await waitFor(() => expect(desktop.fs.failNext).toBeNull());
+            expect(await readFile(path, "utf8")).toContain(slot);
+            await waitFor(
+              () => expect(desktop.store.retiredState(draftId)).toBe("retired"),
+              { timeout: 3_000 },
+            );
+            await desktop.service.flush();
+            expect(await readFile(path, "utf8")).not.toContain(slot);
+          }
+        } finally {
+          queryClient.clear();
+        }
+      },
+    );
+
     it("keeps a create the host never answered stamped, with its draft, and dispatches it with the deadline's signal", async () => {
       const desktop = await openDesktopWindow();
       openDraftTab("draft-held");
@@ -5028,7 +5157,6 @@ describe("useLandingComposerActions", () => {
       const read = vi.fn();
       installDesktopUndeliveredSends({
         call: (request) => {
-          if (request.kind === "import") return { kind: "imported" };
           if (request.kind === "get") read(request.key);
           return { kind: "unavailable", reason: "file unreadable" };
         },

@@ -107,6 +107,10 @@ export class PerWindowState {
   private readonly transferredDrafts = new Map<string, TransferredDraftOwner>();
   /** The last clear of local app state applied to the landing drafts. */
   private landingClearRevision = 0;
+  /** The Clear main accepted last; `0` until bound. */
+  private readAcceptedClear: () => number = () => 0;
+  /** The stash import whose rows this launch put and has not announced. */
+  private unannouncedStash: number | null = null;
   private delivered: DeliveredLandingDrafts | null = null;
 
   /** A base for edits already in transit when the delivery removed an ID. */
@@ -217,6 +221,7 @@ export class PerWindowState {
   }
 
   landingProjection(windowId: string): PerWindowSnapshot {
+    this.followClear();
     const snapshot = {
       ...this.get(windowId),
       ...(this.landingClearRevision === 0
@@ -262,6 +267,99 @@ export class PerWindowState {
     if (this.store === null || Object.keys(cleared).length === 0)
       return Promise.resolve();
     return this.store.setWindowSnapshots(cleared, [], null);
+  }
+
+  /**
+   * The legacy prompt stash's apply: each converted row is put into
+   * `windowId`'s landing drafts where none has its id, with the window file's
+   * receipt for `generation`, in one write. A row whose id main retired is
+   * never put; while main cannot say which are retired, nothing is, and the
+   * stage stays to be applied again. A file holding the receipt on disk takes
+   * nothing; one this launch could not read is not known not to, and takes
+   * nothing yet. Resolves once the write is on disk, and only then does the
+   * window hear the rows, as restored ones; a failed write throws and is
+   * asked again.
+   */
+  async takeLegacyStash(
+    windowId: string,
+    rows: readonly PerWindowLandingDraft[],
+    generation: number,
+  ): Promise<void> {
+    const store = this.store;
+    if (store !== null && !store.loadedAuthoritatively()) {
+      throw new Error("the window file has not been read");
+    }
+    const ledger = this.delivered;
+    if (ledger !== null && !ledger.retirementReady()) {
+      throw new Error("the retired landing drafts are not read");
+    }
+    const restorable =
+      ledger === null
+        ? rows
+        : rows.filter(({ id }) => ledger.retiredState(id) === "live");
+    if (store?.getDurableLegacyStash() === generation) {
+      // Rows an earlier attempt of this launch put, whose own write failed
+      // and another write saved, are heard now. A receipt an earlier launch
+      // saved served its rows with the window file.
+      if (this.unannouncedStash === generation)
+        this.announceStash(windowId, restorable);
+      return;
+    }
+    const current = this.storedSnapshot(windowId);
+    const present = new Set(current.landingDrafts.map(({ id }) => id));
+    const added = restorable.filter(
+      ({ id }) => !present.has(id) && !this.transferredDrafts.has(id),
+    );
+    const next: PerWindowSnapshot = {
+      ...current,
+      revision: (current.revision ?? 0) + 1,
+      landingDrafts: [...current.landingDrafts, ...added],
+    };
+    this.snapshots.set(windowId, next);
+    this.unannouncedStash = generation;
+    if (store !== null) {
+      store.recordLegacyStash(generation);
+      await store.setWindowSnapshots({ [windowId]: next }, [], null);
+    }
+    this.announceStash(windowId, restorable);
+  }
+
+  /**
+   * Tell `windowId` of the stash rows it may be given, once per import: a
+   * retry of its stage's removal announces nothing again, so a row the
+   * window removed since is not put back.
+   */
+  private announceStash(
+    windowId: string,
+    rows: readonly PerWindowLandingDraft[],
+  ): void {
+    this.unannouncedStash = null;
+    const projection = this.landingProjection(windowId);
+    const shown = new Set(projection.landingDrafts.map(({ id }) => id));
+    const restored = rows.map(({ id }) => id).filter((id) => shown.has(id));
+    if (restored.length === 0) return;
+    this.events.emit("change", {
+      windowId,
+      snapshot: { ...projection, landingDraftsRestored: restored },
+      origin: "landing-restore",
+    });
+  }
+
+  /**
+   * Follow the Clears main accepts. One is applied here before anything is
+   * shown, whichever of the Clear's listeners runs first: a listener that
+   * runs before the windows hear the Clear shows none of the drafts it took.
+   */
+  followAcceptedClear(read: () => number): void {
+    this.readAcceptedClear = read;
+  }
+
+  private followClear(): void {
+    const accepted = this.readAcceptedClear();
+    if (accepted <= this.landingClearRevision) return;
+    this.clearLandingDrafts(accepted).catch(() => {
+      // The window file retries its own write; the drafts are gone here.
+    });
   }
 
   onDurableLandingLineage(listener: () => void): () => void {
@@ -701,6 +799,7 @@ export class PerWindowState {
       }
       if (!held) return;
       held = false;
+      this.followClear();
       reconcile();
       for (const windowId of this.snapshots.keys()) {
         const snapshot = this.landingProjection(windowId);
@@ -736,6 +835,7 @@ export class PerWindowState {
     draftId: string | null,
     writerWindowId: string | null,
   ): Promise<void> {
+    this.followClear();
     const source = this.delivered;
     const revision = source?.deliveryRevision() ?? 0;
     for (const rows of this.deliveredRows.values())

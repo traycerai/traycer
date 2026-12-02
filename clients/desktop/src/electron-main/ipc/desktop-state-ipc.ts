@@ -2,10 +2,11 @@ import {
   LegacyLandingPickMigration,
   type LandingPreferenceWindows,
 } from "../windows/legacy-landing-picks";
-import { landingStagingShownElsewhere } from "../windows/landing-staging-shown";
+import { reconcileLandingPlacement } from "../windows/landing-staging-shown";
 import type { SelectionAuthoritySnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { accountPreferenceOperationSchema } from "@traycer-clients/shared/account-preference-operations";
 import { devicePreferenceOperationSchema } from "@traycer-clients/shared/device-preference-operations";
+import { legacyImportRequestSchema } from "@traycer-clients/shared/legacy-import";
 import { randomUUID } from "node:crypto";
 import type { IpcMainInvokeEvent } from "electron";
 import { z } from "zod";
@@ -26,6 +27,7 @@ import type { DesktopStateAdmissions } from "../desktop-state/desktop-state-admi
 import {
   asRecordValue,
   type DesktopStateService,
+  type LandingStagingRetirements,
   type DesktopStateWrites,
 } from "../desktop-state/desktop-state-service";
 import { log } from "../app/logger";
@@ -44,6 +46,7 @@ export interface DesktopStateIpcBridge {
   readonly perWindowState?: LandingPreferenceWindows;
   pinHostAbsentFromCompleteFleet?(hostId: string): boolean;
   selectionSnapshot?(): SelectionAuthoritySnapshot | null;
+  onSelectionPlacementChanged?(listener: () => void): () => void;
   readonly authSession: Pick<
     DesktopAuthSession,
     "get" | "getProjection" | "fenceRemovedToken" | "recordCredentialEnd"
@@ -99,6 +102,7 @@ const importReportSchema = z.discriminatedUnion("kind", [
 ]);
 
 const loadAccountSchema = z.strictObject({
+  appliedClearRevision: revisionSchema.default(0),
   requestId: requestIdSchema,
   admissionId: z.number().int().positive(),
   accountId: z.string().min(1).max(MAX_ID_LENGTH),
@@ -204,21 +208,52 @@ export function registerDesktopStateIpc(
   bridge: DesktopStateIpcBridge,
   service: DesktopStateService,
   accounts: DesktopStateAdmissions,
+  retirements: LandingStagingRetirements | null,
 ): void {
   const windows = bridge.perWindowState;
   const landingMigration =
     windows === undefined
       ? null
       : new LegacyLandingPickMigration(windows, service);
-  if (landingMigration !== null && windows !== undefined)
+  if (landingMigration !== null && windows !== undefined) {
     bridge.disposeFns.push(
       () => landingMigration.dispose(),
-      windows.onDurableLandingLineage(() =>
+      windows.onDurableLandingLineage(() => {
         service.pruneRetiredLandingPicks(() =>
           windows.retiredLandingPickKeys(),
-        ),
-      ),
+        );
+      }),
     );
+    if (retirements !== null) {
+      const staging = service.trackLandingStaging(
+        retirements,
+        reconcileLandingPlacement(
+          windows,
+          (windowId) => bridge.windowRegistry.getRecordById(windowId) !== null,
+          () => bridge.selectionSnapshot?.() ?? null,
+        ),
+      );
+      bridge.windowRegistry.on("change", staging.reconcile);
+      windows.on("change", staging.reconcile);
+      const stopAuthority = bridge.onSelectionPlacementChanged?.(
+        staging.reconcile,
+      );
+      bridge.disposeFns.push(
+        staging.dispose,
+        () => bridge.windowRegistry.off("change", staging.reconcile),
+        () => windows.off("change", staging.reconcile),
+        () => stopAuthority?.(),
+        service.onChange((change) => {
+          if (
+            change.kind === "record" &&
+            service.routeOf(change.id.key)?.members?.kind ===
+              "surface-host-selection"
+          )
+            staging.reconcile();
+        }),
+      );
+    }
+  }
   accounts.trackRetirementReceipts(
     (accountId) => service.accountRetirementReceipt(accountId),
     () => service.stagingCutoffs(),
@@ -254,12 +289,6 @@ export function registerDesktopStateIpc(
         }
       },
       (hostId) => bridge.pinHostAbsentFromCompleteFleet?.(hostId) === true,
-      landingStagingShownElsewhere(
-        windows ?? null,
-        windowId,
-        (other) => bridge.windowRegistry.getRecordById(other) !== null,
-        () => bridge.selectionSnapshot?.() ?? null,
-      ),
     );
   };
 
@@ -301,7 +330,12 @@ export function registerDesktopStateIpc(
               // A window that closed while the load was queued is not bound again.
               admit: () =>
                 bridge.windowRegistry.getRecordById(windowId) !== null &&
-                accounts.bind(windowId, request.admissionId, request.accountId),
+                accounts.bind(
+                  windowId,
+                  request.admissionId,
+                  request.accountId,
+                  request.appliedClearRevision,
+                ),
               stillAdmitted: () =>
                 accounts.canWrite(
                   windowId,
@@ -335,7 +369,7 @@ export function registerDesktopStateIpc(
   );
 
   bridge.handleSync(RunnerHostSync.desktopStateNoticeFrom, () =>
-    service.acceptedClearRevision(),
+    service.publishedClearRevision(),
   );
 
   bridge.handleInvoke(RunnerHostInvoke.desktopStateOpen, (_event, raw) => {
@@ -352,9 +386,7 @@ export function registerDesktopStateIpc(
       ...(request.value === undefined
         ? {}
         : { value: parseRecordValue(request.value) }),
-      ...(request.clearRevision === undefined
-        ? {}
-        : { clearRevision: request.clearRevision }),
+      clearRevision: request.clearRevision ?? 0,
       ...(request.edit === undefined
         ? {}
         : {
@@ -422,6 +454,22 @@ export function registerDesktopStateIpc(
   bridge.handleInvoke(
     RunnerHostInvoke.desktopStateAwaitDurable,
     (_event, raw) => service.awaitDurable(awaitDurableSchema.parse(raw)),
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.desktopStateImportLegacy,
+    (event, raw) => {
+      const request = legacyImportRequestSchema.parse(raw);
+      // The stash's rows go to the window whose pass converted them.
+      if (
+        request.family === "stash" &&
+        request.scan.kind === "complete" &&
+        request.scan.batch.windowId !== windowOf(event)
+      ) {
+        throw new Error("a stash import names another window");
+      }
+      return service.importLegacy(request);
+    },
   );
 
   bridge.handleInvoke(
@@ -543,12 +591,12 @@ export function registerDesktopStateIpc(
       // behind it carries the admission before it and is refused, and so is
       // a landing draft's content from before it.
       if (change.kind === "cleared") {
-        accounts.renew(change.revision);
         windows?.clearLandingDrafts(change.revision).catch((error: unknown) => {
           log.error("[desktop-state] could not clear the landing drafts", {
             error: loggableError(error),
           });
         });
+        accounts.renew(change.revision);
       }
       publishChange(bridge, accounts, change);
     }),

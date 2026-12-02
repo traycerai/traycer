@@ -1,5 +1,10 @@
 import { bindDesktopAccountRetirement } from "../desktop-state/desktop-account-retirement";
 import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
+import {
+  imagesLegacyApplier,
+  sendsLegacyApplier,
+  stashLegacyApplier,
+} from "../desktop-state/legacy-appliers";
 import { SandboxArtifactServer } from "../app/sandbox-artifact-server";
 import { createHostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
 import { createHostTokenFilePersistence } from "@traycer-clients/shared/auth/host-token-file";
@@ -192,7 +197,7 @@ import { processReleasedHosts } from "@traycer-clients/shared/host-transport/rel
 import { FileTokenStore } from "../auth/file-token-store";
 import { DesktopSupportService } from "../app/support";
 import { MenuController } from "../menu/menu-controller";
-import { initialRouteForWindowSnapshot } from "./window-initial-route";
+import { initialRouteForRestoredWindow } from "./window-initial-route";
 import { ShellQuitState } from "./shell-quit-state";
 import { planActivateWithoutLiveWindow } from "./activate-window-plan";
 import type { RestorableWindowEntry } from "../windows/desktop-state-store";
@@ -757,6 +762,17 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     ledger: desktopStateService,
     staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
   });
+  // Every legacy family's destination takes its apply through the service's
+  // one publication; a family a crash left staged is finished before any
+  // window is served (`recoverLegacy`, once the windows' state exists).
+  desktopStateService.registerLegacyFamily(
+    "sends",
+    sendsLegacyApplier(undeliveredSends),
+  );
+  desktopStateService.registerLegacyFamily(
+    "images",
+    imagesLegacyApplier(draftImageStore),
+  );
   const landingSends = new LandingSendStore({
     directory: join(app.getPath("userData"), DESKTOP_STATE_DIRECTORY_NAME),
     fs: nodeUndeliveredSendsFs,
@@ -764,7 +780,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     logger: log,
     ledger: desktopStateService,
   });
-  let perWindowState: PerWindowState | null = null;
+  let livePerWindowState: PerWindowState | null = null;
   const stopSharedAccountRetirement = bindDesktopAccountRetirement(
     desktopStateService,
     authSession,
@@ -772,7 +788,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
       undelivered: undeliveredSends,
       landing: landingSends,
       windows: desktopStateStore,
-      liveWindows: () => perWindowState,
+      liveWindows: () => livePerWindowState,
     },
   );
   await desktopStateService.load();
@@ -909,14 +925,35 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
       prunedOwnershipCount: reconciliation.prunedOwnershipCount,
       removedDuplicateTabCount: reconciliation.removedDuplicateTabCount,
     });
-    for (const entry of desktopStateStore.getRestorableWindowEntries()) {
-      windowRegistry.createWithId({
-        windowId: entry.windowId,
-        initialRoute: initialRouteForWindowSnapshot(entry.snapshot),
-        beforeLoad: null,
-      });
-    }
-  } else {
+  }
+
+  const ownership = new EpicWindowOwnership(desktopStateStore);
+  const perWindowState = new PerWindowState(desktopStateStore);
+  livePerWindowState = perWindowState;
+  // Before any window reads its drafts: a delivered draft is never served.
+  perWindowState.bindDeliveredLandingDrafts(landingSends);
+  perWindowState.followAcceptedClear(() =>
+    desktopStateService.publishedClearRevision(),
+  );
+  desktopStateService.registerLegacyFamily(
+    "stash",
+    stashLegacyApplier(perWindowState),
+  );
+  await desktopStateService.recoverLegacy();
+  // After recovery: a recovered stash can give a window its first saved
+  // drafts, and it opens with the rest. A blank window only when there is
+  // none to restore.
+  for (const entry of desktopStateStore.getRestorableWindowEntries()) {
+    windowRegistry.createWithId({
+      windowId: entry.windowId,
+      initialRoute: initialRouteForRestoredWindow(
+        perWindowState,
+        entry.windowId,
+      ),
+      beforeLoad: null,
+    });
+  }
+  if (windowRegistry.records().length === 0) {
     windowRegistry.createWithId({
       windowId: randomUUID(),
       initialRoute: null,
@@ -924,10 +961,6 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     });
   }
 
-  const ownership = new EpicWindowOwnership(desktopStateStore);
-  perWindowState = new PerWindowState(desktopStateStore);
-  // Before any window reads its drafts: a delivered draft is never served.
-  perWindowState.bindDeliveredLandingDrafts(landingSends);
   // Every window's landing drafts and canvases, as main holds them and as the
   // file has them: never narrower than either.
   draftImageStore.registerPersistedImageRootSource(() => {
@@ -1138,7 +1171,11 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   bridge.disposeFns.push(() => {
     desktopStateAdmissions.dispose();
   });
-  bridge.installDesktopState(desktopStateService, desktopStateAdmissions);
+  bridge.installDesktopState(
+    desktopStateService,
+    desktopStateAdmissions,
+    landingSends,
+  );
   bridge.installDraftImages(draftImageStore);
   bridge.installUndeliveredSends(undeliveredSends);
   bridge.installLandingSends(landingSends, perWindowState);
@@ -2096,7 +2133,10 @@ function restorePreservedWindowOnActivate(
 ): void {
   services.windowRegistry.createWithId({
     windowId: entry.windowId,
-    initialRoute: initialRouteForWindowSnapshot(entry.snapshot),
+    initialRoute: initialRouteForRestoredWindow(
+      services.bridge.perWindowState,
+      entry.windowId,
+    ),
     beforeLoad: null,
   });
   void services.windowRegistry.loadById(entry.windowId).catch((err) => {

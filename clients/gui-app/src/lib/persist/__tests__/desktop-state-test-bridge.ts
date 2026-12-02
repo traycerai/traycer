@@ -1,7 +1,14 @@
 import { LegacyLandingPickMigration } from "../../../../../desktop/src/electron-main/windows/legacy-landing-picks";
 import type { PerWindowState } from "../../../../../desktop/src/electron-main/windows/per-window-state";
-import { landingStagingShownElsewhere } from "../../../../../desktop/src/electron-main/windows/landing-staging-shown";
-import { mkdtemp, rm } from "node:fs/promises";
+import { reconcileLandingPlacement } from "../../../../../desktop/src/electron-main/windows/landing-staging-shown";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { z } from "zod";
+import type {
+  LegacyFamily,
+  LegacyImportAnswer,
+  LegacyImportRequest,
+} from "@traycer-clients/shared/legacy-import";
+import { stashLegacyApplier } from "../../../../../desktop/src/electron-main/desktop-state/legacy-appliers";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -139,6 +146,7 @@ export class DesktopStateTestMain {
   private readonly session: DesktopStateTestableAuthSession;
   private readonly clock: ManualClock;
   private readonly stopChanges: () => void;
+  private reconcileLandingStaging: (() => void) | null = null;
   private stopLandingLineage: (() => void) | null = null;
   private landingWindows: PerWindowState | null = null;
   private readonly windows = new Set<DesktopStateTestBridge>();
@@ -170,14 +178,35 @@ export class DesktopStateTestMain {
 
   attachSavedLandingWindows(windows: PerWindowState): void {
     this.landingWindows = windows;
+    // As desktop startup registers it, over the same window state.
+    this.service.registerLegacyFamily("stash", stashLegacyApplier(windows));
     for (const window of this.windows) window.landingWindows = windows;
     this.bridge.landingMigration?.dispose();
     this.stopLandingLineage?.();
-    this.stopLandingLineage = windows.onDurableLandingLineage(() =>
-      this.service.pruneRetiredLandingPicks(() =>
-        windows.retiredLandingPickKeys(),
+    const staging = this.service.trackLandingStaging(
+      {
+        retiredState: () => "live",
+        retirementReady: () => true,
+        onRetirementChange: () => () => undefined,
+      },
+      reconcileLandingPlacement(
+        windows,
+        (id) => this.openWindowIds.has(id),
+        () => this.bridge.selection,
       ),
     );
+    this.reconcileLandingStaging = staging.reconcile;
+    windows.on("change", staging.reconcile);
+    const stopLineage = windows.onDurableLandingLineage(() => {
+      this.service.pruneRetiredLandingPicks(() =>
+        windows.retiredLandingPickKeys(),
+      );
+    });
+    this.stopLandingLineage = () => {
+      windows.off("change", staging.reconcile);
+      stopLineage();
+      staging.dispose();
+    };
     this.bridge.savedLandingWindows = windows;
     this.bridge.landingMigration = new LegacyLandingPickMigration(
       windows,
@@ -260,9 +289,15 @@ export class DesktopStateTestMain {
     return bridge;
   }
 
+  setLandingSelection(snapshot: SelectionAuthoritySnapshot): void {
+    for (const window of this.windows) window.selection = snapshot;
+    this.reconcileLandingStaging?.();
+  }
+
   /** The window leaves main's registry; its saved landing snapshot stays. */
   closeWindow(windowId: string): void {
     this.openWindowIds.delete(windowId);
+    this.reconcileLandingStaging?.();
   }
 
   setSignedIn(accountId: string, email: string): void {
@@ -398,7 +433,19 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
    * when its document begins.
    */
   get noticeFrom(): number {
-    return this.service.acceptedClearRevision();
+    return this.service.publishedClearRevision();
+  }
+
+  /** As the IPC layer answers it: a stash batch names only its own window. */
+  importLegacy(request: LegacyImportRequest): Promise<LegacyImportAnswer> {
+    if (
+      request.family === "stash" &&
+      request.scan.kind === "complete" &&
+      request.scan.batch.windowId !== this.windowId
+    ) {
+      return Promise.reject(new Error("a stash import names another window"));
+    }
+    return this.service.importLegacy(request);
   }
 
   open(request: {
@@ -421,12 +468,6 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
         .admitting(
           () => undefined,
           () => false,
-          landingStagingShownElsewhere(
-            this.landingWindows,
-            this.windowId,
-            (other) => this.openWindowIds.has(other),
-            () => this.selection,
-          ),
         )
         .setItem({
           requestId: request.requestId,
@@ -616,6 +657,7 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
   }
 
   async loadAccount(request: {
+    readonly appliedClearRevision?: number;
     readonly requestId: string;
     readonly admissionId: number;
     readonly accountId: string;
@@ -640,6 +682,7 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
               this.windowId,
               request.admissionId,
               request.accountId,
+              request.appliedClearRevision ?? 0,
             )
           : true,
       stillAdmitted: () =>
@@ -888,6 +931,23 @@ function preferenceToJson(value: PreferenceJson): JsonValue {
   for (const [key, item] of Object.entries(value))
     record[key] = preferenceToJson(item);
   return record;
+}
+
+const ledgerMarksSchema = z.object({
+  legacyMarks: z
+    .record(z.string(), z.object({ generation: z.number() }))
+    .optional(),
+});
+
+/** A family's legacy import mark as `directory`'s ledger holds it, if any. */
+export async function readLegacyMark(
+  directory: string,
+  family: LegacyFamily,
+): Promise<{ generation: number } | undefined> {
+  const text = await readFile(join(directory, "import.json"), "utf8").catch(
+    () => "{}",
+  );
+  return ledgerMarksSchema.parse(JSON.parse(text)).legacyMarks?.[family];
 }
 
 export async function seedAllAccountRoutes(

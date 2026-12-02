@@ -6,6 +6,11 @@
  */
 import { join } from "node:path";
 import type { DraftImagesBridge } from "@traycer-clients/shared/platform/draft-images";
+import type {
+  LegacyImportAnswer,
+  LegacyImportRequest,
+} from "@traycer-clients/shared/legacy-import";
+import { imagesLegacyApplier } from "../../../../../desktop/src/electron-main/desktop-state/legacy-appliers";
 import {
   systemDesktopStateClock,
   type DesktopStateService,
@@ -18,12 +23,16 @@ import {
 export interface RealDraftImagesMain {
   readonly store: DraftImageStore;
   readonly bridge: DraftImagesBridge;
+  /** Main's legacy import, as the desktop-state preload reaches it. */
+  readonly importLegacy: (
+    request: LegacyImportRequest,
+  ) => Promise<LegacyImportAnswer>;
   readonly directory: string;
   /** While set, a get's reply waits for it after main has answered. */
   heldGet: Promise<void> | null;
   /** While set, a put's reply waits for it after main has answered. */
   heldPut: Promise<void> | null;
-  /** While set, the next legacy import's plan is decided at once and answered once it settles. */
+  /** While set, the next legacy images status is decided at once and answered once it settles. */
   holdNextLegacyImport: Promise<void> | null;
   /** How many gets and puts main has answered, replies held or not. */
   readonly answered: { gets: number; puts: number };
@@ -42,6 +51,8 @@ export async function realDraftImagesMain(
     clock: systemDesktopStateClock,
   });
   await store.load();
+  // As desktop startup registers it.
+  service.registerLegacyFamily("images", imagesLegacyApplier(store));
   const none = { dispose: () => undefined };
   const main: RealDraftImagesMain = {
     store,
@@ -50,6 +61,14 @@ export async function realDraftImagesMain(
     heldPut: null,
     holdNextLegacyImport: null,
     answered: { gets: 0, puts: 0 },
+    importLegacy: async (request) => {
+      const held =
+        request.family === "images" ? main.holdNextLegacyImport : null;
+      if (held !== null) main.holdNextLegacyImport = null;
+      const answer = await service.importLegacy(request);
+      await held;
+      return answer;
+    },
     bridge: {
       put: async (hash, bytes, clearRevision) => {
         const outcome = await store.put(hash, bytes, clearRevision);
@@ -67,15 +86,6 @@ export async function realDraftImagesMain(
         };
       },
       list: () => store.list(),
-      legacyImport: async () => {
-        const held = main.holdNextLegacyImport;
-        main.holdNextLegacyImport = null;
-        const plan = await store.legacyImport();
-        await held;
-        return plan;
-      },
-      markImported: (partition, clearRevision) =>
-        store.markImported(partition, clearRevision),
       clearCompleted: () => store.clearCompleted(),
       collect: () => Promise.resolve(),
       onPrepare: () => none,
@@ -94,5 +104,6 @@ export function installRealDraftImages(
   Reflect.set(globalThis, "runnerHost", {
     windows: { windowId },
     draftImages: main.bridge,
+    desktopState: { importLegacy: main.importLegacy },
   });
 }

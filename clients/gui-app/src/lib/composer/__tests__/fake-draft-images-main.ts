@@ -5,6 +5,10 @@
  * the test.
  */
 import type {
+  LegacyImportAnswer,
+  LegacyImportRequest,
+} from "@traycer-clients/shared/legacy-import";
+import type {
   DraftImagePrepare,
   DraftImagePrepareReply,
   DraftImageSettled,
@@ -18,7 +22,12 @@ export interface FakeDraftImagesMain {
   /** While set, every put answers only once it settles; it is decided on arrival. */
   putGate: Promise<void> | null;
   readonly blobs: Map<string, Uint8Array>;
-  readonly imported: Set<string>;
+  /** The images the legacy import pinned; its mark is set once any were. */
+  readonly pinned: Set<string>;
+  /** Main's legacy import of the images, as the desktop-state preload reaches it. */
+  readonly importLegacy: (
+    request: LegacyImportRequest,
+  ) => Promise<LegacyImportAnswer>;
   readonly answers: DraftImagePrepareReply[];
   /** The ledger's live clear revision. */
   revision: number;
@@ -32,7 +41,7 @@ export interface FakeDraftImagesMain {
 
 export function fakeDraftImagesMain(): FakeDraftImagesMain {
   const blobs = new Map<string, Uint8Array>();
-  const imported = new Set<string>();
+  const pinned = new Set<string>();
   const answers: DraftImagePrepareReply[] = [];
   const prepareHandlers: Array<(prepare: DraftImagePrepare) => void> = [];
   const settledHandlers: Array<(settled: DraftImageSettled) => void> = [];
@@ -41,15 +50,31 @@ export function fakeDraftImagesMain(): FakeDraftImagesMain {
     readGate: null,
     putGate: null,
     blobs,
-    imported,
+    pinned,
     answers,
+    importLegacy: (request) => {
+      const decided = main.cutoff !== 0 || pinned.size > 0;
+      if (request.family !== "images" || request.scan.kind !== "complete")
+        return Promise.resolve(
+          decided
+            ? { kind: "done" }
+            : { kind: "kept", revision: main.revision },
+        );
+      if (!decided && request.scan.batch.hashes.length > 0)
+        for (const hash of request.scan.batch.hashes) pinned.add(hash);
+      return Promise.resolve(
+        main.cutoff !== 0 || pinned.size > 0
+          ? { kind: "done" }
+          : { kind: "kept", revision: main.revision },
+      );
+    },
     revision: 0,
     cutoff: 0,
     acceptClear: () => {
       main.revision += 1;
       main.cutoff += 1;
       blobs.clear();
-      imported.clear();
+      pinned.clear();
     },
     prepare: (prepare) => {
       for (const handler of prepareHandlers) handler(prepare);
@@ -84,23 +109,6 @@ export function fakeDraftImagesMain(): FakeDraftImagesMain {
             size: bytes.byteLength,
           })),
         }),
-      legacyImport: () =>
-        Promise.resolve(
-          main.cutoff === 0
-            ? {
-                kind: "importable",
-                revision: main.revision,
-                imported: [...imported],
-              }
-            : { kind: "retired" },
-        ),
-      markImported: (partition, clearRevision) => {
-        if (clearRevision !== main.revision || main.cutoff !== 0) {
-          return Promise.resolve({ kind: "fenced", revision: main.revision });
-        }
-        imported.add(partition);
-        return Promise.resolve({ kind: "stored" });
-      },
       clearCompleted: () => Promise.resolve(),
       collect: () => Promise.resolve(),
       onPrepare: (handler) => {
@@ -124,5 +132,6 @@ export function installDesktopDraftImages(main: FakeDraftImagesMain): void {
   Reflect.set(globalThis, "runnerHost", {
     windows: { windowId: "window-1" },
     draftImages: main.bridge,
+    desktopState: { importLegacy: main.importLegacy },
   });
 }

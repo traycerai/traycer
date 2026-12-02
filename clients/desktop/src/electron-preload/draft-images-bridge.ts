@@ -4,7 +4,6 @@ import {
   RunnerHostInvoke,
 } from "../ipc-contracts/ipc-channels";
 import type {
-  DraftImageLegacyImport,
   DraftImageList,
   DraftImagePrepare,
   DraftImageRead,
@@ -27,16 +26,6 @@ export function buildDraftImagesBridge(): DraftImagesBridge {
       invokeDesktopState<DraftImageRead>(RunnerHostInvoke.draftImagesGet, hash),
     list: () =>
       invokeDesktopState<DraftImageList>(RunnerHostInvoke.draftImagesList),
-    legacyImport: () =>
-      invokeDesktopState<DraftImageLegacyImport>(
-        RunnerHostInvoke.draftImagesLegacyImport,
-      ),
-    markImported: (partition, clearRevision) =>
-      invokeDesktopState<DraftImageWriteOutcome>(
-        RunnerHostInvoke.draftImagesMarkImported,
-        partition,
-        clearRevision,
-      ),
     clearCompleted: () =>
       invokeDesktopState<void>(RunnerHostInvoke.draftImagesClearCompleted),
     collect: () =>

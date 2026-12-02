@@ -76,6 +76,7 @@ import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-
 import type { WorkspaceFolderInfo } from "@/stores/workspace/workspace-folders-store";
 import {
   flushLandingDraftProjection,
+  retireDesktopDraftRunSelection,
   useLandingDraftStore,
   type LandingDraftWorkspaceSnapshot,
 } from "@/stores/home/landing-draft-store";
@@ -120,6 +121,7 @@ import { containsFileAttachments } from "@/lib/composer/file-attachments";
 import { sessionImageBytes } from "@/lib/composer/landing-image-store";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
 import { openLandingDraft } from "@/lib/drafts/open-landing-draft";
+import { recordDesktopLandingDraftRetirement } from "@/lib/drafts/landing-draft-retirement";
 import {
   resolveDraftImageBytes,
   type DraftImageByteTarget,
@@ -1699,7 +1701,7 @@ export function useLandingComposerActions(
       // navigates BEFORE the host round-trip, so the session provider mounts
       // while only the create host can ever serve the epic.
       markEpicCreatedThisSession(epicId, hostId);
-      openEpicBeforeCreate(navigate, {
+      const finishLaunch = openEpicBeforeCreate(navigate, {
         epicId,
         tabId,
         epicTitle,
@@ -1753,6 +1755,7 @@ export function useLandingComposerActions(
             }
             // This staged selection now belongs to a successfully-created
             // epic. Until this point a retry must see the exact same intent.
+            finishLaunch();
             clearConsumedLandingWorktreeIntent(workspaceContext);
             // Re-anchor the create-race window on COMPLETION. The marker
             // above is written before the request because the reconciler
@@ -1926,7 +1929,7 @@ export function useLandingComposerActions(
       // The task itself lives on this placement, as an in-task agent on
       // another host does, so the marker below names it.
       markEpicCreatedThisSession(epicId, hostId);
-      openEpicBeforeCreate(navigate, {
+      const finishLaunch = openEpicBeforeCreate(navigate, {
         epicId,
         tabId,
         epicTitle: "",
@@ -2029,6 +2032,7 @@ export function useLandingComposerActions(
           }
           if (sameAccount() && handed.isCurrent()) {
             handed.confirm();
+            finishLaunch();
             args.onCreated?.(epicId);
           }
         }, refused)
@@ -2127,13 +2131,37 @@ function openEpicBeforeCreate(
     readonly epicTitle: string;
     readonly draftId: string | null;
   },
-): void {
+): () => void {
+  const lifetime = captureAccountWriteLifetime();
+  const draft = useLandingDraftStore
+    .getState()
+    .drafts.find(({ id }) => id === input.draftId);
+  const ownerHostId =
+    draft?.adoption.state === "adopted" ? draft.adoption.hostId : null;
+  const recordRetirement = (retryMs: number): void => {
+    if (draft === undefined) return;
+    applyAccountWrite(lifetime, () => {
+      if (
+        desktopLandingSends() &&
+        !recordDesktopLandingDraftRetirement(draft.id, ownerHostId, false)
+      ) {
+        setTimeout(
+          () => recordRetirement(Math.min(retryMs * 2, 30_000)),
+          retryMs,
+        );
+        return;
+      }
+      retireDesktopDraftRunSelection(draft);
+    });
+  };
+  const finishLaunch = (): void => recordRetirement(1_000);
   const { epicId, tabId, epicTitle } = input;
   const replaced =
     input.draftId === null
       ? null
       : tabCommandCoordinator.replaceDraftWithEpic({
           draftId: input.draftId,
+          pendingLaunch: true,
           epicId,
           epicTabId: tabId,
           epicName: epicTitle,
@@ -2142,7 +2170,9 @@ function openEpicBeforeCreate(
     // A draft with no tab to replace is still the message being sent: the
     // replace is what removes a draft's row, so it is removed here.
     if (input.draftId !== null) {
-      useLandingDraftStore.getState().deleteDraft(input.draftId);
+      useLandingDraftStore
+        .getState()
+        .deleteDraft({ pendingLaunchId: input.draftId });
     }
     activateTabIntent(
       navigate,
@@ -2154,13 +2184,14 @@ function openEpicBeforeCreate(
       }),
       undefined,
     );
-    return;
+    return finishLaunch;
   }
   navigateToTabIntent(
     navigate,
     existingEpicTabIntent({ epicId, tabId, focus: undefined }),
     undefined,
   );
+  return finishLaunch;
 }
 
 function ensureSubmissionDraft(
@@ -2519,19 +2550,18 @@ function rememberLandingWorktreeIntent(
 function clearConsumedLandingWorktreeIntent(
   workspaceContext: LandingWorkspaceContext,
 ): void {
+  // Main releases a persistent draft's slots when its copies go.
+  if (
+    workspaceContext.draftId !== null &&
+    workspaceContext.lifetime.accountId !== null &&
+    accountPreferencesServedByMainProcess()
+  )
+    return;
   const stagingKey: WorktreeStagingKey = {
     surface: "landing",
     hostId: workspaceContext.hostId,
     draftId: workspaceContext.draftId,
   };
-  // Every host's copy, and unconditionally: the landing picker rebinds the
-  // app-wide host in place, so a pick staged on another host belongs to this
-  // same consumed session. Gating on the SUBMITTING host having an intent
-  // would skip the whole consume when the user staged on host A and then
-  // submitted from a folderless host B - leaving A's slot to seed the next
-  // landing session (null draft) or linger against the staging cap (minted
-  // draft). This only runs once a create has actually succeeded, so there is
-  // no retry left that needs the staged intent.
   applyWorktreeStagingWrite(workspaceContext.lifetime, (staging) => {
     staging.clearForAllHosts(stagingKey);
   });

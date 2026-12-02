@@ -284,9 +284,10 @@ describe("preference storage ordering", () => {
 
   it("ignores a result no newer than the snapshot", async () => {
     const current = stateRecord("snapshot");
-    const bridge = new ScriptedBridge(
-      snapshotFor({ [SETTINGS_KEY]: record(current, 5) }, 5),
-    );
+    const bridge = new ScriptedBridge({
+      ...snapshotFor({ [SETTINGS_KEY]: record(current, 5) }, 5),
+      clearRevision: 5,
+    });
     await openDesktopPreferences(bridge);
     let heard = 0;
     const unsubscribe = preferenceStorage.subscribe(SETTINGS_KEY, () => {

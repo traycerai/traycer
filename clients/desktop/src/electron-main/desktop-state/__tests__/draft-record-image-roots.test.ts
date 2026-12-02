@@ -167,6 +167,65 @@ describe("draft images the draft records name", () => {
     );
   });
 
+  it("keeps an image only a pending stash stage names, after a relaunch before its apply", async () => {
+    const staged = image("named by a staged stash row");
+    // The apply waits, as it does while main cannot read its deliveries.
+    const held = {
+      admit: () => Promise.resolve(true),
+      apply: () =>
+        Promise.reject(new Error("the landing deliveries are not read")),
+    };
+    const first = service(nodeDesktopStateFs);
+    first.registerLegacyFamily("stash", held);
+    await first.load();
+    await first.recoverLegacy();
+    const images = await imageStoreOver(first);
+    await images.put(staged.hash, staged.bytes, 0);
+    expect(
+      await first.importLegacy({
+        family: "stash",
+        scan: {
+          kind: "complete",
+          batch: {
+            windowId: "w1",
+            rows: [
+              {
+                id: "stash-a",
+                content: {
+                  type: "doc",
+                  content: [
+                    { type: "imageAttachment", attrs: { hash: staged.hash } },
+                  ],
+                },
+                selection: null,
+                lastTouchedAt: 0,
+                settings: null,
+                runSettingsKey: null,
+                composerMode: null,
+                workspace: null,
+                closed: null,
+              },
+            ],
+          },
+        },
+      }),
+    ).toEqual({ kind: "unsettled" });
+
+    const next = service(nodeDesktopStateFs);
+    next.registerLegacyFamily("stash", held);
+    await next.load();
+    await next.recoverLegacy();
+    await openWindow(next);
+    const relaunched = await imageStoreOver(next);
+    expect(await relaunched.collect(noWindowRoots)).toEqual({
+      kind: "collected",
+      hashes: [],
+    });
+    expect((await relaunched.get(staged.hash)).bytes).toEqual(
+      Buffer.from(staged.bytes),
+    );
+  });
+
   it("collects nothing before the draft records have loaded", async () => {
     const state = service(nodeDesktopStateFs);
     const images = await imageStoreOver(state);

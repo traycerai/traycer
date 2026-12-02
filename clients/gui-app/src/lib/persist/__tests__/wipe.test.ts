@@ -1126,6 +1126,60 @@ class RefusingFs implements DesktopStateFs {
   }
 }
 
+/**
+ * `navigator.locks` that grants each name to one holder at a time, in
+ * arrival order, calling `onRelease` as each holder lets go. `arrived`
+ * settles once `count` requests for `name` came.
+ */
+function installSerialLocks(onRelease: (name: string) => void): {
+  arrived(name: string, count: number): Promise<void>;
+  restore(): void;
+} {
+  const previous = Object.getOwnPropertyDescriptor(navigator, "locks");
+  const tails = new Map<string, Promise<void>>();
+  const arrivals: string[] = [];
+  const watchers: Array<() => void> = [];
+  Object.defineProperty(navigator, "locks", {
+    configurable: true,
+    value: {
+      request: (name: string, run: () => unknown) => {
+        arrivals.push(name);
+        for (const watcher of watchers.splice(0)) watcher();
+        const granted = (tails.get(name) ?? Promise.resolve())
+          .then(() => run())
+          .finally(() => {
+            onRelease(name);
+          });
+        tails.set(
+          name,
+          granted.then(
+            () => undefined,
+            () => undefined,
+          ),
+        );
+        return granted;
+      },
+    },
+  });
+  return {
+    arrived: (name, count) =>
+      new Promise((resolve) => {
+        const check = (): void => {
+          if (arrivals.filter((item) => item === name).length >= count) {
+            resolve();
+          } else {
+            watchers.push(check);
+          }
+        };
+        check();
+      }),
+    restore: () => {
+      if (previous === undefined) Reflect.deleteProperty(navigator, "locks");
+      else Object.defineProperty(navigator, "locks", previous);
+    },
+  };
+}
+
 /** A non-ENOENT I/O error. `readEnvelope` treats that as a blocked ledger. */
 function ioError(code: string): NodeJS.ErrnoException {
   const error: NodeJS.ErrnoException = new Error(code);
@@ -1287,6 +1341,153 @@ describe("clearAllPersistedStores — preference files", () => {
     if (directory !== "") {
       await rm(directory, { recursive: true, force: true });
     }
+  });
+
+  it("waits for main's Clear proof without holding the account storage lock", async () => {
+    let failSync = false;
+    const fs: DesktopStateFs = {
+      ...nodeDesktopStateFs,
+      syncDirectory: (path) =>
+        failSync
+          ? Promise.reject(ioError("EIO"))
+          : nodeDesktopStateFs.syncDirectory(path),
+    };
+    const clock = new FakeClock(1_000);
+    const { service, gui } = await openWindow(directory, fs, clock);
+    const locked: string[] = [];
+    const locks = Object.getOwnPropertyDescriptor(navigator, "locks");
+    Object.defineProperty(navigator, "locks", {
+      configurable: true,
+      value: {
+        request: (name: string, run: () => unknown) => {
+          locked.push(name);
+          return Promise.resolve(run());
+        },
+      },
+    });
+    try {
+      // The Clear's ledger rename lands; its folder sync fails.
+      failSync = true;
+      const wiping = gui.clearAllPersistedStores({ hostClear: null });
+      await service.flush();
+      // A sign-out's retirement in another window can take its lock now.
+      expect(locked).toEqual(["traycer-desktop-clear"]);
+
+      failSync = false;
+      for (let step = 0; step < 5; step += 1) {
+        clock.advance(60_000);
+        await service.flush();
+      }
+      await wiping;
+      expect(locked).toEqual([
+        "traycer-desktop-clear",
+        "traycer-account-retirement",
+      ]);
+    } finally {
+      if (locks === undefined) Reflect.deleteProperty(navigator, "locks");
+      else Object.defineProperty(navigator, "locks", locks);
+    }
+  });
+
+  it("asks main for a second window's Clear only after the first window's shared sweep", async () => {
+    const service = await loadedService(
+      directory,
+      nodeDesktopStateFs,
+      systemDesktopStateClock,
+    );
+    const windowA = await loadWipeWindow();
+    await windowA.openDesktopPreferences(connect(service));
+    const windowB = await loadWipeWindow();
+    const bridgeB = connect(service);
+    await windowB.openDesktopPreferences(bridgeB);
+    const order: string[] = [];
+    const locks = installSerialLocks((name) => {
+      if (name === "traycer-desktop-clear") order.push("Clear lock released");
+    });
+    const heldA = Promise.withResolvers<void>();
+    const releaseA = Promise.withResolvers<void>();
+    const askedB = Promise.withResolvers<void>();
+    const clearB = bridgeB.clear.bind(bridgeB);
+    vi.spyOn(bridgeB, "clear").mockImplementation((request) => {
+      order.push("B asks main");
+      askedB.resolve();
+      return clearB(request);
+    });
+    try {
+      const wipingA = windowA.clearAllPersistedStores({
+        hostClear: async () => {
+          order.push("A host clear");
+          heldA.resolve();
+          await releaseA.promise;
+        },
+      });
+      await heldA.promise;
+      const wipingB = windowB.clearAllPersistedStores({
+        hostClear: () => {
+          order.push("B host clear");
+          return Promise.resolve();
+        },
+      });
+      // B queues behind A's shared Clear instead of asking main for its own.
+      const first = await Promise.race([
+        locks.arrived("traycer-desktop-clear", 2).then(() => "queued"),
+        askedB.promise.then(() => "asked main"),
+      ]);
+      expect(first).toBe("queued");
+
+      releaseA.resolve();
+      await wipingA;
+      await wipingB;
+      // A's whole shared sweep, its database deletes included, ends before
+      // B asks main for its Clear.
+      expect(order).toEqual([
+        "A host clear",
+        "Clear lock released",
+        "B asks main",
+        "B host clear",
+        "Clear lock released",
+      ]);
+    } finally {
+      locks.restore();
+    }
+  });
+
+  it("shows a window opened under an unproven Clear the records before it, then the Clear at its proof", async () => {
+    await writeChoiceFile(directory, SETTINGS_KEY);
+    let failSync = false;
+    const fs: DesktopStateFs = {
+      ...nodeDesktopStateFs,
+      syncDirectory: (path) =>
+        failSync
+          ? Promise.reject(ioError("EIO"))
+          : nodeDesktopStateFs.syncDirectory(path),
+    };
+    const clock = new FakeClock(1_000);
+    const { service, gui } = await openWindow(directory, fs, clock);
+    const saved = gui.preferenceStorage.getItem(SETTINGS_KEY);
+    expect(saved).not.toBeNull();
+
+    // The Clear's ledger rename lands; its folder sync fails.
+    failSync = true;
+    const wiping = gui.clearAllPersistedStores({ hostClear: null });
+    await service.flush();
+    vi.resetModules();
+    const sibling = await import("@/lib/persist/preference-storage");
+    await sibling.openDesktopPreferences(connect(service));
+    expect(sibling.preferenceStorage.getItem(SETTINGS_KEY)).toBe(saved);
+    expect(sibling.appliedClearCount()).toBe(0);
+
+    failSync = false;
+    for (let step = 0; step < 5; step += 1) {
+      clock.advance(60_000);
+      await service.flush();
+    }
+    await wiping;
+    const proven = service.publishedClearRevision();
+    expect(proven).toBeGreaterThan(0);
+    expect(sibling.preferenceStorage.getItem(SETTINGS_KEY)).toBeNull();
+    expect(sibling.appliedClearCount()).toBe(1);
+    expect(sibling.appliedClearRevision()).toBe(proven);
   });
 
   it("reaches main's clear while a landing draft written with the ledger unreadable is not proven saved", async () => {
@@ -1486,9 +1687,12 @@ describe("clearAllPersistedStores — preference files", () => {
     expect((await restartedImages.store.list()).images).toEqual([
       { hash: afterHash, size: afterPaste.byteLength },
     ]);
-    expect(await restartedImages.store.legacyImport()).toEqual({
-      kind: "retired",
-    });
+    expect(
+      await restarted.importLegacy({
+        family: "images",
+        scan: { kind: "status" },
+      }),
+    ).toEqual({ kind: "done" });
     restartedImages.store.dispose();
     siblingHold.close();
   });

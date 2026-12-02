@@ -1,5 +1,9 @@
 import { invokeDesktopState } from "./desktop-state-invoke";
 import type {
+  LegacyImportAnswer,
+  LegacyImportRequest,
+} from "@traycer-clients/shared/legacy-import";
+import type {
   DesktopStateAdmission,
   DesktopStateAwaitDurableRequest,
   DesktopStateAwaitDurableResult,
@@ -55,6 +59,8 @@ export interface DesktopStateBridge {
   awaitDurable(
     request: DesktopStateAwaitDurableRequest,
   ): Promise<DesktopStateAwaitDurableResult>;
+  /** Take in, once, what an earlier build kept in Chromium (`LegacyImportRequest`). */
+  importLegacy(request: LegacyImportRequest): Promise<LegacyImportAnswer>;
   clear(request: DesktopStateClearRequest): Promise<DesktopStateClearResult>;
   admission(): Promise<DesktopStateAdmission>;
   loadAccount(
@@ -105,6 +111,11 @@ export function buildDesktopStateBridge(): DesktopStateBridge {
     awaitDurable: (request) =>
       invokeDesktopState<DesktopStateAwaitDurableResult>(
         RunnerHostInvoke.desktopStateAwaitDurable,
+        request,
+      ),
+    importLegacy: (request) =>
+      invokeDesktopState<LegacyImportAnswer>(
+        RunnerHostInvoke.desktopStateImportLegacy,
         request,
       ),
     clear: (request) =>

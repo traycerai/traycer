@@ -127,6 +127,14 @@ export function withStagingHostOf(
   return parts.join(":");
 }
 
+/** The draft and encoded host a landing slot names. */
+export function landingStagingSlot(
+  slot: string,
+): { readonly hostSegment: string; readonly draftId: string } | null {
+  const match = /^landing:([^:]*):(.+)$/u.exec(slot);
+  return match === null ? null : { hostSegment: match[1], draftId: match[2] };
+}
+
 /** An empty host segment is the unresolved-host bucket. */
 export function stagingKeyHostSegment(hostId: string | null): string {
   return hostId === null ? "" : encodeURIComponent(hostId);
