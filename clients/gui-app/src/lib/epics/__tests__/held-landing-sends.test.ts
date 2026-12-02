@@ -1,5 +1,6 @@
 /// <reference types="node" />
 import "fake-indexeddb/auto";
+import { writeFileSync } from "node:fs";
 import { mkdir, readFile, rename, rmdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -398,21 +399,6 @@ async function elapse(ms: number): Promise<void> {
   await vi.advanceTimersByTimeAsync(ms);
 }
 
-/**
- * Let main and the windows run until main's view stops changing.
- */
-async function quiet(main: LandingSendsTestMain): Promise<void> {
-  let before = "";
-  for (let round = 0; round < 20; round += 1) {
-    await landed(main.disk.flush());
-    await elapse(0);
-    const now = JSON.stringify(main.view());
-    if (now === before) return;
-    before = now;
-  }
-  throw new Error("main's view never settled");
-}
-
 async function startMain(directory: string | null) {
   const main = await LandingSendsTestMain.start(directory);
   mains.push(main);
@@ -685,16 +671,32 @@ describe("a landing Send on the desktop", () => {
         })),
       }),
     );
-    for (const [index, draftId] of later.entries()) {
-      const next = { ...stamp, epicId: `later-epic-${index}` };
-      busy.landingSends.call({ kind: "stamp", draftId, stamp: next });
-      busy.landingSends.call({
-        kind: "settle",
-        draftId,
-        epicId: next.epicId,
-        sentAt: next.sentAt,
-        outcome: "landed",
+    // The retention check needs a long history, independent of how long
+    // the machine takes to sync each file. Keep actual replacement and
+    // exercise durability failures and restart in the tests that need them.
+    const write = vi
+      .spyOn(main.fs, "writeFile")
+      .mockImplementation((path, data) => {
+        writeFileSync(path, data);
       });
+    const sync = vi
+      .spyOn(main.fs, "syncDirectory")
+      .mockImplementation(() => undefined);
+    try {
+      for (const [index, draftId] of later.entries()) {
+        const next = { ...stamp, epicId: `later-epic-${index}` };
+        busy.landingSends.call({ kind: "stamp", draftId, stamp: next });
+        busy.landingSends.call({
+          kind: "settle",
+          draftId,
+          epicId: next.epicId,
+          sentAt: next.sentAt,
+          outcome: "landed",
+        });
+      }
+    } finally {
+      sync.mockRestore();
+      write.mockRestore();
     }
     busy.landingSends.call({ kind: "ack", revision: later.length + 1 });
     sending.drive();
@@ -710,17 +712,22 @@ describe("a landing Send on the desktop", () => {
     expect(main.draftIds("w2")).toEqual([]);
     expect(main.view().deliveries).toHaveLength(258);
 
-    // It wakes, hears of them, and acknowledges once main holds its writes.
-    main.deliver("w2");
-    suspended.drive();
-    await quiet(main);
-    // The busy window, a bare preload, acknowledges the deliveries.
-    busy.landingSends.call({
-      kind: "ack",
-      revision: main.view().deliveryRevision,
+    // Main publishes finality when the resumed renderer's acknowledgement arrives.
+    const final = Promise.withResolvers<void>();
+    const subscription = busy.landingSends.onChange((view) => {
+      if (
+        view?.deliveries.length === later.length + 1 &&
+        view.deliveries.every(({ final }) => final)
+      )
+        final.resolve();
     });
-    await quiet(main);
-    expect(main.view().deliveries.every(({ final }) => final)).toBe(true);
+    try {
+      main.deliver("w2");
+      suspended.drive();
+      await landed(final.promise);
+    } finally {
+      subscription.dispose();
+    }
   });
 
   it("serves the sends again once a stamp file unreadable at launch reads, and takes a delivered copy out then", async () => {
@@ -1426,7 +1433,7 @@ describe("a landing Send on the desktop", () => {
     await elapse(DEADLINE_MS);
     expect(host.asked).toEqual(["epic-a"]);
 
-    main.loseNextReply("w1");
+    main.loseNextReply("w1", "settle");
     answer.resolve();
     await elapse(0);
     // Main saved it, and its removal from the window file is on disk; this
@@ -1694,6 +1701,14 @@ describe("a landing Send on the desktop", () => {
     if (replacement === undefined) throw new Error("no draft with the edit");
     expect(replacement).not.toBe(DRAFT);
     expect(textOf(sibling, replacement)).toEqual(doc("an unsent edit"));
+    await landed(
+      Promise.all([
+        sender.drafts.flushLandingDraftProjection(),
+        sibling.drafts.flushLandingDraftProjection(),
+      ]),
+    );
+    sender.drafts.setLandingDraftDesktopProjectionBridge(null);
+    sibling.drafts.setLandingDraftDesktopProjectionBridge(null);
     await landed(main.close());
     mains.splice(mains.indexOf(main), 1);
 
@@ -1923,7 +1938,7 @@ describe("a landing Send on the desktop", () => {
     const window = await openWindow(main, { id: "w1", userId: ALICE, host });
     const sibling = await openWindow(main, { id: "w2", userId: ALICE, host });
     await writeDraft(window, DRAFT, "ship it");
-    main.loseNextReply("w1");
+    main.loseNextReply("w1", "stamp");
     expect(await pressSend(window, "epic-a", ALICE, DRAFT)).toEqual({
       kind: "refused",
       reason: "unavailable",

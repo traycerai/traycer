@@ -26,6 +26,7 @@ import {
 } from "../../../../../desktop/src/electron-main/windows/per-window-state";
 import type {
   LandingSendStamps,
+  LandingSendsRequest,
   LandingSendsResponse,
   LandingSendsView,
 } from "@traycer-clients/shared/landing-send-operations";
@@ -99,7 +100,7 @@ interface TestWindow {
   delivers: boolean;
   readonly held: (() => void)[];
   /** Main answered, but the answer never reached the window. */
-  loseNextReply: boolean;
+  loseNextReply: LandingSendsRequest["kind"] | null;
 }
 
 /**
@@ -278,20 +279,21 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
       snapshotHandlers: new Set(),
       delivers: true,
       held: [],
-      loseNextReply: false,
+      loseNextReply: null,
     };
     this.windowsById.set(windowId, window);
     for (const listener of [...this.registryListeners]) listener();
     return {
       landingSends: {
         call: (request) => {
-          if (this.compute === null) throw new Error("no handler registered");
+          if (this.compute === null)
+            return { kind: "unavailable", reason: "main stopped" };
           const answer: unknown = this.compute(
             { sender: window.contents },
             request,
           );
-          if (window.loseNextReply) {
-            window.loseNextReply = false;
+          if (window.loseNextReply === request.kind) {
+            window.loseNextReply = null;
             return { kind: "unavailable", reason: "main did not answer" };
           }
           return answer as LandingSendsResponse;
@@ -305,7 +307,10 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
           };
         },
       },
-      updateWindowState: (patch) => this.windows.update(windowId, patch),
+      updateWindowState: (patch) =>
+        this.compute === null
+          ? Promise.reject(new Error("main stopped"))
+          : this.windows.update(windowId, patch),
       onSnapshot: (handler) => {
         window.snapshotHandlers.add(handler);
       },
@@ -326,7 +331,6 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
     for (const notice of window.held.splice(0)) notice();
   }
 
-  /** The next answer main gives `windowId` is lost on the way. */
   /** The window closes: it leaves the registry, as main's registry says. */
   closeWindow(windowId: string): void {
     this.windowsById.get(windowId)?.contents.emit("destroyed");
@@ -338,9 +342,10 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
     this.windowsById.get(windowId)?.contents.emit("render-process-gone");
   }
 
-  loseNextReply(windowId: string): void {
+  /** Main processes the request before its answer is lost. */
+  loseNextReply(windowId: string, kind: LandingSendsRequest["kind"]): void {
     const window = this.windowsById.get(windowId);
-    if (window !== undefined) window.loseNextReply = true;
+    if (window !== undefined) window.loseNextReply = kind;
   }
 
   /** Main's view right now. */
@@ -362,13 +367,14 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
 
   /** Quit: main drains its writes, then stops. */
   async close(): Promise<void> {
-    await this.disk.flush();
-    await this.service.flush();
     this.stop();
+    await this.service.flush();
+    await this.disk.flush();
   }
 
   /** Stop without a graceful flush. */
   stop(): void {
+    this.compute = null;
     for (const dispose of this.disposeFns.splice(0)) dispose();
     this.store.dispose();
   }

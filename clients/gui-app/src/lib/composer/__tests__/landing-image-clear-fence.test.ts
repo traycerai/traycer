@@ -145,7 +145,17 @@ describe("draft image writes across a Clear", () => {
   });
 
   it("returns and publishes nothing main read under a clear this window has not heard yet", async () => {
+    const onAdmission = main.bridge.onAdmission.bind(main.bridge);
+    const parkedAdmissions: Array<() => void> = [];
+    const subscription = vi
+      .spyOn(main.bridge, "onAdmission")
+      .mockImplementation((handler) =>
+        onAdmission((admission) =>
+          parkedAdmissions.push(() => handler(admission)),
+        ),
+      );
     const store = await openWindow(main.bridge);
+    subscription.mockRestore();
     main.bridge.holdCleared = true;
     await main.service.clear({ requestId: "sibling-clear" });
     const after = imageBytes("pasted in a sibling after the clear");
@@ -158,6 +168,7 @@ describe("draft image writes across a Clear", () => {
     expect(store.hasLandingImageBytes(afterHash)).toBe(false);
 
     main.bridge.releaseCleared();
+    for (const deliver of parkedAdmissions) deliver();
     expect(await store.getImageBytes(afterHash)).toEqual(after);
   });
 

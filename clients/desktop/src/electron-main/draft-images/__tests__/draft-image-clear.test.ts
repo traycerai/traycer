@@ -208,9 +208,10 @@ describe("draft images across a Clear", () => {
     storeFs.failUnlink = (path) => basename(path) === stuck.hash;
 
     await first.service.clear({ requestId: "clear-1" });
-    await expect(first.images.clearCompleted()).rejects.toThrow(
-      "could not be deleted",
-    );
+    await expect(first.images.clearCompleted()).rejects.toMatchObject({
+      code: "EBUSY",
+      message: "resource busy",
+    });
     const write = first.images.put(
       after.hash,
       after.bytes,

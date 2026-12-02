@@ -1,3 +1,7 @@
+import {
+  EMPTY_RETIREMENT_HISTORY,
+  type CredentialRetirementHistory,
+} from "@traycer/protocol/config/credentials-wal";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -176,9 +180,6 @@ vi.mock("../../windows/window-geometry", () => ({
 }));
 vi.mock("../../windows/epic-window-ownership", () => ({
   EpicWindowOwnership: class {},
-}));
-vi.mock("../../windows/per-window-state", () => ({
-  PerWindowState: class {},
 }));
 interface StartupAuthSnapshot {
   readonly status: "signed-in" | "signed-out" | "signing-in" | "unverified";
@@ -393,8 +394,8 @@ vi.mock("../../auth/file-token-store", () => ({
         throw new Error("stop-after-released-host-listener");
       }
     }
-    readAccountRetirements(): Promise<readonly []> {
-      return Promise.resolve([]);
+    readAccountRetirements(): Promise<CredentialRetirementHistory> {
+      return Promise.resolve(EMPTY_RETIREMENT_HISTORY);
     }
   },
 }));
