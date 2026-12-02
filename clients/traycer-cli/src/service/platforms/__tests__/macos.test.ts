@@ -1863,7 +1863,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
           undefined,
           undefined,
         );
-        expect(calls.map((call) => call.args[0])).toEqual(["print"]);
+        expect(calls.map((call) => call.args[0])).toEqual(["print", "print"]);
         callsNoRawStopOrRecycle(calls);
         expect(calls.some((call) => call.args[0] === "bootout")).toBe(false);
         expect(calls.some((call) => call.args[0] === "kickstart")).toBe(false);
@@ -1892,10 +1892,12 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
         "print",
         "print",
         "print",
+        "print",
         "kickstart",
       ]);
       expect(calls.map((call) => call.args[1])).toEqual([
         `gui/${process.getuid?.() ?? 0}/${label.id}.agent`,
+        cliTarget,
         `gui/${process.getuid?.() ?? 0}/${label.id}.agent`,
         cliTarget,
         cliTarget,
@@ -3386,6 +3388,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
           cliOwned
             ? [
                 ["print", agentTarget],
+                ["print", cliTarget],
                 ["print", agentTarget],
                 ["print", cliTarget],
                 ["kickstart", cliTarget],
@@ -6590,11 +6593,9 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       },
     );
 
-    it("still kickstarts the CLI label when the agent label is loaded but not SMAppService-managed and the CLI label is not-found", async () => {
+    it("refuses when the agent label is loaded but not SMAppService-managed and the CLI label is not-found", async () => {
       // Loaded, but as a plain LaunchAgent rather than Desktop's registration,
-      // so the ownership probe reads it as not-Desktop's and the CLI path runs.
-      // The refusal is for BOTH labels absent; a loaded agent label is a job
-      // launchd has, whoever registered it.
+      // so the relaunch would target the CLI label, which launchd does not have.
       const { calls, controller } = stageLaunchd({
         cli: notFound,
         agent: {
@@ -6605,9 +6606,12 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
 
       await expect(
         controller.relaunchAfterRestart(label, { forcedRecycle: true }),
-      ).resolves.toBeUndefined();
+      ).rejects.toMatchObject({ code: "E_SERVICE_CONTROL_FAILED" });
+      await expect(controller.relaunchRegistration(label)).resolves.toEqual({
+        kind: "none",
+      });
 
-      expect(kickstartArgs(calls)).toEqual([["kickstart", "-k", cliTarget]]);
+      expect(kickstartArgs(calls)).toEqual([]);
     });
 
     it.each([
