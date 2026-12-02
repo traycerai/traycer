@@ -39,7 +39,10 @@ import {
   type SandboxSetupTarget,
 } from "./sandbox-setup-account";
 import { SandboxSetupError, SetupCode } from "./sandbox-setup-cards";
-import { SandboxSetupBuildControls } from "./sandbox-setup-build-controls";
+import {
+  FixSandboxSetup,
+  SandboxSetupBuildControls,
+} from "./sandbox-setup-build-controls";
 import { SandboxSetupProposalCard } from "./sandbox-setup-proposal-card";
 import { SandboxSetupScriptEditor } from "./sandbox-setup-script-editor";
 import {
@@ -152,6 +155,8 @@ function SetupSettingsBody(
         />
       </div>
       <SandboxSetupRepositories
+        environmentId={environmentId}
+        beforeFixOpen={props.beforeFixOpen ?? null}
         running={platforms.flatMap(
           ({ settings }) => settings.running?.repositories ?? [],
         )}
@@ -451,7 +456,7 @@ function failedSetupRepositories({
     os: target.os,
   });
   if (build?.state !== "failed" || build.failureKind === "replaced") return [];
-  return approved.repositories;
+  return approved.repositories.map((repository) => ({ repository, build }));
 }
 
 function useSandboxSetupBuildActions(environmentId: string) {
@@ -712,43 +717,76 @@ const repositoryStatusVariants = {
 } as const;
 
 function SandboxSetupRepositories(props: {
+  readonly environmentId: string;
+  readonly beforeFixOpen: (() => void) | null;
   readonly running: readonly SandboxSetupRepository[];
   readonly waiting: readonly SandboxSetupRepository[];
-  readonly failed: readonly SandboxSetupRepository[];
+  readonly failed: readonly {
+    readonly repository: SandboxSetupRepository;
+    readonly build: SandboxSetupBuild;
+  }[];
 }) {
   const rows = new Map<
     string,
     {
       readonly name: string;
-      readonly state: "Waiting" | "Build failed" | "Set up";
+      readonly state: keyof typeof repositoryStatusVariants;
+      readonly fixBuild: SandboxSetupBuild | null;
     }
   >();
   const place = (
     repository: SandboxSetupRepository,
-    state: "Waiting" | "Build failed" | "Set up",
-  ) =>
-    rows.set(sandboxSetupRepositoryKey(repository), {
+    state: keyof typeof repositoryStatusVariants,
+    fixBuild: SandboxSetupBuild | null,
+  ) => {
+    const key = sandboxSetupRepositoryKey(repository);
+    rows.set(key, {
       name: repositoryName(repository),
       state,
+      fixBuild: rows.get(key)?.fixBuild ?? fixBuild,
     });
-  for (const repository of props.waiting) place(repository, "Waiting");
-  for (const repository of props.failed) place(repository, "Build failed");
-  for (const repository of props.running) place(repository, "Set up");
+  };
+  for (const repository of props.waiting) place(repository, "Waiting", null);
+  for (const repository of props.running) place(repository, "Set up", null);
+  for (const { repository, build } of props.failed) {
+    place(
+      repository,
+      "Build failed",
+      build.failureKind === "script" ? build : null,
+    );
+  }
   if (rows.size === 0) return null;
   return (
     <SettingsCard title="Repositories" action={null}>
       <ul className="divide-y">
         {[...rows.entries()]
           .sort(([a], [b]) => a.localeCompare(b))
-          .map(([key, { name, state }]) => (
-            <li
-              key={key}
-              className="flex flex-wrap items-center justify-between gap-2 py-2"
-            >
-              <span className="wrap-anywhere">{name}</span>
+          .map(([key, { name, state, fixBuild }]) => {
+            const badge = (
               <Badge variant={repositoryStatusVariants[state]}>{state}</Badge>
-            </li>
-          ))}
+            );
+            return (
+              <li
+                key={key}
+                className="flex flex-wrap items-center justify-between gap-2 py-2"
+              >
+                <span className="wrap-anywhere">{name}</span>
+                {fixBuild === null ? (
+                  badge
+                ) : (
+                  <div className="ms-auto flex flex-wrap items-center justify-end gap-2">
+                    {badge}
+                    <FixSandboxSetup
+                      key={fixBuild.buildId}
+                      environmentId={props.environmentId}
+                      build={fixBuild}
+                      beforeFixOpen={props.beforeFixOpen}
+                    />
+                  </div>
+                )}
+              </li>
+            );
+          })}
       </ul>
     </SettingsCard>
   );

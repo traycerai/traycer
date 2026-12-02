@@ -8,7 +8,15 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  aroundEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import type { CommandContext } from "../../runner/runner";
 
 // Genuine two-process regression coverage for `host restart`'s `cli-lock`
@@ -27,14 +35,21 @@ import type { CommandContext } from "../../runner/runner";
 //      a foreign holder is still caught (a pre-wait probe would have
 //      missed it).
 
-const mocks = vi.hoisted(() => ({
-  controllerCalls: [] as string[],
-  busyOverride: null as "busy" | null,
-  attestationBarrier: null as {
-    readonly signalStarted: () => void;
-    readonly release: Promise<void>;
-  } | null,
-}));
+const commandTest = await vi.hoisted(async () => {
+  const { createCommandTestScope } = await import("./command-test-scope");
+  return createCommandTestScope();
+});
+
+const mocks = vi.hoisted(() =>
+  commandTest.fixture(() => ({
+    controllerCalls: [] as string[],
+    busyOverride: null as "busy" | null,
+    attestationBarrier: null as {
+      readonly signalStarted: () => void;
+      readonly release: Promise<void>;
+    } | null,
+  })),
+);
 
 vi.mock("../../service", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../service")>();
@@ -116,7 +131,7 @@ vi.mock("../../host/attested-install-runtime", async (importOriginal) => {
 // (see commit 96fc9f47). Mocking `node:os.homedir()` directly makes the
 // sandbox authoritative regardless of Bun's own caching behavior; the env
 // mutation below is kept too since some code path may still read it.
-const osHome = vi.hoisted(() => ({ current: "" }));
+const osHome = vi.hoisted(() => commandTest.fixture(() => ({ current: "" })));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
@@ -124,7 +139,6 @@ vi.mock("node:os", async (importOriginal) => {
 
 const ORIGINAL_HOME = process.env.HOME;
 const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
-let workHome: string;
 
 function waitForFile(path: string): Promise<void> {
   const deadline = Date.now() + 15_000;
@@ -186,14 +200,18 @@ const WORKER_SCRIPT = join(
   "cli-lock-worker.ts",
 );
 
+aroundEach(commandTest.run);
+
 describe.skipIf(process.platform === "win32")(
   "host restart - genuine cli-lock contention",
   () => {
-    beforeEach(() => {
-      workHome = mkdtempSync(join(tmpdir(), "traycer-host-restart-lock-test-"));
-      osHome.current = workHome;
-      process.env.HOME = workHome;
-      process.env.USERPROFILE = workHome;
+    beforeEach(async () => {
+      osHome.current = mkdtempSync(
+        join(tmpdir(), "traycer-host-restart-lock-test-"),
+      );
+
+      process.env.HOME = osHome.current;
+      process.env.USERPROFILE = osHome.current;
       // `store/paths` captures `homedir()` once at module load - drop the
       // module cache so the dynamic imports below see this test's own
       // tmp HOME (the mocked `node:os.homedir()` above, not the real one).
@@ -201,6 +219,7 @@ describe.skipIf(process.platform === "win32")(
       mocks.controllerCalls = [];
       mocks.busyOverride = null;
       mocks.attestationBarrier = null;
+      await import("../host-restart");
     });
 
     afterEach(() => {
@@ -214,7 +233,7 @@ describe.skipIf(process.platform === "win32")(
       } else {
         process.env.USERPROFILE = ORIGINAL_USERPROFILE;
       }
-      rmSync(workHome, { recursive: true, force: true });
+      rmSync(osHome.current, { recursive: true, force: true });
     });
 
     it("blocks behind a foreign lock holder and proceeds only after it releases", async () => {
@@ -222,7 +241,7 @@ describe.skipIf(process.platform === "win32")(
         await import("../../store/paths");
       // HOME-safety guard: prove the redirect actually took before this
       // test spawns a real worker against a real lock file on disk.
-      expect(hostHomeDir("production").startsWith(workHome)).toBe(true);
+      expect(hostHomeDir("production").startsWith(osHome.current)).toBe(true);
       await ensureCliInstallHomeDir("production");
       const lockPath = cliLockPath("production");
 
@@ -276,7 +295,7 @@ describe.skipIf(process.platform === "win32")(
         await import("../../store/paths");
       // HOME-safety guard: prove the redirect actually took before this
       // test spawns a real worker against a real lock file on disk.
-      expect(hostHomeDir("production").startsWith(workHome)).toBe(true);
+      expect(hostHomeDir("production").startsWith(osHome.current)).toBe(true);
       await ensureCliInstallHomeDir("production");
       const lockPath = cliLockPath("production");
 
@@ -335,7 +354,7 @@ describe.skipIf(process.platform === "win32")(
       } = await import("../../store/paths");
       const { ownProcessStartIdentity } =
         await import("../../store/process-identity");
-      expect(hostHomeDir("production").startsWith(workHome)).toBe(true);
+      expect(hostHomeDir("production").startsWith(osHome.current)).toBe(true);
       await ensureCliInstallHomeDir("production");
       const lockPath = cliLockPath("production");
 
@@ -410,7 +429,7 @@ describe.skipIf(process.platform === "win32")(
         await import("../../store/paths");
       // HOME-safety guard: prove the redirect actually took before this
       // test spawns a real worker against a real lock file on disk.
-      expect(hostHomeDir("production").startsWith(workHome)).toBe(true);
+      expect(hostHomeDir("production").startsWith(osHome.current)).toBe(true);
       await ensureCliInstallHomeDir("production");
       const lockPath = cliLockPath("production");
       const attestationStarted = deferred();

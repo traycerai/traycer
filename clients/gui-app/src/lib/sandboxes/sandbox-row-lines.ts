@@ -13,6 +13,7 @@ import {
   type SandboxMember,
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
+import { sandboxCapacityFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { resolvePlatformBaseUrl } from "@/lib/auth/platform-base-url";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
 import {
@@ -934,6 +935,7 @@ function sandboxCreateFailureReason(failureCode: string | null): string | null {
   if (failureCode === null) return null;
   const stage = failureCode.split(":", 1)[0];
   return (
+    sandboxCapacityFailureMessage(failureCode) ??
     CREATE_FAILURE_REASONS.get(failureCode) ??
     CREATE_FAILURE_REASONS.get(stage) ??
     null

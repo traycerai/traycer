@@ -164,7 +164,13 @@ async function buildRig(input: {
   };
   const platform: LifecycleTeardownPlatform = {
     platform: "linux",
-    withLock: async (_env, run) => run(async () => undefined),
+    withLock: async (_env, run) =>
+      run(
+        async () => undefined,
+        async (_child, _ended, _onGuardedStop, stopAndFinish) =>
+          stopAndFinish(async () => undefined),
+      ),
+    enclosingStop: async () => false,
     readPidMetadata: async () => pidRecord,
     requestCooperativeShutdown: async () => {
       seen.cooperative += 1;
