@@ -103,9 +103,21 @@ const services: AuthService[] = [];
 const fetchRestorers: Array<() => void> = [];
 
 function renderRow(role: "admin" | "editor" | "viewer"): void {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  });
+  renderRowWith(
+    role,
+    new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    }),
+  );
+}
+
+function renderRowWith(
+  role: "admin" | "editor" | "viewer",
+  queryClient: QueryClient,
+): void {
   render(<TeamChatAutoArchiveRow environmentId="env-a" role={role} />, {
     wrapper: (props: { readonly children: ReactNode }) => (
       <QueryClientProvider client={queryClient}>
@@ -274,13 +286,7 @@ async function renderAuthenticatedRow(
       mutations: { retry: false },
     },
   });
-  render(<TeamChatAutoArchiveRow environmentId="env-a" role="editor" />, {
-    wrapper: (props: { readonly children: ReactNode }) => (
-      <QueryClientProvider client={queryClient}>
-        {props.children}
-      </QueryClientProvider>
-    ),
-  });
+  renderRowWith("editor", queryClient);
   return {
     host,
     service,
@@ -348,10 +354,12 @@ describe("TeamChatAutoArchiveRow", () => {
   it("retries an unauthorized read after the same user's bearer rotates", async () => {
     let recovered = false;
     const row = await renderAuthenticatedRow(
-      async () =>
-        recovered
-          ? { kind: "ok", record: SAVED }
-          : { kind: "unauthorized" },
+      () =>
+        Promise.resolve(
+          recovered
+            ? { kind: "ok", record: SAVED }
+            : { kind: "unauthorized" },
+        ),
       true,
     );
 
@@ -408,7 +416,7 @@ describe("TeamChatAutoArchiveRow", () => {
 
   it("does not retry an unchanged unauthorized read after its retry window", async () => {
     const row = await renderAuthenticatedRow(
-      async () => ({ kind: "unauthorized" }),
+      () => Promise.resolve({ kind: "unauthorized" }),
       true,
     );
     expect(await screen.findByText("Couldn't read this setting.")).toBeTruthy();
