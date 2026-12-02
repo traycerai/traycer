@@ -134,8 +134,8 @@ function memberNowSummary(
 }
 
 /** All reads here run inside the drawer's Query, including the fresh export read.
- * Current host names come only from the server's separately authorized status;
- * historical actor labels come only from its reader-filtered history.
+ * Host names come from the history's host states, read through its `shown`;
+ * actor labels are as authn sent them.
  */
 async function environmentDetailsProvider(
   subject: DetailsSubject,
