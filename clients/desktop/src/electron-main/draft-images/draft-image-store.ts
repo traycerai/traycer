@@ -10,7 +10,6 @@ import {
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type {
-  DraftImageLegacyImport,
   DraftImageList,
   DraftImageListing,
   DraftImageRead,
@@ -41,6 +40,7 @@ export const DRAFT_IMAGE_MAX_BYTES = 64 * 1024 * 1024;
 
 const HASH_PATTERN = /^[0-9a-f]{64}$/;
 const HASHES_IN_TEXT = /[0-9a-f]{64}/g;
+/** `{ legacyPinned }`: the legacy partitions' images kept until their drafts are decided. */
 const IMPORTED_FILE_NAME = "imported.json";
 /** `{ cutoff }`: the last global clear cutoff whose images are all deleted. */
 const CLEARED_FILE_NAME = "cleared.json";
@@ -72,6 +72,15 @@ export interface DraftImageClearFence {
 export interface DraftImageLedger {
   /** `null` until the ledger is read, and while it is blocked. */
   clearFence(): DraftImageClearFence | null;
+  /**
+   * `held`: a legacy source this launch could not be read whole, so any
+   * image may still be named. `pinLegacy`: the families that name legacy
+   * images are not all decided, so the pinned ones stay.
+   */
+  legacyImageCollection(): {
+    readonly held: boolean;
+    readonly pinLegacy: boolean;
+  };
   onChange(listener: (change: { readonly kind: string }) => void): () => void;
 }
 
@@ -203,6 +212,11 @@ export class DraftImageStore {
    * build from before it leaves, and until the folder is read.
    */
   private savedCutoff: number | null = null;
+  /**
+   * The images the legacy partitions' import put, kept while a draft an
+   * earlier build kept could still name them; `null` while unread.
+   */
+  private legacyPinned: ReadonlySet<string> | null = null;
   /** Bumped by every clear's deletion: a collection that saw one decides nothing. */
   private clears = 0;
   private collecting: Collecting | null = null;
@@ -356,55 +370,69 @@ export class DraftImageStore {
     return listed;
   }
 
-  /** Whether the legacy IndexedDB partitions may be imported, and which were. */
-  legacyImport(): Promise<DraftImageLegacyImport> {
-    return this.serialized(async (fence) =>
-      fence.cutoff !== 0
-        ? { kind: "retired" }
-        : {
-            kind: "importable",
-            revision: fence.revision,
-            imported: await this.importedPartitions(),
-          },
-    );
+  /**
+   * The images legacy's import put: kept, whatever roots them, while the
+   * drafts or the stash an earlier build kept are undecided. Pinning again
+   * changes nothing. Resolves once the pins are on disk; refused at once
+   * while the store is not ready, so a recovery never waits on it.
+   */
+  pinLegacy(hashes: readonly string[]): Promise<void> {
+    for (const hash of hashes) assertHash(hash);
+    return this.legacyTurn(() => this.writePins(hashes));
   }
 
-  markImported(
-    partition: string,
-    clearRevision: number,
-  ): Promise<DraftImageWriteOutcome> {
-    return this.serialized(async (fence) => {
-      if (clearRevision !== fence.revision || fence.cutoff !== 0) {
-        return { kind: "fenced", revision: fence.revision };
+  /**
+   * Before the images' import is staged: pins `hashes` when the store holds
+   * every one, in the turn a collection decides in, so none it pinned is
+   * collected after. Answers `false`, pinning nothing, when one is missing:
+   * a collection took it since its put, and the source keeps it.
+   */
+  pinPresent(hashes: readonly string[]): Promise<boolean> {
+    for (const hash of hashes) assertHash(hash);
+    return this.legacyTurn(async () => {
+      for (const hash of hashes) {
+        if (!(await this.exists(this.pathOf(hash)))) return false;
       }
-      const imported = new Set(await this.importedPartitions());
-      if (imported.has(partition)) return { kind: "stored" };
-      imported.add(partition);
-      await this.writeDurably(
-        join(this.directory, IMPORTED_FILE_NAME),
-        JSON.stringify([...imported]),
-      );
-      return { kind: "stored" };
+      await this.writePins(hashes);
+      return true;
     });
   }
 
-  private async importedPartitions(): Promise<readonly string[]> {
+  private async writePins(hashes: readonly string[]): Promise<void> {
+    const pinned = this.legacyPinned ?? (await this.readLegacyPinned());
+    if (hashes.every((hash) => pinned.has(hash))) {
+      this.legacyPinned = pinned;
+      return;
+    }
+    const next = new Set([...pinned, ...hashes]);
+    await this.writeDurably(
+      join(this.directory, IMPORTED_FILE_NAME),
+      JSON.stringify({ legacyPinned: [...next] }),
+    );
+    this.legacyPinned = next;
+  }
+
+  /** Throws when the file is there and cannot be read. */
+  private async readLegacyPinned(): Promise<ReadonlySet<string>> {
     let raw: string;
     try {
       raw = await readFile(join(this.directory, IMPORTED_FILE_NAME), "utf8");
     } catch (error) {
-      if (errorCode(error) === "ENOENT") return [];
+      if (errorCode(error) === "ENOENT") return new Set();
       throw error;
     }
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      return Array.isArray(parsed)
-        ? parsed.filter((item): item is string => typeof item === "string")
-        : [];
-    } catch {
-      // Importing a partition again only puts bytes the store already has.
-      return [];
-    }
+    const parsed: unknown = JSON.parse(raw);
+    const pinned =
+      parsed !== null && typeof parsed === "object" && "legacyPinned" in parsed
+        ? parsed.legacyPinned
+        : null;
+    if (!Array.isArray(pinned)) throw new Error("imported.json is unreadable");
+    return new Set(
+      pinned.filter(
+        (hash): hash is string =>
+          typeof hash === "string" && HASH_PATTERN.test(hash),
+      ),
+    );
   }
 
   /**
@@ -420,6 +448,9 @@ export class DraftImageStore {
     }
     if (!this.reconciled()) return { kind: "held", reason: "clear owed" };
     if (this.collecting !== null) return { kind: "held", reason: "busy" };
+    if (this.ledger.legacyImageCollection().held) {
+      return { kind: "held", reason: "legacy source unreadable" };
+    }
     const persisted = this.persistedRoots();
     if (persisted === null) return { kind: "held", reason: "roots unreadable" };
     const clears = this.clears;
@@ -466,6 +497,9 @@ export class DraftImageStore {
     answer: DraftImagePollAnswer,
     restoreFailure: { error: unknown } | null,
   ): Promise<DraftImageCollectOutcome> {
+    if (this.ledger.legacyImageCollection().held) {
+      return { kind: "held", reason: "legacy source unreadable" };
+    }
     const persisted = this.persistedRoots();
     if (persisted === null) return { kind: "held", reason: "roots unreadable" };
     const collected: string[] = [];
@@ -562,6 +596,19 @@ export class DraftImageStore {
     }
   }
 
+  /**
+   * `work` in the store's turn, or refused: one readiness attempt, so a
+   * folder that keeps failing never holds the caller.
+   */
+  private async legacyTurn<T>(work: () => Promise<T>): Promise<T> {
+    await this.readyOrRefuse();
+    const done = await this.mutex.run(async () =>
+      this.reconciled() ? { value: await work() } : null,
+    );
+    if (done === null) throw new Error("a clear's image deletion is owed");
+    return done.value;
+  }
+
   private reconciled(): boolean {
     const fence = this.ledger.clearFence();
     return this.loaded && fence !== null && this.savedCutoff === fence.cutoff;
@@ -571,6 +618,18 @@ export class DraftImageStore {
     if (this.reconciled()) return Promise.resolve();
     return new Promise((resolve) => {
       this.waiters.push({ resolve, reject: null });
+      this.reconcile();
+    });
+  }
+
+  /** Rejects when this attempt to get ready fails, or one already failed and waits for its retry. */
+  private readyOrRefuse(): Promise<void> {
+    if (this.reconciled()) return Promise.resolve();
+    if (this.ledger.clearFence() === null || this.retry !== null) {
+      return Promise.reject(new Error("draft images are not ready"));
+    }
+    return new Promise((resolve, reject) => {
+      this.waiters.push({ resolve, reject });
       this.reconcile();
     });
   }
@@ -665,6 +724,8 @@ export class DraftImageStore {
     }
     await syncDirectory(this.directory);
     if (failure !== null) throw failure.error;
+    // The clear retired every legacy family: nothing is pinned for them.
+    this.legacyPinned = new Set();
     await this.saveCutoff(fence.cutoff);
     this.collectionRestores.clear();
     this.collectionSyncOwed = false;
@@ -700,6 +761,14 @@ export class DraftImageStore {
     await syncDirectory(this.directory);
     this.collectionSyncOwed = false;
     this.savedCutoff = await this.readSavedCutoff();
+    this.legacyPinned = await this.readLegacyPinned().catch(
+      (error: unknown) => {
+        this.logger.warn("[draft-images] could not read the legacy pins", {
+          error: loggableError(error),
+        });
+        return null;
+      },
+    );
     this.loaded = true;
   }
 
@@ -770,6 +839,10 @@ export class DraftImageStore {
 
   private persistedRoots(): Set<string> | null {
     const roots = new Set<string>();
+    if (this.ledger.legacyImageCollection().pinLegacy) {
+      if (this.legacyPinned === null) return null;
+      for (const hash of this.legacyPinned) roots.add(hash);
+    }
     try {
       for (const source of this.rootSources) {
         for (const hash of source()) roots.add(hash);

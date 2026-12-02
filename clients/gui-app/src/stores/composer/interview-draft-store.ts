@@ -301,8 +301,8 @@ function persistedBlockIdsForChat(
 }
 
 function readAllStoredDraftsUnguarded(): StoredInterviewDraftsByAddress {
-  // On the desktop the retired rows moved before the import
-  // (`foldDraftsForDesktopImport`).
+  // On the desktop the retired rows move in the import's fold
+  // (`importLegacyLocalStorage`).
   if (!draftsOnDesktop) adoptRetiredInterviewDrafts(window.localStorage);
   const prefix = interviewDraftKeyPrefix();
   // Build in Maps (arbitrary string keys, no prototype chain), then materialize

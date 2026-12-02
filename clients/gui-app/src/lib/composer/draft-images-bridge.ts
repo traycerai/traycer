@@ -5,8 +5,6 @@ const BRIDGE_METHODS = [
   "put",
   "get",
   "list",
-  "legacyImport",
-  "markImported",
   "clearCompleted",
   "collect",
   "onPrepare",

@@ -2955,7 +2955,9 @@ describe("account preferences on the desktop", () => {
     const session = await boot(main, { userId: ALICE_ID, email: ALICE_EMAIL });
     await advance(FALLBACK_WAIT_MS);
 
-    await session.storage.clearDesktopPreferences();
+    session.storage.applyDesktopClear(
+      await session.storage.requestDesktopClear(),
+    );
     session.composer.useComposerRunSettingsStore
       .getState()
       .setGlobalRunSettings(

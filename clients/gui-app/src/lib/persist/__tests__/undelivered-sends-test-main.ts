@@ -1,4 +1,5 @@
 import { mkdtemp, rm } from "node:fs/promises";
+import { sendsLegacyApplier } from "../../../../../desktop/src/electron-main/desktop-state/legacy-appliers";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -135,6 +136,9 @@ export class UndeliveredSendsTestMain implements UndeliveredSendsIpcBridge {
       staleTombstonesKept,
     });
     store.load();
+    // As desktop startup registers it.
+    service.registerLegacyFamily("sends", sendsLegacyApplier(store));
+    await service.recoverLegacy();
     return new UndeliveredSendsTestMain(folder, service, store, clock);
   }
 

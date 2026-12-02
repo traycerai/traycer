@@ -2,14 +2,12 @@ import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/d
 import type {
   PreferenceEdit,
   PreferenceFieldEdit,
-  PreferenceOperation,
 } from "@traycer-clients/shared/preference-field-edits";
 import { CURRENT_PERSIST_VERSION } from "@/lib/persist/persist-options";
 import { appLogger } from "@/lib/logger";
 import {
   desktopPreferencesBridged,
   preferenceStorage,
-  type PreferenceSendResult,
 } from "@/lib/persist/preference-storage";
 
 /**
@@ -53,21 +51,6 @@ export function sendDraftEditUnder(
         error: loggableDesktopStateIpcError(error),
       });
     });
-}
-
-/**
- * Sends a named operation on a routed draft record and answers what the main
- * process did with it.
- */
-export function sendDraftOperation(
-  key: string,
-  operation: PreferenceOperation,
-): Promise<PreferenceSendResult> {
-  return preferenceStorage.sendEdit(
-    key,
-    { version: CURRENT_PERSIST_VERSION, fields: [], operation },
-    preferenceStorage.editClearRevision(),
-  );
 }
 
 /** Sends named field edits of a routed draft record (`sendDraftEdit`). */

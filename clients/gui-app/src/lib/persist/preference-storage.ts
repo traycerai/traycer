@@ -13,6 +13,7 @@ import {
   preferenceFieldPolicy,
   type DevicePreferenceOperation,
 } from "@traycer-clients/shared/device-preference-operations";
+import { DRAFT_RECORD_KEYS } from "@traycer-clients/shared/draft-entry-operations";
 import { preferenceEditOutcome } from "./apply-preference-operation";
 // Imports only leaves (the key list, key spelling and the legacy-bucket move):
 // the desktop entry loads this module, opens the snapshot and installs it
@@ -422,12 +423,7 @@ export interface DesktopPreferenceBridge {
     readonly importReport: PreferenceImportReport;
     readonly emailImport: PreferenceEmailImport | null;
   }): Promise<PreferenceAccountLoadResult>;
-  clear(request: { readonly requestId: string }): Promise<{
-    readonly requestId: string;
-    readonly revision: number;
-    /** The admission current once the clear was accepted. */
-    readonly admission: PreferenceAdmission;
-  }>;
+  clear(request: { readonly requestId: string }): Promise<ProvenDesktopClear>;
   onChange(handler: (change: PreferenceChange) => void): {
     dispose(): void;
   };
@@ -573,6 +569,12 @@ interface PreferenceBackend {
 }
 
 const DEVICE_KEYS: ReadonlySet<string> = new Set(DEVICE_PREFERENCE_KEYS);
+
+/**
+ * Draft records: main takes their Local Storage copies in once, with their
+ * sources (`importLegacyLocalStorage`), never through the open's scan.
+ */
+const DRAFT_KEYS: ReadonlySet<string> = new Set(DRAFT_RECORD_KEYS);
 
 export function isRoutedPreferenceKey(key: string): boolean {
   return DEVICE_KEYS.has(key);
@@ -3096,17 +3098,32 @@ function scanAccount(
   }
 }
 
+/** Main's answer to a Clear, sent once its ledger is proven on disk. */
+export interface ProvenDesktopClear {
+  readonly requestId: string;
+  readonly revision: number;
+  /** The admission current once the clear was accepted. */
+  readonly admission: PreferenceAdmission;
+}
+
 /**
- * Delete every preference file and retire every routed key, so no Local
- * Storage value is imported afterwards. Rejects when a file could not be
- * deleted. Every window, this one included, then holds no record and drops
- * any answer to a write sent before the clear. Nothing to do where there is
- * no main process.
+ * Ask main to delete every preference file and retire every routed key, so
+ * no Local Storage value is imported afterwards. Resolves once the Clear is
+ * proven on disk; rejects when main refused it. Nothing to ask where there
+ * is no main process.
  */
-export async function clearDesktopPreferences(): Promise<void> {
-  if (desktopBridge === null) return;
-  const requestId = newRequestId();
-  const result = await desktopBridge.clear({ requestId });
+export function requestDesktopClear(): Promise<ProvenDesktopClear | null> {
+  if (desktopBridge === null) return Promise.resolve(null);
+  return desktopBridge.clear({ requestId: newRequestId() });
+}
+
+/**
+ * A proven Clear's effect on this window: it holds no record and drops any
+ * answer to a write sent before the clear.
+ */
+export function applyDesktopClear(result: ProvenDesktopClear | null): void {
+  if (result === null) return;
+  const { requestId } = result;
   // A confirmed wipe clears routed local copies, including edits made after startup.
   for (const key of DEVICE_PREFERENCE_KEYS) removeFromLocalStorage(key);
   // The broadcasts say the same, but this window's copy must not wait on
@@ -3126,6 +3143,7 @@ function scanLocalStorage(): PreferenceImportReport {
   try {
     const values: Record<string, string> = {};
     for (const key of DEVICE_PREFERENCE_KEYS) {
+      if (DRAFT_KEYS.has(key)) continue;
       const raw = window.localStorage.getItem(key);
       if (raw !== null) values[key] = raw;
     }

@@ -173,6 +173,7 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
     );
     this.disposeFns.push(staging.dispose);
     windows.bindDeliveredLandingDrafts(store);
+    windows.followAcceptedClear(() => service.publishedClearRevision());
     registerLandingSendsIpc(this, store, windows);
     const onChange = (change: PerWindowStateChange): void => {
       // A window's own update is not echoed back to it, as in production.
