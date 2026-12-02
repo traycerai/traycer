@@ -61,6 +61,7 @@ import type {
   SendOutcome,
 } from "@traycer-clients/shared/replica-runtime";
 import {
+  commandOwesWork,
   createCommandQueue,
   createTransactionalProjectionSink,
 } from "@traycer-clients/shared/replica-runtime";
@@ -2456,7 +2457,7 @@ export function createEpicReplicaRuntime(
           manifest.complete &&
           root.dirtyWatermarkStateVectorBase64 === null &&
           root.unsyncedQueueSize === 0 &&
-          root.writeCommands.length === 0,
+          !root.writeCommands.some(commandOwesWork),
       };
     },
     readArtifactBodyReplaySource: (docKey, sourceDocGuid, targetDocGuid) =>

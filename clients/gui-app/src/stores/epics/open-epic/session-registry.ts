@@ -25,6 +25,7 @@ import type {
 } from "@traycer-clients/shared/replica-runtime";
 import type { EpicWriteCommandIntent } from "./runtime/epic-write-command";
 import {
+  commandOwesWork,
   createSessionRegistry,
   type SessionRegistry,
   type SessionDisposeCause,
@@ -400,8 +401,10 @@ function eligibilityKeyFor(
  * disposing it. `isDirty` is latched on every local doc update before the
  * transport branch runs and clears only when the host's state vector covers
  * the local watermark, so it covers edits queued while offline AND edits sent
- * but never acknowledged; `writeCommands` are the pending / unacknowledged
- * write commands; `unsyncedQueueSize` is redundant with `isDirty` but is the
+ * but never acknowledged; of `writeCommands` it counts only those that still
+ * owe something (`commandOwesWork`: pending, rejected or superseded), since a
+ * committed or abandoned command stays listed until the person dismisses it
+ * and loses nothing; `unsyncedQueueSize` is redundant with `isDirty` but is the
  * field the access coordinator's `holdsUnsyncedWork` reads, and the two
  * "holds unsynced work" readers must agree.
  *
@@ -422,7 +425,7 @@ function eligibilityKeyFor(
 export function holdsNothingToLose(state: OpenEpicState): boolean {
   return (
     !liveHandleHasUnsyncedEdits(state) &&
-    state.writeCommands.length === 0 &&
+    !state.writeCommands.some(commandOwesWork) &&
     state.unsyncedQueueSize === 0
   );
 }
@@ -585,7 +588,7 @@ function epicCapExemptionReason(
   }
   const state = session.handle.store.getState();
   if (liveHandleHasUnsyncedEdits(state)) return "unsynced-edits";
-  if (state.writeCommands.length > 0) return "unflushed-writes";
+  if (state.writeCommands.some(commandOwesWork)) return "unflushed-writes";
   if (state.unsyncedQueueSize > 0) return "unsynced-queue";
   return blocker === "active-work" ? "eligible-after-walk" : "not-evictable";
 }

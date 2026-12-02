@@ -9681,7 +9681,12 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       | "second-pool-fold"
       | "first-pool-unpublished",
     rootEditAtRestart: boolean,
+    atRestart: {
+      readonly finishedWrite: boolean;
+      readonly typed: string | null;
+    },
   ) {
+    const { finishedWrite, typed } = atRestart;
     const rig = await openCleanMountedComputerBodyRig({
       epicId: `epic-${name}`,
       tabId: `tab-${name}`,
@@ -9695,6 +9700,21 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       rig.artifactId,
       name,
     );
+
+    // The first pool answers writes when this window finishes one on it.
+    if (finishedWrite) {
+      const poolClient = createTestHostClient({
+        hostId: POOL_HOST_ID,
+        taskCalls: [],
+        writeCalls: undefined,
+        writeHandlers: successfulPoolWriteHandlers,
+      });
+      installTestEpicSessionEnvironment({
+        ...defaultTestEpicSessionEnvironment(),
+        resolveHostClient: (hostId) =>
+          hostId === POOL_HOST_ID ? poolClient : null,
+      });
+    }
 
     // The window moves to the first pool, which serves the computer's head.
     const firstEpoch = `${name}-pool-1-epoch`;
@@ -9751,6 +9771,39 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
     const firstSession = first.session;
     assertPoolTaskLanes(firstSession, "expected the first pool's lanes");
+
+    // host-3's w3: this window renamed the document on the first pool, and
+    // the pool answered. The finished command stays listed until the person
+    // dismisses it, and owes nothing.
+    if (finishedWrite) {
+      const rename: EpicWriteCommandIntent = {
+        kind: "rename-artifact",
+        artifactId: rig.artifactId,
+        title: `${name} renamed`,
+      };
+      const commandId = await first.handle.store
+        .getState()
+        .enqueueWriteCommand(rename);
+      assertTestFixture(commandId, "expected the rename's command id");
+      await act(async () => {
+        await first.worker.flush();
+      });
+      await waitFor(() =>
+        expect(first.handle.store.getState().writeCommands).toEqual([
+          expect.objectContaining({ commandId, state: "committed" }),
+        ]),
+      );
+      expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
+    }
+    // The window types a word the first pool never acknowledges, so the
+    // first pool's handle is kept to carry it.
+    if (typed !== null) {
+      appendArtifactParagraph(shownBefore, typed);
+      await act(async () => {
+        await first.worker.flush();
+      });
+      expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
+    }
 
     // The guard's shape: the first pool's store holds a local root edit it
     // has not covered when it is replaced.
@@ -9867,6 +9920,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       secondHandle,
       secondLane,
       secondWorker,
+      secondServed,
       firstParagraph,
       shownWords,
     };
@@ -9890,6 +9944,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           `show-only-pool-restart-${head}`,
           head,
           false,
+          { finishedWrite: false, typed: null },
         );
       await waitFor(() => {
         expect(
@@ -9912,6 +9967,70 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     },
   );
 
+  // host-3's w3: the window finished a rename on the first pool, and both
+  // pools were replaced. Here it also typed a word the first pool never
+  // acknowledged, which keeps the first pool's handle until the new pool
+  // takes the word. A finished command owes nothing, so once the word is
+  // taken the handle goes and the window reads synced. The control has no
+  // finished command.
+  it.each([
+    { finishedWrite: true, label: "a finished rename" },
+    { finishedWrite: false, label: "no write command" },
+  ])(
+    "a window with $label on the first pool keeps nothing once the new pool takes its typed word, when both pools are replaced",
+    async ({ finishedWrite }) => {
+      const {
+        rig,
+        first,
+        secondHandle,
+        secondLane,
+        secondWorker,
+        secondServed,
+        shownWords,
+      } = await showDocumentThroughPoolRestart(
+        `pool-restart-typed-${finishedWrite ? "finished" : "control"}`,
+        "same-head",
+        false,
+        { finishedWrite, typed: "tw01" },
+      );
+      expect(rig.registry.bodyCarrySources(rig.epicId)).toContain(first.handle);
+      await waitFor(() => expect(secondLane.updates.length).toBeGreaterThan(0));
+      const onPool = new Y.Doc();
+      onTestFinished(() => onPool.destroy());
+      Y.applyUpdate(onPool, Y.encodeStateAsUpdate(secondServed.doc));
+      for (const write of secondLane.updates)
+        Y.applyUpdate(onPool, write.update);
+      await act(async () => {
+        deliverArtifactDocAck(
+          secondLane,
+          secondServed.epoch,
+          secondServed.guid,
+          encodeDocStateVectorBase64(onPool),
+        );
+        await secondWorker.flush();
+      });
+      for (let pass = 0; pass < 8; pass += 1)
+        await act(async () => {
+          await secondWorker.flush();
+        });
+      await waitFor(() => {
+        expect(
+          rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+        ).toBeNull();
+        expect(rig.registry.bodyCarrySources(rig.epicId)).toEqual([]);
+        expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
+        expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(0);
+      });
+      const shown = secondHandle.store
+        .getState()
+        .getArtifactFragment(rig.artifactId);
+      assertTestFixture(shown, "expected the replacement pool's body");
+      expect([...artifactParagraphTexts(shown)].sort()).toEqual(
+        [...shownWords, "tq01", "tq02", "tw01"].sort(),
+      );
+    },
+  );
+
   // A local root edit the first pool never covered is real unsynced work, so
   // its handle stays kept while the window shows every word.
   it("keeps the first pool's handle when both pools are replaced over an uncovered root edit", async () => {
@@ -9920,6 +10039,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         "show-only-pool-restart-root-edit",
         "same-head",
         true,
+        { finishedWrite: false, typed: null },
       );
     const shownOnSecond = () =>
       secondHandle.store.getState().getArtifactFragment(rig.artifactId);
@@ -9947,6 +10067,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         "show-only-pool-restart-unpublished",
         "first-pool-unpublished",
         false,
+        { finishedWrite: false, typed: null },
       );
     await waitFor(() => {
       expect(
