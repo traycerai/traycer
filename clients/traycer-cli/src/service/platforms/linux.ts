@@ -1,10 +1,12 @@
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 import { extractExecStartTokens } from "@traycer-clients/shared/host-lifecycle";
 import {
   isServiceMutationAuthorityError,
   verifyServiceMutationAuthority,
 } from "../mutation-authority";
-import { runAtStopTargetEdge } from "../stop-target";
+import { noteStopTargetProgress, runAtStopTargetEdge } from "../stop-target";
+import { guardedHostStop } from "../guarded-host-stop";
 import { dirname, isAbsolute } from "node:path";
 import {
   publishedHostProcessGone,
@@ -50,6 +52,7 @@ import type {
   RestartStop,
   ServiceController,
   ServiceStatus,
+  StopServiceOptions,
   UninstallServiceOptions,
 } from "../index";
 import { atServiceInstallEdge, atServiceSpawnEdge } from "../spawn-edge";
@@ -58,6 +61,8 @@ import {
   SYSTEMCTL_JOB_TIMEOUT_MS,
 } from "../spawn-edge-bounds";
 import { SYSTEMD_UNIT_SERVICE_DIRECTIVES } from "../systemd-unit-directives";
+import { tryCooperativeServiceStop } from "./posix-cooperative-stop";
+import { requireCooperativeShutdown } from "./required-cooperative-stop";
 
 // Linux service controller - systemd-user. The unit's ExecStart points
 // at the per-user CLI binary with `host start` (the slot is baked into
@@ -85,22 +90,31 @@ export function createLinuxController(
     install: (options) => installService(options, run),
     uninstall: (options) => uninstallService(options, run),
     status: (label) => statusService(label),
-    stop: (label, options) =>
-      stopService(
+    stop: async (label, options) => {
+      if (!options.force && options.shutdownMode === "require-cooperative") {
+        await requireCooperativeShutdown(
+          label.environment,
+          "shutdown",
+          options,
+        );
+        return;
+      }
+      return stopService(
         label,
         run,
         options.force,
         "stop",
         options.onHostAddressed ?? null,
-      ),
+      );
+    },
     start: (label) => startService(label, run),
-    restart: (label) => restartService(label, run),
+    restart: (label) => restartService(label, run, true),
     hostStartAdoptionLabel: (label) => Promise.resolve(label.id),
     // No longer `stopService` (Q13). A restart's stop must not disarm the
     // service manager, and `systemctl stop` does exactly that - see
     // `stopForRestartService`.
     stopForRestart: (label, options) =>
-      stopForRestartService(label, run, options.force),
+      stopForRestartService(label, run, options),
     // Consumes `forcedRecycle`, and must (cold review B). A plain
     // `systemctl --user start` no-ops against a unit systemd still considers
     // active - the SAME no-op `forcedRecycle` was invented to name on macOS.
@@ -114,10 +128,16 @@ export function createLinuxController(
     // ACTIVE. That last part is why it is safe here and `stop` is not - the
     // Q13 hazard is a unit left INACTIVE with `Restart=` disarmed, and a
     // restart job never ends there.
-    relaunchAfterRestart: (label, stop) =>
-      stop.forcedRecycle
-        ? restartService(label, run)
-        : startService(label, run),
+    relaunchAfterRestart: async (label, stop) => {
+      if (stop.shutdownMode === "require-cooperative") {
+        // The addressed host is gone. The unit may already belong to its
+        // successor, and waiting for inactivity would block that successor.
+        return startService(label, run);
+      }
+      return stop.forcedRecycle
+        ? restartService(label, run, false)
+        : startService(label, run);
+    },
     // SMAppService is macOS-only, so there is no second registration path
     // that could compete with systemd's user unit here.
     retireCompetingRegistration: () =>
@@ -479,12 +499,32 @@ function restartStopGraces(): {
 async function stopForRestartService(
   label: ServiceLabel,
   run: ProcessRunner,
-  force: boolean,
+  options: StopServiceOptions,
 ): Promise<RestartStop> {
+  const { force } = options;
   // Before the evidence read and before any signal, `--force` included: its
   // escalation reaches the host process directly, and a restart that has no
   // user manager to relaunch it would only leave that host down.
   await assertSystemdUserReachable(label, run, "restart");
+  if (!force && options.shutdownMode === "require-cooperative") {
+    const stopped = await requireCooperativeShutdown(
+      label.environment,
+      "restart",
+      options,
+    );
+    return {
+      forcedRecycle: false,
+      shutdownMode: options.shutdownMode,
+      ...(stopped === "stopped" ? { cooperativeExit: true } : {}),
+    };
+  }
+  if (
+    !force &&
+    (await tryCooperativeServiceStop(label.environment, "restart", null))
+  ) {
+    await waitForCooperativeUnitExit(label, run);
+    return { forcedRecycle: false };
+  }
   const graces = restartStopGraces();
   // BEFORE the signal. Captured afterwards, this would read whatever the
   // armed manager has started since, and confirm the death of a process that
@@ -645,6 +685,24 @@ async function confirmPlainStop(
     : { kind: "running", pid: after.metadata.pid };
 }
 
+/** The plain-stop refusal is shared by the adapter and the park's exit check. */
+export function linuxPlainStopFailure(
+  label: ServiceLabel,
+  operation: "stop" | "restart",
+  confirmed: Exclude<PlainStopConfirmation, { readonly kind: "stopped" }>,
+): Error {
+  const pid = confirmed.kind === "running" ? confirmed.pid : null;
+  return cliError({
+    code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+    message:
+      pid === null
+        ? `host ${operation}: could not confirm the host stopped, because its pid record is unreadable. Run 'traycer host status' to check, or re-run with --force to stop it anyway (running terminal sessions and in-flight agent work will be killed).`
+        : `host ${operation}: the host (pid=${pid}) is still running after the stop request; stop did not take effect. Re-run with --force to stop it anyway (running terminal sessions and in-flight agent work will be killed).`,
+    details: { unit: unitName(label), pid },
+    exitCode: 1,
+  });
+}
+
 async function stopService(
   label: ServiceLabel,
   run: ProcessRunner,
@@ -654,13 +712,24 @@ async function stopService(
   // read of the record, immediately before the unit is told to stop.
   onHostAddressed: (() => void) | null,
 ): Promise<void> {
-  const before = await readHostPidMetadataEvidence(label.environment);
-  // At most once for the whole route: once this read has reported, the
-  // forced fallback below gets no callback, whatever its own read finds.
   let reportToFallback = onHostAddressed;
-  if (before.kind === "read" && !publishedHostProcessGone(before.metadata)) {
-    onHostAddressed?.();
+  const reportAddressed = (): void => {
+    reportToFallback?.();
     reportToFallback = null;
+  };
+  if (
+    !force &&
+    (await tryCooperativeServiceStop(
+      label.environment,
+      operation,
+      reportAddressed,
+    ))
+  ) {
+    return;
+  }
+  const before = await readHostPidMetadataEvidence(label.environment);
+  if (before.kind === "read" && !publishedHostProcessGone(before.metadata)) {
+    reportAddressed();
   }
   await run("systemctl", ["--user", "stop", unitName(label)], {
     env: undefined,
@@ -668,6 +737,7 @@ async function stopService(
     timeoutMs: 15_000,
     tolerateNonZeroExit: true,
   });
+  if (guardedHostStop() !== undefined) noteStopTargetProgress("stop-ran");
   if (!force) {
     // The plain stop asks and never escalates, but it must not report a stop
     // that did not happen. A host whose event loop is wedged ignores SIGTERM
@@ -677,21 +747,8 @@ async function stopService(
     // `TimeoutStopSec` kill has landed on a unit-managed host), and if it is
     // still there, say so and name the one stop that ends it.
     const confirmed = await confirmPlainStop(before, label.environment);
-    if (confirmed.kind === "running") {
-      throw cliError({
-        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-        message: `host ${operation}: the host (pid=${confirmed.pid}) is still running after the stop request; stop did not take effect. Re-run with --force to stop it anyway (running terminal sessions and in-flight agent work will be killed).`,
-        details: { unit: unitName(label), pid: confirmed.pid },
-        exitCode: 1,
-      });
-    }
-    if (confirmed.kind === "unconfirmed") {
-      throw cliError({
-        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-        message: `host ${operation}: could not confirm the host stopped, because its pid record is unreadable. Run 'traycer host status' to check, or re-run with --force to stop it anyway (running terminal sessions and in-flight agent work will be killed).`,
-        details: { unit: unitName(label), pid: null },
-        exitCode: 1,
-      });
+    if (confirmed.kind !== "stopped") {
+      throw linuxPlainStopFailure(label, operation, confirmed);
     }
     return;
   }
@@ -953,6 +1010,59 @@ async function probeUnitSettled(
   return state === "inactive" || state === "failed" || state === "unknown";
 }
 
+/** Prove the unit is down and has no queued job. Disable also requires absence. */
+export async function linuxServiceTeardownSettled(
+  label: ServiceLabel,
+  operation: "stop" | "disable",
+  runner: ProcessRunner | null,
+): Promise<boolean> {
+  if (operation === "disable") {
+    try {
+      await lstat(serviceManifestPath(label));
+      return false;
+    } catch (cause) {
+      if (!isErrnoException(cause) || cause.code !== "ENOENT") return false;
+    }
+  }
+  if (runner === null && (await linuxSystemdManagerAbsent())) return true;
+  const run = runner ?? runCommand;
+  const result = await run(
+    "systemctl",
+    [
+      "--user",
+      "--all",
+      "show",
+      "--property=ActiveState,SubState,MainPID,ControlPID,Job,LoadState,UnitFileState",
+      unitName(label),
+    ],
+    {
+      env: undefined,
+      cwd: undefined,
+      timeoutMs: SYSTEMCTL_CALL_TIMEOUT_MS,
+      tolerateNonZeroExit: true,
+    },
+  );
+  if (result.exitCode !== 0) return false;
+  const fields = new Map<string, string>();
+  for (const line of result.stdout.split("\n")) {
+    const equals = line.indexOf("=");
+    if (equals !== -1)
+      fields.set(line.slice(0, equals), line.slice(equals + 1));
+  }
+  const state = fields.get("ActiveState");
+  const substate = fields.get("SubState");
+  return (
+    (state === "inactive" || state === "failed") &&
+    (substate === "dead" || substate === "failed") &&
+    fields.get("MainPID") === "0" &&
+    fields.get("ControlPID") === "0" &&
+    fields.get("Job") === "" &&
+    (operation === "stop" ||
+      (fields.get("LoadState") === "not-found" &&
+        fields.get("UnitFileState") === ""))
+  );
+}
+
 /**
  * Whether systemd could start this unit's host on its own before a swap lands.
  *
@@ -996,6 +1106,61 @@ export async function linuxServiceMayRespawn(
   }
   const state = result.stdout.trim();
   return !(state === "inactive" || state === "failed" || state === "unknown");
+}
+
+export async function linuxServiceIsStartable(
+  label: ServiceLabel,
+): Promise<boolean> {
+  const { exitCode, stdout } = await runCommand(
+    "systemctl",
+    ["--user", "show", "--property=LoadState,UnitFileState", unitName(label)],
+    {
+      env: undefined,
+      cwd: undefined,
+      timeoutMs: SYSTEMCTL_CALL_TIMEOUT_MS,
+      tolerateNonZeroExit: true,
+    },
+  );
+  const lines = stdout.split("\n");
+  return (
+    exitCode === 0 &&
+    lines.includes("LoadState=loaded") &&
+    (lines.includes("UnitFileState=enabled") ||
+      lines.includes("UnitFileState=enabled-runtime"))
+  );
+}
+
+async function waitForCooperativeUnitExit(
+  label: ServiceLabel,
+  run: ProcessRunner,
+): Promise<void> {
+  // systemctl start can return while the old supervisor is still exiting if
+  // there was no stop job. Wait for the unit instead of recycling it.
+  const deadline = performance.now() + SYSTEMCTL_JOB_TIMEOUT_MS;
+  for (;;) {
+    const remainingMs = Math.ceil(deadline - performance.now());
+    if (remainingMs <= 0) {
+      throw cliError({
+        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+        message:
+          "The host's background service did not finish stopping before the restart.",
+        details: { unit: unitName(label) },
+        exitCode: 1,
+      });
+    }
+    if (!(await linuxServiceMayRespawn(label, run, remainingMs))) return;
+    await sleep(Math.min(FORCE_STOP_POLL_MS, remainingMs));
+  }
+}
+
+/** The sd_booted marker is absent when this Linux system did not boot with systemd. */
+export async function linuxSystemdManagerAbsent(): Promise<boolean> {
+  try {
+    await lstat("/run/systemd/system");
+    return false;
+  } catch (error) {
+    return isErrnoException(error) && error.code === "ENOENT";
+  }
 }
 
 /**
@@ -1085,10 +1250,19 @@ async function startService(
 async function restartService(
   label: ServiceLabel,
   run: ProcessRunner,
+  cooperative: boolean,
 ): Promise<void> {
   // Ahead of the spawn edge: a restart job that cannot reach the manager must
   // not be admitted as a spawn, nor surface the raw bus error.
   await assertSystemdUserReachable(label, run, "restart");
+  if (
+    cooperative &&
+    (await tryCooperativeServiceStop(label.environment, "restart", null))
+  ) {
+    await waitForCooperativeUnitExit(label, run);
+    await startService(label, run);
+    return;
+  }
   // A spawn edge. The restart job's stop half runs AFTER it, so it is inside
   // `SYSTEMCTL_JOB_TIMEOUT_MS` - which is why that, and not the start alone,
   // is this path's spawn-edge bound.

@@ -1,4 +1,5 @@
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
+import { wasUpdateRestartRefusedBeforeEntry } from "@traycer/protocol/host-transport/remote/rpc-types";
 import {
   HostAuthoritySupersededError,
   HostRequestAbortedError,
@@ -79,7 +80,7 @@ export function createRetryingMessenger<Registry extends VersionedRpcRegistry>(
   inner: IHostMessenger<Registry>,
   policy: TransportRetryPolicy,
 ): IHostMessenger<Registry> {
-  return createDoorAwareRetryingMessenger(inner, policy, () => false);
+  return createDoorAwareRetryingMessenger(inner, policy, () => false, null);
 }
 
 /**
@@ -95,6 +96,7 @@ export function createDoorAwareRetryingMessenger<
   inner: IHostMessenger<Registry>,
   policy: TransportRetryPolicy,
   refusesForGood: (hostId: string) => boolean,
+  stopOnUpdateRestartRefusalFor: ReadonlySet<string> | null,
 ): IHostMessenger<Registry> {
   const runWithRetries = async <Response>(
     authority: HostRequestAuthority,
@@ -119,6 +121,17 @@ export function createDoorAwareRetryingMessenger<
             withEpisodeDispatch(cause, method, replayMustBeKeyed),
             earlierRefusal,
           );
+        }
+        // The refusal speaks for this attempt only. A keyed retry can
+        // still owe the caller the outcome of an earlier send.
+        if (
+          !authority.abortSignal.aborted &&
+          !replayMustBeKeyed &&
+          !cause.replaySafetyFromKey &&
+          stopOnUpdateRestartRefusalFor?.has(method) === true &&
+          wasUpdateRestartRefusedBeforeEntry(cause)
+        ) {
+          throw cause;
         }
         if (refusesForGood(authority.endpoint.hostId)) {
           throw withEarlierRefusal(

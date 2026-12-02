@@ -46,7 +46,7 @@ export function SandboxSetupBuildControls(props: {
   );
 }
 
-function FixSandboxSetup(props: {
+export function FixSandboxSetup(props: {
   readonly environmentId: string;
   readonly build: SandboxSetupBuild;
   readonly beforeFixOpen: (() => void) | null;
