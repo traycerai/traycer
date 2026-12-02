@@ -126,7 +126,6 @@ import {
   type WindowsTaskCreateStager,
   type WindowsTaskOwnership,
   type WindowsTaskOwnershipDeps,
-  type WindowsTaskRunGate,
   type WindowsTaskVerbGate,
 } from "./windows-task-gate";
 import { taskDefinitionWithoutComments } from "./windows-task-definition";
@@ -1012,16 +1011,22 @@ async function readRelaunchRegistration(
   run: ProcessRunner,
 ): Promise<{
   readonly registration: RelaunchRegistration;
-  readonly gate: WindowsTaskRunGate;
+  /** The gate's own refusal, for a task that is not the caller's. */
+  readonly notOwned: CliError | null;
 }> {
   const gate = await gateWindowsTaskRun(label, taskOwnershipDeps(label));
-  if (gate.kind !== "permitted" || gate.task.kind === "absent") {
-    return { registration: { kind: "none" }, gate };
+  if (gate.kind === "not-owned") {
+    return { registration: { kind: "none" }, notOwned: gate.error };
+  }
+  if (gate.task.kind === "absent") {
+    return { registration: { kind: "none" }, notOwned: null };
   }
   const xml = gate.task.xml;
-  if (xml === null) return { registration: { kind: "registered" }, gate };
+  if (xml === null) {
+    return { registration: { kind: "registered" }, notOwned: null };
+  }
   if (taskXmlEnabledState(xml).kind === "disabled") {
-    return { registration: { kind: "none" }, gate };
+    return { registration: { kind: "none" }, notOwned: null };
   }
   const state = await readRegisteredTaskStartState(
     windowsTaskName(label),
@@ -1034,7 +1039,7 @@ async function readRelaunchRegistration(
       state === "disabled" || state === "demand-disabled"
         ? { kind: "none" }
         : { kind: "registered" },
-    gate,
+    notOwned: null,
   };
 }
 
@@ -1042,9 +1047,9 @@ async function refuseWhenNoTaskToRun(
   label: ServiceLabel,
   run: ProcessRunner,
 ): Promise<void> {
-  const { registration, gate } = await readRelaunchRegistration(label, run);
+  const { registration, notOwned } = await readRelaunchRegistration(label, run);
   if (registration.kind === "registered") return;
-  if (gate.kind === "not-owned") throw gate.error;
+  if (notOwned !== null) throw notOwned;
   throw cliError({
     code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
     message: `Cannot restart the host: the Scheduled Task '${windowsTaskName(label)}' is missing or cannot be started, so nothing would start the host again. Run 'traycer host service install' to register it again.`,
