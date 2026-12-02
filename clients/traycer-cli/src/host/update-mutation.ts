@@ -86,7 +86,7 @@ import {
 } from "./teardown-process-evidence";
 import { isStopIntentFresh, readStopIntent } from "./stop-intent";
 import type { ForegroundHostRun } from "./foreground-host-run";
-import { readSupervisorRecord } from "./lifecycle-files";
+import { readSupervisorRecordProvingAbsence } from "./lifecycle-files";
 import type { Environment } from "../runner/environment";
 import {
   verifyServiceMutationAuthority,
@@ -390,7 +390,9 @@ export async function withParkPreservingServiceTeardown(
   try {
     await readHostTeardownProcesses(hostHome);
     const before = await readHostPidMetadataEvidence(label.environment);
-    const supervisor = await readSupervisorRecord(label.environment);
+    const supervisor = await readSupervisorRecordProvingAbsence(
+      hostHomeDir(label.environment),
+    );
     const guarded = operation === "stop";
     if (
       guarded &&

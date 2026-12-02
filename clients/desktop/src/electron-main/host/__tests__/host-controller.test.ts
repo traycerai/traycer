@@ -221,6 +221,34 @@ const attemptReadHook = vi.hoisted(() => ({
   afterRead: null as ((hostHome: string) => Promise<void>) | null,
 }));
 
+const attemptOpenGap = vi.hoisted(() => ({
+  path: null as string | null,
+  step: null as (() => void) | null,
+}));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    open: async (...args: Parameters<typeof actual.open>) => {
+      try {
+        return await actual.open(...args);
+      } catch (error) {
+        if (
+          String(args[0]) === attemptOpenGap.path &&
+          (error as NodeJS.ErrnoException).code === "ENOENT"
+        ) {
+          const step = attemptOpenGap.step;
+          attemptOpenGap.path = null;
+          attemptOpenGap.step = null;
+          step?.();
+        }
+        throw error;
+      }
+    },
+  };
+});
+
 // F3 terminal-with-diagnostics contract (round 5, item #1): the tombstone
 // must be withdrawn BEFORE the record's own `failed` commit lands, not
 // merely gone by the time a test reads final state (both orderings produce
@@ -338,6 +366,10 @@ import {
   type HostControllerHostLifecycle,
 } from "../host-controller";
 import {
+  createPendingActivationIdleMonitor,
+  IDLE_ACTIVATION_ARMED,
+} from "../pending-activation-idle-monitor";
+import {
   HOST_NOT_SERVICE_RUN_MESSAGE,
   HOST_REMOVED_BY_USER_MESSAGE,
   HOST_RESTART_TARGET_CHANGED_MESSAGE,
@@ -426,6 +458,8 @@ const readSupervisorRunMock = vi.fn<() => Promise<SupervisorRunRead>>();
 
 beforeEach(() => {
   attemptReadHook.afterRead = null;
+  attemptOpenGap.path = null;
+  attemptOpenGap.step = null;
   workHome = mkdtempSync(join(tmpdir(), "traycer-host-controller-"));
   sandboxHome(workHome);
   delete process.env[DEV_DESKTOP_SLOT_ENV];
@@ -495,6 +529,8 @@ afterEach(() => {
   writeAdoptionProofMock.restoreShipped();
   probeAttemptHolderMock.restoreShipped();
   terminalOrderEvents.reset();
+  attemptOpenGap.path = null;
+  attemptOpenGap.step = null;
 });
 
 function fakeHostLifecycle(): HostControllerHostLifecycle & {
@@ -4228,6 +4264,67 @@ describe("idle activation Defer handoff", () => {
       "--expected-install-generation",
       "install-generation-7",
     ]);
+  });
+});
+
+describe("idle activation monitor attempt-record absence gap", () => {
+  const target = {
+    kind: "host",
+    attemptId: "activation-gap-attempt",
+    generation: 4,
+    sequence: 9,
+    installGeneration: activationInstallGeneration,
+  } as const;
+
+  function createMonitor(controller: HostController) {
+    return createPendingActivationIdleMonitor({
+      hostController: controller,
+      probeHostBusy: async () => "busy",
+      intervalMs: 60_000,
+    });
+  }
+
+  it("keeps the bound retry armed when the parked record lands after ENOENT", async () => {
+    writeInstallRecord("production", { version: "1.7.0" });
+    const controller = newController("production");
+    const monitor = createMonitor(controller);
+    const recordPath = updateAttemptRecordPath(
+      getHostFsLayout("production").rootDir,
+    );
+    attemptOpenGap.path = recordPath;
+    attemptOpenGap.step = () =>
+      writeActivationPark({
+        attemptId: target.attemptId,
+        generation: target.generation,
+        sequence: target.sequence,
+      });
+
+    try {
+      const outcome = await monitor.armExisting(target);
+
+      expect(attemptOpenGap.path).toBeNull();
+      expect(outcome).toBe(IDLE_ACTIVATION_ARMED);
+    } finally {
+      monitor.dispose();
+    }
+  });
+
+  it("ends the bound retry when the attempt record is absent at both looks", async () => {
+    const controller = newController("production");
+    const monitor = createMonitor(controller);
+    monitor.armBound(target);
+
+    try {
+      await expect(monitor.armExisting(target)).resolves.toEqual({
+        kind: "ok",
+        value: { activated: false },
+      });
+      expect(
+        monitor.armedGenerationForStatus(await controller.getStatus()),
+      ).toBeNull();
+    } finally {
+      monitor.dispose();
+    }
   });
 });
 

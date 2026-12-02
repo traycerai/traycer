@@ -12,8 +12,12 @@ import {
   vi,
 } from "vitest";
 import {
+  acquireUpdateAttemptLock,
+  commitAttemptMutation,
+  readUpdateAttemptRecord,
   updateAttemptLockPath,
   updateAttemptRecordPath,
+  withLifecycleTeardownContender,
   withUpdateContender,
   type UpdateMutationCapability,
 } from "@traycer-clients/shared/host-update";
@@ -35,6 +39,33 @@ vi.mock("node:os", async (importOriginal) => {
     );
   }
   return { ...actual, homedir: () => osHome.current };
+});
+
+const supervisorOpenGap = vi.hoisted(() => ({
+  path: null as string | null,
+  step: null as (() => Promise<void>) | null,
+}));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    open: async (...args: Parameters<typeof actual.open>) => {
+      try {
+        return await actual.open(...args);
+      } catch (error) {
+        if (
+          String(args[0]) === supervisorOpenGap.path &&
+          (error as NodeJS.ErrnoException).code === "ENOENT"
+        ) {
+          const step = supervisorOpenGap.step;
+          supervisorOpenGap.path = null;
+          supervisorOpenGap.step = null;
+          await step?.();
+        }
+        throw error;
+      }
+    },
+  };
 });
 
 beforeAll(async () => {
@@ -59,9 +90,14 @@ const commitMock = vi.hoisted(() => ({
 const adoptionMock = vi.hoisted(() => ({
   publish: vi.fn(),
 }));
-vi.mock("../../store/paths", () => ({
-  hostHomeDir: () => homeRef.current,
-}));
+vi.mock("../../store/paths", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../store/paths")>();
+  return {
+    ...actual,
+    hostHomeDir: () => homeRef.current,
+    hostPidMetadataPath: () => join(homeRef.current, "pid.json"),
+  };
+});
 vi.mock("../../installer/apply", () => ({
   applyHost: vi.fn(),
 }));
@@ -84,7 +120,13 @@ import {
   refreshHostServiceDefinitionWithAttempt,
   stopHostForRestartWithAttempt,
   stopHostServiceWithAttempt,
+  withParkPreservingServiceTeardown,
 } from "../update-mutation";
+import {
+  writeParkedAttempt,
+  writeSupervisorFixture,
+} from "./fixtures/parked-attempt-and-supervisor";
+import { supervisorRecordPath } from "@traycer/protocol/config/supervisor-record";
 import type { ServiceDefinitionRefresh } from "../../service/service-definition";
 import { withCliUpdateExecutionSegment } from "../update-contender";
 import type { InstallServiceOptions, ServiceController } from "../../service";
@@ -142,6 +184,8 @@ const stagedSource: StagedHostInstallSource = {
 
 afterEach(async () => {
   homeRef.current = "";
+  supervisorOpenGap.path = null;
+  supervisorOpenGap.step = null;
   adoptionMock.publish.mockReset();
   await Promise.all(
     roots.splice(0).map((root) => rm(root, { recursive: true, force: true })),
@@ -995,5 +1039,48 @@ describe("stopHostServiceWithAttempt busy gate", () => {
       ),
     ).rejects.toBeDefined();
     expect(busyMock.assertIdle).not.toHaveBeenCalled();
+  });
+});
+
+describe("withParkPreservingServiceTeardown supervisor open gap", () => {
+  it("refuses before teardown or park advancement when a supervisor record lands after ENOENT", async () => {
+    const hostHomeDir = await freshHome();
+    homeRef.current = hostHomeDir;
+    await writeParkedAttempt(hostHomeDir);
+    const parkedBefore = await readUpdateAttemptRecord(hostHomeDir);
+    const teardown = vi.fn(async () => undefined);
+    supervisorOpenGap.path = supervisorRecordPath(hostHomeDir);
+    supervisorOpenGap.step = () => writeSupervisorFixture("production");
+
+    await expect(
+      withLifecycleTeardownContender(
+        {
+          hostHomeDir,
+          reason: contenderOptions.reason,
+          waitMs: 0,
+          pollIntervalMs: 10,
+          readInstalledIdentity: async () => null,
+        },
+        (capability) =>
+          withParkPreservingServiceTeardown(
+            capability,
+            contenderOptions,
+            serviceOptions.label,
+            "disable",
+            null,
+            "unconditional",
+            false,
+            teardown,
+          ),
+      ),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+    });
+
+    expect(supervisorOpenGap.path).toBeNull();
+    expect(teardown).not.toHaveBeenCalled();
+    await expect(readUpdateAttemptRecord(hostHomeDir)).resolves.toEqual(
+      parkedBefore,
+    );
   });
 });
