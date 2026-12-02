@@ -243,14 +243,14 @@ export class HostRuntime<Registry extends VersionedRpcRegistry> {
       });
 
     this.bearerRotationUnsubscribe =
-      this.requestContextProvider.onBearerRotated(() => {
+      this.requestContextProvider.onBearerRotated((bearerChanged) => {
         // A rotation is invisible to a user-id fence — same account, new
         // credential — so the in-flight refresh is dropped here rather than
         // joined. The pending request carries the OLD bearer, and if it comes
         // back 401 its `signed-out` outcome would clear a directory the new
         // credential had just legitimately filled.
         this.directory.invalidateInFlightRefresh();
-        this.hostClient.notifyBearerRotated();
+        if (bearerChanged) this.hostClient.notifyBearerRotated();
         this.renewHostTokens();
       });
 

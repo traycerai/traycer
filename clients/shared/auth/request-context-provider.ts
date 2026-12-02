@@ -142,9 +142,13 @@ export interface RequestContextProvider {
    * the context reference is unchanged. Subscribers that must propagate a fresh
    * bearer to already-open connections (the stream transport's in-place
    * `credentialUpdate`) listen here; everything that keys on identity keeps
-   * using `onChange`. Carries no value: listeners re-read the live lease.
+   * using `onChange`. The listener receives whether the held bearer changed.
+   * A repeated projection still advances the credential generation and
+   * notifies listeners that track the session's rotation.
    */
-  onBearerRotated(listener: () => void): RequestContextSubscription;
+  onBearerRotated(
+    listener: (bearerChanged: boolean) => void,
+  ): RequestContextSubscription;
   /**
    * Fires when the live session has just been CONFIRMED by the account's
    * servers, after the auth boundary has committed that verdict everywhere it
@@ -285,7 +289,9 @@ export class DefaultRequestContextProvider implements RequestContextProvider {
   >;
   private currentContext: RequestContext | null = null;
   private readonly listeners = new Set<RequestContextListener>();
-  private readonly bearerRotationListeners = new Set<() => void>();
+  private readonly bearerRotationListeners = new Set<
+    (bearerChanged: boolean) => void
+  >();
   private readonly sessionVerifiedListeners = new Set<(era: AuthEra) => void>();
   private readonly cloudVerdictListeners = new Set<() => void>();
   /**
@@ -319,7 +325,9 @@ export class DefaultRequestContextProvider implements RequestContextProvider {
     };
   }
 
-  onBearerRotated(listener: () => void): RequestContextSubscription {
+  onBearerRotated(
+    listener: (bearerChanged: boolean) => void,
+  ): RequestContextSubscription {
     if (this.disposed) {
       return () => {};
     }
@@ -513,7 +521,7 @@ export class DefaultRequestContextProvider implements RequestContextProvider {
         "Cannot rotate bearer: no current request context to rotate",
       );
     }
-    ctx.credentials.rotateBearerToken({
+    const bearerChanged = ctx.credentials.rotateBearerToken({
       userId: options.userId,
       bearerToken: options.bearerToken,
     });
@@ -523,7 +531,7 @@ export class DefaultRequestContextProvider implements RequestContextProvider {
     // reacting to a rotation must read the POST-rotation value.
     this.credentialGeneration += 1;
     for (const listener of [...this.bearerRotationListeners]) {
-      listener();
+      listener(bearerChanged !== false);
     }
   }
 

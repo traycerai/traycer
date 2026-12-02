@@ -821,7 +821,7 @@ describe("a pool session's credential around its open", () => {
     expect(peer.errors).toEqual([]);
   });
 
-  it("is sent no update when the host-only token for another computer changes", async () => {
+  it("omits a repeated sign-in bearer and sends its changed replacement once", async () => {
     vi.useFakeTimers();
     const provider = newProvider();
     signIn(provider, USER_A, "sign-in-1");
@@ -878,6 +878,13 @@ describe("a pool session's credential around its open", () => {
     pool.start();
     await ready;
 
+    // A same-user session projection may announce a rotation whose bytes did not change.
+    // The open pool already holds these bytes and needs no credentialUpdate frame.
+    provider.rotateCurrentBearer({
+      userId: USER_A,
+      bearerToken: "sign-in-1",
+    });
+
     const stored = await runnerHost.hostTokens.adopt(
       USER_A,
       "another-computer",
@@ -889,8 +896,8 @@ describe("a pool session's credential around its open", () => {
       () => true,
     );
     expect(stored).toBe(true);
-    // A sign-in refresh bounds the wait: anything the change above caused
-    // is on the wire ahead of it.
+    // The changed bearer bounds the observation: any duplicate frame above it
+    // would already be in the peer's ordered session-frame log.
     const refreshReceived = peer.received.next(credentialUpdateOf("sign-in-2"));
     provider.rotateCurrentBearer({
       userId: USER_A,
