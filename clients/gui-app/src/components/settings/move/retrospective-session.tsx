@@ -31,7 +31,8 @@ import {
   planesHaveSharedUnrecorded,
   planesOfferStopSharing,
 } from "@/components/settings/move/status-planes";
-import { HeldReviewSheet } from "@/components/settings/move/held-review-sheet";
+import { TeamEnvironmentReviewSession } from "@/components/settings/move/team-environment-review-session";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEnvironmentHostLists } from "@/hooks/bots/use-environment-host-lists-query";
 import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
 import { useEnvironmentReviewHeldApplyMutation } from "@/hooks/environment/use-environment-review-held-apply-mutation";
@@ -59,7 +60,7 @@ interface SheetOpening {
 
 const NO_CONFLICTS: ReadonlySet<string> = new Set();
 
-export function RetrospectiveSession(props: {
+interface RetrospectiveSessionProps {
   readonly client: HostClient<HostRpcRegistry>;
   readonly reviewHostId: string | null;
   readonly stopClient: HostClient<HostRpcRegistry> | null;
@@ -68,7 +69,63 @@ export function RetrospectiveSession(props: {
   readonly open: boolean;
   readonly held: readonly HeldRow[] | null;
   readonly onOpenChange: (open: boolean) => void;
+}
+
+/**
+ * Only an upload no person accepted is told as one: the computer the rows came
+ * from says so in its planes. For any other computer, one that cannot be read
+ * included, the same holds open in Personal's review.
+ */
+export function RetrospectiveSession(
+  props: RetrospectiveSessionProps,
+): ReactNode {
+  const status = useEnvironmentStatusRead(
+    props.stopClient,
+    props.stopHostId,
+    props.open && props.stopHostId !== null,
+  );
+  const planes = status.data === null ? null : planesFromStatus(status.data);
+  if (!sharedWithoutAsking(planes))
+    return (
+      <PersonalHoldsReview open={props.open} onOpenChange={props.onOpenChange} />
+    );
+  return <UnaskedUploadSession {...props} />;
+}
+
+/** Personal's own review (`TeamEnvironmentReviewSession`), one mount per opening. */
+function PersonalHoldsReview(props: {
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
 }): ReactNode {
+  const environments = useEnvironmentListQuery(props.open);
+  const viewerId = useCloudChatViewerId();
+  const [opening, setOpening] = useState({ open: props.open, id: 0 });
+  if (opening.open !== props.open)
+    setOpening({
+      open: props.open,
+      id: props.open ? opening.id + 1 : opening.id,
+    });
+  const environmentId =
+    environments.data?.environments.find(
+      (environment) => environment.ownerKind === "user",
+    )?.environmentId ?? null;
+  if (environmentId === null || viewerId.length === 0) return null;
+  return (
+    <TeamEnvironmentReviewSession
+      key={opening.id}
+      target={{
+        environmentId,
+        environmentName: "Personal",
+        viewerId,
+        opening: opening.id,
+      }}
+      open={props.open}
+      onOpenChange={props.onOpenChange}
+    />
+  );
+}
+
+function UnaskedUploadSession(props: RetrospectiveSessionProps): ReactNode {
   const review = useEnvironmentReviewRead(
     props.client,
     props.reviewHostId,
@@ -101,11 +158,13 @@ export function RetrospectiveSession(props: {
 
   const held = props.held ?? heldRowsFromReview(entries);
   const planes = status.data === null ? null : planesFromStatus(status.data);
-  // Only an upload no person accepted is told as one: the computer the rows
-  // came from says so in its planes. Anything else, a computer that cannot
-  // be read included, is the ordinary review of what is on hold.
-  const retrospective = sharedWithoutAsking(planes);
-  const appliedOn = useAppliedOnHosts(props.open, retrospective);
+  // The upload's date is the computer's own record of it, never the reader's.
+  const source = useEnvironmentReviewRead(
+    props.stopClient,
+    props.stopHostId,
+    props.open && props.stopHostId !== null,
+  );
+  const appliedOn = useAppliedOnHosts(props.open);
   const { stillLocal, offerStop } = planeFacts(planes);
   // A team's computer is the team's: its local planes are not the person's
   // settings, so the sheet offers no move (`localRowCohort` has the same rule).
@@ -113,7 +172,7 @@ export function RetrospectiveSession(props: {
   const statusItems = status.data?.items ?? [];
   const sharedInUse = sharedInUseFromItems(statusItems);
   const roomShared = roomSharedLine(planes, statusItems);
-  const evidence = reviewEvidence(review);
+  const evidence = reviewEvidence(source);
   const heldPendingId = heldApply.isPending ? heldApply.variables.heldId : null;
 
   // A closed sheet starts its next opening with no row refused.
@@ -144,24 +203,11 @@ export function RetrospectiveSession(props: {
     );
   };
 
-  if (!retrospective)
-    return (
-      <HeldReviewSheet
-        open={props.open}
-        held={held}
-        heldPendingId={heldPendingId}
-        heldApproveRefused={opening.conflicted}
-        heldIssue={heldApplyIssue(heldApply.data)}
-        inventoryRead={inventoryReadLine(review, props.hostName, retryReview)}
-        onOpenChange={props.onOpenChange}
-        onHeldApply={onHeldApply}
-      />
-    );
   return (
     <>
       <RetrospectiveSheet
         open={props.open}
-        inventoryReady={inventoryReady(review, status, props.stopHostId)}
+        inventoryReady={inventoryReady(review, source)}
         hostName={props.hostName}
         evidence={evidence}
         sharedInUse={sharedInUse}
@@ -261,21 +307,18 @@ function planeFacts(planes: EnvironmentPlanes | null): {
 }
 
 /**
- * Whether the inventory the sheet shows has loaded: the review has answered,
- * and the status read has answered or will not be asked (no host to read it
- * from, or a host that does not serve it).
+ * Whether the inventory the sheet shows has loaded: the held rows' review has
+ * answered, and the source computer's has answered or will not be (a host
+ * that does not serve it, or a failed read). The sheet opens only once that
+ * computer's status has answered.
  */
 function inventoryReady(
   review: EnvironmentRead<unknown>,
-  status: EnvironmentRead<unknown>,
-  stopHostId: string | null,
+  source: EnvironmentRead<unknown>,
 ): boolean {
-  if (review.data === null) return false;
   return (
-    stopHostId === null ||
-    status.supported === false ||
-    status.data !== null ||
-    status.isError
+    review.data !== null &&
+    (source.data !== null || source.supported === false || source.isError)
   );
 }
 
@@ -292,12 +335,7 @@ function reviewEvidence(
     : review.data.evidence;
 }
 
-/** Read only while the retrospective that lists them is open. */
-function useAppliedOnHosts(
-  sheetOpen: boolean,
-  retrospective: boolean,
-): readonly string[] {
-  const open = sheetOpen && retrospective;
+function useAppliedOnHosts(open: boolean): readonly string[] {
   const environments = useEnvironmentListQuery(open);
   const personalEnvironmentId =
     environments.data?.environments.find(

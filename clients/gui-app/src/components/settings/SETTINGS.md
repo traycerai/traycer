@@ -1289,9 +1289,9 @@ planes read, and the retrospective sheet lists what is still on it without
 for that host's held rows, where Approve and Discard answer one row through
 the app's own call to authn on the person's sign-in. The sheet tells an upload
 as one nobody asked for only while that host's planes read
-`shared_unrecorded`; for any other host, one that cannot be read included, the
-same rows open as `Review` · `Personal`: `Commands on hold` with Approve and
-Discard, and Got it, recording nothing. Stop using Personal opens the preview
+`shared_unrecorded`, dated by that host's own record of it; for any other
+host, one that cannot be read included, the line opens Personal's review
+(Team ▸ Review) instead. Stop using Personal opens the preview
 (`environment.move.stopPreview`) and confirm (`environment.move.stop`) after
 every needs-choice row has Keep locally, Remove from this computer, or
 Resolve.
@@ -1326,9 +1326,10 @@ with Undo (`environment.undo`, with the grant) while `undoAvailable`, and each
 runs a command / was changed without your confirmation.") with Review. The
 rows are for the page's held kinds: the kinds it edits, and on Permissions its
 Browser tab's `browser_agent_access`. Through a computer that runs Personal,
-Review opens that computer's retrospective sheet, or Secrets with no computer
-to read; on a page read from the sign-in service it opens Personal's review
-(Team ▸ Review). A variable is saved as typed, whatever its name or value, on
+Review opens that computer's retrospective sheet while an earlier version's
+upload is on record there (a plane `shared_unrecorded`), else Personal's review
+(Team ▸ Review), or Secrets with no computer to read; on a page read from the
+sign-in service it opens Personal's review. A variable is saved as typed, whatever its name or value, on
 Variables and on a provider's Env tab, on every host a sandbox included,
 whether or not a secret declares the same name. A value
 already saved that looks like a key (`classifyCredential`) shows as dots with

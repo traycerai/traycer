@@ -73,6 +73,11 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   useCloudChatViewerId: () => "user-me",
 }));
 
+// Whose computer the window's host is: the registry's answer, as the app reads it.
+vi.mock("@/hooks/environment/use-window-host-is-team-computer", () => ({
+  useWindowHostOwnership: () => "not-team",
+}));
+
 // The move sheet reads the host runtime this suite does not mount; the target
 // the retrospective sheet hands it is what is asserted.
 vi.mock("@/components/settings/move-sheet", () => ({
@@ -260,7 +265,7 @@ describe("<EnvironmentSheetsHost /> show-once", () => {
 });
 
 describe("<EnvironmentSheetsHost /> Review pressed on a held row after an accepted Move", () => {
-  it("opens the ordinary review of what is on hold and records nothing", async () => {
+  it("opens Personal's review, not the retrospective, and records nothing", async () => {
     const reads = thisComputerAnswering(
       environmentStatusFixture({
         planes: { records: "moved", broker: "moved", room: "moved" },
@@ -274,15 +279,18 @@ describe("<EnvironmentSheetsHost /> Review pressed on a held row after an accept
         .openSheet({ hostId: "old", hostName: "Old laptop" });
     });
 
-    const sheet = await screen.findByTestId("held-review-sheet");
-    expect(within(sheet).getByRole("heading", { name: "Review" })).toBeTruthy();
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByRole("heading", { name: "Review" }),
+    ).toBeTruthy();
+    expect(within(dialog).getByText("Personal")).toBeTruthy();
     expect(screen.queryByTestId("retrospective-sheet")).toBeNull();
     for (const words of [
       /What an earlier version/,
       /without asking/,
       /never approved/,
     ])
-      expect(sheet.textContent).not.toMatch(words);
+      expect(dialog.textContent).not.toMatch(words);
     expect(reads.recorded).toEqual([]);
   });
 });

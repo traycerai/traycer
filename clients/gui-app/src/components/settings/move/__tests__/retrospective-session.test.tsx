@@ -24,6 +24,9 @@ import { RetrospectiveSession } from "@/components/settings/move/retrospective-s
 import { reviewEntryFixture } from "@/components/settings/host-scope/__tests__/host-access-test-support";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import type { HostRpcRegistry } from "@/lib/host";
+import { buildEnvironmentClient } from "@/lib/environment/__tests__/environment-test-support";
+import { onSettingsDate } from "@/lib/settings/settings-date";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
 import {
   mountTeamPage,
@@ -46,6 +49,11 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   useCloudChatViewerId: () => "user-1",
 }));
 
+// Whose computer the window's host is: the registry's answer, as the app reads it.
+vi.mock("@/hooks/environment/use-window-host-is-team-computer", () => ({
+  useWindowHostOwnership: () => "not-team",
+}));
+
 vi.mock("@/lib/settings-navigation", () => ({
   navigateToSettingsSection: vi.fn(),
 }));
@@ -55,8 +63,11 @@ afterEach(() => {
   resetTeamPageHarness();
   resetNegotiatedManifests();
   useMoveSheetStore.setState({ target: null });
+  useAuthStore.setState({ status: "signed-out", contextMetadata: null });
 });
 
+/** The computer a hold came from, when it is not the one reading. */
+const SOURCE_HOST_ID = "source-computer";
 const COMMAND_DETAIL_TAIL =
   "Once approved, it runs on every computer and sandbox running Personal.";
 const REVISION_CONFLICT_ANSWER: EnvironmentTransportAnswer = {
@@ -177,6 +188,11 @@ function renderSessionWith(
     readonly evidenceAt?: number;
     /** The computer's status cannot be read. */
     readonly statusFails?: boolean;
+    /**
+     * The hold's source is another computer than the one reading: its own
+     * `environment.review` dates the upload, or fails.
+     */
+    readonly source?: { readonly evidenceAt: number | null } | "review-fails";
   },
 ): SessionHarness {
   const handlers: MockHandlerMap<HostRpcRegistry> = {
@@ -213,6 +229,30 @@ function renderSessionWith(
   };
   const harness = mountTeamPage(personalPoolSource(), handlers);
   const client = requireTeamHostClient();
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-1", username: "user-1" },
+  });
+  const source = session.source;
+  const sourceClient =
+    source === undefined
+      ? client
+      : buildEnvironmentClient({
+          hostId: SOURCE_HOST_ID,
+          handlers: {
+            "environment.status": () => status,
+            "environment.review": () => {
+              if (source === "review-fails")
+                throw new Error("the source's review cannot be read");
+              return {
+                shownAt: null,
+                acknowledgedAt: null,
+                evidence: { version: null, at: source.evidenceAt },
+                entries: [],
+              };
+            },
+          },
+        }).client;
   let remainingReadFailures = session.readFailures ?? 0;
   let currentEntries = entries;
   const requests: CapturedReviewRequest[] = [];
@@ -267,6 +307,11 @@ function renderSessionWith(
     "environment.review.record": { major: 1, minor: 0 },
     "environment.list": { major: 1, minor: 1 },
   });
+  if (source !== undefined)
+    recordNegotiatedHostManifest(SOURCE_HOST_ID, {
+      "environment.status": { major: 1, minor: 1 },
+      "environment.review": { major: 1, minor: 2 },
+    });
   harness.queryClient.setDefaultOptions({
     queries: { retry: false, gcTime: 0, refetchOnWindowFocus: false },
     mutations: { retry: false },
@@ -276,8 +321,10 @@ function renderSessionWith(
       <RetrospectiveSession
         client={client}
         reviewHostId={mockLocalHostEntry.hostId}
-        stopClient={client}
-        stopHostId={mockLocalHostEntry.hostId}
+        stopClient={sourceClient}
+        stopHostId={
+          source === undefined ? mockLocalHostEntry.hostId : SOURCE_HOST_ID
+        }
         hostName="Old laptop"
         open={open}
         held={null}
@@ -380,86 +427,85 @@ describe("<RetrospectiveSession /> Stop using Personal", () => {
   });
 });
 
+/** Held rows Personal's review can read and answer. */
+function readableHeldEntries(): readonly ReviewHeldEntry[] {
+  return ["var-1", "var-2"].map((entryId) =>
+    entryOf({
+      entryId,
+      reason: "executable_entry",
+      kind: "variable",
+      key: entryId.toUpperCase().replace("-", "_"),
+      value: "on",
+      liveRevision: null,
+    }),
+  );
+}
+
 const SHARED_UNRECORDED = environmentStatusFixture({
   planes: { records: "shared_unrecorded", broker: "local", room: "local" },
 });
 const EVIDENCE_AT = Date.UTC(2026, 8, 14, 12);
+const SOURCE_AT = Date.UTC(2026, 5, 2, 12);
+const READER_AT = Date.UTC(2026, 10, 20, 12);
 const RETROSPECTIVE_WORDS = [
   /What an earlier version/,
   /without asking/,
   /never approved/,
 ];
 
-function expectNoRetrospective(): void {
+/** Personal's review: the dialog titled Review for Personal, rows from the account. */
+async function findPersonalReview(): Promise<HTMLElement> {
+  const dialog = await screen.findByRole("dialog");
+  expect(within(dialog).getByRole("heading", { name: "Review" })).toBeTruthy();
+  expect(within(dialog).getByText("Personal")).toBeTruthy();
+  return dialog;
+}
+
+function expectNoRetrospective(dialog: HTMLElement): void {
   expect(screen.queryByTestId("retrospective-sheet")).toBeNull();
-  const text = screen.getByTestId("held-review-sheet").textContent;
-  for (const words of RETROSPECTIVE_WORDS) expect(text).not.toMatch(words);
+  for (const words of RETROSPECTIVE_WORDS)
+    expect(dialog.textContent).not.toMatch(words);
 }
 
 describe("<RetrospectiveSession /> a computer whose upload a person accepted", () => {
-  it("opens the review of what is on hold, titled Review, not the retrospective", async () => {
-    const recorded: string[] = [];
-    renderSessionWith(
-      environmentStatusFixture({
-        planes: { records: "moved", broker: "moved", room: "moved" },
-      }),
-      heldChoiceEntries(),
-      recorded,
-      { onOpenChange: vi.fn(), evidenceAt: EVIDENCE_AT },
-    );
+  const MOVED = environmentStatusFixture({
+    planes: { records: "moved", broker: "moved", room: "moved" },
+  });
 
-    const sheet = await screen.findByTestId("held-review-sheet");
-    expect(within(sheet).getByRole("heading", { name: "Review" })).toBeTruthy();
-    expect(within(sheet).getByText("Commands on hold")).toBeTruthy();
+  it("opens Personal's review of what is on hold, not the retrospective", async () => {
+    const recorded: string[] = [];
+    renderSessionWith(MOVED, readableHeldEntries(), recorded, {
+      onOpenChange: vi.fn(),
+      evidenceAt: EVIDENCE_AT,
+    });
+
+    const dialog = await findPersonalReview();
+    expect(within(dialog).getByText("Commands on hold")).toBeTruthy();
     expect(
-      await within(sheet).findByTestId("retrospective-held-hook-1"),
+      await within(dialog).findByTestId("retrospective-held-var-1"),
     ).toBeTruthy();
-    expect(within(sheet).getByTestId("retrospective-held-hook-2")).toBeTruthy();
-    expectNoRetrospective();
+    expect(within(dialog).getByTestId("retrospective-held-var-2")).toBeTruthy();
+    expectNoRetrospective(dialog);
     expect(recorded).toEqual([]);
   });
 
-  it("answers Approve through authn, and records nothing", async () => {
+  it("answers Approve through the account's review, and records nothing", async () => {
     const recorded: string[] = [];
-    const view = renderSessionWith(
-      environmentStatusFixture({
-        planes: { records: "moved", broker: "moved", room: "moved" },
-      }),
-      heldChoiceEntries(),
-      recorded,
-      { onOpenChange: vi.fn(), evidenceAt: EVIDENCE_AT },
-    );
+    const view = renderSessionWith(MOVED, readableHeldEntries(), recorded, {
+      onOpenChange: vi.fn(),
+      evidenceAt: EVIDENCE_AT,
+    });
 
+    const dialog = await findPersonalReview();
     fireEvent.click(
-      await screen.findByTestId("retrospective-held-hook-1-approve"),
+      await within(dialog).findByTestId("retrospective-held-var-1-approve"),
     );
+
     await waitFor(() => expect(applyRequests(view.requests)).toHaveLength(1));
-    expect(applyRequests(view.requests)).toEqual([
-      {
-        method: "POST",
-        url: `${view.authnBaseUrl}/api/v3/environments/env-personal/review/held/hook-1/apply`,
-        body: { revision: 1, expectedLiveRevision: 1 },
-      },
-    ]);
-    expect(recorded).toEqual([]);
-  });
-
-  it("closes from Got it without recording an acknowledgement", async () => {
-    const recorded: string[] = [];
-    const onOpenChange = vi.fn<(open: boolean) => void>();
-    renderSessionWith(
-      environmentStatusFixture({
-        planes: { records: "moved", broker: "moved", room: "moved" },
-      }),
-      heldChoiceEntries(),
-      recorded,
-      { onOpenChange, evidenceAt: EVIDENCE_AT },
-    );
-
-    const sheet = await screen.findByTestId("held-review-sheet");
-    fireEvent.click(within(sheet).getByRole("button", { name: "Got it" }));
-
-    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(applyRequests(view.requests)[0]).toMatchObject({
+      method: "POST",
+      url: `${view.authnBaseUrl}/api/v3/environments/env-personal/review/held/var-1/apply`,
+    });
     expect(recorded).toEqual([]);
   });
 
@@ -481,20 +527,20 @@ describe("<RetrospectiveSession /> a computer whose upload a person accepted", (
     ],
     ["cannot be read", environmentStatusFixture({}), true],
   ])(
-    "opens the ordinary review for a computer that %s",
+    "opens Personal's review for a computer that %s",
     async (_reading, status, statusFails) => {
       const recorded: string[] = [];
-      renderSessionWith(status, heldChoiceEntries(), recorded, {
+      renderSessionWith(status, readableHeldEntries(), recorded, {
         onOpenChange: vi.fn(),
         evidenceAt: EVIDENCE_AT,
         statusFails,
       });
 
-      const sheet = await screen.findByTestId("held-review-sheet");
+      const dialog = await findPersonalReview();
       expect(
-        await within(sheet).findByTestId("retrospective-held-hook-1"),
+        await within(dialog).findByTestId("retrospective-held-var-1"),
       ).toBeTruthy();
-      expectNoRetrospective();
+      expectNoRetrospective(dialog);
       expect(recorded).toEqual([]);
     },
   );
@@ -515,9 +561,44 @@ describe("<RetrospectiveSession /> an upload no person accepted", () => {
         /shared this computer's settings into Personal .+ without asking\./,
       ),
     ).toBeTruthy();
-    expect(screen.queryByTestId("held-review-sheet")).toBeNull();
     await waitFor(() => expect(recorded).toEqual(["shown"]));
   });
+
+  it("dates the upload from the computer it came from, never the one reading", async () => {
+    renderSessionWith(SHARED_UNRECORDED, heldChoiceEntries(), [], {
+      onOpenChange: vi.fn(),
+      evidenceAt: READER_AT,
+      source: { evidenceAt: SOURCE_AT },
+    });
+
+    const sheet = await screen.findByTestId("retrospective-sheet");
+    const line = await within(sheet).findByText(
+      /shared this computer's settings into Personal .+ without asking\./,
+    );
+    expect(line.textContent).toBe(
+      `An earlier version of Traycer shared this computer's settings into Personal ${onSettingsDate(SOURCE_AT)} without asking.`,
+    );
+  });
+
+  it.each([
+    ["reads no date", { evidenceAt: null }],
+    ["cannot be read", "review-fails" as const],
+  ])(
+    "says the date wasn't recorded when the computer it came from %s, though the reader has one",
+    async (_reading, source) => {
+      renderSessionWith(SHARED_UNRECORDED, heldChoiceEntries(), [], {
+        onOpenChange: vi.fn(),
+        evidenceAt: READER_AT,
+        source,
+      });
+
+      const sheet = await screen.findByTestId("retrospective-sheet");
+      const line = await within(sheet).findByText(/the date wasn't recorded/);
+      expect(line.textContent).toBe(
+        "An earlier version of Traycer shared this computer's settings into Personal without asking; the date wasn't recorded.",
+      );
+    },
+  );
 });
 
 describe("<RetrospectiveSession /> commands on hold", () => {
