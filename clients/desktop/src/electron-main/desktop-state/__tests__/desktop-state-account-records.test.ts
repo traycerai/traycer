@@ -425,6 +425,8 @@ describe("account records", () => {
 
   it("keeps a WAL gap's fence when it overtakes another account's cutoff write", async () => {
     const dir = requireDirectory();
+    // B's is the only receipt left to commit.
+    await seedRetiredReceipts(dir, droppedHistory().receipts.slice(1));
     const control = new FsControl();
     const { service } = start(dir, control);
     await service.load();
@@ -456,6 +458,7 @@ describe("account records", () => {
 
   it("answers no account choice for an account the WAL cannot prove until it is retired", async () => {
     const dir = requireDirectory();
+    await seedRetiredReceipts(dir, droppedHistory().receipts);
     const { service } = start(dir, new FsControl());
     const preferred = new DesktopPreferredHostStore(
       join(dir, "desktop-preferred-host.json"),
@@ -487,6 +490,7 @@ describe("account records", () => {
     "keeps a WAL gap's fence, $gap, on a preferred host that Clear leaves on disk",
     async ({ written }) => {
       const dir = requireDirectory();
+      await seedRetiredReceipts(dir, droppedHistory().receipts);
       const fs = createTrackedFs(new FsControl());
       const writeFile = fs.writeFile;
       let refuseGapWrites = !written;
@@ -542,7 +546,10 @@ describe("account records", () => {
           });
         } else {
           expect(refusedGapWrites).toBeGreaterThan(0);
-          expect(await fileExists(join(dir, "import.json"))).toBe(false);
+          const ledger: unknown = JSON.parse(
+            await readFile(join(dir, "import.json"), "utf8"),
+          );
+          expect(ledger).not.toHaveProperty("accountsProven");
         }
         refuseGapWrites = false;
         await service.clear({ requestId: "clear" });
@@ -568,6 +575,7 @@ describe("account records", () => {
     "keeps a choice made after a gap's retirement, $path, when a restart meets the same gap unjudged",
     async ({ clear }) => {
       const dir = requireDirectory();
+      await seedRetiredReceipts(dir, droppedHistory().receipts);
       const file = join(dir, "desktop-preferred-host.json");
       const fs = createTrackedFs(new FsControl());
       const writeFile = fs.writeFile;
@@ -2737,6 +2745,30 @@ function startReadingReceipts(
     readAccountRetirements: async () => keptReceipts([...receipts]),
   });
   return { clock, fs, service };
+}
+
+/**
+ * A ledger that already retired these receipts, written by a build with no
+ * judged-through mark, so the gap is judged without committing each in turn.
+ */
+async function seedRetiredReceipts(
+  directory: string,
+  receipts: readonly CredentialAccountRetirement[],
+): Promise<void> {
+  await writeFile(
+    join(directory, "import.json"),
+    JSON.stringify({
+      formatVersion: 1,
+      body: [],
+      clearGeneration: 0,
+      clearCutoff: 0,
+      recordCutoffs: {},
+      clearFiles: [],
+      accountRetirements: Object.fromEntries(
+        receipts.map(({ accountHash: hash, id }) => [hash, id]),
+      ),
+    }),
+  );
 }
 
 /** The WAL after its cap dropped receipt 2: B's sign-out and 63 others kept. */
