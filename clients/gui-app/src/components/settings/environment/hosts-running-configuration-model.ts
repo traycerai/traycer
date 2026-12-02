@@ -1,5 +1,5 @@
 import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environment/contracts";
-import type { HiddenConfigurationHost } from "@traycer-clients/shared/environment/configuration-hosts";
+import type { ConfigurationHostRunFacts } from "@traycer-clients/shared/environment/configuration-hosts";
 import {
   hostNameFromLabel,
   UNNAMED_HOST_LABEL,
@@ -95,7 +95,7 @@ const THIS_COMPUTER_SUFFIX = " (this computer)";
  */
 export function hostsRunningConfiguration(input: {
   readonly rows: readonly EnvironmentHostRecordV12[];
-  readonly hidden: readonly HiddenConfigurationHost[];
+  readonly hidden: readonly ConfigurationHostRunFacts[];
   /** The configuration is Personal. */
   readonly personal: boolean;
   readonly localHostIds: ReadonlySet<string>;
@@ -112,11 +112,11 @@ export function hostsRunningConfiguration(input: {
   );
   const unclaimed = (hostId: string): boolean =>
     input.localHostIds.has(hostId) || input.unreadHostIds.has(hostId);
-  const keepsLocalRow = (row: HiddenConfigurationHost): boolean =>
+  const keepsLocalRow = (row: ConfigurationHostRunFacts): boolean =>
     input.personal &&
     (row.hasLocalRow === true ||
       (row.kind === "personal" && row.lastReportedAt === null));
-  const runs = (row: HiddenConfigurationHost): boolean =>
+  const runs = (row: ConfigurationHostRunFacts): boolean =>
     !unclaimed(row.hostId) && !keepsLocalRow(row);
   const hidden = new Set(input.hidden.map((row) => row.hostId));
   const listed: Omit<RunningHost, "name">[] = input.rows

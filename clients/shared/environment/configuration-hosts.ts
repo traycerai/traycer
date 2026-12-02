@@ -77,10 +77,10 @@ export type ConfigurationHostRecord = EnvironmentHostRecordV12 & {
 };
 
 /**
- * A row this app may not name: what says whether it runs the configuration,
- * and never its name.
+ * What says whether a host runs the configuration, and never its name: all a
+ * hidden row carries.
  */
-export type HiddenConfigurationHost = Pick<
+export type ConfigurationHostRunFacts = Pick<
   EnvironmentHostRecordV12,
   "hostId" | "kind" | "hasLocalRow" | "lastReportedAt"
 >;
@@ -91,7 +91,7 @@ export type HiddenConfigurationHost = Pick<
  * back from another source.
  */
 export interface ShownConfigurationHostList extends EnvironmentHostListResponseV12 {
-  readonly hidden: readonly HiddenConfigurationHost[];
+  readonly hidden: readonly ConfigurationHostRunFacts[];
 }
 
 /**
@@ -109,7 +109,7 @@ export class ConfigurationHostAnswer {
   /** The list with `ownHostId` as this app's own computer, null where it runs on none. */
   shown(ownHostId: string | null): ShownConfigurationHostList {
     const hosts: EnvironmentHostRecordV12[] = [];
-    const hidden: HiddenConfigurationHost[] = [];
+    const hidden: ConfigurationHostRunFacts[] = [];
     for (const row of this.#rows) {
       if (namedHere(row.hostId, row.remoteAccess, ownHostId)) hosts.push(row);
       else

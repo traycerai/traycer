@@ -3493,7 +3493,8 @@ function ProcessMetricPair(props: {
 function MetricPair(props: {
   readonly cpuTooltip: boolean;
   readonly cpu:
-    { readonly perCorePercent: number } | { readonly sharePercent: number };
+    | { readonly perCorePercent: number }
+    | { readonly sharePercent: number };
   readonly memoryBytes: number | null;
   readonly className: string;
 }) {

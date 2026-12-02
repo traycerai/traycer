@@ -188,7 +188,8 @@ interface Harness {
 interface MountOptions {
   readonly plans: readonly EnvironmentMovePlanResponseV20[];
   readonly authnAnswer?:
-    FakeEnvironmentCloudAnswer | FakeEnvironmentCloudResponder;
+    | FakeEnvironmentCloudAnswer
+    | FakeEnvironmentCloudResponder;
   readonly firstPlanError?: Error;
   readonly stageError?: Error;
 }

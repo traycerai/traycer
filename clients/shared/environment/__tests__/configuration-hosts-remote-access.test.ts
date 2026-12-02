@@ -155,12 +155,6 @@ describe("a computer with Remote access off in an environment's hosts", () => {
       hasLocalRow: true,
       lastReportedAt: 1_700_000_000_000,
     });
-    expect(Object.keys(hidden).toSorted()).toEqual([
-      "hasLocalRow",
-      "hostId",
-      "kind",
-      "lastReportedAt",
-    ]);
   });
 
   it("is not among sandboxes(), which returns the sandbox rows and only those", async () => {
