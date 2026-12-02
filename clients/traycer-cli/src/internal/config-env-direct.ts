@@ -24,11 +24,7 @@ import {
 import { z, type ZodType } from "zod";
 import { isAgentSession } from "../agent-worktree-create";
 import { config } from "../config";
-import {
-  isValidLocalHostWebsocketUrl,
-  publishedHostProcessGone,
-  readHostPidMetadataEvidence,
-} from "../host/pid-metadata";
+import { readHostPidMetadataEvidence } from "../host/pid-metadata";
 import { runByDesktop } from "../host/update-contender";
 import {
   CLI_ERROR_CODES,
@@ -44,6 +40,10 @@ import {
 } from "../store/config-store";
 import { readCredentials } from "../store/credentials";
 import {
+  isProcessAlive,
+  matchLiveProcessStartIdentity,
+} from "../store/process-identity";
+import {
   hostDevIdentityEnrollmentRecordPath,
   hostDevIdentityPoolRoot,
   hostEnrollmentRecordPath,
@@ -58,11 +58,6 @@ import {
   storedCredentialRejectedCliError,
 } from "./host-door-words";
 import type { HostAuth } from "./host-auth";
-import {
-  callHostRpcAtResolvedEndpoint,
-  hostRpcToCliError,
-  PLAIN_DISPATCH,
-} from "./host-rpc";
 
 // The host already prints these when it refuses an environment write.
 const ENVIRONMENT_REFUSED_MESSAGE =
@@ -265,56 +260,55 @@ function parseAnswer<T>(
  *
  * A dev slot's host may run under an identity from the dev pool
  * (`hostDevIdentityPoolRoot`) while the slot's own record is left from an
- * earlier run, so on dev the host serving the slot decides: the record, own
- * or pooled, that names it is the enrollment, and with none the computer
- * reads as never enrolled. Only with no host serving does the slot's own
- * record stand, as on an installed build.
+ * earlier run, so on dev the host running in the slot decides. The slot's own
+ * record stands when it names that host, or when no host runs. Otherwise the
+ * pooled record naming the host is the enrollment, and with none the computer
+ * reads as never enrolled; both only once the pid record is proven current
+ * (`slotHost`). A host it does not prove leaves the placement unread.
  */
-async function enrolledHostId(signIn: SignIn): Promise<string | null> {
+async function enrolledHostId(): Promise<string | null> {
   const own = hostEnrollmentRecordPath(config.environment);
   if (config.environment !== "dev") return enrollmentRecordHostId(own);
-  const serving = await servingHostId(signIn);
-  if (serving === null) return enrollmentRecordHostId(own);
-  return enrollmentNaming(serving, [own, ...(await poolRecordPaths())]);
+  const running = await slotHost();
+  if (running === null) return enrollmentRecordHostId(own);
+  let ownUnreadable: CliError | null = null;
+  try {
+    if ((await enrollmentRecordHostId(own)) === running.hostId)
+      return running.hostId;
+  } catch (error) {
+    if (!(error instanceof CliError)) throw error;
+    ownUnreadable = error;
+  }
+  if (!running.proven) throw unreadablePlacement();
+  return enrollmentNaming(
+    running.hostId,
+    await poolRecordPaths(),
+    ownUnreadable,
+  );
 }
 
 /**
- * The host serving this slot, or null when none is. A pid record is not
- * proof: its pid can be a recycled one. The host at its address must answer
- * an authenticated request under the host id the record names, or nothing
- * must have accepted the connection (no host). A record that cannot be read,
- * or an answer that is neither, saves nothing.
+ * The host id the slot's pid record names, or null when no host runs there.
+ * `proven`: the pid runs the very process that wrote the record, by the
+ * creation stamp the record carries, so the id is that host's own. A pid
+ * alone is no proof: one without a stamp may have been recycled. A record
+ * that cannot be read saves nothing.
  */
-async function servingHostId(signIn: SignIn): Promise<string | null> {
+async function slotHost(): Promise<{
+  readonly hostId: string;
+  readonly proven: boolean;
+} | null> {
   const evidence = await readHostPidMetadataEvidence(config.environment);
   if (evidence.kind === "absent") return null;
   if (evidence.kind === "unreadable") throw unreadablePlacement();
   const { metadata } = evidence;
-  if (publishedHostProcessGone(metadata)) return null;
-  if (!isValidLocalHostWebsocketUrl(metadata.websocketUrl))
-    throw unreadablePlacement();
-  const endpoint = {
-    hostId: metadata.hostId,
-    websocketUrl: metadata.websocketUrl,
-  };
-  try {
-    await callHostRpcAtResolvedEndpoint(
-      "host.identity.get",
-      {},
-      endpoint,
-      pinnedHostAuth(signIn),
-      PLAIN_DISPATCH,
-    );
-  } catch (error) {
-    const failure = hostRpcToCliError(error);
-    if (
-      failure instanceof CliError &&
-      failure.code === CLI_ERROR_CODES.HOST_UNREACHABLE
-    )
-      return null;
-    throw unreadablePlacement();
-  }
-  return endpoint.hostId;
+  if (!isProcessAlive(metadata.pid)) return null;
+  const match = matchLiveProcessStartIdentity(
+    metadata.pid,
+    metadata.processStartIdentity,
+  );
+  if (match === "different") return null;
+  return { hostId: metadata.hostId, proven: match === "same" };
 }
 
 async function poolRecordPaths(): Promise<readonly string[]> {
@@ -330,22 +324,24 @@ async function poolRecordPaths(): Promise<readonly string[]> {
 
 /**
  * `hostId` when a record at `paths` names it, else null. A record that
- * cannot be read may be the one, so it refuses unless another names it.
+ * cannot be read, there or earlier (`unreadable`), may be the one, so it
+ * refuses unless another names it.
  */
 async function enrollmentNaming(
   hostId: string,
   paths: readonly string[],
+  unreadable: CliError | null,
 ): Promise<string | null> {
-  let unreadable: CliError | null = null;
+  let failure = unreadable;
   for (const path of paths) {
     try {
       if ((await enrollmentRecordHostId(path)) === hostId) return hostId;
     } catch (error) {
       if (!(error instanceof CliError)) throw error;
-      unreadable = error;
+      failure = error;
     }
   }
-  if (unreadable !== null) throw unreadable;
+  if (failure !== null) throw failure;
   return null;
 }
 
@@ -371,7 +367,7 @@ async function enrollmentRecordHostId(path: string): Promise<string | null> {
 
 /**
  * This computer's placement could not be read: an enrollment or pid record
- * that is there and cannot be read, a serving host that did not prove itself,
+ * that is there and cannot be read, a dev host whose pid record is not proven,
  * or an authn answer that does not state the computer's environment. Nothing
  * is saved, and a read asks a running host instead (`readConfig`).
  */
@@ -448,7 +444,7 @@ async function commandSignIn(): Promise<SignIn | null> {
 async function environmentPlacement(
   signIn: SignIn,
 ): Promise<EnvironmentPlacement> {
-  const hostId = await enrolledHostId(signIn);
+  const hostId = await enrolledHostId();
   if (hostId === null) return LOCAL;
   const environmentId = await computerEnvironmentId(signIn.session, hostId);
   return environmentId === null
