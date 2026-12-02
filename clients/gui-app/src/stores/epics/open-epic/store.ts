@@ -2911,7 +2911,10 @@ export function createOpenEpicStore(
      * shows may be older on the seed, as for any display that owes nothing.
      * With no position, or a word past it, the outgoing body must still be
      * covered by receipt or equality. Such a display follows the seed through
-     * `followHeldBody`, which never seals its writer.
+     * `followHeldBody`, which never seals its writer. Only onto a successor
+     * that admits writes: the archive left with the outgoing source settles
+     * through a write admission (`writableCarryGeneration`), so a read-only
+     * successor keeps the display held, as without a position.
      */
     function positionProvesHeldDisplay(
       held: HeldArtifactBody,
@@ -2921,6 +2924,7 @@ export function createOpenEpicStore(
     ): boolean {
       return (
         owedCuts === 0 &&
+        writableCarryGeneration(artifactId, seed.docGuid) !== undefined &&
         held.source.mountedBodyOwesUnacknowledgedWork?.(artifactId) === false &&
         archived.length > 0 &&
         archived.every(({ archive }) =>

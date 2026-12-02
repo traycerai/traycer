@@ -3196,10 +3196,12 @@ function deliverPositionedDoc(
     docGuid,
     doc,
     publishedSeq,
+    readOnly,
   }: {
     readonly docGuid: string;
     readonly doc: Y.Doc;
     readonly publishedSeq: number | undefined;
+    readonly readOnly?: true;
   },
 ): void {
   const frame = artifactSubscribeServerFrameSchemaV15.parse({
@@ -3210,6 +3212,7 @@ function deliverPositionedDoc(
     docGuid,
     stateVectorBase64: encodeDocStateVectorBase64(doc),
     ...(publishedSeq === undefined ? {} : { publishedSeq }),
+    ...(readOnly === undefined ? {} : { readOnly }),
   });
   if (frame.kind !== "doc") throw new Error("expected artifact doc frame");
   lane.callbacks.onDoc(frame, Y.encodeStateAsUpdate(doc));
@@ -20433,10 +20436,12 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
       words,
       publishedSeq,
       afterDeliver,
+      readOnly,
     }: {
       readonly clientId: number;
       readonly words: readonly string[];
       readonly publishedSeq: number | undefined;
+      readonly readOnly?: true;
       /** Runs synchronously after the seed is delivered, before any flush. */
       readonly afterDeliver?: () => void;
     },
@@ -20459,6 +20464,7 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         docGuid: guid,
         doc: seed,
         publishedSeq,
+        ...(readOnly === undefined ? {} : { readOnly }),
       });
       afterDeliver?.();
       await pool.worker.flush();
@@ -21054,6 +21060,34 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         ]);
       },
     );
+
+    // An acknowledged archive settles only through a write admission
+    // (`writableCarryGeneration`), so a read-only successor could take the
+    // display but never settle the archive. The position does not release the
+    // display there: it stays held, as before the position, and nothing is
+    // sent.
+    it("stays held, sending nothing, on a read-only seed past the word", async () => {
+      const name = "positioned-mounted-read-only";
+      const rig = await openMountedRig(name, 1381);
+      await acknowledgeWords(rig, name, 1381, [
+        { word: null, publishedSeq: 5 },
+      ]);
+      const { pool, guid } = await takeOver(rig, name, {
+        clientId: 1382,
+        words: ["tk1", "other window"],
+        publishedSeq: 6,
+        readOnly: true,
+      });
+      expect(
+        pool.handle.store.getState().artifactRooms.readOnlyByArtifactId?.[
+          rig.artifactId
+        ],
+      ).toBe(true);
+      await expectKept(rig, pool, guid, [5]);
+      expect(
+        rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+      ).not.toBeNull();
+    });
 
     // Venue row 3: the first copy is behind the word, and a refresh brings
     // the word and another window's later one at 6.
