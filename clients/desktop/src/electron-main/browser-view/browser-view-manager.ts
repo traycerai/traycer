@@ -109,6 +109,10 @@ import { BrowserViewPopups } from "./manager/browser-view-popups";
 import { BrowserViewProvisioning } from "./manager/browser-view-provisioning";
 import { BrowserViewWindowAttachment } from "./manager/browser-view-window-attachment";
 import { BrowserViewDebugSessions } from "./manager/debug-session-for";
+import {
+  frameRectInImage,
+  type ViewportRegion,
+} from "./debug/browser-frame-geometry";
 import { BrowserViewViewport } from "./manager/browser-view-viewport";
 
 const DEVTOOLS_TITLE = "Traycer Browser DevTools";
@@ -128,6 +132,22 @@ function waitsForGuestFrame(command: BrowserCdpInputCommand): boolean {
       command.kind === "cdpDispatchPointerEvent") &&
     (command.type === "mouseMoved" || command.type === "mouseWheel")
   );
+}
+
+type CaptureScreenshotCommand = Extract<
+  BrowserCdpCommand,
+  { kind: "cdpCaptureScreenshot" }
+>;
+
+function screenshotFailure(
+  command: CaptureScreenshotCommand,
+  message: string,
+): BrowserCdpResult {
+  return {
+    kind: command.kind,
+    ok: false,
+    error: { kind: "cdp_error", message, code: null },
+  };
 }
 
 function electronTabNotFound(
@@ -991,7 +1011,7 @@ export class BrowserViewManager {
       command.kind === "cdpCaptureScreenshot" &&
       input.target.kind === "root"
     ) {
-      return this.captureElectronTabScreenshot(entry, command, () => undefined);
+      return this.captureElectronTabScreenshot(entry, command, null);
     }
     const debugSession = this.debugSessions.ensure(entry);
     // Read before the first wait: an input still waiting when the host resets
@@ -1030,14 +1050,14 @@ export class BrowserViewManager {
         ),
       );
     }
-    if (command.kind === "cdpCaptureScreenshot") {
-      // A frame's screenshot is the same copy of the tab, taken only while the
-      // frame is still where the caller found it.
-      return debugSession.answerForTarget(
-        input.target,
-        command,
-        (requireRoute) =>
-          this.captureElectronTabScreenshot(entry, command, requireRoute),
+    if (
+      command.kind === "cdpCaptureScreenshot" &&
+      input.target.kind === "frame"
+    ) {
+      // A frame's screenshot is the tab's copy cropped to where that frame
+      // shows, taken only while the frame is still where the caller found it.
+      return debugSession.answerForFrame(input.target, command, (measure) =>
+        this.captureElectronTabScreenshot(entry, command, measure),
       );
     }
     return debugSession.dispatch(input.target, command);
@@ -1048,36 +1068,53 @@ export class BrowserViewManager {
    * only once the tab's frame reaches the screen, which never happens for a
    * tab no tile shows, one under the app's own UI, or one in a covered,
    * minimised or locked window. The guest's own surface is copied instead,
-   * with the guest held drawing for the read. `beforeCopy` runs immediately
-   * before the copy; a throw from it fails the screenshot.
+   * with the guest held drawing for the read. A `measureFrame` crops the copy
+   * to where a frame shows. It is read immediately before the copy, once the
+   * guest has drawn past the command, so the crop matches the copy; a frame
+   * that shows nowhere is refused without one.
    */
   private async captureElectronTabScreenshot(
     entry: BrowserViewEntry,
-    command: Extract<BrowserCdpCommand, { kind: "cdpCaptureScreenshot" }>,
-    beforeCopy: () => void,
+    command: CaptureScreenshotCommand,
+    measureFrame: (() => Promise<ViewportRegion | null>) | null,
   ): Promise<BrowserCdpResult> {
-    const failed = (message: string): BrowserCdpResult => ({
-      kind: command.kind,
-      ok: false,
-      error: { kind: "cdp_error", message, code: null },
-    });
+    const notVisible = new Error("The frame is not visible in the tab.");
+    const measured: { region: ViewportRegion | null } = { region: null };
     let image: BrowserViewCapturedImage | null;
     try {
-      image = await this.guestDrawing.readFrame(entry, beforeCopy);
+      image = await this.guestDrawing.readFrame(entry, async () => {
+        if (measureFrame === null) return;
+        measured.region = await measureFrame();
+        if (measured.region === null) throw notVisible;
+      });
     } catch (error) {
-      return failed(
+      if (error === notVisible) {
+        return screenshotFailure(command, notVisible.message);
+      }
+      return screenshotFailure(
+        command,
         `The tab could not be captured: ${error instanceof Error ? error.message : "unknown error"}`,
       );
     }
-    if (image === null) return failed("The tab produced no frame.");
-    if (image.isEmpty()) return failed("The tab produced an empty frame.");
+    if (image === null)
+      return screenshotFailure(command, "The tab produced no frame.");
+    if (image.isEmpty())
+      return screenshotFailure(command, "The tab produced an empty frame.");
+    if (measured.region !== null) {
+      const rect = frameRectInImage(measured.region, image.getSize());
+      if (rect === null) return screenshotFailure(command, notVisible.message);
+      image = image.crop(rect);
+    }
     const bytes =
       command.format === "png"
         ? image.toPNG()
         : image.toJPEG(command.quality ?? CDP_DEFAULT_JPEG_QUALITY);
     // Electron's encoders answer an empty buffer when they fail.
     if (bytes.length === 0)
-      return failed("The tab's frame could not be encoded.");
+      return screenshotFailure(
+        command,
+        "The tab's frame could not be encoded.",
+      );
     return {
       kind: command.kind,
       ok: true,

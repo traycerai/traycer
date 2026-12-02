@@ -15,6 +15,7 @@ import {
   BrowserFrameRoutes,
   type ResolvedTargetRoute,
 } from "./browser-frame-routes";
+import type { ViewportRegion } from "./browser-frame-geometry";
 import { FileChooserInterception } from "./file-chooser-interception";
 import { isRecord, recordValue } from "../guards";
 
@@ -346,16 +347,19 @@ export class BrowserDebugSession {
   }
 
   /**
-   * For a command the desktop answers without sending it: `answer` runs only
-   * once `target` resolves to a current route, and calls `requireRoute` where
-   * {@link dispatch} would send, after its own waits. A frame that is gone,
-   * stale or under another parent at either point fails the command as
-   * `dispatch` would, whatever `answer` then returns.
+   * For a command the desktop answers without sending it, about the frame
+   * `target` names: `answer` runs only once that frame resolves to a current
+   * route, and gets `measure`, which checks the route again before and after
+   * it reads. A frame that is gone, stale or under another parent at any of
+   * those points, or a read that fails, fails the command as {@link dispatch}
+   * would, whatever `answer` then returns.
    */
-  async answerForTarget(
-    target: BrowserCdpTarget,
+  async answerForFrame(
+    target: Extract<BrowserCdpTarget, { kind: "frame" }>,
     command: BrowserCdpCommand,
-    answer: (requireRoute: () => void) => Promise<BrowserCdpResult>,
+    answer: (
+      measure: () => Promise<ViewportRegion | null>,
+    ) => Promise<BrowserCdpResult>,
   ): Promise<BrowserCdpResult> {
     if (!this.isReady()) {
       return cdpFailure(
@@ -372,18 +376,29 @@ export class BrowserDebugSession {
     } catch (error) {
       return this.commandFailure(command, error);
     }
-    const staleRoutes: unknown[] = [];
-    const result = await answer(() => {
+    const failures: unknown[] = [];
+    const failed = (error: unknown): never => {
+      failures.push(error);
+      throw error;
+    };
+    const requireRoute = (): void => {
       try {
         this.frameRoutes.requireCurrentTargetRoute(route, false);
       } catch (error) {
-        staleRoutes.push(error);
-        throw error;
+        failed(error);
       }
+    };
+    const result = await answer(async () => {
+      requireRoute();
+      const region = await this.frameRoutes
+        .measureFrame(target.frameId, route)
+        .catch(failed);
+      requireRoute();
+      return region;
     });
-    return staleRoutes.length === 0
+    return failures.length === 0
       ? result
-      : this.commandFailure(command, staleRoutes[0]);
+      : this.commandFailure(command, failures[0]);
   }
 
   private commandFailure(
