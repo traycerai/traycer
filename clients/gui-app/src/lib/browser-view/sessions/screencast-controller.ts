@@ -316,6 +316,18 @@ interface CapturedPointer {
 
 type PointerPress = Omit<PointerClickCount, "count">;
 
+/** `frame`, naming the frame `press` was made on instead of its own. */
+function onFrameOf(
+  press: ScreencastPointerInput,
+  frame: ScreencastPointerInput,
+): ScreencastPointerInput {
+  return {
+    ...frame,
+    castSequence: press.castSequence,
+    viewportEpoch: press.viewportEpoch,
+  };
+}
+
 function pointerPress(
   event: Pick<PointerLike, "button" | "clientX" | "clientY">,
 ): PointerPress {
@@ -573,7 +585,17 @@ export function createScreencastController(options: {
   let pointerClickCount: PointerClickCount | null = null;
   const acceptedPointerDowns = new Map<
     ScreencastPointerInput["button"],
-    { readonly pointerId: number; readonly frame: ScreencastPointerInput }
+    {
+      readonly pointerId: number;
+      readonly frame: ScreencastPointerInput;
+      /**
+       * A press the page moved under before the grant: the rest of its
+       * gesture goes on the press's own frame, so it lands or is refused with
+       * the press, and a page is never handed a drag's moves and release
+       * without the press that began it.
+       */
+      readonly pinned: boolean;
+    }
   >();
   const forwardedKeyDowns = new Map<string, ForwardedKeyDown>();
   const claimedLocalCodes = new Set<string>();
@@ -983,22 +1005,22 @@ export function createScreencastController(options: {
     if (gesture === null) return false;
     const aimed = pressStillAimed(gesture.surface);
     beforeClick();
-    const onPressFrame = (
-      frame: ScreencastPointerInput,
-    ): ScreencastPointerInput => ({
-      ...frame,
-      castSequence: gesture.down.castSequence,
-      viewportEpoch: gesture.down.viewportEpoch,
-    });
     const down = sendPointerDown(gesture.down, press);
-    for (const move of gesture.moves) sendInput(onPressFrame(move));
+    for (const move of gesture.moves) sendInput(onFrameOf(down, move));
     if (gesture.up === null) {
       bufferedMousePointerId = null;
       if (pointerId !== null) {
-        acceptedPointerDowns.set(down.button, { pointerId, frame: down });
+        acceptedPointerDowns.set(down.button, {
+          pointerId,
+          frame: down,
+          pinned: !aimed,
+        });
       }
     } else {
-      sendInput({ ...onPressFrame(gesture.up), clickCount: down.clickCount });
+      sendInput({
+        ...onFrameOf(down, gesture.up),
+        clickCount: down.clickCount,
+      });
     }
     return aimed;
   };
@@ -1355,6 +1377,7 @@ export function createScreencastController(options: {
       acceptedPointerDowns.set(frame.button, {
         pointerId: event.pointerId,
         frame: down,
+        pinned: false,
       });
     } else if (event.button !== 0 || armBuffer.hasPending()) {
       suppressMousePress(event);
@@ -1396,6 +1419,12 @@ export function createScreencastController(options: {
       deltaY: 0,
     });
     if (frame === null) return;
+    for (const accepted of acceptedPointerDowns.values()) {
+      if (accepted.pinned && accepted.pointerId === event.pointerId) {
+        moveInput.schedule(onFrameOf(accepted.frame, frame));
+        return;
+      }
+    }
     moveInput.schedule(frame);
   };
 
@@ -1457,7 +1486,10 @@ export function createScreencastController(options: {
               buttons: event.buttons,
               modifiers: inputModifiers(event),
             }
-          : { ...frame, clickCount: down.clickCount },
+          : {
+              ...(accepted.pinned ? onFrameOf(down, frame) : frame),
+              clickCount: down.clickCount,
+            },
       );
     }
     if (capturedPointer?.pointerId === event.pointerId) {

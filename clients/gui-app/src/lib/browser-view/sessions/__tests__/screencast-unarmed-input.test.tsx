@@ -287,4 +287,40 @@ describe("input from a tile without control", () => {
       castSequence: 8,
     });
   });
+
+  it("keeps a press the page moved under before the grant, still held, and its drag on the frame it was aimed at, and drops the text after it", () => {
+    // The host refuses the press, and every later frame of its drag with it:
+    // a page is never handed a drag's moves and release without its press.
+    const mounted = unarmedTile();
+
+    firePointerDown(mounted.overlay, POINT);
+    const run = mounted.controller.noteFrameArrived(8, {
+      ...FRAME_METADATA,
+      scrollOffsetY: 40,
+    });
+    mounted.controller.notePresentedFrame({ sequence: 8, run });
+    mounted.controller.noteArmed(1);
+    dragMove(mounted.overlay, 260);
+    firePointerUp(mounted.overlay, { ...POINT, clientX: 260 });
+    fireEvent(
+      mounted.imeInput,
+      new InputEvent("input", {
+        bubbles: true,
+        inputType: "insertText",
+        data: "typed after the lost press",
+      }),
+    );
+
+    expect(
+      pointerFrames(mounted.sent).map((frame) => [
+        frame.type,
+        frame.castSequence,
+      ]),
+    ).toEqual([
+      ["down", 7],
+      ["move", 7],
+      ["up", 7],
+    ]);
+    expect(inputKinds(mounted.sent)).not.toContain("insertText");
+  });
 });
