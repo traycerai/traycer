@@ -1992,6 +1992,54 @@ interface PoolCarrySuccessorRig {
   readonly firstLane: CapturedPoolBodyLane;
 }
 
+interface ServedBody {
+  readonly lane: CapturedPoolBodyLane;
+  readonly epoch: string;
+  readonly guid: string;
+  readonly doc: Y.Doc;
+  readonly worker: InProcessEpicRuntimeWorker;
+}
+
+/**
+ * A document two windows show: its first paragraph carries a comment anchor,
+ * and the other window's words reach this window as the host's updates on
+ * the lane that serves it.
+ */
+function twoWindowDocument(artifactId: string, name: string) {
+  const bodyOf = (doc: Y.Doc) =>
+    doc.getXmlFragment(artifactBodyFragmentName(artifactId));
+  const servedBody = (clientId: number, words: readonly string[]) => {
+    const doc = paragraphBodyDoc(
+      artifactId,
+      ["published words", ...words],
+      clientId,
+    );
+    firstArtifactParagraphText(bodyOf(doc)).format(0, 9, {
+      threadAnchor: { threadId: `${name}-thread` },
+    });
+    onTestFinished(() => doc.destroy());
+    return doc;
+  };
+  const otherWindowTypes = async (served: ServedBody, word: string) => {
+    const before = Y.encodeStateVector(served.doc);
+    appendArtifactParagraph(bodyOf(served.doc), word);
+    await act(async () => {
+      deliverArtifactDocUpdate(
+        served.lane,
+        served.epoch,
+        served.guid,
+        Y.encodeStateAsUpdate(served.doc, before),
+      );
+      await served.worker.flush();
+    });
+  };
+  return {
+    firstParagraph: `<threadAnchor threadId="${name}-thread">published</threadAnchor> words`,
+    servedBody,
+    otherWindowTypes,
+  };
+}
+
 /**
  * The successor's seed lacks a word the computer acknowledged. The computer
  * keeps that word, so the window writes nothing to the seed and waits for a
@@ -9416,43 +9464,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       sourceClientId: 971,
       threadId: `${name}-thread`,
     });
-    const bodyOf = (doc: Y.Doc) =>
-      doc.getXmlFragment(artifactBodyFragmentName(rig.artifactId));
-    const firstParagraph = `<threadAnchor threadId="${name}-thread">published</threadAnchor> words`;
-    const servedBody = (clientId: number, words: readonly string[]) => {
-      const doc = paragraphBodyDoc(
-        rig.artifactId,
-        ["published words", ...words],
-        clientId,
-      );
-      firstArtifactParagraphText(bodyOf(doc)).format(0, 9, {
-        threadAnchor: { threadId: `${name}-thread` },
-      });
-      onTestFinished(() => doc.destroy());
-      return doc;
-    };
-    const otherWindowTypes = async (
-      served: {
-        readonly lane: CapturedPoolBodyLane;
-        readonly epoch: string;
-        readonly guid: string;
-        readonly doc: Y.Doc;
-        readonly worker: InProcessEpicRuntimeWorker;
-      },
-      word: string,
-    ) => {
-      const before = Y.encodeStateVector(served.doc);
-      appendArtifactParagraph(bodyOf(served.doc), word);
-      await act(async () => {
-        deliverArtifactDocUpdate(
-          served.lane,
-          served.epoch,
-          served.guid,
-          Y.encodeStateAsUpdate(served.doc, before),
-        );
-        await served.worker.flush();
-      });
-    };
+    const { firstParagraph, servedBody, otherWindowTypes } = twoWindowDocument(
+      rig.artifactId,
+      name,
+    );
 
     // The stop: the pool serves the computer's copy, and the window moves to
     // it. The tile then shows the pool's body.
@@ -9648,6 +9663,309 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     assertTestFixture(held, "expected the held body");
     expect(artifactParagraphTexts(held)).toEqual([firstParagraph, "ts01"]);
     expect(pool.firstLane.updates).toHaveLength(0);
+  });
+
+  // Two windows show one document on a pool, and both pools are replaced.
+  // One window types; this one only shows the document, so it holds no work.
+  // The first pool's transport is detached before the new pool installs, so
+  // nothing holds the first pool's body; the tile moves to the new pool. Each
+  // pool process opens its own editor session, a new document
+  // (markdown-editor-sessions.ts). A pool serves only a published head, with
+  // that revision's receipt (task-room-worker.ts), so the receipt names the
+  // session that published the head.
+  async function showDocumentThroughPoolRestart(
+    name: string,
+    head:
+      | "first-pool-fold"
+      | "same-head"
+      | "second-pool-fold"
+      | "first-pool-unpublished",
+    rootEditAtRestart: boolean,
+  ) {
+    const rig = await openCleanMountedComputerBodyRig({
+      epicId: `epic-${name}`,
+      tabId: `tab-${name}`,
+      artifactId: `spec-${name}`,
+      sourceEpoch: `${name}-computer-epoch`,
+      sourceGuid: `${name}-computer-guid`,
+      sourceClientId: 961,
+      threadId: `${name}-thread`,
+    });
+    const { firstParagraph, servedBody, otherWindowTypes } = twoWindowDocument(
+      rig.artifactId,
+      name,
+    );
+
+    // The window moves to the first pool, which serves the computer's head.
+    const firstEpoch = `${name}-pool-1-epoch`;
+    const first = await openPoolCarrySuccessor(rig, firstEpoch);
+    const firstServed = {
+      lane: first.firstLane,
+      epoch: firstEpoch,
+      guid: `${name}-pool-1-guid`,
+      doc: servedBody(962, []),
+      worker: first.worker,
+    };
+    await act(async () => {
+      deliverArtifactDoc(
+        firstServed.lane,
+        firstServed.epoch,
+        firstServed.guid,
+        firstServed.doc,
+      );
+      await first.worker.flush();
+    });
+    await waitFor(() =>
+      expect(
+        rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+      ).toBeNull(),
+    );
+    const releaseFirstTile = first.handle.store
+      .getState()
+      .acquireArtifactBodyLease(rig.artifactId);
+    const unmountFirstTile = first.handle.observeMountedBody?.(rig.artifactId);
+    assertTestFixture(unmountFirstTile, "expected the tile on the first pool");
+    let firstTileMounted = true;
+    const moveFirstTile = () => {
+      if (!firstTileMounted) return;
+      firstTileMounted = false;
+      unmountFirstTile();
+      releaseFirstTile();
+    };
+    onTestFinished(moveFirstTile);
+    // The other window types on the first pool when that pool publishes its
+    // own fold before it is replaced, or shows this window the word and never
+    // publishes it.
+    if (head === "first-pool-fold" || head === "first-pool-unpublished")
+      await otherWindowTypes(firstServed, "tp01");
+    const firstFold = snapshotCoverage(firstServed.guid, firstServed.doc);
+    const shownBefore = first.handle.store
+      .getState()
+      .getArtifactFragment(rig.artifactId);
+    assertTestFixture(shownBefore, "expected the first pool's body");
+    const shownWords =
+      head === "first-pool-fold" || head === "first-pool-unpublished"
+        ? [firstParagraph, "tp01"]
+        : [firstParagraph];
+    expect(artifactParagraphTexts(shownBefore)).toEqual(shownWords);
+    expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
+    const firstSession = first.session;
+    assertPoolTaskLanes(firstSession, "expected the first pool's lanes");
+
+    // The guard's shape: the first pool's store holds a local root edit it
+    // has not covered when it is replaced.
+    if (rootEditAtRestart) {
+      act(() => {
+        firstSession.status.onConnectionStatus("connecting", null, null, null);
+        firstSession.state.onConnectionStatus("connecting", null, null, null);
+      });
+      await seedLocalRootEdit(first.handle, `${name}-key`, "local");
+      await act(async () => {
+        await first.worker.flush();
+      });
+      expect(first.handle.store.getState().isDirty).toBe(true);
+    }
+
+    // Both pools are replaced: the first announces a new authority, and the
+    // second pool's process serves the task.
+    const secondEpoch = `${name}-pool-2-epoch`;
+    act(() => {
+      firstSession.status.onSnapshot(statusLaneSnapshot(secondEpoch), true);
+    });
+    await waitFor(() => expect(rig.spy.sessions).toHaveLength(3));
+    const secondSession = rig.spy.sessions.at(2);
+    assertPoolTaskLanes(secondSession, "expected the replacement pool");
+    act(() => {
+      secondSession.status.onConnectionStatus("open", null, null, null);
+      secondSession.state.onConnectionStatus("open", null, null, null);
+      secondSession.status.onSnapshot(statusLaneSnapshot(secondEpoch), true);
+      secondSession.state.onSnapshot(
+        poolStateSnapshotWithArtifact({
+          authorityEpoch: secondEpoch,
+          title: "Body carry race successor",
+          artifactId: rig.artifactId,
+          artifactKind: undefined,
+          includeParent: undefined,
+        }),
+      );
+    });
+    await waitFor(() => {
+      const current = rig.registry.peek(rig.epicId);
+      expect(current).not.toBeNull();
+      expect(current).not.toBe(first.handle);
+    });
+    const secondHandle = rig.registry.peek(rig.epicId);
+    assertTestFixture(secondHandle, "expected the replacement pool handle");
+    expect(secondHandle.hostId).toBe(POOL_HOST_ID);
+    // The tile moves to the new handle, as the surface rebinds to it.
+    moveFirstTile();
+    const releaseSecondTile = secondHandle.store
+      .getState()
+      .acquireArtifactBodyLease(rig.artifactId);
+    const unmountSecondTile = secondHandle.observeMountedBody?.(rig.artifactId);
+    assertTestFixture(unmountSecondTile, "expected the tile on the new pool");
+    onTestFinished(() => {
+      unmountSecondTile();
+      releaseSecondTile();
+    });
+    const liveSecondLane = () =>
+      secondSession.bodyLanes.find(
+        (lane) =>
+          lane.artifactId === rig.artifactId &&
+          lane.authorityEpoch === secondEpoch &&
+          !lane.closed,
+      );
+    await waitFor(() => expect(liveSecondLane()).toBeDefined());
+    const secondLane = liveSecondLane();
+    assertTestFixture(secondLane, "expected the replacement pool's lane");
+    const secondWorker = rig.spy.workers.at(2);
+    assertTestFixture(secondWorker, "expected the replacement pool worker");
+
+    // The second pool's seed is the published head and its receipt:
+    // - first-pool-fold: the first pool's fold of the shown document;
+    // - same-head and first-pool-unpublished: the computer's head, unchanged,
+    //   whose receipt names the computer's document;
+    // - second-pool-fold: the other window typed on the second pool first,
+    //   and the second pool published its own fold.
+    const secondGuid = `${name}-pool-2-guid`;
+    const seedWords: Record<typeof head, readonly string[]> = {
+      "first-pool-fold": ["tp01"],
+      "same-head": [],
+      "second-pool-fold": ["tq01"],
+      "first-pool-unpublished": [],
+    };
+    const secondServed = {
+      lane: secondLane,
+      epoch: secondEpoch,
+      guid: secondGuid,
+      doc: servedBody(963, seedWords[head]),
+      worker: secondWorker,
+    };
+    const computerReceipt = () =>
+      snapshotCoverage(`${name}-computer-guid`, servedBody(961, []));
+    const receipts: Record<typeof head, () => ArtifactSeedCoverage> = {
+      "first-pool-fold": () => firstFold,
+      "same-head": computerReceipt,
+      "second-pool-fold": () => snapshotCoverage(secondGuid, secondServed.doc),
+      "first-pool-unpublished": computerReceipt,
+    };
+    const receipt = receipts[head]();
+    await act(async () => {
+      deliverArtifactDocWithCoverage(secondServed.lane, secondServed.epoch, {
+        docGuid: secondServed.guid,
+        doc: secondServed.doc,
+        seedCoverage: receipt,
+      });
+      await secondWorker.flush();
+    });
+    if (head !== "second-pool-fold")
+      await otherWindowTypes(secondServed, "tq01");
+    await otherWindowTypes(secondServed, "tq02");
+    return {
+      rig,
+      first,
+      secondHandle,
+      secondLane,
+      secondWorker,
+      firstParagraph,
+      shownWords,
+    };
+  }
+
+  // host-3's w3: a window that was synced and only showed the document stayed
+  // "syncing" after both pools restarted. The old pool's handle stayed kept as
+  // a carry source with nothing to carry, and nothing released it.
+  it.each([
+    { head: "first-pool-fold" as const, seed: "the first pool's fold" },
+    { head: "same-head" as const, seed: "the computer's unchanged head" },
+    {
+      head: "second-pool-fold" as const,
+      seed: "its own fold of the other window's word",
+    },
+  ])(
+    "a window that only shows the document ends synced with every word, keeping nothing, when both pools are replaced and the new pool serves $seed",
+    async ({ head }) => {
+      const { rig, first, secondHandle, secondLane, shownWords } =
+        await showDocumentThroughPoolRestart(
+          `show-only-pool-restart-${head}`,
+          head,
+          false,
+        );
+      await waitFor(() => {
+        expect(
+          rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+        ).toBeNull();
+        expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
+        expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(0);
+      });
+      const shown = secondHandle.store
+        .getState()
+        .getArtifactFragment(rig.artifactId);
+      assertTestFixture(shown, "expected the replacement pool's body");
+      expect(artifactParagraphTexts(shown)).toEqual([
+        ...shownWords,
+        "tq01",
+        "tq02",
+      ]);
+      expect(secondLane.updates).toHaveLength(0);
+      expect(first.firstLane.updates).toHaveLength(0);
+    },
+  );
+
+  // A local root edit the first pool never covered is real unsynced work, so
+  // its handle stays kept while the window shows every word.
+  it("keeps the first pool's handle when both pools are replaced over an uncovered root edit", async () => {
+    const { rig, first, secondHandle, shownWords } =
+      await showDocumentThroughPoolRestart(
+        "show-only-pool-restart-root-edit",
+        "same-head",
+        true,
+      );
+    const shownOnSecond = () =>
+      secondHandle.store.getState().getArtifactFragment(rig.artifactId);
+    await waitFor(() => {
+      const shown = shownOnSecond();
+      assertTestFixture(shown, "expected the replacement pool's body");
+      expect(artifactParagraphTexts(shown)).toEqual([
+        ...shownWords,
+        "tq01",
+        "tq02",
+      ]);
+    });
+    expect(rig.registry.bodyCarrySources(rig.epicId)).toEqual([first.handle]);
+    expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
+  });
+
+  // The first pool showed this window the other window's word and never
+  // published it, and both pools are replaced. The new pool serves a head
+  // without the word. This window owes nothing, so it shows the document the
+  // new pool serves, with the other window's later words, and does not hold
+  // the first pool's body.
+  it("a window that only shows the document shows the new pool's body, with nothing kept, when the new pool's head lacks a word the first pool showed", async () => {
+    const { rig, first, secondHandle, secondLane, firstParagraph } =
+      await showDocumentThroughPoolRestart(
+        "show-only-pool-restart-unpublished",
+        "first-pool-unpublished",
+        false,
+      );
+    await waitFor(() => {
+      expect(
+        rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+      ).toBeNull();
+      expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
+      expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(0);
+    });
+    const shown = secondHandle.store
+      .getState()
+      .getArtifactFragment(rig.artifactId);
+    assertTestFixture(shown, "expected the replacement pool's body");
+    expect(artifactParagraphTexts(shown)).toEqual([
+      firstParagraph,
+      "tq01",
+      "tq02",
+    ]);
+    expect(secondLane.updates).toHaveLength(0);
+    expect(first.firstLane.updates).toHaveLength(0);
   });
 
   // The same acknowledged word, but the successor's seed already holds it,
