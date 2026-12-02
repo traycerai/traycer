@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   DESKTOP_STATE_FAULT_LOG_EVERY,
   loggableError,
@@ -27,6 +28,18 @@ export interface StrictJsonFileStore<T> extends JsonFileStore<T> {
   saveStrict(value: T): Promise<void>;
 }
 
+export function savedJsonEquals(saved: string | null, next: string): boolean {
+  if (saved === next) return true;
+  if (saved === null) return false;
+  try {
+    const oldValue: unknown = JSON.parse(saved);
+    const newValue: unknown = JSON.parse(next);
+    return isDeepStrictEqual(oldValue, newValue);
+  } catch {
+    return false;
+  }
+}
+
 export function createJsonFileStore<T>(
   filePath: string,
   fallback: T,
@@ -40,15 +53,15 @@ export function createJsonFileStore<T>(
 
   async function persist(value: T): Promise<void> {
     const text = JSON.stringify(value, null, 2);
-    if (text === durableText) return;
+    if (savedJsonEquals(durableText, text)) return;
     if (durableText === null && renamedText === null) {
       const existing = await readFile(filePath, "utf8").catch(() => null);
-      if (text === existing) {
-        durableText = text;
+      if (savedJsonEquals(existing, text)) {
+        durableText = existing;
         return;
       }
     }
-    if (text !== renamedText) {
+    if (!savedJsonEquals(renamedText, text)) {
       if (!dirEnsured) {
         await mkdir(dirname(filePath), { recursive: true });
         dirEnsured = true;
@@ -66,7 +79,7 @@ export function createJsonFileStore<T>(
     }
     // Retrying the same rename owes only the directory sync.
     await syncDirectory(dirname(filePath));
-    durableText = text;
+    durableText = renamedText;
     renamedText = null;
   }
 

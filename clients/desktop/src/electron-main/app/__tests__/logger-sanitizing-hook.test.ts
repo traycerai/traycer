@@ -81,6 +81,31 @@ describe("electron-log sanitizing hook", () => {
     );
   });
 
+  it("removes unfamiliar roots, file URLs and paths with lowercase spaces before transport", () => {
+    const uncPath = "\\\\server\\share name\\private\\settings.json";
+    const data = throughHooks([
+      "failed to open /projects/private-folder/desktop state.json",
+      {
+        url: "file:///projects/private-folder/settings.json",
+        stack: "at /Volumes/foo bar/private/settings.json:20:4",
+        escaped: `open ${JSON.stringify(uncPath).slice(1, -1)}`,
+      },
+    ]);
+    expect(data).toEqual([
+      "failed to open <path-1>",
+      { url: "<path-1>", stack: "at <path-1>", escaped: "open <path-1>" },
+    ]);
+  });
+
+  it("only logs code and class for a Node filesystem error", () => {
+    const path = "/projects/private-folder/settings.json";
+    const error = Object.assign(new Error(`EACCES: open '${path}'`), {
+      path,
+      code: "EACCES",
+    });
+    expect(throughHooks([error])).toEqual([{ name: "Error", code: "EACCES" }]);
+  });
+
   it("scrubs paths from text, object keys, values, and errors before transport", () => {
     const path = "/home/alice/.config/Traycer Staging/traycer-desktop.log";
     const data = throughHooks([

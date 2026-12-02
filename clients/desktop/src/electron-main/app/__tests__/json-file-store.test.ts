@@ -56,18 +56,23 @@ afterEach(() => {
 });
 
 describe("JsonFileStore", () => {
-  it("does not rewrite a file whose serialized preference is identical", async () => {
+  it("does not rewrite equivalent JSON written with different formatting and key order", async () => {
     const path = join(directoryPath, "prefs.json");
-    const value = { enabled: true };
-    const saved = JSON.stringify(value, null, 2);
+    const value = { enabled: true, retry: 1 };
+    const saved = '{"retry":1,"enabled":true}\n';
     writeFileSync(path, saved);
     durableControl.failDurableWrite = true;
-    const store = createJsonFileStore(path, { enabled: false }, (raw) => ({
-      enabled:
-        raw !== null &&
-        typeof raw === "object" &&
-        Reflect.get(raw, "enabled") === true,
-    }));
+    const store = createJsonFileStore(
+      path,
+      { enabled: false, retry: 1 },
+      (raw) => ({
+        retry: 1,
+        enabled:
+          raw !== null &&
+          typeof raw === "object" &&
+          Reflect.get(raw, "enabled") === true,
+      }),
+    );
 
     await expect(store.saveStrict(value)).resolves.toBeUndefined();
     expect(readFileSync(path, "utf8")).toBe(saved);

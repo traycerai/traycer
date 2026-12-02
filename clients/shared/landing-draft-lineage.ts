@@ -54,6 +54,7 @@ export function applyLandingDraftLineageEdits(
   lineage: LandingDraftLineage,
   edits: readonly LandingDraftLineageEdit[],
 ): LandingDraftLineage {
+  if (edits.length === 0) return lineage;
   let next = lineage;
   let sequence = Object.values(lineage).reduce(
     (latest, entry) => Math.max(latest, entry.sequence),

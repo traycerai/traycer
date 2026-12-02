@@ -23,7 +23,12 @@ import {
   buildAuthBridge,
   buildAuthTokenStoreBridge,
 } from "../../../electron-preload/auth-bridge";
-import { HOST_LOGIN_ITEM_APPROVAL_REQUIRED } from "@traycer-clients/shared/platform/runner-host";
+import {
+  HOST_LOGIN_ITEM_APPROVAL_REQUIRED,
+  HOST_MAINTENANCE_TARGET_CHANGED,
+  runnerHostRecoveryGuidance,
+} from "@traycer-clients/shared/platform/runner-host";
+import { buildHostManagementBridge } from "../../../electron-preload/host-management-bridge";
 import { FakeAuthTokenStore } from "./fake-auth-token-store";
 import { buildPerWindowStateBridge } from "../../../electron-preload/per-window-state-bridge";
 import type {
@@ -7657,6 +7662,115 @@ describe("RunnerIpcBridge", () => {
     ).toEqual([]);
     bridge.dispose();
   });
+  it("scrubs diagnostics in resolved host convergence and status invokes", async () => {
+    const { RunnerIpcBridge } = await import("../register-runner-ipc");
+    const hostController = new FakeHostController();
+    const base = await hostController.getStatus();
+    const failure = {
+      code: "EACCES",
+      message: "cannot read /projects/private folder/settings.json",
+    };
+    hostController.getStatus = async () => ({
+      ...base,
+      lastEnsureFailure: failure,
+      download: {
+        version: "1.0.0",
+        progress: null,
+        lastError: failure.message,
+      },
+    });
+    hostController.convergeReady = async () => ({
+      kind: "failed",
+      message: failure.message,
+      errorCode: failure.code,
+    });
+    const bridge = new RunnerIpcBridge({
+      host: new FakeHost(),
+      hostController,
+      authnBaseUrl: "http://localhost:5005",
+      authRedirectUri: null,
+      tray: null,
+      zoomController: undefined,
+      authTokenStore: undefined,
+      window: buildWindow(),
+    });
+    bridge.install();
+    const status = ipcMainState.handlers.get(
+      RunnerHostInvoke.traycerHostControllerStatusGet,
+    );
+    const converge = ipcMainState.handlers.get(
+      RunnerHostInvoke.traycerHostConvergeReady,
+    );
+    if (status === undefined || converge === undefined)
+      throw new Error("host handlers missing");
+    const safe = { code: "EACCES", message: "cannot read <path-1>" };
+    const projected = {
+      lastEnsureFailure: safe,
+      download: { lastError: safe.message },
+    };
+    try {
+      await expect(status(bareEvent())).resolves.toMatchObject(projected);
+      await expect(converge(bareEvent(), {})).resolves.toEqual({
+        kind: "failed",
+        errorCode: safe.code,
+        message: safe.message,
+      });
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it("keeps a replaced host's Doctor recovery instruction through main and preload", async () => {
+    const { RunnerIpcBridge } = await import("../register-runner-ipc");
+    const dir = await mkdtemp(join(tmpdir(), "doctor-identity-"));
+    const host = new FakeHost();
+    host.identityEnrollmentFile = join(dir, "enrollment.json");
+    host.pidMetadataFile = join(dir, "pid.json");
+    await writeFile(
+      host.identityEnrollmentFile,
+      JSON.stringify({ hostId: "replacement" }),
+    );
+    const bridge = new RunnerIpcBridge({
+      host,
+      hostController: new FakeHostController(),
+      authnBaseUrl: "http://localhost:5005",
+      authRedirectUri: null,
+      tray: null,
+      zoomController: undefined,
+      authTokenStore: undefined,
+      window: buildWindow(),
+    });
+    bridge.install();
+    const channel = RunnerHostInvoke.traycerMaintenanceDoctor;
+    const handler = ipcMainState.handlers.get(channel);
+    if (handler === undefined) throw new Error("Doctor handler missing");
+    const request = { expectedHostId: "original" };
+    const transport = vi
+      .spyOn(ipcRenderer, "invoke")
+      .mockImplementation((_channel, payload) =>
+        Promise.resolve(handler(bareEvent(), payload)),
+      );
+    try {
+      await expect(handler(bareEvent(), request)).resolves.toEqual({
+        runnerHostFault: {
+          code: HOST_MAINTENANCE_TARGET_CHANGED.code,
+          name: "Error",
+        },
+      });
+      const guidance = buildHostManagementBridge()
+        .maintenanceDoctor(request)
+        .catch(runnerHostRecoveryGuidance);
+      await expect(guidance).resolves.toBe(
+        "This computer's host changed while that was open. Reopen Settings and try again.",
+      );
+      expect(transport).toHaveBeenCalledWith(channel, request);
+    } finally {
+      transport.mockRestore();
+      bridge.dispose();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("resolves credentials read faults on the wire and bounds warnings until the store is readable", async () => {
     const { RunnerIpcBridge } = await import("../register-runner-ipc");
     const path = "/home/test-user/.traycer/cli/staging/credentials";

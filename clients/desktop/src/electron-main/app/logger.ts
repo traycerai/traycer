@@ -1,3 +1,4 @@
+import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { scrubSupportText } from "@traycer/protocol/utils/text/support-scrub";
 import log from "electron-log";
 import { app } from "electron";
@@ -164,6 +165,7 @@ export function sanitizeLogValue(value: unknown, depth: number): SafeLogValue {
 
 export function describeLogError(error: unknown): SafeLogFields {
   if (error instanceof Error) {
+    if ("path" in error || "dest" in error) return loggableError(error);
     return {
       name: scrubSupportText(error.name),
       message: redactLogText(error.message),

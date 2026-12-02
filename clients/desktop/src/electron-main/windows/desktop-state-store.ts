@@ -1,3 +1,4 @@
+import { savedJsonEquals } from "../app/json-file-store";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import { isRecord } from "../browser-view/guards";
 import {
@@ -501,7 +502,7 @@ export class DesktopStateStore {
         ]),
       );
       const text = JSON.stringify({ ...payload, windows }, null, 2);
-      if (text !== raw) await this.writeWindowFile(path, text);
+      if (!savedJsonEquals(raw, text)) await this.writeWindowFile(path, text);
     }
     await syncDirectory(directory);
   }
@@ -662,17 +663,12 @@ export class DesktopStateStore {
         this.withoutRetiredOrganizations(snapshot),
       ]),
     );
+    const lineage = this.getLandingDraftLineage();
+    const nextLineage = applyLandingDraftLineageEdits(lineage, lineageEdits);
     this.payload = {
       ...this.payload,
       windows: { ...this.payload.windows, ...entries },
-      ...(lineageEdits.length === 0
-        ? {}
-        : {
-            landingDraftLineage: applyLandingDraftLineageEdits(
-              this.getLandingDraftLineage(),
-              lineageEdits,
-            ),
-          }),
+      ...(nextLineage === lineage ? {} : { landingDraftLineage: nextLineage }),
     };
     if (this.unread !== null) {
       for (const [windowId, snapshot] of Object.entries(entries))
@@ -870,9 +866,9 @@ export class DesktopStateStore {
 
   private async writeWindowFile(path: string, text: string): Promise<void> {
     const live = path === this.filePath;
-    if (live && text === this.durableText) return;
+    if (live && savedJsonEquals(this.durableText, text)) return;
     const directory = dirname(path);
-    if (!live || text !== this.renamedText) {
+    if (!live || !savedJsonEquals(this.renamedText, text)) {
       await mkdir(directory, { recursive: true });
       this.tmpCounter += 1;
       const tmp = `${path}.${process.pid}.${this.tmpCounter}.tmp`;
@@ -890,7 +886,7 @@ export class DesktopStateStore {
     }
     await syncDirectory(directory);
     if (live) {
-      this.durableText = text;
+      this.durableText = this.renamedText;
       this.renamedText = null;
     }
   }
@@ -1235,12 +1231,14 @@ function parseDesktopStatePayload(value: unknown): DesktopStatePayload {
   }
 
   const obj = value as Record<string, unknown>;
+  const lineage = landingDraftLineageSchema.safeParse(
+    obj.landingDraftLineage,
+  ).data;
   return {
     version: DESKTOP_STATE_VERSION,
     windows: parseWindowSnapshots(obj.windows),
     ownership: parseOwnershipEntries(obj.ownership),
-    landingDraftLineage:
-      landingDraftLineageSchema.safeParse(obj.landingDraftLineage).data ?? {},
+    ...(lineage === undefined ? {} : { landingDraftLineage: lineage }),
     ...(typeof obj.landingClearGeneration === "number" &&
     Number.isSafeInteger(obj.landingClearGeneration) &&
     obj.landingClearGeneration >= 0

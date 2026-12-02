@@ -719,10 +719,16 @@ function realShapedDoctorPayload(): unknown {
         code: "SERVICE_STOPPED",
         severity: "warning",
         title: "Host service is stopped",
-        message: "The launch agent is not loaded.",
+        message:
+          "Unable to open file:///projects/private folder/service.plist.",
         fixAction: "host-service-register",
-        terminalCommand: "traycer host service install",
-        details: null,
+        terminalCommand:
+          "traycer host service install --root /projects/chosen-root",
+        details: {
+          nested: {
+            "/projects/private": "at /Volumes/team share/private/host.log",
+          },
+        },
       },
     ],
   };
@@ -732,7 +738,7 @@ describe("maintenanceDoctor IPC", () => {
   beforeEach(beginSandbox);
   afterEach(endSandbox);
 
-  it("parses a real-shaped doctor report on the ok arm", async () => {
+  it("scrubs diagnostic paths on the strict Doctor route while preserving the command", async () => {
     installFakeCli(resolveWith(realShapedDoctorPayload()));
     const mgmt = await import("../host-management-ipc");
     mgmt.setActiveEnvironment("production");
@@ -753,10 +759,11 @@ describe("maintenanceDoctor IPC", () => {
           code: "SERVICE_STOPPED",
           severity: "warning",
           title: "Host service is stopped",
-          message: "The launch agent is not loaded.",
+          message: "Unable to open <path-1>",
           fixAction: "host-service-register",
-          terminalCommand: "traycer host service install",
-          details: null,
+          terminalCommand:
+            "traycer host service install --root /projects/chosen-root",
+          details: { nested: { "<path-1>": "at <path-2>" } },
         },
       ],
     });

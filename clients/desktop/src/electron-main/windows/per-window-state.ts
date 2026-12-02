@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { parseLandingDraft } from "../../ipc-contracts/window-state-parsers";
 import type { LandingDraftRetiredState } from "../desktop-state/landing-draft-retirements";
 import {
@@ -385,11 +386,8 @@ export class PerWindowState {
     windowId: string,
     patch: PerWindowStatePatch,
   ): Promise<PerWindowStateUpdateAcknowledgement> {
-    const current = this.reconcileLandingSnapshot(
-      windowId,
-      this.storedSnapshot(windowId),
-      "store",
-    );
+    const stored = this.storedSnapshot(windowId);
+    const current = this.reconcileLandingSnapshot(windowId, stored, "store");
     // A whole list names no clear, so once one is applied a list with drafts
     // in it may be from before it and changes nothing; an empty one still
     // empties the window.
@@ -426,11 +424,12 @@ export class PerWindowState {
     const lineageEdits = (patch.landingLineageEdits ?? []).filter((edit) =>
       this.acceptsLandingLineage(windowId, edit),
     );
-    if (this.store === null && lineageEdits.length > 0) {
-      this.landingDraftLineage = applyLandingDraftLineageEdits(
-        this.landingDraftLineage,
-        lineageEdits,
-      );
+    const lineage =
+      this.store?.getLandingDraftLineage() ?? this.landingDraftLineage;
+    const nextLineage = applyLandingDraftLineageEdits(lineage, lineageEdits);
+    const lineageChanged = nextLineage !== lineage;
+    if (this.store === null && lineageChanged) {
+      this.landingDraftLineage = nextLineage;
       this.events.emit("landing-lineage");
     }
     let tabStripLayout = current.tabStripLayout;
@@ -446,7 +445,7 @@ export class PerWindowState {
             );
     }
     const proposed: PerWindowSnapshot = {
-      revision: (current.revision ?? 0) + 1,
+      ...(current.revision === undefined ? {} : { revision: current.revision }),
       epicTabs:
         "epicTabs" in patch
           ? uniquePerWindowTabs(patch.epicTabs ?? [])
@@ -475,7 +474,21 @@ export class PerWindowState {
     };
     const admitted =
       this.store?.withoutRetiredOrganizations(proposed) ?? proposed;
-    const next = this.reconcileLandingSnapshot(windowId, admitted, "store");
+    const candidate = this.reconcileLandingSnapshot(
+      windowId,
+      admitted,
+      "store",
+    );
+    const changed = lineageChanged || !isDeepStrictEqual(candidate, stored);
+    const next = changed
+      ? {
+          ...candidate,
+          revision: Math.max(
+            (stored.revision ?? 0) + 1,
+            candidate.revision ?? 0,
+          ),
+        }
+      : stored;
     this.snapshots.set(windowId, next);
     const acknowledgement: PerWindowStateUpdateAcknowledgement = {
       capabilities: this.capabilities(),
@@ -496,6 +509,7 @@ export class PerWindowState {
       publish();
       return Promise.resolve(acknowledgement);
     }
+    // Equal updates still inherit the record's pending durability.
     const durableWrite = this.store.setWindowSnapshots(
       { [windowId]: next },
       lineageEdits,

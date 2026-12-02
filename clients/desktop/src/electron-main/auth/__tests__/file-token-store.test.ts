@@ -262,6 +262,72 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     return store;
   }
 
+  it("logs only the watcher read fault transitions and every tenth retry", async () => {
+    const { log } = await import("../../app/logger");
+    const path = credentialsPath();
+    const notice = Promise.withResolvers<() => void>();
+    const store = new FileTokenStore({
+      environment: ENVIRONMENT,
+      authnBaseUrl: AUTHN_BASE_URL,
+      watchImpl: (directory, listener) => {
+        notice.resolve(() => listener("change", basename(path)));
+        return watch(directory, () => undefined);
+      },
+    });
+    stores.push(store);
+    await store.get();
+    const stop = store.subscribe(() => undefined);
+    const deliver = await notice.promise;
+    vi.mocked(log.warn).mockClear();
+    vi.mocked(log.info).mockClear();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let reads = 0;
+    diskWriteFault.beforeRead = (target) => {
+      if (target !== path) return;
+      reads += 1;
+      throw Object.assign(new Error(`EACCES: open '${path}'`), {
+        code: "EACCES",
+      });
+    };
+    try {
+      deliver();
+      await vi.waitFor(() => expect(reads).toBe(1));
+      let delay = 1_000;
+      for (let retry = 1; retry <= 20; retry += 1) {
+        await vi.advanceTimersByTimeAsync(delay + 50);
+        await vi.waitFor(() => expect(reads).toBe(retry + 1));
+        delay = Math.min(delay * 2, 30_000);
+      }
+      const error = { code: "EACCES", name: "Error" };
+      expect(vi.mocked(log.warn).mock.calls).toEqual([
+        [
+          "[file-token-store] credentials read after watch event failed",
+          { error },
+        ],
+        [
+          "[file-token-store] credentials read after watch event still failing",
+          { error, retries: 10 },
+        ],
+        [
+          "[file-token-store] credentials read after watch event still failing",
+          { error, retries: 20 },
+        ],
+      ]);
+
+      diskWriteFault.beforeRead = null;
+      await vi.advanceTimersByTimeAsync(delay + 50);
+      await vi.waitFor(() =>
+        expect(log.info).toHaveBeenCalledWith(
+          "[file-token-store] credentials readable after watch event",
+        ),
+      );
+    } finally {
+      stop();
+      diskWriteFault.beforeRead = null;
+      vi.useRealTimers();
+    }
+  });
+
   async function sharedRetirementRecords(
     state: DesktopStateService,
     session: DesktopAuthSession,
