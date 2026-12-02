@@ -55,6 +55,10 @@ import { startSystemGestureInsets } from "../system-gesture-insets";
 import { DeviceDictation, MobileDeviceDictation } from "../device-dictation";
 import { createHostPageViewBridge, HostPageView } from "../host-page-view";
 import { AppBadge } from "../app-badge";
+import {
+  installNativeCompositionEnd,
+  TextComposition,
+} from "../text-composition";
 import { MobileVoiceAudio, VoiceAudio } from "../voice-audio";
 import {
   WindowBackground,
@@ -251,6 +255,7 @@ function bootstrap(): void {
       drivesInset: nativePlatform === "ios",
     });
   }
+  installNativeCompositionEnd(nativePlatform, TextComposition);
   if (nativePlatform === "android") {
     startSystemGestureInsets();
     startWindowBackgroundSync({
