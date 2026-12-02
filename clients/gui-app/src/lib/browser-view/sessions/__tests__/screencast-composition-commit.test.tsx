@@ -559,7 +559,7 @@ describe("a press ends the keyboard's composition", () => {
   });
 
   // Safari cancels the composition when the move changes the selection, and
-  // fires its end on the input taking focus; the text stays in the old one.
+  // fires its end, carrying the text left behind, on the input taking focus.
   it("closes a composition whose end the move fires on the other input", () => {
     const mounted = mountController(undefined);
     const { controller, overlay, imeInput, imeSpareInput, sent } = mounted;
@@ -568,7 +568,7 @@ describe("a press ends the keyboard's composition", () => {
     imeInput.focus();
     imeSpareInput.addEventListener(
       "focus",
-      () => fireEvent.compositionEnd(imeSpareInput, { data: "" }),
+      () => fireEvent.compositionEnd(imeSpareInput, { data: "abc" }),
       { once: true },
     );
 
