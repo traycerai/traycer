@@ -415,6 +415,12 @@ export class BrowserViewAgentFocus {
   ) => BrowserViewFocusWindow | null;
   private readonly send: BrowserViewSend;
   private readonly windows = new Map<string, WindowFocus>();
+  /**
+   * Each tile page's keys of the person's that `sendHeldKeys` is sending on,
+   * from just before each goes until its dispatch is answered: Chromium
+   * hands it to the page's `before-input-event` in between.
+   */
+  private readonly sendingOn = new WeakMap<object, Input[]>();
   private readonly tabs = new Map<BrowserViewEntry, TabFocus>();
   /**
    * Windows whose page said it runs the guard. `replaced`: that page was
@@ -756,6 +762,28 @@ export class BrowserViewAgentFocus {
     if (window.owner !== entry) return;
     this.noteOwnerFrame(window);
     this.landedByPerson(window, entry);
+  }
+
+  /**
+   * Whether `input`, a key marked as a DevTools client's that reached
+   * `contents`'s `before-input-event`, is one of the person's keys this
+   * guard is sending on there; it is then the person's.
+   */
+  takeSentOnKey(contents: object, input: Input): boolean {
+    const sending = this.sendingOn.get(contents);
+    if (sending === undefined) return false;
+    const at = sending.findIndex(
+      (key) =>
+        key.key === input.key &&
+        key.code === input.code &&
+        key.control === input.control &&
+        key.meta === input.meta &&
+        key.shift === input.shift &&
+        key.alt === input.alt,
+    );
+    if (at === -1) return false;
+    sending.splice(at, 1);
+    return true;
   }
 
   /**
@@ -2114,14 +2142,29 @@ export class BrowserViewAgentFocus {
       (at === "app" ? window.app : at.webContents).focusedFrame,
     );
     if (into === null) return;
+    const sentOn = at === "app" ? null : this.sendingOnTo(at.webContents);
     for (const key of sending) {
       if (key.frame !== into) continue;
-      for (const params of heldKeyEvents(key.input)) {
-        void atDebugger
+      // Before it goes: Chromium may hand it to the page while it is sent.
+      const vouched = key.input.type === "keyDown" ? sentOn : null;
+      vouched?.push(key.input);
+      const answered = heldKeyEvents(key.input).map((params) =>
+        atDebugger
           .sendCommand("Input.dispatchKeyEvent", params, undefined)
-          .catch(() => undefined);
-      }
+          .catch(() => undefined),
+      );
+      if (vouched === null) continue;
+      void Promise.all(answered).then(() => {
+        const left = vouched.indexOf(key.input);
+        if (left !== -1) vouched.splice(left, 1);
+      });
     }
+  }
+
+  private sendingOnTo(contents: object): Input[] {
+    const sending = this.sendingOn.get(contents) ?? [];
+    this.sendingOn.set(contents, sending);
+    return sending;
   }
 
   /**

@@ -1,11 +1,11 @@
-import type { BrowserViewGuestHeldKey } from "@traycer-clients/shared/platform/browser-view";
+import type { GuestPageKeyReport } from "../ipc-contracts/guest-page-channels";
 
 /**
- * Reports each key-down the person gives this frame's page while holding
- * Ctrl or Cmd that the page leaves to the browser, as Chrome reads the page's
- * answer before its own shortcuts: a page that calls `preventDefault` keeps
- * the key (a web terminal's reverse search), and any other key is the
- * browser's. Main decides which of them is a menu command.
+ * Reports each key-down this frame's page is given while Ctrl or Cmd is held,
+ * and whether the page took it, as Chrome reads the page's answer before its
+ * own shortcuts: a page that calls `preventDefault` keeps the key (a web
+ * terminal's reverse search), and any other key is the browser's. Main
+ * decides which of them is a menu command, and whose key it was.
  *
  * It runs in the page's own world, before any page script, so its capture
  * listener on `window` is the first to hear a key. Two things can keep a
@@ -23,7 +23,7 @@ import type { BrowserViewGuestHeldKey } from "@traycer-clients/shared/platform/b
  * outside its own body.
  */
 export function installPageKeyCheck(
-  report: (key: BrowserViewGuestHeldKey) => void,
+  report: (report: GuestPageKeyReport) => void,
 ): void {
   const page = window;
   // What it reads, it reads through the browser's own accessors, taken
@@ -70,16 +70,18 @@ export function installPageKeyCheck(
     if (wasChecked(event)) return;
     markChecked(event);
     later(() => {
-      if (read.defaultPrevented(event) === true) return;
       const code = read.code(event);
       report({
-        key,
-        code: typeof code === "string" ? code : "",
-        control,
-        meta,
-        shift: read.shift(event) === true,
-        alt: read.alt(event) === true,
-        isAutoRepeat: read.isAutoRepeat(event) === true,
+        key: {
+          key,
+          code: typeof code === "string" ? code : "",
+          control,
+          meta,
+          shift: read.shift(event) === true,
+          alt: read.alt(event) === true,
+          isAutoRepeat: read.isAutoRepeat(event) === true,
+        },
+        prevented: read.defaultPrevented(event) === true,
       });
     }, 0);
   };

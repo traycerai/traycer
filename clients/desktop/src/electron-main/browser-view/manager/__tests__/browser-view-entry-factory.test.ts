@@ -19,7 +19,7 @@ import { NativeBrowserViewLifecycle } from "../native-browser-view-lifecycle";
 import { BrowserViewPopups } from "../browser-view-popups";
 import { BrowserViewDebugSessions } from "../debug-session-for";
 import { FakeWebContents } from "../../debug/__tests__/browser-debug-session-test-support";
-import { FROM_DEBUGGER, personKey } from "./input-event-fixtures";
+import { debuggerKey, FROM_DEBUGGER, personKey } from "./input-event-fixtures";
 
 function identity(registrationId: string): BrowserViewNativeIdentity {
   const lifecycle = new NativeBrowserViewLifecycle();
@@ -85,6 +85,7 @@ function createHarness(clock: HarnessClock, remoteDebugging: { on: boolean }) {
   });
   const observed: string[] = [];
   const navigations: string[] = [];
+  const keys: Array<readonly [string, "person" | "agent"]> = [];
   const userActivation = new BrowserViewUserActivation(
     () => clock.now,
     () => remoteDebugging.on,
@@ -127,6 +128,9 @@ function createHarness(clock: HarnessClock, remoteDebugging: { on: boolean }) {
     observeDesktopInput: (_entry, trigger) => observed.push(trigger),
     observeGuestScroll: () => observed.push("scroll"),
     isRemoteDebuggingOn: () => remoteDebugging.on,
+    noteGuestKey: (_entry, input, byPerson) => {
+      keys.push([input.key, byPerson ? "person" : "agent"]);
+    },
     observeNavigation: (_entry, event) => navigations.push(event),
     userActivation,
   });
@@ -137,10 +141,30 @@ function createHarness(clock: HarnessClock, remoteDebugging: { on: boolean }) {
     "primary",
     contents,
   );
-  return { agentFocus, contents, entry, observed, navigations, reports };
+  return { agentFocus, contents, entry, observed, navigations, keys, reports };
 }
 
 describe("BrowserViewEntryFactory", () => {
+  it("passes each key on to the page as the person's, or a DevTools client's as an agent's", () => {
+    const { contents, keys } = createHarness({ now: 0 }, { on: false });
+    const pass = { preventDefault: vi.fn() };
+
+    contents.emit("before-input-event", pass, {
+      ...personKey("r", "KeyR"),
+      control: true,
+    });
+    contents.emit("before-input-event", pass, {
+      ...debuggerKey("r", "KeyR"),
+      control: true,
+    });
+
+    expect(keys).toEqual([
+      ["r", "person"],
+      ["r", "agent"],
+    ]);
+    expect(pass.preventDefault).not.toHaveBeenCalled();
+  });
+
   it("calls preventDefault exactly when handleGuestMouse drops the press", () => {
     const { agentFocus, contents, observed } = createHarness(
       { now: 0 },
@@ -265,6 +289,7 @@ describe("BrowserViewEntryFactory", () => {
       observeDesktopInput: () => undefined,
       observeGuestScroll: () => undefined,
       isRemoteDebuggingOn: () => false,
+      noteGuestKey: () => undefined,
       observeNavigation: () => undefined,
       userActivation: new BrowserViewUserActivation(
         () => 0,

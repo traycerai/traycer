@@ -1331,7 +1331,7 @@ export class RunnerIpcBridge {
     });
   }
 
-  /** Keys a browser guest's page leaves to the browser (`reload-keys.ts`). */
+  /** A browser guest page's reports on the keys it is given (`reload-keys.ts`). */
   private runGuestPageKeys(
     tileGuestWindow: BrowserViewIpcRegistration["tileGuestWindow"],
   ): void {

@@ -46,9 +46,15 @@ describe("guest preload", () => {
       expect(electron.executeInMainWorld).toHaveBeenCalledOnce();
       const [{ func, args }] = electron.executeInMainWorld.mock.calls[0];
       expect(func).toBe(installPageKeyCheck);
-      const key = { key: "r", code: "KeyR", control: true };
-      Reflect.apply(args[0], undefined, [key]);
-      expect(electron.send).toHaveBeenCalledWith(GUEST_PAGE_KEY_CHANNEL, key);
+      const report = {
+        key: { key: "r", code: "KeyR", control: true },
+        prevented: false,
+      };
+      Reflect.apply(args[0], undefined, [report]);
+      expect(electron.send).toHaveBeenCalledWith(
+        GUEST_PAGE_KEY_CHANNEL,
+        report,
+      );
       expect(electron.executeJavaScriptInIsolatedWorld.mock.calls.length).toBe(
         isMainFrame ? 1 : 0,
       );

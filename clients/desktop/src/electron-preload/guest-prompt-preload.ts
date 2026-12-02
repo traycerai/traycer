@@ -11,8 +11,8 @@ import { installPageKeyCheck } from "./guest-page-keys";
 contextBridge.executeInMainWorld({
   func: installPageKeyCheck,
   args: [
-    (key: unknown) => {
-      ipcRenderer.send(GUEST_PAGE_KEY_CHANNEL, key);
+    (report: unknown) => {
+      ipcRenderer.send(GUEST_PAGE_KEY_CHANNEL, report);
     },
   ],
 });

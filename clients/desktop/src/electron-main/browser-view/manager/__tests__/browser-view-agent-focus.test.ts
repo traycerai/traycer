@@ -2890,6 +2890,40 @@ describe("BrowserViewAgentFocus", () => {
     expect(h.keyCommands("app")).toEqual([]);
   });
 
+  it("vouches for a held key of the person's while it sends it on, and for no other marked key", async () => {
+    const h = new FocusHarness();
+    await h.dispatch(PRESS);
+    await vi.waitFor(() => {
+      expect(h.detachCalls()).toBe(1);
+    });
+    h.focusTile("owner");
+    expect(h.focus.handleGuestMouse(h.owner, mouseDown("left"))).toBe(false);
+    const arriving = { ...debuggerKey("r", "KeyR"), control: true };
+    const vouched: boolean[] = [];
+    const sendCommand = vi.mocked(h.ownerContents.debugger.sendCommand);
+    const answer = sendCommand.getMockImplementation();
+    if (answer === undefined) throw new Error("expected the harness's answer");
+    // Chromium hands a dispatched key-down to the page's
+    // `before-input-event` before it answers.
+    sendCommand.mockImplementation((method, params, sessionId) => {
+      if (method === "Input.dispatchKeyEvent" && params.type !== "char") {
+        vouched.push(h.focus.takeSentOnKey(h.ownerContents, arriving));
+      }
+      return answer(method, params, sessionId);
+    });
+
+    expect(
+      h.focus.redirectStrayKey(h.entry, {
+        ...personKey("r", "KeyR"),
+        control: true,
+      }),
+    ).toBe(true);
+    await nextTurn();
+
+    expect(vouched).toEqual([true]);
+    expect(h.focus.takeSentOnKey(h.ownerContents, arriving)).toBe(false);
+  });
+
   it("lets a key through on the app page before a take-back starts, and the answer leaves the old tile", async () => {
     const h = new FocusHarness();
     h.window.setFocusedFrame(null);

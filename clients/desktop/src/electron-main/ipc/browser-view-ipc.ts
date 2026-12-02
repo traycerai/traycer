@@ -27,6 +27,7 @@ import {
 } from "./browser-view-ipc-payload";
 import type { IpcManagedWindow } from "./runner-ipc-bridge";
 import { BrowserViewManager } from "../browser-view/browser-view-manager";
+import { noteGuestReloadKey } from "../menu/reload-keys";
 import type {
   BrowserViewGuestAttachResult,
   BrowserViewPopupCreateWindowOptions,
@@ -368,6 +369,9 @@ export function registerBrowserViewIpc(
         bridge.windowRegistry.getRecordById(windowId)?.window,
       ),
     isRemoteDebuggingOn,
+    noteGuestKey: (guest, input, byPerson) => {
+      noteGuestReloadKey(input, byPerson, process.platform, guest);
+    },
     getFocusWindow: electronWindow,
     localHostId: () => bridge.options.host.getSnapshot()?.hostId ?? null,
     createPopupWindowOptions: () => createBrowserPopupWindowOptions(),

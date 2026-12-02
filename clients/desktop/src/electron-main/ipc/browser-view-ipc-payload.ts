@@ -127,6 +127,9 @@ const guestKeySchema: z.ZodType<BrowserViewGuestHeldKey> = z
     isAutoRepeat: z.boolean(),
   })
   .strict();
+const guestKeyReportSchema = z
+  .object({ key: guestKeySchema, prevented: z.boolean() })
+  .strict();
 const guestHeldInputReportSchema: z.ZodType<BrowserViewGuestHeldInputReport> =
   z.discriminatedUnion("kind", [
     z
@@ -357,7 +360,7 @@ export const browserViewIpcPayload = {
   guestDrawHoldApplied: guestDrawHoldAppliedSchema,
   guestFrameRehideResult: guestFrameRehideResultSchema,
   guestHeldInputReport: guestHeldInputReportSchema,
-  guestKey: guestKeySchema,
+  guestKeyReport: guestKeyReportSchema,
   pagePromptAnswer: pagePromptAnswerSchema,
   agentFocusReport: agentFocusReportSchema,
   guestViewportResult: guestViewportResultSchema,

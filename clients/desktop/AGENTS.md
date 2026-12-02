@@ -116,10 +116,11 @@ local checks and watch automatic CI.
   (`app/held-guest-focus.ts`), from a card drawn over the page too. Off
   macOS the menu leaves Ctrl+R unregistered for terminals, so main runs the
   reload items whose keys the native menu does not claim
-  (`menu/reload-keys.ts`): for a focused guest once its page, in whichever
-  frame has the key, has left it unprevented, as Chrome does (the guest
-  preload reports it from every frame, `electron-preload/guest-page-keys.ts`);
-  and in `MenuController` while a guest's focus is held. Editing
+  (`menu/reload-keys.ts`), for the person's own key only: for a focused
+  guest once its page, in whichever frame has the key, has left it
+  unprevented, as Chrome does (the guest preload reports it from every frame,
+  `electron-preload/guest-page-keys.ts`); and in `MenuController` while a
+  guest's focus is held. An agent's key is its page's alone. Editing
   roles (cut/copy/paste, select-all) remain native.
   Help → Toggle Developer Tools is app-scoped and resolves a registered
   Traycer window in `MenuController`; never use the guest-focused Electron

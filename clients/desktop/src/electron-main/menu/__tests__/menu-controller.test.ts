@@ -197,7 +197,9 @@ import {
   noteAppKeyHolder,
   noteHeldGuestFocus,
 } from "../../app/held-guest-focus";
-import { runGuestPageKeyReport } from "../reload-keys";
+import { noteGuestReloadKey, runGuestPageKeyReport } from "../reload-keys";
+import type { BrowserViewKeyInput } from "../../browser-view/manager/browser-view-chords";
+import type { GuestPageKeyReport } from "../../../ipc-contracts/guest-page-channels";
 import { installPageKeyCheck } from "../../../electron-preload/guest-page-keys";
 import { JSDOM } from "jsdom";
 import type { BrowserViewGuestHeldKey } from "@traycer-clients/shared/platform/browser-view";
@@ -857,7 +859,7 @@ function focusGuestFrame(
  */
 function giveFrameKeyCheck(
   frame: object,
-  report: (key: BrowserViewGuestHeldKey) => void,
+  report: (report: GuestPageKeyReport) => void,
 ): void {
   const run: unknown = Reflect.get(frame, "eval");
   if (typeof run !== "function") throw new Error("expected a script frame");
@@ -903,13 +905,18 @@ function focusedGuestPage(platform: NodeJS.Platform): {
   const iframeFrame = { parent: mainFrame };
   const reportFrom =
     (frame: object) =>
-    (key: BrowserViewGuestHeldKey): void => {
-      runGuestPageKeyReport(key, guest, frame, platform, (sender) =>
+    (report: GuestPageKeyReport): void => {
+      runGuestPageKeyReport(report, guest, frame, platform, (sender) =>
         sender === guest ? (window as never) : null,
       );
     };
   giveFrameKeyCheck(page, reportFrom(mainFrame));
   giveFrameKeyCheck(iframe, reportFrom(iframeFrame));
+  const mainSide = (input: BrowserViewKeyInput, byPerson: boolean): void => {
+    noteGuestReloadKey(input, byPerson, platform, guest);
+  };
+  mainSideOf.set(page, mainSide);
+  mainSideOf.set(iframe, mainSide);
   const fieldOf = (document: Document): HTMLElement => {
     const field = document.getElementById("field");
     if (field === null) throw new Error("expected a field");
@@ -937,20 +944,45 @@ function focusedGuestPage(platform: NodeJS.Platform): {
   };
 }
 
+/** Who sends a key-down into a page. */
+type KeySender = "person" | "agent" | "page";
+
 /**
- * A key-down typed into `target`'s page: `trusted` as the browser fires a
- * person's key, or else as the page's own `dispatchEvent`. The browser runs
- * the microtasks queued by then before its next task.
+ * Main's `before-input-event` side of a key going to a page, as
+ * `focusedGuestPage` wires it for that page's frames.
+ */
+const mainSideOf = new WeakMap<
+  object,
+  (input: BrowserViewKeyInput, byPerson: boolean) => void
+>();
+
+/**
+ * A key-down sent into `target`'s page. A person's or an agent's (one a
+ * DevTools client sent) reaches main's `before-input-event` first and the
+ * browser fires it trusted; a page's own goes through `dispatchEvent`. The
+ * browser runs the microtasks queued by then before its next task.
  */
 function pressInPage(
   target: HTMLElement,
   init: KeyboardEventInit,
-  trusted: boolean,
+  by: KeySender,
 ): void {
   const page = target.ownerDocument.defaultView;
   if (page === null) throw new Error("expected a page window");
   const attributes = { bubbles: true, cancelable: true, ...init };
-  if (trusted) {
+  if (by !== "page") {
+    mainSideOf.get(page)?.(
+      {
+        key: init.key ?? "",
+        code: init.code ?? "",
+        control: init.ctrlKey ?? false,
+        meta: init.metaKey ?? false,
+        shift: init.shiftKey ?? false,
+        alt: init.altKey ?? false,
+        isAutoRepeat: false,
+      },
+      by === "person",
+    );
     const node = implForWrapper(target);
     if (node === null) throw new Error("expected a jsdom node");
     fireAnEvent("keydown", node, JsdomKeyboardEvent, attributes);
@@ -976,9 +1008,9 @@ async function pageTasksRun(target: HTMLElement): Promise<void> {
 async function typeInPage(
   target: HTMLElement,
   init: KeyboardEventInit,
-  trusted: boolean,
+  by: KeySender,
 ): Promise<void> {
-  pressInPage(target, init, trusted);
+  pressInPage(target, init, by);
   await pageTasksRun(target);
 }
 
@@ -1367,8 +1399,9 @@ describe("MenuController", () => {
     noteHeldGuestFocus(guest, false);
     const guestFrame = { parent: null };
     focusGuestFrame(window, guest, guestFrame);
+    noteGuestReloadKey(ctrlR, true, "linux", guest);
     runGuestPageKeyReport(
-      ctrlR,
+      { key: ctrlR, prevented: false },
       guest,
       guestFrame,
       "linux",
@@ -1388,7 +1421,7 @@ describe("MenuController", () => {
     async (platform, init) => {
       const { guest, field, controller } = focusedGuestPage(platform);
 
-      await typeInPage(field, init, true);
+      await typeInPage(field, init, "person");
 
       expect(guest.reload).not.toHaveBeenCalled();
       expect(guest.reloadIgnoringCache).not.toHaveBeenCalled();
@@ -1444,7 +1477,7 @@ describe("MenuController", () => {
   it("reloads a focused page once for a Ctrl+R it leaves to the browser", async () => {
     const { window, guest, field, controller } = focusedGuestPage("linux");
 
-    await typeInPage(field, pageCtrlR, true);
+    await typeInPage(field, pageCtrlR, "person");
 
     expect(guest.reload).toHaveBeenCalledOnce();
     expect(window.webContents.reload).not.toHaveBeenCalled();
@@ -1457,7 +1490,7 @@ describe("MenuController", () => {
       event.preventDefault();
     });
 
-    await typeInPage(field, pageCtrlR, true);
+    await typeInPage(field, pageCtrlR, "person");
 
     expect(guest.reload).not.toHaveBeenCalled();
     controller.dispose();
@@ -1469,7 +1502,7 @@ describe("MenuController", () => {
       event.stopPropagation();
     });
 
-    await typeInPage(field, pageCtrlR, true);
+    await typeInPage(field, pageCtrlR, "person");
 
     expect(guest.reload).toHaveBeenCalledOnce();
     controller.dispose();
@@ -1478,31 +1511,68 @@ describe("MenuController", () => {
   it("reloads nothing for a page's own synthetic Ctrl+R, or for typing", async () => {
     const { guest, field, controller } = focusedGuestPage("linux");
 
-    await typeInPage(field, pageCtrlR, false);
-    await typeInPage(field, { key: "r", code: "KeyR" }, true);
-    await typeInPage(field, { key: "R", code: "KeyR", shiftKey: true }, true);
+    await typeInPage(field, pageCtrlR, "page");
+    await typeInPage(field, { key: "r", code: "KeyR" }, "person");
+    await typeInPage(
+      field,
+      { key: "R", code: "KeyR", shiftKey: true },
+      "person",
+    );
 
     expect(guest.reload).not.toHaveBeenCalled();
     expect(guest.reloadIgnoringCache).not.toHaveBeenCalled();
     controller.dispose();
   });
 
-  it("reloads nothing for an agent's Ctrl+R into a guest without focus", async () => {
+  // Agent-focus moves focus into the agent's tab before each key it sends.
+  it("leaves an agent's Ctrl+R to the page in the tab it focused, and reloads nothing", async () => {
     const { window, guest, field, controller } = focusedGuestPage("linux");
-    // The person is typing in the app page.
-    window.webContents.focusedFrame = {};
+    const heard = vi.fn();
+    field.addEventListener("keydown", heard);
 
-    await typeInPage(field, pageCtrlR, true);
+    await typeInPage(field, pageCtrlR, "agent");
 
+    expect(heard).toHaveBeenCalledOnce();
     expect(guest.reload).not.toHaveBeenCalled();
     expect(window.webContents.reload).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("never reads an agent's Ctrl+R as the person's after a key of theirs whose report was lost", async () => {
+    const { window, guest, field, controller } = focusedGuestPage("linux");
+    // Its page went away before it could report it.
+    noteGuestReloadKey(heldCtrlR, true, "linux", guest);
+
+    await typeInPage(field, pageCtrlR, "agent");
+    expect(guest.reload).not.toHaveBeenCalled();
+    await typeInPage(field, pageCtrlR, "person");
+
+    expect(guest.reload).toHaveBeenCalledOnce();
+    expect(window.webContents.reload).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("matches each report to its own key: an agent's after a person's the page took reloads nothing", async () => {
+    const { guest, field, controller } = focusedGuestPage("linux");
+    const takeFirst = (event: KeyboardEvent): void => {
+      event.preventDefault();
+      field.removeEventListener("keydown", takeFirst);
+    };
+    field.addEventListener("keydown", takeFirst);
+
+    await typeInPage(field, pageCtrlR, "person");
+    await typeInPage(field, pageCtrlR, "agent");
+    expect(guest.reload).not.toHaveBeenCalled();
+    await typeInPage(field, pageCtrlR, "person");
+
+    expect(guest.reload).toHaveBeenCalledOnce();
     controller.dispose();
   });
 
   it("reads the page's answer in a task after its dispatch, not in a microtask", async () => {
     const { guest, field, controller } = focusedGuestPage("linux");
 
-    pressInPage(field, pageCtrlR, true);
+    pressInPage(field, pageCtrlR, "person");
     await Promise.resolve();
     expect(guest.reload).not.toHaveBeenCalled();
     await pageTasksRun(field);
@@ -1516,7 +1586,7 @@ describe("MenuController", () => {
 
     const field = reopenDocument();
     await pageTasksRun(field);
-    await typeInPage(field, pageCtrlR, true);
+    await typeInPage(field, pageCtrlR, "person");
 
     expect(guest.reload).toHaveBeenCalledOnce();
     controller.dispose();
@@ -1542,9 +1612,10 @@ describe("MenuController", () => {
 
   it("reloads nothing for a focused page that is not a tile guest's", () => {
     const { window, guest, controller } = focusedGuestPage("linux");
+    noteGuestReloadKey(heldCtrlR, true, "linux", guest);
 
     runGuestPageKeyReport(
-      heldCtrlR,
+      { key: heldCtrlR, prevented: false },
       guest,
       window.webContents.focusedFrame,
       "linux",
@@ -1558,7 +1629,7 @@ describe("MenuController", () => {
   it("reloads nothing for a frame's report while another frame has the window's focus", async () => {
     const { guest, iframeField, controller } = focusedGuestPage("linux");
 
-    await typeInPage(iframeField, pageCtrlR, true);
+    await typeInPage(iframeField, pageCtrlR, "person");
 
     expect(guest.reload).not.toHaveBeenCalled();
     controller.dispose();
@@ -1577,7 +1648,11 @@ describe("MenuController", () => {
       get: () => "r",
     });
 
-    await typeInPage(field, { key: "c", code: "KeyC", ctrlKey: true }, true);
+    await typeInPage(
+      field,
+      { key: "c", code: "KeyC", ctrlKey: true },
+      "person",
+    );
 
     expect(guest.reload).not.toHaveBeenCalled();
     controller.dispose();
@@ -1591,7 +1666,7 @@ describe("MenuController", () => {
       event.preventDefault();
     });
 
-    await typeInPage(iframeField, pageCtrlR, true);
+    await typeInPage(iframeField, pageCtrlR, "person");
 
     expect(guest.reload).not.toHaveBeenCalled();
     controller.dispose();
@@ -1602,7 +1677,7 @@ describe("MenuController", () => {
       focusedGuestPage("linux");
     focusIframe();
 
-    await typeInPage(iframeField, pageCtrlR, true);
+    await typeInPage(iframeField, pageCtrlR, "person");
 
     expect(guest.reload).toHaveBeenCalledOnce();
     expect(window.webContents.reload).not.toHaveBeenCalled();
@@ -1622,7 +1697,7 @@ describe("MenuController", () => {
     );
     await pageTasksRun(field);
 
-    await typeInPage(field, pageCtrlR, true);
+    await typeInPage(field, pageCtrlR, "person");
 
     expect(guest.reload).toHaveBeenCalledOnce();
     controller.dispose();
@@ -1641,7 +1716,7 @@ describe("MenuController", () => {
     );
     await pageTasksRun(field);
 
-    await typeInPage(field, pageCtrlR, true);
+    await typeInPage(field, pageCtrlR, "person");
 
     expect(guest.reload).not.toHaveBeenCalled();
     controller.dispose();
@@ -1653,7 +1728,7 @@ describe("MenuController", () => {
       event.stopImmediatePropagation();
     });
 
-    await typeInPage(field, pageCtrlR, true);
+    await typeInPage(field, pageCtrlR, "person");
 
     expect(guest.reload).toHaveBeenCalledOnce();
     controller.dispose();

@@ -90,6 +90,15 @@ interface BrowserViewEntryFactoryOptions {
   ) => void;
   /** `isRemoteDebuggingOn` in `app/remote-debugging-port.ts`. */
   readonly isRemoteDebuggingOn: () => boolean;
+  /**
+   * A key-down that reaches the guest's page: the person's own, or one a
+   * DevTools client sent (an agent's). `menu/reload-keys.ts`.
+   */
+  readonly noteGuestKey: (
+    entry: BrowserViewEntry,
+    input: Input,
+    byPerson: boolean,
+  ) => void;
   /** The guest's top frame changing documents, for its captures. */
   readonly observeNavigation: (
     entry: BrowserViewEntry,
@@ -138,6 +147,11 @@ export class BrowserViewEntryFactory {
     phase: BrowserViewGuestScrollPhase,
   ) => void;
   private readonly isRemoteDebuggingOn: () => boolean;
+  private readonly noteGuestKey: (
+    entry: BrowserViewEntry,
+    input: Input,
+    byPerson: boolean,
+  ) => void;
   private readonly observeNavigation: (
     entry: BrowserViewEntry,
     event: NativeCaptureNavigationEvent,
@@ -161,6 +175,7 @@ export class BrowserViewEntryFactory {
     this.observeDesktopInput = options.observeDesktopInput;
     this.observeGuestScroll = options.observeGuestScroll;
     this.observeNavigation = options.observeNavigation;
+    this.noteGuestKey = options.noteGuestKey;
     this.isRemoteDebuggingOn = options.isRemoteDebuggingOn;
     this.userActivation = options.userActivation;
   }
@@ -524,7 +539,18 @@ export class BrowserViewEntryFactory {
       if (!input.isAutoRepeat) this.chords.dispatch(entry.surface, reserved);
       return;
     }
-    if (this.zoomForKey(entry, input)) event.preventDefault();
+    if (this.zoomForKey(entry, input)) {
+      event.preventDefault();
+      return;
+    }
+    // A marked key is an agent's, unless the guard is sending it on for the
+    // person.
+    this.noteGuestKey(
+      entry,
+      input,
+      !isFromDebugger(input) ||
+        this.agentFocus.takeSentOnKey(entry.webContents, input),
+    );
   }
 
   /**
