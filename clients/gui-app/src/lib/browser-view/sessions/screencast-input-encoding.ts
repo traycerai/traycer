@@ -186,6 +186,8 @@ interface ScreencastPointerFrameRequest {
 export function buildScreencastPointerFrame(
   request: ScreencastPointerFrameRequest,
 ): ScreencastPointerInput | null {
+  const token = request.correlationToken;
+  if (token === null) return null;
   const normalized = normalizedPointerPosition({
     clientX: request.event.clientX,
     clientY: request.event.clientY,
@@ -193,14 +195,45 @@ export function buildScreencastPointerFrame(
     frameSize: request.frameSize,
     clampToEdge: request.clampToEdge,
   });
-  if (request.correlationToken === null || normalized === null) return null;
+  if (normalized === null) return null;
   const onVideo = request.captureMode === "video";
+  return pointerFrame(request, {
+    castSequence: onVideo ? null : token,
+    viewportEpoch: onVideo ? token : null,
+    ...normalized,
+  });
+}
+
+/**
+ * A press, or its release, made with nothing painted to aim it at. It names
+ * neither plane's token, so a host serving `browser.screencast@2.2` maps none
+ * of it, coordinates included, and refuses it; it takes control all the same.
+ * Its point is the tile's corner, a point the host accepts and never reads.
+ */
+export function buildUnaimedPointerFrame(
+  event: PointerLike,
+  type: "down" | "up",
+): ScreencastPointerInput {
+  return pointerFrame(
+    { event, type, clickCount: 0, deltaX: 0, deltaY: 0 },
+    { castSequence: null, viewportEpoch: null, normalizedX: 0, normalizedY: 0 },
+  );
+}
+
+function pointerFrame(
+  request: Pick<
+    ScreencastPointerFrameRequest,
+    "event" | "type" | "clickCount" | "deltaX" | "deltaY"
+  >,
+  aim: Pick<
+    ScreencastPointerInput,
+    "castSequence" | "viewportEpoch" | "normalizedX" | "normalizedY"
+  >,
+): ScreencastPointerInput {
   return {
     kind: "pointer",
     type: request.type,
-    castSequence: onVideo ? null : request.correlationToken,
-    viewportEpoch: onVideo ? request.correlationToken : null,
-    ...normalized,
+    ...aim,
     button:
       request.type === "wheel" ? "none" : pointerButton(request.event.button),
     buttons: request.event.buttons,

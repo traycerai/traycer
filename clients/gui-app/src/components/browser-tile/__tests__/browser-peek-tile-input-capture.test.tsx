@@ -14,7 +14,9 @@ import {
   runnerOpenExternalLinkModule,
   type FakeStreamSession,
   ScreencastLineStreamClient,
+  pointerAim,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
+import { UNAIMED_CLICK } from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
 import { BrowserPeekTile } from "@/components/browser-tile/browser-peek-tile";
 import type { BrowserScreencastMetadata } from "@traycer/protocol/host/browser/contracts";
 
@@ -720,7 +722,7 @@ describe("BrowserPeekTile input capture", () => {
 
     // The frame has arrived (and been acked) but not yet painted, so the
     // presented sequence has not latched - a pointer send has nothing to
-    // carry as `castSequence` and is dropped.
+    // carry as `castSequence` and names no frame.
     fireEvent.pointerDown(
       button,
       pointerEventInit({
@@ -741,7 +743,9 @@ describe("BrowserPeekTile input capture", () => {
         detail: 0,
       }),
     );
-    expect(framesOfKind(stream, "pointer")).toEqual([]);
+    expect(framesOfKind(stream, "pointer").map(pointerAim)).toEqual(
+      UNAIMED_CLICK,
+    );
 
     loadScreencastImage();
 
@@ -756,8 +760,9 @@ describe("BrowserPeekTile input capture", () => {
       }),
     );
 
-    expect(framesOfKind(stream, "pointer")).toEqual([
-      expect.objectContaining({ type: "down", castSequence: 7 }),
+    expect(framesOfKind(stream, "pointer").map(pointerAim)).toEqual([
+      ...UNAIMED_CLICK,
+      ["down", 7, null],
     ]);
   });
 
@@ -1772,7 +1777,7 @@ describe("BrowserPeekTile input capture", () => {
     expect(framesOfKind(stream, "pointer")).toEqual(PRESSED_ON_FRAME_7);
   });
 
-  it("does not reuse a JPEG frame after video fallback before a new JPEG paints", () => {
+  it("names no JPEG frame after video fallback before a new JPEG paints", () => {
     const stream = renderInputTile();
     presentLiveFrame(stream, 7, JPEG_SEQ_7, { ...JPEG_METADATA, timestamp: 7 });
     armPeekTile(stream);
@@ -1794,7 +1799,9 @@ describe("BrowserPeekTile input capture", () => {
       ...touchPointerEvent({ clientX: 200, clientY: 300, buttons: 0 }),
     });
 
-    expect(framesOfKind(stream, "pointer")).toEqual([]);
+    expect(framesOfKind(stream, "pointer").map(pointerAim)).toEqual(
+      UNAIMED_CLICK,
+    );
   });
 
   it("ignores a late image load after the presentation was retired", () => {
@@ -1817,7 +1824,9 @@ describe("BrowserPeekTile input capture", () => {
       ...touchPointerEvent({ clientX: 200, clientY: 300, buttons: 0 }),
     });
 
-    expect(framesOfKind(stream, "pointer")).toEqual([]);
+    expect(framesOfKind(stream, "pointer").map(pointerAim)).toEqual(
+      UNAIMED_CLICK,
+    );
     expect(screen.getByText("Connecting")).toBeTruthy();
   });
 
@@ -2148,11 +2157,11 @@ describe("BrowserPeekTile input capture", () => {
       }),
     ]);
   });
-  it("withholds pointer input from the JPEG kept up while video negotiates", () => {
+  it("aims no pointer input at the JPEG kept up while video negotiates", () => {
     // The host stopped the cast to attempt video, and the last JPEG stays on
     // screen until a decoded video frame replaces it. The epoch names the
     // video, not that picture, so a click on it would land somewhere the
-    // viewer never saw. Epoch correlation itself is pinned in
+    // viewer never saw: it names no surface. Epoch correlation itself is pinned in
     // `screencast-input-correlation.test.tsx`.
     renderPeekTile(
       <BrowserPeekTile
@@ -2182,7 +2191,9 @@ describe("BrowserPeekTile input capture", () => {
     expect(image.isConnected).toBe(true);
     expect(image.hidden).toBe(false);
     sendPointerClick(overlayButton(), 400, 300);
-    expect(framesOfKind(stream, "pointer")).toEqual([]);
+    expect(framesOfKind(stream, "pointer").map(pointerAim)).toEqual(
+      UNAIMED_CLICK,
+    );
   });
 
   it("drops the video plane when the transport dies", () => {

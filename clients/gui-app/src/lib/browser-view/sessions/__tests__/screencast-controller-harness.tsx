@@ -47,6 +47,26 @@ export function pointerFrames(
   );
 }
 
+/** Each pointer frame sent, as its type and the frame and epoch it names. */
+export function aimedAt(
+  sent: readonly BrowserScreencastClientFrame[],
+): Array<readonly [string, number | null, number | null]> {
+  return pointerFrames(sent).map((frame) => [
+    frame.type,
+    frame.castSequence,
+    frame.viewportEpoch,
+  ]);
+}
+
+/**
+ * A click made with nothing painted to aim it at: it names no surface, so the
+ * host refuses it, and it takes control there.
+ */
+export const UNAIMED_CLICK = [
+  ["down", null, null],
+  ["up", null, null],
+] as const;
+
 export interface MountedController {
   readonly controller: ScreencastController;
   /** Frames that went out on the mux (`sendFrame`). */
@@ -292,4 +312,18 @@ export function firePointerPress(
 ): void {
   firePointerDown(overlay, point);
   firePointerUp(overlay, point);
+}
+
+/** A finger's tap: translated on its own path, not through the arm buffer. */
+export function fireTap(overlay: HTMLElement, point: PointerPoint): void {
+  const finger = { pointerId: 2, pointerType: "touch", ...point };
+  fireEvent.pointerDown(overlay, { ...finger, button: 0, buttons: 1 });
+  fireEvent.pointerUp(overlay, { ...finger, button: 0, buttons: 0 });
+}
+
+export function typeText(mounted: MountedController, data: string): void {
+  fireEvent(
+    mounted.imeInput,
+    new InputEvent("input", { bubbles: true, inputType: "insertText", data }),
+  );
 }

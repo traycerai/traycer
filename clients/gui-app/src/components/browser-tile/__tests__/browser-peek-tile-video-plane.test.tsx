@@ -18,7 +18,9 @@ import {
   streamAuthRevalidatorModule,
   tabHostIdModule,
   ScreencastLineStreamClient,
+  pointerAim,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
+import { UNAIMED_CLICK } from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
 import {
   BrowserPeekTile,
   type BrowserPeekNode,
@@ -575,7 +577,7 @@ describe("BrowserPeekTile video plane", () => {
     expect(planeStates(stream)).toHaveLength(1);
   });
 
-  it("keeps the JPEG visible without sending video input before a frame decodes", async () => {
+  it("keeps the JPEG visible, aiming no input at it, before a video frame decodes", async () => {
     renderTile();
     paintJpeg(7, [1, 2, 3]);
 
@@ -589,7 +591,7 @@ describe("BrowserPeekTile video plane", () => {
     giveSurfaceABox(button);
     giveSurfaceABox(image);
     clickTile(button);
-    expect(pointerFrames()).toEqual([]);
+    expect(pointerFrames().map(pointerAim)).toEqual(UNAIMED_CLICK);
 
     const video = attachTrack(0);
     giveSurfaceABox(video);
@@ -601,8 +603,11 @@ describe("BrowserPeekTile video plane", () => {
     expect(image.hidden).toBe(true);
     expect(video.className).not.toContain("opacity-0");
     clickTile(button);
-    expect(pointerFrames().map((frame) => frame.type)).toEqual(["down", "up"]);
-    expect(pointerFrames()[0]?.viewportEpoch).toBe(9);
+    expect(pointerFrames().map(pointerAim)).toEqual([
+      ...UNAIMED_CLICK,
+      ["down", null, 9],
+      ["up", null, 9],
+    ]);
   });
 
   it("sends a queued video tap on its press epoch when the painted plane's epoch changes", async () => {
@@ -1026,10 +1031,10 @@ describe("BrowserPeekTile video plane", () => {
     expect(loaderShown()).toBe(false);
   });
 
-  it("withholds pointer input until the video plane has decoded a frame", async () => {
+  it("aims no pointer input until the video plane has decoded a frame", async () => {
     renderTile();
     // Geometry without pixels: the frame size is known all the way through, so
-    // the ONLY thing withholding a pointer below is the missing paint surface.
+    // the ONLY thing leaving a pointer unaimed below is the missing paint surface.
     emitStarted();
     await offer(1, "video");
     const button = armTile();
@@ -1037,7 +1042,7 @@ describe("BrowserPeekTile video plane", () => {
 
     // (a) The connecting loader: no plane at all, nothing to aim at.
     clickTile(button);
-    expect(pointerFrames()).toEqual([]);
+    expect(pointerFrames().map(pointerAim)).toEqual(UNAIMED_CLICK);
 
     // (b) The track arrived and the element is mounted, but it has decoded
     // nothing - it is a blank box over the same loader, not a surface.
@@ -1048,13 +1053,21 @@ describe("BrowserPeekTile video plane", () => {
       fireEvent(video, new Event("resize"));
     });
     clickTile(button);
-    expect(pointerFrames()).toEqual([]);
+    expect(pointerFrames().map(pointerAim)).toEqual([
+      ...UNAIMED_CLICK,
+      ...UNAIMED_CLICK,
+    ]);
 
     // (c) The first decoded frame is the boundary: now there are pixels the
     // viewer can see, and a pointer means something.
     decodeFrame(video);
     clickTile(button);
-    expect(pointerFrames().map((frame) => frame.type)).toEqual(["down", "up"]);
+    expect(pointerFrames().map(pointerAim)).toEqual([
+      ...UNAIMED_CLICK,
+      ...UNAIMED_CLICK,
+      ["down", null, 9],
+      ["up", null, 9],
+    ]);
   });
 
   it("stamps a queued finger tap on the video plane with the epoch alone", async () => {
@@ -1677,7 +1690,7 @@ describe("BrowserPeekTile video plane", () => {
     },
   );
 
-  it("withholds identical fallback JPEG input until the image is showing", async () => {
+  it("aims no input at an identical fallback JPEG until the image is showing", async () => {
     renderTile();
     paintJpeg(1, [1, 2, 3]);
     const image = screencastImage();
@@ -1707,13 +1720,17 @@ describe("BrowserPeekTile video plane", () => {
       jpegFrame(2, [1, 2, 3]);
       expect(image.hidden).toBe(true);
       clickTile(button);
-      expect(pointerFrames()).toEqual([]);
+      expect(pointerFrames().map(pointerAim)).toEqual(UNAIMED_CLICK);
       await Promise.resolve();
     });
 
     expect(image.hidden).toBe(false);
     clickTile(button);
-    expect(pointerFrames().map((frame) => frame.castSequence)).toEqual([2, 2]);
+    expect(pointerFrames().map(pointerAim)).toEqual([
+      ...UNAIMED_CLICK,
+      ["down", 2, null],
+      ["up", 2, null],
+    ]);
   });
 
   it("clears a held reconnect marker when the next JPEG matches the decoded still", async () => {
@@ -1927,10 +1944,10 @@ describe("BrowserPeekTile video plane", () => {
     giveSurfaceABox(image);
     markImageComplete(image);
 
-    // The field symptom: the host still holds the arm, and every click is
-    // dropped here with nothing to correlate it against.
+    // The field symptom: the host still holds the arm, and every click
+    // names nothing here, with nothing to correlate it against.
     clickTile(button);
-    expect(pointerFrames()).toEqual([]);
+    expect(pointerFrames().map(pointerAim)).toEqual(UNAIMED_CLICK);
 
     // A complete but broken image, or an element still showing the previous
     // source, cannot supply the new frame's coordinates.
@@ -1944,7 +1961,6 @@ describe("BrowserPeekTile video plane", () => {
       });
       setVisibility("visible");
       clickTile(button);
-      expect(pointerFrames()).toEqual([]);
       setVisibility("hidden");
     }
 
@@ -1957,8 +1973,13 @@ describe("BrowserPeekTile video plane", () => {
     setVisibility("visible");
     clickTile(button);
 
-    expect(pointerFrames().map((frame) => frame.type)).toEqual(["down", "up"]);
-    expect(pointerFrames()[0]?.castSequence).toBe(37);
+    expect(pointerFrames().map(pointerAim)).toEqual([
+      ...UNAIMED_CLICK,
+      ...UNAIMED_CLICK,
+      ...UNAIMED_CLICK,
+      ["down", 37, null],
+      ["up", 37, null],
+    ]);
   });
 });
 

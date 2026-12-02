@@ -2,7 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import { fireEvent } from "@testing-library/react";
 import {
   FRAME_SIZE,
+  UNAIMED_CLICK,
+  aimedAt,
   armViaGesture,
+  fireTap,
   firePointerPress,
   mountController,
   pageDialog,
@@ -67,11 +70,8 @@ function clickUnarmed(overlay: HTMLElement): void {
   firePointerPress(overlay, CLICK_POINT);
 }
 
-/** A finger's tap - translated on its own path, not through the arm buffer. */
 function tapUnarmed(overlay: HTMLElement): void {
-  const touch = { pointerId: 2, pointerType: "touch", ...CLICK_POINT };
-  fireEvent.pointerDown(overlay, { ...touch, button: 0, buttons: 1 });
-  fireEvent.pointerUp(overlay, { ...touch, button: 0, buttons: 0 });
+  fireTap(overlay, CLICK_POINT);
 }
 
 describe("screencast input correlation", () => {
@@ -92,9 +92,10 @@ describe("screencast input correlation", () => {
       fireEvent.compositionStart(imeInput);
       fireEvent.compositionEnd(imeInput, { data: "new field" });
 
-      expect(pointerFrames(sent).map(({ type }) => type)).toEqual([
-        "down",
-        "up",
+      expect(aimedAt(sent)).toEqual([
+        ...UNAIMED_CLICK,
+        ["down", 7, null],
+        ["up", 7, null],
       ]);
       expect(sent.filter((frame) => frame.kind === "insertText")).toMatchObject(
         [{ text: "new field" }],
@@ -646,7 +647,7 @@ describe("screencast input correlation", () => {
     expect(pointerFrames(sent)).toHaveLength(2);
   });
 
-  it("sends nothing in video mode until the video plane paints", () => {
+  it("names no surface in video mode until the video plane paints", () => {
     // The host's switch to video comes before the first decoded frame, and
     // the viewer is still looking at the last JPEG then. The epoch names the
     // video the host now casts, not that picture, so a click there names
@@ -659,10 +660,10 @@ describe("screencast input correlation", () => {
     clickUnarmed(overlay);
     controller.noteArmed(1);
 
-    expect(pointerFrames(sent)).toEqual([]);
+    expect(aimedAt(sent)).toEqual(UNAIMED_CLICK);
   });
 
-  it("sends nothing while no epoch is confirmed in video mode", () => {
+  it("names no surface while no epoch is confirmed in video mode", () => {
     const { controller, sent, overlay, setVideoPainting } =
       mountController(undefined);
     setVideoPainting(true);
@@ -671,7 +672,7 @@ describe("screencast input correlation", () => {
     clickUnarmed(overlay);
     controller.noteArmed(1);
 
-    expect(pointerFrames(sent)).toEqual([]);
+    expect(aimedAt(sent)).toEqual(UNAIMED_CLICK);
   });
 
   it("keeps the JPEG plane on its painted-frame correlation", () => {

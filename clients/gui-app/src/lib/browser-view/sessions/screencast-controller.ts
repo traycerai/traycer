@@ -22,6 +22,7 @@ import { deriveSpecDeadlineMs } from "@traycer/protocol/host-transport/rtt-deadl
 import { VIEWER_CONTROL_PLANE_DEADLINES } from "@/lib/browser-view/sessions/control-plane-deadlines";
 import {
   buildScreencastPointerFrame,
+  buildUnaimedPointerFrame,
   inputModifiers,
   screencastHistoryKey,
   screencastKeyCode,
@@ -598,10 +599,10 @@ export function createScreencastController(options: {
       readonly pointerId: number;
       readonly frame: ScreencastPointerInput;
       /**
-       * A press the page moved under before the grant: the rest of its
-       * gesture goes on the press's own frame, so it lands or is refused with
-       * the press, and a page is never handed a drag's moves and release
-       * without the press that began it.
+       * A press the page moved under before the grant, or made with nothing
+       * painted: the rest of its gesture goes on the press's own frame, so it
+       * lands or is refused with the press, and a page is never handed a
+       * drag's moves and release without the press that began it.
        */
       readonly pinned: boolean;
     }
@@ -1349,6 +1350,22 @@ export function createScreencastController(options: {
   };
 
   /**
+   * The frame for a press or its release. With nothing painted it names no
+   * surface, for a host that judges an unaimed press (`dropsStalePress`): it
+   * takes control there and lands nothing. On an older host such a press stays
+   * here, as before. Moves and wheels never go unaimed.
+   */
+  const pressFrame = (
+    event: PointerLike,
+    type: "down" | "up",
+    clampToEdge: boolean,
+  ): ScreencastPointerInput | null =>
+    buildPointerFrame({ event, type, clampToEdge, deltaX: 0, deltaY: 0 }) ??
+    (correlationToken() === null && !dropsStalePress(false)
+      ? buildUnaimedPointerFrame(event, type)
+      : null);
+
+  /**
    * The overlay button by ref, NOT `event.currentTarget`: a touch tap is
    * replayed out of the tile's gesture buffer at pointerup, by which time
    * React has nulled `currentTarget` on the stored down event - and it is the
@@ -1382,13 +1399,7 @@ export function createScreencastController(options: {
     if (suppressPointerId === event.pointerId) suppressPointerId = null;
     if (activeArmEpoch === null) armForGesture();
     else engageControl();
-    const frame = buildPointerFrame({
-      event,
-      type: "down",
-      clampToEdge: false,
-      deltaX: 0,
-      deltaY: 0,
-    });
+    const frame = pressFrame(event, "down", false);
     const accepted = acceptedPointerDowns.get(pointerButton(event.button));
     // The wire carries one owner per button. A second local pointer cannot
     // press that button until the owner releases it.
@@ -1400,11 +1411,13 @@ export function createScreencastController(options: {
     } else if (activeArmEpoch !== null) {
       capturePointer(event);
       const down = sendPointerDown(frame, pointerPress(event));
+      const unaimed = correlationToken() === null;
       acceptedPointerDowns.set(frame.button, {
         pointerId: event.pointerId,
         frame: down,
-        pinned: false,
+        pinned: unaimed,
       });
+      if (unaimed) noteLostPress();
     } else if (event.button !== 0 || armBuffer.hasPending()) {
       suppressMousePress(event);
       noteLostPress();
@@ -1467,13 +1480,7 @@ export function createScreencastController(options: {
     if (releaseSuppressedPointer(event.pointerId)) return;
     if (bufferedMousePointerId === event.pointerId) {
       bufferedMousePointerId = null;
-      const frame = buildPointerFrame({
-        event,
-        type: "up",
-        clampToEdge: true,
-        deltaX: 0,
-        deltaY: 0,
-      });
+      const frame = pressFrame(event, "up", true);
       if (capturedPointer?.pointerId === event.pointerId) {
         releaseCapturedPointer();
       }
@@ -1583,13 +1590,7 @@ export function createScreencastController(options: {
       startX: event.clientX,
       startY: event.clientY,
       downSurface: currentSurface(),
-      downFrame: buildPointerFrame({
-        event: touchPointerLike(event, 1),
-        type: "down",
-        clampToEdge: true,
-        deltaX: 0,
-        deltaY: 0,
-      }),
+      downFrame: pressFrame(touchPointerLike(event, 1), "down", true),
       lastX: event.clientX,
       lastY: event.clientY,
       scrolling: false,

@@ -15,6 +15,11 @@ export { FakeStreamSession, FakeStreamClient };
 /** The `browser.screencast` line a current host serves; v1.5.4 serves `@2.1`. */
 export const CURRENT_SCREENCAST_LINE: SchemaVersion = { major: 2, minor: 2 };
 
+/** A sent pointer frame as its type and the JPEG frame and video epoch it names. */
+export function pointerAim(frame: Record<string, unknown>): readonly unknown[] {
+  return [frame.type, frame.castSequence, frame.viewportEpoch];
+}
+
 /**
  * A stream client whose `browser.screencast` sessions negotiated `line`: the
  * host's line decides what a tile may send it, such as a press the page moved

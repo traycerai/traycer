@@ -3,13 +3,17 @@ import { describe, expect, it } from "vitest";
 import type { BrowserScreencastClientFrame } from "@traycer/protocol/host/browser/contracts";
 import {
   FRAME_SIZE,
+  UNAIMED_CLICK,
+  aimedAt,
   armRequests,
   fireDragMove,
   firePointerDown,
   firePointerPress,
   firePointerUp,
+  fireTap,
   mountController,
   pointerFrames,
+  typeText,
   type MountedController,
 } from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
 
@@ -302,14 +306,7 @@ describe("input from a tile without control", () => {
     mounted.controller.noteArmed(1);
     dragMove(mounted.overlay, 260);
     firePointerUp(mounted.overlay, { ...POINT, clientX: 260 });
-    fireEvent(
-      mounted.imeInput,
-      new InputEvent("input", {
-        bubbles: true,
-        inputType: "insertText",
-        data: "typed after the lost press",
-      }),
-    );
+    typeText(mounted, "typed after the lost press");
 
     expect(
       pointerFrames(mounted.sent).map((frame) => [
@@ -377,5 +374,83 @@ describe("input from a tile without control", () => {
       ["down", 8],
       ["up", 8],
     ]);
+  });
+});
+
+/**
+ * A press on a tile with nothing painted has nothing to aim at. It still takes
+ * control: it goes naming no surface, and here it is a lost press.
+ */
+describe("a press with nothing painted", () => {
+  function blankTile(): MountedController {
+    const mounted = mountController(undefined);
+    mounted.controller.setVisible(true);
+    return mounted;
+  }
+
+  it("asks for control with a click, and drops the text after it", () => {
+    const mounted = blankTile();
+
+    firePointerPress(mounted.overlay, POINT);
+    mounted.controller.noteArmed(1);
+    typeText(mounted, "typed after the lost press");
+
+    expect(armRequests(mounted.sent)).toEqual([{ kind: "arm", armEpoch: 1 }]);
+    expect(inputKinds(mounted.sent)).toEqual(["pointer:down", "pointer:up"]);
+  });
+
+  it("keeps an armed press's drag naming no surface after a frame paints mid-drag, and drops the text after it", () => {
+    const mounted = blankTile();
+    mounted.controller.noteArmed(1);
+
+    firePointerDown(mounted.overlay, POINT);
+    repaintInPlace(mounted);
+    dragMove(mounted.overlay, 260);
+    firePointerUp(mounted.overlay, { ...POINT, clientX: 260 });
+    typeText(mounted, "typed after the lost press");
+    expect(inputKinds(mounted.sent)).not.toContain("insertText");
+    // The next press sends any move still waiting for its frame ahead of it.
+    firePointerPress(mounted.overlay, POINT);
+
+    expect(aimedAt(mounted.sent)).toEqual([
+      ["down", null, null],
+      ["move", null, null],
+      ["up", null, null],
+      ["down", 8, null],
+      ["up", 8, null],
+    ]);
+  });
+
+  const PRESSES = [
+    ["a click, queued for the grant", firePointerPress, false],
+    ["a click, on an armed tile", firePointerPress, true],
+    ["a tap, queued for the grant", fireTap, false],
+    ["a tap, on an armed tile", fireTap, true],
+  ] as const;
+
+  it.each(
+    PRESSES.flatMap(([name, press, armed]) => [
+      [
+        `sends ${name}, naming no surface, to a host serving @2.2`,
+        press,
+        armed,
+        true,
+      ] as const,
+      [
+        `keeps ${name} here on a host older than @2.2`,
+        press,
+        armed,
+        false,
+      ] as const,
+    ]),
+  )("%s", (_name, press, armed, judges) => {
+    const mounted = blankTile();
+    mounted.setHostJudgesStalePress(judges);
+    if (armed) mounted.controller.noteArmed(1);
+
+    press(mounted.overlay, POINT);
+    if (!armed) mounted.controller.noteArmed(1);
+
+    expect(aimedAt(mounted.sent)).toEqual(judges ? UNAIMED_CLICK : []);
   });
 });
