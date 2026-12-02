@@ -48,10 +48,9 @@ export async function readPreviousAccountHold(): Promise<PreviousAccountCounts |
 
 /** `host ensure`'s failure on a held computer. */
 export function previousAccountEnsureLines(): string {
-  return [
-    `✗ ${STILL_HERE}.`,
-    `  Remove them: ${REMOVE_PREVIOUS_COMMAND}`,
-  ].join("\n");
+  return [`✗ ${STILL_HERE}.`, `  Remove them: ${REMOVE_PREVIOUS_COMMAND}`].join(
+    "\n",
+  );
 }
 
 /** The doctor issue for a held computer. */

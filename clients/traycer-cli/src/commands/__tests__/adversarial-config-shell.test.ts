@@ -514,9 +514,10 @@ describe("config write commands use the running host", () => {
     await setEnvOverride("CONFIG_TEST", "before-unset");
     h.runByDesktop.mockReturnValue(true);
 
-    const result = await buildConfigEnvUnsetCommand({ key: "CONFIG_TEST", replace: false })(
-      makeCtx(),
-    );
+    const result = await buildConfigEnvUnsetCommand({
+      key: "CONFIG_TEST",
+      replace: false,
+    })(makeCtx());
 
     expect(result.data).toEqual({ key: "CONFIG_TEST", value: null });
     expect(await getEnvOverride("CONFIG_TEST")).toBeNull();
@@ -531,9 +532,11 @@ describe("config write commands use the running host", () => {
       buildConfigShellAddCommand({ path: "relative-shell" })(makeCtx()),
     ).rejects.toMatchObject({ code: CLI_ERROR_CODES.CONFIG_INVALID_VALUE });
     await expect(
-      buildConfigEnvSetCommand({ key: "bad-key", value: "test-value", replace: false })(
-        makeCtx(),
-      ),
+      buildConfigEnvSetCommand({
+        key: "bad-key",
+        value: "test-value",
+        replace: false,
+      })(makeCtx()),
     ).rejects.toMatchObject({ code: CLI_ERROR_CODES.CONFIG_INVALID_VALUE });
     expect(h.resolveHostAuth).not.toHaveBeenCalled();
     expect(h.resolveEndpoint).not.toHaveBeenCalled();
@@ -549,7 +552,9 @@ describe("config write commands use the running host", () => {
       }),
     );
     await expect(
-      buildConfigEnvDeleteCommand({ key: "MISSING_TEST_KEY", replace: false })(makeCtx()),
+      buildConfigEnvDeleteCommand({ key: "MISSING_TEST_KEY", replace: false })(
+        makeCtx(),
+      ),
     ).rejects.toMatchObject({
       code: CLI_ERROR_CODES.CONFIG_MISSING_KEY,
       message: "(no override for MISSING_TEST_KEY)",
@@ -664,7 +669,9 @@ describe("config write commands use the running host", () => {
     );
 
     await expect(
-      buildConfigEnvDeleteCommand({ key: "CONFIG_TEST", replace: false })(makeCtx()),
+      buildConfigEnvDeleteCommand({ key: "CONFIG_TEST", replace: false })(
+        makeCtx(),
+      ),
     ).rejects.toMatchObject({ code: CLI_ERROR_CODES.ROLE_FORBIDDEN });
 
     expect(await readCliConfig()).toEqual(before);

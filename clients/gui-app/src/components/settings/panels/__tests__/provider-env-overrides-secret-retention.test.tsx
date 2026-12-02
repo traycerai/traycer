@@ -583,7 +583,7 @@ for (const row of rows) {
             "replace",
           ]) &&
           params.executableWriteGrant === null &&
-          params.replace === false;
+          !params.replace;
         return new Promise((resolve, reject) => {
           writes.completions.push(() => {
             if (row.failMethod === "providers.setEnvOverride") {
@@ -603,7 +603,7 @@ for (const row of rows) {
           params.providerId === "codex" && params.key === "MODEL_LABEL";
         active.deleteRequestShapeMatches =
           hasExactObjectKeys(params, ["providerId", "key", "replace"]) &&
-          params.replace === false;
+          !params.replace;
         return new Promise((resolve, reject) => {
           deletes.completions.push(() => {
             if (row.failMethod === "providers.deleteEnvOverride") {

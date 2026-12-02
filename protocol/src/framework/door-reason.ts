@@ -28,13 +28,6 @@ export const HOST_DOOR_REASONS = [
    * ordinary ladder. Its `reason` is the host's own sentence for the person.
    */
   "not_provisioned",
-  /**
-   * The computer still holds the previous account's settings and serves
-   * nobody until they are removed. Sent to an open from any account but the
-   * one the computer now belongs to, or from a client that cannot read them,
-   * not retryable.
-   */
-  "previous_account",
 ] as const;
 
 export type HostDoorReason = (typeof HOST_DOOR_REASONS)[number];

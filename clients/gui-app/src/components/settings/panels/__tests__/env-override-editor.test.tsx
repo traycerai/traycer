@@ -571,7 +571,12 @@ describe("EnvOverrideEditor credential-shaped names", () => {
     fireEvent.change(name, { target: { value: "GITHUB_TOKEN" } });
     fireEvent.blur(name);
 
-    expect(onCommit).toHaveBeenCalledWith("EDITOR", "GITHUB_TOKEN", "vim", false);
+    expect(onCommit).toHaveBeenCalledWith(
+      "EDITOR",
+      "GITHUB_TOKEN",
+      "vim",
+      false,
+    );
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
   });
 
@@ -587,7 +592,12 @@ describe("EnvOverrideEditor credential-shaped names", () => {
     });
     view.unmount();
 
-    expect(onCommit).toHaveBeenCalledWith("EDITOR", "GITHUB_TOKEN", "vim", false);
+    expect(onCommit).toHaveBeenCalledWith(
+      "EDITOR",
+      "GITHUB_TOKEN",
+      "vim",
+      false,
+    );
   });
 
   it("still commits an ordinary name and value", () => {

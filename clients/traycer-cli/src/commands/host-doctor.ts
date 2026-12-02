@@ -202,7 +202,8 @@ async function readRunningHostIssues(): Promise<RunningHostIssues> {
     );
     return {
       issues: null,
-      verbRefused: err instanceof HostRpcError && err.code === "VERB_NOT_ALLOWED",
+      verbRefused:
+        err instanceof HostRpcError && err.code === "VERB_NOT_ALLOWED",
     };
   }
 }

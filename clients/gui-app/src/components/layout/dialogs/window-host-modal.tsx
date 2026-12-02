@@ -314,7 +314,8 @@ export function WindowHostStartupCard(props: WindowHostModalProps): ReactNode {
           progress={props.progress}
           bootBody={props.bootBody}
         />
-        {props.settingsOnly || props.variant.kind === "previous-account" ? null : (
+        {props.settingsOnly ||
+        props.variant.kind === "previous-account" ? null : (
           <NarrationActions {...props} copy={copy} align="center" />
         )}
       </HostBootCard>

@@ -1942,9 +1942,11 @@ describe("config env on a dev slot whose host runs under a pooled identity", () 
       { key: "SLOT_KEY", os: "any", value: { value: "old" }, revision: 3 },
     ];
 
-    await buildConfigEnvSetCommand({ key: "SLOT_KEY", value: "requested", replace: false })(
-      makeCtx(),
-    );
+    await buildConfigEnvSetCommand({
+      key: "SLOT_KEY",
+      value: "requested",
+      replace: false,
+    })(makeCtx());
     expect(lastCall("PUT", VARIABLE_ITEM_PATH)?.body).toMatchObject({
       key: "SLOT_KEY",
       value: { value: "requested" },
@@ -1954,7 +1956,9 @@ describe("config env on a dev slot whose host runs under a pooled identity", () 
     variableRows = [
       { key: "SLOT_KEY", os: "any", value: { value: "old" }, revision: 4 },
     ];
-    await buildConfigEnvDeleteCommand({ key: "SLOT_KEY", replace: false })(makeCtx());
+    await buildConfigEnvDeleteCommand({ key: "SLOT_KEY", replace: false })(
+      makeCtx(),
+    );
     expect(lastCall("DELETE", VARIABLE_ITEM_PATH)?.body).toMatchObject({
       key: "SLOT_KEY",
     });
@@ -2008,9 +2012,11 @@ describe("config env on a dev slot whose host runs under a pooled identity", () 
     await serveHost("host-test-1", HOST_ANSWERS, "proven");
     variableRows = ENV_ONLY_ROWS;
 
-    await buildConfigEnvSetCommand({ key: "SLOT_KEY", value: "requested", replace: false })(
-      makeCtx(),
-    );
+    await buildConfigEnvSetCommand({
+      key: "SLOT_KEY",
+      value: "requested",
+      replace: false,
+    })(makeCtx());
     hostNotRunning();
     const listed = await buildConfigEnvListCommand()(makeCtx());
 
@@ -2056,10 +2062,14 @@ describe("config env on a dev slot whose host runs under a pooled identity", () 
     await enrollOwnSlot("yet-another-host");
     await serveHost("host-test-1", HOST_ANSWERS, "proven");
 
-    await buildConfigEnvSetCommand({ key: "SLOT_KEY", value: "requested", replace: false })(
+    await buildConfigEnvSetCommand({
+      key: "SLOT_KEY",
+      value: "requested",
+      replace: false,
+    })(makeCtx());
+    await buildConfigEnvDeleteCommand({ key: "SLOT_KEY", replace: false })(
       makeCtx(),
     );
-    await buildConfigEnvDeleteCommand({ key: "SLOT_KEY", replace: false })(makeCtx());
     const listed = await buildConfigEnvListCommand()(makeCtx());
 
     expect(hostMethodsAsked()).toEqual([
@@ -2083,9 +2093,11 @@ describe("config env on a dev slot whose host runs under a pooled identity", () 
     await serveHost("host-new", HOST_ANSWERS, "proven");
     variableRows = ENV_ONLY_ROWS;
 
-    await buildConfigEnvSetCommand({ key: "SLOT_KEY", value: "requested", replace: false })(
-      makeCtx(),
-    );
+    await buildConfigEnvSetCommand({
+      key: "SLOT_KEY",
+      value: "requested",
+      replace: false,
+    })(makeCtx());
     hostNotRunning();
     const listed = await buildConfigEnvListCommand()(makeCtx());
 
@@ -2157,9 +2169,10 @@ describe("config env on a dev slot whose host runs under a pooled identity", () 
       await serveHost("host-b", HOST_ANSWERS, "unproven");
 
       await expectSavesNothing();
-      const deleted = await buildConfigEnvDeleteCommand({ key: "SLOT_KEY", replace: false })(
-        makeCtx(),
-      ).catch((value: unknown) => value);
+      const deleted = await buildConfigEnvDeleteCommand({
+        key: "SLOT_KEY",
+        replace: false,
+      })(makeCtx()).catch((value: unknown) => value);
       expect(deleted).toMatchObject({
         code: CLI_ERROR_CODES.CLOUD_UNREACHABLE,
       });
@@ -2181,9 +2194,10 @@ describe("config env on a dev slot whose host runs under a pooled identity", () 
       await serveHost("host-b", HOST_ANSWERS, "unproven");
 
       await expectSavesNothing();
-      const deleted = await buildConfigEnvDeleteCommand({ key: "SLOT_KEY", replace: false })(
-        makeCtx(),
-      ).catch((value: unknown) => value);
+      const deleted = await buildConfigEnvDeleteCommand({
+        key: "SLOT_KEY",
+        replace: false,
+      })(makeCtx()).catch((value: unknown) => value);
       expect(deleted).toMatchObject({
         code: CLI_ERROR_CODES.CLOUD_UNREACHABLE,
       });
@@ -2205,9 +2219,11 @@ describe("config env on a dev slot whose host runs under a pooled identity", () 
         { key: "SLOT_KEY", os: "any", value: { value: "old" }, revision: 3 },
       ];
 
-      await buildConfigEnvSetCommand({ key: "SLOT_KEY", value: "requested", replace: false })(
-        makeCtx(),
-      );
+      await buildConfigEnvSetCommand({
+        key: "SLOT_KEY",
+        value: "requested",
+        replace: false,
+      })(makeCtx());
       expect(lastCall("PUT", VARIABLE_ITEM_PATH)).toMatchObject({
         expectedHostId: "host-b",
         body: { key: "SLOT_KEY", value: { value: "requested" }, revision: 3 },
@@ -2216,7 +2232,9 @@ describe("config env on a dev slot whose host runs under a pooled identity", () 
       variableRows = [
         { key: "SLOT_KEY", os: "any", value: { value: "old" }, revision: 4 },
       ];
-      await buildConfigEnvDeleteCommand({ key: "SLOT_KEY", replace: false })(makeCtx());
+      await buildConfigEnvDeleteCommand({ key: "SLOT_KEY", replace: false })(
+        makeCtx(),
+      );
       expect(lastCall("DELETE", VARIABLE_ITEM_PATH)).toMatchObject({
         expectedHostId: "host-b",
         body: { key: "SLOT_KEY" },
@@ -2233,9 +2251,11 @@ describe("config env on a dev slot whose host runs under a pooled identity", () 
         await writeEnrollmentRecord(hostDevIdentityPoolRoot(), "not a folder");
         await serveHost("host-test-1", HOST_ANSWERS, proof);
 
-        await buildConfigEnvSetCommand({ key: "SLOT_KEY", value: "requested", replace: false })(
-          makeCtx(),
-        );
+        await buildConfigEnvSetCommand({
+          key: "SLOT_KEY",
+          value: "requested",
+          replace: false,
+        })(makeCtx());
 
         expect(lastCall("PUT", VARIABLE_ITEM_PATH)).toMatchObject({
           expectedHostId: "host-test-1",
@@ -2260,9 +2280,11 @@ describe("config env on a dev slot whose host runs under a pooled identity", () 
       await enrollOwnSlot("host-test-1");
       await serveHost("host-b", HOST_ANSWERS, "different");
 
-      await buildConfigEnvSetCommand({ key: "SLOT_KEY", value: "requested", replace: false })(
-        makeCtx(),
-      );
+      await buildConfigEnvSetCommand({
+        key: "SLOT_KEY",
+        value: "requested",
+        replace: false,
+      })(makeCtx());
 
       expect(lastCall("PUT", VARIABLE_ITEM_PATH)?.expectedHostId).toBe(
         "host-test-1",
@@ -2277,9 +2299,11 @@ describe("config env on a dev slot whose host runs under a pooled identity", () 
       await serveHost("host-test-1", HOST_ANSWERS, "proven");
       await writePidRecord("host-gone", deadPid(), null);
 
-      await buildConfigEnvSetCommand({ key: "SLOT_KEY", value: "requested", replace: false })(
-        makeCtx(),
-      );
+      await buildConfigEnvSetCommand({
+        key: "SLOT_KEY",
+        value: "requested",
+        replace: false,
+      })(makeCtx());
 
       expect(lastCall("PUT", VARIABLE_ITEM_PATH)?.expectedHostId).toBe(
         "host-test-1",
@@ -2293,9 +2317,11 @@ describe("config env on a dev slot whose host runs under a pooled identity", () 
     await signIn();
     await enrollPooledIdentity("host-test-1");
 
-    await buildConfigEnvSetCommand({ key: "SLOT_KEY", value: "requested", replace: false })(
-      makeCtx(),
-    );
+    await buildConfigEnvSetCommand({
+      key: "SLOT_KEY",
+      value: "requested",
+      replace: false,
+    })(makeCtx());
     const listed = await buildConfigEnvListCommand()(makeCtx());
 
     expect(await getEnvOverride("SLOT_KEY")).toBe("requested");

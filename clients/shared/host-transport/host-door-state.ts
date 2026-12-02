@@ -236,10 +236,6 @@ const DOOR_REASON_STATES: Readonly<
   // only to an open that declares CLIENT_CAPABILITY_NOBODY_SIGNED_IN_V1, which no
   // local open does, and the probe reports to no door.
   not_provisioned: "nobody-signed-in",
-  // Sent to an open the held computer does not admit; the account it belongs
-  // to reads the hold itself (`host.previousAccount.read`) and is shown the
-  // card. Anyone else is refused as a released app is.
-  previous_account: "unrecognised-refusal",
 };
 
 export function hostRefusalOf(error: HostRpcError): FatalErrorDetails | null {

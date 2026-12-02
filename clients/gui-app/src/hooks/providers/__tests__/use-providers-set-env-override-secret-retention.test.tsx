@@ -100,7 +100,7 @@ for (const row of rows) {
             "executableWriteGrant",
             "replace",
           ]) &&
-          params.replace === false;
+          !params.replace;
         if (row.fail) throw new Error("Safe provider variable refusal");
         return { state };
       },

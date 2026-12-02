@@ -182,7 +182,12 @@ describe("EnvOverrideEditor on a phone", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
 
     expect(onCommit).toHaveBeenCalledTimes(1);
-    expect(onCommit).toHaveBeenCalledWith("NODE_ENV", "NODE_ENV", "production", false);
+    expect(onCommit).toHaveBeenCalledWith(
+      "NODE_ENV",
+      "NODE_ENV",
+      "production",
+      false,
+    );
     view.rerender(
       editorElement({
         ...NO_REFUSAL,
@@ -539,7 +544,12 @@ describe("EnvOverrideEditor on a phone", () => {
 
     await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
 
-    expect(onCommit).toHaveBeenCalledWith("REPO_URL", "REPO_URL", SIGN_IN_URL, false);
+    expect(onCommit).toHaveBeenCalledWith(
+      "REPO_URL",
+      "REPO_URL",
+      SIGN_IN_URL,
+      false,
+    );
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
   });
 
@@ -582,7 +592,12 @@ describe("EnvOverrideEditor on a phone", () => {
 
     await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
 
-    expect(onCommit).toHaveBeenCalledWith("NODE_ENV", "NODE_ENV", KEY_VALUE, false);
+    expect(onCommit).toHaveBeenCalledWith(
+      "NODE_ENV",
+      "NODE_ENV",
+      KEY_VALUE,
+      false,
+    );
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
   });
 
@@ -609,7 +624,12 @@ describe("EnvOverrideEditor on a phone", () => {
       true,
     );
     expect(previewButton("NODE_ENV", "development")).toBeTruthy();
-    expect(onCommit).toHaveBeenCalledWith("NODE_ENV", "NODE_ENV", "production", false);
+    expect(onCommit).toHaveBeenCalledWith(
+      "NODE_ENV",
+      "NODE_ENV",
+      "production",
+      false,
+    );
 
     view.rerender(
       editorElement({

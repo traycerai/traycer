@@ -4242,7 +4242,7 @@ describe("<WindowHostModalHost />", () => {
      */
     async function launchOnHeldComputer(
       methods: readonly string[],
-      leaseStatus: HostLeaseSnapshot["status"],
+      leaseStatus: Exclude<HostLeaseSnapshot["status"], "dead">,
     ) {
       const fixture = await createModalHostRuntimeFixture(
         remoteHostEntry("9.9.9", "current"),

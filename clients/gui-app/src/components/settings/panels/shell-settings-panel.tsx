@@ -515,20 +515,23 @@ function ShellSettingsPanelBody(props: {
     beginEnvSave();
     return new Promise((resolve, reject) => {
       const feedback = envSaveCallbacks(key);
-      controller.deleteEnv({ key, replace }, {
-        onSuccess: () => {
-          feedback.onSuccess();
-          resolve();
+      controller.deleteEnv(
+        { key, replace },
+        {
+          onSuccess: () => {
+            feedback.onSuccess();
+            resolve();
+          },
+          onError: (error: unknown) => {
+            feedback.onError(error);
+            reject(
+              error instanceof Error
+                ? error
+                : new Error("Couldn't save this variable."),
+            );
+          },
         },
-        onError: (error: unknown) => {
-          feedback.onError(error);
-          reject(
-            error instanceof Error
-              ? error
-              : new Error("Couldn't save this variable."),
-          );
-        },
-      });
+      );
     });
   };
   return (

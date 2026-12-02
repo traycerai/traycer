@@ -1,8 +1,5 @@
 import { useEffect, useMemo, useRef } from "react";
-import {
-  useQueryClient,
-  type UseMutationResult,
-} from "@tanstack/react-query";
+import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import type { HostPreviousAccountReadResponse } from "@traycer/protocol/host/previous-account";
 import type { PreviousAccountHeld } from "@traycer-clients/shared/host-client/previous-account-words";
 import type {

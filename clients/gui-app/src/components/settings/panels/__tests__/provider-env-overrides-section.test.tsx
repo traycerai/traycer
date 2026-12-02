@@ -140,6 +140,7 @@ type SetOverrideVariables = {
   readonly providerId: string;
   readonly key: string;
   readonly executableWriteGrant: null;
+  readonly replace: boolean;
 };
 
 vi.mock(
