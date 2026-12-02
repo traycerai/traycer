@@ -1,3 +1,4 @@
+import { restoreRunnerHostErrors } from "../../renderer-shell/restore-runner-host-errors";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   RunnerHostEvent,
@@ -325,9 +326,9 @@ async function loadPreload(
     process.env.TRAYCER_DESKTOP_DEV = previousDesktopDev;
   }
   process.argv = previousArgv;
-  const bridge = fakeElectron.exposed.get("runnerHost");
+  const bridge = fakeElectron.exposed.get("runnerHostTransport");
   if (bridge === undefined) {
-    throw new Error("preload did not expose runnerHost");
+    throw new Error("preload did not expose runnerHostTransport");
   }
   return bridge as PreloadBridge;
 }
@@ -1168,12 +1169,15 @@ describe("preload new-capability wiring", () => {
       sendSyncFn: undefined,
     });
 
+    const consumer = restoreRunnerHostErrors(bridge);
     await expect(
-      bridge.windows.perWindowState.update({ activeTabId: "tab-a" }),
+      consumer.windows.perWindowState.update({ activeTabId: "tab-a" }),
     ).rejects.toMatchObject({ message });
-    await expect(bridge.windows.perWindowState.clear()).rejects.toMatchObject({
-      message,
-    });
+    await expect(consumer.windows.perWindowState.clear()).rejects.toMatchObject(
+      {
+        message,
+      },
+    );
   });
 
   it("carries the revocation scope both ways over the auth-session revoke channels", async () => {
