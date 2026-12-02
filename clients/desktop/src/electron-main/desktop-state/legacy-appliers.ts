@@ -12,7 +12,12 @@ export function sendsLegacyApplier(
   store: UndeliveredSendsStore,
 ): LegacyFamilyApplier {
   return {
-    admit: () => Promise.resolve(true),
+    prepare: (batch) => {
+      const entries = store.prepareLegacy(
+        legacyBatchSchemas.sends.parse(batch).entries,
+      );
+      return Promise.resolve(entries === null ? null : { entries });
+    },
     apply: (batch) => {
       store.applyLegacy(legacyBatchSchemas.sends.parse(batch).entries);
       return Promise.resolve();
@@ -25,8 +30,10 @@ export function imagesLegacyApplier(
   store: DraftImageStore,
 ): LegacyFamilyApplier {
   return {
-    admit: (batch) =>
-      store.pinPresent(legacyBatchSchemas.images.parse(batch).hashes),
+    prepare: async (batch) =>
+      (await store.pinPresent(legacyBatchSchemas.images.parse(batch).hashes))
+        ? batch
+        : null,
     apply: (batch) =>
       store.pinLegacy(legacyBatchSchemas.images.parse(batch).hashes),
   };
@@ -51,7 +58,7 @@ export function stashLegacyApplier(
   windows: PerWindowState,
 ): LegacyFamilyApplier {
   return {
-    admit: () => Promise.resolve(true),
+    prepare: (batch) => Promise.resolve(batch),
     apply: (batch, generation) => {
       const { windowId, rows } = stashRows(batch);
       return windows.takeLegacyStash(windowId, rows, generation);

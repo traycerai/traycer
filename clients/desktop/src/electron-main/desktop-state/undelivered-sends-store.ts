@@ -1,3 +1,4 @@
+import { recoverJsonProperties } from "./recover-json-properties";
 import { randomUUID } from "node:crypto";
 import {
   closeSync,
@@ -39,7 +40,10 @@ import {
 
 import {
   accountSendKeys,
+  addSurvivingSendParents,
   failedHandoffExpiresAt,
+  normalizeLegacySendHeaders,
+  orphanedSendKeys,
   sendEntryOwnedBy,
   undeliveredSendAccountHashes,
 } from "./undelivered-send-retirement";
@@ -66,6 +70,7 @@ export const UNDELIVERED_SENDS_CLEARED_BY_STORE: ReadonlySet<string> = new Set([
  */
 const HELD_JOURNAL_PREFIX = "undelivered-sends.held-";
 const QUARANTINED_FILE_PREFIX = "undelivered-sends.unreadable-";
+const HELD_RECOVERY_PREFIX = "undelivered-sends.recovery-";
 /** The record envelope `DesktopStateService` writes, so its clear keeps a current file. */
 const FORMAT_VERSION = 1;
 /**
@@ -403,19 +408,35 @@ export class UndeliveredSendsStore {
     // Retirement can rewrite the file from this ready snapshot after discovery.
     if (quarantined && this.state.kind === "ready" && !this.state.imported)
       this.state = { ...this.state, imported: true };
-    for (const name of names) {
-      if (
-        !name.startsWith(HELD_JOURNAL_PREFIX) ||
-        !name.endsWith(".json") ||
-        parsed.replayed.includes(name) ||
-        this.options.ledger.clearOwes(name)
-      )
-        continue;
-      const read = this.readJournal(name);
-      if (read.kind === "error") return null;
-      if (read.kind !== "journal") continue;
-      for (const hash of undeliveredSendAccountHashes(read.journal.writes))
-        hashes.add(hash);
+    try {
+      for (const name of names) {
+        if (isSendRecoveryFile(name)) {
+          const archive = this.readQuarantinedFile(name);
+          if (archive === null) continue;
+          for (const hash of undeliveredSendAccountHashes(archive.entries))
+            hashes.add(hash);
+          continue;
+        }
+        if (
+          !name.startsWith(HELD_JOURNAL_PREFIX) ||
+          (!name.endsWith(".json") && !name.endsWith(".json.prev")) ||
+          parsed.replayed.includes(name) ||
+          this.options.ledger.clearOwes(name)
+        )
+          continue;
+        const read = this.readJournal(name);
+        if (read.kind === "error") return null;
+        const entries =
+          read.kind === "journal"
+            ? read.journal.writes
+            : read.text === null
+              ? []
+              : recoverQuarantinedSends(read.text);
+        for (const hash of undeliveredSendAccountHashes(entries))
+          hashes.add(hash);
+      }
+    } catch {
+      return null;
     }
     return hashes;
   }
@@ -467,7 +488,7 @@ export class UndeliveredSendsStore {
     const replayed = this.replayJournals(base, fence, files);
     if (replayed === null) return;
     this.state = replayed;
-    if (!this.removeRetiredEntries(fence)) return;
+    if (!this.removeRetiredEntries(fence, undefined)) return;
     this.scheduleFailedHandoffExpiry();
     // A replayed tombstone may mask a record of the file no window saw: it
     // stays until every window has listed again, which the notice below asks.
@@ -498,12 +519,18 @@ export class UndeliveredSendsStore {
   }
 
   /** Use the same keys for a live sign-out and for its receipt after restart. */
-  retireAccount(hash: string, fence: UndeliveredSendsClearFence): void {
+  retireAccount(
+    hash: string,
+    fence: UndeliveredSendsClearFence,
+    stagedSends: Map<string, string>,
+  ): void {
     this.retiredAccounts.add(hash);
+    this.archiveHeldCopies();
     if (this.state.kind !== "ready") this.loadWithFence(fence);
-    if (this.state.kind !== "ready" || !this.removeRetiredEntries(fence))
+    if (this.state.kind !== "ready")
       throw new Error("undelivered send retirement is held");
     this.unlinkIfPresent(this.tmpPath);
+    this.retireSendCopies(hash, fence, stagedSends, this.state.entries);
     if (
       !this.syncFolder() ||
       this.owedRemovals.size > 0 ||
@@ -512,29 +539,150 @@ export class UndeliveredSendsStore {
       throw new Error("undelivered send retirement is not durable");
   }
 
+  private archiveHeldCopies(): void {
+    if (!this.settleUndecidedJournal())
+      throw new Error("held sends are not proven saved yet");
+    for (const name of this.sendDirectoryFiles()) {
+      if (name.endsWith(".tmp") && isSendRecoveryFile(name.slice(0, -4))) {
+        this.unlinkIfPresent(join(this.options.directory, name));
+        continue;
+      }
+      if (
+        !name.startsWith(HELD_JOURNAL_PREFIX) ||
+        this.options.ledger.clearOwes(name)
+      )
+        continue;
+      if (name.endsWith(".json.tmp")) {
+        this.unlinkIfPresent(join(this.options.directory, name));
+        continue;
+      }
+      if (!name.endsWith(".json") && !name.endsWith(".json.prev")) continue;
+      const read = this.readJournal(name);
+      if (read.kind === "error")
+        throw new Error("could not read held sends for retirement", {
+          cause: read.error,
+        });
+      if (name.endsWith(".json") && read.kind === "journal") continue;
+      if (read.kind === "unreadable" && read.text === null) continue;
+      this.options.fs.rename(
+        join(this.options.directory, name),
+        join(
+          this.options.directory,
+          `${HELD_RECOVERY_PREFIX}${randomUUID()}.json`,
+        ),
+      );
+    }
+  }
+
+  private retireSendCopies(
+    hash: string,
+    fence: UndeliveredSendsClearFence,
+    stagedSends: Map<string, string>,
+    active: ReadonlyMap<string, string>,
+  ): void {
+    const accounts = new Set([hash]);
+    const { parents, copies } = this.sendCopyEvidence(active, stagedSends);
+    // A pick's parent can be in a different copy. Read every source before
+    // deciding whether any copy's ownerless stages can be removed.
+    if (!this.removeRetiredEntries(fence, parents))
+      throw new Error("undelivered send retirement is held");
+    for (const key of orphanedSendKeys(stagedSends, parents))
+      stagedSends.delete(key);
+    for (const [path, { entries, text }] of copies) {
+      for (const key of accountSendKeys(entries, accounts)) entries.delete(key);
+      for (const key of orphanedSendKeys(entries, parents)) entries.delete(key);
+      const next: ReadyState = {
+        kind: "ready",
+        entries,
+        imported: true,
+        wipedBeforeImport: new Set(),
+      };
+      const recovered = fileText(next, 0, []);
+      if (recovered === text) continue;
+      const outcome = this.writeTextAt(path, recovered);
+      if (outcome.kind !== "committed")
+        throw new Error("could not retire quarantined sends", {
+          cause: outcome.error,
+        });
+    }
+  }
+
+  private sendCopyEvidence(
+    active: ReadonlyMap<string, string>,
+    stagedSends: ReadonlyMap<string, string>,
+  ): {
+    readonly parents: ReadonlySet<string>;
+    readonly copies: ReadonlyMap<string, QuarantinedSends>;
+  } {
+    const live = new Map(active);
+    normalizeLegacySendHeaders(live);
+    const parents = new Set<string>();
+    addSurvivingSendParents(parents, live, this.retiredAccounts);
+    addSurvivingSendParents(parents, stagedSends, this.retiredAccounts);
+    const copies = new Map<string, QuarantinedSends>();
+    for (const name of this.sendDirectoryFiles()) {
+      const path = join(this.options.directory, name);
+      if (!isSendRecoveryFile(name)) continue;
+      const archive = this.readQuarantinedFile(name);
+      if (archive === null) continue;
+      normalizeLegacySendHeaders(archive.entries);
+      addSurvivingSendParents(parents, archive.entries, this.retiredAccounts);
+      copies.set(path, archive);
+    }
+    return { parents, copies };
+  }
+
+  private readQuarantinedFile(name: string): QuarantinedSends | null {
+    let text: string;
+    try {
+      text = this.options.fs.readFile(join(this.options.directory, name));
+    } catch (error) {
+      if (errorCode(error) === "ENOENT") return null;
+      throw error;
+    }
+    return { text, entries: recoverQuarantinedSends(text) };
+  }
+
   resumeAccount(hash: string): void {
     this.retiredAccounts.delete(hash);
   }
 
-  private removeRetiredEntries(fence: UndeliveredSendsClearFence): boolean {
+  private removeRetiredEntries(
+    fence: UndeliveredSendsClearFence,
+    survivingParents: ReadonlySet<string> | undefined,
+  ): boolean {
     if (this.state.kind !== "ready") return false;
     const current = this.state;
     // A restarted renderer has no live tombstones, but the saved file may
     // still name the account in their initial-chat keys.
     const disk =
       this.retiredAccounts.size === 0 ? null : parseFile(this.text, 0);
-    const saved = disk?.kind === "ok" ? disk.entries : current.entries;
+    const saved = new Map(disk?.kind === "ok" ? disk.entries : current.entries);
+    const entries = new Map(current.entries);
+    const headers =
+      this.retiredAccounts.size === 0
+        ? []
+        : normalizeLegacySendHeaders(entries);
+    if (this.retiredAccounts.size > 0) normalizeLegacySendHeaders(saved);
     const keys = accountSendKeys(saved, this.retiredAccounts);
+    for (const key of accountSendKeys(entries, this.retiredAccounts))
+      keys.add(key);
+    if (survivingParents !== undefined) {
+      for (const key of orphanedSendKeys(saved, survivingParents))
+        keys.add(key);
+      for (const key of orphanedSendKeys(entries, survivingParents))
+        keys.add(key);
+    }
     const now = this.options.clock.now();
     for (const [key, value] of current.entries) {
       const expires = failedHandoffExpiresAt(key, value);
       if (expires !== null && expires <= now) keys.add(key);
     }
     const removed = [...keys].filter(
-      (key) => saved.has(key) || current.entries.has(key),
+      (key) => saved.has(key) || entries.has(key),
     );
-    if (removed.length === 0) return true;
-    const entries = new Map(current.entries);
+    const changed = [...headers, ...removed];
+    if (changed.length === 0) return true;
     for (const key of removed) entries.delete(key);
     const next = { ...current, entries };
     const text = fileText(next, fence.generation, this.replayedJournals);
@@ -552,11 +700,11 @@ export class UndeliveredSendsStore {
     this.text = text;
     this.seq += 1;
     for (const key of removed) this.tombstones.delete(key);
-    const stores = new Set(removed.map(undeliveredSendStoreOf));
+    const stores = new Set(changed.map(undeliveredSendStoreOf));
     for (const windowId of this.observations.keys())
       for (const name of stores)
         if (name !== null) this.raiseFloor(windowId, name, this.seq);
-    this.emit(removed);
+    this.emit(changed);
     return true;
   }
 
@@ -575,22 +723,41 @@ export class UndeliveredSendsStore {
       () => {
         this.expiry = null;
         const liveFence = this.options.ledger.clearFence();
-        if (liveFence !== null && this.removeRetiredEntries(liveFence))
+        if (
+          liveFence !== null &&
+          this.removeRetiredEntries(liveFence, undefined)
+        )
           this.scheduleFailedHandoffExpiry();
       },
     );
   }
 
-  private legacyEntries(
+  /** Prepare the batch before main may mark its Chromium source imported. */
+  prepareLegacy(
     offered: Readonly<Record<string, string>>,
-  ): ReadonlyMap<string, string> {
+  ): Readonly<Record<string, string>> | null {
+    if (!this.accountEvidenceReady()) return null;
+    const { entries, accounts } = this.legacyEntries(offered);
+    if (accounts.size > 0 && orphanedSendKeys(entries, new Set()).size > 0) {
+      const live = this.readLive();
+      if (live.kind === "error") throw live.error;
+      if (this.state.kind !== "ready" || live.text !== this.text) this.load();
+      if (this.state.kind !== "ready") return null;
+      const { parents } = this.sendCopyEvidence(this.state.entries, entries);
+      for (const key of orphanedSendKeys(entries, parents)) entries.delete(key);
+    }
+    return Object.fromEntries(entries);
+  }
+
+  private legacyEntries(offered: Readonly<Record<string, string>>): {
+    readonly entries: Map<string, string>;
+    readonly accounts: ReadonlySet<string>;
+  } {
     const entries = new Map(Object.entries(offered));
-    for (const key of accountSendKeys(
-      entries,
-      this.legacyRetiredAccounts(entries),
-    ))
-      entries.delete(key);
-    return entries;
+    normalizeLegacySendHeaders(entries);
+    const accounts = this.legacyRetiredAccounts(entries);
+    for (const key of accountSendKeys(entries, accounts)) entries.delete(key);
+    return { entries, accounts };
   }
 
   private retiredEntry(key: string, value: string): boolean {
@@ -653,7 +820,9 @@ export class UndeliveredSendsStore {
     }
     const next = new Map(ready.entries);
     const changed: string[] = [];
-    for (const [key, value] of this.legacyEntries(entries)) {
+    // Publication and scoped retirement check ownerless stages against all
+    // copies. Evidence can be outside the batch this replay reads.
+    for (const [key, value] of this.legacyEntries(entries).entries) {
       const store = undeliveredSendStoreOf(key);
       if (
         store === null ||
@@ -1053,6 +1222,7 @@ export class UndeliveredSendsStore {
         ).entries,
       );
     }
+    if (this.retiredAccounts.size > 0) normalizeLegacySendHeaders(entries);
     for (const key of accountSendKeys(entries, this.retiredAccounts))
       entries.delete(key);
     const next: ReadyState = {
@@ -1193,13 +1363,14 @@ export class UndeliveredSendsStore {
     name: string,
   ):
     | { readonly kind: "journal"; readonly journal: HeldJournal }
-    | { readonly kind: "unreadable" }
+    | { readonly kind: "unreadable"; readonly text: string | null }
     | { readonly kind: "error"; readonly error: unknown } {
     let text: string;
     try {
       text = this.options.fs.readFile(join(this.options.directory, name));
     } catch (error) {
-      if (errorCode(error) === "ENOENT") return { kind: "unreadable" };
+      if (errorCode(error) === "ENOENT")
+        return { kind: "unreadable", text: null };
       return { kind: "error", error };
     }
     const journal = parseJournal(name, text);
@@ -1212,7 +1383,7 @@ export class UndeliveredSendsStore {
           null,
         );
       }
-      return { kind: "unreadable" };
+      return { kind: "unreadable", text };
     }
     return { kind: "journal", journal };
   }
@@ -1737,14 +1908,7 @@ export class UndeliveredSendsStore {
     imported: boolean,
     files: readonly string[],
   ): boolean | null {
-    if (
-      imported ||
-      !files.some(
-        (name) =>
-          name.startsWith(QUARANTINED_FILE_PREFIX) && name.endsWith(".json"),
-      )
-    )
-      return false;
+    if (imported || !files.some(isQuarantinedFile)) return false;
     try {
       this.options.fs.syncDirectory(this.options.directory);
       return true;
@@ -1835,6 +1999,53 @@ export class UndeliveredSendsStore {
         );
       }
     }
+  }
+}
+
+function isQuarantinedFile(name: string): boolean {
+  return name.startsWith(QUARANTINED_FILE_PREFIX) && name.endsWith(".json");
+}
+
+interface QuarantinedSends {
+  readonly entries: Map<string, string>;
+  readonly text: string;
+}
+
+function isSendRecoveryFile(name: string): boolean {
+  return (
+    isQuarantinedFile(name) ||
+    (name.startsWith(HELD_RECOVERY_PREFIX) && name.endsWith(".json"))
+  );
+}
+
+/** Retain complete records without replaying a damaged journal's commands. */
+function recoverQuarantinedSends(text: string): Map<string, string> {
+  const parsed = parseFile(text, 0);
+  const rows =
+    parsed.kind === "ok"
+      ? parsed.entries
+      : Object.entries({
+          ...recoverJsonProperties(text, ["body", "writes"]),
+          ...recoverJsonProperties(text, ["body", "entries"]),
+        });
+  const entries = new Map<string, string>();
+  for (const [key, value] of rows) {
+    if (
+      undeliveredSendStoreOf(key) !== null &&
+      typeof value === "string" &&
+      isRecoverableSendValue(value)
+    )
+      entries.set(key, value);
+  }
+  return entries;
+}
+
+function isRecoverableSendValue(value: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return parsed === null || isRecord(parsed);
+  } catch {
+    return false;
   }
 }
 

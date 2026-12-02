@@ -339,6 +339,22 @@ it("retires with the delivery commit and keeps the ID after host confirmation, p
       NO_COPIES,
     ).response.kind,
   ).toBe("delete-confirmed");
+  const beforeWindowProof = await readFile(
+    join(directory, LANDING_SENDS_FILE_NAME),
+    "utf8",
+  );
+  expect(JSON.parse(beforeWindowProof)).toMatchObject({
+    body: {
+      deliveries: [
+        {
+          draftId: "sent",
+          revision: 1,
+          fingerprint: "sent",
+          deleteTarget: null,
+        },
+      ],
+    },
+  });
   store.removalsWritten(1);
   expect(store.view()?.deliveries).toEqual([]);
   await service.clear({ requestId: "clear after pruning" });
