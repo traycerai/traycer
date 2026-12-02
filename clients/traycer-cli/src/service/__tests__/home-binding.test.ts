@@ -437,23 +437,34 @@ describe("withServiceHomeBinding for another home", () => {
     ).resolves.toBeTruthy();
   });
 
-  it("plain stop refuses an unreadable pid record", async () => {
-    const { backend, calls } = recordingBackend();
-    await mkdir(dirname(hostPidMetadataPath(label.environment)), {
-      recursive: true,
-    });
-    await writeFile(hostPidMetadataPath(label.environment), "not-json");
-    await expect(
-      withServiceHomeBinding(backend, () => false).stop(label, {
-        force: false,
-      }),
-    ).rejects.toMatchObject({
-      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+  it.each([
+    {
+      force: false,
       message:
         "host stop: could not confirm the host stopped, because its pid record is unreadable. Run 'traycer host status' to check, or re-run with --force to stop it anyway (running terminal sessions and in-flight agent work will be killed).",
-    });
-    expect(calls).toEqual([]);
-  });
+    },
+    {
+      force: true,
+      message:
+        "host stop --force: could not confirm the host stopped, because its pid record is unreadable. Run 'traycer host status' to check.",
+    },
+  ])(
+    "stop (force=$force) refuses an unreadable pid record",
+    async ({ force, message }) => {
+      const { backend, calls } = recordingBackend();
+      await mkdir(dirname(hostPidMetadataPath(label.environment)), {
+        recursive: true,
+      });
+      await writeFile(hostPidMetadataPath(label.environment), "not-json");
+      await expect(
+        withServiceHomeBinding(backend, () => false).stop(label, { force }),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+        message,
+      });
+      expect(calls).toEqual([]);
+    },
+  );
 });
 
 it("passes every service method unchanged when the manager runs this home", async () => {

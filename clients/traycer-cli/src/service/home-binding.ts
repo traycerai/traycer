@@ -111,8 +111,22 @@ async function forceStopThisHomesHost(
   switch (outcome.kind) {
     case "stopped":
     case "no-host":
-    case "no-metadata":
       return;
+    case "no-metadata":
+      // The signal engine folds an unreadable record into `no-metadata`, and
+      // an unreadable record may be a live host's: only a record that is
+      // absent is nothing to stop.
+      if (
+        (await readHostPidMetadataEvidence(label.environment)).kind === "absent"
+      )
+        return;
+      throw cliError({
+        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+        message:
+          "host stop --force: could not confirm the host stopped, because its pid record is unreadable. Run 'traycer host status' to check.",
+        details: { label: label.id, pid: null },
+        exitCode: 1,
+      });
     case "identity-unverified":
       throw cliError({
         code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
