@@ -325,39 +325,89 @@ async function openDraftInNewWindow(
   sourceWindowId: string,
   draftId: string,
 ): Promise<OpenDraftInNewWindowResult> {
+  const refused = { result: "not-found", windowId: "" } as const;
   if (
-    !bridge.perWindowState
-      .get(sourceWindowId)
-      .landingDrafts.some((draft) => draft.id === draftId)
-  ) {
-    return { result: "not-found", windowId: "" };
-  }
+    bridge.perWindowState.landingDraftMoveAdmission(sourceWindowId, draftId) ===
+    "retired"
+  )
+    return refused;
   const move: {
     windowId: string | null;
     transfer: LandingDraftTransfer | null;
+    pending: Promise<LandingDraftTransfer | null> | null;
+    refused: boolean;
   } = {
     windowId: null,
     transfer: null,
+    pending: null,
+    refused: false,
   };
+  const lifetime = new AbortController();
+  const windowChanged = (): void => {
+    if (move.windowId === null) return;
+    const records = bridge.windowRegistry.records();
+    if (
+      !records.some(({ windowId }) => windowId === move.windowId) ||
+      (move.pending !== null &&
+        !records.some(({ windowId }) => windowId === sourceWindowId))
+    )
+      lifetime.abort();
+  };
+  bridge.windowRegistry.on("change", windowChanged);
   try {
     const destinationWindowId = await bridge.windowRegistry.create({
       initialRoute: buildDraftInitialRoute(draftId),
       beforeLoad: async (windowId) => {
         move.windowId = windowId;
+        if (
+          bridge.perWindowState.landingDraftMoveAdmission(
+            sourceWindowId,
+            draftId,
+          ) === "unknown"
+        ) {
+          move.pending = bridge.perWindowState.waitForLandingDraftMove(
+            sourceWindowId,
+            windowId,
+            draftId,
+            lifetime.signal,
+          );
+          return;
+        }
         const transfer = bridge.perWindowState.moveLandingDraft(
           sourceWindowId,
           windowId,
           draftId,
         );
-        if (transfer === null)
+        if (transfer === null) {
+          move.refused = true;
           throw new Error("The source draft is no longer open");
+        }
         move.transfer = transfer;
         await transfer.durable;
       },
     });
     bridge.windowRegistry.focusById(destinationWindowId);
+    if (move.pending !== null) {
+      move.transfer = await move.pending;
+      if (move.transfer === null) {
+        const target = bridge.perWindowState.get(destinationWindowId);
+        if (
+          target.landingDrafts.length === 0 &&
+          target.epicTabs.length === 0 &&
+          bridge.windowRegistry
+            .records()
+            .some(({ windowId }) => windowId === destinationWindowId)
+        )
+          await bridge.windowRegistry.forceCloseById(destinationWindowId);
+        return refused;
+      }
+      await move.transfer.durable;
+    }
     return { result: "moved", windowId: destinationWindowId };
   } catch (error) {
+    lifetime.abort();
+    if (move.pending !== null && move.transfer === null)
+      move.transfer = await move.pending;
     if (move.windowId !== null) {
       const rollback =
         move.transfer === null
@@ -381,7 +431,11 @@ async function openDraftInNewWindow(
         }
       }
     }
+    if (move.refused) return refused;
     throw error;
+  } finally {
+    lifetime.abort();
+    bridge.windowRegistry.off("change", windowChanged);
   }
 }
 

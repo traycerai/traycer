@@ -2035,6 +2035,8 @@ export class TabNavigationController {
     draftId: string,
     navigate: NavigateFn,
   ): void {
+    if (useLandingDraftStore.getState().pendingLandingDraftId === draftId)
+      return;
     const ref: TabRef = { kind: "draft", id: draftId };
     if (!isOpenLandingDraftId(draftId)) {
       this.issueLandingCorrection(location, navigate);

@@ -30,6 +30,7 @@ import {
 } from "../../desktop-state/desktop-state-service";
 import { DESKTOP_STATE_ROUTES } from "../../desktop-state/desktop-state-routes";
 import { parseLandingDrafts } from "../../../ipc-contracts/window-state-parsers";
+import { initialRouteForRestoredWindow } from "../../startup/window-initial-route";
 import { FakeHostController } from "./fake-host-controller";
 
 describe("shouldPreserveClosedWindowSnapshot", () => {
@@ -489,9 +490,10 @@ async function registerDurableDraftWindows(directory: string) {
   const registry = new FakeWindowRegistry();
   const source = buildWindow();
   registry.add("window-a", 101, source);
+  const perWindowState = new PerWindowState(snapshots);
   const { bridge, session } = await buildBridgeWithState(
     registry,
-    new PerWindowState(snapshots),
+    perWindowState,
   );
   const preferences = new DesktopStateService({
     directory: join(directory, "preferences"),
@@ -509,7 +511,15 @@ async function registerDurableDraftWindows(directory: string) {
   });
   bridge.install();
   bridge.installDesktopState(preferences, accounts, null);
-  return { bridge, snapshots, preferences, accounts, registry, source };
+  return {
+    bridge,
+    snapshots,
+    preferences,
+    accounts,
+    registry,
+    source,
+    perWindowState,
+  };
 }
 
 function draftWindowInvoke(channel: string, senderId: number, input: unknown) {
@@ -646,9 +656,138 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
       landingDrafts: [draftA],
       activeLandingDraftId: "draft-a",
       tabStripLayout: null,
-      activeRoute: null,
+      activeRoute: "/draft/draft-a",
     });
     bridge.dispose();
+  });
+
+  it.each(["live", "retired"] as const)(
+    "keeps the target on the held draft route until movement is %s",
+    async (resolution) => {
+      const registry = new FakeWindowRegistry();
+      registry.add("window-a", 101, buildWindow());
+      const { bridge, perWindowState } = await buildBridge(registry);
+      const draft = buildDraft("draft-a");
+      await perWindowState.update("window-a", {
+        landingDrafts: [draft],
+        activeLandingDraftId: draft.id,
+        activeRoute: "/draft/draft-a",
+      });
+      let verdict: "unknown" | "live" | "retired" = "unknown";
+      const changes = new Set<() => void>();
+      perWindowState.bindDeliveredLandingDrafts({
+        retiredState: () => verdict,
+        retirementReady: () => verdict !== "unknown",
+        sentFingerprints: () => new Set(),
+        latestSendSequence: () => null,
+        deliveryRevision: () => 0,
+        removalsWritten: () => undefined,
+        onRetirementChange(listener) {
+          changes.add(listener);
+          return () => changes.delete(listener);
+        },
+      });
+      bridge.install();
+      const loaded = Promise.withResolvers<void>();
+      registry.duringCreate = loaded.resolve;
+      const move = draftWindowInvoke(
+        RunnerHostInvoke.windowsRequestOpenDraftInNewWindow,
+        101,
+        draft.id,
+      );
+      try {
+        await loaded.promise;
+        expect(registry.initialRoutes).toEqual(["/draft/draft-a"]);
+        expect(
+          await draftWindowInvoke(
+            RunnerHostInvoke.perWindowStateGet,
+            1001,
+            undefined,
+          ),
+        ).toMatchObject({ pendingLandingDraftId: draft.id, landingDrafts: [] });
+        expect(
+          perWindowState
+            .allSnapshots()
+            .flatMap(({ landingDrafts }) => landingDrafts),
+        ).toEqual([draft]);
+        verdict = resolution;
+        for (const listener of [...changes]) listener();
+        if (resolution === "retired") {
+          expect(await move).toEqual({ result: "not-found", windowId: "" });
+          expect(registry.forceCloseRequests).toEqual(["created-1"]);
+        } else {
+          expect(await move).toEqual({
+            result: "moved",
+            windowId: "created-1",
+          });
+          expect(
+            await draftWindowInvoke(
+              RunnerHostInvoke.perWindowStateGet,
+              1001,
+              undefined,
+            ),
+          ).toMatchObject({
+            landingDrafts: [{ id: draft.id }],
+            activeLandingDraftId: draft.id,
+            activeRoute: "/draft/draft-a",
+          });
+        }
+        expect(perWindowState.get("window-a").landingDrafts).toEqual([]);
+      } finally {
+        await registry.closeById("created-1");
+        await move;
+        bridge.dispose();
+      }
+    },
+  );
+
+  it("opens a moved draft from its durable route after main restarts", async () => {
+    const directory = await mkdtemp(
+      join(tmpdir(), "traycer-draft-move-route-"),
+    );
+    try {
+      const original = await registerDurableDraftWindows(directory);
+      try {
+        await draftWindowInvoke(RunnerHostInvoke.perWindowStateUpdate, 101, {
+          landingDrafts: [{ ...buildDraft("moved"), closed: true }],
+          activeLandingDraftId: "moved",
+        });
+        expect(
+          await draftWindowInvoke(
+            RunnerHostInvoke.windowsRequestOpenDraftInNewWindow,
+            101,
+            "moved",
+          ),
+        ).toEqual({ result: "moved", windowId: "created-1" });
+      } finally {
+        await closeDraftWindows(original);
+      }
+      const restored = await registerDurableDraftWindows(directory);
+      try {
+        restored.registry.add("created-1", 1001, buildWindow());
+        expect(
+          initialRouteForRestoredWindow(restored.perWindowState, "created-1"),
+        ).toBe("/draft/moved");
+        expect(
+          await draftWindowInvoke(
+            RunnerHostInvoke.perWindowStateGet,
+            1001,
+            undefined,
+          ),
+        ).toMatchObject({
+          landingDrafts: [{ id: "moved", closed: false }],
+          activeLandingDraftId: "moved",
+          activeRoute: "/draft/moved",
+        });
+        expect(restored.perWindowState.get("window-a").landingDrafts).toEqual(
+          [],
+        );
+      } finally {
+        await closeDraftWindows(restored);
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it("does not null the source's active-draft pointer when a DIFFERENT draft stayed active", async () => {

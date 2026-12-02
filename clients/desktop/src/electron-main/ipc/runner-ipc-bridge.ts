@@ -277,7 +277,11 @@ export interface IpcPerWindowState
     LandingPreferenceWindows,
     Pick<
       PerWindowState,
-      "landingProjection" | "moveLandingDraft" | "rollbackLandingDraftMove"
+      | "landingProjection"
+      | "landingDraftMoveAdmission"
+      | "waitForLandingDraftMove"
+      | "moveLandingDraft"
+      | "rollbackLandingDraftMove"
     > {
   get(windowId: string): PerWindowSnapshot;
   capabilities(): PerWindowStateCapabilities;

@@ -1961,6 +1961,10 @@ describe("a landing Send on the desktop", () => {
     expect(main.stamps()).not.toEqual({});
     expect(main.store.retiredState(DRAFT)).toBe("unknown");
     expect(main.draftIds("w1")).toEqual([]);
+    const fresh = window.port.allocateLandingDraftId();
+    expect(
+      window.drafts.useLandingDraftStore.getState().forkDraft(DRAFT, fresh),
+    ).toBe(false);
     // The host loses the epic before the retry: the outcome stays.
     host.epics.clear();
     await elapse(5_000);

@@ -169,8 +169,16 @@ it("keeps a fresh draft allowed when a queued ready view predates its held alloc
     listener({ revision: 2, retiredIds: ["older"] });
   for (const listener of notices) listener({ revision: 3, retiredIds: null });
   expect(desktopLandingDraftPresentation(fresh, undefined)).toBe("allowed");
-  for (const listener of notices) listener({ revision: 4, retiredIds: [] });
-  for (const listener of notices) listener({ revision: 5, retiredIds: null });
+  for (const listener of notices)
+    listener({
+      revision: 4,
+      retiredIds: null,
+      heldSinceRevision: 3,
+      pendingIds: ["older"],
+    });
+  expect(desktopLandingDraftPresentation(fresh, undefined)).toBe("allowed");
+  for (const listener of notices) listener({ revision: 5, retiredIds: [] });
+  for (const listener of notices) listener({ revision: 6, retiredIds: null });
   expect(desktopLandingDraftPresentation(fresh, undefined)).toBe("unavailable");
 });
 

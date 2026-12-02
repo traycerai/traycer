@@ -1,3 +1,4 @@
+import { buildDraftInitialRoute } from "../ipc/ipc-parsers";
 import { parseLandingDraft } from "../../ipc-contracts/window-state-parsers";
 import type { LandingDraftRetiredState } from "../desktop-state/landing-draft-retirements";
 import {
@@ -91,6 +92,9 @@ function withoutDraft(
     landingDrafts: snapshot.landingDrafts.filter(
       (draft) => draft.id !== draftId,
     ),
+    ...(snapshot.activeRoute === buildDraftInitialRoute(draftId)
+      ? { activeRoute: null }
+      : {}),
     activeLandingDraftId:
       snapshot.activeLandingDraftId === draftId
         ? null
@@ -104,6 +108,7 @@ export class PerWindowState {
   private readonly snapshots = new Map<string, PerWindowSnapshot>();
   private readonly projectedOrganizationWindows = new Set<string>();
   private landingDraftLineage: LandingDraftLineage;
+  private readonly pendingLandingMoves = new Map<string, string>();
   private readonly transferredDrafts = new Map<string, TransferredDraftOwner>();
   /** The last clear of local app state applied to the landing drafts. */
   private landingClearRevision = 0;
@@ -181,7 +186,22 @@ export class PerWindowState {
   }
 
   private takeSnapshot(windowId: string, loaded: PerWindowSnapshot): void {
-    const snapshot = this.reconcileLandingSnapshot(windowId, loaded, "store");
+    const routed = loaded.landingDrafts.find(
+      (draft) => buildDraftInitialRoute(draft.id) === loaded.activeRoute,
+    );
+    const restored =
+      routed === undefined
+        ? loaded
+        : {
+            ...loaded,
+            activeLandingDraftId: routed.id,
+            landingDrafts: loaded.landingDrafts.map((draft) =>
+              draft === routed && draft.closed === true
+                ? { ...draft, closed: false }
+                : draft,
+            ),
+          };
+    const snapshot = this.reconcileLandingSnapshot(windowId, restored, "store");
     this.snapshots.set(windowId, snapshot);
     for (const draft of snapshot.landingDrafts) {
       if (draft.ownershipEpoch !== undefined)
@@ -222,8 +242,16 @@ export class PerWindowState {
 
   landingProjection(windowId: string): PerWindowSnapshot {
     this.followClear();
+    const stored = this.storedSnapshot(windowId);
+    const heldRoute = stored.landingDrafts.find(
+      (draft) =>
+        buildDraftInitialRoute(draft.id) === stored.activeRoute &&
+        this.delivered?.retiredState(draft.id) === "unknown",
+    );
+    const pending = this.pendingLandingMoves.get(windowId) ?? heldRoute?.id;
     const snapshot = {
       ...this.get(windowId),
+      ...(pending === undefined ? {} : { pendingLandingDraftId: pending }),
       ...(this.landingClearRevision === 0
         ? {}
         : { landingClearRevision: this.landingClearRevision }),
@@ -976,15 +1004,88 @@ export class PerWindowState {
     };
   }
 
+  landingDraftMoveAdmission(
+    sourceWindowId: string,
+    draftId: string,
+  ): LandingDraftRetiredState {
+    return this.storedSnapshot(sourceWindowId).landingDrafts.some(
+      (draft) => draft.id === draftId,
+    )
+      ? (this.delivered?.retiredState(draftId) ?? "live")
+      : "retired";
+  }
+
+  waitForLandingDraftMove(
+    sourceWindowId: string,
+    destinationWindowId: string,
+    draftId: string,
+    signal: AbortSignal,
+  ): Promise<LandingDraftTransfer | null> {
+    if ([...this.pendingLandingMoves.values()].includes(draftId))
+      return Promise.resolve(null);
+    this.pendingLandingMoves.set(destinationWindowId, draftId);
+    return new Promise((resolve) => {
+      const finish = (admitted: boolean): void => {
+        stop?.();
+        this.off("change", sourceChanged);
+        signal.removeEventListener("abort", cancel);
+        this.pendingLandingMoves.delete(destinationWindowId);
+        if (!admitted) {
+          this.events.emit("change", {
+            windowId: destinationWindowId,
+            snapshot: {
+              ...this.landingProjection(destinationWindowId),
+              landingDraftsRestored: [],
+            },
+            origin: "landing-restore",
+          });
+        }
+        resolve(
+          admitted
+            ? this.moveLandingDraft(
+                sourceWindowId,
+                destinationWindowId,
+                draftId,
+              )
+            : null,
+        );
+      };
+      const cancel = (): void => finish(false);
+      const check = (): void => {
+        const verdict = this.landingDraftMoveAdmission(sourceWindowId, draftId);
+        if (verdict === "unknown") return;
+        finish(verdict === "live");
+      };
+      const sourceChanged: PerWindowStateListener = ({ windowId }) => {
+        if (
+          windowId === sourceWindowId &&
+          this.landingDraftMoveAdmission(sourceWindowId, draftId) === "retired"
+        )
+          finish(false);
+      };
+      const stop = this.delivered?.onRetirementChange(check);
+      this.on("change", sourceChanged);
+      signal.addEventListener("abort", cancel, { once: true });
+      if (signal.aborted) cancel();
+      else check();
+    });
+  }
+
   moveLandingDraft(
     sourceWindowId: string,
     destinationWindowId: string,
     draftId: string,
   ): LandingDraftTransfer | null {
-    const source = this.servedLandingSnapshot(sourceWindowId);
+    if (this.landingDraftMoveAdmission(sourceWindowId, draftId) !== "live")
+      return null;
+    const source = this.storedSnapshot(sourceWindowId);
     const original = source.landingDrafts.find((draft) => draft.id === draftId);
     if (original === undefined) return null;
-    const draft = { ...original, ownershipEpoch: randomUUID() };
+    const draft = {
+      ...original,
+      ...(original.closed === true ? { closed: false } : {}),
+      ownershipEpoch: randomUUID(),
+    };
     const destination = this.storedSnapshot(destinationWindowId);
     const owner = {
       windowId: destinationWindowId,
@@ -1002,6 +1103,7 @@ export class PerWindowState {
           revision: (destination.revision ?? 0) + 1,
           landingDrafts: [...destination.landingDrafts, draft],
           activeLandingDraftId: draft.id,
+          activeRoute: buildDraftInitialRoute(draft.id),
           tabStripLayout: movedTabLayout(
             source.tabStripLayout,
             "draft",
@@ -1028,8 +1130,7 @@ export class PerWindowState {
     const owner = this.transferredDrafts.get(draft.id);
     const destination = this.storedSnapshot(destinationWindowId);
     if (
-      (this.delivered !== null &&
-        this.delivered.retiredState(draft.id) !== "live") ||
+      this.delivered?.retiredState(draft.id) === "retired" ||
       owner?.windowId !== destinationWindowId ||
       owner.epoch !== draft.ownershipEpoch ||
       destination.landingDrafts.find((row) => row.id === draft.id) !== draft
@@ -1049,6 +1150,9 @@ export class PerWindowState {
           ...source,
           revision: (source.revision ?? 0) + 1,
           landingDrafts: [...source.landingDrafts, restored],
+          ...(transfer.wasActive && source.activeLandingDraftId === null
+            ? { activeRoute: buildDraftInitialRoute(draft.id) }
+            : {}),
           activeLandingDraftId:
             source.activeLandingDraftId ??
             (transfer.wasActive ? draft.id : null),

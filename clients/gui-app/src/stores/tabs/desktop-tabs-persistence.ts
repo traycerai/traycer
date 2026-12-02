@@ -102,14 +102,28 @@ export function hydrateDesktopTabs(
   // reconstruction. A browser-local v1 marker is never allowed to select
   // focus after either desktop authority path wins.
   discardLegacyTabsSourceActiveSelection();
-  const layout =
+  let layout =
     compatible && hasPersistedV2Layout(snapshot.tabStripLayout)
       ? sanitizeDesktopLayout(
           migrateTabsPersistedState(snapshot.tabStripLayout),
         )
       : legacyDesktopLayout(snapshot, legacyHistoryRoute);
+  const savedRef = routeRef(routePath(snapshot.activeRoute ?? null));
+  if (
+    savedRef?.kind === "draft" &&
+    savedRef.id === snapshot.activeLandingDraftId &&
+    (layoutHomeIsActive(layout) || !refIsInLayout(layout, savedRef)) &&
+    tabSourceRefs().some(
+      (ref) => ref.kind === "draft" && ref.id === savedRef.id,
+    )
+  ) {
+    layout = focusLayoutRef(createLayoutItem(layout, savedRef), savedRef);
+  }
   tabCommandCoordinator.restoreHydratedLayout(layout);
-  const restoredRoute = restoreRoute(layout, snapshot.activeRoute ?? null);
+  const restoredRoute =
+    snapshot.pendingLandingDraftId === undefined
+      ? restoreRoute(layout, snapshot.activeRoute ?? null)
+      : `/draft/${encodeURIComponent(snapshot.pendingLandingDraftId)}`;
   pendingRestoredRoute = restoredRoute;
   return { route: restoredRoute, revision: snapshot.revision ?? 0 };
 }

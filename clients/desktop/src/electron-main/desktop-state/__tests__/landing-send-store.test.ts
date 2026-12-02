@@ -382,7 +382,7 @@ it("retires with the delivery commit and keeps the ID after host confirmation, p
   relaunched.dispose();
 });
 
-it("holds a known legacy retirement until account evidence is readable", async () => {
+it("holds known retirements until account evidence is readable", async () => {
   const clock = new FakeClock(1_000);
   const options = {
     directory,
@@ -398,9 +398,36 @@ it("holds a known legacy retirement until account evidence is readable", async (
     fs: nodeUndeliveredSendsFs,
     ledger: service,
   });
-  let accountReady = false;
+  let accountReady = true;
   store.setAccountRetirementEvidence(() => accountReady);
   store.load();
+  const stamp = {
+    epicId: "created",
+    hostId: "owner",
+    accountId: "account",
+    sentAt: 1_000,
+    fingerprint: "sent",
+  };
+  expect(
+    store.call({ kind: "stamp", draftId: "sent", stamp }, "w1", {
+      fingerprint: () => stamp.fingerprint,
+    }).response.kind,
+  ).toBe("stamped");
+  accountReady = false;
+  expect(
+    store.call(
+      {
+        kind: "settle",
+        draftId: "sent",
+        epicId: stamp.epicId,
+        sentAt: stamp.sentAt,
+        outcome: "landed",
+      },
+      "w1",
+      NO_COPIES,
+    ).response.kind,
+  ).toBe("unavailable");
+  expect(store.retiredState("sent")).toBe("unknown");
   expect(
     store.call(
       {
@@ -417,10 +444,11 @@ it("holds a known legacy retirement until account evidence is readable", async (
   ).toBe("unavailable");
   expect(store.retiredState("legacy")).toBe("unknown");
   expect(store.retiredState("unrelated")).toBe("live");
-  expect(store.retirementSnapshot().pendingIds).toEqual(["legacy"]);
+  expect(store.retirementSnapshot().pendingIds).toEqual(["sent", "legacy"]);
   accountReady = true;
   clock.advance(1_000);
   expect(store.retiredState("legacy")).toBe("retired");
+  expect(store.retiredState("sent")).toBe("retired");
   expect(store.retirementSnapshot().pendingIds).toBeUndefined();
   store.dispose();
 });

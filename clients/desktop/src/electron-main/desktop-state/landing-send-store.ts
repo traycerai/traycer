@@ -160,6 +160,7 @@ export class LandingSendStore {
   private retirementView: LandingDraftRetirementSnapshot = {
     revision: 0,
     retiredIds: null,
+    heldSinceRevision: 0,
   };
   private readonly retirementListeners = new Set<() => void>();
   private readonly stopLedger: () => void;
@@ -475,11 +476,19 @@ export class LandingSendStore {
     }
     if (request.kind === "retire-draft")
       return this.retireDraft(request, windowId);
-    if (!this.accountEvidenceReady())
-      return unchanged({
-        kind: "unavailable",
-        reason: "account retirements are unread",
-      });
+    if (!this.accountEvidenceReady()) {
+      if (
+        request.kind === "settle" &&
+        request.outcome === "landed" &&
+        this.status.kind === "ready"
+      ) {
+        const { state } = this.status;
+        const stamp = state.stamps.get(request.draftId);
+        if (stamp?.epicId === request.epicId && stamp.sentAt === request.sentAt)
+          return this.settle(request, state, windowId);
+      }
+      return unchanged(ACCOUNT_EVIDENCE_UNAVAILABLE);
+    }
     // A file that could not be read is tried again on every call.
     if (this.status.kind === "held") this.load();
     const status = this.status;
@@ -528,6 +537,8 @@ export class LandingSendStore {
   ): LandingSendsAnswer {
     const { draftId, deleteTarget, hostDeleted, clearRevision, legacy } =
       request;
+    if (legacy === undefined && !this.accountEvidenceReady())
+      return unchanged(ACCOUNT_EVIDENCE_UNAVAILABLE);
     const fence = this.options.ledger.clearFence();
     const retiredAccount =
       deleteTarget !== null && this.isRetiredAccount(deleteTarget.accountId);
@@ -698,7 +709,7 @@ export class LandingSendStore {
     this.retirementRetryAttempt += 1;
     this.retirementRetry = this.options.clock.schedule(delay, () => {
       this.retirementRetry = null;
-      if (this.status.kind !== "ready") this.load();
+      if (this.status.kind !== "ready" && this.retry === null) this.load();
       for (const [id, intent] of this.pendingRetirements) {
         const what =
           intent.delivery?.epicId != null ? "settle" : "retire-draft";
@@ -1105,6 +1116,14 @@ export class LandingSendStore {
       this.retirementView = {
         revision: previous.revision + 1,
         retiredIds: entries === null ? null : [...entries.keys()],
+        ...(entries === null
+          ? {
+              heldSinceRevision:
+                previous.retiredIds === null
+                  ? (previous.heldSinceRevision ?? previous.revision)
+                  : previous.revision + 1,
+            }
+          : {}),
         ...(pendingIds.length > 0 ? { pendingIds } : {}),
       };
     }
@@ -1117,6 +1136,11 @@ export class LandingSendStore {
 }
 
 const NO_FINGERPRINTS: ReadonlySet<string> = new Set();
+
+const ACCOUNT_EVIDENCE_UNAVAILABLE: LandingSendsResponse = {
+  kind: "unavailable",
+  reason: "account retirements are unread",
+};
 
 function unchanged(response: LandingSendsResponse): LandingSendsAnswer {
   return { response, changed: false, delivered: null };

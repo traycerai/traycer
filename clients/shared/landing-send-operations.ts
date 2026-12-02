@@ -138,6 +138,8 @@ export interface LandingDraftRetirementSnapshot {
   readonly revision: number;
   /** Null holds existing IDs while the retirement ledger is unread. */
   readonly retiredIds: readonly string[] | null;
+  /** The revision that started the current unread period. */
+  readonly heldSinceRevision?: number;
   /** IDs whose retirement is known but has yet to be saved. */
   readonly pendingIds?: readonly string[];
 }

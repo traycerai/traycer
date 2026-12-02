@@ -72,7 +72,7 @@ function hearRetirements(snapshot: LandingDraftRetirementSnapshot): void {
     freshIds: new Map(
       [...current.freshIds].filter(([, heldRevision]) =>
         snapshot.retiredIds === null
-          ? heldRevision >= snapshot.revision
+          ? heldRevision >= (snapshot.heldSinceRevision ?? snapshot.revision)
           : heldRevision > snapshot.revision,
       ),
     ),
