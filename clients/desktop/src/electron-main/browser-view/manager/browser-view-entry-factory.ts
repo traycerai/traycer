@@ -185,7 +185,7 @@ export class BrowserViewEntryFactory {
           }
           if (mouse.type !== "mouseDown" || isButtonless(mouse)) return;
           const press = this.agentFocus.takePress(entry);
-          if (press.person) this.userActivation.activated(entry, "press");
+          if (press.person) this.userActivation.activated(entry);
           else this.userActivation.driven(entry);
           if (!press.injected) this.observeDesktopInput(entry, "pointer");
         },
@@ -499,7 +499,7 @@ export class BrowserViewEntryFactory {
     if (input.type !== "keyDown") return;
     if (!isFromDebugger(input)) {
       if (!input.isAutoRepeat) this.observeDesktopInput(entry, "keyboard");
-      if (isActivationKey(input)) this.userActivation.activated(entry, "key");
+      if (isActivationKey(input)) this.userActivation.activated(entry);
     }
     // The guest seam runs BEFORE the macOS app-menu accelerator and is the
     // only place in the chain that knows a browser tile has focus, so the

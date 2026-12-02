@@ -20,15 +20,9 @@ import { BROWSER_VIEW_POPUP_GESTURE_WINDOW_MS } from "./browser-view-popup-gestu
  * CDP command, a dialog answer, a viewport, a navigating control from
  * anywhere but the tile's own chrome - clears the person's activation, and
  * none is noted while one is in flight: the bit means the last thing to drive
- * the guest before its navigation started was the person.
+ * the guest before its navigation started was the person. While a remote
+ * debugging port or pipe is on, nothing counts (see `activated`).
  */
-/**
- * What the person's input was. A press and the tile's chrome cannot be told
- * from a remote debugging client's while one can reach the app, so neither
- * counts then; a key can, by its debugger mark.
- */
-export type BrowserViewActivationInput = "press" | "key" | "tileChrome";
-
 export class BrowserViewUserActivation {
   private readonly now: () => number;
   private readonly isRemoteDebuggingOn: () => boolean;
@@ -42,9 +36,14 @@ export class BrowserViewUserActivation {
     this.isRemoteDebuggingOn = isRemoteDebuggingOn;
   }
 
-  /** The person's own activation input on `entry`'s guest, just now. */
-  activated(entry: BrowserViewEntry, input: BrowserViewActivationInput): void {
-    if (input !== "key" && this.isRemoteDebuggingOn()) {
+  /**
+   * The person's own activation input on `entry`'s guest, just now. Counted
+   * for nothing while a remote debugging port or pipe is on: a client of it
+   * can navigate the guest without passing through the relay, so no input,
+   * however sure its source, says who started the next navigation.
+   */
+  activated(entry: BrowserViewEntry): void {
+    if (this.isRemoteDebuggingOn()) {
       this.driven(entry);
       return;
     }

@@ -693,7 +693,7 @@ export class BrowserViewManager {
     origin: BrowserViewElectronTabControlOrigin,
   ): void {
     if (origin === "tileChrome") {
-      this.userActivation.activated(entry, "tileChrome");
+      this.userActivation.activated(entry);
     } else {
       this.userActivation.driven(entry);
     }
