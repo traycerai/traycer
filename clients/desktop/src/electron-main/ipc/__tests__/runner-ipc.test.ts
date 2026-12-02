@@ -2786,7 +2786,7 @@ describe("RunnerIpcBridge", () => {
   });
 
   it.skipIf(process.platform === "win32")(
-    "keeps an environment override out of a real CLI failure reply",
+    "keeps known CLI config reasons and omits raw child output from failure replies",
     async () => {
       const { RunnerIpcBridge } = await import("../register-runner-ipc");
       const discovery = await import("../../cli/cli-discovery");
@@ -2810,28 +2810,92 @@ describe("RunnerIpcBridge", () => {
       try {
         await writeFile(
           command,
-          `#!/bin/sh\n[ "$7" = '${value}' ] || exit 24\nprintf 'Could not store: %s\\n' "$7" >&2\nexit 23\n`,
+          `#!/bin/sh
+case "$2:$3" in
+  env:set)
+    [ "$7" = '${value}' ] || exit 24
+    if [ "$5" = "INVALID-KEY" ]; then
+      printf "error: config env set: invalid key '%s'. Keys must match /^[A-Za-z_][A-Za-z0-9_]*$/ [code=E_CONFIG_INVALID_VALUE]\\n" "$5" >&2
+      exit 1
+    fi
+    printf 'error: Could not store: %s [code=E_CONFIG_INVALID_VALUE]\\n' "$7" >&2
+    exit 23
+    ;;
+  env:delete)
+    printf 'error: (no override for %s) [code=E_CONFIG_MISSING_KEY]\\n' "$5" >&2
+    ;;
+  shell:add)
+    case "$5" in
+      */missing) reason="does not exist on this machine" ;;
+      *) reason="exists but is not executable" ;;
+    esac
+    printf "error: config shell add: '%s' %s [code=E_CONFIG_INVALID_VALUE]\\n" "$5" "$reason" >&2
+    ;;
+esac
+exit 1
+`,
           { mode: 0o700 },
         );
         bridge.install();
-        const handler = ipcMainState.handlers.get(
+        const set = ipcMainState.handlers.get(
           RunnerHostInvoke.traycerConfigEnvSet,
         );
-        if (handler === undefined)
-          throw new Error("env override handler missing");
+        const deleteOverride = ipcMainState.handlers.get(
+          RunnerHostInvoke.traycerConfigEnvDelete,
+        );
+        const addShell = ipcMainState.handlers.get(
+          RunnerHostInvoke.traycerConfigShellAdd,
+        );
+        if (
+          set === undefined ||
+          deleteOverride === undefined ||
+          addShell === undefined
+        )
+          throw new Error("CLI config handler missing");
         await expect(
-          handler(bareEvent(), { key: "FIXTURE_KEY", value }),
+          set(bareEvent(), { key: "FIXTURE_KEY", value }),
         ).resolves.toEqual({
           ...INVOKE_FAILURE,
           displayMessage: "The Traycer CLI exited with status 23.",
         });
         await expect(
-          handler(bareEvent(), { key: "FIXTURE_KEY", value: `${value}\0` }),
+          set(bareEvent(), { key: "FIXTURE_KEY", value: `${value}\0` }),
         ).resolves.toEqual({
           runnerHostFault: { code: "ERR_INVALID_ARG_VALUE", name: "TypeError" },
           displayMessage:
             "The Traycer CLI could not complete the command (ERR_INVALID_ARG_VALUE).",
         });
+        const invalidValue = {
+          code: "E_CONFIG_INVALID_VALUE",
+          name: "ConfigCliDisplayError",
+        };
+        await expect(
+          set(bareEvent(), { key: "INVALID-KEY", value }),
+        ).resolves.toEqual({
+          runnerHostFault: invalidValue,
+          displayMessage:
+            "config env set: invalid key 'INVALID-KEY'. Keys must match /^[A-Za-z_][A-Za-z0-9_]*$/",
+        });
+        await expect(
+          deleteOverride(bareEvent(), { key: "FIXTURE_KEY" }),
+        ).resolves.toEqual({
+          runnerHostFault: {
+            code: "E_CONFIG_MISSING_KEY",
+            name: "ConfigCliDisplayError",
+          },
+          displayMessage: "(no override for FIXTURE_KEY)",
+        });
+        for (const [filename, reason] of [
+          ["missing", "does not exist on this machine"],
+          ["non-executable", "exists but is not executable"],
+        ]) {
+          await expect(
+            addShell(bareEvent(), { path: join(dir, filename) }),
+          ).resolves.toEqual({
+            runnerHostFault: invalidValue,
+            displayMessage: `config shell add: 'the local path' ${reason}`,
+          });
+        }
       } finally {
         discover.mockRestore();
         bridge.dispose();

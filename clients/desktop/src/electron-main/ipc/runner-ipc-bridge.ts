@@ -135,7 +135,10 @@ import { registerHostControllerStatusBroadcast } from "./host-controller-status-
 import { registerSelectionAuthorityIpc } from "./selection-authority-ipc";
 import { registerMigrationIpc } from "./migration-ipc";
 import { registerSupportIpc } from "./support-ipc";
-import { registerTraycerCliIpc } from "./traycer-cli-ipc";
+import {
+  ConfigCliDisplayError,
+  registerTraycerCliIpc,
+} from "./traycer-cli-ipc";
 import {
   registerHostLifecycleIpc,
   registerPlatformIpc,
@@ -750,6 +753,7 @@ interface FreshSnapshotWaiter {
 }
 
 function displayInvokeError(error: unknown): string | undefined {
+  if (error instanceof ConfigCliDisplayError) return error.message;
   const message = error instanceof Error ? error.message : error;
   if (typeof message !== "string" || message.length === 0) return undefined;
   const paths =
