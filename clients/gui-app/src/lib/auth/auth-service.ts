@@ -3624,10 +3624,9 @@ export class AuthService
    * is not the one signed in. Read with no await before the dispatch.
    */
   private voiceCallBearer(handle: VoiceCallAuthority): string | null {
-    if (this.disposed || !this.hasVerifiedSession()) return null;
-    const captured = VoiceCallAuthority.capturedBy(handle, this);
-    if (captured === null) return null;
-    return this.captureUpdatedSessionAuthority(captured)?.bearer ?? null;
+    return this.voiceCallStanding(handle) === "live"
+      ? this.currentBearer
+      : null;
   }
 
   /**
@@ -3641,8 +3640,9 @@ export class AuthService
 
   /**
    * Where a call's sign-in stands now (see {@link VoiceCallStanding}), read
-   * with no await before a send of the call's words. `live` exactly when
-   * {@link isVoiceCallAuthorityLive} is true; it tells the two ways of not
+   * with no await before a send of the call's words. The one decider: a call's
+   * mint and end take their bearer only while it reads `live`
+   * ({@link voiceCallBearer}), and the live pump also tells the two ways of not
    * being live apart.
    */
   voiceCallStanding(authority: VoiceCallAuthority): VoiceCallStanding {

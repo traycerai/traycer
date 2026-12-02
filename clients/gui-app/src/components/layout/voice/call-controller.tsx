@@ -99,6 +99,7 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import { restoreDefaultAudioSession } from "@/lib/audio-session";
 import { useTracySurfaceStore } from "@/stores/bots/tracy-surface-store";
 import {
+  bringSignInCurrent,
   ownsLastCall,
   useVoiceSessionStore,
   type CallFocus,
@@ -509,9 +510,6 @@ export function CallController(): ReactNode {
         pumpRef.current();
       },
       (error: unknown) => {
-        appLogger.warn("[voice] call send failed", {
-          error: describeLogError(error),
-        });
         // A later call's state is not this send's to touch.
         if (!settleSend()) return;
         setAwaitingRequest(false);
@@ -529,6 +527,11 @@ export function CallController(): ReactNode {
           pumpRef.current();
           return;
         }
+        // A refusal above is expected and the mutation cache logs it once;
+        // only a send that really failed is warned of here.
+        appLogger.warn("[voice] call send failed", {
+          error: describeLogError(error),
+        });
         failedSendRef.current();
         pumpRef.current();
       },
@@ -542,16 +545,6 @@ export function CallController(): ReactNode {
     channelRef.current = channel;
     pump();
   }, [channel, pump]);
-  // Every change of the sign-in wakes the pump: words held while it was
-  // suspended go once it is live, and once it is retired the next dispatch is
-  // refused and ends the call. Subscribed for the controller's life, so no
-  // change between a suspension and its wake can be missed.
-  useEffect(() => {
-    const subscription = auth.onVoiceCallStandingChange(() => {
-      pumpRef.current();
-    });
-    return () => subscription.dispose();
-  }, [auth]);
 
   // ---- Call lifecycle --------------------------------------------------- //
   const micStreamRef = useRef<MediaStream | null>(null);
@@ -908,6 +901,38 @@ export function CallController(): ReactNode {
   useEffect(() => {
     endRef.current = end;
   }, [end]);
+
+  // Every change of the call's sign-in standing, acted on in the notification
+  // itself. The voice store's sign-in is brought current first, whichever
+  // auth-store listener ran first, so a switch or sign-out that moves it has
+  // already ended the call through the ownership subscription below, once.
+  // A call whose sign-in is still found retired ends at once, with or without
+  // words waiting: as the switch's own end when another account now holds the
+  // window, else as a session change. Otherwise the pump runs, so words held
+  // while the sign-in was suspended go once it is live. Subscribed for the
+  // controller's life, so no change can be missed.
+  useEffect(() => {
+    const subscription = auth.onVoiceCallStandingChange(() => {
+      bringSignInCurrent();
+      const authority = callAuthorityRef.current;
+      if (
+        authority !== null &&
+        !firstOpeningRef.current &&
+        useVoiceSessionStore.getState().phase !== "idle" &&
+        auth.voiceCallStanding(authority) === "retired"
+      ) {
+        const account = signedInAccount();
+        endRef.current(
+          account !== null && account !== callAccountRef.current
+            ? "account"
+            : "session-changed",
+        );
+        return;
+      }
+      pumpRef.current();
+    });
+    return () => subscription.dispose();
+  }, [auth]);
 
   // A queued send ends the call: the microphone goes off at once, nothing
   // more is sent, and the call ends once the voice has said why (or given up
