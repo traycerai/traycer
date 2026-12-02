@@ -216,7 +216,6 @@ interface AuthenticatedRow {
 async function renderAuthenticatedRow(
   read: (
     readNumber: number,
-    bearer: string,
   ) => Promise<TeamChatAutoArchiveReadResult>,
   retry: boolean,
 ): Promise<AuthenticatedRow> {
@@ -264,7 +263,7 @@ async function renderAuthenticatedRow(
   vi.spyOn(host, "getTeamChatAutoArchive").mockImplementation(
     (_token, _teamId) => {
       reads += 1;
-      return read(reads, service.getCurrentSessionSnapshot().token);
+      return read(reads);
     },
   );
   await host.tokenStore.signIn(
@@ -382,12 +381,12 @@ describe("TeamChatAutoArchiveRow", () => {
   });
 
   it("re-reads when a bearer rotates during an in-flight read superseded by that rotation", async () => {
-    let releaseFirstRead: (() => void) | null = null;
+    const firstRead: { release: (() => void) | null } = { release: null };
     const row = await renderAuthenticatedRow(
       (readNumber) =>
         readNumber === 1
           ? new Promise((resolve) => {
-              releaseFirstRead = () => resolve({ kind: "unauthorized" });
+              firstRead.release = () => resolve({ kind: "unauthorized" });
             })
           : Promise.resolve({ kind: "ok", record: SAVED }),
       false,
@@ -401,7 +400,7 @@ describe("TeamChatAutoArchiveRow", () => {
     await vi.waitFor(() => {
       expect(row.service.getCurrentSessionSnapshot().token).toBe("token-a2");
     });
-    releaseFirstRead?.();
+    firstRead.release?.();
 
     expect(
       await screen.findByText("Include chats members started"),
