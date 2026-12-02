@@ -1,7 +1,9 @@
+import { scrubSupportMessage } from "@traycer/protocol/utils/text/support-scrub";
 import type { RunnerHostInvokeFailure } from "../../ipc-contracts/runner-host-fault";
 import {
   DESKTOP_STATE_FAULT_LOG_EVERY,
   loggableError,
+  desktopStateFaultMessage,
   type LoggableError,
 } from "@traycer-clients/shared/platform/desktop-state-fault";
 import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
@@ -133,7 +135,10 @@ import { registerHostControllerStatusBroadcast } from "./host-controller-status-
 import { registerSelectionAuthorityIpc } from "./selection-authority-ipc";
 import { registerMigrationIpc } from "./migration-ipc";
 import { registerSupportIpc } from "./support-ipc";
-import { registerTraycerCliIpc } from "./traycer-cli-ipc";
+import {
+  ConfigCliDisplayError,
+  registerTraycerCliIpc,
+} from "./traycer-cli-ipc";
 import {
   registerHostLifecycleIpc,
   registerPlatformIpc,
@@ -745,6 +750,26 @@ interface FreshSnapshotWaiter {
    * cannot reuse it without lying about freshness; they call this instead.
    */
   readonly resolveStale: () => void;
+}
+
+function displayInvokeError(error: unknown): string | undefined {
+  if (error instanceof ConfigCliDisplayError) return error.message;
+  const message = error instanceof Error ? error.message : error;
+  if (typeof message !== "string" || message.length === 0) return undefined;
+  const paths =
+    error instanceof Error
+      ? [
+          "path" in error ? error.path : null,
+          "dest" in error ? error.dest : null,
+        ]
+      : [];
+  const text = paths
+    .filter(
+      (path): path is string => typeof path === "string" && path.length > 0,
+    )
+    .sort((left, right) => right.length - left.length)
+    .reduce((text, path) => text.replaceAll(path, "the local path"), message);
+  return scrubSupportMessage(text).replace(/<path-\d+>/g, "the local path");
 }
 
 const UNTRUSTED_IPC_SENDER: LoggableError = {
@@ -1445,6 +1470,14 @@ export class RunnerIpcBridge {
       ...args: unknown[]
     ) => unknown | Promise<unknown>,
   ): void {
+    // These routes disclosed only fault codes before they shared this handler.
+    const isDesktopState =
+      channel.startsWith("runnerHost:draftImages:") ||
+      channel.startsWith("runnerHost:desktopState:") ||
+      channel.startsWith("runnerHost:windows:perWindowState:") ||
+      channel === RunnerHostInvoke.windowsRequestOpenDraftInNewWindow ||
+      channel === RunnerHostInvoke.authSessionReadAccountRetirements ||
+      channel === RunnerHostInvoke.authSessionAcknowledgeAccountRetirements;
     // The image store owns the clear retry log.
     const reportFault =
       channel === RunnerHostInvoke.draftImagesClearCompleted
@@ -1456,6 +1489,7 @@ export class RunnerIpcBridge {
         reportUntrusted(UNTRUSTED_IPC_SENDER);
         return {
           runnerHostFault: UNTRUSTED_IPC_SENDER,
+          displayMessage: `IPC sender not trusted for channel ${channel}`,
         } satisfies RunnerHostInvokeFailure;
       }
       try {
@@ -1466,7 +1500,13 @@ export class RunnerIpcBridge {
         const error = loggableError(err);
         reportFault?.(error);
         // Electron logs rejected invokes before sending the reply.
-        return { runnerHostFault: error } satisfies RunnerHostInvokeFailure;
+        const displayMessage = isDesktopState
+          ? desktopStateFaultMessage(error)
+          : displayInvokeError(err);
+        return {
+          runnerHostFault: error,
+          ...(displayMessage === undefined ? {} : { displayMessage }),
+        } satisfies RunnerHostInvokeFailure;
       }
     });
   }

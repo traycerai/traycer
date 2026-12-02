@@ -1,3 +1,4 @@
+import { loggableIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import type { StreamContinuity } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type {
   BrowserSessionsServerFrame,
@@ -118,7 +119,7 @@ function openIpcSession(
   });
   void browserView.openSessionsStream(key).catch((cause: unknown) => {
     appLogger.warn("[browser] could not open the sessions stream", {
-      cause: cause instanceof Error ? cause.message : String(cause),
+      cause: loggableIpcError(cause),
     });
     // Gated on `closed` the way the event handler above is: the open is an IPC
     // round trip, so its rejection can land after the coordinator closed this
@@ -228,6 +229,6 @@ function sameScope(left: HostResourceScope, right: HostResourceScope): boolean {
 
 function ignoreSendError(cause: unknown): void {
   appLogger.warn("[browser] a browser sessions request did not reach main", {
-    cause: cause instanceof Error ? cause.message : String(cause),
+    cause: loggableIpcError(cause),
   });
 }

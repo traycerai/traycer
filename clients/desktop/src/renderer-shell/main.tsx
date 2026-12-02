@@ -8,10 +8,28 @@ import {
   openDesktopPreferences,
 } from "@traycer-clients/gui-app/preferences";
 
+import {
+  logUnhandledRunnerHostRejection,
+  restoreRunnerHostErrors,
+} from "./restore-runner-host-errors";
+import type { DesktopPreloadBridge } from "./desktop-runner-host";
+
+declare global {
+  interface Window {
+    readonly runnerHostTransport: DesktopPreloadBridge | undefined;
+  }
+}
+
 async function start(): Promise<void> {
+  window.addEventListener(
+    "unhandledrejection",
+    logUnhandledRunnerHostRejection,
+  );
   // A missing bridge is reported by the app's own bootstrap.
-  const bridge = window.runnerHost;
-  if (bridge !== undefined && bridge !== null) {
+  const transport = window.runnerHostTransport;
+  if (transport !== undefined) {
+    const bridge = restoreRunnerHostErrors(transport);
+    Object.defineProperty(window, "runnerHost", { value: bridge });
     // Before the app loads: every store reads its record at module load.
     // The drafts and undelivered sends an earlier build kept in Local
     // Storage reach main first, so the open serves them.

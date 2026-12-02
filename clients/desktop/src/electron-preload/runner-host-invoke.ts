@@ -1,8 +1,7 @@
 import { ipcRenderer } from "electron";
-import { loggableIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import {
   rejectRunnerHostFault,
-  runnerHostError,
+  rejectRunnerHostTransport,
 } from "../ipc-contracts/runner-host-fault";
 
 export function invokeRunnerHost<T>(
@@ -11,7 +10,5 @@ export function invokeRunnerHost<T>(
 ): Promise<T> {
   return ipcRenderer
     .invoke(channel, ...args)
-    .then(rejectRunnerHostFault, (error: unknown) => {
-      throw runnerHostError(loggableIpcError(error));
-    }) as Promise<T>;
+    .then(rejectRunnerHostFault, rejectRunnerHostTransport) as Promise<T>;
 }

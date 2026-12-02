@@ -74,6 +74,15 @@ export function scrubSupportText(text: string): string {
   return scrubSupportTextWithPseudonyms(text, pathPseudonyms);
 }
 
+/** Scrub prose that can start with a pathname followed by an explanation. */
+export function scrubSupportMessage(text: string): string {
+  const paths = new Map<string, string>();
+  return text
+    .split("\n")
+    .map((line) => scrubLine(line, paths, false))
+    .join("\n");
+}
+
 /**
  * The header every log entry starts with, in both logs a report attaches:
  * `host.log` writes `[YYYY-MM-DD HH:MM:SS.mmm] [LEVEL] ` (traycer-host's
@@ -122,12 +131,20 @@ function scrubSupportTextWithPseudonyms(
   // regexes working against bounded input regardless of overall tail size.
   return text
     .split("\n")
-    .map((line) => scrubLine(line, pathPseudonyms))
+    .map((line) => scrubLine(line, pathPseudonyms, true))
     .join("\n");
 }
 
-function scrubLine(line: string, pathPseudonyms: Map<string, string>): string {
-  return pseudonymizeAbsolutePaths(redactSensitiveText(line), pathPseudonyms);
+function scrubLine(
+  line: string,
+  pathPseudonyms: Map<string, string>,
+  allowCompletePath: boolean,
+): string {
+  return pseudonymizeAbsolutePaths(
+    redactSensitiveText(line),
+    pathPseudonyms,
+    allowCompletePath,
+  );
 }
 
 /**
@@ -142,6 +159,7 @@ function scrubLine(line: string, pathPseudonyms: Map<string, string>): string {
 function pseudonymizeAbsolutePaths(
   text: string,
   pathPseudonyms: Map<string, string>,
+  allowCompletePath: boolean,
 ): string {
   const replace = (match: string): string => {
     const existing = pathPseudonyms.get(match);
@@ -154,7 +172,7 @@ function pseudonymizeAbsolutePaths(
   // free text an unquoted, extensionless name can be ambiguous, so scrub
   // the whole segment up to the next delimiter rather than keep its tail.
   const trimmed = text.trim();
-  if (STANDALONE_PATH.test(trimmed))
+  if (allowCompletePath && STANDALONE_PATH.test(trimmed))
     return text.replace(trimmed, replace(trimmed));
 
   const scrubPaths = (line: string): string =>

@@ -51,8 +51,8 @@ import { readSyncBoolean, readSyncString } from "./sync-bootstrap";
 
 /**
  * Preload script exposing an `IRunnerHost`-shaped bridge through
- * `contextBridge.exposeInMainWorld('runnerHost', …)`. The renderer entry
- * (`src/renderer-shell/renderer-app.tsx`) wraps this bridge into a `DesktopRunnerHost`
+ * `contextBridge.exposeInMainWorld('runnerHostTransport', …)`. The renderer
+ * installs its `runnerHost` API before bootstrapping the `DesktopRunnerHost`
  * that implements the shared
  * `@traycer-clients/shared/platform/runner-host` interface.
  *
@@ -72,7 +72,7 @@ const menuBridge = buildMenuBridge();
 
 window.addEventListener("paste", nativeClipboardReadGate.observePaste, true);
 
-contextBridge.exposeInMainWorld("runnerHost", {
+contextBridge.exposeInMainWorld("runnerHostTransport", {
   authnBaseUrl: config.authnBaseUrl,
   relayBaseUrl: config.relayBaseUrl,
   poolBaseUrl: config.poolBaseUrl,

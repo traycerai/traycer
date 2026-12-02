@@ -58,8 +58,43 @@ export function runnerHostFaultMessage(error: LoggableError): string {
   return `Runner host fault: ${error.name ?? "UnknownError"}${error.code === null ? "" : ` (${error.code})`}`;
 }
 
+export interface RunnerHostInvokeFailure {
+  readonly runnerHostFault: LoggableError;
+  readonly displayMessage?: string;
+}
+
+export function readRunnerHostFailure(
+  error: unknown,
+): RunnerHostInvokeFailure | null {
+  if (error instanceof RunnerHostError) return error.failure;
+  if (
+    typeof error !== "object" ||
+    error === null ||
+    !("runnerHostFault" in error)
+  )
+    return null;
+  return {
+    runnerHostFault: readLoggableError(error.runnerHostFault),
+    ...("displayMessage" in error && typeof error.displayMessage === "string"
+      ? { displayMessage: error.displayMessage }
+      : {}),
+  };
+}
+
+export class RunnerHostError extends Error {
+  constructor(readonly failure: RunnerHostInvokeFailure) {
+    super(
+      failure.displayMessage ?? runnerHostFaultMessage(failure.runnerHostFault),
+    );
+    // Console output uses the fault summary while the UI reads Error.message.
+    this.stack = runnerHostFaultMessage(failure.runnerHostFault);
+    Object.defineProperty(this, "failure", { enumerable: false });
+  }
+}
+
 export function loggableIpcError(error: unknown): LoggableError {
   return (
+    readRunnerHostFailure(error)?.runnerHostFault ??
     (error instanceof Error ? parseDesktopStateFault(error.message) : null) ??
     loggableError(error)
   );
