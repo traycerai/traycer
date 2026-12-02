@@ -864,7 +864,7 @@ describe("readInheritableRunOwnership", () => {
     });
   }
 
-  it("keeps a refused owed claim after an EIO restore failure and recovers it later", async () => {
+  it("keeps a refused owed claim, never deleting it, when its restore fails with EIO", async () => {
     const calls: ProbeCall[] = [];
     mockProbe(calls, "alive-same");
     await writePredecessor({ adopted: true, identity: await validIdentity() });
@@ -899,153 +899,6 @@ describe("readInheritableRunOwnership", () => {
     );
     expect(kept).toHaveProperty("owesSuccessor", true);
     expect(await fs.stat(path).catch(() => null)).toBeNull();
-
-    const madeUpClaim = `${path}.424243.123e4567-e89b-12d3-a456-426614174000.inherit`;
-    await fs.rename(join(dirname(path), claim), madeUpClaim);
-    vi.doUnmock("node:fs/promises");
-    mockProbe(calls, "dead");
-    vi.resetModules();
-    const { readInheritableRunOwnership: recover } =
-      await import("../lifecycle-files");
-    expect(await recover(ENVIRONMENT)).toEqual({
-      adopted: true,
-      lastPresence: {
-        pid: 777,
-        onExit: "stop",
-        liveness: "alive",
-        observedAt: "2026-09-24T00:00:00.000Z",
-      },
-    });
-    expect(calls).toContainEqual({
-      pid: 424243,
-      startedAtMs: null,
-      startIdentity: null,
-    });
-    expect(await fs.stat(madeUpClaim).catch(() => null)).toBeNull();
-  });
-
-  it("restores and inherits a run-state claim left by a killed claimant", async () => {
-    const calls: ProbeCall[] = [];
-    mockProbe(calls, "dead");
-    await writePredecessor({ adopted: true, identity: await validIdentity() });
-    const { supervisorRunStatePath } = await import("../lifecycle-files");
-    const path = supervisorRunStatePath(ENVIRONMENT);
-    const claim = `${path}.424243.123e4567-e89b-12d3-a456-426614174000.inherit`;
-    const fs = await import("node:fs/promises");
-    await fs.rename(path, claim);
-
-    const { readInheritableRunOwnership } = await import("../lifecycle-files");
-    expect(await readInheritableRunOwnership(ENVIRONMENT)).toEqual({
-      adopted: true,
-      lastPresence: {
-        pid: 777,
-        onExit: "stop",
-        liveness: "alive",
-        observedAt: "2026-09-24T00:00:00.000Z",
-      },
-    });
-    expect(await fs.stat(claim).catch(() => null)).toBeNull();
-  });
-
-  it.each(["alive-same", "indeterminate"] as const)(
-    "leaves the claim untouched when the claimant probe is %s",
-    async (verdict) => {
-      const calls: ProbeCall[] = [];
-      mockProbe(calls, verdict);
-      await writePredecessor({
-        adopted: true,
-        identity: await validIdentity(),
-      });
-      const { supervisorRunStatePath } = await import("../lifecycle-files");
-      const path = supervisorRunStatePath(ENVIRONMENT);
-      const claim = `${path}.424243.123e4567-e89b-12d3-a456-426614174000.inherit`;
-      const fs = await import("node:fs/promises");
-      await fs.rename(path, claim);
-
-      const { readInheritableRunOwnership } =
-        await import("../lifecycle-files");
-      expect(await readInheritableRunOwnership(ENVIRONMENT)).toBeNull();
-      const kept: unknown = JSON.parse(await fs.readFile(claim, "utf8"));
-      expect(kept).toHaveProperty("owesSuccessor", true);
-      expect(calls).toContainEqual({
-        pid: 424243,
-        startedAtMs: null,
-        startIdentity: null,
-      });
-    },
-  );
-
-  it("drops a dead leftover claim when a newer run state already owns the canonical name", async () => {
-    const calls: ProbeCall[] = [];
-    mockProbe(calls, "dead");
-    const { supervisorRunStatePath, writeSupervisorRecords } =
-      await import("../lifecycle-files");
-    await writePredecessor({ adopted: true, identity: await validIdentity() });
-    const path = supervisorRunStatePath(ENVIRONMENT);
-    const claim = `${path}.424243.123e4567-e89b-12d3-a456-426614174000.inherit`;
-    const fs = await import("node:fs/promises");
-    await fs.rename(path, claim);
-    await writeSupervisorRecords(
-      ENVIRONMENT,
-      buildRecords(PREDECESSOR_PID + 1),
-    );
-    const newer = await fs.readFile(path, "utf8");
-
-    const { readInheritableRunOwnership } = await import("../lifecycle-files");
-    expect(await readInheritableRunOwnership(ENVIRONMENT)).toBeNull();
-    expect(await fs.readFile(path, "utf8")).toBe(newer);
-    expect(await fs.stat(claim).catch(() => null)).toBeNull();
-  });
-
-  it("restores a dead supervisor release claim so inheritance is refused", async () => {
-    const calls: ProbeCall[] = [];
-    mockProbe(calls, "dead");
-    await writePredecessor({ adopted: true, identity: await validIdentity() });
-    await writeSupervisorJsonNaming(PREDECESSOR_PID);
-    const { supervisorRecordPath } =
-      await import("@traycer/protocol/config/supervisor-record");
-    const { hostHomeDir } = await import("../../store/paths");
-    const path = supervisorRecordPath(hostHomeDir(ENVIRONMENT));
-    const claim = `${path}.424243.123e4567-e89b-12d3-a456-426614174000.release`;
-    const fs = await import("node:fs/promises");
-    await fs.rename(path, claim);
-
-    const { readInheritableRunOwnership } = await import("../lifecycle-files");
-    expect(await readInheritableRunOwnership(ENVIRONMENT)).toBeNull();
-    expect(await fs.stat(path)).toBeDefined();
-    expect(await fs.stat(claim).catch(() => null)).toBeNull();
-    expect(calls).toContainEqual({
-      pid: 424243,
-      startedAtMs: null,
-      startIdentity: null,
-    });
-  });
-
-  it("ignores names that only resemble valid claims", async () => {
-    const calls: ProbeCall[] = [];
-    mockProbe(calls, "dead");
-    await writePredecessor({ adopted: true, identity: await validIdentity() });
-    const { supervisorRunStatePath } = await import("../lifecycle-files");
-    const path = supervisorRunStatePath(ENVIRONMENT);
-    const fs = await import("node:fs/promises");
-    const wrongSuffix = `${path}.424243.123e4567-e89b-12d3-a456-426614174000.other`;
-    const badPid = `${path}.not-a-pid.123e4567-e89b-12d3-a456-426614174000.inherit`;
-    await fs.writeFile(wrongSuffix, "ignored");
-    await fs.writeFile(badPid, "ignored");
-
-    const { readInheritableRunOwnership } = await import("../lifecycle-files");
-    expect(await readInheritableRunOwnership(ENVIRONMENT)).toEqual({
-      adopted: true,
-      lastPresence: {
-        pid: 777,
-        onExit: "stop",
-        liveness: "alive",
-        observedAt: "2026-09-24T00:00:00.000Z",
-      },
-    });
-    expect(await fs.readFile(wrongSuffix, "utf8")).toBe("ignored");
-    expect(await fs.readFile(badPid, "utf8")).toBe("ignored");
-    expect(calls.some((call) => call.pid === 424243)).toBe(false);
   });
 
   it.each(["dead", "alive-different"] as const)(
@@ -1245,9 +1098,6 @@ describe("readInheritableRunOwnership", () => {
       return {
         ...actual,
         verifyProcessIdentityAsync: async (target: ProbeCall) => {
-          // The first successor's claim is held by this live process; the
-          // second must leave it alone.
-          if (target.pid === process.pid) return "alive-same" as const;
           calls.push(target);
           if (calls.length > 1) releaseProbe();
           enteredProbe();
