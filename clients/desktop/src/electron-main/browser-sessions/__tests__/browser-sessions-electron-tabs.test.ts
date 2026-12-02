@@ -1573,6 +1573,7 @@ describe("createElectronTabs", () => {
       zoomPercent: 100,
       navigationAttempt: 0,
       viewed: false,
+      userActivated: false,
     });
     recorder.emitStatus({
       hostId: "host-1",
@@ -1588,6 +1589,8 @@ describe("createElectronTabs", () => {
       zoomPercent: 100,
       navigationAttempt: 0,
       viewed: true,
+      // A replay on accept is not the commit's own report.
+      userActivated: true,
     });
 
     expect(sent.filter((frame) => frame.kind === "electronTabState")).toEqual(
@@ -1607,11 +1610,12 @@ describe("createElectronTabs", () => {
         title: "Accepted",
         status: "ready",
         viewed: true,
+        userActivated: false,
       },
     ]);
   });
 
-  it("drops stale native status and forwards the exact accepted incarnation", async () => {
+  it("drops stale native status and forwards the exact accepted incarnation with its userActivated", async () => {
     const recorder = createTabRecorder();
     const { sent, electronTabs } = setup(recorder.port, () => "connection-1");
     electronTabs.handleFrame(CREATE);
@@ -1632,6 +1636,7 @@ describe("createElectronTabs", () => {
       zoomPercent: 100,
       navigationAttempt: 0,
       viewed: false,
+      userActivated: false,
     } as const;
     recorder.emitStatus({
       ...statusFields,
@@ -1644,12 +1649,14 @@ describe("createElectronTabs", () => {
       registrationId: "registration-1",
       navigationAttempt: 0,
       viewed: true,
+      userActivated: true,
     });
     expect(sent).toEqual([
       expect.objectContaining({
         kind: "electronTabState",
         registrationId: "registration-1",
         viewed: true,
+        userActivated: true,
       }),
     ]);
   });

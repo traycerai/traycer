@@ -687,6 +687,23 @@ export class BrowserViewAgentFocus {
   }
 
   /**
+   * {@link takeInjectedPress}, and whether the press is the person's by an
+   * exact reading of this one event. That holds only while the window runs
+   * the guard, where every press sent from here is marked; anywhere else
+   * the press is not the person's for certain, whatever takeover makes of
+   * it. Asked once for each press, after `handleGuestMouse`.
+   */
+  takePress(entry: BrowserViewEntry): {
+    readonly injected: boolean;
+    readonly person: boolean;
+  } {
+    const guarded =
+      this.guards.get(entry.identity.lifecycleWindowId) === "running";
+    const injected = this.takeInjectedPress(entry);
+    return { injected, person: guarded && !injected };
+  }
+
+  /**
    * Whether the press a guest's `before-mouse-event` reports may have been
    * injected, whoever sent it. Asked once for each press, after
    * `handleGuestMouse`. Main sends a press only behind the guard's marker,

@@ -3,6 +3,7 @@ import type {
   BrowserViewAttachSurface,
   BrowserViewBridge,
   BrowserViewElectronTabControlAction,
+  BrowserViewElectronTabControlOrigin,
   BrowserViewNativeTabCapability,
 } from "@traycer-clients/shared/platform/browser-view";
 import { compositeKey } from "../tiles/browser-view-keys";
@@ -36,6 +37,7 @@ export interface ElectronTabSurfaceLease {
 export interface ElectronTabBinding extends BrowserViewNativeTabCapability {
   readonly control: (
     action: BrowserViewElectronTabControlAction,
+    origin: BrowserViewElectronTabControlOrigin,
   ) => Promise<void>;
   readonly bindSurface: (
     input: ElectronTabSurfaceBinding,
@@ -194,7 +196,8 @@ export function publishElectronTabBinding(
     owner,
     binding: {
       ...capability,
-      control: (action) => native.controlElectronTab({ ...capability, action }),
+      control: (action, origin) =>
+        native.controlElectronTab({ ...capability, action, origin }),
       bindSurface,
     },
   });

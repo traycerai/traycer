@@ -10,6 +10,7 @@ import {
   BROWSER_DIALOG_MESSAGE_MAX_CHARS,
   NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
 } from "@traycer/protocol/host/browser/contracts";
+import type { BrowserCdpCommand } from "@traycer/protocol/host/browser/cdp-contracts";
 import type { MainConfirmation } from "../../app/confirm-destructive";
 import {
   BrowserViewDownloads,
@@ -3276,6 +3277,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
           ...nativeKey,
           registrationId: ready.registrationId,
           action: { kind: "navigate", url },
+          origin: "app",
         }),
       ).rejects.toThrow("http, https or about:blank");
 
@@ -3307,9 +3309,170 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       registrationId: ready.registrationId,
       action: { kind: "navigate", url: "file:///tmp/modal.html" },
+      origin: "app",
     });
 
     expect(view.loadUrls).toContain("file:///tmp/modal.html");
+  });
+
+  it.each([
+    ["tileChrome", { kind: "navigate", url: "https://example.com/next" }, true],
+    ["tileChrome", { kind: "reload" }, true],
+    ["tileChrome", { kind: "goBack" }, true],
+    ["tileChrome", { kind: "goForward" }, true],
+    ["app", { kind: "navigate", url: "https://example.com/next" }, false],
+  ] as const)(
+    "reports a %s %o commit's userActivated as %s",
+    async (origin, action, userActivated) => {
+      const harness = createHarness();
+      const nativeKey = {
+        hostId: "host-1",
+        sessionId: "session-1",
+        tabId: "tab-1",
+      } as const;
+      const ready = await harness.manager.ensureTab("window-1", {
+        ...nativeKey,
+        requestedUrl: "https://example.com/",
+        profile: "primary",
+        seedStorageState: null,
+        connectionId: null,
+      });
+      await harness.manager.acceptTab(ready);
+      const view = harness.guests[0];
+      if (view === undefined) throw new Error("expected native guest");
+      view.emit("did-navigate", {}, "https://example.com/", 200, "OK");
+
+      await harness.manager.controlElectronTab("window-1", {
+        ...nativeKey,
+        registrationId: ready.registrationId,
+        action,
+        origin,
+      });
+      view.emit(
+        "did-start-navigation",
+        {},
+        "https://example.com/next",
+        false,
+        true,
+        1,
+        2,
+      );
+      view.emit("did-navigate", {}, "https://example.com/next", 200, "OK");
+
+      expect(harness.nativeTabStatuses.at(-1)).toMatchObject({
+        url: "https://example.com/next",
+        userActivated,
+      });
+      expect(
+        harness.nativeTabStatuses.filter((status) => status.userActivated),
+      ).toHaveLength(userActivated ? 1 : 0);
+    },
+  );
+
+  it("reports a tileChrome navigate unmarked while remote debugging is on", async () => {
+    const harness = createHarness();
+    harness.setRemoteDebuggingOn(true);
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+
+    await harness.manager.controlElectronTab("window-1", {
+      ...capability,
+      action: { kind: "navigate", url: "https://example.com/next" },
+      origin: "tileChrome",
+    });
+    view.emit(
+      "did-start-navigation",
+      {},
+      "https://example.com/next",
+      false,
+      true,
+      1,
+      2,
+    );
+    view.emit("did-navigate", {}, "https://example.com/next", 200, "OK");
+
+    expect(harness.nativeTabStatuses.at(-1)).toMatchObject({
+      url: "https://example.com/next",
+      userActivated: false,
+    });
+  });
+
+  describe("a command from anywhere but the person after their press", () => {
+    async function pressThenRelay(
+      command: BrowserCdpCommand | "appNavigate" | null,
+    ) {
+      const harness = createHarness();
+      const { capability, view } = await attachNativeTab(
+        harness,
+        "window-1",
+        BASE_KEY,
+        "https://example.com/",
+      );
+      // The press is read exactly as the person's: the reading itself is
+      // the agent focus guard's (`takePress`), tested with it.
+      vi.spyOn(harness.manager.agentFocus, "takePress").mockReturnValueOnce({
+        injected: false,
+        person: true,
+      });
+      view.emit(
+        "before-mouse-event",
+        { preventDefault: () => undefined },
+        { type: "mouseDown", x: 1, y: 2, button: "left" },
+      );
+      if (command === "appNavigate") {
+        await harness.manager.controlElectronTab("window-1", {
+          ...capability,
+          action: { kind: "navigate", url: "https://example.com/next" },
+          origin: "app",
+        });
+      } else if (command !== null) {
+        await harness.manager.dispatchElectronTabCdp({
+          refusal: noRefusal,
+          ...capability,
+          target: { kind: "root" },
+          command,
+        });
+      }
+      view.emit(
+        "did-start-navigation",
+        {},
+        "https://example.com/next",
+        false,
+        true,
+        1,
+        2,
+      );
+      view.emit("did-navigate", {}, "https://example.com/next", 200, "OK");
+      return harness.nativeTabStatuses.at(-1)?.userActivated;
+    }
+
+    it("marks the commit when nothing was relayed", async () => {
+      await expect(pressThenRelay(null)).resolves.toBe(true);
+    });
+
+    it("leaves the commit unmarked after a relayed click", async () => {
+      await expect(pressThenRelay(REMOTE_POINTER_PRESS)).resolves.toBe(false);
+    });
+
+    it("leaves the commit unmarked after a relayed navigation", async () => {
+      await expect(
+        pressThenRelay({ kind: "cdpNavigate", url: "https://example.com/x" }),
+      ).resolves.toBe(false);
+    });
+
+    it("leaves the commit unmarked after an app-origin navigate", async () => {
+      await expect(pressThenRelay("appNavigate")).resolves.toBe(false);
+    });
+
+    it("keeps the mark across a command that only reads", async () => {
+      await expect(pressThenRelay({ kind: "cdpGetFrameTree" })).resolves.toBe(
+        true,
+      );
+    });
   });
 
   it("refuses file:// for a tab owned by a NON-co-located host, but still allows http", async () => {
@@ -3338,6 +3501,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         ...nativeKey,
         registrationId: ready.registrationId,
         action: { kind: "navigate", url: "file:///etc/passwd" },
+        origin: "app",
       }),
     ).rejects.toThrow("http, https or about:blank");
     expect(view.loadUrls).toEqual(loadedBefore);
@@ -3348,6 +3512,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       registrationId: ready.registrationId,
       action: { kind: "navigate", url: "https://example.com/next" },
+      origin: "app",
     });
     expect(view.loadUrls).toContain("https://example.com/next");
   });
@@ -3541,6 +3706,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         ...nativeKey,
         registrationId: ready.registrationId,
         action: { kind: "navigate", url: "https://example.com/next" },
+        origin: "app",
       }),
     ).resolves.toBe(true);
     await expect(
@@ -3548,37 +3714,44 @@ describe("BrowserViewManager native tab lifecycle", () => {
         ...nativeKey,
         registrationId: ready.registrationId,
         action: { kind: "reload" },
+        origin: "app",
       }),
     ).resolves.toBe(true);
     await harness.manager.controlElectronTab("window-1", {
       ...nativeKey,
       registrationId: ready.registrationId,
       action: { kind: "goBack" },
+      origin: "app",
     });
     await harness.manager.controlElectronTab("window-1", {
       ...nativeKey,
       registrationId: ready.registrationId,
       action: { kind: "goForward" },
+      origin: "app",
     });
     await harness.manager.controlElectronTab("window-1", {
       ...nativeKey,
       registrationId: ready.registrationId,
       action: { kind: "zoomIn" },
+      origin: "app",
     });
     await harness.manager.controlElectronTab("window-1", {
       ...nativeKey,
       registrationId: ready.registrationId,
       action: { kind: "zoomOut" },
+      origin: "app",
     });
     await harness.manager.controlElectronTab("window-1", {
       ...nativeKey,
       registrationId: ready.registrationId,
       action: { kind: "resetZoom" },
+      origin: "app",
     });
     await harness.manager.controlElectronTab("window-1", {
       ...nativeKey,
       registrationId: ready.registrationId,
       action: { kind: "openDevTools" },
+      origin: "app",
     });
     expect(view.loadUrls).toEqual([
       "about:blank",
@@ -3597,6 +3770,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         tabId: "missing-tab",
         registrationId: ready.registrationId,
         action: { kind: "reload" },
+        origin: "app",
       }),
     ).resolves.toBe(false);
   });
@@ -3636,6 +3810,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         ...nativeKey,
         registrationId: "stale-registration",
         action: { kind: "reload" },
+        origin: "app",
       }),
     ).resolves.toBe(false);
     expect(view.reloadCalls).toBe(0);
@@ -4491,6 +4666,7 @@ describe("BrowserViewManager in-page navigation settle", () => {
     await harness.manager.controlElectronTab("window-1", {
       ...capability,
       action: { kind: "goBack" },
+      origin: "app",
     });
 
     // Back/forward between two pushState history entries (GitHub etc.) sets
@@ -4793,6 +4969,7 @@ describe("BrowserViewManager annotation session", () => {
       harness.manager.controlElectronTab("window-1", {
         ...capability,
         action: { kind },
+        origin: "app",
       }),
     ).resolves.toBe(true);
   }
@@ -4901,6 +5078,7 @@ describe("BrowserViewManager annotation session", () => {
     await reloadHarness.manager.controlElectronTab("window-1", {
       ...reloadCapability,
       action: { kind: "reload" },
+      origin: "app",
     });
     expect(annotationBindingCommands(reloadView)).toEqual([
       "Runtime.addBinding",
@@ -6002,6 +6180,7 @@ describe("BrowserViewManager renderer guest capability", () => {
         ...nativeKey,
         registrationId: first.registrationId,
         action: { kind: "reload" },
+        origin: "app",
       }),
     ).resolves.toBe(false);
     expect(live.reloadCalls).toBe(0);
@@ -6790,6 +6969,7 @@ describe("BrowserViewManager cross-window tab move (re-homed by replacement)", (
       harness.manager.controlElectronTab("window-1", {
         ...original,
         action: { kind: "reload" },
+        origin: "app",
       }),
     ).resolves.toBe(false);
     await expect(
@@ -7058,6 +7238,7 @@ describe("BrowserViewManager navigation attempts and failure settles", () => {
     await harness.manager.controlElectronTab("window-1", {
       ...attached.capability,
       action: { kind: "reload" },
+      origin: "app",
     });
     attached.view.emit(
       "did-start-navigation",
@@ -7104,6 +7285,7 @@ describe("BrowserViewManager navigation attempts and failure settles", () => {
     await harness.manager.controlElectronTab("window-1", {
       ...capability,
       action: { kind: "navigate", url: "https://nowhere.invalid/" },
+      origin: "app",
     });
     harness.nativeTabStatuses.length = 0;
     // The guest is showing Chromium's error page for the NEW url; the entry
@@ -7222,6 +7404,7 @@ describe("BrowserViewManager navigation attempts and failure settles", () => {
     await harness.manager.controlElectronTab("window-1", {
       ...capability,
       action: { kind: "reload" },
+      origin: "app",
     });
     view.emit(
       "did-start-navigation",
@@ -7258,6 +7441,7 @@ describe("BrowserViewManager navigation attempts and failure settles", () => {
     await harness.manager.controlElectronTab("window-1", {
       ...capability,
       action: { kind: "reload" },
+      origin: "app",
     });
     const first = harness.nativeTabStatuses.at(-1);
     expect(first).toMatchObject({ status: "loading", reason: null });
@@ -7268,6 +7452,7 @@ describe("BrowserViewManager navigation attempts and failure settles", () => {
     await harness.manager.controlElectronTab("window-1", {
       ...capability,
       action: { kind: "reload" },
+      origin: "app",
     });
     const second = harness.nativeTabStatuses.at(-1);
     expect(second).toMatchObject({ status: "loading", reason: null });
@@ -7291,6 +7476,7 @@ describe("BrowserViewManager navigation attempts and failure settles", () => {
     await harness.manager.controlElectronTab("window-1", {
       ...capability,
       action: { kind: "reload" },
+      origin: "app",
     });
     const afterReload = harness.nativeTabStatuses.at(-1);
     expect(afterReload).toMatchObject({ status: "loading" });
@@ -7308,6 +7494,7 @@ describe("BrowserViewManager navigation attempts and failure settles", () => {
     await harness.manager.controlElectronTab("window-1", {
       ...capability,
       action: { kind: "goBack" },
+      origin: "app",
     });
     const afterGoBack = harness.nativeTabStatuses.at(-1);
     expect(afterGoBack).toMatchObject({ status: "loading" });
@@ -7327,6 +7514,7 @@ describe("BrowserViewManager navigation attempts and failure settles", () => {
     await harness.manager.controlElectronTab("window-1", {
       ...capability,
       action: { kind: "navigate", url: "https://example.com/second" },
+      origin: "app",
     });
     const afterNavigate = harness.nativeTabStatuses.at(-1);
     expect(afterNavigate).toMatchObject({ status: "loading" });
@@ -7360,6 +7548,7 @@ describe("BrowserViewManager navigation attempts and failure settles", () => {
       harness.manager.controlElectronTab("window-1", {
         ...capability,
         action: { kind: "navigate", url: "https://example.com/next" },
+        origin: "app",
       }),
     ).resolves.toBe(true);
 
@@ -7388,6 +7577,7 @@ describe("BrowserViewManager navigation attempts and failure settles", () => {
     const accepted = harness.manager.controlElectronTab("window-1", {
       ...capability,
       action: { kind: "navigate", url: "https://example.com/missing" },
+      origin: "app",
     });
     await expect(accepted).resolves.toBe(true);
     expect(harness.nativeTabStatuses.at(-1)).toMatchObject({
@@ -7421,6 +7611,7 @@ describe("BrowserViewManager navigation attempts and failure settles", () => {
     const firstNavigate = harness.manager.controlElectronTab("window-1", {
       ...capability,
       action: { kind: "navigate", url: "https://example.com/a" },
+      origin: "app",
     });
     await expect(firstNavigate).resolves.toBe(true);
 
@@ -7428,6 +7619,7 @@ describe("BrowserViewManager navigation attempts and failure settles", () => {
     await harness.manager.controlElectronTab("window-1", {
       ...capability,
       action: { kind: "navigate", url: "https://example.com/b" },
+      origin: "app",
     });
     expect(harness.nativeTabStatuses.at(-1)).toMatchObject({
       status: "loading",
@@ -7465,6 +7657,7 @@ describe("BrowserViewManager navigation attempts and failure settles", () => {
     await harness.manager.controlElectronTab("window-1", {
       ...capability,
       action: { kind: "goBack" },
+      origin: "app",
     });
 
     expect(harness.nativeTabStatuses.at(-1)).toMatchObject({
@@ -7490,6 +7683,7 @@ describe("BrowserViewManager stop", () => {
     const navigatePromise = harness.manager.controlElectronTab("window-1", {
       ...capability,
       action: { kind: "navigate", url: "https://example.com/slow" },
+      origin: "app",
     });
     await expect(navigatePromise).resolves.toBe(true);
     expect(harness.nativeTabStatuses.at(-1)).toMatchObject({
@@ -7500,6 +7694,7 @@ describe("BrowserViewManager stop", () => {
     await harness.manager.controlElectronTab("window-1", {
       ...capability,
       action: { kind: "stop" },
+      origin: "app",
     });
     expect(view.stopCalls).toBe(1);
     expect(harness.nativeTabStatuses.at(-1)).toMatchObject({
@@ -7527,6 +7722,7 @@ describe("BrowserViewManager stop", () => {
     const stopped = await harness.manager.controlElectronTab("window-1", {
       ...capability,
       action: { kind: "stop" },
+      origin: "app",
     });
     expect(view.stopCalls).toBe(0);
     expect(harness.nativeTabStatuses).toEqual([]);
@@ -7544,6 +7740,7 @@ describe("BrowserViewManager stop", () => {
     await harness.manager.controlElectronTab("window-1", {
       ...capability,
       action: { kind: "reload" },
+      origin: "app",
     });
     view.emit(
       "did-start-navigation",
@@ -7560,6 +7757,7 @@ describe("BrowserViewManager stop", () => {
     await harness.manager.controlElectronTab("window-1", {
       ...capability,
       action: { kind: "stop" },
+      origin: "app",
     });
     expect(view.stopCalls).toBe(1);
     expect(harness.nativeTabStatuses.at(-1)).toMatchObject({
@@ -7581,12 +7779,14 @@ describe("BrowserViewManager stop", () => {
     const firstNavigate = harness.manager.controlElectronTab("window-1", {
       ...capability,
       action: { kind: "navigate", url: "https://example.com/slow" },
+      origin: "app",
     });
     await expect(firstNavigate).resolves.toBe(true);
 
     await harness.manager.controlElectronTab("window-1", {
       ...capability,
       action: { kind: "stop" },
+      origin: "app",
     });
     const stoppedAttempt = harness.nativeTabStatuses.at(-1)?.navigationAttempt;
     if (stoppedAttempt === undefined) throw new Error("stop emitted nothing");
@@ -7598,6 +7798,7 @@ describe("BrowserViewManager stop", () => {
     await harness.manager.controlElectronTab("window-1", {
       ...capability,
       action: { kind: "navigate", url: "https://example.com/slow" },
+      origin: "app",
     });
     expect(view.loadUrls.slice(-2)).toEqual([
       "https://example.com/slow",

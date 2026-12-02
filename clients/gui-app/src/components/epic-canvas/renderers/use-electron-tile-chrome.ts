@@ -23,6 +23,7 @@ import type {
   BrowserViewCertificateErrorChange,
   BrowserViewDownloadChange,
   BrowserViewElectronTabControlAction,
+  BrowserViewElectronTabControlOrigin,
   BrowserViewTileKey,
   BrowserViewBridge,
 } from "@traycer-clients/shared/platform/browser-view";
@@ -31,6 +32,7 @@ interface UseElectronTabChromeArgs {
   readonly profile: BrowserSessionProfileKind;
   readonly control: (
     action: BrowserViewElectronTabControlAction,
+    origin: BrowserViewElectronTabControlOrigin,
   ) => Promise<void>;
   readonly surfaceServices: BrowserViewBridge | null;
   readonly tileKey: BrowserViewTileKey;
@@ -167,7 +169,7 @@ export function useElectronTabChrome(
     draft.onAddressRevert?.();
     setCertificateError(null);
     setCertificateProceeding(false);
-    void control({ kind: "reload" }).catch(ignoreError);
+    void control({ kind: "reload" }, "tileChrome").catch(ignoreError);
   };
 
   /** Settles true once the tab has accepted the address, false if refused. */
@@ -187,7 +189,7 @@ export function useElectronTabChrome(
     onAttemptedUrl(nextUrl);
     setCertificateError(null);
     setCertificateProceeding(false);
-    return control({ kind: "navigate", url: nextUrl }).then(
+    return control({ kind: "navigate", url: nextUrl }, "tileChrome").then(
       () => true,
       (error: unknown) => {
         // Main refused the address before loading anything, so no status
@@ -218,21 +220,21 @@ export function useElectronTabChrome(
   };
 
   const stop = (): void => {
-    void control({ kind: "stop" }).catch(ignoreError);
+    void control({ kind: "stop" }, "tileChrome").catch(ignoreError);
   };
 
   const goBack = (): void => {
     if (!canGoBack) return;
     setCertificateError(null);
     setCertificateProceeding(false);
-    void control({ kind: "goBack" }).catch(ignoreError);
+    void control({ kind: "goBack" }, "tileChrome").catch(ignoreError);
   };
 
   const goForward = (): void => {
     if (!canGoForward) return;
     setCertificateError(null);
     setCertificateProceeding(false);
-    void control({ kind: "goForward" }).catch(ignoreError);
+    void control({ kind: "goForward" }, "tileChrome").catch(ignoreError);
   };
 
   const proceedCertificate = (): void => {
@@ -278,16 +280,16 @@ export function useElectronTabChrome(
     onReload: reload,
     onStop: stop,
     onZoomOut: () => {
-      void control({ kind: "zoomOut" }).catch(ignoreError);
+      void control({ kind: "zoomOut" }, "tileChrome").catch(ignoreError);
     },
     onZoomIn: () => {
-      void control({ kind: "zoomIn" }).catch(ignoreError);
+      void control({ kind: "zoomIn" }, "tileChrome").catch(ignoreError);
     },
     onResetZoom: () => {
-      void control({ kind: "resetZoom" }).catch(ignoreError);
+      void control({ kind: "resetZoom" }, "tileChrome").catch(ignoreError);
     },
     onOpenDevTools: () => {
-      void control({ kind: "openDevTools" }).catch(ignoreError);
+      void control({ kind: "openDevTools" }, "tileChrome").catch(ignoreError);
     },
     // The tile key is all that crosses: main derives the site from this tile's
     // current URL, so a renderer cannot name a site it is not looking at.

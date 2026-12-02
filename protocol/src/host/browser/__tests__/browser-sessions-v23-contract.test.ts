@@ -423,3 +423,32 @@ describe("releaseElectronTab registration", () => {
     ).toBe(false);
   });
 });
+
+describe("electronTabState userActivated", () => {
+  const state = {
+    kind: "electronTabState",
+    ...address,
+    url: "https://example.com/",
+    title: null,
+    status: "ready",
+    viewed: true,
+  } as const;
+
+  it("parses a frame without the field as false", () => {
+    expect(browserSessionsClientFrameSchema.parse(state)).toEqual({
+      ...state,
+      userActivated: false,
+    });
+  });
+
+  it("is projected away for a 2.2 peer, whose parser refuses it", () => {
+    const activated = browserSessionsClientFrameSchema.parse({
+      ...state,
+      userActivated: true,
+    });
+    expect(
+      browserSessionsClientFrameV22Schema.safeParse(activated).success,
+    ).toBe(false);
+    expect(projectBrowserSessionsClientFrameToV22(activated)).toEqual(state);
+  });
+});

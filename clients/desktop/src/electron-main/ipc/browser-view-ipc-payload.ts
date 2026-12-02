@@ -220,7 +220,10 @@ const attachSurfaceSchema: z.ZodType<BrowserViewAttachSurface> =
 const detachSurfaceSchema: z.ZodType<BrowserViewDetachSurface> =
   nativeTabCapabilitySchema.extend({ bindingId: nonEmptyStringSchema });
 const electronTabControlSchema: z.ZodType<BrowserViewElectronTabControl> =
-  nativeTabCapabilitySchema.extend({ action: electronTabControlActionSchema });
+  nativeTabCapabilitySchema.extend({
+    action: electronTabControlActionSchema,
+    origin: z.enum(["tileChrome", "app"]),
+  });
 const pipCaptureStartSchema: z.ZodType<PipCaptureStartInput> =
   nativeTabCapabilitySchema.extend({
     maxWidth: z.number().int().positive(),

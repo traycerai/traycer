@@ -228,6 +228,7 @@ function tabStatus(viewed: boolean): BrowserViewNativeTabStatusChange {
     zoomPercent: 100,
     navigationAttempt: 0,
     viewed,
+    userActivated: false,
   };
 }
 

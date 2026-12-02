@@ -300,8 +300,16 @@ export type BrowserViewElectronTabControlAction =
   | { readonly kind: "resetZoom" }
   | { readonly kind: "openDevTools" };
 
+/**
+ * Who asked for a control. `tileChrome` is the tile's own address bar and
+ * navigation buttons, which the person pressed: a navigation it starts is the
+ * person's own. Every other caller is `app`.
+ */
+export type BrowserViewElectronTabControlOrigin = "tileChrome" | "app";
+
 export type BrowserViewElectronTabControl = BrowserViewNativeTabCapability & {
   readonly action: BrowserViewElectronTabControlAction;
+  readonly origin: BrowserViewElectronTabControlOrigin;
 };
 
 export const BROWSER_VIEW_VIEWPORT_PRESET_IDS = [
@@ -342,6 +350,13 @@ export interface BrowserViewNativeTabStatusChange extends BrowserViewNativeTabCa
    * inferred from a lease object on the far side of an IPC boundary.
    */
   readonly viewed: boolean;
+  /**
+   * True only on the report of a main-frame, cross-document commit whose
+   * navigation started within a second of the person's own local activation
+   * input on this guest. Reported to the host as
+   * `electronTabState.userActivated`.
+   */
+  readonly userActivated: boolean;
 }
 
 export interface BrowserViewFindRequest extends BrowserViewTileKey {

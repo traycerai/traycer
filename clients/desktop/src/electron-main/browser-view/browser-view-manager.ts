@@ -18,6 +18,7 @@ import type {
   BrowserViewNativeTabStatusChange,
   BrowserViewStatus,
   BrowserViewElectronTabControl,
+  BrowserViewElectronTabControlOrigin,
   BrowserViewGuestHeldInputReport,
   BrowserViewPagePromptAnswer,
   BrowserViewElectronViewport,
@@ -78,6 +79,10 @@ import {
   BrowserViewEntryFactory,
   steppedEntryZoom,
 } from "./manager/browser-view-entry-factory";
+import {
+  BrowserViewUserActivation,
+  cdpCommandDrivesGuest,
+} from "./manager/browser-view-user-activation";
 import {
   BrowserViewEntryRegistry,
   browserViewSurfaceKey as entryKeyId,
@@ -294,6 +299,7 @@ export class BrowserViewManager {
   private readonly popups: BrowserViewPopups;
   private readonly debugSessions: BrowserViewDebugSessions;
   private readonly entryFactory: BrowserViewEntryFactory;
+  private readonly userActivation: BrowserViewUserActivation;
   private readonly provisioning: BrowserViewProvisioning;
   // Collaborators are part of the manager's public surface: the IPC layer
   // calls them directly (`manager.find.find(...)`) rather than through
@@ -312,6 +318,10 @@ export class BrowserViewManager {
   private readonly nativeCapture: BrowserViewNativeCapture;
 
   constructor(options: BrowserViewManagerOptions) {
+    this.userActivation = new BrowserViewUserActivation(
+      () => performance.now(),
+      options.isRemoteDebuggingOn,
+    );
     this.createDevToolsWindow = options.createDevToolsWindow;
     this.send = options.send;
     this.releaseRendererGuest = options.releaseRendererGuest;
@@ -491,6 +501,7 @@ export class BrowserViewManager {
       observeNavigation: (entry, event) => {
         this.nativeCapture.observeNavigation(entry, event);
       },
+      userActivation: this.userActivation,
     });
     this.provisioning = new BrowserViewProvisioning({
       entries: this.entries,
@@ -674,6 +685,22 @@ export class BrowserViewManager {
     return this.closeEntry(entry).then(() => registrationId);
   }
 
+  /**
+   * A control that navigates `entry`'s guest. Only the tile's own address bar
+   * and buttons are the person's; any other control drives the guest, as a
+   * relayed command does.
+   */
+  private controlNavigates(
+    entry: BrowserViewEntry,
+    origin: BrowserViewElectronTabControlOrigin,
+  ): void {
+    if (origin === "tileChrome") {
+      this.userActivation.activated(entry);
+    } else {
+      this.userActivation.driven(entry);
+    }
+  }
+
   async controlElectronTab(
     windowId: string,
     input: BrowserViewElectronTabControl,
@@ -688,18 +715,22 @@ export class BrowserViewManager {
         // report: a reply with no page, a download or a failure is not a
         // refusal of the address.
         this.assertNavigable(entry, action.url);
+        this.controlNavigates(entry, input.origin);
         this.navigate(entry, action.url).catch(() => undefined);
         return true;
       case "reload":
+        this.controlNavigates(entry, input.origin);
         this.reloadEntry(entry);
         return true;
       case "stop":
         this.stopEntry(entry);
         return true;
       case "goBack":
+        this.controlNavigates(entry, input.origin);
         this.moveEntryInHistory(entry, "back");
         return true;
       case "goForward":
+        this.controlNavigates(entry, input.origin);
         this.moveEntryInHistory(entry, "forward");
         return true;
       case "zoomIn":
@@ -723,10 +754,12 @@ export class BrowserViewManager {
     const entry = this.findExactNativeEntry(input);
     if (entry === null)
       return Promise.reject(new Error("The browser tab is unavailable."));
-    return this.viewport.apply(entry, input).then((applied) => {
-      this.emitStatus(entry);
-      return applied;
-    });
+    return this.userActivation.whileDriven(entry, () =>
+      this.viewport.apply(entry, input).then((applied) => {
+        this.emitStatus(entry);
+        return applied;
+      }),
+    );
   }
 
   canTrustCertificateError(
@@ -807,6 +840,7 @@ export class BrowserViewManager {
   ): boolean {
     const entry = this.findExactNativeEntry(input);
     if (entry === null) return false;
+    this.userActivation.driven(entry);
     return this.nativeCapture.answerDialog(entry, dialogId, accept, promptText);
   }
 
@@ -907,6 +941,18 @@ export class BrowserViewManager {
   ): Promise<BrowserCdpResult> {
     const entry = this.findExactNativeEntry(input);
     if (entry === null) return electronTabNotFound(input);
+    if (!cdpCommandDrivesGuest(input.command)) {
+      return this.dispatchCdpToEntry(entry, input);
+    }
+    return this.userActivation.whileDriven(entry, () =>
+      this.dispatchCdpToEntry(entry, input),
+    );
+  }
+
+  private async dispatchCdpToEntry(
+    entry: BrowserViewEntry,
+    input: BrowserViewElectronTabCdpDispatch,
+  ): Promise<BrowserCdpResult> {
     // The fourth navigation door, and the quietest: `cdpNavigate` reaches
     // `Page.navigate` directly, so it bypasses both `navigate()` and
     // `will-navigate`. The same predicate answers it - a curated command is
@@ -1484,6 +1530,7 @@ export class BrowserViewManager {
       zoomPercent: readings.zoomPercent,
       navigationAttempt: entry.navigationAttempt,
       viewed: isEntryViewed(entry),
+      userActivated: this.userActivation.isReportingActivatedCommit(entry),
     };
     this.send(
       entry.identity.lifecycleWindowId,

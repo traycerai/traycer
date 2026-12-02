@@ -1,0 +1,150 @@
+import type { Input } from "electron";
+import type { BrowserCdpCommand } from "@traycer/protocol/host/browser/cdp-contracts";
+import { isBareModifierKey } from "./browser-view-chords";
+import type { BrowserViewEntry } from "./browser-view-entry";
+import { BROWSER_VIEW_POPUP_GESTURE_WINDOW_MS } from "./browser-view-popup-gesture";
+
+/**
+ * Which of a guest's committed navigations followed the person's own local
+ * activation input on it, for `electronTabState.userActivated`.
+ *
+ * Activation input is a press the desktop's per-event attribution reads as
+ * the person's, a key-down of the person's that is not Escape or a modifier
+ * alone, or the tile's own address bar and navigation buttons. Nothing a
+ * viewer or an agent dispatched over CDP is ever noted here, and neither is a
+ * wheel, a move, a release or a key-up. The first main-frame,
+ * cross-document navigation that starts within the window after it is
+ * activated, and only the report of its commit, says so.
+ *
+ * Anything else that can act on the guest - a viewer's or an agent's relayed
+ * CDP command, a dialog answer, a viewport, a navigating control from
+ * anywhere but the tile's own chrome - clears the person's activation, and
+ * none is noted while one is in flight: the bit means the last thing to drive
+ * the guest before its navigation started was the person. While a remote
+ * debugging port or pipe is on, nothing counts (see `activated`).
+ */
+export class BrowserViewUserActivation {
+  private readonly now: () => number;
+  private readonly isRemoteDebuggingOn: () => boolean;
+  private readonly activatedAt = new WeakMap<BrowserViewEntry, number>();
+  private readonly activatedNavigations = new WeakSet<BrowserViewEntry>();
+  private readonly drivingCommands = new WeakMap<BrowserViewEntry, number>();
+  private reportingCommitOf: BrowserViewEntry | null = null;
+
+  constructor(now: () => number, isRemoteDebuggingOn: () => boolean) {
+    this.now = now;
+    this.isRemoteDebuggingOn = isRemoteDebuggingOn;
+  }
+
+  /**
+   * The person's own activation input on `entry`'s guest, just now. Counted
+   * for nothing while a remote debugging port or pipe is on: a client of it
+   * can navigate the guest without passing through the relay, so no input,
+   * however sure its source, says who started the next navigation.
+   */
+  activated(entry: BrowserViewEntry): void {
+    if (this.isRemoteDebuggingOn()) {
+      this.driven(entry);
+      return;
+    }
+    if (this.isDriven(entry)) return;
+    this.activatedAt.set(entry, this.now());
+  }
+
+  /**
+   * Something other than the person acted on `entry`'s guest, or may have: a
+   * dialog answer, a press not read as theirs, a control from outside the
+   * tile's chrome.
+   */
+  driven(entry: BrowserViewEntry): void {
+    this.activatedAt.delete(entry);
+  }
+
+  /** Runs a host-relayed command that can act on `entry`'s guest. */
+  async whileDriven<T>(
+    entry: BrowserViewEntry,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    this.activatedAt.delete(entry);
+    this.drivingCommands.set(entry, (this.drivingCommands.get(entry) ?? 0) + 1);
+    try {
+      return await run();
+    } finally {
+      this.drivingCommands.set(
+        entry,
+        (this.drivingCommands.get(entry) ?? 1) - 1,
+      );
+      this.activatedAt.delete(entry);
+    }
+  }
+
+  /**
+   * A main-frame, cross-document navigation started in `entry`'s guest. It
+   * takes the activation: one input marks at most one navigation, so a
+   * second start behind it (a redirect hop, a scheduled navigation) is not.
+   */
+  navigationStarted(entry: BrowserViewEntry): void {
+    const at = this.activatedAt.get(entry);
+    this.activatedAt.delete(entry);
+    if (
+      !this.isDriven(entry) &&
+      at !== undefined &&
+      this.now() - at <= BROWSER_VIEW_POPUP_GESTURE_WINDOW_MS
+    ) {
+      this.activatedNavigations.add(entry);
+    } else {
+      this.activatedNavigations.delete(entry);
+    }
+  }
+
+  /**
+   * Runs `report` as the report of `entry`'s main-frame commit: while it
+   * runs, {@link isReportingActivatedCommit} says whether the committed
+   * navigation was activated. Each started navigation is reported once.
+   */
+  reportCommit(entry: BrowserViewEntry, report: () => void): void {
+    this.reportingCommitOf = this.activatedNavigations.delete(entry)
+      ? entry
+      : null;
+    try {
+      report();
+    } finally {
+      this.reportingCommitOf = null;
+    }
+  }
+
+  isReportingActivatedCommit(entry: BrowserViewEntry): boolean {
+    return this.reportingCommitOf === entry;
+  }
+
+  private isDriven(entry: BrowserViewEntry): boolean {
+    return (this.drivingCommands.get(entry) ?? 0) > 0;
+  }
+}
+
+/**
+ * Whether a host-relayed command can act on the page. Only a command known
+ * to read and nothing else leaves the person's activation in place; any
+ * other, a new kind included, can drive the guest.
+ */
+export function cdpCommandDrivesGuest(command: BrowserCdpCommand): boolean {
+  switch (command.kind) {
+    case "cdpCaptureScreenshot":
+    case "cdpGetFrameTree":
+    case "cdpGetNavigationHistory":
+    case "cdpDescribeNode":
+    case "cdpReleaseObject":
+      return false;
+    default:
+      return true;
+  }
+}
+
+/** A key-down that activates: not Escape, and not a modifier alone. */
+export function isActivationKey(input: Input): boolean {
+  return (
+    input.type === "keyDown" &&
+    input.key !== "Escape" &&
+    !isBareModifierKey(input.key)
+  );
+}
