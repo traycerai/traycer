@@ -16,6 +16,11 @@ import type {
   DraftImageWriteOutcome,
 } from "../../ipc-contracts/draft-image-types";
 import { syncDirectory } from "../app/durable-file-write";
+import {
+  newPendingIndexWriteId,
+  PENDING_INDEX_WRITE_ID,
+  type PendingIndexWriteLedger,
+} from "../desktop-state/pending-index-write";
 import type {
   DesktopStateClock,
   DesktopStateTimer,
@@ -69,8 +74,7 @@ export interface DraftImageClearFence {
 }
 
 /** What the store needs from `DesktopStateService`. */
-export interface DraftImageLedger {
-  unreadIndexRevision?(): number | null;
+export interface DraftImageLedger extends PendingIndexWriteLedger {
   /** `null` until the ledger is read, and while it is blocked. */
   clearFence(): DraftImageClearFence | null;
   /**
@@ -140,6 +144,21 @@ function errorCode(error: unknown): string | undefined {
   return error instanceof Error && "code" in error
     ? String(error.code)
     : undefined;
+}
+
+interface PendingImage {
+  readonly hash: string;
+  readonly marker: string;
+}
+
+function parsePendingImage(name: string): PendingImage | null {
+  const hash = name.slice(0, 64);
+  const marker = name.slice(65);
+  return name[64] === "." &&
+    HASH_PATTERN.test(hash) &&
+    PENDING_INDEX_WRITE_ID.test(marker)
+    ? { hash, marker }
+    : null;
 }
 
 function sha256Hex(bytes: Uint8Array): string {
@@ -222,11 +241,10 @@ export class DraftImageStore {
   private clears = 0;
   private collecting: Collecting | null = null;
   private readonly waiters: Waiter[] = [];
-  private readonly buffered = new Map<
-    string,
-    { revision: number; bytes: Uint8Array }
-  >();
-  private bufferedBytes = 0;
+  private readonly indexWriteId = newPendingIndexWriteId();
+  private readonly pendingImages = new Map<string, PendingImage>();
+  private savedIndexWriteId = false;
+  private readonly stopClearNames: (() => void) | undefined;
   private reconciling = false;
   private retry: DesktopStateTimer | null = null;
   private retryAttempt = 0;
@@ -241,6 +259,9 @@ export class DraftImageStore {
     this.logger = options.logger;
     this.ledger = options.ledger;
     this.clock = options.clock;
+    this.stopClearNames = options.ledger.removeOnClear?.(() => [
+      this.indexWriteId,
+    ]);
     // In the accepting turn, before any later call can queue ahead of it.
     this.stopLedger = options.ledger.onChange((change) => {
       if (change.kind === "cleared" || change.kind === "ledger-ready") {
@@ -261,6 +282,7 @@ export class DraftImageStore {
 
   dispose(): void {
     this.stopLedger();
+    this.stopClearNames?.();
     this.retry?.cancel();
     this.retry = null;
   }
@@ -296,22 +318,11 @@ export class DraftImageStore {
     if (sha256Hex(bytes) !== hash) {
       throw new Error("draft image bytes do not match their hash");
     }
-    const unreadRevision = this.ledger.unreadIndexRevision?.();
-    if (unreadRevision != null) {
-      if (clearRevision !== unreadRevision)
-        return { kind: "fenced", revision: unreadRevision };
-      if (!this.buffered.has(hash)) {
-        if (this.bufferedBytes + bytes.byteLength > DRAFT_IMAGE_MAX_BYTES * 8)
-          throw new Error(
-            "too many draft images are waiting for the import index",
-          );
-        this.buffered.set(hash, {
-          revision: clearRevision,
-          bytes: bytes.slice(),
-        });
-        this.bufferedBytes += bytes.byteLength;
-      }
-      return { kind: "buffered" };
+    if (this.ledger.unreadIndexRevision?.() != null) {
+      const hold = await this.mutex.run(() =>
+        this.putBeforeIndexReads(hash, bytes, clearRevision),
+      );
+      if (hold !== null) return hold;
     }
     // At once, for a pass deciding now, and again in this put's turn, for a
     // pass that claimed while it waited.
@@ -332,6 +343,33 @@ export class DraftImageStore {
     });
   }
 
+  private async putBeforeIndexReads(
+    hash: string,
+    bytes: Uint8Array,
+    clearRevision: number,
+  ): Promise<DraftImageWriteOutcome | null> {
+    const unreadRevision = this.ledger.unreadIndexRevision?.();
+    if (unreadRevision == null) return null;
+    if (clearRevision !== unreadRevision)
+      return { kind: "fenced", revision: unreadRevision };
+    await this.loadFolder();
+    if (!this.savedIndexWriteId) {
+      if (this.ledger.savePendingIndexWrite === undefined)
+        throw new Error("cannot mark pending draft images");
+      await this.ledger.savePendingIndexWrite(this.indexWriteId);
+      this.savedIndexWriteId = true;
+    }
+    const name = `${hash}.${this.indexWriteId}`;
+    this.pendingImages.set(name, { hash, marker: this.indexWriteId });
+    const path = join(this.directory, name);
+    if (await this.exists(path)) await syncDirectory(this.directory);
+    else await this.writeDurably(path, bytes);
+    const revision = this.ledger.clearFence()?.revision;
+    return revision !== undefined && revision !== clearRevision
+      ? { kind: "fenced", revision }
+      : { kind: "buffered" };
+  }
+
   /**
    * `hash`'s bytes and the clear revision they were read under; `bytes:
    * null` when the store does not hold them. A read a clear overtook is read
@@ -339,19 +377,14 @@ export class DraftImageStore {
    */
   async get(hash: unknown): Promise<DraftImageRead> {
     assertHash(hash);
-    const buffered = this.buffered.get(hash);
-    if (
-      buffered !== undefined &&
-      buffered.revision ===
-        (this.ledger.clearFence()?.revision ??
-          this.ledger.unreadIndexRevision?.())
-    ) {
-      this.touch(hash);
-      return {
-        revision: buffered.revision,
-        bytes: buffered.bytes,
-        buffered: true,
-      };
+    const unreadRevision = this.ledger.unreadIndexRevision?.();
+    if (unreadRevision != null) {
+      const bytes = await this.read(`${hash}.${this.indexWriteId}`);
+      if (
+        bytes !== null &&
+        this.ledger.unreadIndexRevision?.() === unreadRevision
+      )
+        return { revision: unreadRevision, bytes, buffered: true };
     }
     // At once, for a pass deciding now, and again before each read, for a
     // pass that claimed while this one waited.
@@ -652,7 +685,7 @@ export class DraftImageStore {
       this.loaded &&
       fence !== null &&
       this.savedCutoff === fence.cutoff &&
-      this.buffered.size === 0
+      this.pendingImages.size === 0
     );
   }
 
@@ -691,7 +724,7 @@ export class DraftImageStore {
     void this.mutex
       .run(async () => {
         await this.reconcileInTurn();
-        await this.saveBufferedImages();
+        await this.reconcilePendingImages();
       })
       .then(
         () => {
@@ -759,7 +792,8 @@ export class DraftImageStore {
     this.clears += 1;
     let failure: { readonly error: unknown } | null = null;
     for (const name of await readdir(this.directory)) {
-      if (name === CLEARED_FILE_NAME) continue;
+      if (name === CLEARED_FILE_NAME || parsePendingImage(name) !== null)
+        continue;
       try {
         await unlink(join(this.directory, name));
       } catch (error) {
@@ -776,14 +810,27 @@ export class DraftImageStore {
     this.collectionSyncOwed = false;
   }
 
-  private async saveBufferedImages(): Promise<void> {
-    for (const [hash, entry] of this.buffered) {
+  private async reconcilePendingImages(): Promise<void> {
+    for (const [name, { hash, marker }] of this.pendingImages) {
       const fence = this.ledger.clearFence();
       if (fence === null || this.savedCutoff !== fence.cutoff) return;
-      if (entry.revision === fence.revision)
-        await this.writeDurably(this.pathOf(hash), entry.bytes);
-      this.buffered.delete(hash);
-      this.bufferedBytes -= entry.bytes.byteLength;
+      const path = join(this.directory, name);
+      try {
+        if (this.ledger.indexWriteWasCleared?.(marker) === false)
+          await rename(path, this.pathOf(hash));
+        else await unlink(path);
+      } catch (error) {
+        if (errorCode(error) !== "ENOENT") throw error;
+      }
+      // If only the directory sync failed, a retry proves the same rename.
+      await syncDirectory(this.directory);
+      if (
+        ![...this.pendingImages].some(
+          ([other, entry]) => other !== name && entry.marker === marker,
+        )
+      )
+        await this.ledger.removePendingIndexWrite?.(marker);
+      this.pendingImages.delete(name);
     }
   }
 
@@ -803,6 +850,11 @@ export class DraftImageStore {
       const path = join(this.directory, name);
       if (name.endsWith(TEMPORARY_SUFFIX)) {
         await unlink(path).catch(() => undefined);
+        continue;
+      }
+      const pending = parsePendingImage(name);
+      if (pending !== null) {
+        this.pendingImages.set(name, pending);
         continue;
       }
       if (!name.endsWith(COLLECTING_SUFFIX)) continue;
