@@ -111,6 +111,7 @@ export function DesktopMenuButtons(props: {
                   snapshot.data.menus.find((menu) => menu.id === item.id)
                     ?.items ?? []
                 }
+                refreshing={snapshot.isFetching}
                 onSelect={(itemId) => {
                   const revision = snapshot.data.revision;
                   changeMenu("");

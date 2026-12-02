@@ -38,6 +38,25 @@ export function readTokenIssuedAtSeconds(token: string): number | null {
 }
 
 /**
+ * The session family `token` belongs to (its `familyId` claim, read without
+ * verifying it), or `null` when it is not a decodable JWT with a non-empty
+ * string `familyId`. Used only to tell one login from another on this device;
+ * authn verifies the bearer itself.
+ */
+export function readAccessTokenFamilyId(token: string): string | null {
+  const segments = token.split(".");
+  if (segments.length < 2) {
+    return null;
+  }
+  const payload = decodeJwtSegment(segments[1]);
+  if (typeof payload !== "object" || payload === null) {
+    return null;
+  }
+  const familyId: unknown = Reflect.get(payload, "familyId");
+  return typeof familyId === "string" && familyId.length > 0 ? familyId : null;
+}
+
+/**
  * Decodes one base64url JWT segment into its parsed JSON value, or `null` if
  * the segment is not valid base64url-encoded JSON.
  */

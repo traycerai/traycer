@@ -1,23 +1,10 @@
 import { describe, expect, it, onTestFinished } from "vitest";
-import {
-  prosemirrorJSONToYXmlFragment,
-  yXmlFragmentToProseMirrorRootNode,
-} from "@tiptap/y-tiptap";
+import { prosemirrorJSONToYXmlFragment } from "@tiptap/y-tiptap";
 import * as Y from "yjs";
 import { serializeArtifactMarkdown } from "@/lib/artifacts/artifact-export";
 import { artifactDocumentBundle } from "@/editor-core";
 import { createArtifactExport } from "@/lib/artifacts";
 import { unzipSync } from "fflate";
-import type { JSONContent } from "@tiptap/core";
-
-function isJsonContent(value: unknown): value is JSONContent {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "type" in value &&
-    typeof value.type === "string"
-  );
-}
 
 /**
  * Still round-trips through a real `Y.XmlFragment` rather than handing the
@@ -54,12 +41,12 @@ describe("serializeArtifactMarkdown", () => {
     expect(Y.encodeStateAsUpdate(doc)).toEqual(before);
   });
 
-  it("leaves a host reference out of the file without removing it from the live document", () => {
+  it("writes a host reference into the file as its text without changing the live document", () => {
     const doc = new Y.Doc();
     onTestFinished(() => doc.destroy());
     const fragment = doc.getXmlFragment("artifact-body");
     // The element the host writes for a raw `spec:` reference in Markdown an
-    // agent wrote. The app schema has no node for it.
+    // agent wrote.
     const mention = new Y.XmlElement("mention");
     mention.setAttribute("contextType", "spec");
     mention.setAttribute("id", "spec-1");
@@ -73,23 +60,10 @@ describe("serializeArtifactMarkdown", () => {
     ]);
     fragment.insert(0, [paragraph]);
     const before = Y.encodeStateAsUpdate(doc);
-    // What export wrote before the strict reader: the binding's own read, run
-    // here on a copy because that read deletes the element it cannot build.
-    const copy = new Y.Doc();
-    onTestFinished(() => copy.destroy());
-    Y.applyUpdate(copy, before);
-    const previousJson: unknown = yXmlFragmentToProseMirrorRootNode(
-      copy.getXmlFragment("artifact-body"),
-      artifactDocumentBundle.schema,
-    ).toJSON();
-    if (!isJsonContent(previousJson)) {
-      throw new Error("expected the binding to decode the copied body");
-    }
-    const previousFile =
-      artifactDocumentBundle.markdownManager.serialize(previousJson);
 
-    expect(previousFile).toBe("See  for details.");
-    expect(serializeArtifactMarkdown(fragment)).toBe(previousFile);
+    expect(serializeArtifactMarkdown(fragment)).toBe(
+      "See spec:Delivery plan for details.",
+    );
     expect(Y.encodeStateAsUpdate(doc)).toEqual(before);
     expect(paragraph.toArray()[1]).toBe(mention);
   });

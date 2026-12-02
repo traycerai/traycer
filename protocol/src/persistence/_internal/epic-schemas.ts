@@ -3,8 +3,10 @@ import {
   chatSchemaPreImported,
   chatSchemaPreReasonix,
   deletedEpicArtifactSchema,
+  deletedEpicArtifactSchemaPreCancelled,
   deletedEpicArtifactSchemaPreHtml,
   epicArtifactSchema,
+  epicArtifactSchemaPreCancelled,
   epicArtifactSchemaPreHtml,
   roleClaimsSchema,
   tuiAgentSchema,
@@ -26,6 +28,16 @@ const epicNonChatFields = {
   ),
   tuiAgents: lazySchema(() => z.record(z.string(), tuiAgentSchema).default({})),
   roleClaims: lazySchema(() => roleClaimsSchema.default({})),
+};
+
+const epicNonChatFieldsPreCancelled = {
+  ...epicNonChatFields,
+  artifacts: lazySchema(() =>
+    z.record(z.string(), epicArtifactSchemaPreCancelled),
+  ),
+  deletedArtifacts: lazySchema(() =>
+    z.record(z.string(), deletedEpicArtifactSchemaPreCancelled),
+  ),
 };
 
 const epicNonChatFieldsPreHtml = {
@@ -51,6 +63,15 @@ export const epicSchemaPreHtml = lazySchema(() =>
     ...epicIdentityFields,
     chats: z.record(z.string(), chatSchemaPreImported),
     ...epicNonChatFieldsPreHtml,
+  }),
+);
+
+/** Epic 4.0 adds html, canvas and file artifacts; its tickets have three statuses. */
+export const epicSchemaPreCancelled = lazySchema(() =>
+  z.object({
+    ...epicIdentityFields,
+    chats: z.record(z.string(), chatSchemaPreImported),
+    ...epicNonChatFieldsPreCancelled,
   }),
 );
 

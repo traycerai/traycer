@@ -19,14 +19,15 @@ import {
 } from "@/lib/tab-sync/tab-sync-coordinator";
 
 /**
- * `openChatSearchResult` reuses the chat-notification route: it opens the
- * result's chat on the host that answered the search and, when that host is
- * the one the window is currently addressing, parks a `message` transcript
- * jump for the chat tile to consume. Covers the happy path (jump parked, and
- * placeable by `hostLocatorForJumpTarget` for a cold assistant row), the
- * no-anchor case (`messageId: null`), and the cross-host guard (a search
- * result answered by a host the window is not currently on must not park a
- * jump another host's same-id tile could pick up).
+ * `openChatSearchResult` reuses the chat-notification route: an Epic chat
+ * result opens bound to the host that answered the search and, when the
+ * result has a message id, parks a `message` transcript jump keyed by that
+ * host for the chat tile to consume. These cases cover Epic chat results only:
+ * the happy path (jump parked, and placeable by
+ * `hostLocatorForJumpTarget` for a cold assistant row), the no-anchor case
+ * (`messageId: null`), and a result answered by a host the window is not
+ * addressing (the chat opens on the answering host, and only that host's tile
+ * can take the jump).
  */
 
 function skeletonEntry(rowId: string, ordinal: number): RowSkeletonEntry {
@@ -139,7 +140,7 @@ describe("openChatSearchResult", () => {
     expect(useChatTranscriptJumpStore.getState().requestsByChatId).toEqual({});
   });
 
-  it("parks no jump when the search host differs from the effective host and no tile is open", () => {
+  it("opens the chat on the search host and parks its jump there when the effective host differs", () => {
     const navigate: NotificationNavigate = vi.fn();
 
     openChatSearchResult(
@@ -153,9 +154,16 @@ describe("openChatSearchResult", () => {
       { effectiveHostId: "host-b", now: 1_000 },
     );
 
-    expect(navigate).toHaveBeenCalled();
-    // A different host's tile of the same chat id must never consume this
-    // jump; the target host (host-a) is not the one the window addresses.
-    expect(useChatTranscriptJumpStore.getState().requestsByChatId).toEqual({});
+    const state = useEpicCanvasStore.getState();
+    const tabId = state.activeTabId;
+    if (tabId === null) throw new Error("expected the task tab");
+    const chatTiles = Object.values(
+      state.canvasByTabId[tabId]?.tilesByInstanceId ?? {},
+    ).filter((tile) => tile?.id === "chat-1");
+    expect(chatTiles).toHaveLength(1);
+    expect(chatTiles[0]).toMatchObject({ type: "chat", hostId: "host-a" });
+    expect(
+      Object.keys(useChatTranscriptJumpStore.getState().requestsByChatId),
+    ).toEqual([chatTranscriptJumpKey("host-a", "chat-1")]);
   });
 });

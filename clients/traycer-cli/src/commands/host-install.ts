@@ -447,6 +447,7 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
             ? await completeTeamInstall(args.team, teamSession, ctx.progress)
             : null;
         const waitingForTeamInstall =
+          args.team !== null &&
           preparedTeamToken !== null &&
           handle !== null &&
           handle.state.postSwapError === null &&
@@ -466,6 +467,7 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
               ctx.runtime.environment,
               preparedTeamToken,
               TEAM_INSTALL_RECEIPT_WAIT_MS,
+              args.team,
             )
           : null;
         const lifecycleData =

@@ -13,7 +13,10 @@ import {
   it,
   vi,
 } from "vitest";
-import { HostTransportFailureError } from "@traycer/protocol/host-transport/remote/rpc-types";
+import {
+  HostTransportFailureError,
+  RetryableTransportError,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
 import { CLI_ERROR_CODES, cliError } from "../../runner/errors";
 import type { CommandContext } from "../../runner/runner";
 import type { RuntimeContext } from "../../runner/runtime";
@@ -281,6 +284,23 @@ function hostMetadata(pid: number) {
 
 function hostOk(issues: readonly HostDoctorIssue[]) {
   return { status: "ok", issues, triviallyGreenIssueCodes: [] };
+}
+
+function hostNotYet(): RetryableTransportError {
+  return new RetryableTransportError({
+    code: "RPC_ERROR",
+    message: "not yet, try again",
+    requestId: "host-doctor-not-yet",
+    method: "host.doctor",
+    fatalDetails: {
+      code: "RPC_ERROR",
+      reason: "not yet, try again",
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+      retryable: true,
+    },
+    replaySafetyFromKey: false,
+  });
 }
 
 const otherHostPid = process.ppid + 1;
@@ -582,6 +602,66 @@ describe("hostDoctorCommand lease", () => {
     expect(mocks.callHostRpcMock).toHaveBeenCalledTimes(1);
     expect(existsSync(leasePath())).toBe(false);
     await expect(leaseIsFree()).resolves.toBe(true);
+  });
+
+  it("retries a host-authored not-yet answer and uses the host report when it becomes ready", async () => {
+    vi.useFakeTimers();
+    try {
+      let signalFirstCall = (): void => undefined;
+      const firstCall = new Promise<void>((resolve) => {
+        signalFirstCall = resolve;
+      });
+      const hostReported = hostIssue("HOST_CREDENTIAL_MISSING", "warning");
+      mocks.callHostRpcMock
+        .mockImplementationOnce(() => {
+          signalFirstCall();
+          return Promise.reject(hostNotYet());
+        })
+        .mockResolvedValue(hostOk([hostReported]));
+      const pending = hostDoctorCommand(makeCtx());
+
+      await firstCall;
+      await vi.advanceTimersByTimeAsync(500);
+      const result = await pending;
+
+      expect(mocks.callHostRpcMock).toHaveBeenCalledTimes(2);
+      expect(result.data).toMatchObject({ issues: [hostReported] });
+      expect(result.human).not.toContain(LOCAL_ONLY_NOTICE);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("falls back to the local-only report after the bounded not-yet retries", async () => {
+    vi.useFakeTimers();
+    try {
+      let signalFirstCall = (): void => undefined;
+      const firstCall = new Promise<void>((resolve) => {
+        signalFirstCall = resolve;
+      });
+      const localIssue = issue("HOST_NOT_INSTALLED", "warning");
+      mocks.runDoctorMock.mockResolvedValue(
+        doctorResult({ issues: [localIssue] }),
+      );
+      mocks.callHostRpcMock.mockImplementation(() => {
+        signalFirstCall();
+        return Promise.reject(hostNotYet());
+      });
+      const pending = hostDoctorCommand(makeCtx());
+
+      await firstCall;
+      await vi.advanceTimersByTimeAsync(5_000);
+      const result = await pending;
+
+      expect(mocks.callHostRpcMock).toHaveBeenCalledTimes(10);
+      expect(firstLine(result.human)).toBe(LOCAL_ONLY_NOTICE);
+      expect(result.data).toEqual({
+        issues: [localIssue],
+        lifecycle: quietLifecycleSnapshot,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("releases the lease after a failed call", async () => {

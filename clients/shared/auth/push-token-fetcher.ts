@@ -14,6 +14,12 @@ import { composeRequestAbort, untilAborted } from "./request-abort";
  * unaffected), and a shell that cannot unregister at sign-out leans on the
  * server-side session-revocation cascade that removes the row anyway. That is
  * why the results collapse to coarse variants instead of surfacing bodies.
+ *
+ * A body may carry a signed `binding` (an app build whose native store stamps
+ * its writes, `clients/mobile/src/push-binding.ts`). authn then orders the
+ * write by the phone's own revisions and answers what it did (`v: 1`), which
+ * is read within the same deadline. An authn that predates stamps ignores
+ * `binding`, takes the legacy fields and answers without `v`.
  */
 
 const PUSH_TOKEN_FETCH_TIMEOUT_MS = 10_000;
@@ -26,6 +32,87 @@ export type DevicePushPlatform = "ios" | "android";
  */
 export type DevicePushEnvironment = "sandbox" | "production";
 
+/** The signed envelope a stamped write carries (traycerai/traycer-internal#10895). */
+export interface BindingEnvelope {
+  /** base64url of the exact UTF-8 JSON bytes the phone signed. */
+  readonly stamp: string;
+  /** base64url of the DER ECDSA P-256 SHA-256 signature over those bytes. */
+  readonly signature: string;
+  /** The installation's SPKI, standard base64; `null` where the route takes none. */
+  readonly publicKey: string | null;
+}
+
+export type BindingOutcome =
+  | "applied"
+  | "replay"
+  | "superseded"
+  | "closed"
+  | "conflict"
+  | "forbidden"
+  | "not-enrolled"
+  | "not-yet";
+
+const BINDING_OUTCOMES: ReadonlySet<string> = new Set<BindingOutcome>([
+  "applied",
+  "replay",
+  "superseded",
+  "closed",
+  "conflict",
+  "forbidden",
+  "not-enrolled",
+  "not-yet",
+]);
+
+/**
+ * What authn did with a stamped write. `incarnation` and `prefRevision`
+ * describe the installation's current incarnation, so the phone acknowledges
+ * only its own.
+ */
+export interface BindingAnswer {
+  readonly outcome: BindingOutcome;
+  readonly closedReason: string | null;
+  readonly incarnation: number;
+  readonly bindingRevision: number;
+  readonly prefRevision: number;
+}
+
+/** The `v: 1` answer in `body`, or `null` for anything else (an authn that predates stamps). */
+export function parseBindingAnswer(body: unknown): BindingAnswer | null {
+  if (body === null || typeof body !== "object") return null;
+  const v: unknown = Reflect.get(body, "v");
+  const outcome: unknown = Reflect.get(body, "outcome");
+  const closedReason: unknown = Reflect.get(body, "closedReason");
+  const incarnation: unknown = Reflect.get(body, "incarnation");
+  const bindingRevision: unknown = Reflect.get(body, "bindingRevision");
+  const prefRevision: unknown = Reflect.get(body, "prefRevision");
+  if (
+    v !== 1 ||
+    typeof outcome !== "string" ||
+    !isBindingOutcome(outcome) ||
+    (closedReason !== null && typeof closedReason !== "string") ||
+    !isRevision(incarnation) ||
+    !isRevision(bindingRevision) ||
+    !isRevision(prefRevision)
+  ) {
+    return null;
+  }
+  return {
+    outcome,
+    closedReason,
+    incarnation,
+    bindingRevision,
+    prefRevision,
+  };
+}
+
+function isBindingOutcome(value: string): value is BindingOutcome {
+  return BINDING_OUTCOMES.has(value);
+}
+
+function isRevision(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
 export interface RegisterDevicePushTokenInput {
   readonly token: string;
   readonly platform: DevicePushPlatform;
@@ -36,10 +123,13 @@ export interface RegisterDevicePushTokenInput {
    * replaces whatever authn stored for the token before.
    */
   readonly mutedSeverities: readonly string[];
+  /** The native store's signed stamp of this same write, when it issued one. */
+  readonly binding?: BindingEnvelope;
 }
 
 interface RemoveDevicePushTokenBody {
   readonly token: string;
+  readonly binding?: BindingEnvelope;
 }
 
 type PushTokensRequestBody =
@@ -47,7 +137,8 @@ type PushTokensRequestBody =
   | RemoveDevicePushTokenBody;
 
 export type PushTokenFetchResult =
-  | { readonly kind: "ok" }
+  /** `answer` only for a stamped write that a stamping authn answered. */
+  | { readonly kind: "ok"; readonly answer?: BindingAnswer }
   | { readonly kind: "unauthorized" }
   /** authn refused the request shape (e.g. android+sandbox) - a caller bug,
    * not a transient; retrying the identical request cannot succeed. */
@@ -65,6 +156,8 @@ export type RemoveDevicePushTokenFn = (
   authnBaseUrl: string,
   bearerToken: string,
   token: string,
+  /** The journaled remove's signed stamp; `null` for the released remove. */
+  binding: BindingEnvelope | null,
 ) => Promise<PushTokenFetchResult>;
 
 function authnApiUrl(authnBaseUrl: string, path: string): string {
@@ -81,9 +174,12 @@ async function postPushTokens(
   body: PushTokensRequestBody,
 ): Promise<PushTokenFetchResult> {
   // Not `AbortSignal.timeout`, which the iOS WebView floor lacks; see
-  // `request-abort.ts`. No body is read, so it is cleared once fetch settles.
+  // `request-abort.ts`. A legacy write reads no body; a stamped one reads its
+  // answer within the same deadline, and the timer is cleared once both settle.
   const abort = composeRequestAbort(null, PUSH_TOKEN_FETCH_TIMEOUT_MS);
+  const stamped = body.binding !== undefined;
   let response: Response;
+  let answer: BindingAnswer | null = null;
   try {
     response = await untilAborted(
       fetch(authnApiUrl(authnBaseUrl, path), {
@@ -99,12 +195,23 @@ async function postPushTokens(
       }),
       abort.signal,
     );
+    if (response.ok && stamped) {
+      // A 2xx whose answer does not arrive in time reads as lost: the write
+      // may have applied, and sending the same stamp again is a free replay.
+      answer = parseBindingAnswer(
+        await untilAborted(
+          response.json().catch((): unknown => null),
+          abort.signal,
+        ),
+      );
+    }
   } catch {
     return { kind: "network-error" };
   } finally {
     abort.clear();
   }
-  if (response.ok) return { kind: "ok" };
+  if (response.ok)
+    return answer === null ? { kind: "ok" } : { kind: "ok", answer };
   if (response.status === 401 || response.status === 403) {
     return { kind: "unauthorized" };
   }
@@ -122,13 +229,16 @@ export const registerDevicePushTokenViaHttp: RegisterDevicePushTokenFn = (
     platform: input.platform,
     environment: input.environment,
     mutedSeverities: input.mutedSeverities,
+    ...(input.binding === undefined ? {} : { binding: input.binding }),
   });
 
 export const removeDevicePushTokenViaHttp: RemoveDevicePushTokenFn = (
   authnBaseUrl,
   bearerToken,
   token,
+  binding,
 ) =>
   postPushTokens(authnBaseUrl, "api/v3/user/push-tokens/remove", bearerToken, {
     token,
+    ...(binding === null ? {} : { binding }),
   });

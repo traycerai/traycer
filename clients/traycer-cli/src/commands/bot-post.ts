@@ -27,6 +27,7 @@ import type {
   OpenAssistantMessage,
   OpenMessage,
 } from "@traycer/protocol/persistence/epic/open-harness-records";
+import { isConversationRequestMessageId } from "@traycer/protocol/persistence/epic/messages";
 import { TRANSCRIPT_RANGE_MAX_BYTES } from "@traycer/protocol/persistence/chat-transcript/read-range";
 import {
   botHostUpdateError,
@@ -46,7 +47,12 @@ import {
   resolveEndpoint,
 } from "../internal/host-rpc";
 import { refusalEndingCliError } from "../internal/host-door-words";
-import { cliError, CLI_ERROR_CODES, type CliError } from "../runner/errors";
+import {
+  cliError,
+  CLI_ERROR_CODES,
+  type CliError,
+  toCliError,
+} from "../runner/errors";
 import type { CommandFn } from "../runner/runner";
 
 /** How a `--wait` ended. */
@@ -60,10 +66,7 @@ export type BotReplyOutcome =
   | { readonly kind: "resolved-without-reply" }
   | { readonly kind: "timed-out" };
 
-/**
- * A wait the gate's refusal ended after the message was sent: the refusal the
- * command ends with, and the reply's id when the wait had read it.
- */
+/** A wait failure after the message was sent, with the reply id when known. */
 interface RefusedBotWait {
   readonly kind: "refused";
   readonly refusal: CliError;
@@ -71,7 +74,10 @@ interface RefusedBotWait {
 }
 
 /** How `waitForBotReply` ended. */
-export type BotWaitEnd = BotReplyOutcome | RefusedBotWait;
+export type BotWaitEnd =
+  | BotReplyOutcome
+  | RefusedBotWait
+  | { readonly kind: "superseded" };
 
 /**
  * `traycer bot post <bot> <text>` - a top-level post in the bot's channel
@@ -193,11 +199,11 @@ function sendToBot(opts: {
           client.close("bot-wait-settled");
         });
       },
-    );
-    // The message went out before the gate's refusal ended the wait: the
-    // command says so, and the reply's id when it had read it, ahead of the
-    // refusal's own line. Read once the stream is done, so a redial's own end
-    // is the one reported.
+    ).catch((error: unknown): RefusedBotWait => ({
+      kind: "refused",
+      refusal: toCliError(error),
+      replyMessageId: null,
+    }));
     if (ended.kind === "refused") {
       const outcome: BotReplyOutcome | null =
         ended.replyMessageId === null
@@ -207,17 +213,32 @@ function sendToBot(opts: {
               replyMessageId: ended.replyMessageId,
               text: null,
             };
-      ctx.output.human(
-        outcome === null
-          ? sentLine
-          : `${sentLine}\n${describeOutcome(bot.title, opts.wait ?? "", outcome)}`,
-      );
+      if (ctx.runtime.quiet) {
+        ctx.output.humanRequired(sentLine);
+      } else {
+        ctx.output.human(
+          outcome === null
+            ? sentLine
+            : `${sentLine}\n${describeOutcome(bot.title, opts.wait ?? "", outcome)}`,
+        );
+      }
       throw cliError({
         code: ended.refusal.code,
         message: ended.refusal.message,
-        details: outcome === null ? { ...sentData } : { ...sentData, outcome },
+        details: {
+          ...ended.refusal.details,
+          ...sentData,
+          ...(outcome === null ? {} : { outcome }),
+        },
         exitCode: ended.refusal.exitCode,
       });
+    }
+    if (ended.kind === "superseded") {
+      return {
+        data: { ...sentData, outcome: { kind: "resolved-without-reply" } },
+        human: `${sentLine}\nA newer message replaced this request before the bot replied.`,
+        exitCode: 0,
+      };
     }
     return {
       data: { ...sentData, outcome: ended },
@@ -314,9 +335,9 @@ export function parseWaitDuration(value: string): number {
  * holding `requestId` is resolved, or `timeoutMs` passes.
  *
  * Resolution is recorded on the user row (`conversationRequest.resolvedAt`,
- * and `resolvedByMessageId` naming the reply). A post's reply is written to
- * the thread the post opened (`replyChatId`), not to the channel holding the
- * post: once the channel says which reply resolved it, the thread is followed
+ * and `resolvedByMessageId` naming the reply or a superseding post). A post's
+ * reply is written to the thread the post opened (`replyChatId`). Once the
+ * channel says which reply resolved the post, the thread is followed
  * for that reply's row, within what is left of the timeout, and a reply not
  * read back by then is reported by its id. Each follower keeps the part of
  * the windowed index it needs - epoch, revision, row count and the skeleton's
@@ -410,6 +431,7 @@ function follow(input: {
 type RequestState =
   | { readonly kind: "unseen" }
   | { readonly kind: "open" }
+  | { readonly kind: "superseded" }
   | { readonly kind: "resolved"; readonly by: string | null };
 
 /** What the follower knows about one row of the current index. */
@@ -531,19 +553,33 @@ class ReplyFollower {
           "unsupported" ||
         isIncompatibleCloseForMethod(reason, "chat.subscribe")
       ) {
-        this.finish(() => this.reject(botHostUpdateError()));
+        this.fail(botHostUpdateError());
         return;
       }
-      this.finish(() =>
-        this.reject(
-          cliError({
-            code: CLI_ERROR_CODES.HOST_UNREACHABLE,
-            message: `traycer: stopped waiting for the answer - ${reason.details.reason}. The message was sent; the request stays open.`,
-            details: null,
-            exitCode: 1,
-          }),
-        ),
+      const requestStatus =
+        this.readReplyId === null &&
+        (this.request.kind === "open" || this.request.kind === "unseen")
+          ? " The message was sent; the request stays open."
+          : "";
+      this.fail(
+        cliError({
+          code: CLI_ERROR_CODES.HOST_UNREACHABLE,
+          message: `traycer: stopped waiting for the answer - ${reason.details.reason}.${requestStatus}`,
+          details: null,
+          exitCode: 1,
+        }),
       );
+    });
+  }
+
+  private fail(error: CliError): void {
+    const replyMessageId = this.readReplyId;
+    this.finish(() => {
+      if (replyMessageId === null) {
+        this.reject(error);
+      } else {
+        this.resolve({ kind: "refused", refusal: error, replyMessageId });
+      }
     });
   }
 
@@ -562,7 +598,7 @@ class ReplyFollower {
       // Only the frames that carry the index or rows matter here; any other
       // frame this CLI cannot read is not one it is waiting for.
       if (ROW_BEARING_FRAME_KINDS.has(envelope.kind)) {
-        this.finish(() => this.reject(unreadableStreamError()));
+        this.fail(unreadableStreamError());
       }
       return;
     }
@@ -728,12 +764,19 @@ class ReplyFollower {
       const request = message.conversationRequest;
       if (request === undefined || request.requestId !== this.input.requestId)
         continue;
-      this.request =
-        request.resolvedAt === null
-          ? { kind: "open" }
-          : { kind: "resolved", by: request.resolvedByMessageId };
-      if (request.resolvedAt !== null && request.resolvedByMessageId !== null)
-        this.readReplyId = request.resolvedByMessageId;
+      const by = request.resolvedByMessageId;
+      // A superseding member post has a conversation-request row ID even if
+      // its row is outside this chat's window or in a different chat.
+      if (request.resolvedAt === null) {
+        this.request = { kind: "open" };
+        this.readReplyId = null;
+      } else if (by !== null && isConversationRequestMessageId(by)) {
+        this.request = { kind: "superseded" };
+        this.readReplyId = null;
+      } else {
+        this.request = { kind: "resolved", by };
+        this.readReplyId = by;
+      }
     }
   }
 
@@ -741,6 +784,10 @@ class ReplyFollower {
   private advance(): void {
     if (this.settled) return;
     const request = this.request;
+    if (request.kind === "superseded") {
+      this.finish(() => this.resolve({ kind: "superseded" }));
+      return;
+    }
     if (request.kind === "resolved") {
       if (request.by === null) {
         this.finish(() => this.resolve({ kind: "resolved-without-reply" }));

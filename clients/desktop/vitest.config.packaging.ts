@@ -1,6 +1,7 @@
 import { resolve as resolveTestSetup } from "node:path";
 import { defineConfig } from "vitest/config";
 import { ZOD_INLINE_SERVER_DEPS } from "./vitest.shared";
+import { vitestRunTemp } from "../../scripts/vitest-run-temp";
 
 // Dedicated config for the real `electron-builder` packaging test - kept
 // entirely separate from `vitest.config.ts` (the default `bun run test`
@@ -11,6 +12,7 @@ import { ZOD_INLINE_SERVER_DEPS } from "./vitest.shared";
 // raced with unrelated tests that import `../config`. Run via
 // `bun run test:packaging`.
 export default defineConfig({
+  plugins: [vitestRunTemp()],
   test: {
     sequence: { setupFiles: "list" },
     setupFiles: [

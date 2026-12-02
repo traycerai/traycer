@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import {
   createArtifactRequestSchema,
   createChatRequestSchema,
@@ -37,6 +38,20 @@ describe("createArtifactRequestSchema", () => {
 });
 
 describe("updateArtifactStatusRequestSchema", () => {
+  it("refuses a cancelled status on 1.0, the only line epic.updateArtifactStatus installs", () => {
+    const line = hostRpcRegistry["epic.updateArtifactStatus"][1];
+    expect(line.latestMinor).toBe(0);
+    const accepts = (status: number): boolean =>
+      line.versions[0].contract.requestSchema.safeParse({
+        epicId: "e1",
+        artifactId: "a1",
+        artifactType: "ticket",
+        status,
+      }).success;
+    expect(accepts(2)).toBe(true);
+    expect(accepts(3)).toBe(false);
+  });
+
   it("accepts artifactType: 'ticket'", () => {
     const result = updateArtifactStatusRequestSchema.safeParse({
       epicId: "e1",
