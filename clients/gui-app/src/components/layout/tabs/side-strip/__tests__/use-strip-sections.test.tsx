@@ -6,8 +6,14 @@
  * controller fields and nothing else.
  */
 import { createElement, type ReactNode } from "react";
-import { act, cleanup, renderHook } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  act,
+  cleanup,
+  renderHook,
+  type RenderHookResult,
+} from "@testing-library/react";
+import { outdatedTimeout } from "y-protocols/awareness";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   HostNotificationsCloudFeedRowV17,
   HostNotificationsIndicatorState,
@@ -42,7 +48,7 @@ import {
 import type { TabGroups } from "@/stores/tabs/tab-groups";
 import type { HeaderTab, TabRef } from "@/stores/tabs/types";
 import { StripNeedsYouContext } from "../strip-needs-you-context";
-import type { StripSectionEntry } from "../strip-sections";
+import type { StripSectionEntry, StripSectionGroup } from "../strip-sections";
 import { useStripSections } from "../use-strip-sections";
 import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
 
@@ -518,5 +524,75 @@ describe("useStripSections", () => {
       setChatApproval("epic-gated", "chat-gated", null);
     });
     expect(result.current.map(({ section }) => section)).toEqual(["idle"]);
+  });
+
+  describe("a task worked only on another machine", () => {
+    const tab = epicTab("epic-remote");
+    const layoutItems = [tabItem(tab)];
+
+    function renderStrip(): RenderHookResult<
+      readonly StripSectionGroup[],
+      unknown
+    > {
+      return renderHook(
+        () =>
+          useStripSections({
+            headerItemIds: layoutItems.map((item) => item.id),
+            layoutItems,
+            groups: undefined,
+            customizations: undefined,
+            tabs: [tab],
+          }),
+        { wrapper: wrapperOf({}, new Set<string>()) },
+      );
+    }
+
+    function sectionsOf(
+      result: RenderHookResult<readonly StripSectionGroup[], unknown>["result"],
+    ): string[] {
+      return result.current.map(({ section }) => section);
+    }
+
+    function sendFleetFrame(working: readonly string[]): void {
+      act(() => {
+        __setAgentActivityStateForTests(
+          { "epic-remote": { working: [...working], turn: [] } },
+          "cloud",
+          "connected",
+        );
+      });
+    }
+
+    function sendNarrowFrame(): void {
+      act(() => {
+        __setAgentActivityStateForTests({}, "local", "disconnected");
+      });
+    }
+
+    it("stays in Working through a narrow frame and falls to Idle once the carry expires", () => {
+      vi.useFakeTimers();
+      const { result } = renderStrip();
+      sendFleetFrame(["agent-remote"]);
+      expect(sectionsOf(result)).toEqual(["working"]);
+
+      sendNarrowFrame();
+      expect(sectionsOf(result)).toEqual(["working"]);
+
+      act(() => {
+        vi.advanceTimersByTime(outdatedTimeout);
+      });
+      expect(sectionsOf(result)).toEqual(["idle"]);
+    });
+
+    it("falls to Idle at once when the next fleet-spanning frame leaves it out", () => {
+      const { result } = renderStrip();
+      sendFleetFrame(["agent-remote"]);
+      sendNarrowFrame();
+      expect(sectionsOf(result)).toEqual(["working"]);
+
+      sendFleetFrame([]);
+
+      expect(sectionsOf(result)).toEqual(["idle"]);
+    });
   });
 });
