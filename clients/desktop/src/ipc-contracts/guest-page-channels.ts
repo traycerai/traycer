@@ -1,6 +1,6 @@
 /**
  * The only channels a browser guest page's process sends on: its preload's,
- * in the page's main frame.
+ * which runs in each of the page's frames.
  */
 
 /**

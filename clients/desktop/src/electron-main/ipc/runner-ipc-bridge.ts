@@ -1339,6 +1339,7 @@ export class RunnerIpcBridge {
       runGuestPageKeyReport(
         report,
         event.sender,
+        event.senderFrame,
         process.platform,
         tileGuestWindow,
       );

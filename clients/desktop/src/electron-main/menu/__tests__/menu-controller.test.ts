@@ -197,11 +197,8 @@ import {
   noteAppKeyHolder,
   noteHeldGuestFocus,
 } from "../../app/held-guest-focus";
-import {
-  runGuestPageKeyReport,
-  runUnregisteredReloadKey,
-} from "../reload-keys";
-import { sendKeysLeftToBrowser } from "../../../electron-preload/guest-page-keys";
+import { runGuestPageKeyReport } from "../reload-keys";
+import { installPageKeyCheck } from "../../../electron-preload/guest-page-keys";
 import { JSDOM } from "jsdom";
 import type { BrowserViewGuestHeldKey } from "@traycer-clients/shared/platform/browser-view";
 import { implForWrapper } from "jsdom/lib/generated/idl/utils.js";
@@ -854,48 +851,90 @@ function focusGuestFrame(
 }
 
 /**
- * `heldGuestWindows`' guest with focus in its page's main frame, the page
- * a DOM with its preload's key listener, whose reports go to main's handler
- * for the page-key channel as from the guest's process.
+ * Gives `frame` the preload's page key check as `contextBridge` runs it in
+ * the frame's own world: serialized, so it reads nothing from outside its
+ * body.
+ */
+function giveFrameKeyCheck(
+  frame: object,
+  report: (key: BrowserViewGuestHeldKey) => void,
+): void {
+  const run: unknown = Reflect.get(frame, "eval");
+  if (typeof run !== "function") throw new Error("expected a script frame");
+  const install: unknown = Reflect.apply(run, frame, [
+    `(${installPageKeyCheck.toString()})`,
+  ]);
+  if (typeof install !== "function") throw new Error("expected a function");
+  Reflect.apply(install, undefined, [report]);
+}
+
+/**
+ * `heldGuestWindows`' guest with focus in its page's main frame. The page is
+ * a DOM with an iframe, each frame with the preload's key check, whose
+ * reports go to main's handler for the page-key channel from the guest's
+ * process, as from the frame that sent it. `focusIframe` moves the window's
+ * focus into the iframe.
  * `reopenDocument` runs the page's `document.open()`, which in Chromium also
  * erases every listener on the page's window; jsdom keeps them, so this
- * erases the preload's itself. It settles with the reopened page's field
- * once the page has run its next task.
+ * erases the check's itself. It returns the reopened page's field.
  */
 function focusedGuestPage(platform: NodeJS.Platform): {
   readonly window: FakeAppWindow;
   readonly guest: FakeGuestContents;
   readonly controller: MenuController;
   readonly field: HTMLElement;
-  readonly reopenDocument: () => Promise<HTMLElement>;
+  readonly iframeField: HTMLElement;
+  readonly focusIframe: () => void;
+  readonly reopenDocument: () => HTMLElement;
 } {
   const { window, guest, controller } = heldGuestWindows(platform);
   noteHeldGuestFocus(guest, false);
-  focusGuestFrame(window, guest, { parent: null });
-  const page = new JSDOM(`<input id="field">`).window;
+  const mainFrame = { parent: null };
+  focusGuestFrame(window, guest, mainFrame);
+  const page = new JSDOM(`<input id="field"><iframe></iframe>`, {
+    runScripts: "outside-only",
+  }).window;
+  const iframe = page.document.querySelector("iframe")?.contentWindow;
+  if (iframe === null || iframe === undefined) {
+    throw new Error("expected the page's iframe");
+  }
+  iframe.document.body.innerHTML = `<input id="field">`;
   const listening = vi.spyOn(page, "addEventListener");
-  sendKeysLeftToBrowser(page, (key) => {
-    runGuestPageKeyReport(key, guest, platform, (sender) =>
-      sender === guest ? (window as never) : null,
-    );
-  });
-  const pageField = (): HTMLElement => {
-    const field = page.document.getElementById("field");
-    if (field === null) throw new Error("expected the page's field");
+  const iframeFrame = { parent: mainFrame };
+  const reportFrom =
+    (frame: object) =>
+    (key: BrowserViewGuestHeldKey): void => {
+      runGuestPageKeyReport(key, guest, frame, platform, (sender) =>
+        sender === guest ? (window as never) : null,
+      );
+    };
+  giveFrameKeyCheck(page, reportFrom(mainFrame));
+  giveFrameKeyCheck(iframe, reportFrom(iframeFrame));
+  const fieldOf = (document: Document): HTMLElement => {
+    const field = document.getElementById("field");
+    if (field === null) throw new Error("expected a field");
     return field;
   };
-  const reopenDocument = async (): Promise<HTMLElement> => {
+  const reopenDocument = (): HTMLElement => {
     for (const [type, listener, options] of listening.mock.calls) {
       page.removeEventListener(type, listener, options);
     }
     page.document.open();
     page.document.write(`<input id="field">`);
     page.document.close();
-    const field = pageField();
-    await pageTasksRun(field);
-    return field;
+    return fieldOf(page.document);
   };
-  return { window, guest, controller, field: pageField(), reopenDocument };
+  return {
+    window,
+    guest,
+    controller,
+    field: fieldOf(page.document),
+    iframeField: fieldOf(iframe.document),
+    focusIframe: () => {
+      focusGuestFrame(window, guest, iframeFrame);
+    },
+    reopenDocument,
+  };
 }
 
 /**
@@ -918,6 +957,12 @@ function pressInPage(
   } else {
     target.dispatchEvent(new page.KeyboardEvent("keydown", attributes));
   }
+}
+
+function windowOf(target: HTMLElement): Window {
+  const page = target.ownerDocument.defaultView;
+  if (page === null) throw new Error("expected a page window");
+  return page;
 }
 
 /** Settles once `target`'s page has run the tasks queued by now. */
@@ -1320,78 +1365,36 @@ describe("MenuController", () => {
     // The reload dismissed the card, and focus is in the page, which
     // leaves the key to the browser.
     noteHeldGuestFocus(guest, false);
-    focusGuestFrame(window, guest, { parent: null });
-    runGuestPageKeyReport(ctrlR, guest, "linux", () => window as never);
+    const guestFrame = { parent: null };
+    focusGuestFrame(window, guest, guestFrame);
+    runGuestPageKeyReport(
+      ctrlR,
+      guest,
+      guestFrame,
+      "linux",
+      () => window as never,
+    );
 
     expect(guest.reload).toHaveBeenCalledTimes(2);
     expect(window.webContents.reload).not.toHaveBeenCalled();
     controller.dispose();
   });
 
-  it("leaves Ctrl+R to the page of a guest that does not have focus, and reloads nothing", () => {
-    const { window, guest, controller } = heldGuestWindows("linux");
-    // An agent's key reaches its tab while the person types in the app.
-    noteHeldGuestFocus(guest, false);
-    const appFrame = {};
-    window.webContents.focusedFrame = appFrame;
-    electronState.fromFrame.mockImplementation((frame: unknown) =>
-      frame === appFrame ? window.webContents : undefined,
-    );
+  it.each([
+    ["darwin", { key: "r", code: "KeyR", metaKey: true }],
+    ["linux", { key: "R", code: "KeyR", ctrlKey: true, shiftKey: true }],
+  ] as const)(
+    "on %s, leaves a page's registered reload key to the native menu",
+    async (platform, init) => {
+      const { guest, field, controller } = focusedGuestPage(platform);
 
-    expect(
-      runUnregisteredReloadKey(
-        { ...debuggerKey("r", "KeyR"), control: true },
-        "linux",
-        window as never,
-        guest,
-      ),
-    ).toBe(false);
+      await typeInPage(field, init, true);
 
-    expect(guest.reload).not.toHaveBeenCalled();
-    expect(window.webContents.reload).not.toHaveBeenCalled();
-    expect(window.webContents.reloadIgnoringCache).not.toHaveBeenCalled();
-    controller.dispose();
-  });
-
-  it("leaves a focused guest's registered reload keys, and typing, unclaimed", () => {
-    const window = new FakeAppWindow();
-    const key = (
-      typed: string,
-      modifiers: { control: boolean; meta: boolean; shift: boolean },
-    ) => ({
-      key: typed,
-      code: "KeyR",
-      ...modifiers,
-      alt: false,
-      isAutoRepeat: false,
-    });
-
-    expect(
-      runUnregisteredReloadKey(
-        key("r", { control: false, meta: true, shift: false }),
-        "darwin",
-        window as never,
-        window.webContents,
-      ),
-    ).toBe(false);
-    expect(
-      runUnregisteredReloadKey(
-        key("R", { control: true, meta: false, shift: true }),
-        "linux",
-        window as never,
-        window.webContents,
-      ),
-    ).toBe(false);
-    expect(
-      runUnregisteredReloadKey(
-        key("r", { control: false, meta: false, shift: false }),
-        "linux",
-        window as never,
-        window.webContents,
-      ),
-    ).toBe(false);
-    expect(window.webContents.reload).not.toHaveBeenCalled();
-  });
+      expect(guest.reload).not.toHaveBeenCalled();
+      expect(guest.reloadIgnoringCache).not.toHaveBeenCalled();
+      controller.dispose();
+    },
+  );
 
   // The native menu claims these itself, and its click reloads the held
   // guest (`reload-focused-page.test.ts`).
@@ -1511,7 +1514,8 @@ describe("MenuController", () => {
   it("still reloads a page for its Ctrl+R after the page reopens its document", async () => {
     const { guest, reopenDocument, controller } = focusedGuestPage("linux");
 
-    const field = await reopenDocument();
+    const field = reopenDocument();
+    await pageTasksRun(field);
     await typeInPage(field, pageCtrlR, true);
 
     expect(guest.reload).toHaveBeenCalledOnce();
@@ -1523,7 +1527,13 @@ describe("MenuController", () => {
     const tileWindow = (): never => window as never;
 
     for (const report of [null, "r", { key: "r", control: true }]) {
-      runGuestPageKeyReport(report, guest, "linux", tileWindow);
+      runGuestPageKeyReport(
+        report,
+        guest,
+        window.webContents.focusedFrame,
+        "linux",
+        tileWindow,
+      );
     }
 
     expect(guest.reload).not.toHaveBeenCalled();
@@ -1531,31 +1541,120 @@ describe("MenuController", () => {
   });
 
   it("reloads nothing for a focused page that is not a tile guest's", () => {
-    const { guest, controller } = focusedGuestPage("linux");
+    const { window, guest, controller } = focusedGuestPage("linux");
 
-    runGuestPageKeyReport(heldCtrlR, guest, "linux", () => null);
+    runGuestPageKeyReport(
+      heldCtrlR,
+      guest,
+      window.webContents.focusedFrame,
+      "linux",
+      () => null,
+    );
 
     expect(guest.reload).not.toHaveBeenCalled();
     controller.dispose();
   });
 
-  // No preload runs below a guest's main frame, so nothing there can say the
-  // page took the key.
-  it("runs Ctrl+R before the page only for a key typed in one of its iframes", () => {
-    const { window, guest, controller } = focusedGuestPage("linux");
-    const input = { ...debuggerKey("r", "KeyR"), control: true };
+  it("reloads nothing for a frame's report while another frame has the window's focus", async () => {
+    const { guest, iframeField, controller } = focusedGuestPage("linux");
 
-    expect(
-      runUnregisteredReloadKey(input, "linux", window as never, guest),
-    ).toBe(false);
+    await typeInPage(iframeField, pageCtrlR, true);
+
     expect(guest.reload).not.toHaveBeenCalled();
+    controller.dispose();
+  });
 
-    focusGuestFrame(window, guest, {
-      parent: window.webContents.focusedFrame,
+  it("reads a key as the browser gives it, whatever the page redefines", async () => {
+    const { guest, field, controller } = focusedGuestPage("linux");
+    const pageKeyboardEvent: unknown = Reflect.get(
+      windowOf(field),
+      "KeyboardEvent",
+    );
+    if (typeof pageKeyboardEvent !== "function") {
+      throw new Error("expected the page's KeyboardEvent");
+    }
+    Object.defineProperty(pageKeyboardEvent.prototype, "key", {
+      get: () => "r",
     });
-    expect(
-      runUnregisteredReloadKey(input, "linux", window as never, guest),
-    ).toBe(true);
+
+    await typeInPage(field, { key: "c", code: "KeyC", ctrlKey: true }, true);
+
+    expect(guest.reload).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("keeps Ctrl+R for an iframe's page that takes it", async () => {
+    const { guest, iframeField, focusIframe, controller } =
+      focusedGuestPage("linux");
+    focusIframe();
+    iframeField.addEventListener("keydown", (event) => {
+      event.preventDefault();
+    });
+
+    await typeInPage(iframeField, pageCtrlR, true);
+
+    expect(guest.reload).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("reloads the tab once for a Ctrl+R an iframe's page leaves to the browser", async () => {
+    const { window, guest, iframeField, focusIframe, controller } =
+      focusedGuestPage("linux");
+    focusIframe();
+
+    await typeInPage(iframeField, pageCtrlR, true);
+
+    expect(guest.reload).toHaveBeenCalledOnce();
+    expect(window.webContents.reload).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("reloads for a Ctrl+R a reopened page stops before its key check runs", async () => {
+    const { guest, reopenDocument, controller } = focusedGuestPage("linux");
+    const field = reopenDocument();
+    // The reopened page's own script, ahead of the check's listener.
+    windowOf(field).addEventListener(
+      "keydown",
+      (event) => {
+        event.stopImmediatePropagation();
+      },
+      { capture: true },
+    );
+    await pageTasksRun(field);
+
+    await typeInPage(field, pageCtrlR, true);
+
+    expect(guest.reload).toHaveBeenCalledOnce();
+    controller.dispose();
+  });
+
+  it("keeps Ctrl+R for a reopened page that stops and prevents it before its key check runs", async () => {
+    const { guest, reopenDocument, controller } = focusedGuestPage("linux");
+    const field = reopenDocument();
+    windowOf(field).addEventListener(
+      "keydown",
+      (event) => {
+        event.stopImmediatePropagation();
+        event.preventDefault();
+      },
+      { capture: true },
+    );
+    await pageTasksRun(field);
+
+    await typeInPage(field, pageCtrlR, true);
+
+    expect(guest.reload).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("reloads once for a Ctrl+R a page stops after its key check saw it", async () => {
+    const { guest, field, controller } = focusedGuestPage("linux");
+    field.addEventListener("keydown", (event) => {
+      event.stopImmediatePropagation();
+    });
+
+    await typeInPage(field, pageCtrlR, true);
+
     expect(guest.reload).toHaveBeenCalledOnce();
     controller.dispose();
   });

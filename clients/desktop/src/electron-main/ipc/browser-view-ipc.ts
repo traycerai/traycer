@@ -27,7 +27,6 @@ import {
 } from "./browser-view-ipc-payload";
 import type { IpcManagedWindow } from "./runner-ipc-bridge";
 import { BrowserViewManager } from "../browser-view/browser-view-manager";
-import { runUnregisteredReloadKey } from "../menu/reload-keys";
 import type {
   BrowserViewGuestAttachResult,
   BrowserViewPopupCreateWindowOptions,
@@ -369,13 +368,6 @@ export function registerBrowserViewIpc(
         bridge.windowRegistry.getRecordById(windowId)?.window,
       ),
     isRemoteDebuggingOn,
-    runReloadKey: (windowId, guest, input) => {
-      const window = electronWindow(windowId);
-      return (
-        window !== null &&
-        runUnregisteredReloadKey(input, process.platform, window, guest)
-      );
-    },
     getFocusWindow: electronWindow,
     localHostId: () => bridge.options.host.getSnapshot()?.hostId ?? null,
     createPopupWindowOptions: () => createBrowserPopupWindowOptions(),

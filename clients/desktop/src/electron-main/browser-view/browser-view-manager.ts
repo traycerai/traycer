@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { BrowserWindowConstructorOptions, Input } from "electron";
+import type { BrowserWindowConstructorOptions } from "electron";
 import type {
   BrowserCdpCommand,
   BrowserCdpResult,
@@ -158,12 +158,6 @@ interface BrowserViewManagerOptions {
   readonly getFocusWindow: (windowId: string) => BrowserViewFocusWindow | null;
   /** `isRemoteDebuggingOn` in `app/remote-debugging-port.ts`. */
   readonly isRemoteDebuggingOn: () => boolean;
-  /** `runUnregisteredReloadKey` in `menu/reload-keys.ts`, for that window. */
-  readonly runReloadKey: (
-    windowId: string,
-    guest: object,
-    input: Input,
-  ) => boolean;
   /**
    * Whether a host window is actually in front of a person: open, not hidden
    * to the tray and not minimized. A tile in a window that is not shown keeps
@@ -504,12 +498,6 @@ export class BrowserViewManager {
         this.nativeCapture.observeGuestScroll(entry, phase);
       },
       isRemoteDebuggingOn: options.isRemoteDebuggingOn,
-      runReloadKey: (entry, input) =>
-        options.runReloadKey(
-          entry.identity.lifecycleWindowId,
-          entry.webContents,
-          input,
-        ),
       observeNavigation: (entry, event) => {
         this.nativeCapture.observeNavigation(entry, event);
       },
