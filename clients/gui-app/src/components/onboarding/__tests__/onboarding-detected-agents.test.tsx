@@ -290,7 +290,8 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => {
   };
 });
 vi.mock("@/lib/host-error-toast", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/host-error-toast")>();
+  const actual =
+    await importOriginal<typeof import("@/lib/host-error-toast")>();
   return { ...actual, toastFromHostError: fixtures.toastError };
 });
 
@@ -944,98 +945,132 @@ describe("SignInToEnableButton declined sign-in", () => {
   }
 
   it("keeps onboarding pending after host loss and enables after recovery", async () => {
-    fixtures.useRealAwaitLogin = true;
-    let awaits = 0;
-    const { client, spine, messenger } = buildEnvironmentClient({
-      hostId: "onboarding-host-away",
-      handlers: {
-        "providers.list": () => ({
-          providers: [fixtures.signInProvider],
-          native: null,
-        }),
-        "providers.awaitLogin": () => {
-          awaits += 1;
-          if (awaits === 1) throw retryableTransportFailure();
-          return authenticatedAwaitAnswer();
+    vi.useFakeTimers();
+    try {
+      fixtures.useRealAwaitLogin = true;
+      let awaits = 0;
+      const { client, spine, messenger } = buildEnvironmentClient({
+        hostId: "onboarding-host-away",
+        handlers: {
+          "providers.list": () => ({
+            providers: [fixtures.signInProvider],
+            native: null,
+          }),
+          "providers.awaitLogin": () => {
+            awaits += 1;
+            if (awaits === 1) throw retryableTransportFailure();
+            return authenticatedAwaitAnswer();
+          },
         },
-      },
-    });
-    fixtures.realHostClient = client;
-    const view = await startSignInAttempt(
-      false,
-      new QueryClient({
-        defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-      }),
-    );
-    await waitFor(() =>
+      });
+      fixtures.realHostClient = client;
+      const view = await startSignInAttempt(
+        false,
+        new QueryClient({
+          defaultOptions: {
+            mutations: { retry: false },
+            queries: { retry: false },
+          },
+        }),
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
       expect(
-        messenger.calls.filter((call) => call.method === "providers.awaitLogin"),
-      ).toHaveLength(1),
-    );
-    await waitFor(() => expect(fixtures.realAwaitLoginPending).toBe(true));
-    expect(signInButton()).toHaveProperty("disabled", true);
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(fixtures.toastError).not.toHaveBeenCalled();
+        messenger.calls.filter(
+          (call) => call.method === "providers.awaitLogin",
+        ),
+      ).toHaveLength(1);
+      expect(fixtures.realAwaitLoginPending).toBe(true);
+      expect(signInButton()).toHaveProperty("disabled", true);
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(fixtures.toastError).not.toHaveBeenCalled();
 
-    const recovered = waitForHostRecovery(client, "onboarding-host-away");
-    act(() => {
-      spine.notifyHostAvailabilityRecovered("onboarding-host-away", "reconnect");
-    });
-    await act(async () => recovered);
-    await waitFor(() =>
+      const recovered = waitForHostRecovery(client, "onboarding-host-away");
+      act(() => {
+        spine.notifyHostAvailabilityRecovered(
+          "onboarding-host-away",
+          "reconnect",
+        );
+      });
+      await act(async () => {
+        await recovered;
+        await vi.advanceTimersByTimeAsync(0);
+      });
       expect(fixtures.setEnabledMutate).toHaveBeenCalledWith({
         providerId: "codex",
         enabled: true,
         profileAction: null,
-      }),
-    );
-    const awaitCalls = messenger.calls.filter(
-      (call) => call.method === "providers.awaitLogin",
-    );
-    expect(awaitCalls).toHaveLength(2);
-    expect(awaitCalls[1]?.params).toEqual(awaitCalls[0]?.params);
-    expect(fixtures.toastError).not.toHaveBeenCalled();
-    view.unmount();
+      });
+      const awaitCalls = messenger.calls.filter(
+        (call) => call.method === "providers.awaitLogin",
+      );
+      expect(awaitCalls).toHaveLength(2);
+      expect(awaitCalls[1]?.params).toEqual(awaitCalls[0]?.params);
+      expect(fixtures.toastError).not.toHaveBeenCalled();
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("aborts onboarding's host-away wait on unmount", async () => {
-    fixtures.useRealAwaitLogin = true;
-    const { client, spine, messenger } = buildEnvironmentClient({
-      hostId: "onboarding-unmount-away",
-      handlers: {
-        "providers.list": () => ({
-          providers: [fixtures.signInProvider],
-          native: null,
-        }),
-        "providers.awaitLogin": () => {
-          throw retryableTransportFailure();
+    vi.useFakeTimers();
+    try {
+      fixtures.useRealAwaitLogin = true;
+      const { client, spine, messenger } = buildEnvironmentClient({
+        hostId: "onboarding-unmount-away",
+        handlers: {
+          "providers.list": () => ({
+            providers: [fixtures.signInProvider],
+            native: null,
+          }),
+          "providers.awaitLogin": () => {
+            throw retryableTransportFailure();
+          },
         },
-      },
-    });
-    fixtures.realHostClient = client;
-    const view = await startSignInAttempt(
-      false,
-      new QueryClient({
-        defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-      }),
-    );
-    await waitFor(() =>
+      });
+      fixtures.realHostClient = client;
+      const view = await startSignInAttempt(
+        false,
+        new QueryClient({
+          defaultOptions: {
+            mutations: { retry: false },
+            queries: { retry: false },
+          },
+        }),
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
       expect(
-        messenger.calls.filter((call) => call.method === "providers.awaitLogin"),
-      ).toHaveLength(1),
-    );
-    await waitFor(() => expect(fixtures.realAwaitLoginPending).toBe(true));
+        messenger.calls.filter(
+          (call) => call.method === "providers.awaitLogin",
+        ),
+      ).toHaveLength(1);
+      expect(fixtures.realAwaitLoginPending).toBe(true);
 
-    view.unmount();
-    const recovered = waitForHostRecovery(client, "onboarding-unmount-away");
-    act(() => {
-      spine.notifyHostAvailabilityRecovered("onboarding-unmount-away", "reconnect");
-    });
-    await act(async () => recovered);
-    expect(
-      messenger.calls.filter((call) => call.method === "providers.awaitLogin"),
-    ).toHaveLength(1);
-    expect(fixtures.toastError).not.toHaveBeenCalled();
+      view.unmount();
+      const recovered = waitForHostRecovery(client, "onboarding-unmount-away");
+      act(() => {
+        spine.notifyHostAvailabilityRecovered(
+          "onboarding-unmount-away",
+          "reconnect",
+        );
+      });
+      await act(async () => {
+        await recovered;
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(
+        messenger.calls.filter(
+          (call) => call.method === "providers.awaitLogin",
+        ),
+      ).toHaveLength(1);
+      expect(fixtures.toastError).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("renders the inline alert and does not await login when the CLI declines to start", async () => {

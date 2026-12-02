@@ -224,18 +224,17 @@ function LoginFlowHarness(props: {
     mutationFn: () => Promise.resolve(startedAnswer()),
     onMutate: () => ({ hostId: null }),
   });
-  const awaitLogin: AwaitLoginMutation = useMutation<
+  const fakeAwaitLogin: AwaitLoginMutation = useMutation<
     AwaitLoginResponse,
     HostRpcError,
     AwaitLoginVariables,
     { readonly hostId: string | null }
   >({
-    mutationFn: (variables) =>
-      props.realAwaitLoginClient === null
-        ? props.awaitLoginImpl(variables)
-        : realAwaitLogin.mutateAsync(variables),
+    mutationFn: props.awaitLoginImpl,
     onMutate: () => ({ hostId: null }),
   });
+  const awaitLogin: AwaitLoginMutation =
+    props.realAwaitLoginClient === null ? fakeAwaitLogin : realAwaitLogin;
   const cancelLogin: CancelLoginMutation = useMutation<
     CancelLoginResponse,
     HostRpcError,
@@ -322,7 +321,10 @@ function renderFlow(options: {
   readonly realAwaitLoginClient?: HostClient<HostRpcRegistry> | null;
 }): void {
   render(
-    <LoginFlowHarness {...options} realAwaitLoginClient={options.realAwaitLoginClient ?? null} />,
+    <LoginFlowHarness
+      {...options}
+      realAwaitLoginClient={options.realAwaitLoginClient ?? null}
+    />,
     { wrapper: queryClientWrapper() },
   );
   fireEvent.click(screen.getByRole("button", { name: "start" }));
@@ -386,15 +388,17 @@ describe("useProviderProfileLoginFlow - an await that ends without a verdict", (
       });
       expect(flowState()).toBe("waiting");
       expect(
-        messenger.calls.filter((call) => call.method === "providers.awaitLogin"),
+        messenger.calls.filter(
+          (call) => call.method === "providers.awaitLogin",
+        ),
       ).toHaveLength(1);
       expect(onFailedSpy).not.toHaveBeenCalled();
 
-      act(() => {
+      await act(async () => {
         spine.notifyHostAvailabilityRecovered(HOST_ID, "reconnect");
+        await vi.advanceTimersByTimeAsync(0);
       });
-      vi.useRealTimers();
-      await waitFor(() => expect(flowState()).toBe("identity"));
+      expect(flowState()).toBe("identity");
       const awaitCalls = messenger.calls.filter(
         (call) => call.method === "providers.awaitLogin",
       );
@@ -435,7 +439,9 @@ describe("useProviderProfileLoginFlow - an await that ends without a verdict", (
       });
       expect(flowState()).toBe("waiting");
       expect(
-        messenger.calls.filter((call) => call.method === "providers.awaitLogin"),
+        messenger.calls.filter(
+          (call) => call.method === "providers.awaitLogin",
+        ),
       ).toHaveLength(1);
 
       fireEvent.click(screen.getByRole("button", { name: "cancel" }));
@@ -447,7 +453,9 @@ describe("useProviderProfileLoginFlow - an await that ends without a verdict", (
         await vi.advanceTimersByTimeAsync(60_000);
       });
       expect(
-        messenger.calls.filter((call) => call.method === "providers.awaitLogin"),
+        messenger.calls.filter(
+          (call) => call.method === "providers.awaitLogin",
+        ),
       ).toHaveLength(1);
       expect(onFailedSpy).not.toHaveBeenCalled();
     } finally {

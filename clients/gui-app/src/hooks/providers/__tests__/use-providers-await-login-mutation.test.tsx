@@ -10,6 +10,7 @@ import { DEFAULT_PROVIDER_NATIVE_CAPABILITIES } from "@traycer/protocol/host/pro
 import {
   HostRequestAbortedError,
   HostRpcError,
+  HostTransportFailureError,
   RetryableTransportError,
   type RequestOfMethod,
   type ResponseOfMethod,
@@ -34,6 +35,7 @@ import {
 import { hostQueryKeys } from "@/lib/query-keys";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
+import { HOST_RESTARTING_FATAL_CODE } from "@traycer/protocol/framework/ws-protocol";
 
 const HOST_ID = "host-1";
 const OTHER_HOST_ID = "host-2";
@@ -77,11 +79,13 @@ vi.mock("@/hooks/host/use-tab-host-client", () => ({
     requestWithOptions: mocks.requestWithOptions,
     getActiveHostId: () => HOST_ID,
     getRequestContext: () => mocks.requestContext.current,
-    onChange: (handler: (event: {
-      readonly reason: "auth-changed" | "availability-recovered";
-      readonly currentHostId: string | null;
-      readonly previousHostId: string | null;
-    }) => void) => {
+    onChange: (
+      handler: (event: {
+        readonly reason: "auth-changed" | "availability-recovered";
+        readonly currentHostId: string | null;
+        readonly previousHostId: string | null;
+      }) => void,
+    ) => {
       mocks.changeListeners.push(handler);
       return () => {
         const index = mocks.changeListeners.indexOf(handler);
@@ -164,11 +168,12 @@ function ordinaryAwaitAnswer(): AwaitLoginResponse {
 
 function expectAwaitDispatchOptions(callIndex: number): void {
   expect(
-    typeof mocks.requestWithOptions.mock.calls[callIndex]?.[2]?.responseTimeoutMs,
+    typeof mocks.requestWithOptions.mock.calls[callIndex]?.[2]
+      ?.responseTimeoutMs,
   ).toBe("number");
-  expect(mocks.requestWithOptions.mock.calls[callIndex]?.[2]?.signal).toBeInstanceOf(
-    AbortSignal,
-  );
+  expect(
+    mocks.requestWithOptions.mock.calls[callIndex]?.[2]?.signal,
+  ).toBeInstanceOf(AbortSignal);
 }
 
 // The real @2.1 echo shape: `loginCapability` is PRESENT but frozen at v4.0,
@@ -488,6 +493,16 @@ describe("useProvidersAwaitLogin after host loss", () => {
     });
   }
 
+  function transportFailure(): HostTransportFailureError {
+    return new HostTransportFailureError({
+      code: "RPC_ERROR",
+      message: "The host connection ended.",
+      requestId: "req-await-peer-loss",
+      method: "providers.awaitLogin",
+      fatalDetails: null,
+    });
+  }
+
   function emitRecovery(hostId: string): void {
     for (const listener of [...mocks.changeListeners]) {
       listener({
@@ -503,19 +518,25 @@ describe("useProvidersAwaitLogin after host loss", () => {
     const hook = renderHook(() => useProvidersAwaitLogin(), { wrapper });
     let completion: Promise<boolean> | undefined;
     act(() => {
-      completion = hook.result.current.mutateAsync({
-        request: { providerId: "copilot", profileId: null },
-        signal,
-        readsProfileOutcome: false,
-      }).then(() => true, () => false);
+      completion = hook.result.current
+        .mutateAsync({
+          request: { providerId: "copilot", profileId: null },
+          signal,
+          readsProfileOutcome: false,
+        })
+        .then(
+          () => true,
+          () => false,
+        );
     });
-    if (completion === undefined) throw new Error("Await mutation did not start.");
+    if (completion === undefined)
+      throw new Error("Await mutation did not start.");
     return { hook, completion };
   }
 
   it("retries after 5 seconds without a recovery event, but not before", async () => {
     mocks.requestWithOptions
-      .mockRejectedValueOnce(retryableTransportFailure())
+      .mockRejectedValueOnce(transportFailure())
       .mockResolvedValueOnce(ordinaryAwaitAnswer());
     const { completion } = startAwait(new AbortController().signal);
     await act(async () => {
@@ -611,12 +632,12 @@ describe("useProvidersAwaitLogin after host loss", () => {
     mocks.requestWithOptions
       .mockRejectedValueOnce(
         new HostRpcError({
-          code: "HOST_RESTARTING",
+          code: "RPC_ERROR",
           message: "The host is restarting.",
           requestId: "req-host-restarting",
           method: "providers.awaitLogin",
           fatalDetails: {
-            code: "HOST_RESTARTING",
+            code: HOST_RESTARTING_FATAL_CODE,
             reason: "The host is restarting.",
             incompatibleMethods: null,
             upgradeGuidance: null,
@@ -669,10 +690,17 @@ describe("useProvidersAwaitLogin after host loss", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
-    act(() => emitRecovery(OTHER_HOST_ID));
+    await act(async () => {
+      emitRecovery(OTHER_HOST_ID);
+      await vi.advanceTimersByTimeAsync(0);
+    });
     expect(mocks.requestWithOptions).toHaveBeenCalledTimes(1);
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.advanceTimersByTimeAsync(4_999);
+    });
+    expect(mocks.requestWithOptions).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
     });
     await act(async () => {
       expect(await completion).toBe(true);
@@ -682,9 +710,7 @@ describe("useProvidersAwaitLogin after host loss", () => {
 
   it("cancels the retry timer when the caller aborts during the gap", async () => {
     const abort = new AbortController();
-    mocks.requestWithOptions.mockRejectedValueOnce(
-      retryableTransportFailure(),
-    );
+    mocks.requestWithOptions.mockRejectedValueOnce(retryableTransportFailure());
     const { completion } = startAwait(abort.signal);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
@@ -703,9 +729,7 @@ describe("useProvidersAwaitLogin after host loss", () => {
 
   it("does not retry after the request context changes during the gap", async () => {
     mocks.requestContext.current = { identity: "first" };
-    mocks.requestWithOptions.mockRejectedValueOnce(
-      retryableTransportFailure(),
-    );
+    mocks.requestWithOptions.mockRejectedValueOnce(retryableTransportFailure());
     const { completion } = startAwait(new AbortController().signal);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
@@ -721,6 +745,40 @@ describe("useProvidersAwaitLogin after host loss", () => {
         });
       }
     });
+    await act(async () => {
+      expect(await completion).toBe(false);
+    });
+    expect(mocks.requestWithOptions).toHaveBeenCalledTimes(1);
+    expect(toastFromHostError).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not retry when the request context changes while the ask is out", async () => {
+    const firstContext = { identity: "first" };
+    mocks.requestContext.current = firstContext;
+    let rejectAsk!: (error: unknown) => void;
+    mocks.requestWithOptions.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectAsk = reject;
+        }),
+    );
+    const { completion } = startAwait(new AbortController().signal);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(mocks.requestWithOptions).toHaveBeenCalledTimes(1);
+
+    mocks.requestContext.current = { identity: "second" };
+    act(() => {
+      for (const listener of [...mocks.changeListeners]) {
+        listener({
+          reason: "auth-changed",
+          previousHostId: null,
+          currentHostId: null,
+        });
+      }
+    });
+    rejectAsk(transportFailure());
     await act(async () => {
       expect(await completion).toBe(false);
     });
@@ -812,9 +870,7 @@ describe("useProvidersAwaitLogin sign-in request recording", () => {
   it.each(RECORDING_END_CASES)(
     "returns the unfinished answer after $name",
     async (testCase) => {
-      mocks.requestWithOptions.mockResolvedValueOnce(
-        unfinishedAwaitAnswer(),
-      );
+      mocks.requestWithOptions.mockResolvedValueOnce(unfinishedAwaitAnswer());
       const fetchHarness = activeSignInFetch;
       if (fetchHarness === null)
         throw new Error("sign-in request fetch harness is missing");
@@ -849,9 +905,7 @@ describe("useProvidersAwaitLogin sign-in request recording", () => {
   );
 
   it("ends on a duplicate id without sending another await", async () => {
-    mocks.requestWithOptions.mockResolvedValueOnce(
-      unfinishedAwaitAnswer(),
-    );
+    mocks.requestWithOptions.mockResolvedValueOnce(unfinishedAwaitAnswer());
     const fetchHarness = activeSignInFetch;
     if (fetchHarness === null)
       throw new Error("sign-in request fetch harness is missing");
@@ -905,9 +959,7 @@ describe("useProvidersAwaitLogin sign-in request recording", () => {
   });
 
   it("keeps an older computer's await unchanged and makes no recording call", async () => {
-    mocks.requestWithOptions.mockResolvedValueOnce(
-      ordinaryAwaitAnswer(),
-    );
+    mocks.requestWithOptions.mockResolvedValueOnce(ordinaryAwaitAnswer());
     const fetchHarness = activeSignInFetch;
     if (fetchHarness === null)
       throw new Error("sign-in request fetch harness is missing");
@@ -934,9 +986,9 @@ describe("useProvidersAwaitLogin sign-in request recording", () => {
       expect.any(Object),
     );
     expectAwaitDispatchOptions(0);
-    expect(
-      mocks.requestWithOptions.mock.calls[0]?.[1],
-    ).not.toHaveProperty("recordedOperationId");
+    expect(mocks.requestWithOptions.mock.calls[0]?.[1]).not.toHaveProperty(
+      "recordedOperationId",
+    );
     expect(fetchHarness.fetchMock).not.toHaveBeenCalled();
   });
 });
