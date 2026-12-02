@@ -14,6 +14,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import { useContext, useEffect, type ReactNode } from "react";
 import {
@@ -88,6 +89,7 @@ import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
 import { SandboxSetupTranscriptContext } from "../sandbox-setup-transcript-context";
 import { SandboxSetupTaskTranscript } from "../sandbox-setup-task-transcript";
+import { SandboxSetupSettingsSection } from "../sandbox-setup-settings";
 import { StampedSandboxSetupProposal } from "../stamped-sandbox-setup-proposal";
 import type {
   SandboxSetupProposalRead,
@@ -122,6 +124,8 @@ const state = vi.hoisted(() => ({
   logPages: new Map<string | null, SandboxSetupBuildLogPage>(),
   logReads: [] as Array<string | null>,
   approved: null as SandboxSetupSettings["approved"],
+  running: null as SandboxSetupSettings["running"],
+  history: [] as SandboxSetupSettings["history"],
   taskRows: new Map<
     string,
     { readonly epic: { readonly light: { readonly title: string } } }
@@ -412,8 +416,8 @@ function setupSettingsReply() {
     waiting: [],
     waitingRepositories: [],
     approved: state.approved,
-    running: null,
-    history: [],
+    running: state.running,
+    history: state.history,
   };
 }
 
@@ -432,15 +436,28 @@ function makeSetupAuth() {
           return false;
         },
       );
-      if (operation === "settings")
+      if (operation === "settings") {
+        const body = request.body;
+        const windows =
+          typeof body === "object" &&
+          body !== null &&
+          "os" in body &&
+          body.os === "windows";
+        const settings = windows
+          ? {
+              ...setupSettingsReply(),
+              setup: { enabled: false, turnOnCount: 4 },
+            }
+          : setupSettingsReply();
         return Promise.resolve(
           state.settingsStatus === 200
-            ? { status: 200, text: JSON.stringify(setupSettingsReply()) }
+            ? { status: 200, text: JSON.stringify(settings) }
             : {
                 status: state.settingsStatus,
                 text: JSON.stringify({ statusCode: state.settingsStatus }),
               },
         );
+      }
       if (operation === "read-decline")
         return Promise.resolve({
           status: 200,
@@ -579,6 +596,8 @@ beforeEach(() => {
   state.buildListReads.length = 0;
   state.builds = [];
   state.approved = null;
+  state.running = null;
+  state.history = [];
   state.logPages.clear();
   state.logReads.length = 0;
   state.taskRows.clear();
@@ -621,6 +640,194 @@ afterEach(() => {
   useStagedSandboxStore.setState({ bySurface: {} });
   useTaskLossRegister.setState({ byUserId: {} });
   useAuthStore.getState().setSignedOut();
+});
+
+function renderSettingsWithFailedApproval(failureKind: "script" | "platform") {
+  const { versionId, environmentId } = sandboxSetupProposalStamp;
+  const repositories = [{ owner: "acme", repo: "widget" }];
+  const previousVersionId = "55555555-5555-4555-8555-555555555555";
+  const previousApproval = {
+    versionId: previousVersionId,
+    repositories,
+    approvalNumber: 2,
+    approvedAt: "2026-11-27T00:00:00Z",
+    approver: null,
+  };
+  state.approved = {
+    ...previousApproval,
+    versionId,
+    approvalNumber: 3,
+    approvedAt: "2026-11-28T00:00:00Z",
+    script: null,
+  };
+  state.running = {
+    versionId: previousVersionId,
+    approvalNumber: 2,
+    buildNumber: 1,
+    heldLock: null,
+    repositories,
+  };
+  state.history = [state.approved, previousApproval];
+  const approvedFailure: SandboxSetupBuild = {
+    versionId,
+    buildId: "approved-failure",
+    os: "linux",
+    state: "failed",
+    failureKind,
+    failedStep: failureKind === "script" ? "system" : "create-sandbox",
+    buildNumber: 1,
+    reason: "approved",
+    turnOnCount: 4,
+    approvalNumber: 3,
+    startedAt: 5,
+    endedAt: 6,
+    imageCreatedAt: null,
+    costMillicredits: 0,
+    payer: null,
+  };
+  state.builds = [
+    approvedFailure,
+    {
+      ...approvedFailure,
+      versionId: previousVersionId,
+      buildId: "previous-platform-failure",
+      failedStep: "create-sandbox",
+      failureKind: "platform",
+      buildNumber: 2,
+      approvalNumber: 2,
+      startedAt: 3,
+      endedAt: 4,
+    },
+    {
+      ...approvedFailure,
+      versionId: previousVersionId,
+      buildId: "image-in-use",
+      state: "built",
+      failureKind: null,
+      failedStep: null,
+      approvalNumber: 2,
+      startedAt: 1,
+      endedAt: 2,
+      imageCreatedAt: 2,
+    },
+  ];
+  const client = makeQueryClient();
+  onTestFinished(() => client.clear());
+  render(
+    <TestRouterProvider>
+      <QueryClientProvider client={client}>
+        <SandboxSetupSettingsSection
+          environmentId={environmentId}
+          payerName="You"
+          onNewTask={{ linux: null, windows: null }}
+        />
+      </QueryClientProvider>
+    </TestRouterProvider>,
+  );
+  return { approvedFailure, environmentId };
+}
+
+async function setupSettingsCard(title: string) {
+  const card = (await screen.findByText(title)).closest<HTMLElement>(
+    '[data-slot="card"]',
+  );
+  if (card === null) throw new Error(`Missing Settings card: ${title}`);
+  return within(card);
+}
+
+describe("sandbox setup build failure in Settings", () => {
+  it("shows Fix for a failed approved script while the older image runs and opens the History draft", async () => {
+    const log = "system step failed\n";
+    state.logPages.set(null, { text: log, before: null, detail: null });
+    const { approvedFailure, environmentId } =
+      renderSettingsWithFailedApproval("script");
+
+    const repositories = await setupSettingsCard("Repositories");
+    const repository = repositories.getByRole("listitem");
+    expect(within(repository).getByText("Build failed")).toBeTruthy();
+    expect(
+      within(repository).getByRole("button", { name: "Fix with an agent" }),
+    ).toBeTruthy();
+
+    const history = await setupSettingsCard("History");
+    const rows = history.getAllByRole("listitem");
+    expect(rows).toHaveLength(3);
+    const [latest, previousFailure, running] = rows;
+    expect(within(latest).queryByText("Build failed")).toBeNull();
+    expect(
+      within(latest).getByRole("button", { name: "Open log" }),
+    ).toBeTruthy();
+    expect(
+      within(previousFailure).queryByRole("button", {
+        name: "Fix with an agent",
+      }),
+    ).toBeNull();
+    expect(within(running).getByText("In use")).toBeTruthy();
+    expect(screen.getByText("Image ready")).toBeTruthy();
+
+    const draftOpened = nextActiveDraft();
+    fireEvent.click(
+      within(latest).getByRole("button", { name: "Fix with an agent" }),
+    );
+    await draftOpened;
+    const { activeDraftId, drafts } = useLandingDraftStore.getState();
+    const draft = drafts.find(({ id }) => id === activeDraftId);
+    const source = draft?.sandboxSetupFixFile;
+    if (source === undefined) throw new Error("Missing Fix file source");
+    const { versionId, buildId } = approvedFailure;
+    expect(source).toEqual({
+      environmentId,
+      versionId,
+      buildId,
+      nodeId: source.nodeId,
+    });
+    const bytes = new TextEncoder().encode(
+      `${JSON.stringify({ versionId, buildId, log: "end" })}\n\n${log}`,
+    );
+    expect(draft?.content.content).toEqual([
+      {
+        type: "paragraph",
+        content: [
+          {
+            type: "text",
+            text: "The build of this environment's setup failed. Fix it.",
+          },
+        ],
+      },
+      {
+        type: "paragraph",
+        content: [
+          {
+            type: "fileAttachment",
+            attrs: {
+              id: source.nodeId,
+              hash: await sha256Hex(bytes),
+              fileName: "build-log.txt",
+              mediaType: "text/plain",
+              size: bytes.length,
+              uploadState: null,
+            },
+          },
+        ],
+      },
+    ]);
+    expect(draft?.sandboxSetupStage?.opened).toMatchObject({
+      kind: "new",
+      configuration: { kind: "personal" },
+      shape: { os: "linux" },
+    });
+  });
+
+  it("shows a failed approved platform build without Fix while the older image runs", async () => {
+    renderSettingsWithFailedApproval("platform");
+
+    const repositories = await setupSettingsCard("Repositories");
+    const repository = repositories.getByRole("listitem");
+    expect(within(repository).getByText("Build failed")).toBeTruthy();
+    expect(
+      within(repository).queryByRole("button", { name: "Fix with an agent" }),
+    ).toBeNull();
+  });
 });
 
 describe("sandbox setup task transcript projection", () => {
