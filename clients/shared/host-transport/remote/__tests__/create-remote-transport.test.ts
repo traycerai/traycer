@@ -1641,9 +1641,9 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
         await credentialUpdate;
 
         expect(relay.credentialUpdates).toEqual([{ bearer: freshToken.token }]);
-        expect(
-          (await persistence.load()).get(userId)?.get(hostId),
-        ).toEqual(expiredLaterToken);
+        expect((await persistence.load()).get(userId)?.get(hostId)).toEqual(
+          expiredLaterToken,
+        );
         expect(relay.errors).toEqual([]);
       } finally {
         closeAndRetire(pending.built.session);
