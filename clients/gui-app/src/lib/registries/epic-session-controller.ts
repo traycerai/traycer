@@ -130,6 +130,10 @@ import {
 import { remoteAwareOwnerIdentityKey } from "@/lib/host/transport-key";
 import { streamPresentsSignIn } from "@/lib/host/stream-presents-sign-in";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
+import {
+  hasReadyRemoteSession,
+  subscribeRemoteSessionReadiness,
+} from "@traycer-clients/shared/host-transport/remote";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -2010,6 +2014,15 @@ function createEpicSessionController(): EpicSessionController {
       targetHostId === POOL_HOST_ID
         ? (poolRetry?.deadline ?? Date.now() + ESTABLISHING_DEADLINE_MS)
         : null;
+    // A return from a serving pool session that nobody asked for: the serving
+    // peer moved back to a computer. An explicit host (Open on original host,
+    // a named host) keeps the deadline's failure; see `holdPoolReturn`.
+    const automaticPoolReturn =
+      current !== null &&
+      current.hostId === POOL_HOST_ID &&
+      targetHostId !== POOL_HOST_ID &&
+      entry.requestedHostId === null;
+    let stopReadinessWatch: (() => void) | null = null;
     // The previous handle remains registered and published while its
     // successor establishes. The successor is deliberately outside the
     // registry until a complete snapshot makes an atomic replacement possible.
@@ -2375,14 +2388,61 @@ function createEpicSessionController(): EpicSessionController {
     // Woken by the registry as well, so a change underneath is seen the
     // moment it lands - not only once the candidate loads its snapshot.
     const unsubscribeRegistry = registry.subscribe(commitReplacement);
+    /**
+     * An automatic return from the pool that has not completed by its deadline
+     * is not a failure. The pool session is installed and serving, so the
+     * window stays on it - editable, with no card - and the candidate keeps
+     * establishing: its snapshot swaps it in whenever it comes. A candidate
+     * built while the computer's relay session was down may wait for that
+     * session rather than for time, so the return also restarts the moment
+     * the session becomes ready again (the readiness push, not a ladder step).
+     * A candidate whose runtime died is a refusal and keeps the deadline's
+     * failure, and it is never restarted from here.
+     *
+     * Returns `false` when the deadline's failure applies after all.
+     */
+    function holdPoolReturn(): boolean {
+      if (run.cancelled || settled) return true;
+      if (
+        current === null ||
+        entry.session !== current ||
+        isEpicSessionHandleDead(current.handle) ||
+        isEpicSessionHandleDead(nextHandle)
+      )
+        return false;
+      present(entry, {
+        kind: "ready",
+        targetHostId: current.hostId,
+        originalHostId: entry.originalHostId,
+      });
+      let targetReady = hasReadyRemoteSession(targetHostId);
+      stopReadinessWatch = subscribeRemoteSessionReadiness(() => {
+        if (run.cancelled || settled) return;
+        if (isEpicSessionHandleDead(nextHandle)) {
+          failPending(false);
+          return;
+        }
+        const ready = hasReadyRemoteSession(targetHostId);
+        const recovered = ready && !targetReady;
+        targetReady = ready;
+        if (recovered) bumpRetry(entry);
+      });
+      return true;
+    }
+
     const deadline = window.setTimeout(
-      () => failPending(false),
+      () => {
+        if (automaticPoolReturn && holdPoolReturn()) return;
+        failPending(false);
+      },
       deadlineAt === null
         ? ESTABLISHING_DEADLINE_MS
         : Math.max(0, deadlineAt - Date.now()),
     );
     run.cleanup = () => {
       window.clearTimeout(deadline);
+      stopReadinessWatch?.();
+      stopReadinessWatch = null;
       unsubscribe();
       unsubscribeRegistry();
       disposePending();
