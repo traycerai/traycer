@@ -9,7 +9,10 @@ import {
   it,
   vi,
 } from "vitest";
-import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
+import {
+  RunnerHostEvent,
+  RunnerHostInvoke,
+} from "../../../ipc-contracts/ipc-channels";
 import type { UnsyncedEditsSnapshotEntry } from "../../../ipc-contracts/app-lifecycle-types";
 import { FakeRenderer, type BootWindow } from "./boot-fixtures";
 
@@ -805,20 +808,36 @@ describe("a relaunch", () => {
     expect(a.quitQuestions).toHaveLength(1);
   });
 
-  it("a direct installUpdate request installs nothing and quits nothing while a window holds work that can never sync", async () => {
-    const { b } = await bootTwoWindows([UNSYNCABLE_WORDS], []);
+  it("a direct installUpdate request asks in the window that asked, and installs nothing once the person cancels", async () => {
+    const { a, b } = await bootTwoWindows([UNSYNCABLE_WORDS], []);
+    b.installAnswer = "userCancelled";
 
     await invoke(RunnerHostInvoke.appUpdateInstall, b.window);
 
-    // The door is the update confirmation in the window that asked (B), built
-    // from the app-wide check; nothing here can see that dialog, so the
-    // outcome is that nothing was handed to the updater and the app is open.
-    expect(shell.installing).toBe(false);
-    expect(shell.quitRequests).toBe(0);
-    expect(shell.quitCompleted).toBe(0);
+    // The update confirmation reaches the initiating window (B), carrying the
+    // app-wide rows - A's retained Epic included - and nobody else is asked.
+    expect(b.installPrompts).toEqual([
+      { epics: [UNSYNCABLE_WORDS], otherWindowsUnknown: false },
+    ]);
+    expect(
+      a.window.messagesOn(RunnerHostEvent.appUpdateInstallRequested),
+    ).toHaveLength(0);
+    expect(a.quitQuestions).toHaveLength(0);
+    // Cancelled: nothing was handed to the updater and the app is still open.
+    // The app-wide check below is a round trip through every window, so by the
+    // time it answers the cancelled install has had its say.
+    await vi.waitFor(
+      () => {
+        expect(b.answers).toEqual(["userCancelled"]);
+      },
+      { timeout: 3_000 },
+    );
     expect(
       await invoke(RunnerHostInvoke.unsyncableWorkAcrossWindows, b.window),
     ).toEqual({ epics: [UNSYNCABLE_WORDS], otherWindowsUnknown: false });
+    expect(shell.installing).toBe(false);
+    expect(shell.quitRequests).toBe(0);
+    expect(shell.quitCompleted).toBe(0);
   });
 
   // GUARD: today's rule - the update door asks only for work that can never
@@ -830,6 +849,7 @@ describe("a relaunch", () => {
 
     expect(await quitOutcome()).toBe("app quit");
     expect(a.quitQuestions).toHaveLength(0);
+    expect(b.installPrompts).toHaveLength(0);
   });
 
   // GUARD: nothing unconfirmed anywhere, so the move relaunches at once.

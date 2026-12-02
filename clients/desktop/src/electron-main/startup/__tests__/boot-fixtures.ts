@@ -174,6 +174,13 @@ export class FakeRenderer {
   readonly quitQuestions: string[] = [];
   /** The `kind` each question carried, `null` for one that carried none. */
   readonly quitKinds: Array<string | null> = [];
+  /** What the update confirmation shown in this window carried. */
+  readonly installPrompts: Array<{
+    readonly epics: unknown;
+    readonly otherWindowsUnknown: unknown;
+  }> = [];
+  /** How the person answers the update confirmation ("hold" leaves it open). */
+  installAnswer: QuitAnswer = "userCancelled";
   /** The person's answers, recorded once main has them. */
   readonly answers: QuitDecision[] = [];
   private readonly held: string[] = [];
@@ -233,6 +240,22 @@ export class FakeRenderer {
           { requestId, snapshot: this.rows },
         ),
       );
+      return;
+    }
+    if (message.channel === RunnerHostEvent.appUpdateInstallRequested) {
+      this.installPrompts.push({
+        epics: Reflect.get(payload, "epics"),
+        otherWindowsUnknown: Reflect.get(payload, "otherWindowsUnknown"),
+      });
+      void Promise.resolve().then(async () => {
+        await this.invoke(
+          RunnerHostInvoke.acknowledgeQuitRequest,
+          this.window,
+          requestId,
+        );
+        if (this.installAnswer === "hold") return;
+        await this.respond(requestId, this.installAnswer);
+      });
       return;
     }
     if (message.channel !== RunnerHostEvent.quitRequested) return;
