@@ -104,8 +104,8 @@ const READ_CLIPS = `function () {
   const rounded = (s) => s.borderTopLeftRadius !== "0px" || s.borderTopRightRadius !== "0px" ||
     s.borderBottomRightRadius !== "0px" || s.borderBottomLeftRadius !== "0px";
   const paints = (s) => /\\b(paint|strict|content)\\b/.test(s.contain) || s.contentVisibility !== "visible";
-  // Overflow and paint containment do not apply to a box that is not atomic
-  // inline, nor to a table's rows, row groups and columns.
+  // Overflow and paint containment do not apply to an inline box that is not
+  // atomic, nor to a table's rows, row groups and columns.
   const boxed = (s) => s.display !== "inline" &&
     !/^table-(row|row-group|header-group|footer-group|column|column-group)$/.test(s.display);
   const cuts = (s) => boxed(s) && (s.overflowX !== "visible" || s.overflowY !== "visible" || paints(s));

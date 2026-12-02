@@ -9853,6 +9853,33 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     content: { x: 10, y: 10, width: 140, height: 80 },
   };
 
+  it.each([
+    { localName: "tr", display: "table-row", contain: "paint" },
+    { localName: "tbody", display: "table-row-group", contain: "strict" },
+  ])(
+    "crops a CDP screenshot of a frame in a $display with contain: $contain, which does not apply to it, from where Chromium draws the frame",
+    async ({ localName, display, contain }) => {
+      // The row is laid out at device 12.5 and the frame 2.5 into it: drawn
+      // from 15, not from a space of the row's own at 13 plus 3.
+      const { result, view } = await screenshotCutFrame(
+        { x: 12, y: 12, width: 40, height: 24 },
+        (frames) => {
+          frames.viewportDeviceWidth = ZOOMED_TAB;
+          frames.ownerAncestors["root:FRAME-2"] = [
+            {
+              ...HALF_PX_BOX,
+              localName,
+              style: { display, contain },
+            },
+          ];
+        },
+      );
+
+      expect(result).toEqual(CROPPED_SCREENSHOT);
+      expect(view.crops).toEqual([{ x: 15, y: 15, width: 50, height: 30 }]);
+    },
+  );
+
   it.each<{
     name: string;
     ancestor: FakeAncestor;
