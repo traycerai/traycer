@@ -214,9 +214,7 @@ interface AuthenticatedRow {
 }
 
 async function renderAuthenticatedRow(
-  read: (
-    readNumber: number,
-  ) => Promise<TeamChatAutoArchiveReadResult>,
+  read: (readNumber: number) => Promise<TeamChatAutoArchiveReadResult>,
   retry: boolean,
 ): Promise<AuthenticatedRow> {
   const originalFetch = globalThis.fetch;
