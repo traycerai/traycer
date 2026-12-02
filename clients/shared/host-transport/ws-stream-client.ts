@@ -586,6 +586,9 @@ export class WsStreamClient<
       releasedSignOn === undefined || releasedSignOn === null
         ? null
         : {
+            ...(releasedSignOn.ownerInvitation !== undefined
+              ? { ownerInvitation: releasedSignOn.ownerInvitation }
+              : {}),
             signIn: bearerSourceForUser(releasedSignOn.signIn, options.userId),
             mayPresentSignIn: releasedSignOn.mayPresentSignIn,
             recovery: releasedSignOn.recovery,
@@ -745,13 +748,18 @@ export class WsStreamClient<
       // The passive tap is delivered by the session itself, ahead of the
       // compatibility abort, so it fires on EVERY state-carrying ack rather
       // than only the ones whose method version also happened to negotiate.
-      onHostCredentialState: (hostId, state, socketSequence) => {
+      onHostCredentialState: (hostId, state, socketSequence, invitedOwner) => {
         if (!this.acceptsCredentialSocket(hostId, socketSequence)) return;
         // Ownership can change even when this method's version cannot open.
         if (state === "team-unavailable") {
           this.handleHostCredentialAck(hostId, state, false, socketSequence);
         }
         this.options.onHostCredentialState?.(hostId, state);
+        this.releasedSignOn?.ownerInvitation?.onCredentialState(
+          hostId,
+          state,
+          invitedOwner,
+        );
       },
       onAvailabilityRecovered: (kind) => {
         this.emitAvailabilityRecovered(kind);
@@ -1818,6 +1826,7 @@ interface StreamSessionOptions<Registry extends VersionedStreamRpcRegistry> {
         hostId: string,
         state: HostCredentialState,
         socketSequence: number,
+        invitedOwner: HostInstance | null,
       ) => void)
     | null;
   /**
@@ -3345,7 +3354,12 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       return;
     }
     try {
-      observe(hostId, state, this.credentialSocketSequence);
+      observe(
+        hostId,
+        state,
+        this.credentialSocketSequence,
+        this.releasedPlan === "owner-sign-in" ? this.socketOwner : null,
+      );
     } catch (cause) {
       console.warn("[stream] host-credential state observer threw", {
         kind: "error",
@@ -3732,6 +3746,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     const released = this.config.releasedSignOn;
     if (
       released === null ||
+      released.ownerInvitation !== undefined ||
       this.usesSessionGrant ||
       !isReleasedHostTokenRefusal(details)
     )

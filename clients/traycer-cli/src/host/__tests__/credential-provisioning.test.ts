@@ -10,6 +10,7 @@ import {
 import {
   processReleasedHosts,
   type HostInstance,
+  type ReleasedSignOn,
 } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { nameReason } from "../../internal/__tests__/released-memory-test-support";
 import type {
@@ -58,6 +59,8 @@ interface CapturedStreamClientOptions {
     hostId: string,
     state: HostCredentialState,
   ) => void;
+  readonly releasedSignOn: ReleasedSignOn | null;
+  readonly userId: string;
   readonly hostCredentialMint: HostCredentialMintCallback | null;
   readonly endpoint: () => HostTransportEndpoint | null;
   // What the stream presents for the host a socket was selected for.
@@ -1363,8 +1366,8 @@ describe("provisionInstalledHostCredential", () => {
     expectCleanTeardown();
   });
 
-  it("confirms the replacement process after a claim without installing a delegated mint", async () => {
-    const hostId = "host-1";
+  it("accepts only the current claimant-invited active ack after a claim", async () => {
+    const hostId = "host-claim-ack-provenance";
     const releasedTeamProcess: HostPidMetadata = {
       ...localHostMetadata(),
       hostId,
@@ -1376,10 +1379,15 @@ describe("provisionInstalledHostCredential", () => {
       hostId: "other-host",
       pid: releasedTeamProcess.pid + 1,
     };
-    const replacementProcess: HostPidMetadata = {
+    const firstClaimantProcess: HostPidMetadata = {
       ...releasedTeamProcess,
       pid: releasedTeamProcess.pid + 2,
       startedAt: "2026-11-15T00:00:01.000Z",
+    };
+    const currentClaimantProcess: HostPidMetadata = {
+      ...releasedTeamProcess,
+      pid: releasedTeamProcess.pid + 3,
+      startedAt: "2026-11-15T00:00:02.000Z",
     };
     const releasedEndpoint: HostTransportEndpoint = {
       hostId,
@@ -1387,9 +1395,11 @@ describe("provisionInstalledHostCredential", () => {
     };
     const differentHostRead = createDeferred<void>();
     const releaseDifferentHostRead = createDeferred<HostPidMetadata | null>();
-    const replacementRead = createDeferred<void>();
-    const releaseReplacementRead = createDeferred<HostPidMetadata | null>();
-    const endpointChecksDone = createDeferred<void>();
+    const firstClaimantRead = createDeferred<void>();
+    const releaseFirstClaimantRead = createDeferred<HostPidMetadata | null>();
+    const supersededRead = createDeferred<void>();
+    const releaseSupersededRead = createDeferred<HostPidMetadata | null>();
+    const sequenceDone = createDeferred<void>();
     const scriptFailure: { current: unknown | null } = { current: null };
     let metadataRead = 0;
     mocks.readHostPidMetadataMock.mockImplementation(() => {
@@ -1400,51 +1410,94 @@ describe("provisionInstalledHostCredential", () => {
         return releaseDifferentHostRead.promise;
       }
       if (metadataRead === 3) {
-        replacementRead.resolve();
-        return releaseReplacementRead.promise;
+        firstClaimantRead.resolve();
+        return releaseFirstClaimantRead.promise;
       }
-      return Promise.resolve(replacementProcess);
+      if (metadataRead === 4) {
+        supersededRead.resolve();
+        return releaseSupersededRead.promise;
+      }
+      return Promise.resolve(currentClaimantProcess);
     });
+    mocks.hostTokenTable = new Map([
+      [
+        caseUserId,
+        new Map([
+          [
+            hostId,
+            {
+              token: "claim-host-only-token",
+              expiresAtMs: Date.now() + 3_600_000,
+            },
+          ],
+        ]),
+      ],
+    ]);
 
     const deliveredStates: HostCredentialState[] = [];
-    const mintHooks: Array<HostCredentialMintCallback | null> = [];
-    const endpointsAfterRejectedRows: Array<HostTransportEndpoint | null> = [];
-    const endpointOnReplacementLap: Array<HostTransportEndpoint | null> = [];
-    const deliverState = (
+    const invitedOwners: Array<HostInstance | null> = [];
+    const rejectedEndpoints: Array<HostTransportEndpoint | null> = [];
+    const deliver = (
       options: CapturedStreamClientOptions,
       state: HostCredentialState,
+      invitedOwner: HostInstance | null,
     ): void => {
       deliveredStates.push(state);
-      options.onHostCredentialState(hostId, state);
+      invitedOwners.push(invitedOwner);
+      const invitation = options.releasedSignOn?.ownerInvitation;
+      if (invitation === undefined)
+        throw new Error("claim did not require an owner invitation");
+      invitation.onCredentialState(hostId, state, invitedOwner);
     };
+    let firstClaimantOwner: HostInstance | null = null;
     mocks.onSessionCreated = (_session, lapIndex): void => {
       setTimeout(() => {
         const options = capturedProbeOptions();
-        mintHooks.push(options.hostCredentialMint);
-        if (lapIndex === 1) {
-          endpointsAfterRejectedRows.push(options.endpoint());
-          void (async (): Promise<void> => {
+        void (async (): Promise<void> => {
+          if (lapIndex === 1) {
+            rejectedEndpoints.push(options.endpoint());
             await differentHostRead.promise;
             releaseDifferentHostRead.resolve(differentHostProcess);
-            await replacementRead.promise;
-            endpointsAfterRejectedRows.push(options.endpoint());
-            releaseReplacementRead.resolve(replacementProcess);
+            await firstClaimantRead.promise;
+            rejectedEndpoints.push(options.endpoint());
+            releaseFirstClaimantRead.resolve(firstClaimantProcess);
             await vi.waitFor(() =>
               expect(options.endpoint()).toEqual(releasedEndpoint),
             );
-            deliverState(options, "missing");
-          })().then(
-            () => endpointChecksDone.resolve(),
-            (error: unknown) => {
-              scriptFailure.current = error;
-              deliverState(options, "active");
-              endpointChecksDone.resolve();
-            },
+            firstClaimantOwner = processReleasedHosts.currentInstance(hostId);
+            expect(options.userId).toBe(caseUserId);
+            expect(options.bearer(hostId)).toBeNull();
+            expect(options.auth).toBeNull();
+            expect(options.hostCredentialMint).toBeNull();
+            deliver(options, "active", null);
+            return;
+          }
+          if (lapIndex === 2) {
+            const previousOwner = firstClaimantOwner;
+            if (previousOwner === null)
+              throw new Error("no first claimant process");
+            // The transport still knows this instance when the ack arrives.
+            // Re-reading pid.json must keep the ack from winning.
+            deliver(options, "active", previousOwner);
+            await supersededRead.promise;
+            releaseSupersededRead.resolve(currentClaimantProcess);
+            return;
+          }
+          await vi.waitFor(() =>
+            expect(processReleasedHosts.currentInstance(hostId).observed).toBe(
+              `${currentClaimantProcess.pid}\u0000${currentClaimantProcess.startedAt}`,
+            ),
           );
-          return;
-        }
-        endpointOnReplacementLap.push(options.endpoint());
-        deliverState(options, "active");
+          const invited = processReleasedHosts.currentInstance(hostId);
+          deliver(options, lapIndex === 3 ? "missing" : "active", invited);
+          if (lapIndex === 4) sequenceDone.resolve();
+        })().catch((error: unknown) => {
+          scriptFailure.current = error;
+          releaseDifferentHostRead.resolve(differentHostProcess);
+          releaseFirstClaimantRead.resolve(firstClaimantProcess);
+          releaseSupersededRead.resolve(currentClaimantProcess);
+          sequenceDone.resolve();
+        });
       }, 0);
     };
 
@@ -1459,18 +1512,22 @@ describe("provisionInstalledHostCredential", () => {
         },
       }),
     );
-    await endpointChecksDone.promise;
+    await Promise.race([sequenceDone.promise, result]);
     const outcome = await result;
 
     expect(scriptFailure.current).toBeNull();
-    expect(endpointsAfterRejectedRows).toEqual([null, null]);
-    expect(replacementProcess.websocketUrl).toBe(
-      releasedTeamProcess.websocketUrl,
-    );
-    expect(endpointOnReplacementLap).toEqual([releasedEndpoint]);
-    expect(deliveredStates).toEqual(["missing", "active"]);
-    expect(mintHooks).toEqual([null, null]);
-    expect(mocks.mintFlowMock).not.toHaveBeenCalled();
+    expect(rejectedEndpoints).toEqual([null, null]);
+    expect(deliveredStates).toEqual(["active", "active", "missing", "active"]);
+    expect(invitedOwners).toEqual([
+      null,
+      firstClaimantOwner,
+      processReleasedHosts.currentInstance(hostId),
+      processReleasedHosts.currentInstance(hostId),
+    ]);
+    expect(invitedOwners[1]).not.toBe(invitedOwners[2]);
+    expect(mocks.hostTokenMintMock).not.toHaveBeenCalled();
+    expect(mocks.createMintFlowMock).not.toHaveBeenCalled();
+    expect(mocks.sessions).toHaveLength(4);
     expect(outcome).toEqual<HostCredentialProvisionOutcome>({
       kind: "active",
       minted: false,

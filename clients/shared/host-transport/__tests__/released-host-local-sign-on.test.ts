@@ -711,6 +711,60 @@ describe("released personal host, local stream", () => {
     expect(refusals).toEqual([]);
   });
 
+  it("confirms credentials only on the process that invited the local owner sign-in", async () => {
+    const hostId = mockLocalHostEntry.hostId;
+    const hosts = createReleasedHostMemory();
+    hosts.observeInstance(hostId, "current-process");
+    const signIn = new MutableBearerLease(SIGN_IN, USER_ID);
+    const { factory, sockets } = makeStubSocketFactory();
+    const observe = vi.fn();
+    const client = makeStreamClientAt({
+      factory,
+      endpoint: () => mockLocalHostEntry,
+      hostId,
+      bearer: () => null,
+      userId: USER_ID,
+      releasedSignOn: {
+        ownerInvitation: { onCredentialState: observe },
+        signIn: () => signIn,
+        recovery: null,
+        hostTokenUnobtainable: () => true,
+        ownerSignInEligible: () => true,
+        heldTokenRefused: () => false,
+        forgetHeldRefusal: () => undefined,
+        mayPresentSignIn: () => true,
+        hosts,
+      },
+      auth: null,
+      door: recordingDoor().door,
+      evidence: NO_TRANSPORT_EVIDENCE,
+    });
+    const bare = subscribe(client);
+    await vi.waitFor(() => expect(sockets).toHaveLength(1), WAIT);
+    expect((await openFrame(sockets[0])).token).toBe(NO_HOST_TOKEN_PROBE);
+    sockets[0].fireText(bareUnauthorized());
+    await untilStatus(bare.statuses, "closed");
+    expect(sockets).toHaveLength(1);
+
+    const offered = subscribe(client);
+    await vi.waitFor(() => expect(sockets).toHaveLength(2), WAIT);
+    expect((await openFrame(sockets[1])).token).toBe(NO_HOST_TOKEN_PROBE);
+    sockets[1].fireText(namedRefusal("owner_sign_in"));
+    await vi.waitFor(() => expect(sockets).toHaveLength(3), WAIT);
+    const invited = await openFrame(sockets[2]);
+    expect(invited.token).toBe(SIGN_IN);
+    sockets[2].fireText({
+      kind: "openAck",
+      manifest: invited.manifest,
+      capabilities: [],
+      hostCredentialState: "active",
+    });
+    await untilStatus(offered.statuses, "open");
+    expect(observe.mock.calls).toEqual([
+      [hostId, "active", hosts.currentInstance(hostId)],
+    ]);
+  });
+
   it("reports a restart of the stream opened with the invited owner sign-in, and probes again on the next dial", async () => {
     const hosts = createReleasedHostMemory();
     const signIn = new MutableBearerLease(SIGN_IN, USER_ID);
