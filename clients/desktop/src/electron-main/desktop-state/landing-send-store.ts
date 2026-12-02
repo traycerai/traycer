@@ -225,6 +225,11 @@ export class LandingSendStore {
     this.windows = { live, copies };
   }
 
+  /** A live window opened or closed: a delivery may now be final. */
+  liveWindowsChanged(): void {
+    this.prune();
+  }
+
   /** The content fingerprints of `draftId` a confirmed landing delivered. */
   deliveredFingerprints(draftId: string): ReadonlySet<string> {
     if (this.status.kind !== "ready") return NO_FINGERPRINTS;
@@ -400,9 +405,10 @@ export class LandingSendStore {
 
   /**
    * Drop the deliveries no write can still undo and nothing still needs:
-   * their copies are gone from the window file, they are final, and either
-   * a window keeps an edited copy or a window stored the retirement, so a
-   * host that offers the draft back has it deleted.
+   * their copies are gone from the window file, they are final, no window
+   * keeps an edited copy, and a window stored the retirement, so a host that
+   * offers the draft back has it deleted. While an edited copy is kept, the
+   * delivery stays: the id lives on, and only its content as sent is fenced.
    */
   private prune(): void {
     if (this.status.kind !== "ready" || this.windows === null) return;
@@ -412,7 +418,8 @@ export class LandingSendStore {
       ({ draftId, revision }) =>
         revision > this.removalsWrittenUpTo ||
         !this.final(revision) ||
-        (!copies.kept(draftId) && revision > this.retiredUpTo),
+        copies.kept(draftId) ||
+        revision > this.retiredUpTo,
     );
     if (deliveries.length === state.deliveries.length) return;
     this.commit({ ...state, deliveries }, "prune");

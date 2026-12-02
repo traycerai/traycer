@@ -24,6 +24,8 @@ export interface LandingSendsIpcBridge {
   readonly disposeFns: Array<() => void>;
   readonly windowRegistry: {
     records(): readonly { readonly windowId: string }[];
+    on(event: "change", listener: () => void): void;
+    off(event: "change", listener: () => void): void;
     getRecordByWebContentsId(
       webContentsId: number,
     ): { readonly windowId: string } | null;
@@ -100,4 +102,14 @@ export function registerLandingSendsIpc(
     },
   );
   bridge.disposeFns.push(store.onChange(fanOutView));
+  // A window that closes no longer holds a delivery open: the others hear it
+  // final, and retire it.
+  const windowsChanged = (): void => {
+    store.liveWindowsChanged();
+    fanOutView();
+  };
+  bridge.windowRegistry.on("change", windowsChanged);
+  bridge.disposeFns.push(() => {
+    bridge.windowRegistry.off("change", windowsChanged);
+  });
 }

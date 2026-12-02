@@ -5156,8 +5156,11 @@ describe("useLandingComposerActions", () => {
         },
         { timeout: 8_000 },
       );
+      // Final, and kept: its content as sent stays fenced while w2's lives.
       await waitFor(() => {
-        expect(desktop.view().deliveries).toEqual([]);
+        expect(desktop.view().deliveries).toMatchObject([
+          { draftId: "draft-answered", kept: true, final: true },
+        ]);
       });
       stop();
       expect(desktop.draftIds("w2")).toEqual(["draft-answered"]);

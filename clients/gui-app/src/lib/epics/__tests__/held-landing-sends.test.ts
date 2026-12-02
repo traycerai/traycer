@@ -1060,6 +1060,84 @@ describe("a landing Send on the desktop", () => {
     expect(textOf(reopened, DRAFT)).toEqual(doc("ship it, and the docs"));
   });
 
+  it("fences the content a Send delivered when its host offers it back, while another window's edited copy lives on", async () => {
+    const host = new FakeHost();
+    const main = await startMain(null);
+    const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
+    const adopted = adoptedOffer(DRAFT, "host-a");
+    if (adopted.kind !== "landing") throw new Error("not a landing offer");
+    const sentDoc: DraftDocument = {
+      ...adopted,
+      portable: { ...adopted.portable, content: doc("ship it") },
+    };
+    const senderMirror = await import("@/lib/drafts/draft-mirror-coordinator");
+    await senderMirror.applyIncomingDraftDocument(sentDoc);
+    await landed(sender.drafts.flushLandingDraftProjection());
+    const sibling = await openWindow(main, { id: "w2", userId: ALICE, host });
+    await writeDraft(sibling, DRAFT, "ship it, and the docs");
+    const asSent = main.windows.get("w1").landingDrafts.at(0);
+    if (asSent === undefined) throw new Error("no row");
+    const sent = await pressSend(sender, "epic-a", ALICE, DRAFT);
+    if (sent.kind !== "send") throw new Error(sent.reason);
+    expect(await sent.send.settle("landed")).toBe("settled");
+    sent.send.dropAsSent();
+    sender.drive();
+    sibling.drive();
+    await landed(main.disk.flush());
+    await elapse(0);
+    expect(main.view().deliveries).toMatchObject([
+      { draftId: DRAFT, kept: true, final: true },
+    ]);
+    expect(sender.retirement.landingDraftIsRetired(DRAFT)).toBe(false);
+
+    // A new window's mirror is offered the document as sent.
+    const after = await openWindow(main, { id: "w3", userId: ALICE, host });
+    const mirror = await import("@/lib/drafts/draft-mirror-coordinator");
+    await mirror.applyIncomingDraftDocument(sentDoc);
+    await landed(after.drafts.flushLandingDraftProjection());
+    expect(textOf(after, DRAFT)).toBeNull();
+    expect((await pressSend(after, "epic-b", ALICE, DRAFT)).kind).toBe(
+      "refused",
+    );
+    // Main refuses it too, from any window.
+    await landed(
+      main.windows.update("w3", {
+        landingDraftEdits: [
+          { kind: "create", draft: asSent, clearRevision: 0 },
+        ],
+      }),
+    );
+    expect(main.draftIds("w3")).toEqual([]);
+    expect(main.windows.get("w2").landingDrafts).toMatchObject([
+      { id: DRAFT, content: doc("ship it, and the docs") },
+    ]);
+    expect(after.retirement.landingDraftIsRetired(DRAFT)).toBe(false);
+  });
+
+  it("retires a delivery no window keeps once the only window that had not acknowledged it closes", async () => {
+    const host = new FakeHost();
+    const main = await startMain(null);
+    const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
+    await writeDraft(sender, DRAFT, "ship it");
+    await openWindow(main, { id: "w2", userId: ALICE, host });
+    main.hold("w2");
+    const sent = await pressSend(sender, "epic-a", ALICE, DRAFT);
+    if (sent.kind !== "send") throw new Error(sent.reason);
+    expect(await sent.send.settle("landed")).toBe("settled");
+    sent.send.dropAsSent();
+    sender.drive();
+    await landed(main.disk.flush());
+    await elapse(0);
+    expect(main.view().deliveries).toMatchObject([
+      { draftId: DRAFT, kept: false, final: false },
+    ]);
+
+    main.closeWindow("w2");
+    await elapse(0);
+    expect(sender.retirement.landingDraftIsRetired(DRAFT)).toBe(true);
+    expect(main.view().deliveries).toEqual([]);
+  });
+
   it("opens no epic in another account's session when the deadline's landing is saved on a retry after the account changed", async () => {
     const host = new FakeHost();
     host.epics.add("epic-a");

@@ -107,9 +107,16 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
       ) => unknown)
     | null = null;
   private readonly windowsById = new Map<string, TestWindow>();
+  private readonly registryListeners = new Set<() => void>();
   readonly windowRegistry = {
     records: (): readonly { readonly windowId: string }[] =>
       [...this.windowsById.keys()].map((windowId) => ({ windowId })),
+    on: (_event: "change", listener: () => void): void => {
+      this.registryListeners.add(listener);
+    },
+    off: (_event: "change", listener: () => void): void => {
+      this.registryListeners.delete(listener);
+    },
     getRecordByWebContentsId: (
       webContentsId: number,
     ): { readonly windowId: string } | null => {
@@ -253,6 +260,7 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
       loseNextReply: false,
     };
     this.windowsById.set(windowId, window);
+    for (const listener of [...this.registryListeners]) listener();
     return {
       landingSends: {
         call: (request) => {
@@ -298,6 +306,12 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
   }
 
   /** The next answer main gives `windowId` is lost on the way. */
+  /** The window closes: it leaves the registry, as main's registry says. */
+  closeWindow(windowId: string): void {
+    this.windowsById.delete(windowId);
+    for (const listener of [...this.registryListeners]) listener();
+  }
+
   loseNextReply(windowId: string): void {
     const window = this.windowsById.get(windowId);
     if (window !== undefined) window.loseNextReply = true;
