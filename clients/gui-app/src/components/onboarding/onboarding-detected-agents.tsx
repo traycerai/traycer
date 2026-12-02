@@ -793,6 +793,9 @@ function SignInToEnableButton(props: {
   // enablement the user never sees at worst.
   const repollTimerRef = useRef<number | null>(null);
   const unmountedRef = useRef(false);
+  // Ends this row's wait for its login. The wait outlives a host that goes
+  // away and comes back, so nothing but this ends it once the row is gone.
+  const awaitAbortRef = useRef<AbortController | null>(null);
   // Cleared on every effect RUN, not just at declaration: StrictMode's dev
   // double-invoke is setup -> cleanup -> setup, so a latch only ever set would
   // stay on for the life of a mounted button and make every completion and
@@ -803,6 +806,7 @@ function SignInToEnableButton(props: {
     unmountedRef.current = false;
     return () => {
       unmountedRef.current = true;
+      awaitAbortRef.current?.abort();
       if (repollTimerRef.current !== null) {
         window.clearTimeout(repollTimerRef.current);
         repollTimerRef.current = null;
@@ -932,6 +936,9 @@ function SignInToEnableButton(props: {
         if (unmountedRef.current) return;
         setStartProgress(null);
         if (!result.started) return;
+        awaitAbortRef.current?.abort();
+        const awaitAbort = new AbortController();
+        awaitAbortRef.current = awaitAbort;
         setWaitingLogin({
           url: result.url ?? null,
           userCode: result.userCode ?? null,
@@ -998,14 +1005,14 @@ function SignInToEnableButton(props: {
           awaitLogin.mutate(
             {
               request: { providerId, profileId: null },
-              signal: undefined,
+              signal: awaitAbort.signal,
               readsProfileOutcome: false,
             },
             {
               onSuccess: handleCompletion,
-              // A failed await ends the attempt: the mutation's own
-              // `onError` has already toasted, and re-polling a transport
-              // failure would only stretch the spinner over it.
+              // A failed await ends the attempt, and the mutation's own
+              // `onError` has already toasted. A host that went away is not
+              // a failure here: the wait is asked again once it is back.
               onError: () => {
                 if (unmountedRef.current) return;
                 setWaitingLogin(null);
