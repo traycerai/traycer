@@ -1454,6 +1454,8 @@ export interface OpenEpicStoreHandle {
   readonly retainMountedBody?: (
     artifactId: string,
   ) => { readonly target: BodyTarget; readonly release: () => void } | null;
+  /** Whether the body this window shows for the artifact owes work. */
+  readonly mountedBodyOwesWork?: (artifactId: string) => boolean;
   readonly isBodyWriterSealed?: (artifactId: string) => boolean;
   readonly sealBodyWriter?: (artifactId: string) => () => void;
   readonly pinBodyCarry?: (
@@ -2880,9 +2882,28 @@ export function createOpenEpicStore(
       });
     }
 
+    /**
+     * A held display that owes nothing follows the server's copy at once, as
+     * a reload would, onto an older copy too. It was held only as the writer's
+     * custody through the swap: a keystroke landing in the outgoing body
+     * before the editor rebinds makes the display owe work, and it is then
+     * carried like any other edit, by receipt or equality. Asked at every
+     * qualification, so an edit made since the swap is never released unseen.
+     */
+    function heldDisplayOwesNothing(
+      held: HeldArtifactBody,
+      owedCuts: number,
+    ): boolean {
+      return (
+        owedCuts === 0 &&
+        held.source.mountedBodyOwesWork?.(artifactId) === false
+      );
+    }
+
     async function qualifyBodyProgressSeed(
       held: HeldArtifactBody | null,
       target: BodyTarget,
+      owedCuts: number,
       isCurrent: () => boolean,
     ): Promise<
       | {
@@ -2916,6 +2937,14 @@ export function createOpenEpicStore(
         seed.generation === readGeneration() &&
         seed.docGuid === target.docGuid;
       if (!isFresh()) return { kind: "wait", for: "proof" };
+      // Nothing to place and nothing to prove: the display takes the seed as
+      // served, whatever it holds.
+      if (
+        held !== null &&
+        archived.length === 0 &&
+        heldDisplayOwesNothing(held, owedCuts)
+      )
+        return { kind: "ready", seed, archives, isFresh };
       // A body holding content the replay schema does not declare can never
       // be proved or placed by this app version. Said here, instead of
       // waiting for a proof that no later seed with the same content gives.
@@ -3043,6 +3072,7 @@ export function createOpenEpicStore(
         const qualified = await qualifyBodyProgressSeed(
           held,
           target,
+          cuts.length,
           isCurrent,
         );
         if (qualified.kind !== "ready") return qualified;
@@ -4811,6 +4841,8 @@ export function createOpenEpicStore(
     mountedBodyIds: () => Array.from(viewedBodies.keys()),
     retainMountedBody: (artifactId) =>
       namedBodies.retainMountedBody(artifactId),
+    mountedBodyOwesWork: (artifactId) =>
+      namedBodies.mountedBodyOwesWork(artifactId),
     isBodyWriterSealed: (artifactId) => sealedBodyWriters.has(artifactId),
     sealBodyWriter,
     pinBodyCarry,

@@ -1164,17 +1164,24 @@ export function createNamedBodyObligations(options: Options) {
       if (!workerAlive) return null;
       const room = rooms.get(key);
       if (room === undefined) return null;
-      // A display that owes nothing is not kept: it follows the server it is
-      // connected to, exactly as a reload would, onto an older copy too.
-      if (!displayOwesWork(room)) return null;
       // A display that owes work keeps what it shows, even while its host is
       // gone: the acknowledged words and the words typed since live in it.
       const target =
-        (active && attached ? usableDisplay(room) : null) ?? room.displayed;
+        (active && attached ? usableDisplay(room) : null) ??
+        (displayOwesWork(room) ? room.displayed : null);
       if (target === null) return null;
       // Takeover must retain the grant that produced the visible fragment.
       // Acquiring demand can instead start a different attachment.
       return { target, release: holdRoom(room, "immediate", undefined) };
+    },
+    /**
+     * Whether the body this window shows for `key` owes work, decided by
+     * {@link displayOwesWork}. A body with no room, or no display, owes
+     * nothing the window could lose by showing another body.
+     */
+    mountedBodyOwesWork(key: string): boolean {
+      const room = rooms.get(key);
+      return room !== undefined && displayOwesWork(room);
     },
     sendEdit,
     observeBodyCuts(
