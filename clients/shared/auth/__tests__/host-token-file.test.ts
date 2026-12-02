@@ -1207,6 +1207,7 @@ describe("forgetHostTokensOnSignOut with a late initial read", () => {
       signIn: null,
       now: () => 0,
     });
+    const { sweeps } = trackSignOutOperations(tokens);
 
     let stopRetirement = (): void => undefined;
     const retiredA = new Promise<void>((resolve) => {
@@ -1224,11 +1225,31 @@ describe("forgetHostTokensOnSignOut with a late initial read", () => {
       stopRetirement();
     });
 
+    await tokens.whenLoaded();
+    const replacementBToken = {
+      token: "user-b-sibling-token",
+      expiresAtMs: 30_000,
+    };
+    await persistence.update(
+      () =>
+        new Map([
+          [USER_A, new Map([["computer-a", userAToken]])],
+          ["user-b", new Map([["computer-b", replacementBToken]])],
+        ]),
+    );
     signedIn.settleCurrent("user-b");
+    await signedIn.settled;
+    const startupSweep = sweeps[0];
+    if (startupSweep === undefined)
+      throw new Error("startup identity sweep did not start");
+    await startupSweep;
     await retiredA;
 
     expect(await persistence.load()).toEqual(
-      new Map([["user-b", new Map([["computer-b", userBToken]])]]),
+      new Map([["user-b", new Map([["computer-b", replacementBToken]])]]),
+    );
+    expect(tokens.heldFor("user-b")).toEqual(
+      new Map([["computer-b", replacementBToken]]),
     );
   }, 2_000);
 });
