@@ -926,13 +926,14 @@ describe("UndeliveredSendsStore", () => {
       ledger.recover();
       await second.service.flush();
       // The replayed removal masks the file's send for the window that listed
-      // the held view.
+      // the held view: until it lists the replayed store, it is told to.
       expect(read(second, sendKey("s1"))).toBe(UNDELIVERED_TOMBSTONE);
       expect(
         writeAs(second, "w1", [
           putWrite(sendKey("s1"), send("s1", { text: "before" }), null),
         ]),
-      ).toEqual(["conflict"]);
+      ).toEqual(["stale"]);
+      expect(read(second, sendKey("s1"))).toBe(UNDELIVERED_TOMBSTONE);
 
       listAs(second, "w1", SENDS);
       writeAs(second, "w1", [putWrite(sendKey("s2"), send("s2", {}), null)]);

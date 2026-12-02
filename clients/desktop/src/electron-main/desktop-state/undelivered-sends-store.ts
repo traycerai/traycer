@@ -650,7 +650,7 @@ export class UndeliveredSendsStore {
         const applied = applyUndeliveredSendWrites(
           held.entries,
           request.writes,
-          { ...this.judge(windowId), refuseAbsentPut: () => false },
+          { ...this.judge(windowId), belowFloor: () => false },
         );
         const written = {
           response: { kind: "written", revision, outcomes: applied.outcomes },
@@ -1231,7 +1231,7 @@ export class UndeliveredSendsStore {
 
   private judge(windowId: string | null): UndeliveredSendWriteJudge {
     return {
-      refuseAbsentPut: (key) => this.belowFloor(windowId, key),
+      belowFloor: (key) => this.belowFloor(windowId, key),
       removedByWriter: (key) =>
         windowId !== null && this.tombstones.get(key)?.writer === windowId,
     };

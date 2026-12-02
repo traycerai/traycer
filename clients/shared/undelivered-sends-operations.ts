@@ -160,14 +160,15 @@ export type UndeliveredSendsResponse =
 
 /** What main knows of the writing window that the entries do not hold. */
 export interface UndeliveredSendWriteJudge {
-  readonly refuseAbsentPut: (key: string) => boolean;
+  /** The writer's last list of the key's store predates its floor. */
+  readonly belowFloor: (key: string) => boolean;
   /** The key's tombstone is one the writer left over a record it had read. */
   readonly removedByWriter: (key: string) => boolean;
 }
 
 /** For writes no window sends: a replay's caps. */
 export const NO_WRITER_JUDGE: UndeliveredSendWriteJudge = {
-  refuseAbsentPut: () => false,
+  belowFloor: () => false,
   removedByWriter: () => false,
 };
 
@@ -182,18 +183,6 @@ export interface UndeliveredSendsApplied {
   readonly evictedKeys: readonly string[];
 }
 
-/**
- * Apply `writes` in order to `entries`, each judged on the live entries the
- * earlier ones left. Pure: main runs it on a copy and keeps the result only
- * once it is on disk.
- *
- * A put expecting a tombstone takes the record's place once main has
- * reclaimed that tombstone, and one expecting nothing takes the place of a
- * tombstone `judge.removedByWriter` says the writer left itself.
- * `judge.refuseAbsentPut` answers whether a put that finds its record absent
- * is refused as `stale`: main's answer for a window whose observation
- * predates a tombstone main has reclaimed.
- */
 /**
  * A put's `expected` against the live record. A window that listed a
  * record's tombstone expects it, and main may since have reclaimed it; the
@@ -213,6 +202,35 @@ function putMatches(
   );
 }
 
+/**
+ * A put that does not match, from a window whose list predates its floor,
+ * expecting nothing where a tombstone stands: listing again, it would see
+ * the tombstone.
+ */
+function refusedPut(
+  current: string | null,
+  write: Extract<UndeliveredSendWrite, { kind: "put" }>,
+  judge: UndeliveredSendWriteJudge,
+): UndeliveredSendWriteOutcome {
+  return write.expected === null &&
+    current === UNDELIVERED_SEND_TOMBSTONE &&
+    judge.belowFloor(write.key)
+    ? "stale"
+    : "conflict";
+}
+
+/**
+ * Apply `writes` in order to `entries`, each judged on the live entries the
+ * earlier ones left. Pure: main runs it on a copy and keeps the result only
+ * once it is on disk.
+ *
+ * A put expecting a tombstone takes the record's place once main has
+ * reclaimed that tombstone, and one expecting nothing takes the place of a
+ * tombstone `judge.removedByWriter` says the writer left itself. A put from
+ * a window whose list predates its floor (`judge.belowFloor`) is refused as
+ * `stale` where it expects nothing and finds nothing or a tombstone: main's
+ * answer for a window that must list again before it decides.
+ */
 export function applyUndeliveredSendWrites(
   entries: ReadonlyMap<string, string>,
   writes: readonly UndeliveredSendWrite[],
@@ -232,9 +250,9 @@ export function applyUndeliveredSendWrites(
       case "put": {
         const current = next.get(write.key) ?? null;
         if (current === write.value) return "unchanged";
-        if (!putMatches(current, write, judge)) return "conflict";
-        if (current === null && judge.refuseAbsentPut(write.key))
-          return "stale";
+        if (!putMatches(current, write, judge))
+          return refusedPut(current, write, judge);
+        if (current === null && judge.belowFloor(write.key)) return "stale";
         return set(write.key, write.value);
       }
       case "create": {

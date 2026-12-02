@@ -874,6 +874,46 @@ describe("undelivered sends on the desktop", () => {
     expect(main.read(last)).not.toBe("null");
   });
 
+  it("saves a first message where a replay brought back a removal, before the window hears the reload, and refuses a dispatch's one attempt there", async () => {
+    const first = await start(null, nodeUndeliveredSendsFs);
+    await first.close();
+    const ledger = join(first.directory, "import.json");
+    await writeFile(ledger, "{ not json");
+    const main = await start(first.directory, nodeUndeliveredSendsFs);
+    expect(main.service.clearFence()).toBeNull();
+    const writer = await openWindow(main, "w1");
+    main.hold("w1");
+    // Held in the journal: handed off and consumed twice.
+    for (const action of ["first", "still-held"]) {
+      const input = handoffFor("epic-replay", action);
+      expect(writer.handoffs.registerFirstMessageHandoff(input)).toBe(true);
+      writer.handoffs.useInitialChatHandoffStore.getState().consume(input);
+    }
+    const key = recordKey(HANDOFFS, `${USER}\x1fepic-replay`);
+    expect(main.read(key)).toBe("null");
+    await rm(ledger);
+    await main.service.flush();
+    expect(main.service.clearFence()).not.toBeNull();
+    expect(main.read(key)).toBe("null");
+
+    // A dispatch's one attempt, from the list before the replay, is refused.
+    expect(
+      writer.handoffs.registerInitialChatHandoff(
+        handoffFor("epic-replay", "dispatched"),
+      ),
+    ).toBe(false);
+    expect(main.read(key)).toBe("null");
+    // A person's first message lists the replayed store and is saved.
+    expect(
+      writer.handoffs.registerFirstMessageHandoff(
+        handoffFor("epic-replay", "first-after-replay"),
+      ),
+    ).toBe(true);
+    expect(stored(main, HANDOFFS, `${USER}\x1fepic-replay`)).toMatchObject({
+      clientActionId: "first-after-replay",
+    });
+  });
+
   it("keeps the handoff another window saves between a stale refusal and the refresh", async () => {
     const main = await UndeliveredSendsTestMain.startKeeping(
       null,
