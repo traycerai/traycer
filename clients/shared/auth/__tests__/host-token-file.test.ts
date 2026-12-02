@@ -7,6 +7,7 @@ import { withCredentialsLock } from "@traycer/protocol/config/credentials-lock";
 import {
   createHostTokenSource,
   createMemoryHostTokenPersistence,
+  type IdentifyingHostTokenSource,
   type HostTokenPersistence,
   type HostTokenMintOutcome,
 } from "../host-token-source";
@@ -84,6 +85,29 @@ function deferredSignedInWatch(): {
     },
     settled,
   };
+}
+
+function trackSignOutOperations(tokens: IdentifyingHostTokenSource): {
+  readonly sweeps: Promise<void>[];
+  readonly retirements: Promise<void>[];
+} {
+  const sweeps: Promise<void>[] = [];
+  const forgetOtherUsers = tokens.forgetOtherUsers.bind(tokens);
+  vi.spyOn(tokens, "forgetOtherUsers").mockImplementation(
+    (readCurrentUserId) => {
+      const sweep = forgetOtherUsers(readCurrentUserId);
+      sweeps.push(sweep);
+      return sweep;
+    },
+  );
+  const retirements: Promise<void>[] = [];
+  const forgetUser = tokens.forgetUser.bind(tokens);
+  vi.spyOn(tokens, "forgetUser").mockImplementation((userId) => {
+    const retirement = forgetUser(userId);
+    retirements.push(retirement);
+    return retirement;
+  });
+  return { sweeps, retirements };
 }
 
 function filePersistence(environment: string) {
@@ -907,15 +931,10 @@ describe("forgetHostTokensOnSignOut with a late initial read", () => {
   });
 
   it("keeps a returning account's tokens when its sign-out notification arrives late", async () => {
-    let observeRetirement = false;
-    const retirementStarted = deferred<void>();
     const persistence = createHostTokenFilePersistence({
-      environment: "host-token-file-returning-owner",
+      environment: "host-token-file-returning-owner-late-notification",
       lockWaitMs: 1_000,
       lockPollIntervalMs: 25,
-      beforeChange: async () => {
-        if (observeRetirement) retirementStarted.resolve(undefined);
-      },
       readCurrentUserId: async () => USER_A,
     });
     const tokens = createHostTokenSource({
@@ -934,14 +953,19 @@ describe("forgetHostTokensOnSignOut with a late initial read", () => {
       initialEra,
       () => true,
     );
+
+    const { sweeps, retirements } = trackSignOutOperations(tokens);
+
     const signedIn = deferredSignedInWatch();
     const unsubscribe = forgetHostTokensOnSignOut(signedIn.watch, tokens);
     onTestFinished(unsubscribe);
     signedIn.settleCurrent(USER_A);
     await signedIn.settled;
-    await persistence.update((table) => table);
+    const initialSweep = sweeps[0];
+    if (initialSweep === undefined)
+      throw new Error("initial identity sweep did not start");
+    await initialSweep;
 
-    // Another process has already signed A back in and saved a fresh token.
     const freshToken = { token: "fresh-a", expiresAtMs: 10_000 };
     const newTable = new Map([
       [
@@ -954,15 +978,91 @@ describe("forgetHostTokensOnSignOut with a late initial read", () => {
     ]);
     await persistence.update(() => newTable);
     const priorEra = tokens.era(USER_A);
-    observeRetirement = true;
+
     signedIn.emit(null);
     expect(tokens.era(USER_A)).toBe(priorEra + 1);
-    await retirementStarted.promise;
-    expect(await persistence.update((table) => table)).toEqual(newTable);
+    const lateNotificationRetirement = retirements[0];
+    if (lateNotificationRetirement === undefined)
+      throw new Error("late sign-out did not retire A");
+    await lateNotificationRetirement;
+    const lateNotificationSweep = sweeps[1];
+    if (lateNotificationSweep === undefined)
+      throw new Error("late sign-out sweep did not start");
+    await lateNotificationSweep;
+
+    expect(await persistence.load()).toEqual(newTable);
     expect(tokens.heldFor(USER_A)).toEqual(
       new Map([["computer-a", freshToken]]),
     );
-  }, 2_000);
+  });
+
+  it("keeps a returning account's fresh token when a late initial read follows its return sweep", async () => {
+    let currentUserId: string | null = null;
+    const persistence = createHostTokenFilePersistence({
+      environment: "host-token-file-returning-owner",
+      lockWaitMs: 1_000,
+      lockPollIntervalMs: 25,
+      readCurrentUserId: async () => currentUserId,
+    });
+    const tokens = createHostTokenSource({
+      persistence,
+      mint: () => Promise.resolve({ kind: "no-sign-in" }),
+      signIn: null,
+      now: () => 0,
+    });
+    const oldToken = { token: "old-a", expiresAtMs: 9_000 };
+    const initialEra = tokens.era(USER_A);
+    await tokens.adopt(USER_A, "computer-a", oldToken, initialEra, () => true);
+
+    const { sweeps, retirements } = trackSignOutOperations(tokens);
+
+    const signedIn = deferredSignedInWatch();
+    const unsubscribe = forgetHostTokensOnSignOut(signedIn.watch, tokens);
+    onTestFinished(unsubscribe);
+
+    const retiredA = new Promise<void>((resolve) => {
+      const stop = tokens.subscribe((change) => {
+        if (change.userId === USER_A && change.replaced === null) {
+          stop();
+          resolve();
+        }
+      });
+    });
+    signedIn.emit(null);
+    const signOutSweep = sweeps[0];
+    if (signOutSweep === undefined)
+      throw new Error("sign-out sweep did not start");
+    await signOutSweep;
+    await retiredA;
+
+    currentUserId = USER_A;
+    // Another process has signed A back in and saved a fresh token. The return
+    // sweep completes before the initial identity read reports A late.
+    const freshToken = { token: "fresh-a", expiresAtMs: 10_000 };
+    const newTable = new Map([[USER_A, new Map([["computer-a", freshToken]])]]);
+    await persistence.update(() => newTable);
+    signedIn.emit(USER_A);
+    const returnSweep = sweeps[1];
+    if (returnSweep === undefined)
+      throw new Error("return sweep did not start");
+    await returnSweep;
+
+    signedIn.settleCurrent(USER_A);
+    await signedIn.settled;
+    const lateRetirement = retirements[0];
+    if (lateRetirement === undefined)
+      throw new Error("late initial read did not retire A");
+    await lateRetirement;
+    const lateReadSweep = sweeps[2];
+    if (lateReadSweep === undefined)
+      throw new Error("late initial read sweep did not start");
+    await lateReadSweep;
+
+    expect(await persistence.load()).toEqual(newTable);
+    expect(tokens.heldFor(USER_A)).toEqual(
+      new Map([["computer-a", freshToken]]),
+    );
+  });
 
   it("retries a failed known-owner retirement on the next desktop identity event", async () => {
     const environment = "host-token-file-known-retirement-retry";

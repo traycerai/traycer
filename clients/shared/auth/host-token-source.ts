@@ -1000,7 +1000,6 @@ export function createHostTokenSource(deps: {
       await loaded;
       const previous = table.get(userId);
       const hostIds = new Set(previous?.keys());
-      let returned = false;
       const removeUser = (latest: HostTokenTable): HostTokenTable => {
         if (!latest.has(userId)) return latest;
         const next = new Map(latest);
@@ -1008,16 +1007,20 @@ export function createHostTokenSource(deps: {
         return next;
       };
       const persistence = deps.persistence;
-      table = await (persistence.updateForCurrentUser === undefined
+      const latest = await (persistence.updateForCurrentUser === undefined
         ? persistence.update(removeUser)
-        : persistence.updateForCurrentUser((latest, currentUserId) => {
-            returned = currentUserId === userId;
-            return returned ? latest : removeUser(latest);
-          }));
-      if (returned && eraOf(userId) === era) {
+        : persistence.updateForCurrentUser((stored, currentUserId) =>
+            currentUserId === userId ? stored : removeUser(stored),
+          ));
+      if (eraOf(userId) === era) {
+        const next = new Map(table);
+        const kept = latest.get(userId);
+        if (kept === undefined) next.delete(userId);
+        else next.set(userId, kept);
+        table = next;
         // Keep tokens another process installed for the returning sign-in.
         // Entries this source already held still belong to the retired era.
-        for (const [hostId, token] of table.get(userId) ?? []) {
+        for (const [hostId, token] of kept ?? []) {
           if (previous?.get(hostId)?.token === token.token) continue;
           storedIn.set(keyOf(userId, hostId), era);
           hostIds.add(hostId);
@@ -1057,11 +1060,18 @@ export function createHostTokenSource(deps: {
         }
         return next.size === latest.size ? latest : next;
       };
-      table = await (persistence.updateForCurrentUser === undefined
+      await (persistence.updateForCurrentUser === undefined
         ? persistence.update((latest) =>
             removeOtherUsers(latest, readCurrentUserId()),
           )
         : persistence.updateForCurrentUser(removeOtherUsers));
+      // A sweep only retires users. Importing the active partition here would
+      // make a later notification mistake newly saved tokens for old ones.
+      if (retired.size > 0) {
+        const remaining = new Map(table);
+        for (const userId of retired) remaining.delete(userId);
+        table = remaining;
+      }
       for (const userId of retired)
         for (const hostId of previous.get(userId)?.keys() ?? [])
           announce({ userId, hostId, replaced: null });
