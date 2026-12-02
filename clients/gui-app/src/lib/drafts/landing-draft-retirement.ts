@@ -1,9 +1,8 @@
-import { z } from "zod";
-import { persistKey, scopedPersistKey, STORE_KEYS } from "@/lib/persist";
 import { appLogger, describeLogError } from "@/lib/logger";
 import {
   desktopLandingSends,
   retireDesktopLandingDraft,
+  importDesktopLandingDraftRetirement,
   desktopLandingDraftAdmission,
   desktopLandingDraftPresentation,
   useLandingDraftRetirements,
@@ -13,47 +12,21 @@ import {
 import { currentDraftBlobOwnerId } from "./draft-blob-transport";
 import type { PendingHostDelete } from "./draft-mirror-session";
 
-const retirementSchema = z.object({
-  hostId: z.string().nullable(),
-  pendingDelete: z.boolean(),
-  ownerResolved: z.boolean(),
-  // A pending request that is a `drafts.retract` of a row `hostId` does not
-  // own (a foreign row deleted here), not a `drafts.delete`. Receipts
-  // written before the field existed are deletes.
-  retract: z.boolean().default(false),
-});
+import {
+  landingDraftRetirementKey,
+  landingDraftRetirementPrefix,
+  readStoredLandingDraftRetirement,
+  storedLandingDraftRetirementIds,
+  type LegacyLandingDraftRetirement as LandingDraftRetirement,
+} from "@/lib/persist/legacy-landing-draft-retirements";
 
-interface LandingDraftRetirement {
-  readonly hostId: string | null;
-  readonly pendingDelete: boolean;
-  readonly ownerResolved: boolean;
-  readonly retract: boolean;
-}
-
-// Web keeps its retirement receipts separately so windows do not overwrite
-// each other's IDs. Desktop reads legacy receipts for migration. A foreign
-// retract still uses its separate host route; the durable ledger gates admission.
-const prefix = `${persistKey(STORE_KEYS.landingDraftRetirement)}:`;
 const volatileRetirements = new Map<string, LandingDraftRetirement>();
 
-function retirementKey(draftId: string): string {
-  return scopedPersistKey(
-    STORE_KEYS.landingDraftRetirement,
-    encodeURIComponent(draftId),
-  );
-}
-
 function readRetirement(draftId: string): LandingDraftRetirement | undefined {
-  const fallback = volatileRetirements.get(draftId);
-  if (fallback !== undefined) return fallback;
-  try {
-    const raw = window.localStorage.getItem(retirementKey(draftId));
-    if (raw === null) return undefined;
-    const parsed = retirementSchema.safeParse(JSON.parse(raw));
-    return parsed.success ? parsed.data : undefined;
-  } catch {
-    return undefined;
-  }
+  return (
+    volatileRetirements.get(draftId) ??
+    readStoredLandingDraftRetirement(draftId)
+  );
 }
 
 function writeRetirement(
@@ -62,7 +35,7 @@ function writeRetirement(
 ): void {
   try {
     window.localStorage.setItem(
-      retirementKey(draftId),
+      landingDraftRetirementKey(draftId),
       JSON.stringify(retirement),
     );
     volatileRetirements.delete(draftId);
@@ -75,19 +48,13 @@ function writeRetirement(
   }
 }
 
-function retiredIds(): string[] {
-  const ids = new Set(volatileRetirements.keys());
-  try {
-    for (let index = 0; index < window.localStorage.length; index += 1) {
-      const key = window.localStorage.key(index);
-      if (key?.startsWith(prefix)) {
-        ids.add(decodeURIComponent(key.slice(prefix.length)));
-      }
-    }
-  } catch {
-    // The in-memory receipts still protect a renderer with storage disabled.
-  }
-  return [...ids];
+function retiredIds(): readonly string[] {
+  return [
+    ...new Set([
+      ...volatileRetirements.keys(),
+      ...storedLandingDraftRetirementIds(),
+    ]),
+  ];
 }
 
 export function recordDesktopLandingDraftRetirement(
@@ -156,7 +123,7 @@ export function resolveLandingDraftRetirementOwner(
 }
 
 export function isLandingDraftRetirementKey(key: string | null): boolean {
-  return key?.startsWith(prefix) === true;
+  return key?.startsWith(landingDraftRetirementPrefix) === true;
 }
 
 export function landingDraftIsRetired(draftId: string): boolean {
@@ -169,15 +136,14 @@ export function landingDraftAdmission(draftId: string): LandingDraftAdmission {
   if (!desktopLandingSends())
     return retirement === undefined ? "allowed" : "retired";
   const current = desktopLandingDraftAdmission(draftId);
-  if (current !== "allowed" || retirement === undefined) return current;
-  // Commit a legacy receipt to main before treating its ID as retired.
-  return recordDesktopLandingDraftRetirement(
+  if (current === "retired" || retirement === undefined) return current;
+  return importDesktopLandingDraftRetirement(
     draftId,
-    retirement.retract ? null : retirement.hostId,
-    false,
+    retirement,
+    currentDraftBlobOwnerId(),
   )
     ? "retired"
-    : desktopLandingDraftAdmission(draftId);
+    : "unavailable";
 }
 
 export function landingDraftMayRestore(draftId: string): boolean {
@@ -192,23 +158,20 @@ function scheduleLegacyRetirementMigration(): void {
   migrationScheduled = true;
   queueMicrotask(() => {
     migrationScheduled = false;
-    if (useLandingDraftRetirements.getState().retiredIds === null) return;
     let retry = false;
     for (const id of retiredIds()) {
       const receipt = readRetirement(id);
+      if (receipt === undefined) continue;
       if (
-        receipt === undefined ||
-        desktopLandingDraftPresentation(id, undefined) === "retired"
-      )
-        continue;
-      if (
-        !recordDesktopLandingDraftRetirement(
+        importDesktopLandingDraftRetirement(
           id,
-          receipt.retract ? null : receipt.hostId,
-          false,
+          receipt,
+          currentDraftBlobOwnerId(),
         )
-      )
-        retry = true;
+      ) {
+        if (receipt.ownerResolved && !receipt.pendingDelete)
+          volatileRetirements.delete(id);
+      } else retry = true;
     }
     if (retry) {
       migrationScheduled = true;
@@ -222,7 +185,7 @@ function scheduleLegacyRetirementMigration(): void {
 
 useLandingDraftRetirements.subscribe(
   ({ retiredIds: after }, { retiredIds: before }) => {
-    if (before === null && after !== null) scheduleLegacyRetirementMigration();
+    if (before !== after && after !== null) scheduleLegacyRetirementMigration();
   },
 );
 scheduleLegacyRetirementMigration();
@@ -254,6 +217,13 @@ export function pendingLandingDraftDeleteHostId(
   return pendingLandingRetirement(draftId)?.hostId ?? null;
 }
 
+export function pendingLandingDraftRetractHostId(
+  draftId: string,
+): string | null {
+  const receipt = pendingLandingRetirement(draftId);
+  return receipt?.retract === true ? receipt.hostId : null;
+}
+
 /** Every receipt still pending a request through `hostId`, with its kind. */
 export function pendingLandingDraftDeletesForHost(
   hostId: string,
@@ -278,12 +248,14 @@ export function completeLandingDraftDelete(draftId: string): void {
     ...receipt,
     pendingDelete: false,
     ownerResolved: true,
+    confirmedAt: Date.now(),
   });
+  if (desktopLandingSends()) scheduleLegacyRetirementMigration();
 }
 
 export function resetLandingDraftRetirementsForTests(): void {
   for (const draftId of retiredIds()) {
-    window.localStorage.removeItem(retirementKey(draftId));
+    window.localStorage.removeItem(landingDraftRetirementKey(draftId));
   }
   volatileRetirements.clear();
 }

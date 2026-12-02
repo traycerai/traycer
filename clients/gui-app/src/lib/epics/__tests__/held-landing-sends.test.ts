@@ -35,6 +35,8 @@ vi.mock("sonner", () => ({
   }),
 }));
 
+import { landingDraftRetirementKey } from "@/lib/persist/legacy-landing-draft-retirements";
+
 const ALICE = "user-alice";
 const BOB = "user-bob";
 const HOST = "host-2";
@@ -456,6 +458,94 @@ function stageLandingPick(main: LandingSendsTestMain, workspacePath: string) {
 }
 
 describe("a landing Send on the desktop", () => {
+  it("consumes an already confirmed Chromium receipt with its original timestamp", async () => {
+    const main = await startMain(null);
+    const key = landingDraftRetirementKey(DRAFT);
+    localStorage.setItem(
+      key,
+      JSON.stringify({
+        hostId: HOST,
+        pendingDelete: false,
+        ownerResolved: true,
+        confirmedAt: 177,
+      }),
+    );
+    try {
+      await openWindow(main, { id: "w1", userId: ALICE, host: new FakeHost() });
+      expect(main.store.retiredState(DRAFT)).toBe("retired");
+      expect(main.view().deliveries).toEqual([]);
+      expect(
+        JSON.parse(
+          await readFile(join(main.directory, "landing-sends.json"), "utf8"),
+        ),
+      ).toMatchObject({
+        body: {
+          retirements: { entries: { [DRAFT]: { hostDeleteConfirmedAt: 177 } } },
+        },
+      });
+      expect(localStorage.getItem(key)).toBeNull();
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
+  it("holds a retained host draft while a legacy retirement cannot be saved", async () => {
+    const main = await startMain(null);
+    const host = new FakeHost();
+    const key = landingDraftRetirementKey(DRAFT);
+    localStorage.setItem(
+      key,
+      JSON.stringify({
+        hostId: HOST,
+        pendingDelete: true,
+        ownerResolved: true,
+      }),
+    );
+    const write = vi.spyOn(main.fs, "writeFile").mockImplementation(() => {
+      throw new Error("retirement write refused");
+    });
+    try {
+      const window = await openWindow(main, { id: "w1", userId: ALICE, host });
+      const retained = adoptedOffer(DRAFT, HOST);
+      expect(main.store.retiredState(DRAFT)).toBe("unknown");
+      expect(
+        window.port.desktopLandingDraftPresentation(DRAFT, undefined),
+      ).toBe("unavailable");
+      expect(
+        window.drafts.applyLandingHostDocument(retained, doc("old send")),
+      ).toBe(false);
+      expect(
+        window.drafts.applyLandingHostDocument(
+          adoptedOffer("unrelated", HOST),
+          doc("still live"),
+        ),
+      ).toBe(true);
+      expect(
+        window.drafts.useLandingDraftStore
+          .getState()
+          .drafts.map(({ id }) => id),
+      ).toEqual(["unrelated"]);
+      expect(localStorage.getItem(key)).not.toBeNull();
+      const writes = write.mock.calls.length;
+      main.clock.advance(999);
+      expect(write).toHaveBeenCalledTimes(writes);
+      main.clock.advance(1);
+      expect(write).toHaveBeenCalledTimes(writes + 1);
+      write.mockRestore();
+      main.clock.advance(2_000);
+      expect(main.store.retiredState(DRAFT)).toBe("retired");
+      expect(
+        window.port.desktopLandingDraftPresentation(DRAFT, undefined),
+      ).toBe("retired");
+      expect(
+        window.drafts.applyLandingHostDocument(retained, doc("old send")),
+      ).toBe(false);
+    } finally {
+      write.mockRestore();
+      localStorage.removeItem(key);
+    }
+  });
+
   it("is settled at the deadline set at Send by its own account, which a reload and a sign-in do not restart", async () => {
     const host = new FakeHost();
     const main = await startMain(null);
@@ -1446,6 +1536,55 @@ describe("a landing Send on the desktop", () => {
     }
   });
 
+  it("keeps a host-confirmed send held when its answer first arrives during another send's ledger hold", async () => {
+    const main = await startMain(null);
+    const host = new FakeHost();
+    const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
+    const otherId = "awaiting-landed-answer";
+    await writeDraft(sender, DRAFT, "first send");
+    await writeDraft(sender, otherId, "second send");
+    const first = await pressSend(sender, "epic-first", ALICE, DRAFT);
+    const second = await pressSend(sender, "epic-second", ALICE, otherId);
+    if (
+      first.kind !== "send" ||
+      first.send.stamp === null ||
+      second.kind !== "send" ||
+      second.send.stamp === null
+    )
+      throw new Error("expected real desktop stamps");
+    const fault = vi.spyOn(main.fs, "syncDirectory").mockImplementation(() => {
+      throw Object.assign(new Error("directory sync failed"), { code: "EIO" });
+    });
+    try {
+      expect(
+        sender.port.settleLandingSend({
+          draftId: DRAFT,
+          stamp: first.send.stamp,
+          outcome: "landed",
+        }),
+      ).toBe("unavailable");
+      expect(
+        sender.port.settleLandingSend({
+          draftId: otherId,
+          stamp: second.send.stamp,
+          outcome: "landed",
+        }),
+      ).toBe("unavailable");
+      expect(main.store.retiredState(otherId)).toBe("unknown");
+    } finally {
+      fault.mockRestore();
+    }
+    // Main's read recovery runs before the sending document's next retry.
+    main.clock.advance(1_000);
+    expect({
+      live: main.store.retiredState(otherId) === "live",
+      allowed:
+        sender.port.desktopLandingDraftPresentation(otherId, undefined) ===
+        "allowed",
+      projected: main.draftIds("w1").includes(otherId),
+    }).toEqual({ live: false, allowed: false, projected: false });
+  });
+
   it("filters a first snapshot serialized before the delivery", async () => {
     const host = new FakeHost();
     const main = await startMain(null);
@@ -1869,7 +2008,12 @@ describe("a landing Send on the desktop", () => {
     await elapse(1);
     expect(host.asked).toEqual(["epic-a"]);
     expect(main.stamps()).not.toEqual({});
-    expect(main.draftIds("w1")).toEqual([DRAFT]);
+    expect(main.store.retiredState(DRAFT)).toBe("unknown");
+    expect(main.draftIds("w1")).toEqual([]);
+    const fresh = window.port.allocateLandingDraftId();
+    expect(
+      window.drafts.useLandingDraftStore.getState().forkDraft(DRAFT, fresh),
+    ).toBe(false);
     // The host loses the epic before the retry: the outcome stays.
     host.epics.clear();
     await elapse(5_000);
@@ -2052,7 +2196,7 @@ describe("a landing Send on the desktop", () => {
     await pressSend(window, "epic-a", ALICE, DRAFT);
     const transfer = main.windows.moveLandingDraft("w1", "w2", DRAFT);
     if (transfer === null) throw new Error("not moved");
-    await landed(transfer.durable);
+    await landed(transfer.accepted);
     expect(main.draftIds("w2")).toEqual([DRAFT]);
     expect(Object.keys(main.stamps())).toEqual([DRAFT]);
     other.drive();

@@ -130,6 +130,7 @@ export interface DesktopPerWindowSnapshot {
   readonly landingDraftLineage?: LandingDraftLineage;
   readonly landingDraftLineageOnly?: boolean;
   readonly landingDraftOwnershipChange?: string;
+  readonly pendingLandingDraftId?: string;
   /**
    * The drafts main let back after holding them while the import ledger
    * could not be read: a window that already shows its drafts adds these

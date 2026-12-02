@@ -519,6 +519,13 @@ describe("desktop tabs persistence", () => {
    * carry Home across that boundary, so the only way any of them can regress is
    * silently - hence both halves of the flag for each.
    */
+  it("keeps a pending draft's route when no readable row can back the layout yet", () => {
+    const snapshot = { ...emptySnapshot(), pendingLandingDraftId: "moved" };
+    expect(hydrateDesktopTabs(snapshot, true, "/bot?view=messages").route).toBe(
+      "/draft/moved",
+    );
+  });
+
   describe("Home selection across the desktop snapshot", () => {
     it("restores a Home-selected snapshot with the null selection, both tabs, and the /home route", () => {
       useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
