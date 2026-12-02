@@ -29,6 +29,7 @@ import type { OpenFrameBearerSource } from "../../../../shared/auth/bearer-sourc
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type { HostTokenTable } from "@traycer-clients/shared/auth/host-token-store";
 import type { HostPidMetadata } from "../pid-metadata";
+import type { HostTransportEndpoint } from "../../../../shared/host-transport/ws-rpc-client";
 import { config } from "../../config";
 
 // Pins `provisionInstalledHostCredential`'s own orchestration: the
@@ -47,15 +48,18 @@ import { config } from "../../config";
 // promise's own resolution catches a regression that closes under the
 // write.
 
+type HostCredentialMintCallback = (
+  request: HostCredentialMintRequest,
+) => Promise<HostCredentialMintOutcome>;
+
 interface CapturedStreamClientOptions {
   readonly onClientClosed: (message: string) => void;
   readonly onHostCredentialState: (
     hostId: string,
     state: HostCredentialState,
   ) => void;
-  readonly hostCredentialMint: (
-    request: HostCredentialMintRequest,
-  ) => Promise<HostCredentialMintOutcome>;
+  readonly hostCredentialMint: HostCredentialMintCallback | null;
+  readonly endpoint: () => HostTransportEndpoint | null;
   // What the stream presents for the host a socket was selected for.
   readonly bearer: (hostId: string) => OpenFrameBearerSource | null;
   // The probe wires this so an expired access token can be refreshed instead
@@ -416,12 +420,25 @@ function createDeferred<T>(): {
   };
 }
 
-function capturedClientOptions(): CapturedStreamClientOptions {
+function capturedProbeOptions(): CapturedStreamClientOptions {
   const options = mocks.capturedOptions;
   if (options === null) {
     throw new Error("WsStreamClient was never constructed");
   }
   return options;
+}
+
+function capturedClientOptions(): CapturedStreamClientOptions & {
+  readonly hostCredentialMint: NonNullable<
+    CapturedStreamClientOptions["hostCredentialMint"]
+  >;
+} {
+  const options = capturedProbeOptions();
+  const mint = options.hostCredentialMint;
+  if (mint === null) {
+    throw new Error("the probe installed no delegated credential mint");
+  }
+  return { ...options, hostCredentialMint: mint };
 }
 
 // The onUnauthorized hook the probe wires into
@@ -1346,6 +1363,121 @@ describe("provisionInstalledHostCredential", () => {
     expectCleanTeardown();
   });
 
+  it("confirms the replacement process after a claim without installing a delegated mint", async () => {
+    const hostId = "host-1";
+    const releasedTeamProcess: HostPidMetadata = {
+      ...localHostMetadata(),
+      hostId,
+      websocketUrl: "ws://127.0.0.1:9/reused/rpc",
+      startedAt: "2026-11-15T00:00:00.000Z",
+    };
+    const differentHostProcess: HostPidMetadata = {
+      ...releasedTeamProcess,
+      hostId: "other-host",
+      pid: releasedTeamProcess.pid + 1,
+    };
+    const replacementProcess: HostPidMetadata = {
+      ...releasedTeamProcess,
+      pid: releasedTeamProcess.pid + 2,
+      startedAt: "2026-11-15T00:00:01.000Z",
+    };
+    const releasedEndpoint: HostTransportEndpoint = {
+      hostId,
+      websocketUrl: releasedTeamProcess.websocketUrl,
+    };
+    const differentHostRead = createDeferred<void>();
+    const releaseDifferentHostRead = createDeferred<HostPidMetadata | null>();
+    const replacementRead = createDeferred<void>();
+    const releaseReplacementRead = createDeferred<HostPidMetadata | null>();
+    const endpointChecksDone = createDeferred<void>();
+    const scriptFailure: { current: unknown | null } = { current: null };
+    let metadataRead = 0;
+    mocks.readHostPidMetadataMock.mockImplementation(() => {
+      metadataRead += 1;
+      if (metadataRead === 1) return Promise.resolve(releasedTeamProcess);
+      if (metadataRead === 2) {
+        differentHostRead.resolve();
+        return releaseDifferentHostRead.promise;
+      }
+      if (metadataRead === 3) {
+        replacementRead.resolve();
+        return releaseReplacementRead.promise;
+      }
+      return Promise.resolve(replacementProcess);
+    });
+
+    const deliveredStates: HostCredentialState[] = [];
+    const mintHooks: Array<HostCredentialMintCallback | null> = [];
+    const endpointsAfterRejectedRows: Array<HostTransportEndpoint | null> = [];
+    const endpointOnReplacementLap: Array<HostTransportEndpoint | null> = [];
+    const deliverState = (
+      options: CapturedStreamClientOptions,
+      state: HostCredentialState,
+    ): void => {
+      deliveredStates.push(state);
+      options.onHostCredentialState(hostId, state);
+    };
+    mocks.onSessionCreated = (_session, lapIndex): void => {
+      setTimeout(() => {
+        const options = capturedProbeOptions();
+        mintHooks.push(options.hostCredentialMint);
+        if (lapIndex === 1) {
+          endpointsAfterRejectedRows.push(options.endpoint());
+          void (async (): Promise<void> => {
+            await differentHostRead.promise;
+            releaseDifferentHostRead.resolve(differentHostProcess);
+            await replacementRead.promise;
+            endpointsAfterRejectedRows.push(options.endpoint());
+            releaseReplacementRead.resolve(replacementProcess);
+            await vi.waitFor(() =>
+              expect(options.endpoint()).toEqual(releasedEndpoint),
+            );
+            deliverState(options, "missing");
+          })().then(
+            () => endpointChecksDone.resolve(),
+            (error: unknown) => {
+              scriptFailure.current = error;
+              deliverState(options, "active");
+              endpointChecksDone.resolve();
+            },
+          );
+          return;
+        }
+        endpointOnReplacementLap.push(options.endpoint());
+        deliverState(options, "active");
+      }, 0);
+    };
+
+    const result = provisionInstalledHostCredential(
+      makeOptions({
+        deadlineMs: 5_000,
+        progress: vi.fn(),
+        afterClaim: {
+          endpoint: releasedEndpoint,
+          beforeRelease: releasedTeamProcess,
+          claimantUserId: caseUserId,
+        },
+      }),
+    );
+    await endpointChecksDone.promise;
+    const outcome = await result;
+
+    expect(scriptFailure.current).toBeNull();
+    expect(endpointsAfterRejectedRows).toEqual([null, null]);
+    expect(replacementProcess.websocketUrl).toBe(
+      releasedTeamProcess.websocketUrl,
+    );
+    expect(endpointOnReplacementLap).toEqual([releasedEndpoint]);
+    expect(deliveredStates).toEqual(["missing", "active"]);
+    expect(mintHooks).toEqual([null, null]);
+    expect(mocks.mintFlowMock).not.toHaveBeenCalled();
+    expect(outcome).toEqual<HostCredentialProvisionOutcome>({
+      kind: "active",
+      minted: false,
+    });
+    expectCleanTeardown();
+  });
+
   it("reports team-unavailable without invoking a personal credential mint", async () => {
     const hostId = "host-1";
     mocks.onSessionCreated = (): void => {
@@ -1436,10 +1568,15 @@ describe("provisionInstalledHostCredential", () => {
       setTimeout(() => {
         const options = capturedClientOptions();
         if (lapIndex === 1) {
-          void options.hostCredentialMint({ hostId, reason: "missing" }).then(
-            () => undefined,
-            () => undefined,
-          );
+          void options
+            .hostCredentialMint({
+              hostId,
+              reason: "missing",
+            })
+            .then(
+              () => undefined,
+              () => undefined,
+            );
           options.onHostCredentialState(hostId, "missing");
           return;
         }
@@ -1500,10 +1637,15 @@ describe("provisionInstalledHostCredential", () => {
       setTimeout(() => {
         const options = capturedClientOptions();
         if (lapIndex === 1) {
-          void options.hostCredentialMint({ hostId, reason: "missing" }).then(
-            () => undefined,
-            () => undefined,
-          );
+          void options
+            .hostCredentialMint({
+              hostId,
+              reason: "missing",
+            })
+            .then(
+              () => undefined,
+              () => undefined,
+            );
           options.onHostCredentialState(hostId, "missing");
           return;
         }
@@ -1541,10 +1683,15 @@ describe("provisionInstalledHostCredential", () => {
     mocks.onSessionCreated = (): void => {
       setTimeout(() => {
         const options = capturedClientOptions();
-        void options.hostCredentialMint({ hostId, reason: "missing" }).then(
-          () => undefined,
-          () => undefined,
-        );
+        void options
+          .hostCredentialMint({
+            hostId,
+            reason: "missing",
+          })
+          .then(
+            () => undefined,
+            () => undefined,
+          );
         options.onHostCredentialState(hostId, "missing");
       }, 0);
     };
@@ -1577,10 +1724,15 @@ describe("provisionInstalledHostCredential", () => {
       setTimeout(() => {
         const options = capturedClientOptions();
         if (lapIndex === 1) {
-          void options.hostCredentialMint({ hostId, reason: "missing" }).then(
-            () => undefined,
-            () => undefined,
-          );
+          void options
+            .hostCredentialMint({
+              hostId,
+              reason: "missing",
+            })
+            .then(
+              () => undefined,
+              () => undefined,
+            );
           options.onHostCredentialState(hostId, "missing");
           return;
         }
@@ -1622,10 +1774,15 @@ describe("provisionInstalledHostCredential", () => {
     mocks.onSessionCreated = (): void => {
       setTimeout(() => {
         const options = capturedClientOptions();
-        void options.hostCredentialMint({ hostId, reason: "missing" }).then(
-          () => undefined,
-          () => undefined,
-        );
+        void options
+          .hostCredentialMint({
+            hostId,
+            reason: "missing",
+          })
+          .then(
+            () => undefined,
+            () => undefined,
+          );
         options.onHostCredentialState(hostId, "missing");
       }, 0);
     };
@@ -1662,10 +1819,15 @@ describe("provisionInstalledHostCredential", () => {
       setTimeout(() => {
         const options = capturedClientOptions();
         if (lapIndex === 1) {
-          void options.hostCredentialMint({ hostId, reason: "missing" }).then(
-            () => undefined,
-            () => undefined,
-          );
+          void options
+            .hostCredentialMint({
+              hostId,
+              reason: "missing",
+            })
+            .then(
+              () => undefined,
+              () => undefined,
+            );
           options.onHostCredentialState(hostId, "missing");
           return;
         }
@@ -1702,10 +1864,15 @@ describe("provisionInstalledHostCredential", () => {
       setTimeout(() => {
         const options = capturedClientOptions();
         if (lapIndex === 1) {
-          void options.hostCredentialMint({ hostId, reason: "missing" }).then(
-            () => undefined,
-            () => undefined,
-          );
+          void options
+            .hostCredentialMint({
+              hostId,
+              reason: "missing",
+            })
+            .then(
+              () => undefined,
+              () => undefined,
+            );
           options.onHostCredentialState(hostId, "missing");
         }
         // Every later lap keeps acking "missing" too - adoption never
@@ -1739,10 +1906,15 @@ describe("provisionInstalledHostCredential", () => {
     mocks.onSessionCreated = (): void => {
       setTimeout(() => {
         const options = capturedClientOptions();
-        void options.hostCredentialMint({ hostId, reason: "missing" }).then(
-          () => undefined,
-          () => undefined,
-        );
+        void options
+          .hostCredentialMint({
+            hostId,
+            reason: "missing",
+          })
+          .then(
+            () => undefined,
+            () => undefined,
+          );
         options.onHostCredentialState(hostId, "missing");
       }, 0);
     };
@@ -1960,10 +2132,15 @@ describe("provisionInstalledHostCredential", () => {
       setTimeout(() => {
         const options = capturedClientOptions();
         if (lapIndex === 1) {
-          void options.hostCredentialMint({ hostId, reason: "missing" }).then(
-            () => undefined,
-            () => undefined,
-          );
+          void options
+            .hostCredentialMint({
+              hostId,
+              reason: "missing",
+            })
+            .then(
+              () => undefined,
+              () => undefined,
+            );
         }
         // Every lap keeps acking "missing" - adoption never verifies.
         options.onHostCredentialState(hostId, "missing");
@@ -2003,10 +2180,15 @@ describe("provisionInstalledHostCredential", () => {
       setTimeout(() => {
         const options = capturedClientOptions();
         if (lapIndex === 1) {
-          void options.hostCredentialMint({ hostId, reason: "missing" }).then(
-            () => undefined,
-            () => undefined,
-          );
+          void options
+            .hostCredentialMint({
+              hostId,
+              reason: "missing",
+            })
+            .then(
+              () => undefined,
+              () => undefined,
+            );
         }
         options.onHostCredentialState(
           hostId,
@@ -2100,10 +2282,15 @@ describe("provisionInstalledHostCredential", () => {
       setTimeout(() => {
         const options = capturedClientOptions();
         if (lapIndex === 1) {
-          void options.hostCredentialMint({ hostId, reason: "missing" }).then(
-            () => undefined,
-            () => undefined,
-          );
+          void options
+            .hostCredentialMint({
+              hostId,
+              reason: "missing",
+            })
+            .then(
+              () => undefined,
+              () => undefined,
+            );
         }
         options.onHostCredentialState(hostId, "missing");
       }, 0);
@@ -2143,7 +2330,10 @@ describe("provisionInstalledHostCredential", () => {
         void (async (): Promise<void> => {
           const options = capturedClientOptions();
           const minting = options
-            .hostCredentialMint({ hostId, reason: "missing" })
+            .hostCredentialMint({
+              hostId,
+              reason: "missing",
+            })
             .then(
               () => undefined,
               () => undefined,
@@ -2461,10 +2651,15 @@ describe("provisionInstalledHostCredential", () => {
     mocks.onSessionCreated = (): void => {
       setTimeout(() => {
         const options = capturedClientOptions();
-        void options.hostCredentialMint({ hostId, reason: "missing" }).then(
-          () => undefined,
-          () => undefined,
-        );
+        void options
+          .hostCredentialMint({
+            hostId,
+            reason: "missing",
+          })
+          .then(
+            () => undefined,
+            () => undefined,
+          );
         options.onHostCredentialState(hostId, "missing");
       }, 0);
     };
@@ -2829,10 +3024,15 @@ describe("provisionInstalledHostCredential", () => {
       setTimeout(() => {
         const options = capturedClientOptions();
         if (lapIndex === 1) {
-          void options.hostCredentialMint({ hostId, reason: "missing" }).then(
-            () => undefined,
-            () => undefined,
-          );
+          void options
+            .hostCredentialMint({
+              hostId,
+              reason: "missing",
+            })
+            .then(
+              () => undefined,
+              () => undefined,
+            );
           options.onHostCredentialState(hostId, "missing");
           return;
         }
@@ -2941,10 +3141,15 @@ describe("provisionInstalledHostCredential", () => {
     mocks.onSessionCreated = (): void => {
       setTimeout(() => {
         const options = capturedClientOptions();
-        void options.hostCredentialMint({ hostId, reason: "missing" }).then(
-          () => undefined,
-          () => undefined,
-        );
+        void options
+          .hostCredentialMint({
+            hostId,
+            reason: "missing",
+          })
+          .then(
+            () => undefined,
+            () => undefined,
+          );
         options.onHostCredentialState(hostId, "missing");
       }, 0);
     };
@@ -2981,10 +3186,15 @@ describe("provisionInstalledHostCredential", () => {
     mocks.onSessionCreated = (): void => {
       setTimeout(() => {
         const options = capturedClientOptions();
-        void options.hostCredentialMint({ hostId, reason: "missing" }).then(
-          () => undefined,
-          () => undefined,
-        );
+        void options
+          .hostCredentialMint({
+            hostId,
+            reason: "missing",
+          })
+          .then(
+            () => undefined,
+            () => undefined,
+          );
         options.onHostCredentialState(hostId, "missing");
       }, 0);
     };

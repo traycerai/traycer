@@ -46,6 +46,7 @@ import { runWithCliStore, withCommitRetry } from "../store/credentials-store";
 import { runDeviceAuthFlow } from "../auth/login-flow";
 import {
   provisionInstalledHostCredential,
+  type ClaimedHostHandoff,
   type HostCredentialProvisionOutcome,
 } from "./credential-provisioning";
 import {
@@ -311,6 +312,7 @@ export async function maybeProvisionCredential(
   const outcome = await provisionWithStoredAuth(
     ctx,
     "authorizing the installed host (waiting for it to come up)...",
+    undefined,
   );
   if (outcome === "signed-out") {
     // Still nothing to mint with. What that MEANS depends on what the
@@ -356,6 +358,7 @@ export async function provisionRunningHostCredential(
   const outcome = await provisionWithStoredAuth(
     ctx,
     "authorizing the running host...",
+    undefined,
   );
   // The login that just returned stored this sign-in, so losing it here is a
   // concurrent sign-out or an unreadable file - either way the host was not
@@ -363,12 +366,28 @@ export async function provisionRunningHostCredential(
   return outcome === "signed-out" ? { kind: "unauthorized" } : outcome;
 }
 
+export async function confirmClaimedHostCredential(
+  ctx: CommandContext,
+  handoff: ClaimedHostHandoff,
+): Promise<HostCredentialProvisionOutcome> {
+  const outcome = await provisionWithStoredAuth(
+    ctx,
+    "authorizing the running host...",
+    handoff,
+  );
+  return outcome === "signed-out" ? { kind: "unauthorized" } : outcome;
+}
+
 async function provisionWithStoredAuth(
   ctx: CommandContext,
   progressMessage: string,
+  afterClaim: ClaimedHostHandoff | undefined,
 ): Promise<HostCredentialProvisionOutcome | "signed-out"> {
   const auth = await resolveHostAuthOrNull(ctx, "provision");
-  if (auth === null) {
+  if (
+    auth === null ||
+    (afterClaim !== undefined && auth.userId !== afterClaim.claimantUserId)
+  ) {
     return "signed-out";
   }
   const progress = (message: string): void => {
@@ -395,6 +414,7 @@ async function provisionWithStoredAuth(
       deadlineMs: CREDENTIAL_PROVISION_DEADLINE_MS,
       progress,
       logger: ctx.runtime.logger,
+      ...(afterClaim === undefined ? {} : { afterClaim }),
     });
   } catch (err) {
     const error = errorFromUnknown(err);

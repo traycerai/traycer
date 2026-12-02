@@ -15,7 +15,8 @@ const mocks = vi.hoisted(() => ({
   resolveHostAuthMock: vi.fn(),
   resolveEndpointMock: vi.fn(),
   callHostRpcAtResolvedEndpointMock: vi.fn(),
-  provisionRunningHostCredentialMock: vi.fn(),
+  confirmClaimedHostCredentialMock: vi.fn(),
+  readHostPidMetadataMock: vi.fn(),
   questionMock: vi.fn(),
   closePromptMock: vi.fn(),
 }));
@@ -42,9 +43,15 @@ vi.mock("../../host/install-auth", async (importOriginal) => {
     await importOriginal<typeof import("../../host/install-auth")>();
   return {
     ...actual,
-    provisionRunningHostCredential: (...callArgs: unknown[]) =>
-      mocks.provisionRunningHostCredentialMock(...callArgs),
+    confirmClaimedHostCredential: (...callArgs: unknown[]) =>
+      mocks.confirmClaimedHostCredentialMock(...callArgs),
   };
+});
+
+vi.mock("../../host/pid-metadata", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../host/pid-metadata")>();
+  return { ...actual, readHostPidMetadata: mocks.readHostPidMetadataMock };
 });
 
 vi.mock("@sentry/node", () => ({
@@ -87,6 +94,13 @@ import { AUTH_FETCH_MAX_ATTEMPTS } from "../../../../shared/auth/auth-validation
 import { nextCasePerson } from "../../internal/__tests__/case-person-test-support";
 
 const HOST_ID = "host-local";
+const HOST_URL = "ws://127.0.0.1:1/rpc";
+const TEAM_PROCESS = {
+  hostId: HOST_ID,
+  websocketUrl: HOST_URL,
+  pid: 321,
+  startedAt: "2026-11-15T00:00:00.000Z",
+};
 const TEAM_ID = "team-acme";
 const ENVIRONMENT_ID = "environment-acme";
 const AUTHN = "https://authn.example.test";
@@ -361,8 +375,9 @@ beforeEach(() => {
   });
   mocks.resolveEndpointMock.mockResolvedValue({
     hostId: HOST_ID,
-    websocketUrl: "ws://127.0.0.1:1/rpc",
+    websocketUrl: HOST_URL,
   });
+  mocks.readHostPidMetadataMock.mockResolvedValue(TEAM_PROCESS);
   mocks.callHostRpcAtResolvedEndpointMock.mockImplementation(
     async (method: string) =>
       method === "environment.previewLocalFacts"
@@ -375,7 +390,7 @@ beforeEach(() => {
             canUnbind: true,
           },
   );
-  mocks.provisionRunningHostCredentialMock.mockImplementation(async () => {
+  mocks.confirmClaimedHostCredentialMock.mockImplementation(async () => {
     events.push("provision");
     return { kind: "active", minted: false };
   });
@@ -469,7 +484,11 @@ describe("buildHostClaimCommand", () => {
         new URL(url).pathname.includes("remote-access"),
       ),
     ).toBe(false);
-    expect(mocks.provisionRunningHostCredentialMock).toHaveBeenCalledWith(ctx);
+    expect(mocks.confirmClaimedHostCredentialMock).toHaveBeenCalledWith(ctx, {
+      endpoint: { hostId: HOST_ID, websocketUrl: HOST_URL },
+      beforeRelease: TEAM_PROCESS,
+      claimantUserId: "member-1",
+    });
     expect(events).toEqual(["ownership", "release", "provision"]);
   });
 
@@ -564,7 +583,7 @@ describe("buildHostClaimCommand", () => {
     expect(requests.map(({ url }) => new URL(url).pathname)).toEqual([
       "/api/v3/hosts",
     ]);
-    expect(mocks.provisionRunningHostCredentialMock).not.toHaveBeenCalled();
+    expect(mocks.confirmClaimedHostCredentialMock).not.toHaveBeenCalled();
   });
 
   it("requires --yes when the question cannot be shown", async () => {
@@ -627,7 +646,7 @@ describe("buildHostClaimCommand", () => {
         message: scenario.message,
       });
       expect(mocks.callHostRpcAtResolvedEndpointMock).not.toHaveBeenCalled();
-      expect(mocks.provisionRunningHostCredentialMock).not.toHaveBeenCalled();
+      expect(mocks.confirmClaimedHostCredentialMock).not.toHaveBeenCalled();
     },
   );
 
@@ -670,7 +689,7 @@ describe("buildHostClaimCommand", () => {
       ).rejects.toMatchObject({
         message,
       });
-      expect(mocks.provisionRunningHostCredentialMock).not.toHaveBeenCalled();
+      expect(mocks.confirmClaimedHostCredentialMock).not.toHaveBeenCalled();
     },
   );
 });
@@ -1056,7 +1075,7 @@ describe("buildHostClaimCommand with a stored sign-in authn refuses", () => {
         expect.objectContaining({ token: storedToken }),
         expect.anything(),
       );
-      expect(mocks.provisionRunningHostCredentialMock).toHaveBeenCalledTimes(1);
+      expect(mocks.confirmClaimedHostCredentialMock).toHaveBeenCalledTimes(1);
     });
 
     it("prints the login line and leaves the stored sign-in as it was when the release's refresh is refused", async () => {
@@ -1260,7 +1279,7 @@ describe("buildHostClaimCommand with a stored sign-in authn refuses", () => {
       });
       expect(mocks.questionMock).toHaveBeenCalledTimes(1);
       expect(requestedPaths()).toEqual([OWNERSHIP_PATH]);
-      expect(mocks.provisionRunningHostCredentialMock).not.toHaveBeenCalled();
+      expect(mocks.confirmClaimedHostCredentialMock).not.toHaveBeenCalled();
     });
   });
 });

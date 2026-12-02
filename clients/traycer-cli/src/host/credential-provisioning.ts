@@ -45,6 +45,8 @@ import type { Environment } from "../runner/environment";
 import {
   isValidLocalHostWebsocketUrl,
   readHostPidMetadata,
+  samePublishedHostProcess,
+  type HostPidMetadata,
 } from "./pid-metadata";
 import { CLI_CLIENT_IDENTITY } from "../cli-version";
 
@@ -124,6 +126,12 @@ export type HostCredentialProvisionOutcome =
   // Unexpected throw; the message is diagnostic only.
   | { readonly kind: "error"; readonly message: string };
 
+export interface ClaimedHostHandoff {
+  readonly endpoint: HostTransportEndpoint;
+  readonly beforeRelease: HostPidMetadata | null;
+  readonly claimantUserId: string;
+}
+
 export interface ProvisionHostCredentialOptions {
   readonly environment: Environment;
   readonly auth: HostAuth;
@@ -132,6 +140,8 @@ export interface ProvisionHostCredentialOptions {
   // Human-facing phase lines; the caller routes them to its progress channel.
   readonly progress: (message: string) => void;
   readonly logger: ILogger;
+  /** Verify the claimant's next process. Enrollment belongs to the host. */
+  readonly afterClaim?: ClaimedHostHandoff;
 }
 
 const ENDPOINT_POLL_MS = 300;
@@ -225,6 +235,7 @@ export async function provisionInstalledHostCredential(
   // `null` until it appears. A good endpoint is never overwritten with null -
   // a momentarily-absent pid file keeps the last-known URL.
   let endpoint: HostTransportEndpoint | null = null;
+  const afterClaim = options.afterClaim;
   let pollInFlight = false;
   const refreshEndpoint = async (): Promise<void> => {
     if (pollInFlight) return;
@@ -235,15 +246,25 @@ export async function provisionInstalledHostCredential(
       // neither observed nor accepted, so the endpoint and the observed
       // process always come from one validated row.
       if (
-        metadata !== null &&
-        isValidLocalHostWebsocketUrl(metadata.websocketUrl)
-      ) {
-        observeHostInstance(metadata);
-        endpoint = {
-          hostId: metadata.hostId,
-          websocketUrl: metadata.websocketUrl,
-        };
+        metadata === null ||
+        !isValidLocalHostWebsocketUrl(metadata.websocketUrl)
+      )
+        return;
+      if (afterClaim !== undefined) {
+        if (metadata.hostId !== afterClaim.endpoint.hostId) return;
+        const previous = afterClaim.beforeRelease;
+        if (
+          previous === null
+            ? metadata.websocketUrl === afterClaim.endpoint.websocketUrl
+            : samePublishedHostProcess(previous, metadata)
+        )
+          return;
       }
+      observeHostInstance(metadata);
+      endpoint = {
+        hostId: metadata.hostId,
+        websocketUrl: metadata.websocketUrl,
+      };
     } catch (err) {
       options.logger.warn("Host credential provisioning endpoint poll failed", {
         kind: "error",
@@ -485,12 +506,15 @@ export async function provisionInstalledHostCredential(
       // fixing their clock mid-run, and nothing here yet feeds server-time
       // samples. `null` keeps the pre-existing behaviour exactly.
       clock: null,
-      hostCredentialMint: (request) => {
-        mintInvoked = true;
-        const settled = innerMint(request);
-        mintSettled = settled;
-        return settled;
-      },
+      hostCredentialMint:
+        afterClaim === undefined
+          ? (request) => {
+              mintInvoked = true;
+              const settled = innerMint(request);
+              mintSettled = settled;
+              return settled;
+            }
+          : null,
       onHostCredentialState: (hostId, state) => {
         options.logger.debug(
           "Host credential provisioning observed ack state",
@@ -673,10 +697,6 @@ export async function provisionInstalledHostCredential(
           // This ack carried a state, so any silent-open streak was a race
           // with the grace timer, not a capability gap - start it over.
           consecutiveSilentOpens = 0;
-          if (observation.state === "team-unavailable") {
-            session.close();
-            return { kind: "team-unavailable" };
-          }
           if (observation.state === "active") {
             session.close();
             // `minted` claims THIS run provisioned it, so only a mint that
@@ -690,6 +710,17 @@ export async function provisionInstalledHostCredential(
               kind: "active",
               minted: mintProvisioned,
             };
+          }
+          if (afterClaim !== undefined) {
+            // The restarted computer can open before its enrollment lands.
+            // Only its own active credential completes the confirmation.
+            hostAnswered = true;
+            session.close();
+            break;
+          }
+          if (observation.state === "team-unavailable") {
+            session.close();
+            return { kind: "team-unavailable" };
           }
           // Non-active with the mint hook never invoked: the client decided
           // it cannot deliver - the ack failed this method's version check
