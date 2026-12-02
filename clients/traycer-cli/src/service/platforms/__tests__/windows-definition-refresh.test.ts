@@ -422,64 +422,76 @@ function execTaskXmlWithSettings(
 }
 
 describe("refresh's /Create XML carries over the queried task's Settings, replacing only <Exec>", () => {
-  it("W1 direct-action, task disabled + battery-customised: the written XML === the queried XML with only its <Exec> body replaced", async () => {
-    const label = labelFor("f17-preserve-settings");
-    const resolvedCli: CliInvocation = {
-      command: DIRECT_CLI_COMMAND,
-      args: [],
-    };
-    const queriedXml = execTaskXmlWithSettings(
-      DIRECT_CLI_COMMAND,
-      DIRECT_ARGUMENTS_LINE,
-    );
-    setWindowsDefinitionDepsForTests({
-      queryTaskXml: async () => ({ kind: "xml", xml: queriedXml }),
-      predictCli: async () => resolvedCli,
-      resolveCli: async () => resolvedCli,
-    });
+  it.each([
+    ["ordinary XML", ""],
+    [
+      "a commented Exec before the registered action",
+      "<!-- <Exec><Command>decoy.exe</Command></Exec> -->",
+    ],
+  ] as const)(
+    "preserves disabled and battery settings when refreshing %s",
+    async (_case, comment) => {
+      const label = labelFor(
+        comment === "" ? "f17-preserve-settings" : "f17-commented-exec",
+      );
+      const resolvedCli: CliInvocation = {
+        command: DIRECT_CLI_COMMAND,
+        args: [],
+      };
+      const originalXml = execTaskXmlWithSettings(
+        DIRECT_CLI_COMMAND,
+        DIRECT_ARGUMENTS_LINE,
+      );
+      const queriedXml = originalXml.replace("<Exec>", `${comment}<Exec>`);
+      setWindowsDefinitionDepsForTests({
+        queryTaskXml: async () => ({ kind: "xml", xml: queriedXml }),
+        predictCli: async () => resolvedCli,
+        resolveCli: async () => resolvedCli,
+      });
 
-    const state = await inspectWindowsServiceDefinition(label);
-    expect(state).toEqual({
-      kind: "stale",
-      form: "direct-action",
-      appliesAt: "next-start",
-    });
+      const state = await inspectWindowsServiceDefinition(label);
+      expect(state).toEqual({
+        kind: "stale",
+        form: "direct-action",
+        appliesAt: "next-start",
+      });
 
-    const calls: RecordedCall[] = [];
-    const xmlCapture = { text: null as string | null };
-    const result = await refreshWindowsServiceDefinition(
-      label,
-      recordingRunner(calls, xmlCapture),
-    );
-    expect(result).toEqual({
-      kind: "refreshed",
-      form: "direct-action",
-      appliesAt: "next-start",
-    });
+      const calls: RecordedCall[] = [];
+      const xmlCapture = { text: null as string | null };
+      const result = await refreshWindowsServiceDefinition(
+        label,
+        recordingRunner(calls, xmlCapture),
+      );
+      expect(result).toEqual({
+        kind: "refreshed",
+        form: "direct-action",
+        appliesAt: "next-start",
+      });
 
-    // The new `<Exec>` block, exactly as production's own emitter produces
-    // it - not a re-implementation of its shape or quoting.
-    const freshXml = buildScheduledTaskXml(
-      { windowsBootRunLevel: null, label, cli: resolvedCli },
-      TEST_TASK_USER_ID,
-      true,
-    );
-    const newExecBlock = freshXml.match(/<Exec>[\s\S]*?<\/Exec>/)?.[0];
-    if (newExecBlock === undefined) throw new Error("unreachable");
-    const expectedXml = queriedXml.replace(
-      /<Exec>[\s\S]*?<\/Exec>/,
-      newExecBlock,
-    );
+      // The new `<Exec>` block, exactly as production's own emitter produces
+      // it - not a re-implementation of its shape or quoting.
+      const freshXml = buildScheduledTaskXml(
+        { windowsBootRunLevel: null, label, cli: resolvedCli },
+        TEST_TASK_USER_ID,
+        true,
+      );
+      const newExecBlock = freshXml.match(/<Exec>[\s\S]*?<\/Exec>/)?.[0];
+      if (newExecBlock === undefined) throw new Error("unreachable");
+      const expectedXml = originalXml.replace(
+        /<Exec>[\s\S]*?<\/Exec>/,
+        newExecBlock,
+      );
 
-    expect(xmlCapture.text).toBe(expectedXml);
-    expect(xmlCapture.text).toContain("<Enabled>false</Enabled>");
-    expect(xmlCapture.text).toContain(
-      "<DisallowStartIfOnBatteries>true</DisallowStartIfOnBatteries>",
-    );
-    expect(xmlCapture.text).toContain(
-      "<StopIfGoingOnBatteries>true</StopIfGoingOnBatteries>",
-    );
-  });
+      expect(xmlCapture.text).toBe(expectedXml);
+      expect(xmlCapture.text).toContain("<Enabled>false</Enabled>");
+      expect(xmlCapture.text).toContain(
+        "<DisallowStartIfOnBatteries>true</DisallowStartIfOnBatteries>",
+      );
+      expect(xmlCapture.text).toContain(
+        "<StopIfGoingOnBatteries>true</StopIfGoingOnBatteries>",
+      );
+    },
+  );
 });
 
 describe("W2: the task action already runs the wscript launcher, but the launcher FILE is an old 'run-only' generation", () => {

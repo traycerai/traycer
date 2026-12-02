@@ -512,6 +512,20 @@ describe("canonicalTaskXml", () => {
 });
 
 describe("withTaskSettingsEnabled", () => {
+  it("changes the real Enabled element when comment text precedes it", () => {
+    const xml =
+      "<Task><Settings><!-- <Enabled>false</Enabled> --><Enabled>true</Enabled></Settings></Task>";
+    expect(withTaskSettingsEnabled(xml, false)).toBe(
+      "<Task><Settings><Enabled>false</Enabled></Settings></Task>",
+    );
+  });
+
+  it("cannot rewrite settings when a comment is unterminated", () => {
+    const xml =
+      "<Task><Settings><Enabled>true</Enabled><!-- comment</Settings></Task>";
+    expect(withTaskSettingsEnabled(xml, false)).toBeNull();
+  });
+
   it("replaces an existing task-level Enabled", () => {
     const xml = taskXml({ enabled: true });
     const disabled = withTaskSettingsEnabled(xml, false);

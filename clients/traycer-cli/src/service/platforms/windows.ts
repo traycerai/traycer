@@ -128,6 +128,7 @@ import {
   type WindowsTaskOwnershipDeps,
   type WindowsTaskVerbGate,
 } from "./windows-task-gate";
+import { taskDefinitionWithoutComments } from "./windows-task-definition";
 import { WINDOWS_RESTORE_UNCONFIRMED } from "../windows-task-restoration";
 import {
   replaceDefinitionFile,
@@ -2370,7 +2371,8 @@ function requireWindowsStartOnlyPolicy(
 }
 
 function windowsTaskIgnoresNew(definition: string): boolean {
-  const xml = definition.replace(/<!--[\s\S]*?-->/g, "");
+  const xml = taskDefinitionWithoutComments(definition);
+  if (xml === null) return false;
   const settings = xml.match(/<Settings>([\s\S]*?)<\/Settings>/)?.[1];
   return /<MultipleInstancesPolicy>\s*IgnoreNew\s*<\/MultipleInstancesPolicy>/.test(
     settings ?? "",
@@ -4876,7 +4878,14 @@ export async function readWindowsTaskEnabledState(
  * holds the XML from the ownership gate's read (an install carrying the
  * setting over), so the two questions are answered from one definition read.
  */
-function taskXmlEnabledState(xml: string): WindowsTaskEnabledState {
+function taskXmlEnabledState(definition: string): WindowsTaskEnabledState {
+  const xml = taskDefinitionWithoutComments(definition);
+  if (xml === null) {
+    return {
+      kind: "unknown",
+      reason: "the task has an unterminated XML comment",
+    };
+  }
   const settings = xml.match(/<Settings>([\s\S]*?)<\/Settings>/)?.[1];
   if (settings === undefined) {
     return { kind: "unknown", reason: "the task has no Settings element" };
@@ -4895,7 +4904,9 @@ function taskXmlEnabledState(xml: string): WindowsTaskEnabledState {
 }
 
 /** The task's single `<Exec>` action, or `null` for any other shape. */
-function parseTaskExecAction(xml: string): TaskExecAction | null {
+function parseTaskExecAction(definition: string): TaskExecAction | null {
+  const xml = taskDefinitionWithoutComments(definition);
+  if (xml === null) return null;
   const actions = /<Actions\b[^>]*>([\s\S]*?)<\/Actions>/u.exec(xml)?.[1];
   const body = /^\s*<Exec>([\s\S]*?)<\/Exec>\s*$/u.exec(actions ?? "")?.[1];
   if (
@@ -4909,7 +4920,11 @@ function parseTaskExecAction(xml: string): TaskExecAction | null {
 
 // The released refresh path looked for a single Exec anywhere in the
 // Scheduler's XML after the SID gate had attributed the task.
-function parseReleasedTaskExecAction(xml: string): TaskExecAction | null {
+function parseReleasedTaskExecAction(
+  definition: string,
+): TaskExecAction | null {
+  const xml = taskDefinitionWithoutComments(definition);
+  if (xml === null) return null;
   const execs = [...xml.matchAll(/<Exec>([\s\S]*?)<\/Exec>/gu)];
   const body = execs[0]?.[1];
   return execs.length === 1 && body !== undefined
@@ -5050,7 +5065,7 @@ type WindowsRegisteredDefinition =
   | { readonly kind: "unrecognized"; readonly reason: string }
   | {
       readonly kind: "registered";
-      /** The task's own XML, as Task Scheduler returned it. */
+      /** The task's XML with comments removed for action replacement. */
       readonly xml: string;
       readonly action: TaskExecAction;
       /** The action is exactly today's launcher action. */
@@ -5070,10 +5085,14 @@ async function readWindowsDefinition(
   if (query.kind === "failed") {
     return { kind: "unrecognized", reason: query.reason };
   }
-  const recognized = taskUsesInteractiveLogon(query.xml)
-    ? recognizeLogonRefreshAction(label, query.xml)
-    : await recognizeWindowsTaskAction(label, query.xml);
-  if (recognized === null) {
+  const xml = taskDefinitionWithoutComments(query.xml);
+  const recognized =
+    xml === null
+      ? null
+      : taskUsesInteractiveLogon(xml)
+        ? recognizeLogonRefreshAction(label, xml)
+        : await recognizeWindowsTaskAction(label, xml);
+  if (xml === null || recognized === null) {
     return {
       kind: "unrecognized",
       reason: "its action is not a Traycer host start",
@@ -5094,7 +5113,7 @@ async function readWindowsDefinition(
   }
   return {
     kind: "registered",
-    xml: query.xml,
+    xml,
     action: recognized.action,
     actionCurrent: recognized.kind === "current",
     launcherAction: recognized.kind !== "direct",
@@ -5369,14 +5388,20 @@ async function rewriteWindowsTaskAction(
         if (task.kind === "absent") {
           throw new Error("the task was removed while it was being refreshed");
         }
-        if (taskUsesUnattendedRegistration(task.xml) !== unattended) {
+        const xml = taskDefinitionWithoutComments(task.xml);
+        if (xml === null) {
+          throw new Error(
+            "the task changed while it was being refreshed and no longer has exactly one Exec action",
+          );
+        }
+        if (taskUsesUnattendedRegistration(xml) !== unattended) {
           throw new Error(
             "the task's registration mode changed while it was being refreshed",
           );
         }
-        const action = taskUsesInteractiveLogon(task.xml)
-          ? parseReleasedTaskExecAction(task.xml)
-          : parseTaskExecAction(task.xml);
+        const action = taskUsesInteractiveLogon(xml)
+          ? parseReleasedTaskExecAction(xml)
+          : parseTaskExecAction(xml);
         if (action === null) {
           throw new Error(
             "the task changed while it was being refreshed and no longer has exactly one Exec action",
@@ -5387,14 +5412,14 @@ async function rewriteWindowsTaskAction(
         stagedDirs.push(tmpDir);
         const xmlPath = join(tmpDir, "task.xml");
         const registration =
-          repair && taskXmlEnabledState(task.xml).kind === "disabled"
-            ? task.xml.replace(/<Settings>[\s\S]*?<\/Settings>/u, (settings) =>
+          repair && taskXmlEnabledState(xml).kind === "disabled"
+            ? xml.replace(/<Settings>[\s\S]*?<\/Settings>/u, (settings) =>
                 settings.replace(
                   /<Enabled>\s*(?:false|0)\s*<\/Enabled>/u,
                   "<Enabled>true</Enabled>",
                 ),
               )
-            : task.xml;
+            : xml;
         await writeFile(
           xmlPath,
           Buffer.from(

@@ -8,6 +8,7 @@ import { CLI_ERROR_CODES, CliError, cliError } from "../../runner/errors";
 import { isServiceMutationAuthorityError } from "../mutation-authority";
 import { unescapeXml } from "../escape-xml";
 import { windowsTaskName, type ServiceLabel } from "../label";
+import { taskDefinitionWithoutComments } from "./windows-task-definition";
 import type {
   EndedStdinRunOptions,
   RunOptions,
@@ -265,7 +266,9 @@ export function parseTaskPrincipalUserId(xml: string): string | null {
   return value.length === 0 ? null : value;
 }
 
-function taskActionPrincipal(xml: string): string | null {
+function taskActionPrincipal(definition: string): string | null {
+  const xml = taskDefinitionWithoutComments(definition);
+  if (xml === null) return null;
   const principals = /<Principals>([\s\S]*?)<\/Principals>/.exec(xml)?.[1];
   if (principals === undefined) return null;
   const entries = [
@@ -283,9 +286,13 @@ function taskActionPrincipal(xml: string): string | null {
   return chosen?.[2] ?? null;
 }
 
-export function taskUsesUnattendedRegistration(xml: string): boolean {
+export function taskUsesUnattendedRegistration(definition: string): boolean {
   // An owner can edit either the trigger or the logon type in Task Scheduler.
-  return /<BootTrigger(?=[\s/>])|<LogonType>\s*S4U\s*<\/LogonType>/u.test(xml);
+  const xml = taskDefinitionWithoutComments(definition);
+  return (
+    xml !== null &&
+    /<BootTrigger(?=[\s/>])|<LogonType>\s*S4U\s*<\/LogonType>/u.test(xml)
+  );
 }
 
 export function taskUsesInteractiveLogon(xml: string): boolean {

@@ -64,12 +64,14 @@ import {
   killSupervisedHostTree,
   createWindowsController,
   describeSlotLockHolders,
+  inspectWindowsServiceDefinition,
   killLingeringSlotProcesses,
   orderWindowsKillsDescendantsFirst,
   parseSchtasksLastRunResult,
   parseWindowsKillOutcomeJson,
   parseWindowsProcessDetailJson,
   parseWindowsProcessTableJson,
+  readWindowsTaskEnabledState,
   refreshWindowsServiceDefinition,
   retryWindowsRegistrationMode,
   setWindowsAccountSidResolverForTests,
@@ -5745,6 +5747,128 @@ function useOwnedTaskFixture(label: ServiceLabel): void {
   setWindowsDefinitionDepsForTests(ownedDefinitionDeps(label));
 }
 
+describe("Scheduled Task XML comment handling", () => {
+  const label = serviceLabelFor("win-task-xml-comments");
+
+  afterEach(() => setWindowsDefinitionDepsForTests(null));
+
+  it.each([
+    ["ordinary unattended", "<LogonType>S4U</LogonType>", "unattended"],
+    ["ordinary logon", "<LogonType>InteractiveToken</LogonType>", "logon"],
+    [
+      "commented boot trigger",
+      "<!-- <BootTrigger/> --><LogonType>InteractiveToken</LogonType>",
+      "logon",
+    ],
+    [
+      "commented S4U",
+      "<!-- <LogonType>S4U</LogonType> --><LogonType>InteractiveToken</LogonType>",
+      "logon",
+    ],
+    [
+      "commented InteractiveToken",
+      "<!-- <LogonType>InteractiveToken</LogonType> --><LogonType>Password</LogonType>",
+      "unavailable",
+    ],
+    [
+      "unterminated unattended definition",
+      "<LogonType>S4U</LogonType><!-- comment",
+      "unavailable",
+    ],
+    [
+      "unterminated logon definition",
+      "<LogonType>InteractiveToken</LogonType><!-- comment",
+      "unavailable",
+    ],
+  ] as const)(
+    "reads the registration mode from %s XML",
+    async (_case, principal, expected) => {
+      const xml = unattendedOwnedTaskXml(label).replace(
+        "<LogonType>S4U</LogonType>",
+        principal,
+      );
+      setWindowsDefinitionDepsForTests({
+        ...ownedDefinitionDeps(label),
+        queryTaskXml: async () => ({ kind: "xml", xml }),
+      });
+      await expect(retryWindowsRegistrationMode(label)).resolves.toBe(expected);
+    },
+  );
+
+  it.each([
+    ["ordinary enabled", "<Enabled>true</Enabled>", { kind: "enabled" }],
+    [
+      "commented disabled",
+      "<!-- <Enabled>false</Enabled> --><Enabled>true</Enabled>",
+      { kind: "enabled" },
+    ],
+    [
+      "commented enabled",
+      "<!-- <Enabled>true</Enabled> --><Enabled>false</Enabled>",
+      { kind: "disabled" },
+    ],
+    [
+      "unterminated comment",
+      "<Enabled>true</Enabled><!-- comment",
+      { kind: "unknown", reason: "the task has an unterminated XML comment" },
+    ],
+  ] as const)(
+    "reads the task Enabled state from %s XML",
+    async (_case, settings, expected) => {
+      const xml = ownedTaskXml(label).replace(
+        "<Enabled>true</Enabled>",
+        settings,
+      );
+      setWindowsDefinitionDepsForTests({
+        ...ownedDefinitionDeps(label),
+        queryTaskXml: async () => ({ kind: "xml", xml }),
+      });
+      await expect(readWindowsTaskEnabledState(label)).resolves.toEqual(
+        expected,
+      );
+    },
+  );
+
+  describe.each(["S4U", "InteractiveToken"] as const)(
+    "definition inspection for %s",
+    (logonType) => {
+      it.each([
+        ["ordinary", "", "", true],
+        [
+          "commented-out Exec",
+          "<!-- <Exec><Command>unrelated.exe</Command></Exec> -->",
+          "",
+          true,
+        ],
+        ["unterminated comment", "", "<!-- comment", false],
+      ] as const)(
+        "reads the task Exec action from %s XML",
+        async (_case, beforeExec, afterActions, recognized) => {
+          const xml = unattendedLauncherTaskXml(label, true, logonType)
+            .replace("<Exec>", `${beforeExec}<Exec>`)
+            .replace("</Actions>", `</Actions>${afterActions}`);
+          setWindowsDefinitionDepsForTests({
+            ...ownedDefinitionDeps(label),
+            queryTaskXml: async () => ({ kind: "xml", xml }),
+            predictCli: async () => ({
+              command: testCliCommandFor(label),
+              args: [],
+            }),
+          });
+          await expect(inspectWindowsServiceDefinition(label)).resolves.toEqual(
+            recognized
+              ? { kind: "stale", form: "launcher-vbs", appliesAt: "next-start" }
+              : {
+                  kind: "unrecognized",
+                  reason: "its action is not a Traycer host start",
+                },
+          );
+        },
+      );
+    },
+  );
+});
+
 describe("Scheduled Task XML identity", () => {
   it("names Traycer as the task Author", () => {
     // Probed live on Windows 11: a task registered from this XML without an
@@ -9261,57 +9385,95 @@ describe("Windows cooperative stop", () => {
     ).toBe(false);
   });
 
-  it("strict no-host relaunch uses /Run only when the current task still says IgnoreNew", async () => {
-    setStrictTaskPolicy("IgnoreNew");
-    mocks.requestStrictCooperativeShutdown.mockResolvedValue({
-      kind: "no-host",
-    });
-    let runIssued = false;
-    setWindowsStartEvidenceDepsForTests({
-      captureBaseline: async () => emptySpawnBaseline(),
-      createEvidenceReader: () => ({
-        collect: async () =>
-          runIssued
-            ? {
-                kind: "starting-marker",
-                reason: "post-baseline starting marker",
-                marker: null,
-                pid: null,
-              }
-            : null,
-      }),
-      sleep: async () => undefined,
-      verifyTimeoutMs: 5_000,
-      verifyPollMs: 1,
-    });
-    const { controller, calls } = windowsTaskStateController(
-      () => "3",
-      (_command, args) => {
-        if (args[0] === "/Run") runIssued = true;
-      },
-    );
+  const ignoreNewPolicy =
+    "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>";
 
-    const stopped = await controller.stopForRestart(label, {
-      force: false,
-      shutdownMode: "require-cooperative",
-    });
-    await controller.relaunchAfterRestart(label, stopped);
+  it.each([
+    ["ordinary", ignoreNewPolicy, true],
+    [
+      "with a harmless comment",
+      `<!-- Task Scheduler export -->${ignoreNewPolicy}`,
+      true,
+    ],
+    [
+      "with a nested comment opener",
+      `<!<!-- comment -->--${ignoreNewPolicy}-->`,
+      false,
+    ],
+    [
+      "with nested comments",
+      `<!-- outer <!-- inner -->${ignoreNewPolicy} -->`,
+      false,
+    ],
+    ["with an unterminated comment", `<!-- ${ignoreNewPolicy}`, false],
+  ] as const)(
+    "strict no-host relaunch checks IgnoreNew in an XML export %s",
+    async (_case, settings, permitted) => {
+      const xml = strictTaskXml("IgnoreNew").replace(ignoreNewPolicy, settings);
+      setWindowsDefinitionDepsForTests({
+        ...ownedDefinitionDeps(label),
+        queryTaskXml: async () => ({ kind: "xml", xml }),
+      });
+      mocks.requestStrictCooperativeShutdown.mockResolvedValue({
+        kind: "no-host",
+      });
+      let runIssued = false;
+      setWindowsStartEvidenceDepsForTests({
+        captureBaseline: async () => emptySpawnBaseline(),
+        createEvidenceReader: () => ({
+          collect: async () =>
+            runIssued
+              ? {
+                  kind: "starting-marker",
+                  reason: "post-baseline starting marker",
+                  marker: null,
+                  pid: null,
+                }
+              : null,
+        }),
+        sleep: async () => undefined,
+        verifyTimeoutMs: 5_000,
+        verifyPollMs: 1,
+      });
+      const { controller, calls } = windowsTaskStateController(
+        () => "3",
+        (_command, args) => {
+          if (args[0] === "/Run") runIssued = true;
+        },
+      );
 
-    expect(stopped).toEqual({
-      forcedRecycle: false,
-      shutdownMode: "require-cooperative",
-    });
-    expect(
-      calls
-        .filter((call) => call.command === "schtasks")
-        .map((call) => call.args[0]),
-    ).toEqual(["/Run"]);
-    expect(
-      calls.filter((call) =>
-        isRegisteredTaskStateRead(call.command, call.args),
-      ),
-    ).toHaveLength(2);
-  });
+      const restart = async () => {
+        const stopped = await controller.stopForRestart(label, {
+          force: false,
+          shutdownMode: "require-cooperative",
+        });
+        await controller.relaunchAfterRestart(label, stopped);
+        return stopped;
+      };
+
+      if (permitted) {
+        await expect(restart()).resolves.toEqual({
+          forcedRecycle: false,
+          shutdownMode: "require-cooperative",
+        });
+      } else {
+        await expect(restart()).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.HOST_BUSY,
+        });
+        expect(mocks.requestStrictCooperativeShutdown).not.toHaveBeenCalled();
+      }
+      expect(
+        calls
+          .filter((call) => call.command === "schtasks")
+          .map((call) => call.args[0]),
+      ).toEqual(permitted ? ["/Run"] : []);
+      expect(
+        calls.filter((call) =>
+          isRegisteredTaskStateRead(call.command, call.args),
+        ),
+      ).toHaveLength(permitted ? 2 : 0);
+    },
+  );
 
   it.each([
     ["enabled changed IgnoreNew", "changed", "changed-ignore-new"],

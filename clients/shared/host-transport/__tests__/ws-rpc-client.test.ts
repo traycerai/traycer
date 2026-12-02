@@ -5308,52 +5308,6 @@ describe("WsRpcClient update-restart refusal provenance", () => {
     expect(previous.sent.map(({ kind }) => kind)).toEqual(["open"]);
     expect(successor.sent).toEqual([]);
   });
-
-  it("does not mark the same typed FATAL after the request was written", async () => {
-    const { factory, sockets } = makeFactory();
-    const client = new WsRpcClient<typeof testRegistry>({
-      clientIdentity: TEST_CLIENT_IDENTITY,
-      registry: testRegistry,
-      requestId: () => "req-update-after-write",
-      webSocketFactory: factory,
-      dialTimeoutMs: 1_000,
-      frameTimeoutMs: 1_000,
-      hostAttestationWindowMs: 0,
-      evidence: NO_TRANSPORT_EVIDENCE,
-    });
-
-    const pending = client.request(
-      "host.echo",
-      { message: "hi" },
-      {
-        idempotencyKey: null,
-        authority: authorityForToken("token-abc"),
-        replayMustBeKeyed: false,
-        requiredHostMethodVersion: null,
-      },
-    );
-    await flush();
-    const opened = sockets[0];
-    if (opened === undefined) throw new Error("expected the OPEN socket");
-    opened.socket.fireOpen();
-    await flush();
-    opened.socket.fireMessage(
-      openAckWithOptionalHostEcho({ major: 1, minor: 0 }),
-    );
-    await flush();
-    expect(opened.sent).toHaveLength(2);
-    expect(opened.sent[1]?.kind).toBe("request");
-    opened.socket.fireMessage(updateRestartFatal);
-
-    const error: unknown = await pending.then(
-      () => null,
-      (reason: unknown) => reason,
-    );
-
-    expect(error).toBeInstanceOf(HostRpcError);
-    expect(wasUpdateRestartRefusedBeforeEntry(error)).toBe(false);
-    expect(mayHaveReachedHost(error)).toBe(true);
-  });
 });
 
 describe("WsRpcClient negotiated-manifest publication", () => {

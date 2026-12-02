@@ -171,6 +171,56 @@ describe("parseTaskPrincipalUserId on the W1 fixtures (a cli-v1.1.4 task names i
 });
 
 describe("readWindowsTaskOwnership", () => {
+  it.each([
+    [
+      "a commented user ID",
+      taskXml(
+        principal("Author", CALLER_SID).replace(
+          "<UserId>",
+          `<!-- <UserId>${OTHER_SID}</UserId> --><UserId>`,
+        ),
+        "Author",
+      ),
+      true,
+    ],
+    [
+      "a commented action context",
+      taskXml(
+        principal("A", OTHER_SID) + principal("B", CALLER_SID),
+        "B",
+      ).replace(
+        '<Actions Context="B">',
+        '<!-- <Actions Context="A"></Actions> --><Actions Context="B">',
+      ),
+      true,
+    ],
+    [
+      "an unterminated comment",
+      `${taskXml(principal("Author", CALLER_SID), "Author")}<!-- comment`,
+      false,
+    ],
+  ] as const)(
+    "reads ownership from a definition with %s",
+    async (_case, xml, owned) => {
+      const h = harness({
+        query: { kind: "xml", xml },
+        callerSid: CALLER_SID,
+        resolve: () => null,
+        hidden: false,
+      });
+      const verdict = await readWindowsTaskOwnership(TASK, h.deps);
+      if (owned) {
+        expect(verdict).toEqual({ kind: "caller", xml });
+      } else {
+        expect(verdict).toMatchObject({
+          kind: "not-owned",
+          reason: "unconfirmed",
+          probe: "no-principal",
+        });
+      }
+    },
+  );
+
   it("the domain W1 name resolving to the caller's SID is the caller's, and hands back the XML it read", async () => {
     const h = harness({
       query: { kind: "xml", xml: W1_DOMAIN },
