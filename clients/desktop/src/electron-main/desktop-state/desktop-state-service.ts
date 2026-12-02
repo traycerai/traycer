@@ -592,6 +592,12 @@ export class DesktopStateService {
     readonly accept: () => void;
   } | null = null;
   private readonly clearProofWaiters: Array<(revision: number) => void> = [];
+  /**
+   * Routed files written while a Clear awaits proof. Written under the
+   * generation before it and missing from its listing, they join its unlinks
+   * when it is taken.
+   */
+  private readonly writtenBeforeProof = new Set<string>();
   private lane: Promise<void> = Promise.resolve();
   private loaded: Promise<void> | null = null;
   private loadDone = false;
@@ -1517,29 +1523,44 @@ export class DesktopStateService {
    * proof the Clear draws its revision, resets every record, sends `cleared`
    * and replies. Checked unlinks stay owed and retry independently of the
    * reply.
+   *
+   * One Clear is unproven at a time. A Clear asked meanwhile waits for that
+   * proof, then runs as its own, so every reply carries a revision only it
+   * was proven at: each authorizes one sweep of the shared storage.
    */
   async clear(
     request: DesktopStateClearRequest,
   ): Promise<DesktopStateClearDone> {
-    const proven = await this.turn(() => this.clearInTurn(request));
-    return { requestId: request.requestId, revision: await proven.revision };
+    for (;;) {
+      const proven = await this.turn(() =>
+        this.unprovenClear === null
+          ? this.clearInTurn(request)
+          : Promise.resolve(null),
+      );
+      if (proven !== null) {
+        return {
+          requestId: request.requestId,
+          revision: await proven.revision,
+        };
+      }
+      await this.nextClearProof();
+    }
+  }
+
+  /** Resolves once the unproven Clear is taken, with its revision. */
+  private nextClearProof(): Promise<number> {
+    return new Promise((resolve) => {
+      this.clearProofWaiters.push(resolve);
+    });
   }
 
   private async clearInTurn(
     request: DesktopStateClearRequest,
   ): Promise<{ readonly revision: Promise<number> }> {
     this.requireLoaded();
-    const unproven = this.unprovenClear;
-    const files = [
-      ...new Set([
-        ...(await this.listClearedFiles()),
-        ...(unproven?.cutoffs.clearFiles ?? []),
-      ]),
-    ];
-    // An unproven Clear's rename is what the ledger holds: it is built on.
-    const recovered =
-      this.ledger.blocked && unproven === null ? await this.readLedger() : null;
-    if (this.ledger.blocked && unproven === null && recovered === null) {
+    const files = await this.listClearedFiles();
+    const recovered = this.ledger.blocked ? await this.readLedger() : null;
+    if (this.ledger.blocked && recovered === null) {
       throw new Error("desktop state cannot save retired keys; not cleared");
     }
     const keys = this.options.routes.map((route) =>
@@ -1551,8 +1572,7 @@ export class DesktopStateService {
     for (const deletion of this.scopedDeletes) {
       for (const unit of deletion.units) keys.push(unit.retireKey);
     }
-    const previous =
-      unproven?.cutoffs ?? recovered?.cutoffs ?? this.ledger.cutoffs;
+    const previous = recovered?.cutoffs ?? this.ledger.cutoffs;
     const generation = previous.clearGeneration + 1;
     const accountRetirements = new Map(previous.accountRetirements);
     const accountChoiceCutoffs = new Map(previous.accountChoiceCutoffs);
@@ -1571,7 +1591,7 @@ export class DesktopStateService {
     // A sign-out queued after the rename is committed on top of the Clear.
     const covered = [...this.scopedDeletes];
     const outcome = await this.commitClear(
-      [...keys, ...(recovered?.keys ?? []), ...(unproven?.keys ?? [])],
+      [...keys, ...(recovered?.keys ?? [])],
       {
         clearGeneration: generation,
         clearCutoff: generation,
@@ -1601,14 +1621,11 @@ export class DesktopStateService {
         },
       );
     }
-    // An unproven Clear replies at its proof. A later Clear built on it is
-    // proven with it, and both reply with the later one's revision.
+    // An unproven Clear replies at its proof.
     const revision =
       this.unprovenClear === null
         ? Promise.resolve(this.clearRevision)
-        : new Promise<number>((resolve) => {
-            this.clearProofWaiters.push(resolve);
-          });
+        : this.nextClearProof();
     await this.finishClear();
     // A clear that read a blocked ledger has made it known, once proven.
     if (this.unprovenClear === null) await this.judgeDeferredReceipts();
@@ -1635,7 +1652,8 @@ export class DesktopStateService {
       unit.unlinkOwed = false;
       unit.checkUnlink = false;
     }
-    this.clearWork.files = files;
+    this.clearWork.files = [...new Set([...files, ...this.writtenBeforeProof])];
+    this.writtenBeforeProof.clear();
     for (const deletion of covered) {
       const queued = this.scopedDeletes.indexOf(deletion);
       if (queued !== -1) this.scopedDeletes.splice(queued, 1);
@@ -3337,6 +3355,8 @@ export class DesktopStateService {
     const marked = this.marks(unit);
     let outcome: WriteOutcome;
     if (unit.dirty && write.value !== null && !unit.blocked) {
+      if (this.unprovenClear !== null)
+        this.writtenBeforeProof.add(`${unit.stem}.json`);
       outcome = await this.writeStemFile(
         unit.stem,
         envelopeText(
