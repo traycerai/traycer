@@ -1,9 +1,6 @@
 import { requestWindowReload } from "./window-reload-controller";
 import { heldGuestIn, reloadFocusedPage } from "./reload-focused-page";
-import {
-  hostPlatformFromProcessPlatform,
-  keyTypesChord,
-} from "../browser-view/manager/browser-view-chords";
+import { unregisteredReloadItemFor } from "./reload-keys";
 import { BrowserWindow, Menu, app, type BaseWindow } from "electron";
 import { RunnerHostEvent } from "../../ipc-contracts/ipc-channels";
 import { canOpenDevTools, isDevBuild } from "../../config";
@@ -24,11 +21,7 @@ import type {
   IpcDesktopAuthSession,
   IpcPerWindowState,
 } from "../ipc/runner-ipc-bridge";
-import {
-  buildApplicationMenu,
-  viewReloadItems,
-  type ViewReloadItem,
-} from "./menu-builder";
+import { buildApplicationMenu, viewReloadItems } from "./menu-builder";
 import { toMenuHostPresentation, type MenuState } from "./menu-state";
 import { log } from "../app/logger";
 
@@ -102,7 +95,7 @@ export class MenuController {
   private readonly options: MenuControllerOptions;
   private readonly disposers: Array<() => void> = [];
   private hostUpdateAvailableVersion: string | null = null;
-  private readonly unregisteredReloadItems: readonly ViewReloadItem[];
+  private readonly routesReloadKeys: boolean;
   private readonly reloadKeyListeners = new Map<
     Electron.WebContents,
     (event: Electron.Event, input: Electron.Input) => void
@@ -110,7 +103,7 @@ export class MenuController {
 
   constructor(options: MenuControllerOptions) {
     this.options = options;
-    this.unregisteredReloadItems = viewReloadItems(options.platform).filter(
+    this.routesReloadKeys = viewReloadItems(options.platform).some(
       (item) => !item.registerAccelerator,
     );
   }
@@ -191,7 +184,7 @@ export class MenuController {
       },
     });
     Menu.setApplicationMenu(menu);
-    if (this.unregisteredReloadItems.length > 0) {
+    if (this.routesReloadKeys) {
       for (const host of this.reloadKeyListeners.keys()) {
         if (host.isDestroyed()) this.reloadKeyListeners.delete(host);
       }
@@ -244,12 +237,9 @@ export class MenuController {
     if (!(window instanceof BrowserWindow) || window.isDestroyed()) return;
     const host = window.webContents;
     if (this.reloadKeyListeners.has(host)) return;
-    const platform = hostPlatformFromProcessPlatform(this.options.platform);
     const onKey = (event: Electron.Event, input: Electron.Input): void => {
       if (input.type !== "keyDown") return;
-      const item = this.unregisteredReloadItems.find((candidate) =>
-        keyTypesChord(input, candidate.chord, platform),
-      );
+      const item = unregisteredReloadItemFor(input, this.options.platform);
       if (item === undefined || heldGuestIn(host) === undefined) return;
       event.preventDefault();
       this.handleCommand(item.command, window, null);

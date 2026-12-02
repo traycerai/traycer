@@ -233,6 +233,7 @@ function buildViewMenu(
   const submenu: MenuItemConstructorOptions[] = [
     ...viewReloadItems(state.platform).map(
       (item): MenuItemConstructorOptions => ({
+        id: item.command,
         label: item.label,
         accelerator: item.accelerator,
         registerAccelerator: item.registerAccelerator,

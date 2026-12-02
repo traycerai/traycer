@@ -1135,6 +1135,7 @@ function createHarnessWithOptions(
     getWindow: (windowId) => windows.get(windowId) ?? null,
     getFocusWindow: () => null,
     isRemoteDebuggingOn: () => remoteDebuggingOn,
+    runReloadKey: () => false,
     isWindowShown: (windowId) => !hiddenWindowIds.has(windowId),
     isScreenLocked: () => false,
     isWindowHeldDrawing: () => false,

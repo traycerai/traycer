@@ -90,6 +90,11 @@ interface BrowserViewEntryFactoryOptions {
   ) => void;
   /** `isRemoteDebuggingOn` in `app/remote-debugging-port.ts`. */
   readonly isRemoteDebuggingOn: () => boolean;
+  /**
+   * Runs a guest's key that is a View menu reload item the native menu
+   * leaves unregistered (`menu/reload-keys.ts`); true when it was one.
+   */
+  readonly runReloadKey: (entry: BrowserViewEntry, input: Input) => boolean;
   /** The guest's top frame changing documents, for its captures. */
   readonly observeNavigation: (
     entry: BrowserViewEntry,
@@ -138,6 +143,10 @@ export class BrowserViewEntryFactory {
     phase: BrowserViewGuestScrollPhase,
   ) => void;
   private readonly isRemoteDebuggingOn: () => boolean;
+  private readonly runReloadKey: (
+    entry: BrowserViewEntry,
+    input: Input,
+  ) => boolean;
   private readonly observeNavigation: (
     entry: BrowserViewEntry,
     event: NativeCaptureNavigationEvent,
@@ -162,6 +171,7 @@ export class BrowserViewEntryFactory {
     this.observeGuestScroll = options.observeGuestScroll;
     this.observeNavigation = options.observeNavigation;
     this.isRemoteDebuggingOn = options.isRemoteDebuggingOn;
+    this.runReloadKey = options.runReloadKey;
     this.userActivation = options.userActivation;
   }
 
@@ -522,6 +532,10 @@ export class BrowserViewEntryFactory {
       // above, or it walks straight into the menu equivalent while the first
       // press's asynchronous close is still in flight.
       if (!input.isAutoRepeat) this.chords.dispatch(entry.surface, reserved);
+      return;
+    }
+    if (this.runReloadKey(entry, input)) {
+      event.preventDefault();
       return;
     }
     if (this.zoomForKey(entry, input)) event.preventDefault();

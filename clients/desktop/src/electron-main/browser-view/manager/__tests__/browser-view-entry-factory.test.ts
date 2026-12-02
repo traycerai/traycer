@@ -85,6 +85,8 @@ function createHarness(clock: HarnessClock, remoteDebugging: { on: boolean }) {
   });
   const observed: string[] = [];
   const navigations: string[] = [];
+  const reloads: string[] = [];
+  const reloadKey = { runs: false };
   const userActivation = new BrowserViewUserActivation(
     () => clock.now,
     () => remoteDebugging.on,
@@ -127,6 +129,10 @@ function createHarness(clock: HarnessClock, remoteDebugging: { on: boolean }) {
     observeDesktopInput: (_entry, trigger) => observed.push(trigger),
     observeGuestScroll: () => observed.push("scroll"),
     isRemoteDebuggingOn: () => remoteDebugging.on,
+    runReloadKey: (_entry, input) => {
+      reloads.push(input.key);
+      return reloadKey.runs;
+    },
     observeNavigation: (_entry, event) => navigations.push(event),
     userActivation,
   });
@@ -137,10 +143,39 @@ function createHarness(clock: HarnessClock, remoteDebugging: { on: boolean }) {
     "primary",
     contents,
   );
-  return { agentFocus, contents, entry, observed, navigations, reports };
+  return {
+    agentFocus,
+    contents,
+    entry,
+    observed,
+    navigations,
+    reloads,
+    reloadKey,
+    reports,
+  };
 }
 
 describe("BrowserViewEntryFactory", () => {
+  it("claims a focused guest's key that runs a menu reload item, and passes on one that does not", () => {
+    const { contents, reloads, reloadKey } = createHarness(
+      { now: 0 },
+      { on: false },
+    );
+    let prevented = 0;
+    const event = {
+      preventDefault: (): void => {
+        prevented += 1;
+      },
+    };
+
+    contents.emit("before-input-event", event, personKey("r", "KeyR"));
+    expect(prevented).toBe(0);
+    reloadKey.runs = true;
+    contents.emit("before-input-event", event, personKey("r", "KeyR"));
+    expect(prevented).toBe(1);
+    expect(reloads).toEqual(["r", "r"]);
+  });
+
   it("calls preventDefault exactly when handleGuestMouse drops the press", () => {
     const { agentFocus, contents, observed } = createHarness(
       { now: 0 },
@@ -265,6 +300,7 @@ describe("BrowserViewEntryFactory", () => {
       observeDesktopInput: () => undefined,
       observeGuestScroll: () => undefined,
       isRemoteDebuggingOn: () => false,
+      runReloadKey: () => false,
       observeNavigation: () => undefined,
       userActivation: new BrowserViewUserActivation(
         () => 0,

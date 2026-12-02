@@ -114,9 +114,10 @@ local checks and watch automatic CI.
   The same policy holds there: the app hears only the app-forwarded chords,
   main runs the browser-scoped ones, and Reload targets the guest
   (`app/held-guest-focus.ts`), from a card drawn over the page too. Off
-  macOS the menu leaves Ctrl+R unregistered for terminals, so while a
-  guest's focus is held `MenuController` runs the reload items whose keys
-  the native menu does not claim (`viewReloadItems`). Editing
+  macOS the menu leaves Ctrl+R unregistered for terminals, so a focused
+  guest's key path and, while a guest's focus is held, `MenuController` run
+  the reload items whose keys the native menu does not claim
+  (`menu/reload-keys.ts`). Editing
   roles (cut/copy/paste, select-all) remain native.
   Help → Toggle Developer Tools is app-scoped and resolves a registered
   Traycer window in `MenuController`; never use the guest-focused Electron
