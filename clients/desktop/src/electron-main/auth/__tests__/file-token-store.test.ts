@@ -746,6 +746,8 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     const options = {
       seedPicks: false,
       sharedRecords: true,
+      // Use the fixture's fake clock so the retry waits for the explicit flush.
+      fs: nodeDesktopStateFs,
       sharedFs: {
         ...nodeUndeliveredSendsFs,
         readFile(path: string) {
@@ -872,6 +874,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       await app.state.observeAccountRetirements(
         await auth.readAccountRetirements(),
       );
+      await app.state.flush();
       expect(app.state.sharedAccountRecordsReady()).toBe(true);
 
       const staged = readFileSync(pending, "utf8");
