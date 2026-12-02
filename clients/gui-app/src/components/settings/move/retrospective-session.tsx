@@ -33,6 +33,7 @@ import {
 } from "@/components/settings/move/status-planes";
 import { TeamEnvironmentReviewSession } from "@/components/settings/move/team-environment-review-session";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEnvironmentHostLists } from "@/hooks/bots/use-environment-host-lists-query";
 import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
 import { useEnvironmentReviewHeldApplyMutation } from "@/hooks/environment/use-environment-review-held-apply-mutation";
@@ -87,7 +88,10 @@ export function RetrospectiveSession(
   const planes = status.data === null ? null : planesFromStatus(status.data);
   if (!sharedWithoutAsking(planes))
     return (
-      <PersonalHoldsReview open={props.open} onOpenChange={props.onOpenChange} />
+      <PersonalHoldsReview
+        open={props.open}
+        onOpenChange={props.onOpenChange}
+      />
     );
   return <UnaskedUploadSession {...props} />;
 }
@@ -99,6 +103,9 @@ function PersonalHoldsReview(props: {
 }): ReactNode {
   const environments = useEnvironmentListQuery(props.open);
   const viewerId = useCloudChatViewerId();
+  const signedInUserId = useAuthStore(
+    (state) => state.contextMetadata?.userId ?? null,
+  );
   const [opening, setOpening] = useState({ open: props.open, id: 0 });
   if (opening.open !== props.open)
     setOpening({
@@ -109,7 +116,13 @@ function PersonalHoldsReview(props: {
     environments.data?.environments.find(
       (environment) => environment.ownerKind === "user",
     )?.environmentId ?? null;
-  if (environmentId === null || viewerId.length === 0) return null;
+  // As `TeamReviewRow` opens it: only for the sign-in the window shows.
+  if (
+    environmentId === null ||
+    viewerId.length === 0 ||
+    signedInUserId !== viewerId
+  )
+    return null;
   return (
     <TeamEnvironmentReviewSession
       key={opening.id}
