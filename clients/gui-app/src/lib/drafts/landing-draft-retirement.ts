@@ -5,7 +5,10 @@ import {
   desktopLandingSends,
   retireDesktopLandingDraft,
   desktopLandingDraftAdmission,
+  desktopLandingDraftPresentation,
+  useLandingDraftRetirements,
   type LandingDraftAdmission,
+  type LandingDraftRetirementMirror,
 } from "@/lib/persist/landing-sends-port";
 import { currentDraftBlobOwnerId } from "./draft-blob-transport";
 import type { PendingHostDelete } from "./draft-mirror-session";
@@ -181,6 +184,50 @@ export function landingDraftMayRestore(draftId: string): boolean {
   return landingDraftAdmission(draftId) === "allowed";
 }
 
+const legacyDesktopRetirements = new Set<string>();
+let migrationScheduled = false;
+
+function scheduleLegacyRetirementMigration(): void {
+  if (!desktopLandingSends() || migrationScheduled) return;
+  for (const id of retiredIds()) legacyDesktopRetirements.add(id);
+  migrationScheduled = true;
+  queueMicrotask(() => {
+    migrationScheduled = false;
+    if (useLandingDraftRetirements.getState().retiredIds === null) return;
+    for (const id of legacyDesktopRetirements) {
+      const receipt = readRetirement(id);
+      if (
+        receipt === undefined ||
+        desktopLandingDraftPresentation(id, undefined) === "retired"
+      )
+        continue;
+      recordDesktopLandingDraftRetirement(
+        id,
+        receipt.retract ? null : receipt.hostId,
+        false,
+      );
+    }
+  });
+}
+
+useLandingDraftRetirements.subscribe(
+  ({ retiredIds: after }, { retiredIds: before }) => {
+    if (before === null && after !== null) scheduleLegacyRetirementMigration();
+  },
+);
+scheduleLegacyRetirementMigration();
+
+/** Rendering uses main's pushed snapshot. Actions still ask main. */
+export function landingDraftPresentation(
+  draftId: string,
+  view: LandingDraftRetirementMirror | undefined,
+): LandingDraftAdmission {
+  if (!desktopLandingSends())
+    return readRetirement(draftId) === undefined ? "allowed" : "retired";
+  if (legacyDesktopRetirements.has(draftId)) return "retired";
+  return desktopLandingDraftPresentation(draftId, view);
+}
+
 export function pendingLandingDraftDeleteHostId(
   draftId: string,
 ): string | null {
@@ -220,4 +267,5 @@ export function resetLandingDraftRetirementsForTests(): void {
     window.localStorage.removeItem(retirementKey(draftId));
   }
   volatileRetirements.clear();
+  legacyDesktopRetirements.clear();
 }

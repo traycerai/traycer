@@ -33,6 +33,7 @@ const stampSchema = z.strictObject({
 
 export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("list") }),
+  z.strictObject({ kind: z.literal("retirement-view") }),
   z.strictObject({ kind: z.literal("allocate-draft") }),
   z.strictObject({
     kind: z.literal("retire-draft"),
@@ -131,8 +132,23 @@ export interface LandingSendsView {
   readonly deliveries: readonly LandingDelivery[];
 }
 
+/** A presentation snapshot, ordered for the lifetime of this main process. */
+export interface LandingDraftRetirementSnapshot {
+  readonly revision: number;
+  /** Null holds existing IDs while the retirement ledger is unread. */
+  readonly retiredIds: readonly string[] | null;
+}
+
 export type LandingSendsResponse =
-  | { readonly kind: "draft-allocated"; readonly draftId: string }
+  | {
+      readonly kind: "draft-allocated";
+      readonly draftId: string;
+      readonly heldRevision: number | null;
+    }
+  | {
+      readonly kind: "retirement-view";
+      readonly snapshot: LandingDraftRetirementSnapshot;
+    }
   | { readonly kind: "draft-checked"; readonly delivered: boolean }
   | {
       readonly kind:

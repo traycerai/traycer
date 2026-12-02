@@ -615,6 +615,7 @@ function buildFakeBridge(
       call: () => {
         throw new Error("not used by the runner host");
       },
+      onRetirementsChange: (_handler) => ({ dispose: () => undefined }),
       onChange: (_handler) => ({ dispose: () => undefined }),
     },
     support: {

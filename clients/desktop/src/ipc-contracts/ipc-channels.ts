@@ -715,6 +715,8 @@ export const RunnerHostEvent = {
   // Keys of the undelivered sends another window or main changed.
   undeliveredSendsChange: "runnerHost:event:undeliveredSends:change",
   // Every landing draft's Send in flight, after main changed them.
+  landingDraftRetirementsChange:
+    "runnerHost:event:landingDraftRetirements:change",
   landingSendsChange: "runnerHost:event:landingSends:change",
   // Selection-authority broadcasts. THREE kinds, each emission carrying its
   // own unique authority revision, so one high-water mark per client totally

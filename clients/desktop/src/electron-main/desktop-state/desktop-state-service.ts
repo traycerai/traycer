@@ -52,7 +52,10 @@ import type {
 import { parseJsonValue } from "../../ipc-contracts/window-state-parsers";
 import { syncDirectory, writeFileDurably } from "../app/durable-file-write";
 import { DRAFT_IMAGES_DIRECTORY_NAME } from "../draft-images/draft-image-store";
-import { UNDELIVERED_SENDS_CLEARED_BY_STORE } from "./undelivered-sends-store";
+import {
+  UNDELIVERED_SENDS_CLEARED_BY_STORE,
+  type UndeliveredSendsClearFence,
+} from "./undelivered-sends-store";
 import { LANDING_SENDS_CLEARED_BY_STORE } from "./landing-send-store";
 import {
   DESKTOP_STATE_FAULT_LOG_EVERY,
@@ -441,6 +444,11 @@ export type AccountPreferenceFence =
   | { readonly kind: "retirement"; readonly accountHash: string }
   | { readonly kind: "evidence-changed" };
 
+type AccountRetirementCleanup = (
+  hash: string,
+  fence: UndeliveredSendsClearFence,
+) => Promise<void> | void;
+
 interface ScopedDelete {
   readonly units: readonly RecordUnit[];
   readonly requestId: string;
@@ -534,6 +542,8 @@ export class DesktopStateService {
   private loaded: Promise<void> | null = null;
   private loadDone = false;
   private tmpCounter = 0;
+  private readonly accountRetirementCleanups =
+    new Set<AccountRetirementCleanup>();
   private readonly scopedDeletes: ScopedDelete[] = [];
   /** Accepted writes by request, until a caller can learn how each ended. */
   private readonly owed = new Map<string, OwedRequest>();
@@ -1476,7 +1486,9 @@ export class DesktopStateService {
       const accountRetirements = new Map(previous.accountRetirements);
       const accountChoiceCutoffs = new Map(previous.accountChoiceCutoffs);
       const clearedAccounts: string[] = [];
-      for (const { account } of this.scopedDeletes) {
+      const retainedDeletes = new Set<ScopedDelete>();
+      for (const deletion of this.scopedDeletes) {
+        const { account } = deletion;
         if (account === null) continue;
         // As at `commitScopedDeletes`: a receipt the ledger holds is retired.
         if (
@@ -1484,6 +1496,10 @@ export class DesktopStateService {
           previous.accountRetirements.get(account.hash) === account.receipt
         )
           continue;
+        if (!(await this.cleanupSharedAccountRecords(account.hash, previous))) {
+          retainedDeletes.add(deletion);
+          continue;
+        }
         accountChoiceCutoffs.set(account.hash, generation);
         if (account.receipt !== undefined)
           accountRetirements.set(account.hash, account.receipt);
@@ -1513,7 +1529,7 @@ export class DesktopStateService {
         () => {
           revision = this.nextRevision();
           this.settleGap(gap, size);
-          this.acceptClear(request.requestId, revision, files);
+          this.acceptClear(request.requestId, revision, files, retainedDeletes);
         },
       );
       if (outcome.kind === "failed") {
@@ -1536,6 +1552,7 @@ export class DesktopStateService {
     requestId: string,
     revision: number,
     files: readonly string[],
+    retainedDeletes: ReadonlySet<ScopedDelete>,
   ): void {
     this.clearRevision = revision;
     this.ledger.blocked = false;
@@ -1553,8 +1570,38 @@ export class DesktopStateService {
     this.clearWork.files = files;
     this.emit({ kind: "cleared", requestId, revision });
     this.announceCacheAuthority();
-    for (const deletion of this.scopedDeletes.splice(0))
-      this.releaseAccountFence(deletion);
+    for (const deletion of this.scopedDeletes.splice(0)) {
+      if (retainedDeletes.has(deletion)) this.scopedDeletes.push(deletion);
+      else this.releaseAccountFence(deletion);
+    }
+  }
+
+  /** Shared files must finish their scoped cleanup before a WAL receipt is recorded. */
+  onAccountRetirementCleanup(cleanup: AccountRetirementCleanup): () => void {
+    this.accountRetirementCleanups.add(cleanup);
+    return () => this.accountRetirementCleanups.delete(cleanup);
+  }
+
+  private async cleanupSharedAccountRecords(
+    hash: string,
+    cutoffs: Cutoffs,
+  ): Promise<boolean> {
+    const fence = {
+      revision: this.clearRevision,
+      generation: cutoffs.clearGeneration,
+      cutoff: cutoffs.clearCutoff,
+    };
+    try {
+      for (const cleanup of this.accountRetirementCleanups)
+        await cleanup(hash, fence);
+      return true;
+    } catch (error) {
+      this.noteOutcome(this.ledger, IMPORT_FILE_NAME, {
+        kind: "failed",
+        error,
+      });
+      return false;
+    }
   }
 
   /** Renew account admissions as credential evidence changes what may be served. */
@@ -1750,6 +1797,11 @@ export class DesktopStateService {
       return Promise.resolve();
     }
     return this.reconcileAccountRetirements(history);
+  }
+
+  /** Join the startup WAL read before shared account records are served. */
+  loadAccountRetirements(): Promise<void> {
+    return this.refreshAccountRetirements("join");
   }
 
   /** Admission also checks the WAL when the watcher has not delivered yet. */
@@ -2231,6 +2283,14 @@ export class DesktopStateService {
         this.releaseAccountFence(deletion);
         continue;
       }
+      if (
+        deletion.account !== null &&
+        !(await this.cleanupSharedAccountRecords(
+          deletion.account.hash,
+          previous,
+        ))
+      )
+        return false;
       const generation = previous.clearGeneration + 1;
       const recordCutoffs = new Map(previous.recordCutoffs);
       const accountChoiceCutoffs = new Map(previous.accountChoiceCutoffs);

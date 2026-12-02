@@ -2,6 +2,7 @@ import { v4 as uuidv4 } from "uuid";
 import { create } from "zustand";
 import type {
   LandingDraftDeleteTarget,
+  LandingDraftRetirementSnapshot,
   LandingSendSettlement,
   LandingSendStamp,
   LandingSendStamps,
@@ -18,6 +19,9 @@ import type {
  */
 export interface LandingSendsBridge {
   call(request: LandingSendsRequest): LandingSendsResponse;
+  onRetirementsChange(
+    handler: (snapshot: LandingDraftRetirementSnapshot) => void,
+  ): { dispose(): void };
   onChange(handler: (view: LandingSendsView | null) => void): {
     dispose(): void;
   };
@@ -33,6 +37,43 @@ export const useLandingSendStamps = create<LandingSendsMirror>()(() => ({
   view: null,
 }));
 
+export interface LandingDraftRetirementMirror {
+  readonly revision: number;
+  readonly retiredIds: ReadonlySet<string> | null;
+  readonly freshIds: ReadonlySet<string>;
+}
+
+const UNREAD_RETIREMENTS: LandingDraftRetirementMirror = {
+  revision: -1,
+  retiredIds: null,
+  freshIds: new Set(),
+};
+
+export const useLandingDraftRetirements =
+  create<LandingDraftRetirementMirror>()(() => UNREAD_RETIREMENTS);
+
+function hearRetirements(snapshot: LandingDraftRetirementSnapshot): void {
+  const current = useLandingDraftRetirements.getState();
+  if (snapshot.revision <= current.revision) return;
+  useLandingDraftRetirements.setState({
+    revision: snapshot.revision,
+    retiredIds:
+      snapshot.retiredIds === null ? null : new Set(snapshot.retiredIds),
+    freshIds: snapshot.retiredIds === null ? current.freshIds : new Set(),
+  });
+}
+
+export function desktopLandingDraftPresentation(
+  draftId: string,
+  view: LandingDraftRetirementMirror | undefined,
+): LandingDraftAdmission {
+  const { retiredIds, freshIds } =
+    view ?? useLandingDraftRetirements.getState();
+  if (retiredIds === null)
+    return freshIds.has(draftId) ? "allowed" : "unavailable";
+  return retiredIds.has(draftId) ? "retired" : "allowed";
+}
+
 let bridge: LandingSendsBridge | null = null;
 let appliedDraftClear = 0;
 
@@ -44,6 +85,13 @@ export function installDesktopLandingSends(next: LandingSendsBridge): void {
   bridge = next;
   appliedDraftClear = 0;
   useLandingSendStamps.setState({ view: null });
+  useLandingDraftRetirements.setState(UNREAD_RETIREMENTS);
+  next.onRetirementsChange((snapshot) => {
+    if (bridge === next) hearRetirements(snapshot);
+  });
+  const retirement = next.call({ kind: "retirement-view" });
+  if (retirement.kind === "retirement-view")
+    hearRetirements(retirement.snapshot);
   next.onChange((view) => {
     if (bridge === next) hearView(view);
   });
@@ -93,6 +141,11 @@ export function allocateLandingDraftId(): string {
   const answer = bridge.call({ kind: "allocate-draft" });
   if (answer.kind !== "draft-allocated")
     throw new Error("main could not allocate a landing draft ID");
+  const state = useLandingDraftRetirements.getState();
+  if (answer.heldRevision !== null && answer.heldRevision >= state.revision)
+    useLandingDraftRetirements.setState({
+      freshIds: new Set([...state.freshIds, answer.draftId]),
+    });
   return answer.draftId;
 }
 

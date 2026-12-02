@@ -1,6 +1,4 @@
-import { useShallow } from "zustand/react/shallow";
-import { useLandingSendStamps } from "@/lib/persist/landing-sends-port";
-import { landingDraftMayRestore } from "@/lib/drafts/landing-draft-retirement";
+import { useLandingDraftRetirements } from "@/lib/persist/landing-sends-port";
 import { useMemo, useSyncExternalStore } from "react";
 
 import {
@@ -59,12 +57,8 @@ export function useDraftInventory(
   scope: DraftInventoryScope,
   filter: DraftInventoryFilter,
 ): ReadonlyArray<DraftInventoryRow> {
-  const cachedLanding = useLandingDraftStore((state) => state.drafts);
-  const landing = useLandingSendStamps(
-    useShallow(() =>
-      cachedLanding.filter(({ id }) => landingDraftMayRestore(id)),
-    ),
-  );
+  const landing = useLandingDraftStore((state) => state.drafts);
+  const retirementView = useLandingDraftRetirements();
   const composer = useComposerDraftStore((state) => state.drafts);
   const newChat = useNewConversationModalStore(
     (state) => state.draftPatchesByEpicId,
@@ -89,6 +83,7 @@ export function useDraftInventory(
         scope: { surface: "landing", activeDraftId },
         filter,
         landing,
+        landingRetirementView: retirementView,
         composer,
         newChat,
         openChatDraftKeys,
@@ -98,6 +93,7 @@ export function useDraftInventory(
       activeDraftId,
       filter,
       landing,
+      retirementView,
       composer,
       newChat,
       openChatDraftKeys,

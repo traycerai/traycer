@@ -792,6 +792,49 @@ describe("a landing Send on the desktop", () => {
     expect(shownDrafts(after)).toEqual([]);
   });
 
+  it("rejects the re-offered draft after signing back in and confirms its outstanding host delete", async () => {
+    const host = new FakeHost();
+    const main = await startMain(null);
+    const renderer = await openWindow(main, { id: "w1", userId: ALICE, host });
+    const offer = adoptedOffer(DRAFT, HOST);
+    host.rows.set(DRAFT, offer);
+    host.deleteBlocked = true;
+    await writeDraft(renderer, DRAFT, "ship it");
+    renderer.bindMirror();
+    renderer.drive();
+    const sent = await pressSend(renderer, "epic-a", ALICE, DRAFT);
+    if (sent.kind !== "send") throw new Error(sent.reason);
+    expect(await sent.send.settle("landed")).toBe("settled");
+    await vi.waitFor(() => expect(host.deleteAttempts).toContain(DRAFT));
+
+    const stop = main.service.onAccountRetirementCleanup((hash, fence) =>
+      main.store.retireAccount(hash, fence),
+    );
+    stops.push(stop);
+    signIn(renderer.auth, null);
+    await landed(
+      main.service.retireAccount({
+        requestId: "sign-out-a",
+        accountId: ALICE,
+        accepted: () => undefined,
+      }),
+    );
+    const attemptsBeforeSignIn = host.deleteAttempts.length;
+    await elapse(SETTLE_RETRY_MS);
+    expect(host.deleteAttempts).toHaveLength(attemptsBeforeSignIn);
+
+    signIn(renderer.auth, ALICE);
+    expect(host.rows.has(DRAFT)).toBe(true);
+    await renderer.mirror.applyIncomingDraftDocument(offer);
+    expect(shownDrafts(renderer)).toEqual([]);
+    host.deleteBlocked = false;
+    await elapse(30_000);
+    await vi.waitFor(() => expect(main.view().deliveries).toEqual([]));
+    expect(host.deleteAttempts.length).toBeGreaterThan(attemptsBeforeSignIn);
+    expect(host.rows.has(DRAFT)).toBe(false);
+    expect(main.store.retiredState(DRAFT)).toBe("retired");
+  });
+
   it("commits an ordinary discard before removal and retries its owning host after Clear", async () => {
     const host = new FakeHost();
     const first = await startMain(null);

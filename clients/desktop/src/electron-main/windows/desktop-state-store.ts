@@ -1,3 +1,5 @@
+import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
+import { isRecord } from "../browser-view/guards";
 import {
   applyLandingDraftLineageEdits,
   landingDraftLineageSchema,
@@ -153,6 +155,7 @@ export function resolveDesktopStateFilePath(): string {
  */
 export class DesktopStateStore {
   private readonly filePath: string;
+  private readonly retiredOrganizations = new Set<string>();
   private readonly logger: DesktopStateStoreLogger;
   private payload: DesktopStatePayload = {
     version: DESKTOP_STATE_VERSION,
@@ -302,6 +305,59 @@ export class DesktopStateStore {
     return this.authoritative;
   }
 
+  async retireAccount(hash: string): Promise<void> {
+    this.retiredOrganizations.add(hash);
+    let changed = false;
+    const windows = Object.fromEntries(
+      Object.entries(this.payload.windows).map(([id, snapshot]) => {
+        const next = this.withoutRetiredOrganizations(snapshot);
+        if (next !== snapshot) {
+          this.unread?.windows.set(id, next);
+          changed = true;
+        }
+        return [id, next];
+      }),
+    );
+    if (changed) this.payload = { ...this.payload, windows };
+    if (changed || this.unread !== null) {
+      // A late read is filtered before its snapshot is written or served.
+      this.dirty = true;
+    }
+    await this.flush();
+  }
+
+  resumeAccount(hash: string): void {
+    this.retiredOrganizations.delete(hash);
+  }
+
+  withoutRetiredOrganizations(snapshot: PerWindowSnapshot): PerWindowSnapshot {
+    const layout = snapshot.tabStripLayout;
+    if (this.retiredOrganizations.size === 0 || !isRecord(layout))
+      return snapshot;
+    let next = layout;
+    for (const field of ["groups", "customizations"]) {
+      const rows = layout[field];
+      if (!isRecord(rows)) continue;
+      const kept = Object.fromEntries(
+        Object.entries(rows).filter(([, row]) => {
+          const owner = isRecord(row) ? row.organizationOwnerId : null;
+          return (
+            typeof owner !== "string" ||
+            !this.retiredOrganizations.has(credentialAccountHash(owner))
+          );
+        }),
+      );
+      if (Object.keys(rows).length !== Object.keys(kept).length)
+        next = { ...next, [field]: kept };
+    }
+    return next === layout
+      ? snapshot
+      : {
+          ...snapshot,
+          tabStripLayout: parseJsonValue(next) ?? null,
+        };
+  }
+
   getWindowSnapshots(): Readonly<Record<string, PerWindowSnapshot>> {
     return this.payload.windows;
   }
@@ -387,6 +443,7 @@ export class DesktopStateStore {
     windowId: string,
     snapshot: PerWindowSnapshot,
   ): Promise<void> {
+    snapshot = this.withoutRetiredOrganizations(snapshot);
     this.payload = {
       ...this.payload,
       windows: { ...this.payload.windows, [windowId]: snapshot },
@@ -400,6 +457,12 @@ export class DesktopStateStore {
     lineageEdits: readonly LandingDraftLineageEdit[],
     publication: WindowSnapshotPublication | null,
   ): Promise<void> {
+    entries = Object.fromEntries(
+      Object.entries(entries).map(([id, snapshot]) => [
+        id,
+        this.withoutRetiredOrganizations(snapshot),
+      ]),
+    );
     this.payload = {
       ...this.payload,
       windows: { ...this.payload.windows, ...entries },
@@ -683,7 +746,12 @@ export class DesktopStateStore {
     this.payload = {
       ...disk,
       version: DESKTOP_STATE_VERSION,
-      windows,
+      windows: Object.fromEntries(
+        Object.entries(windows).map(([id, snapshot]) => [
+          id,
+          this.withoutRetiredOrganizations(snapshot),
+        ]),
+      ),
       ownership,
       landingDraftLineage: applyLandingDraftLineageEdits(
         disk.landingDraftLineage ?? {},

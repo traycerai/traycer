@@ -37,6 +37,12 @@ import {
   loggableError,
 } from "@traycer-clients/shared/platform/desktop-state-fault";
 
+import {
+  accountSendKeys,
+  failedHandoffExpiresAt,
+  sendEntryOwnedBy,
+} from "./undelivered-send-retirement";
+
 export const UNDELIVERED_SENDS_FILE_NAME = "undelivered-sends.json";
 const TMP_FILE_NAME = `${UNDELIVERED_SENDS_FILE_NAME}.tmp`;
 /**
@@ -244,6 +250,8 @@ export class UndeliveredSendsStore {
   /** The text this process last saw on disk; `null` when there was no file. */
   private text: string | null = null;
   private retry: DesktopStateTimer | null = null;
+  private expiry: DesktopStateTimer | null = null;
+  private readonly retiredAccounts = new Set<string>();
   private retryAttempt = 0;
   private unreadableJournalReported = false;
   private writeFailures = 0;
@@ -353,6 +361,10 @@ export class UndeliveredSendsStore {
       if (this.state.kind !== "journaling") this.startJournal();
       return;
     }
+    this.loadWithFence(fence);
+  }
+
+  private loadWithFence(fence: UndeliveredSendsClearFence): void {
     const wasServing = this.state.kind === "ready";
     const wasJournaling = this.state.kind === "journaling";
     const read = this.readLive();
@@ -391,6 +403,8 @@ export class UndeliveredSendsStore {
     const replayed = this.replayJournals(base, fence);
     if (replayed === null) return;
     this.state = replayed;
+    if (!this.removeRetiredEntries(fence)) return;
+    this.scheduleFailedHandoffExpiry();
     // A replayed tombstone may mask a record of the file no window saw: it
     // stays until every window has listed again, which the notice below asks.
     this.tombstones.clear();
@@ -419,7 +433,99 @@ export class UndeliveredSendsStore {
     if (!wasServing) this.emitAll();
   }
 
+  /** Use the same keys for a live sign-out and for its receipt after restart. */
+  retireAccount(hash: string, fence: UndeliveredSendsClearFence): void {
+    this.retiredAccounts.add(hash);
+    if (this.state.kind !== "ready") this.loadWithFence(fence);
+    if (this.state.kind !== "ready" || !this.removeRetiredEntries(fence))
+      throw new Error("undelivered send retirement is held");
+    this.unlinkIfPresent(this.tmpPath);
+    if (
+      !this.syncFolder() ||
+      this.owedRemovals.size > 0 ||
+      this.owedProof.size > 0
+    )
+      throw new Error("undelivered send retirement is not durable");
+  }
+
+  resumeAccount(hash: string): void {
+    this.retiredAccounts.delete(hash);
+  }
+
+  private removeRetiredEntries(fence: UndeliveredSendsClearFence): boolean {
+    if (this.state.kind !== "ready") return false;
+    const current = this.state;
+    // A restarted renderer has no live tombstones, but the saved file may
+    // still name the account in their initial-chat keys.
+    const disk =
+      this.retiredAccounts.size === 0 ? null : parseFile(this.text, 0);
+    const saved = disk?.kind === "ok" ? disk.entries : current.entries;
+    const keys = accountSendKeys(saved, this.retiredAccounts);
+    const now = this.options.clock.now();
+    for (const [key, value] of current.entries) {
+      const expires = failedHandoffExpiresAt(key, value);
+      if (expires !== null && expires <= now) keys.add(key);
+    }
+    const removed = [...keys].filter(
+      (key) => saved.has(key) || current.entries.has(key),
+    );
+    if (removed.length === 0) return true;
+    const entries = new Map(current.entries);
+    for (const key of removed) entries.delete(key);
+    const next = { ...current, entries };
+    const text = fileText(next, fence.generation, this.replayedJournals);
+    const outcome = this.writeText(text);
+    if (outcome.kind !== "committed") {
+      this.hold(
+        "could not finish undelivered send cleanup",
+        true,
+        outcome.error,
+      );
+      this.emitAll();
+      return false;
+    }
+    this.state = next;
+    this.text = text;
+    this.seq += 1;
+    for (const key of removed) this.tombstones.delete(key);
+    const stores = new Set(removed.map(undeliveredSendStoreOf));
+    for (const windowId of this.observations.keys())
+      for (const name of stores)
+        if (name !== null) this.raiseFloor(windowId, name, this.seq);
+    this.emit(removed);
+    return true;
+  }
+
+  private scheduleFailedHandoffExpiry(): void {
+    this.expiry?.cancel();
+    this.expiry = null;
+    if (this.state.kind !== "ready") return;
+    let next = Infinity;
+    for (const [key, value] of this.state.entries) {
+      const timestamp = failedHandoffExpiresAt(key, value);
+      if (timestamp !== null) next = Math.min(next, timestamp);
+    }
+    if (next === Infinity) return;
+    this.expiry = this.options.clock.schedule(
+      Math.max(0, next - this.options.clock.now()),
+      () => {
+        this.expiry = null;
+        const liveFence = this.options.ledger.clearFence();
+        if (liveFence !== null && this.removeRetiredEntries(liveFence))
+          this.scheduleFailedHandoffExpiry();
+      },
+    );
+  }
+
+  private retiredEntry(key: string, value: string): boolean {
+    for (const hash of this.retiredAccounts)
+      if (sendEntryOwnedBy(key, value, hash)) return true;
+    return false;
+  }
+
   dispose(): void {
+    this.expiry?.cancel();
+    this.expiry = null;
     this.stopLedger();
     this.stopClearNames();
     cancelTimer(this.cleanup);
@@ -453,6 +559,17 @@ export class UndeliveredSendsStore {
     caller: UndeliveredSendsCaller,
   ): UndeliveredSendsAnswer {
     this.forgetClosedWindows(caller.liveWindowIds);
+    if (
+      request.kind === "write" &&
+      request.writes.some(
+        (write) =>
+          (write.kind === "put" ||
+            write.kind === "create" ||
+            write.kind === "put-retry") &&
+          this.retiredEntry(write.key, write.value),
+      )
+    )
+      return unavailable("the account was retired");
     if (
       (this.state.kind === "held" || this.state.kind === "journaling") &&
       this.state.retry
@@ -500,7 +617,11 @@ export class UndeliveredSendsStore {
         const entries = new Map(ready.entries);
         const changed: string[] = [];
         for (const [key, value] of Object.entries(request.entries)) {
-          if (undeliveredSendStoreOf(key) === null || entries.has(key))
+          if (
+            undeliveredSendStoreOf(key) === null ||
+            entries.has(key) ||
+            this.retiredEntry(key, value)
+          )
             continue;
           entries.set(key, value);
           changed.push(key);
@@ -510,6 +631,7 @@ export class UndeliveredSendsStore {
           fence,
         );
         if (committed !== null) return unavailable(committed);
+        this.scheduleFailedHandoffExpiry();
         // Local Storage's own record maps carry tombstones too.
         this.markUnmarkedTombstones();
         this.retireImport();
@@ -555,6 +677,15 @@ export class UndeliveredSendsStore {
           fence,
         );
         if (committed !== null) return unavailable(committed);
+        if (
+          applied.changedKeys.some((key) => {
+            const value = entries.get(key);
+            return (
+              value !== undefined && failedHandoffExpiresAt(key, value) !== null
+            );
+          })
+        )
+          this.scheduleFailedHandoffExpiry();
         this.seq += 1;
         for (const { key, heldBy } of reclaimed) {
           const mark = this.tombstones.get(key);
@@ -804,6 +935,8 @@ export class UndeliveredSendsStore {
         ).entries,
       );
     }
+    for (const key of accountSendKeys(entries, this.retiredAccounts))
+      entries.delete(key);
     const next: ReadyState = { kind: "ready", entries, imported };
     const replayedAfter = [...replayed, ...journals.map(({ name }) => name)];
     // Proven before any journal goes: one only renamed into place can still

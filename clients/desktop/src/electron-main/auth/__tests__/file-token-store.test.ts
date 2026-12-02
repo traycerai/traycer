@@ -58,6 +58,24 @@ import {
   RunnerHostInvoke,
 } from "../../../ipc-contracts/ipc-channels";
 
+import { bindDesktopAccountRetirement } from "../../desktop-state/desktop-account-retirement";
+import {
+  UndeliveredSendsStore,
+  UNDELIVERED_SENDS_FILE_NAME,
+  UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
+  nodeUndeliveredSendsFs,
+} from "../../desktop-state/undelivered-sends-store";
+import {
+  LandingSendStore,
+  LANDING_SENDS_FILE_NAME,
+} from "../../desktop-state/landing-send-store";
+import { DesktopStateStore } from "../../windows/desktop-state-store";
+import { PerWindowState } from "../../windows/per-window-state";
+import {
+  UNDELIVERED_SEND_STORE_NAMES,
+  undeliveredSendRecordKey,
+} from "@traycer-clients/shared/undelivered-sends-operations";
+
 const AUTHN_BASE_URL = "http://authn.file-token-store.test";
 const ENVIRONMENT = "development";
 const REFRESH_URL = `${AUTHN_BASE_URL}/api/v3/auth/refresh`;
@@ -240,11 +258,59 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     return store;
   }
 
+  async function sharedRetirementRecords(
+    state: DesktopStateService,
+    session: DesktopAuthSession,
+  ) {
+    const options = {
+      directory: join(homeDir, "desktop-state"),
+      fs: nodeUndeliveredSendsFs,
+      clock: systemDesktopStateClock,
+      logger: new RecordingLogger(),
+      ledger: state,
+    };
+    const undelivered = new UndeliveredSendsStore({
+      ...options,
+      staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
+    });
+    const landing = new LandingSendStore(options);
+    const windows = new DesktopStateStore({
+      filePath: join(homeDir, "desktop-windows.json"),
+      logger: options.logger,
+    });
+    await windows.load();
+    const liveWindows = new PerWindowState(windows);
+    const stop = bindDesktopAccountRetirement(state, session, {
+      undelivered,
+      landing,
+      windows,
+      liveWindows: () => liveWindows,
+    });
+    return {
+      undelivered,
+      landing,
+      liveWindows,
+      load() {
+        undelivered.load();
+        landing.load();
+      },
+      dispose() {
+        stop();
+        landing.dispose();
+        undelivered.dispose();
+      },
+    };
+  }
+
   async function registerAccountRetirement(
     store: InstanceType<typeof FileTokenStore>,
     adoptedToken: string | null,
     options:
-      | { readonly fs?: DesktopStateFs; readonly seedPicks?: false }
+      | {
+          readonly fs?: DesktopStateFs;
+          readonly seedPicks?: false;
+          readonly sharedRecords?: true;
+        }
       | undefined,
   ) {
     const fs = options?.fs;
@@ -256,7 +322,16 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       readAccountRetirements: () => store.readAccountRetirements(),
       logger: new RecordingLogger(),
     });
+    const session = new DesktopAuthSession();
+    const shared =
+      options?.sharedRecords === true
+        ? await sharedRetirementRecords(state, session)
+        : null;
     await state.load();
+    if (shared !== null) {
+      await state.loadAccountRetirements();
+      shared.load();
+    }
     const key = "traycer-gui-app:composer-run-settings";
     const picks = { version: 1, state: { harness: "saved-a-pick" } };
     if (options?.seedPicks !== false) {
@@ -268,7 +343,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     }
     await state.flush();
 
-    const session = new DesktopAuthSession();
     if (adoptedToken !== null) {
       const adopted = {
         status: "signed-in",
@@ -334,6 +408,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       state,
       fanOuts,
       admissions,
+      shared,
       invoke(channel: string, ...payload: unknown[]) {
         const handle = invokes.get(channel);
         if (handle === undefined) throw new Error(`missing handler ${channel}`);
@@ -354,6 +429,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         for (const dispose of disposeFns) dispose();
         admissions.dispose();
         await state.flush();
+        shared?.dispose();
       },
     };
   }
@@ -394,6 +470,177 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     }
     rmSync(homeDir, { recursive: true, force: true });
   });
+
+  it.each(["live", "while quit"] as const)(
+    "retires shared account records after real sign-out (%s)",
+    async (when) => {
+      const [initial, staged, pending] = UNDELIVERED_SEND_STORE_NAMES;
+      const other = "another-account";
+      const dropText = "outgoing-account-only-text";
+      const failed = undeliveredSendRecordKey(
+        initial,
+        `${IDENTITY.id}epic-failed`,
+      );
+      const active = undeliveredSendRecordKey(
+        initial,
+        `${IDENTITY.id}epic-pending`,
+      );
+      const send = undeliveredSendRecordKey(pending, "owned-send");
+      const stage = undeliveredSendRecordKey(staged, "pending-send:owned-send");
+      const retry = undeliveredSendRecordKey(
+        staged,
+        "retry-request:pending-send:owned-send",
+      );
+      const keep = undeliveredSendRecordKey(initial, `${other}epic-keep`);
+      const writer = { windowId: "w1", liveWindowIds: ["w1"] };
+      const token = "outgoing-token";
+      const auth = makeStore();
+      await auth.signIn({ token, refreshToken: "fixture-refresh" }, IDENTITY);
+      const options = { seedPicks: false, sharedRecords: true } as const;
+      const first = await registerAccountRetirement(auth, token, options);
+      if (first.shared === null) throw new Error("missing shared stores");
+      const { undelivered, landing, liveWindows } = first.shared;
+      const sendText = (status: string) =>
+        JSON.stringify({
+          userId: IDENTITY.id,
+          status,
+          updatedAt: Date.now(),
+          content: dropText,
+        });
+      expect(
+        undelivered.call(
+          {
+            kind: "import",
+            entries: {
+              [failed]: sendText("failed"),
+              [active]: sendText("pending"),
+              [send]: sendText("sending"),
+              [stage]: JSON.stringify({ target: "connected-stage" }),
+              [retry]: JSON.stringify({ id: "own-retry" }),
+              [keep]: JSON.stringify({ userId: other, content: "keep this" }),
+            },
+          },
+          writer,
+        ).response.kind,
+      ).toBe("imported");
+      const stamp = {
+        epicId: "created-epic",
+        hostId: "owner-host",
+        accountId: IDENTITY.id,
+        sentAt: 1000,
+        fingerprint: "outgoing-fingerprint",
+      };
+      const copies = { fingerprint: () => stamp.fingerprint };
+      expect(
+        landing.call(
+          { kind: "stamp", draftId: "delivered-draft", stamp },
+          "w1",
+          copies,
+        ).response.kind,
+      ).toBe("stamped");
+      expect(
+        landing.call(
+          {
+            kind: "settle",
+            draftId: "delivered-draft",
+            epicId: stamp.epicId,
+            sentAt: stamp.sentAt,
+            outcome: "landed",
+          },
+          "w1",
+          copies,
+        ).response.kind,
+      ).toBe("settled");
+      expect(
+        landing.call(
+          {
+            kind: "stamp",
+            draftId: "active-draft",
+            stamp: { ...stamp, epicId: "active-epic" },
+          },
+          "w1",
+          copies,
+        ).response.kind,
+      ).toBe("stamped");
+      const layout = {
+        version: 2,
+        items: [],
+        customizations: {
+          outgoing: { organizationOwnerId: IDENTITY.id },
+          other: { organizationOwnerId: other },
+        },
+      };
+      await liveWindows.update("w1", { tabStripLayout: layout });
+
+      let current = first;
+      if (when === "live") {
+        await expect(
+          first.invoke(
+            RunnerHostInvoke.authTokenStoreDeleteIfAccount,
+            IDENTITY.id,
+          ),
+        ).resolves.toMatchObject({ kind: "deleted" });
+        await first.state.flush();
+      } else {
+        await first.dispose();
+        expect((await auth.deleteIfAccount(IDENTITY.id)).kind).toBe("deleted");
+        current = await registerAccountRetirement(makeStore(), null, options);
+      }
+      try {
+        expect(current.shared).not.toBeNull();
+        if (when === "live" && current.shared !== null) {
+          await current.shared.liveWindows.update("w1", {
+            tabStripLayout: layout,
+          });
+          expect(
+            current.shared.undelivered.call(
+              {
+                kind: "write",
+                clearRevision: 0,
+                writes: [
+                  { kind: "create", key: active, value: sendText("pending") },
+                ],
+              },
+              writer,
+            ).response.kind,
+          ).toBe("unavailable");
+        }
+        const file = readFileSync(
+          join(homeDir, "desktop-state", UNDELIVERED_SENDS_FILE_NAME),
+          "utf8",
+        );
+        expect(file).not.toContain(dropText);
+        expect(file).not.toContain(encodeURIComponent(IDENTITY.id + ""));
+        expect(file).not.toContain("connected-stage");
+        expect(file).not.toContain("own-retry");
+        expect(file).toContain("keep this");
+        expect(current.shared?.liveWindows.get("w1").tabStripLayout).toEqual({
+          ...layout,
+          customizations: { other: layout.customizations.other },
+        });
+        expect(
+          readFileSync(join(homeDir, "desktop-windows.json"), "utf8"),
+        ).not.toContain(`"${IDENTITY.id}"`);
+        expect(current.shared?.landing.retiredState("delivered-draft")).toBe(
+          "retired",
+        );
+        expect(current.shared?.landing.view()?.stamps).toEqual({});
+        expect(current.shared?.landing.view()?.deliveries).toMatchObject([
+          {
+            draftId: "delivered-draft",
+            deleteTarget: { hostId: stamp.hostId, accountId: IDENTITY.id },
+          },
+        ]);
+        const landingFile = readFileSync(
+          join(homeDir, "desktop-state", LANDING_SENDS_FILE_NAME),
+          "utf8",
+        );
+        expect(landingFile).not.toContain("active-epic");
+      } finally {
+        await current.dispose();
+      }
+    },
+  );
 
   it.each(["sign-out", "restart"] as const)(
     "ends a real credential removal independently of the preference cutoff (%s)",

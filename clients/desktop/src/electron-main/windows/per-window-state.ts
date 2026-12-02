@@ -139,6 +139,17 @@ export class PerWindowState {
     }
   }
 
+  async retireAccount(hash: string): Promise<void> {
+    if (this.store === null) return;
+    const saved = this.store.retireAccount(hash);
+    for (const [windowId, snapshot] of this.snapshots) {
+      const next = this.store.withoutRetiredOrganizations(snapshot);
+      if (next === snapshot) continue;
+      this.snapshots.set(windowId, next);
+    }
+    await saved;
+  }
+
   private takeSnapshot(windowId: string, loaded: PerWindowSnapshot): void {
     const snapshot = this.reconcileLandingSnapshot(windowId, loaded, "store");
     this.snapshots.set(windowId, snapshot);
@@ -322,7 +333,9 @@ export class PerWindowState {
           ? (patch.activeRoute ?? null)
           : current.activeRoute,
     };
-    const next = this.reconcileLandingSnapshot(windowId, proposed, "store");
+    const admitted =
+      this.store?.withoutRetiredOrganizations(proposed) ?? proposed;
+    const next = this.reconcileLandingSnapshot(windowId, admitted, "store");
     this.snapshots.set(windowId, next);
     const acknowledgement: PerWindowStateUpdateAcknowledgement = {
       capabilities: this.capabilities(),

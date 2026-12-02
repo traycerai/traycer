@@ -1,4 +1,4 @@
-import { useLandingSendStamps } from "@/lib/persist/landing-sends-port";
+import { useLandingDraftRetirements } from "@/lib/persist/landing-sends-port";
 import { useMemo, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -320,7 +320,7 @@ export function useAppearanceHeaderStripItem(
 
 function useOpenLandingDrafts(): readonly LandingDraftTab[] {
   const drafts = useLandingDraftStore((state) => state.drafts);
-  return useLandingSendStamps(
+  return useLandingDraftRetirements(
     useShallow(() => drafts.filter(isOpenLandingDraft)),
   );
 }
@@ -334,7 +334,7 @@ export function useHeaderTabForRef(ref: TabRef | null): HeaderTab | null {
       ? (state.drafts.find((candidate) => candidate.id === ref.id) ?? null)
       : null,
   );
-  const draft = useLandingSendStamps(() =>
+  const draft = useLandingDraftRetirements(() =>
     cachedDraft !== null && isOpenLandingDraft(cachedDraft)
       ? cachedDraft
       : null,

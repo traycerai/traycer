@@ -1,0 +1,133 @@
+import { act, renderHook } from "@testing-library/react";
+import { expect, it, vi } from "vitest";
+import type {
+  LandingDraftRetirementSnapshot,
+  LandingSendsRequest,
+  LandingSendsResponse,
+} from "@traycer-clients/shared/landing-send-operations";
+import { useDraftInventory } from "@/hooks/drafts/use-draft-inventory";
+import { installDesktopLandingSends } from "@/lib/persist/landing-sends-port";
+import { landingDraftMayRestore } from "@/lib/drafts/landing-draft-retirement";
+import {
+  setLandingDraftDesktopProjectionBridge,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
+import { useTabsStore } from "@/stores/tabs/store";
+import { useHeaderTabs } from "@/stores/tabs/use-header-tabs";
+
+it("presents 40 draft rows and header tabs from pushed retirement state without synchronous checks", () => {
+  const store = useLandingDraftStore.getState();
+  const draftIds = Array.from({ length: 40 }, (_, index) => `saved-${index}`);
+  const content = {
+    type: "doc",
+    content: [
+      { type: "paragraph", content: [{ type: "text", text: "Saved text" }] },
+    ],
+  };
+  for (const id of draftIds) {
+    store.createDraftWithId(id, null);
+    store.setDraftContent(id, content, null);
+  }
+  useTabsStore.setState({
+    stripOrder: draftIds.map((id) => ({ kind: "draft", id })),
+  });
+  let snapshot: LandingDraftRetirementSnapshot = {
+    revision: 1,
+    retiredIds: [],
+  };
+  const notices = new Set<(next: LandingDraftRetirementSnapshot) => void>();
+  const publish = (next: LandingDraftRetirementSnapshot): void => {
+    for (const listener of notices) listener(next);
+  };
+  const call = vi.fn((request: LandingSendsRequest): LandingSendsResponse => {
+    if (request.kind === "retirement-view") {
+      publish(snapshot);
+      return {
+        kind: "retirement-view",
+        snapshot: { revision: 1, retiredIds: ["saved-0"] },
+      };
+    }
+    if (request.kind === "check-draft")
+      return snapshot.retiredIds === null
+        ? { kind: "unavailable", reason: "held" }
+        : {
+            kind: "draft-checked",
+            delivered: snapshot.retiredIds.includes(request.draftId),
+          };
+    return { kind: "unavailable", reason: "fixture only serves retirement" };
+  });
+  installDesktopLandingSends({
+    call,
+    onChange: () => ({ dispose: () => undefined }),
+    onRetirementsChange: (listener) => {
+      notices.add(listener);
+      return {
+        dispose: () => {
+          notices.delete(listener);
+        },
+      };
+    },
+  });
+  call.mockClear();
+
+  const initialProps: { activeDraftId: string | null } = {
+    activeDraftId: null,
+  };
+  const mounted = renderHook(
+    ({ activeDraftId }: { activeDraftId: string | null }) => ({
+      inventory: useDraftInventory(
+        { surface: "landing", activeDraftId },
+        "current",
+      ),
+      tabs: useHeaderTabs(),
+    }),
+    { initialProps },
+  );
+  const counts = () => [
+    mounted.result.current.inventory.length,
+    mounted.result.current.tabs.length,
+  ];
+  expect(counts()).toEqual([40, 40]);
+  mounted.rerender({ activeDraftId: "saved-2" });
+  expect(counts()).toEqual([39, 40]);
+  const update = vi.fn(() => Promise.resolve());
+  setLandingDraftDesktopProjectionBridge({
+    update,
+    flush: () => Promise.resolve(),
+    dispose: () => undefined,
+  });
+  try {
+    act(() =>
+      store.setDraftContent("saved-3", { type: "doc", content: [] }, null),
+    );
+    expect(update).toHaveBeenCalled();
+  } finally {
+    setLandingDraftDesktopProjectionBridge(null);
+  }
+  expect(counts()).toEqual([38, 40]);
+  expect(call).not.toHaveBeenCalled();
+
+  // The renderer can be one delivery behind. An action still asks main.
+  snapshot = { revision: 3, retiredIds: ["saved-0"] };
+  expect(landingDraftMayRestore("saved-0")).toBe(false);
+  expect(call).toHaveBeenCalledWith({
+    kind: "check-draft",
+    draftId: "saved-0",
+  });
+  call.mockClear();
+  act(() => publish(snapshot));
+  expect(counts()).toEqual([37, 39]);
+  act(() => {
+    snapshot = { revision: 4, retiredIds: null };
+    publish(snapshot);
+    publish({ revision: 2, retiredIds: [] });
+  });
+  expect(counts()).toEqual([0, 0]);
+  expect(useLandingDraftStore.getState().drafts).toHaveLength(40);
+  act(() => {
+    snapshot = { revision: 5, retiredIds: ["saved-0"] };
+    publish(snapshot);
+  });
+  expect(counts()).toEqual([37, 39]);
+  expect(call).not.toHaveBeenCalled();
+});
