@@ -11,7 +11,7 @@
  * forever.
  */
 import { chmodSync, mkdtempSync, rmSync, watch, type FSWatcher } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cliCredentialsPath } from "@traycer/protocol/config/paths";
@@ -19,6 +19,7 @@ import { writeCredentialsFile } from "@traycer/protocol/config/credentials";
 import type { TokenStoreChange } from "@traycer-clients/shared/platform/runner-host";
 import { sandboxHome } from "../../__tests__/sandbox-home";
 import { FileTokenStore } from "../file-token-store";
+import { log } from "../../app/logger";
 
 vi.mock("electron", () => ({
   app: {
@@ -148,9 +149,9 @@ describe("FileTokenStore watcher self-healing (synthetic stream errors)", () => 
     });
   });
 
-  it.runIf(canForceReadFailure)(
-    "retries the catch-up read until it succeeds - nothing else redelivers it",
-    async () => {
+  it.runIf(canForceReadFailure).each(["stream reinstall", "credentials event"])(
+    "retries an unreadable snapshot after a %s without another filesystem event",
+    async (source) => {
       // Written BEFORE the store exists, so no watcher ever saw it land: the
       // catch-up read is the only thing that can surface it.
       const credsPath = cliCredentialsPath("development");
@@ -187,14 +188,23 @@ describe("FileTokenStore watcher self-healing (synthetic stream errors)", () => 
       const changes: TokenStoreChange[] = [];
       store.subscribe((change) => changes.push(change));
 
-      // The FILE becomes unreadable: the reinstall still succeeds and
-      // schedules its catch-up, but that read fails EACCES.
-      created[0].emit("error", new Error("stream reset"));
+      const warn = vi.spyOn(log, "warn");
+      // Only the synthetic signal reaches the watcher on the decoy directory.
       chmodSync(credsPath, 0o000);
-
-      await vi.advanceTimersByTimeAsync(1_000); // reinstall + catch-up armed
-      expect(created).toHaveLength(2);
-      await vi.advanceTimersByTimeAsync(100); // debounced read -> EACCES
+      if (source === "stream reinstall") {
+        created[0].emit("error", new Error("stream reset"));
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(created).toHaveLength(2);
+      } else {
+        created[0].emit("change", "rename", basename(credsPath));
+      }
+      await vi.waitFor(() => {
+        expect(warn).toHaveBeenCalledWith(
+          "[file-token-store] credentials read after watch event failed",
+          expect.any(Object),
+        );
+      });
+      warn.mockRestore();
       expect(changes).toHaveLength(0);
 
       // Heal it. The retry - not a filesystem event, there is none - is what
