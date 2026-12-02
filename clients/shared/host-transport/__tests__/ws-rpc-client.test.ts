@@ -1330,6 +1330,14 @@ describe("WsRpcClient", () => {
           ]);
           expect(Date.now()).toBeLessThan(t0 + responseTimeoutMs);
 
+          await vi.advanceTimersByTimeAsync(
+            Math.max(0, t0 + responseTimeoutMs - 1 - Date.now()),
+          );
+          expect(Date.now()).toBeLessThan(t0 + responseTimeoutMs);
+          await vi.advanceTimersByTimeAsync(1);
+          expect(Date.now()).toBe(t0 + responseTimeoutMs);
+          expect(invited.socket.closed).toBeNull();
+
           if (answer === "caller-abort") {
             rig.abortCaller();
             const result = await outcome;
@@ -1349,14 +1357,6 @@ describe("WsRpcClient", () => {
             expect(vi.getTimerCount()).toBe(0);
             return;
           }
-
-          await vi.advanceTimersByTimeAsync(
-            Math.max(0, t0 + responseTimeoutMs - 1 - Date.now()),
-          );
-          expect(Date.now()).toBeLessThan(t0 + responseTimeoutMs);
-          await vi.advanceTimersByTimeAsync(1);
-          expect(Date.now()).toBe(t0 + responseTimeoutMs);
-          expect(invited.socket.closed).toBeNull();
 
           const requestFrame = expectRequestFrame(invited.sent[1] ?? "");
           if (answer === "response") {
