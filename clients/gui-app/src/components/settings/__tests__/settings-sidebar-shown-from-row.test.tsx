@@ -1867,3 +1867,39 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
     ).toBeNull();
   });
 });
+
+describe("<HostSettingsPanel /> on a Personal pick that names no computer", () => {
+  const NO_HOSTS_NOTICE =
+    "No hosts yetInstall the Traycer host on a computer and sign in — it appears here on its own.";
+
+  it("offers no removal while the account lists a computer Personal does not name", async () => {
+    // Another computer with Remote access off is not named here, and the
+    // listed computer A is not in Personal: the account is not empty.
+    harness.hostIds = ["host-a"];
+    harness.personalMembershipHostIds = [];
+    const management = makeInstalledManagement();
+    harness.management = management;
+    harness.showPanel = true;
+    renderPage(newQueryClient());
+
+    expect((await screen.findByTestId("host-scope-empty")).textContent).toBe(
+      NO_HOSTS_NOTICE,
+    );
+    expect(management.installedRecord).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("settings-remove-traycer")).toBeNull();
+  });
+
+  it("offers removal for an account with no registered computer", async () => {
+    harness.hostIds = [];
+    harness.activeHostId = null;
+    harness.personalMembershipHostIds = [];
+    harness.management = makeInstalledManagement();
+    harness.showPanel = true;
+    renderPage(newQueryClient());
+
+    expect(await screen.findByTestId("settings-remove-traycer")).not.toBeNull();
+    expect(screen.getByTestId("host-scope-empty").textContent).toBe(
+      NO_HOSTS_NOTICE,
+    );
+  });
+});

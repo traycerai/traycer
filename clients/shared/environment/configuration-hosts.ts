@@ -4,6 +4,10 @@ import type {
   EnvironmentHostItemApply,
   EnvironmentHostListResponseV12,
 } from "@traycer/protocol/host/environment/contracts";
+import type {
+  EnvironmentHistoryRequest,
+  EnvironmentHistoryResponse,
+} from "@traycer/protocol/host/environment/configuration-contracts";
 import {
   EnvironmentCloudError,
   NEEDS_PERMISSION_MESSAGE,
@@ -14,6 +18,7 @@ import {
   sendSettings,
   type EnvironmentCloud,
 } from "./environment-cloud";
+import { readConfigurationHistory } from "./configuration-settings";
 
 // The binding fields come only with `include=binding`; an older authn sends none
 // and each reads null.
@@ -36,8 +41,21 @@ const authnHostRowSchema = z.object({
   enrolledByUserId: z.string().min(1).nullable().optional(),
   boundAt: z.number().int().nullable().optional(),
   hostPlatform: z.string().nullable().optional(),
+  // Null for a sandbox, which has no switch; an older authn sends none.
+  remoteAccess: z.object({ enabled: z.boolean() }).nullable().optional(),
 });
 const authnHostsSchema = z.object({ hosts: z.array(authnHostRowSchema) });
+type AuthnHostRow = z.infer<typeof authnHostRowSchema>;
+
+/**
+ * Whether this app may name the host: a computer with Remote access off is
+ * named only in the app running on it (`ownHostId`, this app's own computer,
+ * null where the app runs on none). Every read of an environment's hosts here
+ * applies it, so no surface names or counts such a computer on another device.
+ */
+function namedHere(row: AuthnHostRow, ownHostId: string | null): boolean {
+  return row.remoteAccess?.enabled !== false || row.hostId === ownHostId;
+}
 
 function reportedItemState(
   status: "applied" | "pending" | "failed" | "unsupported",
@@ -54,10 +72,10 @@ function reportedItemState(
  * `not_readable`, so the last list is not kept through them; the same statuses
  * without the code are a malformed request and a plain `forbidden`.
  */
-export async function listConfigurationHosts(
+async function readHostRows(
   cloud: EnvironmentCloud,
   environmentId: string,
-): Promise<EnvironmentHostListResponseV12> {
+): Promise<readonly AuthnHostRow[]> {
   const answer = await sendSettings(
     cloud,
     "GET",
@@ -71,10 +89,19 @@ export async function listConfigurationHosts(
   if (answer.status === 403 && code === "environment_action_forbidden") {
     throw new EnvironmentCloudError("not_readable", NEEDS_PERMISSION_MESSAGE);
   }
-  const { hosts } = parseSettings(answer, authnHostsSchema);
+  return parseSettings(answer, authnHostsSchema).hosts;
+}
+
+/** The environment's hosts this app may name (`namedHere`). */
+export async function listConfigurationHosts(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  ownHostId: string | null,
+): Promise<EnvironmentHostListResponseV12> {
+  const hosts = await readHostRows(cloud, environmentId);
   return {
     hosts: hosts
-      .filter((row) => !row.purgePending)
+      .filter((row) => !row.purgePending && namedHere(row, ownHostId))
       .map((row) => {
         const reportedAt = row.reportedAt;
         return {
@@ -108,5 +135,28 @@ export async function listConfigurationHosts(
                 }),
         };
       }),
+  };
+}
+
+/**
+ * The environment's history with `hostStates` cut to the hosts this app may
+ * name (`namedHere`). authn's history does not say a host's Remote access, so
+ * its host list is read beside it; a failure of either fails the read.
+ */
+export async function readShownConfigurationHistory(
+  cloud: EnvironmentCloud,
+  request: EnvironmentHistoryRequest,
+  ownHostId: string | null,
+): Promise<EnvironmentHistoryResponse> {
+  const [history, hosts] = await Promise.all([
+    readConfigurationHistory(cloud, request),
+    readHostRows(cloud, request.environmentId),
+  ]);
+  const hidden = new Set(
+    hosts.filter((row) => !namedHere(row, ownHostId)).map((row) => row.hostId),
+  );
+  return {
+    ...history,
+    hostStates: history.hostStates.filter((host) => !hidden.has(host.hostId)),
   };
 }

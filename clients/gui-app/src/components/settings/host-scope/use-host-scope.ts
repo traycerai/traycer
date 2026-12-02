@@ -175,6 +175,12 @@ export interface SettingsHostScope extends HostScope {
    * to place it (`hostRowDemotion`): no environment is known to run it.
    */
   readonly shownFromRow: boolean;
+  /**
+   * The account's own lists name a registered host, whichever configuration
+   * is picked: a configuration this app shows no computer of is no empty
+   * account.
+   */
+  readonly accountHasRegisteredHost: boolean;
 }
 
 /**
@@ -326,6 +332,7 @@ export function useHostScope(): SettingsHostScope {
         ? { name: selection.name, forget: () => chooseHost(pick, null) }
         : null,
     shownFromRow: fromRow !== null,
+    accountHasRegisteredHost: options.hosts.some((host) => host.registered),
   };
 }
 

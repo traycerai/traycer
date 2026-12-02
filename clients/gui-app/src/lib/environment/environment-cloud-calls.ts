@@ -15,13 +15,16 @@ import {
   listConfigurationPlans,
   putConfigurationItem,
   putConfigurationPolicy,
-  readConfigurationHistory,
   readConfigurationItems,
   readConfigurationRevision,
   setConfigurationMcpServerEnabled,
   unlinkConfigurationPlan,
 } from "@traycer-clients/shared/environment/configuration-settings";
-import { listConfigurationHosts } from "@traycer-clients/shared/environment/configuration-hosts";
+import {
+  listConfigurationHosts,
+  readShownConfigurationHistory,
+} from "@traycer-clients/shared/environment/configuration-hosts";
+import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import {
   inviteConfigurationMember,
   readConfigurationSeats,
@@ -115,9 +118,16 @@ const CALLS: {
   "environment.configuration.mcpServers.setEnabled":
     setConfigurationMcpServerEnabled,
   "environment.configuration.policy.put": putConfigurationPolicy,
-  "environment.history": readConfigurationHistory,
+  // A computer with Remote access off is named only in its own app: each
+  // read takes this app's computer as it is when the read is sent.
+  "environment.history": (cloud, request) =>
+    readShownConfigurationHistory(cloud, request, readLocalHostIdSnapshot()),
   "environment.host.list": (cloud, request) =>
-    listConfigurationHosts(cloud, request.environmentId),
+    listConfigurationHosts(
+      cloud,
+      request.environmentId,
+      readLocalHostIdSnapshot(),
+    ),
   "environment.members.seats": (cloud, request) =>
     readConfigurationSeats(cloud, request.environmentId),
   "environment.members.invite": inviteConfigurationMember,
