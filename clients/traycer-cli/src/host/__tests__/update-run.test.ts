@@ -151,6 +151,7 @@ const mocks = vi.hoisted(() => ({
   writerStartIdentity: "test-writer-start:1",
   identityVerdict: vi.fn(),
   assertHostNotBusy: vi.fn(),
+  serviceStatus: vi.fn(),
   applyHostWithAttempt: vi.fn(),
   stopHostForRestartWithAttempt: vi.fn(),
   relaunchHostAfterRestartWithAttempt: vi.fn(),
@@ -467,7 +468,9 @@ vi.mock("../busy-check", () => ({
   assertHostNotBusy: mocks.assertHostNotBusy,
 }));
 vi.mock("../../service", () => ({
-  createServiceController: () => ({}),
+  // A machine whose service is registered for this home: the activation arm
+  // reads it before any stop (`HOST_UPDATE_RESTART_REQUIRED` otherwise).
+  createServiceController: () => ({ status: mocks.serviceStatus }),
   serviceLabelFor: (environment: string) => ({
     id: `ai.traycer.host.${environment}`,
     displayName: "Traycer Host",
@@ -1228,6 +1231,12 @@ function armWorld(): void {
   // A no-op by default: the seam exists, and nothing happens in it.
   mocks.beforeAttemptMutation.mockResolvedValue(undefined);
   mocks.assertHostNotBusy.mockResolvedValue(undefined);
+  mocks.serviceStatus.mockReset().mockResolvedValue({
+    state: "running",
+    version: null,
+    listenUrl: null,
+    pid: null,
+  });
   mocks.observeAttemptRecoveryEvidence.mockImplementation(async () =>
     observationOfWorld(),
   );
@@ -1567,6 +1576,38 @@ describe("runHostUpdate - the activation-debt arm, decided under the lock", () =
     expect(mocks.writes).not.toContain("failed");
     expect(mocks.disk.current).toBeNull();
   });
+
+  it.each([false, true])(
+    "refuses a debt with no registered service before busy or stop (force=%s)",
+    async (force) => {
+      await seedInstalled("2.0.0");
+      world.runningVersion = "1.0.0";
+      mocks.serviceStatus.mockResolvedValue({
+        state: "not-installed",
+        version: null,
+        listenUrl: null,
+        pid: null,
+      });
+
+      await expect(runUpdate({ force })).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_RESTART_REQUIRED,
+        message: expect.stringContaining(
+          "no Traycer host service is registered",
+        ),
+      });
+
+      expect(mocks.assertHostNotBusy).not.toHaveBeenCalled();
+      expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
+      const record = await requireRecord();
+      expect(record.phase).toBe("failed");
+      expect(record.error).toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_RESTART_REQUIRED,
+        message: expect.stringContaining(
+          "no Traycer host service is registered",
+        ),
+      });
+    },
+  );
 });
 
 describe("runHostUpdate - bound intents", () => {
@@ -7032,6 +7073,42 @@ describe("acceptance: cells with no legacy ancestor", () => {
     mocks.writes.length = 0;
     return record;
   }
+
+  it("a dead restarting attempt resumes activation, refuses without a service, and ends failed", async () => {
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+    const crashed = await crashAtRestarting("2.0.0");
+    await editRecordOnDisk((parsed) => {
+      parsed.continuation = "activate";
+    });
+    const restarting = await requireRecord();
+    expect(restarting).toMatchObject({
+      execution: "active",
+      phase: "restarting",
+      continuation: "activate",
+      targetVersion: "2.0.0",
+    });
+    mocks.serviceStatus.mockResolvedValue({
+      state: "not-installed",
+      version: null,
+      listenUrl: null,
+      pid: null,
+    });
+
+    await expect(runUpdate({})).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_UPDATE_RESTART_REQUIRED,
+      message: expect.stringContaining("no Traycer host service is registered"),
+    });
+
+    expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
+    const record = await requireRecord();
+    expect(record.attemptId).toBe(crashed.attemptId);
+    expect(record.phase).toBe("failed");
+    expect(record.error).toMatchObject({
+      code: CLI_ERROR_CODES.HOST_UPDATE_RESTART_REQUIRED,
+      message: expect.stringContaining("no Traycer host service is registered"),
+    });
+  });
 
   it("a failure BEFORE any claim writes no marker of any kind - the negative sits at the PLAN now", async () => {
     await seedInstalled("1.0.0");
