@@ -21,7 +21,10 @@ import {
 // `Set`, `WeakMap` or `WeakSet` declared as a variable or a class property,
 // set on a class in a constructor, or held in an object literal, whose key is
 // a string (or not named) and whose name, value type or written keys mark it
-// as an answer. The baseline is keyed by `path::identifier`, never a line.
+// as an answer. A key held in a variable is read at each value the variable
+// was declared, destructured or assigned with, and a key held in a parameter
+// at each argument a call in the same file passes. The baseline is keyed by
+// `path::identifier`, never a line.
 // An answer store that is owner-keyed is not listed: it passes by its key, and
 // listing it here would hide a regression to a string key.
 
@@ -111,6 +114,18 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     {
       class: "NOT-AN-ANSWER",
       reason: "The desktop's own browser-session stream bookkeeping",
+    },
+  "desktop/src/electron-main/browser-sessions/browser-sessions-electron-tabs.ts::requestIdByTabKey":
+    {
+      class: "NOT-AN-ANSWER",
+      reason:
+        "The create request each native tab of this host stream is being born from, dropped when that birth is cancelled or released; tab bookkeeping, not a host or mint answer",
+    },
+  "desktop/src/electron-main/browser-sessions/browser-sessions-electron-tabs.ts::releaseByIncarnation":
+    {
+      class: "NOT-AN-ANSWER",
+      reason:
+        "The release still closing each native tab incarnation of this host stream, dropped when it settles; tab bookkeeping, not a host or mint answer",
     },
   "desktop/src/electron-main/browser-sessions/browser-sessions-transport.ts::next":
     {
@@ -207,6 +222,12 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     class: "RULING",
     ruling: "G3",
   },
+  "gui-app/src/lib/host/compatibility-state.ts::compatAnchorAtSuccess": {
+    class: "HOST-ID-LIFETIME",
+    reason:
+      "The compatibility probe's anchor per host: the session a compatible verdict ran on",
+    ref: "desktop-v1.5.4:clients/gui-app/src/lib/host/compatibility-state.ts:66",
+  },
   "gui-app/src/lib/host/compatibility-state.ts::compatAnchorAtFailure": {
     class: "HOST-ID-LIFETIME",
     reason: "The compatibility probe's anchor per host",
@@ -256,9 +277,19 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     reason:
       "Each renewable host id's due time, rebuilt from the held tokens on every call and dropped when it returns",
   },
+  "shared/auth/host-token-renewals.ts::cooling": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Per person and host id, the end of the held token a renewal attempt was to replace, set before authn answers and dropped when the cooldown ends or renewals stop; it gates the next attempt on the token, which authn keys by host id",
+  },
   "shared/auth/host-token-source.ts::mintedWith": {
     class: "RULING",
     ruling: "G4",
+  },
+  "shared/auth/host-token-source.ts::sentLatest": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The sign-in a person and host's latest mint was sent with, set before authn answers and cleared with the person; a late kept write must match it to move mintedWith",
   },
   "shared/auth/host-token-source.ts::runningFlights": {
     class: "NULL-OWNER-FLIGHT",
@@ -299,6 +330,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
   "shared/host-client/host-client.ts::pendingHostScopeSweeps": {
     class: "NOT-AN-ANSWER",
     reason: "Local sweep gating of this client",
+  },
+  "shared/host-client/host-request-coordinator.ts::queues": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "This renderer's requests waiting or running per host, person and method lane, dropped when the queue drains; no answer is kept",
   },
   "shared/host-client/host-connection-registry.ts::records": {
     class: "HOST-ID-LIFETIME",
@@ -673,6 +709,106 @@ describe("host-id-keyed stores of host and mint answers", () => {
           function note(hostId: string) { table.set(hostId, 1); }
         `),
       ).toEqual(["table"]);
+    });
+
+    it("finds a store written through a const key built from a host id", () => {
+      expect(
+        scan(`
+          const cooling = new Map<string, number>();
+          function cool(userId: string, hostId: string) {
+            const key = keyOf(userId, hostId);
+            cooling.set(key, 1);
+          }
+        `),
+      ).toEqual(["cooling"]);
+    });
+
+    it("finds a store written through a let, a destructured or a template key", () => {
+      expect(
+        scan(`
+          const later = new Map<string, number>();
+          function a(hostId: string) {
+            let key = "";
+            key = keyOf("u", hostId);
+            later.set(key, 1);
+          }
+          const paired = new Map<string, number>();
+          function b(row: Row) {
+            const { hostId: id } = row;
+            paired.set(id, 1);
+          }
+          const spread = new Set<string>();
+          function c(userId: string, hostId: string) {
+            const key = \`\${userId}:\${hostId}\`;
+            spread.add(key);
+          }
+        `).sort(),
+      ).toEqual(["later", "paired", "spread"]);
+    });
+
+    it("finds a store whose key reads a host-id variable inside a template, through a cast or by a compound assignment, or keeps its name", () => {
+      expect(
+        scan(`
+          const nested = new Map<string, number>();
+          function a(userId: string, hostId: string) {
+            const key = keyOf(userId, hostId);
+            nested.set(\`\${key}:x\`, 1);
+          }
+          const cast = new Map<string, number>();
+          function b(row: Row) {
+            const id = row.hostId;
+            cast.set(id as string, 1);
+          }
+          const grown = new Map<string, number>();
+          function c(hostId: string) {
+            let key = "k:";
+            key += hostId;
+            grown.set(key, 1);
+          }
+          const picked = new Set<string>();
+          function d(pair: [string, string]) {
+            const [, hostId] = pair;
+            picked.add(hostId);
+          }
+        `).sort(),
+      ).toEqual(["cast", "grown", "nested", "picked"]);
+    });
+
+    it("finds a store written through a parameter that a call in the file passes a host id", () => {
+      expect(
+        scan(`
+          const parked = new Map<string, number>();
+          class A {
+            park(hostId: string) { this.remember(\`\${hostId}:p\`); }
+            private remember(key: string) { parked.set(key, 1); }
+          }
+          const kept = new Set<string>();
+          function keep(id: string) { kept.add(id); }
+          function note(row: Row) { keep(row.hostId); }
+        `).sort(),
+      ).toEqual(["kept", "parked"]);
+    });
+
+    it("passes an owner key held in a variable or a helper's parameter, and a key of the same name in another function", () => {
+      expect(
+        scan(`
+          const flights = new Map<string, Promise<HostTokenMintOutcome>>();
+          function ask(owner: HostInstance) {
+            const key = ownerKey(owner);
+            flights.set(key, p);
+            remember(ownerKey(owner));
+          }
+          function remember(key: string) { flights.set(key, p); }
+          const running = new Set();
+          function start(hostId: string) {
+            const started = { answer: mint(hostId) };
+            running.add(started);
+          }
+          const counts = new Map<string, number>();
+          function a(hostId: string) { const key = keyOf("u", hostId); return key; }
+          function b(name: string) { const key = name; counts.set(key, 1); }
+        `),
+      ).toEqual([]);
     });
 
     it("finds a host id kept beside a counter that one block resets when it assigns the host id", () => {
