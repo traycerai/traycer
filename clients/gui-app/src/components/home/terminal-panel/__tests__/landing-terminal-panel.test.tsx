@@ -1,6 +1,14 @@
 import type { AutomationTerminalPane } from "@/components/home/terminal-panel/automation-terminal-pane";
 import { useMemo, type ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   act,
   cleanup,
@@ -467,6 +475,12 @@ vi.mock("@/components/epic-canvas/renderers/xterm-host-registry", () => ({
 }));
 
 import { LandingTerminalPanel } from "@/components/home/terminal-panel/landing-terminal-panel";
+import {
+  LandingTerminalHost,
+  LandingTerminalPaneAnchor,
+} from "@/components/home/terminal-panel/landing-terminal-host";
+import { usePaneActivationOwnership } from "@/components/epic-canvas/pane-activation";
+import { TopLevelSurfaceOwnActivationContext } from "@/components/layout/top-level-surface-activation-context";
 import { LANDING_BROWSER_WATCHED_HOST_CAP } from "@/components/home/terminal-panel/landing-browser-presentation";
 import { LandingTerminalGestureProvider } from "@/components/home/terminal-panel/landing-terminal-gesture-provider";
 import { useLandingPaneAnchorStore } from "@/components/home/terminal-panel/landing-pane-anchor-store";
@@ -532,20 +546,27 @@ function panelUiForDraft(draftId: string | null) {
   );
 }
 
+/** A draft surface's flex row, under that surface's own activation. */
+function PaneOwnedLandingRow(): ReactNode {
+  const activation = usePaneActivationOwnership({
+    active: false,
+    activate: () => {},
+  });
+  return (
+    <TopLevelSurfaceOwnActivationContext.Provider value={activation}>
+      <div className="flex" data-testid="landing-terminal-layout-row">
+        <LandingTerminalPaneAnchor draftId={TEST_LANDING_PAGE_ID} />
+      </div>
+    </TopLevelSurfaceOwnActivationContext.Provider>
+  );
+}
+
 function panelUiInBoxlessPaneAnchor() {
   return (
     <QueryClientProvider client={testQueryClient}>
       <TooltipProvider>
-        <LandingTerminalGestureProvider draftId="draft-a">
-          <div className="flex" data-testid="landing-terminal-layout-row">
-            <div
-              data-testid="landing-terminal-pane-anchor"
-              style={{ display: "contents" }}
-            >
-              <LandingTerminalPanel />
-            </div>
-          </div>
-        </LandingTerminalGestureProvider>
+        <PaneOwnedLandingRow />
+        <LandingTerminalHost />
       </TooltipProvider>
     </QueryClientProvider>
   );
@@ -1274,22 +1295,27 @@ describe("<LandingTerminalPanel />", () => {
     expect(screen.getByRole("button", { name: "Restore panel" })).toBeTruthy();
   });
 
-  it("resizes through the boxless split-pane portal anchor", async () => {
+  it("resizes through the boxless pane anchor and the activation bridge inside it", async () => {
     mocks.activeHostId = "host-a";
     mocks.clientActiveHostId = "host-a";
     mocks.primaryWorkspacePath = "/workspace/project";
     mocks.probeData = emptyList("/Users/dev");
     mocks.freshProbeData = mocks.probeData;
-    useLandingPanelStore.getState().setPanelOpen("draft-a", true);
+    seedTabsLayout([PANEL_DRAFT_TAB], PANEL_DRAFT_TAB.id);
+    useLandingPanelStore.getState().setPanelOpen(TEST_LANDING_PAGE_ID, true);
+    // jsdom loads no Tailwind: this is the rule the anchor's and the bridge's
+    // `contents` class compiles to.
+    const contentsRule = document.createElement("style");
+    contentsRule.textContent = ".contents { display: contents; }";
+    document.head.append(contentsRule);
+    onTestFinished(() => contentsRule.remove());
     render(panelUiInBoxlessPaneAnchor());
 
     const handle = await screen.findByTestId("landing-terminal-resize-handle");
     const panel = screen.getByTestId("landing-terminal-panel");
     const layoutRow = screen.getByTestId("landing-terminal-layout-row");
-    const paneAnchor = screen.getByTestId("landing-terminal-pane-anchor");
-    expect(window.getComputedStyle(paneAnchor).display).toBe("contents");
-    vi.spyOn(paneAnchor, "getBoundingClientRect").mockReturnValue(
-      testRect(0, 0, 0),
+    expect(handle.parentElement?.parentElement).toBe(
+      screen.getByTestId(`landing-terminal-anchor-${TEST_LANDING_PAGE_ID}`),
     );
     vi.spyOn(layoutRow, "getBoundingClientRect").mockReturnValue(
       testRect(1_000, 800, 0),
@@ -1318,7 +1344,7 @@ describe("<LandingTerminalPanel />", () => {
     );
 
     expect(panel.style.width).toBe("46%");
-    expect(layoutFor("draft-a").panelWidthFraction).toBe(0.36);
+    expect(testLayout().panelWidthFraction).toBe(0.36);
 
     fireEvent(
       handle,
@@ -1329,7 +1355,7 @@ describe("<LandingTerminalPanel />", () => {
         button: 0,
       }),
     );
-    expect(layoutFor("draft-a").panelWidthFraction).toBe(0.46);
+    expect(testLayout().panelWidthFraction).toBe(0.46);
   });
 
   it("opens onto the chooser, then creates in the host home once picked, when nothing is pinned", async () => {

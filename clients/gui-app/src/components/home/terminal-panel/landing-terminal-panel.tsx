@@ -2911,18 +2911,23 @@ function isLandingTerminalPanelElement(
   );
 }
 
+/**
+ * The box the handle and panel lay out in: the nearest ancestor that has one.
+ * The panel is portaled into its pane through `display: contents` wrappers (the
+ * pane anchor, then the bridge that applies the surface's activation), which
+ * keep the pane's flex layout but measure as zero, so every one is stepped over.
+ */
 function resolveLandingTerminalResizeContainer(
   handle: HTMLElement,
 ): HTMLElement | null {
-  const parent = handle.parentElement;
-  if (parent === null) return null;
-
-  // Split landing panes portal the handle and panel into a `display: contents`
-  // anchor. That anchor preserves flex layout but has no box of its own, so its
-  // bounding rect is always zero-sized. Measure the pane's flex row instead.
-  return window.getComputedStyle(parent).display === "contents"
-    ? parent.parentElement
-    : parent;
+  let container = handle.parentElement;
+  while (
+    container !== null &&
+    window.getComputedStyle(container).display === "contents"
+  ) {
+    container = container.parentElement;
+  }
+  return container;
 }
 
 interface LandingTerminalPanelResizeArgs {
