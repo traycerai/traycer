@@ -44,6 +44,10 @@ import { REMOVED_PROFILE_PIN_TEXT } from "@/components/providers/profile-sync-co
  */
 const TRANSPORT_NOTICE_TOAST_ID = "host-transport-notice";
 
+export function showPreSendTransportNotice(message: string): void {
+  toast(message, { id: TRANSPORT_NOTICE_TOAST_ID });
+}
+
 /**
  * The ambiguous arm gets its OWN id rather than sharing the one above.
  *
@@ -207,9 +211,9 @@ function transportNoticeToast(error: HostRpcError): void {
   // request that WAS sent and whose answer was lost, so the host may have run
   // it. Only the pre-send ground earns "never received it".
   if (error instanceof RetryableTransportError && !error.replaySafetyFromKey) {
-    toast("That didn't go through — the Traycer host never received it.", {
-      id: TRANSPORT_NOTICE_TOAST_ID,
-    });
+    showPreSendTransportNotice(
+      "That didn't go through — the Traycer host never received it.",
+    );
     return;
   }
   // `description: undefined`, stated: Sonner merges an update into the toast

@@ -8,6 +8,7 @@ import {
   defineRpcContract,
   defineUpgradePath,
   defineVersionedRpcRegistry,
+  HOST_RESTARTING_FATAL_CODE,
   RPC_REQUEST_TIMEOUT_FATAL_CODE,
   UNARY_CAPABILITY_IDEMPOTENCY_KEY,
   UNARY_CAPABILITY_PERSISTENT_SESSION,
@@ -25,7 +26,11 @@ import {
 } from "@traycer/protocol/framework/ws-protocol";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import { releasedDraftWireCases } from "@traycer-clients/shared/test-fixtures/released-draft-wire";
-import { mayHaveReachedHost } from "@traycer/protocol/host-transport/remote/rpc-types";
+import {
+  mayHaveReachedHost,
+  wasUpdateRestartRefusedBeforeEntry,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
+import * as restartEvidence from "@traycer/protocol/host-transport/remote/rpc-types";
 import { MutableBearerLease } from "@traycer-clients/shared/auth/bearer-source";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
@@ -43,6 +48,7 @@ import {
 } from "../host-messenger";
 import { createAuthAwareMessenger } from "../auth-aware-messenger";
 import {
+  createDoorAwareRetryingMessenger,
   createRetryingMessenger,
   NO_RETRY_TRANSPORT_POLICY,
 } from "../retrying-messenger";
@@ -548,6 +554,20 @@ function legacyAck(): HostOpenAckFrame {
     manifest: { "host.status": { major: 1, minor: 0 } },
     optionalManifest: { "host.echo": { major: 1, minor: 0 } },
     capabilities: [UNARY_CAPABILITY_IDEMPOTENCY_KEY],
+  };
+}
+
+function updateOpeningFatal(id: string): HostFatalErrorFrame {
+  return {
+    kind: "fatalError",
+    details: {
+      code: HOST_RESTARTING_FATAL_CODE,
+      reason: "host is restarting",
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+      retryable: true,
+      restartIntent: { tombstoneId: id, expiresAt: null, cause: "update" },
+    },
   };
 }
 
@@ -2000,6 +2020,126 @@ describe("local unary session", () => {
     }
     respondEcho(retried.socket, frame, "second");
     await expect(second).resolves.toEqual({ echoed: "second" });
+  });
+
+  it.each([
+    ["default constructor", null],
+    ["unlisted method", new Set(["host.status"])],
+  ] as const)(
+    "returns the recorded failure without writing after legacy OPEN_ACK on a %s",
+    async (_mode, stopMethods) => {
+      const { factory, sockets } = makeFactory();
+      const client = makeClient(factory, 0);
+      const retrying = createDoorAwareRetryingMessenger<typeof testRegistry>(
+        client,
+        NO_RETRY_TRANSPORT_POLICY,
+        () => false,
+        stopMethods,
+      );
+      const mark = vi.spyOn(
+        restartEvidence,
+        "markUpdateRestartRefusedBeforeEntry",
+      );
+      try {
+        const failure = captureRejection(
+          retrying.request(
+            "host.echo",
+            { message: "legacy" },
+            optionsFor(
+              new MutableBearerLease("token-a", USER_A),
+              new AbortController().signal,
+              null,
+              false,
+              null,
+            ),
+          ),
+        );
+        const connection = await openDiscoveringSocket(sockets);
+        connection.socket.fireMessage(legacyAck());
+        connection.socket.fireMessage(updateOpeningFatal("buffered"));
+
+        const error = await failure;
+        expect(error).toBeInstanceOf(RetryableTransportError);
+        expect(mark).toHaveBeenCalledOnce();
+        expect(error).toBe(mark.mock.calls[0]?.[0]);
+        expect(mayHaveReachedHost(error)).toBe(false);
+        expect(requestFrames(connection)).toEqual([]);
+      } finally {
+        mark.mockRestore();
+      }
+    },
+  );
+
+  it("hands a shared discovery waiter its own OPEN after the owner's typed refusal", async () => {
+    const { factory, sockets, nextSocket } = makeFactory();
+    const { owner, waiter } = admittedPair(makeClient(factory, 0));
+    const waitingFailure = captureRejection(waiter);
+    const connection = await openDiscoveringSocket(sockets);
+    expect(sockets).toHaveLength(1);
+    const waiterDialed = nextSocket();
+    connection.socket.fireMessage(updateOpeningFatal("owner"));
+    await waiterDialed;
+    const retry = sockets[1];
+    if (retry === undefined)
+      throw new Error("expected the waiting caller to dial");
+    retry.socket.fireClose(1006, "waiter's dial failed", false);
+
+    const ownFailure = await owner;
+    const dialFailure = await waitingFailure;
+    expect(ownFailure).toBeInstanceOf(RetryableTransportError);
+    expect(dialFailure).toBeInstanceOf(RetryableTransportError);
+    expect(dialFailure).toMatchObject({
+      message: expect.stringContaining("waiter's dial failed"),
+      fatalDetails: null,
+    });
+    expect(wasUpdateRestartRefusedBeforeEntry(ownFailure)).toBe(true);
+    expect(wasUpdateRestartRefusedBeforeEntry(dialFailure)).toBe(false);
+    expect(requestFrames(connection)).toEqual([]);
+    expect(requestFrames(retry)).toEqual([]);
+  });
+
+  it("returns the retry's own typed OPEN refusal because the buffered legacy fatal prevented the first write", async () => {
+    const { factory, sockets, nextSocket } = makeFactory();
+    const retrying = createRetryingMessenger<typeof testRegistry>(
+      makeClient(factory, 0),
+      {
+        ...NO_RETRY_TRANSPORT_POLICY,
+        maxRetries: 1,
+        sleep: async () => undefined,
+      },
+    );
+    const failure = captureRejection(
+      retrying.request(
+        "host.echo",
+        { message: "legacy" },
+        optionsFor(
+          new MutableBearerLease("token-a", USER_A),
+          new AbortController().signal,
+          null,
+          false,
+          null,
+        ),
+      ),
+    );
+    const first = await openDiscoveringSocket(sockets);
+    const dialed = nextSocket();
+    first.socket.fireMessage(legacyAck());
+    first.socket.fireMessage(updateOpeningFatal("buffered"));
+    await dialed;
+    const second = sockets[1];
+    if (second === undefined) throw new Error("expected the retry socket");
+    const opened = second.socket.nextSend();
+    second.socket.fireOpen();
+    await opened;
+    second.socket.fireMessage(updateOpeningFatal("retry"));
+
+    const error = await failure;
+    expect(error).toMatchObject({
+      fatalDetails: { restartIntent: { tombstoneId: "retry" } },
+    });
+    expect(wasUpdateRestartRefusedBeforeEntry(error)).toBe(true);
+    expect(requestFrames(first)).toEqual([]);
+    expect(requestFrames(second)).toEqual([]);
   });
 
   it("closes a session released during an in-flight call once that call settles", async () => {

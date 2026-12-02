@@ -415,24 +415,19 @@ export class HostRequestAbortedError extends HostTransportFailureError {
  */
 const reachedHostFailures = new WeakSet<HostRpcError>();
 
-/** A typed update refusal for an attempt of this request, before any request write. */
+/** A typed update refusal for this attempt, before any request write. */
+const updateRestartRefusalsBeforeEntry = new WeakSet<HostRpcError>();
+
 export function wasUpdateRestartRefusedBeforeEntry(error: unknown): boolean {
   return (
-    error instanceof HostRpcError &&
-    "updateRestartRefusedBeforeEntry" in error &&
-    error.updateRestartRefusedBeforeEntry === true
+    error instanceof HostRpcError && updateRestartRefusalsBeforeEntry.has(error)
   );
 }
 
-/** Adds an observation without changing the error classification. */
 export function markUpdateRestartRefusedBeforeEntry<
   Failure extends HostRpcError,
 >(error: Failure): Failure {
-  if (!wasUpdateRestartRefusedBeforeEntry(error)) {
-    Object.defineProperty(error, "updateRestartRefusedBeforeEntry", {
-      value: true,
-    });
-  }
+  updateRestartRefusalsBeforeEntry.add(error);
   return error;
 }
 

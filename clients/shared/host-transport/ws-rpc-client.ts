@@ -25,7 +25,6 @@ import { CredentialLeaseReleasedError } from "@traycer/protocol/auth/request-con
 import {
   markMayHaveReachedHost,
   markUpdateRestartRefusedBeforeEntry,
-  wasUpdateRestartRefusedBeforeEntry,
   mayHaveReachedHost,
   transportFailureBeforeSend,
 } from "@traycer/protocol/host-transport/remote/rpc-types";
@@ -1270,14 +1269,7 @@ export class WsRpcClient<
             continue;
           }
           if (settled.kind === "failed") {
-            const addressed = readdressDiscoveryFailure(
-              settled.error,
-              requestId,
-              method,
-            );
-            if (wasUpdateRestartRefusedBeforeEntry(settled.error))
-              markUpdateRestartRefusedBeforeEntry(addressed);
-            throw addressed;
+            throw readdressDiscoveryFailure(settled.error, requestId, method);
           }
           if (settled.kind === "legacy") {
             return await this.requestOnFreshSocket(
@@ -1602,12 +1594,7 @@ export class WsRpcClient<
             authority.bearer,
             ackFrame.details,
           );
-        const error = hostFatalError(
-          ackFrame,
-          requestId,
-          method,
-          "beforeRequest",
-        );
+        const error = openingFatalError(ackFrame, requestId, method);
         this.refusedBy.set(error, instance);
         if (releasedWay) this.releasedRefusals.add(error);
         if (signInRefused) {
@@ -1756,7 +1743,7 @@ export class WsRpcClient<
           const fatal = local.admissionFatalFrame;
           throw fatal === null
             ? closedBeforeAdopt(requestId, method)
-            : hostFatalError(fatal, requestId, method, "beforeRequest");
+            : openingFatalError(fatal, requestId, method);
         }
         this.sessionOwners.set(local, instance);
         if (
@@ -2014,6 +2001,8 @@ async function executeAvailableMethodRequest<Payload, Response>(
     method,
   );
 
+  const recorded = session.recordedFailure();
+  if (recorded !== null) throw recorded;
   session.send({
     kind: "request",
     requestId,
@@ -2442,11 +2431,6 @@ export function hostFatalError(
   phase: "beforeRequest" | "afterRequest",
 ): HostRpcError {
   const details = frame.details;
-  const updateBeforeEntry =
-    phase === "beforeRequest" &&
-    details.code === HOST_RESTARTING_FATAL_CODE &&
-    details.restartIntent?.cause === "update" &&
-    !isCredentialRefusal(details);
   // Before the request, every host-marked transient is safe to retry. After the
   // local send, retry only the post-open timeout: that fatal is host attestation
   // that it remained `awaitingRequest` and never dispatched the call. The legacy
@@ -2456,7 +2440,7 @@ export function hostFatalError(
     (phase === "beforeRequest" && details.retryable === true) ||
     isRpcRequestTimeout(details)
   ) {
-    const error = new RetryableTransportError({
+    return new RetryableTransportError({
       code: "RPC_ERROR",
       // BOTH arms above are no-dispatch, which is why this is `false` and not
       // a judgement call: one is `phase === "beforeRequest"`, the other is the
@@ -2468,18 +2452,29 @@ export function hostFatalError(
       method,
       fatalDetails: details,
     });
-    return updateBeforeEntry
-      ? markUpdateRestartRefusedBeforeEntry(error)
-      : error;
   }
-  const error = new HostRpcError({
+  return new HostRpcError({
     code: isRpcErrorCode(details.code) ? details.code : "RPC_ERROR",
     message: details.reason,
     requestId,
     method,
     fatalDetails: details,
   });
-  return updateBeforeEntry ? markUpdateRestartRefusedBeforeEntry(error) : error;
+}
+
+function openingFatalError(
+  frame: HostFatalErrorFrame,
+  requestId: string,
+  method: string,
+): HostRpcError {
+  const error = hostFatalError(frame, requestId, method, "beforeRequest");
+  const { details } = frame;
+  return error instanceof RetryableTransportError &&
+    details.code === HOST_RESTARTING_FATAL_CODE &&
+    details.restartIntent?.cause === "update" &&
+    !isCredentialRefusal(details)
+    ? markUpdateRestartRefusedBeforeEntry(error)
+    : error;
 }
 
 /**
@@ -3110,7 +3105,11 @@ function openSession(options: SessionOptions): Session {
     // A host fatal here is this discovery's outcome. Buffering it would
     // let adoption publish the socket and drop the error.
     if (frame.kind === "fatalError") {
-      failAll(hostFatalError(frame, requestId, method, "beforeRequest"));
+      failAll(
+        requestSent
+          ? hostFatalError(frame, requestId, method, "beforeRequest")
+          : openingFatalError(frame, requestId, method),
+      );
       return;
     }
     buffer.push(frame);

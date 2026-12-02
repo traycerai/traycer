@@ -76,9 +76,10 @@ import {
 } from "@/hooks/host/use-host-negotiated-method-version";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import {
+  isSilentHostError,
+  showPreSendTransportNotice,
   toastFromHostError,
   toastFromHostErrorWithDetail,
-  isSilentHostError,
 } from "@/lib/host-error-toast";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { FleetUpdateAttemptPosition } from "@/lib/host/fleet-update/fleet-update-view";
@@ -119,7 +120,7 @@ function showUpdateRestartRefusal(
     return false;
   const refusal = hostRefusalOf(error);
   if (refusal !== null && isCredentialRefusal(refusal)) return false;
-  toast.info(`${hostName} is already installing an update.`);
+  showPreSendTransportNotice(`${hostName} is already installing an update.`);
   return true;
 }
 

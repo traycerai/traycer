@@ -71,6 +71,7 @@ import type {
 } from "@traycer/protocol/framework/ws-protocol";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import { NO_HOST_TOKEN_PROBE } from "@traycer/protocol/framework/door-reason";
+import { wasUpdateRestartRefusedBeforeEntry } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import type { HostToken } from "@traycer-clients/shared/auth/host-token-store";
@@ -5120,6 +5121,224 @@ describe("WsRpcClient dispatch provenance of a failure after the request was sen
       expect(mayHaveReachedHost(error)).toBe(row.mayHaveReached);
     },
   );
+});
+
+describe("WsRpcClient update-restart refusal provenance", () => {
+  const updateRestartFatal: HostFrame = {
+    kind: "fatalError",
+    details: {
+      code: "HOST_RESTARTING",
+      reason: "host is restarting for an update",
+      retryable: true,
+      restartIntent: {
+        tombstoneId: "restart-update-1",
+        expiresAt: null,
+        cause: "update",
+      },
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+    },
+  };
+
+  it("marks the exact typed OPEN refusal before sending a request", async () => {
+    const { factory, sockets } = makeFactory();
+    const client = new WsRpcClient<typeof testRegistry>({
+      clientIdentity: TEST_CLIENT_IDENTITY,
+      registry: testRegistry,
+      requestId: () => "req-update-open-refusal",
+      webSocketFactory: factory,
+      dialTimeoutMs: 1_000,
+      frameTimeoutMs: 1_000,
+      hostAttestationWindowMs: 0,
+      evidence: NO_TRANSPORT_EVIDENCE,
+    });
+
+    const pending = client.request(
+      "host.echo",
+      { message: "hi" },
+      {
+        idempotencyKey: null,
+        authority: authorityForToken("token-abc"),
+        replayMustBeKeyed: false,
+        requiredHostMethodVersion: null,
+      },
+    );
+    await flush();
+    const opened = sockets[0];
+    if (opened === undefined) throw new Error("expected the OPEN socket");
+    opened.socket.fireOpen();
+    await flush();
+    opened.socket.fireMessage(updateRestartFatal);
+
+    const error: unknown = await pending.then(
+      () => null,
+      (reason: unknown) => reason,
+    );
+
+    expect(error).toBeInstanceOf(RetryableTransportError);
+    expect(wasUpdateRestartRefusedBeforeEntry(error)).toBe(true);
+    expect(mayHaveReachedHost(error)).toBe(false);
+    expect(opened.sent).toHaveLength(1);
+    expect(opened.sent[0]?.kind).toBe("open");
+  });
+
+  it("leaves a credential refusal unmarked even when it carries update intent", async () => {
+    const { factory, sockets } = makeFactory();
+    const client = new WsRpcClient<typeof testRegistry>({
+      clientIdentity: TEST_CLIENT_IDENTITY,
+      registry: testRegistry,
+      requestId: () => "req-credential-update-intent",
+      webSocketFactory: factory,
+      dialTimeoutMs: 1_000,
+      frameTimeoutMs: 1_000,
+      hostAttestationWindowMs: 0,
+      evidence: NO_TRANSPORT_EVIDENCE,
+    });
+
+    const pending = client.request(
+      "host.echo",
+      { message: "hi" },
+      {
+        idempotencyKey: null,
+        authority: authorityForToken("token-abc"),
+        replayMustBeKeyed: false,
+        requiredHostMethodVersion: null,
+      },
+    );
+    await flush();
+    const opened = sockets[0];
+    if (opened === undefined) throw new Error("expected the OPEN socket");
+    opened.socket.fireOpen();
+    await flush();
+    opened.socket.fireMessage({
+      kind: "fatalError",
+      details: {
+        code: "HOST_RESTARTING",
+        reason: "host is restarting for an update",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+        retryable: true,
+        restartIntent: {
+          tombstoneId: "restart-update-1",
+          expiresAt: null,
+          cause: "update",
+        },
+        doorReason: "token_expired",
+      },
+    });
+
+    const error: unknown = await pending.then(
+      () => null,
+      (reason: unknown) => reason,
+    );
+
+    expect(error).toBeInstanceOf(RetryableTransportError);
+    expect(wasUpdateRestartRefusedBeforeEntry(error)).toBe(false);
+    expect(mayHaveReachedHost(error)).toBe(false);
+    expect(opened.sent).toHaveLength(1);
+    expect(opened.sent[0]?.kind).toBe("open");
+  });
+
+  it("drops a typed update refusal from a replaced process before the successor fails to open", async () => {
+    const { factory, sockets, nextSocket } = makeFactory();
+    const releasedHosts = createReleasedHostMemory();
+    const authority = authorityForToken("token-abc");
+    const { hostId } = authority.endpoint;
+    releasedHosts.observeInstance(hostId, "100");
+    const client = new WsRpcClient<typeof testRegistry>({
+      clientIdentity: TEST_CLIENT_IDENTITY,
+      registry: testRegistry,
+      requestId: () => "req-replaced-update-open",
+      webSocketFactory: factory,
+      dialTimeoutMs: 1_000,
+      frameTimeoutMs: 1_000,
+      hostAttestationWindowMs: 0,
+      evidence: NO_TRANSPORT_EVIDENCE,
+      releasedHosts,
+    });
+    const firstDialed = nextSocket();
+    const result = client
+      .request(
+        "host.echo",
+        { message: "hi" },
+        {
+          idempotencyKey: null,
+          authority,
+          replayMustBeKeyed: false,
+          requiredHostMethodVersion: null,
+        },
+      )
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
+    await firstDialed;
+    const previous = await socketAfter(sockets, 0);
+    await openRecordedSocket(previous);
+
+    releasedHosts.observeInstance(hostId, "200");
+    const nextDialed = nextSocket();
+    previous.socket.fireMessage(updateRestartFatal);
+    await nextDialed;
+    const successor = await socketAfter(sockets, 1);
+    successor.socket.fireClose(1006, "replacement disappeared", false);
+
+    const failure = await result;
+    expect(failure).toBeInstanceOf(RetryableTransportError);
+    expect(failure).toMatchObject({
+      message: expect.stringContaining("replacement disappeared"),
+      fatalDetails: null,
+    });
+    expect(wasUpdateRestartRefusedBeforeEntry(failure)).toBe(false);
+    expect(previous.sent.map(({ kind }) => kind)).toEqual(["open"]);
+    expect(successor.sent).toEqual([]);
+  });
+
+  it("does not mark the same typed FATAL after the request was written", async () => {
+    const { factory, sockets } = makeFactory();
+    const client = new WsRpcClient<typeof testRegistry>({
+      clientIdentity: TEST_CLIENT_IDENTITY,
+      registry: testRegistry,
+      requestId: () => "req-update-after-write",
+      webSocketFactory: factory,
+      dialTimeoutMs: 1_000,
+      frameTimeoutMs: 1_000,
+      hostAttestationWindowMs: 0,
+      evidence: NO_TRANSPORT_EVIDENCE,
+    });
+
+    const pending = client.request(
+      "host.echo",
+      { message: "hi" },
+      {
+        idempotencyKey: null,
+        authority: authorityForToken("token-abc"),
+        replayMustBeKeyed: false,
+        requiredHostMethodVersion: null,
+      },
+    );
+    await flush();
+    const opened = sockets[0];
+    if (opened === undefined) throw new Error("expected the OPEN socket");
+    opened.socket.fireOpen();
+    await flush();
+    opened.socket.fireMessage(
+      openAckWithOptionalHostEcho({ major: 1, minor: 0 }),
+    );
+    await flush();
+    expect(opened.sent).toHaveLength(2);
+    expect(opened.sent[1]?.kind).toBe("request");
+    opened.socket.fireMessage(updateRestartFatal);
+
+    const error: unknown = await pending.then(
+      () => null,
+      (reason: unknown) => reason,
+    );
+
+    expect(error).toBeInstanceOf(HostRpcError);
+    expect(wasUpdateRestartRefusedBeforeEntry(error)).toBe(false);
+    expect(mayHaveReachedHost(error)).toBe(true);
+  });
 });
 
 describe("WsRpcClient negotiated-manifest publication", () => {

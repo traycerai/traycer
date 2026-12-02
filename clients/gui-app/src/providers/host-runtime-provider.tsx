@@ -430,6 +430,11 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
           createAuthAwareMessenger(rawMessenger, unaryRecovery, "always"),
           DEFAULT_TRANSPORT_RETRY_POLICY,
           hostNobodySignedIn,
+          new Set([
+            "host.update.install",
+            "host.update.continue",
+            "host.update.activate",
+          ]),
         ),
       );
 

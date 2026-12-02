@@ -1171,6 +1171,15 @@ const UNSUPPORTED_STREAM_METHOD_CAPABILITY: StreamMethodCapability = {
   schemaVersion: null,
 };
 
+interface ReadyWaiter {
+  readonly requestId: string;
+  readonly method: string;
+  readonly resolve: () => void;
+  readonly reject: (error: HostRpcError) => void;
+  /** Detaches this waiter's abort listener. Called on EVERY settle path. */
+  readonly dispose: () => void;
+}
+
 export class RemoteSession<
   RpcRegistry extends VersionedRpcRegistry,
   StreamRegistry extends VersionedStreamRpcRegistry,
@@ -1371,14 +1380,7 @@ export class RemoteSession<
    * query, so every phase transition out of pre-ready must keep settling
    * this set.
    */
-  private readonly readyWaiters = new Set<{
-    readonly requestId: string;
-    readonly method: string;
-    readonly resolve: () => void;
-    readonly reject: (error: HostRpcError) => void;
-    /** Detaches this waiter's abort listener. Called on EVERY settle path. */
-    readonly dispose: () => void;
-  }>();
+  private readonly readyWaiters = new Set<ReadyWaiter>();
   private nextStreamId = 1;
   private readyBoundaryGeneration: number | null = null;
   /**
@@ -2076,7 +2078,7 @@ export class RemoteSession<
    */
   private settleReadyWaiters(
     ready: boolean,
-    updateRestartRefused: boolean,
+    updateRefusedWaiters: ReadonlySet<ReadyWaiter> | null,
   ): void {
     this.drainReadyWaiters((waiter) => {
       if (ready) {
@@ -2084,7 +2086,8 @@ export class RemoteSession<
         return;
       }
       const error = this.notReadyRejection(waiter.requestId, waiter.method);
-      if (updateRestartRefused) markUpdateRestartRefusedBeforeEntry(error);
+      if (updateRefusedWaiters?.has(waiter) === true)
+        markUpdateRestartRefusedBeforeEntry(error);
       waiter.reject(error);
     });
   }
@@ -2103,14 +2106,7 @@ export class RemoteSession<
     });
   }
 
-  private drainReadyWaiters(
-    settle: (waiter: {
-      readonly requestId: string;
-      readonly method: string;
-      readonly resolve: () => void;
-      readonly reject: (error: HostRpcError) => void;
-    }) => void,
-  ): void {
+  private drainReadyWaiters(settle: (waiter: ReadyWaiter) => void): void {
     if (this.readyWaiters.size === 0) {
       return;
     }
@@ -2611,7 +2607,7 @@ export class RemoteSession<
           fatalDetails: null,
         }),
     );
-    this.settleReadyWaiters(false, false);
+    this.settleReadyWaiters(false, null);
     this.emitClosed();
   }
 
@@ -2835,7 +2831,7 @@ export class RemoteSession<
     // This attach attempt is over before it dialed, so parked `sendUnary`
     // callers settle here rather than riding an unbounded number of further
     // mint attempts inside one call.
-    this.settleReadyWaiters(false, false);
+    this.settleReadyWaiters(false, null);
     // INDETERMINATE, never a refusal. Every arm folded into `unavailable` -
     // signed out, a rejected bearer, a revoked host, an authn 5xx, a
     // malformed body - is a CREDENTIAL/AUTHN-plane failure: the host was
@@ -4039,7 +4035,7 @@ export class RemoteSession<
     this.armRestoreStallTimer(generation);
     // The session can carry frames from here: release every `sendUnary`
     // caller parked through this attach.
-    this.settleReadyWaiters(true, false);
+    this.settleReadyWaiters(true, null);
   }
 
   /**
@@ -5472,6 +5468,7 @@ export class RemoteSession<
       cause,
       provenance,
       null,
+      null,
     );
   }
 
@@ -5487,6 +5484,7 @@ export class RemoteSession<
     cause: string,
     provenance: ConnectionLossProvenance,
     retryCause: FatalErrorDetails | null,
+    updateRefusedWaiters: ReadonlySet<ReadyWaiter> | null,
   ): void {
     if (!this.isCurrent(generation) || this.phase === "closed") {
       return;
@@ -5500,7 +5498,7 @@ export class RemoteSession<
         ? "admitted-loss"
         : "failed-dial";
     const endedPark = this.takeReportedPark();
-    this.dropConnection(cause, retryCause, false);
+    this.dropConnection(cause, retryCause, false, updateRefusedWaiters);
     this.syncReadinessLatch();
     this.redialAfterLoss(generation, lostAttempt, cause, provenance, armedBy);
     this.endPark(endedPark);
@@ -5762,7 +5760,7 @@ export class RemoteSession<
     console.info(
       `[remote-session] remote session (host ${this.options.hostId}) rebuilding: the relay no longer holds this session`,
     );
-    this.dropConnection("relink-fresh-session", null, true);
+    this.dropConnection("relink-fresh-session", null, true, null);
     // The rejections and status changes above reach consumers, who may close.
     if (this.isClosed()) {
       socket.close(1000, "closed-by-caller");
@@ -5833,13 +5831,8 @@ export class RemoteSession<
     cause: string,
     retryCause: FatalErrorDetails | null,
     keepLeg: boolean,
+    updateRefusedWaiters: ReadonlySet<ReadyWaiter> | null,
   ): void {
-    const updateRestartRefused =
-      this.phase === "opening" &&
-      retryCause !== null &&
-      retryCause.code === HOST_RESTARTING_FATAL_CODE &&
-      retryCause.restartIntent?.cause === "update" &&
-      !isCredentialRefusal(retryCause);
     if (
       !keepLeg &&
       this.traffic !== null &&
@@ -5875,7 +5868,7 @@ export class RemoteSession<
     // Callers parked awaiting THIS attach are still pre-send, so they keep
     // their retry license - but they must be released rather than left to
     // ride an unbounded number of further attempts inside one call.
-    this.settleReadyWaiters(false, updateRestartRefused);
+    this.settleReadyWaiters(false, updateRefusedWaiters);
     this.markStreamsReconnecting(retryCause);
     // The DOWN edge, from the funnel every drop passes through. `isReady()`
     // is false the moment `connection` is nulled above; publishing that here
@@ -5906,6 +5899,16 @@ export class RemoteSession<
     generation: number,
     details: FatalErrorDetails,
   ): void {
+    // An observer may start a new request synchronously on this refusal.
+    // Only callers already waiting at ingress own this OPEN.
+    const updateRefusedWaiters =
+      this.phase === "opening" &&
+      details.retryable === true &&
+      details.code === HOST_RESTARTING_FATAL_CODE &&
+      details.restartIntent?.cause === "update" &&
+      !isCredentialRefusal(details)
+        ? new Set(this.readyWaiters)
+        : null;
     // The restart tombstone (P1.4 / D5 / M1), reported BEFORE the teardown it
     // announces. This is the ingress by which a restart issued from ANY
     // client - a GUI on the user's other machine, a CLI on the box, an update
@@ -5946,6 +5949,7 @@ export class RemoteSession<
         "session-fatal-retryable",
         provenance,
         details,
+        updateRefusedWaiters,
       );
       return;
     }
@@ -5987,7 +5991,7 @@ export class RemoteSession<
     // after revalidation we can tell whether the next attach would present a
     // DIFFERENT token (progress) or the same rejected one (no progress).
     const rejectedBearer = this.openFrameBearer;
-    this.dropConnection("session-fatal-unauthorized", null, false);
+    this.dropConnection("session-fatal-unauthorized", null, false, null);
     // A claim dial waiting out its rung went with the session. The redial below
     // has to wait for the credential.
     if (this.backoffTimer !== null) {
@@ -6296,11 +6300,6 @@ export class RemoteSession<
     if (this.phase === "closed") {
       return;
     }
-    const updateRestartRefused =
-      this.phase === "opening" &&
-      details.code === HOST_RESTARTING_FATAL_CODE &&
-      details.restartIntent?.cause === "update" &&
-      !isCredentialRefusal(details);
     // One-shot, not throttled: terminal means the loop is OVER, so the
     // absence of further retry lines must not read as recovery.
     console.warn(
@@ -6334,7 +6333,7 @@ export class RemoteSession<
     );
     // Phase is already "closed", so parked callers settle as NON-retryable
     // and carry this verdict - waiting cannot help a terminal session.
-    this.settleReadyWaiters(false, updateRestartRefused);
+    this.settleReadyWaiters(false, null);
     this.emitClosed();
   }
 
@@ -6750,7 +6749,7 @@ export class RemoteSession<
     if (this.phase === "closed" || generation !== this.connectGeneration) {
       return;
     }
-    this.dropConnection("connect-path-threw", null, false);
+    this.dropConnection("connect-path-threw", null, false, null);
     const retryInMs = this.scheduleReconnectForFailedGeneration(
       generation,
       "backoff",
