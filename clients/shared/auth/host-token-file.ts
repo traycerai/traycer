@@ -26,6 +26,7 @@ import {
   parseHostTokenFile,
   serializeHostTokenFile,
   type HostTokenTable,
+  type StoredHostToken,
 } from "./host-token-store";
 
 // Mode 0600, replaced atomically, written only under the credentials file's lock;
@@ -68,15 +69,17 @@ async function readSession(
   return { userId: user.id, epoch, signIn: hostSignInKey(bearer) };
 }
 
-async function readCommittedSession(
+async function readWithCommittedSession<T>(
   paths: CommitPaths,
-): Promise<HostTokenCredentialSession | null> {
+  read: (session: HostTokenCredentialSession) => Promise<T>,
+): Promise<T | null> {
   const before = await readSidecar(paths.metaPath);
   if (before.kind !== "present" || before.state.pending !== null) return null;
   const session = await readSession(paths.credentialsPath, before.state);
   if (session === null || session.epoch === null) return null;
   // A refresh may hold the lock while authn is unreachable. A cache hit only
   // needs a stable, committed view; any prepared mutation defers to recovery.
+  const result = await read(session);
   const after = await readSidecar(paths.metaPath);
   if (
     after.kind !== "present" ||
@@ -86,7 +89,7 @@ async function readCommittedSession(
     after.state.mtimeFloorMs !== before.state.mtimeFloorMs
   )
     return null;
-  return session;
+  return result;
 }
 
 function currentGrants(
@@ -177,28 +180,48 @@ export function createHostTokenFilePersistence(options: {
   return {
     load: async () => {
       if (!scoped) return readTable(path);
-      const committed = await readCommittedSession(paths).catch(() => null);
-      if (committed !== null)
-        return currentGrants(await readTable(path), committed);
-      return transact((latest) => latest, false);
+      const committed = await readWithCommittedSession(paths, async (session) =>
+        currentGrants(await readTable(path), session),
+      ).catch(() => null);
+      return committed ?? transact((latest) => latest, false);
     },
     update: (change) => transact(change, false),
     ...(scoped
       ? {
           sessionAuthority: {
-            matchesCurrent: async (
+            readCurrentGrant: async (
               userId: string,
+              hostId: string,
               expectedSignIn: string,
-              epoch: number,
+              cached: StoredHostToken | null,
             ) => {
-              const session = await readCommittedSession(paths).catch(
-                () => null,
-              );
-              return (
-                session?.userId === userId &&
-                session.epoch === epoch &&
-                session.signIn === expectedSignIn
-              );
+              const select = async (
+                session: HostTokenCredentialSession | null,
+              ): Promise<{ readonly grant: StoredHostToken | null }> => {
+                if (
+                  session?.userId !== userId ||
+                  session.signIn !== expectedSignIn ||
+                  session.epoch === null
+                )
+                  return { grant: null };
+                if (cached?.credentialEpoch === session.epoch)
+                  return { grant: cached };
+                const row = (await readTable(path)).get(userId)?.get(hostId);
+                return {
+                  grant: row?.credentialEpoch === session.epoch ? row : null,
+                };
+              };
+              const committed = await readWithCommittedSession(
+                paths,
+                select,
+              ).catch(() => null);
+              if (committed !== null) return committed.grant;
+              // Recovery can settle a prepared credential write. Select from
+              // that result before sending a mint.
+              return withLock(async () => {
+                const session = await readLockedSession().catch(() => null);
+                return (await select(session)).grant;
+              });
             },
             capture: (userId: string, expectedSignIn: string) =>
               withLock(async () => {

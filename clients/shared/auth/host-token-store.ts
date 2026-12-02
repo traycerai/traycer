@@ -12,7 +12,7 @@ export function isUsableHostToken(
   return token !== null && token.expiresAtMs > nowMs;
 }
 
-interface StoredHostToken extends HostToken {
+export interface StoredHostToken extends HostToken {
   readonly credentialEpoch?: number;
 }
 

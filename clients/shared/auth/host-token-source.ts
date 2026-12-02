@@ -7,6 +7,7 @@ import {
   type HostToken,
   type HostTokenChange,
   type HostTokenTable,
+  type StoredHostToken,
 } from "./host-token-store";
 
 // `not-a-member` is the only answer that says the computer is a team's.
@@ -308,11 +309,12 @@ interface HostTokenCredentialCapture {
 }
 
 interface HostTokenCredentialTransactions {
-  matchesCurrent(
+  readCurrentGrant(
     userId: string,
+    hostId: string,
     expectedSignIn: string,
-    epoch: number,
-  ): Promise<boolean>;
+    cached: StoredHostToken | null,
+  ): Promise<StoredHostToken | null>;
   capture(
     userId: string,
     expectedSignIn: string,
@@ -981,23 +983,35 @@ export function createHostTokenSource(deps: {
     const signInToken = signIn?.(userId) ?? null;
     const persisted = table.get(userId)?.get(hostId);
     const visibleBeforeCapture = held(userId, hostId);
-    const cacheHit =
-      !fresh &&
-      sessionAuthority !== undefined &&
-      persisted?.credentialEpoch !== undefined &&
-      signInToken !== null &&
-      isUsableHostToken(visibleBeforeCapture, deps.now()) &&
-      (await sessionAuthority.matchesCurrent(
-        userId,
-        signInDigest(signInToken),
-        persisted.credentialEpoch,
-      )) &&
+    const found =
+      !fresh && sessionAuthority !== undefined && signInToken !== null
+        ? await sessionAuthority.readCurrentGrant(
+            userId,
+            hostId,
+            signInDigest(signInToken),
+            isUsableHostToken(visibleBeforeCapture, deps.now())
+              ? (persisted ?? null)
+              : null,
+          )
+        : null;
+    const cacheHitAt = deps.now();
+    const usingCache =
+      isUsableHostToken(found, cacheHitAt) &&
+      eraOf(userId) === era &&
       table.get(userId)?.get(hostId) === persisted &&
       signIn?.(userId) === signInToken;
-    const cacheHitAt = cacheHit ? deps.now() : null;
-    const usingCache =
-      cacheHitAt !== null &&
-      isUsableHostToken(held(userId, hostId), cacheHitAt);
+    if (usingCache && found !== persisted) {
+      // A sibling can finish the returned session's mint before our watcher
+      // reconciles the file. Use the validated row and publish it to readers.
+      const forUser = new Map(table.get(userId));
+      forUser.set(hostId, found);
+      const next = new Map(table);
+      next.set(userId, forUser);
+      table = next;
+      storedIn.set(keyOf(userId, hostId), era);
+      if (visibleBeforeCapture?.token !== found.token)
+        announce({ userId, hostId, replaced: persisted?.token ?? null });
+    }
     const capture =
       usingCache || sessionAuthority === undefined || signInToken === null
         ? null

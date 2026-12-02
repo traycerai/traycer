@@ -1312,7 +1312,10 @@ describe("returned credential grants at a local team door", () => {
     };
     const oldGrant = { token: "grant-old", expiresAtMs: now + 3_600_000 };
 
-    const prepareReturn = async (mint: HostTokenMint) => {
+    const prepareReturn = async (
+      mint: HostTokenMint,
+      holdLiveReconciliation: boolean,
+    ) => {
       const environment = `team-door-return-${randomUUID()}`;
       const commitCredentials = (op: MutationKind, target: WalTarget) =>
         commitFixtureCredentials(environment, op, target);
@@ -1323,25 +1326,66 @@ describe("returned credential grants at a local team door", () => {
           lockPollIntervalMs: 25,
           scopeToCredentialSession: true,
         });
+      let beginReconciliation = (): void => undefined;
+      const reconciliationStarted = new Promise<void>((resolve) => {
+        beginReconciliation = resolve;
+      });
+      let releaseReconciliation = (): void => undefined;
+      const reconciliationGate = new Promise<void>((resolve) => {
+        releaseReconciliation = resolve;
+      });
+      let holdNextOwnerUpdate = holdLiveReconciliation;
+      const livePersistence = (): HostTokenPersistence => {
+        const filePersistence = persistence();
+        if (!holdLiveReconciliation) return filePersistence;
+        const updateForCurrentUser = filePersistence.updateForCurrentUser;
+        if (updateForCurrentUser === undefined)
+          throw new Error("scoped token persistence has no owner update");
+        return {
+          ...filePersistence,
+          updateForCurrentUser: async (change) => {
+            if (holdNextOwnerUpdate) {
+              holdNextOwnerUpdate = false;
+              beginReconciliation();
+              await reconciliationGate;
+            }
+            return updateForCurrentUser(change);
+          },
+        };
+      };
 
       const firstSignIn = await commitCredentials("signIn", {
         kind: "write",
         credentials: oldCredentials,
       });
       expect(firstSignIn.epoch).toBe(1);
-      const previousSource = createHostTokenSource({
-        persistence: persistence(),
-        mint: (mintHostId) => {
+      let verifiedSignInToken = oldCredentials.token;
+      const liveMintAttempts: Array<{
+        readonly signInToken: string;
+        readonly credentialEpoch: number | null;
+      }> = [];
+      const liveSource = createHostTokenSource({
+        persistence: livePersistence(),
+        mint: (mintHostId, signInToken, _signal, credentialEpoch) => {
           if (mintHostId !== hostId)
-            throw new Error(`unexpected previous mint for ${mintHostId}`);
-          return Promise.resolve({ kind: "ok", token: oldGrant });
+            throw new Error(`unexpected live mint for ${mintHostId}`);
+          if (
+            signInToken === oldCredentials.token &&
+            credentialEpoch === firstSignIn.epoch
+          )
+            return Promise.resolve({ kind: "ok", token: oldGrant });
+          liveMintAttempts.push({ signInToken, credentialEpoch });
+          return Promise.resolve({
+            kind: "unavailable",
+            detail: "authn offline",
+          });
         },
-        signIn: (userId) => (userId === USER_ID ? oldCredentials.token : null),
+        signIn: (userId) => (userId === USER_ID ? verifiedSignInToken : null),
         now: () => now,
       });
-      await previousSource.whenLoaded();
+      await liveSource.whenLoaded();
       await expect(
-        previousSource.obtain(USER_ID, hostId, false, {
+        liveSource.obtain(USER_ID, hostId, false, {
           signal: null,
           owner: null,
         }),
@@ -1353,6 +1397,7 @@ describe("returned credential grants at a local team door", () => {
         credentials: returnedCredentials,
       });
       expect(signedBackIn.epoch).toBe(signedOut.epoch + 1);
+      verifiedSignInToken = returnedCredentials.token;
       const returningSource = createHostTokenSource({
         persistence: persistence(),
         mint,
@@ -1362,10 +1407,16 @@ describe("returned credential grants at a local team door", () => {
       });
       await returningSource.whenLoaded();
       expect(returningSource.heldFor(USER_ID)).toEqual(new Map());
+      expect(liveSource.heldFor(USER_ID)).toEqual(
+        new Map([[hostId, oldGrant]]),
+      );
       return {
         environment,
-        previousSource,
+        liveSource,
+        liveMintAttempts,
         returningSource,
+        reconciliationStarted,
+        releaseReconciliation,
       };
     };
 
@@ -1395,18 +1446,45 @@ describe("returned credential grants at a local team door", () => {
       token: "grant-returned-offline",
       expiresAtMs: now + 3_600_000,
     };
-    const offline = await prepareReturn(async () => ({
-      kind: "ok",
-      token: offlineGrant,
-    }));
+    const offline = await prepareReturn(
+      async () => ({ kind: "ok", token: offlineGrant }),
+      true,
+    );
     await expect(
       offline.returningSource.obtain(USER_ID, hostId, false, {
         signal: null,
         owner: null,
       }),
     ).resolves.toEqual({ kind: "ok", token: offlineGrant });
-    await offline.returningSource.forgetOtherUsers(() => USER_ID);
-    await offline.previousSource.forgetUser(USER_ID);
+    const liveSweep = offline.liveSource.forgetOtherUsers;
+    if (liveSweep === undefined)
+      throw new Error("scoped live source did not expose its return sweep");
+    const sweepingLiveSource = liveSweep(() => USER_ID);
+    await offline.reconciliationStarted;
+
+    try {
+      await expect(
+        offline.liveSource.obtain(USER_ID, hostId, false, {
+          signal: null,
+          owner: null,
+        }),
+      ).resolves.toEqual({ kind: "ok", token: offlineGrant });
+      expect(offline.liveSource.heldFor(USER_ID)).toEqual(
+        new Map([[hostId, offlineGrant]]),
+      );
+      await completeTeamDoorCall(
+        trackHostTokenMints(offline.liveSource, memory),
+        offlineGrant.token,
+      );
+      expect(offline.liveMintAttempts).toEqual([]);
+    } finally {
+      offline.releaseReconciliation();
+      await sweepingLiveSource;
+    }
+    await offline.liveSource.forgetUser(USER_ID);
+    expect(offline.liveSource.heldFor(USER_ID)).toEqual(
+      new Map([[hostId, offlineGrant]]),
+    );
 
     const offlineMintAttempts: string[] = [];
     const duringRefresh = await withCredentialsLock(
@@ -1453,12 +1531,12 @@ describe("returned credential grants at a local team door", () => {
       token: "grant-returned-online",
       expiresAtMs: now + 3_600_000,
     };
-    const online = await prepareReturn(async () => ({
-      kind: "ok",
-      token: onlineGrant,
-    }));
+    const online = await prepareReturn(
+      async () => ({ kind: "ok", token: onlineGrant }),
+      false,
+    );
     await online.returningSource.forgetOtherUsers(() => USER_ID);
-    await online.previousSource.forgetUser(USER_ID);
+    await online.liveSource.forgetUser(USER_ID);
     await expect(
       online.returningSource.obtain(USER_ID, hostId, false, {
         signal: null,
