@@ -172,8 +172,6 @@ import {
   noteAppKeyHolder,
   noteHeldGuestFocus,
 } from "../../app/held-guest-focus";
-import { notePageKey } from "../accelerator-keys";
-import type { BrowserViewKeyInput } from "../../browser-view/manager/browser-view-chords";
 import { isFromDebugger } from "../../browser-view/manager/browser-view-agent-focus";
 import {
   debuggerKey,
@@ -580,10 +578,6 @@ class FakeAppWindow
   }
   setMenu(_menu: Electron.Menu): void {}
   setMenuBarVisibility(_visible: boolean): void {}
-  readonly setFullScreen = vi.fn<(flag: boolean) => void>();
-  isFullScreen(): boolean {
-    return false;
-  }
 }
 
 class AppWindowRegistry extends EventEmitter implements MenuWindowRegistry {
@@ -823,17 +817,11 @@ function keyDown(
 /**
  * `heldGuestWindows`' guest as a tile no longer held, whose page has the
  * window's keyboard focus until `focusAppPage` moves it to the app page.
- * `sendToPage` is main's `before-input-event` side of a key-down going to the
- * tile's page, from the person or an agent.
  */
 function focusedTile(platform: NodeJS.Platform): {
   readonly window: FakeAppWindow;
   readonly guest: FakeGuestContents;
   readonly controller: MenuController;
-  readonly sendToPage: (
-    input: BrowserViewKeyInput,
-    by: "person" | "agent",
-  ) => void;
   readonly focusAppPage: () => void;
 } {
   const { window, guest, controller } = heldGuestWindows(platform);
@@ -852,9 +840,6 @@ function focusedTile(platform: NodeJS.Platform): {
     window,
     guest,
     controller,
-    sendToPage: (input, by) => {
-      notePageKey(input, by === "person", platform, window);
-    },
     focusAppPage: () => {
       window.webContents.focusedFrame = appFrame;
     },
@@ -1238,18 +1223,15 @@ describe("MenuController", () => {
     controller.dispose();
   });
 
-  // The native menu claims these itself, and its click reloads the held
-  // guest (`reload-focused-page.test.ts`).
+  // The native menu's accelerator runs these for the app page's key, and its
+  // click reloads the held guest (`reload-focused-page.test.ts`).
   it.each([
     ["linux", "Force Reload", "R", ["control", "shift"]],
     ["darwin", "Reload", "r", ["meta"]],
   ] as const)(
-    "on %s, leaves %s's registered key to the native menu",
-    (platform, label, key, modifiers) => {
+    "on %s, leaves %s's key to the native menu",
+    (platform, _label, key, modifiers) => {
       const { window, guest, controller } = heldGuestWindows(platform);
-      expect(menuItemInTopLevel("View", label).registerAccelerator).not.toBe(
-        false,
-      );
 
       expect(pressOnAppPage(window, key, "KeyR", modifiers)).toBe(false);
 
@@ -1272,26 +1254,18 @@ describe("MenuController", () => {
     controller.dispose();
   });
 
-  const ctrlR = keyDown("r", "KeyR", ["control"]);
-  const ctrlShiftR = keyDown("R", "KeyR", ["control", "shift"]);
+  it("runs Reload for a tab's Ctrl+R its page left", () => {
+    const { window, guest, controller } = focusedTile("linux");
 
-  it("runs Force Reload for nothing on an agent's key a tab's page left while the app page has the focus", () => {
-    const { window, controller, sendToPage, focusAppPage } =
-      focusedTile("linux");
-    focusAppPage();
+    fireAccelerator("View", "Reload", window);
 
-    sendToPage(ctrlShiftR, "agent");
-    fireAccelerator("View", "Force Reload", window);
-
-    expect(window.webContents.reloadIgnoringCache).not.toHaveBeenCalled();
+    expect(guest.reload).toHaveBeenCalledOnce();
+    expect(window.webContents.reload).not.toHaveBeenCalled();
     controller.dispose();
   });
 
-  it("runs Reload for nothing on the app page's Ctrl+R, though the person sent a tab's page one, and Force Reload on the app page's key", () => {
-    const { window, guest, controller, sendToPage, focusAppPage } =
-      focusedTile("linux");
-    // The tab's page took it: no accelerator answered for it.
-    sendToPage(ctrlR, "person");
+  it("runs Reload for nothing on the app page's Ctrl+R with a tab open, and Force Reload on the app page's key", () => {
+    const { window, guest, controller, focusAppPage } = focusedTile("linux");
     focusAppPage();
 
     fireAccelerator("View", "Reload", window);
@@ -1303,72 +1277,15 @@ describe("MenuController", () => {
     controller.dispose();
   });
 
-  it.each([
-    [
-      "View",
-      "Reload",
-      ctrlR,
-      (_window: FakeAppWindow, guest: FakeGuestContents) => guest.reload,
-    ],
-    [
-      "View",
-      "Force Reload",
-      ctrlShiftR,
-      (_window: FakeAppWindow, guest: FakeGuestContents) =>
-        guest.reloadIgnoringCache,
-    ],
-    [
-      "Help",
-      "Toggle Developer Tools",
-      keyDown("I", "KeyI", ["control", "shift"]),
-      (window: FakeAppWindow) => window.webContents.toggleDevTools,
-    ],
-    [
-      "View",
-      "Toggle Full Screen",
-      keyDown("F11", "F11", []),
-      (window: FakeAppWindow) => window.setFullScreen,
-    ],
-  ] as const)(
-    "runs %s > %s for nothing on an agent's key a tab's page left, and for the person's",
-    (topLevel, label, key, effect) => {
-      const { window, guest, controller, sendToPage } = focusedTile("linux");
+  it("runs Reload clicked in the menu with the app page focused", () => {
+    const { window, controller, focusAppPage } = focusedTile("linux");
+    focusAppPage();
 
-      sendToPage(key, "agent");
-      fireAccelerator(topLevel, label, window);
-      expect(effect(window, guest)).not.toHaveBeenCalled();
-      sendToPage(key, "person");
-      fireAccelerator(topLevel, label, window);
-
-      expect(effect(window, guest)).toHaveBeenCalledOnce();
-      controller.dispose();
-    },
-  );
-
-  it("runs an item clicked in the menu, whoever last sent its key", () => {
-    const { window, guest, controller, sendToPage } = focusedTile("linux");
-
-    sendToPage(ctrlR, "agent");
     menuItemInTopLevel("View", "Reload").click?.({}, window, {
       triggeredByAccelerator: false,
     });
 
-    expect(guest.reload).toHaveBeenCalledOnce();
-    controller.dispose();
-  });
-
-  it("holds back the next run of an accelerator after an agent's key for it that a page took, and no more", () => {
-    const { window, guest, controller, sendToPage } = focusedTile("linux");
-    // The page took the agent's key: no accelerator answered for it.
-    sendToPage(ctrlR, "agent");
-
-    sendToPage(ctrlR, "person");
-    fireAccelerator("View", "Reload", window);
-    expect(guest.reload).not.toHaveBeenCalled();
-    sendToPage(ctrlR, "person");
-    fireAccelerator("View", "Reload", window);
-
-    expect(guest.reload).toHaveBeenCalledOnce();
+    expect(window.webContents.reload).toHaveBeenCalledOnce();
     controller.dispose();
   });
 

@@ -27,7 +27,6 @@ import {
 } from "./browser-view-ipc-payload";
 import type { IpcManagedWindow } from "./runner-ipc-bridge";
 import { BrowserViewManager } from "../browser-view/browser-view-manager";
-import { notePageKey } from "../menu/accelerator-keys";
 import type {
   BrowserViewGuestAttachResult,
   BrowserViewPopupCreateWindowOptions,
@@ -367,9 +366,6 @@ export function registerBrowserViewIpc(
         bridge.windowRegistry.getRecordById(windowId)?.window,
       ),
     isRemoteDebuggingOn,
-    notePageKey: (windowId, input, byPerson) => {
-      notePageKey(input, byPerson, process.platform, electronWindow(windowId));
-    },
     getFocusWindow: electronWindow,
     localHostId: () => bridge.options.host.getSnapshot()?.hostId ?? null,
     createPopupWindowOptions: () => createBrowserPopupWindowOptions(),

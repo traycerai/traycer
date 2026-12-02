@@ -24,7 +24,7 @@ const MENU_CLICK = { triggeredByAccelerator: false };
 /** Menu actions that do nothing, which a test spreads and overrides. */
 const NO_ACTIONS: MenuBuildActions = {
   command: () => undefined,
-  acceleratorKeyRuns: () => true,
+  tabHasFocus: () => true,
   focusWindow: () => undefined,
   openExternal: () => undefined,
   toggleAppDevTools: () => undefined,
@@ -304,68 +304,52 @@ describe("buildApplicationMenu", () => {
     const viewMenu = menuByLabel(items, "View").submenu ?? [];
 
     expect(
-      viewMenu.filter((item) => item.label === "Toggle Full Screen"),
+      viewMenu.filter((item) => item.role === "togglefullscreen"),
     ).toHaveLength(0);
     expect(viewMenu.at(-1)?.type).not.toBe("separator");
   });
 
-  it("toggles the window's full screen from View on F11 on Windows and Linux", () => {
+  it("keeps the View fullscreen role on Windows and Linux", () => {
     for (const platform of ["win32", "linux"] as const) {
       const items = template(
         buildApplicationMenu(buildState(platform), NO_ACTIONS),
       );
       const viewMenu = menuByLabel(items, "View").submenu ?? [];
-      const fullScreen = menuByLabel(viewMenu, "Toggle Full Screen");
-      const window = { isFullScreen: () => true, setFullScreen: vi.fn() };
 
-      fullScreen.click?.(null, window, MENU_CLICK);
-
-      expect(fullScreen.accelerator).toBe("F11");
-      expect(window.setFullScreen).toHaveBeenCalledExactlyOnceWith(false);
+      expect(
+        viewMenu.filter((item) => item.role === "togglefullscreen"),
+      ).toHaveLength(1);
     }
   });
 
-  it("registers Reload's Ctrl+R everywhere, and off macOS runs an item for its accelerator only as acceleratorKeyRuns allows", () => {
+  it("registers Reload's key everywhere, and off macOS runs Reload for it only while a tab's page has the focus", () => {
     const senderWindow = { id: 7 };
     for (const platform of ["darwin", "win32", "linux"] as const) {
-      const command = vi.fn();
-      const acceleratorKeyRuns = vi.fn(() => false);
-      const items = template(
-        buildApplicationMenu(buildState(platform), {
-          command,
-          acceleratorKeyRuns,
-          focusWindow: () => undefined,
-          openExternal: () => undefined,
-          toggleAppDevTools: () => undefined,
-        }),
-      );
-      const viewMenu = menuByLabel(items, "View").submenu ?? [];
-      const editMenu = menuByLabel(items, "Edit").submenu ?? [];
-      const reload = menuByLabel(viewMenu, "Reload");
+      for (const tabHasFocus of [false, true]) {
+        const command = vi.fn();
+        const items = template(
+          buildApplicationMenu(buildState(platform), {
+            ...NO_ACTIONS,
+            command,
+            tabHasFocus: () => tabHasFocus,
+          }),
+        );
+        const viewMenu = menuByLabel(items, "View").submenu ?? [];
+        const reload = menuByLabel(viewMenu, "Reload");
 
-      reload.click?.(null, senderWindow, { triggeredByAccelerator: true });
-      menuByLabel(editMenu, "Find Previous").click?.(null, senderWindow, {
-        triggeredByAccelerator: true,
-      });
+        reload.click?.(null, senderWindow, { triggeredByAccelerator: true });
+        menuByLabel(viewMenu, "Force Reload").click?.(null, senderWindow, {
+          triggeredByAccelerator: true,
+        });
 
-      expect(reload.registerAccelerator).toBeUndefined();
-      const gated = platform !== "darwin";
-      expect(acceleratorKeyRuns.mock.calls).toEqual(
-        gated
-          ? [
-              [senderWindow, "CmdOrCtrl+R", false],
-              [senderWindow, "Shift+CommandOrControl+G", true],
-            ]
-          : [],
-      );
-      expect(command.mock.calls).toEqual(
-        gated
-          ? []
-          : [
-              ["view.reload", senderWindow],
-              ["view.findPrevious", senderWindow],
-            ],
-      );
+        expect(reload.registerAccelerator).toBeUndefined();
+        expect(command.mock.calls).toEqual([
+          ...(platform === "darwin" || tabHasFocus
+            ? [["view.reload", senderWindow]]
+            : []),
+          ["view.forceReload", senderWindow],
+        ]);
+      }
     }
   });
 
