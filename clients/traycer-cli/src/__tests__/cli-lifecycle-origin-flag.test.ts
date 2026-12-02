@@ -12,7 +12,6 @@ import {
 } from "vitest";
 import { Command, CommanderError } from "commander";
 import { buildProgram } from "../index";
-import * as cgroupRelocationModule from "../host/cgroup-relocation";
 import * as hostApplyModule from "../commands/host-apply";
 import * as hostEnsureModule from "../commands/host-ensure";
 import * as hostFreePortAndRestartModule from "../commands/host-free-port-and-restart";
@@ -37,6 +36,13 @@ vi.mock("../logger", () => ({
   createCliLogger: () => loggerMock,
   errorFromUnknown: (value: unknown) =>
     value instanceof Error ? value : new Error(String(value)),
+}));
+
+// These cases exercise Commander flag wiring in an already isolated CLI.
+vi.mock("../host/cgroup-relocation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../host/cgroup-relocation")>()),
+  relocateOutOfHostCgroupIfNeeded: async () => ({ kind: "not-needed" }),
+  acknowledgeRelocationEntry: () => undefined,
 }));
 
 // HOME is redirected to a private temp dir BEFORE anything reads it:
@@ -189,14 +195,6 @@ async function parseCommand(
 describe("--lifecycle-origin on the eight start-capable commands", () => {
   let exitSpy: MockInstance;
   beforeEach(() => {
-    vi.spyOn(
-      cgroupRelocationModule,
-      "relocateOutOfHostCgroupIfNeeded",
-    ).mockResolvedValue({ kind: "not-needed" });
-    vi.spyOn(
-      cgroupRelocationModule,
-      "acknowledgeRelocationEntry",
-    ).mockImplementation(() => undefined);
     exitSpy = vi
       .spyOn(process, "exit")
       .mockImplementation((code: string | number | null | undefined): never => {

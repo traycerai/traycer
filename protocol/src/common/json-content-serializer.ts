@@ -1105,6 +1105,21 @@ function formatMentionForLLMQuery(
   }
 }
 
+/**
+ * The text an artifact body's file holds for one mention: what
+ * `jsonContentToArtifactMarkdown` writes for it (the `llm` form, with no
+ * validation results). It throws where that rendering throws, on an artifact
+ * mention with no resolved path.
+ */
+export function formatMentionForArtifactFile(
+  attrs: Record<string, unknown>,
+): string {
+  return formatMentionForLLMQuery(
+    { type: "mention", attrs },
+    createContext({ mentionFormat: "llm", platform: "POSIX" }, true, ""),
+  );
+}
+
 function requiredArtifactRelPath(attrs: Partial<MentionAttrs>): string {
   if (attrs.relPath && attrs.relPath.length > 0) return attrs.relPath;
   throw new Error(

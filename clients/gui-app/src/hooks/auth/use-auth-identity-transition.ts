@@ -3,6 +3,7 @@ import {
   admitsLocalPlane,
   useAuthStore,
   type AuthStatus,
+  type SignedOutCause,
 } from "@/stores/auth/auth-store";
 
 /**
@@ -46,6 +47,77 @@ export type AuthIdentityTransition =
   | { readonly kind: "signedOut" }
   | { readonly kind: "userSwitched"; readonly userId: string | null };
 
+/** The identity one classification compares the next against. */
+export interface AuthIdentity {
+  readonly status: AuthStatus;
+  readonly userId: string | null;
+}
+
+/**
+ * One classification of the identity `next` against `prior` (`null` before
+ * the first one): the transition it makes, if any, and the identity the next
+ * classification compares against. Shared by `useAuthIdentityTransition` and
+ * by a subscriber that has to see a transition at the store write itself, so
+ * the two can never disagree on what a transition is.
+ */
+export function classifyAuthIdentity(
+  prior: AuthIdentity | null,
+  next: AuthIdentity,
+  signedOutCause: SignedOutCause | null,
+  isInitialMount: boolean,
+): {
+  readonly transition: AuthIdentityTransition | null;
+  readonly compareNextAgainst: AuthIdentity | null;
+} {
+  // Classified on IDENTITY PRESENCE, not on a cloud verdict. `unverified`
+  // holds a stored identity read from disk - the same account, the same
+  // `userId` - so an identity has NOT dropped out when a cold start cannot
+  // reach authn or a refresh is rejected.
+  //
+  // Both directions matter. Treating `unverified` as absent would fire
+  // `signedOut` on a rejection and PURGE the account-scoped local stores
+  // (reading positions are deleted from disk outright), which is exactly
+  // the in-progress local access a rejection must not tear down. And on an
+  // offline cold start it would never fire `signedIn` at all, so the app
+  // would mount with no composer settings, worktree memory, epic canvas or
+  // reading positions bound - a half-working shell over the local plane.
+  //
+  // Consumers that genuinely need a live CLOUD session gate on
+  // `status === "signed-in"` themselves (see `notifications-session-provider`),
+  // which is the right place for that question.
+  // Withdrawn UI projections can leave the same account on disk. Keep its
+  // prior identity until the owner is confirmed absent or a different owner
+  // arrives. This also holds a sign-in attempt while it is still in flight.
+  if (
+    next.status === "signing-in" ||
+    (next.status === "signed-out" && signedOutCause === "attempt-failed")
+  ) {
+    return { transition: null, compareNextAgainst: prior };
+  }
+
+  const hasIdentity = admitsLocalPlane(next.status);
+  const hadIdentity = prior !== null && admitsLocalPlane(prior.status);
+
+  if (!hadIdentity && hasIdentity) {
+    return {
+      transition: { kind: "signedIn", userId: next.userId, isInitialMount },
+      compareNextAgainst: next,
+    };
+  }
+  if (hadIdentity && !hasIdentity) {
+    return { transition: { kind: "signedOut" }, compareNextAgainst: next };
+  }
+  if (hadIdentity && hasIdentity && prior.userId !== next.userId) {
+    return {
+      transition: { kind: "userSwitched", userId: next.userId },
+      compareNextAgainst: next,
+    };
+  }
+  // A later credentials read can confirm retirement while the UI is
+  // already signed out.
+  return { transition: null, compareNextAgainst: next };
+}
+
 /**
  * Watches the authenticated identity `(status, userId)` across renders and
  * invokes `onTransition` whenever it changes in a meaningful way. Centralizes
@@ -60,10 +132,7 @@ export function useAuthIdentityTransition(
   userId: string | null,
   onTransition: (transition: AuthIdentityTransition) => void,
 ): void {
-  const previous = useRef<{
-    readonly status: AuthStatus;
-    readonly userId: string | null;
-  } | null>(null);
+  const previous = useRef<AuthIdentity | null>(null);
   // Whether this hook has classified ANY render yet - tracked apart from
   // `previous`, which the held-attempt branch below deliberately rewinds to
   // `null` on a first render in `signing-in`. Deriving "initial mount" from
@@ -86,57 +155,15 @@ export function useAuthIdentityTransition(
   }, [onTransition]);
 
   useEffect(() => {
-    const prior = previous.current;
-    previous.current = { status, userId };
     const isInitialMount = !hasClassified.current;
     hasClassified.current = true;
-
-    // Classified on IDENTITY PRESENCE, not on a cloud verdict. `unverified`
-    // holds a stored identity read from disk - the same account, the same
-    // `userId` - so an identity has NOT dropped out when a cold start cannot
-    // reach authn or a refresh is rejected.
-    //
-    // Both directions matter. Treating `unverified` as absent would fire
-    // `signedOut` on a rejection and PURGE the account-scoped local stores
-    // (reading positions are deleted from disk outright), which is exactly
-    // the in-progress local access a rejection must not tear down. And on an
-    // offline cold start it would never fire `signedIn` at all, so the app
-    // would mount with no composer settings, worktree memory, epic canvas or
-    // reading positions bound - a half-working shell over the local plane.
-    //
-    // Consumers that genuinely need a live CLOUD session gate on
-    // `status === "signed-in"` themselves (see `notifications-session-provider`),
-    // which is the right place for that question.
-    // Withdrawn UI projections can leave the same account on disk. Keep its
-    // prior identity until the owner is confirmed absent or a different owner
-    // arrives. This also holds a sign-in attempt while it is still in flight.
-    if (
-      status === "signing-in" ||
-      (status === "signed-out" && signedOutCause === "attempt-failed")
-    ) {
-      previous.current = prior;
-      return;
-    }
-
-    const hasIdentity = admitsLocalPlane(status);
-    const hadIdentity = prior !== null && admitsLocalPlane(prior.status);
-
-    if (!hadIdentity && hasIdentity) {
-      callbackRef.current({
-        kind: "signedIn",
-        userId,
-        isInitialMount,
-      });
-      return;
-    }
-    if (hadIdentity && !hasIdentity) {
-      callbackRef.current({ kind: "signedOut" });
-      return;
-    }
-    if (hadIdentity && hasIdentity && prior.userId !== userId) {
-      callbackRef.current({ kind: "userSwitched", userId });
-    }
-    // A later credentials read can confirm retirement while the UI is
-    // already signed out.
+    const { transition, compareNextAgainst } = classifyAuthIdentity(
+      previous.current,
+      { status, userId },
+      signedOutCause,
+      isInitialMount,
+    );
+    previous.current = compareNextAgainst;
+    if (transition !== null) callbackRef.current(transition);
   }, [status, userId, signedOutCause]);
 }

@@ -1,4 +1,6 @@
+import { managedAccountNote } from "../internal/managed-host-auth";
 import type { CommandFn, CommandResult } from "../runner/runner";
+import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import {
   createServiceController,
   resolveServiceCliInvocation,
@@ -7,8 +9,11 @@ import {
   windowsTaskName,
   type DesktopRegistrationTakeover,
 } from "../service";
-import { withCliUpdateContender } from "../host/update-contender";
-import type { WithCliUpdateContenderOptions } from "../host/update-contender";
+import {
+  withCliLifecycleTeardownSegment,
+  withCliUpdateContender,
+  type WithCliUpdateContenderOptions,
+} from "../host/update-contender";
 import { resolveAttemptAdoptionFromNonce } from "../host/update-adoption";
 import { hostHomeDir } from "../store/paths";
 import {
@@ -52,6 +57,9 @@ export interface ServiceInstallArgs {
   readonly enableLinger: boolean;
   readonly allowSelfInvocation: boolean;
   readonly takeover: boolean;
+  readonly startAtBoot: boolean;
+  readonly runAsAdministrator: boolean;
+  readonly desktopRegisterOverPark?: boolean;
   /**
    * The one host process this command may stop or boot out, or null for
    * whichever runs (`host/restart-target-guard.ts`). Desktop passes it on the
@@ -74,6 +82,41 @@ export function buildServiceInstallCommand(
   args: ServiceInstallArgs,
 ): CommandFn {
   return async (ctx): Promise<CommandResult> => {
+    if (
+      args.desktopRegisterOverPark === true &&
+      (process.platform !== "darwin" ||
+        args.lifecycleOrigin !== "desktop" ||
+        !args.takeover ||
+        args.attemptAdoption !== null ||
+        args.expectedHost !== null)
+    ) {
+      throw cliError({
+        code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+        message:
+          "host service install: --desktop-register-over-park requires a Desktop registration fallback on macOS",
+        details: null,
+        exitCode: 1,
+      });
+    }
+    if (
+      (args.startAtBoot || args.runAsAdministrator) &&
+      process.platform !== "win32"
+    ) {
+      throw cliError({
+        code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+        message: "--start-at-boot and --run-as-administrator are for Windows.",
+        details: {},
+        exitCode: 1,
+      });
+    }
+    if (args.runAsAdministrator && !args.startAtBoot) {
+      throw cliError({
+        code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+        message: "--run-as-administrator needs --start-at-boot.",
+        details: {},
+        exitCode: 1,
+      });
+    }
     ctx.runtime.logger.info("Service install command started", {
       environment: ctx.runtime.environment,
       enableLinger: args.enableLinger,
@@ -88,6 +131,11 @@ export function buildServiceInstallCommand(
       args.attemptAdoption,
       Date.now(),
     );
+    // These two explicit registrations start the installed bytes. Recovery
+    // takeovers and adopted children keep their original admission.
+    const registerOverPark =
+      adoption === undefined &&
+      (!args.takeover || args.desktopRegisterOverPark === true);
     // ONE options value for acquisition and every in-attempt revalidation:
     // three literals that must stay identical are how admission policies
     // drift.
@@ -96,10 +144,15 @@ export function buildServiceInstallCommand(
       reason: "service-install",
       waitMs: 30_000,
       pollIntervalMs: 100,
-      admission: "service-maintenance",
+      admission: registerOverPark
+        ? "lifecycle-teardown-maintenance"
+        : "service-maintenance",
       adoption,
     };
-    const locked = await withCliUpdateContender(
+    const withRegistrationLock = registerOverPark
+      ? withCliLifecycleTeardownSegment
+      : withCliUpdateContender;
+    const locked = await withRegistrationLock(
       contenderOptions,
       async (capability) => {
         // First, before any probe, launcher, plist, unit, task or claim, and
@@ -214,6 +267,11 @@ export function buildServiceInstallCommand(
                   label,
                   cli,
                   enableLinger: args.enableLinger,
+                  windowsBootRunLevel: args.startAtBoot
+                    ? args.runAsAdministrator
+                      ? "HighestAvailable"
+                      : "LeastPrivilege"
+                    : null,
                 },
               ),
             );
@@ -272,6 +330,9 @@ export function buildServiceInstallCommand(
     // Restate the unauthenticated warning on the terminal line - the
     // pre-flight's copy printed before the registration output and may
     // have scrolled away.
+    if (authPreflight.state === "managed" && !ctx.runtime.json) {
+      human = `${human}\n${await managedAccountNote()}`;
+    }
     if (authPreflight.state === "unauthenticated") {
       human = `${human}; not signed in - the host is unprovisioned until you run \`traycer login\``;
     }

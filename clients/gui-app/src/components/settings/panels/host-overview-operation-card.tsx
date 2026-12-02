@@ -133,6 +133,7 @@ export function HostOverviewOperationCard(props: {
    * the remedy row.
    */
   readonly cliFloorBlocked: boolean;
+  readonly automaticActivation?: boolean;
   /**
    * The terminal-attempt acknowledgement (`useHostUpdateCompletion`), held by
    * the panel so this card's own mount and unmount never restart its timer.
@@ -154,6 +155,7 @@ export function HostOverviewOperationCard(props: {
     view,
     hostName: props.hostName,
     cliFloorBlocked: props.cliFloorBlocked,
+    automaticActivation: props.automaticActivation === true,
   });
   const percent = operationProgressPercent(view);
   const bytes = operationProgressBytes(view);

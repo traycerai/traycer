@@ -1,7 +1,15 @@
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  aroundEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import type { CommandContext } from "../../runner/runner";
 import type { ProcessRunner } from "../../service/platforms/macos";
 import type { ServiceInstallArgs } from "../service-install";
@@ -16,13 +24,20 @@ import { writeInstalledHostFixture } from "./service-install-host-fixture";
 // stand-in: it reports its stop as done, which is the moment the host the
 // person confirmed is gone and another can be published.
 
-const mocks = vi.hoisted(() => ({
-  takeoverMock: vi.fn(),
-  // Runs after each capability check the command makes, so a test can publish
-  // a host at one chosen check.
-  afterCapabilityCheck: null as (() => void) | null,
-  realController: null as import("../../service").ServiceController | null,
-}));
+const commandTest = await vi.hoisted(async () => {
+  const { createCommandTestScope } = await import("./command-test-scope");
+  return createCommandTestScope();
+});
+
+const mocks = vi.hoisted(() =>
+  commandTest.fixture(() => ({
+    takeoverMock: vi.fn(),
+    // Runs after each capability check the command makes, so a test can publish
+    // a host at one chosen check.
+    afterCapabilityCheck: null as (() => void) | null,
+    realController: null as import("../../service").ServiceController | null,
+  })),
+);
 
 vi.mock("../../host/update-mutation", async (importOriginal) => {
   const actual =
@@ -172,6 +187,8 @@ const CONFIRMED_HOST = { pid: 4242, startIdentity: "linux:boot-a 4242" };
 function boundTakeoverArgs(): ServiceInstallArgs {
   return {
     enableLinger: true,
+    startAtBoot: false,
+    runAsAdministrator: false,
     allowSelfInvocation: false,
     takeover: true,
     attemptAdoption: null,
@@ -179,6 +196,8 @@ function boundTakeoverArgs(): ServiceInstallArgs {
     expectedHost: CONFIRMED_HOST,
   };
 }
+
+aroundEach(commandTest.run);
 
 describe.skipIf(process.platform === "win32")(
   "host service install --takeover bound to one host process, through the macOS controller",
@@ -200,6 +219,7 @@ describe.skipIf(process.platform === "win32")(
       });
       mocks.realController = null;
       mocks.afterCapabilityCheck = null;
+      await import("../service-install");
     });
 
     async function writePidMetadata(published: {
