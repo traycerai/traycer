@@ -94,12 +94,6 @@ interface BrowserViewEntryFactoryOptions {
     event: NativeCaptureNavigationEvent,
   ) => void;
   readonly userActivation: BrowserViewUserActivation;
-  /**
-   * Whether the opt-in remote debugging port is on. Any local client can
-   * press into a guest through it, and nothing here can tell that press from
-   * the person's, so no press activates while it is.
-   */
-  readonly isRemoteDebuggingOn: () => boolean;
 }
 
 /**
@@ -146,7 +140,6 @@ export class BrowserViewEntryFactory {
     event: NativeCaptureNavigationEvent,
   ) => void;
   private readonly userActivation: BrowserViewUserActivation;
-  private readonly isRemoteDebuggingOn: () => boolean;
 
   constructor(options: BrowserViewEntryFactoryOptions) {
     this.entries = options.entries;
@@ -166,7 +159,6 @@ export class BrowserViewEntryFactory {
     this.observeGuestScroll = options.observeGuestScroll;
     this.observeNavigation = options.observeNavigation;
     this.userActivation = options.userActivation;
-    this.isRemoteDebuggingOn = options.isRemoteDebuggingOn;
   }
 
   createFromWebContents(
@@ -193,9 +185,8 @@ export class BrowserViewEntryFactory {
           }
           if (mouse.type !== "mouseDown" || isButtonless(mouse)) return;
           const press = this.agentFocus.takePress(entry);
-          if (press.person && !this.isRemoteDebuggingOn()) {
-            this.userActivation.activated(entry);
-          }
+          if (press.person) this.userActivation.activated(entry, "press");
+          else this.userActivation.driven(entry);
           if (!press.injected) this.observeDesktopInput(entry, "pointer");
         },
         "input-event": (_event: Event, input: InputEvent): void => {
@@ -253,7 +244,9 @@ export class BrowserViewEntryFactory {
         ): void => {
           if (isMainFrame && !isInPlace) {
             this.agentFocus.navigationStarted(entry);
-            this.userActivation.navigationStarted(entry);
+            if (!entry.internalNavigation) {
+              this.userActivation.navigationStarted(entry);
+            }
           }
           this.handleViewStartNavigation(entry, isInPlace, isMainFrame);
           if (isMainFrame && !isInPlace) this.observeNavigation(entry, "start");
@@ -506,7 +499,7 @@ export class BrowserViewEntryFactory {
     if (input.type !== "keyDown") return;
     if (!isFromDebugger(input)) {
       if (!input.isAutoRepeat) this.observeDesktopInput(entry, "keyboard");
-      if (isActivationKey(input)) this.userActivation.activated(entry);
+      if (isActivationKey(input)) this.userActivation.activated(entry, "key");
     }
     // The guest seam runs BEFORE the macOS app-menu accelerator and is the
     // only place in the chain that knows a browser tile has focus, so the

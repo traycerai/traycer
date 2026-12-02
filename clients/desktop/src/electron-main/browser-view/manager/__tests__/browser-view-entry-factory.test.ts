@@ -77,7 +77,10 @@ function createHarness(clock: HarnessClock, remoteDebugging: { on: boolean }) {
   });
   const observed: string[] = [];
   const navigations: string[] = [];
-  const userActivation = new BrowserViewUserActivation(() => clock.now);
+  const userActivation = new BrowserViewUserActivation(
+    () => clock.now,
+    () => remoteDebugging.on,
+  );
   // `userActivated` of each status report, as the manager reads it.
   const reports: boolean[] = [];
   const report = (entry: BrowserViewEntry): void => {
@@ -117,7 +120,6 @@ function createHarness(clock: HarnessClock, remoteDebugging: { on: boolean }) {
     observeGuestScroll: () => observed.push("scroll"),
     observeNavigation: (_entry, event) => navigations.push(event),
     userActivation,
-    isRemoteDebuggingOn: () => remoteDebugging.on,
   });
   const contents = new FakeWebContents();
   const entry = factory.createFromWebContents(
@@ -213,8 +215,10 @@ describe("BrowserViewEntryFactory", () => {
       observeDesktopInput: () => undefined,
       observeGuestScroll: () => undefined,
       observeNavigation: () => undefined,
-      userActivation: new BrowserViewUserActivation(() => 0),
-      isRemoteDebuggingOn: () => false,
+      userActivation: new BrowserViewUserActivation(
+        () => 0,
+        () => false,
+      ),
     });
     const contents = new FakeWebContents();
     const entry = factory.createFromWebContents(

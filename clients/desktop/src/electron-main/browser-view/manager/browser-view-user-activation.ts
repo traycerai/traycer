@@ -12,33 +12,51 @@ import { BROWSER_VIEW_POPUP_GESTURE_WINDOW_MS } from "./browser-view-popup-gestu
  * the person's, a key-down of the person's that is not Escape or a modifier
  * alone, or the tile's own address bar and navigation buttons. Nothing a
  * viewer or an agent dispatched over CDP is ever noted here, and neither is a
- * wheel, a move, a release or a key-up. A main-frame, cross-document
- * navigation that starts within the window after it is activated, and only
- * the report of its commit says so.
+ * wheel, a move, a release or a key-up. The first main-frame,
+ * cross-document navigation that starts within the window after it is
+ * activated, and only the report of its commit, says so.
  *
- * Anything the host relays that can act on the guest - a viewer's or an
- * agent's CDP command, a dialog answer, a viewport - clears the person's
- * activation, and none is noted while one is in flight: the bit means the
- * last thing to drive the guest before its navigation started was the person.
+ * Anything else that can act on the guest - a viewer's or an agent's relayed
+ * CDP command, a dialog answer, a viewport, a navigating control from
+ * anywhere but the tile's own chrome - clears the person's activation, and
+ * none is noted while one is in flight: the bit means the last thing to drive
+ * the guest before its navigation started was the person.
  */
+/**
+ * What the person's input was. A press and the tile's chrome cannot be told
+ * from a remote debugging client's while one can reach the app, so neither
+ * counts then; a key can, by its debugger mark.
+ */
+export type BrowserViewActivationInput = "press" | "key" | "tileChrome";
+
 export class BrowserViewUserActivation {
   private readonly now: () => number;
+  private readonly isRemoteDebuggingOn: () => boolean;
   private readonly activatedAt = new WeakMap<BrowserViewEntry, number>();
   private readonly activatedNavigations = new WeakSet<BrowserViewEntry>();
   private readonly drivingCommands = new WeakMap<BrowserViewEntry, number>();
   private reportingCommitOf: BrowserViewEntry | null = null;
 
-  constructor(now: () => number) {
+  constructor(now: () => number, isRemoteDebuggingOn: () => boolean) {
     this.now = now;
+    this.isRemoteDebuggingOn = isRemoteDebuggingOn;
   }
 
   /** The person's own activation input on `entry`'s guest, just now. */
-  activated(entry: BrowserViewEntry): void {
+  activated(entry: BrowserViewEntry, input: BrowserViewActivationInput): void {
+    if (input !== "key" && this.isRemoteDebuggingOn()) {
+      this.driven(entry);
+      return;
+    }
     if (this.isDriven(entry)) return;
     this.activatedAt.set(entry, this.now());
   }
 
-  /** The host acted on `entry`'s guest at once, as a dialog answer does. */
+  /**
+   * Something other than the person acted on `entry`'s guest, or may have: a
+   * dialog answer, a press not read as theirs, a control from outside the
+   * tile's chrome.
+   */
   driven(entry: BrowserViewEntry): void {
     this.activatedAt.delete(entry);
   }
@@ -61,9 +79,14 @@ export class BrowserViewUserActivation {
     }
   }
 
-  /** A main-frame, cross-document navigation started in `entry`'s guest. */
+  /**
+   * A main-frame, cross-document navigation started in `entry`'s guest. It
+   * takes the activation: one input marks at most one navigation, so a
+   * second start behind it (a redirect hop, a scheduled navigation) is not.
+   */
   navigationStarted(entry: BrowserViewEntry): void {
     const at = this.activatedAt.get(entry);
+    this.activatedAt.delete(entry);
     if (
       !this.isDriven(entry) &&
       at !== undefined &&

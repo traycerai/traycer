@@ -18,6 +18,7 @@ import type {
   BrowserViewNativeTabStatusChange,
   BrowserViewStatus,
   BrowserViewElectronTabControl,
+  BrowserViewElectronTabControlOrigin,
   BrowserViewGuestHeldInputReport,
   BrowserViewPagePromptAnswer,
   BrowserViewElectronViewport,
@@ -197,7 +198,7 @@ interface BrowserViewManagerOptions {
   readonly registerPopupWebContents: (
     webContents: BrowserViewPopupWebContents,
   ) => void;
-  /** Whether the opt-in remote debugging port is on (see the entry factory). */
+  /** Whether a remote debugging port or pipe is on (see `BrowserViewUserActivation`). */
   readonly isRemoteDebuggingOn: () => boolean;
   readonly onDownloadChange: (
     listener: (change: BrowserSessionDownloadChange) => void,
@@ -298,9 +299,7 @@ export class BrowserViewManager {
   private readonly popups: BrowserViewPopups;
   private readonly debugSessions: BrowserViewDebugSessions;
   private readonly entryFactory: BrowserViewEntryFactory;
-  private readonly userActivation = new BrowserViewUserActivation(() =>
-    performance.now(),
-  );
+  private readonly userActivation: BrowserViewUserActivation;
   private readonly provisioning: BrowserViewProvisioning;
   // Collaborators are part of the manager's public surface: the IPC layer
   // calls them directly (`manager.find.find(...)`) rather than through
@@ -319,6 +318,10 @@ export class BrowserViewManager {
   private readonly nativeCapture: BrowserViewNativeCapture;
 
   constructor(options: BrowserViewManagerOptions) {
+    this.userActivation = new BrowserViewUserActivation(
+      () => performance.now(),
+      options.isRemoteDebuggingOn,
+    );
     this.createDevToolsWindow = options.createDevToolsWindow;
     this.send = options.send;
     this.releaseRendererGuest = options.releaseRendererGuest;
@@ -497,7 +500,6 @@ export class BrowserViewManager {
         this.nativeCapture.observeNavigation(entry, event);
       },
       userActivation: this.userActivation,
-      isRemoteDebuggingOn: options.isRemoteDebuggingOn,
     });
     this.provisioning = new BrowserViewProvisioning({
       entries: this.entries,
@@ -681,6 +683,22 @@ export class BrowserViewManager {
     return this.closeEntry(entry).then(() => registrationId);
   }
 
+  /**
+   * A control that navigates `entry`'s guest. Only the tile's own address bar
+   * and buttons are the person's; any other control drives the guest, as a
+   * relayed command does.
+   */
+  private controlNavigates(
+    entry: BrowserViewEntry,
+    origin: BrowserViewElectronTabControlOrigin,
+  ): void {
+    if (origin === "tileChrome") {
+      this.userActivation.activated(entry, "tileChrome");
+    } else {
+      this.userActivation.driven(entry);
+    }
+  }
+
   async controlElectronTab(
     windowId: string,
     input: BrowserViewElectronTabControl,
@@ -688,9 +706,6 @@ export class BrowserViewManager {
     const entry = this.findExactNativeEntry(input);
     if (entry === null) return false;
     const action = input.action;
-    // The person pressed the tile's own address bar or navigation button for
-    // this guest: the navigation it starts is theirs.
-    const fromTileChrome = input.origin === "tileChrome";
     switch (action.kind) {
       case "navigate":
         // Answers once the address is accepted, so the renderer can tell a
@@ -698,22 +713,22 @@ export class BrowserViewManager {
         // report: a reply with no page, a download or a failure is not a
         // refusal of the address.
         this.assertNavigable(entry, action.url);
-        if (fromTileChrome) this.userActivation.activated(entry);
+        this.controlNavigates(entry, input.origin);
         this.navigate(entry, action.url).catch(() => undefined);
         return true;
       case "reload":
-        if (fromTileChrome) this.userActivation.activated(entry);
+        this.controlNavigates(entry, input.origin);
         this.reloadEntry(entry);
         return true;
       case "stop":
         this.stopEntry(entry);
         return true;
       case "goBack":
-        if (fromTileChrome) this.userActivation.activated(entry);
+        this.controlNavigates(entry, input.origin);
         this.moveEntryInHistory(entry, "back");
         return true;
       case "goForward":
-        if (fromTileChrome) this.userActivation.activated(entry);
+        this.controlNavigates(entry, input.origin);
         this.moveEntryInHistory(entry, "forward");
         return true;
       case "zoomIn":
