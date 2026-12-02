@@ -98,7 +98,9 @@ for (const row of rows) {
             "key",
             "value",
             "executableWriteGrant",
-          ]);
+            "replace",
+          ]) &&
+          params.replace === false;
         if (row.fail) throw new Error("Safe provider variable refusal");
         return { state };
       },
@@ -114,7 +116,11 @@ for (const row of rows) {
         const submitted = useSubmittedSecretInput<string | null>(UNAVAILABLE);
         return {
           input: submitted,
-          mutation: useProvidersSetEnvOverride(submitted.read, submitted.clear),
+          mutation: useProvidersSetEnvOverride(
+            submitted.read,
+            submitted.clear,
+            false,
+          ),
         };
       },
       { wrapper: wrapper(harness.queryClient) },
@@ -123,6 +129,7 @@ for (const row of rows) {
       providerId: "codex",
       key: "MODEL_PROVIDER_TOKEN",
       executableWriteGrant: null,
+      replace: false,
     } satisfies Omit<
       RequestOfMethod<HostRpcRegistry, "providers.setEnvOverride">,
       "value"
@@ -189,6 +196,7 @@ for (const row of rows) {
         "providerId",
         "key",
         "executableWriteGrant",
+        "replace",
       ]),
       mutationSettled:
         mutation.state.status === (row.fail ? "error" : "success"),

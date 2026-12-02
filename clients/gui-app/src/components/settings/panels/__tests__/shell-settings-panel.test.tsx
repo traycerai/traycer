@@ -79,6 +79,8 @@ import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { slotHeldLine } from "@traycer-clients/shared/host-client/previous-account-words";
+import { slotHeldRefusal } from "@traycer-clients/shared/test-fixtures/previous-account";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -1323,6 +1325,7 @@ describe("<ShellSettingsPanel /> host environment variables", () => {
       key: "REPO_URL",
       value: SIGN_IN_URL,
       executableWriteGrant: null,
+      replace: false,
     });
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
   });
@@ -1345,6 +1348,7 @@ describe("<ShellSettingsPanel /> host environment variables", () => {
       key: "OPENAI_API_KEY",
       value: "sk-test",
       executableWriteGrant: null,
+      replace: false,
     });
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
   });
@@ -1391,6 +1395,7 @@ describe("<ShellSettingsPanel /> host environment variables", () => {
       key: "NODE_ENV",
       value: "production",
       executableWriteGrant: null,
+      replace: false,
     });
   });
 
@@ -1412,6 +1417,7 @@ describe("<ShellSettingsPanel /> host environment variables", () => {
       key: "REPO_URL",
       value: SIGN_IN_URL,
       executableWriteGrant: null,
+      replace: false,
     });
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
   });
@@ -1674,6 +1680,7 @@ describe("<ShellSettingsPanel /> host environment names that look like credentia
       key: "OPENAI_API_KEY",
       value: "sk-x",
       executableWriteGrant: null,
+      replace: false,
     });
     expect(remove).not.toHaveBeenCalled();
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
@@ -1697,9 +1704,10 @@ describe("<ShellSettingsPanel /> host environment names that look like credentia
       key: "GITHUB_TOKEN",
       value: "vim",
       executableWriteGrant: null,
+      replace: false,
     });
     await waitFor(() => expect(remove).toHaveBeenCalledTimes(1));
-    expect(remove).toHaveBeenCalledWith({ key: "EDITOR" });
+    expect(remove).toHaveBeenCalledWith({ key: "EDITOR", replace: false });
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
   });
 
@@ -1718,6 +1726,7 @@ describe("<ShellSettingsPanel /> host environment names that look like credentia
       key: "EDITOR",
       value: "vim",
       executableWriteGrant: null,
+      replace: false,
     });
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
   });
@@ -1756,6 +1765,7 @@ describe("<ShellSettingsPanel /> host environment names that look like credentia
       key: "REPO_URL",
       value: PASSWORD_URL,
       executableWriteGrant: null,
+      replace: false,
     });
     expect(clear).toHaveBeenCalledWith({
       target: { kind: "variable", key: "REPO_URL" },
@@ -1793,6 +1803,7 @@ describe("<ShellSettingsPanel /> host environment names that look like credentia
       key: "LOG_LEVEL",
       value: "error",
       executableWriteGrant: null,
+      replace: false,
     });
     expect(clear).toHaveBeenCalledWith({
       target: { kind: "variable", key: "LOG_LEVEL" },
@@ -2311,5 +2322,95 @@ describe("<ShellSettingsPanel /> a save refused as stale", () => {
     // room to reach the host before counting.
     await advanceLegendListTime(100);
     expect(setCalls).toBe(1);
+  });
+});
+
+describe("<ShellSettingsPanel /> a variable a secret holds on this computer", () => {
+  /** Two variables, over a host that refuses an edit until it says `replace`. */
+  async function editHeldVariable(secret: string | null) {
+    const cli = new MockTraycerCli();
+    cli.shellConfig = {
+      path: "/bin/zsh",
+      args: ["-i", "-l"],
+      synthesised: true,
+    };
+    cli.envOverrides = [
+      { key: "NODE_ENV", value: "development" },
+      { key: "PAGER", value: "less" },
+    ];
+    const set = vi.fn(
+      async (request: {
+        key: string;
+        value: string | null;
+        executableWriteGrant: string | null;
+        replace: boolean;
+      }) => {
+        if (!request.replace) {
+          throw slotHeldRefusal("config.env.set", secret);
+        }
+        await cli.envOverrideSet(request);
+        return { key: request.key, value: request.value };
+      },
+    );
+    renderShellPanelOverRpc({
+      cli,
+      overrideHandlers: { "config.env.set": set },
+    });
+    const field = await screen.findByLabelText("Value for NODE_ENV");
+    fireEvent.change(field, { target: { value: "production" } });
+    fireEvent.blur(field);
+    const line = await screen.findByTestId("env-row-slot-held");
+    expect(screen.getAllByTestId("env-row-slot-held")).toHaveLength(1);
+    expect(
+      screen.getByLabelText("Value for NODE_ENV").closest("li")?.contains(line),
+    ).toBe(true);
+    return { set, line };
+  }
+
+  it("names the secret on that row only, and Replace… asks before resending the save with replace", async () => {
+    const { set, line } = await editHeldVariable("DB_SECRET");
+    expect(line.textContent).toBe(
+      "Held by secret DB_SECRET on this computer.CancelReplace…",
+    );
+
+    fireEvent.click(within(line).getByRole("button", { name: "Replace…" }));
+    const dialog = screen.getByRole("dialog", {
+      name: "Replace NODE_ENV on this computer?",
+    });
+    expect(
+      within(dialog)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual([
+      "The value secret DB_SECRET set here",
+      "DB_SECRET in Personal",
+      "Other computers",
+    ]);
+    expect(set).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Replace" }));
+
+    await waitFor(() => expect(set).toHaveBeenCalledTimes(2));
+    const refused = {
+      key: "NODE_ENV",
+      value: "production",
+      executableWriteGrant: null,
+      replace: false,
+    };
+    expect(set.mock.calls).toEqual([
+      [refused],
+      [{ ...refused, replace: true }],
+    ]);
+    expect(screen.queryByTestId("env-row-slot-held")).toBeNull();
+  });
+
+  it("says the nameless line when the host names no secret, and Cancel drops it without sending", async () => {
+    const { set, line } = await editHeldVariable(null);
+    expect(line.textContent).toBe(`${slotHeldLine(null)}CancelReplace…`);
+
+    fireEvent.click(within(line).getByRole("button", { name: "Cancel" }));
+
+    expect(screen.queryByTestId("env-row-slot-held")).toBeNull();
+    expect(set).toHaveBeenCalledTimes(1);
   });
 });

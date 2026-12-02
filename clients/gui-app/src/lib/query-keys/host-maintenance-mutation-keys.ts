@@ -1,7 +1,7 @@
 /**
  * Write keys for the host's own lifecycle and identity RPCs — the Overview
  * page's buttons (`host.restart`, `host.identity.set`, `host.doctor`,
- * `host.update.*`).
+ * `host.update.*`, `host.previousAccount.remove`).
  *
  * Deliberately a separate namespace from `runnerMutationKeys.host*`, which
  * names the LOCAL CLI-bridge twins of several of these verbs (`hostRestart`,
@@ -32,4 +32,5 @@ export const hostMaintenanceMutationKeys = {
   // were the same operation in flight.
   serviceRegister: () => ["host.service.register"] as const,
   serviceDeregister: () => ["host.service.deregister"] as const,
+  previousAccountRemove: () => ["host.previousAccount.remove"] as const,
 };

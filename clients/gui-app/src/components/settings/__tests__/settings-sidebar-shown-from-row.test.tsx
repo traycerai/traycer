@@ -597,6 +597,7 @@ function HostScopePage(): React.ReactNode {
           offlineRetryPending={false}
           operation={null}
           drainGate={null}
+          previousAccount={null}
         />
       ) : null}
     </>

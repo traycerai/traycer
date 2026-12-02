@@ -80,6 +80,7 @@ describe("useHostMutation prepareRequest", () => {
             key: variables.key,
             value: variables.value,
             executableWriteGrant: null,
+            replace: false,
           }),
           prepareRequest: (request, dispatchClient) => {
             seen.push({ request, client: dispatchClient });
@@ -101,6 +102,7 @@ describe("useHostMutation prepareRequest", () => {
       key: "API_URL",
       value: "https://prepared.invalid",
       executableWriteGrant: null,
+      replace: false,
     });
     // It saw the mapped value before preparation and the client the
     // write goes out on.
@@ -121,6 +123,7 @@ describe("useHostMutation prepareRequest", () => {
             key: variables.key,
             value: variables.value,
             executableWriteGrant: null,
+            replace: false,
           }),
           prepareRequest: undefined,
         }),
@@ -136,6 +139,7 @@ describe("useHostMutation prepareRequest", () => {
       key: "API_URL",
       value: null,
       executableWriteGrant: null,
+      replace: false,
     });
   });
 
@@ -151,6 +155,7 @@ describe("useHostMutation prepareRequest", () => {
             key: variables.key,
             value: variables.value,
             executableWriteGrant: null,
+            replace: false,
           }),
           prepareRequest: () => Promise.reject(new Error("preparation failed")),
         }),

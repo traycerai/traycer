@@ -204,10 +204,12 @@ function expectSetOverrideTargetVariables(providerId: string): void {
     keys: Object.keys(variables).sort(),
     providerId: variables.providerId,
     executableWriteGrant: variables.executableWriteGrant,
+    replace: variables.replace,
   }).toEqual({
-    keys: ["executableWriteGrant", "key", "providerId"],
+    keys: ["executableWriteGrant", "key", "providerId", "replace"],
     providerId,
     executableWriteGrant: null,
+    replace: false,
   });
 }
 
@@ -223,11 +225,18 @@ function outgoingSetOverrideMatches(
 ): boolean {
   if (!isRecord(actual)) return false;
   const actualKeys = Object.keys(actual).sort();
-  const expectedKeys = ["executableWriteGrant", "key", "providerId", "value"];
+  const expectedKeys = [
+    "executableWriteGrant",
+    "key",
+    "providerId",
+    "replace",
+    "value",
+  ];
   return (
     actualKeys.length === expectedKeys.length &&
     actualKeys.every((key, index) => key === expectedKeys[index]) &&
     actual.executableWriteGrant === null &&
+    actual.replace === false &&
     actual.providerId === expected.providerId &&
     actual.key === expected.key &&
     actual.value === expected.value
@@ -402,6 +411,7 @@ describe("ProviderEnvOverridesSection on a sandbox host", () => {
       key: "CURSOR_API_KEY",
       value: "sk-cursor",
       executableWriteGrant: null,
+      replace: false,
     });
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
   });
@@ -570,6 +580,7 @@ describe("ProviderEnvOverridesSection on a Personal page with a held value", () 
         key: variable,
         value: HELD_VALUE,
         executableWriteGrant: null,
+        replace: false,
       });
       expect(screen.queryByTestId("env-key-refusal")).toBeNull();
     },
@@ -588,6 +599,7 @@ describe("ProviderEnvOverridesSection on a Personal page with a held value", () 
       key: "NOTES",
       value: HELD_VALUE,
       executableWriteGrant: null,
+      replace: false,
     });
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
   });
@@ -605,6 +617,7 @@ describe("ProviderEnvOverridesSection on a Personal page with a held value", () 
       key: "KIRO_API_KEY",
       value: HELD_VALUE,
       executableWriteGrant: null,
+      replace: false,
     });
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
   });
@@ -666,6 +679,7 @@ describe("ProviderEnvOverridesSection on a Personal page with a held value", () 
     expect(mocks.deleteOverrideMutate.mock.calls[0]?.[0]).toEqual({
       providerId: "kiro",
       key: "KIRO_API_KEY",
+      replace: false,
     });
   });
 
@@ -690,6 +704,7 @@ describe("ProviderEnvOverridesSection on a Personal page with a held value", () 
       key: "NOTES",
       value: HELD_VALUE,
       executableWriteGrant: null,
+      replace: false,
     });
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
     expect(screen.queryByTestId("add-secret-dialog")).toBeNull();
@@ -898,6 +913,7 @@ describe("ProviderEnvOverridesSection on a Personal page with a held value", () 
     expect(mocks.deleteOverrideMutate.mock.calls[0]?.[0]).toEqual({
       providerId: "cursor",
       key: "CURSOR_BASE_URL",
+      replace: false,
     });
   });
 

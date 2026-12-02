@@ -87,6 +87,9 @@ export const CLI_ERROR_CODES = {
   CONFIG_INVALID: "E_CONFIG_INVALID",
   CONFIG_INVALID_VALUE: "E_CONFIG_INVALID_VALUE",
   CONFIG_MISSING_KEY: "E_CONFIG_MISSING_KEY",
+  // A variable's save or unset named a slot a secret's value holds on this
+  // computer; `--replace` overwrites it.
+  ENVIRONMENT_SLOT_HELD: "E_ENVIRONMENT_SLOT_HELD",
 
   // --- Host supervisor + lifecycle ---
   HOST_NOT_RUNNING: "E_HOST_NOT_RUNNING",

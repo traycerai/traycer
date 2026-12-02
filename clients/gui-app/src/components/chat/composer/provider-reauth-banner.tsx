@@ -1115,6 +1115,7 @@ function TokenReauthForm({
   const setEnvOverride = useProvidersSetEnvOverride(
     submittedOverride.read,
     submittedOverride.clear,
+    false,
   );
   const sentApiKey = useRef<string | null>(null);
   const setApiKey = useProvidersSetApiKey(
@@ -1210,6 +1211,7 @@ function TokenReauthForm({
           providerId,
           key: activeVar,
           executableWriteGrant: null,
+          replace: false,
         },
         { onSuccess: afterWrite },
       );

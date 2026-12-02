@@ -109,6 +109,8 @@ import { hostDoctorCommand } from "./commands/host-doctor";
 import { buildHostEnsureCommand } from "./commands/host-ensure";
 import { buildHostUseCommand } from "./commands/host-use";
 import { buildHostClaimCommand } from "./commands/host-claim";
+import { hostRemovePreviousCommand } from "./commands/host-remove-previous";
+import { REMOVE_PREVIOUS_SUBCOMMAND } from "./host/previous-account";
 import { buildHostFreePortCommand } from "./commands/host-free-port";
 import { buildHostFreePortAndRestartCommand } from "./commands/host-free-port-and-restart";
 import { buildHostInstallCommand } from "./commands/host-install";
@@ -1729,6 +1731,11 @@ function registerHostCommands(program: Command): void {
   );
 
   withRunner(
+    host.command(REMOVE_PREVIOUS_SUBCOMMAND),
+    () => hostRemovePreviousCommand,
+  );
+
+  withRunner(
     host
       .command("apply")
       .description(
@@ -2814,31 +2821,37 @@ function registerConfigCommands(program: Command): void {
         "Set or update an env override (key must match /^[A-Za-z_][A-Za-z0-9_]*$/)",
       )
       .requiredOption("--key <key>", "Env var name")
-      .requiredOption("--value <value>", "Env var value"),
+      .requiredOption("--value <value>", "Env var value")
+      .option("--replace"),
     (opts) => async (ctx) =>
       buildConfigEnvSetCommand({
         key: typeof opts.key === "string" ? opts.key : "",
         value: typeof opts.value === "string" ? opts.value : "",
+        replace: opts.replace === true,
       })(ctx),
   );
   withRunner(
     env
       .command("unset")
       .description("Explicitly unset an inherited env var")
-      .requiredOption("--key <key>", "Env var name"),
+      .requiredOption("--key <key>", "Env var name")
+      .option("--replace"),
     (opts) => async (ctx) =>
       buildConfigEnvUnsetCommand({
         key: typeof opts.key === "string" ? opts.key : "",
+        replace: opts.replace === true,
       })(ctx),
   );
   withRunner(
     env
       .command("delete")
       .description("Delete an env override (errors if the key is not set)")
-      .requiredOption("--key <key>", "Env var name"),
+      .requiredOption("--key <key>", "Env var name")
+      .option("--replace"),
     (opts) => async (ctx) =>
       buildConfigEnvDeleteCommand({
         key: typeof opts.key === "string" ? opts.key : "",
+        replace: opts.replace === true,
       })(ctx),
   );
 }

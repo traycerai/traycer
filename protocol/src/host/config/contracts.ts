@@ -20,11 +20,13 @@ import {
   configCatalogSetResponseSchema,
   configCatalogSetResponseSchemaV10,
   configEnvDeleteRequestSchema,
+  configEnvDeleteRequestSchemaV10,
   configEnvDeleteResponseSchema,
   configEnvListRequestSchema,
   configEnvListResponseSchema,
   configEnvSetRequestSchema,
   configEnvSetRequestSchemaV10,
+  configEnvSetRequestSchemaV11,
   configEnvSetResponseSchema,
   configLogLevelsGetRequestSchema,
   configLogLevelsResponseSchema,
@@ -179,7 +181,7 @@ export const configEnvSetV10 = defineRpcContract({
 export const configEnvDeleteV10 = defineRpcContract({
   method: "config.env.delete",
   schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: configEnvDeleteRequestSchema,
+  requestSchema: configEnvDeleteRequestSchemaV10,
   responseSchema: configEnvDeleteResponseSchema,
 });
 
@@ -495,7 +497,7 @@ export const configShellRevertArgsUpgradeV10ToV11 = defineUpgradePath<
 export const configEnvSetV11 = defineRpcContract({
   method: "config.env.set",
   schemaVersion: { major: 1, minor: 1 } as const,
-  requestSchema: configEnvSetRequestSchema,
+  requestSchema: configEnvSetRequestSchemaV11,
   responseSchema: configEnvSetResponseSchema,
 });
 
@@ -506,6 +508,41 @@ export const configEnvSetUpgradeV10ToV11 = defineUpgradePath<
   from: configEnvSetV10.schemaVersion,
   to: configEnvSetV11.schemaVersion,
   upgradeRequest: (request) => ({ ...request, executableWriteGrant: null }),
+  upgradeResponse: (response) => response,
+});
+
+// A caller that predates `replace` never overwrites a value a secret holds.
+export const configEnvSetV12 = defineRpcContract({
+  method: "config.env.set",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  requestSchema: configEnvSetRequestSchema,
+  responseSchema: configEnvSetResponseSchema,
+});
+
+export const configEnvSetUpgradeV11ToV12 = defineUpgradePath<
+  typeof configEnvSetV11,
+  typeof configEnvSetV12
+>({
+  from: configEnvSetV11.schemaVersion,
+  to: configEnvSetV12.schemaVersion,
+  upgradeRequest: (request) => ({ ...request, replace: false }),
+  upgradeResponse: (response) => response,
+});
+
+export const configEnvDeleteV11 = defineRpcContract({
+  method: "config.env.delete",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: configEnvDeleteRequestSchema,
+  responseSchema: configEnvDeleteResponseSchema,
+});
+
+export const configEnvDeleteUpgradeV10ToV11 = defineUpgradePath<
+  typeof configEnvDeleteV10,
+  typeof configEnvDeleteV11
+>({
+  from: configEnvDeleteV10.schemaVersion,
+  to: configEnvDeleteV11.schemaVersion,
+  upgradeRequest: (request) => ({ ...request, replace: false }),
   upgradeResponse: (response) => response,
 });
 

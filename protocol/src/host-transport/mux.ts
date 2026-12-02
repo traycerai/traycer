@@ -22,6 +22,7 @@ import {
   clientHandshakeIdentitySchema,
   type ClientHandshakeIdentity,
 } from "../framework/client-identity";
+import { slotHeldSecretWireFieldSchema } from "../framework/environment-slot-held";
 import { doorReasonWireFieldSchema } from "../framework/door-reason";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
@@ -381,6 +382,7 @@ export interface WireRpcErrorDetails {
   readonly holders?: readonly WorktreeBusyHolder[];
   readonly holdersRevision?: string;
   readonly staleWrite?: EnvironmentStaleWrite;
+  readonly secret?: string | null;
   /** A transient refusal: the call may be sent again unchanged. */
   readonly retryable?: boolean;
   /** As on a local `/rpc` reply; absent from an older host. */
@@ -503,6 +505,7 @@ export const unaryResponsePayloadSchema: z.ZodType<UnaryResponsePayload> =
           holders: worktreeBusyHoldersWireFieldSchema,
           holdersRevision: holdersRevisionWireFieldSchema,
           staleWrite: staleWriteWireFieldSchema,
+          secret: slotHeldSecretWireFieldSchema,
           retryable: z.boolean().optional(),
           doorReason: doorReasonWireFieldSchema,
         })

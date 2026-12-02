@@ -4,6 +4,10 @@ import {
   type EnvironmentStaleWrite,
 } from "../../framework/environment-stale-write";
 import {
+  ENVIRONMENT_SLOT_HELD_CODE,
+  slotHeldSecretForCode,
+} from "../../framework/environment-slot-held";
+import {
   holdersRevisionWireFieldSchema,
   isRpcErrorCode,
   worktreeBusyHoldersSchema,
@@ -160,6 +164,11 @@ export class HostRpcError extends Error {
    * omitted it, or when it failed schema parse.
    */
   readonly staleWrite: EnvironmentStaleWrite | null;
+  /**
+   * The name of the secret holding the slot, on `ENVIRONMENT_SLOT_HELD`.
+   * `null` on every other code, and when the host gave no name.
+   */
+  readonly secret: string | null;
   /** In the shape a door refusal takes; `null` on every other answer: the socket stays up. */
   readonly doorRefusal: FatalErrorDetails | null;
 
@@ -172,6 +181,7 @@ export class HostRpcError extends Error {
     holders?: readonly WorktreeBusyHolder[] | null;
     holdersRevision?: string | null;
     staleWrite?: EnvironmentStaleWrite | null;
+    secret?: string | null;
     doorRefusal?: FatalErrorDetails | null;
   }) {
     super(details.message);
@@ -189,6 +199,10 @@ export class HostRpcError extends Error {
     this.staleWrite =
       details.code === ENVIRONMENT_WRITE_STALE_CODE
         ? (details.staleWrite ?? null)
+        : null;
+    this.secret =
+      details.code === ENVIRONMENT_SLOT_HELD_CODE
+        ? (details.secret ?? null)
         : null;
     this.doorRefusal = details.doorRefusal ?? null;
   }
@@ -210,6 +224,7 @@ export class HostRpcError extends Error {
         error.holdersRevision,
       ),
       staleWrite: staleWriteForCode(error.code, error.staleWrite),
+      secret: slotHeldSecretForCode(error.code, error.secret),
     });
   }
 
@@ -220,6 +235,7 @@ export class HostRpcError extends Error {
       readonly holders?: unknown;
       readonly holdersRevision?: unknown;
       readonly staleWrite?: unknown;
+      readonly secret?: unknown;
       readonly retryable?: boolean;
       readonly doorReason?: string;
     },
@@ -239,6 +255,7 @@ export class HostRpcError extends Error {
         error.holdersRevision,
       ),
       staleWrite: staleWriteForCode(error.code, error.staleWrite),
+      secret: slotHeldSecretForCode(error.code, error.secret),
       doorRefusal:
         doorReason === undefined
           ? null

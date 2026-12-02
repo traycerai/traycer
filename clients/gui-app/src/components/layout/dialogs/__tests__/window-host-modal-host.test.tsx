@@ -68,6 +68,11 @@ import {
   retireAllRemoteSessions,
 } from "@traycer-clients/shared/host-transport/remote/index";
 import { RemoteMuxTestPeer } from "@traycer-clients/shared/host-transport/__tests__/remote-mux-test-peer";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { HELD_PREVIOUS_ACCOUNT } from "@traycer-clients/shared/test-fixtures/previous-account";
 import type {
   IStreamWebSocketFactory,
   StreamWebSocketLike,
@@ -4217,6 +4222,152 @@ describe("<WindowHostModalHost />", () => {
         expect(screen.getByTestId("window-host-modal")).toBeTruthy();
       });
       expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
+    });
+  });
+
+  describe("a computer that still holds the previous account's settings", () => {
+    const HELD_METHODS = [
+      "host.status",
+      "host.previousAccount.read",
+      "host.previousAccount.remove",
+    ];
+
+    afterEach(() => {
+      resetNegotiatedManifests();
+    });
+
+    /**
+     * A launch on a computer that answers the two previous-account methods as a
+     * held one does. `methods` is what its handshake listed.
+     */
+    async function launchOnHeldComputer(
+      methods: readonly string[],
+      leaseStatus: HostLeaseSnapshot["status"],
+    ) {
+      const fixture = await createModalHostRuntimeFixture(
+        remoteHostEntry("9.9.9", "current"),
+        "normal",
+      );
+      let requestSeq = 0;
+      const messenger = new MockHostMessenger<HostRpcRegistry>({
+        registry: hostRpcRegistry,
+        requestId: () => `previous-account-${++requestSeq}`,
+        handlers: {
+          "host.previousAccount.read": () => HELD_PREVIOUS_ACCOUNT,
+          "host.previousAccount.remove": () => ({ outcome: "removed" }),
+        },
+      });
+      recordNegotiatedHostMethods(REMOTE_HOST_ID, methods);
+      applySnapshot({
+        attached: true,
+        effectiveHostId: REMOTE_HOST_ID,
+        targetHostId: REMOTE_HOST_ID,
+        leases: [
+          lease({ hostId: REMOTE_HOST_ID, status: leaseStatus, dead: null }),
+        ],
+      });
+      renderHostWithRuntime(
+        { ...fixture, binding: bindingOver(fixture, messenger) },
+        { ...EMPTY_PRESENTATION, targetKind: "remote" },
+        false,
+        GATE_BLOCKING,
+      );
+      const sent = (method: keyof HostRpcRegistry) =>
+        messenger.calls.filter((call) => call.method === method);
+      return { fixture, messenger, sent };
+    }
+
+    it("draws its card in place of the starting one, with the counts, Sign out and Remove…", async () => {
+      await launchOnHeldComputer(HELD_METHODS, "connecting");
+
+      await screen.findByRole("heading", {
+        name: "Previous account's settings are still here",
+      });
+      expect(screen.getByTestId("previous-account-card-line").textContent).toBe(
+        "4 settings and 1 sign-in in Claude Code",
+      );
+      expect(buttonsOf(screen.getByTestId("window-host-startup-card"))).toEqual(
+        ["Sign out", "Remove…"],
+      );
+      expect(screen.queryByText("Starting Traycer…")).toBeNull();
+    });
+
+    it("asks once before removing: Cancel sends nothing, Remove sends one remove", async () => {
+      const { sent } = await launchOnHeldComputer(HELD_METHODS, "connecting");
+
+      fireEvent.click(await screen.findByRole("button", { name: "Remove…" }));
+
+      const card = screen.getByTestId("window-host-startup-card");
+      expect(
+        screen.getByTestId("window-host-startup-card-title").textContent,
+      ).toBe("Remove the previous account's settings?");
+      expect(
+        within(card)
+          .getAllByRole("list")
+          .map((list) =>
+            within(list)
+              .getAllByRole("listitem")
+              .map((item) => item.textContent),
+          ),
+      ).toEqual([
+        [
+          "4 settings in Claude Code",
+          "1 sign-in",
+          "Changes made only on this computer by the previous account",
+        ],
+        ["Your projects and their files", "Settings Traycer didn't add"],
+      ]);
+      expect(buttonsOf(card)).toEqual(["Cancel", "Remove"]);
+
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(screen.getByTestId("previous-account-card-line")).toBeTruthy();
+      expect(sent("host.previousAccount.remove")).toEqual([]);
+
+      fireEvent.click(screen.getByRole("button", { name: "Remove…" }));
+      fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+      // `removed` puts the card away at once: the computer is restarting.
+      expect(
+        (await screen.findByTestId("local-host-loading-stage")).textContent,
+      ).toBe("Starting Traycer…");
+      expect(sent("host.previousAccount.remove")).toHaveLength(1);
+    });
+
+    it("signs this app out on Sign out, and sends the computer nothing", async () => {
+      const { fixture, messenger } = await launchOnHeldComputer(
+        HELD_METHODS,
+        "connecting",
+      );
+      const signOut = await screen.findByRole("button", { name: "Sign out" });
+      expect(await fixture.runnerHost.tokenStore.get()).not.toBeNull();
+      const sentBefore = messenger.calls.length;
+
+      fireEvent.click(signOut);
+
+      await waitFor(() => {
+        expect(useAuthStore.getState().status).toBe("signed-out");
+      });
+      expect(await fixture.runnerHost.tokenStore.get()).toBeNull();
+      expect(messenger.calls).toHaveLength(sentBefore);
+    });
+
+    it("shows a computer without the read what it shows for a restarting one, and asks only once its handshake lists it", async () => {
+      const { sent } = await launchOnHeldComputer(
+        ["host.status"],
+        "restarting-expected",
+      );
+
+      expect(
+        (await screen.findByTestId("local-host-loading-stage")).textContent,
+      ).toBe("Starting Traycer…");
+      expect(screen.queryByTestId("previous-account-card-line")).toBeNull();
+
+      act(() => {
+        recordNegotiatedHostMethods(REMOTE_HOST_ID, HELD_METHODS);
+      });
+
+      await screen.findByTestId("previous-account-card-line");
+      // One read in all: none was sent while the handshake did not list it.
+      expect(sent("host.previousAccount.read")).toHaveLength(1);
     });
   });
 });

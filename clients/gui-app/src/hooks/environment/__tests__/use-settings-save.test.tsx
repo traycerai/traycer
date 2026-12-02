@@ -615,16 +615,16 @@ function makeSaveHarness(overrides: {
   recordNegotiatedHostManifest(HOST_ID, {
     "environment.status": { major: 1, minor: 1 },
     "environment.host.read": { major: 1, minor: 1 },
-    "providers.setEnvOverride": { major: 2, minor: 2 },
-    "providers.deleteEnvOverride": { major: 2, minor: 1 },
+    "providers.setEnvOverride": { major: 2, minor: 3 },
+    "providers.deleteEnvOverride": { major: 2, minor: 2 },
     "environment.proposals": { major: 1, minor: 0 },
     "environment.setup.get": { major: 1, minor: 0 },
     "environment.setup.put": { major: 1, minor: 0 },
     "config.shell.get": { major: 1, minor: 1 },
     "config.shell.listDetected": { major: 1, minor: 0 },
     "config.env.list": { major: 1, minor: 0 },
-    "config.env.set": { major: 1, minor: 1 },
-    "config.env.delete": { major: 1, minor: 0 },
+    "config.env.set": { major: 1, minor: 2 },
+    "config.env.delete": { major: 1, minor: 1 },
     "config.shell.set": { major: 1, minor: 2 },
     "config.shell.add": { major: 1, minor: 2 },
     "config.shell.remove": { major: 1, minor: 2 },
@@ -767,6 +767,7 @@ function setRequest(value: string) {
     key: "CODEX_API_KEY",
     value,
     executableWriteGrant: null,
+    replace: false,
   } as const;
 }
 
@@ -776,6 +777,7 @@ function useEnvOverrideEditor() {
   return useProvidersSetEnvOverride(
     () => typedValue,
     () => undefined,
+    false,
   );
 }
 
@@ -785,6 +787,7 @@ function setTarget(value: string) {
     providerId: PROVIDER_ID,
     key: "CODEX_API_KEY",
     executableWriteGrant: null,
+    replace: false,
   } as const;
 }
 
@@ -1427,6 +1430,7 @@ describe("settings-save callers", () => {
       deleting = result.current.mutateAsync({
         providerId: PROVIDER_ID,
         key: "CODEX_API_KEY",
+        replace: false,
       });
     });
     let caught: unknown;
@@ -1469,6 +1473,7 @@ describe("settings-save callers", () => {
       deleting = result.current.mutateAsync({
         providerId: PROVIDER_ID,
         key: "CODEX_API_KEY",
+        replace: false,
       });
     });
     await waitFor(() => expect(addressSpy).toHaveBeenCalled());
@@ -1591,6 +1596,7 @@ describe("settings-save callers", () => {
       deleting = result.current.mutateAsync({
         providerId: PROVIDER_ID,
         key: "CODEX_API_KEY",
+        replace: false,
       });
     });
     await waitFor(() => expect(addressSpy).toHaveBeenCalled());
@@ -1631,6 +1637,7 @@ describe("settings-save callers", () => {
       deleting = result.current.mutateAsync({
         providerId: PROVIDER_ID,
         key: "CODEX_API_KEY",
+        replace: false,
       });
     });
     await waitFor(() => expect(addressSpy).toHaveBeenCalled());
@@ -2753,11 +2760,14 @@ describe("settings-save callers", () => {
     await invokeShellSave((callbacks) => {
       if (firstOperation === "put") {
         result.current.setEnv(
-          { key: ROW_ORDER_KEY, value: firstValue },
+          { key: ROW_ORDER_KEY, value: firstValue, replace: false },
           callbacks,
         );
       } else {
-        result.current.deleteEnv(ROW_ORDER_KEY, callbacks);
+        result.current.deleteEnv(
+          { key: ROW_ORDER_KEY, replace: false },
+          callbacks,
+        );
       }
     });
     await waitFor(() => {
@@ -2791,11 +2801,14 @@ describe("settings-save callers", () => {
     await invokeShellSave((callbacks) => {
       if (secondOperation === "put") {
         result.current.setEnv(
-          { key: ROW_ORDER_KEY, value: secondValue },
+          { key: ROW_ORDER_KEY, value: secondValue, replace: false },
           callbacks,
         );
       } else {
-        result.current.deleteEnv(ROW_ORDER_KEY, callbacks);
+        result.current.deleteEnv(
+          { key: ROW_ORDER_KEY, replace: false },
+          callbacks,
+        );
       }
     });
     await waitFor(() => {
@@ -2826,6 +2839,7 @@ describe("settings-save callers", () => {
       await result.current.setEnvAsync({
         key: ROW_ORDER_KEY,
         value: "third-write",
+        replace: false,
       });
     });
     await waitFor(() => expect(harness.saveRequests).toHaveLength(3));

@@ -167,14 +167,18 @@ export function useBridgeShellConfigController(props: {
       removeMutation.mutate({ path }, callbacks),
     revertShellArgs: (path, callbacks) =>
       revertMutation.mutate({ path }, callbacks),
-    setEnv: (entry, callbacks) =>
-      envSetMutation.mutate(entry, afterEnvRead(callbacks)),
-    setEnvAsync: async (entry) => {
-      await envSetMutation.mutateAsync(entry);
+    // The file this edits holds no secret's value, so `replace` asks nothing.
+    setEnv: ({ key, value }, callbacks) =>
+      envSetMutation.mutate({ key, value }, afterEnvRead(callbacks)),
+    setEnvAsync: async ({ key, value }) => {
+      await envSetMutation.mutateAsync({ key, value });
     },
-    renameEnv: (rename, callbacks) =>
-      envRenameMutation.mutate(rename, afterEnvRead(callbacks)),
-    deleteEnv: (key, callbacks) =>
+    renameEnv: ({ oldKey, newKey, value }, callbacks) =>
+      envRenameMutation.mutate(
+        { oldKey, newKey, value },
+        afterEnvRead(callbacks),
+      ),
+    deleteEnv: ({ key }, callbacks) =>
       envDeleteMutation.mutate({ key }, afterEnvRead(callbacks)),
   };
 }

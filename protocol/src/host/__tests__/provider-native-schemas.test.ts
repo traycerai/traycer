@@ -16,7 +16,7 @@ import {
   providersAwaitLoginResponseSchemaV20,
   providersClearApiKeyRequestSchema,
   providersClearApiKeyResponseSchemaV20,
-  providersDeleteEnvOverrideRequestSchema,
+  providersDeleteEnvOverrideRequestSchemaV21,
   providersDeleteEnvOverrideResponseSchemaV20,
   providersListRequestSchema,
   providersListRequestSchemaBeforeV70,
@@ -175,7 +175,7 @@ const MUTATION_V20_REQUEST_PARSER_BY_METHOD: Record<
   "providers.clearApiKey": providersClearApiKeyRequestSchema,
   "providers.setTerminalAgentArgs": providersSetTerminalAgentArgsRequestSchema,
   "providers.setEnvOverride": providersSetEnvOverrideRequestSchemaV21,
-  "providers.deleteEnvOverride": providersDeleteEnvOverrideRequestSchema,
+  "providers.deleteEnvOverride": providersDeleteEnvOverrideRequestSchemaV21,
   "providers.awaitLogin": providersAwaitLoginRequestSchemaV20,
 };
 

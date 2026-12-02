@@ -434,6 +434,7 @@ describe("a key-shaped variable on a Personal page (ready status)", () => {
       key: "API_TOKEN",
       value: API_KEY_VALUE,
       executableWriteGrant: null,
+      replace: false,
     });
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
     expect(screen.queryByTestId("credential-choice-dialog")).toBeNull();
@@ -450,6 +451,7 @@ describe("a key-shaped variable on a Personal page (ready status)", () => {
       key: "NOTES",
       value: API_KEY_VALUE,
       executableWriteGrant: null,
+      replace: false,
     });
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
   });
@@ -464,6 +466,7 @@ describe("a key-shaped variable on a Personal page (ready status)", () => {
       key: "LOG_LEVEL",
       value: "debug",
       executableWriteGrant: null,
+      replace: false,
     });
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
   });
@@ -487,6 +490,7 @@ describe("a key-shaped variable on a Personal page (ready status)", () => {
       key: "EDITOR",
       value: API_KEY_VALUE,
       executableWriteGrant: null,
+      replace: false,
     });
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
     expect(screen.queryByTestId("add-secret-dialog")).toBeNull();
@@ -769,6 +773,7 @@ describe("a variable this computer keeps its own value for", () => {
       key: "LOG_LEVEL",
       value: "error",
       executableWriteGrant: null,
+      replace: false,
     });
     expect(clear).not.toHaveBeenCalled();
 
@@ -801,6 +806,7 @@ describe("a variable this computer keeps its own value for", () => {
       key: "LOG_LEVEL",
       value: API_KEY_VALUE,
       executableWriteGrant: null,
+      replace: false,
     });
     await waitFor(() => expect(clear).toHaveBeenCalledTimes(1));
     expect(clear).toHaveBeenCalledWith({
@@ -870,6 +876,7 @@ describe("a variable name a cloud secret declares on Personal", () => {
       key: NAME,
       value: "ordinary-value",
       executableWriteGrant: null,
+      replace: false,
     });
     expect(
       (await screen.findByLabelText<HTMLInputElement>(`Value for ${NAME}`))

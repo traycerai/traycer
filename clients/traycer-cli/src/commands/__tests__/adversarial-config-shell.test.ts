@@ -241,6 +241,7 @@ const CONFIG_HOST_WRITES: readonly ConfigHostWriteCase[] = [
       key: "CONFIG_TEST",
       value: "written-by-host",
       executableWriteGrant: null,
+      replace: false,
     }),
     response: () => ({ key: "CONFIG_TEST", value: "host-value" }),
     seed: async () => {
@@ -250,6 +251,7 @@ const CONFIG_HOST_WRITES: readonly ConfigHostWriteCase[] = [
       buildConfigEnvSetCommand({
         key: "CONFIG_TEST",
         value: "written-by-host",
+        replace: false,
       })(ctx),
     expectedData: () => ({ key: "CONFIG_TEST", value: "written-by-host" }),
     expectedHuman: () => "CONFIG_TEST=written-by-host",
@@ -261,26 +263,27 @@ const CONFIG_HOST_WRITES: readonly ConfigHostWriteCase[] = [
       key: "CONFIG_TEST",
       value: null,
       executableWriteGrant: null,
+      replace: false,
     }),
     response: () => ({ key: "CONFIG_TEST", value: null }),
     seed: async () => {
       await setEnvOverride("CONFIG_TEST", "file-value");
     },
     invoke: (_shellPath, ctx) =>
-      buildConfigEnvUnsetCommand({ key: "CONFIG_TEST" })(ctx),
+      buildConfigEnvUnsetCommand({ key: "CONFIG_TEST", replace: false })(ctx),
     expectedData: () => ({ key: "CONFIG_TEST", value: null }),
     expectedHuman: () => "unset CONFIG_TEST",
   },
   {
     name: "env delete",
     method: "config.env.delete",
-    params: () => ({ key: "CONFIG_TEST" }),
+    params: () => ({ key: "CONFIG_TEST", replace: false }),
     response: () => ({ deleted: true }),
     seed: async () => {
       await setEnvOverride("CONFIG_TEST", "file-value");
     },
     invoke: (_shellPath, ctx) =>
-      buildConfigEnvDeleteCommand({ key: "CONFIG_TEST" })(ctx),
+      buildConfigEnvDeleteCommand({ key: "CONFIG_TEST", replace: false })(ctx),
     expectedData: () => ({ key: "CONFIG_TEST", deleted: true }),
     expectedHuman: () => "deleted CONFIG_TEST",
   },
@@ -471,6 +474,7 @@ describe("config write commands use the running host", () => {
     const result = await buildConfigEnvSetCommand({
       key: "CONFIG_TEST",
       value: "written-to-file",
+      replace: false,
     })(makeCtx());
 
     expect(result.data).toEqual({
@@ -507,7 +511,7 @@ describe("config write commands use the running host", () => {
     await setEnvOverride("CONFIG_TEST", "before-unset");
     h.runByDesktop.mockReturnValue(true);
 
-    const result = await buildConfigEnvUnsetCommand({ key: "CONFIG_TEST" })(
+    const result = await buildConfigEnvUnsetCommand({ key: "CONFIG_TEST", replace: false })(
       makeCtx(),
     );
 
@@ -524,7 +528,7 @@ describe("config write commands use the running host", () => {
       buildConfigShellAddCommand({ path: "relative-shell" })(makeCtx()),
     ).rejects.toMatchObject({ code: CLI_ERROR_CODES.CONFIG_INVALID_VALUE });
     await expect(
-      buildConfigEnvSetCommand({ key: "bad-key", value: "test-value" })(
+      buildConfigEnvSetCommand({ key: "bad-key", value: "test-value", replace: false })(
         makeCtx(),
       ),
     ).rejects.toMatchObject({ code: CLI_ERROR_CODES.CONFIG_INVALID_VALUE });
@@ -542,7 +546,7 @@ describe("config write commands use the running host", () => {
       }),
     );
     await expect(
-      buildConfigEnvDeleteCommand({ key: "MISSING_TEST_KEY" })(makeCtx()),
+      buildConfigEnvDeleteCommand({ key: "MISSING_TEST_KEY", replace: false })(makeCtx()),
     ).rejects.toMatchObject({
       code: CLI_ERROR_CODES.CONFIG_MISSING_KEY,
       message: "(no override for MISSING_TEST_KEY)",
@@ -553,7 +557,7 @@ describe("config write commands use the running host", () => {
     expect(h.callHostRpcAtResolvedEndpoint).toHaveBeenCalledOnce();
     expect(h.callHostRpcAtResolvedEndpoint).toHaveBeenCalledWith(
       "config.env.delete",
-      { key: "MISSING_TEST_KEY" },
+      { key: "MISSING_TEST_KEY", replace: false },
       HOST_ENDPOINT,
       HOST_AUTH,
       PLAIN_DISPATCH,
@@ -605,6 +609,7 @@ describe("config write commands use the running host", () => {
       buildConfigEnvSetCommand({
         key: "CONFIG_TEST",
         value: "must-not-fallback",
+        replace: false,
       })(makeCtx()),
     ).rejects.toMatchObject({
       code: CLI_ERROR_CODES.ROLE_FORBIDDEN,
@@ -631,7 +636,7 @@ describe("config write commands use the running host", () => {
     );
 
     await expect(
-      buildConfigEnvDeleteCommand({ key: "CONFIG_TEST" })(makeCtx()),
+      buildConfigEnvDeleteCommand({ key: "CONFIG_TEST", replace: false })(makeCtx()),
     ).rejects.toMatchObject({ code: CLI_ERROR_CODES.ROLE_FORBIDDEN });
 
     expect(await readCliConfig()).toEqual(before);

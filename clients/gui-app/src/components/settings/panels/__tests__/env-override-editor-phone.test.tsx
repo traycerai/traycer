@@ -31,8 +31,9 @@ type EnvCommit = (
   oldKey: string,
   newKey: string,
   value: string | null,
+  replace: boolean,
 ) => void | Promise<void>;
-type EnvDelete = (key: string) => void | Promise<void>;
+type EnvDelete = (key: string, replace: boolean) => void | Promise<void>;
 
 interface EditorInput {
   readonly overrides: readonly {
@@ -181,7 +182,7 @@ describe("EnvOverrideEditor on a phone", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
 
     expect(onCommit).toHaveBeenCalledTimes(1);
-    expect(onCommit).toHaveBeenCalledWith("NODE_ENV", "NODE_ENV", "production");
+    expect(onCommit).toHaveBeenCalledWith("NODE_ENV", "NODE_ENV", "production", false);
     view.rerender(
       editorElement({
         ...NO_REFUSAL,
@@ -212,7 +213,7 @@ describe("EnvOverrideEditor on a phone", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
 
     expect(onCommit).toHaveBeenCalledTimes(1);
-    expect(onCommit).toHaveBeenCalledWith("NODE_ENV", "NODE_ENV", null);
+    expect(onCommit).toHaveBeenCalledWith("NODE_ENV", "NODE_ENV", null, false);
   });
 
   it("follows a re-render while closed and skips an untouched save", async () => {
@@ -410,7 +411,7 @@ describe("EnvOverrideEditor on a phone", () => {
     );
 
     expect(onDelete).toHaveBeenCalledTimes(1);
-    expect(onDelete).toHaveBeenCalledWith("NODE_ENV");
+    expect(onDelete).toHaveBeenCalledWith("NODE_ENV", false);
     expect(onCommit).not.toHaveBeenCalled();
   });
 
@@ -459,7 +460,7 @@ describe("EnvOverrideEditor on a phone", () => {
     await userEvent.click(apply);
 
     expect(onCommit).toHaveBeenCalledTimes(1);
-    expect(onCommit).toHaveBeenCalledWith("", "FOO", "one");
+    expect(onCommit).toHaveBeenCalledWith("", "FOO", "one", false);
   });
 
   it("keeps Enter in the add sheet value as a newline", async () => {
@@ -518,6 +519,7 @@ describe("EnvOverrideEditor on a phone", () => {
         "NODE_ENV",
         "NODE_ENV",
         "production",
+        false,
       );
     },
   );
@@ -537,7 +539,7 @@ describe("EnvOverrideEditor on a phone", () => {
 
     await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
 
-    expect(onCommit).toHaveBeenCalledWith("REPO_URL", "REPO_URL", SIGN_IN_URL);
+    expect(onCommit).toHaveBeenCalledWith("REPO_URL", "REPO_URL", SIGN_IN_URL, false);
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
   });
 
@@ -580,7 +582,7 @@ describe("EnvOverrideEditor on a phone", () => {
 
     await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
 
-    expect(onCommit).toHaveBeenCalledWith("NODE_ENV", "NODE_ENV", KEY_VALUE);
+    expect(onCommit).toHaveBeenCalledWith("NODE_ENV", "NODE_ENV", KEY_VALUE, false);
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
   });
 
@@ -607,7 +609,7 @@ describe("EnvOverrideEditor on a phone", () => {
       true,
     );
     expect(previewButton("NODE_ENV", "development")).toBeTruthy();
-    expect(onCommit).toHaveBeenCalledWith("NODE_ENV", "NODE_ENV", "production");
+    expect(onCommit).toHaveBeenCalledWith("NODE_ENV", "NODE_ENV", "production", false);
 
     view.rerender(
       editorElement({
@@ -673,7 +675,7 @@ describe("EnvOverrideEditor on a phone", () => {
       within(dialog).getByRole("button", { name: "Remove ANTHROPIC_API_KEY" }),
     );
     expect(onDelete).toHaveBeenCalledTimes(1);
-    expect(onDelete).toHaveBeenCalledWith("ANTHROPIC_API_KEY");
+    expect(onDelete).toHaveBeenCalledWith("ANTHROPIC_API_KEY", false);
   });
 
   it("drops a phone draft when the save is stale and writes nothing", async () => {

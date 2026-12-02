@@ -1,3 +1,4 @@
+import { readEnvironmentSlotHeld } from "@traycer/protocol/host/previous-account";
 import { useMemo } from "react";
 import { useQueryClient, type QueryKey } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -214,7 +215,11 @@ export function useRpcShellConfigController(props: {
       proposes: everyAnswerProposes,
     },
     mutationKey: configMutationKeys.envSet(),
-    errorMessage: "Couldn't save the variable",
+    // A secret's value at this name is the row's to say, not a toast's.
+    errorMessage: (error) =>
+      readEnvironmentSlotHeld(error) === null
+        ? "Couldn't save the variable"
+        : null,
     invalidateMethods: ["config.env.list"],
   });
   const envDeleteMutation = useHostScopedMutationForClient(client, {
@@ -230,7 +235,10 @@ export function useRpcShellConfigController(props: {
       proposes: everyAnswerProposes,
     },
     mutationKey: configMutationKeys.envDelete(),
-    errorMessage: "Couldn't remove the variable",
+    errorMessage: (error) =>
+      readEnvironmentSlotHeld(error) === null
+        ? "Couldn't remove the variable"
+        : null,
     invalidateMethods: ["config.env.list"],
   });
 
@@ -242,6 +250,7 @@ export function useRpcShellConfigController(props: {
       readonly oldKey: string;
       readonly newKey: string;
       readonly value: string | null;
+      readonly replace: boolean;
     },
     PressedEnvRename,
     { readonly hostId: string | null }
@@ -270,6 +279,7 @@ export function useRpcShellConfigController(props: {
           key: rename.newKey,
           value: rename.value,
           executableWriteGrant: null,
+          replace: rename.replace,
         };
         await sendFollowedSave(
           await prepare({ method: "config.env.set", request: set }),
@@ -277,7 +287,7 @@ export function useRpcShellConfigController(props: {
           everyAnswerProposes,
         );
         if (rename.oldKey.length === 0) return;
-        const remove = { key: rename.oldKey };
+        const remove = { key: rename.oldKey, replace: false };
         await sendFollowedSave(
           await prepare({ method: "config.env.delete", request: remove }),
           () => pressedClient.request("config.env.delete", remove),
@@ -296,6 +306,7 @@ export function useRpcShellConfigController(props: {
         });
       },
       onError: (error) => {
+        if (readEnvironmentSlotHeld(error) !== null) return;
         toastFromHostError(error, "Couldn't rename the variable");
       },
     },
@@ -410,8 +421,8 @@ export function useRpcShellConfigController(props: {
         executableWriteGrant: null,
       });
     },
-    deleteEnv: (key, callbacks) =>
-      envDeleteMutation.mutate({ key }, afterEnvRead(callbacks)),
+    deleteEnv: (entry, callbacks) =>
+      envDeleteMutation.mutate(entry, afterEnvRead(callbacks)),
     renameEnv: (rename, callbacks) =>
       envRenameMutation.mutate(rename, afterEnvRead(callbacks)),
   };

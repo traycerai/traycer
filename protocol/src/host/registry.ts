@@ -1,5 +1,9 @@
 import { hostAccountSettingsRefreshV10 } from "@traycer/protocol/host/account-settings/contracts";
 import {
+  hostPreviousAccountReadV10,
+  hostPreviousAccountRemoveV10,
+} from "@traycer/protocol/host/previous-account";
+import {
   epicCreateV14,
   epicCreateUpgradeV13ToV14,
   epicCreateV15,
@@ -621,10 +625,14 @@ import {
   configBrowserGetV10,
   configBrowserSetV10,
   configEnvDeleteV10,
+  configEnvDeleteV11,
+  configEnvDeleteUpgradeV10ToV11,
   configEnvListV10,
   configEnvSetV10,
   configEnvSetV11,
   configEnvSetUpgradeV10ToV11,
+  configEnvSetV12,
+  configEnvSetUpgradeV11ToV12,
   configLogLevelsGetV10,
   configLogLevelsSetV10,
   configShellAddV10,
@@ -1673,6 +1681,7 @@ import {
   providersClearApiKeyResponseSchemaV20,
   providersDeleteEnvOverrideRequestSchema,
   providersDeleteEnvOverrideRequestSchemaV10,
+  providersDeleteEnvOverrideRequestSchemaV21,
   providersDeleteEnvOverrideResponseSchema,
   providersDeleteEnvOverrideResponseSchemaV10,
   providersDeleteEnvOverrideResponseSchemaV20,
@@ -1807,6 +1816,7 @@ import {
   providersSetEnvOverrideRequestSchema,
   providersSetEnvOverrideRequestSchemaV10,
   providersSetEnvOverrideRequestSchemaV21,
+  providersSetEnvOverrideRequestSchemaV22,
   providersSetEnvOverrideResponseSchema,
   providersSetEnvOverrideResponseSchemaV10,
   providersSetEnvOverrideResponseSchemaV20,
@@ -6552,7 +6562,7 @@ export const providersSetEnvOverrideDowngradeV21ToV20 = defineDowngradePath<
 export const providersSetEnvOverrideV22 = defineRpcContract({
   method: "providers.setEnvOverride",
   schemaVersion: { major: 2, minor: 2 } as const,
-  requestSchema: providersSetEnvOverrideRequestSchema,
+  requestSchema: providersSetEnvOverrideRequestSchemaV22,
   responseSchema: providersSetEnvOverrideResponseSchema,
 });
 
@@ -6566,14 +6576,36 @@ export const providersSetEnvOverrideUpgradeV21ToV22 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
-export const providersSetEnvOverrideDowngradeV22ToV10 = defineDowngradePath<
+// A caller that predates `replace` never overwrites a value a secret holds.
+export const providersSetEnvOverrideV23 = defineRpcContract({
+  method: "providers.setEnvOverride",
+  schemaVersion: { major: 2, minor: 3 } as const,
+  requestSchema: providersSetEnvOverrideRequestSchema,
+  responseSchema: providersSetEnvOverrideResponseSchema,
+});
+
+export const providersSetEnvOverrideUpgradeV22ToV23 = defineUpgradePath<
   typeof providersSetEnvOverrideV22,
-  typeof providersSetEnvOverrideV10
+  typeof providersSetEnvOverrideV23
 >({
   from: { major: 2, minor: 2 },
+  to: { major: 2, minor: 3 },
+  upgradeRequest: (request) => ({ ...request, replace: false }),
+  upgradeResponse: (response) => response,
+});
+
+export const providersSetEnvOverrideDowngradeV23ToV10 = defineDowngradePath<
+  typeof providersSetEnvOverrideV23,
+  typeof providersSetEnvOverrideV10
+>({
+  from: { major: 2, minor: 3 },
   to: { major: 1, minor: 0 },
-  // The strict 1.0 line refuses the grant key, so it is dropped first.
-  downgradeRequest: ({ executableWriteGrant: _grant, ...request }) =>
+  // The strict 1.0 line refuses the grant and `replace` keys, so both are dropped first.
+  downgradeRequest: ({
+    executableWriteGrant: _grant,
+    replace: _replace,
+    ...request
+  }) =>
     downgradeProviderRequestForV10(
       providersSetEnvOverrideRequestSchemaV10,
       request,
@@ -6600,7 +6632,7 @@ export const providersDeleteEnvOverrideV10 = defineRpcContract({
 export const providersDeleteEnvOverrideV20 = defineRpcContract({
   method: "providers.deleteEnvOverride",
   schemaVersion: { major: 2, minor: 0 } as const,
-  requestSchema: providersDeleteEnvOverrideRequestSchema,
+  requestSchema: providersDeleteEnvOverrideRequestSchemaV21,
   responseSchema: providersDeleteEnvOverrideResponseSchemaV20,
 });
 
@@ -6619,7 +6651,7 @@ export const providersDeleteEnvOverrideUpgradeV1ToV2 = defineUpgradePath<
 export const providersDeleteEnvOverrideV21 = defineRpcContract({
   method: "providers.deleteEnvOverride",
   schemaVersion: { major: 2, minor: 1 } as const,
-  requestSchema: providersDeleteEnvOverrideRequestSchema,
+  requestSchema: providersDeleteEnvOverrideRequestSchemaV21,
   responseSchema: providersDeleteEnvOverrideResponseSchema,
 });
 
@@ -6657,13 +6689,31 @@ export const providersDeleteEnvOverrideDowngradeV21ToV20 = defineDowngradePath<
   },
 });
 
-export const providersDeleteEnvOverrideDowngradeV21ToV10 = defineDowngradePath<
+export const providersDeleteEnvOverrideV22 = defineRpcContract({
+  method: "providers.deleteEnvOverride",
+  schemaVersion: { major: 2, minor: 2 } as const,
+  requestSchema: providersDeleteEnvOverrideRequestSchema,
+  responseSchema: providersDeleteEnvOverrideResponseSchema,
+});
+
+export const providersDeleteEnvOverrideUpgradeV21ToV22 = defineUpgradePath<
   typeof providersDeleteEnvOverrideV21,
-  typeof providersDeleteEnvOverrideV10
+  typeof providersDeleteEnvOverrideV22
 >({
   from: { major: 2, minor: 1 },
+  to: { major: 2, minor: 2 },
+  upgradeRequest: (request) => ({ ...request, replace: false }),
+  upgradeResponse: (response) => response,
+});
+
+export const providersDeleteEnvOverrideDowngradeV22ToV10 = defineDowngradePath<
+  typeof providersDeleteEnvOverrideV22,
+  typeof providersDeleteEnvOverrideV10
+>({
+  from: { major: 2, minor: 2 },
   to: { major: 1, minor: 0 },
-  downgradeRequest: (request) =>
+  // The strict 1.0 line refuses the `replace` key, so it is dropped first.
+  downgradeRequest: ({ replace: _replace, ...request }) =>
     downgradeProviderRequestForV10(
       providersDeleteEnvOverrideRequestSchemaV10,
       request,
@@ -7316,7 +7366,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "config.env.set": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: configEnvSetV10,
@@ -7326,6 +7376,10 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
           contract: configEnvSetV11,
           upgradeFromPreviousVersion: configEnvSetUpgradeV10ToV11,
         },
+        2: {
+          contract: configEnvSetV12,
+          upgradeFromPreviousVersion: configEnvSetUpgradeV11ToV12,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -7333,11 +7387,15 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "config.env.delete": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: configEnvDeleteV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: configEnvDeleteV11,
+          upgradeFromPreviousVersion: configEnvDeleteUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -8296,6 +8354,32 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       versions: {
         0: {
           contract: hostAccountSettingsRefreshV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.previousAccount.read": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostPreviousAccountReadV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.previousAccount.remove": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostPreviousAccountRemoveV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -14397,7 +14481,7 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
       downgradePathsFromLatest: {},
     },
     2: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: providersSetEnvOverrideV20,
@@ -14411,9 +14495,13 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
           contract: providersSetEnvOverrideV22,
           upgradeFromPreviousVersion: providersSetEnvOverrideUpgradeV21ToV22,
         },
+        3: {
+          contract: providersSetEnvOverrideV23,
+          upgradeFromPreviousVersion: providersSetEnvOverrideUpgradeV22ToV23,
+        },
       },
       downgradePathsFromLatest: {
-        1: providersSetEnvOverrideDowngradeV22ToV10,
+        1: providersSetEnvOverrideDowngradeV23ToV10,
       },
     },
   },
@@ -14429,7 +14517,7 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
       downgradePathsFromLatest: {},
     },
     2: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: providersDeleteEnvOverrideV20,
@@ -14439,9 +14527,13 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
           contract: providersDeleteEnvOverrideV21,
           upgradeFromPreviousVersion: providersDeleteEnvOverrideUpgradeV20ToV21,
         },
+        2: {
+          contract: providersDeleteEnvOverrideV22,
+          upgradeFromPreviousVersion: providersDeleteEnvOverrideUpgradeV21ToV22,
+        },
       },
       downgradePathsFromLatest: {
-        1: providersDeleteEnvOverrideDowngradeV21ToV10,
+        1: providersDeleteEnvOverrideDowngradeV22ToV10,
       },
     },
   },

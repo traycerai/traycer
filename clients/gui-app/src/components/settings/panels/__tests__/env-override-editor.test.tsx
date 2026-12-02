@@ -15,8 +15,9 @@ type EnvCommit = (
   oldKey: string,
   newKey: string,
   value: string | null,
+  replace: boolean,
 ) => void | Promise<void>;
-type EnvDelete = (key: string) => void | Promise<void>;
+type EnvDelete = (key: string, replace: boolean) => void | Promise<void>;
 
 afterEach(() => {
   cleanup();
@@ -83,7 +84,7 @@ describe("EnvOverrideEditor", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Apply variable" }));
 
-    expect(onCommit).toHaveBeenCalledWith("", "OPENAI_API_KEY", "token");
+    expect(onCommit).toHaveBeenCalledWith("", "OPENAI_API_KEY", "token", false);
     // The write was sent but no override lists it yet: the draft stays as
     // typed, disabled, with nothing offered to send it again.
     const name = screen.getByLabelText("New variable name");
@@ -142,6 +143,7 @@ describe("EnvOverrideEditor", () => {
         "",
         "ANTHROPIC_BASE_URL",
         "https://example.invalid",
+        false,
       );
       expect(screen.getByLabelText("New variable name")).toHaveProperty(
         "disabled",
@@ -171,6 +173,7 @@ describe("EnvOverrideEditor", () => {
         "NODE_ENV",
         "NODE_ENV",
         "production",
+        false,
       );
       expect(screen.getByLabelText("Value for NODE_ENV")).toHaveProperty(
         "disabled",
@@ -193,7 +196,7 @@ describe("EnvOverrideEditor", () => {
       });
       fireEvent.click(screen.getByRole("button", { name: "Remove NODE_ENV" }));
 
-      expect(onDelete).toHaveBeenCalledWith("NODE_ENV");
+      expect(onDelete).toHaveBeenCalledWith("NODE_ENV", false);
       expect(screen.getByLabelText("Value for NODE_ENV")).toHaveProperty(
         "disabled",
         true,
@@ -309,7 +312,7 @@ describe("EnvOverrideEditor", () => {
       screen.getByRole("button", { name: "Remove OPENAI_API_KEY" }),
     );
 
-    expect(onDelete).toHaveBeenCalledWith("OPENAI_API_KEY");
+    expect(onDelete).toHaveBeenCalledWith("OPENAI_API_KEY", false);
   });
 
   it("flags edge whitespace in a value rather than silently trimming it", () => {
@@ -337,6 +340,7 @@ describe("EnvOverrideEditor", () => {
       "KIMI_CODE_HOME",
       "KIMI_CODE_HOME",
       "/workspace/kimi",
+      false,
     );
   });
 
@@ -385,6 +389,7 @@ describe("EnvOverrideEditor", () => {
       "",
       "COPILOT_HOME",
       "/workspace/copilot",
+      false,
     );
   });
 
@@ -412,7 +417,7 @@ describe("EnvOverrideEditor", () => {
 
       addRow(onCommit, SIGN_IN_URL);
 
-      expect(onCommit).toHaveBeenCalledWith("", "REPO_URL", SIGN_IN_URL);
+      expect(onCommit).toHaveBeenCalledWith("", "REPO_URL", SIGN_IN_URL, false);
       expect(screen.queryByTestId("env-key-refusal")).toBeNull();
     });
 
@@ -420,7 +425,7 @@ describe("EnvOverrideEditor", () => {
       for (const value of ["https://github.com/o/r", "production"]) {
         const onCommit = vi.fn<EnvCommit>();
         addRow(onCommit, value);
-        expect(onCommit).toHaveBeenCalledWith("", "REPO_URL", value);
+        expect(onCommit).toHaveBeenCalledWith("", "REPO_URL", value, false);
         cleanup();
       }
     });
@@ -452,6 +457,7 @@ describe("EnvOverrideEditor", () => {
         "REPO_URL",
         "REPO_URL",
         SIGN_IN_URL,
+        false,
       );
     });
 
@@ -467,6 +473,7 @@ describe("EnvOverrideEditor", () => {
         "REPO_URL",
         "REPO_URL",
         "https://github.com/o/s",
+        false,
       );
     });
 
@@ -481,6 +488,7 @@ describe("EnvOverrideEditor", () => {
         "REPO_URL",
         "REPO_URL",
         "https://github.com/o/s",
+        false,
       );
 
       const signIn = vi.fn<EnvCommit>();
@@ -489,7 +497,12 @@ describe("EnvOverrideEditor", () => {
         target: { value: SIGN_IN_URL },
       });
       view.unmount();
-      expect(signIn).toHaveBeenCalledWith("REPO_URL", "REPO_URL", SIGN_IN_URL);
+      expect(signIn).toHaveBeenCalledWith(
+        "REPO_URL",
+        "REPO_URL",
+        SIGN_IN_URL,
+        false,
+      );
     });
   });
 });
@@ -533,7 +546,7 @@ describe("EnvOverrideEditor credential-shaped names", () => {
 
     addRow("OPENAI_API_KEY", "sk-x");
 
-    expect(onCommit).toHaveBeenCalledWith("", "OPENAI_API_KEY", "sk-x");
+    expect(onCommit).toHaveBeenCalledWith("", "OPENAI_API_KEY", "sk-x", false);
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
   });
 
@@ -543,7 +556,7 @@ describe("EnvOverrideEditor credential-shaped names", () => {
 
     addRow("GITHUB_TOKEN", "");
 
-    expect(onCommit).toHaveBeenCalledWith("", "GITHUB_TOKEN", "");
+    expect(onCommit).toHaveBeenCalledWith("", "GITHUB_TOKEN", "", false);
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
   });
 
@@ -558,7 +571,7 @@ describe("EnvOverrideEditor credential-shaped names", () => {
     fireEvent.change(name, { target: { value: "GITHUB_TOKEN" } });
     fireEvent.blur(name);
 
-    expect(onCommit).toHaveBeenCalledWith("EDITOR", "GITHUB_TOKEN", "vim");
+    expect(onCommit).toHaveBeenCalledWith("EDITOR", "GITHUB_TOKEN", "vim", false);
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
   });
 
@@ -574,7 +587,7 @@ describe("EnvOverrideEditor credential-shaped names", () => {
     });
     view.unmount();
 
-    expect(onCommit).toHaveBeenCalledWith("EDITOR", "GITHUB_TOKEN", "vim");
+    expect(onCommit).toHaveBeenCalledWith("EDITOR", "GITHUB_TOKEN", "vim", false);
   });
 
   it("still commits an ordinary name and value", () => {
@@ -583,7 +596,7 @@ describe("EnvOverrideEditor credential-shaped names", () => {
 
     addRow("EDITOR", "vim");
 
-    expect(onCommit).toHaveBeenCalledWith("", "EDITOR", "vim");
+    expect(onCommit).toHaveBeenCalledWith("", "EDITOR", "vim", false);
   });
 });
 
@@ -659,7 +672,7 @@ describe("EnvOverrideEditor saved values that look like a key", () => {
     fireEvent.click(screen.getByRole("button", { name: `Remove ${NAME}` }));
 
     expect(onDelete).toHaveBeenCalledTimes(1);
-    expect(onDelete).toHaveBeenCalledWith(NAME);
+    expect(onDelete).toHaveBeenCalledWith(NAME, false);
   });
 
   it("keeps an ordinary saved value as an editable field beside it", () => {
@@ -727,7 +740,7 @@ describe("EnvOverrideEditor add row Enter", () => {
       { key: "Enter" },
     );
 
-    expect(onCommit).toHaveBeenCalledWith("", "NODE_ENV", "");
+    expect(onCommit).toHaveBeenCalledWith("", "NODE_ENV", "", false);
     expect(delivered).toBe(false);
     expect(onAncestorKeyDown).not.toHaveBeenCalled();
     expect(onSubmit).not.toHaveBeenCalled();

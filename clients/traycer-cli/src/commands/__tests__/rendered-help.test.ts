@@ -343,6 +343,15 @@ const EXPECTED_PUBLIC_SURFACE: readonly ExpectedSurfaceEntry[] = [
   },
   { path: "host", options: [], args: [] },
   {
+    path: "host remove-previous",
+    options: [
+      { flags: "--json", mandatory: false },
+      { flags: "--no-progress", mandatory: false },
+      { flags: "--quiet", mandatory: false },
+    ],
+    args: [],
+  },
+  {
     path: "host claim",
     options: [
       { flags: "--json", mandatory: false },
@@ -732,6 +741,7 @@ const EXPECTED_PUBLIC_SURFACE: readonly ExpectedSurfaceEntry[] = [
       { flags: "--key <key>", mandatory: true },
       { flags: "--no-progress", mandatory: false },
       { flags: "--quiet", mandatory: false },
+      { flags: "--replace", mandatory: false },
       { flags: "--value <value>", mandatory: true },
     ],
     args: [],
@@ -743,6 +753,7 @@ const EXPECTED_PUBLIC_SURFACE: readonly ExpectedSurfaceEntry[] = [
       { flags: "--key <key>", mandatory: true },
       { flags: "--no-progress", mandatory: false },
       { flags: "--quiet", mandatory: false },
+      { flags: "--replace", mandatory: false },
     ],
     args: [],
   },
@@ -753,6 +764,7 @@ const EXPECTED_PUBLIC_SURFACE: readonly ExpectedSurfaceEntry[] = [
       { flags: "--key <key>", mandatory: true },
       { flags: "--no-progress", mandatory: false },
       { flags: "--quiet", mandatory: false },
+      { flags: "--replace", mandatory: false },
     ],
     args: [],
   },

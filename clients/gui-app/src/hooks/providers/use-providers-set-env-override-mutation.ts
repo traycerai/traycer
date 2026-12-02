@@ -1,3 +1,4 @@
+import { readEnvironmentSlotHeld } from "@traycer/protocol/host/previous-account";
 import { everyAnswerProposes } from "@/lib/environment/settings-save-follow";
 import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import type {
@@ -27,6 +28,11 @@ const SAVED_KINDS = ["env_override"] as const;
 export function useProvidersSetEnvOverride(
   readValue: () => string | null,
   clearValueInput: () => void,
+  /**
+   * The caller shows `ENVIRONMENT_SLOT_HELD` on the row it saved, with its own
+   * Replace…, so the refusal is not toasted as well.
+   */
+  slotHeldShownInline: boolean,
 ): UseMutationResult<
   ResponseOfMethod<HostRpcRegistry, "providers.setEnvOverride">,
   HostRpcError,
@@ -65,8 +71,11 @@ export function useProvidersSetEnvOverride(
           { operation: "env_override" },
         );
       },
-      onError: (error) =>
-        toastFromHostError(error, "Couldn't save the variable."),
+      onError: (error) => {
+        if (slotHeldShownInline && readEnvironmentSlotHeld(error) !== null)
+          return;
+        toastFromHostError(error, "Couldn't save the variable.");
+      },
       onSettled: (_data, _error, _target, context) => {
         clearValueInput();
         const hostId = context?.hostId ?? null;

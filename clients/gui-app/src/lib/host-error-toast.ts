@@ -223,13 +223,17 @@ function transportNoticeToast(error: HostRpcError): void {
 
 /**
  * Whether {@link toastFromHostError} says nothing for this error: a recoverable
- * `UNAUTHORIZED` the app is already handling, or an aborted request. A caller
+ * `UNAUTHORIZED` the app is already handling, a verb refused by a host whose
+ * cover is on screen, or an aborted request. A caller
  * that reports several failures as one uses it so a silent one is not the one
  * it reports.
  */
 export function isSilentHostError(error: HostRpcError): boolean {
   return (
     shouldSuppressRecoverableUnauthorized(error) ||
+    // A held computer refuses every verb but its card's own; the card is on
+    // screen and says why.
+    (error.code === "VERB_NOT_ALLOWED" && doorStateCovers(error)) ||
     error instanceof HostRequestAbortedError
   );
 }

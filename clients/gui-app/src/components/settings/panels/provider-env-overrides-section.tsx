@@ -57,6 +57,7 @@ export function ProviderEnvOverridesSection(props: {
   const setOverride = useProvidersSetEnvOverride(
     submittedValue.read,
     submittedValue.clear,
+    true,
   );
   const deleteOverride = useProvidersDeleteEnvOverride();
   // Use everywhere: this host's own value becomes Personal's, then the host
@@ -79,6 +80,7 @@ export function ProviderEnvOverridesSection(props: {
         providerId,
         key: entry.key,
         executableWriteGrant: null,
+        replace: false,
       });
       await clearOwnValue.mutateAsync({
         target: { kind: "env_override", providerId, key: entry.key },
@@ -90,14 +92,20 @@ export function ProviderEnvOverridesSection(props: {
     mutationFn: async (entry: {
       readonly oldKey: string;
       readonly newKey: string;
+      readonly replace: boolean;
     }) => {
       await setOverride.mutateAsync({
         providerId,
         key: entry.newKey,
         executableWriteGrant: null,
+        replace: entry.replace,
       });
       if (entry.oldKey.length > 0 && entry.oldKey !== entry.newKey) {
-        await deleteOverride.mutateAsync({ providerId, key: entry.oldKey });
+        await deleteOverride.mutateAsync({
+          providerId,
+          key: entry.oldKey,
+          replace: false,
+        });
       }
     },
   });
@@ -134,22 +142,23 @@ export function ProviderEnvOverridesSection(props: {
     oldKey: string,
     newKey: string,
     value: string | null,
+    replace: boolean,
   ): Promise<void> => {
     const hostId = hostClient?.getActiveHostId() ?? null;
     submittedValue.set(value);
     setSaving(true);
     try {
-      await commitOverride.mutateAsync({ oldKey, newKey });
+      await commitOverride.mutateAsync({ oldKey, newKey, replace });
       await rereadOverrides(hostId);
     } finally {
       setSaving(false);
     }
   };
-  const onDelete = async (key: string): Promise<void> => {
+  const onDelete = async (key: string, replace: boolean): Promise<void> => {
     const hostId = hostClient?.getActiveHostId() ?? null;
     setSaving(true);
     try {
-      await deleteOverride.mutateAsync({ providerId, key });
+      await deleteOverride.mutateAsync({ providerId, key, replace });
       await rereadOverrides(hostId);
     } finally {
       setSaving(false);

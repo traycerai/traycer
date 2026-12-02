@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { writeCredentialsFile } from "@traycer/protocol/config/credentials";
 import { defaultShellArgs } from "@traycer/protocol/config/store";
 import { hostOsOfPlatform } from "@traycer/protocol/host/environment/host-os";
+import { slotHeldRefusal } from "@traycer-clients/shared/test-fixtures/previous-account";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
@@ -59,6 +60,7 @@ import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
 import { buildConfigEnvDeleteCommand } from "../config-env-delete";
 import { buildConfigEnvListCommand } from "../config-env-list";
 import { buildConfigEnvSetCommand } from "../config-env-set";
+import { buildConfigEnvUnsetCommand } from "../config-env-unset";
 import { configShellGetCommand } from "../config-shell-get";
 import { configShellResetCommand } from "../config-shell-reset";
 import { buildConfigShellSetCommand } from "../config-shell-set";
@@ -288,9 +290,11 @@ describe("config env direct environment storage", () => {
   it("sets with a null or existing any-row revision without changing the shared file", async () => {
     await signInAndEnroll();
     const before = await configFileContents();
-    await buildConfigEnvSetCommand({ key: "NEW_KEY", value: "new-value" })(
-      makeCtx(),
-    );
+    await buildConfigEnvSetCommand({
+      key: "NEW_KEY",
+      value: "new-value",
+      replace: false,
+    })(makeCtx());
     expect(lastCall("PUT", VARIABLE_ITEM_PATH)?.body).toEqual({
       key: "NEW_KEY",
       os: null,
@@ -306,9 +310,11 @@ describe("config env direct environment storage", () => {
     variableRows = [
       { key: "OLD_KEY", os: null, value: { value: "old" }, revision: 7 },
     ];
-    await buildConfigEnvSetCommand({ key: "OLD_KEY", value: "updated" })(
-      makeCtx(),
-    );
+    await buildConfigEnvSetCommand({
+      key: "OLD_KEY",
+      value: "updated",
+      replace: false,
+    })(makeCtx());
     expect(lastCall("PUT", VARIABLE_ITEM_PATH)?.body).toEqual({
       key: "OLD_KEY",
       os: null,
@@ -325,7 +331,9 @@ describe("config env direct environment storage", () => {
       { key: "REMOVE_ME", os: "any", value: { value: "secret" }, revision: 12 },
     ];
     const before = await configFileContents();
-    await buildConfigEnvDeleteCommand({ key: "REMOVE_ME" })(makeCtx());
+    await buildConfigEnvDeleteCommand({ key: "REMOVE_ME", replace: false })(
+      makeCtx(),
+    );
     expect(lastCall("DELETE", VARIABLE_ITEM_PATH)?.body).toEqual({
       key: "REMOVE_ME",
       os: null,
@@ -340,9 +348,10 @@ describe("config env direct environment storage", () => {
 
     calls = [];
     variableRows = [];
-    const error = await buildConfigEnvDeleteCommand({ key: "ABSENT" })(
-      makeCtx(),
-    ).catch((value: unknown) => value);
+    const error = await buildConfigEnvDeleteCommand({
+      key: "ABSENT",
+      replace: false,
+    })(makeCtx()).catch((value: unknown) => value);
     expect(error).toMatchObject({
       code: CLI_ERROR_CODES.CONFIG_MISSING_KEY,
       message: "(no override for ABSENT)",
@@ -380,9 +389,11 @@ describe("config env direct environment storage", () => {
   it("uses the shared file when authn confirms the host is Local", async () => {
     await signInAndEnroll();
     hostPlacements = [{ hostId: "host-test-1", environmentId: null }];
-    await buildConfigEnvSetCommand({ key: "LOCAL_KEY", value: "local-value" })(
-      makeCtx(),
-    );
+    await buildConfigEnvSetCommand({
+      key: "LOCAL_KEY",
+      value: "local-value",
+      replace: false,
+    })(makeCtx());
     expect(calls.some((call) => call.path.includes("/items"))).toBe(false);
     expect(await getEnvOverride("LOCAL_KEY")).toBe("local-value");
   });
@@ -404,6 +415,7 @@ describe("config env direct environment storage", () => {
     const error = await buildConfigEnvSetCommand({
       key: "OTHER_KEY",
       value: "other-value",
+      replace: false,
     })(makeCtx()).catch((value: unknown) => value);
     expect(error).toMatchObject({
       code: CLI_ERROR_CODES.CLOUD_UNREACHABLE,
@@ -434,6 +446,7 @@ describe("config env direct environment storage", () => {
     const error = await buildConfigEnvSetCommand({
       key: "UNPARSEABLE_KEY",
       value: "value",
+      replace: false,
     })(makeCtx()).catch((value: unknown) => value);
 
     expect(error).toMatchObject({
@@ -467,6 +480,7 @@ describe("config env direct environment storage", () => {
     const error = await buildConfigEnvSetCommand({
       key: "UNBOUND_KEY",
       value: "value",
+      replace: false,
     })(makeCtx()).catch((value: unknown) => value);
 
     expect(error).toMatchObject({
@@ -499,6 +513,7 @@ describe("config env direct environment storage", () => {
       const error = await buildConfigEnvSetCommand({
         key: "INVALID_BINDING",
         value: "value",
+        replace: false,
       })(makeCtx()).catch((value: unknown) => value);
 
       expect(error).toMatchObject({
@@ -551,6 +566,7 @@ describe("config env direct environment storage", () => {
     const error = await buildConfigEnvSetCommand({
       key: "SIGN_IN_CHANGED",
       value: "value",
+      replace: false,
     })(makeCtx()).catch((value: unknown) => value);
 
     expect(error).toMatchObject({
@@ -578,6 +594,7 @@ describe("config env direct environment storage", () => {
     const error = await buildConfigEnvSetCommand({
       key: "CHANGED_DURING_503",
       value: "value",
+      replace: false,
     })(makeCtx()).catch((value: unknown) => value);
 
     expect(error).toMatchObject({
@@ -606,6 +623,7 @@ describe("config env direct environment storage", () => {
     const error = await buildConfigEnvSetCommand({
       key: "CHANGED_DURING_LOCAL",
       value: "value",
+      replace: false,
     })(makeCtx()).catch((value: unknown) => value);
 
     expect(error).toMatchObject({
@@ -642,6 +660,7 @@ describe("config env direct environment storage", () => {
     await buildConfigEnvSetCommand({
       key: "PINNED_FALLBACK",
       value: "requested",
+      replace: false,
     })(makeCtx());
 
     expect(h.callHostRpcAtResolvedEndpoint).toHaveBeenCalledOnce();
@@ -676,6 +695,7 @@ describe("config env direct environment storage", () => {
     await buildConfigEnvSetCommand({
       key: "PINNED_LOCAL",
       value: "requested",
+      replace: false,
     })(makeCtx());
 
     expect(h.callHostRpcAtResolvedEndpoint).toHaveBeenCalledOnce();
@@ -706,6 +726,7 @@ describe("config env direct environment storage", () => {
     await buildConfigEnvSetCommand({
       key: "HOSTED_ENV_KEY",
       value: "environment",
+      replace: false,
     })(makeCtx());
     const shellPath = join(h.home, "bin", "environment-shell");
     await buildConfigShellSetCommand({ path: shellPath, args: null })(
@@ -735,6 +756,7 @@ describe("config env direct environment storage", () => {
     await buildConfigEnvSetCommand({
       key: "SIGNED_OUT_KEY",
       value: "file-value",
+      replace: false,
     })(makeCtx());
     expect(calls).toEqual([]);
     expect(await getEnvOverride("SIGNED_OUT_KEY")).toBe("file-value");
@@ -754,9 +776,11 @@ describe("config env direct environment storage", () => {
       key: "HOST_KEY",
       value: "host-value",
     });
-    await buildConfigEnvSetCommand({ key: "HOST_KEY", value: "requested" })(
-      makeCtx(),
-    );
+    await buildConfigEnvSetCommand({
+      key: "HOST_KEY",
+      value: "requested",
+      replace: false,
+    })(makeCtx());
     expect(calls).toEqual([]);
     expect(h.callHostRpcAtResolvedEndpoint).toHaveBeenCalledOnce();
     expect(await configFileContents()).toBeNull();
@@ -773,6 +797,7 @@ describe("config env direct environment storage", () => {
     const error = await buildConfigEnvSetCommand({
       key: "NETWORK_KEY",
       value: "value",
+      replace: false,
     })(makeCtx()).catch((value: unknown) => value);
     expect(error).toMatchObject({
       code: CLI_ERROR_CODES.CLOUD_UNREACHABLE,
@@ -806,6 +831,7 @@ describe("config env direct environment storage", () => {
     await buildConfigEnvSetCommand({
       key: "HOST_FALLBACK_KEY",
       value: "requested",
+      replace: false,
     })(makeCtx());
 
     expect(h.callHostRpcAtResolvedEndpoint).toHaveBeenCalledOnce();
@@ -831,14 +857,15 @@ describe("config env direct environment storage", () => {
       deleted: true,
     });
 
-    const result = await buildConfigEnvDeleteCommand({ key: "INHERITED" })(
-      makeCtx(),
-    );
+    const result = await buildConfigEnvDeleteCommand({
+      key: "INHERITED",
+      replace: false,
+    })(makeCtx());
 
     expect(result.data).toEqual({ key: "INHERITED", deleted: true });
     expect(h.callHostRpcAtResolvedEndpoint).toHaveBeenCalledWith(
       "config.env.delete",
-      { key: "INHERITED" },
+      { key: "INHERITED", replace: false },
       expect.anything(),
       expect.anything(),
       expect.anything(),
@@ -873,9 +900,11 @@ describe("config env direct environment storage", () => {
       Response.json({ revision: 9 }),
     );
 
-    await buildConfigEnvSetCommand({ key: "MOVED", value: "example" })(
-      makeCtx(),
-    );
+    await buildConfigEnvSetCommand({
+      key: "MOVED",
+      value: "example",
+      replace: false,
+    })(makeCtx());
 
     expect(calls.map(({ method, path }) => `${method} ${path}`)).toEqual([
       `GET ${HOSTS_PATH}`,
@@ -925,9 +954,11 @@ describe("config env direct environment storage", () => {
     );
 
     await expect(
-      buildConfigEnvSetCommand({ key: "CONFLICTED", value: "requested" })(
-        makeCtx(),
-      ),
+      buildConfigEnvSetCommand({
+        key: "CONFLICTED",
+        value: "requested",
+        replace: false,
+      })(makeCtx()),
     ).rejects.toMatchObject({
       code: CLI_ERROR_CODES.UNEXPECTED,
       message: "This setting was changed somewhere else just now.",
@@ -979,9 +1010,11 @@ describe("config env direct environment storage", () => {
     );
 
     await expect(
-      buildConfigEnvSetCommand({ key: "STILL_MOVING", value: "requested" })(
-        makeCtx(),
-      ),
+      buildConfigEnvSetCommand({
+        key: "STILL_MOVING",
+        value: "requested",
+        replace: false,
+      })(makeCtx()),
     ).rejects.toMatchObject({
       code: CLI_ERROR_CODES.UNEXPECTED,
       message: "This setting was changed somewhere else just now.",
@@ -1042,7 +1075,9 @@ describe("config env direct environment storage", () => {
       new Response(null, { status: 204 }),
     );
 
-    await buildConfigEnvDeleteCommand({ key: "MOVED_DELETE" })(makeCtx());
+    await buildConfigEnvDeleteCommand({ key: "MOVED_DELETE", replace: false })(
+      makeCtx(),
+    );
 
     expect(calls.map(({ method, path }) => `${method} ${path}`)).toEqual([
       `GET ${HOSTS_PATH}`,
@@ -1113,6 +1148,7 @@ describe("config env direct environment storage", () => {
     await buildConfigEnvSetCommand({
       key: "ITEMS_READ_FALLBACK",
       value: "requested",
+      replace: false,
     })(makeCtx());
 
     expect(h.callHostRpcAtResolvedEndpoint).toHaveBeenCalledOnce();
@@ -1162,6 +1198,7 @@ describe("config env direct environment storage", () => {
     const error = await buildConfigEnvSetCommand({
       key: "PUT_UNREACHABLE",
       value: "requested",
+      replace: false,
     })(makeCtx()).catch((value: unknown) => value);
 
     expect(error).toMatchObject({
@@ -1232,6 +1269,7 @@ describe("config env direct environment storage", () => {
     const error = await buildConfigEnvSetCommand({
       key: "REJECTED_KEY",
       value: "value",
+      replace: false,
     })(makeCtx()).catch((value: unknown) => value);
     expect(error).toMatchObject({
       code: CLI_ERROR_CODES.AUTH_REJECTED,
@@ -1256,6 +1294,7 @@ describe("config env direct environment storage", () => {
       const error = await buildConfigEnvSetCommand({
         key: `REFUSED_${status}`,
         value: "value",
+        replace: false,
       })(makeCtx()).catch((value: unknown) => value);
       expect(error).toMatchObject({
         code: CLI_ERROR_CODES.UNEXPECTED,
@@ -1499,9 +1538,10 @@ describe("config shell direct environment storage", () => {
       websocketUrl: "ws://127.0.0.1:4321/rpc",
     });
 
-    const error = await buildConfigEnvDeleteCommand({ key: "PARTIAL_DELETE" })(
-      makeCtx(),
-    ).catch((value: unknown) => value);
+    const error = await buildConfigEnvDeleteCommand({
+      key: "PARTIAL_DELETE",
+      replace: false,
+    })(makeCtx()).catch((value: unknown) => value);
 
     expect(error).toMatchObject({
       code: CLI_ERROR_CODES.UNEXPECTED,
@@ -1546,9 +1586,11 @@ describe("environment item writes for this computer's OS", () => {
       },
     ];
 
-    await buildConfigEnvSetCommand({ key: "BOTH_ROWS", value: "updated" })(
-      makeCtx(),
-    );
+    await buildConfigEnvSetCommand({
+      key: "BOTH_ROWS",
+      value: "updated",
+      replace: false,
+    })(makeCtx());
 
     expect(lastCall("PUT", VARIABLE_ITEM_PATH)?.body).toEqual({
       key: "BOTH_ROWS",
@@ -1558,7 +1600,9 @@ describe("environment item writes for this computer's OS", () => {
       upload: null,
     });
 
-    await buildConfigEnvDeleteCommand({ key: "BOTH_ROWS" })(makeCtx());
+    await buildConfigEnvDeleteCommand({ key: "BOTH_ROWS", replace: false })(
+      makeCtx(),
+    );
 
     expect(
       calls.filter((call) => call.method === "DELETE").map((call) => call.body),
@@ -1567,4 +1611,70 @@ describe("environment item writes for this computer's OS", () => {
       { key: "BOTH_ROWS", os: null, revision: 6, upload: null },
     ]);
   });
+});
+
+describe("config env writes a secret holds on this computer", () => {
+  beforeEach(() => {
+    h.resolveHostAuth.mockResolvedValue({
+      token: "host-test-token",
+      authnBaseUrl: "https://authn.test.invalid",
+      userId: "user-test-1",
+    });
+    h.resolveEndpoint.mockResolvedValue({
+      hostId: "host-test-1",
+      websocketUrl: "ws://127.0.0.1:4321/rpc",
+    });
+    h.callHostRpcAtResolvedEndpoint.mockImplementation(
+      async (method: string, params: { key: string; replace: boolean }) => {
+        if (!params.replace) throw slotHeldRefusal(method, "DB_SECRET");
+        return method === "config.env.delete"
+          ? { key: params.key, deleted: true }
+          : { key: params.key, value: null };
+      },
+    );
+  });
+
+  it.each([
+    {
+      command: "set",
+      method: "config.env.set",
+      build: (replace: boolean) =>
+        buildConfigEnvSetCommand({
+          key: "HELD_KEY",
+          value: "made-up",
+          replace,
+        }),
+    },
+    {
+      command: "unset",
+      method: "config.env.set",
+      build: (replace: boolean) =>
+        buildConfigEnvUnsetCommand({ key: "HELD_KEY", replace }),
+    },
+    {
+      command: "delete",
+      method: "config.env.delete",
+      build: (replace: boolean) =>
+        buildConfigEnvDeleteCommand({ key: "HELD_KEY", replace }),
+    },
+  ])(
+    "config env $command fails with the one line, and sends replace when asked to",
+    async ({ method, build }) => {
+      await expect(build(false)(makeCtx())).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.ENVIRONMENT_SLOT_HELD,
+        message: "Held by secret DB_SECRET on this computer.",
+        exitCode: 1,
+      });
+      // A refusal never authorizes the same write to the shared file.
+      expect(await configFileContents()).toBeNull();
+
+      const result = await build(true)(makeCtx());
+
+      expect(result.exitCode).toBe(0);
+      expect(h.callHostRpcAtResolvedEndpoint.mock.calls).toMatchObject([
+        [method, { key: "HELD_KEY", replace: false }],
+        [method, { key: "HELD_KEY", replace: true }],
+      ]);
+    },
+  );
 });

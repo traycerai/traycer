@@ -661,6 +661,13 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "host.accountSettings.refresh": { ...LATEST_SCHEDULING, poll: null },
+  "host.previousAccount.read": { ...LATEST_SCHEDULING, poll: null },
+  // Removing the previous account's settings clears and restarts the host.
+  "host.previousAccount.remove": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "host.notifications.getConfig": { ...LATEST_SCHEDULING, poll: null },
   // Setting notification configuration persists user intent.
   "host.notifications.setConfig": {

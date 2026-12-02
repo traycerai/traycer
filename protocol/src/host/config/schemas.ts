@@ -369,12 +369,26 @@ export const configEnvSetRequestSchemaV10 = lazySchema(() =>
   }),
 );
 
-/** v1.1 as released: sets or unsets a host-process variable, with the inert grant field. */
+/** v1.1 as released: sets or unsets a host-process variable, with the inert grant field. FROZEN. */
+export const configEnvSetRequestSchemaV11 = lazySchema(() =>
+  z.object({
+    key: envKeySchema,
+    value: z.string().nullable(),
+    executableWriteGrant: releasedExecutableWriteGrantSchema,
+  }),
+);
+
+/**
+ * v1.2: `replace` is the person's answer to `ENVIRONMENT_SLOT_HELD`. True
+ * overwrites the value a secret holds at this name on this computer; false
+ * leaves it and the write is refused.
+ */
 export const configEnvSetRequestSchema = lazySchema(() =>
   z.object({
     key: envKeySchema,
     value: z.string().nullable(),
     executableWriteGrant: releasedExecutableWriteGrantSchema,
+    replace: z.boolean(),
   }),
 );
 export type ConfigEnvSetRequest = z.infer<typeof configEnvSetRequestSchema>;
@@ -387,9 +401,18 @@ export const configEnvSetResponseSchema = lazySchema(() =>
 );
 export type ConfigEnvSetResponse = z.infer<typeof configEnvSetResponseSchema>;
 
+/** The v1.0 request, FROZEN as released. */
+export const configEnvDeleteRequestSchemaV10 = lazySchema(() =>
+  z.object({
+    key: z.string().min(1),
+  }),
+);
+
+/** v1.1: `replace` as on `config.env.set@1.2`. */
 export const configEnvDeleteRequestSchema = lazySchema(() =>
   z.object({
     key: z.string().min(1),
+    replace: z.boolean(),
   }),
 );
 export type ConfigEnvDeleteRequest = z.infer<

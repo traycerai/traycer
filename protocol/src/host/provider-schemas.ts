@@ -4025,7 +4025,21 @@ export type ProvidersSetEnvOverrideRequestV21 = z.infer<
   typeof providersSetEnvOverrideRequestSchemaV21
 >;
 
-/** `providers.setEnvOverride@2.2` as released, with the inert grant field. */
+/** `providers.setEnvOverride@2.2` as released, with the inert grant field. FROZEN. */
+export const providersSetEnvOverrideRequestSchemaV22 = lazySchema(() =>
+  z.object({
+    providerId: providerIdSchema,
+    key: z.string().min(1),
+    // null = explicit unset; a string sets the value.
+    value: z.string().nullable(),
+    executableWriteGrant: releasedExecutableWriteGrantSchema,
+  }),
+);
+
+/**
+ * `providers.setEnvOverride@2.3`: `replace` is the person's answer to
+ * `ENVIRONMENT_SLOT_HELD`, as on `config.env.set@1.2`.
+ */
 export const providersSetEnvOverrideRequestSchema = lazySchema(() =>
   z.object({
     providerId: providerIdSchema,
@@ -4033,6 +4047,7 @@ export const providersSetEnvOverrideRequestSchema = lazySchema(() =>
     // null = explicit unset; a string sets the value.
     value: z.string().nullable(),
     executableWriteGrant: releasedExecutableWriteGrantSchema,
+    replace: z.boolean(),
   }),
 );
 export const providersSetEnvOverrideRequestSchemaV10 = lazySchema(() =>
@@ -4065,10 +4080,20 @@ export type ProvidersSetEnvOverrideResponse = z.infer<
   typeof providersSetEnvOverrideResponseSchema
 >;
 
+/** The 2.0 and 2.1 request, FROZEN when 2.2 opened (both are released). */
+export const providersDeleteEnvOverrideRequestSchemaV21 = lazySchema(() =>
+  z.object({
+    providerId: providerIdSchema,
+    key: z.string().min(1),
+  }),
+);
+
+/** `providers.deleteEnvOverride@2.2`: `replace` as on `providers.setEnvOverride@2.3`. */
 export const providersDeleteEnvOverrideRequestSchema = lazySchema(() =>
   z.object({
     providerId: providerIdSchema,
     key: z.string().min(1),
+    replace: z.boolean(),
   }),
 );
 export const providersDeleteEnvOverrideRequestSchemaV10 = lazySchema(() =>

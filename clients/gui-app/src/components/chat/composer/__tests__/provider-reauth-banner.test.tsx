@@ -144,6 +144,7 @@ const setEnvOverrideMutationVariablesSchema = z.strictObject({
   key: z.string(),
   value: z.string(),
   executableWriteGrant: z.null(),
+  replace: z.literal(false),
 });
 const setEnvOverrideMutationCallsSchema = z.array(
   z.tuple([setEnvOverrideMutationVariablesSchema]).rest(z.unknown()),
@@ -2183,6 +2184,7 @@ describe("<ProviderReauthBanner />", () => {
       providerId: "claude-code",
       key: "ANTHROPIC_API_KEY",
       executableWriteGrant: null,
+      replace: false,
     });
   });
 

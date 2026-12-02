@@ -8,6 +8,8 @@ import { writeConfigViaRunningHost } from "../internal/config-host-write";
 // the config row entirely.
 export interface ConfigEnvUnsetArgs {
   readonly key: string;
+  /** As on `config env set`. */
+  readonly replace: boolean;
 }
 
 const VALID_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -26,7 +28,12 @@ export function buildConfigEnvUnsetCommand(
     }
     const response = await writeConfigViaRunningHost(
       "config.env.set",
-      { key: args.key, value: null, executableWriteGrant: null },
+      {
+        key: args.key,
+        value: null,
+        executableWriteGrant: null,
+        replace: args.replace,
+      },
       null,
     );
     if (response === null) await setEnvOverride(args.key, null);

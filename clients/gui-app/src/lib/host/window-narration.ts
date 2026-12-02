@@ -8,6 +8,7 @@ import type {
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { ClientCompatibilityRequirement } from "@traycer/protocol/framework/index";
 import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
+import type { PreviousAccountHeld } from "@traycer-clients/shared/host-client/previous-account-words";
 import {
   describeVersionSkew,
   HOST_UPDATE_SKEW_COPY,
@@ -47,7 +48,8 @@ import {
  * - `door-state` - the host this window would use is in a door state with a
  *   cover of its own: that state's words and buttons. It is not a failure of
  *   this app, so it offers no issue report and no diagnostics of this
- *   machine's host.
+ *   machine's host. A host still holding the previous account's settings is
+ *   one: it serves nobody until they are removed or this account signs out.
  */
 export type WindowNarrationCause =
   | "no-usable-host"
@@ -165,6 +167,12 @@ export function ownDoorCover(
 export type WindowNarrationVariant =
   | { readonly kind: "offline" }
   | DoorStateCoverVariant
+  /** The host still holds the previous account's settings: Sign out or Remove…. */
+  | {
+      readonly kind: "previous-account";
+      readonly hostId: string;
+      readonly held: PreviousAccountHeld;
+    }
   /** A newer host, never an older one; its own kind only so the card can show the code. */
   | { readonly kind: "unrecognised-refusal"; readonly code: string }
   /**
@@ -231,6 +239,8 @@ export interface WindowNarrationInput {
   /** The effective host, else the target. */
   readonly doorState?: HostDoorState | null;
   readonly hostClaim?: HostClaimFacts | null;
+  /** What the effective host, else the target, said it still holds for the previous account. */
+  readonly previousAccount?: PreviousAccountHeld | null;
   /**
    * Whether this window's selection kernel has published a snapshot.
    *
@@ -510,6 +520,16 @@ function doorStateCover(input: WindowNarrationInput): {
   readonly cause: WindowNarrationCause;
   readonly variant: WindowNarrationVariant;
 } | null {
+  // Ahead of every other state: the held host serves this account nothing
+  // else, and it answers, so no lease or door state says so.
+  const held = input.previousAccount ?? null;
+  const heldHostId = input.effectiveHostId ?? input.targetHostId;
+  if (held !== null && heldHostId !== null) {
+    return {
+      cause: "door-state",
+      variant: { kind: "previous-account", hostId: heldHostId, held },
+    };
+  }
   const state = input.doorState ?? null;
   if (state === null || !HOST_DOOR_STATE_POLICY[state.kind].blocks) return null;
   const alreadyServing =

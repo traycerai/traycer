@@ -500,6 +500,7 @@ describe("buildConfigEnvSetCommand validation", () => {
     const cmd = buildConfigEnvSetCommand({
       key: "1BAD-KEY",
       value: "x",
+      replace: false,
     });
     const out = await runJsonCommand(cmd);
     assertSingleTerminalResult(out);
@@ -515,6 +516,7 @@ describe("buildConfigEnvSetCommand validation", () => {
     const cmd = buildConfigEnvSetCommand({
       key: "GOOD_KEY",
       value: "hello",
+      replace: false,
     });
     const out = await runJsonCommand(cmd);
     assertSingleTerminalResult(out);
@@ -533,6 +535,7 @@ describe("buildConfigEnvUnsetCommand", () => {
     const { buildConfigEnvUnsetCommand } = await import("../config-env-unset");
     const cmd = buildConfigEnvUnsetCommand({
       key: "OPENAI_API_KEY",
+      replace: false,
     });
     const out = await runJsonCommand(cmd);
     assertSingleTerminalResult(out);
@@ -552,6 +555,7 @@ describe("buildConfigEnvDeleteCommand missing-key surface", () => {
       await import("../config-env-delete");
     const cmd = buildConfigEnvDeleteCommand({
       key: "NOT_PRESENT",
+      replace: false,
     });
     const out = await runJsonCommand(cmd);
     assertSingleTerminalResult(out);

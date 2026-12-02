@@ -6,11 +6,14 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { slotHeldLine } from "@traycer-clients/shared/host-client/previous-account-words";
+import { slotHeldRefusal } from "@traycer-clients/shared/test-fixtures/previous-account";
 import { hostV115MutationV20Fixtures } from "@traycer/protocol/host/__tests__/__fixtures__/host-v1.1.5-mutation-v20";
 import { providerMutationCliStateSchemaV21 } from "@traycer/protocol/host/provider-schemas";
 import { DEFAULT_PROVIDER_NATIVE_CAPABILITIES } from "@traycer/protocol/host/provider-native-schemas";
@@ -217,6 +220,16 @@ function hasNullGrant(value: unknown): boolean {
   );
 }
 
+/** A save sends `replace: true` only from Replace…; an ordinary edit says false. */
+function hasPlainReplace(value: unknown): boolean {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "replace" in value &&
+    value.replace === false
+  );
+}
+
 function mutationVariablesMatch(args: {
   readonly queryClient: QueryClient;
   readonly method: string;
@@ -230,6 +243,7 @@ function mutationVariablesMatch(args: {
     mutations.every(
       (mutation) =>
         hasExactObjectKeys(mutation.state.variables, args.keys) &&
+        hasPlainReplace(mutation.state.variables) &&
         (!args.nullGrant || hasNullGrant(mutation.state.variables)),
     )
   );
@@ -492,14 +506,14 @@ function postUnmountRetentionScan(args: {
       queryClient: args.harness.queryClient,
       method: "providers.setEnvOverride",
       count: expectedWriteCount + args.replayMutationCount,
-      keys: ["providerId", "key", "executableWriteGrant"],
+      keys: ["providerId", "key", "executableWriteGrant", "replace"],
       nullGrant: true,
     }),
     deleteVariableShapesMatch: mutationVariablesMatch({
       queryClient: args.harness.queryClient,
       method: "providers.deleteEnvOverride",
       count: expectedDeleteCount,
-      keys: ["providerId", "key"],
+      keys: ["providerId", "key", "replace"],
       nullGrant: false,
     }),
     requestCountsMatch,
@@ -565,7 +579,10 @@ for (const row of rows) {
             "key",
             "value",
             "executableWriteGrant",
-          ]) && params.executableWriteGrant === null;
+            "replace",
+          ]) &&
+          params.executableWriteGrant === null &&
+          params.replace === false;
         return new Promise((resolve, reject) => {
           writes.completions.push(() => {
             if (row.failMethod === "providers.setEnvOverride") {
@@ -583,10 +600,9 @@ for (const row of rows) {
         );
         active.deleteRequestTargetMatches =
           params.providerId === "codex" && params.key === "MODEL_LABEL";
-        active.deleteRequestShapeMatches = hasExactObjectKeys(params, [
-          "providerId",
-          "key",
-        ]);
+        active.deleteRequestShapeMatches =
+          hasExactObjectKeys(params, ["providerId", "key", "replace"]) &&
+          params.replace === false;
         return new Promise((resolve, reject) => {
           deletes.completions.push(() => {
             if (row.failMethod === "providers.deleteEnvOverride") {
@@ -668,14 +684,14 @@ for (const row of rows) {
       queryClient: harness.queryClient,
       method: "providers.setEnvOverride",
       count: row.expectedWriteCalls + replayMutationCount,
-      keys: ["providerId", "key", "executableWriteGrant"],
+      keys: ["providerId", "key", "executableWriteGrant", "replace"],
       nullGrant: true,
     });
     const deleteVariablesMatch = mutationVariablesMatch({
       queryClient: harness.queryClient,
       method: "providers.deleteEnvOverride",
       count: row.expectedDeleteCalls,
-      keys: ["providerId", "key"],
+      keys: ["providerId", "key", "replace"],
       nullGrant: false,
     });
     expect({
@@ -800,3 +816,90 @@ for (const row of rows) {
     });
   });
 }
+
+describe("a provider variable a secret holds on this computer", () => {
+  /** Two variables, over a host that refuses an edit until it says `replace`. */
+  async function editHeldVariable(secret: string | null) {
+    const state = variableState();
+    const harness = createSecretRetentionHarness({
+      "providers.setEnvOverride": (params) => {
+        if (!params.replace) {
+          throw slotHeldRefusal("providers.setEnvOverride", secret);
+        }
+        return { state };
+      },
+    });
+    harnesses.push(harness);
+    queryClients.push(harness.queryClient);
+    active.client = harness.client.createRequester(mockLocalHostEntry);
+    render(
+      wrapper(
+        harness.queryClient,
+        <ProviderEnvOverridesSection
+          providerId="codex"
+          overrides={[
+            { key: "MODEL_LABEL", value: "existing label" },
+            { key: "MODEL_REGION", value: "existing region" },
+          ]}
+          envOverrideScope={
+            DEFAULT_PROVIDER_NATIVE_CAPABILITIES.envOverrideScope
+          }
+        />,
+      ),
+    );
+    const field = screen.getByLabelText("Value for MODEL_LABEL");
+    fireEvent.change(field, { target: { value: "held label" } });
+    fireEvent.blur(field);
+    const line = await screen.findByTestId("env-row-slot-held");
+    expect(screen.getAllByTestId("env-row-slot-held")).toHaveLength(1);
+    expect(
+      screen
+        .getByLabelText("Value for MODEL_LABEL")
+        .closest("li")
+        ?.contains(line),
+    ).toBe(true);
+    const saves = () =>
+      harness.messenger.calls
+        .filter((call) => call.method === "providers.setEnvOverride")
+        .map((call) => call.params);
+    return { harness, line, saves };
+  }
+
+  it("names the secret on that row only, and Replace… resends the same save with replace", async () => {
+    const { harness, line, saves } = await editHeldVariable("DB_SECRET");
+    expect(line.textContent).toBe(
+      "Held by secret DB_SECRET on this computer.CancelReplace…",
+    );
+
+    fireEvent.click(within(line).getByRole("button", { name: "Replace…" }));
+    fireEvent.click(
+      within(
+        screen.getByRole("dialog", {
+          name: "Replace MODEL_LABEL on this computer?",
+        }),
+      ).getByRole("button", { name: "Replace" }),
+    );
+
+    await waitFor(() => expect(saves()).toHaveLength(2));
+    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+    const refused = {
+      providerId: "codex",
+      key: "MODEL_LABEL",
+      value: "held label",
+      executableWriteGrant: null,
+      replace: false,
+    };
+    expect(saves()).toEqual([refused, { ...refused, replace: true }]);
+    expect(screen.queryByTestId("env-row-slot-held")).toBeNull();
+  });
+
+  it("says the nameless line when the host names no secret, and Cancel drops it without sending", async () => {
+    const { line, saves } = await editHeldVariable(null);
+    expect(line.textContent).toBe(`${slotHeldLine(null)}CancelReplace…`);
+
+    fireEvent.click(within(line).getByRole("button", { name: "Cancel" }));
+
+    expect(screen.queryByTestId("env-row-slot-held")).toBeNull();
+    expect(saves()).toHaveLength(1);
+  });
+});

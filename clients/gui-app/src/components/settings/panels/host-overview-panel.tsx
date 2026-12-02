@@ -48,6 +48,12 @@ import {
 } from "@/components/settings/panels/host-overview-tab-state";
 import { HostOverviewUpdateAction } from "@/components/settings/panels/host-overview-updates";
 import { HostOverviewNotices } from "@/components/settings/panels/host-overview-notices";
+import { PreviousAccountRemoveDialog } from "@/components/host/previous-account";
+import { useHostPreviousAccount } from "@/hooks/host/use-host-previous-account";
+import {
+  notStartedHealth,
+  previousAccountOverviewLine,
+} from "@/lib/host/previous-account-copy";
 import { HostOverviewAccessTab } from "@/components/settings/panels/host-overview-access-tab";
 import { HostEnvironmentSection } from "@/components/settings/panels/host-environment-section";
 import {
@@ -247,6 +253,8 @@ export function HostOverviewPanel(props: {
   const { scope } = props;
   const isMobile = useIsMobileViewport();
   const host = scope.host;
+  const previousAccount = useHostPreviousAccount(scope.hostId);
+  const [removePreviousOpen, setRemovePreviousOpen] = useState(false);
 
   // THE SCOPE'S OWN CLIENT, read directly rather than through the ambient
   // binding.
@@ -1857,6 +1865,16 @@ export function HostOverviewPanel(props: {
       // it names live work, so it needs the host's own count. Its Apply now
       // finishes the update on the host, so a foreground run on this machine
       // withholds it for the line Update now shows.
+      previousAccount={
+        previousAccount === null
+          ? null
+          : {
+              line: previousAccountOverviewLine(displayName, previousAccount),
+              onRemove: () => {
+                setRemovePreviousOpen(true);
+              },
+            }
+      }
       drainGate={
         registryItem === null || !usable || inFlightKind === "waiting-for-work"
           ? null
@@ -2023,7 +2041,11 @@ export function HostOverviewPanel(props: {
   return (
     <>
       <HostIdentityCard
-        host={host}
+        host={
+          previousAccount === null
+            ? host
+            : { ...host, health: notStartedHealth(host.health) }
+        }
         displayName={displayName}
         version={view.hostVersion ?? host.version}
         // What the HOST says about its own work, which is the fact that decides
@@ -2088,6 +2110,14 @@ export function HostOverviewPanel(props: {
         lifecycleLine={host.isLocalMachine ? <HostLifecycleModeLine /> : null}
       >
         {notices}
+        {previousAccount === null ? null : (
+          <PreviousAccountRemoveDialog
+            hostId={scope.hostId}
+            held={previousAccount}
+            open={removePreviousOpen}
+            onOpenChange={setRemovePreviousOpen}
+          />
+        )}
         {host.sandbox === null ? null : (
           <SandboxHeaderNotices
             sandbox={host.sandbox}

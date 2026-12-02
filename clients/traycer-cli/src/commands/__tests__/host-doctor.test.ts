@@ -92,6 +92,8 @@ vi.mock("../../doctor", async () => {
 });
 
 import { hostDoctorCommand } from "../host-doctor";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { HELD_PREVIOUS_ACCOUNT } from "@traycer-clients/shared/test-fixtures/previous-account";
 
 function makeRuntime(): RuntimeContext {
   return {
@@ -308,6 +310,37 @@ const otherHostPid = process.ppid + 1;
 describe("hostDoctorCommand asks the running host", () => {
   beforeEach(() => {
     mocks.readHostPidMetadataMock.mockResolvedValue(hostMetadata(otherHostPid));
+  });
+
+  it("reports a held host, which refuses host.doctor and answers what it still holds", async () => {
+    mocks.callHostRpcMock.mockImplementation((method: string) =>
+      method === "host.previousAccount.read"
+        ? Promise.resolve(HELD_PREVIOUS_ACCOUNT)
+        : Promise.reject(
+            new HostRpcError({
+              code: "VERB_NOT_ALLOWED",
+              message: "not allowed",
+              requestId: "held-doctor",
+              method,
+              fatalDetails: null,
+            }),
+          ),
+    );
+
+    const result = await hostDoctorCommand(makeCtx());
+
+    expect(result.human).toContain(
+      [
+        "Doctor found 1 issue.",
+        "",
+        "✗ PREVIOUS_ACCOUNT_SETTINGS Previous account's settings are still here: 4 settings and 1 sign-in in Claude Code.",
+        "  Fix: traycer host remove-previous",
+        "",
+        "Lifecycle:",
+      ].join("\n"),
+    );
+    expect(result.human).toContain("Lifecycle mode");
+    expect(result.exitCode).toBe(1);
   });
 
   it("reports an error only the host knows, with the local lifecycle and no notice", async () => {

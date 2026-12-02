@@ -13,8 +13,9 @@ import { HostOverviewOperationCard } from "@/components/settings/panels/host-ove
  * The strip between the Overview's header and its tab bar: what is happening
  * to this host right now, on every tab.
  *
- * Top to bottom and only while each applies: the offline notice, the update
- * card (the host's own report) and the account's wait on open work. At rest
+ * Top to bottom and only while each applies: the previous account's settings
+ * still on the host, the offline notice, the update card (the host's own
+ * report) and the account's wait on open work. At rest
  * it draws nothing, so a healthy, current host's header sits directly on the
  * tab bar. There is only ever one wait on screen: the panel withholds the
  * account's once the host reports a wait of its own.
@@ -54,6 +55,14 @@ export interface HostOverviewNoticesProps {
    * live work), and once the host reports a wait of its own.
    */
   readonly drainGate: ComponentProps<typeof HostUpdateDrainGateRow> | null;
+  /**
+   * The host still holds the previous account's settings and serves nobody:
+   * its line and Remove…, which opens the page's question. `null` otherwise.
+   */
+  readonly previousAccount: {
+    readonly line: string;
+    readonly onRemove: () => void;
+  } | null;
 }
 
 export function HostOverviewNotices(
@@ -63,7 +72,8 @@ export function HostOverviewNotices(
     props.offlineNotice === null &&
     props.offlineRetry === null &&
     props.operation === null &&
-    props.drainGate === null
+    props.drainGate === null &&
+    props.previousAccount === null
   ) {
     return null;
   }
@@ -97,6 +107,24 @@ export function HostOverviewNotices(
       className="flex shrink-0 flex-col gap-2 px-5 pb-3"
       data-testid="host-overview-notices"
     >
+      {props.previousAccount === null ? null : (
+        <div
+          className="flex items-start gap-2 rounded-md border border-border/60 bg-foreground/3 px-3 py-2.5 text-ui-sm text-muted-foreground"
+          data-testid="host-overview-previous-account-notice"
+        >
+          <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+          <span className="min-w-0 flex-1">{props.previousAccount.line}</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={props.previousAccount.onRemove}
+            data-testid="host-overview-previous-account-remove"
+          >
+            Remove…
+          </Button>
+        </div>
+      )}
       {props.offlineNotice === null ? (
         retry
       ) : (

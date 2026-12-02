@@ -87,6 +87,7 @@ const grantCases: readonly ReleasedGrantCase[] = [
       key: "NODE_OPTIONS",
       value: "--max-old-space-size=4096",
       executableWriteGrant: null,
+      replace: false,
     },
   },
   {
@@ -150,6 +151,7 @@ const grantCases: readonly ReleasedGrantCase[] = [
       key: "CLAUDE_BIN",
       value: "/x",
       executableWriteGrant: null,
+      replace: false,
     },
   },
   {

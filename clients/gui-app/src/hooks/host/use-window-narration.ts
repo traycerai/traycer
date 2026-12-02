@@ -18,6 +18,7 @@ import { useSelectionAuthorityAttached } from "@/hooks/host/use-selection-author
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { useHostClaim } from "@/hooks/host/use-host-claim";
+import { useHostPreviousAccount } from "@/hooks/host/use-host-previous-account";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import {
@@ -78,6 +79,9 @@ export function useWindowNarration(): WindowNarrationReading {
   const localHostId = useReactiveLocalHostId();
   const doorState = useHostDoorState(effectiveHostId ?? targetHostId);
   const hostClaim = useHostClaim(effectiveHostId ?? targetHostId, doorState);
+  const previousAccount = useHostPreviousAccount(
+    effectiveHostId ?? targetHostId,
+  );
   // WHETHER DISCOVERY HAS ANSWERED, which the authority's own projection
   // cannot say: its leases are a map over the fleet it has been given, so an
   // unanswered fleet and an empty account produce the identical empty list.
@@ -140,6 +144,7 @@ export function useWindowNarration(): WindowNarrationReading {
       localHostId,
       doorState,
       hostClaim,
+      previousAccount,
     };
     return {
       narration: deriveWindowNarration(input),
@@ -156,6 +161,7 @@ export function useWindowNarration(): WindowNarrationReading {
     localHostId,
     doorState,
     hostClaim,
+    previousAccount,
     targetHostId,
     updateCandidate,
   ]);

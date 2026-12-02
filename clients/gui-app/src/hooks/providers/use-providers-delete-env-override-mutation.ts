@@ -1,3 +1,4 @@
+import { readEnvironmentSlotHeld } from "@traycer/protocol/host/previous-account";
 import { everyAnswerProposes } from "@/lib/environment/settings-save-follow";
 import type { UseMutationResult } from "@tanstack/react-query";
 import type {
@@ -28,7 +29,11 @@ export function useProvidersDeleteEnvOverride(): UseMutationResult<
   return useHostScopedMutation({
     method: "providers.deleteEnvOverride",
     mutationKey: providersMutationKeys.deleteEnvOverride(),
-    errorMessage: "Couldn't remove the variable.",
+    // A secret's value at this name is the row's to say, not a toast's.
+    errorMessage: (error) =>
+      readEnvironmentSlotHeld(error) === null
+        ? "Couldn't remove the variable."
+        : null,
     invalidateMethods: PROVIDER_INVALIDATIONS,
     followSettingsSave: {
       source: cloudSource,

@@ -15,6 +15,7 @@ import {
   staleWriteWireFieldSchema,
   type EnvironmentStaleWrite,
 } from "./environment-stale-write";
+import { slotHeldSecretWireFieldSchema } from "./environment-slot-held";
 import { doorReasonWireFieldSchema } from "./door-reason";
 
 /**
@@ -392,6 +393,7 @@ export type HostResponseFrame = {
     readonly holders?: readonly WorktreeBusyHolder[];
     readonly holdersRevision?: string;
     readonly staleWrite?: EnvironmentStaleWrite;
+    readonly secret?: string | null;
     /**
      * A persistent-session request whose bearer check failed transiently
      * (the validator's `NETWORK_ERROR`, the same class `fatalError.retryable`
@@ -596,6 +598,8 @@ export const hostResponseErrorSchema = z.object({
   holdersRevision: holdersRevisionWireFieldSchema,
   // `ENVIRONMENT_WRITE_STALE`'s detail; sanitized to absent like `holders`.
   staleWrite: staleWriteWireFieldSchema,
+  // `ENVIRONMENT_SLOT_HELD`'s secret name; sanitized to absent like `holders`.
+  secret: slotHeldSecretWireFieldSchema,
   // A persistent-session request whose bearer check failed transiently
   // (the validator's `NETWORK_ERROR`, the same class `fatalError.retryable`
   // carries on the open frame). Absent on every other envelope, including

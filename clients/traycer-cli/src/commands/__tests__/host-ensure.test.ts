@@ -112,6 +112,7 @@ const mocks = vi.hoisted(() => ({
   teamTokenPreparationMock: vi.fn(),
   waitForTeamTokenInstallMock: vi.fn(),
   pidMetadata: null as { pid: number; websocketUrl: string } | null,
+  previousAccountHold: null as PreviousAccountHeld | null,
 }));
 
 vi.mock("../../store/paths", async (importOriginal) => {
@@ -187,6 +188,11 @@ vi.mock("../../internal/host-rpc", async (importOriginal) => {
     callHostRpcWithDispatch: (
       ...callArgs: Parameters<typeof actual.callHostRpcWithDispatch>
     ) => {
+      if (
+        callArgs[0] === "host.previousAccount.read" &&
+        mocks.previousAccountHold !== null
+      )
+        return Promise.resolve(mocks.previousAccountHold);
       if (mocks.legacyHost === null)
         throw new Error("No legacy host configured");
       return mocks.legacyHost.request(...callArgs);
@@ -287,6 +293,8 @@ vi.mock("../../host/install-auth", async (importOriginal) => {
 });
 
 import { buildHostEnsureCommand, type HostEnsureArgs } from "../host-ensure";
+import type { PreviousAccountHeld } from "@traycer-clients/shared/host-client/previous-account-words";
+import { HELD_PREVIOUS_ACCOUNT } from "@traycer-clients/shared/test-fixtures/previous-account";
 import * as installAuthModule from "../../host/install-auth";
 import {
   TEAM_INSTALL_RECEIPT_WAIT_MS,
@@ -464,6 +472,7 @@ describe("buildHostEnsureCommand", () => {
     vi.resetAllMocks();
     vi.unstubAllGlobals();
     mocks.callOrder = [];
+    mocks.previousAccountHold = null;
     rmSync(hostEnrollmentRecordPath("production"), { force: true });
     rmSync(hostTeamInstallTokenPath("production"), { force: true });
     if (originalStdoutIsTTYDescriptor === undefined) {
@@ -475,6 +484,17 @@ describe("buildHostEnsureCommand", () => {
         originalStdoutIsTTYDescriptor,
       );
     }
+  });
+
+  it("fails with the card's line when the running host still holds the previous account's settings", async () => {
+    mocks.previousAccountHold = HELD_PREVIOUS_ACCOUNT;
+
+    const result = await buildHostEnsureCommand(baseArgs({}))(fakeCtx());
+
+    expect(result.human).toBe(
+      "✗ Previous account's settings are still here.\n  Remove them: traycer host remove-previous",
+    );
+    expect(result.exitCode).toBe(1);
   });
 
   it("runs the sign-in pre-flight inside ensureHost's beforeMutate hook, and provisions the credential only after ensureHost returns", async () => {

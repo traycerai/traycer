@@ -90,16 +90,28 @@ export interface ShellConfigController {
     path: string,
     callbacks: ShellCommandCallbacks,
   ) => void;
+  /**
+   * `replace`: overwrite the value a secret holds at this name on this
+   * computer, the person's answer to `ENVIRONMENT_SLOT_HELD`.
+   */
   readonly setEnv: (
-    entry: { readonly key: string; readonly value: string | null },
+    entry: {
+      readonly key: string;
+      readonly value: string | null;
+      readonly replace: boolean;
+    },
     callbacks: ShellCommandCallbacks,
   ) => void;
   /** Completion for multi-write operations that must survive panel unmount. */
   readonly setEnvAsync: (entry: {
     readonly key: string;
     readonly value: string | null;
+    readonly replace: boolean;
   }) => Promise<void>;
-  readonly deleteEnv: (key: string, callbacks: ShellCommandCallbacks) => void;
+  readonly deleteEnv: (
+    entry: { readonly key: string; readonly replace: boolean },
+    callbacks: ShellCommandCallbacks,
+  ) => void;
   /**
    * Rename an override as a SINGLE operation: write `newKey`, then drop
    * `oldKey`.
@@ -120,6 +132,7 @@ export interface ShellConfigController {
       readonly oldKey: string;
       readonly newKey: string;
       readonly value: string | null;
+      readonly replace: boolean;
     },
     callbacks: ShellCommandCallbacks,
   ) => void;

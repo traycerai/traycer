@@ -17,6 +17,8 @@ import { writeConfigViaRunningHost } from "../internal/config-host-write";
 // error so callers can disambiguate it from a successful delete.
 export interface ConfigEnvDeleteArgs {
   readonly key: string;
+  /** As on `config env set`. */
+  readonly replace: boolean;
 }
 
 function missingKey(key: string): never {
@@ -46,7 +48,7 @@ export function buildConfigEnvDeleteCommand(
         try {
           const answer = await writeConfigViaRunningHost(
             "config.env.delete",
-            { key: args.key },
+            { key: args.key, replace: args.replace },
             signIn,
           );
           return answer?.deleted ?? null;

@@ -13,6 +13,9 @@ import {
 import { Command } from "commander";
 import { buildProgram } from "../index";
 import * as cgroupRelocationModule from "../host/cgroup-relocation";
+import * as configEnvDeleteModule from "../commands/config-env-delete";
+import * as configEnvSetModule from "../commands/config-env-set";
+import * as configEnvUnsetModule from "../commands/config-env-unset";
 import * as hostEnsureModule from "../commands/host-ensure";
 import * as hostInstallModule from "../commands/host-install";
 import * as hostLifecycleModule from "../commands/host-lifecycle";
@@ -95,32 +98,32 @@ function stubCommand(): () => Promise<{
   return async () => ({ data: { ok: true }, human: "ok", exitCode: 0 });
 }
 
+let exitSpy: MockInstance;
+beforeEach(() => {
+  vi.spyOn(
+    cgroupRelocationModule,
+    "relocateOutOfHostCgroupIfNeeded",
+  ).mockResolvedValue({ kind: "not-needed" });
+  vi.spyOn(
+    cgroupRelocationModule,
+    "acknowledgeRelocationEntry",
+  ).mockImplementation(() => undefined);
+  exitSpy = vi
+    .spyOn(process, "exit")
+    .mockImplementation((code: string | number | null | undefined): never => {
+      throw new Error(`__test_exit_${code ?? 0}`);
+    });
+});
+afterEach(() => {
+  process.exitCode = undefined;
+  exitSpy.mockRestore();
+  vi.restoreAllMocks();
+});
+
 // Each start-capable verb's builder-argument contract, pinned through
 // `buildProgram()` end to end (the spy pattern `cli-lifecycle-origin-flag.
 // test.ts` / `cli-with-runner-positionals.test.ts` use).
 describe("host verb --if-idle / mode builder arguments", () => {
-  let exitSpy: MockInstance;
-  beforeEach(() => {
-    vi.spyOn(
-      cgroupRelocationModule,
-      "relocateOutOfHostCgroupIfNeeded",
-    ).mockResolvedValue({ kind: "not-needed" });
-    vi.spyOn(
-      cgroupRelocationModule,
-      "acknowledgeRelocationEntry",
-    ).mockImplementation(() => undefined);
-    exitSpy = vi
-      .spyOn(process, "exit")
-      .mockImplementation((code: string | number | null | undefined): never => {
-        throw new Error(`__test_exit_${code ?? 0}`);
-      });
-  });
-  afterEach(() => {
-    process.exitCode = undefined;
-    exitSpy.mockRestore();
-    vi.restoreAllMocks();
-  });
-
   it("`host stop --if-idle` reaches buildHostStopCommand as { ifIdle: true, force: false }", async () => {
     const spy = vi
       .spyOn(hostStopModule, "buildHostStopCommand")
@@ -188,4 +191,40 @@ describe("host verb --if-idle / mode builder arguments", () => {
       refreshServiceDefinitionUnderContender,
     );
   });
+});
+
+describe("config env --replace builder arguments", () => {
+  it.each([
+    {
+      verb: "set",
+      argv: ["--key", "HELD_KEY", "--value", "made-up"],
+      spyOnBuilder: () =>
+        vi.spyOn(configEnvSetModule, "buildConfigEnvSetCommand"),
+    },
+    {
+      verb: "unset",
+      argv: ["--key", "HELD_KEY"],
+      spyOnBuilder: () =>
+        vi.spyOn(configEnvUnsetModule, "buildConfigEnvUnsetCommand"),
+    },
+    {
+      verb: "delete",
+      argv: ["--key", "HELD_KEY"],
+      spyOnBuilder: () =>
+        vi.spyOn(configEnvDeleteModule, "buildConfigEnvDeleteCommand"),
+    },
+  ])(
+    "`config env $verb` says replace only with --replace",
+    async ({ verb, argv, spyOnBuilder }) => {
+      const spy = spyOnBuilder().mockImplementation(stubCommand);
+
+      await parseCommand(["config", "env", verb], argv);
+      await parseCommand(["config", "env", verb], [...argv, "--replace"]);
+
+      expect(spy.mock.calls).toMatchObject([
+        [{ key: "HELD_KEY", replace: false }],
+        [{ key: "HELD_KEY", replace: true }],
+      ]);
+    },
+  );
 });

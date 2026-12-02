@@ -5591,6 +5591,7 @@ describe("<ProvidersSettingsPanel />", () => {
         key: "CURSOR_API_KEY",
         value: KEY_VALUE,
         executableWriteGrant: null,
+        replace: false,
       });
       expect(screen.queryByTestId("env-key-refusal")).toBeNull();
     });
@@ -5609,6 +5610,7 @@ describe("<ProvidersSettingsPanel />", () => {
         key: "NOTES",
         value: KEY_VALUE,
         executableWriteGrant: null,
+        replace: false,
       });
       expect(screen.queryByTestId("env-key-refusal")).toBeNull();
     });
@@ -5635,6 +5637,7 @@ describe("<ProvidersSettingsPanel />", () => {
         key: "ANTHROPIC_API_KEY",
         value: KEY_VALUE,
         executableWriteGrant: null,
+        replace: false,
       });
       expect(screen.queryByTestId("env-key-refusal")).toBeNull();
     });
@@ -5712,6 +5715,7 @@ describe("<ProvidersSettingsPanel />", () => {
         key: "AMP_API_KEY",
         value: KEY_VALUE,
         executableWriteGrant: null,
+        replace: false,
       });
       expect(screen.queryByTestId("env-key-refusal")).toBeNull();
     });

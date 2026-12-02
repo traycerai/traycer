@@ -17,6 +17,8 @@ import { writeConfigViaRunningHost } from "../internal/config-host-write";
 export interface ConfigEnvSetArgs {
   readonly key: string;
   readonly value: string;
+  /** `--replace`: overwrite a value a secret holds at this name on this computer. */
+  readonly replace: boolean;
 }
 
 const VALID_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -37,7 +39,12 @@ export function buildConfigEnvSetCommand(args: ConfigEnvSetArgs): CommandFn {
       viaHost: (signIn) =>
         writeConfigViaRunningHost(
           "config.env.set",
-          { key: args.key, value: args.value, executableWriteGrant: null },
+          {
+            key: args.key,
+            value: args.value,
+            executableWriteGrant: null,
+            replace: args.replace,
+          },
           signIn,
         ),
       toFile: () => setEnvOverride(args.key, args.value),

@@ -22,6 +22,9 @@ import {
 import { BackdropDimSource } from "@/components/ui/backdrop-dim-source";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { REMOTE_HOST_UPDATE_DESCRIPTION } from "@/lib/host/version-skew-copy";
+import { PreviousAccountWindowCover } from "@/components/host/previous-account";
+import { previousAccountCardLine } from "@/lib/host/previous-account-copy";
+import { PREVIOUS_ACCOUNT_STILL_HERE } from "@traycer-clients/shared/host-client/previous-account-words";
 
 /**
  * THE window narrator (M5): one global surface for the two facts that
@@ -151,26 +154,46 @@ export function WindowHostModal(props: WindowHostModalProps): ReactNode {
           // clamp carries `--safe-area-width` for the same reason.
           className="fixed top-safe-center-y left-safe-center-x z-60 flex max-h-[85svh] w-[min(92vw,32rem,var(--safe-area-width))] -translate-x-1/2 -translate-y-1/2 flex-col gap-4 overflow-y-auto rounded-xl bg-background p-6 text-foreground ring-1 ring-foreground/10 shadow-2xl outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95"
         >
-          <DialogPrimitive.Title
-            data-slot="dialog-title"
-            data-testid="window-host-modal-title"
-            className="font-heading text-lg leading-none font-medium"
-          >
-            {copy.title}
-          </DialogPrimitive.Title>
-          <p
-            className="text-ui-sm text-muted-foreground"
-            data-testid="window-host-modal-description"
-          >
-            {copy.description}
-          </p>
-          <WindowHostModalBody
-            cause={props.cause}
-            variant={props.variant}
-            progress={props.progress}
-            bootBody={props.bootBody}
-          />
-          <NarrationActions {...props} copy={copy} align="end" />
+          {props.variant.kind === "previous-account" ? (
+            <PreviousAccountWindowCover
+              hostId={props.variant.hostId}
+              held={props.variant.held}
+              onSignOut={props.onSwitchAccount ?? null}
+              align="end"
+              renderTitle={(title) => (
+                <DialogPrimitive.Title
+                  data-slot="dialog-title"
+                  data-testid="window-host-modal-title"
+                  className="font-heading text-lg leading-none font-medium"
+                >
+                  {title}
+                </DialogPrimitive.Title>
+              )}
+            />
+          ) : (
+            <>
+              <DialogPrimitive.Title
+                data-slot="dialog-title"
+                data-testid="window-host-modal-title"
+                className="font-heading text-lg leading-none font-medium"
+              >
+                {copy.title}
+              </DialogPrimitive.Title>
+              <p
+                className="text-ui-sm text-muted-foreground"
+                data-testid="window-host-modal-description"
+              >
+                {copy.description}
+              </p>
+              <WindowHostModalBody
+                cause={props.cause}
+                variant={props.variant}
+                progress={props.progress}
+                bootBody={props.bootBody}
+              />
+              <NarrationActions {...props} copy={copy} align="end" />
+            </>
+          )}
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
@@ -251,7 +274,23 @@ export function WindowHostStartupCard(props: WindowHostModalProps): ReactNode {
         }}
         viewportCapped
       >
-        {bareColdStart ? null : (
+        {props.variant.kind === "previous-account" ? (
+          <PreviousAccountWindowCover
+            hostId={props.variant.hostId}
+            held={props.variant.held}
+            onSignOut={props.onSwitchAccount ?? null}
+            align="center"
+            renderTitle={(title) => (
+              <h2
+                data-testid="window-host-startup-card-title"
+                className="font-heading text-lg leading-none font-medium"
+              >
+                {title}
+              </h2>
+            )}
+          />
+        ) : null}
+        {props.variant.kind === "previous-account" || bareColdStart ? null : (
           <div className="flex flex-col gap-2">
             <h2
               data-testid="window-host-startup-card-title"
@@ -275,7 +314,7 @@ export function WindowHostStartupCard(props: WindowHostModalProps): ReactNode {
           progress={props.progress}
           bootBody={props.bootBody}
         />
-        {props.settingsOnly ? null : (
+        {props.settingsOnly || props.variant.kind === "previous-account" ? null : (
           <NarrationActions {...props} copy={copy} align="center" />
         )}
       </HostBootCard>
@@ -582,6 +621,13 @@ function modalCopy(
 ): WindowHostModalCopy {
   if (isDoorStateCoverVariant(variant)) {
     return { ...doorCoverCopy(variant), report: null };
+  }
+  if (variant.kind === "previous-account") {
+    return {
+      title: PREVIOUS_ACCOUNT_STILL_HERE,
+      description: previousAccountCardLine(variant.held),
+      report: null,
+    };
   }
   if (variant.kind === "update-client") {
     const { requirement } = variant;

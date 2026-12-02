@@ -452,6 +452,7 @@ function envSet(value: string | null): SettingsSave {
       executableWriteGrant: null,
       key: "DOCS_TOKEN",
       value,
+      replace: false,
     },
   };
 }
@@ -459,7 +460,7 @@ function envSet(value: string | null): SettingsSave {
 function envDelete(): SettingsSave {
   return {
     method: "config.env.delete",
-    request: { key: "DOCS_TOKEN" },
+    request: { key: "DOCS_TOKEN", replace: false },
   };
 }
 
@@ -499,6 +500,7 @@ function overrideSet(value: string | null): SettingsSave {
       providerId: "claude-code",
       key: "DOCS_TOKEN",
       value,
+      replace: false,
     },
   };
 }
@@ -506,7 +508,7 @@ function overrideSet(value: string | null): SettingsSave {
 function overrideDeleteSave(): SettingsSave {
   return {
     method: "providers.deleteEnvOverride",
-    request: { providerId: "claude-code", key: "DOCS_TOKEN" },
+    request: { providerId: "claude-code", key: "DOCS_TOKEN", replace: false },
   };
 }
 

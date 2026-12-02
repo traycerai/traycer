@@ -289,6 +289,10 @@ export const DOCTOR_ISSUE_CODES = {
   // (`E_SERVICE_TASK_NOT_OWNED`). No fix: nothing this account runs can
   // change it, so the card offers none.
   HOST_SERVICE_TASK_NOT_OWNED: "HOST_SERVICE_TASK_NOT_OWNED",
+  // The running host still holds the previous account's settings and serves
+  // nobody until they are removed (`host.previousAccount.read`). No automatic
+  // fix: removing them is the person's choice, asked by its own command.
+  PREVIOUS_ACCOUNT_SETTINGS: "PREVIOUS_ACCOUNT_SETTINGS",
 } as const;
 
 export type DoctorIssueCode =

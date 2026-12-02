@@ -24,6 +24,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { classifyCredential } from "@traycer/protocol/environment/credential-rule";
+import { readEnvironmentSlotHeld } from "@traycer/protocol/host/previous-account";
+import { SlotHeldRowLine } from "@/components/settings/panels/slot-held-row-line";
 import { cn } from "@/lib/utils";
 
 /**
@@ -62,6 +64,13 @@ interface PendingEnvWrite {
   readonly key: string;
   readonly action: "put" | "remove";
   readonly original: EnvOverrideValue | null;
+}
+
+/** A write refused by `ENVIRONMENT_SLOT_HELD`, and how to send it again. */
+interface SlotHeldWrite {
+  readonly write: PendingEnvWrite;
+  readonly secret: string | null;
+  readonly run: (replace: boolean) => void | Promise<void>;
 }
 
 interface SavedEnvRow {
@@ -219,14 +228,19 @@ export function EnvOverrideEditor(props: {
   readonly rowNotes: ReadonlyMap<string, ReactNode>;
   /** The latest stale refusal of a row's save, or `null` for none. */
   readonly staleRefusal: EnvStaleRefusal | null;
-  /** Resolves after the write and its post-write overrides read complete. */
+  /**
+   * Resolves after the write and its post-write overrides read complete.
+   * `replace`: the person chose to overwrite the value a secret holds at
+   * this name on this computer (`ENVIRONMENT_SLOT_HELD`).
+   */
   readonly onCommit: (
     oldKey: string,
     newKey: string,
     value: string | null,
+    replace: boolean,
   ) => void | Promise<void>;
   /** Resolves after the removal and its post-write overrides read complete. */
-  readonly onDelete: (key: string) => void | Promise<void>;
+  readonly onDelete: (key: string, replace: boolean) => void | Promise<void>;
   readonly renderDetails?: (key: string) => ReactNode;
 }) {
   const { namePlaceholder, emptyLabel } = props;
@@ -236,20 +250,24 @@ export function EnvOverrideEditor(props: {
   const [savedRow, setSavedRow] = useState<SavedEnvRow | null>(null);
   const submittingRef = useRef(false);
   const [writeError, setWriteError] = useState<string | null>(null);
+  // The last write a secret's value refused, kept so Replace… can resend it.
+  const [slotHeld, setSlotHeld] = useState<SlotHeldWrite | null>(null);
   const disabled = props.disabled || pending !== null;
   // Retain the submitted row until the caller finishes its post-write read.
   const overrides = envRowsWithPending(props.overrides, pending);
   const keys = overrides.map((entry) => entry.key);
   async function submit(
     write: PendingEnvWrite,
-    run: () => void | Promise<void>,
+    run: (replace: boolean) => void | Promise<void>,
+    replace: boolean,
   ): Promise<void> {
     if (pending !== null || submittingRef.current) return;
     submittingRef.current = true;
     setPending(write);
     setWriteError(null);
+    setSlotHeld(null);
     try {
-      await run();
+      await run(replace);
       submittingRef.current = false;
       if (write.oldKey === "" && write.action === "put") setAdding(false);
       setSavedRow({ key: write.oldKey });
@@ -257,6 +275,11 @@ export function EnvOverrideEditor(props: {
     } catch (error) {
       submittingRef.current = false;
       setPending(null);
+      const held = readEnvironmentSlotHeld(error);
+      if (held !== null) {
+        setSlotHeld({ write, secret: held.secret, run });
+        return;
+      }
       const failure = reportedSaveFailure(error);
       if (failure === null) return;
       setWriteError(
@@ -278,7 +301,8 @@ export function EnvOverrideEditor(props: {
         action: "put",
         original: props.overrides.find((entry) => entry.key === oldKey) ?? null,
       },
-      () => props.onCommit(oldKey, key, value),
+      (replace) => props.onCommit(oldKey, key, value, replace),
+      false,
     );
   };
   const onDelete = (key: string): void => {
@@ -289,10 +313,38 @@ export function EnvOverrideEditor(props: {
         action: "remove",
         original: props.overrides.find((entry) => entry.key === key) ?? null,
       },
-      () => props.onDelete(key),
+      (replace) => props.onDelete(key, replace),
+      false,
     );
   };
-  const feedback = <EnvWriteFeedback writeError={writeError} />;
+  const slotHeldLine =
+    slotHeld === null ? null : (
+      <SlotHeldRowLine
+        name={slotHeld.write.key}
+        secret={slotHeld.secret}
+        disabled={disabled}
+        onCancel={() => {
+          setSlotHeld(null);
+        }}
+        onReplace={() => {
+          void submit(slotHeld.write, slotHeld.run, true);
+        }}
+      />
+    );
+  // The row the refused write was for; a new name has no row, so its line
+  // sits where the editor's write error does.
+  const slotHeldRowKey =
+    slotHeld === null || slotHeld.write.oldKey === ""
+      ? null
+      : slotHeld.write.oldKey;
+  const noteFor = (key: string): ReactNode =>
+    slotHeldRowKey === key ? slotHeldLine : (props.rowNotes.get(key) ?? null);
+  const feedback = (
+    <>
+      <EnvWriteFeedback writeError={writeError} />
+      {slotHeld !== null && slotHeldRowKey === null ? slotHeldLine : null}
+    </>
+  );
   // Every phone sheet shows the editor's one write error, so opening or
   // closing a sheet clears it: an error never shows in a sheet it is not from.
   const clearSheetError = (): void => setWriteError(null);
@@ -333,7 +385,7 @@ export function EnvOverrideEditor(props: {
                   key={entry.key}
                   entry={entry}
                   disabled={disabled}
-                  note={props.rowNotes.get(entry.key) ?? null}
+                  note={noteFor(entry.key)}
                   details={props.renderDetails?.(entry.key) ?? null}
                   onDelete={onDelete}
                 />
@@ -348,7 +400,7 @@ export function EnvOverrideEditor(props: {
                 entry={entry}
                 otherKeys={keys.filter((k) => k !== entry.key)}
                 disabled={disabled}
-                note={props.rowNotes.get(entry.key) ?? null}
+                note={noteFor(entry.key)}
                 details={props.renderDetails?.(entry.key) ?? null}
                 staleRefusal={props.staleRefusal}
                 savedRow={savedRow}

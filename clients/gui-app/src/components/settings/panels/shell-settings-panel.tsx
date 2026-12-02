@@ -487,6 +487,7 @@ function ShellSettingsPanelBody(props: {
     oldKey: string,
     newKey: string,
     value: string | null,
+    replace: boolean,
   ): Promise<void> => {
     if (envPending)
       return Promise.reject(new Error("A variable is already being saved."));
@@ -508,20 +509,20 @@ function ShellSettingsPanelBody(props: {
         },
       };
       if (oldKey === newKey) {
-        controller.setEnv({ key: newKey, value }, callbacks);
+        controller.setEnv({ key: newKey, value, replace }, callbacks);
       } else {
         // The controller owns set-new then delete-old across panel unmount.
-        controller.renameEnv({ oldKey, newKey, value }, callbacks);
+        controller.renameEnv({ oldKey, newKey, value, replace }, callbacks);
       }
     });
   };
-  const onEnvDelete = (key: string): Promise<void> => {
+  const onEnvDelete = (key: string, replace: boolean): Promise<void> => {
     if (envPending)
       return Promise.reject(new Error("A variable is already being saved."));
     beginEnvSave();
     return new Promise((resolve, reject) => {
       const feedback = envSaveCallbacks(key);
-      controller.deleteEnv(key, {
+      controller.deleteEnv({ key, replace }, {
         onSuccess: () => {
           feedback.onSuccess();
           resolve();
@@ -553,7 +554,7 @@ function ShellSettingsPanelBody(props: {
       readonly key: string;
       readonly value: string;
     }) => {
-      await controller.setEnvAsync(entry);
+      await controller.setEnvAsync({ ...entry, replace: false });
       await clearOwnValue.mutateAsync({
         target: { kind: "variable", key: entry.key },
       });
@@ -997,8 +998,9 @@ function HostEnvironmentGroup(props: {
     oldKey: string,
     newKey: string,
     value: string | null,
+    replace: boolean,
   ) => Promise<void>;
-  readonly onDelete: (key: string) => Promise<void>;
+  readonly onDelete: (key: string, replace: boolean) => Promise<void>;
   readonly onUseEverywhere: (key: string, value: string) => void;
   readonly useEverywherePending: boolean;
 }) {

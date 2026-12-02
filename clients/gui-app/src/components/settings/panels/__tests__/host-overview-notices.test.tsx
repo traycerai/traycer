@@ -79,6 +79,8 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { ManifestMethodEntry } from "@traycer/protocol/framework/index";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { HELD_PREVIOUS_ACCOUNT } from "@traycer-clients/shared/test-fixtures/previous-account";
+import { previousAccountOverviewLine } from "@/lib/host/previous-account-copy";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type { HostRpcRegistry } from "@/lib/host";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -2001,5 +2003,75 @@ describe("at rest, the notices strip renders nothing at all", () => {
 
     await screen.findByTestId("host-overview-tab-panel-installation");
     expect(screen.queryByTestId("host-overview-notices")).toBeNull();
+  });
+});
+
+describe("a second computer that still holds the previous account's settings", () => {
+  it("shows Not started, its line and Remove…, which asks and sends one remove", async () => {
+    let removes = 0;
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-b",
+      isLocalMachine: false,
+      effectiveName: "Studio computer",
+      overrideHandlers: {
+        "host.previousAccount.read": () => HELD_PREVIOUS_ACCOUNT,
+        "host.previousAccount.remove": () => {
+          removes += 1;
+          return { outcome: "removed" };
+        },
+      },
+    });
+    record("host-b", [
+      ...ALL_OVERVIEW_METHODS,
+      "host.previousAccount.read",
+      "host.previousAccount.remove",
+    ]);
+    hostBindingMock.current = bindingWith(fixture.client);
+    scopeOverrides.current = scopeFrom("host-b", fixture, {
+      name: "Studio computer",
+      isLocalMachine: false,
+      isActive: false,
+    });
+    renderPanel();
+
+    const notice = await screen.findByTestId(
+      "host-overview-previous-account-notice",
+    );
+    expect(notice.textContent).toBe(
+      `${previousAccountOverviewLine("Studio computer", HELD_PREVIOUS_ACCOUNT)}Remove…`,
+    );
+    expect(notice.textContent).toContain(
+      "Previous account's settings are still on Studio computer: 4 settings and 1 sign-in.",
+    );
+    expect(screen.getByTestId("host-identity-health").textContent).toBe(
+      "Not started",
+    );
+
+    fireEvent.click(within(notice).getByRole("button", { name: "Remove…" }));
+
+    const dialog = screen.getByRole("dialog", {
+      name: "Remove the previous account's settings?",
+    });
+    expect(
+      within(dialog)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual([
+      "4 settings in Claude Code",
+      "1 sign-in",
+      "Changes made only on this computer by the previous account",
+      "Your projects and their files",
+      "Settings Traycer didn't add",
+    ]);
+    expect(removes).toBe(0);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("host-overview-previous-account-notice"),
+      ).toBeNull();
+    });
+    expect(removes).toBe(1);
   });
 });

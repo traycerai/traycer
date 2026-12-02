@@ -29,6 +29,8 @@ import {
   type DoorAdmissionRelease,
 } from "@traycer-clients/shared/host-transport/host-door-state";
 import { TEAM_TRANSFER_REFUSALS } from "@traycer-clients/shared/host-client/team-computer-refusals";
+import { slotHeldLine } from "@traycer-clients/shared/host-client/previous-account-words";
+import { readEnvironmentSlotHeld } from "@traycer/protocol/host/previous-account";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import { randomUUID } from "node:crypto";
 import type { ZodType } from "zod";
@@ -1329,6 +1331,15 @@ function mapHostRpcError(err: HostRpcError): CliError {
     return cliError({
       code: err.code,
       message: err.message,
+      details: null,
+      exitCode: 1,
+    });
+  }
+  const slotHeld = readEnvironmentSlotHeld(err);
+  if (slotHeld !== null) {
+    return cliError({
+      code: CLI_ERROR_CODES.ENVIRONMENT_SLOT_HELD,
+      message: slotHeldLine(slotHeld.secret),
       details: null,
       exitCode: 1,
     });

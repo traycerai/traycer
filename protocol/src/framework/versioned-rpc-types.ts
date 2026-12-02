@@ -319,6 +319,11 @@ export const RPC_ERROR_CODES = [
   // `staleWrite` says who and the current revision; the page re-reads and
   // says "changed on <host> just now". Additive, as above.
   "ENVIRONMENT_WRITE_STALE",
+  // A variable write named a slot a secret's value holds on this computer.
+  // Nothing was written; the envelope's `secret` names the secret (null when
+  // the host has no name to give) and a resend with `replace: true`
+  // overwrites that one value. Additive, as above.
+  "ENVIRONMENT_SLOT_HELD",
   // ─── Same principal ─────────────────────────────────────────────────────
   //
   // The two hosts belong to different owners (a person and a team, or two
@@ -394,6 +399,12 @@ export type RpcErrorDetails = {
    * `ENVIRONMENT_WRITE_STALE` only. See `environment-stale-write.ts`.
    */
   staleWrite?: EnvironmentStaleWrite;
+  /**
+   * The name of the secret holding the slot, on `ENVIRONMENT_SLOT_HELD`
+   * only; `null` when the host has no name to give. See
+   * `environment-slot-held.ts`.
+   */
+  secret?: string | null;
 };
 
 export type RpcContract<

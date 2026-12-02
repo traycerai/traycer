@@ -17,6 +17,10 @@ import type { Environment } from "../runner/environment";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import { formatServiceLifecycleWarning } from "../service";
 import {
+  previousAccountEnsureLines,
+  readPreviousAccountHold,
+} from "../host/previous-account";
+import {
   formatCredentialProvisionNote,
   maybeProvisionCredential,
   runSignInPreflight,
@@ -209,6 +213,13 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
               args.team,
             )
           : null;
+        // The desktop's converge shows the hold in its own window; a person at
+        // a terminal is told here, as a failure: the host serves nobody yet.
+        const previousAccountHeld =
+          args.lifecycleOrigin === "terminal" &&
+          result.running &&
+          result.postSwapError === null &&
+          (await readPreviousAccountHold()) !== null;
         const human = buildHuman(
           result,
           responsiveness,
@@ -234,8 +245,9 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
             authPreflight,
             credentialProvision,
           },
-          human:
-            teamBinding !== null
+          human: previousAccountHeld
+            ? previousAccountEnsureLines()
+            : teamBinding !== null
               ? `${human}; belongs to ${teamBinding.environment.label}`
               : teamInstallReceipt !== null && attended?.kind === "enrol"
                 ? `${human}\n${teamEnrolmentConfirmation(attended.slug)}`
@@ -249,6 +261,7 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
           // payload is unchanged: Desktop trusts a terminal `ok` line over a
           // non-zero exit and already maps `postSwapError` to a failed converge.
           exitCode:
+            previousAccountHeld ||
             result.postSwapError !== null ||
             (args.team !== null &&
               teamBinding === null &&

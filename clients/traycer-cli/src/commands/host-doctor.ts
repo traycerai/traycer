@@ -11,7 +11,13 @@ import {
 } from "../doctor";
 import { retryWhileHostNotYet } from "../doctor/host-not-yet";
 import { lifecycleSnapshotRows } from "../host/lifecycle-snapshot";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { readHostPidMetadata } from "../host/pid-metadata";
+import {
+  previousAccountDoctorIssue,
+  previousAccountDoctorLines,
+  readPreviousAccountHold,
+} from "../host/previous-account";
 import {
   callHostRpcWithDispatch,
   parseCanonicalHostResponse,
@@ -65,18 +71,25 @@ const LOCAL_ONLY_NOTICE =
 export const hostDoctorCommand: CommandFn = async (
   ctx,
 ): Promise<CommandResult> => {
-  const [local, hostIssues] = await Promise.all([
+  const [local, running] = await Promise.all([
     runDoctor({
       environment: ctx.runtime.environment,
       portConflictDeps: null,
     }),
     readRunningHostIssues(),
   ]);
+  const hostIssues = running.issues;
+  // A held host refuses `host.doctor` with every other verb but answers what
+  // it still holds for the previous account.
+  const previousAccount = running.verbRefused
+    ? await readPreviousAccountIssue()
+    : null;
+  const issues =
+    hostIssues === null
+      ? local.issues
+      : withThisProcessPathIssue(hostIssues, local.issues);
   const report: HostDoctorReport = {
-    issues:
-      hostIssues === null
-        ? local.issues
-        : withThisProcessPathIssue(hostIssues, local.issues),
+    issues: previousAccount === null ? issues : [...issues, previousAccount],
     lifecycle: local.lifecycle,
   };
   const exitCode = report.issues.some(
@@ -109,6 +122,18 @@ function withThisProcessPathIssue(
 }
 
 /**
+ * `issues`: the host's list, or null when there is none to have.
+ * `verbRefused`: the host refused `host.doctor` as a verb it does not take
+ * from this sign-in now.
+ */
+interface RunningHostIssues {
+  readonly issues: readonly HostDoctorIssue[] | null;
+  readonly verbRefused: boolean;
+}
+
+const NO_HOST_ISSUES: RunningHostIssues = { issues: null, verbRefused: false };
+
+/**
  * The running host's issue list, or null when there is none to have.
  *
  * The host implements `host.doctor` by spawning `traycer host doctor --json`
@@ -131,11 +156,9 @@ function withThisProcessPathIssue(
  * cost is that of two runs whose calls overlap - each call can hold the lease
  * for the whole response budget - the second reports locally.
  */
-async function readRunningHostIssues(): Promise<
-  readonly HostDoctorIssue[] | null
-> {
+async function readRunningHostIssues(): Promise<RunningHostIssues> {
   const metadata = await readHostPidMetadata(config.environment);
-  if (metadata !== null && metadata.pid === process.ppid) return null;
+  if (metadata !== null && metadata.pid === process.ppid) return NO_HOST_ISSUES;
   try {
     const leased = await withCliScopedFileLock(
       {
@@ -157,7 +180,7 @@ async function readRunningHostIssues(): Promise<
           ),
         ),
     );
-    if (leased.kind === "busy") return null;
+    if (leased.kind === "busy") return NO_HOST_ISSUES;
     const response = parseCanonicalHostResponse(
       "host.doctor",
       hostDoctorResponseSchema,
@@ -165,7 +188,10 @@ async function readRunningHostIssues(): Promise<
     );
     // `triviallyGreenIssueCodes` is a vantage hint for a remote viewer; this
     // command reads the host it shares a machine with and prints every issue.
-    return response.status === "ok" ? response.issues : null;
+    return {
+      issues: response.status === "ok" ? response.issues : null,
+      verbRefused: false,
+    };
   } catch (err) {
     createCliLogger(config.environment).info(
       "Host doctor fell back to the local verdict",
@@ -174,8 +200,24 @@ async function readRunningHostIssues(): Promise<
         errorName: errorFromUnknown(err).name,
       },
     );
-    return null;
+    return {
+      issues: null,
+      verbRefused: err instanceof HostRpcError && err.code === "VERB_NOT_ALLOWED",
+    };
   }
+}
+
+/** The held computer's issue, or null when the host holds nothing or cannot say. */
+async function readPreviousAccountIssue(): Promise<HostDoctorIssue | null> {
+  const counts = await readPreviousAccountHold();
+  if (counts === null) return null;
+  return {
+    code: DOCTOR_ISSUE_CODES.PREVIOUS_ACCOUNT_SETTINGS,
+    severity: "error",
+    ...previousAccountDoctorIssue(counts),
+    fixAction: null,
+    details: null,
+  };
 }
 
 function renderHumanReport(
@@ -193,6 +235,10 @@ function renderHumanReport(
     );
   }
   for (const issue of issues) {
+    if (issue.code === DOCTOR_ISSUE_CODES.PREVIOUS_ACCOUNT_SETTINGS) {
+      lines.push(...previousAccountDoctorLines(issue), "");
+      continue;
+    }
     lines.push(`[${issue.severity.toUpperCase()}] ${issue.title}`);
     lines.push(`  code: ${issue.code}`);
     lines.push(`  ${issue.message}`);
