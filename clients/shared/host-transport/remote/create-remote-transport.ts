@@ -36,6 +36,10 @@ import {
   hostTokenSessionAuth,
   type HostTokenStateSink,
 } from "@traycer-clients/shared/auth/host-token-lease";
+import {
+  isUsableHostToken,
+  type HostToken,
+} from "@traycer-clients/shared/auth/host-token-store";
 import { decodeHostPublicKey } from "./noise-channel";
 import { processReleasedHosts } from "../released-sign-on";
 import {
@@ -306,6 +310,20 @@ export function createRemoteHostTransport<
       // A closed session's mints report nothing: its grant mint and its
       // fresh-mint recovery can answer after the last consumer has left.
       let sessionClosed = false;
+      // The host-only token authn issued with the pass, when it could not be
+      // saved (a busy credentials lock, an unreadable sign-in file). Held by
+      // this session only, so the attach the pass was bought for opens with
+      // it: a failed save costs the next process a mint, never this
+      // connection. Never presented once the person's era moved or it ended,
+      // and a saved token for this host replaces it.
+      let unsaved: { readonly token: HostToken; readonly era: number } | null =
+        null;
+      const unsavedToken = (): string | null =>
+        unsaved !== null &&
+        options.hostTokens.era(options.userId) === unsaved.era &&
+        isUsableHostToken(unsaved.token, Date.now())
+          ? unsaved.token.token
+          : null;
       const onState: HostTokenStateSink = (stateHostId, kind) => {
         if (!sessionClosed) options.onState(stateHostId, kind);
       };
@@ -390,10 +408,9 @@ export function createRemoteHostTransport<
             ? { kind: "ok", grant: minted.grant }
             : minted.provision;
         if (minted.kind === "ok") {
-          // A token that could not be saved (a busy lock, an unreadable
-          // sign-in file) is not kept, as one the era no longer wants: the
-          // pass authn issued still opens this attach.
-          await options.hostTokens
+          // A token that could not be saved still opens this attach, with the
+          // pass authn issued beside it; one the era no longer wants does not.
+          unsaved = await options.hostTokens
             .adopt(
               options.userId,
               options.hostId,
@@ -401,7 +418,10 @@ export function createRemoteHostTransport<
               era,
               stillAsked,
             )
-            .catch(() => false);
+            .then(
+              () => null,
+              () => ({ token: minted.hostToken, era }),
+            );
           return { kind: "ok", grant: minted.grant };
         }
         if (minted.kind === "not-admitted" || minted.kind === "not-a-member")
@@ -416,6 +436,7 @@ export function createRemoteHostTransport<
         hostStaticPublicKey,
         grantProvider,
         hostToken: () =>
+          unsavedToken() ??
           options.hostTokens.current(options.userId, options.hostId)?.token ??
           null,
         releasedSignOn: {
@@ -465,8 +486,10 @@ export function createRemoteHostTransport<
         if (
           change.userId === options.userId &&
           change.hostId === options.hostId
-        )
+        ) {
+          unsaved = null;
           created.notifyBearerRotated();
+        }
       });
       // A team host ends a removed member's session with this fatal; the app
       // turns the first report for a team into its one toast and one close of
