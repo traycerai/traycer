@@ -13,8 +13,7 @@
  * Handing it a terminal agent's id finds no row, which the predicate correctly
  * reads as unaddressable, so an ungated call would disable every terminal-agent
  * and artifact affordance on any host that serves a chat record plane. The kind
- * check is therefore part of the contract, not a caller's optimisation: the dnd
- * commit's `agentReparentRoute` guards the same way for the same reason.
+ * check is therefore part of the contract, not a caller's optimisation.
  *
  * ## Reactivity
  *
@@ -25,8 +24,7 @@
  * The HOST fact is not reactive: `readEpicDocRecordArms` reads the ambient
  * negotiated-manifest registry, which is module state rather than a store. A
  * host that upgrades in place therefore takes effect on the next store
- * publication rather than instantly. That is the same freshness the dnd commit
- * has (it reads the registry at commit time) and it is acceptable here because
+ * publication rather than instantly. That is acceptable here because
  * the transition it matters for - a host GAINING a record plane - moves rows
  * from enabled to disabled, and the epic re-projects when it happens.
  */
@@ -51,7 +49,7 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
  * union it already holds.
  *
  * A non-chat row is `"registry-rpc"`: it is not what this gate is about, and
- * its own routing (`isDocOnlyTerminalAgent` for terminal agents, the artifact
+ * its own routing (the union's `docResident` for terminal agents, the artifact
  * RPCs for artifacts) is unchanged.
  */
 export function resolveChatWriteRoute(args: {

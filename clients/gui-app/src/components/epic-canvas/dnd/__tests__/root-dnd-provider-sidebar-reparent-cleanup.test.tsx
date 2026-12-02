@@ -1,20 +1,10 @@
 /**
- * Task 4.3a - the structural half of the fix, in `handleDragEnd`
- * (`root-dnd-provider.tsx`). Before the fix, the four end-of-drag cleanup
- * lines - `dragEnded()` included - sat AFTER the `commitSidebarReparentDrop`
- * call with no try/catch: a throw out of the commit (the doc-only
- * terminal-agent -> record-backed-chat pairing this change fixes, or any
- * future one) skipped every one of them and wedged the store mid-drag with
- * stale refs until the tree remounted.
- *
- * `commitSidebarReparentDrop` itself no longer throws for that specific
- * pairing (see `sidebar-reparent-commit-doc-projected-agreement.test.ts` -
- * it is caught one layer down now). So the only way to exercise THIS file's
- * belt-and-suspenders - the provider's own try/catch/finally around the
- * commit call - is to force the commit to throw for some OTHER reason and
- * prove the drag still ends. That is deliberately a stub, not the real
- * throw: this test's subject is the provider's cleanup structure, not the
- * doc/projected divergence (which the sibling test above drives for real).
+ * The provider's cleanup structure in `handleDragEnd`
+ * (`root-dnd-provider.tsx`): the end-of-drag cleanup - `dragEnded()` included
+ * - runs in a `finally` around the `commitSidebarReparentDrop` call, so a
+ * throw out of the commit cannot wedge the store mid-drag with stale refs
+ * until the tree remounts. The commit is a stub that throws: this test's
+ * subject is the provider's cleanup, not any reason a commit might fail.
  *
  * Drives the REAL `RootDndProvider` with a real dnd-kit pointer gesture
  * (mirrors `root-dnd-provider-t9-round4.test.tsx`) - a `sidebar-node` drag

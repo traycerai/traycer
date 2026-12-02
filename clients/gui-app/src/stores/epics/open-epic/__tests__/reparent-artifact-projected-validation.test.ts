@@ -2,12 +2,7 @@
  * Task 4.3: `reparentArtifactAction` now VALIDATES against the projected
  * tree (`evaluateProjectedReparent`) and WRITES to the doc entry resolved
  * separately (`resolveReparentNode`). These are store-level tests of that
- * new validation surface - the doc-only-terminal-agent-onto-record-chat
- * pairing (the acceptance criterion this task exists for) is pinned as an
- * inversion of the old divergence fixture in
- * `components/epic-canvas/dnd/__tests__/sidebar-reparent-commit-doc-projected-agreement.test.ts`;
- * this file covers the rest of the matrix directly against
- * `reparentArtifact`, one level below the DnD commit helper.
+ * validation surface, directly against `reparentArtifact`.
  */
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";

@@ -216,10 +216,9 @@ export type TuiAgentProjectionOrigin = "registry" | "doc" | "cloud";
 export interface TuiAgentProjection {
   readonly id: string;
   /**
-   * Whether this agent's parent pointer still lives in the epic Y.Doc rather
-   * than on the host's record plane - the routing fact `isDocOnlyTerminalAgent`
-   * needs, carried on the agent instead of inferred from which slice produced
-   * it.
+   * Whether this agent's record still lives in the epic Y.Doc rather than on
+   * the host's record plane - the routing fact a write to the agent needs,
+   * carried on the agent instead of inferred from which slice produced it.
    *
    * Inference used to be sound: the doc arm meant doc, the record arm meant
    * registry. `epic.listTuiAgents@1.1` broke that by serving the doc-resident

@@ -117,9 +117,8 @@ export function useRenameCanvasTabCommit(
       // whose title still lives in the epic Y.Doc (bound to an un-upgraded
       // peer host) has no registry row on the serving host, so
       // `epic.renameTuiAgent` refuses it (`E_AGENT_NOT_LOCAL`) and the
-      // overlay would only ever roll back. Same union-carried `docResident`
-      // routing fact the reparent commit reads (`isDocOnlyTerminalAgent`),
-      // absent-from-union included. The doc write is synchronous authority -
+      // overlay would only ever roll back. The union carries the routing fact
+      // (`docResident`), absent-from-union included. The doc write is synchronous authority -
       // no stamp to retire - and the snapshot follows the write's own
       // success.
       if (tab.type === "terminal-agent" && matchesProjection) {
