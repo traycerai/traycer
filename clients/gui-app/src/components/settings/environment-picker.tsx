@@ -1,5 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { HostRpcRegistry } from "@/lib/host";
 import type { EnvironmentInvitation } from "@traycer/protocol/host/environment/contracts";
 import { ChevronDown } from "lucide-react";
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
@@ -223,19 +225,24 @@ export function EnvironmentPickUpkeep(): ReactNode {
   ) : null;
 }
 
+type EnvironmentHostList = ResponseOfMethod<
+  HostRpcRegistry,
+  "environment.host.list"
+>;
+
 /**
  * Drops the computer chosen inside `configuration` (`hostId`, kept under
- * `environment`) once the configuration's own list, asked again here, has
- * answered without it. Mounted only while such a computer is chosen, so
- * nothing is read otherwise.
+ * `environment`) on one input only: the content of a successful answer of the
+ * configuration's own list, given after this asked, that does not list it.
+ * Mounted only while such a computer is chosen, so nothing is read otherwise.
  *
- * Only an answer to that question counts, recognised as
- * `useGoneConfiguration` recognises one: not a timestamp, which an ask and
- * a cached answer can share within a millisecond, but a success of the one
- * query entry the page reads, after a sample taken with nothing in flight.
- * The read under way is cancelled first, so a reply carrying a list from
- * before the computer rejoined cannot count. A failed read is no answer:
- * the choice stays, and the page says the list could not be read.
+ * The answer is recognised as `useGoneConfiguration` recognises one: a
+ * success of the one query entry the page reads, after a sample taken with
+ * the read under way cancelled, so a reply carrying a list from before the
+ * computer rejoined cannot count, and no timestamp, which an ask and a cached
+ * answer can share within a millisecond. It is judged from that success's own
+ * list, never from what the page derives: a failure, a refusal that withholds
+ * the list, or a cached answer leaves the choice as it is.
  */
 function LeftConfigurationUpkeep(props: {
   readonly configuration: ConfigurationPick;
@@ -246,10 +253,8 @@ function LeftConfigurationUpkeep(props: {
   const read = useHostsRunningConfigurationRead(props.configuration, true);
   const { retry } = read.membership;
   const entryHash = read.listEntryHash;
-  const member = read.membership.hosts.some((host) => host.hostId === hostId);
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const queryClient = useQueryClient();
-  const [answeredEntry, setAnsweredEntry] = useState<string | null>(null);
   useEffect(() => {
     if (entryHash === null) return;
     const cache = queryClient.getQueryCache();
@@ -258,27 +263,33 @@ function LeftConfigurationUpkeep(props: {
     void cache.get(entryHash)?.cancel({ revert: true });
     const asked = cache.get(entryHash)?.state.dataUpdateCount ?? 0;
     const watching = cache.subscribe((event) => {
-      if (event.query.queryHash !== entryHash) return;
-      if (event.query.state.dataUpdateCount > asked)
-        setAnsweredEntry(entryHash);
+      if (
+        event.query.queryHash !== entryHash ||
+        event.type !== "updated" ||
+        event.action.type !== "success" ||
+        event.query.state.dataUpdateCount <= asked
+      )
+        return;
+      const answer = cache.get<EnvironmentHostList>(entryHash)?.state.data;
+      if (
+        answer === undefined ||
+        answer.hosts.some((row) => row.hostId === hostId)
+      )
+        return;
+      // This answer judges this account's choice as it stands now.
+      if ((useAuthStore.getState().contextMetadata?.userId ?? null) !== userId)
+        return;
+      useSettingsHostScopeStore.setState((state) => {
+        if (state.hostByEnvironment[environment]?.hostId !== hostId)
+          return state;
+        const hostByEnvironment = { ...state.hostByEnvironment };
+        delete hostByEnvironment[environment];
+        return { hostByEnvironment };
+      });
     });
     retry();
     return watching;
-  }, [entryHash, queryClient, retry]);
-  const answered = entryHash !== null && answeredEntry === entryHash;
-  useEffect(() => {
-    if (!answered || member) return;
-    // This answer judges this account's choice as it stands now.
-    if ((useAuthStore.getState().contextMetadata?.userId ?? null) !== userId) {
-      return;
-    }
-    useSettingsHostScopeStore.setState((state) => {
-      if (state.hostByEnvironment[environment]?.hostId !== hostId) return state;
-      const hostByEnvironment = { ...state.hostByEnvironment };
-      delete hostByEnvironment[environment];
-      return { hostByEnvironment };
-    });
-  }, [answered, member, userId, environment, hostId]);
+  }, [entryHash, queryClient, retry, userId, environment, hostId]);
   return null;
 }
 

@@ -1485,9 +1485,12 @@ name and a Forget control; loading or failed membership selects nothing. On a
 team it is never vanished and never replaced by another member while
 unconfirmed: the page holds ("connecting", or the lists-failed notice with
 Retry when the team's list cannot be read) until the team's list, asked again,
-answers. An answer without it drops the selection, live or restored after a
-reload, and the page shows the team's first member, or none; an answer with it
-shows it again (`EnvironmentPickUpkeep`, `leavesWithConfiguration`). A
+answers. Only the content of a successful answer given after the page asked
+decides: one without it drops the selection, live or restored after a reload,
+and the page shows the team's first member, or none; one with it shows it
+again. A cached answer, a read in flight from before, a failure and a refusal
+of the person's access leave the selection as it is (`EnvironmentPickUpkeep`,
+`leavesWithConfiguration`). A
 selection the account's host lists no longer name is dropped on every
 configuration.
 Named entry points share `carryViewedHostIntoSettingsScope`: hold the target

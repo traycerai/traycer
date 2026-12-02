@@ -4,165 +4,64 @@
 // host-list projection (`hostListItemToDirectoryEntry` ->
 // `buildHostScopeOptions` -> `deriveHostHealth`) and panels. Only the host
 // lists' inputs and the host clients are stood in.
-vi.mock("@/lib/analytics", () => ({
-  Analytics: { getInstance: () => ({ track: () => undefined }) },
-  AnalyticsEvent: { HostSelected: "HostSelected" },
-  trackSettingChanged: () => undefined,
-}));
+
+vi.mock("@/lib/analytics", async () =>
+  (await import("./local-pick-computer-away-mocks")).analyticsModule(),
+);
 vi.mock(
   "@/components/settings/environment/use-hosts-running-configuration",
-  async (importOriginal) => ({
-    // A team pick reads its members through the real hook and the cloud
-    // `environment.host.list`; Personal's own list stays stood in.
-    ...(await importOriginal<
-      typeof import("@/components/settings/environment/use-hosts-running-configuration")
-    >()),
-    useHostsRunningPersonal: () => ({
-      hosts: [],
-      state: "ready",
-      collisions: [],
-      retry: () => undefined,
-    }),
-  }),
+  async (importOriginal) =>
+    (
+      await import("./local-pick-computer-away-mocks")
+    ).hostsRunningConfigurationModule(
+      await importOriginal<
+        typeof import("@/components/settings/environment/use-hosts-running-configuration")
+      >(),
+    ),
 );
-vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/hooks/chats/use-cloud-chat-queries")
-  >()),
-  useCloudChatViewerId: () => "user-me",
-}));
-
-// The Environment dropdown reads every computer's status itself, one read per
-// computer, through the same named client and under the same query key as the
-// Move pages' own read, so a G-addressed request could not be told from the
-// page's. It is stood in as "no answers yet", leaving the page's read alone.
+vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) =>
+  (await import("./local-pick-computer-away-mocks")).cloudChatQueriesModule(
+    await importOriginal<
+      typeof import("@/hooks/chats/use-cloud-chat-queries")
+    >(),
+  ),
+);
 vi.mock(
   "@/hooks/environment/use-registered-host-environment-statuses",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/hooks/environment/use-registered-host-environment-statuses")
-    >()),
-    useRegisteredHostEnvironmentStatuses: () => new Map(),
-  }),
+  async (importOriginal) =>
+    (await import("./local-pick-computer-away-mocks")).registeredStatusesModule(
+      await importOriginal<
+        typeof import("@/hooks/environment/use-registered-host-environment-statuses")
+      >(),
+    ),
 );
-
-import type { HostOptions } from "@/components/settings/host-scope/use-host-options";
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
-import type { HostListItem } from "@traycer/protocol/host/host-status";
-import type { HostRpcRegistry } from "@/lib/host";
-import type {
-  EnvironmentStatusResponseV13,
-  SetupScript,
-} from "@traycer/protocol/host/environment-schemas";
-
-// What the mocked host lists answer, and which stand-in client each computer
-// gets. `options` is built once per change so every hook sees one list.
-const world = vi.hoisted(() => ({
-  registry: [] as HostListItem[],
-  directory: [] as HostDirectoryEntry[],
-  leases: [] as HostLeaseSnapshot[],
-  activeHostId: null as string | null,
-  /** The window's own computer; the active one when unset. */
-  localHostId: null as string | null,
-  clients: new Map<string, HostClient<HostRpcRegistry>>(),
-  options: null as HostOptions | null,
-  /** A host list answered with an error. */
-  listsFailed: false,
-  /** The app version G's registry row reports. */
-  awayAppVersion: "1.4.2",
-  /** The host version floor; the shipped one admits every host. */
-  minimumHostVersion: "0.0.0",
-}));
-
-// The shipped floor is "0.0.0", which admits every host, so no real version is
-// below it. The floor is read through a getter so one case can raise it; the
-// version comparison, the host-list projection and `hostScopeNeedsUpdate` stay
-// real.
 vi.mock(
   "@traycer-clients/shared/host-client/minimum-host-version",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@traycer-clients/shared/host-client/minimum-host-version")
-    >()),
-    get MINIMUM_HOST_VERSION(): string {
-      return world.minimumHostVersion;
-    },
-  }),
+  async (importOriginal) =>
+    (await import("./local-pick-computer-away-mocks")).minimumHostVersionModule(
+      await importOriginal<
+        typeof import("@traycer-clients/shared/host-client/minimum-host-version")
+      >(),
+    ),
 );
-
-vi.mock("@/components/settings/host-scope/use-host-options", async () => {
-  const { hostOptionsFixture } =
-    await import("@/components/settings/host-scope/host-scope-fixture");
-  const { buildHostScopeOptions } =
-    await import("@/components/settings/host-scope/host-scope-model");
-  return {
-    useHostOptions: (): HostOptions => {
-      if (world.options === null) {
-        const hosts = buildHostScopeOptions({
-          directory: world.directory,
-          registry: world.registry,
-          localHostId: world.localHostId ?? world.activeHostId,
-          activeHostId: world.activeHostId,
-          localService: undefined,
-          localPlatform: null,
-          hasLiveSession: () => false,
-          leases: world.leases,
-          authorityAttached: true,
-          localHostSettingUp: false,
-          localHostTerminalRunNote: null,
-          sandboxes: null,
-          nowMs: Date.now(),
-        });
-        world.options = hostOptionsFixture({
-          hosts,
-          activeHostId: world.activeHostId,
-          listsFailed: world.listsFailed,
-        });
-      }
-      return world.options;
-    },
-  };
-});
-
-// The window's own computer answers through the ambient client; any other
-// computer through the client the test gives it. A computer with no entry (an
-// away one the scope declined to dial) gets none.
-vi.mock("@/hooks/host/use-host-client-for", () => ({
-  useHostClientFor: (entry: HostDirectoryEntry | null) =>
-    entry === null ? null : (world.clients.get(entry.hostId) ?? null),
-}));
-vi.mock("@/lib/host", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/host")>();
-  return {
-    ...actual,
-    // Beneath a scoped binding the page's own client; otherwise the window's.
-    useHostClient: () => {
-      const binding = actual.useHostBinding();
-      const effectiveHostId = useSelectionAuthorityStore(
-        (state) => state.effectiveHostId,
-      );
-      if (binding !== null && binding.hostId !== null) {
-        return binding.hostClient;
-      }
-      // The app-wide client follows the selection layer's effective host, as
-      // the real hook does; with none selected it is the window's own.
-      return binding !== null && effectiveHostId !== null
-        ? binding.hostClient.createRequesterForHostId(effectiveHostId)
-        : requireTeamHostClient();
-    },
-  };
-});
+vi.mock("@/components/settings/host-scope/use-host-options", async () =>
+  (await import("./local-pick-computer-away-mocks")).hostOptionsModule(),
+);
+vi.mock("@/hooks/host/use-host-client-for", async () =>
+  (await import("./local-pick-computer-away-mocks")).hostClientForModule(),
+);
+vi.mock("@/lib/host", async (importOriginal) =>
+  (await import("./local-pick-computer-away-mocks")).libHostModule(
+    await importOriginal<typeof import("@/lib/host")>(),
+  ),
+);
 
 import {
   act,
-  cleanup,
   fireEvent,
   render,
   renderHook,
   screen,
-  type RenderResult,
   waitFor,
   within,
 } from "@testing-library/react";
@@ -174,25 +73,13 @@ import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-clien
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { RetryableTransportError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import {
-  recordNegotiatedHostManifest,
-  resetNegotiatedManifests,
-} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import {
   hostIdsOf,
-  mountTeamPage,
-  requireTeamHostClient,
-  resetTeamPageHarness,
   teamHostBoundary,
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
-import { invalidateEnvironmentReads } from "@/hooks/environment/use-environment-cloud";
-import { useHostsRunningConfigurationRead } from "@/components/settings/environment/use-hosts-running-configuration";
-import {
-  reachableHost,
-  teamEnvironments,
-} from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import {
   buildEnvironmentClient,
   environmentStatusFixture,
@@ -223,82 +110,54 @@ import { SettingsEnvironmentPickPersistLifecycleBridge } from "@/providers/setti
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
-const WINDOW_HOST_ID = mockLocalHostEntry.hostId;
-const AWAY_HOST_ID = "host-g";
-const AWAY_HOST_NAME = "G name";
-const PERSONAL_ENV = "env-personal";
-const RELAY_BASE_URL = "wss://relay.example.test/attach";
+import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import type { HostListItem } from "@traycer/protocol/host/host-status";
+import type { HostRpcRegistry } from "@/lib/host";
+import type {
+  EnvironmentStatusResponseV13,
+  SetupScript,
+} from "@traycer/protocol/host/environment-schemas";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { world } from "./local-pick-computer-away-mocks";
+import {
+  AWAY_HOST_ID,
+  AWAY_HOST_NAME,
+  CHOICE,
+  DEVELOPMENT_MANIFEST,
+  OTHER_HOST_ID,
+  OTHER_HOST_NAME,
+  PERSONAL_ENV,
+  PERSONAL_ENVIRONMENT,
+  RELAY_BASE_URL,
+  SECONDS,
+  TEAM_ID,
+  TEAM_KEY,
+  WINDOW_HOST_ID,
+  answerMembers,
+  answerPersonalMembers,
+  chosenInside,
+  expectTeamPicked,
+  listAnswer,
+  listItem,
+  mountHostPage,
+  mountWindowHost,
+  personalStatusHandler,
+  recordRegionManifests,
+  renderLiveOnTeamShowingAway,
+  resetAwayFixture,
+  saveRestorableChoice,
+  savedHost,
+  setAccountComputers,
+  shownHostName,
+  showsHost,
+  watchPage,
+  SAVED_CHOICE,
+} from "./local-pick-computer-away-support";
+
 const UPDATE_HOST_TEXT = "Update this host to use your secrets here.";
 const AWAY_DETAIL = "No connection is available to this host.";
-const SECONDS = 1000;
 
-// Every method a development computer's pages read, and no
-// `environment.secrets.*`.
-const DEVELOPMENT_MANIFEST = Object.fromEntries(
-  [
-    "environment.status",
-    "environment.list",
-    "environment.localOverrides",
-    "environment.review",
-    "providers.list",
-    "config.shell.get",
-    "config.shell.set",
-    "config.shell.listDetected",
-    "config.shell.probe",
-    "config.env.list",
-    "config.env.set",
-    "config.env.delete",
-    "host.status",
-  ].map((method) => [method, { major: 1, minor: 3 }]),
-);
-
-afterEach(() => {
-  cleanup();
-  resetTeamPageHarness();
-  resetNegotiatedManifests();
-  useSettingsEnvironmentPickStore.setState({
-    pick: null,
-    defaultPick: PERSONAL_PICK,
-  });
-  world.registry = [];
-  world.directory = [];
-  world.leases = [];
-  world.activeHostId = null;
-  world.localHostId = null;
-  useSelectionAuthorityStore.getState().reset();
-  useSettingsHostScopeStore.getState().reset();
-  window.localStorage.clear();
-  world.clients.clear();
-  world.options = null;
-  world.listsFailed = false;
-  world.awayAppVersion = "1.4.2";
-  world.minimumHostVersion = "0.0.0";
-});
-
-function listItem(
-  hostId: string,
-  connectivity: HostListItem["status"]["connectivity"],
-): HostListItem {
-  return {
-    hostId,
-    displayName: hostId === AWAY_HOST_ID ? AWAY_HOST_NAME : "window-box",
-    platform: "Ubuntu",
-    kind: "personal",
-    publicKey: `pk-${hostId}`,
-    createdAt: "2026-07-01T12:00:00.000Z",
-    status: {
-      connectivity,
-      viewerReachability: "unknown",
-      clientCloud: "ok",
-      updateState: "current",
-      appVersion: hostId === AWAY_HOST_ID ? world.awayAppVersion : "1.4.2",
-      // Recent enough that an `offline` verdict is still inside the relay
-      // fuse grace: the entry stays dialable though the list shows Offline.
-      lastSeenAt: new Date(Date.now() - 60 * SECONDS).toISOString(),
-    },
-    updatePolicy: "manual",
-  };
-}
+afterEach(resetAwayFixture);
 
 /** The account's two computers: the window's own, and G in `connectivity`. */
 function setHostLists(input: {
@@ -357,28 +216,6 @@ const AWAY_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
   },
 };
 
-function personalStatusHandler(
-  broker: "moved" | "local",
-): MockHandlerMap<HostRpcRegistry> {
-  return {
-    "environment.status": () =>
-      environmentStatusFixture({
-        principal: { kind: "personal" },
-        planes: { records: broker, broker, room: broker },
-        consent:
-          broker === "moved" ? { acceptedAt: 1, planHash: "plan-1" } : null,
-        setup: null,
-      }),
-    "environment.localOverrides": () => ({ overrides: [] }),
-    "environment.review": () => ({
-      shownAt: null,
-      acknowledgedAt: null,
-      evidence: { version: null, at: null },
-      entries: [],
-    }),
-  };
-}
-
 /** G once a dial reaches it: valid, minimal answers to what the pages read. */
 function reachableAwayClient(
   broker: "moved" | "local",
@@ -404,15 +241,6 @@ function localPick(): void {
   useSettingsEnvironmentPickStore.setState({
     pick: { kind: "local", hostId: AWAY_HOST_ID, hostName: AWAY_HOST_NAME },
   });
-}
-
-function mountWindowHost(
-  handlers: MockHandlerMap<HostRpcRegistry>,
-): TeamPageHarness {
-  return mountTeamPage(
-    { kind: "host" },
-    { "environment.list": () => ({ environments: [] }), ...handlers },
-  );
 }
 
 function pageTree(
@@ -467,18 +295,6 @@ const PAGES: readonly EnvironmentPage[] = [
 ];
 
 /** Personal's directory entry, which names the environment a secrets call addresses. */
-const PERSONAL_ENVIRONMENT = {
-  environmentId: PERSONAL_ENV,
-  ownerKind: "user" as const,
-  ownerId: "user-me",
-  roomId: "room-personal",
-  label: "Personal",
-  effectiveRole: "owner" as const,
-  kind: "personal" as const,
-  hostCount: 1,
-  providerHandle: null,
-};
-
 /** Fills the Add a secret form with NEW_KEY and saves it. */
 async function addSecret(add: HTMLElement): Promise<void> {
   fireEvent.click(add);
@@ -724,30 +540,6 @@ describe("Local pick of a computer the HOSTS list shows offline", () => {
 // Pages mounted the way Settings mounts them (`SettingsPanelForSection`), for
 // the regions that read a host beneath the Local pick's binding.
 // ---------------------------------------------------------------------------
-
-const REGION_MANIFEST = {
-  ...DEVELOPMENT_MANIFEST,
-  ...Object.fromEntries(
-    [
-      "environment.agentDefinitions.list",
-      "environment.agentDefinitions.put",
-      "environment.agentDefinitions.delete",
-      "config.browser.get",
-      "config.browser.set",
-      "config.agentMemories.get",
-      "config.agentMemories.set",
-      "environment.setup.get",
-      "environment.setup.put",
-      "environment.setup.attempts",
-      "environment.setup.retry",
-    ].map((method) => [method, { major: 1, minor: 3 }]),
-  ),
-};
-
-function recordRegionManifests(): void {
-  recordNegotiatedHostManifest(WINDOW_HOST_ID, REGION_MANIFEST);
-  recordNegotiatedHostManifest(AWAY_HOST_ID, REGION_MANIFEST);
-}
 
 function settingsPage(
   harness: TeamPageHarness,
@@ -1385,10 +1177,6 @@ describe("A computer chosen inside a configuration that left the account: Machin
     });
   }
 
-  function chosenInside(): Readonly<Record<string, unknown>> {
-    return useSettingsHostScopeStore.getState().hostByEnvironment;
-  }
-
   it("drops it from every configuration, which stays picked and opens with none chosen", async () => {
     recordRegionManifests();
     chooseAwayInPersonalAndTeam();
@@ -1494,322 +1282,6 @@ describe("A computer chosen inside a configuration that left the account: Machin
 });
 
 describe("A computer chosen inside a configuration that stops running it: Host page", () => {
-  const TEAM_ID = "env-team-t";
-  const OTHER_TEAM_ID = "env-team-u";
-  const TEAM_KEY = environmentPickValue({
-    kind: "team",
-    environmentId: TEAM_ID,
-  });
-  const TEAM_PICK = { kind: "team", environmentId: TEAM_ID } as const;
-  const OTHER_HOST_ID = "host-d";
-  const OTHER_HOST_NAME = "D name";
-  const CHOICE = { hostId: AWAY_HOST_ID, name: AWAY_HOST_NAME };
-  const SAVED_CHOICE = { environment: TEAM_KEY, ...CHOICE };
-  /** What every configuration but the team under test keeps running. */
-  const UNDISTURBED_MEMBERS = [AWAY_HOST_ID, OTHER_HOST_ID];
-
-  interface ListAnswer {
-    members: ReadonlySet<string>;
-    /** What Personal's list names. */
-    personalMembers: ReadonlySet<string>;
-    /** Computers the cloud's row calls not reachable. */
-    unreachable: ReadonlySet<string>;
-    failure: Error | null;
-    /** Holds the team's answer until it settles. */
-    gate: Promise<void> | null;
-  }
-
-  /**
-   * What the cloud's `environment.host.list` answers for the team under test.
-   * Personal and the second team keep running both computers unless a case
-   * says otherwise, so a read of the wrong one names G while the team does not.
-   */
-  const listAnswer: ListAnswer = {
-    members: new Set(),
-    personalMembers: new Set(UNDISTURBED_MEMBERS),
-    unreachable: new Set(),
-    failure: null,
-    gate: null,
-  };
-  const noticeObservers: MutationObserver[] = [];
-
-  afterEach(() => {
-    listAnswer.members = new Set();
-    listAnswer.personalMembers = new Set(UNDISTURBED_MEMBERS);
-    listAnswer.unreachable = new Set();
-    listAnswer.failure = null;
-    listAnswer.gate = null;
-    for (const observer of noticeObservers) observer.disconnect();
-    noticeObservers.length = 0;
-    vi.useRealTimers();
-  });
-
-  /**
-   * The account's computers: the window's own, D, and G when `awayListed`,
-   * listed in `awayConnectivity`.
-   */
-  function setAccountComputers(input: {
-    readonly awayListed: boolean;
-    readonly awayConnectivity: HostListItem["status"]["connectivity"];
-  }): void {
-    const other = {
-      ...listItem(OTHER_HOST_ID, "connectable"),
-      displayName: OTHER_HOST_NAME,
-    };
-    const listed = input.awayListed
-      ? [listItem(AWAY_HOST_ID, input.awayConnectivity), other]
-      : [other];
-    world.registry = [listItem(WINDOW_HOST_ID, "connectable"), ...listed];
-    world.directory = [
-      mockLocalHostEntry,
-      ...listed.map((item) =>
-        hostListItemToDirectoryEntry(item, RELAY_BASE_URL),
-      ),
-    ];
-    world.activeHostId = WINDOW_HOST_ID;
-    world.options = null;
-  }
-
-  function answerMembers(...hostIds: readonly string[]): void {
-    listAnswer.members = new Set(hostIds);
-  }
-
-  function answerPersonalMembers(...hostIds: readonly string[]): void {
-    listAnswer.personalMembers = new Set(hostIds);
-  }
-
-  /** Holds the team's answer; the returned function lets it settle. */
-  function holdTeamAnswer(): () => void {
-    let release: (() => void) | null = null;
-    listAnswer.gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    return () => {
-      if (release === null) throw new Error("the team answer was not held");
-      release();
-    };
-  }
-
-  function teamRow(environmentId: string, label: string) {
-    return {
-      ...teamEnvironments.environments[0],
-      environmentId,
-      label,
-      ownerId: `owner-${environmentId}`,
-      roomId: `room-${environmentId}`,
-    };
-  }
-
-  /** Reads the team's members while the person is elsewhere. */
-  function TeamMembersSeed(): ReactNode {
-    const { membership } = useHostsRunningConfigurationRead(
-      { kind: "team", environmentId: TEAM_ID },
-      true,
-    );
-    return (
-      <span data-testid="team-members-seed">
-        {membership.state}:{membership.hosts.map((host) => host.hostId).join()}
-      </span>
-    );
-  }
-
-  /** `bridge` mounts the window's persistence, as a reload and a live window have it. */
-  function mountHostPage(bridge: boolean): {
-    readonly harness: TeamPageHarness;
-    readonly tree: () => ReactNode;
-    readonly bridgeOnlyTree: () => ReactNode;
-    readonly seededTree: () => ReactNode;
-    readonly generalTree: () => ReactNode;
-  } {
-    const harness = mountWindowHost({
-      ...personalStatusHandler("moved"),
-      "environment.list": () => ({
-        environments: [
-          PERSONAL_ENVIRONMENT,
-          teamRow(TEAM_ID, "Team T"),
-          teamRow(OTHER_TEAM_ID, "Team U"),
-        ],
-      }),
-      "environment.host.list": async (params) => {
-        const team = params.environmentId === TEAM_ID;
-        if (team && listAnswer.failure !== null) throw listAnswer.failure;
-        if (team && listAnswer.gate !== null) await listAnswer.gate;
-        let members = UNDISTURBED_MEMBERS;
-        if (team) members = [...listAnswer.members];
-        if (params.environmentId === PERSONAL_ENV) {
-          members = [...listAnswer.personalMembers];
-        }
-        return {
-          hosts: members.map((hostId) => ({
-            ...reachableHost,
-            hostId,
-            hostLabel: hostId,
-            reachable: !listAnswer.unreachable.has(hostId),
-          })),
-        };
-      },
-    });
-    const build = (input: {
-      readonly section: SettingsSectionId | null;
-      readonly seed: boolean;
-    }): ReactNode => (
-      <harness.Wrapper>
-        <RunnerHostProvider runnerHost={harness.runnerHost}>
-          <TooltipProvider>
-            {bridge ? <SettingsEnvironmentPickPersistLifecycleBridge /> : null}
-            {input.seed ? <TeamMembersSeed /> : null}
-            {input.section === null ? null : (
-              <SettingsPanelForSection section={input.section} />
-            )}
-          </TooltipProvider>
-        </RunnerHostProvider>
-      </harness.Wrapper>
-    );
-    return {
-      harness,
-      tree: () => build({ section: "host", seed: false }),
-      bridgeOnlyTree: () => build({ section: null, seed: false }),
-      seededTree: () => build({ section: "host", seed: true }),
-      generalTree: () => build({ section: "general", seed: false }),
-    };
-  }
-
-  function chosenInside(): Readonly<Record<string, unknown>> {
-    return useSettingsHostScopeStore.getState().hostByEnvironment;
-  }
-
-  function recordName(): string {
-    const userId = useAuthStore.getState().contextMetadata?.userId ?? null;
-    return settingsEnvironmentPickKey(userId, browserTabId());
-  }
-
-  /** The computer the window saved for its next reload; `null` when none. */
-  function savedHost(): unknown {
-    const raw = window.localStorage.getItem(recordName());
-    const parsed: unknown = raw === null ? null : JSON.parse(raw);
-    const state: unknown =
-      typeof parsed === "object" && parsed !== null
-        ? Reflect.get(parsed, "state")
-        : null;
-    if (typeof state !== "object" || state === null) {
-      throw new Error("the window saved no record");
-    }
-    return Reflect.get(state, "host");
-  }
-
-  /** A window the bridge is already saving for, as it is after sign-in. */
-  function pickTeamShowing(choice: typeof CHOICE): void {
-    useSettingsEnvironmentPickStore.getState().setPick(TEAM_PICK);
-    useSettingsHostScopeStore.setState({
-      hostByEnvironment: { [TEAM_KEY]: choice },
-    });
-  }
-
-  function saveRestorableChoice(environment: string, pick: unknown): void {
-    window.localStorage.setItem(
-      recordName(),
-      JSON.stringify({
-        state: { pick, host: { environment, ...CHOICE } },
-        version: 1,
-      }),
-    );
-  }
-
-  /** The name the Overview's identity card heads, which is the computer it shows. */
-  function shownHostName(): string | null {
-    const card = screen.queryByTestId("host-identity-card");
-    if (card === null) return null;
-    return within(within(card).getByTestId("host-identity-name-row")).getByRole(
-      "heading",
-      { level: 2 },
-    ).textContent;
-  }
-
-  async function showsHost(name: string): Promise<void> {
-    await waitFor(() => {
-      expect(shownHostName()).toBe(name);
-    });
-  }
-
-  function expectTeamPicked(): void {
-    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(TEAM_PICK);
-    expect(screen.queryByTestId("host-scope-vanished")).toBeNull();
-  }
-
-  /**
-   * From now on, every appearance in the DOM of a "no longer here" notice and
-   * every computer name the Overview's identity card renders.
-   */
-  function watchPage(): {
-    readonly notices: () => readonly string[];
-    readonly hostNames: () => readonly string[];
-  } {
-    const notices: string[] = [];
-    const hostNames: string[] = [];
-    const noteName = (node: Node): void => {
-      const element = node instanceof Element ? node : node.parentElement;
-      if (element === null) return;
-      const row =
-        element.closest('[data-testid="host-identity-name-row"]') ??
-        element.querySelector('[data-testid="host-identity-name-row"]');
-      const name = row?.querySelector("h2")?.textContent ?? null;
-      if (name !== null && name !== "") hostNames.push(name);
-    };
-    const note = (node: Node): void => {
-      const text = node.textContent ?? "";
-      const named =
-        node instanceof Element &&
-        (node.matches('[data-testid="host-scope-vanished"]') ||
-          node.querySelector('[data-testid="host-scope-vanished"]') !== null);
-      if (named || text.includes("is no longer here.")) notices.push(text);
-      noteName(node);
-    };
-    const observer = new MutationObserver((records) => {
-      for (const record of records) {
-        if (record.type === "characterData") note(record.target);
-        record.addedNodes.forEach(note);
-      }
-    });
-    observer.observe(document.body, {
-      childList: true,
-      subtree: true,
-      characterData: true,
-    });
-    noticeObservers.push(observer);
-    const drain = (): void => {
-      observer.takeRecords().forEach((record) => {
-        if (record.type === "characterData") note(record.target);
-        record.addedNodes.forEach(note);
-      });
-    };
-    return {
-      notices: () => {
-        drain();
-        return notices;
-      },
-      hostNames: () => {
-        drain();
-        return hostNames;
-      },
-    };
-  }
-
-  /** A live window on the team, showing G, with its choice saved. */
-  async function renderLiveOnTeamShowingAway(): Promise<{
-    readonly harness: TeamPageHarness;
-    readonly view: RenderResult;
-    readonly tree: () => ReactNode;
-    readonly seededTree: () => ReactNode;
-  }> {
-    const { harness, tree, bridgeOnlyTree, seededTree } = mountHostPage(true);
-    const view = render(bridgeOnlyTree());
-    pickTeamShowing(CHOICE);
-    view.rerender(tree());
-    await showsHost(AWAY_HOST_NAME);
-    expect(savedHost()).toEqual(SAVED_CHOICE);
-    return { harness, view, tree, seededTree };
-  }
-
   it("stays on the team and shows its remaining computer when the one it showed leaves the account", async () => {
     recordRegionManifests();
     answerMembers(AWAY_HOST_ID, OTHER_HOST_ID);
@@ -1837,7 +1309,7 @@ describe("A computer chosen inside a configuration that stops running it: Host p
     recordRegionManifests();
     answerMembers(AWAY_HOST_ID, OTHER_HOST_ID);
     setAccountComputers({ awayListed: false, awayConnectivity: "offline" });
-    saveRestorableChoice(TEAM_KEY, TEAM_PICK);
+    saveRestorableChoice(browserTabId());
     const { tree } = mountHostPage(true);
     render(tree());
 
@@ -1866,235 +1338,6 @@ describe("A computer chosen inside a configuration that stops running it: Host p
     expect(shownHostName()).toBe(AWAY_HOST_NAME);
     expect(chosenInside()).toEqual({ [TEAM_KEY]: CHOICE });
     expect(savedHost()).toEqual(SAVED_CHOICE);
-  });
-
-  it("stays on the team and shows its remaining computer when the team stops running it but the account still lists it", async () => {
-    recordRegionManifests();
-    answerMembers(AWAY_HOST_ID, OTHER_HOST_ID);
-    setAccountComputers({ awayListed: true, awayConnectivity: "connectable" });
-    const { harness } = await renderLiveOnTeamShowingAway();
-    const page = watchPage();
-
-    answerMembers(OTHER_HOST_ID);
-    await act(() =>
-      invalidateEnvironmentReads(harness.queryClient, [
-        "environment.host.list",
-      ]),
-    );
-
-    await showsHost(OTHER_HOST_NAME);
-    await waitFor(() => {
-      expect(chosenInside()[TEAM_KEY]).toBeUndefined();
-      expect(savedHost()).toBeNull();
-    });
-    expectTeamPicked();
-    expect(page.notices()).toEqual([]);
-    expect(page.hostNames()).toEqual([OTHER_HOST_NAME]);
-  });
-
-  it("keeps a restored computer, in the store and in the saved record, until the team's answer leaves it out", async () => {
-    recordRegionManifests();
-    answerMembers(OTHER_HOST_ID);
-    setAccountComputers({ awayListed: true, awayConnectivity: "connectable" });
-    const release = holdTeamAnswer();
-    saveRestorableChoice(TEAM_KEY, TEAM_PICK);
-    const { harness, tree } = mountHostPage(true);
-    render(tree());
-
-    await waitFor(() => {
-      expect(harness.paramsOf("environment.host.list")).toContainEqual({
-        environmentId: TEAM_ID,
-      });
-    });
-    expect(chosenInside()[TEAM_KEY]).toEqual(CHOICE);
-    expect(savedHost()).toEqual(SAVED_CHOICE);
-
-    release();
-
-    await showsHost(OTHER_HOST_NAME);
-    await waitFor(() => {
-      expect(chosenInside()[TEAM_KEY]).toBeUndefined();
-      expect(savedHost()).toBeNull();
-    });
-    expectTeamPicked();
-  });
-
-  it("keeps a restored computer the team's answer still names", async () => {
-    recordRegionManifests();
-    answerMembers(AWAY_HOST_ID, OTHER_HOST_ID);
-    setAccountComputers({ awayListed: true, awayConnectivity: "connectable" });
-    const release = holdTeamAnswer();
-    saveRestorableChoice(TEAM_KEY, TEAM_PICK);
-    const { harness, tree } = mountHostPage(true);
-    render(tree());
-    await waitFor(() => {
-      expect(harness.paramsOf("environment.host.list")).toContainEqual({
-        environmentId: TEAM_ID,
-      });
-    });
-
-    release();
-
-    await showsHost(AWAY_HOST_NAME);
-    expect(chosenInside()[TEAM_KEY]).toEqual(CHOICE);
-    expect(savedHost()).toEqual(SAVED_CHOICE);
-  });
-
-  it("shows no computer, and stays on the team, when the team's only computer stops running it", async () => {
-    recordRegionManifests();
-    answerMembers();
-    setAccountComputers({ awayListed: true, awayConnectivity: "connectable" });
-    const { tree, bridgeOnlyTree } = mountHostPage(true);
-    const view = render(bridgeOnlyTree());
-    pickTeamShowing(CHOICE);
-    view.rerender(tree());
-
-    await waitFor(() => {
-      expect(chosenInside()[TEAM_KEY]).toBeUndefined();
-      expect(savedHost()).toBeNull();
-    });
-    expectTeamPicked();
-    expect(shownHostName()).toBeNull();
-  });
-
-  it("keeps the choice while the team's list is still loading", async () => {
-    recordRegionManifests();
-    answerMembers(OTHER_HOST_ID);
-    holdTeamAnswer();
-    setAccountComputers({ awayListed: true, awayConnectivity: "connectable" });
-    const { harness, tree, bridgeOnlyTree } = mountHostPage(true);
-    const view = render(bridgeOnlyTree());
-    pickTeamShowing(CHOICE);
-    view.rerender(tree());
-
-    await waitFor(() => {
-      expect(harness.paramsOf("environment.host.list")).toContainEqual({
-        environmentId: TEAM_ID,
-      });
-    });
-    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(TEAM_PICK);
-    expect(chosenInside()).toEqual({ [TEAM_KEY]: CHOICE });
-    expect(savedHost()).toEqual(SAVED_CHOICE);
-  });
-
-  it("keeps the choice when the team's list could not be read", async () => {
-    recordRegionManifests();
-    answerMembers(OTHER_HOST_ID);
-    listAnswer.failure = new Error("The cloud did not answer.");
-    setAccountComputers({ awayListed: true, awayConnectivity: "connectable" });
-    const { tree, bridgeOnlyTree } = mountHostPage(true);
-    const view = render(bridgeOnlyTree());
-    pickTeamShowing(CHOICE);
-    view.rerender(tree());
-
-    await screen.findByTestId("host-scope-lists-failed");
-    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(TEAM_PICK);
-    expect(chosenInside()).toEqual({ [TEAM_KEY]: CHOICE });
-    expect(savedHost()).toEqual(SAVED_CHOICE);
-  });
-
-  /**
-   * The team's list caches an answer without G while the person is on
-   * Personal, with the clock frozen: that answer and the page's next mount
-   * share one timestamp. Returns with Personal picked.
-   */
-  async function cacheTeamAnswerWithoutAway() {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    recordRegionManifests();
-    answerMembers(AWAY_HOST_ID, OTHER_HOST_ID);
-    setAccountComputers({ awayListed: true, awayConnectivity: "connectable" });
-    const { harness, bridgeOnlyTree, seededTree } = mountHostPage(true);
-    // As the app runs: an answer read a moment ago is fresh, and a page that
-    // mounts reads it from the cache without asking again.
-    harness.queryClient.setDefaultOptions({
-      queries: {
-        ...harness.queryClient.getDefaultOptions().queries,
-        staleTime: 60 * SECONDS,
-        gcTime: 5 * 60 * SECONDS,
-      },
-    });
-    const view = render(bridgeOnlyTree());
-    pickTeamShowing(CHOICE);
-    view.rerender(seededTree());
-    await showsHost(AWAY_HOST_NAME);
-
-    useSettingsEnvironmentPickStore.getState().setPick(PERSONAL_PICK);
-    answerMembers(OTHER_HOST_ID);
-    await act(() =>
-      invalidateEnvironmentReads(harness.queryClient, [
-        "environment.host.list",
-      ]),
-    );
-    await waitFor(() => {
-      expect(screen.getByTestId("team-members-seed").textContent).toBe(
-        `ready:${OTHER_HOST_ID}`,
-      );
-    });
-    expect(chosenInside()[TEAM_KEY]).toEqual(CHOICE);
-    return harness;
-  }
-
-  function teamListReads(harness: TeamPageHarness): number {
-    return harness
-      .paramsOf("environment.host.list")
-      .filter((params) => JSON.stringify(params).includes(TEAM_ID)).length;
-  }
-
-  it("keeps the choice, and shows no stand-in, when a cached answer without the computer shares the page's timestamp and the team then names it again", async () => {
-    const harness = await cacheTeamAnswerWithoutAway();
-    const page = watchPage();
-    const release = holdTeamAnswer();
-
-    // G rejoins the team, and the person picks the team again.
-    answerMembers(AWAY_HOST_ID, OTHER_HOST_ID);
-    const readsBefore = teamListReads(harness);
-    useSettingsEnvironmentPickStore.getState().setPick(TEAM_PICK);
-    await waitFor(() => {
-      expect(teamListReads(harness)).toBeGreaterThan(readsBefore);
-    });
-
-    // The cached answer is not the team's answer: the page holds, on no
-    // computer, and the choice stays.
-    expect(shownHostName()).toBeNull();
-    expectTeamPicked();
-    expect(chosenInside()[TEAM_KEY]).toEqual(CHOICE);
-    expect(savedHost()).toEqual(SAVED_CHOICE);
-
-    release();
-
-    await showsHost(AWAY_HOST_NAME);
-    expect(screen.getByTestId("team-members-seed").textContent).toBe(
-      `ready:${AWAY_HOST_ID},${OTHER_HOST_ID}`,
-    );
-    expectTeamPicked();
-    expect(chosenInside()[TEAM_KEY]).toEqual(CHOICE);
-    expect(savedHost()).toEqual(SAVED_CHOICE);
-    expect(page.hostNames()).not.toContain(OTHER_HOST_NAME);
-  });
-
-  it("keeps the choice, shows the lists-failed notice and no stand-in when the fresh read fails, and shows the computer again when Retry's answer names it", async () => {
-    const harness = await cacheTeamAnswerWithoutAway();
-    const page = watchPage();
-    listAnswer.failure = new Error("The cloud did not answer.");
-
-    useSettingsEnvironmentPickStore.getState().setPick(TEAM_PICK);
-    await screen.findByTestId("host-scope-lists-failed");
-    expectTeamPicked();
-    expect(shownHostName()).toBeNull();
-    expect(chosenInside()[TEAM_KEY]).toEqual(CHOICE);
-    expect(savedHost()).toEqual(SAVED_CHOICE);
-
-    listAnswer.failure = null;
-    answerMembers(AWAY_HOST_ID, OTHER_HOST_ID);
-    const readsBefore = teamListReads(harness);
-    fireEvent.click(screen.getByTestId("host-scope-retry-lists"));
-
-    await showsHost(AWAY_HOST_NAME);
-    expect(teamListReads(harness)).toBeGreaterThan(readsBefore);
-    expect(screen.queryByTestId("host-scope-lists-failed")).toBeNull();
-    expect(chosenInside()[TEAM_KEY]).toEqual(CHOICE);
-    expect(savedHost()).toEqual(SAVED_CHOICE);
-    expect(page.hostNames()).not.toContain(OTHER_HOST_NAME);
   });
 
   it("reads no configuration's computers from a page without the Environment picker when no team computer is chosen", async () => {
