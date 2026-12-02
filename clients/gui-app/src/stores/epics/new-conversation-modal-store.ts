@@ -796,19 +796,15 @@ export function applyNewChatHostDocument(document: DraftDocument): boolean {
     }
     return false;
   }
-  const base = keptAccountProvenance(
-    dropReturnedSandboxOnNewLine(current, document.draftId),
-    document,
-  );
   const settings = runSettingsFromDraftEcho(
     document.portable.runSettings,
     current.draftId === document.draftId ? current.settings : null,
   );
-  if (
-    sameIdentity &&
-    base === current &&
-    sameNewChatHostContent(current, document, settings)
-  )
+  const base = keptAccountProvenance(
+    dropReturnedSandboxOnNewLine(current, document.draftId),
+    document,
+  );
+  if (unchangedNewChatHostDocument(current, base, document, settings))
     return true;
   useNewConversationModalStore.setState((state) => ({
     draftPatchesByEpicId: {
@@ -828,6 +824,22 @@ export function applyNewChatHostDocument(document: DraftDocument): boolean {
     },
   }));
   return true;
+}
+
+function unchangedNewChatHostDocument(
+  current: NewConversationModalDraftPatch,
+  base: NewConversationModalDraftPatch,
+  document: Extract<DraftDocument, { kind: "new-chat" }>,
+  settings: ChatRunSettings | null,
+): boolean {
+  return (
+    current.draftId === document.draftId &&
+    current.ownerHostId === document.ownerHostId &&
+    // Revision zero is a cloud head with no position in the host's history.
+    (document.revision === 0 ||
+      (base === current && current.hostRevision === document.revision)) &&
+    sameNewChatHostContent(current, document, settings)
+  );
 }
 
 function sameNewChatHostContent(

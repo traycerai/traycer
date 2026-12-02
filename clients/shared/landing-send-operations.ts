@@ -46,14 +46,15 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
   /**
    * The send's outcome, for the stamp it names only. `landed` removes every
    * copy of the draft that still holds the content as sent; `given-up`
-   * makes the draft an ordinary draft again.
+   * makes the draft an ordinary draft again. A negative deadline lookup
+   * cannot settle a create that Clear left in flight.
    */
   z.strictObject({
     kind: z.literal("settle"),
     draftId: idSchema,
     epicId: idSchema,
     sentAt: z.number().int().nonnegative(),
-    outcome: z.enum(["landed", "given-up"]),
+    outcome: z.enum(["landed", "given-up", "deadline-given-up"]),
   }),
   /**
    * Main holds every write this window made before it heard of the
@@ -124,6 +125,7 @@ export type LandingSendsResponse =
         | "settled"
         /** The stamp named is not the draft's: a Clear or another settlement took it. */
         | "stale"
+        | "held-after-clear"
         | "acknowledged"
         | "delete-confirmed"
         | "delete-target-resolved";

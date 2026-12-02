@@ -13,6 +13,7 @@ import {
 import {
   desktopLandingDraftIsDelivered,
   resolveDeliveredLandingDraftDelete,
+  useLandingSendStamps,
 } from "@/lib/persist/landing-sends-port";
 import { appLogger, describeLogError } from "@/lib/logger";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -1431,6 +1432,11 @@ export function deleteDeliveredLandingDraft(
     Promise.resolve("failed")
   );
 }
+
+useLandingSendStamps.subscribe(({ view }, previous) => {
+  if (previous.view !== null || view === null) return;
+  for (const { session } of sessions.values()) void session.refresh();
+});
 
 export interface AcquireDraftMirrorArgs {
   readonly hostId: string;

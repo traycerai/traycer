@@ -600,6 +600,14 @@ export class DraftMirrorSession {
     void this.bootstrap();
   }
 
+  /** A read gate reopened while the session could have consumed a listing. */
+  async refresh(): Promise<void> {
+    const boot = this.bootPromise;
+    if (boot !== null) await boot;
+    if (this.isAbandoned() || this.sessionOwnerChanged()) return;
+    await this.bootstrap();
+  }
+
   /**
    * Has the account this session was started for gone away? Frames delivered
    * after that are A's, whoever holds the window now.

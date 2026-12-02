@@ -161,6 +161,8 @@ export interface LandingDraftTab {
   readonly runSettingsKey?: string;
   readonly adoption: LandingDraftAdoption;
   readonly hostRevision: number;
+  /** The last content edit made locally, compared with the host's write ACK. */
+  readonly localContentGeneration?: number | undefined;
   readonly generation: number;
   readonly syncedGeneration: number;
   readonly ownerHostId: string | null;
@@ -788,7 +790,7 @@ function readProjectedDrafts(
         ...mirrorFieldsFromExisting(
           draft.id,
           draft.mirrorHostId,
-          draft.retainedEdit === true,
+          draft.localContentEdit === true || draft.retainedEdit === true,
         ),
         ...(draft.runSettingsKey === undefined
           ? {}
@@ -1247,6 +1249,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           // A fresh row with content is dirty by definition: the mirror
           // adopts and publishes it on the next sweep.
           generation: 1,
+          localContentGeneration: 1,
           // One-shot pointer for that first publish: the host retracts the
           // ancestor's cloud row, and the ancestor's own host tombstones
           // (or re-mints) its local row from there.
@@ -1416,7 +1419,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       },
 
       openDraft: (id) => {
-        if (landingDraftIsRetired(id)) return;
+        if (!landingDraftMayRestore(id)) return;
         const draft = get().drafts.find((d) => d.id === id);
         if (draft === undefined) return;
         // A pending create keeps the runtime alive through close. Reopen
@@ -1466,6 +1469,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       },
 
       setActiveDraft: (id) => {
+        if (!landingDraftMayRestore(id)) return;
         const draft = get().drafts.find((d) => d.id === id);
         if (draft === undefined || !isOpenLandingDraft(draft)) return;
         set({ activeDraftId: id });
@@ -1488,10 +1492,8 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         // serialization seams instead — the persist `partialize` and
         // `projectLandingDraftForDesktop` — never here (a store that feeds a
         // remount is not a serialization sink).
-        if (
-          sameJsonContent(draft.content, content) &&
-          sameDraftSelection(draft.selection, selection)
-        ) {
+        const contentChanged = !sameJsonContent(draft.content, content);
+        if (!contentChanged && sameDraftSelection(draft.selection, selection)) {
           return;
         }
         set((state) => ({
@@ -1503,6 +1505,9 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
                   selection,
                   lastTouchedAt: Date.now(),
                   generation: d.generation + 1,
+                  localContentGeneration: contentChanged
+                    ? d.generation + 1
+                    : d.localContentGeneration,
                 }
               : d,
           ),
@@ -2037,6 +2042,20 @@ function emptyForClear(revision: number): void {
   });
 }
 
+function projectLandingMirrorState(
+  draft: LandingDraftTab,
+): Pick<DesktopPerWindowLandingDraft, "mirrorHostId" | "localContentEdit"> {
+  const mirrorHostId =
+    draft.ownerHostId ??
+    (draft.adoption.state === "adopted" ? draft.adoption.hostId : null);
+  return {
+    ...(mirrorHostId === null ? {} : { mirrorHostId }),
+    ...((draft.localContentGeneration ?? 0) > draft.syncedGeneration
+      ? { localContentEdit: true }
+      : {}),
+  };
+}
+
 function projectLandingDraftForDesktop(
   draft: LandingDraftTab,
 ): DesktopPerWindowLandingDraft {
@@ -2052,12 +2071,9 @@ function projectLandingDraftForDesktop(
     draft.content,
     draft.selection,
   );
-  const mirrorHostId =
-    draft.ownerHostId ??
-    (draft.adoption.state === "adopted" ? draft.adoption.hostId : null);
   return {
     id: draft.id,
-    ...(mirrorHostId === null ? {} : { mirrorHostId }),
+    ...projectLandingMirrorState(draft),
     ...(draft.ownershipEpoch === undefined
       ? {}
       : { ownershipEpoch: draft.ownershipEpoch }),
@@ -2641,12 +2657,13 @@ function parseLandingAdoption(value: unknown): LandingDraftAdoption {
 function mirrorFieldsFromExisting(
   id: string,
   mirrorHostId: string | undefined,
-  retainedEdit: boolean,
+  localContentEdit: boolean,
 ): Pick<
   LandingDraftTab,
   | "adoption"
   | "hostRevision"
   | "generation"
+  | "localContentGeneration"
   | "syncedGeneration"
   | "ownerHostId"
   | "origin"
@@ -2658,9 +2675,12 @@ function mirrorFieldsFromExisting(
     .getState()
     .drafts.find((draft) => draft.id === id);
   if (existing === undefined) {
-    const fresh = freshLandingMirrorState();
+    const fresh = {
+      ...freshLandingMirrorState(),
+      ...(localContentEdit ? { generation: 1, localContentGeneration: 1 } : {}),
+    };
     return mirrorHostId === undefined
-      ? { ...fresh, generation: retainedEdit ? 1 : fresh.generation }
+      ? fresh
       : {
           ...fresh,
           adoption: { state: "adopted", hostId: mirrorHostId },
@@ -2671,6 +2691,7 @@ function mirrorFieldsFromExisting(
     adoption: existing.adoption,
     hostRevision: existing.hostRevision,
     generation: existing.generation,
+    localContentGeneration: existing.localContentGeneration,
     syncedGeneration: existing.syncedGeneration,
     ownerHostId: existing.ownerHostId,
     origin: existing.origin,
@@ -2792,6 +2813,11 @@ export function landingDraftRememberSynced(
           hostRevision > 0 && ownerHostId !== null
             ? ownerHostId
             : draft.ownerHostId,
+        localContentGeneration:
+          collectedGeneration >=
+          (draft.localContentGeneration ?? Number.POSITIVE_INFINITY)
+            ? undefined
+            : draft.localContentGeneration,
         syncedGeneration:
           collectedGeneration >= draft.generation
             ? draft.generation

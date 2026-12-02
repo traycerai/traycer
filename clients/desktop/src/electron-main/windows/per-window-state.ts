@@ -716,6 +716,7 @@ export class PerWindowState {
     windowId: string,
     draft: PerWindowLandingDraft,
   ): PerWindowLandingDraft | null {
+    if (draft.localContentEdit !== true) return null;
     const sent = this.delivered?.sentFingerprints(draft.id);
     if (
       sent === undefined ||

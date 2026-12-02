@@ -375,6 +375,11 @@ export class LandingSendStore {
         view: this.viewOf(state),
       });
     }
+    if (
+      request.outcome === "deadline-given-up" &&
+      state.clearedStampIds.has(request.draftId)
+    )
+      return unchanged({ kind: "held-after-clear", view: this.viewOf(state) });
     const rest = new Map(state.stamps);
     rest.delete(request.draftId);
     const clearedStampIds = new Set(state.clearedStampIds);

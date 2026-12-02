@@ -244,9 +244,9 @@ function deadlineOf(stamp: LandingSendStamp): number {
 export async function settleLandingSendOnce(
   draftId: string,
   stamp: LandingSendStamp,
-  outcome: LandingSendOutcome,
+  outcome: LandingSendOutcome | "deadline-given-up",
   signal: AbortSignal | null,
-): Promise<"settled" | "stale" | "stopped"> {
+): Promise<"settled" | "stale" | "held-after-clear" | "stopped"> {
   for (;;) {
     if (signal?.aborted === true) return "stopped";
     const result = settleLandingSend({ draftId, stamp, outcome });
@@ -431,9 +431,10 @@ async function settleAtDeadline(
           const settled = await settleLandingSendOnce(
             draftId,
             stamp,
-            decided,
+            decided === "given-up" ? "deadline-given-up" : decided,
             signals.driver,
           );
+          if (settled === "held-after-clear") return "retry";
           if (settled === "settled") applySettled(draftId, stamp, decided);
         } finally {
           release?.();
@@ -460,8 +461,7 @@ async function decideAtDeadline(
   const reading = await probeEpicExistence(client, stamp.epicId);
   if (sendingAccount(stamp) !== "signed-in") return unavailable;
   if (reading === "exists") return "landed";
-  // The create can return after Clear. Keep its settlement route until its
-  // owner can confirm the outcome, including after a restart.
+  // Main decides whether a negative verdict can settle the current stamp.
   return reading === "absent" ? "given-up" : unavailable;
 }
 

@@ -17,7 +17,7 @@ import { blobHashesOfDocument } from "@/lib/drafts/draft-write-codec";
 import { readDraftBlobsForRecovery } from "@/lib/drafts/draft-blob-transport";
 import { startImageRestore } from "@/lib/composer/landing-image-store";
 import { RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS } from "@/lib/drafts/draft-capability";
-import { landingDraftIsRetired } from "@/lib/drafts/landing-draft-retirement";
+import { landingDraftMayRestore } from "@/lib/drafts/landing-draft-retirement";
 import type { ClosedHeaderTab } from "./history";
 
 /** Keep future live-byte accounting consistent with the bytes actually read. */
@@ -48,7 +48,7 @@ export async function prepareSavedDraft(
   stillCurrent: () => boolean,
 ): Promise<boolean> {
   const canRestore = (): boolean =>
-    stillCurrent() && !landingDraftIsRetired(item.draftId);
+    stillCurrent() && landingDraftMayRestore(item.draftId);
   if (!canRestore()) return false;
   if (
     useLandingDraftStore
@@ -150,10 +150,13 @@ async function prepareHostDraft(
       const sizes = new Map(
         [...images].map(([hash, image]) => [hash, image.bytes.byteLength]),
       );
-      applyLandingHostDocument(
-        { ...document, portable: { ...document.portable, closed: true } },
-        contentWithImageSizes(document.portable.content, sizes),
-      );
+      if (
+        !applyLandingHostDocument(
+          { ...document, portable: { ...document.portable, closed: true } },
+          contentWithImageSizes(document.portable.content, sizes),
+        )
+      )
+        return false;
       rememberLandingBlobsOnHost(document.draftId, [...images.keys()]);
     }
     return true;

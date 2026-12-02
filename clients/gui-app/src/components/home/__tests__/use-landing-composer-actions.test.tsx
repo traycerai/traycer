@@ -5187,7 +5187,11 @@ describe("useLandingComposerActions", () => {
         landingDraftEdits: [
           {
             kind: "create",
-            draft: { ...row, content: { type: "doc", content: [] } },
+            draft: {
+              ...row,
+              content: { type: "doc", content: [] },
+              localContentEdit: true,
+            },
             clearRevision: 0,
           },
         ],

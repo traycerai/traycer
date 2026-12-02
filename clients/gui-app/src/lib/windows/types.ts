@@ -109,6 +109,8 @@ export interface DesktopPerWindowLandingDraft {
   readonly namedHostId?: string;
   /** Host that owns or is adopting the mirrored row. */
   readonly mirrorHostId?: string;
+  /** This window has edited content the owning host has not acknowledged. */
+  readonly localContentEdit?: true;
   /** A window edit saved under a new ID by delivery reconciliation. */
   readonly retainedEdit?: true;
   /** Source for rebuilding a setup log attachment on the receiving sandbox. */

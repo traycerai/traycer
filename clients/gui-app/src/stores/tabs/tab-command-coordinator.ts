@@ -33,7 +33,10 @@ import {
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import { isMobileApp } from "@/lib/mobile-app";
-import { landingDraftIsRetired } from "@/lib/drafts/landing-draft-retirement";
+import {
+  landingDraftIsRetired,
+  landingDraftMayRestore,
+} from "@/lib/drafts/landing-draft-retirement";
 import { tabSurfaceDescriptor } from "@/stores/tabs/registry";
 import { isRegisteredTabKind } from "@/stores/tabs/tab-kind-policy";
 import {
@@ -1221,7 +1224,12 @@ export class TabCommandCoordinator {
       target.draftId ??
       mobileStableDraftId ??
       (target.create ? uuidv4() : null);
-    if (draftId === null || landingDraftIsRetired(draftId)) return null;
+    if (draftId === null) return null;
+    if (
+      (target.draftId !== null || mobileStableDraftId !== null) &&
+      !landingDraftMayRestore(draftId)
+    )
+      return null;
     const drafts = useLandingDraftStore.getState().drafts;
     const present = drafts.some((draft) => draft.id === draftId);
     const open = drafts.some(
@@ -1638,7 +1646,7 @@ export class TabCommandCoordinator {
     // Another window can retire a retained row before its storage event
     // removes the local recovery entry. Do not reserve or place that ID.
     const items = requestedItems.filter(
-      (item) => item.kind !== "draft" || !landingDraftIsRetired(item.draftId),
+      (item) => item.kind !== "draft" || landingDraftMayRestore(item.draftId),
     );
     if (items.length === 0) return;
     const previousLayout = currentLayout();

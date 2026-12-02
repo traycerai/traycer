@@ -124,7 +124,11 @@ export function stampLandingSend(
     : "unavailable";
 }
 
-export type LandingSendSettleResult = "settled" | "stale" | "unavailable";
+export type LandingSendSettleResult =
+  | "settled"
+  | "stale"
+  | "held-after-clear"
+  | "unavailable";
 
 /**
  * The outcome of the Send `stamp` names. `stale` when the draft's stamp is
@@ -133,7 +137,7 @@ export type LandingSendSettleResult = "settled" | "stale" | "unavailable";
 export function settleLandingSend(input: {
   readonly draftId: string;
   readonly stamp: LandingSendStamp;
-  readonly outcome: "landed" | "given-up";
+  readonly outcome: "landed" | "given-up" | "deadline-given-up";
 }): LandingSendSettleResult {
   const answer = requireBridge().call({
     kind: "settle",
@@ -143,7 +147,9 @@ export function settleLandingSend(input: {
     outcome: input.outcome,
   });
   heard(answer);
-  return answer.kind === "settled" || answer.kind === "stale"
+  return answer.kind === "settled" ||
+    answer.kind === "stale" ||
+    answer.kind === "held-after-clear"
     ? answer.kind
     : "unavailable";
 }

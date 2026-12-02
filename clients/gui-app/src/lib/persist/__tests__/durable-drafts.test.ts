@@ -774,6 +774,13 @@ describe("durable interview and new-agent drafts", () => {
 
     const next = await relaunchAfterChromiumLoss(main, "w1");
     const store = next.window.newConversations;
+    expect(
+      store.applyNewChatHostDocument({
+        ...structuredClone(document),
+        revision: 0,
+        origin: "replica",
+      }),
+    ).toBe(true);
     expect(store.applyNewChatHostDocument(structuredClone(document))).toBe(
       true,
     );
