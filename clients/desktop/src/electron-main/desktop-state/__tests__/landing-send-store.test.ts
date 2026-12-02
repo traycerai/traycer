@@ -91,7 +91,6 @@ class DeniedReadFs implements UndeliveredSendsFs {
 
 const NO_COPIES: LandingDraftCopies = {
   fingerprint: () => null,
-  kept: () => false,
 };
 
 let directory: string;
@@ -232,7 +231,6 @@ it("logs a save that failed by its error's code, naming no path", async () => {
   };
   const copies: LandingDraftCopies = {
     fingerprint: () => "sent",
-    kept: () => true,
   };
   expect(
     store.call({ kind: "stamp", draftId: "draft-1", stamp }, "w1", copies)

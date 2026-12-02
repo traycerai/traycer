@@ -631,6 +631,15 @@ export class DraftMirrorSession {
     this.schedule(draftId);
   }
 
+  /** A delivered id cannot queue new writes. Let a dispatched upsert finish. */
+  async drainWrites(draftIds: readonly string[]): Promise<void> {
+    const writes = draftIds.flatMap((id) => {
+      const pending = this.sendChain.get(id);
+      return pending === undefined ? [] : [pending.promise];
+    });
+    await Promise.all(writes);
+  }
+
   async flush(draftIds: ReadonlyArray<string> | null): Promise<void> {
     if (this.closed || this.capabilityMissing) return;
     const ids = draftIds === null ? [...this.pending.keys()] : [...draftIds];
@@ -703,7 +712,21 @@ export class DraftMirrorSession {
    * it means for the receipt.
    */
   async deleteOnHostOutcome(draftId: string): Promise<DraftDeleteOutcome> {
-    return this.removeOnHost(draftId, () => this.runDeleteOnHost(draftId));
+    return this.removeOnHost(draftId, () =>
+      this.runDeleteOnHost(draftId, null),
+    );
+  }
+
+  /** A desktop delivery belongs to the account that sent it. */
+  deleteDeliveredOnHost(
+    draftId: string,
+    accountId: string,
+  ): Promise<DraftDeleteOutcome> {
+    if (this.sessionOwner !== accountId || this.sessionOwnerChanged())
+      return Promise.resolve("failed");
+    return this.removeOnHost(draftId, () =>
+      this.runDeleteOnHost(draftId, accountId),
+    );
   }
 
   /**
@@ -754,12 +777,19 @@ export class DraftMirrorSession {
     }
   }
 
-  private async runDeleteOnHost(draftId: string): Promise<DraftDeleteOutcome> {
+  private async runDeleteOnHost(
+    draftId: string,
+    deliveryAccountId: string | null,
+  ): Promise<DraftDeleteOutcome> {
     this.clearTimer(draftId);
     // An upsert may already have passed its send-time fence. Serialize the
     // tombstone behind it so the host can never observe create-after-delete.
     await this.sendChain.get(draftId)?.promise;
-    if (this.closed) return "failed";
+    if (
+      this.closed ||
+      (deliveryAccountId !== null && this.sessionOwnerChanged())
+    )
+      return "failed";
     if (this.capabilityMissing) return "unsupported";
     try {
       const response = await this.rpc.delete(draftId);

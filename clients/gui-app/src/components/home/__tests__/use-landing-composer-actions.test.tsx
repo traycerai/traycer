@@ -27,6 +27,7 @@ import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-sett
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   selectHasActiveInitialChatHandoffForEpic,
+  initialChatHandoffKey,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
 import {
@@ -82,6 +83,13 @@ import {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test-main";
+import { persistKey, STORE_KEYS } from "@/lib/persist";
+import { recordMapStorageKey } from "@/lib/persist/keys";
+import {
+  installDesktopUndeliveredSends,
+  resetUndeliveredSendsForTests,
+  takeMintedUndeliveredSend,
+} from "@/lib/persist/undelivered-sends-port";
 import { installDesktopLandingSends } from "@/lib/persist/landing-sends-port";
 import {
   landingSendDeadlineSignal,
@@ -4996,6 +5004,62 @@ describe("useLandingComposerActions", () => {
       queryClient.clear();
     });
 
+    it("releases every fresh-ID hint when the preliminary handoff read fails repeatedly", async () => {
+      const desktop = await openDesktopWindow();
+      const draftId = "draft-unavailable-handoff";
+      openDraftTab(draftId);
+      const keys = new Set<string>();
+      const watch = desktop
+        .openWindow("watcher")
+        .landingSends.onChange((view) => {
+          if (!Object.hasOwn(view.stamps, draftId)) return;
+          const stamp = view.stamps[draftId];
+          keys.add(
+            recordMapStorageKey(
+              persistKey(STORE_KEYS.initialChatHandoff),
+              initialChatHandoffKey({
+                userId: stamp.accountId,
+                epicId: stamp.epicId,
+                hostId: stamp.hostId,
+              }),
+            ),
+          );
+        });
+      const read = vi.fn();
+      installDesktopUndeliveredSends({
+        call: (request) => {
+          if (request.kind === "import") return { kind: "imported" };
+          if (request.kind === "get") read(request.key);
+          return { kind: "unavailable", reason: "file unreadable" };
+        },
+        onChange: () => ({ dispose: () => undefined }),
+      });
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const { result } = renderHook(
+        () => useLandingComposerActions(useTestPlacementTarget()),
+        { wrapper: queryClientWrapper(queryClient) },
+      );
+      try {
+        for (let attempt = 1; attempt <= 5; attempt += 1) {
+          submitDraft(result, draftId);
+          await waitFor(() => {
+            expect(keys.size).toBe(attempt);
+            expect(desktop.stamps()).toEqual({});
+          });
+        }
+        expect(read).toHaveBeenCalledTimes(5);
+        expect(createCalls()).toEqual([]);
+        expect(desktop.draftIds("w1")).toEqual([draftId]);
+        expect([...keys].filter(takeMintedUndeliveredSend)).toEqual([]);
+      } finally {
+        watch.dispose();
+        resetUndeliveredSendsForTests();
+        queryClient.clear();
+      }
+    });
+
     it("keeps the draft everywhere until main has saved the landing, then places it", async () => {
       const desktop = await openDesktopWindow();
       openDraftTab("draft-answered");
@@ -5104,7 +5168,7 @@ describe("useLandingComposerActions", () => {
       queryClient.clear();
     }, 15_000);
 
-    it("keeps another window's edited copy when the epic is placed after a lost answer and every window acknowledged", async () => {
+    it("places the epic after a lost answer and keeps the sibling edit under a fresh ID", async () => {
       const desktop = await openDesktopWindow();
       openDraftTab("draft-answered");
       const reply = deferred<unknown>();
@@ -5162,52 +5226,17 @@ describe("useLandingComposerActions", () => {
         },
         { timeout: 8_000 },
       );
-      // Final, and kept: its content as sent stays fenced while w2's lives.
       await waitFor(() => {
         expect(desktop.view().deliveries).toMatchObject([
-          { draftId: "draft-answered", kept: true, final: true },
+          { draftId: "draft-answered", final: true },
         ]);
       });
       stop();
-      expect(desktop.draftIds("w2")).toEqual(["draft-answered"]);
-      expect(landingDraftIsRetired("draft-answered")).toBe(false);
+      expect(desktop.draftIds("w2")).toHaveLength(1);
+      expect(desktop.draftIds("w2")).not.toContain("draft-answered");
+      expect(landingDraftIsRetired("draft-answered")).toBe(true);
       queryClient.clear();
     }, 15_000);
-
-    it("places the epic without retiring the draft's id while another window keeps an edited copy", async () => {
-      const desktop = await openDesktopWindow();
-      openDraftTab("draft-answered");
-      const sibling = desktop.openWindow("w2");
-      await waitFor(() => {
-        expect(desktop.draftIds("w1")).toEqual(["draft-answered"]);
-      });
-      const row = desktop.windows
-        .get("w1")
-        .landingDrafts.find(({ id }) => id === "draft-answered");
-      if (row === undefined) throw new Error("not in main");
-      const edited = { ...row, content: { type: "doc", content: [] } };
-      await sibling.updateWindowState({
-        landingDraftEdits: [
-          { kind: "create", draft: edited, clearRevision: 0 },
-        ],
-      });
-      const queryClient = new QueryClient({
-        defaultOptions: { queries: { retry: false, gcTime: 0 } },
-      });
-      const { result } = renderHook(
-        () => useLandingComposerActions(useTestPlacementTarget()),
-        { wrapper: queryClientWrapper(queryClient) },
-      );
-
-      submitDraft(result, "draft-answered");
-      await waitFor(() => {
-        expect(useLandingDraftStore.getState().drafts).toEqual([]);
-      });
-      expect(desktop.stamps()).toEqual({});
-      expect(desktop.draftIds("w2")).toEqual(["draft-answered"]);
-      expect(landingDraftIsRetired("draft-answered")).toBe(false);
-      queryClient.clear();
-    });
 
     it("settles the stamp from the create's answer: landed, every other window's copy as sent goes", async () => {
       const desktop = await openDesktopWindow();

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { DraftDocument } from "@traycer/protocol/host";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
 import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
@@ -714,6 +715,80 @@ describe("durable interview and new-agent drafts", () => {
       next.window.newConversations.useNewConversationModalStore.getState()
         .draftPatchesByEpicId[ADDRESS.epicId]?.content,
     ).toEqual(doc("new agent draft"));
+  });
+
+  it("does not rewrite a mirrored new-agent draft with an image on restart", async () => {
+    const main = await launchMain();
+    const first = await openDraftWindow(main, "w1");
+    const document: DraftDocument = {
+      kind: "new-chat",
+      draftId: "nc-host",
+      target: { epicId: ADDRESS.epicId, chatId: null, blockId: null },
+      revision: 4,
+      lastTouchedAt: 100,
+      workspace: null,
+      ownerHostId: "host-a",
+      origin: "own",
+      adoption: { state: "adopted", hostId: "host-a" },
+      publication: {
+        status: "unpublished",
+        lastPublishedAt: null,
+        publishedRevision: null,
+        halted: null,
+      },
+      supersedes: null,
+      portable: {
+        content: {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [
+                {
+                  type: "imageAttachment",
+                  attrs: {
+                    contentHash: IMAGE_HASH,
+                    mimeType: "image/png",
+                    size: 12,
+                  },
+                },
+              ],
+            },
+          ],
+        },
+        selection: { from: 1, to: 1 },
+        runSettings: null,
+        composerMode: "chat",
+        blobHashes: [IMAGE_HASH],
+        closed: false,
+      },
+    };
+    expect(first.newConversations.applyNewChatHostDocument(document)).toBe(
+      true,
+    );
+    await main.flush();
+    const before = await readFile(
+      join(main.directory, "new-conversation-drafts.json"),
+      "utf8",
+    );
+
+    const next = await relaunchAfterChromiumLoss(main, "w1");
+    const store = next.window.newConversations;
+    expect(store.applyNewChatHostDocument(structuredClone(document))).toBe(
+      true,
+    );
+    store.newChatDraftRememberSynced(
+      document.draftId,
+      document.revision,
+      Number.POSITIVE_INFINITY,
+    );
+    await next.main.flush();
+    expect(
+      await readFile(
+        join(next.main.directory, "new-conversation-drafts.json"),
+        "utf8",
+      ),
+    ).toBe(before);
   });
 
   it("imports them from Local Storage once", async () => {
