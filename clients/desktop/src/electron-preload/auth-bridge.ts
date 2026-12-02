@@ -1,3 +1,4 @@
+import { invokeDesktopState } from "./desktop-state-invoke";
 import type {
   RendererAccountRetirement,
   RendererAccountRetirementStatus,
@@ -1016,14 +1017,14 @@ export function buildAuthSessionBridge(): AuthSessionBridgeSurface {
   return {
     accountCaches: buildAccountCachesBridge(),
     readAccountRetirements: () =>
-      ipcRenderer.invoke(
+      invokeDesktopState<readonly RendererAccountRetirementStatus[] | null>(
         RunnerHostInvoke.authSessionReadAccountRetirements,
-      ) as Promise<readonly RendererAccountRetirementStatus[] | null>,
+      ),
     acknowledgeAccountRetirements: (receipts) =>
-      ipcRenderer.invoke(
+      invokeDesktopState<void>(
         RunnerHostInvoke.authSessionAcknowledgeAccountRetirements,
         receipts,
-      ) as Promise<void>,
+      ),
     restoreLocal: (expected) =>
       ipcRenderer.invoke(
         RunnerHostInvoke.authSessionRestoreLocal,

@@ -1,3 +1,7 @@
+import {
+  DESKTOP_STATE_FAULT_LOG_EVERY,
+  loggableError,
+} from "@traycer-clients/shared/platform/desktop-state-fault";
 import { mkdir, readFile, rename, unlink } from "node:fs/promises";
 import { dirname } from "node:path";
 import { syncDirectory, writeFileDurably } from "./durable-file-write";
@@ -30,6 +34,7 @@ export function createJsonFileStore<T>(
 ): StrictJsonFileStore<T> {
   let writeChain: Promise<unknown> = Promise.resolve();
   let dirEnsured = false;
+  let writeFailures = 0;
 
   async function persist(value: T): Promise<void> {
     if (!dirEnsured) {
@@ -49,6 +54,32 @@ export function createJsonFileStore<T>(
     await syncDirectory(dirname(filePath));
   }
 
+  function queueSave(value: T): Promise<void> {
+    const next = writeChain.then(() => persist(value));
+    writeChain = next.then(
+      () => {
+        if (writeFailures > 0) {
+          writeFailures = 0;
+          log.info("[json-store] persist available again");
+        }
+      },
+      (error: unknown) => {
+        const retries = writeFailures;
+        writeFailures += 1;
+        if (retries === 0)
+          log.warn("[json-store] persist failed", {
+            error: loggableError(error),
+          });
+        else if (retries % DESKTOP_STATE_FAULT_LOG_EVERY === 0)
+          log.warn("[json-store] persist still held", {
+            retries,
+            error: loggableError(error),
+          });
+      },
+    );
+    return next;
+  }
+
   return {
     async load() {
       try {
@@ -56,25 +87,16 @@ export function createJsonFileStore<T>(
         return parse(JSON.parse(raw));
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
-          log.warn("[json-store] load failed", { filePath, err });
+          log.warn("[json-store] load failed", { error: loggableError(err) });
         }
         return fallback;
       }
     },
     async save(value: T) {
-      const next = writeChain.then(() => persist(value));
-      writeChain = next.catch((err) => {
-        log.warn("[json-store] persist failed", { filePath, err });
-      });
+      queueSave(value);
       await writeChain;
     },
-    async saveStrict(value: T) {
-      const next = writeChain.then(() => persist(value));
-      writeChain = next.catch((err) => {
-        log.warn("[json-store] persist failed", { filePath, err });
-      });
-      await next;
-    },
+    saveStrict: queueSave,
     flush() {
       return writeChain.then(() => undefined);
     },

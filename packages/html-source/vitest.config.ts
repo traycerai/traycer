@@ -1,7 +1,9 @@
 import { resolve as resolveTestSetup } from "node:path";
 import { defineConfig } from "vitest/config";
+import { vitestRunTemp } from "../../scripts/vitest-run-temp";
 
 export default defineConfig({
+  plugins: [vitestRunTemp()],
   test: {
     sequence: { setupFiles: "list" },
     setupFiles: [

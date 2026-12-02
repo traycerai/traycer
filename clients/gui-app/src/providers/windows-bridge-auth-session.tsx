@@ -1,3 +1,4 @@
+import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { accountPlacementUnavailable } from "@/lib/persist/preference-storage";
 import { useEffect, type ReactNode } from "react";
 import { appLogger } from "@/lib/logger";
@@ -382,7 +383,7 @@ export function WindowsBridgeAuthSessionBridge(
             acknowledge: acknowledgeRetirements,
             failed: (error) =>
               appLogger.warn("[auth] could not reconcile staged account data", {
-                cause: error instanceof Error ? error.message : String(error),
+                cause: loggableDesktopStateIpcError(error),
               }),
           });
     const retiredFanOut =

@@ -1,3 +1,4 @@
+import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { reloadRendererWindow } from "@/lib/windows/browser-unload-protection";
 import { withAccountStorageLock } from "./account-storage-lock";
 import { resetTabRecoveryHistory } from "@/lib/tab-recovery/history";
@@ -232,7 +233,7 @@ export async function clearAllPersistedStores(args: {
     // The wipe continues either way, but this is the only signal that the
     // pre-wipe drain failed - every other failure path here logs too.
     appLogger.warn("[persist] tabs persistence drain failed", {
-      error: describeLogError(error),
+      error: loggableDesktopStateIpcError(error),
     });
   });
   const { localStorageCount, sessionStorageCount } =
@@ -248,7 +249,7 @@ export async function clearAllPersistedStores(args: {
         await clearDesktopPreferences();
       } catch (error) {
         appLogger.warn("[persist] preference files clear failed", {
-          error: describeLogError(error),
+          error: loggableDesktopStateIpcError(error),
         });
         // The main process's reason is for the log; the person is told only
         // that local app state was not cleared.
@@ -263,7 +264,7 @@ export async function clearAllPersistedStores(args: {
           await args.hostClear();
         } catch (error) {
           appLogger.warn("[persist] host-side state clear failed", {
-            error: describeLogError(error),
+            error: loggableDesktopStateIpcError(error),
           });
           throw error;
         }
@@ -311,7 +312,7 @@ export async function clearAllPersistedStores(args: {
     ?.clearCompleted()
     .catch((error: unknown) => {
       appLogger.warn("[persist] draft images clear failed", {
-        error: describeLogError(error),
+        error: loggableDesktopStateIpcError(error),
       });
     });
 

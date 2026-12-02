@@ -2,7 +2,9 @@ import {
   allocateLandingDraftId,
   desktopLandingDraftIsDelivered,
   desktopLandingSends,
+  landingDraftClearApplied,
 } from "@/lib/persist/landing-sends-port";
+import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import {
   applyLandingDraftLineageEdits,
@@ -36,7 +38,7 @@ import {
   adoptDraftImageHandoff,
   draftImageHashes,
 } from "@/lib/composer/landing-image-move";
-import { appLogger, describeLogError } from "@/lib/logger";
+import { appLogger } from "@/lib/logger";
 import { isMobileApp } from "@/lib/mobile-app";
 import type { DraftSelection } from "@/stores/composer/composer-draft-store";
 import {
@@ -244,7 +246,7 @@ export const UNADOPTED_LANDING_DRAFT: LandingDraftAdoption = {
 };
 
 export function isOpenLandingDraft(draft: LandingDraftTab): boolean {
-  return !draft.closed && !landingDraftIsRetired(draft.id);
+  return !draft.closed && landingDraftMayRestore(draft.id);
 }
 
 /** Local persist cap for adopted mirrors; unadopted drafts are never LRU'd. */
@@ -635,7 +637,7 @@ export function applyLandingDraftDesktopProjection(
       imageAdoptionAttemptedDraftIds.delete(draft.id);
       appLogger.warn("[landing-draft] draft-move image adoption failed", {
         draftId: draft.id,
-        error: describeLogError(error),
+        error: loggableDesktopStateIpcError(error),
       });
     });
   }
@@ -2058,6 +2060,7 @@ function emptyForClear(revision: number): void {
   // Their runtimes go first, so none writes back what it held.
   draftRuntimeRegistry.clearAll();
   useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
+  landingDraftClearApplied(revision);
   if (emptied.length === 0) return;
   applyWorktreeStagingWrite(captureAccountWriteLifetime(), (staging) => {
     staging.releaseLandingDrafts(emptied);
@@ -2786,12 +2789,14 @@ function nonNegativeNumber(value: unknown): number {
 }
 
 export function landingDraftIsDirty(draftId: string): boolean {
-  if (landingDraftIsRetired(draftId)) return false;
   const draft = useLandingDraftStore
     .getState()
     .drafts.find((entry) => entry.id === draftId);
-  if (draft === undefined) return false;
-  return draft.generation > draft.syncedGeneration;
+  return (
+    draft !== undefined &&
+    draft.generation > draft.syncedGeneration &&
+    landingDraftMayRestore(draftId)
+  );
 }
 
 export function landingDraftRememberSynced(
@@ -3222,7 +3227,9 @@ export function collectLandingDirtyWrites(hostId: string): ReadonlyArray<{
       // A replica is never written through the owner's session: an edit
       // forks it first, so a dirty replica is a row the fork already copied.
       if (draft.origin === "replica") return false;
-      return draft.adoption.hostId === hostId;
+      return (
+        draft.adoption.hostId === hostId && landingDraftMayRestore(draft.id)
+      );
     })
     .map((draft) => ({ draft }));
 }
@@ -3252,7 +3259,8 @@ export function collectUnadoptedLandingDrafts(): ReadonlyArray<LandingDraftTab> 
       // without its host and place it wherever that window points.
       draft.namedHostId === null &&
       !landingDraftHoldsSetupState(draft) &&
-      draft.generation > draft.syncedGeneration,
+      draft.generation > draft.syncedGeneration &&
+      landingDraftMayRestore(draft.id),
   );
 }
 
@@ -3284,7 +3292,7 @@ export function dropForeignLandingMirrorsAbsent(
     ) {
       continue;
     }
-    if (!admit(draft)) continue;
+    if (!admit(draft) || !landingDraftMayRestore(draft.id)) continue;
     useLandingDraftStore.getState().dropLocalMirror(draft.id);
     dropped.push(draft.id);
   }
@@ -3300,7 +3308,7 @@ export function dropLandingAbsentFromList(
     if (draft.adoption.state !== "adopted") continue;
     if (draft.adoption.hostId !== hostId) continue;
     if (draft.generation > draft.syncedGeneration) continue;
-    if (listedIds.has(draft.id)) continue;
+    if (listedIds.has(draft.id) || !landingDraftMayRestore(draft.id)) continue;
     useLandingDraftStore.getState().dropLocalMirror(draft.id);
   }
 }

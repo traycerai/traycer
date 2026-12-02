@@ -92,7 +92,7 @@ class TestContents extends EventEmitter {
 
 interface TestWindow {
   readonly contents: TestContents;
-  readonly stampHandlers: Set<(view: LandingSendsView) => void>;
+  readonly stampHandlers: Set<(view: LandingSendsView | null) => void>;
   readonly snapshotHandlers: Set<(snapshot: DesktopPerWindowSnapshot) => void>;
   /** While false, main's notices to this window wait in transit. */
   delivers: boolean;
@@ -237,7 +237,7 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
     for (const windowId of this.windowsById.keys()) {
       this.notify(windowId, (window) => {
         for (const handler of window.stampHandlers)
-          handler(payload as LandingSendsView);
+          handler(payload as LandingSendsView | null);
       });
     }
   }
