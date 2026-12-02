@@ -1,9 +1,10 @@
+import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import type {
   PreferenceEdit,
   PreferenceFieldEdit,
 } from "@traycer-clients/shared/preference-field-edits";
 import { CURRENT_PERSIST_VERSION } from "@/lib/persist/persist-options";
-import { appLogger, describeLogError } from "@/lib/logger";
+import { appLogger } from "@/lib/logger";
 import {
   desktopPreferencesBridged,
   preferenceStorage,
@@ -47,7 +48,7 @@ export function sendDraftEditUnder(
     .catch((error: unknown) => {
       // The edit stays this window's to resend (`sendEdit`); this is the log.
       appLogger.warn("[drafts] draft record edit not answered", {
-        error: describeLogError(error),
+        error: loggableDesktopStateIpcError(error),
       });
     });
 }

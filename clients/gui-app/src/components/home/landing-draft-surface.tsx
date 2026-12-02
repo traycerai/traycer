@@ -1,7 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { FirstTaskLandingGuide } from "@/components/onboarding/first-task-guide";
 import { useRouterState } from "@tanstack/react-router";
-import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
+import {
+  allocateLandingDraftId,
+  useLandingSendStamps,
+} from "@/lib/persist/landing-sends-port";
+import { landingDraftMayRestore } from "@/lib/drafts/landing-draft-retirement";
 import { HomeHero } from "@/components/home/home-hero";
 import { LandingComposer } from "@/components/home/composer/landing-composer";
 import { SurfaceActivityProvider } from "@/components/home/composer/surface-activity-context";
@@ -38,7 +42,12 @@ import { MobileDrawerTaskPaintReporter } from "@/components/layout/shell/mobile-
  * boundary; this surface only supplies a keyed shell for the top-level host.
  */
 export function LandingDraftSurface() {
-  const draftId = useDraftSurfaceId();
+  const boundDraftId = useDraftSurfaceId();
+  const draftId = useLandingSendStamps(() =>
+    boundDraftId !== null && landingDraftMayRestore(boundDraftId)
+      ? boundDraftId
+      : null,
+  );
   const { workspaceFolders, settings } = useLandingDraftShell(draftId);
   const activity = useTabSurfaceActivity();
   const showGreeting = useSettingsStore((state) => state.showGreeting);

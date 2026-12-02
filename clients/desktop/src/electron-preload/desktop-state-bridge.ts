@@ -1,4 +1,4 @@
-import { ipcRenderer } from "electron";
+import { invokeDesktopState } from "./desktop-state-invoke";
 import type {
   LegacyImportAnswer,
   LegacyImportRequest,
@@ -74,64 +74,64 @@ export function buildDesktopStateBridge(): DesktopStateBridge {
   return {
     noticeFrom: readSyncNumber(RunnerHostSync.desktopStateNoticeFrom, 0),
     open: (request) =>
-      ipcRenderer.invoke(
+      invokeDesktopState<DesktopStateSnapshot>(
         RunnerHostInvoke.desktopStateOpen,
         request,
-      ) as Promise<DesktopStateSnapshot>,
+      ),
     setItem: (request) =>
-      ipcRenderer.invoke(
+      invokeDesktopState<DesktopStateWriteResult>(
         RunnerHostInvoke.desktopStateSetItem,
         request,
-      ) as Promise<DesktopStateWriteResult>,
+      ),
     removeItem: (request) =>
-      ipcRenderer.invoke(
+      invokeDesktopState<DesktopStateRemoveResult>(
         RunnerHostInvoke.desktopStateRemoveItem,
         request,
-      ) as Promise<DesktopStateRemoveResult>,
+      ),
     saveConfirmed: (request) =>
-      ipcRenderer.invoke(
+      invokeDesktopState<DesktopStateSaveConfirmedResult>(
         RunnerHostInvoke.desktopStateSaveConfirmed,
         request,
-      ) as Promise<DesktopStateSaveConfirmedResult>,
+      ),
     setPins: (request) =>
-      ipcRenderer.invoke(
+      invokeDesktopState<DesktopStateWriteResult>(
         RunnerHostInvoke.desktopStateSetPins,
         request,
-      ) as Promise<DesktopStateWriteResult>,
+      ),
     setClearTime: (request) =>
-      ipcRenderer.invoke(
+      invokeDesktopState<DesktopStateWriteResult>(
         RunnerHostInvoke.desktopStateSetClearTime,
         request,
-      ) as Promise<DesktopStateWriteResult>,
+      ),
     markSeen: (request) =>
-      ipcRenderer.invoke(
+      invokeDesktopState<DesktopStateWriteResult>(
         RunnerHostInvoke.desktopStateMarkSeen,
         request,
-      ) as Promise<DesktopStateWriteResult>,
+      ),
     awaitDurable: (request) =>
-      ipcRenderer.invoke(
+      invokeDesktopState<DesktopStateAwaitDurableResult>(
         RunnerHostInvoke.desktopStateAwaitDurable,
         request,
-      ) as Promise<DesktopStateAwaitDurableResult>,
+      ),
     importLegacy: (request) =>
-      ipcRenderer.invoke(
+      invokeDesktopState<LegacyImportAnswer>(
         RunnerHostInvoke.desktopStateImportLegacy,
         request,
-      ) as Promise<LegacyImportAnswer>,
+      ),
     clear: (request) =>
-      ipcRenderer.invoke(
+      invokeDesktopState<DesktopStateClearResult>(
         RunnerHostInvoke.desktopStateClear,
         request,
-      ) as Promise<DesktopStateClearResult>,
+      ),
     admission: () =>
-      ipcRenderer.invoke(
+      invokeDesktopState<DesktopStateAdmission>(
         RunnerHostInvoke.desktopStateAdmission,
-      ) as Promise<DesktopStateAdmission>,
+      ),
     loadAccount: (request) =>
-      ipcRenderer.invoke(
+      invokeDesktopState<DesktopStateLoadAccountResult>(
         RunnerHostInvoke.desktopStateLoadAccount,
         request,
-      ) as Promise<DesktopStateLoadAccountResult>,
+      ),
     onChange: (handler) =>
       subscribe<DesktopStateChange>(
         RunnerHostEvent.desktopStateChange,

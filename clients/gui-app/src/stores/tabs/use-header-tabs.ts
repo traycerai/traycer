@@ -1,3 +1,4 @@
+import { useLandingSendStamps } from "@/lib/persist/landing-sends-port";
 import { useMemo, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -90,9 +91,7 @@ export function useHeaderTabs(): ReadonlyArray<HeaderTab> {
       }),
     ),
   );
-  const draftTabs = useLandingDraftStore(
-    useShallow((s) => s.drafts.filter(isOpenLandingDraft)),
-  );
+  const draftTabs = useOpenLandingDrafts();
   const systemTabs = useTabsStore(useShallow((s) => s.systemTabs));
 
   const epicTabsById = useMemo(
@@ -177,9 +176,7 @@ export function useHeaderStripItems(): ReadonlyArray<HeaderStripItem> {
       }),
     ),
   );
-  const draftTabs = useLandingDraftStore(
-    useShallow((s) => s.drafts.filter(isOpenLandingDraft)),
-  );
+  const draftTabs = useOpenLandingDrafts();
   const systemTabs = useTabsStore(useShallow((s) => s.systemTabs));
   const epicTabsById = useMemo(
     () => new Map<string, EpicViewTab>(epicTabs.map((tab) => [tab.tabId, tab])),
@@ -321,16 +318,27 @@ export function useAppearanceHeaderStripItem(
   }, [item, first, second]);
 }
 
+function useOpenLandingDrafts(): readonly LandingDraftTab[] {
+  const drafts = useLandingDraftStore((state) => state.drafts);
+  return useLandingSendStamps(
+    useShallow(() => drafts.filter(isOpenLandingDraft)),
+  );
+}
+
 export function useHeaderTabForRef(ref: TabRef | null): HeaderTab | null {
   const epic = useEpicCanvasStore((state) =>
     ref?.kind === "epic" ? (state.tabsById[ref.id] ?? null) : null,
   );
-  const draft = useLandingDraftStore((state) => {
-    if (ref?.kind !== "draft") return null;
-    const found =
-      state.drafts.find((candidate) => candidate.id === ref.id) ?? null;
-    return found !== null && isOpenLandingDraft(found) ? found : null;
-  });
+  const cachedDraft = useLandingDraftStore((state) =>
+    ref?.kind === "draft"
+      ? (state.drafts.find((candidate) => candidate.id === ref.id) ?? null)
+      : null,
+  );
+  const draft = useLandingSendStamps(() =>
+    cachedDraft !== null && isOpenLandingDraft(cachedDraft)
+      ? cachedDraft
+      : null,
+  );
   const system = useTabsStore((state) => {
     if (ref?.kind === "history") return state.systemTabs.history;
     if (ref?.kind === "settings") return state.systemTabs.settings;

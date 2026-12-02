@@ -65,7 +65,10 @@ import { syncDirectory, writeFileDurably } from "../app/durable-file-write";
 import { DRAFT_IMAGES_DIRECTORY_NAME } from "../draft-images/draft-image-store";
 import { UNDELIVERED_SENDS_CLEARED_BY_STORE } from "./undelivered-sends-store";
 import { LANDING_SENDS_CLEARED_BY_STORE } from "./landing-send-store";
-import { loggableError } from "./loggable-error";
+import {
+  DESKTOP_STATE_FAULT_LOG_EVERY,
+  loggableError,
+} from "@traycer-clients/shared/platform/desktop-state-fault";
 
 export const DESKTOP_STATE_DIRECTORY_NAME = "desktop-state";
 
@@ -253,9 +256,6 @@ type WriteOutcome =
   | { readonly kind: "uncertain"; readonly error: unknown }
   | { readonly kind: "failed"; readonly error: unknown };
 
-/** What a failed write leaves pending, for its warning. */
-type PendingAfterFailure = "retry" | "nothing";
-
 interface Revisioned {
   readonly value: DesktopStateRecordValue | null;
   readonly revision: number;
@@ -313,6 +313,7 @@ interface OwedRequest {
 }
 
 interface RecordUnit extends WriteStreak {
+  confirmedFailures: number;
   readonly heldEdits: HeldEdit[];
   /** The requests owed on this record that are not yet settled. */
   readonly unsettled: Set<string>;
@@ -651,6 +652,7 @@ export class DesktopStateService {
   private readonly cacheAuthorityListeners = new Set<() => void>();
   private accountEvidenceRead = false;
   private accountEvidenceUnavailable = false;
+  private accountReadAttempt = 0;
   /** `ledger.cutoffs` holds what import.json holds, not the defaults it starts from. */
   private ledgerRead = false;
   /** The latest receipts read while the ledger was not known, judged once it is. */
@@ -1417,12 +1419,7 @@ export class DesktopStateService {
       const path = this.pathOf(unit.stem);
       const previous = await this.readExistingText(path);
       if (previous.kind === "error") {
-        this.noteOutcome(
-          unit,
-          unit.route.key,
-          { kind: "failed", error: previous.error },
-          "nothing",
-        );
+        this.noteConfirmedFailure(unit, previous.error);
         return {
           requestId: request.requestId,
           saved: false,
@@ -1438,7 +1435,7 @@ export class DesktopStateService {
       );
       const outcome = await this.writeStemFile(unit.stem, text);
       if (outcome.kind === "failed") {
-        this.noteOutcome(unit, unit.route.key, outcome, "nothing");
+        this.noteConfirmedFailure(unit, outcome.error);
         return {
           requestId: request.requestId,
           saved: false,
@@ -1480,7 +1477,7 @@ export class DesktopStateService {
           if (unit.heldEdits.length > 0) {
             this.scheduleRetry(unit, () => this.writeRecord(unit));
           }
-          this.noteOutcome(unit, unit.route.key, outcome, "nothing");
+          this.noteConfirmedFailure(unit, outcome.error);
           if (changed) this.emitRecord(request.requestId, unit);
           return {
             requestId: request.requestId,
@@ -1495,6 +1492,18 @@ export class DesktopStateService {
             error: loggableError(outcome.error),
           },
         );
+      }
+      if (outcome.kind === "committed") {
+        this.noteRecovery(unit, unit.route.key);
+        if (unit.confirmedFailures > 0) {
+          this.options.logger.info(
+            "[desktop-state] confirmed change saved again",
+            {
+              store: unit.route.key,
+            },
+          );
+          unit.confirmedFailures = 0;
+        }
       }
       unit.current = { value: value, revision: this.nextRevision() };
       unit.durable = unit.current;
@@ -1921,7 +1930,7 @@ export class DesktopStateService {
   ): Promise<void> {
     this.accountObservation += 1;
     if (history === null) {
-      this.holdAccountEvidence();
+      this.holdAccountEvidence(null);
       return Promise.resolve();
     }
     return this.reconcileAccountRetirements(history);
@@ -1944,10 +1953,10 @@ export class DesktopStateService {
         async (history) => {
           if (current()) await this.reconcileAccountRetirements(history);
         },
-        () => {
+        (error: unknown) => {
           if (!current()) return;
           this.accountObservation += 1;
-          this.holdAccountEvidence();
+          this.holdAccountEvidence(error);
         },
       )
       .finally(() => {
@@ -1957,7 +1966,7 @@ export class DesktopStateService {
     return reading;
   }
 
-  private holdAccountEvidence(): void {
+  private holdAccountEvidence(error: unknown): void {
     if (!this.accountEvidenceUnavailable) {
       this.accountEvidenceUnavailable = true;
       this.announceRetirementLifetime();
@@ -1965,13 +1974,26 @@ export class DesktopStateService {
         listener({ kind: "evidence-changed" });
       this.options.logger.warn(
         "[desktop-state] could not read account retirements; using account defaults",
-        null,
+        { error: loggableError(error) },
+      );
+    } else if (
+      this.accountReadRetry === null &&
+      this.accountReadAttempt > 0 &&
+      this.accountReadAttempt % DESKTOP_STATE_FAULT_LOG_EVERY === 0
+    ) {
+      this.options.logger.warn(
+        "[desktop-state] account retirements still held",
+        {
+          retries: this.accountReadAttempt,
+          error: loggableError(error),
+        },
       );
     }
     this.accountReadRetry ??= this.options.clock.schedule(
-      RETRY_DELAYS_MS[0] ?? 1_000,
+      retryDelay(this.accountReadAttempt),
       () => {
         this.accountReadRetry = null;
+        this.accountReadAttempt += 1;
         void this.refreshAccountRetirements("retry").catch((error: unknown) => {
           this.options.logger.warn(
             "[desktop-state] could not reconcile account retirements",
@@ -1996,7 +2018,7 @@ export class DesktopStateService {
     }
     const judged = this.judgeReceipts(history);
     if (judged === null) {
-      this.holdAccountEvidence();
+      this.holdAccountEvidence(null);
       return;
     }
     if (
@@ -2211,6 +2233,11 @@ export class DesktopStateService {
     )
       return;
     this.accountEvidenceUnavailable = false;
+    this.accountReadAttempt = 0;
+    this.options.logger.info(
+      "[desktop-state] account retirements available again",
+      null,
+    );
     this.announceRetirementLifetime();
     if (!this.ledger.blocked) {
       await this.publishRecoveredAccounts();
@@ -2237,7 +2264,7 @@ export class DesktopStateService {
         continue;
       const judged = this.judgeReceipts(deferred.history);
       if (judged === null) {
-        this.holdAccountEvidence();
+        this.holdAccountEvidence(null);
         continue;
       }
       await this.queueReceiptDeletes(judged.pending);
@@ -2659,12 +2686,10 @@ export class DesktopStateService {
     try {
       if (!(await applier.admit(batch))) return false;
     } catch (error) {
-      this.noteOutcome(
-        this.legacyWork,
-        `legacy-${family}`,
-        { kind: "failed", error },
-        "retry",
-      );
+      this.noteOutcome(this.legacyWork, `legacy-${family}`, {
+        kind: "failed",
+        error,
+      });
       return false;
     }
     const previous = this.ledger.cutoffs;
@@ -2742,12 +2767,10 @@ export class DesktopStateService {
         await applier.apply(pending.stage.batch, pending.generation);
       } catch (error) {
         owed = true;
-        this.noteOutcome(
-          this.legacyWork,
-          `legacy-${family}`,
-          { kind: "failed", error },
-          "retry",
-        );
+        this.noteOutcome(this.legacyWork, `legacy-${family}`, {
+          kind: "failed",
+          error,
+        });
         continue;
       }
       // A clear accepted during the apply retired the family.
@@ -2757,7 +2780,7 @@ export class DesktopStateService {
       );
       if (removed.kind !== "committed") {
         owed = true;
-        this.noteOutcome(this.legacyWork, `legacy-${family}`, removed, "retry");
+        this.noteOutcome(this.legacyWork, `legacy-${family}`, removed);
         continue;
       }
       this.settleLegacy(family);
@@ -2765,12 +2788,7 @@ export class DesktopStateService {
     if (owed) {
       this.scheduleRetry(this.legacyWork, () => this.finishPendingLegacy());
     } else if (this.legacyPending.size === 0) {
-      this.noteOutcome(
-        this.legacyWork,
-        "legacy",
-        { kind: "committed" },
-        "retry",
-      );
+      this.noteOutcome(this.legacyWork, "legacy", { kind: "committed" });
       cancelRetry(this.legacyWork);
     }
   }
@@ -2824,7 +2842,7 @@ export class DesktopStateService {
       },
     );
     if (outcome.kind === "failed") {
-      this.noteOutcome(this.legacyWork, `legacy-${family}`, outcome, "retry");
+      this.noteOutcome(this.legacyWork, `legacy-${family}`, outcome);
       return false;
     }
     return true;
@@ -3074,6 +3092,7 @@ export class DesktopStateService {
       return false;
     }
 
+    this.noteRecovery(this.ledger, IMPORT_FILE_NAME);
     this.ledger.cutoffs = read.cutoffs;
     this.ledgerRead = true;
     for (const key of read.keys) {
@@ -3177,16 +3196,12 @@ export class DesktopStateService {
       const cutoffs = parseCutoffs(result.fields);
       if (keys !== null && cutoffs !== null) return { keys, cutoffs };
     }
-    if (result.kind === "newer" || result.kind === "error") {
-      this.warnBlocked(IMPORT_FILE_NAME, result);
-    } else {
-      this.options.logger.warn(
-        "[desktop-state] could not read the import ledger; using defaults",
-        {
-          store: IMPORT_FILE_NAME,
-        },
-      );
-    }
+    this.noteRetryFault(
+      this.ledger,
+      IMPORT_FILE_NAME,
+      "[desktop-state] could not read the import ledger; using defaults",
+      result.kind === "error" ? { error: loggableError(result.error) } : {},
+    );
     return null;
   }
 
@@ -3238,10 +3253,16 @@ export class DesktopStateService {
         ) {
           unit.unlinkOwed = true;
           unit.checkUnlink = true;
-        } else if (result.kind === "error") {
-          this.oweReread(unit);
         }
-        this.warnBlocked(unit.route.key, result);
+        if (result.kind === "error") {
+          this.noteRecordReadFailure(unit, result.error);
+          if (!unit.checkUnlink) this.oweReread(unit);
+        } else {
+          this.options.logger.warn(
+            "[desktop-state] a newer build wrote this store; using defaults",
+            { store: unit.route.key, formatVersion: result.formatVersion },
+          );
+        }
     }
   }
 
@@ -3260,6 +3281,7 @@ export class DesktopStateService {
     unit.rereadOwed = false;
     await this.loadRecord(unit);
     if (unit.rereadOwed) return false;
+    if (!unit.checkUnlink) this.noteRecovery(unit, unit.route.key);
     if (unit.current.value !== null) {
       unit.current = {
         value: unit.current.value,
@@ -3285,21 +3307,13 @@ export class DesktopStateService {
     return true;
   }
 
-  private warnBlocked(
-    store: string,
-    result: Extract<ReadResult, { kind: "newer" | "error" }>,
-  ): void {
-    if (result.kind === "newer") {
-      this.options.logger.warn(
-        "[desktop-state] a newer build wrote this store; using defaults",
-        { store, formatVersion: result.formatVersion },
-      );
-    } else {
-      this.options.logger.warn(
-        "[desktop-state] could not read this store; using defaults",
-        { store, error: loggableError(result.error) },
-      );
-    }
+  private noteRecordReadFailure(unit: RecordUnit, error: unknown): void {
+    this.noteRetryFault(
+      unit,
+      unit.route.key,
+      "[desktop-state] could not read this store; using defaults",
+      { error: loggableError(error) },
+    );
   }
 
   private async setAsideRecord(
@@ -3309,10 +3323,7 @@ export class DesktopStateService {
     // A Clear awaiting its proof deletes this file by its name, now or at
     // the next start. A copy renamed aside now would be named by no Clear's
     // list, so the read waits for the proof instead.
-    if (
-      this.unprovenClear !== null ||
-      !(await this.setAside(unit.stem, unit.route.key, reason))
-    ) {
+    if (this.unprovenClear !== null || !(await this.setAside(unit, reason))) {
       unit.blocked = true;
       this.oweReread(unit);
       return;
@@ -3323,27 +3334,25 @@ export class DesktopStateService {
   }
 
   /** Rename an unreadable file aside. Answers whether it moved. */
-  private async setAside(
-    stem: string,
-    store: string,
-    reason: string,
-  ): Promise<boolean> {
+  private async setAside(unit: RecordUnit, reason: string): Promise<boolean> {
     const to = join(
       this.options.directory,
-      `${stem}.unreadable-${this.options.clock.now()}.json`,
+      `${unit.stem}.unreadable-${this.options.clock.now()}.json`,
     );
     try {
-      await this.options.fs.rename(this.pathOf(stem), to);
+      await this.options.fs.rename(this.pathOf(unit.stem), to);
     } catch (error) {
-      this.options.logger.warn(
+      this.noteRetryFault(
+        unit,
+        unit.route.key,
         "[desktop-state] could not set an unreadable store aside; using defaults",
-        { store, reason, error: loggableError(error) },
+        { reason, error: loggableError(error) },
       );
       return false;
     }
     this.options.logger.warn(
       "[desktop-state] store was unreadable and was set aside; using defaults",
-      { store, reason },
+      { store: unit.route.key, reason },
     );
     return true;
   }
@@ -3698,7 +3707,7 @@ export class DesktopStateService {
     } else {
       return;
     }
-    this.noteOutcome(unit, unit.route.key, outcome, "retry");
+    this.noteOutcome(unit, unit.route.key, outcome);
     if (outcome.kind !== "committed") {
       this.answerOwed(unit, seq);
       this.scheduleRetry(unit, () => this.writeRecord(unit));
@@ -3720,9 +3729,11 @@ export class DesktopStateService {
   private async checkScopedUnlink(unit: RecordUnit): Promise<boolean> {
     const result = await this.readEnvelope(this.pathOf(unit.stem));
     if (result.kind === "error") {
+      this.noteRecordReadFailure(unit, result.error);
       this.scheduleRetry(unit, () => this.writeRecord(unit));
       return false;
     }
+    this.noteRecovery(unit, unit.route.key);
     const later =
       (result.kind === "ok" || result.kind === "newer") &&
       result.generation >= this.cutoffFor(unit);
@@ -3785,7 +3796,7 @@ export class DesktopStateService {
           ...new Set([...work.files, ...(await this.listClearedFiles())]),
         ];
       } catch (error) {
-        this.noteOutcome(work, CLEAR_STORE, { kind: "failed", error }, "retry");
+        this.noteOutcome(work, CLEAR_STORE, { kind: "failed", error });
         this.scheduleRetry(work, () => this.finishClear());
         return;
       }
@@ -3817,61 +3828,93 @@ export class DesktopStateService {
     }
     const synced = await this.syncFolder();
     if (synced.kind !== "committed") {
-      this.noteOutcome(work, CLEAR_STORE, synced, "retry");
+      this.noteOutcome(work, CLEAR_STORE, synced);
       this.scheduleRetry(work, () => this.finishClear());
       return;
     }
     work.files = retry;
     if (failure !== null) {
-      this.noteOutcome(
-        work,
-        CLEAR_STORE,
-        { kind: "failed", error: failure },
-        "retry",
-      );
+      this.noteOutcome(work, CLEAR_STORE, { kind: "failed", error: failure });
       this.scheduleRetry(work, () => this.finishClear());
       return;
     }
-    this.noteOutcome(work, CLEAR_STORE, synced, "retry");
+    this.noteOutcome(work, CLEAR_STORE, synced);
     cancelRetry(work);
   }
 
-  /**
-   * One warning per failure streak, saying what is still pending; a
-   * confirmed save is a streak of its own, since nothing retries it.
-   */
+  /** The renderer retries a refused confirmed save independently of the write lane. */
+  private noteConfirmedFailure(unit: RecordUnit, failure: unknown): void {
+    const store = unit.route.key;
+    const retries = unit.confirmedFailures;
+    unit.confirmedFailures += 1;
+    if (retries === 0)
+      this.options.logger.warn(
+        "[desktop-state] could not save a confirmed change; it was refused",
+        {
+          store,
+          error: loggableError(failure),
+        },
+      );
+    else if (retries % DESKTOP_STATE_FAULT_LOG_EVERY === 0)
+      this.options.logger.warn(
+        "[desktop-state] confirmed change still not saved",
+        {
+          store,
+          retries,
+          error: loggableError(failure),
+        },
+      );
+  }
+
   private noteOutcome(
     streak: WriteStreak,
     store: string,
     outcome: WriteOutcome,
-    pending: PendingAfterFailure,
   ): void {
     if (outcome.kind === "committed") {
-      if (streak.failing) {
-        this.options.logger.info("[desktop-state] store saved again", {
-          store,
-        });
-      }
-      streak.failing = false;
-      streak.retryAttempt = 0;
+      this.noteRecovery(streak, store);
       return;
     }
     const error = loggableError(outcome.error);
     const detail =
       outcome.kind === "failed" ? { error } : { error, commit: "uncertain" };
-    if (pending === "nothing") {
-      this.options.logger.warn(
-        "[desktop-state] could not save a confirmed change; it was refused",
-        { store, ...detail },
-      );
-      return;
-    }
-    if (streak.failing) return;
-    streak.failing = true;
-    this.options.logger.warn(
+    this.noteRetryFault(
+      streak,
+      store,
       "[desktop-state] could not save this store; will retry",
-      { store, ...detail },
+      detail,
     );
+  }
+
+  private noteRetryFault(
+    streak: WriteStreak,
+    store: string,
+    message: string,
+    detail: object,
+  ): void {
+    if (!streak.failing) {
+      streak.failing = true;
+      this.options.logger.warn(message, { store, ...detail });
+    } else if (
+      streak.retry === null &&
+      streak.retryAttempt > 0 &&
+      streak.retryAttempt % DESKTOP_STATE_FAULT_LOG_EVERY === 0
+    ) {
+      this.options.logger.warn("[desktop-state] store still held", {
+        store,
+        retries: streak.retryAttempt,
+        ...detail,
+      });
+    }
+  }
+
+  private noteRecovery(streak: WriteStreak, store: string): void {
+    if (streak.failing)
+      this.options.logger.info("[desktop-state] store available again", {
+        store,
+      });
+    streak.failing = false;
+    streak.retryAttempt = 0;
   }
 
   /** The first certain commit of a marked record retires its key in the ledger. */
@@ -3926,7 +3969,7 @@ export class DesktopStateService {
     }
     const written = [...new Set([...this.ledger.retired, ...keys])].toSorted();
     const outcome = await this.writeLedger(written, cutoffs);
-    this.noteOutcome(this.ledger, IMPORT_FILE_NAME, outcome, "retry");
+    this.noteOutcome(this.ledger, IMPORT_FILE_NAME, outcome);
     if (outcome.kind === "failed") return outcome;
     try {
       renamed();
@@ -4022,7 +4065,7 @@ export class DesktopStateService {
     if (!(await this.recoverLedger("retry"))) return;
     if (this.ledger.syncOwed !== null) {
       const outcome = await this.syncFolder();
-      this.noteOutcome(this.ledger, IMPORT_FILE_NAME, outcome, "retry");
+      this.noteOutcome(this.ledger, IMPORT_FILE_NAME, outcome);
       if (outcome.kind !== "committed") {
         this.scheduleRetry(this.ledger, () => this.flushLedger());
         return;
@@ -4057,7 +4100,7 @@ export class DesktopStateService {
       accountsProven: proven,
     };
     const outcome = await this.writeLedger(written, cutoffs);
-    this.noteOutcome(this.ledger, IMPORT_FILE_NAME, outcome, "retry");
+    this.noteOutcome(this.ledger, IMPORT_FILE_NAME, outcome);
     if (outcome.kind === "failed") {
       this.scheduleRetry(this.ledger, () => this.flushLedger());
       return;
@@ -4086,10 +4129,7 @@ export class DesktopStateService {
     // A retry already armed stands, so failing again in one turn (a clear's
     // records all waiting on the ledger) does not skip ahead in the delays.
     if (streak.retry !== null) return;
-    const delay =
-      RETRY_DELAYS_MS[
-        Math.min(streak.retryAttempt, RETRY_DELAYS_MS.length - 1)
-      ] ?? 0;
+    const delay = retryDelay(streak.retryAttempt);
     streak.retryAttempt += 1;
     streak.retry = this.options.clock.schedule(delay, () => {
       streak.retry = null;
@@ -4715,6 +4755,12 @@ export class DesktopStateService {
   }
 }
 
+function retryDelay(attempt: number): number {
+  return (
+    RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length - 1)] ?? 1_000
+  );
+}
+
 function newRecordUnit(
   route: DesktopStateRoute,
   accountId: string | null,
@@ -4742,6 +4788,7 @@ function newRecordUnit(
     batch: null,
     retry: null,
     retryAttempt: 0,
+    confirmedFailures: 0,
     failing: false,
     marked: false,
     servedLocally: false,

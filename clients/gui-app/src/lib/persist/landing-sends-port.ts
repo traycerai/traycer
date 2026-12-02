@@ -18,7 +18,7 @@ import type {
  */
 export interface LandingSendsBridge {
   call(request: LandingSendsRequest): LandingSendsResponse;
-  onChange(handler: (view: LandingSendsView) => void): {
+  onChange(handler: (view: LandingSendsView | null) => void): {
     dispose(): void;
   };
 }
@@ -34,6 +34,7 @@ export const useLandingSendStamps = create<LandingSendsMirror>()(() => ({
 }));
 
 let bridge: LandingSendsBridge | null = null;
+let appliedDraftClear = 0;
 
 /**
  * Serve the landing sends from main in this window. The desktop entry calls
@@ -41,6 +42,7 @@ let bridge: LandingSendsBridge | null = null;
  */
 export function installDesktopLandingSends(next: LandingSendsBridge): void {
   bridge = next;
+  appliedDraftClear = 0;
   useLandingSendStamps.setState({ view: null });
   next.onChange((view) => {
     if (bridge === next) hearView(view);
@@ -58,7 +60,11 @@ function requireBridge(): LandingSendsBridge {
   return bridge;
 }
 
-function hearView(view: LandingSendsView): void {
+function hearView(view: LandingSendsView | null): void {
+  if (view === null) {
+    useLandingSendStamps.setState({ view });
+    return;
+  }
   const current = useLandingSendStamps.getState().view;
   if (current !== null && view.deliveryRevision < current.deliveryRevision)
     return;
@@ -90,6 +96,10 @@ export function allocateLandingDraftId(): string {
   return answer.draftId;
 }
 
+export function landingDraftClearApplied(revision: number): void {
+  appliedDraftClear = Math.max(appliedDraftClear, revision);
+}
+
 export function retireDesktopLandingDraft(
   draftId: string,
   deleteTarget: LandingDraftDeleteTarget | null,
@@ -99,6 +109,7 @@ export function retireDesktopLandingDraft(
   const answer = bridge.call({
     kind: "retire-draft",
     draftId,
+    clearRevision: appliedDraftClear,
     deleteTarget,
     hostDeleted,
   });

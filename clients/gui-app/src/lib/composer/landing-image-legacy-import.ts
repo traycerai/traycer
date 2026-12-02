@@ -1,3 +1,4 @@
+import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 /**
  * Moves the draft image bytes an earlier desktop build kept in IndexedDB into
  * the main process's store, once, through the legacy import's `images`
@@ -213,7 +214,7 @@ export async function importLegacyLandingImages(
       appLogger.warn(
         "[landing-image-import] partition left for the next start",
         {
-          error: describeLogError(error),
+          error: loggableDesktopStateIpcError(error),
         },
       );
       await legacy.importLegacy({

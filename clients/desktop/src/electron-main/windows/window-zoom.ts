@@ -1,3 +1,4 @@
+import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { app, type BrowserWindow } from "electron";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -146,8 +147,7 @@ export function loadInitialZoomPercentFromFileSync(
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
       log.warn("[zoom] preference load failed; preserving existing file", {
-        filePath,
-        err,
+        error: loggableError(err),
       });
       return DEFAULT_ZOOM_PERCENT;
     }
@@ -202,7 +202,9 @@ function saveInitialZoomPreferenceSync(
     });
     renameSync(tmp, filePath);
   } catch (err) {
-    log.warn("[zoom] first-run default persist failed", { filePath, err });
+    log.warn("[zoom] first-run default persist failed", {
+      error: loggableError(err),
+    });
   }
 }
 

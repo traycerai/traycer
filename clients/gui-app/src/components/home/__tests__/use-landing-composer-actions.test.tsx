@@ -5012,7 +5012,7 @@ describe("useLandingComposerActions", () => {
       const watch = desktop
         .openWindow("watcher")
         .landingSends.onChange((view) => {
-          if (!Object.hasOwn(view.stamps, draftId)) return;
+          if (view === null || !Object.hasOwn(view.stamps, draftId)) return;
           const stamp = view.stamps[draftId];
           keys.add(
             recordMapStorageKey(

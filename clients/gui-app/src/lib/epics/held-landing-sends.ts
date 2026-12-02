@@ -58,6 +58,11 @@ const HELD_LANDING_SEND_DEADLINE_MS = 90_000;
 
 /** Between tries main did not save, or while the account is still loading. */
 const SETTLE_RETRY_MS = 5_000;
+const SETTLE_RETRY_MAX_MS = 30_000;
+
+function settlementRetryDelay(retries: number): number {
+  return Math.min(SETTLE_RETRY_MS * 2 ** retries, SETTLE_RETRY_MAX_MS);
+}
 
 /** This window's landed settlements not yet answered. */
 let landingsSettling = 0;
@@ -248,11 +253,11 @@ export async function settleLandingSendOnce(
   outcome: LandingSendSettlement,
   signal: AbortSignal | null,
 ): Promise<"settled" | "stale" | "held-after-clear" | "stopped"> {
-  for (;;) {
+  for (let retries = 0; ; retries += 1) {
     if (signal?.aborted === true) return "stopped";
     const result = settleLandingSend({ draftId, stamp, outcome });
     if (result !== "unavailable") return result;
-    await waitFor(SETTLE_RETRY_MS, signal);
+    await waitFor(settlementRetryDelay(retries), signal);
   }
 }
 
@@ -286,6 +291,7 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
   const driver = new AbortController();
   let acknowledged = 0;
   let deleting = false;
+  let deleteRetries = 0;
 
   const retryDeletes = async (): Promise<void> => {
     if (deleting) return;
@@ -295,7 +301,10 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
         .view?.deliveries.filter(
           ({ final, deleteTarget }) => final && deleteTarget !== null,
         ) ?? [];
-    if (pending.length === 0) return;
+    if (pending.length === 0) {
+      deleteRetries = 0;
+      return;
+    }
     deleting = true;
     try {
       for (const { draftId, revision, deleteTarget } of pending) {
@@ -317,7 +326,10 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
         }
       }
     } finally {
-      if (!driver.signal.aborted) await waitFor(SETTLE_RETRY_MS, driver.signal);
+      if (!driver.signal.aborted) {
+        await waitFor(settlementRetryDelay(deleteRetries), driver.signal);
+        deleteRetries += 1;
+      }
       deleting = false;
       if (!driver.signal.aborted) queueMicrotask(scheduleDeletes);
     }

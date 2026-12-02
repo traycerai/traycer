@@ -37,6 +37,7 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("retire-draft"),
     draftId: idSchema,
+    clearRevision: z.number().int().nonnegative(),
     deleteTarget: z
       .strictObject({ hostId: idSchema, accountId: idSchema })
       .nullable(),

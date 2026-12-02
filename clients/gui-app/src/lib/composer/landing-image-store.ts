@@ -1,3 +1,4 @@
+import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 /**
  * Per-runtime, content-addressed image store for the landing / new-epic
  * composer.
@@ -45,7 +46,7 @@ import type { ImageBytes } from "@/lib/attachments/image-bytes";
 import { desktopDraftImages } from "@/lib/composer/draft-images-bridge";
 import { desktopLegacyImport } from "@/lib/persist/legacy-import-bridge";
 import { importLegacyLandingImages } from "@/lib/composer/landing-image-legacy-import";
-import { appLogger, describeLogError } from "@/lib/logger";
+import { appLogger } from "@/lib/logger";
 import { PERSIST_PREFIX } from "@/lib/persist/keys";
 import {
   appliedClearCount,
@@ -1036,7 +1037,7 @@ if (desktopAtLoad !== null) {
     })
     .catch((error: unknown) => {
       appLogger.warn("[landing-image-store] legacy image import failed", {
-        error: describeLogError(error),
+        error: loggableDesktopStateIpcError(error),
       });
     })
     .then(() => {

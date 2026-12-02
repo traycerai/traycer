@@ -1,3 +1,9 @@
+import { appLogger } from "@/lib/logger";
+import {
+  DESKTOP_STATE_FAULT_LOG_EVERY,
+  loggableDesktopStateIpcError,
+  loggableError,
+} from "@traycer-clients/shared/platform/desktop-state-fault";
 import {
   accountPreferenceOperationRoute,
   isAccountPreferenceOperation,
@@ -670,7 +676,7 @@ function writeLocalRecord(
   } catch (error) {
     console.warn("[preferences] a held write could not reach Local Storage", {
       key: storeLabel(key),
-      error,
+      error: loggableError(error),
     });
     return NOT_APPLIED;
   }
@@ -1507,8 +1513,13 @@ class DesktopPreferences implements PreferenceBackend {
       if (this.openAttempts === 0) {
         console.error(
           "[preferences] could not open the desktop preferences; edits are held until it opens",
-          error,
+          loggableDesktopStateIpcError(error),
         );
+      } else if (this.openAttempts % DESKTOP_STATE_FAULT_LOG_EVERY === 0) {
+        console.error("[preferences] desktop preferences still held", {
+          retries: this.openAttempts,
+          error: loggableDesktopStateIpcError(error),
+        });
       }
       const delay = retryDelay(this.openAttempts);
       this.openAttempts += 1;
@@ -1518,6 +1529,10 @@ class DesktopPreferences implements PreferenceBackend {
       return;
     }
     if (desktopBridge !== this.bridge) return;
+    if (this.openAttempts > 0) {
+      appLogger.info("[preferences] desktop preferences available again", {});
+      this.openAttempts = 0;
+    }
     this.attach(snapshot, importReport);
   }
 
@@ -1875,6 +1890,7 @@ class DesktopPreferences implements PreferenceBackend {
       return Promise.resolve(saveLocalOperation(key, version, operation));
     }
     return new Promise((resolve) => {
+      let rejected = 0;
       const ended = (): void => {
         resolve({ saved: false, refusal: LIFETIME_ENDED });
       };
@@ -1920,6 +1936,12 @@ class DesktopPreferences implements PreferenceBackend {
           })
           .then(
             (result) => {
+              if (rejected > 0) {
+                appLogger.info("[preferences] confirmed save answered again", {
+                  key: storeLabel(key),
+                });
+                rejected = 0;
+              }
               this.settle(key, copy, requestId, result.record);
               if (result.saved && clearRevision !== this.clearRevision) {
                 // Saved, then cleared: the record this window holds is not it.
@@ -1934,10 +1956,18 @@ class DesktopPreferences implements PreferenceBackend {
               }
             },
             (error: unknown) => {
-              console.warn("[preferences] a confirmed save failed", {
-                key: storeLabel(key),
-                error,
-              });
+              if (rejected === 0)
+                console.warn("[preferences] a confirmed save failed", {
+                  key: storeLabel(key),
+                  error: loggableDesktopStateIpcError(error),
+                });
+              else if (rejected % DESKTOP_STATE_FAULT_LOG_EVERY === 0)
+                console.warn("[preferences] confirmed save still held", {
+                  key: storeLabel(key),
+                  retries: rejected,
+                  error: loggableDesktopStateIpcError(error),
+                });
+              rejected += 1;
               this.settle(key, copy, requestId, null);
               retry();
             },
@@ -2291,13 +2321,29 @@ class DesktopPreferences implements PreferenceBackend {
             notifyAccountPlacement();
             return;
           }
+          if (this.accountLoadRetries > 0)
+            appLogger.info("[preferences] account records available again", {});
           this.install(load, result);
           notifyAccountPlacement();
         },
-        () => {
+        (error: unknown) => {
           if (this.loading !== load) return;
           this.loading = null;
-          console.error("[preferences] could not load the account's records");
+          if (this.accountLoadRetries === 0)
+            console.error(
+              "[preferences] could not load the account's records",
+              {
+                error: loggableDesktopStateIpcError(error),
+              },
+            );
+          else if (
+            this.accountLoadRetries % DESKTOP_STATE_FAULT_LOG_EVERY ===
+            0
+          )
+            console.error("[preferences] account records still held", {
+              retries: this.accountLoadRetries,
+              error: loggableDesktopStateIpcError(error),
+            });
           const last = ACCOUNT_LOAD_RETRY_DELAYS_MS.length - 1;
           this.accountLoadDelayed = this.accountLoadRetries > last;
           const delay = retryDelay(this.accountLoadRetries);
@@ -2721,11 +2767,10 @@ class DesktopPreferences implements PreferenceBackend {
         this.settle(key, copy, requestId, record);
       },
       (error: unknown) => {
-        // Account IPC errors can include the record's full identity.
-        console.warn(
-          "[preferences] a write failed",
-          DEVICE_KEYS.has(key) ? { key, error } : { key: storeLabel(key) },
-        );
+        console.warn("[preferences] a write failed", {
+          key: storeLabel(key),
+          error: loggableDesktopStateIpcError(error),
+        });
         this.settle(key, copy, requestId, null);
       },
     );
@@ -2949,13 +2994,22 @@ function hearAdmissions(
     void bridge.admission().then(
       (admission) => {
         if (desktopBridge !== bridge) return;
+        if (attempts > 0)
+          appLogger.info("[preferences] account admission available again", {});
         hear(admission);
       },
-      () => {
+      (error: unknown) => {
         if (desktopBridge !== bridge) return;
         if (attempts === 0) {
-          console.error("[preferences] could not read the account admission");
+          console.error("[preferences] could not read the account admission", {
+            error: loggableDesktopStateIpcError(error),
+          });
           listener.admissionReadFailed();
+        } else if (attempts % DESKTOP_STATE_FAULT_LOG_EVERY === 0) {
+          console.error("[preferences] account admission still held", {
+            retries: attempts,
+            error: loggableDesktopStateIpcError(error),
+          });
         }
         const delay = retryDelay(attempts);
         attempts += 1;

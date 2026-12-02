@@ -11,7 +11,7 @@ import { subscribe, type Disposable, type Listener } from "./subscribe";
 export interface LandingSendsBridge {
   /** Synchronous: a change is answered once main has it on disk. */
   call(request: LandingSendsRequest): LandingSendsResponse;
-  onChange(handler: Listener<LandingSendsView>): Disposable;
+  onChange(handler: Listener<LandingSendsView | null>): Disposable;
 }
 
 export function buildLandingSendsBridge(): LandingSendsBridge {
@@ -27,6 +27,9 @@ export function buildLandingSendsBridge(): LandingSendsBridge {
         : { kind: "unavailable", reason: "main did not answer" };
     },
     onChange: (handler) =>
-      subscribe<LandingSendsView>(RunnerHostEvent.landingSendsChange, handler),
+      subscribe<LandingSendsView | null>(
+        RunnerHostEvent.landingSendsChange,
+        handler,
+      ),
   };
 }

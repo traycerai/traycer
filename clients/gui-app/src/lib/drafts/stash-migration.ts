@@ -1,3 +1,4 @@
+import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 /**
  * Client-side conversion of the retired prompt stash into closed start-page
  * drafts. Two entry points share one converted map and one install
@@ -512,7 +513,7 @@ export async function migrateLocalStash(): Promise<void> {
     }
   } catch (error: unknown) {
     appLogger.warn("[stash-migration] local stash migration failed", {
-      error: describeLogError(error),
+      error: loggableDesktopStateIpcError(error),
     });
   }
 }
@@ -574,7 +575,7 @@ async function migrateLocalStashToMain(
     }
   } catch (error: unknown) {
     appLogger.warn("[stash-migration] local stash unreadable", {
-      error: describeLogError(error),
+      error: loggableDesktopStateIpcError(error),
     });
     await legacy.importLegacy({
       family: "stash",

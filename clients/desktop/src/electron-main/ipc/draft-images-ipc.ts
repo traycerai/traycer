@@ -1,3 +1,4 @@
+import { DESKTOP_STATE_FAULT_LOG_EVERY } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { webContents as electronWebContents } from "electron";
 import type { Event, WebContents } from "electron";
 import { log } from "../app/logger";
@@ -127,6 +128,8 @@ export function registerDraftImagesIpc(
   bridge.handleInvoke(RunnerHostInvoke.draftImagesClearCompleted, () =>
     store.clearCompleted(),
   );
+  let collectionHold: { readonly reason: string; retries: number } | null =
+    null;
   bridge.handleInvoke(RunnerHostInvoke.draftImagesCollect, async () => {
     const pass: { id: number | null } = { id: null };
     let collected: readonly string[] = [];
@@ -137,8 +140,28 @@ export function registerDraftImagesIpc(
         return opened.result;
       });
       if (outcome.kind === "held") {
-        log.info("[draft-images] collection held", { reason: outcome.reason });
+        if (
+          outcome.reason !== "busy" &&
+          outcome.reason !== "roots unreadable"
+        ) {
+          if (collectionHold?.reason !== outcome.reason) {
+            collectionHold = { reason: outcome.reason, retries: 0 };
+            log.info("[draft-images] collection held", {
+              reason: outcome.reason,
+            });
+          } else {
+            collectionHold.retries += 1;
+            if (collectionHold.retries % DESKTOP_STATE_FAULT_LOG_EVERY === 0)
+              log.info("[draft-images] collection still held", {
+                ...collectionHold,
+              });
+          }
+        }
       } else {
+        if (collectionHold !== null) {
+          collectionHold = null;
+          log.info("[draft-images] collection available again", null);
+        }
         collected = outcome.hashes;
       }
     } finally {
