@@ -82,6 +82,7 @@ export interface LocalUnarySessionOptions<
   readonly registry: Registry;
   readonly hostId: string;
   readonly directory: LocalUnarySessionDirectory<Registry>;
+  readonly registrationDeadlineExpired?: (signal: AbortSignal) => boolean;
 }
 
 interface QueuedCall {
@@ -166,6 +167,9 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
   private readonly registry: Registry;
   private readonly hostId: string;
   private readonly directory: LocalUnarySessionDirectory<Registry>;
+  private readonly registrationDeadlineExpired:
+    | ((signal: AbortSignal) => boolean)
+    | undefined;
 
   private connection: MultiplexSocket | null = null;
   private clientManifest: ConnectionManifest | null = null;
@@ -196,6 +200,7 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
   private admissionFatal: HostFatalErrorFrame | null = null;
 
   constructor(options: LocalUnarySessionOptions<Registry>) {
+    this.registrationDeadlineExpired = options.registrationDeadlineExpired;
     this.key = options.key;
     this.registry = options.registry;
     this.hostId = options.hostId;
@@ -532,7 +537,11 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
       };
     }
     const abortListener = (): void => {
-      this.cancelSent(call.requestId);
+      if (
+        this.registrationDeadlineExpired?.(call.options.authority.abortSignal)
+      )
+        this.timeoutSent(call.requestId);
+      else this.cancelSent(call.requestId);
     };
     return {
       accepted: true,

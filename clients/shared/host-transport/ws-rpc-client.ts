@@ -470,6 +470,7 @@ export class WsRpcClient<
   /** Authorities carrying `NO_HOST_TOKEN_PROBE` in place of a host-only token that cannot be had. */
   private readonly probeAuthorities = new WeakSet<HostRequestAuthority>();
   private readonly registrationRefusals = new WeakSet<HostRpcError>();
+  private readonly registrationDeadlineSignals = new WeakSet<AbortSignal>();
   private readonly releasedHosts: ReleasedHostMemory;
   private readonly surfacesNotProvisioned: boolean;
   private readonly heldTokenRefusedFor: WsRpcClientOptions<Registry>["heldTokenRefusedFor"];
@@ -584,22 +585,30 @@ export class WsRpcClient<
             options.authority.abortSignal,
             remaining,
           );
+          this.registrationDeadlineSignals.add(registration.abort.signal);
           return registration.abort.signal;
         },
       );
     } catch (cause) {
       if (
         registration.abort?.signal.aborted === true &&
-        !options.authority.abortSignal.aborted
+        !options.authority.abortSignal.aborted &&
+        !mayHaveReachedHost(cause)
       ) {
-        const error = noHostTokenError(this.requestIdProvider(), method);
-        if (mayHaveReachedHost(cause)) markMayHaveReachedHost(error);
-        throw error;
+        throw noHostTokenError(this.requestIdProvider(), method);
       }
       throw cause;
     } finally {
       registration.abort?.clear();
     }
+  }
+
+  private registrationDeadlineExpired(signal: AbortSignal): boolean {
+    return (
+      this.registrationDeadlineSignals.has(signal) &&
+      signal.reason instanceof DOMException &&
+      signal.reason.name === "TimeoutError"
+    );
   }
 
   private async requestThroughLocalDoor<Method extends keyof Registry & string>(
@@ -1424,7 +1433,11 @@ export class WsRpcClient<
     let session: Session | null = null;
     let socket: WebSocketLike | null = null;
     const onAbort = (): void => {
-      session?.abort();
+      session?.abort(
+        this.registrationDeadlineExpired(authority.abortSignal)
+          ? responseTimeoutMs
+          : null,
+      );
     };
     let adopted = false;
 
@@ -1987,6 +2000,8 @@ export class WsRpcClient<
       registry: this.registry,
       hostId,
       directory: this.sessions,
+      registrationDeadlineExpired: (signal) =>
+        this.registrationDeadlineExpired(signal),
     });
     const attached: AttachedPersistentSocket = {
       socket: {
@@ -2652,7 +2667,7 @@ interface Session {
    */
   next(timeoutMs: number): Promise<HostFrame>;
   send(frame: ClientFrame): void;
-  abort(): void;
+  abort(responseTimeoutMs: number | null): void;
   close(code: number, reason: string): void;
   /**
    * After `openAck` has been consumed, hand later frames to `handlers`
@@ -3270,15 +3285,19 @@ function openSession(options: SessionOptions): Session {
       socket.send(JSON.stringify(frame));
     },
 
-    abort(): void {
+    abort(responseTimeoutMs: number | null): void {
       failAll(
-        new HostRequestAbortedError({
-          message:
-            "Host request authority was aborted while the WebSocket was open",
-          requestId,
-          method,
-          mayHaveDispatched: requestSent,
-        }),
+        requestSent && responseTimeoutMs !== null
+          ? transientFailure(
+              `WebSocket frame timed out after ${responseTimeoutMs}ms`,
+            )
+          : new HostRequestAbortedError({
+              message:
+                "Host request authority was aborted while the WebSocket was open",
+              requestId,
+              method,
+              mayHaveDispatched: requestSent,
+            }),
       );
       if (closed) {
         return;

@@ -1196,6 +1196,79 @@ describe("WsRpcClient", () => {
       }
     });
 
+    it("returns the ambiguous response timeout when registering settles and the request was sent", async () => {
+      vi.useFakeTimers();
+      const rig = makeReleasedUnaryRig({
+        row: { owner: { kind: "user", id: RELEASED_TEST_USER } },
+        initialToken: null,
+        outcomes: [unavailable],
+      });
+      let settled = false;
+
+      const t0 = Date.now();
+      const first = await rig.start(500);
+      const observedError = first.pending.then(
+        () => {
+          settled = true;
+          return null;
+        },
+        (error: unknown) => {
+          settled = true;
+          return error;
+        },
+      );
+      expect(first.open.token).toBe(NO_HOST_TOKEN_PROBE);
+      first.socket.fireMessage(
+        doorFatal(
+          "registering",
+          "This computer does not know its owner yet",
+          true,
+        ),
+      );
+
+      const second = await socketAfter(rig.sockets, 1);
+      expect((await openRecordedSocket(second)).open.token).toBe(
+        NO_HOST_TOKEN_PROBE,
+      );
+      await vi.advanceTimersByTimeAsync(Math.max(0, t0 + 350 - Date.now()));
+      expect(Date.now()).toBeLessThan(t0 + 500);
+      second.socket.fireMessage(
+        doorFatal("owner_sign_in", "sign-in invited", false),
+      );
+
+      const invited = await socketAfter(rig.sockets, 2);
+      expect((await openRecordedSocket(invited)).open.token).toBe(
+        RELEASED_TEST_SIGN_IN,
+      );
+      const requestSent = invited.socket.nextSend();
+      invited.socket.fireMessage(
+        openAckWithOptionalHostEcho({ major: 1, minor: 0 }),
+      );
+      await requestSent;
+      expect(invited.sent.map(({ kind }) => kind)).toEqual(["open", "request"]);
+      expect(Date.now()).toBeLessThan(t0 + 500);
+
+      await vi.advanceTimersByTimeAsync(Math.max(0, t0 + 499 - Date.now()));
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toBe(true);
+      const error = await observedError;
+      expect(error).toBeInstanceOf(HostTransportFailureError);
+      expect(error).not.toBeInstanceOf(RetryableTransportError);
+      expect(mayHaveReachedHost(error)).toBe(true);
+      if (!(error instanceof HostTransportFailureError))
+        throw new Error(
+          "the dispatched unary did not return a transport failure",
+        );
+      expect(error.message).toContain("frame timed out");
+      expect(error.message).not.toContain(
+        "No host-only token is held for this host",
+      );
+      expect(error.message).not.toContain("This computer does not know");
+      expect(rig.sockets).toHaveLength(3);
+      expect(invited.sent.map(({ kind }) => kind)).toEqual(["open", "request"]);
+    });
+
     it("returns the existing no-token error when registering arrives after the unary deadline", async () => {
       vi.useFakeTimers();
       const rig = makeReleasedUnaryRig({
