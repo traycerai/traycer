@@ -183,7 +183,7 @@ describe("BrowserViewGuestDrawingHolds", () => {
       fence,
     );
 
-    void h.drawing.readFrame(h.entry);
+    void h.drawing.readFrame(h.entry, () => undefined);
     // The renderer never answers the draw hold, so its ready fallback passes.
     await vi.advanceTimersByTimeAsync(1_000);
     expect(h.contents.executeJavaScriptInIsolatedWorld).toHaveBeenCalledTimes(
