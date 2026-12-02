@@ -435,7 +435,13 @@ function speak(text: string): void {
 function startSignOutWaitingOnStorage(): Deferred<void> {
   const storage = deferred<void>();
   heldGates.push(storage);
-  vi.spyOn(host.tokenStore, "delete").mockImplementation(() => storage.promise);
+  const deleteIfAccount = host.tokenStore.deleteIfAccount.bind(host.tokenStore);
+  vi.spyOn(host.tokenStore, "deleteIfAccount").mockImplementation(
+    async (accountId) => {
+      await storage.promise;
+      return deleteIfAccount(accountId);
+    },
+  );
   pendingSignOuts.push(service.signOut());
   expect(useAuthStore.getState().status).toBe("signed-in");
   return storage;
