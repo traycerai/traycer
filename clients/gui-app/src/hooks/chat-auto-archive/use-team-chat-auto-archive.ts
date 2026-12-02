@@ -65,7 +65,8 @@ export function useTeamChatAutoArchiveQuery(
       queryKey,
       queryFn: async () => {
         if (auth === null || teamId === null) throw new Error();
-        // A read the sign-in moved under is asked again under the new one.
+        // A read the sign-in moved under, whatever it ended in, is asked again
+        // under the new one; it repeats only after a credential change.
         for (;;) {
           const era = auth.currentAuthEra();
           if (era.identity !== userId) throw new Error();
@@ -74,7 +75,13 @@ export function useTeamChatAutoArchiveQuery(
             if (result.kind !== "ok") throw new Error();
             return result.record;
           } catch (error) {
-            if (!(error instanceof SupersededAuthEraError)) throw error;
+            const live = auth.currentAuthEra();
+            if (
+              !(error instanceof SupersededAuthEraError) &&
+              live.identity === era.identity &&
+              live.credentialGeneration === era.credentialGeneration
+            )
+              throw error;
           }
         }
       },

@@ -3,7 +3,6 @@ import "fake-indexeddb/auto";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
-import { act } from "react";
 import userEvent from "@testing-library/user-event";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
@@ -23,6 +22,7 @@ import {
 } from "@/lib/auth/auth-service";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { profileResponse } from "./team-chat-auto-archive-test-support";
 
 const ERA: AuthEra = { identity: "user-a", credentialGeneration: 1 };
 const CHOSEN: ChosenSignIn = { identityGeneration: 1, userId: "user-a" };
@@ -160,61 +160,20 @@ afterEach(() => {
 
 const VALIDATION_URL = "http://localhost:5005/api/v3/user/negotiated";
 
-function profileResponse(): Response {
-  return new Response(
-    JSON.stringify({
-      user: {
-        id: "user-a",
-        name: "user-a",
-        providerId: "gh-user-a",
-        providerHandle: "user-a",
-        providerType: "GITHUB",
-        email: "user-a@example.com",
-        avatarUrl: null,
-        activatedAt: null,
-        createdAt: "2024-01-01T00:00:00.000Z",
-        updatedAt: "2024-01-01T00:00:00.000Z",
-        lastSeenAt: null,
-        privacyMode: false,
-        isLearningEnabled: true,
-      },
-      userSubscription: {
-        id: "sub-user-a",
-        userID: "user-a",
-        orgID: null,
-        teamID: null,
-        customerId: "cus-user-a",
-        createdAt: "2024-01-01T00:00:00.000Z",
-        updatedAt: "2024-01-01T00:00:00.000Z",
-        subscriptionExpiry: null,
-        trialEndsAt: null,
-        subscriptionStatus: "FREE",
-        hasPaymentMethod: false,
-        isInTrial: false,
-        rechargeRateSeconds: 0,
-      },
-      teamSubscriptions: [],
-      payAsYouGoUsage: { allowPayAsYouGo: false },
-    }),
-    {
-      status: 200,
-      headers: {
-        "Content-Type": "application/json",
-        "x-traycer-user-record-version": "2.0",
-      },
-    },
-  );
-}
-
 interface AuthenticatedRow {
   readonly host: MockRunnerHost;
   readonly service: AuthService;
+  readonly queryClient: QueryClient;
+  readonly readBearers: () => readonly string[];
   readonly readCount: () => number;
   readonly didSupersedeRead: () => boolean;
 }
 
 async function renderAuthenticatedRow(
-  read: (readNumber: number) => Promise<TeamChatAutoArchiveReadResult>,
+  read: (
+    readNumber: number,
+    bearer: string,
+  ) => Promise<TeamChatAutoArchiveReadResult>,
   retry: boolean,
 ): Promise<AuthenticatedRow> {
   const originalFetch = globalThis.fetch;
@@ -230,7 +189,7 @@ async function renderAuthenticatedRow(
     writable: true,
     value: (input: unknown): Promise<Response> =>
       String(input) === VALIDATION_URL
-        ? Promise.resolve(profileResponse())
+        ? Promise.resolve(profileResponse("user-a"))
         : Promise.resolve(new Response(null, { status: 500 })),
   });
   const host = new MockRunnerHost({
@@ -245,7 +204,7 @@ async function renderAuthenticatedRow(
   });
   const service = new AuthService({ runnerHost: host });
   services.push(service);
-  let reads = 0;
+  const readBearers: string[] = [];
   let didSupersedeRead = false;
   const getTeamChatAutoArchive = service.getTeamChatAutoArchive.bind(service);
   vi.spyOn(service, "getTeamChatAutoArchive").mockImplementation(
@@ -259,9 +218,9 @@ async function renderAuthenticatedRow(
     },
   );
   vi.spyOn(host, "getTeamChatAutoArchive").mockImplementation(
-    (_token, _teamId) => {
-      reads += 1;
-      return read(reads);
+    (token, _teamId) => {
+      readBearers.push(token);
+      return read(readBearers.length, token);
     },
   );
   await host.tokenStore.signIn(
@@ -287,7 +246,9 @@ async function renderAuthenticatedRow(
   return {
     host,
     service,
-    readCount: () => reads,
+    queryClient,
+    readBearers: () => [...readBearers],
+    readCount: () => readBearers.length,
     didSupersedeRead: () => didSupersedeRead,
   };
 }
@@ -349,11 +310,12 @@ describe("TeamChatAutoArchiveRow", () => {
   });
 
   it("retries an unauthorized read after the same user's bearer rotates", async () => {
-    let recovered = false;
     const row = await renderAuthenticatedRow(
-      () =>
+      (_readNumber, bearer) =>
         Promise.resolve(
-          recovered ? { kind: "ok", record: SAVED } : { kind: "unauthorized" },
+          bearer === "token-a2"
+            ? { kind: "ok", record: SAVED }
+            : { kind: "unauthorized" },
         ),
       true,
     );
@@ -362,7 +324,6 @@ describe("TeamChatAutoArchiveRow", () => {
     expect(row.readCount()).toBe(2);
     expect(mainSwitch().hasAttribute("disabled")).toBe(true);
 
-    recovered = true;
     await row.host.tokenStore.signIn(
       { token: "token-a2", refreshToken: "token-a2-refresh" },
       { id: "user-a", email: "user-a@example.com", name: "user-a" },
@@ -376,17 +337,22 @@ describe("TeamChatAutoArchiveRow", () => {
       expect(mainSwitch().getAttribute("aria-checked")).toBe("true");
     });
     expect(screen.queryByText("Couldn't read this setting.")).toBeNull();
+    expect(row.readBearers()).toEqual(["token-a", "token-a", "token-a2"]);
   });
 
   it("re-reads when a bearer rotates during an in-flight read superseded by that rotation", async () => {
     const firstRead: { release: (() => void) | null } = { release: null };
     const row = await renderAuthenticatedRow(
-      (readNumber) =>
+      (readNumber, bearer) =>
         readNumber === 1
           ? new Promise((resolve) => {
               firstRead.release = () => resolve({ kind: "unauthorized" });
             })
-          : Promise.resolve({ kind: "ok", record: SAVED }),
+          : Promise.resolve(
+              bearer === "token-a2"
+                ? { kind: "ok", record: SAVED }
+                : { kind: "unauthorized" },
+            ),
       false,
     );
     await vi.waitFor(() => expect(row.readCount()).toBe(1));
@@ -407,25 +373,71 @@ describe("TeamChatAutoArchiveRow", () => {
     expect(screen.queryByText("Couldn't read this setting.")).toBeNull();
     expect(row.readCount()).toBe(2);
     expect(row.didSupersedeRead()).toBe(true);
+    expect(row.readBearers()).toEqual(["token-a", "token-a2"]);
   });
 
-  it("does not retry an unchanged unauthorized read after its retry window", async () => {
+  it("retries one cycle after a same-user rotation while unauthorized remains", async () => {
     const row = await renderAuthenticatedRow(
       () => Promise.resolve({ kind: "unauthorized" }),
       true,
     );
     expect(await screen.findByText("Couldn't read this setting.")).toBeTruthy();
-    expect(row.readCount()).toBe(2);
+    expect(row.readBearers()).toEqual(["token-a", "token-a"]);
 
-    vi.useFakeTimers();
-    try {
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(60_000);
-      });
-    } finally {
-      vi.useRealTimers();
-    }
-    expect(row.readCount()).toBe(2);
+    await row.host.tokenStore.signIn(
+      { token: "token-a2", refreshToken: "token-a2-refresh" },
+      { id: "user-a", email: "user-a@example.com", name: "user-a" },
+    );
+    await vi.waitFor(() => {
+      expect(row.service.getCurrentSessionSnapshot().token).toBe("token-a2");
+    });
+    await waitFor(() => {
+      expect(row.readBearers()).toEqual([
+        "token-a",
+        "token-a",
+        "token-a2",
+        "token-a2",
+      ]);
+      expect(row.queryClient.isFetching()).toBe(0);
+    });
+    expect(row.readCount()).toBe(4);
     expect(mainSwitch().hasAttribute("disabled")).toBe(true);
+    expect(screen.getByText("Couldn't read this setting.")).toBeTruthy();
+  });
+
+  it("re-reads a rejected in-flight request after a same-user rotation", async () => {
+    const firstRead: {
+      reject: (() => void) | null;
+    } = { reject: null };
+    const row = await renderAuthenticatedRow(
+      (readNumber, bearer) =>
+        readNumber === 1
+          ? new Promise((_resolve, reject) => {
+              firstRead.reject = () => reject(new Error("IPC request failed"));
+            })
+          : Promise.resolve(
+              bearer === "token-a2"
+                ? { kind: "ok", record: SAVED }
+                : { kind: "unauthorized" },
+            ),
+      false,
+    );
+    await vi.waitFor(() => expect(row.readBearers()).toEqual(["token-a"]));
+
+    await row.host.tokenStore.signIn(
+      { token: "token-a2", refreshToken: "token-a2-refresh" },
+      { id: "user-a", email: "user-a@example.com", name: "user-a" },
+    );
+    await vi.waitFor(() => {
+      expect(row.service.getCurrentSessionSnapshot().token).toBe("token-a2");
+    });
+    firstRead.reject?.();
+
+    expect(
+      await screen.findByText("Include chats members started"),
+    ).toBeTruthy();
+    expect(mainSwitch().getAttribute("aria-checked")).toBe("true");
+    expect(screen.queryByText("Couldn't read this setting.")).toBeNull();
+    expect(row.readBearers()).toEqual(["token-a", "token-a2"]);
   });
 });
