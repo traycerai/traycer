@@ -34,7 +34,11 @@ export function useTeamChatAutoArchiveQuery(
       ? (state.contextMetadata?.userId ?? null)
       : null,
   );
-  const queryKey = authQueryKeys.teamChatAutoArchive(auth, userId, teamId ?? "");
+  const queryKey = authQueryKeys.teamChatAutoArchive(
+    auth,
+    userId,
+    teamId ?? "",
+  );
   const queryClient = useQueryClient();
   // A failed read holds the switch disabled, and its row offers no retry: one
   // that failed under a sign-in since refreshed, replaced or confirmed is read

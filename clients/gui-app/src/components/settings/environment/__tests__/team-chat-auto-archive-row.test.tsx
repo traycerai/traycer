@@ -356,9 +356,7 @@ describe("TeamChatAutoArchiveRow", () => {
     const row = await renderAuthenticatedRow(
       () =>
         Promise.resolve(
-          recovered
-            ? { kind: "ok", record: SAVED }
-            : { kind: "unauthorized" },
+          recovered ? { kind: "ok", record: SAVED } : { kind: "unauthorized" },
         ),
       true,
     );
