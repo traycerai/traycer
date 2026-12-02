@@ -213,6 +213,19 @@ export interface VoiceSessionState {
    * a call on a connection that offers no choice of voice.
    */
   readonly attestedVoice: string | null;
+  /**
+   * The sign-in now current, as an opaque count: it moves only when the
+   * signed-in identity is retired (a confirmed sign-out or a switch of
+   * account), never on an unverified session, a failed sign-out or a
+   * replacement of the same account's credentials. In memory only.
+   */
+  readonly signIn: number;
+  /**
+   * The sign-in the last call or dial was placed under. What it leaves (its
+   * line, title, placement, dial and phone view) is drawn only while this is
+   * still `signIn`: see {@link ownsLastCall}.
+   */
+  readonly lastCallSignIn: number;
 
   readonly setAvailability: (availability: VoiceAvailability) => void;
   readonly setVoiceNotice: (notice: CallVoiceNotice | null) => void;
@@ -264,6 +277,19 @@ export interface VoiceSessionState {
    */
   readonly leavePushToTalkMuted: () => void;
   readonly setDriver: (driver: VoiceSessionDriver | null) => void;
+  /**
+   * The signed-in identity was retired: the sign-in moves on, and an idle
+   * store forgets the last call's line, title, placement, dial and phone
+   * view. A call in progress is left to its controller; whatever it leaves is
+   * the old sign-in's and is not drawn.
+   */
+  readonly retireSignIn: () => void;
+  /**
+   * What the last call left belongs to the sign-in now current: for the end
+   * a switch of account itself makes, which tells the person now signed in
+   * why the call stopped.
+   */
+  readonly claimLastCallForSignIn: () => void;
 }
 
 const CLEAR_ACTIVITY: SpeechActivity = {
@@ -331,6 +357,8 @@ export const useVoiceSessionStore = create<VoiceSessionState>()((set, get) => ({
   driver: null,
   voiceNotice: null,
   attestedVoice: null,
+  signIn: 0,
+  lastCallSignIn: 0,
 
   setAvailability: (availability) => set({ availability }),
   setVoiceNotice: (voiceNotice) => set({ voiceNotice }),
@@ -356,6 +384,7 @@ export const useVoiceSessionStore = create<VoiceSessionState>()((set, get) => ({
       phoneViewOpen: true,
       voiceNotice: null,
       attestedVoice: null,
+      lastCallSignIn: get().signIn,
     }),
   engineReplacing: () =>
     set({
@@ -402,6 +431,7 @@ export const useVoiceSessionStore = create<VoiceSessionState>()((set, get) => ({
       refusal: null,
       pausedCopy: null,
       phoneViewOpen: true,
+      lastCallSignIn: get().signIn,
     }),
   closeDial: () => {
     if (get().dial === null) return;
@@ -497,7 +527,35 @@ export const useVoiceSessionStore = create<VoiceSessionState>()((set, get) => ({
     set({ pushToTalk: false, talkHeld: false, muted: true });
   },
   setDriver: (driver) => set({ driver }),
+  retireSignIn: () => {
+    const signIn = get().signIn + 1;
+    if (get().phase !== "idle") {
+      set({ signIn });
+      return;
+    }
+    set({
+      signIn,
+      endReason: null,
+      refusal: null,
+      pausedCopy: null,
+      callTitle: null,
+      placedFrom: null,
+      dial: null,
+      phoneViewOpen: false,
+    });
+  },
+  claimLastCallForSignIn: () => set({ lastCallSignIn: get().signIn }),
 }));
+
+/**
+ * Whether what the last call left (its line, title, placement, dial and
+ * phone view) is the current sign-in's to see. Every surface that draws any
+ * of it reads it through here, so a line from one sign-in is never drawn
+ * under the next, whatever order the retirement and a late write arrive in.
+ */
+export function ownsLastCall(state: VoiceSessionState): boolean {
+  return state.lastCallSignIn === state.signIn;
+}
 
 /**
  * What the call's toggle (the shortcut on a bot's message box)

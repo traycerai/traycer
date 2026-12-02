@@ -55,7 +55,9 @@ import {
   type CallTarget,
 } from "@/stores/voice/voice-session-store";
 import { voiceSessionsMintViaHttp } from "@traycer-clients/shared/host-client/voice-sessions";
+import { VoiceAvailabilityLifecycleBridge } from "@/providers/voice-availability-lifecycle-bridge";
 import { CallController } from "../call-controller";
+import { VoiceOutcomeLine } from "../voice-ended-line";
 
 interface ChatState {
   readonly snapshotLoaded: boolean;
@@ -3247,5 +3249,120 @@ describe("a call dialled from a message box", () => {
     // The bar is the channel's: the thread this send opened is not the box's.
     expect(useVoiceSessionStore.getState().placedFrom).toEqual(CHANNEL_CALL);
     expect(screen.getByTestId("bot-channel-composer-call-bar")).toBeTruthy();
+  });
+});
+
+describe("the last call's line, under the sign-in it belongs to", () => {
+  /** The bridge sits above the shell and the line is drawn by whoever is signed in. */
+  function mountBridgeAndLine(): void {
+    const client = new QueryClient();
+    render(
+      <QueryClientProvider client={client}>
+        <VoiceAvailabilityLifecycleBridge />
+        <VoiceOutcomeLine surface="composer" />
+      </QueryClientProvider>,
+    );
+  }
+
+  function drawnLine(): string | null {
+    return screen.queryByTestId("voice-outcome-line")?.textContent ?? null;
+  }
+
+  /** A microphone request that stays out until the test answers it. */
+  function holdMicrophone(): { readonly refuse: () => void } {
+    let refuse: () => void = () => undefined;
+    fake.requestMicrophoneAccess.mockImplementationOnce(
+      () =>
+        new Promise<string>((_resolve, reject) => {
+          refuse = () => reject(new Error("microphone unavailable"));
+        }),
+    );
+    return { refuse: () => refuse() };
+  }
+
+  afterEach(() => {
+    cleanup();
+    act(() => useAuthStore.setState(useAuthStore.getInitialState(), true));
+  });
+
+  it.each([
+    ["the same person signing back in", "user-alice"],
+    ["another person signing in", "user-bob"],
+  ])(
+    "draws no refusal that lands after a confirmed sign-out, with %s",
+    async (_label, next) => {
+      signIn("user-alice");
+      mountBridgeAndLine();
+      const microphone = holdMicrophone();
+      act(() => driverOf().start(CHANNEL_CALL));
+      await settle();
+      expect(useVoiceSessionStore.getState().phase).toBe("connecting");
+
+      act(() => useAuthStore.getState().setSignedOut());
+      await settle();
+      microphone.refuse();
+      await settle();
+      expect(useVoiceSessionStore.getState()).toMatchObject({
+        phase: "idle",
+        refusal: "microphone",
+      });
+
+      signIn(next);
+      await settle();
+
+      expect(drawnLine()).toBeNull();
+    },
+  );
+
+  it("tells the person now signed in that a live call ended because the account switched", async () => {
+    signIn("user-alice");
+    mountBridgeAndLine();
+    await dialLive(CHANNEL_CALL);
+
+    signIn("user-bob");
+    await settle();
+
+    expect(useVoiceSessionStore.getState().endReason).toBe("account");
+    expect(drawnLine()).toBe("Call ended when you switched accounts.");
+  });
+
+  it("tells the person now signed in that a call still being dialled did not start when the account switched", async () => {
+    signIn("user-alice");
+    mountBridgeAndLine();
+    holdMicrophone();
+    act(() => driverOf().start(CHANNEL_CALL));
+    await settle();
+
+    signIn("user-bob");
+    await settle();
+
+    expect(useVoiceSessionStore.getState().refusal).toBe("unavailable");
+    expect(drawnLine()).toBe("Call did not start. Try again in a moment.");
+  });
+
+  it("keeps the line when the call controller is mounted again with nobody else signing in", async () => {
+    signIn("user-alice");
+    mountBridgeAndLine();
+    const microphone = holdMicrophone();
+    act(() => driverOf().start(CHANNEL_CALL));
+    await settle();
+    microphone.refuse();
+    await settle();
+    expect(drawnLine()).toBe(
+      "Call did not start: the microphone is not available.",
+    );
+
+    cleanup();
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <CallController />
+        <VoiceOutcomeLine surface="composer" />
+      </QueryClientProvider>,
+    );
+    await settle();
+
+    expect(drawnLine()).toBe(
+      "Call did not start: the microphone is not available.",
+    );
   });
 });

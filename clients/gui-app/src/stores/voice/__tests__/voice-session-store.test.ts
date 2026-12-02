@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   callToggleAction,
+  ownsLastCall,
   useVoiceSessionStore,
   type CallFocus,
   type VoiceSessionDriver,
@@ -590,5 +591,61 @@ describe("callToggleAction", () => {
       phase: "ending",
     });
     expect(callToggleAction(useVoiceSessionStore.getState())).toBeNull();
+  });
+});
+
+describe("the sign-in a call's outcome belongs to", () => {
+  it("forgets an idle store's line, title, placement, dial and phone view when the sign-in is retired", () => {
+    const store = useVoiceSessionStore.getState();
+    store.sessionConnecting(FOCUS, "Tracy");
+    store.sessionEnded("connection");
+    store.openDial({ botId: "bot-1", threadId: null }, "Tracy");
+    store.sessionRefused("unavailable", null);
+
+    useVoiceSessionStore.getState().retireSignIn();
+
+    expect(useVoiceSessionStore.getState()).toMatchObject({
+      endReason: null,
+      refusal: null,
+      pausedCopy: null,
+      callTitle: null,
+      placedFrom: null,
+      dial: null,
+      phoneViewOpen: false,
+    });
+  });
+
+  it("leaves a call in progress to its controller, and does not own what it leaves afterwards", () => {
+    const store = useVoiceSessionStore.getState();
+    store.sessionConnecting(FOCUS, "Tracy");
+    expect(ownsLastCall(useVoiceSessionStore.getState())).toBe(true);
+
+    useVoiceSessionStore.getState().retireSignIn();
+
+    expect(useVoiceSessionStore.getState()).toMatchObject({
+      phase: "connecting",
+      callTitle: "Tracy",
+    });
+    expect(ownsLastCall(useVoiceSessionStore.getState())).toBe(false);
+    useVoiceSessionStore.getState().sessionEnded("connection");
+    expect(ownsLastCall(useVoiceSessionStore.getState())).toBe(false);
+  });
+
+  it("gives a call or a dial placed after the retirement the new sign-in, and a claim gives it to the last call", () => {
+    useVoiceSessionStore.getState().retireSignIn();
+    expect(ownsLastCall(useVoiceSessionStore.getState())).toBe(false);
+
+    useVoiceSessionStore.getState().claimLastCallForSignIn();
+    expect(ownsLastCall(useVoiceSessionStore.getState())).toBe(true);
+
+    useVoiceSessionStore.getState().retireSignIn();
+    useVoiceSessionStore
+      .getState()
+      .openDial({ botId: "bot-1", threadId: null }, "Tracy");
+    expect(ownsLastCall(useVoiceSessionStore.getState())).toBe(true);
+
+    useVoiceSessionStore.getState().retireSignIn();
+    useVoiceSessionStore.getState().sessionConnecting(FOCUS, "Tracy");
+    expect(ownsLastCall(useVoiceSessionStore.getState())).toBe(true);
   });
 });

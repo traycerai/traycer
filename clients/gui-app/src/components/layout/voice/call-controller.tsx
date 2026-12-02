@@ -858,6 +858,11 @@ export function CallController(): ReactNode {
       else if (firstOpeningRef.current) {
         refuseLocal(reason === "playback" ? "playback" : "unavailable", null);
       } else lastWords = finishLocal(reason);
+      // A switch of account ends the call to tell the person now signed in
+      // why it stopped, so its line is theirs to see.
+      if (reason === "account") {
+        useVoiceSessionStore.getState().claimLastCallForSignIn();
+      }
       if (attempt !== null) void settleAttempt(attempt, lastWords);
     },
     [finishLocal, refuseLocal, settleAttempt],

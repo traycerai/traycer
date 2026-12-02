@@ -21,6 +21,9 @@ import { toast } from "sonner";
 import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 import type { DirectoryBot } from "@/lib/voice/directory";
 import { setPhoneLayoutOnly } from "@/lib/mobile-app";
+import { VoiceAvailabilityLifecycleBridge } from "@/providers/voice-availability-lifecycle-bridge";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { callPlacedFrom } from "../use-composer-call";
 import { useTracySurfaceStore } from "@/stores/bots/tracy-surface-store";
 import {
   useVoiceSessionStore,
@@ -589,5 +592,111 @@ describe("the desktop layout", () => {
 
     expect(screen.queryByTestId("voice-phone-view")).toBeNull();
     expect(screen.queryByTestId("voice-phone-bar")).toBeNull();
+  });
+});
+
+describe("the last call's outcome, under the sign-in it belongs to", () => {
+  const TARGET = { botId: BOT_ID, threadId: null };
+
+  function signInAs(userId: string): void {
+    act(() =>
+      useAuthStore.setState({
+        status: "signed-in",
+        signedOutCause: null,
+        profile: { userId, userName: userId, email: `${userId}@example.com` },
+        contextMetadata: { userId, username: userId },
+      }),
+    );
+  }
+
+  /** The bridge sits above the shell, where no call controller need be mounted. */
+  function mountBridge(): void {
+    render(<VoiceAvailabilityLifecycleBridge />, {
+      wrapper: WithTestQueryClient,
+    });
+  }
+
+  function expectNothingOfTheLastCallDrawn(): void {
+    expect(screen.queryByTestId("voice-outcome")).toBeNull();
+    expect(screen.queryByTestId("voice-phone-view")).toBeNull();
+    expect(screen.queryByTestId("voice-phone-bar")).toBeNull();
+    expect(screen.queryByText(/Tracy/)).toBeNull();
+    expect(callPlacedFrom(useVoiceSessionStore.getState(), TARGET)).toBe(false);
+  }
+
+  afterEach(() => {
+    cleanup();
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
+  });
+
+  it("draws nothing of account A's call for account B, which no call controller saw switch and whose end landed late", () => {
+    signInAs("user-a");
+    mountBridge();
+    markLive(makeDriver());
+    expect(callPlacedFrom(useVoiceSessionStore.getState(), TARGET)).toBe(true);
+
+    signInAs("user-b");
+    act(() => useVoiceSessionStore.getState().sessionEnded("connection"));
+    renderChrome();
+
+    expectNothingOfTheLastCallDrawn();
+  });
+
+  it("draws no line for the same person after a confirmed sign-out and a new sign-in", () => {
+    signInAs("user-a");
+    mountBridge();
+    act(() => {
+      useVoiceSessionStore.getState().sessionConnecting(FOCUS, "Tracy");
+      useVoiceSessionStore.getState().sessionEnded("session-changed");
+    });
+
+    act(() => useAuthStore.getState().setSignedOut());
+    signInAs("user-a");
+    renderChrome();
+
+    expectNothingOfTheLastCallDrawn();
+  });
+
+  it.each<[string, () => void]>([
+    ["a same-account replacement of its credentials", () => signInAs("user-a")],
+    [
+      "a session that went unverified and was recovered",
+      () => {
+        act(() => useAuthStore.setState({ status: "unverified" }));
+        signInAs("user-a");
+      },
+    ],
+    [
+      "a sign-in projection that was withdrawn and recovered",
+      () => {
+        act(() => useAuthStore.getState().setInteractiveAttemptFailed());
+        act(() =>
+          useAuthStore.getState().setUnverifiedSession(
+            {
+              userId: "user-a",
+              userName: "user-a",
+              email: "user-a@example.com",
+            },
+            { userId: "user-a", username: "user-a" },
+          ),
+        );
+        signInAs("user-a");
+      },
+    ],
+  ])("keeps the line through %s", (_label, change) => {
+    signInAs("user-a");
+    mountBridge();
+    act(() => {
+      useVoiceSessionStore.getState().sessionConnecting(FOCUS, "Tracy");
+      useVoiceSessionStore.getState().sessionEnded("connection");
+    });
+
+    change();
+    renderChrome();
+
+    expect(screen.getByTestId("voice-outcome-line").textContent).toBe(
+      "Call ended: connection lost.",
+    );
+    expect(callPlacedFrom(useVoiceSessionStore.getState(), TARGET)).toBe(true);
   });
 });
