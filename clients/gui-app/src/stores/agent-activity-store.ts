@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { outdatedTimeout } from "y-protocols/awareness";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { AgentActivityStreamClient } from "@traycer-clients/shared/host-transport/agent-activity-stream-client";
@@ -108,26 +109,188 @@ const EMPTY_BY_HOST: ReadonlyMap<string, HostAgentActivity> = new Map<
   HostAgentActivity
 >();
 
+/**
+ * Per serving host, the other machines' agents its last fleet-spanning frame
+ * named, kept while its frames have stopped spanning the fleet.
+ *
+ * A host whose union stops reaching the fleet (one activity room's socket
+ * redialing is enough) sends its own agents alone, and that frame replaces
+ * the slice: every agent on another machine leaves `byEpic` at once and is
+ * back with the next fleet-spanning frame, usually within two seconds. Read
+ * as-is, a task worked only on another machine drops to idle and returns.
+ *
+ * So the agents that left are kept here for {@link FLEET_CARRY_MS}, and only
+ * the surfaces that PLACE a task read them ({@link useEpicAgentActivityWithFleetCarry}).
+ * They are last-known, not attested: `byEpic`, the coverage predicates and
+ * every gate that acts on "is anything running" never see them.
+ *
+ * - An agent a narrow frame names is that host's own, which the frame speaks
+ *   for, so it leaves the carry and follows the frame from then on.
+ * - A fleet-spanning frame ends the carry at once, so an agent that really
+ *   stopped reads idle with the first frame that can say so.
+ * - A stream closed for good, and a host reset, drop it with the slice.
+ */
+type FleetCarryByHost = ReadonlyMap<
+  string,
+  ReadonlyMap<string, EpicAgentActivity>
+>;
+
+const EMPTY_FLEET_CARRY: FleetCarryByHost = new Map<
+  string,
+  ReadonlyMap<string, EpicAgentActivity>
+>();
+
+/**
+ * How long another machine's last-known agents are shown without a frame that
+ * reaches it: as long as the fleet-spanning plane itself believes a host that
+ * has stopped renewing its entry.
+ */
+const FLEET_CARRY_MS = outdatedTimeout;
+
 interface AgentActivityState {
   readonly byHost: ReadonlyMap<string, HostAgentActivity>;
+  readonly fleetCarryByHost: FleetCarryByHost;
   reset(): void;
   resetHost(hostId: string): void;
 }
 
 export const useAgentActivityStore = create<AgentActivityState>()((set) => ({
   byHost: EMPTY_BY_HOST,
+  fleetCarryByHost: EMPTY_FLEET_CARRY,
   reset: () => {
-    set({ byHost: EMPTY_BY_HOST });
+    for (const hostId of [...fleetCarryExpiries.keys()]) {
+      clearFleetCarryExpiry(hostId);
+    }
+    set({ byHost: EMPTY_BY_HOST, fleetCarryByHost: EMPTY_FLEET_CARRY });
   },
   resetHost: (hostId) => {
+    clearFleetCarryExpiry(hostId);
     set((state) => {
-      if (!state.byHost.has(hostId)) return state;
+      if (!state.byHost.has(hostId) && !state.fleetCarryByHost.has(hostId)) {
+        return state;
+      }
       const next = new Map(state.byHost);
       next.delete(hostId);
-      return { byHost: next };
+      return {
+        byHost: next,
+        fleetCarryByHost: withoutFleetCarry(state.fleetCarryByHost, hostId),
+      };
     });
   },
 }));
+
+function withoutFleetCarry(
+  carry: FleetCarryByHost,
+  hostId: string,
+): FleetCarryByHost {
+  if (!carry.has(hostId)) return carry;
+  const next = new Map(carry);
+  next.delete(hostId);
+  return next.size === 0 ? EMPTY_FLEET_CARRY : next;
+}
+
+/** `from` without the agents `frame` names; `null` when none is left. */
+function agentsNotInFrame(
+  from: ReadonlyMap<string, EpicAgentActivity>,
+  frame: ReadonlyMap<string, EpicAgentActivity>,
+): ReadonlyMap<string, EpicAgentActivity> | null {
+  const left = new Map<string, EpicAgentActivity>();
+  for (const [epicId, bucket] of from) {
+    const named = frame.get(epicId)?.working;
+    const working = new Set(
+      [...bucket.working].filter((id) => named?.has(id) !== true),
+    );
+    if (working.size === 0) continue;
+    left.set(epicId, {
+      working,
+      turn: new Set([...bucket.turn].filter((id) => working.has(id))),
+    });
+  }
+  return left.size === 0 ? null : left;
+}
+
+const fleetCarryExpiries = new Map<string, number>();
+
+/**
+ * The `byEpic` maps a fleet-spanning frame wrote. A slice keeps its map
+ * across a stream replacement and a reopenable close, which clear the plane
+ * fields a frame is otherwise judged by, so the map itself is the record of
+ * what the last frame reached.
+ */
+const fleetSpanningUnions = new WeakSet<
+  ReadonlyMap<string, EpicAgentActivity>
+>();
+
+function clearFleetCarryExpiry(hostId: string): void {
+  const timer = fleetCarryExpiries.get(hostId);
+  if (timer === undefined) return;
+  window.clearTimeout(timer);
+  fleetCarryExpiries.delete(hostId);
+}
+
+function dropFleetCarry(hostId: string): void {
+  clearFleetCarryExpiry(hostId);
+  useAgentActivityStore.setState((state) => {
+    const next = withoutFleetCarry(state.fleetCarryByHost, hostId);
+    return next === state.fleetCarryByHost ? state : { fleetCarryByHost: next };
+  });
+}
+
+/**
+ * One host's `state` frame: a full replacement of its slice, and the one
+ * place its fleet carry starts, shrinks and ends.
+ */
+function applyHostStateFrame(
+  hostId: string,
+  servedBy: AgentActivityServedBy,
+  byEpic: AgentActivityByEpic,
+  cloudSyncStatus: AgentActivityCloudSyncStatus | null,
+): void {
+  const state = useAgentActivityStore.getState();
+  const current = state.byHost.get(hostId) ?? EMPTY_HOST_ACTIVITY;
+  const nextByEpic = reconcileAgentActivityByEpic(byEpic, current.byEpic);
+  const spansFleet = servedBy === "cloud" && cloudSyncStatus === "connected";
+  const heldCarry = state.fleetCarryByHost.get(hostId);
+  // The frame on record spanned the fleet and this one does not: what it
+  // named and this one leaves out is on another machine.
+  const carrySource =
+    heldCarry ??
+    (fleetSpanningUnions.has(current.byEpic) ? current.byEpic : null);
+  const carried =
+    spansFleet || carrySource === null
+      ? null
+      : agentsNotInFrame(carrySource, nextByEpic);
+  if (spansFleet) fleetSpanningUnions.add(nextByEpic);
+  else fleetSpanningUnions.delete(nextByEpic);
+
+  let fleetCarryByHost = withoutFleetCarry(state.fleetCarryByHost, hostId);
+  if (carried !== null) {
+    const next = new Map(fleetCarryByHost);
+    next.set(hostId, carried);
+    fleetCarryByHost = next;
+  }
+  const byHost = new Map(state.byHost);
+  byHost.set(hostId, {
+    ...current,
+    servedBy,
+    cloudSyncStatus,
+    byEpic: nextByEpic,
+    stateFrameSeenThisEpoch: true,
+  });
+  useAgentActivityStore.setState({ byHost, fleetCarryByHost });
+
+  if (carried === null) {
+    clearFleetCarryExpiry(hostId);
+  } else if (heldCarry === undefined) {
+    clearFleetCarryExpiry(hostId);
+    fleetCarryExpiries.set(
+      hostId,
+      window.setTimeout(() => {
+        dropFleetCarry(hostId);
+      }, FLEET_CARRY_MS),
+    );
+  }
+}
 
 function patchHost(
   hostId: string,
@@ -221,6 +384,9 @@ export function noteAgentActivityConnectionStatus(
       stateFrameSeenThisEpoch: false,
     };
   });
+  if (status === "closed" && !isReopenableHostStreamClose(reason)) {
+    dropFleetCarry(hostId);
+  }
 }
 
 /**
@@ -320,13 +486,7 @@ export function openAgentActivityStream(
           // transport open can still be followed by resolver initialization
           // failure, so it must not collapse the retry backoff.
           reopenScheduler.resetBackoff();
-          patchHost(hostId, (current) => ({
-            ...current,
-            servedBy,
-            cloudSyncStatus,
-            byEpic: reconcileAgentActivityByEpic(byEpic, current.byEpic),
-            stateFrameSeenThisEpoch: true,
-          }));
+          applyHostStateFrame(hostId, servedBy, byEpic, cloudSyncStatus);
         },
         onConnectionStatus: (status, reason, _retryCause, continuity) => {
           if (currentClient !== client) return;
@@ -388,6 +548,70 @@ function makeSelectEpicAgentActivity(
 ): (state: AgentActivityState) => EpicAgentActivity {
   return (state: AgentActivityState): EpicAgentActivity =>
     selectEpicAgentActivity(state.byHost, epicId);
+}
+
+/**
+ * {@link useEpicAgentActivity} plus the fleet carry: where a task is PLACED
+ * and what its row draws, so a task worked on another machine keeps its place
+ * while the serving host's view of that machine is briefly gone. Not evidence
+ * that anything is running; a decision that acts on activity reads
+ * {@link useEpicAgentActivity} or an attested read.
+ */
+export function useEpicAgentActivityWithFleetCarry(
+  epicId: string | null,
+): EpicAgentActivity {
+  return useAgentActivityStore((state) =>
+    epicId === null
+      ? EMPTY_EPIC_AGENT_ACTIVITY
+      : selectEpicAgentActivityWithFleetCarry(state, epicId),
+  );
+}
+
+/** {@link useEpicAgentActivityWithFleetCarry} read once, for a selector over many tasks. */
+export function getEpicAgentActivityWithFleetCarry(
+  epicId: string,
+): EpicAgentActivity {
+  return selectEpicAgentActivityWithFleetCarry(
+    useAgentActivityStore.getState(),
+    epicId,
+  );
+}
+
+/**
+ * Merged results per (`byHost`, carry) pair, so a selector returns one object
+ * for one state: both maps are replaced on every write to them.
+ */
+const carriedActivityCache = new WeakMap<
+  ReadonlyMap<string, HostAgentActivity>,
+  WeakMap<FleetCarryByHost, Map<string, EpicAgentActivity>>
+>();
+
+function selectEpicAgentActivityWithFleetCarry(
+  state: Pick<AgentActivityState, "byHost" | "fleetCarryByHost">,
+  epicId: string,
+): EpicAgentActivity {
+  const attested = selectEpicAgentActivity(state.byHost, epicId);
+  const carry = state.fleetCarryByHost;
+  if (carry.size === 0) return attested;
+  let perCarry = carriedActivityCache.get(state.byHost);
+  if (perCarry === undefined) {
+    perCarry = new WeakMap();
+    carriedActivityCache.set(state.byHost, perCarry);
+  }
+  let perEpic = perCarry.get(carry);
+  if (perEpic === undefined) {
+    perEpic = new Map<string, EpicAgentActivity>();
+    perCarry.set(carry, perEpic);
+  }
+  const cached = perEpic.get(epicId);
+  if (cached !== undefined) return cached;
+  let merged = attested;
+  for (const carried of carry.values()) {
+    const bucket = carried.get(epicId);
+    if (bucket !== undefined) merged = mergeEpicAgentActivity(merged, bucket);
+  }
+  perEpic.set(epicId, merged);
+  return merged;
 }
 
 /**
@@ -895,13 +1119,7 @@ export function __setHostAgentActivityStateForTests(
   servedBy: AgentActivityServedBy,
   cloudSyncStatus: AgentActivityCloudSyncStatus | null,
 ): void {
-  patchHost(hostId, (current) => ({
-    ...current,
-    servedBy,
-    cloudSyncStatus,
-    byEpic: reconcileAgentActivityByEpic(byEpic, current.byEpic),
-    stateFrameSeenThisEpoch: true,
-  }));
+  applyHostStateFrame(hostId, servedBy, byEpic, cloudSyncStatus);
 }
 
 /**

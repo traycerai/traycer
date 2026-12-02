@@ -18,7 +18,7 @@ interface SegmentCardProps {
   footer: ReactNode | null;
   tone: "default" | "destructive" | "primary";
   headerPosition: "normal" | "sticky";
-  bodyOverflow: "hidden" | "visible";
+  bodyOverflow: "hidden" | "clip" | "visible";
   headerFindUnitId: string | null;
   bodyFindUnitId: string | null;
   // When false the card is a static header with no toggle/chevron and no body -
@@ -168,7 +168,10 @@ function ExpandableSegmentCard({ className, ...props }: SegmentCardProps) {
         </div>
       ) : null}
       <CollapsibleContent
-        className={bodyOverflow === "hidden" ? "overflow-hidden" : undefined}
+        className={cn(
+          bodyOverflow === "hidden" && "overflow-hidden",
+          bodyOverflow === "clip" && "overflow-clip",
+        )}
       >
         <div
           data-chat-find-unit={bodyFindUnitId ?? undefined}

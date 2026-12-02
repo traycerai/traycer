@@ -45,9 +45,7 @@ const mocks = vi.hoisted(() => ({
   createServiceControllerMock: vi.fn(),
   readHostLifecycleSnapshotMock: vi.fn(),
   readUpdateAttemptRecordMock: vi.fn(),
-  // Unique to this run and removed around every test: a path on the machine
-  // that another run left behind must not decide what these tests see.
-  hostHome: `/tmp/test-host-home-${String(process.pid)}`,
+  hostHome: "",
   hostInstallRecordPathValue: "",
 }));
 
@@ -239,11 +237,7 @@ function validRead(
   return { kind: "valid", value: attemptRecord(overrides), version: 2 };
 }
 
-// The default this file's `store/paths` mock resolves to when a test does
-// not point `hostInstallRecordPath` at a temp file - deliberately absent, so
-// `readHostInstallRecord` reads it as "no host installed" (ENOENT) rather
-// than the machine's real install record.
-const ABSENT_INSTALL_RECORD_PATH = join(mocks.hostHome, "absent-install.json");
+let hostHomeParent: string | undefined;
 
 // Mirrors `host-restart.test.ts`'s `writeInstallRecordForAttestation` fixture
 // shape - only the fields these tests override differ per case.
@@ -299,7 +293,9 @@ function pointInstallRecordAtTempDirectory(): void {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  rmSync(mocks.hostHome, { recursive: true, force: true });
+  // Some status cases require the host home itself to be absent.
+  hostHomeParent = mkdtempSync(join(tmpdir(), "host-status-"));
+  mocks.hostHome = join(hostHomeParent, "host");
   mocks.readHostPidMetadataMock.mockResolvedValue(null);
   mocks.readBootstrapMarkersMock.mockResolvedValue(bootstrapMarkers);
   mocks.readBootstrapLogTailMock.mockResolvedValue("");
@@ -308,11 +304,17 @@ beforeEach(() => {
   // No update attempt record by default - most of these tests are about the
   // pre-existing payload shape and must not gain a hidden dependency on it.
   mocks.readUpdateAttemptRecordMock.mockResolvedValue({ kind: "absent" });
-  mocks.hostInstallRecordPathValue = ABSENT_INSTALL_RECORD_PATH;
+  mocks.hostInstallRecordPathValue = join(
+    mocks.hostHome,
+    "absent-install.json",
+  );
 });
 
 afterEach(() => {
-  rmSync(mocks.hostHome, { recursive: true, force: true });
+  if (hostHomeParent !== undefined) {
+    rmSync(hostHomeParent, { recursive: true, force: true });
+    hostHomeParent = undefined;
+  }
   if (installRecordTmpDir !== null) {
     rmSync(installRecordTmpDir, { recursive: true, force: true });
     installRecordTmpDir = null;

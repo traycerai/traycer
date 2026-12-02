@@ -8,17 +8,24 @@ import {
   __setBeforeRecordOpenHookForTest,
   __setRecordOpenPlatformForTest,
   readRegularFileBytesNoFollow,
+  readRegularFileBytesNoFollowProvingAbsence,
   readRegularFileBytesNoFollowSync,
+  readRegularFileNoFollowProvingAbsence,
   readUpdateAttemptRecordAtPath,
 } from "../host-update-attempt-fs";
 
-const openGap = vi.hoisted(() => ({
-  sync: null as { readonly path: string; readonly step: () => void } | null,
-  async: null as {
-    readonly path: string;
-    readonly step: () => Promise<void>;
-  } | null,
-}));
+const openGap = vi.hoisted(() => {
+  // The shared worker may already have loaded host-update-attempt-fs with the
+  // real `open` and `openSync`, and the steps below would never run.
+  vi.resetModules();
+  return {
+    sync: null as { readonly path: string; readonly step: () => void } | null,
+    async: null as {
+      readonly path: string;
+      readonly step: () => Promise<void>;
+    } | null,
+  };
+});
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
@@ -96,9 +103,10 @@ describe("record readers when the open sees ENOENT", () => {
         step: () => renameSync(staged, path),
       };
 
-      expect(readRegularFileBytesNoFollowSync(path)).toEqual({
-        kind: "absent",
-      });
+      const read = readRegularFileBytesNoFollowSync(path);
+
+      expect(openGap.sync).toBeNull();
+      expect(read).toEqual({ kind: "absent" });
     },
   );
 
@@ -114,9 +122,10 @@ describe("record readers when the open sees ENOENT", () => {
         step: () => symlinkSync(target, path),
       };
 
-      expect(readRegularFileBytesNoFollowSync(path)).toEqual({
-        kind: "not-regular",
-      });
+      const read = readRegularFileBytesNoFollowSync(path);
+
+      expect(openGap.sync).toBeNull();
+      expect(read).toEqual({ kind: "not-regular" });
     },
   );
 
@@ -135,9 +144,10 @@ describe("record readers when the open sees ENOENT", () => {
       step: () => rename(staged, path),
     };
 
-    expect(await readRegularFileBytesNoFollow(path)).toEqual({
-      kind: "not-regular",
-    });
+    const read = await readRegularFileBytesNoFollow(path);
+
+    expect(openGap.async).toBeNull();
+    expect(read).toEqual({ kind: "not-regular" });
   });
 
   it.skipIf(isWindows)(
@@ -152,9 +162,62 @@ describe("record readers when the open sees ENOENT", () => {
         step: () => rename(staged, path),
       };
 
-      expect(await readUpdateAttemptRecordAtPath(path)).toEqual({
-        kind: "absent",
+      const read = await readUpdateAttemptRecordAtPath(path);
+
+      expect(openGap.async).toBeNull();
+      expect(read).toEqual({ kind: "absent" });
+    },
+  );
+
+  it.skipIf(isWindows)(
+    "proves a file appearing in the async open gap is present for absence decisions",
+    async () => {
+      const dir = await freshDir();
+      const path = join(dir, "record.json");
+      const staged = join(dir, "staged.json");
+      await writeFile(staged, "record text");
+      openGap.async = { path, step: () => rename(staged, path) };
+
+      const read = await readRegularFileNoFollowProvingAbsence(path);
+
+      expect(openGap.async).toBeNull();
+      expect(read).toEqual({
+        kind: "unreadable",
+        cause: "attempt-record-appeared-at-open",
       });
     },
   );
+
+  it.skipIf(isWindows)(
+    "refuses a regular file appearing in the async bytes open gap for absence decisions",
+    async () => {
+      const dir = await freshDir();
+      const path = join(dir, "record.json");
+      const staged = join(dir, "staged.json");
+      await writeFile(staged, "record bytes");
+      openGap.async = { path, step: () => rename(staged, path) };
+
+      const read = await readRegularFileBytesNoFollowProvingAbsence(path);
+
+      expect(openGap.async).toBeNull();
+      expect(read).toEqual({ kind: "not-regular" });
+    },
+  );
+
+  it("proves a genuinely missing path absent", async () => {
+    const dir = await freshDir();
+    expect(
+      await readRegularFileNoFollowProvingAbsence(join(dir, "missing.json")),
+    ).toEqual({ kind: "absent" });
+  });
+
+  it("reads a regular file as text", async () => {
+    const dir = await freshDir();
+    const path = join(dir, "record.json");
+    await writeFile(path, "record text");
+    expect(await readRegularFileNoFollowProvingAbsence(path)).toEqual({
+      kind: "text",
+      text: "record text",
+    });
+  });
 });
