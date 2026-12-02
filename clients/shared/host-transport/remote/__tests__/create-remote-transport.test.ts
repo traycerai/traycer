@@ -55,17 +55,17 @@ import { hostListItemToDirectoryEntry } from "../../../host-client/remote-fetche
 import { retireAllRemoteSessions } from "../active-remote-sessions";
 import { subscribeTeamMemberRemovedClose } from "../../team-member-removed-close";
 import { TEAM_MEMBER_REMOVED_FATAL_CODE } from "../../../host-client/host-connection-reconnect-engine";
-import {
-  credentialUpdateOf,
-  FakeRelayHost,
-} from "./fake-relay-host";
+import { credentialUpdateOf, FakeRelayHost } from "./fake-relay-host";
 import {
   CLIENT_REAUTH_INTERVAL_MS,
   CLIENT_REAUTH_JITTER_MS,
   RECONNECT_MAX_BACKOFF_MS,
 } from "@traycer/protocol/host-transport/remote/config";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
-import { countWebCrypto, settleNoise } from "@traycer/protocol/host-transport/remote/__tests__/web-crypto-completion-fixture";
+import {
+  countWebCrypto,
+  settleNoise,
+} from "@traycer/protocol/host-transport/remote/__tests__/web-crypto-completion-fixture";
 import type {
   IStreamWebSocketFactory,
   StreamWebSocketLike,
@@ -721,7 +721,6 @@ class E17RelayHost {
       return socket;
     },
   };
-
 }
 
 describe("createRemoteHostTransport reports a TEAM_MEMBER_REMOVED session close", () => {
@@ -938,8 +937,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     let elapsedMs = 0;
     const earliestReauthMs =
       CLIENT_REAUTH_INTERVAL_MS - CLIENT_REAUTH_JITTER_MS;
-    const latestReauthMs =
-      CLIENT_REAUTH_INTERVAL_MS + CLIENT_REAUTH_JITTER_MS;
+    const latestReauthMs = CLIENT_REAUTH_INTERVAL_MS + CLIENT_REAUTH_JITTER_MS;
     while (
       !requestArrived &&
       elapsedMs + HOST_SIGN_OF_LIFE_INTERVAL_MS < earliestReauthMs
@@ -961,7 +959,9 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       await settleNoise();
     }
     if (!requestArrived) {
-      throw new Error("relay reauth did not request a new grant in its interval");
+      throw new Error(
+        "relay reauth did not request a new grant in its interval",
+      );
     }
     return arrived;
   }
@@ -1385,8 +1385,8 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
         token: "other-process-stored-host-token",
         expiresAtMs: Date.now() + 3_600_000,
       };
-      await persistence.update(() =>
-        new Map([[userId, new Map([[hostId, storedToken]])]]),
+      await persistence.update(
+        () => new Map([[userId, new Map([[hostId, storedToken]])]]),
       );
       const relay = new E17RelayHost(null);
       const pending = await startPendingRelayMint(
@@ -1404,10 +1404,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
             3_600,
           ),
         );
-        await vi.waitFor(
-          () => expect(relay.openFrames).toHaveLength(1),
-          WAIT,
-        );
+        await vi.waitFor(() => expect(relay.openFrames).toHaveLength(1), WAIT);
 
         expect(grantOnOpen(relay.openFrames[0])).toBe(storedToken.token);
         expect(pending.tokens.current(userId, hostId)).toEqual(storedToken);
@@ -1709,10 +1706,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
             3_600,
           ),
         );
-        await vi.waitFor(
-          () => expect(relay.openGrants).toHaveLength(1),
-          WAIT,
-        );
+        await vi.waitFor(() => expect(relay.openGrants).toHaveLength(1), WAIT);
         expect(relay.openGrants).toEqual([firstToken.token]);
         await vi.waitFor(
           () => expect(pending.built.session.isReady()).toBe(true),
@@ -1736,9 +1730,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
         );
         await credentialUpdate;
 
-        expect(relay.credentialUpdates).toEqual([
-          { bearer: laterToken.token },
-        ]);
+        expect(relay.credentialUpdates).toEqual([{ bearer: laterToken.token }]);
         expect(pending.tokens.current(userId, hostId)).toEqual(laterToken);
         expect(await persistence.load()).toEqual(
           new Map([[userId, new Map([[hostId, laterToken]])]]),
@@ -1791,10 +1783,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
         (await pending.request(0)).answer(
           relayGrantResponse("era-one-pass", "unsaved-era-one-token", 3_600),
         );
-        await vi.waitFor(
-          () => expect(relay.openFrames).toHaveLength(1),
-          WAIT,
-        );
+        await vi.waitFor(() => expect(relay.openFrames).toHaveLength(1), WAIT);
         await vi.waitFor(
           () => expect(pending.built.session.isReady()).toBe(true),
           WAIT,
