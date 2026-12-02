@@ -1211,6 +1211,31 @@ describe("changeProviderApiKey shared flow", () => {
     expect(failure.code).toBe("RPC_ERROR");
   });
 
+  it("keeps a settle a remote host refused without a door reason a failure", async () => {
+    const rig = remoteRig(
+      {
+        code: "TEAM_HOST_RECONNECTING",
+        reason: "synthetic membership changed",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+        retryable: true,
+      },
+      "beforeRequest",
+    );
+
+    const failure = await failureInfo(
+      changeProviderApiKey(
+        rig.host,
+        recordClient([]),
+        "cursor",
+        { action: "set", apiKey: API_KEY },
+        null,
+      ),
+    );
+
+    expect(failure.code).toBe("RPC_ERROR");
+  });
+
   it("answers a settle a remote host attests it never ran as unconfirmed", async () => {
     const rig = remoteRig(
       {
