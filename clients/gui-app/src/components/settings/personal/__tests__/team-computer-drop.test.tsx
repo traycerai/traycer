@@ -73,6 +73,7 @@ import {
   authnAnswer,
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import { invalidateEnvironmentReads } from "@/hooks/environment/use-environment-cloud";
 import { browserTabId } from "@/lib/browser-tab-identity";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
@@ -104,7 +105,9 @@ import {
   showsHost,
   teamRead,
   watchPage,
+  type Deferred,
   type HostPageBuild,
+  type PageFrames,
   type TeamRead,
 } from "./local-pick-computer-away-support";
 
@@ -152,6 +155,12 @@ interface Row {
   readonly steps: readonly Step[];
   /** A second window has the same computer saved. */
   readonly otherWindow: boolean;
+  /**
+   * An answer omitting it is written into the team's list entry with
+   * `setQueryData` while the page's own read is held, and the held read then
+   * ends with `heldEnds`. A cache write is no answer of the list.
+   */
+  readonly cacheWrite: { readonly heldEnds: "lists" | "omits" } | null;
 }
 
 function row(input: Partial<Row> & Pick<Row, "title" | "steps">): Row {
@@ -161,6 +170,7 @@ function row(input: Partial<Row> & Pick<Row, "title" | "steps">): Row {
     inflight: false,
     frozenClock: false,
     otherWindow: false,
+    cacheWrite: null,
     ...input,
   };
 }
@@ -304,6 +314,18 @@ const ROWS: readonly Row[] = [
     before: "lists",
     steps: [step("lists", "ask", "kept"), step("omits", "refetch", "drops")],
   }),
+  row({
+    title:
+      "13. an omission written into the entry while the fresh read is held, then the read listing it",
+    cacheWrite: { heldEnds: "lists" },
+    steps: [step("listsLater", "ask", "kept")],
+  }),
+  row({
+    title:
+      "13. an omission written into the entry while the fresh read is held, then the read omitting it",
+    cacheWrite: { heldEnds: "omits" },
+    steps: [step("listsLater", "ask", "kept")],
+  }),
 ];
 
 function membersOf(
@@ -371,6 +393,33 @@ function teamListRequests(win: PageWindow): number {
   ).length;
 }
 
+/**
+ * As the app runs: an answer read a moment ago is fresh, and a page that
+ * mounts reads it from the cache without asking again.
+ */
+function keepAnswersFresh(win: PageWindow): void {
+  win.harness.queryClient.setDefaultOptions({
+    queries: {
+      ...win.harness.queryClient.getDefaultOptions().queries,
+      staleTime: 60 * SECONDS,
+      gcTime: 5 * 60 * SECONDS,
+    },
+  });
+}
+
+/** The page's own read: held until the test ends it, or answered as the step says. */
+function pageAsk(
+  spec: Row,
+  first: Step,
+): { readonly heldAsk: Deferred | null; readonly firstRead: TeamRead } {
+  if (first.answer !== "listsLater") {
+    return { heldAsk: null, firstRead: readFor(first.answer) };
+  }
+  const heldAsk = deferred();
+  const members = membersOf(spec.cacheWrite?.heldEnds ?? "lists");
+  return { heldAsk, firstRead: teamRead(members, heldAsk.promise) };
+}
+
 async function settled(win: PageWindow): Promise<void> {
   await waitFor(() => {
     expect(win.harness.queryClient.isFetching()).toBe(0);
@@ -420,6 +469,84 @@ async function expectDropped(win: PageWindow, answer: Answer): Promise<void> {
   expectTeamPicked();
   if (answer === "omits") await showsHost(OTHER_HOST_NAME);
   else expect(shownHostName()).toBeNull();
+}
+
+/**
+ * Every frame the page rendered until the choice was dropped: the saved
+ * computer or none, never another computer's name, never a notice.
+ */
+function expectNoReplacement(frames: PageFrames): void {
+  expect(frames.notices).toEqual([]);
+  expect(frames.hostNames.filter((name) => name !== AWAY_HOST_NAME)).toEqual(
+    [],
+  );
+  expect(frames.mentionsOfOther).toEqual([]);
+}
+
+/** The omission is written while the page's read is held; then the read ends. */
+async function writeThenRelease(
+  win: PageWindow,
+  heldEnds: "lists" | "omits",
+  held: {
+    readonly page: { readonly beforeDrop: () => PageFrames };
+    readonly heldAsk: Deferred;
+    readonly firstRead: TeamRead;
+  },
+): Promise<void> {
+  writeOmissionIntoTeamList(win);
+  expectKept(win);
+  expectNoReplacement(held.page.beforeDrop());
+  held.heldAsk.resolve();
+  await afterReadEnded(held.firstRead);
+  await settled(win);
+  await outcomeAfterCacheWrite(win, heldEnds);
+}
+
+async function outcomeAfterCacheWrite(
+  win: PageWindow,
+  heldEnds: "lists" | "omits",
+): Promise<void> {
+  if (heldEnds === "omits") {
+    await expectDropped(win, "omits");
+    return;
+  }
+  await showsHost(AWAY_HOST_NAME);
+  expectKept(win);
+}
+
+/** After a drop the team's other computer shows, or none when it ran none. */
+function expectFramesAfterDrop(spec: Row, afterDrop: () => PageFrames): void {
+  const last = spec.steps[spec.steps.length - 1];
+  const omitted =
+    spec.cacheWrite?.heldEnds === "omits" || last.answer === "omits";
+  if (last.outcome !== "drops" && spec.cacheWrite?.heldEnds !== "omits") return;
+  const after = afterDrop();
+  expect(after.notices).toEqual([]);
+  expect(after.hostNames).toEqual(omitted ? [OTHER_HOST_NAME] : []);
+}
+
+/** Writes an answer without G into the team's list entry, under the entry's own key. */
+function writeOmissionIntoTeamList(win: PageWindow): void {
+  const entries = win.harness.queryClient
+    .getQueryCache()
+    .findAll()
+    .filter((query) => {
+      const key = JSON.stringify(query.queryKey);
+      return key.includes("environment.host.list") && key.includes(TEAM_ID);
+    });
+  expect(entries).toHaveLength(1);
+  act(() => {
+    win.harness.queryClient.setQueryData(entries[0].queryKey, {
+      hosts: [
+        {
+          ...reachableHost,
+          hostId: OTHER_HOST_ID,
+          hostLabel: OTHER_HOST_ID,
+          reachable: true,
+        },
+      ],
+    });
+  });
 }
 
 /** Delivers `turn` after the page answered its first read, and checks its outcome. */
@@ -547,28 +674,14 @@ describe("A computer chosen inside a team: when the Host page drops it", () => {
       const seeded = spec.before !== "none" || spec.inflight;
       const { harness, build } = mountHostPage(true);
       const win: PageWindow = { harness, build, id: browserTabId() };
-      if (seeded) {
-        // As the app runs: an answer read a moment ago is fresh, and a page
-        // that mounts reads it from the cache without asking again.
-        harness.queryClient.setDefaultOptions({
-          queries: {
-            ...harness.queryClient.getDefaultOptions().queries,
-            staleTime: 60 * SECONDS,
-            gcTime: 5 * 60 * SECONDS,
-          },
-        });
-      }
+      if (seeded) keepAnswersFresh(win);
       if (!live) saveRestorableChoice(win.id);
       const view = render(build({ section: null, seed: false, bridge: live }));
       const { endInflight } = await prepareCache(win, spec, view);
 
       // The page starts asking.
       const [first, ...later] = spec.steps;
-      const heldAsk = first.answer === "listsLater" ? deferred() : null;
-      const firstRead =
-        heldAsk === null
-          ? readFor(first.answer)
-          : teamRead(membersOf("lists"), heldAsk.promise);
+      const { heldAsk, firstRead } = pageAsk(spec, first);
       listAnswer.current = firstRead;
       armTeamList(win, first.answer);
       const requestsBefore = teamListRequests(win);
@@ -593,22 +706,16 @@ describe("A computer chosen inside a team: when the Host page drops it", () => {
         expectKept(win);
       }
 
-      // Every frame the page rendered until the choice was dropped: the saved
-      // computer or none, never another computer's name, never a notice.
-      const frames = page.beforeDrop();
-      expect(frames.notices).toEqual([]);
-      expect(
-        frames.hostNames.filter((name) => name !== AWAY_HOST_NAME),
-      ).toEqual([]);
-      expect(frames.mentionsOfOther).toEqual([]);
-      const last = spec.steps[spec.steps.length - 1];
-      if (last.outcome === "drops") {
-        const after = page.afterDrop();
-        expect(after.notices).toEqual([]);
-        expect(after.hostNames).toEqual(
-          last.answer === "omits" ? [OTHER_HOST_NAME] : [],
-        );
+      if (spec.cacheWrite !== null && heldAsk !== null) {
+        await writeThenRelease(win, spec.cacheWrite.heldEnds, {
+          page,
+          heldAsk,
+          firstRead,
+        });
       }
+
+      expectNoReplacement(page.beforeDrop());
+      expectFramesAfterDrop(spec, page.afterDrop);
       if (spec.otherWindow) await otherWindowOpens(win, other, recordOther);
     },
   );

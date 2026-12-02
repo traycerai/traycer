@@ -237,7 +237,8 @@ type EnvironmentHostList = ResponseOfMethod<
  * Mounted only while such a computer is chosen, so nothing is read otherwise.
  *
  * The answer is recognised as `useGoneConfiguration` recognises one: a
- * success of the one query entry the page reads, after a sample taken with
+ * read's success (never a write into the cache) of the one query entry the
+ * page reads, after a sample taken with
  * the read under way cancelled, so a reply carrying a list from before the
  * computer rejoined cannot count, and no timestamp, which an ask and a cached
  * answer can share within a millisecond. It is judged from that success's own
@@ -267,6 +268,8 @@ function LeftConfigurationUpkeep(props: {
         event.query.queryHash !== entryHash ||
         event.type !== "updated" ||
         event.action.type !== "success" ||
+        // A write into the cache (`setQueryData`) is no answer of the list.
+        event.action.manual === true ||
         event.query.state.dataUpdateCount <= asked
       )
         return;
