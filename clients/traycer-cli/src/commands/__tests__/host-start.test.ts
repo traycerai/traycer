@@ -1233,10 +1233,14 @@ describe("runHostStart - installed-record launch path", () => {
     expect(recorded.exited).toBe(0);
   });
 
-  /** The listen port the host child is spawned with, under a shared override of it. */
-  async function spawnedHostPort(
+  /**
+   * Every spelling of the listen port the host child is spawned with, under a
+   * shared override of it spelled `overrideKey`.
+   */
+  async function spawnedHostPorts(
     launchPort: string | null,
-  ): Promise<string | undefined> {
+    overrideKey: string,
+  ): Promise<ReadonlyArray<readonly [string, string | undefined]>> {
     const exec = "/opt/traycer/host/install/traycer-host";
     const { child, recorded, deps } = makeRunStubs(sampleRecord(exec), null);
     const previousHostPort = process.env.TRAYCER_HOST_PORT;
@@ -1251,7 +1255,7 @@ describe("runHostStart - installed-record launch path", () => {
               {
                 ...deps,
                 readEnvOverrides: async () => ({
-                  TRAYCER_HOST_PORT: "36455",
+                  [overrideKey]: "36455",
                 }),
               },
               child,
@@ -1269,15 +1273,19 @@ describe("runHostStart - installed-record launch path", () => {
       }
     }
     expect(recorded.spawnCalls).toHaveLength(1);
-    return recorded.spawnCalls[0]?.env.TRAYCER_HOST_PORT;
+    return Object.entries(recorded.spawnCalls[0]?.env ?? {}).filter(
+      ([key]) => key.toUpperCase() === "TRAYCER_HOST_PORT",
+    );
   }
 
   it("does not pass a shared host port override when the launch has no port", async () => {
-    expect(await spawnedHostPort(null)).toBeUndefined();
+    expect(await spawnedHostPorts(null, "TRAYCER_HOST_PORT")).toEqual([]);
   });
 
-  it("keeps the launch host port ahead of a shared host port override", async () => {
-    expect(await spawnedHostPort("21007")).toBe("21007");
+  it("keeps the launch host port ahead of a shared host port override in any case", async () => {
+    expect(await spawnedHostPorts("21007", "Traycer_Host_Port")).toEqual([
+      ["TRAYCER_HOST_PORT", "21007"],
+    ]);
   });
 
   it("writes bootstrap markers under the dev environment and passes no environment arg", async () => {
