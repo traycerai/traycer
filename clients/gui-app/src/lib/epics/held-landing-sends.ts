@@ -39,7 +39,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
 import {
-  dropDeliveredLandingDrafts,
+  dropSentLandingDraft,
   flushLandingDraftProjection,
   landingDraftFingerprint,
   useLandingDraftStore,
@@ -164,9 +164,7 @@ export function beginLandingSend(input: {
         return settled === "settled" ? "settled" : "stale";
       },
       dropAsSent: () => {
-        dropDeliveredLandingDrafts([
-          { draftId: input.draftId, fingerprint: stamp.fingerprint },
-        ]);
+        dropSentLandingDraft(input.draftId, stamp.fingerprint);
       },
     },
   };
@@ -409,7 +407,10 @@ function applySettled(
 ): void {
   if (outcome === "landed") {
     // Main told every other window; this one drops its own copy as sent.
-    dropDeliveredLandingDrafts([{ draftId, fingerprint: stamp.fingerprint }]);
+    dropSentLandingDraft(draftId, stamp.fingerprint);
+    // The epic is the sending account's: checked again now, after main's
+    // write and any retry of it.
+    if (sendingAccount(stamp) !== "signed-in") return;
     markEpicCreatedThisSession(stamp.epicId, stamp.hostId);
     useEpicCanvasStore.getState().openEpicTabInBackground(stamp.epicId, "");
     toast.info("Epic created in the background.");

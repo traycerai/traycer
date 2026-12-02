@@ -619,7 +619,10 @@ export class PerWindowState {
           windowId,
           snapshot: {
             ...this.landingProjection(windowId),
-            landingDraftsRemoved: [...removed.values()],
+            landingDraftsRemoved: [...removed.values()].map((copy) => ({
+              ...copy,
+              kept: this.holdsLandingDraft(copy.draftId),
+            })),
           },
           origin: "landing-delivered",
         });

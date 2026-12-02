@@ -12,6 +12,7 @@ import type { ImageBytes } from "@/lib/attachments/image-bytes";
 import { epicDisplayTitle } from "@/lib/display-title";
 import { createEpicName } from "@/lib/epic-name";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { landingDraftIsRetired } from "@/lib/drafts/landing-draft-retirement";
 import {
   LANDING_IMAGE_BUDGET_BYTES,
   registerExtraImageRootSource,
@@ -5096,6 +5097,41 @@ describe("useLandingComposerActions", () => {
       expect(landingMocks.navigate).toHaveBeenCalledTimes(1);
       queryClient.clear();
     }, 15_000);
+
+    it("places the epic without retiring the draft's id while another window keeps an edited copy", async () => {
+      const desktop = await openDesktopWindow();
+      openDraftTab("draft-answered");
+      const sibling = desktop.openWindow("w2");
+      await waitFor(() => {
+        expect(desktop.draftIds("w1")).toEqual(["draft-answered"]);
+      });
+      const row = desktop.windows
+        .get("w1")
+        .landingDrafts.find(({ id }) => id === "draft-answered");
+      if (row === undefined) throw new Error("not in main");
+      const edited = { ...row, content: { type: "doc", content: [] } };
+      await sibling.updateWindowState({
+        landingDraftEdits: [
+          { kind: "create", draft: edited, clearRevision: 0 },
+        ],
+      });
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const { result } = renderHook(
+        () => useLandingComposerActions(useTestPlacementTarget()),
+        { wrapper: queryClientWrapper(queryClient) },
+      );
+
+      submitDraft(result, "draft-answered");
+      await waitFor(() => {
+        expect(useLandingDraftStore.getState().drafts).toEqual([]);
+      });
+      expect(desktop.stamps()).toEqual({});
+      expect(desktop.draftIds("w2")).toEqual(["draft-answered"]);
+      expect(landingDraftIsRetired("draft-answered")).toBe(false);
+      queryClient.clear();
+    });
 
     it("settles the stamp from the create's answer: landed, every other window's copy as sent goes", async () => {
       const desktop = await openDesktopWindow();

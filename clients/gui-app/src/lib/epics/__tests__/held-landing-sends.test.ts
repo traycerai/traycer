@@ -924,7 +924,7 @@ describe("a landing Send on the desktop", () => {
     expect(toasts.error).not.toHaveBeenCalled();
   });
 
-  it("once delivered, takes its draft out of every window and main's copy of each, but keeps a copy edited since, after a relaunch too", async () => {
+  it("once delivered, takes its draft out of every window and main's copy of each, but keeps a copy edited since, after a relaunch and in its reopened window too", async () => {
     const host = new FakeHost();
     host.epics.add("epic-a");
     const main = await startMain(null);
@@ -944,8 +944,15 @@ describe("a landing Send on the desktop", () => {
     expect(main.draftIds("w1")).toEqual([]);
     expect(main.draftIds("w3")).toEqual([]);
     expect(shownDrafts(sending)).toEqual([]);
-    // Deleted as a draft is: retired, so no host mirror brings it back.
-    expect(sending.retirement.landingDraftIsRetired(DRAFT)).toBe(true);
+    // The draft lives on in the sibling: nothing retires its id, so no
+    // window's storage event or later hydration drops it, and no host delete
+    // goes for it.
+    expect(sending.retirement.landingDraftIsRetired(DRAFT)).toBe(false);
+    expect(
+      Object.keys(globalThis.localStorage).filter((key) =>
+        sending.retirement.isLandingDraftRetirementKey(key),
+      ),
+    ).toEqual([]);
     expect(textOf(sibling, DRAFT)).toEqual(doc("ship it, and the docs"));
     expect(main.draftIds("w2")).toEqual([DRAFT]);
 
@@ -953,6 +960,14 @@ describe("a landing Send on the desktop", () => {
     await landed(closed.drafts.flushLandingDraftProjection());
     main.deliver("w3");
     expect(shownDrafts(closed)).toEqual([]);
+    // Its notice took its copy alone too: still no receipt for a sibling's
+    // storage event to act on.
+    expect(
+      Object.keys(globalThis.localStorage).filter((key) =>
+        closed.retirement.isLandingDraftRetirementKey(key),
+      ),
+    ).toEqual([]);
+    expect(textOf(sibling, DRAFT)).toEqual(doc("ship it, and the docs"));
     await landed(main.close());
     mains.splice(mains.indexOf(main), 1);
     const relaunched = await startMain(main.directory);
@@ -961,6 +976,36 @@ describe("a landing Send on the desktop", () => {
     expect(relaunched.windows.get("w2").landingDrafts).toMatchObject([
       { id: DRAFT, content: doc("ship it, and the docs") },
     ]);
+    const reopened = await openWindow(relaunched, {
+      id: "w2",
+      userId: ALICE,
+      host,
+    });
+    expect(textOf(reopened, DRAFT)).toEqual(doc("ship it, and the docs"));
+  });
+
+  it("opens no epic in another account's session when the deadline's landing is saved on a retry after the account changed", async () => {
+    const host = new FakeHost();
+    host.epics.add("epic-a");
+    const main = await startMain(null);
+    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
+    await writeDraft(window, DRAFT, "ship it");
+    await pressSend(window, "epic-a", ALICE, DRAFT);
+    window.drive();
+    await elapse(DEADLINE_MS - 1);
+    // Alice's look finds it; main does not save the landing the first time.
+    main.fs.failNext = "rename";
+    await elapse(1);
+    expect(host.asked).toEqual(["epic-a"]);
+    expect(main.stamps()[DRAFT]).toBeDefined();
+
+    signIn(window.auth, BOB);
+    await elapse(SETTLE_RETRY_MS);
+    expect(main.stamps()).toEqual({});
+    expect(main.draftIds("w1")).toEqual([]);
+    const canvas = await import("@/stores/epics/canvas/store");
+    expect(canvas.useEpicCanvasStore.getState().openTabOrder).toEqual([]);
+    expect(toasts.info).not.toHaveBeenCalled();
   });
 
   it("never brings a delivered draft back from a write made before the delivery, whole or as an edit", async () => {

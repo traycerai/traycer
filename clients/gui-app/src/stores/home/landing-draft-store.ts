@@ -14,6 +14,7 @@ import {
   recoveryDraftIds,
 } from "@/lib/tab-recovery/history";
 import { create } from "zustand";
+import { useLandingSendStamps } from "@/lib/persist/landing-sends-port";
 import { useShallow } from "zustand/react/shallow";
 import {
   createJSONStorage,
@@ -655,19 +656,48 @@ function applyLandingDraftsRemoved(
 /**
  * A Send of each draft was confirmed delivered: this window's copy goes when
  * it still holds the content sent, as a delete of the draft, so an adopted
- * draft's host row goes with it. A copy edited since stays.
+ * draft's host row goes with it. A copy edited since stays, and while one is
+ * kept anywhere, this copy goes alone.
  */
 export function dropDeliveredLandingDrafts(
   removed: NonNullable<DesktopPerWindowSnapshot["landingDraftsRemoved"]>,
 ): void {
-  for (const { draftId, fingerprint } of removed) {
-    const draft = useLandingDraftStore
-      .getState()
-      .drafts.find(({ id }) => id === draftId);
-    if (draft === undefined) continue;
-    if (landingDraftFingerprint(draft) !== fingerprint) continue;
-    useLandingDraftStore.getState().deleteDraft(draftId);
+  for (const { draftId, fingerprint, kept } of removed) {
+    if (!holdsAsSent(draftId, fingerprint)) continue;
+    if (kept) removeDeliveredCopy(draftId);
+    else useLandingDraftStore.getState().deleteDraft(draftId);
   }
+}
+
+/**
+ * This window settled a Send of `draftId` as landed: its copy goes when it
+ * still holds the content sent. While main tells of an edited copy kept
+ * elsewhere, the delete takes this copy alone.
+ */
+export function dropSentLandingDraft(
+  draftId: string,
+  fingerprint: string,
+): void {
+  if (holdsAsSent(draftId, fingerprint))
+    useLandingDraftStore.getState().deleteDraft(draftId);
+}
+
+function holdsAsSent(draftId: string, fingerprint: string): boolean {
+  const draft = useLandingDraftStore
+    .getState()
+    .drafts.find(({ id }) => id === draftId);
+  return draft !== undefined && landingDraftFingerprint(draft) === fingerprint;
+}
+
+/** This window's copy alone goes: no receipt, no host delete for its id. */
+function removeDeliveredCopy(id: string): void {
+  const { drafts, activeDraftId } = useLandingDraftStore.getState();
+  draftRuntimeRegistry.close(id);
+  useLandingDraftStore.setState({
+    drafts: drafts.filter((d) => d.id !== id),
+    activeDraftId: activeDraftId === id ? null : activeDraftId,
+  });
+  scheduleLandingImageReconcile();
 }
 
 /** The fingerprint main holds for this draft's content, once projected. */
@@ -675,6 +705,16 @@ export function landingDraftFingerprint(draft: LandingDraftTab): string {
   return landingDraftContentFingerprint(
     projectLandingDraftForDesktop(draft).content,
   );
+}
+
+/** Main delivered `draft` as it is, and another copy of its id is kept. */
+function deliveredWhileKept(draft: LandingDraftTab): boolean {
+  const kept = (useLandingSendStamps.getState().view?.deliveries ?? []).filter(
+    (delivery) => delivery.draftId === draft.id && delivery.kept,
+  );
+  if (kept.length === 0) return false;
+  const fingerprint = landingDraftFingerprint(draft);
+  return kept.some((delivery) => delivery.fingerprint === fingerprint);
 }
 
 function applyLandingDraftOwnershipChange(
@@ -1305,6 +1345,14 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       },
 
       deleteDraft: (id) => {
+        // The copy a Send delivered, while another window keeps an edited
+        // one: the draft lives on there, so only this copy goes, with no
+        // receipt and no host delete for its id.
+        const draft = get().drafts.find((d) => d.id === id);
+        if (draft !== undefined && deliveredWhileKept(draft)) {
+          removeDeliveredCopy(id);
+          return;
+        }
         destroyLandingDraft(get, set, id, true);
       },
 
