@@ -522,30 +522,15 @@ const ROWS: readonly Row[] = [
   },
   {
     title:
-      "Move, the computer lost its connection after the acceptance was posted: its start still runs",
-    surface: "move",
-    computer: {},
-    preview: null,
-    presses: [
-      {
-        computer: null,
-        tells: null,
-        notTold: null,
-        asked: [STAGE, START],
-        acceptances: 1,
-      },
-    ],
-  },
-  {
-    title: "Move, the computer recorded nothing at start: told to connect",
+      "Move, a start answering the code after the acceptance: the usual line",
     surface: "move",
     computer: { start: UNREACHABLE },
     preview: null,
     presses: [
       {
         computer: null,
-        tells: MOVE_NEEDS_CONNECTION,
-        notTold: MOVE_FALLBACK,
+        tells: MOVE_FALLBACK,
+        notTold: MOVE_NEEDS_CONNECTION,
         asked: [STAGE, START],
         acceptances: 1,
       },
@@ -605,15 +590,16 @@ const ROWS: readonly Row[] = [
     ],
   },
   {
-    title: "Give, the computer recorded nothing at start: told to connect",
+    title:
+      "Give, a start answering the code after the acceptance: the host's own line",
     surface: "give",
     computer: { start: UNREACHABLE },
     preview: null,
     presses: [
       {
         computer: null,
-        tells: GIVE_NEEDS_CONNECTION,
-        notTold: null,
+        tells: UNREACHABLE.message,
+        notTold: GIVE_NEEDS_CONNECTION,
         asked: [STAGE, START],
         acceptances: 1,
       },

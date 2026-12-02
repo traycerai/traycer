@@ -39,7 +39,7 @@ import {
 } from "@/components/ui/dialog";
 import { useEnvironmentMoveStartMutation } from "@/hooks/environment/use-environment-move-start-mutation";
 import {
-  computerNeedsConnection,
+  stageNeedsConnection,
   GIVE_NEEDS_CONNECTION,
 } from "@/lib/environment/computer-needs-connection";
 import {
@@ -156,7 +156,7 @@ export function TeamGiveDialog(props: {
     (originAttempt !== null && ownership.isFetching);
   let startError: string | null = null;
   if (start.isError)
-    startError = computerNeedsConnection(start.error)
+    startError = stageNeedsConnection(start.error)
       ? GIVE_NEEDS_CONNECTION
       : start.error.message;
   const ownershipNotConfirmed =

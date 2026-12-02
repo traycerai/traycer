@@ -53,7 +53,7 @@ import {
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
 import { useEnvironmentMoveStartMutation } from "@/hooks/environment/use-environment-move-start-mutation";
 import {
-  computerNeedsConnection,
+  stageNeedsConnection,
   MOVE_NEEDS_CONNECTION,
 } from "@/lib/environment/computer-needs-connection";
 import { usePersonalForMoveQuery } from "@/hooks/environment/use-personal-for-move-query";
@@ -157,7 +157,7 @@ function MoveSheetBody(props: {
   const [planChanged, setPlanChanged] = useState(false);
   const [notAwaiting, setNotAwaiting] = useState(false);
   const accept = useEnvironmentMoveStartMutation(client, (error) =>
-    computerNeedsConnection(error)
+    stageNeedsConnection(error)
       ? MOVE_NEEDS_CONNECTION
       : "Couldn't start the move.",
   );
