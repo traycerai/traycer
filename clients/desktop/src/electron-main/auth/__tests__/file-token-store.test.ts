@@ -31,6 +31,8 @@ import {
 } from "@traycer/protocol/config/credentials";
 import { acquireCredentialsLock } from "@traycer/protocol/config/credentials-lock";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
+import { credentialsSignOutGenerationPath } from "@traycer/protocol/config/credentials-sign-out";
+import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
 import type { TokenStoreChange } from "@traycer-clients/shared/platform/runner-host";
 import { DesktopAuthSession } from "../desktop-auth-session";
 import { registerAuthSessionIpc } from "../../ipc/auth-session-ipc";
@@ -3320,6 +3322,65 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     });
     expect(await relaunched.get()).toBeNull();
   });
+
+  // A sign-out marker that cannot be written no longer blocks sign-out, and
+  // the account's records are still retired: the receipt is in the WAL.
+  it.each([
+    "in the app",
+    "by the CLI while the app runs",
+    "by the CLI while the app is closed",
+  ] as const)(
+    "retires an account signed out %s past an unwritable sign-out marker",
+    async (where) => {
+      const { createCredentialsMutationStore } =
+        await import("@traycer/protocol/config/credentials-mutation");
+      const path = credentialsPath();
+      const cli = createCredentialsMutationStore({
+        paths: {
+          credentialsPath: path,
+          metaPath: `${path}.meta.json`,
+          lockPath: `${path}.lock`,
+        },
+        refresh: () => Promise.reject(new Error("sign-out does not refresh")),
+        onDiskPressure: null,
+        lockWaitMs: 1_000,
+        lockPollIntervalMs: 10,
+        continuationRetryMs: 1_000,
+      });
+      const app = makeStore();
+      await app.signIn(
+        { token: "marker-tok", refreshToken: "marker-rt" },
+        IDENTITY,
+      );
+      expect((await app.get())?.token).toBe("marker-tok");
+      mkdirSync(credentialsSignOutGenerationPath(path));
+      const removed =
+        Promise.withResolvers<RemovedAccountCredentials["accountRetirement"]>();
+      const stop = app.onCredentialRemoved(({ accountRetirement }) => {
+        removed.resolve(accountRetirement);
+      });
+
+      try {
+        if (where === "in the app") {
+          expect((await app.deleteIfAccount(IDENTITY.id)).kind).toBe("deleted");
+        } else {
+          if (where === "by the CLI while the app is closed") app.dispose();
+          expect((await cli.signOut(null)).outcome).toBe("deleted");
+        }
+        const accountHash = credentialAccountHash(IDENTITY.id);
+        if (where !== "by the CLI while the app is closed") {
+          expect(await removed.promise).toMatchObject({ accountHash });
+        }
+
+        // The next launch reads the same receipt from the WAL.
+        const receipts = (await makeStore().readAccountRetirements()).receipts;
+        expect(receipts).toEqual([expect.objectContaining({ accountHash })]);
+      } finally {
+        stop();
+      }
+    },
+    WATCHER_DELIVERY_TIMEOUT_MS + TEST_TIMEOUT_BUFFER_MS,
+  );
 
   it("rotate with a matching expected token spends once and returns applied", async () => {
     const store = makeStore();

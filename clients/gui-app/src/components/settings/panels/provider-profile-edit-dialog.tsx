@@ -3,8 +3,8 @@ import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
 import { useSignOutProviderProfile } from "@/hooks/providers/use-sign-out-provider-profile-mutation";
 import {
   brokeredProfileConnection,
-  useDisconnectBrokeredProfile,
-} from "@/hooks/providers/use-disconnect-brokered-profile-mutation";
+  useSignOutBrokeredProfile,
+} from "@/hooks/providers/use-sign-out-brokered-profile-mutation";
 import { useProfileRecordPersonAction } from "@/hooks/providers/use-profile-record-person-action-mutation";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useId, useState, type ReactNode } from "react";
@@ -562,7 +562,7 @@ function ProfileSignOutAction(props: {
   const connection = props.recordAccount
     ? null
     : brokeredProfileConnection(props.providerId, props.profile);
-  const disconnect = useDisconnectBrokeredProfile();
+  const brokeredSignOut = useSignOutBrokeredProfile();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const host = usePersonalPageHost();
   const supported = useHostSupportsMethod(
@@ -575,24 +575,21 @@ function ProfileSignOutAction(props: {
     return null;
   const environmentAccount = recordAccount || custodyClass === "brokered";
   const label = profilePersonActionLabel("sign-out");
-  const signOutOnHost = (): void =>
-    signOut.mutate(
-      { providerId: props.providerId, profileId: props.profile.profileId },
-      {
-        onSuccess: () => {
-          setConfirmOpen(false);
-          props.onSignedOut();
-        },
-      },
-    );
+  const signedOut = (): void => {
+    setConfirmOpen(false);
+    props.onSignedOut();
+  };
   const submit = (): void => {
     if (connection === null) {
-      signOutOnHost();
+      signOut.mutate(
+        { providerId: props.providerId, profileId: props.profile.profileId },
+        { onSuccess: signedOut },
+      );
       return;
     }
-    disconnect.mutate(connection, { onSuccess: signOutOnHost });
+    brokeredSignOut.mutate(connection, { onSuccess: signedOut });
   };
-  const pending = signOut.isPending || disconnect.isPending;
+  const pending = signOut.isPending || brokeredSignOut.isPending;
   return (
     <>
       <Button

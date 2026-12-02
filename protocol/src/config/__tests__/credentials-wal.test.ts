@@ -26,6 +26,7 @@ import {
   hasTombstone,
   readSidecar,
   recoverPending,
+  retirementHistoryOf,
   runInitGate,
   writeSidecarState,
   type CommitOutcome,
@@ -58,6 +59,9 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     },
   };
 });
+
+/** The epoch a current writer's first sign-out commits. */
+const SIGN_OUT_RANGE = 2 ** 24;
 
 const CREDS: StoredCredentials = {
   token: "access-token",
@@ -589,7 +593,7 @@ describe("credentials WAL", () => {
           currentState: signedIn.state,
         }),
       );
-      expect(out.state.epoch).toBe(signedIn.state.epoch + 1);
+      expect(out.state.epoch).toBeGreaterThan(signedIn.state.epoch);
       expect(out.state.lastMutation).toBe("signOut");
       expect(out.mtimeMs).toBeNull();
       expect(hasTombstone(out.state)).toBe(true);
@@ -644,8 +648,8 @@ describe("credentials WAL", () => {
         },
       };
       const recovered = await recoverPending({ paths, state });
-      expect(recovered).toEqual({
-        epoch: 4,
+      expect(recovered.epoch).toBeGreaterThan(4);
+      expect(recovered).toMatchObject({
         lastMutation: "signOut",
         mtimeFloorMs: 12345,
         pending: null,
@@ -667,6 +671,7 @@ describe("credentials WAL", () => {
       };
       const recovered = await recoverPending({ paths, state });
       expect(recovered.lastMutation).toBe("signOut");
+      expect(recovered.epoch).toBeGreaterThan(4);
       expect(recovered.mtimeFloorMs).toBe(999);
       expect(recovered.pending).toBeNull();
     });
@@ -709,9 +714,9 @@ describe("credentials WAL", () => {
         },
       };
       const recovered = await recoverPending({ paths, state });
-      // Rollback preserves the committed base (the tombstone stands), not
-      // nextEpoch, and does not resurrect a session.
-      expect(recovered.epoch).toBe(2);
+      // A mismatching write under a committed tombstone commits a fresh
+      // sign-out epoch, not the pending write's older nextEpoch.
+      expect(recovered.epoch).toBeGreaterThan(3);
       expect(recovered.lastMutation).toBe("signOut");
       expect(recovered.pending).toBeNull();
       expect(readFileSync(markerPath, "utf8")).not.toBe(previousMarker);
@@ -728,10 +733,11 @@ describe("credentials WAL", () => {
         id: "00000000-0000-4000-8000-000000000001",
         epoch: 1,
       };
+      // A current writer prepares its sign-out at the next range.
       const receipt = {
         accountHash: credentialAccountHash(CREDS.user.id),
         id: "00000000-0000-4000-8000-000000000002",
-        epoch: 3,
+        epoch: SIGN_OUT_RANGE,
       };
       await writeCredentialsFile(paths.credentialsPath, CREDS, 0);
       const recovered = await recoverPending({
@@ -753,7 +759,7 @@ describe("credentials WAL", () => {
       });
 
       expect(recovered).toEqual({
-        epoch: 3,
+        epoch: SIGN_OUT_RANGE,
         lastMutation: "signOut",
         mtimeFloorMs: 0,
         pending: null,
@@ -766,47 +772,123 @@ describe("credentials WAL", () => {
       });
     });
 
-    it("keeps a committed sign-out's receipts, watermark and undo digest when it rolls back a write that never landed", async () => {
-      const receipts = [
-        {
-          accountHash: credentialAccountHash(CREDS.user.id),
-          id: "00000000-0000-4000-8000-000000000003",
-          epoch: 5,
-        },
-      ];
-      await writeCredentialsFile(
-        paths.credentialsPath,
-        { ...CREDS, token: "stray" },
-        0,
-      );
-      const recovered = await recoverPending({
-        paths,
-        state: {
-          epoch: 5,
+    // One sign-out is one receipt and one range advance: a current writer's
+    // sign-out already began its range, and a released writer's did not.
+    it.each([
+      ["a current writer's", SIGN_OUT_RANGE, SIGN_OUT_RANGE],
+      ["a released writer's", 5, SIGN_OUT_RANGE],
+    ])(
+      "keeps %s committed sign-out's receipts, watermark and undo digest, with one range advance, when it rolls back a write that never landed",
+      async (_writer, signedOutEpoch, recoveredEpoch) => {
+        const receipts = [
+          {
+            accountHash: credentialAccountHash(CREDS.user.id),
+            id: "00000000-0000-4000-8000-000000000003",
+            epoch: signedOutEpoch,
+          },
+        ];
+        await writeCredentialsFile(
+          paths.credentialsPath,
+          { ...CREDS, token: "stray" },
+          0,
+        );
+        const recovered = await recoverPending({
+          paths,
+          state: {
+            epoch: signedOutEpoch,
+            lastMutation: "signOut",
+            mtimeFloorMs: 0,
+            undoTokenDigest: "a".repeat(64),
+            accountRetirements: receipts,
+            retirementsEvictedThrough: 4,
+            pending: {
+              op: "signIn",
+              nextEpoch: signedOutEpoch + 1,
+              targetDigest: digestCredentials(CREDS),
+              floorCandidate: 0,
+            },
+          },
+        });
+
+        expect(recovered).toMatchObject({
+          epoch: recoveredEpoch,
           lastMutation: "signOut",
-          mtimeFloorMs: 0,
+          pending: null,
           undoTokenDigest: "a".repeat(64),
           accountRetirements: receipts,
           retirementsEvictedThrough: 4,
-          pending: {
-            op: "signIn",
-            nextEpoch: 6,
-            targetDigest: digestCredentials(CREDS),
-            floorCandidate: 0,
-          },
-        },
-      });
+        });
+        expect(await readCredentialsFile(paths.credentialsPath)).toBeNull();
+      },
+    );
 
-      expect(recovered).toMatchObject({
-        epoch: 5,
-        lastMutation: "signOut",
-        pending: null,
-        undoTokenDigest: "a".repeat(64),
-        accountRetirements: receipts,
-        retirementsEvictedThrough: 4,
-      });
-      expect(await readCredentialsFile(paths.credentialsPath)).toBeNull();
-    });
+    it.each(["a sign-out", "a prepared sign-out's recovery"] as const)(
+      "commits its account's receipt in %s whose marker cannot be replaced",
+      async (transition) => {
+        const markerPath = credentialsSignOutGenerationPath(
+          paths.credentialsPath,
+        );
+        await recordCredentialsSignOut(paths.credentialsPath);
+        const previousMarker = readFileSync(markerPath, "utf8");
+        renameFault.path = markerPath;
+        renameFault.failuresRemaining = Number.POSITIVE_INFINITY;
+        renameFault.code = "EACCES";
+        await writeCredentialsFile(paths.credentialsPath, CREDS, 0);
+        const accountHash = credentialAccountHash(CREDS.user.id);
+        const signedIn: SidecarState = {
+          epoch: 1,
+          lastMutation: "signIn",
+          mtimeFloorMs: 0,
+          pending: null,
+        };
+
+        const state =
+          transition === "a sign-out"
+            ? committed(
+                await commitMutation({
+                  paths,
+                  op: "signOut",
+                  target: {
+                    kind: "delete",
+                    retirementAccountHash: accountHash,
+                  },
+                  currentState: signedIn,
+                }),
+              ).state
+            : await recoverPending({
+                paths,
+                state: {
+                  ...signedIn,
+                  pending: {
+                    op: "signOut",
+                    nextEpoch: SIGN_OUT_RANGE,
+                    targetDigest: null,
+                    floorCandidate: 0,
+                    accountRetirement: {
+                      accountHash,
+                      id: "00000000-0000-4000-8000-000000000004",
+                      epoch: SIGN_OUT_RANGE,
+                    },
+                  },
+                },
+              });
+
+        expect(state).toMatchObject({
+          epoch: SIGN_OUT_RANGE,
+          lastMutation: "signOut",
+          pending: null,
+        });
+        expect(retirementHistoryOf(state).receipts).toEqual([
+          expect.objectContaining({ accountHash, epoch: SIGN_OUT_RANGE }),
+        ]);
+        expect(await readSidecar(paths.metaPath)).toEqual({
+          kind: "present",
+          state,
+        });
+        expect(await readCredentialsFile(paths.credentialsPath)).toBeNull();
+        expect(readFileSync(markerPath, "utf8")).toBe(previousMarker);
+      },
+    );
 
     it("rolls back a pending write whose F holds different bytes (digest mismatch)", async () => {
       await writeCredentialsFile(
@@ -852,7 +934,7 @@ describe("credentials WAL", () => {
       };
       const recovered = await recoverPending({ paths, state });
       expect(recovered.lastMutation).toBe("signOut");
-      expect(recovered.epoch).toBe(5); // committed base kept, not nextEpoch
+      expect(recovered.epoch).toBeGreaterThan(6);
       expect(recovered.pending).toBeNull();
       expect(await readCredentialsFile(paths.credentialsPath)).toBeNull();
     });
@@ -881,7 +963,7 @@ describe("credentials WAL", () => {
         { ...CREDS, token: "stray" },
         committedFloor + 86_400_000,
       );
-      renameFault.path = markerPath;
+      renameFault.path = paths.metaPath;
       renameFault.failuresRemaining = 1;
       renameFault.code = "ENOSPC";
 
@@ -899,6 +981,11 @@ describe("credentials WAL", () => {
       const recovered = await recoverPending({
         paths,
         state: pendingAfterFailure.state,
+      });
+      expect(recovered.epoch).toBeGreaterThan(6);
+      expect(await readSidecar(paths.metaPath)).toEqual({
+        kind: "present",
+        state: recovered,
       });
       expect(readFileSync(markerPath, "utf8")).not.toBe(previousMarker);
 
