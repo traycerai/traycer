@@ -892,7 +892,7 @@ describe("a call's one authority", () => {
     // storage bumps the generation and writes nothing to the auth store. The
     // call's standing notification ends it at once, with nothing waiting.
     describe("when sign-out waits on its storage while the call is live", () => {
-      it("ends the call as session-changed at the revocation itself, sends none of the words, and renews nothing", async () => {
+      it("ends the call as session-changed at the revocation itself, admits none of the words for sending, and renews nothing", async () => {
         await dial();
         expect(useVoiceSessionStore.getState().phase).toBe("live");
         speak("Hold the build");
@@ -919,7 +919,7 @@ describe("a call's one authority", () => {
       });
     });
 
-    it("ends the call once at a confirmed sign-out, as session-changed, before any renewal and with nothing sent, and leaves no line for the new sign-in", async () => {
+    it("ends the call once at a confirmed sign-out, as session-changed, before any renewal and with nothing admitted for sending, and leaves no line for the new sign-in", async () => {
       await dial();
       expect(useVoiceSessionStore.getState().phase).toBe("live");
       speak("Hold the build");

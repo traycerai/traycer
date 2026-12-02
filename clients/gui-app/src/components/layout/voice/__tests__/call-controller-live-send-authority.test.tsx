@@ -4,6 +4,8 @@
  * `useHostMutation` and `AuthService` (over a `MockRunnerHost`). The only
  * boundary double is the HostClient the host binding hands out, which records
  * every `bot.conversation.send` it is asked to dispatch.
+ * A count of those is what the requester was asked to dispatch (admitted), not
+ * what reached a wire.
  *
  * The harness is the one in `call-controller-final-words-dispatch.test.tsx`,
  * copied here: its `vi.mock` list is hoisted per file and cannot be imported.
@@ -728,7 +730,7 @@ function ended(): string | null {
 }
 
 describe("a live call's words and its sign-in session", () => {
-  it("sends a normal live utterance", async () => {
+  it("admits a normal live utterance for sending", async () => {
     await dial();
 
     await say("Hold the build");
@@ -737,7 +739,7 @@ describe("a live call's words and its sign-in session", () => {
     expect(useVoiceSessionStore.getState().phase).toBe("live");
   });
 
-  it("keeps a failed send's line and still sends the next words", async () => {
+  it("keeps a failed send's line and still admits the next words for sending", async () => {
     await dial();
     fake.failSends.current = true;
     await say("First thing");
@@ -750,7 +752,7 @@ describe("a live call's words and its sign-in session", () => {
     expect(useVoiceSessionStore.getState().phase).toBe("live");
   });
 
-  it("sends the open span as final words and keeps sending after a renewal", async () => {
+  it("admits the open span as final words for sending, and keeps admitting words after a renewal", async () => {
     await dial();
     act(() => {
       engine().events?.onClosed("connection");
@@ -765,7 +767,7 @@ describe("a live call's words and its sign-in session", () => {
     expect(fake.dispatched).toEqual(["After the renewal", "Last words"]);
   });
 
-  it("holds words said while the session is suspended and sends them in order once it is live", async () => {
+  it("holds words said while the session is suspended and admits them for sending, in order, once it is live", async () => {
     await dial();
     suspend();
     await say("First thing");
@@ -781,7 +783,7 @@ describe("a live call's words and its sign-in session", () => {
     expect(ended()).toBeNull();
   });
 
-  it("sends nothing and ends as session-changed when a suspended session is retired", async () => {
+  it("admits nothing for sending and ends as session-changed when a suspended session is retired", async () => {
     await dial();
     suspend();
     await say("Hold the build");
@@ -836,7 +838,7 @@ describe("a live call's words and its sign-in session", () => {
     expect(ended()).toBe("session-changed");
   });
 
-  it("sends nothing and shows no failure line when the session retires while a send is held before its dispatch", async () => {
+  it("admits nothing for sending and shows no failure line when the session retires while a send is held before it reaches the requester", async () => {
     await dial();
     const gate = holdCallSends();
     await say("Hold the build");
@@ -852,7 +854,7 @@ describe("a live call's words and its sign-in session", () => {
     expect(ended()).toBe("session-changed");
   });
 
-  it("sends a held word once, in order, when the session suspends and then is live again, without a retry loop", async () => {
+  it("admits a held word for sending once, in order, when the session suspends and then is live again, without a retry loop", async () => {
     await dial();
     const gate = holdCallSends();
     await say("First thing");
@@ -922,14 +924,32 @@ describe("a call whose sign-in is retired with nothing waiting to be sent", () =
   it("ends as session-changed when a sign-out starts and its delete fails, with no later event, and draws the line", async () => {
     await dial();
     renderOutcomeLine();
+    const ends = recordEnds();
+    const signOut = { current: null as { readonly fail: () => void } | null };
 
-    expectEndedAtOnce(() => startSignOutThatFails(), "session-changed");
+    expectEndedAtOnce(() => {
+      signOut.current = startSignOutThatFails();
+    }, "session-changed");
     await settle();
 
     expect(ended()).toBe("session-changed");
     expect(fake.dispatched).toEqual([]);
     expect(ownsLastCall(useVoiceSessionStore.getState())).toBe(true);
     expect(drawnLines()).toEqual([SESSION_CHANGED_COPY]);
+
+    // The delete now actually fails: the person stays signed in, and the call
+    // stays ended, once, with its line unchanged and nothing admitted for
+    // sending.
+    signOut.current?.fail();
+    await Promise.allSettled(pendingSignOuts);
+    await settle();
+
+    expect(useAuthStore.getState().status).toBe("signed-in");
+    expect(ends()).toEqual(["session-changed"]);
+    expect(useVoiceSessionStore.getState().phase).toBe("idle");
+    expect(ownsLastCall(useVoiceSessionStore.getState())).toBe(true);
+    expect(drawnLines()).toEqual([SESSION_CHANGED_COPY]);
+    expect(fake.dispatched).toEqual([]);
   });
 
   it("ends as session-changed and draws the line when the auth service is disposed, with nothing waiting", async () => {
@@ -982,9 +1002,15 @@ describe("a call that is still dialling when its sign-in is retired", () => {
     },
     { how: "the auth service is disposed", retire: () => service.dispose() },
   ])(
-    "refuses the dial as session-changed at once when $how, sending nothing and minting no more",
+    "refuses the dial as session-changed at once when $how, admitting nothing for sending and requesting no further mint",
     async ({ retire }) => {
       const answer = deferred<VoiceSessionMintFetchResult>();
+      // Released by the teardown too, so a failed assertion below does not
+      // leave the held mint pending.
+      heldGates.push({
+        promise: Promise.resolve(),
+        resolve: () => answer.resolve(okMint("vs-late")),
+      });
       const mintOnHost = vi.spyOn(host, "mintVoiceSession");
       mintOnHost.mockImplementationOnce(() => answer.promise);
       act(() => driverOf().start(CHANNEL_CALL));
@@ -1017,7 +1043,7 @@ describe("a switch of account with a call live", () => {
       words: ["First thing", "Second thing"],
     },
   ])(
-    "ends the call as account once, draws the account line once for the incoming account, and sends nothing, with $label",
+    "ends the call as account once, draws the account line once for the incoming account, and admits nothing for sending, with $label",
     async ({ words }) => {
       await dial();
       renderOutcomeLine();
@@ -1114,7 +1140,7 @@ describe("a refused send's warning", () => {
 });
 
 describe("a real same-user demotion through the live pump", () => {
-  it("holds the words said while demoted, and sends them once, in order, after the real recovery", async () => {
+  it("holds the words said while demoted, and admits them for sending once, in order, after the real recovery", async () => {
     await dial();
     await demoteSameUser();
 
@@ -1138,7 +1164,7 @@ describe("a real same-user demotion through the live pump", () => {
 });
 
 describe("a call's mint and end while its sign-in is suspended", () => {
-  it("send nothing under the bearer", async () => {
+  it("ask the host for nothing under the bearer", async () => {
     const authority = service.captureVoiceCallAuthority();
     if (authority === null) throw new Error("no authority to capture");
     const mintOnHost = vi.spyOn(host, "mintVoiceSession");

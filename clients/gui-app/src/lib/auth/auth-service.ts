@@ -425,7 +425,7 @@ export type { VoiceCallAuthority };
  * - `live`: the session the call was started under (the same identity
  *   generation, user and credentials) is signed in with a bearer.
  * - `suspended`: that session is still the one held, but holds no verified
- *   bearer (unverified, while it recovers): nothing may be sent under it yet.
+ *   bearer (unverified, while it recovers): no send is admitted under it yet.
  * - `retired`: it is gone for good. A new identity generation (a sign-out
  *   started, even one whose delete then fails; a sign-in started), another
  *   user, replaced credentials, or this service disposed.
@@ -3640,7 +3640,8 @@ export class AuthService
 
   /**
    * Where a call's sign-in stands now (see {@link VoiceCallStanding}), read
-   * with no await before a send of the call's words. The one decider: a call's
+   * with no await before the requester admits a send of the call's words.
+   * The one decider: a call's
    * mint and end take their bearer only while it reads `live`
    * ({@link voiceCallBearer}), and the live pump also tells the two ways of not
    * being live apart.

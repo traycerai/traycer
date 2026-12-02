@@ -478,7 +478,7 @@ export function CallController(): ReactNode {
     if (text === undefined || authority === null) return;
     // Words said while the call's sign-in is suspended wait, in order: every
     // change of the sign-in wakes the pump again (below). A retired one is
-    // refused at the dispatch itself.
+    // refused by the send resolver, before the requester admits it.
     if (auth.voiceCallStanding(authority) === "suspended") return;
     outboxRef.current.shift();
     const token = store.sessionToken;
@@ -524,7 +524,7 @@ export function CallController(): ReactNode {
         if (!settleSend()) return;
         setAwaitingRequest(false);
         // The call's sign-in is gone: the call ends, and nothing it still
-        // holds is sent.
+        // holds is admitted for sending.
         if (auth.voiceCallStanding(authority) === "retired") {
           endRef.current("session-changed");
           return;

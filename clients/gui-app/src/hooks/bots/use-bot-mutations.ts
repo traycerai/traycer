@@ -339,8 +339,8 @@ export interface BotCallSendVariables {
   readonly account: string | null;
   /**
    * The sign-in session the call was started under, by value: when set, the
-   * send leaves only while that session is live, and is refused unsent while
-   * it is suspended or once it is retired. `null` checks no session.
+   * send is admitted only while that session is live, and is refused unsent
+   * while it is suspended or once it is retired. `null` checks no session.
    */
   readonly authority: VoiceCallAuthority | null;
   readonly request: BotConversationSendRequest;
@@ -380,14 +380,15 @@ export function isCallSendSuspended(error: unknown): boolean {
  * to a host the hook follows: a call's last words still go to its own host
  * after another call has started on a different one.
  *
- * A send leaves only under the account whose call it is, and, when the send
- * names the call's sign-in session, only while that session is live (see
- * `AuthService.voiceCallStanding`). Both checks run in the client resolver,
- * in the same synchronous step as the dispatch (no `prepareRequest` stands
- * between them), so after anything Query awaits before it; a switch after it
- * aborts the captured authority in HostClient. Any other account, or none,
- * refuses the send; so does a session that is suspended, distinguishably
- * (`isCallSendSuspended`), or retired.
+ * A send is admitted only under the account whose call it is, and, when the
+ * send names the call's sign-in session, only while that session is live
+ * (see `AuthService.voiceCallStanding`). Both checks run in the client
+ * resolver, in the same synchronous step in which the requester admits the
+ * send (no `prepareRequest` stands between them), so after anything Query
+ * awaits before it. Any other account, or none, refuses the send; so does a
+ * session that is suspended, distinguishably (`isCallSendSuspended`), or
+ * retired. A send already admitted is not checked again: the transport below
+ * can still write it after a retirement, late or again.
  */
 export function useBotCallSendMutation(): UseMutationResult<
   BotConversationSendResponse,
