@@ -43,7 +43,7 @@ const ANSWER_NAME =
 
 /** Value types that are a host or mint answer (rule 3 (ii)). */
 const ANSWER_VALUE_TYPE =
-  /\b(?:FatalErrorDetails|HostRpcError|HostTokenMintOutcome|HostTokenMintFailure|HostCredentialState|HostDoorState|CachedRefusal|HostToken|CliHostBearer)\b/;
+  /\b(?:FatalErrorDetails|HostRpcError|HostTokenMintOutcome|HostTokenMintFailure|HostCredentialState|HostDoorState|CachedRefusal|StoredHostToken|HostToken|CliHostBearer)\b/;
 
 /** A key built from a host id (rule 3 (iii)). */
 const HOST_ID_ARGUMENT =

@@ -2,10 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  writeCredentialsFile,
-  type StoredCredentials,
-} from "@traycer/protocol/config/credentials";
+import type { StoredCredentials } from "@traycer/protocol/config/credentials";
 import { cliCredentialsPath } from "@traycer/protocol/config/paths";
 import { config } from "../../config";
 import type { HostTokenMintOutcome } from "../../../../shared/auth/host-token-source";
@@ -200,7 +197,7 @@ beforeEach(async () => {
   authn.refreshAnswer = "accepted";
   const dir = await mkdtemp(join(tmpdir(), "traycer-sign-in-environments-"));
   home.path = dir;
-  home.credentials = join(dir, "credentials");
+  home.credentials = cliCredentialsPath(config.environment);
   processReleasedHosts.forgetAll();
   // A person of this case's own: the process keeps its judgement of a sign-in per person.
   const person = nextCasePerson();
@@ -214,13 +211,6 @@ beforeEach(async () => {
   };
   await store.signIn(credentials, false, null);
   store.dispose();
-  // The CLI stores a host-only token only for the person the file at its own
-  // path holds; this suite's store writes elsewhere.
-  await writeCredentialsFile(
-    cliCredentialsPath(config.environment),
-    credentials,
-    0,
-  );
 });
 
 afterEach(async () => {

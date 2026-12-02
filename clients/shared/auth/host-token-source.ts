@@ -790,8 +790,6 @@ export function createHostTokenSource(deps: {
     capture: HostTokenCredentialCapture | null,
     { signal, asker, owner, replaces }: MintAsk,
   ): MintSent => {
-    if (capture !== null && capture.currentUserId !== userId)
-      deps.mayStore?.(userId, capture.currentUserId);
     const credentialSession = capture?.session ?? null;
     if (
       eraOf(userId) !== era ||

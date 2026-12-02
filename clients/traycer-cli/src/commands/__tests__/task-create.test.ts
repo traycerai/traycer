@@ -158,25 +158,33 @@ vi.mock("../../../../shared/auth/host-token-file", async (importOriginal) => {
     ...actual,
     ...(
       await import("../../internal/__tests__/host-token-file-test-support")
-    ).hostTokenFileOver({
-      load: async () => heldTokens.table,
-      update: async (
-        change: (table: HostTokenTable) => HostTokenTable,
-      ): Promise<HostTokenTable> => {
-        heldTokens.table = change(heldTokens.table);
-        return heldTokens.table;
+    ).hostTokenFileOverScoped(
+      {
+        load: async () => heldTokens.table,
+        update: async (
+          change: (table: HostTokenTable) => HostTokenTable,
+        ): Promise<HostTokenTable> => {
+          heldTokens.table = change(heldTokens.table);
+          return heldTokens.table;
+        },
       },
-    }),
+      () => ({
+        userId: person.userId,
+        signInToken: currentSignInToken(),
+        epoch: landed.epoch,
+      }),
+    ),
   };
 });
 vi.mock("@traycer/protocol/config/credentials", async (importOriginal) =>
   (
     await import("../../internal/__tests__/host-token-file-test-support")
-  ).credentialsHolding(
+  ).credentialsHoldingForSession(
     await importOriginal<
       typeof import("@traycer/protocol/config/credentials")
     >(),
     () => person.userId,
+    currentSignInToken,
   ),
 );
 
@@ -185,7 +193,10 @@ const storeRotate = vi.hoisted(() => vi.fn());
 // before that the signed-in credentials the case starts with: the adopting read
 // after a landed save installs them in the lease.
 const landed = vi.hoisted(() => {
-  const holder: { credentials: object | null } = { credentials: null };
+  const holder: { credentials: object | null; readonly epoch: number } = {
+    credentials: null,
+    epoch: 1,
+  };
   return holder;
 });
 // The person this case signs in as, one no earlier case used: the process-scope
@@ -199,6 +210,12 @@ function signedIn(): object {
     user: { id: person.userId, email: "a@b.c", name: "A" },
   };
 }
+function currentSignInToken(): string {
+  const credentials = landed.credentials ?? signedIn();
+  const token: unknown = Reflect.get(credentials, "token");
+  if (typeof token !== "string") throw new Error("missing fixture sign-in");
+  return token;
+}
 
 vi.mock("../../store/credentials-store", async (importOriginal) => {
   const actual =
@@ -211,8 +228,11 @@ vi.mock("../../store/credentials-store", async (importOriginal) => {
       rotate: async (...args: unknown[]): Promise<unknown> => {
         const result: unknown = await storeRotate(...args);
         const credentials: unknown = Reflect.get(Object(result), "credentials");
-        landed.credentials =
-          typeof credentials === "object" ? credentials : null;
+        if (typeof credentials === "object" && credentials !== null) {
+          landed.credentials = credentials;
+        } else {
+          landed.credentials = null;
+        }
         return result;
       },
     }),
@@ -404,6 +424,7 @@ beforeEach(async () => {
   endpointMock.mockResolvedValue(ENDPOINT);
   answerRpc(() => CREATED);
   heldTokens.table = new Map();
+  landed.credentials = null;
   fetchMock.mockReset();
   fetchMock.mockImplementation(async () =>
     hostTokenResponse(`task-host-token-${fetchMock.mock.calls.length}`),
@@ -975,6 +996,7 @@ describe("task create: a refusal answered after an earlier send", () => {
             {
               token: "task-host-token-held",
               expiresAtMs: Date.now() + 3_600_000,
+              credentialEpoch: landed.epoch,
             },
           ],
         ]),

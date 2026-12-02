@@ -823,6 +823,13 @@ function createPersonTokens(
   const refreshSignIn = (handle: TokensHandle): Promise<SignInRotation> => {
     if (handle.stop.aborted) return Promise.resolve("network-error");
     const signIn = storedKey();
+    // A concurrent caller can finish the authority read after the refresh
+    // flight has settled. Reuse its refusal for the same stored sign-in.
+    if (signIn !== null && facts.refreshRefused.has(signIn))
+      return handle.revalidator.adoptStoredSignIn().then(() => {
+        if (handle.stop.aborted) return "network-error";
+        return storedKey() === signIn ? "rejected" : "adopted";
+      });
     let flight = refreshing;
     if (flight === null || flight.signIn !== signIn) {
       const controller = new AbortController();

@@ -38,6 +38,7 @@ const state = vi.hoisted(() => {
   const minted: Array<unknown> = [];
   let table: HostTokenTable = new Map();
   let rejectPersistence = false;
+  let signInToken = "signin";
   const subscribe = vi.fn(() => {
     const session: FakeSession = { statusChange: null, closed: false };
     sessions.push(session);
@@ -75,6 +76,12 @@ const state = vi.hoisted(() => {
     mint,
     revalidate,
     notifyBearerRotated,
+    get signInToken() {
+      return signInToken;
+    },
+    set signInToken(value: string) {
+      signInToken = value;
+    },
     get table() {
       return table;
     },
@@ -129,24 +136,32 @@ vi.mock(
 vi.mock("@traycer-clients/shared/auth/host-token-file", async () =>
   (
     await import("../../internal/__tests__/host-token-file-test-support")
-  ).hostTokenFileOver({
-    load: async () => state.table,
-    update: async (change: (table: HostTokenTable) => HostTokenTable) => {
-      if (state.rejectPersistence)
-        throw new Error("simulated token persistence failure");
-      state.table = change(state.table);
-      return state.table;
+  ).hostTokenFileOverScoped(
+    {
+      load: async () => state.table,
+      update: async (change: (table: HostTokenTable) => HostTokenTable) => {
+        if (state.rejectPersistence)
+          throw new Error("simulated token persistence failure");
+        state.table = change(state.table);
+        return state.table;
+      },
     },
-  }),
+    () => ({
+      userId: person.userId,
+      signInToken: state.signInToken,
+      epoch: 1,
+    }),
+  ),
 );
 vi.mock("@traycer/protocol/config/credentials", async (importOriginal) =>
   (
     await import("../../internal/__tests__/host-token-file-test-support")
-  ).credentialsHolding(
+  ).credentialsHoldingForSession(
     await importOriginal<
       typeof import("@traycer/protocol/config/credentials")
     >(),
     () => person.userId,
+    () => state.signInToken,
   ),
 );
 
@@ -184,7 +199,10 @@ vi.mock("../../store/credentials-store", async (importOriginal) => {
           const tried = lease.getBearerToken();
           const outcome: unknown = await state.revalidate();
           const installed = outcome === "rotated" ? `${tried}+rotated` : null;
-          if (installed !== null) lease.rotate(installed);
+          if (installed !== null) {
+            lease.rotate(installed);
+            state.signInToken = installed;
+          }
           return {
             outcome,
             installed,
@@ -271,6 +289,7 @@ beforeEach(() => {
   state.schedulerOptions.length = 0;
   state.minted.length = 0;
   state.table = new Map();
+  state.signInToken = "signin";
   state.rejectPersistence = false;
   state.subscribe.mockClear();
   state.mint.mockClear();

@@ -276,6 +276,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
   },
   "shared/auth/host-token-source.ts::tokens": { class: "RULING", ruling: "G3" },
   "shared/auth/host-token-store.ts::table": { class: "RULING", ruling: "G3" },
+  // Retains only held grants confirmed in the written user's partition during this transaction.
+  "shared/auth/host-token-source.ts::stillOnDisk": {
+    class: "RULING",
+    ruling: "G3",
+  },
   "shared/auth/host-token-store.ts::forUser": { class: "RULING", ruling: "G3" },
   "shared/host-client/host-binding-authority-registry.ts::bindings": {
     class: "NOT-AN-ANSWER",
@@ -660,6 +665,17 @@ describe("host-id-keyed stores of host and mint answers", () => {
         scan(`
           const table = new Map<string, number>();
           function note(hostId: string) { table.set(hostId, 1); }
+        `),
+      ).toEqual(["table"]);
+    });
+
+    it("finds a generically named nested typed token map", () => {
+      expect(
+        scan(`
+          const table = new Map<
+            string,
+            ReadonlyMap<string, StoredHostToken>
+          >();
         `),
       ).toEqual(["table"]);
     });

@@ -5,6 +5,7 @@ import {
   openWorld,
   prepareHostFor,
   settle,
+  deferred,
   type HomeRef,
   type World,
 } from "./expired-host-token-harness";
@@ -65,17 +66,26 @@ afterEach(async () => {
 describe("worktree delete with a mint authn never answers", () => {
   it("opens its first stream after the mint's own bound, and the 15 s then starts", async () => {
     prepareHostFor(WORKTREE_DELETE_BATCH, world);
+    const signInAdmission = deferred();
+    world.host.signIn = { answer: "admit", after: signInAdmission.promise };
     const startedAt = Date.now();
     const run = settle(WORKTREE_DELETE_BATCH.start(world));
-    await world.host.whenOpenedAs([world.expiredHeld]);
-    const firstOpenAfterMs = Date.now() - startedAt;
-    // The one mint before the dial is the only request until the host first answers.
-    const requestsBeforeAnswer = world.mint.requests.length;
+    let firstOpenAfterMs = 0;
+    let requestsBeforeAnswer = 0;
+    try {
+      await world.host.whenOpenedAs([world.expiredHeld]);
+      firstOpenAfterMs = Date.now() - startedAt;
+      // The one mint before the dial is the only request until the host first answers.
+      requestsBeforeAnswer = world.mint.requests.length;
+      await world.mint.whenRequestCount(2);
+    } finally {
+      signInAdmission.settle();
+    }
+    const outcome = await run;
     // Measured at 10012 ms (worktree) and 10005 ms (unary) on c1-v2.
     // The mint is bounded at 10 s; nothing waits longer than that for it.
     expect(firstOpenAfterMs).toBeGreaterThanOrEqual(9_500);
     expect(firstOpenAfterMs).toBeLessThan(13_000);
-    const outcome = await run;
     WORKTREE_DELETE_BATCH.expectNormalResult(outcome);
     // The mint failed, so the held token went first, then the probe, then the
     // stored sign-in as the host named it, all inside the command's own 15 s

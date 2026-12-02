@@ -570,6 +570,7 @@ interface MintRequest {
 export class MintEdge {
   readonly requests: MintRequest[] = [];
   refreshes = 0;
+  private readonly requestCountWaiters = new Map<number, Deferred>();
   /** While set, a refresh of the sign-in is not answered until it settles. */
   private refreshGate: Promise<void> | null = null;
   /** The token an `ok` answer carries; its end is signed in it. */
@@ -580,6 +581,17 @@ export class MintEdge {
   /** A mint request is in flight and no answer has been given yet. */
   isOut(): boolean {
     return this.answer === null;
+  }
+
+  /** Settles when the actual HTTP edge has received this many mint requests. */
+  whenRequestCount(count: number): Promise<void> {
+    if (this.requests.length >= count) return Promise.resolve();
+    let waiter = this.requestCountWaiters.get(count);
+    if (waiter === undefined) {
+      waiter = deferred();
+      this.requestCountWaiters.set(count, waiter);
+    }
+    return waiter.promise;
   }
 
   respond(answer: MintAnswer): void {
@@ -671,6 +683,12 @@ export class MintEdge {
         settle: resolve,
       };
       this.requests.push(request);
+      for (const [count, waiter] of this.requestCountWaiters) {
+        if (this.requests.length >= count) {
+          this.requestCountWaiters.delete(count);
+          waiter.settle();
+        }
+      }
       signal?.addEventListener("abort", () =>
         reject(new DOMException("aborted", "AbortError")),
       );

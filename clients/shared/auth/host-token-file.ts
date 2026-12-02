@@ -71,14 +71,14 @@ async function readSession(
 
 async function readWithCommittedSession<T>(
   paths: CommitPaths,
-  read: (session: HostTokenCredentialSession) => Promise<T>,
+  read: (session: HostTokenCredentialSession) => T | Promise<T>,
 ): Promise<T | null> {
   const before = await readSidecar(paths.metaPath);
   if (before.kind !== "present" || before.state.pending !== null) return null;
   const session = await readSession(paths.credentialsPath, before.state);
   if (session === null || session.epoch === null) return null;
-  // A refresh may hold the lock while authn is unreachable. A cache hit only
-  // needs a stable, committed view; any prepared mutation defers to recovery.
+  // A refresh may hold the lock while authn is unreachable. A stable WAL
+  // proves the read's session. A prepared mutation defers to locked recovery.
   const result = await read(session);
   const after = await readSidecar(paths.metaPath);
   if (
@@ -227,23 +227,32 @@ export function createHostTokenFilePersistence(options: {
                 return select(session);
               });
             },
-            capture: (userId: string, expectedSignIn: string) =>
-              withLock(async () => {
+            capture: async (userId: string, expectedSignIn: string) => {
+              const identify = (
+                session: HostTokenCredentialSession | null,
+              ) => ({
+                currentUserId: session?.userId ?? null,
+                session:
+                  session?.userId === userId &&
+                  session.signIn === expectedSignIn
+                    ? session
+                    : null,
+              });
+              const committed = await readWithCommittedSession(
+                paths,
+                identify,
+              ).catch(() => null);
+              if (committed !== null) return committed;
+              return withLock(async () => {
                 const session = await readLockedSession().catch(() => null);
                 if (session?.epoch === null) {
                   const table = await readTable(path);
                   const next = removeUnprovedGrants(table, session);
                   if (next !== table) await writeTable(next);
                 }
-                return {
-                  currentUserId: session?.userId ?? null,
-                  session:
-                    session?.userId === userId &&
-                    session.signIn === expectedSignIn
-                      ? session
-                      : null,
-                };
-              }),
+                return identify(session);
+              });
+            },
             update: (change) => transact(change, true),
           },
           updateForCurrentUser: (

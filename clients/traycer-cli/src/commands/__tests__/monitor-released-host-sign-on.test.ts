@@ -93,6 +93,7 @@ const monitorHarness = vi.hoisted(() => {
     exits: [] as number[],
     state: {
       hostTokenTable: new Map() as HostTokenTable,
+      credentialEpoch: 1,
       reader: new AbortController(),
       grants: 0,
       /** The computer this monitor finds running; a named reason is remembered per computer for the whole process. */
@@ -339,7 +340,16 @@ vi.mock("../../store/credentials-store", async (importOriginal) => {
     createStoreBackedRevalidator: (
       args: Parameters<typeof actual.createStoreBackedRevalidator>[0],
     ) => {
-      if (args.lease instanceof Lease) monitorHarness.state.lease = args.lease;
+      if (args.lease instanceof Lease) {
+        const lease = args.lease;
+        monitorHarness.state.lease = lease;
+        const rotate = lease.rotate.bind(lease);
+        lease.rotate = (token) => {
+          const previous = lease.getBearerToken();
+          rotate(token);
+          if (token !== previous) monitorHarness.state.signIn = token;
+        };
+      }
       return monitorHarness.state.realRevalidator
         ? actual.createStoreBackedRevalidator(args)
         : {
@@ -456,28 +466,36 @@ vi.mock(
       ...actual,
       ...(
         await import("../../internal/__tests__/host-token-file-test-support")
-      ).hostTokenFileOver({
-        load: async () => monitorHarness.state.hostTokenTable,
-        update: async (
-          change: (table: HostTokenTable) => HostTokenTable,
-        ): Promise<HostTokenTable> => {
-          monitorHarness.state.hostTokenTable = change(
-            monitorHarness.state.hostTokenTable,
-          );
-          return monitorHarness.state.hostTokenTable;
+      ).hostTokenFileOverScoped(
+        {
+          load: async () => monitorHarness.state.hostTokenTable,
+          update: async (
+            change: (table: HostTokenTable) => HostTokenTable,
+          ): Promise<HostTokenTable> => {
+            monitorHarness.state.hostTokenTable = change(
+              monitorHarness.state.hostTokenTable,
+            );
+            return monitorHarness.state.hostTokenTable;
+          },
         },
-      }),
+        () => ({
+          userId: USER_ID,
+          signInToken: monitorHarness.state.signIn,
+          epoch: monitorHarness.state.credentialEpoch,
+        }),
+      ),
     };
   },
 );
 vi.mock("@traycer/protocol/config/credentials", async (importOriginal) =>
   (
     await import("../../internal/__tests__/host-token-file-test-support")
-  ).credentialsHolding(
+  ).credentialsHoldingForSession(
     await importOriginal<
       typeof import("@traycer/protocol/config/credentials")
     >(),
     () => USER_ID,
+    () => monitorHarness.state.signIn,
   ),
 );
 
@@ -726,7 +744,14 @@ describe("traycer monitor local released-host sign-in", () => {
       [
         USER_ID,
         new Map([
-          [monitorHarness.state.hostId, { token, expiresAtMs: expiredAt }],
+          [
+            monitorHarness.state.hostId,
+            {
+              token,
+              expiresAtMs: expiredAt,
+              credentialEpoch: monitorHarness.state.credentialEpoch,
+            },
+          ],
         ]),
       ],
     ]);
@@ -955,7 +980,11 @@ describe("traycer monitor local released-host sign-in", () => {
         new Map(
           Array.from(tokens, ([hostId, token]) => [
             hostId,
-            { token, expiresAtMs: Date.now() + 60 * 60 * 1000 },
+            {
+              token,
+              expiresAtMs: Date.now() + 60 * 60 * 1000,
+              credentialEpoch: monitorHarness.state.credentialEpoch,
+            },
           ]),
         ),
       ],
