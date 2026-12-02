@@ -592,6 +592,8 @@ class FocusHarness {
   readonly played: PlayedMouse[] = [];
   /** For each press with a button delivered to a tile, whether it read as injected. */
   readonly injected: boolean[] = [];
+  /** For each such press, whether it read exactly as the person's. */
+  readonly people: boolean[] = [];
   attachment = 1;
   holdDeliveries = false;
   holdMouseAnswers = false;
@@ -738,6 +740,12 @@ class FocusHarness {
   personPressesAgentTile(): boolean {
     this.focus.handleGuestMouse(this.entry, mouseDown("left"));
     return this.focus.takeInjectedPress(this.entry);
+  }
+
+  /** How a press of the person's on the agent tile reads. */
+  personTakesAgentTile(): { injected: boolean; person: boolean } {
+    this.focus.handleGuestMouse(this.entry, mouseDown("left"));
+    return this.focus.takePress(this.entry);
   }
 
   emitAppPress(button: string): boolean {
@@ -970,7 +978,9 @@ class FocusHarness {
     } else {
       dropped = this.focus.handleGuestMouse(this.tile(page), mouseDown(button));
       if (button !== "none") {
-        this.injected.push(this.focus.takeInjectedPress(this.tile(page)));
+        const press = this.focus.takePress(this.tile(page));
+        this.injected.push(press.injected);
+        this.people.push(press.person);
       }
     }
     let moved = false;
@@ -1377,6 +1387,69 @@ describe("BrowserViewAgentFocus", () => {
     h.holdDeliveries = true;
     await h.dispatch(POINTER_PRESS);
     expect(h.personPressesAgentTile()).toBe(false);
+  });
+
+  it("reads each press exactly in a guarded window, the person's between dispatched ones", async () => {
+    const h = new FocusHarness();
+    h.holdMouseAnswers = true;
+    const pending = h.dispatch(POINTER_PRESS);
+    await vi.waitFor(() => expect(h.people).toEqual([false]));
+
+    expect(h.personTakesAgentTile()).toEqual({
+      injected: false,
+      person: true,
+    });
+    h.releaseMouseAnswers();
+    await pending;
+    await h.dispatch(POINTER_PRESS);
+
+    expect(h.injected).toEqual([true, true]);
+    expect(h.people).toEqual([false, false]);
+  });
+
+  it("reads no press as the person's for certain in a window that runs no guard", async () => {
+    const h = new FocusHarness();
+    h.focus.report(WINDOW_ID, { kind: "guardStopped" });
+    h.window.destroyed = true;
+    h.holdMouseAnswers = true;
+
+    const pending = h.dispatch(POINTER_PRESS);
+    await vi.waitFor(() => expect(h.injected).toEqual([true]));
+    expect(h.personTakesAgentTile()).toEqual({
+      injected: false,
+      person: false,
+    });
+    h.releaseMouseAnswers();
+    await pending;
+
+    expect(h.people).toEqual([false]);
+    expect(h.personTakesAgentTile()).toEqual({
+      injected: false,
+      person: false,
+    });
+  });
+
+  it("reads no press as the person's for certain while an unmarked one is in flight, guard or not", async () => {
+    const h = new FocusHarness();
+    h.focus.report(WINDOW_ID, { kind: "guardStopped" });
+    h.window.destroyed = true;
+    h.holdMouseAnswers = true;
+    h.holdDeliveries = true;
+    const pending = h.dispatch(POINTER_PRESS);
+    await vi.waitFor(() => expect(h.pendingMouseCount()).toBe(1));
+    h.window.destroyed = false;
+    h.focus.report(WINDOW_ID, { kind: "guardStarted" });
+
+    // Unguarded, the person's press is taken for the injected one, which is
+    // then delivered with nothing left to take it.
+    expect(h.personTakesAgentTile()).toEqual({
+      injected: true,
+      person: false,
+    });
+    h.flush();
+    expect(h.people).toEqual([false]);
+    h.releaseMouseAnswers();
+    await pending;
   });
 
   it("treats a press after the hand-back as the person's and hands the next press back there", async () => {

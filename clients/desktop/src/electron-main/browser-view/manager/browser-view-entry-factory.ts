@@ -41,6 +41,10 @@ import type {
   BrowserViewTakeoverTrigger,
 } from "./browser-view-native-capture";
 import type { BrowserViewPopups } from "./browser-view-popups";
+import {
+  isActivationKey,
+  type BrowserViewUserActivation,
+} from "./browser-view-user-activation";
 
 /** Chromium's `net::ERR_ABORTED`: the navigation was cancelled, not refused. */
 const ERR_ABORTED = -3;
@@ -89,6 +93,13 @@ interface BrowserViewEntryFactoryOptions {
     entry: BrowserViewEntry,
     event: NativeCaptureNavigationEvent,
   ) => void;
+  readonly userActivation: BrowserViewUserActivation;
+  /**
+   * Whether the opt-in remote debugging port is on. Any local client can
+   * press into a guest through it, and nothing here can tell that press from
+   * the person's, so no press activates while it is.
+   */
+  readonly isRemoteDebuggingOn: () => boolean;
 }
 
 /**
@@ -134,6 +145,8 @@ export class BrowserViewEntryFactory {
     entry: BrowserViewEntry,
     event: NativeCaptureNavigationEvent,
   ) => void;
+  private readonly userActivation: BrowserViewUserActivation;
+  private readonly isRemoteDebuggingOn: () => boolean;
 
   constructor(options: BrowserViewEntryFactoryOptions) {
     this.entries = options.entries;
@@ -152,6 +165,8 @@ export class BrowserViewEntryFactory {
     this.observeDesktopInput = options.observeDesktopInput;
     this.observeGuestScroll = options.observeGuestScroll;
     this.observeNavigation = options.observeNavigation;
+    this.userActivation = options.userActivation;
+    this.isRemoteDebuggingOn = options.isRemoteDebuggingOn;
   }
 
   createFromWebContents(
@@ -176,13 +191,12 @@ export class BrowserViewEntryFactory {
             event.preventDefault();
             return;
           }
-          if (
-            mouse.type === "mouseDown" &&
-            !isButtonless(mouse) &&
-            !this.agentFocus.takeInjectedPress(entry)
-          ) {
-            this.observeDesktopInput(entry, "pointer");
+          if (mouse.type !== "mouseDown" || isButtonless(mouse)) return;
+          const press = this.agentFocus.takePress(entry);
+          if (press.person && !this.isRemoteDebuggingOn()) {
+            this.userActivation.activated(entry);
           }
+          if (!press.injected) this.observeDesktopInput(entry, "pointer");
         },
         "input-event": (_event: Event, input: InputEvent): void => {
           this.agentFocus.handleGuestInput(entry, input);
@@ -237,8 +251,10 @@ export class BrowserViewEntryFactory {
           isInPlace: boolean,
           isMainFrame: boolean,
         ): void => {
-          if (isMainFrame && !isInPlace)
+          if (isMainFrame && !isInPlace) {
             this.agentFocus.navigationStarted(entry);
+            this.userActivation.navigationStarted(entry);
+          }
           this.handleViewStartNavigation(entry, isInPlace, isMainFrame);
           if (isMainFrame && !isInPlace) this.observeNavigation(entry, "start");
         },
@@ -422,11 +438,13 @@ export class BrowserViewEntryFactory {
     // Agent/CDP navigation does not pass through navigate(), so the entry may
     // already be ready. Publish the committed URL even without a later title
     // event (an untitled page may never emit one).
-    if (entry.status === "ready" && entry.statusReason === null) {
-      this.emitStatus(entry);
-    } else {
-      this.setStatus(entry, "ready", null);
-    }
+    this.userActivation.reportCommit(entry, () => {
+      if (entry.status === "ready" && entry.statusReason === null) {
+        this.emitStatus(entry);
+      } else {
+        this.setStatus(entry, "ready", null);
+      }
+    });
     this.refreshViewport(entry);
     // Recovery for a tab something is driving - never an attach of its own.
     void entry.debugSession?.enableWhileLeased().catch(() => undefined);
@@ -486,8 +504,9 @@ export class BrowserViewEntryFactory {
       return;
     }
     if (input.type !== "keyDown") return;
-    if (!input.isAutoRepeat && !isFromDebugger(input)) {
-      this.observeDesktopInput(entry, "keyboard");
+    if (!isFromDebugger(input)) {
+      if (!input.isAutoRepeat) this.observeDesktopInput(entry, "keyboard");
+      if (isActivationKey(input)) this.userActivation.activated(entry);
     }
     // The guest seam runs BEFORE the macOS app-menu accelerator and is the
     // only place in the chain that knows a browser tile has focus, so the

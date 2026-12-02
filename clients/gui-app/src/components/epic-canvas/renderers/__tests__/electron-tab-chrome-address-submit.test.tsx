@@ -18,6 +18,7 @@ import { useElectronTabChrome } from "@/components/epic-canvas/renderers/use-ele
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import type {
   BrowserViewElectronTabControlAction,
+  BrowserViewElectronTabControlOrigin,
   BrowserViewTileKey,
 } from "@traycer-clients/shared/platform/browser-view";
 
@@ -39,6 +40,7 @@ function AddressBarHarness(props: {
   readonly canGoBack?: boolean;
   readonly control: (
     action: BrowserViewElectronTabControlAction,
+    origin: BrowserViewElectronTabControlOrigin,
   ) => Promise<void>;
   readonly focusPage: () => void;
 }): ReactElement {
@@ -107,7 +109,7 @@ describe("address bar submit routes through the real chrome hook", () => {
 
     // Same address is a reload, and Enter still hands the keyboard to the page.
     // Reload discards the draft, so the field shows the page address.
-    expect(control.mock.calls).toEqual([[{ kind: "reload" }]]);
+    expect(control.mock.calls).toEqual([[{ kind: "reload" }, "tileChrome"]]);
     expect(focusPage).toHaveBeenCalledOnce();
     expect(control.mock.invocationCallOrder[0]).toBeLessThan(
       focusPage.mock.invocationCallOrder[0],
@@ -136,7 +138,7 @@ describe("address bar submit routes through the real chrome hook", () => {
 
     await submitAddress(user, "example.com");
 
-    expect(control.mock.calls).toEqual([[{ kind: "reload" }]]);
+    expect(control.mock.calls).toEqual([[{ kind: "reload" }, "tileChrome"]]);
     expect(focusPage).toHaveBeenCalledOnce();
     expect(control.mock.invocationCallOrder[0]).toBeLessThan(
       focusPage.mock.invocationCallOrder[0],
@@ -164,7 +166,7 @@ describe("address bar submit routes through the real chrome hook", () => {
     await submitAddress(user, "https://example.com/dashboard/");
 
     expect(control.mock.calls).toEqual([
-      [{ kind: "navigate", url: "https://example.com/dashboard/" }],
+      [{ kind: "navigate", url: "https://example.com/dashboard/" }, "tileChrome"],
     ]);
     expect(focusPage).toHaveBeenCalledOnce();
     expect(control.mock.invocationCallOrder[0]).toBeLessThan(
@@ -189,7 +191,7 @@ describe("address bar submit routes through the real chrome hook", () => {
     await submitAddress(user, "https://other.example/page");
 
     expect(control.mock.calls).toEqual([
-      [{ kind: "navigate", url: "https://other.example/page" }],
+      [{ kind: "navigate", url: "https://other.example/page" }, "tileChrome"],
     ]);
     expect(focusPage).toHaveBeenCalledOnce();
     expect(control.mock.invocationCallOrder[0]).toBeLessThan(
@@ -214,7 +216,7 @@ describe("address bar submit routes through the real chrome hook", () => {
     // The navigate is in flight. Enter has not handed the keyboard over yet,
     // so the caret is still in the field.
     expect(held.control.mock.calls).toEqual([
-      [{ kind: "navigate", url: "https://other.example/page" }],
+      [{ kind: "navigate", url: "https://other.example/page" }, "tileChrome"],
     ]);
     expect(focusPage).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(addressField());
@@ -510,7 +512,7 @@ describe("address field draft", () => {
     fireEvent.click(screen.getByRole("button", { name: "Reload" }));
 
     expect(addressField().value).toBe(PAGE_A);
-    expect(control.mock.calls).toEqual([[{ kind: "reload" }]]);
+    expect(control.mock.calls).toEqual([[{ kind: "reload" }, "tileChrome"]]);
     expect(focusPage).not.toHaveBeenCalled();
   });
 
@@ -535,7 +537,7 @@ describe("address field draft", () => {
 
     // Back itself does not discard the draft. The page moving does.
     expect(addressField().value).toBe(TYPED);
-    expect(control.mock.calls).toEqual([[{ kind: "goBack" }]]);
+    expect(control.mock.calls).toEqual([[{ kind: "goBack" }, "tileChrome"]]);
     expect(focusPage).not.toHaveBeenCalled();
 
     rerender(
@@ -577,7 +579,7 @@ describe("address field draft", () => {
       void result.current.navigateToUrl(TYPED);
     });
 
-    expect(control.mock.calls).toEqual([[{ kind: "navigate", url: TYPED }]]);
+    expect(control.mock.calls).toEqual([[{ kind: "navigate", url: TYPED }, "tileChrome"]]);
     expect(focusPage).not.toHaveBeenCalled();
     expect(result.current.controller.addressValue).toBe(TYPED);
   });
@@ -639,7 +641,7 @@ describe("a navigation main refuses", () => {
 
     expect(addressField().value).toBe(MALFORMED);
     expect(held.control.mock.calls).toEqual([
-      [{ kind: "navigate", url: MALFORMED }],
+      [{ kind: "navigate", url: MALFORMED }, "tileChrome"],
     ]);
 
     await held.rejectNavigate(0);

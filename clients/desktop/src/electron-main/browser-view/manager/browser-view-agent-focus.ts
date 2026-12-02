@@ -428,6 +428,14 @@ export class BrowserViewAgentFocus {
     BrowserViewEntry,
     Set<BrowserCdpInputCommand>
   >();
+  /**
+   * Presses sent with no guard around them, until each is answered: one
+   * already taken for a press of the person's may still be delivered.
+   */
+  private readonly unguardedPressesSending = new WeakMap<
+    BrowserViewEntry,
+    number
+  >();
   /** Takes each window page's navigation listeners off it, by window. */
   private readonly appNavigation = new Map<string, () => void>();
   /**
@@ -511,10 +519,18 @@ export class BrowserViewAgentFocus {
     const presses = this.unguardedPresses.get(entry) ?? new Set();
     this.unguardedPresses.set(entry, presses);
     presses.add(command);
+    this.unguardedPressesSending.set(
+      entry,
+      (this.unguardedPressesSending.get(entry) ?? 0) + 1,
+    );
     try {
       return await send();
     } finally {
       presses.delete(command);
+      this.unguardedPressesSending.set(
+        entry,
+        (this.unguardedPressesSending.get(entry) ?? 1) - 1,
+      );
     }
   }
 
@@ -685,6 +701,25 @@ export class BrowserViewAgentFocus {
     }
     this.takeForPerson(window, entry);
     return false;
+  }
+
+  /**
+   * {@link takeInjectedPress}, and whether the press is the person's by an
+   * exact reading of this one event. That holds only while the window runs
+   * the guard, where every press sent from here is marked, and no unmarked
+   * press sent before the guard is still unanswered on this guest. Anywhere
+   * else the press is not the person's for certain, whatever takeover makes
+   * of it. Asked once for each press, after `handleGuestMouse`.
+   */
+  takePress(entry: BrowserViewEntry): {
+    readonly injected: boolean;
+    readonly person: boolean;
+  } {
+    const exact =
+      this.guards.get(entry.identity.lifecycleWindowId) === "running" &&
+      (this.unguardedPressesSending.get(entry) ?? 0) === 0;
+    const injected = this.takeInjectedPress(entry);
+    return { injected, person: exact && !injected };
   }
 
   /**

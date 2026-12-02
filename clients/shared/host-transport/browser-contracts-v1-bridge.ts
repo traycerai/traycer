@@ -1,5 +1,6 @@
 import {
   projectBrowserCdpResultToV20,
+  projectElectronTabStateToV20,
   type BrowserScreencastOpenRequest,
   type BrowserSessionInfo,
   type BrowserSessionsClientFrame,
@@ -78,6 +79,7 @@ type PassedThroughClientFrameKind = Exclude<
   | "electronDialogOpened"
   | "electronDialogClosed"
   | "nativeGuestReleaseRouteCapability"
+  | "electronTabState"
 >;
 
 /**
@@ -315,13 +317,14 @@ export function projectBrowserSessionsClientFrameToV10(
             },
           };
     }
+    case "electronTabState":
+      return { kind: "frame", frame: projectElectronTabStateToV20(frame) };
     // Identical on both lines.
     case "openTab":
     case "closeTab":
     case "captureTabPreview":
     case "electronTabProvisioned":
     case "electronTabCreateFailed":
-    case "electronTabState":
     case "primaryProfileCaptured":
     case "primaryProfileDelta":
     case "desktopIdentityAttest":

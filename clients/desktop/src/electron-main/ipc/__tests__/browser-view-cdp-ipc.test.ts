@@ -498,6 +498,7 @@ describe("native browser tab IPC", () => {
         tabId: "tab-1",
         registrationId: "registration-1",
         action: { kind: "navigate", url: "https://example.com/next" },
+        origin: "tileChrome",
       },
     );
 
@@ -510,6 +511,7 @@ describe("native browser tab IPC", () => {
           tabId: "tab-1",
           registrationId: "registration-1",
           action: { kind: "navigate", url: "https://example.com/next" },
+          origin: "tileChrome",
         },
       },
     ]);

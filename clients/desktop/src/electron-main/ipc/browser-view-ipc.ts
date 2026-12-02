@@ -106,7 +106,10 @@ import {
   withoutUnclearedForgets,
 } from "../browser-view/storage/browser-forget-ledger";
 import { trustBrowserCertificate } from "../app/cert-trust";
-import { readDevToolsActivePort } from "../app/remote-debugging-port";
+import {
+  isRemoteDebuggingOn,
+  readDevToolsActivePort,
+} from "../app/remote-debugging-port";
 import {
   LOGIN_IMPORT_JAR_BARRIER_TIMEOUT_MS,
   createLoginImportService,
@@ -370,6 +373,7 @@ export function registerBrowserViewIpc(
     registerPopupWebContents: (webContents) => {
       registerBrowserViewWebContents(webContents);
     },
+    isRemoteDebuggingOn,
     onDownloadChange: onBrowserViewDownloadChange,
     onCertificateError: onBrowserViewCertificateError,
     onWindowChange: (listener) => {

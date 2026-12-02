@@ -976,6 +976,37 @@ const browserCdpResultFrameV20Schema = lazySchema(() =>
     .strict(),
 );
 
+const electronTabStateFields = {
+  kind: z.literal("electronTabState"),
+  ...textFrameFields,
+  registrationId: z.string(),
+  sessionId: z.string(),
+  tabId: z.string(),
+  url: z.string(),
+  title: z.string().nullable(),
+  status: browserSessionStatusSchema,
+  viewed: z.boolean(),
+};
+
+const electronTabStateFrameV20Schema = lazySchema(() =>
+  z.object(electronTabStateFields).strict(),
+);
+
+const electronTabStateFrameSchema = lazySchema(() =>
+  z
+    .object({
+      ...electronTabStateFields,
+      // True only on the report of a main-frame, cross-document commit whose
+      // navigation started within a second of the person's own local
+      // activation input on this guest (a press, a key, or the tile's own
+      // address bar, reload, back or forward). Never for input a viewer or an
+      // agent dispatched. 2.3 only: a 2.2 or older peer is sent the frame
+      // without it, and a desktop that predates it parses as false.
+      userActivated: z.boolean().default(false),
+    })
+    .strict(),
+);
+
 export const browserSessionsClientFrameV20Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z
@@ -1103,19 +1134,7 @@ export const browserSessionsClientFrameV20Schema = lazySchema(() =>
         desktopWindowId: z.string().nullable().default(null),
       })
       .strict(),
-    z
-      .object({
-        kind: z.literal("electronTabState"),
-        ...textFrameFields,
-        registrationId: z.string(),
-        sessionId: z.string(),
-        tabId: z.string(),
-        url: z.string(),
-        title: z.string().nullable(),
-        status: browserSessionStatusSchema,
-        viewed: z.boolean(),
-      })
-      .strict(),
+    electronTabStateFrameV20Schema,
     z
       .object({
         // The answer to a `capturePrimaryProfile` this host issued. No `userId`
@@ -1664,8 +1683,10 @@ const browserSessionsClientFrameV23Arms = [
 export const browserSessionsClientFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     browserCdpResultFrameSchema,
+    electronTabStateFrameSchema,
     ...withoutArms(browserSessionsClientFrameV22Schema.options, [
       browserCdpResultFrameV20Schema,
+      electronTabStateFrameV20Schema,
     ]),
     ...browserSessionsClientFrameV23Arms,
   ]),
@@ -1744,9 +1765,32 @@ export function projectBrowserSessionsClientFrameToV22(
       const result = projectBrowserCdpResultToV20(frame.result);
       return result === null ? null : { ...frame, result };
     }
+    case "electronTabState":
+      return projectElectronTabStateToV20(frame);
     default:
       return frame;
   }
+}
+
+/**
+ * A tab state as every line before 2.3 parses it: without `userActivated`,
+ * which their `.strict()` arm refuses. Field by field, so a later field is
+ * dropped here rather than passed through.
+ */
+export function projectElectronTabStateToV20(
+  frame: Extract<BrowserSessionsClientFrame, { kind: "electronTabState" }>,
+): Extract<BrowserSessionsClientFrameV22, { kind: "electronTabState" }> {
+  return {
+    kind: frame.kind,
+    hasBinaryPayload: frame.hasBinaryPayload,
+    registrationId: frame.registrationId,
+    sessionId: frame.sessionId,
+    tabId: frame.tabId,
+    url: frame.url,
+    title: frame.title,
+    status: frame.status,
+    viewed: frame.viewed,
+  };
 }
 
 /**

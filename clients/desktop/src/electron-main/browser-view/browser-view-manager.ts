@@ -78,6 +78,7 @@ import {
   BrowserViewEntryFactory,
   steppedEntryZoom,
 } from "./manager/browser-view-entry-factory";
+import { BrowserViewUserActivation } from "./manager/browser-view-user-activation";
 import {
   BrowserViewEntryRegistry,
   browserViewSurfaceKey as entryKeyId,
@@ -193,6 +194,8 @@ interface BrowserViewManagerOptions {
   readonly registerPopupWebContents: (
     webContents: BrowserViewPopupWebContents,
   ) => void;
+  /** Whether the opt-in remote debugging port is on (see the entry factory). */
+  readonly isRemoteDebuggingOn: () => boolean;
   readonly onDownloadChange: (
     listener: (change: BrowserSessionDownloadChange) => void,
   ) => () => void;
@@ -292,6 +295,9 @@ export class BrowserViewManager {
   private readonly popups: BrowserViewPopups;
   private readonly debugSessions: BrowserViewDebugSessions;
   private readonly entryFactory: BrowserViewEntryFactory;
+  private readonly userActivation = new BrowserViewUserActivation(() =>
+    performance.now(),
+  );
   private readonly provisioning: BrowserViewProvisioning;
   // Collaborators are part of the manager's public surface: the IPC layer
   // calls them directly (`manager.find.find(...)`) rather than through
@@ -487,6 +493,8 @@ export class BrowserViewManager {
       observeNavigation: (entry, event) => {
         this.nativeCapture.observeNavigation(entry, event);
       },
+      userActivation: this.userActivation,
+      isRemoteDebuggingOn: options.isRemoteDebuggingOn,
     });
     this.provisioning = new BrowserViewProvisioning({
       entries: this.entries,
@@ -677,6 +685,9 @@ export class BrowserViewManager {
     const entry = this.findExactNativeEntry(input);
     if (entry === null) return false;
     const action = input.action;
+    // The person pressed the tile's own address bar or navigation button for
+    // this guest: the navigation it starts is theirs.
+    const fromTileChrome = input.origin === "tileChrome";
     switch (action.kind) {
       case "navigate":
         // Answers once the address is accepted, so the renderer can tell a
@@ -684,18 +695,22 @@ export class BrowserViewManager {
         // report: a reply with no page, a download or a failure is not a
         // refusal of the address.
         this.assertNavigable(entry, action.url);
+        if (fromTileChrome) this.userActivation.activated(entry);
         this.navigate(entry, action.url).catch(() => undefined);
         return true;
       case "reload":
+        if (fromTileChrome) this.userActivation.activated(entry);
         this.reloadEntry(entry);
         return true;
       case "stop":
         this.stopEntry(entry);
         return true;
       case "goBack":
+        if (fromTileChrome) this.userActivation.activated(entry);
         this.moveEntryInHistory(entry, "back");
         return true;
       case "goForward":
+        if (fromTileChrome) this.userActivation.activated(entry);
         this.moveEntryInHistory(entry, "forward");
         return true;
       case "zoomIn":
@@ -1468,6 +1483,7 @@ export class BrowserViewManager {
       zoomPercent: readings.zoomPercent,
       navigationAttempt: entry.navigationAttempt,
       viewed: isEntryViewed(entry),
+      userActivated: this.userActivation.isReportingActivatedCommit(entry),
     };
     this.send(
       entry.identity.lifecycleWindowId,

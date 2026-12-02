@@ -508,7 +508,8 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
         ) {
           return;
         }
-        birth.lastStatus = change;
+        // Kept for a later replay, which is not the commit's own report.
+        birth.lastStatus = { ...change, userActivated: false };
         sendCurrentTabState(birth, change);
       },
     );
@@ -1103,6 +1104,7 @@ function sendTabState(
     // bound and visible) rather than of a lease object on the far side of an
     // IPC boundary.
     viewed: change.viewed,
+    userActivated: change.userActivated,
   });
 }
 
