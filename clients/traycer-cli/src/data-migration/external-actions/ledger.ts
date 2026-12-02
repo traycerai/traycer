@@ -10,7 +10,10 @@ import {
   traycerDataRoot,
   type DataRootPlatform,
 } from "@traycer/protocol/config/data-root";
-import { readRegularFileBytesNoFollow } from "@traycer/protocol/config/host-update-attempt-fs";
+import {
+  readRegularFileBytesNoFollow,
+  readRegularFileBytesNoFollowProvingAbsence,
+} from "@traycer/protocol/config/host-update-attempt-fs";
 
 /**
  * Shared vocabulary of the data-root migration's external-action adapters
@@ -211,15 +214,24 @@ export function decodeImage(encoded: string | null): Buffer | null {
  * Compare-and-set of one file: replaced by `next` (removed for `null`) only
  * while its bytes are exactly `expected`. The write is temp-then-rename in the
  * same folder, so a crash leaves the old or the new image, never a torn one.
- * The window between the read and the rename is not closed - no filesystem
- * offers a compare-and-set here - and the reconciler re-observes afterwards.
+ * The read proves absence: a file that appears while it reads does not match
+ * an image recorded as absent. The window between the read and the rename is
+ * not closed - no filesystem offers a compare-and-set here - and the
+ * reconciler re-observes afterwards.
  */
 export async function compareAndSetFileImage(
   path: string,
   expected: Buffer | null,
   next: Buffer | null,
 ): Promise<void> {
-  const current = await readFileImage(path);
+  const read = await readRegularFileBytesNoFollowProvingAbsence(path);
+  if (read.kind === "not-regular") {
+    throw new ExternalActionConflictError(
+      path,
+      "the file changed since the migration recorded it",
+    );
+  }
+  const current = read.kind === "absent" ? null : read.bytes;
   const matches =
     current === null || expected === null
       ? current === expected

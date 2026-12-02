@@ -1,7 +1,15 @@
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
+import {
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { externalActionSchema } from "@traycer/protocol/config/data-migration-contracts";
 import {
   compareAndSetFileImage,
@@ -16,6 +24,34 @@ import {
   rebaseRootPath,
   samePath,
 } from "../ledger";
+
+const openGap = vi.hoisted(() => {
+  vi.resetModules();
+  return { path: "", step: null as (() => Promise<void>) | null };
+});
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  const open = async (
+    ...args: Parameters<typeof actual.open>
+  ): Promise<FileHandle> => {
+    try {
+      return await actual.open(...args);
+    } catch (error) {
+      const step = openGap.step;
+      if (
+        step !== null &&
+        String(args[0]) === openGap.path &&
+        (error as NodeJS.ErrnoException).code === "ENOENT"
+      ) {
+        openGap.step = null;
+        await step();
+      }
+      throw error;
+    }
+  };
+  return { ...actual, open };
+});
 
 describe("pathInsideRoot (win32)", () => {
   const root = "D:\\Data";
@@ -133,6 +169,8 @@ describe("compareAndSetFileImage", () => {
     dir = await mkdtemp(join(tmpdir(), "traycer-ledger-"));
   });
   afterEach(async () => {
+    openGap.path = "";
+    openGap.step = null;
     await rm(dir, { recursive: true, force: true });
   });
 
@@ -171,6 +209,41 @@ describe("compareAndSetFileImage", () => {
     await compareAndSetFileImage(path, null, Buffer.from("hello"));
     expect(await readFile(path, "utf8")).toBe("hello");
   });
+
+  it.skipIf(process.platform === "win32")(
+    "conflicts when a regular file lands in the open gap and leaves it untouched",
+    async () => {
+      const path = join(dir, "landed.bin");
+      const staged = join(dir, "staged.bin");
+      await writeFile(staged, "landed contents");
+      openGap.path = path;
+      openGap.step = async () => {
+        const fs = await import("node:fs/promises");
+        await fs.rename(staged, path);
+      };
+
+      await expect(
+        compareAndSetFileImage(path, null, Buffer.from("replacement")),
+      ).rejects.toBeInstanceOf(ExternalActionConflictError);
+      expect(openGap.step).toBeNull();
+      expect(await readFile(path, "utf8")).toBe("landed contents");
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "conflicts when the expected-absent path is a symlink",
+    async () => {
+      const target = join(dir, "target.bin");
+      const path = join(dir, "link.bin");
+      await writeFile(target, "target contents");
+      await symlink(target, path);
+
+      await expect(
+        compareAndSetFileImage(path, null, Buffer.from("replacement")),
+      ).rejects.toBeInstanceOf(ExternalActionConflictError);
+      expect(await readFile(target, "utf8")).toBe("target contents");
+    },
+  );
 
   it("conflicts when it expected absence but the file exists", async () => {
     const path = join(dir, "there.bin");
