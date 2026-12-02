@@ -522,7 +522,7 @@ for (const viewport of [
     const scrollportTop = (await boxOf(scroller)).top;
     expect((await boxOf(frame)).top).toBeLessThan(scrollportTop);
     expect(Math.abs((await boxOf(row)).top - scrollportTop)).toBeLessThan(1);
-    await toolbar.getByRole("button", { name: "Expand" }).click({
+    await toolbar.getByRole("button", { name: "Open in panel" }).click({
       trial: true,
     });
 
