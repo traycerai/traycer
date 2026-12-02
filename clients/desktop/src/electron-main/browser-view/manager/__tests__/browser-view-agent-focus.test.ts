@@ -19,6 +19,7 @@ import type { BrowserViewEntry } from "../browser-view-entry";
 import { BrowserViewEntryRegistry } from "../browser-view-entry-registry";
 import { NativeBrowserViewLifecycle } from "../native-browser-view-lifecycle";
 import { debuggerKey, FROM_DEBUGGER, personKey } from "./input-event-fixtures";
+import { holdsAppKey } from "../../../app/held-guest-focus";
 
 const WINDOW_ID = "window-1";
 const TARGET: BrowserCdpTarget = { kind: "root" };
@@ -3133,6 +3134,13 @@ describe("BrowserViewAgentFocus", () => {
     h.window.setFocusedFrame(APP_FRAME);
     h.clearTiles();
     reportReclaimStarting(h);
+    // What the app page's other key listeners read: a person's key is held
+    // here, and its replay is not.
+    const ctrlR = { ...personKey("r", "KeyR"), control: true };
+    expect(holdsAppKey(h.window, ctrlR)).toBe(true);
+    expect(
+      holdsAppKey(h.window, { ...debuggerKey("r", "KeyR"), control: true }),
+    ).toBe(false);
     expect(h.emitAppKey(personKey("a", "KeyA"))).toBe(true);
     expect(h.keyCommands("owner")).toEqual([]);
     h.holdDeliveries = true;

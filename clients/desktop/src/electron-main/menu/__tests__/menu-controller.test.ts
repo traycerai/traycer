@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import type { Input } from "electron";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RunnerHostEvent } from "../../../ipc-contracts/ipc-channels";
 import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
@@ -192,8 +193,13 @@ import { app } from "electron";
 import log from "electron-log";
 import { buildMenuBridge } from "../../../electron-preload/menu-bridge";
 import { MenuController } from "../menu-controller";
-import { noteHeldGuestFocus } from "../../app/held-guest-focus";
+import {
+  noteAppKeyHolder,
+  noteHeldGuestFocus,
+} from "../../app/held-guest-focus";
 import { runUnregisteredReloadKey } from "../reload-keys";
+import { isFromDebugger } from "../../browser-view/manager/browser-view-agent-focus";
+import { debuggerKey } from "../../browser-view/manager/__tests__/input-event-fixtures";
 
 class FakeHost extends EventEmitter implements IpcHostLifecycle {
   private snapshot: DesktopPublishedHostSnapshot | null = null;
@@ -1154,6 +1160,31 @@ describe("MenuController", () => {
     expect(pressOnAppPage(window, "p", "KeyR", ["control"])).toBe(false);
 
     expect(guest.reload).toHaveBeenCalledOnce();
+    controller.dispose();
+  });
+
+  it("runs Reload once, after the earlier keys, for a Ctrl+R held while focus is handed back", () => {
+    const { window, guest, controller } = heldGuestWindows("linux");
+    // Agent-focus's contract (`noteAppKeyHolder`): the person's keys are
+    // held for a hand-back, and sent on through the debugger.
+    noteAppKeyHolder(window.webContents, (input) => !isFromDebugger(input));
+    const sentOn = (input: Input): void => {
+      window.webContents.emit(
+        "before-input-event",
+        { preventDefault: () => undefined },
+        input,
+      );
+    };
+
+    expect(pressOnAppPage(window, "a", "KeyA", [])).toBe(false);
+    expect(pressOnAppPage(window, "r", "KeyR", ["control"])).toBe(false);
+    expect(guest.reload).not.toHaveBeenCalled();
+    sentOn(debuggerKey("a", "KeyA"));
+    expect(guest.reload).not.toHaveBeenCalled();
+    sentOn({ ...debuggerKey("r", "KeyR"), control: true });
+    expect(guest.reload).toHaveBeenCalledOnce();
+
+    noteAppKeyHolder(window.webContents, null);
     controller.dispose();
   });
 

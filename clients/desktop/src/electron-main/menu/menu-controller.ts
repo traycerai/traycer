@@ -1,5 +1,6 @@
 import { requestWindowReload } from "./window-reload-controller";
 import { heldGuestIn, reloadFocusedPage } from "./reload-focused-page";
+import { holdsAppKey } from "../app/held-guest-focus";
 import { unregisteredReloadItemFor } from "./reload-keys";
 import { BrowserWindow, Menu, app, type BaseWindow } from "electron";
 import { RunnerHostEvent } from "../../ipc-contracts/ipc-channels";
@@ -240,7 +241,14 @@ export class MenuController {
     const onKey = (event: Electron.Event, input: Electron.Input): void => {
       if (input.type !== "keyDown") return;
       const item = unregisteredReloadItemFor(input, this.options.platform);
-      if (item === undefined || heldGuestIn(host) === undefined) return;
+      // A key agent-focus holds runs when it is sent on, after the keys
+      // typed before it, and so once.
+      if (
+        item === undefined ||
+        heldGuestIn(host) === undefined ||
+        holdsAppKey(host, input)
+      )
+        return;
       event.preventDefault();
       this.handleCommand(item.command, window, null);
     };

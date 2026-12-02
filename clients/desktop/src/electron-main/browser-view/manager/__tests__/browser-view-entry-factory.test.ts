@@ -19,7 +19,7 @@ import { NativeBrowserViewLifecycle } from "../native-browser-view-lifecycle";
 import { BrowserViewPopups } from "../browser-view-popups";
 import { BrowserViewDebugSessions } from "../debug-session-for";
 import { FakeWebContents } from "../../debug/__tests__/browser-debug-session-test-support";
-import { FROM_DEBUGGER, personKey } from "./input-event-fixtures";
+import { debuggerKey, FROM_DEBUGGER, personKey } from "./input-event-fixtures";
 
 function identity(registrationId: string): BrowserViewNativeIdentity {
   const lifecycle = new NativeBrowserViewLifecycle();
@@ -174,6 +174,25 @@ describe("BrowserViewEntryFactory", () => {
     contents.emit("before-input-event", event, personKey("r", "KeyR"));
     expect(prevented).toBe(1);
     expect(reloads).toEqual(["r", "r"]);
+  });
+
+  it("runs a reload key agent-focus holds for another tab only when it is sent on", () => {
+    const { agentFocus, contents, reloads, reloadKey } = createHarness(
+      { now: 0 },
+      { on: false },
+    );
+    reloadKey.runs = true;
+    const ctrlR = { ...personKey("r", "KeyR"), control: true };
+    const prevent = { preventDefault: (): void => undefined };
+    vi.spyOn(agentFocus, "redirectStrayKey").mockReturnValueOnce(true);
+
+    contents.emit("before-input-event", prevent, ctrlR);
+    expect(reloads).toEqual([]);
+    contents.emit("before-input-event", prevent, {
+      ...debuggerKey("r", "KeyR"),
+      control: true,
+    });
+    expect(reloads).toEqual(["r"]);
   });
 
   it("calls preventDefault exactly when handleGuestMouse drops the press", () => {
