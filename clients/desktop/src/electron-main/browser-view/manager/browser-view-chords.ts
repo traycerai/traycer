@@ -3,6 +3,7 @@ import {
   normalizeCode,
   parseChordString,
   type ChordParts,
+  type ChordString,
 } from "@traycer-clients/shared/keybindings/chord-core";
 import type { BrowserViewReservedChord } from "@traycer-clients/shared/platform/browser-view";
 import { isTextHistoryShortcut } from "@traycer-clients/shared/keybindings/text-history-shortcut";
@@ -192,6 +193,21 @@ function chordsEqual(a: ChordParts, b: ChordParts): boolean {
     a.ctrl === b.ctrl &&
     a.shift === b.shift &&
     a.alt === b.alt
+  );
+}
+
+/** Whether a key is `chord` on `platform`, read as the guest seam reads one. */
+export function keyMatchesChord(
+  input: BrowserViewKeyInput,
+  chord: ChordString,
+  platform: HostPlatform,
+): boolean {
+  const wanted = parseChordString(chord);
+  const pressed = chordFromKeyEvent(input, platform);
+  return (
+    wanted !== null &&
+    pressed !== null &&
+    chordsEqual(resolveChordForPlatform(wanted, platform), pressed)
   );
 }
 

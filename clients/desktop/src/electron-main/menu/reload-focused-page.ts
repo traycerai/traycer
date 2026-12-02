@@ -61,7 +61,8 @@ export function reloadFocusedPage(
   }
 }
 
-function heldGuestIn(host: WebContents): WebContents | undefined {
+/** The guest whose keyboard focus `host`'s app page holds, if any. */
+export function heldGuestIn(host: WebContents): WebContents | undefined {
   return webContents
     .getAllWebContents()
     .find(

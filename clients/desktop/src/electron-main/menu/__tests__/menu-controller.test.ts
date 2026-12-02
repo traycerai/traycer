@@ -27,6 +27,8 @@ import type {
 interface CapturedMenuItem {
   readonly label?: string;
   readonly enabled?: boolean;
+  readonly accelerator?: string;
+  readonly registerAccelerator?: boolean;
   readonly submenu?: readonly CapturedMenuItem[];
   readonly click?: (menuItem: unknown, browserWindow: unknown) => void;
 }
@@ -66,6 +68,10 @@ const electronState = vi.hoisted(() => {
     }
     static getFocusedWindow(): unknown {
       return getFocusedWindow();
+    }
+    // No fake page is an app window's, so a guest reloads itself.
+    static fromWebContents(_contents: unknown): unknown {
+      return null;
     }
   }
   return {
@@ -156,6 +162,7 @@ import { app } from "electron";
 import log from "electron-log";
 import { buildMenuBridge } from "../../../electron-preload/menu-bridge";
 import { MenuController } from "../menu-controller";
+import { noteHeldGuestFocus } from "../../app/held-guest-focus";
 
 class FakeHost extends EventEmitter implements IpcHostLifecycle {
   private snapshot: DesktopPublishedHostSnapshot | null = null;
@@ -506,6 +513,10 @@ class FakeAppContents {
     this.emitter.on(event, listener);
     return this;
   }
+  off(event: string, listener: (...args: unknown[]) => void): this {
+    this.emitter.off(event, listener);
+    return this;
+  }
   emit(event: string, ...args: Array<unknown>): boolean {
     return this.emitter.emit(event, ...args);
   }
@@ -518,6 +529,17 @@ class FakeAppContents {
   }
   isDevToolsFocused(): boolean {
     return this.devToolsFocused;
+  }
+}
+
+/** A browser tile's page inside `hostWebContents`. */
+class FakeGuestContents extends FakeAppContents {
+  readonly hostWebContents: FakeAppContents;
+  readonly devToolsWebContents = null;
+
+  constructor(host: FakeAppContents) {
+    super();
+    this.hostWebContents = host;
   }
 }
 
@@ -699,6 +721,65 @@ function createReloadIpcHarness(window: FakeAppWindow): {
       invoke({ sender: window.webContents } as never, request, null);
     },
   };
+}
+
+/**
+ * A window whose app page holds `guest`'s keyboard focus, as the card over a
+ * page waiting on `prompt()` or the key catcher reports it.
+ */
+function heldGuestWindow(platform: NodeJS.Platform): {
+  readonly window: FakeAppWindow;
+  readonly guest: FakeGuestContents;
+  readonly controller: MenuController;
+} {
+  const window = new FakeAppWindow();
+  const guest = new FakeGuestContents(window.webContents);
+  electronState.getAllWebContents.mockReturnValue([window.webContents, guest]);
+  noteHeldGuestFocus(guest, true);
+  const controller = new MenuController({
+    appName: "Traycer",
+    platform,
+    windowRegistry: new AppWindowRegistry(
+      [{ windowId: "window-a", window }],
+      "window-a",
+    ),
+    host: new FakeHost(),
+    authSession: new DesktopAuthSession(),
+    perWindowState: new PerWindowState(null),
+    tray: null,
+    zoomController: new FakeZoomController(),
+    dispatchRendererCommand: () => true,
+    checkForUpdates: () => Promise.resolve(),
+    localHostLanes: new FakeLocalHostLanes(true, false),
+  });
+  controller.install();
+  return { window, guest, controller };
+}
+
+type Modifier = "control" | "meta" | "shift";
+
+/** A key-down reaching the app page; true when main claimed it. */
+function pressOnAppPage(
+  window: FakeAppWindow,
+  key: string,
+  modifiers: readonly Modifier[],
+): boolean {
+  const preventDefault = vi.fn();
+  window.webContents.emit(
+    "before-input-event",
+    { preventDefault },
+    {
+      type: "keyDown",
+      key,
+      code: `Key${key.toUpperCase()}`,
+      control: modifiers.includes("control"),
+      meta: modifiers.includes("meta"),
+      shift: modifiers.includes("shift"),
+      alt: false,
+      isAutoRepeat: false,
+    },
+  );
+  return preventDefault.mock.calls.length > 0;
 }
 
 function requestIdFromCommand(payload: unknown): string {
@@ -1004,6 +1085,65 @@ describe("MenuController", () => {
       });
     },
   );
+
+  // Every reload accelerator the View menu declares. `native` says whether
+  // Electron registers it on that platform; off macOS Reload's is not, so a
+  // focused terminal keeps Ctrl+R.
+  it.each([
+    ["linux", "Reload", "CmdOrCtrl+R", false, "r", ["control"]],
+    [
+      "linux",
+      "Force Reload",
+      "Shift+CmdOrCtrl+R",
+      true,
+      "R",
+      ["control", "shift"],
+    ],
+    ["darwin", "Reload", "CmdOrCtrl+R", true, "r", ["meta"]],
+    [
+      "darwin",
+      "Force Reload",
+      "Shift+CmdOrCtrl+R",
+      true,
+      "R",
+      ["meta", "shift"],
+    ],
+  ] as const)(
+    "on %s, %s's key on the app page reloads the guest it holds, as the item does",
+    (platform, label, accelerator, native, key, modifiers) => {
+      const { window, guest, controller } = heldGuestWindow(platform);
+      const item = menuItemInTopLevel("View", label);
+      expect(item.accelerator).toBe(accelerator);
+      expect(item.registerAccelerator !== false).toBe(native);
+
+      const claimed = pressOnAppPage(window, key, modifiers);
+      // The native menu takes a key it registers before the page sees it.
+      if (native) item.click?.({}, window);
+
+      const ignoreCache = label === "Force Reload";
+      expect(claimed).toBe(!native);
+      expect(guest.reload).toHaveBeenCalledTimes(ignoreCache ? 0 : 1);
+      expect(guest.reloadIgnoringCache).toHaveBeenCalledTimes(
+        ignoreCache ? 1 : 0,
+      );
+      expect(window.webContents.reload).not.toHaveBeenCalled();
+      expect(window.webContents.reloadIgnoringCache).not.toHaveBeenCalled();
+      controller.dispose();
+    },
+  );
+
+  it("leaves typing, and Ctrl+R with no guest held, to the app page", () => {
+    const { window, guest, controller } = heldGuestWindow("linux");
+
+    expect(pressOnAppPage(window, "r", [])).toBe(false);
+    expect(pressOnAppPage(window, "R", ["shift"])).toBe(false);
+    noteHeldGuestFocus(guest, false);
+    expect(pressOnAppPage(window, "r", ["control"])).toBe(false);
+
+    expect(guest.reload).not.toHaveBeenCalled();
+    expect(window.webContents.reload).not.toHaveBeenCalled();
+    controller.dispose();
+  });
 
   it("preserves a pending approval after a failed load and resets on replacement or process loss", () => {
     const window = new FakeAppWindow();

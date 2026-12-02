@@ -1,5 +1,9 @@
 import { requestWindowReload } from "./window-reload-controller";
-import { reloadFocusedPage } from "./reload-focused-page";
+import { heldGuestIn, reloadFocusedPage } from "./reload-focused-page";
+import {
+  hostPlatformFromProcessPlatform,
+  keyMatchesChord,
+} from "../browser-view/manager/browser-view-chords";
 import { BrowserWindow, Menu, app, type BaseWindow } from "electron";
 import { RunnerHostEvent } from "../../ipc-contracts/ipc-channels";
 import { canOpenDevTools, isDevBuild } from "../../config";
@@ -20,7 +24,11 @@ import type {
   IpcDesktopAuthSession,
   IpcPerWindowState,
 } from "../ipc/runner-ipc-bridge";
-import { buildApplicationMenu } from "./menu-builder";
+import {
+  buildApplicationMenu,
+  viewReloadItems,
+  type ViewReloadItem,
+} from "./menu-builder";
 import { toMenuHostPresentation, type MenuState } from "./menu-state";
 import { log } from "../app/logger";
 
@@ -94,9 +102,17 @@ export class MenuController {
   private readonly options: MenuControllerOptions;
   private readonly disposers: Array<() => void> = [];
   private hostUpdateAvailableVersion: string | null = null;
+  private readonly unregisteredReloadItems: readonly ViewReloadItem[];
+  private readonly reloadKeyListeners = new Map<
+    Electron.WebContents,
+    (event: Electron.Event, input: Electron.Input) => void
+  >();
 
   constructor(options: MenuControllerOptions) {
     this.options = options;
+    this.unregisteredReloadItems = viewReloadItems(options.platform).filter(
+      (item) => !item.registerAccelerator,
+    );
   }
 
   install(): void {
@@ -144,6 +160,10 @@ export class MenuController {
       dispose();
     }
     this.disposers.length = 0;
+    for (const [host, onKey] of this.reloadKeyListeners) {
+      if (!host.isDestroyed()) host.off("before-input-event", onKey);
+    }
+    this.reloadKeyListeners.clear();
     this.options.tray?.setCommandHandler(null);
     Menu.setApplicationMenu(null);
   }
@@ -171,6 +191,14 @@ export class MenuController {
       },
     });
     Menu.setApplicationMenu(menu);
+    if (this.unregisteredReloadItems.length > 0) {
+      for (const host of this.reloadKeyListeners.keys()) {
+        if (host.isDestroyed()) this.reloadKeyListeners.delete(host);
+      }
+      for (const record of this.options.windowRegistry.records()) {
+        this.routeHeldGuestReloadKeys(record.window);
+      }
+    }
     if (this.options.platform !== "darwin") {
       for (const record of this.options.windowRegistry.records()) {
         record.window.setMenu(menu);
@@ -204,6 +232,30 @@ export class MenuController {
   setHostUpdateAvailableVersion(version: string | null): void {
     this.hostUpdateAvailableVersion = version;
     this.rebuild();
+  }
+
+  /**
+   * The View menu's reload keys the native menu leaves unregistered (Ctrl+R
+   * off macOS, for terminals) run their item while the app page holds a
+   * guest's focus: the card over a page waiting on `prompt()`, or the key
+   * catcher. No terminal has the key then, and the native menu never sees it.
+   */
+  private routeHeldGuestReloadKeys(window: MenuManagedWindow): void {
+    if (!(window instanceof BrowserWindow) || window.isDestroyed()) return;
+    const host = window.webContents;
+    if (this.reloadKeyListeners.has(host)) return;
+    const platform = hostPlatformFromProcessPlatform(this.options.platform);
+    const onKey = (event: Electron.Event, input: Electron.Input): void => {
+      if (input.type !== "keyDown") return;
+      const item = this.unregisteredReloadItems.find((candidate) =>
+        keyMatchesChord(input, candidate.chord, platform),
+      );
+      if (item === undefined || heldGuestIn(host) === undefined) return;
+      event.preventDefault();
+      this.handleCommand(item.command, window, null);
+    };
+    host.on("before-input-event", onKey);
+    this.reloadKeyListeners.set(host, onKey);
   }
 
   private buildState(): MenuState {
