@@ -347,6 +347,38 @@ describe("TeamComputersSection", () => {
     expect(noteHostMembershipChanged).toHaveBeenCalledTimes(1);
   });
 
+  it("closes a pending claim on Escape and lets the claim finish", async () => {
+    const pending = Promise.withResolvers<TeamComputerReleaseResult>();
+    releaseTeamComputer.mockReturnValue(pending.promise);
+    mountSection(ENVIRONMENT_ID, "editor", `handle-${ENVIRONMENT_ID}`);
+    const user = userEvent.setup();
+    expect(
+      await screen.findByRole("button", { name: "Claim this computer" }),
+    ).toBeTruthy();
+    const dialog = await openClaimDialog(user);
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "Claim this computer" }),
+    );
+    await waitFor(() =>
+      expect(
+        within(dialog).getByRole("button", { name: "Claim this computer" }).hasAttribute("disabled"),
+      ).toBe(true),
+    );
+    await user.keyboard("{Escape}");
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(releaseTeamComputer).toHaveBeenCalledOnce();
+    await act(async () => {
+      pending.resolve({ kind: "ok" });
+      await pending.promise;
+    });
+    await waitFor(() =>
+      expect(noteHostMembershipChanged).toHaveBeenCalledWith("host-computer-a"),
+    );
+    expect(noteHostMembershipChanged).toHaveBeenCalledOnce();
+  });
+
   it.each([
     ["answers no count", () => ({ activeTurns: null, terminals: null })],
     [

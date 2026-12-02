@@ -14,6 +14,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -258,8 +259,8 @@ interface Harness {
   readonly stages: () => number;
   /** Holds the next status read unanswered until the returned function is called. */
   readonly holdNextStatusRead: () => () => void;
-  /** Refuses the next status read; the one after it answers as usual. */
-  readonly failNextStatusRead: () => void;
+  /** Refuses the next `count` status reads; the one after them answers as usual. */
+  readonly failNextStatusReads: (count: number) => void;
   /**
    * Holds the next plan read unanswered until the returned function is
    * called; the computer then answers with whatever it holds at that moment.
@@ -273,7 +274,7 @@ function mountComputer(computer: Computer, queryClient: QueryClient): Harness {
   const starts: EnvironmentMoveStartRequest[] = [];
   let retries = 0;
   let heldStatusRead: Promise<void> | null = null;
-  let statusReadFails = false;
+  let statusReadFailures = 0;
   let heldPlanRead: Promise<void> | null = null;
   let answered: EnvironmentMovePlanResponseV20 | null = null;
   const answerPlan = (): EnvironmentMovePlanResponseV20 => {
@@ -290,8 +291,8 @@ function mountComputer(computer: Computer, queryClient: QueryClient): Harness {
         return held === null ? answerPlan() : held.then(answerPlan);
       },
       "environment.status": () => {
-        if (statusReadFails) {
-          statusReadFails = false;
+        if (statusReadFailures > 0) {
+          statusReadFailures -= 1;
           throw new Error("The status read was refused.");
         }
         const asked = computer.status;
@@ -381,8 +382,8 @@ function mountComputer(computer: Computer, queryClient: QueryClient): Harness {
       heldStatusRead = held.promise;
       return () => held.resolve();
     },
-    failNextStatusRead: () => {
-      statusReadFails = true;
+    failNextStatusReads: (count) => {
+      statusReadFailures = count;
     },
     holdNextPlanRead: () => {
       const held = Promise.withResolvers<void>();
@@ -450,13 +451,19 @@ const TEAM: EnvironmentDescriptorV11 = {
   providerHandle: "handle-a",
 };
 
-function mountGiveDialog(computer: Computer): Harness {
+function mountGiveDialog(
+  computer: Computer,
+  onClose: (() => void) | undefined,
+): Harness {
   const harness = mountComputer(computer, shortLivedQueryClient());
-  renderGiveDialog(harness);
+  renderGiveDialog(harness, onClose);
   return harness;
 }
 
-function renderGiveDialog(harness: Harness): void {
+function renderGiveDialog(
+  harness: Harness,
+  onClose: (() => void) | undefined,
+): void {
   render(
     <QueryClientProvider client={harness.queryClient}>
       <TeamGiveDialog
@@ -465,7 +472,7 @@ function renderGiveDialog(harness: Harness): void {
         hostName="Old laptop"
         currentEnvironmentId={null}
         team={TEAM}
-        onClose={() => undefined}
+        onClose={onClose ?? (() => undefined)}
         onStarted={() => undefined}
         onGiven={() => undefined}
       />
@@ -545,9 +552,52 @@ describe("<MoveSheet /> after a refused plan read", () => {
     harness.computer.planFailure = NOT_AWAITING;
     await rereadPlan(harness);
 
-    expect(screen.getByText(NOT_AWAITING.message)).toBeTruthy();
+    expect(screen.getByTestId("move-sheet-not-awaiting").textContent).toContain(
+      "Old laptop has no move waiting to start, so nothing moved.",
+    );
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(planIsDrawn()).toBe(false);
     expect(acceptIsDisabled()).toBe(true);
+  });
+
+  it("hands a sheet opened before another computer's completed move to progress when its plan is refused", async () => {
+    const harness = mountSheet({
+      plan: STALE_PLAN,
+      planFailure: null,
+      status: awaitingConsentStatus(),
+      servesRetry: true,
+    });
+    await settle();
+    const statusReadsBeforeRefusal = harness.statusReads();
+
+    harness.computer.status = environmentStatusFixture({
+      setup: { stage: "done", state: "done" },
+      consent: { acceptedAt: 1, planHash: "finished-plan" },
+      move: { state: "done", attemptId: ATTEMPT_ID, acceptanceId: ACCEPTANCE_ID },
+    });
+    harness.computer.planFailure = NOT_AWAITING;
+    await rereadPlan(harness);
+    await waitFor(() =>
+      expect(harness.statusReads()).toBeGreaterThan(statusReadsBeforeRefusal),
+    );
+    await settle();
+
+    await waitFor(() =>
+      expect(useMoveProgressDialogStore.getState().target).toEqual({
+        hostId: HOST_ID,
+        hostName: "Old laptop",
+      }),
+    );
+    const dialog = screen.getByTestId("move-progress-dialog");
+    expect(useMoveSheetStore.getState().target).toBeNull();
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey.includes("environment.status"),
+      });
+    });
+    expect(within(dialog).getByText("Old laptop is on Personal")).toBeTruthy();
+    expect(screen.queryByText(NOT_AWAITING.message)).toBeNull();
+    expect(harness.starts).toEqual([]);
   });
 
   it.each([
@@ -694,7 +744,7 @@ describe("<MoveSheet /> after a refused plan read", () => {
     releaseStatusRead();
     await settle();
 
-    expect(screen.getByText(NOT_AWAITING.message)).toBeTruthy();
+    expect(screen.getByText("Moving stopped: it couldn't finish. 0 items left.")).toBeTruthy();
     expect(screen.queryByTestId("move-sheet-loading")).toBeNull();
     expect(planIsDrawn()).toBe(false);
     expect(acceptIsDisabled()).toBe(true);
@@ -727,7 +777,11 @@ describe("<MoveSheet /> after a refused plan read", () => {
         setup: { stage: "registering", state },
       });
       await deliverNextStatusRead();
-      expect(screen.getByText(NOT_AWAITING.message)).toBeTruthy();
+      const stoppedLine =
+        state === "stalled"
+          ? "Moving stopped: it timed out. 0 items left."
+          : "Moving stopped: it couldn't finish. 0 items left.";
+      expect(screen.getByText(stoppedLine)).toBeTruthy();
       const readsBeforeSecondRetry = harness.planReads();
 
       fireEvent.click(screen.getByRole("button", { name: "Retry" }));
@@ -899,7 +953,7 @@ describe("<MoveSheet /> after a refused plan read", () => {
     await rereadPlan(harness);
     await deliverNextStatusRead();
     const readsBeforeRetry = harness.planReads();
-    expect(screen.getByText(NOT_AWAITING.message)).toBeTruthy();
+    expect(screen.getByText("Moving stopped: it couldn't finish. 0 items left.")).toBeTruthy();
 
     harness.computer.planFailure = null;
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
@@ -924,7 +978,10 @@ describe("<MoveSheet /> after a refused plan read", () => {
     await rereadPlan(harness);
     await deliverNextStatusRead();
     const readsBeforeRetry = harness.planReads();
-    expect(screen.getByText(NOT_AWAITING.message)).toBeTruthy();
+    expect(screen.getByTestId("move-sheet-not-awaiting").textContent).toContain(
+      "Old laptop has no move waiting to start, so nothing moved.",
+    );
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
 
     harness.computer.planFailure = null;
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
@@ -944,7 +1001,7 @@ describe("<TeamGiveDialog /> after a refused plan read", () => {
       planFailure: null,
       status: awaitingConsentStatus(),
       servesRetry: true,
-    });
+    }, undefined);
     await settle();
     const confirm = (): HTMLElement =>
       screen.getByRole("button", { name: "Confirm at this computer" });
@@ -955,6 +1012,60 @@ describe("<TeamGiveDialog /> after a refused plan read", () => {
 
     expect(screen.getByText(NOT_AWAITING.message)).toBeTruthy();
     expect(confirm().hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+
+    const readsBeforeRetry = harness.planReads();
+    harness.computer.planFailure = null;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await settle();
+
+    expect(harness.planReads()).toBe(readsBeforeRetry + 1);
+    expect(confirm().hasAttribute("disabled")).toBe(false);
+  });
+
+  it("shows a give already running elsewhere, then calls onClose when it ends", async () => {
+    const onClose = vi.fn();
+    const harness = mountGiveDialog(
+      {
+        plan: GIVE_PLAN,
+        planFailure: NOT_AWAITING,
+        status: environmentStatusFixture({
+          move: {
+            state: "running",
+            attemptId: ATTEMPT_ID,
+            acceptanceId: ACCEPTANCE_ID,
+          },
+        }),
+        servesRetry: true,
+      },
+      onClose,
+    );
+    await settle();
+
+    expect(screen.getByTestId("team-computer-transfer-progress")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Confirm at this computer" }).hasAttribute("disabled"),
+    ).toBe(true);
+    expect(screen.getByRole("button", { name: "Cancel" }).hasAttribute("disabled")).toBe(
+      false,
+    );
+    expect(screen.queryByText(NOT_AWAITING.message)).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(harness.starts).toEqual([]);
+
+    harness.computer.status = environmentStatusFixture({
+      setup: { stage: "done", state: "done" },
+      consent: { acceptedAt: 1, planHash: GIVE_PLAN.planHash },
+      move: {
+        state: "done",
+        attemptId: ATTEMPT_ID,
+        acceptanceId: ACCEPTANCE_ID,
+      },
+    });
+    await deliverNextStatusRead();
+
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(harness.starts).toEqual([]);
   });
 });
 
@@ -969,7 +1080,7 @@ describe("<TeamGiveDialog /> reopened over an earlier opening's answer", () => {
       },
       createAppQueryClient(),
     );
-    renderGiveDialog(harness);
+    renderGiveDialog(harness, undefined);
     await settle();
     const confirm = (): HTMLElement =>
       screen.getByRole("button", { name: "Confirm at this computer" });
@@ -977,7 +1088,7 @@ describe("<TeamGiveDialog /> reopened over an earlier opening's answer", () => {
     cleanup();
 
     const answer = harness.holdNextPlanRead();
-    renderGiveDialog(harness);
+    renderGiveDialog(harness, undefined);
     await settle();
 
     expect(confirm().hasAttribute("disabled")).toBe(true);
@@ -1061,7 +1172,10 @@ describe("<MoveSheet /> reopened over an earlier opening's answer", () => {
     await settle();
     harness.computer.planFailure = NOT_AWAITING;
     await rereadPlan(harness);
-    expect(screen.getByText(NOT_AWAITING.message)).toBeTruthy();
+    expect(screen.getByTestId("move-sheet-not-awaiting").textContent).toContain(
+      "Old laptop has no move waiting to start, so nothing moved.",
+    );
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     closeMoveSheet();
     await settle();
 
@@ -1076,7 +1190,9 @@ describe("<MoveSheet /> reopened over an earlier opening's answer", () => {
     answer();
     await settle();
 
-    expect(screen.getByText(NOT_AWAITING.message)).toBeTruthy();
+    expect(screen.getByTestId("move-sheet-not-awaiting").textContent).toContain(
+      "Old laptop has no move waiting to start, so nothing moved.",
+    );
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
   });
 
@@ -1096,20 +1212,19 @@ describe("<MoveSheet /> reopened over an earlier opening's answer", () => {
     const readsBeforeReopen = harness.planReads();
     openMoveSheet();
     await settle();
-    expect(screen.getByText(NOT_AWAITING.message)).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await settle();
-
-    expect(harness.retries()).toBe(0);
-    expect(harness.planReads()).toBe(readsBeforeReopen + 2);
+    expect(screen.getByTestId("move-sheet-loading")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
 
     answerStatus();
     await settle();
+    expect(screen.getByText("Moving stopped: it couldn't finish. 0 items left.")).toBeTruthy();
+    const readsAfterReopen = harness.planReads();
+    expect(readsAfterReopen).toBe(readsBeforeReopen + 1);
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await settle();
 
     expect(harness.retries()).toBe(1);
+    expect(harness.planReads()).toBe(readsAfterReopen);
   });
 
   it("does not run the stopped move again from Retry while this opening's status read has failed", async () => {
@@ -1123,7 +1238,7 @@ describe("<MoveSheet /> reopened over an earlier opening's answer", () => {
     closeMoveSheet();
     await settle();
 
-    harness.failNextStatusRead();
+    harness.failNextStatusReads(2);
     openMoveSheet();
     await settle();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));

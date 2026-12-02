@@ -17,6 +17,7 @@ import {
   MockHostMessenger,
   type MockHandlerMap,
 } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
@@ -1281,4 +1282,63 @@ describe("HostEnvironmentSection's give and claim receipt across the computer's 
     });
     expect(screen.queryByText(GIVE_LINE)).toBeNull();
   });
+});
+
+describe("TeamGiveDialog while its give is running", () => {
+  it.each(["Escape", "X"])(
+    "hides the plan refusal and closes by %s without cancelling the give",
+    async (closeAction) => {
+      mocks.auth.readHostOwnership.mockResolvedValue(
+        ownershipResult(PERSON_OWNER),
+      );
+      const calls = giveCalls();
+      const events: string[] = [];
+      const refused = new HostRpcError({
+        code: "E_MOVE_NOT_AWAITING",
+        message: "No move is waiting for you to accept it.",
+        requestId: "give-plan-not-awaiting",
+        method: "environment.move.plan",
+        fatalDetails: null,
+      });
+      const handlers: MockHandlerMap<HostRpcRegistry> = {
+        ...giveHostHandlers(calls, events),
+        "environment.move.plan": (request) => {
+          events.push("plan");
+          calls.plans.push(request);
+          if (calls.starts.length > 0) throw refused;
+          return GIVE_PLAN;
+        },
+        "environment.status": () => {
+          events.push("status:running");
+          return giveMoveStatus("running", GIVE_ATTEMPT_ID);
+        },
+      };
+      await openGive(handlers);
+      installGiveAcceptanceTransport(() => true, events);
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Confirm at this computer" }),
+      );
+      await waitFor(() => expect(calls.starts).toHaveLength(1));
+      await waitFor(() => expect(calls.plans.length).toBeGreaterThan(1));
+
+      expect(screen.getByTestId("team-computer-transfer-progress")).toBeTruthy();
+      expect(screen.queryByText(refused.message)).toBeNull();
+      expect(screen.queryByRole("status")).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "Cancel" }).hasAttribute("disabled"),
+      ).toBe(true);
+
+      if (closeAction === "Escape") {
+        fireEvent.keyDown(document, { key: "Escape", code: "Escape" });
+      } else {
+        fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      }
+
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(calls.stages).toHaveLength(1);
+      expect(calls.starts).toHaveLength(1);
+      expect(events).not.toContain("stop");
+    },
+  );
 });
