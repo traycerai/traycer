@@ -1198,10 +1198,6 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         hostId,
       );
       if (!persisted.ok) {
-        this.options.log.warn("[selection-authority] preference write failed", {
-          hostId,
-          reason: persisted.reason,
-        });
         return Promise.resolve({ ok: false, reason: "persist-failed" });
       }
       this.preferredHostId = hostId;

@@ -17,6 +17,8 @@ import {
 
 /** The store's folder listings and renames, which a test can hold. */
 const storeFs = vi.hoisted(() => ({
+  refuseCollectionUnlinkFor: "",
+  refuseCollectionSync: false,
   holdReaddir: null as ((path: string) => Promise<void> | null) | null,
   holdRename: null as ((from: string) => Promise<void> | null) | null,
   /**
@@ -31,6 +33,13 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    unlink: async (path: Parameters<typeof actual.unlink>[0]) => {
+      if (path === storeFs.refuseCollectionUnlinkFor)
+        throw Object.assign(new Error(`EACCES: unlink failed at ${path}`), {
+          code: "EACCES",
+        });
+      await actual.unlink(path);
+    },
     readdir: async (...args: Parameters<typeof actual.readdir>) => {
       const held = storeFs.holdReaddir?.(String(args[0])) ?? null;
       if (held !== null) await held;
@@ -46,6 +55,23 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       return held === null
         ? actual.rename(from, to)
         : held.then(() => actual.rename(from, to));
+    },
+  };
+});
+
+vi.mock("../../app/durable-file-write", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../app/durable-file-write")>();
+  return {
+    ...actual,
+    syncDirectory: (path: string): Promise<void> => {
+      if (storeFs.refuseCollectionSync)
+        return Promise.reject(
+          Object.assign(new Error(`EIO: sync failed at ${path}`), {
+            code: "EIO",
+          }),
+        );
+      return actual.syncDirectory(path);
     },
   };
 });
@@ -118,6 +144,8 @@ beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "draft-images-"));
   directory = join(root, "desktop-state", "draft-images");
   ledger = new StillLedger();
+  storeFs.refuseCollectionUnlinkFor = "";
+  storeFs.refuseCollectionSync = false;
   storeFs.holdReaddir = null;
   storeFs.holdRename = null;
   storeFs.holdRenamed = null;
@@ -223,6 +251,84 @@ describe("DraftImageStore", () => {
     expect((await readdir(directory)).sort()).toEqual(
       ["cleared.json", live.hash, stored.hash].sort(),
     );
+  });
+
+  it("bounds collection failure logs and reports only hashes it removed", async () => {
+    const store = await openStore(noRoots);
+    const blocked = image("restore after failed unlink");
+    const removed = image("delete successfully");
+    await store.put(blocked.hash, blocked.bytes, 0);
+    await store.put(removed.hash, removed.bytes, 0);
+    logger.warn.mockClear();
+    logger.info.mockClear();
+    storeFs.refuseCollectionUnlinkFor = join(
+      directory,
+      `${blocked.hash}.collecting`,
+    );
+    try {
+      expect(await store.collect(rootsNothing)).toEqual({
+        kind: "collected",
+        hashes: [removed.hash],
+      });
+      for (let retry = 1; retry <= 21; retry += 1) {
+        expect(await store.collect(rootsNothing)).toEqual({
+          kind: "collected",
+          hashes: [],
+        });
+        expect(logger.warn).toHaveBeenCalledTimes(1 + Math.floor(retry / 10));
+      }
+      const error = { code: "EACCES", name: "Error" };
+      expect(logger.warn.mock.calls).toEqual([
+        ["[draft-images] could not finish collection", { error }],
+        ["[draft-images] collection fault still held", { retries: 10, error }],
+        ["[draft-images] collection fault still held", { retries: 20, error }],
+      ]);
+      const read = await store.get(blocked.hash);
+      expect(Array.from(read.bytes ?? [])).toEqual(Array.from(blocked.bytes));
+      storeFs.refuseCollectionUnlinkFor = "";
+      expect(await store.collect(rootsNothing)).toEqual({
+        kind: "collected",
+        hashes: [blocked.hash],
+      });
+      expect(logger.info.mock.calls).toEqual([
+        ["[draft-images] collection recovered", null],
+      ]);
+    } finally {
+      store.dispose();
+    }
+  });
+
+  it("retries collection sync even after the last hash was removed", async () => {
+    const store = await openStore(noRoots);
+    const orphan = image("unlink succeeded before failed sync");
+    await store.put(orphan.hash, orphan.bytes, 0);
+    logger.warn.mockClear();
+    logger.info.mockClear();
+    storeFs.refuseCollectionSync = true;
+    try {
+      expect(await store.collect(rootsNothing)).toEqual({
+        kind: "collected",
+        hashes: [orphan.hash],
+      });
+      expect(await store.collect(rootsNothing)).toEqual({
+        kind: "collected",
+        hashes: [],
+      });
+      expect(logger.warn.mock.calls).toEqual([
+        [
+          "[draft-images] could not finish collection",
+          { error: { code: "EIO", name: "Error" } },
+        ],
+      ]);
+      expect(logger.info).not.toHaveBeenCalled();
+      storeFs.refuseCollectionSync = false;
+      await store.collect(rootsNothing);
+      expect(logger.info.mock.calls).toEqual([
+        ["[draft-images] collection recovered", null],
+      ]);
+    } finally {
+      store.dispose();
+    }
   });
 
   it("collects nothing when no window could answer", async () => {

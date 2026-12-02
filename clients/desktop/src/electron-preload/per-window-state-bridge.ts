@@ -1,4 +1,4 @@
-import { ipcRenderer } from "electron";
+import { invokeDesktopState } from "./desktop-state-invoke";
 import {
   desktopStateFaultMessage,
   parseDesktopStateFault,
@@ -48,22 +48,19 @@ export interface PerWindowStateBridgeSurface {
 export function buildPerWindowStateBridge(): PerWindowStateBridgeSurface {
   return {
     get: () =>
-      ipcRenderer.invoke(
+      invokeDesktopState(
         RunnerHostInvoke.perWindowStateGet,
       ) as Promise<PerWindowSnapshot>,
     capabilities: () =>
-      ipcRenderer.invoke(
+      invokeDesktopState(
         RunnerHostInvoke.perWindowStateCapabilities,
       ) as Promise<PerWindowStateCapabilities>,
     update: (patch) =>
-      ipcRenderer
-        .invoke(RunnerHostInvoke.perWindowStateUpdate, patch)
-        .then(
-          rejectUnwritten,
-        ) as Promise<PerWindowStateUpdateAcknowledgement | void>,
+      invokeDesktopState(RunnerHostInvoke.perWindowStateUpdate, patch).then(
+        rejectUnwritten,
+      ) as Promise<PerWindowStateUpdateAcknowledgement | void>,
     clear: () =>
-      ipcRenderer
-        .invoke(RunnerHostInvoke.perWindowStateClear)
+      invokeDesktopState(RunnerHostInvoke.perWindowStateClear)
         .then(rejectUnwritten)
         .then(() => undefined),
     onChange: (handler) =>

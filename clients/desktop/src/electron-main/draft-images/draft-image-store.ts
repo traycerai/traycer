@@ -211,6 +211,8 @@ export class DraftImageStore {
   private retry: DesktopStateTimer | null = null;
   private retryAttempt = 0;
   private rootFailures = 0;
+  private collectionFailures = 0;
+  private collectionSyncOwed = false;
   private readonly stopLedger: () => void;
 
   constructor(options: DraftImageStoreOptions) {
@@ -431,7 +433,8 @@ export class DraftImageStore {
       for (const { hash } of await this.listFolder()) {
         if (!persisted.has(hash)) candidates.add(hash);
       }
-      if (candidates.size === 0) return { kind: "collected", hashes: [] };
+      if (candidates.size === 0)
+        return await this.mutex.run(() => this.finishCollection([], null));
       collecting.candidates = candidates;
       const answer = await poll(candidates);
       if (answer === null) return { kind: "held", reason: "poll incomplete" };
@@ -458,6 +461,7 @@ export class DraftImageStore {
     const persisted = this.persistedRoots();
     if (persisted === null) return { kind: "held", reason: "roots unreadable" };
     const collected: string[] = [];
+    let failure: { error: unknown } | null = null;
     for (const hash of candidates) {
       // A document that was not asked may list what is still here: keep it all.
       if (!answer.current()) break;
@@ -472,7 +476,8 @@ export class DraftImageStore {
       const aside = `${path}${COLLECTING_SUFFIX}`;
       try {
         await rename(path, aside);
-      } catch {
+      } catch (error) {
+        if (errorCode(error) !== "ENOENT") failure ??= { error };
         continue;
       }
       // A get or put that arrived during the rename read it, or will wait
@@ -480,7 +485,8 @@ export class DraftImageStore {
       // during it may root it, so it is kept, and nothing more is decided.
       const current = answer.current();
       if (collecting.touched.has(hash) || !current) {
-        await this.restore(aside, path);
+        const fault = await this.restore(aside, path);
+        failure ??= fault;
         if (!current) break;
         continue;
       }
@@ -488,18 +494,42 @@ export class DraftImageStore {
         await unlink(aside);
         collected.push(hash);
       } catch (error) {
-        this.logger.warn("[draft-images] could not delete an image", {
-          error: loggableError(error),
-        });
-        await this.restore(aside, path);
+        const restoreFault = await this.restore(aside, path);
+        failure ??= restoreFault ?? { error };
       }
     }
-    if (collected.length > 0) {
-      await syncDirectory(this.directory).catch((error: unknown) => {
-        this.logger.warn("[draft-images] could not sync after collection", {
-          error: loggableError(error),
+    return this.finishCollection(collected, failure);
+  }
+
+  private async finishCollection(
+    collected: readonly string[],
+    failure: { error: unknown } | null,
+  ): Promise<DraftImageCollectOutcome> {
+    let fault = failure;
+    if (collected.length > 0 || this.collectionSyncOwed) {
+      try {
+        await syncDirectory(this.directory);
+        this.collectionSyncOwed = false;
+      } catch (error) {
+        this.collectionSyncOwed = true;
+        fault ??= { error };
+      }
+    }
+    if (fault !== null) {
+      const retries = this.collectionFailures;
+      this.collectionFailures += 1;
+      if (retries === 0)
+        this.logger.warn("[draft-images] could not finish collection", {
+          error: loggableError(fault.error),
         });
-      });
+      else if (retries % DESKTOP_STATE_FAULT_LOG_EVERY === 0)
+        this.logger.warn("[draft-images] collection fault still held", {
+          retries,
+          error: loggableError(fault.error),
+        });
+    } else if (this.collectionFailures > 0) {
+      this.collectionFailures = 0;
+      this.logger.info("[draft-images] collection recovered", null);
     }
     return { kind: "collected", hashes: collected };
   }
@@ -655,7 +685,11 @@ export class DraftImageStore {
         await unlink(path).catch(() => undefined);
         continue;
       }
-      await this.restore(path, this.pathOf(hash));
+      const fault = await this.restore(path, this.pathOf(hash));
+      if (fault !== null)
+        this.logger.warn("[draft-images] could not restore a set-aside image", {
+          error: loggableError(fault.error),
+        });
     }
     await syncDirectory(this.directory);
     this.savedCutoff = await this.readSavedCutoff();
@@ -709,13 +743,17 @@ export class DraftImageStore {
     await syncDirectory(this.directory);
   }
 
-  private async restore(aside: string, path: string): Promise<void> {
-    await rename(aside, path).catch((error: unknown) => {
+  private async restore(
+    aside: string,
+    path: string,
+  ): Promise<{ error: unknown } | null> {
+    try {
+      await rename(aside, path);
+      return null;
+    } catch (error) {
       // `load` puts it back at the next start.
-      this.logger.warn("[draft-images] could not restore a set-aside image", {
-        error: loggableError(error),
-      });
-    });
+      return { error };
+    }
   }
 
   private persistedRoots(): Set<string> | null {

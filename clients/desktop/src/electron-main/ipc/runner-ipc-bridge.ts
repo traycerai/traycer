@@ -1,6 +1,6 @@
+import type { DesktopStateInvokeFailure } from "../../ipc-contracts/desktop-state-fault";
 import {
   DESKTOP_STATE_FAULT_LOG_EVERY,
-  desktopStateFaultMessage,
   loggableError,
 } from "@traycer-clients/shared/platform/desktop-state-fault";
 import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
@@ -1366,7 +1366,10 @@ export class RunnerIpcBridge {
     let rejected = 0;
     const logsFaults =
       desktopState && channel !== RunnerHostInvoke.draftImagesClearCompleted;
-    const reject = (err: unknown, message: string): never => {
+    const reject = (
+      err: unknown,
+      message: string,
+    ): DesktopStateInvokeFailure => {
       if (desktopState) {
         const error = loggableError(err);
         // The image store logs its own clear retry streak.
@@ -1380,9 +1383,8 @@ export class RunnerIpcBridge {
             });
           rejected += 1;
         }
-        throw Object.assign(new Error(desktopStateFaultMessage(error)), {
-          code: error.code,
-        });
+        // Electron logs rejected invokes before sending the reply.
+        return { desktopStateFault: error };
       }
       log.warn(message, { channel, error: describeLogError(err) });
       throw err;

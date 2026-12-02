@@ -1,4 +1,7 @@
-import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
+import {
+  DESKTOP_STATE_FAULT_LOG_EVERY,
+  loggableDesktopStateIpcError,
+} from "@traycer-clients/shared/platform/desktop-state-fault";
 /**
  * Garbage collection for the landing / new-epic composer's content-addressed
  * image bytes (`landing-image-store`). Reclaims IndexedDB bytes + session
@@ -124,11 +127,7 @@ export function markLandingDraftsReady(): void {
   // Fire-and-forget startup sweep — best-effort at this boundary. A failure (no
   // IndexedDB in the runtime, a transient DB error) just leaves orphans for the
   // next trigger to reclaim; it must never surface as an unhandled rejection.
-  void reconcile().catch((error: unknown) => {
-    appLogger.warn("[landing-image-gc] startup reconcile failed", {
-      error: loggableDesktopStateIpcError(error),
-    });
-  });
+  reconcileInBackground();
 }
 
 /** Whether the draft set is known and reconcile is allowed to delete. */
@@ -295,6 +294,31 @@ function answerCollection(desktop: DraftImagesBridge): void {
 const desktopAtLoad = desktopDraftImages();
 if (desktopAtLoad !== null) answerCollection(desktopAtLoad);
 
+let reconcileFailures = 0;
+
+function reconcileInBackground(): void {
+  void reconcile().then(
+    () => {
+      if (reconcileFailures === 0) return;
+      reconcileFailures = 0;
+      appLogger.info("[landing-image-gc] reconciliation recovered", {});
+    },
+    (error: unknown) => {
+      const retries = reconcileFailures;
+      reconcileFailures += 1;
+      if (retries === 0)
+        appLogger.warn("[landing-image-gc] reconcile failed", {
+          error: loggableDesktopStateIpcError(error),
+        });
+      else if (retries % DESKTOP_STATE_FAULT_LOG_EVERY === 0)
+        appLogger.warn("[landing-image-gc] reconciliation still held", {
+          retries,
+          error: loggableDesktopStateIpcError(error),
+        });
+    },
+  );
+}
+
 let reconcileTimer: Parameters<typeof clearTimeout>[0] | null = null;
 
 /**
@@ -308,11 +332,7 @@ export function scheduleLandingImageReconcile(): void {
     // Best effort, like the startup sweep: a reclaim now reads and can write
     // bytes back, so there is more than `del` to fail here, and a debounced
     // background sweep must never surface as an unhandled rejection.
-    void reconcile().catch((error: unknown) => {
-      appLogger.warn("[landing-image-gc] scheduled reconcile failed", {
-        error: loggableDesktopStateIpcError(error),
-      });
-    });
+    if (draftsReady) reconcileInBackground();
   }, RECONCILE_DEBOUNCE_MS);
 }
 

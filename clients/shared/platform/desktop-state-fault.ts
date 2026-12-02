@@ -1,6 +1,6 @@
 export const DESKTOP_STATE_FAULT_LOG_EVERY = 10;
 
-type LoggableError = {
+export type LoggableError = {
   readonly code: string | null;
   readonly name: string | null;
 };
@@ -28,6 +28,18 @@ function errnoCode(error: unknown): string | null {
     ERROR_CODE.test(error.code)
     ? error.code
     : null;
+}
+
+export function readDesktopStateFaultFields(error: unknown): LoggableError {
+  const name =
+    typeof error === "object" &&
+    error !== null &&
+    "name" in error &&
+    typeof error.name === "string" &&
+    ERROR_NAME.test(error.name)
+      ? error.name
+      : null;
+  return { code: errnoCode(error), name };
 }
 
 export function desktopStateFaultMessage(error: LoggableError): string {

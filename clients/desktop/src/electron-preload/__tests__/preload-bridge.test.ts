@@ -1135,11 +1135,31 @@ describe("preload new-capability wiring", () => {
     );
   });
 
-  it("rejects a window-state write that main kept but could not save", async () => {
-    const invokeFn = vi.fn(async () => ({
-      unwritten: true,
-      reason: "EACCES",
-    }));
+  it.each([
+    {
+      kind: "unwritten window-state reply",
+      reply: {
+        unwritten: true,
+        reason: "Desktop state fault: DesktopStateFileUnreadableError (EACCES)",
+      },
+      message: "Desktop state fault: DesktopStateFileUnreadableError (EACCES)",
+    },
+    {
+      kind: "legacy unwritten window-state reply",
+      reply: {
+        unwritten: true,
+        reason:
+          "EACCES: permission denied, open '/home/alice/.traycer/desktop-windows.json'",
+      },
+      message: "Desktop state fault: UnknownError",
+    },
+    {
+      kind: "resolved invoke fault",
+      reply: { desktopStateFault: { code: "EIO", name: "Error" } },
+      message: "Desktop state fault: Error (EIO)",
+    },
+  ])("rejects a $kind with safe details", async ({ reply, message }) => {
+    const invokeFn = vi.fn(async () => reply);
     const bridge = await loadPreload({
       authnApiUrl: undefined,
       desktopDev: undefined,
@@ -1150,10 +1170,10 @@ describe("preload new-capability wiring", () => {
 
     await expect(
       bridge.windows.perWindowState.update({ activeTabId: "tab-a" }),
-    ).rejects.toThrow("the window state was not saved: EACCES");
-    await expect(bridge.windows.perWindowState.clear()).rejects.toThrow(
-      "the window state was not saved: EACCES",
-    );
+    ).rejects.toMatchObject({ message });
+    await expect(bridge.windows.perWindowState.clear()).rejects.toMatchObject({
+      message,
+    });
   });
 
   it("carries the revocation scope both ways over the auth-session revoke channels", async () => {

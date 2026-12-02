@@ -1753,7 +1753,9 @@ function wireAppLifecycle(state: BootState, services: LifecycleServices): void {
         });
       }),
       services.windowGeometryPersistence.flushLatest().catch((err) => {
-        log.warn("[desktop] window-geometry flush failed", err);
+        log.warn("[desktop] window-geometry flush failed", {
+          error: loggableError(err),
+        });
       }),
     ]);
   };

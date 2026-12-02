@@ -899,7 +899,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
     try {
       await expect(
         Promise.resolve(draftOpenHandler()(sender(101), original.id)),
-      ).rejects.toThrow("Desktop state fault: Error");
+      ).resolves.toEqual({ desktopStateFault: { code: null, name: "Error" } });
       await store.flush();
       const reopened = new DesktopStateStore({ filePath, logger });
       await reopened.load();
@@ -1095,7 +1095,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         101,
         draft.id,
       ),
-    ).rejects.toThrow("Desktop state fault: Error");
+    ).resolves.toEqual({ desktopStateFault: { code: null, name: "Error" } });
     let unrelated: Promise<unknown> | undefined;
     try {
       await rollbackAccepted.promise;
@@ -1173,9 +1173,8 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
             101,
             draft.id,
           ),
-        ).rejects.toMatchObject({
-          code: "EIO",
-          message: "Desktop state fault: Error (EIO)",
+        ).resolves.toEqual({
+          desktopStateFault: { code: "EIO", name: "Error" },
         });
         await rollbackWriting.promise;
         original.registry.quitting = true;
@@ -1278,7 +1277,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
 
     await expect(
       Promise.resolve(draftOpenHandler()(sender(101), "draft-a")),
-    ).rejects.toThrow("Desktop state fault: Error");
+    ).resolves.toEqual({ desktopStateFault: { code: null, name: "Error" } });
 
     // The destination was seeded during `beforeLoad` (before the create
     // promise rejected), so it must be explicitly unwound: cleared and
@@ -1361,7 +1360,9 @@ describe("landing drafts held while the import ledger cannot be read", () => {
           ),
       ).toEqual([["fresh", "held"]]);
       // Written before the ledger could say whether a clear came after it.
-      await expect(fresh).rejects.toThrow("Desktop state fault: Error");
+      await expect(fresh).resolves.toEqual({
+        desktopStateFault: { code: null, name: "Error" },
+      });
       await store.flush();
       const reopened = new DesktopStateStore({ filePath, logger });
       await reopened.load();
