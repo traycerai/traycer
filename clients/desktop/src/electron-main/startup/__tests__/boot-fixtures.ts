@@ -166,7 +166,16 @@ export type QuitAnswer = QuitDecision | "hold";
 export class FakeRenderer {
   rows: UnsyncedEditsSnapshot = [];
   answer: QuitAnswer = "userCancelled";
+  /**
+   * A renderer that never answers main's fresh-snapshot query (frozen, or
+   * busy): main falls back to the rows it last received by ambient push.
+   */
+  suppressFreshReply = false;
   readonly quitQuestions: string[] = [];
+  /** The `kind` each question carried, `null` for one that carried none. */
+  readonly quitKinds: Array<string | null> = [];
+  /** The person's answers, recorded once main has them. */
+  readonly answers: QuitDecision[] = [];
   private readonly held: string[] = [];
 
   constructor(
@@ -199,11 +208,15 @@ export class FakeRenderer {
     await this.respond(requestId, decision);
   }
 
-  private respond(requestId: string, decision: QuitDecision): Promise<unknown> {
-    return this.invoke(RunnerHostInvoke.respondToQuitRequest, this.window, {
+  private async respond(
+    requestId: string,
+    decision: QuitDecision,
+  ): Promise<void> {
+    await this.invoke(RunnerHostInvoke.respondToQuitRequest, this.window, {
       requestId,
       decision,
     });
+    this.answers.push(decision);
   }
 
   private receive(message: SentToWindow): void {
@@ -212,6 +225,7 @@ export class FakeRenderer {
     const requestId: unknown = Reflect.get(payload, "requestId");
     if (typeof requestId !== "string") return;
     if (message.channel === RunnerHostEvent.getFreshUnsyncedSnapshot) {
+      if (this.suppressFreshReply) return;
       void Promise.resolve().then(() =>
         this.invoke(
           RunnerHostInvoke.freshUnsyncedSnapshotResponse,
@@ -223,6 +237,8 @@ export class FakeRenderer {
     }
     if (message.channel !== RunnerHostEvent.quitRequested) return;
     this.quitQuestions.push(requestId);
+    const kind: unknown = Reflect.get(payload, "kind");
+    this.quitKinds.push(typeof kind === "string" ? kind : null);
     void Promise.resolve().then(async () => {
       await this.invoke(
         RunnerHostInvoke.acknowledgeQuitRequest,

@@ -690,6 +690,15 @@ function closeWindow(
   return Promise.resolve();
 }
 
+/** Settles when the window actually goes away; subscribe before closing it. */
+function closed(window: BootWindow): Promise<void> {
+  return new Promise((resolve) => {
+    window.once("closed", () => {
+      resolve();
+    });
+  });
+}
+
 describe("closing a window", () => {
   it.each(CLOSE_TRIGGERS)(
     "holds the close of a window that holds words, via %s",
@@ -706,21 +715,60 @@ describe("closing a window", () => {
     },
   );
 
-  // GUARD: a window with no unconfirmed words closes as it always did.
+  // GUARD: a window with no unconfirmed words closes as it always did. A
+  // correct close may ask the window's renderer first, so this waits for the
+  // window to actually go away.
   it.each(CLOSE_TRIGGERS)(
     "GUARD: closes a window that holds no words, via %s",
     async (trigger) => {
       const { b } = await bootTwoWindows([WORDS], []);
+      const gone = closed(b.window);
 
       await closeWindow(trigger, b.window);
+      await gone;
 
       expect(b.window.isDestroyed()).toBe(true);
+      expect(b.quitQuestions).toHaveLength(0);
     },
   );
+
+  describe("when the window's renderer never answers the fresh query", () => {
+    it("a window whose last push held words stays alive and is asked", async () => {
+      const { a } = await bootTwoWindows([UNSYNCABLE_WORDS], []);
+      a.suppressFreshReply = true;
+      a.answer = "userCancelled";
+
+      a.window.close();
+
+      expect(a.window.isDestroyed()).toBe(false);
+      await vi.waitFor(
+        () => {
+          expect(a.quitQuestions).toHaveLength(1);
+        },
+        { timeout: 3_000 },
+      );
+      expect(a.window.isDestroyed()).toBe(false);
+    });
+
+    // GUARD: the same silence from a window whose last push held nothing is
+    // not a reason to ask.
+    it("GUARD: a window whose last push held nothing reaches closed with no question", async () => {
+      const { b } = await bootTwoWindows([WORDS], []);
+      b.suppressFreshReply = true;
+      const gone = closed(b.window);
+
+      b.window.close();
+      await gone;
+
+      expect(b.window.isDestroyed()).toBe(true);
+      expect(b.quitQuestions).toHaveLength(0);
+    });
+  });
 });
 
 describe("a relaunch", () => {
-  async function moveToApplications(): Promise<void> {
+  /** What the macOS move-to-Applications prompt does once the person accepts. */
+  async function acceptMoveToApplications(): Promise<void> {
     const resourcesPath = `${sandboxRoot}/resources`;
     mkdirSync(resourcesPath, { recursive: true });
     writeFileSync(`${resourcesPath}/app-update.yml`, "");
@@ -736,27 +784,41 @@ describe("a relaunch", () => {
     const { maybePromptRelocateToApplications } =
       await import("../../app/relocate-to-applications");
     await maybePromptRelocateToApplications();
-    expect(shell.relocationMoves).toBe(1);
   }
 
-  it("Move to Applications does not quit past a window that holds words", async () => {
+  it("Move to Applications is vetoed before the move when a window holds words", async () => {
     const { a } = await bootTwoWindows([WORDS], []);
     a.answer = "userCancelled";
 
-    await moveToApplications();
+    await acceptMoveToApplications();
+    // The veto comes before Electron's move: no move has been started.
+    expect(shell.relocationMoves).toBe(0);
+    await vi.waitFor(
+      () => {
+        expect(a.answers).toEqual(["userCancelled"]);
+      },
+      { timeout: 3_000 },
+    );
 
-    expect(await quitOutcome()).toBe("app stayed open");
+    expect(shell.relocationMoves).toBe(0);
+    expect(shell.quitCompleted).toBe(0);
     expect(a.quitQuestions).toHaveLength(1);
   });
 
-  it("a direct installUpdate request does not quit past a window that holds work that can never sync", async () => {
-    const { a, b } = await bootTwoWindows([UNSYNCABLE_WORDS], []);
-    a.answer = "userCancelled";
+  it("a direct installUpdate request installs nothing and quits nothing while a window holds work that can never sync", async () => {
+    const { b } = await bootTwoWindows([UNSYNCABLE_WORDS], []);
 
     await invoke(RunnerHostInvoke.appUpdateInstall, b.window);
 
-    expect(await quitOutcome()).toBe("app stayed open");
-    expect(a.quitQuestions).toHaveLength(1);
+    // The door is the update confirmation in the window that asked (B), built
+    // from the app-wide check; nothing here can see that dialog, so the
+    // outcome is that nothing was handed to the updater and the app is open.
+    expect(shell.installing).toBe(false);
+    expect(shell.quitRequests).toBe(0);
+    expect(shell.quitCompleted).toBe(0);
+    expect(
+      await invoke(RunnerHostInvoke.unsyncableWorkAcrossWindows, b.window),
+    ).toEqual({ epics: [UNSYNCABLE_WORDS], otherWindowsUnknown: false });
   });
 
   // GUARD: today's rule - the update door asks only for work that can never
@@ -774,8 +836,9 @@ describe("a relaunch", () => {
   it("GUARD: Move to Applications with no words anywhere relaunches without asking", async () => {
     const { a, b } = await bootTwoWindows([], []);
 
-    await moveToApplications();
+    await acceptMoveToApplications();
 
+    expect(shell.relocationMoves).toBe(1);
     expect(await quitOutcome()).toBe("app quit");
     expect(a.quitQuestions).toHaveLength(0);
     expect(b.quitQuestions).toHaveLength(0);
