@@ -33,6 +33,10 @@ import {
   toastFromHostError,
 } from "@/lib/host-error-toast";
 import { commitAuthoritativeProvidersList } from "@/hooks/providers/commit-authoritative-providers-list";
+import {
+  selectMutationContext,
+  useMutationStateOf,
+} from "@/hooks/use-mutation-state-of";
 
 type AwaitLoginRequest = RequestOfMethod<
   HostRpcRegistry,
@@ -132,11 +136,34 @@ function signInRequestToRecord(
  * with a fatal it marked retryable, which is how a host announces its own
  * restart or update to a request it was still holding.
  */
-function lostWithHost(error: unknown): error is HostRpcError {
+export function lostWithHost(error: unknown): error is HostRpcError {
   return (
     error instanceof HostRpcError &&
     (isHostTransportFailure(error) || hostRefusalOf(error)?.retryable === true)
   );
+}
+
+/**
+ * Whether a sign-in wait is out on `hostId`: an await-login operation still
+ * pending, parked waits included, whose operation started against that host.
+ * A page that holds a sign-in dialog for the host keeps itself while one is.
+ */
+export function useSignInWaitingOnHost(hostId: string | null): boolean {
+  const contexts = useMutationStateOf(
+    { mutationKey: providersMutationKeys.awaitLogin(), status: "pending" },
+    selectMutationContext,
+  );
+  return (
+    hostId !== null &&
+    contexts.some((context) => waitHostId(context) === hostId)
+  );
+}
+
+/** The host an await-login operation recorded in `onMutate`, if it has yet. */
+function waitHostId(context: unknown): string | null {
+  if (typeof context !== "object" || context === null) return null;
+  if (!("hostId" in context)) return null;
+  return typeof context.hostId === "string" ? context.hostId : null;
 }
 
 // The first and the longest gap before a wait lost with its host is asked
