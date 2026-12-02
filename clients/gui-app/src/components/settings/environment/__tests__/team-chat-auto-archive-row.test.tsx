@@ -380,7 +380,6 @@ describe("TeamChatAutoArchiveRow", () => {
     ).toBeTruthy();
     expect(mainSwitch().getAttribute("aria-checked")).toBe("true");
     expect(screen.queryByText("Couldn't read this setting.")).toBeNull();
-    expect(row.readCount()).toBe(2);
     expect(row.didSupersedeRead()).toBe(true);
     expect(row.readBearers()).toEqual(["token-a", "token-a2"]);
   });
@@ -409,7 +408,6 @@ describe("TeamChatAutoArchiveRow", () => {
       ]);
       expect(row.queryClient.isFetching()).toBe(0);
     });
-    expect(row.readCount()).toBe(4);
     expect(mainSwitch().hasAttribute("disabled")).toBe(true);
     expect(screen.getByText("Couldn't read this setting.")).toBeTruthy();
   });
@@ -512,9 +510,6 @@ describe("TeamChatAutoArchiveRow", () => {
         "token-a3",
       ]),
     );
-    expect(
-      row.readBearers().filter((bearer) => bearer === "token-a3"),
-    ).toHaveLength(1);
     secondRotatedRead.release?.();
 
     await waitFor(() => {

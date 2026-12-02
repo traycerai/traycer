@@ -943,11 +943,7 @@ describe("useClaimedComputerNotice beside a claimed computer's cover", () => {
         generation: era.credentialGeneration,
       });
       if (dispatches.length === 1) return a1Read.promise;
-      if (
-        era.credentialGeneration === 2 &&
-        dispatches.filter((read) => read.generation === 2).length === 1
-      )
-        return a2Read.promise;
+      if (dispatches.length === 2) return a2Read.promise;
       if (era.credentialGeneration === 3) {
         return answer({ kind: "ok", claims: [CLAIM] });
       }
@@ -979,14 +975,18 @@ describe("useClaimedComputerNotice beside a claimed computer's cover", () => {
     });
     expect(dispatches).toEqual([{ identity: "user-a", generation: 1 }]);
     await act(async () => {
-      a1Read.resolve({ kind: "unauthorized" });
+      a1Read.resolve({
+        kind: "ok",
+        claims: [{ ...CLAIM, claimantName: "Bo" }],
+      });
       await a1Read.promise;
     });
-    await waitFor(() => expect(dispatches).toHaveLength(2));
-    expect(dispatches).toEqual([
-      { identity: "user-a", generation: 1 },
-      { identity: "user-a", generation: 2 },
-    ]);
+    await waitFor(() =>
+      expect(dispatches).toEqual([
+        { identity: "user-a", generation: 1 },
+        { identity: "user-a", generation: 2 },
+      ]),
+    );
     await act(async () => {
       a2Read.resolve({ kind: "unauthorized" });
       await a2Read.promise;
