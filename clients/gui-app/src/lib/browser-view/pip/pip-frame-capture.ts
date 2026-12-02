@@ -270,6 +270,12 @@ function startNativePipCapture(input: {
     jpegBytes: Uint8Array | null,
   ): void => {
     if (disposed) return;
+    // The local bridge sends this when it tears down its capture. The host
+    // sends the same frame after an acknowledged JPEG goes idle.
+    if (frame.kind === "stalled") {
+      applyPipStreamHealth(input.epicId, input.selectionId, "stale");
+      return;
+    }
     applyCaptureFrame({
       epicId: input.epicId,
       selectionId: input.selectionId,

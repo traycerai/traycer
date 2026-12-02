@@ -1435,6 +1435,9 @@ describe("BrowserPeekTile video plane", () => {
     renderTile();
     const stream = liveStream();
     const deliver = stream.sendClientFrame.bind(stream);
+    const firstAnswerSent = Promise.withResolvers<void>();
+    const restartAnswerSent = Promise.withResolvers<void>();
+    let answerCount = 0;
     let held = false;
     let droppedCandidates = 0;
     vi.spyOn(stream, "sendClientFrame").mockImplementation((frame, payload) => {
@@ -1443,9 +1446,15 @@ describe("BrowserPeekTile video plane", () => {
         return;
       }
       deliver(frame, payload);
+      if (frame.kind === "sdpAnswer") {
+        answerCount += 1;
+        if (answerCount === 1) firstAnswerSent.resolve();
+        if (answerCount === 2) restartAnswerSent.resolve();
+      }
     });
 
     await offer(1, "video");
+    await firstAnswerSent.promise;
     const peer = peers.at(0);
     if (peer === undefined) throw new Error("expected the video peer");
 
@@ -1460,7 +1469,7 @@ describe("BrowserPeekTile video plane", () => {
         },
         null,
       );
-      await Promise.resolve();
+      await restartAnswerSent.promise;
     });
     expect(
       stream.sentFrames.filter((frame) => frame.kind === "sdpAnswer"),

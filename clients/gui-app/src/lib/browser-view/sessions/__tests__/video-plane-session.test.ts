@@ -110,6 +110,7 @@ interface PlaneState {
     sdp: string;
     candidates: readonly WebrtcIceCandidate[];
   }[];
+  readonly waitForAnswer: (negotiationId: number) => Promise<void>;
   readonly states: {
     negotiationId: number;
     state: "live" | "failed";
@@ -150,6 +151,7 @@ function setupWithAnswer(
 ): PlaneState {
   const peers: FakePeer[] = [];
   const answers: PlaneState["answers"] = [];
+  const answerWaiters = new Map<number, Array<() => void>>();
   const states: PlaneState["states"] = [];
   const statsFrames: PlaneState["statsFrames"] = [];
   const statsSamples: PlaneState["statsSamples"] = [];
@@ -159,6 +161,11 @@ function setupWithAnswer(
     sendSdpAnswer: (input) => {
       trace.push("answer:" + String(input.negotiationId));
       answers.push({ ...input });
+      const waiters = answerWaiters.get(input.negotiationId);
+      if (waiters !== undefined) {
+        answerWaiters.delete(input.negotiationId);
+        for (const resolve of waiters) resolve();
+      }
     },
     sendIceCandidate: () => {},
     sendVideoPlaneState: (input) => {
@@ -214,8 +221,19 @@ function setupWithAnswer(
     readControlPlaneRttMs,
   });
   openSessions.push(session);
+  const waitForAnswer = (negotiationId: number): Promise<void> => {
+    if (answers.some((answer) => answer.negotiationId === negotiationId)) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      const waiters = answerWaiters.get(negotiationId) ?? [];
+      waiters.push(resolve);
+      answerWaiters.set(negotiationId, waiters);
+    });
+  };
   return {
     stream,
+    waitForAnswer,
     answers,
     states,
     statsFrames,
@@ -279,10 +297,9 @@ function frameMetadata(input: {
   return partial as VideoFrameCallbackMetadata;
 }
 
-/** The registry answers through a promise chain; let it settle. */
+/** Give promise work scheduled by the real registry one fake event-loop turn. */
 async function settle(): Promise<void> {
-  await Promise.resolve();
-  await Promise.resolve();
+  await vi.advanceTimersByTimeAsync(0);
 }
 
 /** Answers the offer, opens both input channels, and reports the first frame live. */
@@ -291,7 +308,7 @@ async function goLive(
   negotiationId: number,
 ): Promise<{ readonly reliable: FakeChannel; readonly lossy: FakeChannel }> {
   plane.session.handleServerFrame(offerFrame(negotiationId, "offer-sdp"));
-  await settle();
+  await plane.waitForAnswer(negotiationId);
   const peer = plane.peers[0];
   peer.handlers.onStream(plane.stream);
   const reliable = fakeChannel("input-reliable");
@@ -477,13 +494,18 @@ describe("video plane session", () => {
     const statsRead = Promise.withResolvers<RTCStatsReport>();
 
     plane.session.handleServerFrame(offerFrame(1, "offer-sdp"));
-    await settle();
+    await plane.waitForAnswer(1);
     const peer = plane.peers[0];
-    peer.statsRead = () => statsRead.promise;
+    const statsReadStarted = Promise.withResolvers<void>();
+    peer.statsRead = () => {
+      statsReadStarted.resolve();
+      return statsRead.promise;
+    };
     peer.handlers.onStream(plane.stream);
     peer.handlers.onDataChannel(fakeChannel("input-reliable"));
     peer.handlers.onDataChannel(fakeChannel("input-lossy"));
     plane.session.noteVideoFrame(plane.stream, null);
+    await statsReadStarted.promise;
 
     plane.session.handleServerFrame({
       kind: "captureMode",
@@ -505,7 +527,8 @@ describe("video plane session", () => {
         candidateType: "host",
       }),
     );
-    await settle();
+    await statsRead.promise;
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(plane.statsSamples).toEqual([null]);
     expect(plane.statsFrames).toEqual([]);
