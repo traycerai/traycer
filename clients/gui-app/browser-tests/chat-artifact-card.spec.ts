@@ -143,8 +143,12 @@ async function scrollDownThrough(page: Page): Promise<void> {
 }
 
 async function open(page: Page): Promise<void> {
+  await openAt(page, fixture("chat-artifact-card"));
+}
+
+async function openAt(page: Page, url: string): Promise<void> {
   await serveArtifactFromPage(page);
-  await page.goto(fixture("chat-artifact-card"));
+  await page.goto(url);
   await expect(page.locator(transcriptNode())).toBeVisible();
 }
 
@@ -296,6 +300,239 @@ async function mark(locator: Locator, name: string): Promise<void> {
   await locator.evaluate((element, value) => {
     element.setAttribute("data-fixture-mark", value);
   }, name);
+}
+
+async function boxOf(locator: Locator) {
+  const box = await locator.boundingBox();
+  if (box === null) throw new Error("no layout box");
+  return { top: box.y, bottom: box.y + box.height, height: box.height };
+}
+
+/** Scroll the transcript until `edge` of the locator sits `offset` under its top. */
+async function scrollEdgeTo(
+  page: Page,
+  locator: Locator,
+  edge: "top" | "bottom",
+  offset: number,
+): Promise<void> {
+  const scroller = page.locator(transcriptNode());
+  const delta =
+    (await boxOf(locator))[edge] - (await boxOf(scroller)).top - offset;
+  await scroller.evaluate((node, by) => {
+    node.scrollTop += by;
+  }, delta);
+  await nextFrames(page, 4);
+}
+
+/** Card A's preview, its frame, and its controls with the row that sticks. */
+function previewA(page: Page) {
+  const preview = card(page, CARD_A);
+  const toolbar = preview.getByRole("toolbar", {
+    name: "HTML artifact controls",
+  });
+  return {
+    preview,
+    toolbar,
+    row: toolbar.locator("xpath=.."),
+    frame: page.locator(`iframe[title="${CARD_A}"]`),
+  };
+}
+
+async function expectTallFrame(page: Page, above: number): Promise<void> {
+  await expect
+    .poll(async () => (await boxOf(previewA(page).frame)).height)
+    .toBeGreaterThan(above);
+}
+
+async function openTallCard(page: Page): Promise<void> {
+  await openAt(page, `${fixture("chat-artifact-card")}?tall`);
+  await bringIntoView(page, CARD_A);
+  await expectTallFrame(page, 1_700);
+}
+
+test("the blank part of the stuck row keeps the pointer off the page under it", async ({
+  page,
+}) => {
+  await openTallCard(page);
+  const { preview, toolbar, row } = previewA(page);
+  await scrollEdgeTo(page, preview, "top", -700);
+  const rowBox = await row.boundingBox();
+  const toolbarBox = await toolbar.boundingBox();
+  if (rowBox === null || toolbarBox === null) throw new Error("no layout box");
+  const x = rowBox.x + 8;
+  // The premise: this point of the row is beside the controls.
+  expect(toolbarBox.x).toBeGreaterThan(x);
+
+  const hitsRow = await row.evaluate(
+    (element, point) =>
+      element.contains(document.elementFromPoint(point.x, point.y)),
+    { x, y: rowBox.y + rowBox.height / 2 },
+  );
+
+  expect(hitsRow).toBe(true);
+});
+
+/**
+ * Card A two subagent cards deep, both opened: the outer card's header, the
+ * inner one's, and the preview under them.
+ */
+async function openNestedCard(page: Page) {
+  await openAt(page, `${fixture("chat-artifact-card")}?tall&nested`);
+  const triggerOf = (name: string) =>
+    page.getByRole("button").filter({ hasText: name }).first();
+  const outer = triggerOf("Nester");
+  for (let top = 0; top <= 3000; top += 300) {
+    await scrollTranscriptTo(page, top);
+    if ((await outer.count()) > 0) break;
+  }
+  await outer.click();
+  const inner = triggerOf("Inner");
+  await inner.click();
+  await previewA(page).preview.scrollIntoViewIfNeeded();
+  await expectTallFrame(page, 1_700);
+  return {
+    outerHeader: outer.locator("xpath=.."),
+    innerHeader: inner.locator("xpath=.."),
+  };
+}
+
+test("a preview two subagent cards deep keeps its controls under both stuck headers", async ({
+  page,
+}) => {
+  const { outerHeader, innerHeader } = await openNestedCard(page);
+  const { preview, toolbar, row } = previewA(page);
+
+  await scrollEdgeTo(page, preview, "top", -700);
+
+  const scrollportTop = (await boxOf(page.locator(transcriptNode()))).top;
+  expect(Math.abs((await boxOf(outerHeader)).top - scrollportTop)).toBeLessThan(
+    1,
+  );
+  await expect
+    .poll(async () =>
+      Math.abs(
+        (await boxOf(innerHeader)).top - (await boxOf(outerHeader)).bottom,
+      ),
+    )
+    .toBeLessThan(1.5);
+  await expect
+    .poll(async () =>
+      Math.abs((await boxOf(row)).top - (await boxOf(innerHeader)).bottom),
+    )
+    .toBeLessThan(1.5);
+  await toolbar.getByRole("button", { name: "Expand" }).click({ trial: true });
+});
+
+for (const level of ["inner", "outer"] as const) {
+  test(`controls leaving a nested preview pass under the ${level} subagent header`, async ({
+    page,
+  }) => {
+    const headers = await openNestedCard(page);
+    const header =
+      level === "inner" ? headers.innerHeader : headers.outerHeader;
+    const { preview, toolbar, row } = previewA(page);
+    await scrollEdgeTo(page, preview, "top", -700);
+    const scrollportTop = (await boxOf(page.locator(transcriptNode()))).top;
+    const stuckBottom = (await boxOf(header)).bottom;
+
+    // The preview ends just under the header, so its row is partly behind it.
+    await scrollEdgeTo(
+      page,
+      preview,
+      "bottom",
+      stuckBottom - scrollportTop + 10,
+    );
+
+    const controls = await toolbar.boundingBox();
+    if (controls === null) throw new Error("no layout box");
+    const point = {
+      x: controls.x + controls.width / 2,
+      y: stuckBottom - 6,
+    };
+    // The premise: the header is still stuck, and the controls reach under it.
+    expect(Math.abs((await boxOf(header)).bottom - stuckBottom)).toBeLessThan(
+      1,
+    );
+    expect((await boxOf(row)).top).toBeLessThan(point.y);
+    expect((await boxOf(row)).bottom).toBeGreaterThan(point.y);
+
+    const hitsHeader = await header.evaluate(
+      (element, at) => element.contains(document.elementFromPoint(at.x, at.y)),
+      point,
+    );
+
+    expect(hitsHeader).toBe(true);
+  });
+}
+
+test("a page that grows as its preview leaves the transcript's top moves no scroll", async ({
+  page,
+}) => {
+  await openTallCard(page);
+  const { preview } = previewA(page);
+  const scroller = page.locator(transcriptNode());
+  await scrollEdgeTo(page, preview, "bottom", 10);
+  const before = await scroller.evaluate((node) => node.scrollTop);
+
+  await pageFrame(page, CARD_A)
+    .locator("body")
+    .evaluate((body) => {
+      body.style.minHeight = "2400px";
+    });
+  await expectTallFrame(page, 2_300);
+  await nextFrames(page, 4);
+
+  const after = await scroller.evaluate((node) => node.scrollTop);
+  expect(Math.abs(after - before)).toBeLessThan(1);
+});
+
+for (const viewport of [
+  { width: 900, height: 700 },
+  { width: 390, height: 700 },
+]) {
+  test(`an inline preview's controls stay at the transcript's top until the preview ends, ${String(viewport.width)}px wide`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await openAt(page, `${fixture("chat-artifact-card")}?tall`);
+    await bringIntoView(page, CARD_A);
+    const preview = card(page, CARD_A);
+    const frame = page.locator(`iframe[title="${CARD_A}"]`);
+    const toolbar = preview.getByRole("toolbar", {
+      name: "HTML artifact controls",
+    });
+    // The toolbar's row, which is what sticks.
+    const row = toolbar.locator("xpath=..");
+    const scroller = page.locator(transcriptNode());
+    await expect
+      .poll(async () => (await boxOf(frame)).height)
+      .toBeGreaterThan(viewport.height * 2);
+
+    // Before any scrolling inside it, the row has its own room above the page
+    // and is on show with no pointer over the card.
+    await scrollEdgeTo(page, preview, "top", 40);
+    await expect(toolbar).toHaveCSS("opacity", "1");
+    expect((await boxOf(row)).bottom).toBeLessThanOrEqual(
+      (await boxOf(frame)).top,
+    );
+
+    // Far down the page the row holds the transcript's top, over the frame,
+    // and its control takes the pointer there.
+    await scrollEdgeTo(page, preview, "top", -viewport.height);
+    const scrollportTop = (await boxOf(scroller)).top;
+    expect((await boxOf(frame)).top).toBeLessThan(scrollportTop);
+    expect(Math.abs((await boxOf(row)).top - scrollportTop)).toBeLessThan(1);
+    await toolbar.getByRole("button", { name: "Expand" }).click({
+      trial: true,
+    });
+
+    // It leaves with the preview's end rather than staying over what follows.
+    await scrollEdgeTo(page, preview, "bottom", 10);
+    expect((await boxOf(row)).top).toBeLessThan((await boxOf(scroller)).top);
+    expect((await boxOf(row)).bottom).toBeLessThanOrEqual(
+      (await boxOf(preview)).bottom + 1,
+    );
+  });
 }
 
 test("a blocker that lowers a raised card keeps its draft, its row and the approval", async ({

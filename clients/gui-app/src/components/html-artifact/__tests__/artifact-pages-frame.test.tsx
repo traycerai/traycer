@@ -498,7 +498,7 @@ describe("the room a filling page keeps for the controls", () => {
     expect(frameProps().pageInsetTop).toBe(74);
   });
 
-  it("is none in the chat, where the chip only comes up on hover", () => {
+  it("is none in the chat, where the toolbar has its own row above the page", () => {
     layOutControlsChip();
 
     renderPages({ pages: TWO_PAGES, height: 240 });
