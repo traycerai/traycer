@@ -18,7 +18,12 @@ import {
 /** Main's copy of every window's landing drafts. */
 export type LandingSendWindows = Pick<
   PerWindowState,
-  "get" | "removeDeliveredLandingDraft" | "holdsLandingDraft" | "on" | "off"
+  | "get"
+  | "removeDeliveredLandingDraft"
+  | "holdsLandingDraft"
+  | "onLandingCopiesChanged"
+  | "on"
+  | "off"
 >;
 
 export interface LandingSendsIpcBridge {
@@ -124,7 +129,11 @@ export function registerLandingSendsIpc(
     if (keptOf() !== keptHeard) windowsChanged();
   };
   windows.on("change", copiesChanged);
+  // A pending stash stage settling changes what a window may hold, with no
+  // row of any window changing.
+  const stopCopies = windows.onLandingCopiesChanged(copiesChanged);
   bridge.disposeFns.push(() => {
+    stopCopies();
     bridge.windowRegistry.off("change", windowsChanged);
     windows.off("change", copiesChanged);
   });

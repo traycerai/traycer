@@ -450,7 +450,8 @@ export class UndeliveredSendsStore {
    * The sends' legacy import: each entry put where the store holds nothing
    * at its key, with the file's receipt, in one proven rename. A file whose
    * receipt is already there takes nothing, and no store removed whole
-   * before it takes anything. Throws unless saved.
+   * before it takes anything. Throws unless the receipt is proven on disk:
+   * only then may the stage that holds the batch go.
    */
   applyLegacy(entries: Readonly<Record<string, string>>): void {
     if (this.state.kind !== "ready") this.load();
@@ -459,7 +460,11 @@ export class UndeliveredSendsStore {
     if (fence === null || ready.kind !== "ready") {
       throw new Error("undelivered sends are not readable");
     }
-    if (ready.imported) return;
+    // A receipt read back or kept after a failed rollback may be unproven.
+    if (ready.imported) {
+      this.options.fs.syncDirectory(this.options.directory);
+      return;
+    }
     const next = new Map(ready.entries);
     const changed: string[] = [];
     for (const [key, value] of Object.entries(entries)) {
@@ -487,6 +492,8 @@ export class UndeliveredSendsStore {
     // Local Storage's own record maps carry tombstones too.
     this.markUnmarkedTombstones();
     if (changed.length > 0) this.emit(changed);
+    // A rename kept live after its sync and rollback failed is not proven.
+    this.options.fs.syncDirectory(this.options.directory);
   }
 
   call(

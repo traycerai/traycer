@@ -363,6 +363,31 @@ describe("UndeliveredSendsStore", () => {
     expect(read(second, sendKey("s2"))).toBeNull();
   });
 
+  it("keeps the legacy sends' stage until their receipt is proven, though its rename stays live after its sync and rollback failed", async () => {
+    const first = await launch();
+    const imported = send("s1", {});
+    // The rename lands; its sync fails, the rollback's unlink fails, and so
+    // does the next sync.
+    fs.failSyncs = 2;
+    fs.failUnlinks = true;
+    expect(await importSends(first, { [sendKey("s1")]: imported })).toEqual({
+      kind: "unsettled",
+    });
+    expect(await readdir(directory)).toContain("legacy-sends.staged.json");
+
+    fs.failUnlinks = false;
+    first.clock.advance(60_000);
+    await first.service.flush();
+    expect(await readdir(directory)).not.toContain("legacy-sends.staged.json");
+    expect(read(first, sendKey("s1"))).toBe(imported);
+    expect(
+      await first.service.importLegacy({
+        family: "sends",
+        scan: { kind: "status" },
+      }),
+    ).toEqual({ kind: "done" });
+  });
+
   it("takes in none of a store's legacy sends once a window removed the store whole before the import, even with nothing in it", async () => {
     const first = await launch();
     expect(

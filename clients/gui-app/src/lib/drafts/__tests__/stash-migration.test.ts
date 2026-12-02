@@ -485,6 +485,44 @@ describe("the local stash on desktop, taken in through main", () => {
     expect(await databaseNames()).not.toContain(STASH_DB_NAME);
   });
 
+  it("offers nothing, stores no image, and keeps the stash when its record of earlier conversions cannot be read", async () => {
+    const bytes = new Uint8Array([1, 2, 3, 4]);
+    const hash = await sha256Hex(bytes);
+    await seedStashDb(
+      [
+        {
+          id: "stash-converted",
+          createdAt: 100,
+          content: imageDoc("image", hash, bytes.byteLength),
+          blobHashes: [hash],
+        },
+      ],
+      [{ hash, bytes, byteLength: bytes.byteLength, mimeType: "image/png" }],
+    );
+    window.localStorage.setItem(
+      "traycer-gui-app:stash-migration",
+      JSON.stringify({ "stash-converted": "draft-from-before" }),
+    );
+    const desktop = await openStashWindow(null);
+    const read = window.localStorage.getItem.bind(window.localStorage);
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation((key) => {
+      if (key === "traycer-gui-app:stash-migration")
+        throw new Error("SecurityError");
+      return read(key);
+    });
+
+    await desktop.stash.migrateLocalStash();
+
+    expect(
+      desktop.requests
+        .filter(({ family }) => family === "stash")
+        .map(({ scan }) => scan.kind),
+    ).toEqual(["status", "unavailable"]);
+    expect(desktop.windows.get("w1").landingDrafts).toEqual([]);
+    expect((await desktop.images.store.get(hash)).bytes).toBeNull();
+    expect(await databaseNames()).toContain(STASH_DB_NAME);
+  });
+
   it("takes nothing in, and stores no image, when a Clear lands during the pass", async () => {
     const bytes = new Uint8Array([5, 6, 7, 8]);
     const hash = await sha256Hex(bytes);

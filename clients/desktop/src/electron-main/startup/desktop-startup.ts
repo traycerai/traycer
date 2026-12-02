@@ -195,7 +195,7 @@ import { processReleasedHosts } from "@traycer-clients/shared/host-transport/rel
 import { FileTokenStore } from "../auth/file-token-store";
 import { DesktopSupportService } from "../app/support";
 import { MenuController } from "../menu/menu-controller";
-import { initialRouteForWindowSnapshot } from "./window-initial-route";
+import { initialRouteForRestoredWindow } from "./window-initial-route";
 import { ShellQuitState } from "./shell-quit-state";
 import { planActivateWithoutLiveWindow } from "./activate-window-plan";
 import type { RestorableWindowEntry } from "../windows/desktop-state-store";
@@ -928,7 +928,10 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   for (const entry of desktopStateStore.getRestorableWindowEntries()) {
     windowRegistry.createWithId({
       windowId: entry.windowId,
-      initialRoute: initialRouteForWindowSnapshot(entry.snapshot),
+      initialRoute: initialRouteForRestoredWindow(
+        perWindowState,
+        entry.windowId,
+      ),
       beforeLoad: null,
     });
   }
@@ -2101,7 +2104,10 @@ function restorePreservedWindowOnActivate(
 ): void {
   services.windowRegistry.createWithId({
     windowId: entry.windowId,
-    initialRoute: initialRouteForWindowSnapshot(entry.snapshot),
+    initialRoute: initialRouteForRestoredWindow(
+      services.bridge.perWindowState,
+      entry.windowId,
+    ),
     beforeLoad: null,
   });
   void services.windowRegistry.loadById(entry.windowId).catch((err) => {

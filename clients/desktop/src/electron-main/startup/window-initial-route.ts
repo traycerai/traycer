@@ -1,4 +1,16 @@
 import type { PerWindowSnapshot } from "../../ipc-contracts/window-types";
+import type { PerWindowState } from "../windows/per-window-state";
+
+/**
+ * The route a restored window opens on, from the snapshot its renderer is
+ * given: a draft held from renderers is never opened.
+ */
+export function initialRouteForRestoredWindow(
+  windows: Pick<PerWindowState, "landingProjection">,
+  windowId: string,
+): string {
+  return initialRouteForWindowSnapshot(windows.landingProjection(windowId));
+}
 
 export function initialRouteForWindowSnapshot(
   snapshot: PerWindowSnapshot,

@@ -34,7 +34,10 @@ import {
 import { currentDraftBlobOwnerId } from "@/lib/drafts/draft-blob-transport";
 import { mintDraftId, stashDraftId } from "@/lib/drafts/draft-ids";
 import { flushActiveDesktopPerWindowProjection } from "@/lib/windows/per-window-projection-debounce";
-import { startImageWriteUnder } from "@/lib/composer/landing-image-store";
+import {
+  startImageWriteUnder,
+  type LandingImageWrite,
+} from "@/lib/composer/landing-image-store";
 import {
   desktopLegacyImport,
   type LegacyImportBridge,
@@ -186,6 +189,29 @@ async function readStashBlob(
   if (!isImageBytes(record.bytes)) return null;
   if (typeof record.mimeType !== "string") return null;
   return { bytes: record.bytes, mimeType: record.mimeType };
+}
+
+/**
+ * The converted map, or `null` when it is there and cannot be read: a
+ * conversion it records is unknown, so nothing may be offered over it.
+ */
+function readConvertedMapStrictly(): Record<string, string> | null {
+  try {
+    const raw = window.localStorage.getItem(CONVERTED_MAP_KEY);
+    if (raw === null) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed)) return null;
+    const converted: Record<string, string> = {};
+    for (const [stashId, draftId] of Object.entries(parsed)) {
+      if (typeof draftId === "string") converted[stashId] = draftId;
+    }
+    return converted;
+  } catch (error: unknown) {
+    appLogger.warn("[stash-migration] converted map unreadable", {
+      error: describeLogError(error),
+    });
+    return null;
+  }
 }
 
 function readConvertedMap(): Record<string, string> {
@@ -501,9 +527,19 @@ async function migrateLocalStashToMain(
   if (windowId === null) return;
   let db: IDBDatabase | null;
   let entries: StashEntryRecord[];
+  // An empty source tells main no draft id it held can come back.
+  const scanEmpty = (): Promise<unknown> =>
+    legacy.importLegacy({
+      family: "stash",
+      scan: { kind: "complete", batch: { windowId, rows: [] } },
+    });
   try {
     db = await openStashDb();
-    if (db === null) return;
+    if (db === null) {
+      // Without IndexedDB nothing is known of the source.
+      if (rawIndexedDBFactory() !== undefined) await scanEmpty();
+      return;
+    }
     entries = (await readStashEntries(db))
       .map(parseStashEntry)
       .filter((entry): entry is StashEntryRecord => entry !== null)
@@ -521,12 +557,21 @@ async function migrateLocalStashToMain(
   const source = db;
   const reservations: LandingImageBudgetReservation[] = [];
   try {
-    // An entry an earlier build converted is that build's draft already.
-    const converted = readConvertedMap();
+    // An entry an earlier build converted is that build's draft already;
+    // with the record of those unreadable, none is offered.
+    const converted = readConvertedMapStrictly();
+    if (converted === null) {
+      await legacy.importLegacy({
+        family: "stash",
+        scan: { kind: "unavailable" },
+      });
+      return;
+    }
     const pending = entries.filter(
       (entry) => !Object.hasOwn(converted, entry.id),
     );
     if (pending.length === 0) {
+      await scanEmpty();
       source.close();
       await deleteStashDb();
       return;
@@ -536,33 +581,10 @@ async function migrateLocalStashToMain(
     const migrationStart = Date.now();
     const rows = [];
     for (const [rank, entry] of pending.entries()) {
-      let content = entry.content;
-      try {
-        const imported = await importImagesUnder(
-          {
-            content: entry.content,
-            blobHashes: entry.blobHashes,
-            readBlob: (hash) => readStashBlob(source, hash),
-            draftId: null,
-          },
-          write,
-        );
-        if (imported !== null) {
-          content = imported.content;
-          reservations.push(imported.reservation);
-        }
-      } catch (error: unknown) {
-        if (
-          !(error instanceof ImageBlobMissingError) &&
-          !(error instanceof ImageBlobCorruptError)
-        ) {
-          throw error;
-        }
-      }
       rows.push(
         legacyStashLandingRow({
           id: stashDraftId(entry.id),
-          content,
+          content: await stashEntryContent(source, entry, write, reservations),
           lastTouchedAt: migrationStart - rank,
         }),
       );
@@ -586,6 +608,40 @@ async function migrateLocalStashToMain(
   } finally {
     for (const reservation of reservations) reservation.release();
     source.close();
+  }
+}
+
+/**
+ * `entry`'s content with its images put under `write`, each one's budget
+ * held in `reservations`; an image whose bytes are missing or corrupt stays
+ * as the stash had it.
+ */
+async function stashEntryContent(
+  source: IDBDatabase,
+  entry: StashEntryRecord,
+  write: LandingImageWrite,
+  reservations: LandingImageBudgetReservation[],
+): Promise<JsonContent> {
+  try {
+    const imported = await importImagesUnder(
+      {
+        content: entry.content,
+        blobHashes: entry.blobHashes,
+        readBlob: (hash) => readStashBlob(source, hash),
+        draftId: null,
+      },
+      write,
+    );
+    if (imported === null) return entry.content;
+    reservations.push(imported.reservation);
+    return imported.content;
+  } catch (error: unknown) {
+    if (
+      error instanceof ImageBlobMissingError ||
+      error instanceof ImageBlobCorruptError
+    )
+      return entry.content;
+    throw error;
   }
 }
 

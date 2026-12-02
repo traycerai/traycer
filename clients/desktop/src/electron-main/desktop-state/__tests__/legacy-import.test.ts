@@ -32,6 +32,7 @@ import {
   type LandingDraftCopies,
 } from "../landing-send-store";
 import { nodeUndeliveredSendsFs } from "../undelivered-sends-store";
+import { registerLandingSendsIpc } from "../../ipc/landing-sends-ipc";
 import {
   DesktopStateService,
   nodeDesktopStateFs,
@@ -58,12 +59,18 @@ const faults = {
   unlink: null as RegExp | null,
   /** A read of a file whose name matches fails. */
   read: null as RegExp | null,
+  /** The folder cannot be listed. */
+  list: false,
 };
 
 let lastWritten = "";
 
 const fs: DesktopStateFs = {
   ...nodeDesktopStateFs,
+  readdir: async (path) => {
+    if (faults.list) throw new Error("EIO");
+    return nodeDesktopStateFs.readdir(path);
+  },
   readFile: async (path) => {
     if (faults.read?.test(basename(path)) === true) throw new Error("EIO");
     return nodeDesktopStateFs.readFile(path);
@@ -132,6 +139,18 @@ async function launchWithWindowsIn(
   service.registerLegacyFamily("stash", stashLegacyApplier(perWindow, service));
   await service.recoverLegacy();
   return { service, windows, perWindow };
+}
+
+/**
+ * An earlier launch saved `rows` in `w1` with their stash receipt, and
+ * stopped before removing the stage.
+ */
+async function saveStashKeepingStage(rows: readonly StashRow[]): Promise<void> {
+  const first = await launchWithWindows();
+  faults.unlink = /^legacy-stash/u;
+  await first.service.importLegacy(stash(rows));
+  faults.unlink = null;
+  stopMain();
 }
 
 /**
@@ -205,6 +224,11 @@ async function launchWithHeldDeliveries(): Promise<HeldDeliveriesLaunch> {
   deliveries.attachWindows(() => ["w1"], copies);
   const changes: PerWindowStateChange[] = [];
   perWindow.on("change", (change) => changes.push(change));
+  // As the desktop state's channel hears a proven Clear.
+  service.onChange((change) => {
+    if (change.kind === "cleared")
+      void perWindow.clearLandingDrafts(change.revision);
+  });
   service.registerLegacyFamily("stash", stashLegacyApplier(perWindow, service));
   await service.recoverLegacy();
   return {
@@ -378,6 +402,7 @@ beforeEach(async () => {
   faults.write = null;
   faults.unlink = null;
   faults.read = null;
+  faults.list = false;
 });
 
 afterEach(async () => {
@@ -824,6 +849,141 @@ describe("the legacy import's destinations and cutoffs", () => {
     readable();
     await passTime(service);
     expect(shownIds(perWindow)).toEqual(["own", "stash-kept"]);
+  });
+
+  it("shows no row a Clear retires while main cannot read its deliveries, before or after it empties the windows", async () => {
+    await saveStashKeepingStage([
+      landingRow("stash-kept", { type: "doc" }),
+      landingRow("stash-sent", { type: "doc" }),
+    ]);
+    await writeDelivered("stash-sent", null);
+    const { service, perWindow, changes } = await launchWithHeldDeliveries();
+
+    await service.clear({ requestId: "clear" });
+    await passTime(service);
+    expect(restoredIds(changes)).toEqual([]);
+    expect(shownIds(perWindow)).toEqual([]);
+  });
+
+  it("keeps a saved stash row from renderers through a ledger unreadable at launch, while the deliveries stay unread", async () => {
+    await saveStashKeepingStage([
+      landingRow("stash-kept", { type: "doc" }),
+      landingRow("stash-sent", { type: "doc" }),
+    ]);
+    await writeDelivered("stash-sent", null);
+    faults.read = /^import\.json$/u;
+    const { service, perWindow, changes } = await launchWithHeldDeliveries();
+    expect(shownIds(perWindow)).toEqual([]);
+
+    faults.read = null;
+    await passTime(service);
+    // The ledger read; the stage still waits on the deliveries.
+    expect(await readdir(directory)).toContain("legacy-stash.staged.json");
+    expect(shownIds(perWindow)).toEqual([]);
+    expect(restoredIds(changes)).toEqual([]);
+  });
+
+  it("keeps no delivery for a stage the folder could not list once its ledger reads and no stage is found", async () => {
+    await writeDelivered("draft-a", null);
+    faults.list = true;
+    faults.read = /^import\.json$/u;
+    const { service, perWindow } = await launchWithHeldDeliveries();
+    expect(perWindow.holdsLandingDraft("draft-a")).toBe(true);
+
+    faults.list = false;
+    faults.read = null;
+    await passTime(service);
+    expect(perWindow.holdsLandingDraft("draft-a")).toBe(false);
+  });
+
+  it("keeps every delivery while a stage taken back unread leaves its source to be taken in again, across a relaunch, until a scan finds it empty", async () => {
+    await stageUnappliedStash([landingRow("stash-sent", { type: "doc" })]);
+    // The stage holds bytes this build cannot read as a batch.
+    const mark = (await marks()).stash as { generation: number };
+    await writeLegacyStage(directory, "stash", mark.generation, {
+      rows: "not rows",
+    });
+    await writeDelivered("stash-sent", null);
+
+    const next = await launchWithHeldDeliveries();
+    next.readable();
+    await passTime(next.service);
+    expect(await marks()).not.toHaveProperty("stash");
+    next.deliveries.call({ kind: "ack", revision: 1 }, "w1", next.copies);
+    expect(
+      next.deliveries.call(
+        { kind: "retire", draftId: "stash-sent", revision: 1 },
+        "w1",
+        next.copies,
+      ).response.kind,
+    ).toBe("kept");
+
+    stopMain();
+    const relaunched = await launchWithHeldDeliveries();
+    relaunched.readable();
+    await passTime(relaunched.service);
+    expect(relaunched.perWindow.holdsLandingDraft("stash-sent")).toBe(true);
+    // The source, intact, is taken in again: the row it delivered is not.
+    expect(
+      await relaunched.service.importLegacy(
+        stash([landingRow("stash-sent", { type: "doc" })]),
+      ),
+    ).toEqual({ kind: "done" });
+    expect(await savedStashIds()).toEqual([]);
+  });
+
+  it("forgets a stage taken back unread once a complete scan finds its source empty", async () => {
+    await stageUnappliedStash([landingRow("stash-sent", { type: "doc" })]);
+    const mark = (await marks()).stash as { generation: number };
+    await writeLegacyStage(directory, "stash", mark.generation, {
+      rows: "not rows",
+    });
+    const { service, perWindow, readable } = await launchWithHeldDeliveries();
+    readable();
+    await passTime(service);
+    expect(perWindow.holdsLandingDraft("stash-sent")).toBe(true);
+
+    expect(await service.importLegacy(stash([]))).toMatchObject({
+      kind: "kept",
+    });
+    expect(perWindow.holdsLandingDraft("stash-sent")).toBe(false);
+  });
+
+  it("tells the windows a delivery is no longer kept once the stash stage that held it settles", async () => {
+    await stageUnappliedStash([landingRow("stash-sent", { type: "doc" })]);
+    await writeDelivered("stash-sent", null);
+    await chmod(windowsDirectory, 0o500);
+    const { service, perWindow, deliveries, readable } =
+      await launchWithHeldDeliveries();
+    const views: unknown[] = [];
+    registerLandingSendsIpc(
+      {
+        disposeFns: [],
+        windowRegistry: {
+          records: () => [{ windowId: "w1" }],
+          on: () => undefined,
+          off: () => undefined,
+          getRecordByWebContentsId: () => ({ windowId: "w1" }),
+        },
+        handleSync: () => undefined,
+        fanOut: (_channel, view) => views.push(view),
+      },
+      deliveries,
+      perWindow,
+    );
+    readable();
+    await passTime(service);
+    expect(views.at(-1)).toMatchObject({
+      deliveries: [{ draftId: "stash-sent", kept: true }],
+    });
+
+    // The stage applies with nothing left to put in the window.
+    await chmod(windowsDirectory, 0o700);
+    await passTime(service);
+    expect(await readdir(directory)).not.toContain("legacy-stash.staged.json");
+    expect(views.at(-1)).toMatchObject({
+      deliveries: [{ draftId: "stash-sent", kept: false }],
+    });
   });
 
   it("keeps a delivery and the retirement an earlier launch decided while a pending stash could present its draft", async () => {

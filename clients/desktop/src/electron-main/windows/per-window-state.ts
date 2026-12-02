@@ -501,6 +501,16 @@ export class PerWindowState {
     this.revealHeld(() => {
       this.pendingStash = this.readPendingStash();
     });
+    // Which drafts a window may hold changed, though no row may have.
+    this.events.emit("landing-copies");
+  }
+
+  /** Hear each change to {@link holdsLandingDraft}'s answers that no row change carries. */
+  onLandingCopiesChanged(listener: () => void): () => void {
+    this.events.on("landing-copies", listener);
+    return () => {
+      this.events.off("landing-copies", listener);
+    };
   }
 
   private heldFromRenderers(draftId: string): boolean {
@@ -763,6 +773,7 @@ export class PerWindowState {
       this.revealHeld(() => {
         this.deliveriesHeld = false;
       });
+      this.events.emit("landing-copies");
     });
     // Windows a file unread at launch brings back are filtered as they come,
     // and their removals count once that file is written.

@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { PerWindowSnapshot } from "../../../ipc-contracts/window-types";
-import { initialRouteForWindowSnapshot } from "../window-initial-route";
+import { PerWindowState } from "../../windows/per-window-state";
+import {
+  initialRouteForRestoredWindow,
+  initialRouteForWindowSnapshot,
+} from "../window-initial-route";
 
 const EMPTY_SNAPSHOT: PerWindowSnapshot = {
   epicTabs: [],
@@ -195,5 +199,44 @@ describe("initialRouteForWindowSnapshot", () => {
         activeLandingDraftId: "draft / one",
       }),
     ).toBe("/draft/draft%20%2F%20one");
+  });
+});
+
+describe("initialRouteForRestoredWindow", () => {
+  it("opens no draft held from the window's renderer: a pending stash's row while main cannot read its deliveries", async () => {
+    const windows = new PerWindowState(null);
+    windows.bindDeliveredLandingDrafts({
+      deliveriesRead: () => false,
+      deliveredFingerprints: () => new Set(),
+      retiringDraft: () => false,
+      deliveryRevision: () => 0,
+      removalsWritten: () => undefined,
+      onDeliveriesLoaded: () => () => undefined,
+    });
+    windows.bindPendingStash(() => ({
+      kind: "rows",
+      ids: new Set(["stash-a"]),
+    }));
+    await windows.update("window-a", {
+      epicTabs: [{ id: "tab-a", epicId: "epic-a", name: "Alpha" }],
+      activeTabId: "tab-a",
+      landingDrafts: [
+        {
+          id: "stash-a",
+          content: { type: "doc" },
+          selection: null,
+          lastTouchedAt: 0,
+          settings: null,
+          composerMode: null,
+          workspace: null,
+          closed: null,
+        },
+      ],
+      activeLandingDraftId: "stash-a",
+    });
+
+    expect(initialRouteForRestoredWindow(windows, "window-a")).toBe(
+      "/epics/epic-a/tab-a",
+    );
   });
 });

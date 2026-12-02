@@ -417,6 +417,13 @@ interface Cutoffs {
    * the clear of `generation`. A family without one is undecided.
    */
   readonly legacyMarks: ReadonlyMap<LegacyFamily, LegacyMark>;
+  /**
+   * The undecided families whose stage was taken back unread: their source,
+   * taken in again, may bring back any draft id that stage held. Each stays
+   * until the family is decided again or a complete scan finds its source
+   * empty.
+   */
+  readonly legacyDoubted: ReadonlySet<LegacyFamily>;
 }
 
 interface LegacyMark {
@@ -520,6 +527,7 @@ const EMPTY_CUTOFFS: Cutoffs = {
   clearFiles: [],
   draftImagesFrom: 0,
   legacyMarks: new Map(),
+  legacyDoubted: new Set(),
   receiptsJudgedThrough: 0,
   accountsProven: null,
 };
@@ -696,6 +704,14 @@ export class DesktopStateService {
     readonly requestId: string;
   } | null = null;
   private startupNames: readonly string[] = [];
+  /**
+   * The families whose stage file the folder listing showed at startup, or
+   * `all` when it could not be listed: until the stages are read, each may
+   * hold a stage.
+   */
+  private listedStages: ReadonlySet<LegacyFamily> | "all" = "all";
+  /** The stages are read: `legacyPending` is what each family owes. */
+  private legacyStagesRead = false;
   private openedWhileLedgerBlocked = false;
   /**
    * Whether `desktop-state` already existed at the first look. A directory
@@ -1661,11 +1677,13 @@ export class DesktopStateService {
         receiptsJudgedThrough: previous.receiptsJudgedThrough,
         accountsProven: proven,
         legacyMarks: this.retiredUndecided(previous.legacyMarks, generation),
+        // Every family is decided: retired ones are never taken in again.
+        legacyDoubted: new Set(),
       },
       () => {
         this.settleGap(gap, size);
         this.legacyPending.clear();
-        this.announceLegacyPending();
+        this.legacyStagesRead = true;
         cancelRetry(this.legacyWork);
         this.acceptClear(
           request.requestId,
@@ -1673,6 +1691,9 @@ export class DesktopStateService {
           files,
           covered,
         );
+        // Heard only once the Clear has emptied the windows: a row the
+        // stage held is retired with them, never shown first.
+        this.announceLegacyPending();
       },
     );
     if (outcome.kind === "failed") {
@@ -2626,7 +2647,12 @@ export class DesktopStateService {
           : { kind: "unsettled" };
       }
       if (scan.kind === "unavailable") this.legacyScanUnavailable = true;
-      if (scan.kind !== "complete" || legacyBatchEmpty(request)) return kept;
+      if (scan.kind !== "complete") return kept;
+      if (legacyBatchEmpty(request)) {
+        // Its source holds nothing: no draft id it held can come back.
+        await this.forgetDoubt(family);
+        return kept;
+      }
       const batch = parseJsonValue(scan.batch) ?? null;
       const applier = this.legacyAppliers.get(family);
       if (batch === null || applier === undefined) return kept;
@@ -2673,9 +2699,12 @@ export class DesktopStateService {
     }
     const marks = new Map(previous.legacyMarks);
     marks.set(family, { generation, state: "imported" });
+    // The new stage names every draft its source can still bring.
+    const doubted = new Set(previous.legacyDoubted);
+    doubted.delete(family);
     const outcome = await this.commitCutoff(
       [],
-      { ...previous, legacyMarks: marks },
+      { ...previous, legacyMarks: marks, legacyDoubted: doubted },
       () => {
         this.legacyPending.set(family, {
           stage: { kind: "read", batch },
@@ -2802,6 +2831,22 @@ export class DesktopStateService {
     for (const unit of this.deviceRecords()) unit.legacyApplyOwed = false;
   }
 
+  private async forgetDoubt(family: LegacyFamily): Promise<void> {
+    const previous = this.ledger.cutoffs;
+    if (!previous.legacyDoubted.has(family)) return;
+    const doubted = new Set(previous.legacyDoubted);
+    doubted.delete(family);
+    const outcome = await this.commitCutoff(
+      [],
+      { ...previous, legacyDoubted: doubted },
+      () => {
+        this.announceLegacyPending();
+      },
+    );
+    // Not saved: the doubt stays, and the next empty scan tries again.
+    this.noteOutcome(this.legacyWork, `legacy-${family}`, outcome, "retry");
+  }
+
   /**
    * Take back the mark of a family whose stage holds no batch this build can
    * read: its source is kept and taken in again. The stage, unmarked, is
@@ -2812,9 +2857,11 @@ export class DesktopStateService {
     const previous = this.ledger.cutoffs;
     const marks = new Map(previous.legacyMarks);
     marks.delete(family);
+    const doubted = new Set(previous.legacyDoubted);
+    doubted.add(family);
     const outcome = await this.commitCutoff(
       [],
-      { ...previous, legacyMarks: marks },
+      { ...previous, legacyMarks: marks, legacyDoubted: doubted },
       () => {
         this.settleLegacy(family);
       },
@@ -2927,13 +2974,37 @@ export class DesktopStateService {
    * the folder listed, or one an unlistable folder may hold, is `unread`.
    */
   pendingLegacyStage(family: LegacyFamily): LegacyStage | null {
-    if (!this.loadDone || this.ledger.blocked) {
-      return this.accountsUndiscovered ||
-        this.startupNames.includes(`${legacyStem(family)}.json`)
+    if (!this.legacyStagesRead) {
+      return this.listedStages === "all" || this.listedStages.has(family)
         ? { kind: "unread" }
         : null;
     }
-    return this.legacyPending.get(family)?.stage ?? null;
+    const pending = this.legacyPending.get(family);
+    if (pending !== undefined) return pending.stage;
+    // A stage taken back unread leaves its source to be taken in again,
+    // under the same draft ids: any of them may come back.
+    return this.ledger.cutoffs.legacyDoubted.has(family)
+      ? { kind: "undecodable" }
+      : null;
+  }
+
+  /**
+   * The batch of every pending stage, for the image roots it names. Throws
+   * while a stage may exist that is not read.
+   */
+  pendingLegacyBatches(): readonly JsonValue[] {
+    const batches: JsonValue[] = [];
+    for (const family of LEGACY_FAMILIES) {
+      const stage = this.legacyStagesRead
+        ? (this.legacyPending.get(family)?.stage ?? null)
+        : this.pendingLegacyStage(family);
+      if (stage === null) continue;
+      if (stage.kind !== "read") {
+        throw new Error(`the legacy ${family} stage is not read`);
+      }
+      batches.push(stage.batch);
+    }
+    return batches;
   }
 
   /** Hear every change to what {@link pendingLegacyStage} answers. */
@@ -3009,6 +3080,7 @@ export class DesktopStateService {
         this.oweDraftApply(stage.kind === "read" ? stage.batch : null);
       }
     }
+    this.legacyStagesRead = true;
   }
 
   /** A routed key's route, or `null` for a key that is not routed. */
@@ -3036,6 +3108,13 @@ export class DesktopStateService {
       });
     }
     this.startupNames = names;
+    this.listedStages = this.accountsUndiscovered
+      ? "all"
+      : new Set(
+          LEGACY_FAMILIES.filter((family) =>
+            names.includes(`${legacyStem(family)}.json`),
+          ),
+        );
 
     for (const route of this.options.routes) {
       if (route.scope !== "account") continue;
@@ -3963,6 +4042,7 @@ export class DesktopStateService {
           clearFiles: cutoffs.clearFiles,
           draftImagesFrom: cutoffs.draftImagesFrom,
           legacyMarks: Object.fromEntries(cutoffs.legacyMarks),
+          legacyDoubted: [...cutoffs.legacyDoubted],
           receiptsJudgedThrough: cutoffs.receiptsJudgedThrough,
           accountsProven:
             cutoffs.accountsProven === null
@@ -5006,6 +5086,8 @@ function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
   const imagesFrom = fields.draftImagesFrom;
   const legacyMarks = parseLegacyMarks(fields.legacyMarks);
   if (legacyMarks === null) return null;
+  const legacyDoubted = parseLegacyDoubted(fields.legacyDoubted);
+  if (legacyDoubted === null) return null;
   const judgedThrough = fields.receiptsJudgedThrough ?? 0;
   const proven = fields.accountsProven ?? null;
   if (
@@ -5014,7 +5096,7 @@ function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
     scoped === undefined &&
     files === undefined
   ) {
-    return { ...EMPTY_CUTOFFS, legacyMarks };
+    return { ...EMPTY_CUTOFFS, legacyMarks, legacyDoubted };
   }
   if (
     typeof generation !== "number" ||
@@ -5119,6 +5201,7 @@ function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
     clearFiles,
     draftImagesFrom,
     legacyMarks,
+    legacyDoubted,
     receiptsJudgedThrough: judgedThrough,
     accountsProven,
   };
@@ -5147,6 +5230,20 @@ function parseLegacyMarks(
     marks.set(family, { generation, state });
   }
   return marks;
+}
+
+function parseLegacyDoubted(
+  value: JsonValue | undefined,
+): ReadonlySet<LegacyFamily> | null {
+  const doubted = new Set<LegacyFamily>();
+  if (value === undefined) return doubted;
+  if (!isJsonArray(value)) return null;
+  for (const entry of value) {
+    const family = LEGACY_FAMILIES.find((name) => name === entry);
+    if (family === undefined) return null;
+    doubted.add(family);
+  }
+  return doubted;
 }
 
 function parseRetiredList(body: JsonValue): readonly string[] | null {
