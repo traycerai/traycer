@@ -39,6 +39,7 @@ import type { VoiceEngineEvents } from "@/lib/voice/engine";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useTracySurfaceStore } from "@/stores/bots/tracy-surface-store";
 import {
+  ownsLastCall,
   useVoiceSessionStore,
   type CallTarget,
 } from "@/stores/voice/voice-session-store";
@@ -867,18 +868,19 @@ describe("a call's one authority", () => {
       expect(fake.sentTexts).toEqual(["Hold the build"]);
     });
 
-    // A revocation with no identity transition leaves the call live until
-    // its renewal asks: a sign-out waiting on its storage bumps the
-    // generation and writes nothing to the auth store.
+    // A revocation with no identity transition: a sign-out waiting on its
+    // storage bumps the generation and writes nothing to the auth store. The
+    // call's standing notification ends it at once, with nothing waiting.
     describe.each(
       REVOCATIONS.filter(({ name }) => name.includes("waits on its storage")),
     )("when $name while the call is live", ({ revoke }) => {
-      it("ends a refused renewal as session-changed and sends none of them", async () => {
+      it("ends the call as session-changed at the revocation itself, sends none of the words, and renews nothing", async () => {
         await dial();
         expect(useVoiceSessionStore.getState().phase).toBe("live");
         speak("Hold the build");
         await revoke();
-        expect(useVoiceSessionStore.getState().phase).toBe("live");
+        // At the revocation itself, with no renewal asked yet.
+        expect(useVoiceSessionStore.getState().phase).toBe("idle");
 
         act(() => {
           engine().events?.onClosed("connection");
@@ -893,16 +895,25 @@ describe("a call's one authority", () => {
       });
     });
 
-    it("ends the call at a confirmed sign-out, as session-changed, before any renewal and with nothing sent", async () => {
+    it("ends the call once at a confirmed sign-out, as session-changed, before any renewal and with nothing sent, and leaves no line for the new sign-in", async () => {
       await dial();
       expect(useVoiceSessionStore.getState().phase).toBe("live");
       speak("Hold the build");
+      const original = useVoiceSessionStore.getState().sessionEnded;
+      const ends: Array<string | null> = [];
+      useVoiceSessionStore.setState({
+        sessionEnded: (reason) => {
+          ends.push(reason);
+          original(reason);
+        },
+      });
 
       await signOutAndBackIn("user-1-again");
 
       const state = useVoiceSessionStore.getState();
       expect(state.phase).toBe("idle");
-      expect(state.endReason).toBe("session-changed");
+      expect(ends).toEqual(["session-changed"]);
+      expect(ownsLastCall(state)).toBe(false);
       expect(fake.sentTexts).toEqual([]);
       expect(mint).toHaveBeenCalledTimes(1);
       expect(engine().close).toHaveBeenCalled();

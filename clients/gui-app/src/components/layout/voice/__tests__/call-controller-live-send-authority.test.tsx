@@ -15,7 +15,8 @@ import {
   QueryClient,
   QueryClientProvider,
 } from "@tanstack/react-query";
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import type { ReactNode } from "react";
 import {
   afterEach,
   beforeEach,
@@ -32,11 +33,9 @@ import type {
   BotOpenResponse,
   BotRecord,
 } from "@traycer/protocol/host/bot/schemas";
-import {
-  AuthService,
-  type ExternalSession,
-  type VoiceCallAuthority,
-} from "@/lib/auth/auth-service";
+import { useShellLocalPlaneAdmission } from "@/hooks/auth/use-shell-local-plane-admission";
+import { AuthService, type ExternalSession } from "@/lib/auth/auth-service";
+import { appLogger } from "@/lib/logger";
 import { callFailureLine } from "@/lib/voice/call";
 import { OUTPUT_HANGOVER_WITHOUT_LEVEL_MS } from "@/lib/voice/scheduler";
 import type { VoiceEngineEvents } from "@/lib/voice/engine";
@@ -44,10 +43,12 @@ import { botMutationKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useTracySurfaceStore } from "@/stores/bots/tracy-surface-store";
 import {
+  ownsLastCall,
   useVoiceSessionStore,
   type CallTarget,
 } from "@/stores/voice/voice-session-store";
 import { CallController } from "../call-controller";
+import { VoiceOutcomeLine } from "../voice-ended-line";
 
 const VALIDATION_URL = "http://localhost:5005/api/v3/user/negotiated";
 const BOT_ID = "bot-1";
@@ -112,6 +113,9 @@ const fake = vi.hoisted(() => {
     failSends: { current: false },
     // How many sends reached the cache-level `onMutate`.
     held: { count: 0 },
+    // Attempts made while the session is not verified, and whether the bound
+    // on them was hit (the test then retires the session to end a retry loop).
+    suspendedAttempts: { count: 0, guardTripped: false },
   };
 });
 
@@ -360,6 +364,8 @@ function okMint(id: string): VoiceSessionMintFetchResult {
   };
 }
 
+const SUSPENDED_ATTEMPT_BOUND = 2;
+
 const SEND_RESPONSE = {
   messageId: "m1",
   requestId: "r1",
@@ -442,6 +448,8 @@ beforeEach(async () => {
   fake.dispatched.length = 0;
   fake.hold.current = null;
   fake.held.count = 0;
+  fake.suspendedAttempts.count = 0;
+  fake.suspendedAttempts.guardTripped = false;
   fake.failSends.current = false;
   heldGates = [];
   pendingSignOuts = [];
@@ -501,6 +509,19 @@ beforeEach(async () => {
           return undefined;
         }
         fake.held.count += 1;
+        if (useAuthStore.getState().status !== "signed-in") {
+          fake.suspendedAttempts.count += 1;
+          // A pump that retries while suspended would spin without yielding:
+          // past the bound the test retires the session itself, so the next
+          // refusal is final and the real controller ends the call.
+          if (
+            fake.suspendedAttempts.count > SUSPENDED_ATTEMPT_BOUND &&
+            !fake.suspendedAttempts.guardTripped
+          ) {
+            fake.suspendedAttempts.guardTripped = true;
+            startSignOutThatFails();
+          }
+        }
         return fake.hold.current;
       },
     }),
@@ -655,6 +676,39 @@ function externalSessionForUser(
   };
 }
 
+/** The outcome line, mounted as the composer draws it. */
+function renderOutcomeLine(): void {
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <VoiceOutcomeLine surface="composer" />
+    </QueryClientProvider>,
+  );
+}
+
+/** The text of every outcome line now drawn. */
+function drawnLines(): ReadonlyArray<string> {
+  return screen
+    .queryAllByTestId("voice-outcome-line")
+    .map((node) => node.textContent);
+}
+
+const SESSION_CHANGED_COPY =
+  "The call's sign-in session changed. Start a new call to continue.";
+const ACCOUNT_COPY = "Call ended when you switched accounts.";
+
+/** Every end the controller writes to the voice store, with its reason. */
+function recordEnds(): () => ReadonlyArray<string | null> {
+  const original = useVoiceSessionStore.getState().sessionEnded;
+  const reasons: Array<string | null> = [];
+  useVoiceSessionStore.setState({
+    sessionEnded: (reason) => {
+      reasons.push(reason);
+      original(reason);
+    },
+  });
+  return () => reasons;
+}
+
 function ended(): string | null {
   return useVoiceSessionStore.getState().endReason;
 }
@@ -793,6 +847,8 @@ describe("a live call's words and its sign-in session", () => {
     await mutationsSettled();
     await settle();
     expect(fake.dispatched).toEqual([]);
+    expect(fake.suspendedAttempts.count).toBeLessThanOrEqual(1);
+    expect(fake.suspendedAttempts.guardTripped).toBe(false);
     expect(fake.held.count).toBe(1);
     expect(await spokenLines()).not.toContain(FAILURE_LINE);
 
@@ -828,93 +884,355 @@ describe("a live call's words and its sign-in session", () => {
   });
 });
 
-describe("voiceCallStanding against isVoiceCallAuthorityLive", () => {
-  const scenarios: ReadonlyArray<{
-    readonly name: string;
-    readonly authority: () => Promise<VoiceCallAuthority>;
-  }> = [
-    { name: "a fresh session", authority: () => Promise.resolve(capture()) },
-    {
-      name: "a session that is unverified",
-      authority: () => {
-        const a = capture();
-        suspend();
-        return Promise.resolve(a);
-      },
-    },
-    {
-      name: "after a sign-out has started",
-      authority: () => {
-        const a = capture();
-        startSignOutThatFails();
-        return Promise.resolve(a);
-      },
-    },
-    {
-      name: "after a sign-out has finished",
-      authority: async () => {
-        const a = capture();
-        await act(async () => {
-          await service.signOut();
-        });
-        return a;
-      },
-    },
-    {
-      name: "after the credentials were replaced",
-      authority: async () => {
-        const a = capture();
-        await signOutAndBackIn("user-1-again");
-        return a;
-      },
-    },
-    {
-      name: "after the account was switched",
-      authority: async () => {
-        const a = capture();
-        act(() =>
-          service.applyExternalSession(
-            externalSessionForUser("user-2", "user-2-token"),
-          ),
-        );
-        await settle();
-        return a;
-      },
-    },
-    {
-      name: "after the same user's bearer rotated",
-      authority: async () => {
-        const a = capture();
-        act(() =>
-          service.applyExternalSession(
-            externalSessionForUser("user-1", "user-1-rotated"),
-          ),
-        );
-        await settle();
-        return a;
-      },
-    },
-    {
-      name: "after the service was disposed",
-      authority: () => {
-        const a = capture();
-        service.dispose();
-        return Promise.resolve(a);
-      },
-    },
-  ];
+const SEND_FAILED_WARNING = "[voice] call send failed";
 
-  function capture() {
+function sendFailedWarnings(warn: { mock: { calls: unknown[][] } }): number {
+  return warn.mock.calls.filter(([message]) => message === SEND_FAILED_WARNING)
+    .length;
+}
+
+/** The real demotion: the server rejects the access token and the refresh. */
+async function demoteSameUser(): Promise<void> {
+  vi.stubGlobal("fetch", () =>
+    Promise.resolve(new Response(null, { status: 401 })),
+  );
+  const outcome = await service.revalidateCurrentContext();
+  expect(outcome?.kind).toBe("rejected");
+  expect(useAuthStore.getState().status).toBe("unverified");
+}
+
+describe("a call whose sign-in is retired with nothing waiting to be sent", () => {
+  it("ends as session-changed when a sign-out starts and its delete fails, with no later event, and draws the line", async () => {
+    await dial();
+    renderOutcomeLine();
+
+    startSignOutThatFails();
+    await settle();
+
+    expect(ended()).toBe("session-changed");
+    expect(fake.dispatched).toEqual([]);
+    expect(ownsLastCall(useVoiceSessionStore.getState())).toBe(true);
+    expect(drawnLines()).toEqual([SESSION_CHANGED_COPY]);
+  });
+
+  it("ends as session-changed and draws the line when the auth service is disposed, with nothing waiting", async () => {
+    await dial();
+    renderOutcomeLine();
+
+    service.dispose();
+    await settle();
+
+    expect(ended()).toBe("session-changed");
+    expect(fake.dispatched).toEqual([]);
+    expect(ownsLastCall(useVoiceSessionStore.getState())).toBe(true);
+    expect(drawnLines()).toEqual([SESSION_CHANGED_COPY]);
+  });
+
+  it("ends once as session-changed when the same user signs out and in again, and draws no line for the new sign-in", async () => {
+    await dial();
+    renderOutcomeLine();
+    const ends = recordEnds();
+
+    await signOutAndBackIn("user-1-again");
+
+    expect(ends()).toEqual(["session-changed"]);
+    expect(fake.dispatched).toEqual([]);
+    expect(useVoiceSessionStore.getState().phase).toBe("idle");
+    expect(ownsLastCall(useVoiceSessionStore.getState())).toBe(false);
+    expect(drawnLines()).toEqual([]);
+  });
+
+  it("ends as account when another account takes the window", async () => {
+    await dial();
+
+    act(() =>
+      service.applyExternalSession(
+        externalSessionForUser("user-2", "user-2-token"),
+      ),
+    );
+    await settle();
+
+    expect(ended()).toBe("account");
+    expect(fake.dispatched).toEqual([]);
+  });
+});
+
+describe("a switch of account with a call live", () => {
+  it.each([
+    { label: "an empty outbox", words: [] as ReadonlyArray<string> },
+    {
+      label: "words queued while the session was suspended",
+      words: ["First thing", "Second thing"],
+    },
+  ])(
+    "ends the call as account once, draws the account line once for the incoming account, and sends nothing, with $label",
+    async ({ words }) => {
+      await dial();
+      renderOutcomeLine();
+      const ends = recordEnds();
+      if (words.length > 0) {
+        suspend();
+        for (const word of words) await say(word);
+        expect(fake.dispatched).toEqual([]);
+      }
+
+      act(() =>
+        service.applyExternalSession(
+          externalSessionForUser("user-2", "user-2-token"),
+        ),
+      );
+      await mutationsSettled();
+      await settle();
+
+      expect(ends()).toEqual(["account"]);
+      expect(useVoiceSessionStore.getState().phase).toBe("idle");
+      expect(ownsLastCall(useVoiceSessionStore.getState())).toBe(true);
+      expect(drawnLines()).toEqual([ACCOUNT_COPY]);
+      expect(fake.dispatched).toEqual([]);
+      expect(fake.held.count).toBe(0);
+    },
+  );
+});
+
+describe("the sign-in marker's two listeners", () => {
+  it("ends the call and claims its line for the sign-in it ended under, never one that moved in during the teardown", async () => {
+    await dial();
+    let retired = false;
+    const unsubscribe = useVoiceSessionStore.subscribe((state, previous) => {
+      if (
+        retired ||
+        state.endReason !== "account" ||
+        previous.endReason !== null
+      ) {
+        return;
+      }
+      retired = true;
+      useVoiceSessionStore.getState().retireSignIn();
+    });
+
+    act(() =>
+      service.applyExternalSession(
+        externalSessionForUser("user-2", "user-2-token"),
+      ),
+    );
+    await settle();
+    unsubscribe();
+
+    expect(retired).toBe(true);
+    expect(useVoiceSessionStore.getState().phase).toBe("idle");
+    expect(ownsLastCall(useVoiceSessionStore.getState())).toBe(false);
+  });
+
+  it.each([
+    { order: "the voice store's listener first", probeFirst: false },
+    { order: "another auth-store listener first", probeFirst: true },
+  ])(
+    "shows the account line exactly once, with $order, through a real controller and auth service",
+    async ({ probeFirst }) => {
+      cleanup();
+      vi.resetModules();
+      const authStoreModule = await import("@/stores/auth/auth-store");
+      let bringCurrent: (() => void) | null = null;
+      if (probeFirst) {
+        authStoreModule.useAuthStore.subscribe(() => bringCurrent?.());
+      }
+      const voiceStoreModule =
+        await import("@/stores/voice/voice-session-store");
+      bringCurrent = voiceStoreModule.bringSignInCurrent;
+      const { AuthService: FreshAuthService } =
+        await import("@/lib/auth/auth-service");
+      const { CallController: FreshController } =
+        await import("../call-controller");
+      const { VoiceOutcomeLine: FreshLine } =
+        await import("../voice-ended-line");
+      const freshHost = new MockRunnerHost({
+        signInUrl:
+          "https://auth.traycer.ai/sign-in?redirect_uri=traycer%3A%2F%2Fauth",
+        authnBaseUrl: "http://localhost:5005",
+        localHost: null,
+        hosts: [],
+        workspaceFolderPickerPaths: undefined,
+        hasLocalHost: undefined,
+        traycerCli: undefined,
+      });
+      const fresh = new FreshAuthService({ runnerHost: freshHost });
+      vi.spyOn(freshHost, "mintVoiceSession").mockImplementation(() =>
+        Promise.resolve(okMint("vs1")),
+      );
+      vi.spyOn(freshHost, "getVoiceAvailability").mockImplementation(() =>
+        Promise.resolve({ kind: "ok", available: true, voiceSelection: null }),
+      );
+      vi.spyOn(freshHost, "endVoiceSession").mockImplementation(() =>
+        Promise.resolve({ kind: "ok", closedAt: 1 }),
+      );
+      fake.auth.current = fresh;
+      await freshHost.tokenStore.signIn(
+        { token: "user-1-token", refreshToken: "user-1-refresh" },
+        { id: "user-1", email: "user-1@example.com", name: "user-1 display" },
+      );
+      await fresh.start();
+      const client = new QueryClient();
+      render(
+        <QueryClientProvider client={client}>
+          <FreshController />
+          <FreshLine surface="composer" />
+        </QueryClientProvider>,
+      );
+      const freshVoice = voiceStoreModule.useVoiceSessionStore;
+      act(() => freshVoice.getState().driver?.start(CHANNEL_CALL));
+      await settle();
+      expect(freshVoice.getState().phase).toBe("live");
+
+      act(() =>
+        fresh.applyExternalSession(
+          externalSessionForUser("user-2", "user-2-token"),
+        ),
+      );
+      await settle();
+
+      expect(freshVoice.getState().endReason).toBe("account");
+      expect(voiceStoreModule.ownsLastCall(freshVoice.getState())).toBe(true);
+      expect(drawnLines()).toEqual([ACCOUNT_COPY]);
+      expect(fake.track.stop).toHaveBeenCalledTimes(1);
+      cleanup();
+      fresh.dispose();
+    },
+  );
+});
+
+describe("a refused send's warning", () => {
+  it("is not logged for a suspended refusal, and is logged once for a real failure", async () => {
+    const warn = vi.spyOn(appLogger, "warn");
+    await dial();
+    const gate = holdCallSends();
+    await say("First thing");
+    suspend();
+    gate.resolve();
+    await mutationsSettled();
+    await settle();
+    expect(sendFailedWarnings(warn)).toBe(0);
+    resume();
+    await settle();
+    expect(fake.dispatched).toEqual(["First thing"]);
+    expect(sendFailedWarnings(warn)).toBe(0);
+
+    fake.failSends.current = true;
+    await say("Second thing");
+
+    expect(sendFailedWarnings(warn)).toBe(1);
+  });
+
+  it("is not logged for a retired refusal", async () => {
+    const warn = vi.spyOn(appLogger, "warn");
+    await dial();
+    const gate = holdCallSends();
+    await say("Hold the build");
+    startSignOutThatFails();
+    gate.resolve();
+    await mutationsSettled();
+    await settle();
+
+    expect(ended()).toBe("session-changed");
+    expect(sendFailedWarnings(warn)).toBe(0);
+  });
+});
+
+describe("a real same-user demotion through the live pump", () => {
+  it("holds the words said while demoted, and sends them once, in order, after the real recovery", async () => {
+    await dial();
+    await demoteSameUser();
+
+    await say("First thing");
+    await say("Second thing");
+    expect(fake.dispatched).toEqual([]);
+    expect(ended()).toBeNull();
+
+    act(() =>
+      service.applyExternalSession(
+        externalSessionForUser("user-1", "user-1-rotated"),
+      ),
+    );
+    await settle();
+
+    expect(useAuthStore.getState().status).toBe("signed-in");
+    expect(fake.dispatched).toEqual(["First thing", "Second thing"]);
+    expect(fake.suspendedAttempts.guardTripped).toBe(false);
+    expect(ended()).toBeNull();
+  });
+});
+
+describe("a call's mint and end while its sign-in is suspended", () => {
+  it("send nothing under the bearer", async () => {
     const authority = service.captureVoiceCallAuthority();
     if (authority === null) throw new Error("no authority to capture");
-    return authority;
-  }
+    const mintOnHost = vi.spyOn(host, "mintVoiceSession");
+    const endOnHost = vi.spyOn(host, "endVoiceSession");
+    mintOnHost.mockClear();
+    endOnHost.mockClear();
+    suspend();
 
-  it.each(scenarios)("agrees for $name", async ({ authority }) => {
-    const handle = await authority();
-
-    expect(service.voiceCallStanding(handle) === "live").toBe(
-      service.isVoiceCallAuthorityLive(handle),
+    const minted = await service.mintVoiceSession(
+      { offerSdp: "offer", input: "", voice: null, voicePolicy: null },
+      authority,
     );
+    const ended = await service.endVoiceSession("vs1", authority);
+
+    expect(minted).toEqual({ kind: "principal-changed" });
+    expect(ended).toEqual({ kind: "principal-changed" });
+    expect(mintOnHost).not.toHaveBeenCalled();
+    expect(endOnHost).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * The shell's own mounting decision, as `RootComponent` takes it: the real
+ * admission hook, with the call controller under it only while the shell is
+ * admitted (`RootComponent` renders the app shell, which holds the controller,
+ * only while `admission.admitted`).
+ */
+function AdmittedShell(): ReactNode {
+  const admission = useShellLocalPlaneAdmission();
+  return admission.admitted ? <CallController /> : null;
+}
+
+describe("a call under the real shell admission", () => {
+  it("is ended by the shell's unmount when another window starts a sign-in, with its held words dropped and no renewal", async () => {
+    cleanup();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AdmittedShell />
+      </QueryClientProvider>,
+    );
+    const mintOnHost = vi.spyOn(host, "mintVoiceSession");
+    await dial();
+    expect(useVoiceSessionStore.getState().phase).toBe("live");
+    suspend();
+    await say("First thing");
+    await say("Second thing");
+    expect(fake.dispatched).toEqual([]);
+    const mintsBefore = mintOnHost.mock.calls.length;
+
+    act(() => service.applyExternalSession({ status: "signing-in" }));
+    await mutationsSettled();
+    await settle();
+
+    expect(useAuthStore.getState().status).toBe("signing-in");
+    const state = useVoiceSessionStore.getState();
+    expect(state.phase).toBe("idle");
+    expect(state.endReason === null || state.endReason === "ended").toBe(true);
+    expect(engine().close).toHaveBeenCalled();
+    expect(fake.dispatched).toEqual([]);
+    expect(mintOnHost.mock.calls.length).toBe(mintsBefore);
+
+    act(() =>
+      service.applyExternalSession(
+        externalSessionForUser("user-1", "user-1-rotated"),
+      ),
+    );
+    await mutationsSettled();
+    await settle();
+
+    expect(fake.dispatched).toEqual([]);
+    expect(mintOnHost.mock.calls.length).toBe(mintsBefore);
   });
 });
