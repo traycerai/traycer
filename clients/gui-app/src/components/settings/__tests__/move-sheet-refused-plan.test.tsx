@@ -473,7 +473,7 @@ function renderGiveDialog(
         currentEnvironmentId={null}
         team={TEAM}
         onClose={onClose ?? (() => undefined)}
-        onStarted={() => undefined}
+        onSent={() => () => undefined}
         onGiven={() => undefined}
       />
     </QueryClientProvider>,

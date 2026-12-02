@@ -4,7 +4,10 @@ import {
 } from "@/components/settings/environment/configuration-source";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { useTeamComputerClaim } from "@/hooks/auth/use-team-computers";
-import { TeamGiveDialog } from "@/components/settings/panels/team-give-dialog";
+import {
+  TeamGiveDialog,
+  type GiveAnswer,
+} from "@/components/settings/panels/team-give-dialog";
 import { useMayChangeTeamConfiguration } from "@/hooks/environment/use-may-change-team-configuration";
 import { ClaimRunningWork } from "@/components/settings/team/claim-running-work";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -90,7 +93,16 @@ export interface StartedGive {
 export interface OwnershipReceipt {
   readonly line: string | null;
   readonly show: (line: string) => void;
-  readonly giveStarted: (give: StartedGive) => void;
+  /**
+   * Takes a give's start as it is sent, and its answer whenever it comes: a
+   * started give waits here for its team to own the computer. Returns the
+   * release its dialog calls once it is gone; a failure answered after that
+   * is shown here, once.
+   */
+  readonly giveSent: (
+    give: StartedGive,
+    answer: Promise<GiveAnswer>,
+  ) => () => void;
 }
 
 /**
@@ -495,12 +507,12 @@ function TeamEnvironmentSourceControl(
           currentEnvironmentId={props.currentEnvironmentId}
           team={selected}
           onClose={() => setSelected(null)}
-          onStarted={(team) => {
-            props.receipt.giveStarted({
-              teamId: team.ownerId,
-              line: givenLine(props.hostName, team),
-            });
-          }}
+          onSent={(team, answer) =>
+            props.receipt.giveSent(
+              { teamId: team.ownerId, line: givenLine(props.hostName, team) },
+              answer,
+            )
+          }
           onGiven={(team) => {
             props.receipt.show(givenLine(props.hostName, team));
             setSelected(null);

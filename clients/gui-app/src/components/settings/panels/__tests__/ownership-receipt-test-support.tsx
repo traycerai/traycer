@@ -12,6 +12,6 @@ export function WithReceipt(props: {
   return props.children({
     line,
     show: setLine,
-    giveStarted: () => undefined,
+    giveSent: () => () => undefined,
   });
 }

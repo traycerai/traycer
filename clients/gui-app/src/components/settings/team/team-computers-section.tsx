@@ -1,6 +1,7 @@
 import { TeamComputerUnattendedSetup } from "./team-computer-unattended-setup";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { toast } from "sonner";
 import type { TeamComputer } from "@traycer-clients/shared/host-client/team-computers";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -47,6 +48,18 @@ function TeamComputers(props: { readonly environmentId: string }): ReactNode {
   const teamName = usePickedTeamLabel(props.environmentId) ?? "this team";
   const teamHandle = usePickedTeamHandle(props.environmentId);
   const [claiming, setClaiming] = useState<TeamComputer | null>(null);
+  // Whether the claim's dialog is still there to show its failure.
+  const claimWatched = useRef(false);
+  useEffect(
+    () => () => {
+      claimWatched.current = false;
+    },
+    [],
+  );
+  const closeClaim = (): void => {
+    claimWatched.current = false;
+    setClaiming(null);
+  };
   const computers = (read.data ?? []).filter(
     (host) => host.hostKind === "personal",
   );
@@ -135,12 +148,16 @@ function TeamComputers(props: { readonly environmentId: string }): ReactNode {
         computer={claiming}
         pending={claim.isPending}
         failure={claim.error?.message ?? null}
-        onClose={() => setClaiming(null)}
-        onClaim={(hostId) =>
-          claim.mutate(hostId, {
-            onSuccess: () => setClaiming(null),
-          })
-        }
+        onClose={closeClaim}
+        onClaim={(hostId) => {
+          claimWatched.current = true;
+          // The answer outlives the dialog: a failure it is no longer there
+          // to show is the toast's, in the same words.
+          void claim.mutateAsync(hostId).then(closeClaim, (error: unknown) => {
+            if (!claimWatched.current && error instanceof Error)
+              toast.error(error.message);
+          });
+        }}
       />
     </section>
   );

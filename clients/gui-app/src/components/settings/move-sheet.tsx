@@ -43,6 +43,11 @@ import { HowTraycerHandlesThis } from "@/components/settings/members/how-traycer
 import { moveRowLabel } from "@/components/settings/personal/personal-page-status";
 import { answeredThisOpening } from "@/components/settings/move/answered-this-opening";
 import { useStatusReadFromNow } from "@/components/settings/move/use-status-read-from-now";
+import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
+import {
+  moveAttemptUnderWay,
+  moveStoppedReason,
+} from "@/lib/environment/move-in-progress";
 import {
   moveWentOn,
   useMoveRerun,
@@ -238,7 +243,7 @@ function MoveSheetBody(props: {
   const retryPlan = (): void => {
     redialHostForRetry(target.hostId);
     if (rerun.stopped && refusal !== null) {
-      rerun.rerun(refusal, () => {
+      rerun.rerun(() => {
         setChoices(new Map());
         setNotAwaiting(false);
       });
@@ -362,8 +367,8 @@ function MoveSheetBody(props: {
 
 /**
  * What the computer's own status says once it has no move waiting for a word.
- * A move under way or finished is the move's progress, exactly as after
- * Accept; a stopped one is the sheet's own stopped line (`planRefusal`); a
+ * A move under way or finished, or an attempt the computer has not ended, is
+ * the move's progress, exactly as after Accept; a stopped one is the sheet's own stopped line (`planRefusal`); a
  * computer that moved nothing says so.
  */
 function MovedOnState(props: {
@@ -377,7 +382,7 @@ function MovedOnState(props: {
   const { onMoveUnderWay } = props;
   // Unread, the Accept or plan this sheet holds still moved nothing.
   const { data, unread } = useStatusReadFromNow(props.client, props.hostId);
-  const underWay = data !== null && moveWentOn(data);
+  const underWay = data !== null && moveGoesOn(data);
   useEffect(() => {
     if (underWay) onMoveUnderWay();
   }, [underWay, onMoveUnderWay]);
@@ -390,6 +395,20 @@ function MovedOnState(props: {
       pending={props.pending}
       onRetry={props.onRetry}
     />
+  );
+}
+
+/**
+ * Past the person's word, or an attempt the computer works on by itself. A
+ * stopped attempt also reads `retry`; its setup says it stopped, and the sheet
+ * shows it as its stopped line instead.
+ */
+function moveGoesOn(status: EnvironmentStatusResponseV13): boolean {
+  if (moveWentOn(status)) return true;
+  const setup = status.setup;
+  return (
+    moveAttemptUnderWay(status) &&
+    (setup === null || moveStoppedReason(setup.state) === null)
   );
 }
 
@@ -459,10 +478,10 @@ function planOnceReachKnown(read: {
 }
 
 /**
- * This opening's refused plan read, else the re-run's own refusal. A computer
- * with no move waiting for a word (also after an Accept answered so) never
- * shows that refusal: a stopped move is its stopped line with Retry, and
- * anything else is `movedOn`, which its own status says.
+ * This opening's refused plan read. A computer with no move waiting for a
+ * word (also after an Accept answered so) never shows that refusal: a stopped
+ * move, or a Retry's re-run that stopped again, is its stopped line with
+ * Retry, and anything else is `movedOn`, which its own status says.
  */
 function planRefusal(
   plan: { readonly error: { readonly message: string } | null },
@@ -472,10 +491,10 @@ function planRefusal(
 ): { readonly movedOn: boolean; readonly refusal: string | null } {
   const refused = answered ? plan.error : null;
   const notAwaiting = acceptNotAwaiting || isMoveNotAwaiting(refused);
-  if (rerun.stoppedLine !== null && (notAwaiting || rerun.stoppedAgain !== null))
+  if (rerun.stoppedLine !== null && (notAwaiting || rerun.stoppedAgain))
     return { movedOn: false, refusal: rerun.stoppedLine };
   if (notAwaiting) return { movedOn: true, refusal: null };
-  return { movedOn: false, refusal: refused?.message ?? rerun.stoppedAgain };
+  return { movedOn: false, refusal: refused?.message ?? null };
 }
 
 /** A refused plan's line and its Retry. */

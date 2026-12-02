@@ -2,6 +2,7 @@ import { useHostCredentialStatus } from "@/hooks/host/use-host-credential-status
 import { useHostOwnership } from "@/hooks/auth/use-host-ownership";
 /** Docs: see ../SETTINGS.md (Host Overview's settings source). */
 import { useCallback, useState, type ReactNode } from "react";
+import { toast } from "sonner";
 import {
   HostOverviewSettingsCardSlot,
   type OwnershipReceipt,
@@ -99,8 +100,21 @@ function useOwnershipReceipt(
         setShown({ holder, line });
         setStarted(null);
       },
-      giveStarted: (give) =>
-        setStarted({ ...give, holder, startedAt: Date.now() }),
+      giveSent: (give, answer) => {
+        let watched = true;
+        void answer.then((settled) => {
+          if (settled.kind === "started")
+            setStarted({ ...give, holder, startedAt: Date.now() });
+          else if (
+            !watched &&
+            (settled.kind === "not_finished" || settled.kind === "failed")
+          )
+            toast.error(settled.failure);
+        });
+        return () => {
+          watched = false;
+        };
+      },
     },
     onReturn,
   };

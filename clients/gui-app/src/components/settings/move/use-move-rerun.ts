@@ -49,8 +49,8 @@ export interface MoveRerun {
   readonly planReadable: boolean;
   /** A Retry's re-run went on with the accepted move instead of asking again. */
   readonly resumed: boolean;
-  /** The refusal shown before the Retry, again once its re-run stopped before asking. */
-  readonly stoppedAgain: string | null;
+  /** A Retry's re-run stopped before it asked again. */
+  readonly stoppedAgain: boolean;
   /** The move, or a Retry's re-run of it, stopped: it refuses every plan until it runs again. */
   readonly stopped: boolean;
   /**
@@ -59,12 +59,11 @@ export interface MoveRerun {
    */
   readonly stoppedLine: string | null;
   readonly pending: boolean;
-  readonly rerun: (refusal: string, started: () => void) => void;
+  readonly rerun: (started: () => void) => void;
 }
 
 interface Rerun {
   readonly attemptId: string;
-  readonly refusal: string;
   readonly answeredAt: number;
 }
 
@@ -159,22 +158,17 @@ export function useMoveRerun(
     planKey: rerun === null ? undefined : [rerun.attemptId],
     planReadable: rerun === null || reading === "asks",
     resumed: reading === "resumed",
-    stoppedAgain:
-      rerun !== null && reading === "stopped_again" ? rerun.refusal : null,
+    stoppedAgain: reading === "stopped_again",
     stopped,
     stoppedLine: seenStopped ? stoppedMoveLine(status) : null,
     pending: retry.isPending,
-    rerun: (refusal, started) => {
+    rerun: (started) => {
       retry.mutate(
         {},
         {
           onSuccess: (answer) => {
             started();
-            setRerun({
-              attemptId: answer.attemptId,
-              refusal,
-              answeredAt: Date.now(),
-            });
+            setRerun({ attemptId: answer.attemptId, answeredAt: Date.now() });
           },
         },
       );
