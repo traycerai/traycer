@@ -783,6 +783,50 @@ describe("maintenanceDoctor IPC", () => {
     },
   );
 
+  it.each([
+    RunnerHostInvoke.traycerHostDoctor,
+    RunnerHostInvoke.traycerMaintenanceDoctor,
+  ])(
+    "preserves the Windows credentials ACL guidance on %s",
+    async (channel) => {
+      const credentialsPath = String.raw`C:\Users\desktop-user\.traycer\cli\credentials`;
+      const guidance =
+        "grants access to principals beyond the file owner / SYSTEM. On a shared or VDI machine those principals can read the bearer token. Use icacls to remove the unexpected grants, or move the file to a per-user profile location.";
+      installFakeCli(
+        resolveWith({
+          issues: [
+            {
+              code: "WINDOWS_CREDENTIALS_ACL_PERMISSIVE",
+              severity: "warning",
+              title: "Credentials file has non-owner read access (Windows)",
+              message: `${credentialsPath} ${guidance}`,
+              details: { credentialsPath, permissivePrincipals: [] },
+              fixAction: null,
+              terminalCommand: null,
+            },
+          ],
+        }),
+      );
+      const mgmt = await import("../host-management-ipc");
+      mgmt.setActiveEnvironment("production");
+      const bridge = makeBridge();
+      mgmt.registerHostManagementIpc(bridge as never);
+      const handler = bridge.handlers.get(channel);
+      if (handler === undefined) throw new Error("expected Doctor handler");
+      await expect(handler(null, null)).resolves.toMatchObject({
+        issues: [
+          {
+            code: "WINDOWS_CREDENTIALS_ACL_PERMISSIVE",
+            message: `<path-1> ${guidance}`,
+            details: { credentialsPath: "<redacted>" },
+            fixAction: null,
+            terminalCommand: null,
+          },
+        ],
+      });
+    },
+  );
+
   it("scrubs diagnostic paths on the strict Doctor route while preserving the command", async () => {
     installFakeCli(resolveWith(realShapedDoctorPayload()));
     const mgmt = await import("../host-management-ipc");

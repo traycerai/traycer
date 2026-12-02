@@ -66,6 +66,12 @@ describe("scrubSupportText", () => {
     expect(scrubSupportText(input)).toBe("notes <path-1> and <path-2>");
   });
 
+  it("preserves a semicolon separating a path from prose", () => {
+    expect(scrubSupportText("open /mnt/archive; then verify it")).toBe(
+      "open <path-1>; then verify it",
+    );
+  });
+
   it("reuses the same path pseudonym for identical paths within one call", () => {
     const input =
       "first /Users/anurag/project/a.ts then again /Users/anurag/project/a.ts";

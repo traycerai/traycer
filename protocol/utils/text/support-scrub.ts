@@ -27,15 +27,17 @@ import { redactSensitiveText, SENSITIVE_KEY_PATTERN } from "./redaction";
 // belong to a pathname. Unmatched stack-frame punctuation still delimits it.
 const PATH_CHAR = String.raw`[^\s\/\\"'` + "`" + String.raw`<>|()[\]{},;]`;
 const PATH_WORD = String.raw`(?:${PATH_CHAR}|(?<=\w)'(?=\w)|\([^()\r\n\\/]+\)|\[[^\[\]\r\n\\/]+\])+`;
-const WORD_SEPARATOR = String.raw`(?:[ \t]+|,[ \t]*)`;
+const WORD_SEPARATOR = String.raw`(?:[ \t]+|,[ \t]*|;(?=\S))`;
 const PATH_SEGMENT = String.raw`${PATH_WORD}(?:${WORD_SEPARATOR}${PATH_WORD})*`;
+// A semicolon followed by spaces can also occur inside a directory name.
+const PATH_DIRECTORY = String.raw`${PATH_SEGMENT}(?:;[ \t]+${PATH_SEGMENT})*`;
 const FILE_WORD = String.raw`(?=${PATH_WORD}\.[A-Za-z0-9]{1,16}\b)${PATH_WORD}`;
 // Prefer a filename ending in a later word over a dotted word within it.
 const PATH_END = String.raw`(?:(?:${PATH_WORD}${WORD_SEPARATOR})*${FILE_WORD}|${PATH_SEGMENT})`;
 const POSIX_START = String.raw`(?:file:\/\/(?:[^\/\s]+)?\/+|~\/+|(?<!:)\/{2,}|\/(?!\/))`;
 const WINDOWS_START = String.raw`(?:[A-Za-z]:[\\/]+|\\{2,})`;
-const POSIX_BODY = String.raw`(?:${PATH_SEGMENT}\/)*${PATH_END}`;
-const WINDOWS_BODY = String.raw`(?:${PATH_SEGMENT}[\\/]+)*${PATH_END}`;
+const POSIX_BODY = String.raw`(?:${PATH_DIRECTORY}\/)*${PATH_END}`;
+const WINDOWS_BODY = String.raw`(?:${PATH_DIRECTORY}[\\/]+)*${PATH_END}`;
 
 const ABSOLUTE_PATH = new RegExp(
   String.raw`(?<![\w./\\@%+-])(?:${POSIX_START}${POSIX_BODY}|${WINDOWS_START}(?:${WINDOWS_BODY})?)`,

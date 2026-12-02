@@ -105,6 +105,8 @@ describe("electron-log sanitizing hook", () => {
     "/mnt/[customer]/credentials",
     "/mnt/Acme, Inc/private/credentials",
     "/mnt/client.json private contract.txt",
+    "/mnt/customer;private/designs/credentials",
+    "/mnt/customer; private/designs/credentials",
   ])("removes the complete path from logger text and fields (%s)", (path) => {
     expect(
       throughHooks([

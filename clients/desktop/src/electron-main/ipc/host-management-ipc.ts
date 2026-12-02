@@ -10,7 +10,7 @@ import {
 } from "@traycer/protocol/utils/text/support-scrub";
 import { randomUUID } from "node:crypto";
 import { readFile, stat, mkdir, writeFile } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { join, posix, win32 } from "node:path";
 import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import { log } from "../app/logger";
 import {
@@ -490,19 +490,34 @@ function projectAvailableSnapshot(raw: unknown): HostAvailableSnapshot {
 }
 
 function projectDoctorIssue(issue: HostDoctorIssue): HostDoctorIssue {
-  const path = issue.details?.path;
-  // The CLI can put the path at the start of the diagnostic. Redact the
-  // known value before passing the explanation through the general scrubber.
+  // The CLI can start its copy with an absolute value from its diagnostic
+  // fields. Strip the known paths first so the surrounding guidance survives.
+  const paths = [
+    ...new Set(
+      Object.values(issue.details ?? {}).filter(
+        (value): value is string =>
+          typeof value === "string" &&
+          (posix.isAbsolute(value) || win32.isAbsolute(value)),
+      ),
+    ),
+  ].sort((first, second) => second.length - first.length);
   const safeCopy = (copy: string): string =>
     scrubSupportText(
-      typeof path === "string" && isAbsolute(path)
-        ? copy.replaceAll(path, "<path-1>")
-        : copy,
+      paths.reduce(
+        (text, path, index) => text.replaceAll(path, `<path-${index + 1}>`),
+        copy,
+      ),
     );
+  // This fixed ACL phrase describes a credential without containing one.
+  const aclPhrase = "can read the bearer token.";
+  const message =
+    issue.code === "WINDOWS_CREDENTIALS_ACL_PERMISSIVE"
+      ? issue.message.split(aclPhrase).map(safeCopy).join(aclPhrase)
+      : safeCopy(issue.message);
   return {
     ...issue,
     title: safeCopy(issue.title),
-    message: safeCopy(issue.message),
+    message,
     details: deepScrubSupportValue(issue.details),
   };
 }

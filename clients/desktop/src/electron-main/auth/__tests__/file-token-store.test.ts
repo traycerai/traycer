@@ -16,6 +16,7 @@ import {
   statSync,
   watch,
   writeFileSync,
+  type FSWatcher,
 } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -276,27 +277,48 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     const { log } = await import("../../app/logger");
     vi.mocked(log.warn).mockClear();
     vi.mocked(log.info).mockClear();
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     let attempts = 0;
-    let canWatch = false;
+    let canWatch = true;
+    const initialWatch = Promise.withResolvers<FSWatcher>();
     const store = new FileTokenStore({
       environment: ENVIRONMENT,
       authnBaseUrl: AUTHN_BASE_URL,
       watchImpl: (directory) => {
         attempts += 1;
-        if (canWatch) return watch(directory, () => undefined);
+        if (canWatch) {
+          const watcher = watch(directory, () => undefined);
+          initialWatch.resolve(watcher);
+          return watcher;
+        }
         throw Object.assign(new Error(`EACCES: watch '${directory}'`), {
           code: "EACCES",
         });
       },
     });
     stores.push(store);
-    const stop = store.subscribe(() => undefined);
-    const warning = "[file-token-store] unable to install credentials watcher";
+    await store.get();
+    await store.signIn(
+      { token: "watch-test-token", refreshToken: "watch-test-refresh" },
+      IDENTITY,
+    );
+    const caughtUp = Promise.withResolvers<void>();
+    const stop = store.subscribe((change) => {
+      if (change.present) caughtUp.resolve();
+    });
+    const warning = "[file-token-store] credentials watcher error";
     const stillHeld =
       "[file-token-store] credentials watcher still unavailable";
     const recovered = "[file-token-store] credentials watcher reinstalled";
     try {
+      const watcher = await initialWatch.promise;
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      canWatch = false;
+      watcher.emit(
+        "error",
+        Object.assign(new Error("credentials watcher failed"), {
+          code: "EACCES",
+        }),
+      );
       let delay = 1_000;
       for (let retry = 1; retry <= 20; retry += 1) {
         await vi.advanceTimersByTimeAsync(delay);
@@ -322,6 +344,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       expect(log.info).not.toHaveBeenCalledWith(recovered);
       await vi.advanceTimersByTimeAsync(30_000);
       expect(log.info).toHaveBeenCalledWith(recovered);
+      await caughtUp.promise;
     } finally {
       stop();
       store.dispose();
