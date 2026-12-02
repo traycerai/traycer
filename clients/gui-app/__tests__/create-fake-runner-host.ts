@@ -296,6 +296,7 @@ export function createFakeRunnerHost(
       authority.republish();
       return Promise.resolve({ kind: "published" as const });
     },
+    fleetHoldsListing: () => false,
     // `null` = this shell owns no registry cadence, so a consumer keeps its own
     // timer. The same answer the browser/dev topology gives.
     onRegisteredHostsChange: () => null,

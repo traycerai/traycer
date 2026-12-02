@@ -574,6 +574,13 @@ export class MobileRunnerHost implements IRunnerHost {
   /** The ordinal of the newest read that published, or 0. */
   private newestPublishedFleetRead = 0;
   /**
+   * Each listing `adoptListing` put in front of the authority, keyed by the
+   * response object `listRegisteredHosts` resolved with, to the identity
+   * generation it was adopted under. Weak, so a listing nobody holds any more
+   * takes its acknowledgement with it; see `fleetHoldsListing`.
+   */
+  private readonly adoptedListings = new WeakMap<HostListResponse, number>();
+  /**
    * The in-window selection authority (the "shell with no main process"
    * binding the contract names): the SAME engine desktop mounts in Electron
    * main, behind the in-process adapter, fed by the three ports below. The
@@ -911,6 +918,23 @@ export class MobileRunnerHost implements IRunnerHost {
       read,
       identity.generation,
       fleetRowsOfListing(response),
+    );
+    // Recorded whether the rows published, matched the fleet, or lost to a
+    // later read that already published: in each case the authority holds
+    // this identity's fleet at least as new as this listing.
+    this.adoptedListings.set(response, identity.generation);
+  }
+
+  /**
+   * `IRunnerHost.fleetHoldsListing`: true only for a response object this
+   * host's own `listRegisteredHosts` adopted, and only while the identity
+   * generation it was adopted under is still current. A later listing is a
+   * different object, so its own adoption (or the lack of one) decides it.
+   */
+  fleetHoldsListing(listing: HostListResponse): boolean {
+    return (
+      this.adoptedListings.get(listing) ===
+      this.selectionIdentity.current().generation
     );
   }
 

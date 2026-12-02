@@ -34,6 +34,7 @@ import {
   type TeamComputerReleaseResult,
 } from "../team-computer-release";
 import type { SandboxCatalogueReadinessRequest } from "@traycer/protocol/host/sandbox-control";
+import type { HostListResponse } from "@traycer/protocol/host/host-status";
 import {
   createSandboxViaHttp,
   destroySandboxViaHttp,
@@ -431,6 +432,12 @@ export class MockRunnerHost implements IRunnerHost {
       current.hosts,
     );
     return Promise.resolve({ kind: "published" });
+  }
+
+  /** Never: this mock adopts no listing into its fleet. */
+  fleetHoldsListing(listing: HostListResponse): boolean {
+    void listing;
+    return false;
   }
 
   readonly tray: MockTrayState = new MockTrayState();
