@@ -679,7 +679,7 @@ function createDirtyEpicHandle(
     markTuiAgentRecordListAuthoritative: () => undefined,
     markTuiAgentRecordListFailed: () => undefined,
     applyChatRecordDelta: () => undefined,
-    applyChatRecordRefDelta: () => undefined,
+    applyChatRecordRefDelta: () => true,
     applyConfirmedChatMutation: () => undefined,
     applyTuiAgentRecords: () => undefined,
     applyTuiAgentRecordTouches: () => undefined,

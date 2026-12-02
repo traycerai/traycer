@@ -6,6 +6,7 @@ import {
 import { acquireHostConnection } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { isReopenableHostStreamClose } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import {
+  readStreamClientViewer,
   useStreamHostId,
   useStreamMethodSupport,
   useWsStreamClient,
@@ -172,9 +173,13 @@ export function ChatRecordsStreamMount(): ReactNode {
         handle.store.getState().applyTuiAgentRecordDelta(delta);
       } else {
         handle.store.getState().applyChatRecordDelta(delta);
-        handle.store
+        // A frame the chat-reference plane refused (answered for an unknown
+        // or another viewer) announces no stamp: the held revision may only
+        // advance past rows this viewer's plane took.
+        const applied = handle.store
           .getState()
           .applyChatRecordRefDelta(delta, answeredForViewer);
+        if (!applied) return;
       }
       // AFTER the rows are dispatched, and only on the paths that dispatched
       // them: the stamp announces "this client now holds the list at that
@@ -204,9 +209,9 @@ export function ChatRecordsStreamMount(): ReactNode {
       if (disposed) return;
       let client: ChatRecordsStreamClient | null = null;
       let openedAtMs = 0;
-      // The identity this session subscribes as: whom its frames answer for.
-      const answeredForViewer =
-        useAuthStore.getState().contextMetadata?.userId ?? null;
+      // The identity this session subscribes as: whom its frames answer for,
+      // taken from the client instance that answers them.
+      const answeredForViewer = readStreamClientViewer(streamClient);
       client = new ChatRecordsStreamClient({
         wsStreamClient: streamClient,
         callbacks: {

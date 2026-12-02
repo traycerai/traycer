@@ -6,7 +6,7 @@
  * supplied. What a chip draws follows the G/L boundary of the resolver; what a
  * click does follows the re-check with the host.
  */
-import { StrictMode, type ReactNode } from "react";
+import { StrictMode, useSyncExternalStore, type ReactNode } from "react";
 import {
   act,
   cleanup,
@@ -87,6 +87,7 @@ const mocks = vi.hoisted(() => {
     navigateToTabIntent:
       vi.fn<(navigate: unknown, intent: unknown, source: unknown) => void>(),
     readiness: { ready: true, listeners: new Set<() => void>() },
+    agentRoles: { enabled: true, listeners: new Set<() => void>() },
     roleClaims: {
       current: {},
     },
@@ -96,6 +97,18 @@ const mocks = vi.hoisted(() => {
 function setHostReady(ready: boolean): void {
   mocks.readiness.ready = ready;
   for (const listener of mocks.readiness.listeners) listener();
+}
+
+function setAgentRolesEnabled(enabled: boolean): void {
+  mocks.agentRoles.enabled = enabled;
+  for (const listener of mocks.agentRoles.listeners) listener();
+}
+
+function subscribeAgentRoles(listener: () => void): () => void {
+  mocks.agentRoles.listeners.add(listener);
+  return () => {
+    mocks.agentRoles.listeners.delete(listener);
+  };
 }
 
 vi.mock("@/lib/host", async (importOriginal) => ({
@@ -164,10 +177,14 @@ const toastError = vi.spyOn(toast, "error");
 let queryClient: QueryClient;
 
 function Providers(props: { readonly children: ReactNode }): ReactNode {
+  const agentRolesEnabled = useSyncExternalStore(
+    subscribeAgentRoles,
+    () => mocks.agentRoles.enabled,
+  );
   return (
     <StrictMode>
       <QueryClientProvider client={queryClient}>
-        <AgentRolesEnabledContext value>
+        <AgentRolesEnabledContext value={agentRolesEnabled}>
           <TooltipProvider>{props.children}</TooltipProvider>
         </AgentRolesEnabledContext>
       </QueryClientProvider>
@@ -264,6 +281,7 @@ beforeEach(() => {
     defaultOptions: { queries: { retry: false } },
   });
   mocks.readiness.ready = true;
+  mocks.agentRoles.enabled = true;
   mocks.roleClaims.current = {};
   recordNegotiatedHostMethods(HOST_ID, ["agent.resolveReference"]);
   answerReference("none", {});
@@ -1143,7 +1161,7 @@ describe("a chat recreated under another owner while the list was in flight", ()
         chatId: CHAT_A_ID,
         reason: "deleted",
       },
-      null,
+      signedInViewerId(),
     );
     handle.store.getState().applyChatRecordRefDelta(
       {
@@ -1151,7 +1169,7 @@ describe("a chat recreated under another owner while the list was in flight", ()
         epicId: OPEN_TASK_ID,
         record: streamedChatRecord(CHAT_A_ID, SECOND_OWNER, "Fix the build"),
       },
-      null,
+      signedInViewerId(),
     );
     handle.store.getState().applyChatRecordRefs(
       [
@@ -1252,8 +1270,24 @@ describe("a click when the serving host's chat.subscribe is below the open expec
             publicId: PUBLIC_A,
           },
         },
-        null,
+        signedInViewerId(),
       );
+    });
+
+    held.release();
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+    });
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+  });
+
+  it("opens nothing when agent roles were turned off while the re-check was pending", async () => {
+    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    const held = await clickAndHold(handle, CHAT_A_ID);
+    act(() => {
+      setAgentRolesEnabled(false);
     });
 
     held.release();

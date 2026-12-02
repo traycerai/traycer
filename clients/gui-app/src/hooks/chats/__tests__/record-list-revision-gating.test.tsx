@@ -36,7 +36,13 @@ import {
   type Query,
   type QueryClient,
 } from "@tanstack/react-query";
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  waitFor,
+} from "@testing-library/react";
 import * as Y from "yjs";
 import type {
   RecordListRecencyPatch,
@@ -62,6 +68,14 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type { ChatRecordsStreamDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
+import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
+import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
+import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
+import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list-revision";
+import { recordStreamClientViewer } from "@/lib/host/stream-runtime-context";
+import { ChatRecordsStreamMount } from "@/providers/chat-records-stream-mount";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
@@ -71,8 +85,13 @@ import { createAppQueryClient } from "@/lib/query-client";
 import {
   EpicSessionContext,
   EpicSessionHostClientContext,
+  getOpenEpicRegistry,
+  handleHostIds,
 } from "@/lib/registries/epic-session-registry";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import {
+  type EpicStreamClientFactory,
+  type OpenEpicState,
+} from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
   openStoreForTestWithQueuedBridge,
@@ -139,6 +158,43 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   useHostClient: () => runtime.client,
   useHostRuntimeClient: () => runtime.client,
 }));
+
+// The record stream's mount, for the cases that mount it beside the list: its
+// transport is supplied here (none unless a case names one) and its delta
+// callback is captured, so a frame can be delivered by hand.
+const recordStream: {
+  client: IHostStreamClient<HostStreamRpcRegistry> | null;
+  deliver:
+    | ((
+        delta: ChatRecordsStreamDelta,
+        listRevision: RecordListRevision | null,
+      ) => void)
+    | null;
+} = vi.hoisted(() => ({ client: null, deliver: null }));
+vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/host/stream-runtime-context")
+  >()),
+  useWsStreamClient: () => recordStream.client,
+  useStreamMethodSupport: () =>
+    recordStream.client === null ? null : "supported",
+  useStreamHostId: () => (recordStream.client === null ? null : HOST_ID),
+}));
+vi.mock(
+  "@traycer-clients/shared/host-transport/chat-records-stream-client",
+  () => ({
+    ChatRecordsStreamClient: class {
+      constructor(options: {
+        readonly callbacks: {
+          readonly onDelta: NonNullable<typeof recordStream.deliver>;
+        };
+      }) {
+        recordStream.deliver = options.callbacks.onDelta;
+      }
+      close(): void {}
+    },
+  }),
+);
 
 function chatRow(
   overrides: Partial<ChatRecordSummaryV17>,
@@ -510,6 +566,10 @@ afterEach(() => {
   cleanup();
   fixture.handle.store.getState().dispose();
   runtime.client = null;
+  recordStream.client = null;
+  recordStream.deliver = null;
+  getOpenEpicRegistry().disposeAll();
+  resetHostConnectionRegistryForTest();
   resetNegotiatedManifests();
   useAuthStore.setState(useAuthStore.getInitialState(), true);
 });
@@ -3883,40 +3943,317 @@ describe("R12 - what forces a snapshot instead of the held stamp, and what an ol
 
       view.unmount();
     });
+  });
 
-    it("states no public id for an answer asked at @1.6 that lands after the list moved to @1.7", async () => {
-      const held = Promise.withResolvers<ChatListResponse>();
-      fixture.chatHandler.impl = () => held.promise;
+  describe("an edge while the first request is out", () => {
+    const key = chatRecordKey(VIEWER_ID, "chat-1");
+
+    /**
+     * Holds the first two list dispatches. `arrived` settles when a dispatch
+     * reaches the host; `reply` answers it with chat-1 under `publicId`, as a
+     * host that states it whatever version it was asked at.
+     */
+    function holdDispatches() {
+      const held = () => {
+        const arrived = Promise.withResolvers<void>();
+        const response = Promise.withResolvers<ChatListResponse>();
+        return {
+          arrive: () => arrived.resolve(),
+          arrived: arrived.promise,
+          response: response.promise,
+          reply: (publicId: string) =>
+            response.resolve({
+              kind: "snapshot",
+              publicationRedirectRevision: null,
+              listStamp: STAMP,
+              chats: [chatRow({ chatId: "chat-1", publicId })],
+            }),
+        };
+      };
+      const first = held();
+      const second = held();
+      const queue = [first, second];
+      fixture.chatHandler.impl = () => {
+        const next = queue.shift();
+        if (next === undefined) throw new Error("a third list request");
+        next.arrive();
+        return next.response;
+      };
+      return { first, second };
+    }
+
+    /** Settles on the store write that makes `holds` true. */
+    function whenStore(
+      holds: (state: OpenEpicState) => boolean,
+    ): Promise<void> {
+      const reached = Promise.withResolvers<void>();
+      const unsubscribe = fixture.handle.store.subscribe((state) => {
+        if (!holds(state)) return;
+        unsubscribe();
+        reached.resolve();
+      });
+      return reached.promise;
+    }
+
+    function listFetches(): number {
+      return fixture.queryClient.isFetching({
+        queryKey: hostQueryKeys.methodScope(HOST_ID, "epic.listChatRecords"),
+      });
+    }
+
+    function heldRefKeys(): string[] {
+      return Object.keys(fixture.handle.store.getState().chatRecordRefs.byKey);
+    }
+
+    function publicIdHeld(): string | null | undefined {
+      return fixture.handle.store.getState().chatRecordRefs.byKey[key]
+        ?.publicId;
+    }
+
+    function negotiateList(minor: number): void {
+      recordNegotiatedHostManifest(HOST_ID, {
+        "epic.listChatRecords": { major: 1, minor },
+      });
+    }
+
+    /** Mounts the list over a link that is up, with the first request out. */
+    async function mountWithFirstRequestOut(askedAtMinor: number) {
+      fixture.handle.store.setState({ hostTransportStatus: "open" });
+      negotiateList(askedAtMinor);
+      const dispatches = holdDispatches();
       const view = renderHook(useBothRecordSyncHooks, {
         wrapper: fixture.Wrapper,
       });
-      await waitFor(() => {
+      await dispatches.first.arrived;
+      expect(fixture.handle.store.getState().chatRecordListAuthoritative).toBe(
+        false,
+      );
+      return { ...dispatches, view };
+    }
+
+    it.each([
+      {
+        edge: "an upgrade of the list from @1.6 to @1.7",
+        askedAtMinor: 6,
+        cross: (): void => negotiateList(7),
+        firstStates: undefined,
+        secondStates: "pub-2",
+      },
+      {
+        edge: "a downgrade of the list from @1.7 to @1.6",
+        askedAtMinor: 7,
+        cross: (): void => negotiateList(6),
+        firstStates: "pub-1",
+        secondStates: undefined,
+      },
+      {
+        edge: "a reconnect of the task's host link",
+        askedAtMinor: 7,
+        cross: (): void => {
+          fixture.handle.store.setState({
+            hostTransportStatus: "reconnecting",
+          });
+          fixture.handle.store.setState({ hostTransportStatus: "open" });
+        },
+        firstStates: "pub-1",
+        secondStates: "pub-2",
+      },
+    ])(
+      "asks once more, for a snapshot, as soon as the answer overtaken by $edge is applied",
+      async ({ askedAtMinor, cross, firstStates, secondStates }) => {
+        const { first, second, view } =
+          await mountWithFirstRequestOut(askedAtMinor);
+        act(() => {
+          cross();
+        });
         expect(chatCalls(fixture.messenger)).toHaveLength(1);
-      });
 
-      recordNegotiatedHostManifest(HOST_ID, {
-        "epic.listChatRecords": { major: 1, minor: 7 },
-      });
-      held.resolve({
-        kind: "snapshot",
-        publicationRedirectRevision: null,
-        listStamp: STAMP,
-        chats: [chatRow({ chatId: "chat-1", publicId: "pub-1" })],
-      });
+        const firstApplied = whenStore(
+          (state) => state.chatRecordListAuthoritative,
+        );
+        first.reply("pub-1");
+        await firstApplied;
+        // Already under way in the step that applied the answer: no poll or
+        // retry timer has had a turn to ask it.
+        expect(listFetches()).toBe(1);
+        expect(heldRefKeys()).toEqual([key]);
+        expect(publicIdHeld()).toBe(firstStates);
+        await second.arrived;
+        expect(chatCalls(fixture.messenger)[1]?.knownRevision).toBeNull();
 
-      await waitFor(() => {
-        expect(
-          Object.hasOwn(
-            fixture.handle.store.getState().chatRecordRefs.byKey,
-            key,
-          ),
-        ).toBe(true);
-      });
-      expect(
-        fixture.handle.store.getState().chatRecordRefs.byKey[key]?.publicId,
-      ).toBeUndefined();
+        const secondApplied = whenStore(
+          (state) => state.chatRecordRefs.byKey[key]?.publicId === secondStates,
+        );
+        second.reply("pub-2");
+        await secondApplied;
+        expect(heldRefKeys()).toEqual([key]);
+        expect(listFetches()).toBe(0);
+        expect(chatCalls(fixture.messenger)).toHaveLength(2);
+
+        view.unmount();
+      },
+    );
+
+    it("asks exactly once when nothing changed while the first request was out", async () => {
+      const { first, view } = await mountWithFirstRequestOut(7);
+
+      const firstApplied = whenStore(
+        (state) => state.chatRecordListAuthoritative,
+      );
+      first.reply("pub-1");
+      await firstApplied;
+
+      expect(listFetches()).toBe(0);
+      expect(chatCalls(fixture.messenger)).toHaveLength(1);
+      expect(publicIdHeld()).toBe("pub-1");
 
       view.unmount();
     });
+  });
+});
+
+describe("R13 - a stream frame's stamp reaches the next dispatch only when the chat references took the frame", () => {
+  const STAMP: RecordListStamp = { epoch: "E", revision: 3, touchRevision: 1 };
+
+  it.each([
+    {
+      client: "built for another account",
+      builtFor: "viewer-2",
+      sent: STAMP,
+    },
+    { client: "whose builder recorded no viewer", builtFor: null, sent: STAMP },
+    {
+      client: "built for the signed-in viewer",
+      builtFor: VIEWER_ID,
+      sent: { ...STAMP, revision: 4 },
+    },
+  ])(
+    "after a frame from a client $client, the next dispatch carries revision $sent.revision",
+    async ({ builtFor, sent }) => {
+      fixture.chatHandler.impl = () => ({
+        kind: "snapshot",
+        publicationRedirectRevision: null,
+        listStamp: STAMP,
+        chats: [chatRow({ chatId: "chat-1" })],
+      });
+      const client = new FakeStreamClient(true);
+      if (builtFor !== null) recordStreamClientViewer(client, builtFor);
+      recordStream.client = client;
+      getOpenEpicRegistry().acquire(EPIC_ID, () => fixture.handle);
+      handleHostIds.set(fixture.handle, HOST_ID);
+      const view = renderHook(useBothRecordSyncHooks, {
+        wrapper: fixture.Wrapper,
+      });
+      render(createElement(ChatRecordsStreamMount));
+      await waitFor(() => {
+        expect(fixture.handle.store.getState().chats.allIds).toContain(
+          "chat-1",
+        );
+      });
+
+      const deliver = recordStream.deliver;
+      if (deliver === null) throw new Error("no record stream opened");
+      // A known row moving on, so the frame itself asks for no re-read.
+      const { docResident: _home, ...streamRow } = chatRow({
+        chatId: "chat-1",
+        revision: 2,
+      });
+      act(() => {
+        deliver(
+          { kind: "upsert", epicId: EPIC_ID, record: streamRow },
+          { epoch: "E", revision: 4 },
+        );
+      });
+      expect(chatCalls(fixture.messenger)).toHaveLength(1);
+
+      repollChatRecords(fixture.queryClient);
+      await waitFor(() => {
+        expect(chatCalls(fixture.messenger)).toHaveLength(2);
+      });
+      expect(chatCalls(fixture.messenger)[1]?.knownRevision).toEqual(sent);
+
+      view.unmount();
+    },
+  );
+});
+
+describe("two tabs of one task, which share the session and the list's cache entry", () => {
+  function mountTab(): void {
+    renderHook(() => useEpicSyncChatRecords(EPIC_ID), {
+      wrapper: fixture.Wrapper,
+    });
+  }
+
+  /** One tab over a link that is up, its first list answer applied. */
+  async function mountFirstTab(): Promise<void> {
+    fixture.handle.store.setState({ hostTransportStatus: "open" });
+    fixture.chatHandler.impl = () => ({
+      kind: "snapshot",
+      publicationRedirectRevision: null,
+      listStamp: { epoch: "E", revision: 3, touchRevision: 1 },
+      chats: [chatRow({ chatId: "chat-1" })],
+    });
+    mountTab();
+    await waitFor(() => {
+      expect(fixture.handle.store.getState().chatRecordListAuthoritative).toBe(
+        true,
+      );
+    });
+  }
+
+  function dropAndRestoreLink(): void {
+    act(() => {
+      fixture.handle.store.setState({ hostTransportStatus: "reconnecting" });
+      fixture.handle.store.setState({ hostTransportStatus: "open" });
+    });
+  }
+
+  async function reconnectAndAwaitAnswer(): Promise<void> {
+    const before = chatCalls(fixture.messenger).length;
+    dropAndRestoreLink();
+    await waitFor(() => {
+      expect(chatCalls(fixture.messenger)).toHaveLength(before + 1);
+      expect(fixture.queryClient.isFetching()).toBe(0);
+    });
+  }
+
+  /** How many list requests arrive in a bounded window: nothing signals "no further request". */
+  async function askedInTheWindowAfter(step: () => void): Promise<number> {
+    const before = chatCalls(fixture.messenger).length;
+    step();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    return chatCalls(fixture.messenger).length - before;
+  }
+
+  it.each([
+    { name: "with no edge behind the first", reconnectFirst: false },
+    {
+      name: "after a reconnect the first tab lived through",
+      reconnectFirst: true,
+    },
+  ])(
+    "a second tab asks nothing when it opens $name",
+    async ({ reconnectFirst }) => {
+      await mountFirstTab();
+      if (reconnectFirst) await reconnectAndAwaitAnswer();
+
+      const asked = await askedInTheWindowAfter(mountTab);
+
+      expect(asked).toBe(0);
+      expect(fixture.queryClient.isFetching()).toBe(0);
+    },
+  );
+
+  it("settles after a further reconnect with both tabs open, on at most one request from each", async () => {
+    await mountFirstTab();
+    await reconnectAndAwaitAnswer();
+    mountTab();
+
+    const asked = await askedInTheWindowAfter(dropAndRestoreLink);
+
+    expect(asked).toBeGreaterThanOrEqual(1);
+    expect(asked).toBeLessThanOrEqual(2);
+    expect(fixture.queryClient.isFetching()).toBe(0);
+    expect(chatCalls(fixture.messenger).at(-1)?.knownRevision).toBeNull();
   });
 });

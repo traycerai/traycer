@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import type { QueryClient } from "@tanstack/react-query";
+import type { StoreApi } from "zustand";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import {
   CHAT_RECORD_PUBLIC_ID_LIST_MINOR,
@@ -27,6 +28,7 @@ import {
   GUI_PROJECTS_EPIC_DOC_REPLICA,
   isChatVisibleToUser,
 } from "@/stores/epics/open-epic/projection-helpers";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
 // Publication-target entries can outlive any one record-list query. A new
 // answer must order after the old one even if that viewer's list was evicted.
@@ -40,6 +42,34 @@ const invalidationsByHost = new Map<string, number>();
 
 function invalidationKey(hostId: string | null): string {
   return hostId ?? "";
+}
+
+// How many times each session's task host link came back to "open". Part of
+// the same facts. Counted once per store, by one subscription that lives as
+// long as the store, not per hook: every tab of a task shares the store and
+// the list's cache entry, so they must read the same count, or each would
+// re-ask for the answer the other one applied.
+const reconnectsByStore = new WeakMap<
+  StoreApi<OpenEpicState>,
+  { count: number }
+>();
+
+function reconnectCounter(store: StoreApi<OpenEpicState>): {
+  readonly count: number;
+} {
+  const held = reconnectsByStore.get(store);
+  if (held !== undefined) return held;
+  const counter = { count: 0 };
+  reconnectsByStore.set(store, counter);
+  store.subscribe((state, previous) => {
+    if (
+      state.hostTransportStatus === "open" &&
+      previous.hostTransportStatus !== "open"
+    ) {
+      counter.count += 1;
+    }
+  });
+  return counter;
 }
 
 /**
@@ -306,7 +336,10 @@ export function useEpicSyncChatRecords(epicId: string): void {
   // otherwise keep richer public ids the older host never states.
   // The reconnect and the version change also ask for that snapshot at once,
   // rather than leaving it to the next poll.
-  const reconnects = useRef(0);
+  const reconnects = useMemo(
+    () => (store === null ? null : reconnectCounter(store)),
+    [store],
+  );
   const refetchOnEdge = useRef<(() => Promise<unknown>) | null>(null);
   useEffect(() => {
     if (store === null) return;
@@ -315,7 +348,6 @@ export function useEpicSyncChatRecords(epicId: string): void {
         state.hostTransportStatus === "open" &&
         previous.hostTransportStatus !== "open"
       ) {
-        reconnects.current += 1;
         void refetchOnEdge.current?.();
       }
     });
@@ -333,10 +365,10 @@ export function useEpicSyncChatRecords(epicId: string): void {
     (): string =>
       [
         invalidationsByHost.get(invalidationKey(hostId)) ?? 0,
-        reconnects.current,
+        reconnects?.count ?? 0,
         listVersionKey(hostId),
       ].join(":"),
-    [hostId],
+    [hostId, reconnects],
   );
   const heldSnapshotFacts = useRef<string | null>(null);
   const stamp = useRecordListStamp({
@@ -550,10 +582,21 @@ export function useEpicSyncChatRecords(epicId: string): void {
       // stamp if that counter has moved by the next dispatch.
       stamp.hold(answer.listStamp, answer.snapshotIncompleteSeqAtDispatch);
       heldSnapshotFacts.current = answer.snapshotFacts;
+      // A reconnect or a version change while this request was out, before
+      // a first answer existed, joined the pending request instead of asking
+      // again (a query with no data refetches by joining). Ask once more now,
+      // under the facts as they stand, which sends no stamp.
+      if (
+        answer.snapshotFacts !== null &&
+        answer.snapshotFacts !== readSnapshotFacts()
+      ) {
+        void refetchOnEdge.current?.();
+      }
     }
     store.getState().markChatRecordListAuthoritative();
   }, [
     answer,
+    readSnapshotFacts,
     recordListAuthoritative,
     recordListUnsupported,
     stamp,

@@ -852,13 +852,15 @@ export interface OpenEpicState {
    * {@link OpenEpicState.applyChatRecordDelta}. Ordered by the stream, not by
    * revision: an upsert restates its own row, its public id stated when the
    * frame's minor carries the key, and a removal drops every owner's row
-   * under the chat id. A frame answered for anyone but the signed-in viewer
-   * is dropped; `null` (a host that does not say) is taken.
+   * under the chat id. `answeredForViewer` is the user the stream instance
+   * that answered was built for; a frame from an unknown viewer (`null`) or
+   * any but the signed-in one changes nothing. Whether the frame was taken,
+   * which is what may advance a held list revision.
    */
   applyChatRecordRefDelta: (
     delta: ChatRecordDelta,
     answeredForViewer: string | null,
-  ) => void;
+  ) => boolean;
   /** Reconcile an acknowledged mutation without manufacturing a host-stream event. */
   applyConfirmedChatMutation: (mutation: ConfirmedChatMutation) => void;
   /**
@@ -2476,9 +2478,9 @@ export function createOpenEpicStore(
           },
           applyChatRecordRefDelta: (delta, answeredForViewer) => {
             const viewer =
-              useAuthStore.getState().contextMetadata?.userId ?? "";
-            if (answeredForViewer !== null && answeredForViewer !== viewer) {
-              return;
+              useAuthStore.getState().contextMetadata?.userId ?? null;
+            if (answeredForViewer === null || answeredForViewer !== viewer) {
+              return false;
             }
             set({
               chatRecordRefs:
@@ -2493,6 +2495,7 @@ export function createOpenEpicStore(
                       delta.chatId,
                     ),
             });
+            return true;
           },
           applyChatRecordDelta: (delta) => {
             // The head plane's push half. An `upsert` folds its stamp in on

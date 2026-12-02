@@ -1,5 +1,5 @@
 import { Bot } from "lucide-react";
-import { useCallback, type MouseEvent } from "react";
+import { useCallback, useEffect, useRef, type MouseEvent } from "react";
 import { toast } from "sonner";
 import {
   resolveAgentReference,
@@ -176,9 +176,17 @@ function ListedChatReferenceButton(props: {
   const { drawn, epicId, askedText } = props;
   const { record } = drawn;
   const handle = useOpenEpicHandle();
+  // The role setting the click was made under, and the setting now: the old
+  // lookup is asked again when the open is decided, and a setting that
+  // changed in between opens nothing rather than being read either way.
   const roleClaimsEnabled = useAgentRolesEnabled();
+  const roleClaimsEnabledNow = useRef(roleClaimsEnabled);
+  useEffect(() => {
+    roleClaimsEnabledNow.current = roleClaimsEnabled;
+  }, [roleClaimsEnabled]);
   const readLegacyWinner = useCallback(
     () =>
+      roleClaimsEnabledNow.current === roleClaimsEnabled &&
       legacyWinnerAt({
         state: handle.store.getState(),
         text: askedText,
