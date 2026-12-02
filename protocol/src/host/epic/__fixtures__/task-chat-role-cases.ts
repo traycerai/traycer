@@ -5,8 +5,7 @@ import type { ChatKind } from "../chat-records";
  * task's artifacts are known. Every reader of a chat's role must agree, so
  * each tests against this one table, imported by package specifier.
  *
- * A fact only the chat's owning host records (whether an agent created it on
- * that host) is not on the record, so it has no case here.
+ * A stated kind decides alone; a chat with none reads by its position.
  */
 
 /** Where the chat's parent is, as the task knows it. */
@@ -74,11 +73,18 @@ export const TASK_CHAT_ROLE_CASES: ReadonlyArray<TaskChatRoleCase> = [
     role: "agent",
   },
   {
-    name: "a thread, whatever its kind",
+    name: "a thread",
+    isThread: true,
+    parent: "task-chat",
+    chatKind: "thread",
+    role: "thread",
+  },
+  {
+    name: "a chat with a thread origin that states another kind",
     isThread: true,
     parent: "task-chat",
     chatKind: "bot",
-    role: "thread",
+    role: "bot",
   },
   {
     name: "an unlabelled thread",
@@ -88,17 +94,17 @@ export const TASK_CHAT_ROLE_CASES: ReadonlyArray<TaskChatRoleCase> = [
     role: "thread",
   },
   {
-    name: "an artifact's chat",
-    isThread: false,
-    parent: "artifact",
-    chatKind: null,
-    role: "artifact-chat",
-  },
-  {
-    name: "an artifact's chat, before any kind it states",
+    name: "a chat on an artifact",
     isThread: false,
     parent: "artifact",
     chatKind: "bot",
+    role: "bot",
+  },
+  {
+    name: "an unlabelled chat on an artifact",
+    isThread: false,
+    parent: "artifact",
+    chatKind: null,
     role: "artifact-chat",
   },
   {

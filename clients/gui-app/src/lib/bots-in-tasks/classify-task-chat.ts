@@ -7,10 +7,11 @@ import type {
 /**
  * Which pane, if any, a task chat belongs in.
  *
- * `bot` is a top-level GUI chat, including one another task's agent started.
- * `thread` carries `threadOf`. `agent` is a child chat of a chat or terminal
- * agent in this task. `terminal-agent` is a terminal-agent row.
- * `artifact-chat` is parented at one of this task's artifacts.
+ * `bot`, `thread` and `agent` are the chat's stated kind, or for a chat with
+ * none, what its position makes it: a top-level chat, one carrying
+ * `threadOf`, a child of a chat or terminal agent in this task.
+ * `terminal-agent` is a terminal-agent row. `artifact-chat` is a chat with no
+ * stated kind parented at one of this task's artifacts.
  */
 export type TaskChatRole =
   | "bot"
@@ -130,38 +131,34 @@ function settled(role: TaskChatRole): TaskChatReading {
 }
 
 /**
- * Order is the classification: a terminal-agent row is that kind before any
- * parent rule; a stated `threadOf` is a thread before the parent rules; then
- * a parent among this task's artifacts is an artifact chat; then the kind the
- * chat's creating host stated.
+ * Order is the classification, and the host's `taskChatRole` follows the same
+ * one: a terminal-agent row is that kind; then the kind the chat's creating
+ * host stated decides alone.
  *
- * A chat with no stated kind reads by its parent: none makes it a bot, a chat
- * or terminal agent of this task makes it a child, and any other parent leaves
- * it a bot that is not settled, since the parent may be a chat of this task
- * that has not arrived.
+ * A chat with no stated kind reads by its position: a stated `threadOf` makes
+ * it a thread, a parent among this task's artifacts an artifact chat, no
+ * parent a bot, a chat or terminal agent of this task as parent a child, and
+ * any other parent leaves it a bot that is not settled, since the parent may
+ * be a chat of this task that has not arrived.
  *
- * With the artifacts unknown, a parent this task holds no chat or terminal
- * agent under reads as an artifact unless the chat states a kind: a host
- * states none on an artifact's chat, and people open chats on artifacts.
+ * With the artifacts unknown, such a chat under a parent this task holds no
+ * chat or terminal agent under reads as an artifact's: people open chats on
+ * artifacts.
  */
 function readTaskChat(
   record: ClassifiableTaskChat,
   census: TaskChatCensus,
 ): TaskChatReading {
   if (record.kind === "terminal-agent") return settled("terminal-agent");
+  if (record.chatKind !== null) return settled(record.chatKind);
   if (record.threadOf !== null) return settled("thread");
   const parentId = record.parentId;
+  if (parentId === null) return settled("bot");
   const parentInTask =
-    parentId !== null &&
-    (census.chatIds.has(parentId) || census.terminalAgentIds.has(parentId));
-  if (
-    parentId !== null &&
-    isArtifactParent(record, parentId, parentInTask, census)
-  ) {
+    census.chatIds.has(parentId) || census.terminalAgentIds.has(parentId);
+  if (isArtifactParent(parentId, parentInTask, census)) {
     return settled("artifact-chat");
   }
-  if (record.chatKind !== null) return settled(record.chatKind);
-  if (parentId === null) return settled("bot");
   if (parentInTask) return settled("agent");
   return { role: "bot", parentUnresolved: true };
 }
@@ -169,16 +166,15 @@ function readTaskChat(
 /**
  * Whether the parent is one of this task's artifacts: by the artifacts where
  * they are known, whatever else holds the same id; else a parent this task
- * holds no chat or terminal agent under, on a chat that states no kind.
+ * holds no chat or terminal agent under.
  */
 function isArtifactParent(
-  record: ClassifiableTaskChat,
   parentId: string,
   parentInTask: boolean,
   census: TaskChatCensus,
 ): boolean {
   if (census.artifactIds !== null) return census.artifactIds.has(parentId);
-  return !parentInTask && record.chatKind === null;
+  return !parentInTask;
 }
 
 /** Classify one row against the task's own ids ({@link readTaskChat}). */

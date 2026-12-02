@@ -665,11 +665,16 @@ export type ListChatRecordsResponseV16 = z.infer<
 /**
  * What a chat of a task is, as the host that created it stated it once:
  *
- * - `bot`: a person's chat (a person's copy of another chat included), or one
- *   an agent of another task started.
+ * - `bot`: a person's chat (a person's copy of another chat and a chat on an
+ *   artifact included), or one an agent of another task started.
  * - `agent`: a child an agent of the same task started.
+ * - `thread`: a thread of a bot; `threadOf` names which.
+ *
+ * Absent means the chat's own host has not stated it yet.
  */
-export const chatKindSchema = lazySchema(() => z.enum(["bot", "agent"]));
+export const chatKindSchema = lazySchema(() =>
+  z.enum(["bot", "agent", "thread"]),
+);
 export type ChatKind = z.infer<typeof chatKindSchema>;
 
 /**
@@ -683,8 +688,8 @@ export type ChatKind = z.infer<typeof chatKindSchema>;
  *   message it was branched from (`anchorMessageId`, `anchorAt`). Set when the
  *   chat is created and never changed.
  * - `chatKind`: {@link chatKindSchema}, set when the chat is created and never
- *   changed. Absent on a thread, on an artifact's chat and on a chat created
- *   where the kind could not be stored.
+ *   changed. Absent on a chat created where the kind could not be stored, and
+ *   on every chat created before the field existed.
  */
 const chatRecordBotFactsShape = {
   appearance: lazySchema(() => chatAppearanceSchema.optional()),

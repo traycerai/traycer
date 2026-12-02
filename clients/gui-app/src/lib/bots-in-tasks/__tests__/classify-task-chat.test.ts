@@ -81,13 +81,13 @@ describe("classifyTaskChat", () => {
     expect(classifyTaskChat(record, OPEN_TASK)).toBe("artifact-chat");
   });
 
-  it("with the artifacts known, reads a parent among them as an artifact even where a chat shares its id", () => {
+  it("with the artifacts known, reads an unlabelled chat's parent among them as an artifact even where a chat shares its id", () => {
     const shared = censusOf({
       chatIds: [PARENT_CHAT, LIVE_ARTIFACT],
       terminalAgentIds: [PARENT_TUI],
       artifactIds: [LIVE_ARTIFACT],
     });
-    const record = chat({ chatKind: "agent", parentId: LIVE_ARTIFACT });
+    const record = chat({ chatKind: null, parentId: LIVE_ARTIFACT });
     expect(classifyTaskChat(record, shared)).toBe("artifact-chat");
     expect(
       classifyTaskChat(record, { ...shared, artifactIds: null }),
