@@ -18,8 +18,20 @@ import {
 /** Main's copy of every window's landing drafts. */
 export type LandingSendWindows = Pick<
   PerWindowState,
-  "get" | "removeDeliveredLandingDraft" | "holdsLandingDraft" | "on" | "off"
+  "get" | "removeDeliveredLandingDraft"
 >;
+
+export interface LandingSendContents {
+  readonly id: number;
+  on(
+    event: "did-navigate" | "render-process-gone" | "destroyed",
+    listener: () => void,
+  ): unknown;
+  removeListener(
+    event: "did-navigate" | "render-process-gone" | "destroyed",
+    listener: () => void,
+  ): unknown;
+}
 
 export interface LandingSendsIpcBridge {
   readonly disposeFns: Array<() => void>;
@@ -34,7 +46,7 @@ export interface LandingSendsIpcBridge {
   handleSync(
     channel: string,
     compute: (
-      event: { readonly sender: { readonly id: number } },
+      event: { readonly sender: LandingSendContents },
       ...args: unknown[]
     ) => unknown,
   ): void;
@@ -61,24 +73,34 @@ export function registerLandingSendsIpc(
         ? null
         : landingDraftContentFingerprint(copy.content);
     },
-    kept: (draftId) => windows.holdsLandingDraft(draftId),
   };
-  // Which deliveries each window last heard as kept.
-  let keptHeard = "";
-  const keptOf = (): string =>
-    (store.view(copies)?.deliveries ?? [])
-      .map(({ revision, kept }) => `${revision}:${kept}`)
-      .join(",");
   const fanOutView = (): void => {
-    const view = store.view(copies);
-    if (view === null) return;
-    keptHeard = keptOf();
-    bridge.fanOut(RunnerHostEvent.landingSendsChange, view);
+    bridge.fanOut(RunnerHostEvent.landingSendsChange, store.view());
   };
-  store.attachWindows(
-    () => bridge.windowRegistry.records().map(({ windowId }) => windowId),
-    copies,
+  store.attachWindows(() =>
+    bridge.windowRegistry.records().map(({ windowId }) => windowId),
   );
+  const observedDocuments = new Map<number, () => void>();
+  const observeDocument = (
+    contents: LandingSendContents,
+    windowId: string,
+  ): void => {
+    if (observedDocuments.has(contents.id)) return;
+    const stop = (): void => {
+      contents.removeListener("did-navigate", ended);
+      contents.removeListener("render-process-gone", ended);
+      contents.removeListener("destroyed", ended);
+      observedDocuments.delete(contents.id);
+    };
+    const ended = (): void => {
+      stop();
+      store.documentEnded(windowId);
+    };
+    contents.on("did-navigate", ended);
+    contents.on("render-process-gone", ended);
+    contents.on("destroyed", ended);
+    observedDocuments.set(contents.id, stop);
+  };
   bridge.handleSync(
     RunnerHostSync.landingSends,
     (event, raw): LandingSendsResponse => {
@@ -88,6 +110,9 @@ export function registerLandingSendsIpc(
       const windowId =
         bridge.windowRegistry.getRecordByWebContentsId(event.sender.id)
           ?.windowId ?? null;
+      if (windowId === null)
+        return { kind: "unavailable", reason: "not a window" };
+      observeDocument(event.sender, windowId);
       const answer = store.call(request.data, windowId, copies);
       if (answer.delivered !== null) {
         // The delivery is on disk: a copy this write misses is never served.
@@ -100,30 +125,22 @@ export function registerLandingSendsIpc(
           });
       }
       if (answer.changed) fanOutView();
-      return answer.response.kind === "unavailable"
+      return !("view" in answer.response)
         ? answer.response
         : {
             ...answer.response,
-            view: store.view(copies) ?? answer.response.view,
+            view: store.view() ?? answer.response.view,
           };
     },
   );
   bridge.disposeFns.push(store.onChange(fanOutView));
-  // A window that closes no longer holds a delivery open: the others hear it
-  // final, and retire it.
   const windowsChanged = (): void => {
     store.windowsChanged();
     fanOutView();
   };
   bridge.windowRegistry.on("change", windowsChanged);
-  // A window that lets its edited copy of a delivered draft go leaves the
-  // delivery unkept: the others hear it, and retire it once final.
-  const copiesChanged = (): void => {
-    if (keptOf() !== keptHeard) windowsChanged();
-  };
-  windows.on("change", copiesChanged);
   bridge.disposeFns.push(() => {
     bridge.windowRegistry.off("change", windowsChanged);
-    windows.off("change", copiesChanged);
+    for (const stop of observedDocuments.values()) stop();
   });
 }

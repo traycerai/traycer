@@ -1,3 +1,4 @@
+import type { LandingDraftDeleteTarget } from "@traycer-clients/shared/landing-send-operations";
 import type { VersionedHostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -9,6 +10,12 @@ import {
   mintPendingIngestHolderId,
   releasePendingIngestImageHashes,
 } from "@/lib/composer/pending-ingest-image-roots";
+import {
+  desktopLandingDraftIsDelivered,
+  desktopLandingSends,
+  resolveDeliveredLandingDraftDelete,
+  useLandingSendStamps,
+} from "@/lib/persist/landing-sends-port";
 import { appLogger, describeLogError } from "@/lib/logger";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
@@ -142,6 +149,7 @@ import type { DraftMirrorTiming } from "./draft-mirror-timing";
 import {
   completeLandingDraftDelete,
   landingDraftIsRetired,
+  landingDraftMayRestore,
   pendingLandingDraftDeleteHostId,
   pendingLandingDraftDeletesForHost,
   retireLandingDraft,
@@ -627,12 +635,20 @@ const sink: DraftMirrorSink = {
   },
   applyDelete(draftId) {
     rememberInheritableLandingTab(draftId);
-    // A tombstone can arrive while the first landing upsert awaits its images,
-    // before there is any local row for applyLandingHostDelete to remove.
-    if (knownLandingDraftIds.has(draftId)) retireLandingDraft(draftId, null);
+    // A tombstone can arrive while the first landing upsert awaits its images.
+    const knownLanding = knownLandingDraftIds.has(draftId);
+    if (knownLanding && !desktopLandingSends())
+      retireLandingDraft(draftId, null);
     completeLandingDraftDelete(draftId);
     useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
-    applyLandingHostDelete(draftId);
+    if (
+      !desktopLandingSends() ||
+      knownLanding ||
+      useLandingDraftStore
+        .getState()
+        .drafts.some((draft) => draft.id === draftId)
+    )
+      applyLandingHostDelete(draftId);
     applyComposerHostDelete(draftId);
     applyInterviewHostDelete(draftId);
     applyNewChatHostDelete(draftId);
@@ -687,8 +703,17 @@ const sink: DraftMirrorSink = {
 };
 
 function rejectRetiredLandingDocument(document: DraftDocument): boolean {
-  if (document.kind !== "landing" || !landingDraftIsRetired(document.draftId))
+  if (document.kind !== "landing" || landingDraftMayRestore(document.draftId))
     return false;
+  if (desktopLandingDraftIsDelivered(document.draftId)) {
+    const accountId = currentDraftBlobOwnerId();
+    if (accountId !== null)
+      resolveDeliveredLandingDraftDelete(document.draftId, {
+        hostId: document.ownerHostId,
+        accountId,
+      });
+    return true;
+  }
   // Desktop may restore content before it has recovered host adoption.
   // The first owner document supplies the missing delete destination, never
   // a replacement visible row. ACKed receipts cannot be rearmed here.
@@ -1117,7 +1142,7 @@ function readLocalOrdinaryDraft(draftId: string): LocalOrdinaryDraft | null {
     .getState()
     .drafts.find((draft) => draft.id === draftId);
   if (landing !== undefined) {
-    if (landing.namedHostId !== null || landingDraftIsRetired(draftId))
+    if (landing.namedHostId !== null || !landingDraftMayRestore(draftId))
       return null;
     const write = ordinaryComposerDraftWrite(
       landingComposerWrite(landing),
@@ -1308,6 +1333,7 @@ function routeLocalDelete(draftId: string): void {
     }
     return;
   }
+  if (desktopLandingSends() && explicitHostId === null) return;
   const hostId = explicitHostId ?? hostIdForDraft(draftId);
   if (hostId === null) return;
   const session = sessions.get(hostId)?.session;
@@ -1396,6 +1422,31 @@ setDraftLocalEditListener(routeLocalEdit);
 setDraftLocalDeleteListener(routeLocalDelete);
 setDraftLocalFlushListener(routeLocalFlush);
 setLandingPlacementHostReader(() => landingAdoptionHostId);
+
+export async function drainDeliveredDraftWrites(
+  draftIds: readonly string[],
+): Promise<void> {
+  await Promise.all(
+    [...sessions.values()].map(({ session }) => session.drainWrites(draftIds)),
+  );
+}
+
+export function deleteDeliveredLandingDraft(
+  target: LandingDraftDeleteTarget,
+  draftId: string,
+): Promise<DraftDeleteOutcome> {
+  return (
+    sessions
+      .get(target.hostId)
+      ?.session.deleteDeliveredOnHost(draftId, target.accountId) ??
+    Promise.resolve("failed")
+  );
+}
+
+useLandingSendStamps.subscribe(({ view }, previous) => {
+  if (previous.view !== null || view === null) return;
+  for (const { session } of sessions.values()) void session.refresh();
+});
 
 export interface AcquireDraftMirrorArgs {
   readonly hostId: string;

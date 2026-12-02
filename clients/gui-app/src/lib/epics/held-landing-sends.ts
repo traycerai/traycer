@@ -20,6 +20,7 @@
 import { toast } from "sonner";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type {
+  LandingSendSettlement,
   LandingSendStamp,
   LandingSendsView,
 } from "@traycer-clients/shared/landing-send-operations";
@@ -28,8 +29,7 @@ import { probeEpicExistence } from "@/lib/epics/epic-existence-poll";
 import { markEpicCreatedThisSession } from "@/lib/epics/session-created-epics";
 import {
   acknowledgeLandingDeliveries,
-  decideLandingDraftRetirement,
-  reportLandingDraftRetired,
+  confirmDeliveredLandingDraftDelete,
   desktopLandingSends,
   readLandingSendStamps,
   selectLandingSendStamp,
@@ -41,18 +41,17 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
 import {
-  deliveredCopyHost,
   dropRetiredLandingDrafts,
   dropSentLandingDraft,
   flushLandingDraftProjection,
   landingDraftFingerprint,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
+import { landingPlacementHostId } from "@/lib/drafts/draft-local-edits";
 import {
-  landingDraftRetirementIsSaved,
-  resolveLandingDraftRetirementOwner,
-  retireLandingDraft,
-} from "@/lib/drafts/landing-draft-retirement";
+  deleteDeliveredLandingDraft,
+  drainDeliveredDraftWrites,
+} from "@/lib/drafts/draft-mirror-coordinator";
 
 /** From Send to the look that settles a send still in flight. */
 const HELD_LANDING_SEND_DEADLINE_MS = 90_000;
@@ -156,9 +155,15 @@ export function beginLandingSend(input: {
     .getState()
     .drafts.find(({ id }) => id === input.draftId);
   if (draft === undefined) return { kind: "refused", reason: "changed" };
+  const draftHostId =
+    draft.ownerHostId ??
+    (draft.adoption.state === "adopted"
+      ? draft.adoption.hostId
+      : landingPlacementHostId());
   const stamp: LandingSendStamp = {
     epicId: input.epicId,
     hostId: input.hostId,
+    draftHostId: draftHostId ?? undefined,
     accountId: input.accountId,
     sentAt: input.sentAt,
     fingerprint: landingDraftFingerprint(draft),
@@ -245,9 +250,9 @@ function deadlineOf(stamp: LandingSendStamp): number {
 export async function settleLandingSendOnce(
   draftId: string,
   stamp: LandingSendStamp,
-  outcome: LandingSendOutcome,
+  outcome: LandingSendSettlement,
   signal: AbortSignal | null,
-): Promise<"settled" | "stale" | "stopped"> {
+): Promise<"settled" | "stale" | "held-after-clear" | "stopped"> {
   for (let retries = 0; ; retries += 1) {
     if (signal?.aborted === true) return "stopped";
     const result = settleLandingSend({ draftId, stamp, outcome });
@@ -285,93 +290,97 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
   >();
   const driver = new AbortController();
   let acknowledged = 0;
-  /** Each draft id's latest delivery revision whose retirement main heard. */
-  const reportedRetired = new Map<string, number>();
-  const deciding = new Set<string>();
-  let retryingUnsaved = false;
-  let retirementRetries = 0;
+  let deleting = false;
+  let deleteRetries = 0;
 
-  // Retiring a draft id is decided for the whole id, by main against its
-  // live copies: this window's view may be older than a copy main has since
-  // admitted. Main decides on the id's latest delivery, and answers a
-  // decision it already made again, so every window that hears it retires
-  // the id too. Only then is the receipt stored, so none writes a copy again
-  // and a host that offers the draft back has it deleted. Whether main still
-  // needs this window to try again: storage or main did not save it.
-  const retireDelivered = (draftId: string, revision: number): boolean => {
-    // Main's answer brings its view, and with it a follow of its own.
-    deciding.add(draftId);
-    const decided = decideLandingDraftRetirement(draftId, revision);
-    deciding.delete(draftId);
-    if (decided !== "retiring") return decided === "unavailable";
-    const host = deliveredCopyHost(draftId);
-    retireLandingDraft(draftId, host);
-    if (host !== null) resolveLandingDraftRetirementOwner(draftId, host);
-    // A copy main refused once it decided goes here too.
-    dropRetiredLandingDrafts();
-    if (!landingDraftRetirementIsSaved(draftId)) return true;
-    reportedRetired.set(draftId, revision);
-    reportLandingDraftRetired(draftId, revision);
-    return false;
+  const retryDeletes = async (): Promise<void> => {
+    if (deleting) return;
+    const pending =
+      useLandingSendStamps
+        .getState()
+        .view?.deliveries.filter(
+          ({ final, deleteTarget }) => final && deleteTarget !== null,
+        ) ?? [];
+    if (pending.length === 0) {
+      deleteRetries = 0;
+      return;
+    }
+    deleting = true;
+    try {
+      for (const { draftId, revision, deleteTarget } of pending) {
+        if (driver.signal.aborted) return;
+        if (
+          deleteTarget === null ||
+          sendingAccount(deleteTarget) !== "signed-in"
+        )
+          continue;
+        const outcome = await deleteDeliveredLandingDraft(
+          deleteTarget,
+          draftId,
+        );
+        if (
+          (outcome === "deleted" || outcome === "absent") &&
+          sendingAccount(deleteTarget) === "signed-in"
+        ) {
+          confirmDeliveredLandingDraftDelete(draftId, revision, deleteTarget);
+        }
+      }
+    } finally {
+      if (!driver.signal.aborted) {
+        await waitFor(settlementRetryDelay(deleteRetries), driver.signal);
+        deleteRetries += 1;
+      }
+      deleting = false;
+      if (!driver.signal.aborted) queueMicrotask(scheduleDeletes);
+    }
   };
 
-  // Each delivery main still keeps is acknowledged once main holds every
-  // write this window made before it; once final, one no window keeps is
-  // retired.
+  const scheduleDeletes = (): void => {
+    void retryDeletes().catch(() => {
+      // A failed IPC confirmation leaves the durable intent pending.
+    });
+  };
+
   const followDeliveries = (view: LandingSendsView): void => {
     const revision = view.deliveryRevision;
     if (revision > acknowledged && landingsSettling === 0) {
       acknowledged = revision;
-      flushLandingDraftProjection().then(
+      dropRetiredLandingDrafts();
+      Promise.all([
+        flushLandingDraftProjection(),
+        drainDeliveredDraftWrites(
+          view.deliveries.map(({ draftId }) => draftId),
+        ),
+      ]).then(
         () => {
           if (!driver.signal.aborted) acknowledgeLandingDeliveries(revision);
         },
         () => {
           acknowledged = Math.min(acknowledged, revision - 1);
+          void waitFor(SETTLE_RETRY_MS, driver.signal).then(reconcile);
         },
       );
     }
-    const present = new Set(view.deliveries.map(({ draftId }) => draftId));
-    for (const draftId of reportedRetired.keys())
-      if (!present.has(draftId)) reportedRetired.delete(draftId);
-    if (retryingUnsaved) return;
-    let unsaved = false;
-    for (const { draftId, revision: last, final, kept } of view.deliveries) {
-      if (
-        !final ||
-        kept ||
-        deciding.has(draftId) ||
-        (reportedRetired.get(draftId) ?? 0) >= last
-      )
-        continue;
-      if (retireDelivered(draftId, last)) unsaved = true;
-    }
-    if (unsaved) {
-      // Kept only in memory, or main could not save its decision: main
-      // keeps the delivery until storage holds the receipt.
-      retryingUnsaved = true;
-      const delay = settlementRetryDelay(retirementRetries);
-      retirementRetries += 1;
-      void waitFor(delay, driver.signal).then(() => {
-        retryingUnsaved = false;
-        reconcile();
-      });
-    } else {
-      retirementRetries = 0;
-    }
+    scheduleDeletes();
   };
 
   const reconcile = (): void => {
     if (driver.signal.aborted) return;
     const state = useLandingSendStamps.getState();
     if (state.view !== null) followDeliveries(state.view);
+    const stamps = { ...state.view?.clearedStamps, ...state.view?.stamps };
     for (const [draftId, entry] of waiting) {
-      if (!sameStamp(selectLandingSendStamp(state, draftId), entry.stamp)) {
+      if (
+        !sameStamp(
+          Object.hasOwn(stamps, draftId) ? (stamps[draftId] ?? null) : null,
+          entry.stamp,
+        )
+      ) {
         entry.controller.abort();
         waiting.delete(draftId);
       }
     }
-    for (const [draftId, stamp] of Object.entries(state.view?.stamps ?? {})) {
+    for (const [draftId, stamp] of Object.entries(stamps)) {
       if (waiting.has(draftId)) continue;
       const controller = new AbortController();
       waiting.set(draftId, { stamp, controller });
@@ -423,10 +432,12 @@ async function settleAtDeadline(
       landingSendLock(draftId),
       signal,
       async () => {
-        const live = readLandingSendStamps();
-        if (live === null) return "retry";
-        if (!sameStamp(live[draftId] ?? null, stamp)) return "done";
-        const decided = await decideAtDeadline(stamp, deps);
+        if (readLandingSendStamps() === null) return "retry";
+        const view = useLandingSendStamps.getState().view;
+        const cleared = view?.clearedStamps[draftId] ?? null;
+        const live = view?.stamps[draftId] ?? cleared;
+        if (!sameStamp(live, stamp)) return "done";
+        const decided = await decideAtDeadline(stamp, deps, cleared !== null);
         if (decided === "retry") return "retry";
         const release = decided === "landed" ? holdLandingAcks() : null;
         try {
@@ -436,7 +447,13 @@ async function settleAtDeadline(
             decided,
             signals.driver,
           );
-          if (settled === "settled") applySettled(draftId, stamp, decided);
+          if (settled === "held-after-clear") return "retry";
+          if (settled === "settled")
+            applySettled(
+              draftId,
+              stamp,
+              decided === "landed" ? "landed" : "given-up",
+            );
         } finally {
           release?.();
         }
@@ -451,29 +468,32 @@ async function settleAtDeadline(
 async function decideAtDeadline(
   stamp: LandingSendStamp,
   deps: HeldLandingSendsDeps,
-): Promise<LandingSendOutcome | "retry"> {
+  cleared: boolean,
+): Promise<Exclude<LandingSendSettlement, "given-up"> | "retry"> {
   const before = sendingAccount(stamp);
+  const unavailable = cleared ? "retry" : "deadline-given-up";
   if (before === "loading") return "retry";
-  if (before === "elsewhere") return "given-up";
+  if (before === "elsewhere") return unavailable;
   const client = deps.clientFor(stamp.hostId);
-  if (client === null) return "given-up";
+  if (client === null) return unavailable;
   const reading = await probeEpicExistence(client, stamp.epicId);
-  // The look counts only while the account that made it is still the one.
-  if (sendingAccount(stamp) !== "signed-in") return "given-up";
-  return reading === "exists" ? "landed" : "given-up";
+  if (sendingAccount(stamp) !== "signed-in") return unavailable;
+  if (reading === "exists") return "landed";
+  // Main decides whether a negative verdict can settle the current stamp.
+  return reading === "absent" ? "deadline-absent" : unavailable;
 }
 
 /**
  * Whether the account that sent `stamp` is this window's: `loading` while
  * this window does not know who is signed in yet.
  */
-function sendingAccount(
-  stamp: LandingSendStamp,
-): "signed-in" | "elsewhere" | "loading" {
+function sendingAccount({
+  accountId,
+}: Pick<LandingSendStamp, "accountId">): "signed-in" | "elsewhere" | "loading" {
   const { status, profile } = useAuthStore.getState();
   if (status === "signing-in") return "loading";
   if (status === "signed-out" || profile === null) return "elsewhere";
-  return profile.userId === stamp.accountId ? "signed-in" : "elsewhere";
+  return profile.userId === accountId ? "signed-in" : "elsewhere";
 }
 
 /**

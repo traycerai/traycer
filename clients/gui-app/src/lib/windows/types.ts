@@ -107,6 +107,14 @@ export interface DesktopPerWindowLandingDraft {
   readonly accountFollowsDefault?: boolean;
   /** The host the draft was opened for; present only while set. */
   readonly namedHostId?: string;
+  /** Host that owns or is adopting the mirrored row. */
+  readonly mirrorHostId?: string;
+  /** This window has edited content the owning host has not acknowledged. */
+  readonly localContentEdit?: true;
+  /** Identity of the current content edit, kept through a matching host ACK. */
+  readonly localContentEditId?: string;
+  /** A window edit saved under a new ID by delivery reconciliation. */
+  readonly retainedEdit?: true;
   /** Source for rebuilding a setup log attachment on the receiving sandbox. */
   readonly sandboxSetupFixFile?: DesktopJsonValue;
   /** The offer that opened a setup draft; present only while set. */
@@ -128,14 +136,8 @@ export interface DesktopPerWindowSnapshot {
    * and changes nothing else.
    */
   readonly landingDraftsRestored?: readonly string[];
-  /**
-   * A Send of each draft named was confirmed delivered: a copy whose content
-   * is still the one sent (`fingerprint`) goes; an edited one stays.
-   */
-  readonly landingDraftsRemoved?: readonly {
-    readonly draftId: string;
-    readonly fingerprint: string;
-  }[];
+  /** Draft IDs consumed by a confirmed Send. */
+  readonly landingDraftsRemoved?: readonly string[];
   readonly epicTabs: readonly DesktopPerWindowEpicViewTab[];
   readonly activeTabId: string | null;
   readonly canvasByTabId: Readonly<Record<string, DesktopJsonValue>>;

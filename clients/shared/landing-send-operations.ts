@@ -13,6 +13,8 @@ export interface LandingSendStamp {
   readonly hostId: string;
   /** The account that sent it; only it may ask the host whether it landed. */
   readonly accountId: string;
+  /** The host that owns the mirrored draft, when different from the create host. */
+  readonly draftHostId?: string | undefined;
   readonly sentAt: number;
   /** {@link landingDraftContentFingerprint} of the content as sent. */
   readonly fingerprint: string;
@@ -24,12 +26,24 @@ const stampSchema = z.strictObject({
   epicId: idSchema,
   hostId: idSchema,
   accountId: idSchema,
+  draftHostId: idSchema.optional(),
   sentAt: z.number().int().nonnegative(),
   fingerprint: z.string().min(1).max(64),
 });
 
 export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("list") }),
+  z.strictObject({ kind: z.literal("allocate-draft") }),
+  z.strictObject({
+    kind: z.literal("retire-draft"),
+    draftId: idSchema,
+    clearRevision: z.number().int().nonnegative(),
+    deleteTarget: z
+      .strictObject({ hostId: idSchema, accountId: idSchema })
+      .nullable(),
+    hostDeleted: z.boolean(),
+  }),
+  z.strictObject({ kind: z.literal("check-draft"), draftId: idSchema }),
   /**
    * Compare-and-set: only a draft with no stamp is stamped, and only when
    * the sending window's own copy in main is the content being sent.
@@ -42,14 +56,20 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
   /**
    * The send's outcome, for the stamp it names only. `landed` removes every
    * copy of the draft that still holds the content as sent; `given-up`
-   * makes the draft an ordinary draft again.
+   * makes the draft an ordinary draft again. A negative deadline lookup
+   * cannot settle a create that Clear left in flight.
    */
   z.strictObject({
     kind: z.literal("settle"),
     draftId: idSchema,
     epicId: idSchema,
     sentAt: z.number().int().nonnegative(),
-    outcome: z.enum(["landed", "given-up"]),
+    outcome: z.enum([
+      "landed",
+      "given-up",
+      "deadline-absent",
+      "deadline-given-up",
+    ]),
   }),
   /**
    * Main holds every write this window made before it heard of the
@@ -59,56 +79,61 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     kind: z.literal("ack"),
     revision: z.number().int().nonnegative(),
   }),
-  /**
-   * Ask main to retire `draftId`, delivered at `revision`. Main decides
-   * against its live copies: only while the id's latest delivery is final
-   * and no window keeps a copy. A decision is saved before
-   * it is answered, and from then on main admits no copy of the id.
-   */
+  /** Bind a legacy delivery to the owner that offered back its draft. */
   z.strictObject({
-    kind: z.literal("retire"),
+    kind: z.literal("resolve-delete-target"),
     draftId: idSchema,
-    revision: z.number().int().nonnegative(),
+    hostId: idSchema,
+    accountId: idSchema,
   }),
-  /**
-   * Storage holds the retirement receipt main decided for `draftId` at
-   * `revision`.
-   */
+  /** The owning host confirmed the row deleted or absent. */
   z.strictObject({
-    kind: z.literal("retired"),
+    kind: z.literal("confirm-delete"),
     draftId: idSchema,
-    revision: z.number().int().nonnegative(),
+    hostId: idSchema,
+    accountId: idSchema,
+    revision: z.number().int().positive(),
   }),
 ]);
 
 export type LandingSendsRequest = z.infer<typeof landingSendsRequestSchema>;
+export type LandingSendSettlement = Extract<
+  LandingSendsRequest,
+  { kind: "settle" }
+>["outcome"];
 
 export type LandingSendStamps = Readonly<Record<string, LandingSendStamp>>;
 
 /** A confirmed landing main still keeps evidence of. */
 export interface LandingDelivery {
   readonly draftId: string;
-  readonly fingerprint: string;
-  /** The delivery revision it raised main to. */
   readonly revision: number;
-  /** Some window still holds a copy of the draft: an edited one. */
-  readonly kept: boolean;
-  /**
-   * Every live window has acknowledged it: no write from before it can still
-   * arrive, so whether a copy is kept is settled.
-   */
+  /** Older delivery records may have no saved route. */
+  readonly deleteTarget: LandingDraftDeleteTarget | null;
+  /** Every live window has drained its writes for the delivered id. */
   readonly final: boolean;
+}
+
+export interface LandingDraftDeleteTarget {
+  readonly hostId: string;
+  readonly accountId: string;
 }
 
 /** What every window hears after each change. */
 export interface LandingSendsView {
   readonly stamps: LandingSendStamps;
+  /** Creates still owed a settlement after a desktop Clear. */
+  readonly clearedStamps: LandingSendStamps;
+  /** IDs retained after host deletion to fence stale account-directory heads. */
+  readonly retiredDraftIds: readonly string[];
   /** Rises with each delivery; a window acknowledges up to it. */
   readonly deliveryRevision: number;
   readonly deliveries: readonly LandingDelivery[];
 }
 
 export type LandingSendsResponse =
+  | { readonly kind: "draft-allocated"; readonly draftId: string }
+  | { readonly kind: "draft-checked"; readonly delivered: boolean }
   | {
       readonly kind:
         | "listed"
@@ -120,12 +145,11 @@ export type LandingSendsResponse =
         | "settled"
         /** The stamp named is not the draft's: a Clear or another settlement took it. */
         | "stale"
+        | "held-after-clear"
         | "acknowledged"
-        /** Main decided the retirement: the window may store its receipt. */
-        | "retiring"
-        /** Main keeps the id: a copy lives on, or the delivery is not final. */
-        | "kept"
-        | "retired";
+        | "draft-retired"
+        | "delete-confirmed"
+        | "delete-target-resolved";
       readonly view: LandingSendsView;
     }
   /** Nothing was saved; the same request may be sent again. */

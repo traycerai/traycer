@@ -1,3 +1,4 @@
+import { landingDraftMayRestore } from "./landing-draft-retirement";
 import { chatDraftAddressFromKey } from "@/lib/drafts/chat-draft-address";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
@@ -151,7 +152,7 @@ function landingRows(
   const activeId = input.scope.activeDraftId;
   const rows: DraftInventoryRow[] = [];
   for (const draft of input.landing) {
-    if (draft.id === activeId) continue;
+    if (draft.id === activeId || !landingDraftMayRestore(draft.id)) continue;
     if (isEmptyLandingDraftContent(draft.content)) continue;
     rows.push({
       kind: "landing",

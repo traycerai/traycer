@@ -29,7 +29,7 @@ import type { LandingImageBudgetReservation } from "@/lib/composer/landing-image
 import { landingDraftsReady } from "@/lib/composer/landing-image-gc";
 import { importImagesIntoLanding } from "@/lib/composer/landing-image-import";
 import { currentDraftBlobOwnerId } from "@/lib/drafts/draft-blob-transport";
-import { mintDraftId } from "@/lib/drafts/draft-ids";
+import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import { flushActiveDesktopPerWindowProjection } from "@/lib/windows/per-window-projection-debounce";
 import { isJsonContent, isRecord } from "@/lib/editor/prosemirror-json";
 import { appLogger, describeLogError } from "@/lib/logger";
@@ -337,7 +337,7 @@ async function runStashConversion(
     // function's own suspension for an entry with no images at all - is a
     // window in which the account could have changed.
     if (!input.stillCurrent()) return { status: "abandoned" };
-    const draftId = mintDraftId();
+    const draftId = allocateLandingDraftId();
     useLandingDraftStore.getState().installLandingDraft({
       id: draftId,
       content,

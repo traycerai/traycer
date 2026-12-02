@@ -738,12 +738,8 @@ describe("undelivered sends on the desktop", () => {
     ).toMatchObject({ kind: "written" });
 
     // A new epic: its handoff key is minted, and goes as a create.
-    stale.handoffs.markMintedInitialChatHandoff({
-      userId: USER,
-      epicId: "epic-new",
-    });
     expect(
-      stale.handoffs.registerFirstMessageHandoff(
+      stale.handoffs.registerMintedFirstMessageHandoff(
         handoffFor("epic-new", "action-new"),
       ),
     ).toBe(true);

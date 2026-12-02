@@ -1,5 +1,8 @@
+import { v4 as uuidv4 } from "uuid";
 import { create } from "zustand";
 import type {
+  LandingDraftDeleteTarget,
+  LandingSendSettlement,
   LandingSendStamp,
   LandingSendStamps,
   LandingSendsRequest,
@@ -15,7 +18,7 @@ import type {
  */
 export interface LandingSendsBridge {
   call(request: LandingSendsRequest): LandingSendsResponse;
-  onChange(handler: (view: LandingSendsView) => void): {
+  onChange(handler: (view: LandingSendsView | null) => void): {
     dispose(): void;
   };
 }
@@ -31,6 +34,7 @@ export const useLandingSendStamps = create<LandingSendsMirror>()(() => ({
 }));
 
 let bridge: LandingSendsBridge | null = null;
+let appliedDraftClear = 0;
 
 /**
  * Serve the landing sends from main in this window. The desktop entry calls
@@ -38,8 +42,10 @@ let bridge: LandingSendsBridge | null = null;
  */
 export function installDesktopLandingSends(next: LandingSendsBridge): void {
   bridge = next;
+  appliedDraftClear = 0;
+  useLandingSendStamps.setState({ view: null });
   next.onChange((view) => {
-    useLandingSendStamps.setState({ view });
+    if (bridge === next) hearView(view);
   });
   readLandingSendStamps();
 }
@@ -54,16 +60,72 @@ function requireBridge(): LandingSendsBridge {
   return bridge;
 }
 
+function hearView(view: LandingSendsView | null): void {
+  if (view === null) {
+    useLandingSendStamps.setState({ view });
+    return;
+  }
+  const current = useLandingSendStamps.getState().view;
+  if (current !== null && view.deliveryRevision < current.deliveryRevision)
+    return;
+  useLandingSendStamps.setState({ view });
+}
+
+export function desktopLandingDraftIsDelivered(draftId: string): boolean {
+  return desktopLandingDraftAdmission(draftId) === "retired";
+}
+
+export type LandingDraftAdmission = "allowed" | "retired" | "unavailable";
+
+/** A snapshot or host row can arrive before the delivery's broadcast. */
+export function desktopLandingDraftAdmission(
+  draftId: string,
+): LandingDraftAdmission {
+  if (bridge === null) return "allowed";
+  const answer = bridge.call({ kind: "check-draft", draftId });
+  if (answer.kind !== "draft-checked") return "unavailable";
+  return answer.delivered ? "retired" : "allowed";
+}
+
+/** Only a newly minted ID can pass admission while the ledger is unreadable. */
+export function allocateLandingDraftId(): string {
+  if (bridge === null) return uuidv4();
+  const answer = bridge.call({ kind: "allocate-draft" });
+  if (answer.kind !== "draft-allocated")
+    throw new Error("main could not allocate a landing draft ID");
+  return answer.draftId;
+}
+
+export function landingDraftClearApplied(revision: number): void {
+  appliedDraftClear = Math.max(appliedDraftClear, revision);
+}
+
+export function retireDesktopLandingDraft(
+  draftId: string,
+  deleteTarget: LandingDraftDeleteTarget | null,
+  hostDeleted: boolean,
+): boolean {
+  if (bridge === null) return true;
+  const answer = bridge.call({
+    kind: "retire-draft",
+    draftId,
+    clearRevision: appliedDraftClear,
+    deleteTarget,
+    hostDeleted,
+  });
+  heard(answer);
+  return answer.kind === "draft-retired";
+}
+
 function heard(response: LandingSendsResponse): void {
-  if (response.kind !== "unavailable")
-    useLandingSendStamps.setState({ view: response.view });
+  if ("view" in response) hearView(response.view);
 }
 
 /** Main's stamps now; `null` when main cannot serve them. */
 export function readLandingSendStamps(): LandingSendStamps | null {
   const answer = requireBridge().call({ kind: "list" });
   heard(answer);
-  return answer.kind === "unavailable" ? null : answer.view.stamps;
+  return answer.kind === "listed" ? answer.view.stamps : null;
 }
 
 /** The Send in flight of `draftId`, as this window last heard. */
@@ -97,7 +159,11 @@ export function stampLandingSend(
     : "unavailable";
 }
 
-export type LandingSendSettleResult = "settled" | "stale" | "unavailable";
+export type LandingSendSettleResult =
+  | "settled"
+  | "stale"
+  | "held-after-clear"
+  | "unavailable";
 
 /**
  * The outcome of the Send `stamp` names. `stale` when the draft's stamp is
@@ -106,7 +172,7 @@ export type LandingSendSettleResult = "settled" | "stale" | "unavailable";
 export function settleLandingSend(input: {
   readonly draftId: string;
   readonly stamp: LandingSendStamp;
-  readonly outcome: "landed" | "given-up";
+  readonly outcome: LandingSendSettlement;
 }): LandingSendSettleResult {
   const answer = requireBridge().call({
     kind: "settle",
@@ -116,7 +182,9 @@ export function settleLandingSend(input: {
     outcome: input.outcome,
   });
   heard(answer);
-  return answer.kind === "settled" || answer.kind === "stale"
+  return answer.kind === "settled" ||
+    answer.kind === "stale" ||
+    answer.kind === "held-after-clear"
     ? answer.kind
     : "unavailable";
 }
@@ -129,29 +197,37 @@ export function acknowledgeLandingDeliveries(revision: number): void {
   heard(requireBridge().call({ kind: "ack", revision }));
 }
 
-/**
- * Ask main to retire `draftId`, delivered at `revision`. Only on
- * `retiring` may this window store a receipt or delete the draft on a host:
- * main decided against its live copies, and admits no copy of it after.
- */
-export function decideLandingDraftRetirement(
+/** Record the owning host's delete answer against the exact intent. */
+export function confirmDeliveredLandingDraftDelete(
   draftId: string,
   revision: number,
-): "retiring" | "kept" | "unavailable" {
-  const answer = requireBridge().call({ kind: "retire", draftId, revision });
-  heard(answer);
-  return answer.kind === "retiring" || answer.kind === "kept"
-    ? answer.kind
-    : "unavailable";
+  target: LandingDraftDeleteTarget,
+): void {
+  heard(
+    requireBridge().call({
+      kind: "confirm-delete",
+      draftId,
+      revision,
+      ...target,
+    }),
+  );
 }
 
-/**
- * Storage holds the retirement receipt main decided for `draftId` at
- * `revision`: main may forget its deliveries.
- */
-export function reportLandingDraftRetired(
+/** A host document can supply the missing route of a pre-upgrade delivery. */
+export function resolveDeliveredLandingDraftDelete(
   draftId: string,
-  revision: number,
+  target: LandingDraftDeleteTarget,
 ): void {
-  heard(requireBridge().call({ kind: "retired", draftId, revision }));
+  const view = useLandingSendStamps.getState().view;
+  if (
+    view === null ||
+    !view.deliveries.some(
+      (delivery) =>
+        delivery.draftId === draftId && delivery.deleteTarget === null,
+    )
+  )
+    return;
+  heard(
+    requireBridge().call({ kind: "resolve-delete-target", draftId, ...target }),
+  );
 }
