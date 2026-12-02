@@ -792,6 +792,36 @@ describe("a landing Send on the desktop", () => {
     expect(shownDrafts(after)).toEqual([]);
   });
 
+  it("commits an ordinary discard before removal and retries its owning host after Clear", async () => {
+    const host = new FakeHost();
+    const first = await startMain(null);
+    const window = await openWindow(first, { id: "w1", userId: ALICE, host });
+    const sibling = await openWindow(first, { id: "w2", userId: ALICE, host });
+    const offer = adoptedOffer(DRAFT, HOST);
+    host.rows.set(DRAFT, offer);
+    await window.mirror.applyIncomingDraftDocument(offer);
+    await sibling.mirror.applyIncomingDraftDocument(offer);
+    await landed(window.drafts.flushLandingDraftProjection());
+    await landed(sibling.drafts.flushLandingDraftProjection());
+    first.hold("w2");
+    window.drafts.useLandingDraftStore.getState().deleteDraft(DRAFT);
+    expect(first.store.retiredState(DRAFT)).toBe("retired");
+    expect(shownDrafts(window)).toEqual([]);
+    expect(first.windows.landingProjection("w2").landingDrafts).toEqual([]);
+    await landed(first.service.clear({ requestId: "clear after discard" }));
+    first.stop();
+    mains.splice(mains.indexOf(first), 1);
+
+    const main = await startMain(first.directory);
+    const reloaded = await openWindow(main, { id: "w1", userId: ALICE, host });
+    expect(host.rows.has(DRAFT)).toBe(true);
+    reloaded.bindMirror();
+    reloaded.drive();
+    await vi.waitFor(() => expect(host.rows.has(DRAFT)).toBe(false));
+    await reloaded.mirror.applyIncomingDraftDocument(offer);
+    expect(shownDrafts(reloaded)).toEqual([]);
+  });
+
   it("records a create delivered after Clear and keeps the other account drafts", async () => {
     const host = new FakeHost();
     const main = await startMain(null);
@@ -941,6 +971,39 @@ describe("a landing Send on the desktop", () => {
       }
     },
   );
+
+  it("withholds saved rows and projects a fresh draft while the ledger cannot be read", async () => {
+    const host = new FakeHost();
+    const first = await startMain(null);
+    await landed(first.service.clear({ requestId: "initialize ledger" }));
+    const previous = await openWindow(first, { id: "w1", userId: ALICE, host });
+    await writeDraft(previous, DRAFT, "persisted draft");
+    await landed(first.close());
+    mains.splice(mains.indexOf(first), 1);
+    const path = join(first.directory, "landing-sends.json");
+    await rename(path, `${path}.saved`);
+    await mkdir(path);
+    const main = await startMain(first.directory);
+    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
+    expect(main.windows.get("w1").landingDrafts).toEqual([]);
+    await landed(main.windows.update("w1", { landingDrafts: [] }));
+    const fresh = window.drafts.useLandingDraftStore
+      .getState()
+      .createDraft(null);
+    await landed(window.drafts.flushLandingDraftProjection());
+    expect(shownDrafts(window)).toEqual([fresh]);
+    expect(main.windows.get("w1").landingDrafts.map(({ id }) => id)).toEqual([
+      fresh,
+    ]);
+    await rmdir(path);
+    await rename(`${path}.saved`, path);
+    main.clock.advance(1_000);
+    await vi.waitFor(() =>
+      expect(shownDrafts(window)).toEqual(
+        expect.arrayContaining([DRAFT, fresh]),
+      ),
+    );
+  });
 
   it("retries host-only drafts when landing-sends becomes readable and still refuses a delivered row", async () => {
     const host = new FakeHost();
@@ -1107,6 +1170,82 @@ describe("a landing Send on the desktop", () => {
     expect(
       reopened.drafts.useLandingDraftStore.getState().drafts,
     ).toMatchObject([{ id: DRAFT, closed: false }]);
+  });
+
+  it.each(["reload", "process loss"])(
+    "unlocks a confirmed-absent cleared send after renderer %s",
+    async (end) => {
+      const host = new FakeHost();
+      const main = await startMain(null);
+      const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
+      const offer = adoptedOffer(DRAFT, HOST);
+      await sender.mirror.applyIncomingDraftDocument(offer);
+      await landed(sender.drafts.flushLandingDraftProjection());
+      const initial = await pressSend(
+        sender,
+        "epic-never-created",
+        ALICE,
+        DRAFT,
+      );
+      if (initial.kind !== "send") throw new Error(initial.reason);
+      await landed(
+        main.service.clear({ requestId: "clear-before-the-create" }),
+      );
+      sender.drafts.setLandingDraftDesktopProjectionBridge(null);
+
+      // Either replace the document in the same window or lose its process.
+      // In the latter case the dead window remains registered during recovery.
+      if (end === "process loss") main.loseRenderer("w1");
+      const reloaded = await openWindow(main, {
+        id: end === "reload" ? "w1" : "w2",
+        userId: ALICE,
+        host,
+      });
+      await reloaded.mirror.applyIncomingDraftDocument(offer);
+      reloaded.drive();
+      await elapse(DEADLINE_MS + 10_000);
+      expect(host.asked).toContain("epic-never-created");
+      expect(shownDrafts(reloaded)).toContain(DRAFT);
+      expect(
+        await pressSend(reloaded, "epic-next", ALICE, DRAFT),
+      ).toMatchObject({
+        kind: "send",
+      });
+    },
+  );
+
+  it("keeps a host-acknowledged sibling edit made after Send when the wall clock steps back", async () => {
+    const host = new FakeHost();
+    const main = await startMain(null);
+    const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
+    const sibling = await openWindow(main, { id: "w2", userId: ALICE, host });
+    const offer = adoptedOffer(DRAFT, HOST);
+    await sender.mirror.applyIncomingDraftDocument(offer);
+    await sibling.mirror.applyIncomingDraftDocument(offer);
+    await landed(sender.drafts.flushLandingDraftProjection());
+    await landed(sibling.drafts.flushLandingDraftProjection());
+    const sent = await pressSend(sender, "epic-a", ALICE, DRAFT);
+    if (sent.kind !== "send") throw new Error(sent.reason);
+    vi.setSystemTime(Date.now() - 1_000);
+
+    sibling.drafts.useLandingDraftStore
+      .getState()
+      .setDraftContent(DRAFT, doc("new unsent text"), null);
+    const edit = sibling.drafts.useLandingDraftStore
+      .getState()
+      .drafts.find(({ id }) => id === DRAFT);
+    if (edit === undefined) throw new Error("missing edit");
+    sibling.drafts.landingDraftRememberSynced(DRAFT, 5, edit.generation, HOST);
+    await landed(sibling.drafts.flushLandingDraftProjection());
+    expect(main.windows.get("w2").landingDrafts[0]?.content).toEqual(
+      doc("new unsent text"),
+    );
+    expect(await sent.send.settle("landed")).toBe("settled");
+    await landed(main.disk.flush());
+    await elapse(0);
+    expect(
+      main.windows.get("w2").landingDrafts.map(({ content }) => content),
+    ).toEqual([doc("new unsent text")]);
   });
 
   it("filters a first snapshot serialized before the delivery", async () => {

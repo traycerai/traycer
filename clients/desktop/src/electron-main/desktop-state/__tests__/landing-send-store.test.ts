@@ -45,6 +45,7 @@ class LinesLogger implements DesktopStateLogger {
 class DeniedReadFs implements UndeliveredSendsFs {
   denied = false;
   deniedWrites = false;
+  deniedSync = false;
 
   readFile(path: string): string {
     if (this.denied && path.endsWith(LANDING_SENDS_FILE_NAME))
@@ -69,6 +70,8 @@ class DeniedReadFs implements UndeliveredSendsFs {
   }
 
   syncDirectory(path: string): void {
+    if (this.deniedSync)
+      throw Object.assign(new Error("directory sync failed"), { code: "EIO" });
     nodeUndeliveredSendsFs.syncDirectory(path);
   }
 
@@ -433,5 +436,43 @@ it("at the retention limit evicts the oldest eligible retirement and protects re
   expect(persisted).toMatchObject({
     body: { retirements: { sequence: 10_001 } },
   });
+  store.dispose();
+});
+
+it("holds an ambiguous retirement until the directory sync makes it durable", async () => {
+  const clock = new FakeClock(1_000);
+  const options = {
+    directory,
+    routes: DESKTOP_STATE_ROUTES,
+    fs: nodeDesktopStateFs,
+    clock,
+    logger: new LinesLogger(),
+  };
+  service = new DesktopStateService(options);
+  await service.load();
+  const fs = new DeniedReadFs();
+  const store = new LandingSendStore({ ...options, fs, ledger: service });
+  store.load();
+  const seen: string[] = [];
+  store.onRetirementChange(() => seen.push(store.retiredState("discarded")));
+  fs.deniedSync = true;
+  const retirement = {
+    kind: "retire-draft",
+    draftId: "discarded",
+    deleteTarget: null,
+    hostDeleted: false,
+  } as const;
+  expect(store.call(retirement, "w1", NO_COPIES).response.kind).toBe(
+    "unavailable",
+  );
+  expect(store.retiredState("discarded")).toBe("unknown");
+  expect(seen).toEqual(["unknown"]);
+  fs.deniedSync = false;
+  clock.advance(1_000);
+  expect(seen).toEqual(["unknown", "retired"]);
+  expect(store.call(retirement, "w1", NO_COPIES).response.kind).toBe(
+    "draft-retired",
+  );
+  expect(store.view()?.deliveries).toHaveLength(1);
   store.dispose();
 });

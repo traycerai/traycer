@@ -19,7 +19,7 @@ import {
   accountPreferencesServedByMainProcess,
   preferenceStorage,
 } from "@/lib/persist/preference-storage";
-import { mintDraftId } from "@/lib/drafts/draft-ids";
+import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import {
   composerBoundHostId,
   deleteLandingDraftThroughHost,
@@ -243,7 +243,12 @@ export function deleteLandingDraftRow(
     return deleteLandingDraftWithUndo(draft, removeLocal);
   }
   removeLocal();
-  return { deleted: true, undo: null };
+  return {
+    deleted: !useLandingDraftStore
+      .getState()
+      .drafts.some(({ id }) => id === draftId),
+    undo: null,
+  };
 }
 
 function deleteLandingDraftWithUndo(
@@ -257,6 +262,12 @@ function deleteLandingDraftWithUndo(
     key === undefined ? undefined : offerDesktopLandingUndo(draft);
   try {
     remove();
+    if (
+      useLandingDraftStore.getState().drafts.some(({ id }) => id === draft.id)
+    ) {
+      retirement?.cancel();
+      return { deleted: false };
+    }
   } catch (error) {
     retirement?.cancel();
     throw error;
@@ -293,7 +304,7 @@ function restoreLandingDraft(
   draft: LandingDraftTab,
   runSettingsKey: string | undefined,
 ): string | null {
-  const id = mintDraftId();
+  const id = allocateLandingDraftId();
   const restored = useLandingDraftStore.getState().installLandingDraft({
     ...(runSettingsKey === undefined ? {} : { runSettingsKey }),
     ...(draft.workspaceSeedPending === undefined

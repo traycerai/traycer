@@ -2,10 +2,12 @@ import { z } from "zod";
 import { persistKey, scopedPersistKey, STORE_KEYS } from "@/lib/persist";
 import { appLogger, describeLogError } from "@/lib/logger";
 import {
-  desktopLandingDraftIsDelivered,
+  desktopLandingSends,
+  retireDesktopLandingDraft,
   desktopLandingDraftAdmission,
   type LandingDraftAdmission,
 } from "@/lib/persist/landing-sends-port";
+import { currentDraftBlobOwnerId } from "./draft-blob-transport";
 import type { PendingHostDelete } from "./draft-mirror-session";
 
 const retirementSchema = z.object({
@@ -25,10 +27,9 @@ interface LandingDraftRetirement {
   readonly retract: boolean;
 }
 
-// Desktop disables the landing store's localStorage persistence. Keep its
-// retirement receipts separately, one key per ID so windows cannot overwrite
-// each other's receipts. A host ACK does not prove a stale cloud head is gone:
-// retain the small receipt until the normal GUI-state wipe, without prompt bytes.
+// Web keeps its retirement receipts separately so windows do not overwrite
+// each other's IDs. Desktop reads legacy receipts for migration. A foreign
+// retract still uses its separate host route; the durable ledger gates admission.
 const prefix = `${persistKey(STORE_KEYS.landingDraftRetirement)}:`;
 const volatileRetirements = new Map<string, LandingDraftRetirement>();
 
@@ -86,17 +87,33 @@ function retiredIds(): string[] {
   return [...ids];
 }
 
+export function recordDesktopLandingDraftRetirement(
+  draftId: string,
+  hostId: string | null,
+  hostDeleted: boolean,
+): boolean {
+  const accountId = currentDraftBlobOwnerId();
+  return retireDesktopLandingDraft(
+    draftId,
+    hostId !== null && accountId !== null ? { hostId, accountId } : null,
+    hostDeleted,
+  );
+}
+
 export function retireLandingDraft(
   draftId: string,
   hostId: string | null,
-): void {
-  if (readRetirement(draftId) !== undefined) return;
+): boolean {
+  if (desktopLandingSends())
+    return recordDesktopLandingDraftRetirement(draftId, hostId, false);
+  if (readRetirement(draftId) !== undefined) return true;
   writeRetirement(draftId, {
     hostId,
     pendingDelete: hostId !== null,
     ownerResolved: hostId !== null,
     retract: false,
   });
+  return true;
 }
 
 /**
@@ -140,17 +157,24 @@ export function isLandingDraftRetirementKey(key: string | null): boolean {
 }
 
 export function landingDraftIsRetired(draftId: string): boolean {
-  return (
-    desktopLandingDraftIsDelivered(draftId) ||
-    readRetirement(draftId) !== undefined
-  );
+  return landingDraftAdmission(draftId) === "retired";
 }
 
 /** Admission for draft data that can lag a desktop delivery notice. */
 export function landingDraftAdmission(draftId: string): LandingDraftAdmission {
-  return readRetirement(draftId) === undefined
-    ? desktopLandingDraftAdmission(draftId)
-    : "retired";
+  const retirement = readRetirement(draftId);
+  if (!desktopLandingSends())
+    return retirement === undefined ? "allowed" : "retired";
+  const current = desktopLandingDraftAdmission(draftId);
+  if (current !== "allowed" || retirement === undefined) return current;
+  // Commit a legacy receipt to main before treating its ID as retired.
+  return recordDesktopLandingDraftRetirement(
+    draftId,
+    retirement.retract ? null : retirement.hostId,
+    false,
+  )
+    ? "retired"
+    : "unavailable";
 }
 
 export function landingDraftMayRestore(draftId: string): boolean {

@@ -73,18 +73,18 @@ export function trimLandingDraftRetirements(
 }
 
 export function migrateLandingDraftRetirements(
-  deliveries: ReadonlyArray<readonly [draftId: string, retiredAt: number]>,
+  deliveredIds: readonly string[],
   confirmedIds: ReadonlySet<string>,
   now: number,
 ): LandingDraftRetirements {
   let sequence = 0;
   const entries = new Map<string, LandingDraftRetirement>();
-  for (const [id, retiredAt] of deliveries) {
+  for (const id of deliveredIds) {
     if (entries.has(id)) continue;
     sequence += 1;
     entries.set(id, {
       sequence,
-      retiredAt,
+      retiredAt: now,
       hostDeleteConfirmed: confirmedIds.has(id),
     });
   }

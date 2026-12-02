@@ -90,7 +90,7 @@ import {
 import { sha256Hex } from "@/lib/composer/landing-image-store";
 import { stringValue } from "@/lib/composer/tiptap-json-content";
 import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
-import { mintDraftId } from "@/lib/drafts/draft-ids";
+import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import { withAppWordsAfterReason } from "@/lib/chats/rejected-frame-reason";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import {
@@ -516,7 +516,7 @@ function installHandoffDraft(args: {
   // account's private prompt in the incoming account's drafts list, and root
   // its images in that account's partition.
   if (!args.stillCurrent()) return null;
-  const draftId = args.recovery?.draftId ?? mintDraftId();
+  const draftId = args.recovery?.draftId ?? allocateLandingDraftId();
   const installed = useLandingDraftStore.getState().installLandingDraft({
     id: draftId,
     content: appendPromptQualification(args.content, args.qualification),

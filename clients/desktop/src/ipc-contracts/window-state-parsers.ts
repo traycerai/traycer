@@ -173,10 +173,13 @@ export function parseLandingDraft(
       ? { mirrorHostId: obj.mirrorHostId }
       : {}),
     ...(obj.localContentEdit === true ? { localContentEdit: true } : {}),
-    ...(typeof obj.localContentEditedAt === "number" &&
-    Number.isSafeInteger(obj.localContentEditedAt) &&
-    obj.localContentEditedAt >= 0
-      ? { localContentEditedAt: obj.localContentEditedAt }
+    ...(typeof obj.localContentEditId === "string" &&
+    obj.localContentEditId.length > 0
+      ? { localContentEditId: obj.localContentEditId }
+      : {}),
+    ...(typeof obj.sendDuringEdit === "number" &&
+    Number.isSafeInteger(obj.sendDuringEdit)
+      ? { sendDuringEdit: obj.sendDuringEdit }
       : {}),
     ...(obj.retainedEdit === true ? { retainedEdit: true } : {}),
     ...(sandboxSetupFixFile === undefined ? {} : { sandboxSetupFixFile }),

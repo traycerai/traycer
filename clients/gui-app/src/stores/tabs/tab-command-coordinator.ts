@@ -1,3 +1,4 @@
+import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import { closeNewConversationSandboxStage } from "@/lib/sandboxes/staged-sandbox-close";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { tabSurfaceKey } from "@/stores/host/surface-host-selection-store";
@@ -968,7 +969,7 @@ export class TabCommandCoordinator {
   }
 
   createDraftForSplit(command: CreateDraftForSplitCommand): TabRef | null {
-    const ref: TabRef = { kind: "draft", id: uuidv4() };
+    const ref: TabRef = { kind: "draft", id: allocateLandingDraftId() };
     const layout = currentLayoutForFillableSplit(command);
     const next = replaceFillableSide(
       layout,
@@ -1223,7 +1224,7 @@ export class TabCommandCoordinator {
     const draftId =
       target.draftId ??
       mobileStableDraftId ??
-      (target.create ? uuidv4() : null);
+      (target.create ? allocateLandingDraftId() : null);
     if (draftId === null) return null;
     if (
       (target.draftId !== null || mobileStableDraftId !== null) &&
