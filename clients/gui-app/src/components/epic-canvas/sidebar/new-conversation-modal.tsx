@@ -16,6 +16,7 @@ import {
   use,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -141,6 +142,7 @@ import {
   unbindNewChatDraftHost,
 } from "@/lib/drafts/draft-mirror-coordinator";
 import {
+  desktopLandingDraftAdmission,
   settleDesktopChatDraftSend,
   trackDesktopChatDraftSend,
 } from "@/lib/persist/landing-sends-port";
@@ -393,6 +395,7 @@ function captureNewConversationDraft(epicId: string, hostId: string | null) {
     patch?.draftId ?? null,
     patch?.ownerHostId ?? hostId,
     patch === undefined ? undefined : newChatDraftFingerprint(patch),
+    patch?.revision,
   );
   return { patch, delivery };
 }
@@ -1475,12 +1478,44 @@ export function NewConversationModalBody(props: {
       selection: patch?.selection ?? null,
     };
   });
+  const projectedDraftChanged = useRef(false);
+  const syncProjectedDraft = useCallback(() => {
+    const editor = editorRef.current;
+    if (!projectedDraftChanged.current || editor === null || !editor.isReady())
+      return;
+    projectedDraftChanged.current = false;
+    const patch =
+      useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+    editor.resetContent(
+      patch?.content ?? seed.content,
+      patch?.selection ?? null,
+    );
+  }, [epicId, seed.content]);
+  const syncRetiredDraft = useEffectEvent(syncProjectedDraft);
+  useLayoutEffect(
+    () =>
+      useNewConversationModalStore.subscribe((state, previous) => {
+        const before = previous.draftPatchesByEpicId[epicId];
+        const after = state.draftPatchesByEpicId[epicId];
+        if (
+          before === undefined ||
+          before.draftId === null ||
+          before.draftId === after?.draftId ||
+          desktopLandingDraftAdmission(before.draftId) === "allowed"
+        )
+          return;
+        projectedDraftChanged.current = true;
+        syncRetiredDraft();
+      }),
+    [epicId],
+  );
   // A clear applied while the editor was being created removed the draft it
   // was created from: it starts afresh before its pending images are read.
   const handleEditorReady = useCallback(() => {
     catchUpOnClear();
+    syncProjectedDraft();
     reingestPendingImages();
-  }, [catchUpOnClear, reingestPendingImages]);
+  }, [catchUpOnClear, reingestPendingImages, syncProjectedDraft]);
   const attachmentPending = composerAttachmentsHoldSend(
     paste,
     hasPendingFileAttachment,

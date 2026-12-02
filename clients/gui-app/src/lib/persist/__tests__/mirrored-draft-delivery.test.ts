@@ -450,3 +450,142 @@ it("publishes a live row again to a renderer opened while the retirement ledger 
     MESSAGE_CONTENT,
   );
 });
+
+it("does not rekey an older prompt merely because a delayed cursor write differs from the sent text", async () => {
+  const { main, ledger, renderer: stale } = await start();
+  stale.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, editedContent, null);
+  const { draftId } = stale.composer.readComposerDraftSnapshot(address);
+  if (draftId === null) throw new Error("expected original draft");
+  await main.flush();
+
+  const sending = await openRenderer(main, ledger, "w2");
+  sending.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, MESSAGE_CONTENT, null);
+  await main.flush();
+  expect(stale.composer.readComposerDraftSnapshot(address).content).toEqual(
+    editedContent,
+  );
+  expect(sending.composer.readComposerDraftSnapshot(address)).toMatchObject({
+    draftId,
+    content: MESSAGE_CONTENT,
+  });
+  const messageId = dispatchCaptured(sending);
+  sending.session.callbacks().onMessageDeliveryChanged({
+    ...base,
+    kind: "messageDeliveryChanged",
+    delivery: {
+      messageId,
+      revision: 1,
+      state: {
+        phase: "started",
+        turnId: "turn",
+        assistantMessageId: "assistant-message",
+      },
+      worktreeIntent: null,
+    },
+  });
+  expect(ledger.store.retiredState(draftId)).toBe("retired");
+  // The frozen sibling has not heard the new projection. Moving the caret
+  // does not edit the prompt, but the device record receives its whole row.
+  stale.composer.useComposerDraftStore
+    .getState()
+    .setSelection(address, { from: 2, to: 2 }, target.hostId);
+  await main.flush();
+  const reopened = await openRenderer(main, ledger, "w3");
+  expect(
+    reopened.composer.readComposerDraftSnapshot(address).draftId,
+  ).toBeNull();
+});
+
+it("keeps the sending window detached when main republishes the record for a different draft", async () => {
+  const { main, renderer, ledger } = await start();
+  const other = { ...address, chatId: "other-chat" };
+  const drafts = renderer.composer.useComposerDraftStore.getState();
+  drafts.replaceDraft(address, MESSAGE_CONTENT, null);
+  drafts.replaceDraft(other, editedContent, null);
+  const otherId = renderer.composer.readComposerDraftSnapshot(other).draftId;
+  if (otherId === null) throw new Error("expected other draft");
+  await main.flush();
+
+  dispatchCaptured(renderer);
+  renderer.composer.detachComposerDraftAfterDispatch(address);
+  expect(
+    renderer.composer.readComposerDraftSnapshot(address).draftId,
+  ).toBeNull();
+  // A sibling finishes an unrelated draft while the first is still in flight.
+  ledger.openWindow("other").landingSends.call({
+    kind: "retire-draft",
+    draftId: otherId,
+    clearRevision: 0,
+    deleteTarget: target,
+    hostDeleted: false,
+    hostDelivered: true,
+  });
+  await main.flush();
+  expect(renderer.composer.readComposerDraftSnapshot(other).draftId).toBeNull();
+  expect(
+    renderer.composer.readComposerDraftSnapshot(address).draftId,
+  ).toBeNull();
+});
+
+it.each([undefined, "legacy-composer-chat"])(
+  "retires a legacy composer row restored with persisted ID %s",
+  async (legacyId) => {
+    window.localStorage.clear();
+    const { chatDraftKey } = await import("@/lib/drafts/chat-draft-address");
+    window.localStorage.setItem(
+      "traycer-gui-app:composer-drafts-by-task",
+      JSON.stringify({
+        state: {
+          drafts: {
+            [chatDraftKey(address)]: {
+              content: MESSAGE_CONTENT,
+              selection: null,
+              ...(legacyId === undefined ? {} : { draftId: legacyId }),
+            },
+          },
+          pendingSubmittedDraftDeletes: {},
+        },
+        version: 1,
+      }),
+    );
+    const main = await DesktopStateTestMain.create();
+    preferences = main;
+    const ledger = await LandingSendsTestMain.attach(
+      main.service,
+      main.directory,
+      new ManualSendsClock(),
+    );
+    retirements = ledger;
+    const sending = await openRenderer(main, ledger, "w1");
+    const { draftId } = sending.composer.readComposerDraftSnapshot(address);
+    if (draftId === null) throw new Error("expected derived legacy draft ID");
+    await main.flush();
+
+    const messageId = dispatchCaptured(sending);
+    sending.composer.detachComposerDraftAfterDispatch(address);
+    sending.session.callbacks().onMessageDeliveryChanged({
+      ...base,
+      kind: "messageDeliveryChanged",
+      delivery: {
+        messageId,
+        revision: 1,
+        state: {
+          phase: "started",
+          turnId: "turn",
+          assistantMessageId: "assistant-message",
+        },
+        worktreeIntent: null,
+      },
+    });
+    expect(ledger.store.retiredState(draftId)).toBe("retired");
+    await main.flush();
+    const reopened = await openRenderer(main, ledger, "w2");
+    expect(
+      reopened.composer.readComposerDraftSnapshot(address).draftId,
+    ).toBeNull();
+  },
+);

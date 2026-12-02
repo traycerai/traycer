@@ -87,6 +87,7 @@ interface PendingRetirement {
   readonly confirmedAt: number | null;
   readonly windowId: string | null;
   readonly fingerprint?: string | undefined;
+  readonly editRevision?: number | undefined;
 }
 
 type SettleRequest = Extract<LandingSendsRequest, { kind: "settle" }>;
@@ -695,7 +696,12 @@ export class LandingSendStore {
     for (const send of this.status.state.chatSends) {
       if (!messageIds.has(send.messageId) || !sameChatDraftScope(send, scope))
         continue;
-      for (const { draftId, target, fingerprint } of send.drafts) {
+      for (const {
+        draftId,
+        target,
+        fingerprint,
+        editRevision,
+      } of send.drafts) {
         const answer = this.retireDraft(
           {
             kind: "retire-draft",
@@ -705,6 +711,7 @@ export class LandingSendStore {
             hostDelivered: true,
             clearRevision: 0,
             fingerprint,
+            editRevision,
           },
           windowId,
         );
@@ -789,6 +796,7 @@ export class LandingSendStore {
         confirmedAt: confirmation,
         windowId,
         fingerprint: request.fingerprint,
+        editRevision: request.editRevision,
         delivery: hostDeleted
           ? null
           : {
@@ -821,6 +829,7 @@ export class LandingSendStore {
                 : (intent.delivery ?? pending.delivery),
             confirmedAt: pending.confirmedAt ?? intent.confirmedAt,
             fingerprint: pending.fingerprint ?? intent.fingerprint,
+            editRevision: pending.editRevision ?? intent.editRevision,
           };
     const before = this.readyState();
     const wasRetired = before.retirements.entries.has(draftId);
@@ -872,9 +881,13 @@ export class LandingSendStore {
     let retirements = retireLandingDraftId(
       state.retirements,
       draftId,
-      intent.fingerprint === undefined
+      intent.fingerprint === undefined || intent.editRevision === undefined
         ? undefined
-        : { fingerprint: intent.fingerprint, successorId: randomUUID() },
+        : {
+            fingerprint: intent.fingerprint,
+            editRevision: intent.editRevision,
+            successorId: randomUUID(),
+          },
     );
     if (confirmedAt !== null)
       retirements = confirmLandingDraftHostDelete(

@@ -83,6 +83,7 @@ import {
   type ResumeGap,
 } from "@traycer/protocol/host-transport/resume-ledger";
 import {
+  HostRequestAbortedError,
   HostTransportFailureError,
   mayHaveReachedHost,
   RetryableTransportError,
@@ -1579,6 +1580,38 @@ describe("RemoteSession host-leg resume", () => {
         ).toEqual([]);
       },
     );
+
+    it("drops a cancelled unary that was waiting in the relay mask", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { host, session } = fixture;
+      const controller = new AbortController();
+      host.detach();
+      const queued = track(
+        session.sendUnary(
+          STATUS_METHOD,
+          {},
+          null,
+          controller.signal,
+          null,
+          undefined,
+          false,
+          null,
+        ),
+      );
+      await step(0);
+      expect(queued.settled).toBe(false);
+      controller.abort();
+
+      host.attach();
+      await until(() => host.resumes.length === 1);
+      const fresh = track(callStatus(session));
+      await until(() => queued.settled && fresh.settled);
+
+      expect(queued.error).toBeInstanceOf(HostRequestAbortedError);
+      expect(mayHaveReachedHost(queued.error)).toBe(false);
+      expect(fresh.value).toEqual({ ready: true });
+      expect(host.requestMethods).toEqual([STATUS_METHOD]);
+    });
 
     it("keeps a sealed call's budget expiry ambiguous inside the hold, and its CLOSE reaches the host after the resume", async () => {
       const fixture = await readyFixture(LIVE);

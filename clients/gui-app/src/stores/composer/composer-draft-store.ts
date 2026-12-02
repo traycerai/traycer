@@ -8,7 +8,10 @@ import {
   persistRouted,
   projectRoutedStore,
 } from "@/lib/persist/routed-persist";
-import { preferenceStorage } from "@/lib/persist/preference-storage";
+import {
+  preferenceStorage,
+  subscribeDraftsClear,
+} from "@/lib/persist/preference-storage";
 import {
   desktopLandingDraftAdmission,
   type DesktopDraftDelivery,
@@ -27,7 +30,7 @@ import type { DraftDocument, DraftPublication } from "@traycer/protocol/host";
 import { isJsonContent } from "@/lib/editor/prosemirror-json";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import {
-  legacyComposerDraftId,
+  persistedComposerDraftId,
   migratedLegacyComposerDraftId,
   mintDraftId,
 } from "@/lib/drafts/draft-ids";
@@ -432,6 +435,15 @@ function isDraftSelection(value: unknown): value is DraftSelection {
   );
 }
 
+const detachedComposerDrafts = new Map<
+  string,
+  {
+    readonly draftId: string;
+    readonly fingerprint: string;
+  }
+>();
+subscribeDraftsClear(() => detachedComposerDrafts.clear());
+
 export const useComposerDraftStore = create<ComposerDraftStore>()(
   persistRouted(
     (set, get) => ({
@@ -785,6 +797,22 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           drafts,
           rowsServedAsHeld(persistedState, currentState.drafts),
         );
+        for (const [key, detached] of detachedComposerDrafts) {
+          const saved = drafts[key];
+          if (saved === undefined) {
+            if (desktopLandingDraftAdmission(detached.draftId) === "retired")
+              detachedComposerDrafts.delete(key);
+            continue;
+          }
+          if (
+            saved.draftId === detached.draftId &&
+            composerDraftFingerprint(saved) === detached.fingerprint
+          ) {
+            drafts[key] = currentState.drafts[key];
+          } else {
+            detachedComposerDrafts.delete(key);
+          }
+        }
         const { pendingSubmittedDraftDeletes, movedFences } =
           savedFences(persistedState);
         sendFenceMoves(movedFences);
@@ -899,21 +927,7 @@ function parsePersistedComposerDrafts(
       ).filter((record) => record.source.kind === "browser"),
       resetEpoch: normalizedLegacyResetEpoch(value) + 1,
       revision: normalizedLegacyRevision(value),
-      // Deterministic, not minted: this merged state is not persisted
-      // back by the hydration itself, so a second window hydrating the
-      // same legacy draft must arrive at the same id or both would
-      // publish. Only an ABSENT field is legacy - an explicit null is
-      // `detachSubmittedDraft`'s "mint fresh on the next edit", and
-      // re-deriving the old id here would publish new content under a
-      // row being tombstoned. An explicit id in the retired prefixed
-      // form IS persisted (the next edit or ACK writes the whole row),
-      // so it is mapped forward here to the id the host re-keyed its
-      // row to; left as is, the row would reject that document as
-      // foreign and re-send the long id.
-      draftId:
-        "draftId" in value
-          ? migratedNullableId(normalizedDraftId(value))
-          : legacyComposerDraftId(address.chatId),
+      draftId: persistedComposerDraftId(value, address.chatId),
       hostRevision: normalizedNonNegative(value.hostRevision),
       lastTouchedAt: normalizedNonNegative(value.lastTouchedAt),
       generation: 1,
@@ -981,6 +995,12 @@ export function detachComposerDraftAfterDispatch(
   projectRoutedStore(COMPOSER_DRAFTS_KEY, () => {
     useComposerDraftStore.setState((state) => {
       const current = ensureDraft(state.drafts, key);
+      if (current.draftId !== null) {
+        detachedComposerDrafts.set(key, {
+          draftId: current.draftId,
+          fingerprint: composerDraftFingerprint(current),
+        });
+      }
       return {
         drafts: {
           ...state.drafts,
@@ -1010,6 +1030,7 @@ export function restoreComposerDraftIdentity(
   if (deliveries === undefined || deliveries.length === 0) return;
   const key = writableChatDraftKey(address);
   if (key === null) return;
+  detachedComposerDrafts.delete(key);
   const original = deliveries.find(
     ({ sourceChatId, target }) =>
       sourceChatId === address.chatId && target.retract !== true,
@@ -1429,12 +1450,6 @@ export function findComposerDraftAddressByDraftId(
 ): ChatDraftAddress | null {
   const key = findComposerDraftKeyByDraftId(draftId);
   return key === null ? null : chatDraftAddressFromKey(key);
-}
-
-function normalizedDraftId(raw: Record<string, unknown>): string | null {
-  return typeof raw.draftId === "string" && raw.draftId.length > 0
-    ? raw.draftId
-    : null;
 }
 
 function normalizedNullableId(value: unknown): string | null {

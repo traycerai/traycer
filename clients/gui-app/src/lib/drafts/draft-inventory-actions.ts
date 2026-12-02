@@ -1,3 +1,8 @@
+import {
+  draftMirrorRequestLifetime,
+  draftMirrorWriteIsCurrent,
+  draftMirrorWriteSignal,
+} from "./draft-mirror-write-lifetime";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import { v4 as uuidv4 } from "uuid";
 import type { UseNavigateResult } from "@tanstack/react-router";
@@ -377,7 +382,10 @@ export function deleteComposerDraftRow(
         client.requestAsVersion(
           "drafts.retract",
           { draftId: row.draftId },
-          RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
+          {
+            ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
+            ...draftMirrorRequestLifetime(draftMirrorWriteSignal()),
+          },
         ),
         row.draftId,
       );
@@ -396,7 +404,10 @@ export function deleteComposerDraftRow(
       client.requestAsVersion(
         "drafts.delete",
         { draftId: row.draftId },
-        RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
+        {
+          ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
+          ...draftMirrorRequestLifetime(draftMirrorWriteSignal()),
+        },
       ),
       row.draftId,
     );
@@ -473,6 +484,7 @@ async function publishRestoredDraft(
   stillUnmounted: () => boolean,
 ): Promise<void> {
   const { hostId, client } = owner;
+  const signal = draftMirrorWriteSignal();
   try {
     await putDraftBlobsForWrite(
       hostId,
@@ -481,15 +493,19 @@ async function publishRestoredDraft(
       currentDraftBlobOwnerId(),
     );
     // Blob upload yielded: a mounted session may now own this write.
-    if (!stillUnmounted()) return;
+    if (!draftMirrorWriteIsCurrent(signal) || !stillUnmounted()) return;
     const response = await client.requestAsVersion(
       "drafts.upsert",
       { draft: write },
-      RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS,
+      {
+        ...RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS,
+        ...draftMirrorRequestLifetime(signal),
+      },
     );
-    apply(response.draft);
+    if (draftMirrorWriteIsCurrent(signal)) apply(response.draft);
   } catch (error: unknown) {
-    if (isDraftsCapabilityMissing(error)) return;
+    if (!draftMirrorWriteIsCurrent(signal) || isDraftsCapabilityMissing(error))
+      return;
     appLogger.warn("[drafts] restoring a draft on its owner host failed", {
       error: describeLogError(error),
     });
@@ -556,7 +572,10 @@ export function deleteNewChatDraftRow(
       .requestAsVersion(
         "drafts.delete",
         { draftId: row.draftId },
-        RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
+        {
+          ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
+          ...draftMirrorRequestLifetime(draftMirrorWriteSignal()),
+        },
       )
       .catch((error: unknown) => {
         if (isDraftsCapabilityMissing(error)) return;

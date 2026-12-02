@@ -73,10 +73,11 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   const draftContent = useComposerDraftStore(
     (state) =>
       selectComposerDraft(state.drafts, args.address)?.content ??
-      initialContent,
+      EMPTY_COMPOSER_DRAFT.content,
   );
   const draftResetEpoch = useComposerDraftStore(
-    (state) => selectComposerDraft(state.drafts, args.address)?.resetEpoch ?? 0,
+    (state) =>
+      selectComposerDraft(state.drafts, args.address)?.resetEpoch ?? -1,
   );
   const draftHasText = useMemo(
     () =>
@@ -126,13 +127,17 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     if (draftResetEpoch === appliedResetEpochRef.current) return;
     const editor = args.editorRef.current;
     if (editor === null || !editor.isReady()) return;
-    const draft =
-      selectComposerDraft(
-        useComposerDraftStore.getState().drafts,
-        args.address,
-      ) ?? EMPTY_COMPOSER_DRAFT;
-    editor.syncContent(draft.content, draft.selection);
-    appliedResetEpochRef.current = draft.resetEpoch;
+    const current = selectComposerDraft(
+      useComposerDraftStore.getState().drafts,
+      args.address,
+    );
+    if (current === undefined)
+      editor.resetContent(
+        EMPTY_COMPOSER_DRAFT.content,
+        EMPTY_COMPOSER_DRAFT.selection,
+      );
+    else editor.syncContent(current.content, current.selection);
+    appliedResetEpochRef.current = current?.resetEpoch ?? -1;
   }, [args.editorRef, args.address, args.editorReadyTick, draftResetEpoch]);
 
   // A clear in any window empties this composer at once, with no undo back
@@ -153,7 +158,7 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
       draft?.content ?? EMPTY_COMPOSER_DRAFT.content,
       draft?.selection ?? EMPTY_COMPOSER_SELECTION,
     );
-    appliedResetEpochRef.current = draft?.resetEpoch ?? 0;
+    appliedResetEpochRef.current = draft?.resetEpoch ?? -1;
   }, [args.editorRef, args.address, args.editorReadyTick, heardClear]);
 
   useEffect(() => {

@@ -1,3 +1,9 @@
+import { anyAbortSignal } from "@traycer-clients/shared/auth/request-abort";
+import { subscribeDraftsClear } from "@/lib/persist/preference-storage";
+import {
+  draftMirrorWriteIsCurrent,
+  draftMirrorWriteSignal,
+} from "./draft-mirror-write-lifetime";
 import {
   canonicalJsonStringify,
   isJsonValue,
@@ -114,9 +120,11 @@ interface OrdinaryDraftConnection {
 let ordinaryDraftConnection: OrdinaryDraftConnection | null = null;
 const placingOrdinaryDrafts = new Map<string, OrdinaryDraftConnection>();
 const unsettledOrdinaryWrites = new Map<string, OrdinaryDraftUpsert>();
+subscribeDraftsClear(() => unsettledOrdinaryWrites.clear());
 interface OrdinaryDraftReceiptBinding {
   readonly connection: OrdinaryDraftConnection;
   readonly snapshot: OrdinaryDraftSnapshot;
+  readonly signal: AbortSignal;
 }
 const ordinaryDraftReceiptBindings = new WeakMap<
   PlacedOrdinaryDraft,
@@ -163,6 +171,7 @@ export function ordinaryDraftReceiptPeer(
   if (
     connection === null ||
     binding?.connection !== connection ||
+    binding.signal.aborted ||
     !sameOrdinaryDraftPayload(binding.snapshot, snapshot)
   )
     return null;
@@ -185,6 +194,7 @@ export async function placeOrdinaryDraft(
   const connection = currentOrdinaryDraftConnection();
   if (connection === null || connection.peer.scopeId !== snapshot.scopeId)
     return ordinaryDraftUnsettled;
+  const signal = draftMirrorWriteSignal();
   const captured = structuredClone(snapshot);
   const request = draftsUpsertRequestSchemaV30.safeParse({
     scopeId: captured.scopeId,
@@ -201,20 +211,27 @@ export async function placeOrdinaryDraft(
   const receipt = await placeOnOrdinaryDraftConnection(
     connection,
     request.data,
+    signal,
   );
   if (
     currentOrdinaryDraftConnection() !== connection ||
+    signal.aborted ||
     receipt.status === "unsettled"
   ) {
     return ordinaryDraftUnsettled;
   }
-  ordinaryDraftReceiptBindings.set(receipt, { connection, snapshot: captured });
+  ordinaryDraftReceiptBindings.set(receipt, {
+    connection,
+    snapshot: captured,
+    signal,
+  });
   return receipt;
 }
 
 async function placeOnOrdinaryDraftConnection(
   connection: OrdinaryDraftConnection,
   request: OrdinaryDraftUpsert,
+  signal: AbortSignal,
 ): Promise<OrdinaryDraftPlacement> {
   const key = JSON.stringify([
     connection.owner,
@@ -227,7 +244,12 @@ async function placeOnOrdinaryDraftConnection(
   try {
     const pending = unsettledOrdinaryWrites.get(key);
     const replay = pending ?? request;
-    const result = await writeWholeOrdinaryDraft(connection, replay, key);
+    const result = await writeWholeOrdinaryDraft(
+      connection,
+      replay,
+      key,
+      signal,
+    );
     if (
       currentOrdinaryDraftConnection() !== connection ||
       result.status === "unsettled" ||
@@ -246,11 +268,13 @@ async function writeWholeOrdinaryDraft(
   connection: OrdinaryDraftConnection,
   request: OrdinaryDraftUpsert,
   key: string,
+  lifetime: AbortSignal,
 ): Promise<OrdinaryDraftPlacement> {
   const { peer, controller } = connection;
-  const { signal } = controller;
+  const signal = anyAbortSignal([controller.signal, lifetime]);
   try {
     const current = await peer.readCurrent(request.draft.draftId, signal);
+    signal.throwIfAborted();
     if (currentOrdinaryDraftConnection() !== connection)
       return ordinaryDraftUnsettled;
     const recovered = ordinaryDraftReceipt(current, request);
@@ -267,6 +291,7 @@ async function writeWholeOrdinaryDraft(
         !(await ordinaryPlacementStillCurrent(connection, request, recovered))
       )
         return ordinaryDraftUnsettled;
+      signal.throwIfAborted();
       if (currentOrdinaryDraftConnection() !== connection)
         return ordinaryDraftUnsettled;
       unsettledOrdinaryWrites.delete(key);
@@ -286,10 +311,12 @@ async function writeWholeOrdinaryDraft(
     ) {
       return ordinaryDraftUnsettled;
     }
+    signal.throwIfAborted();
     if (currentOrdinaryDraftConnection() !== connection)
       return ordinaryDraftUnsettled;
     unsettledOrdinaryWrites.set(key, request);
     const outcome = await peer.upsert(request, signal);
+    signal.throwIfAborted();
     if (currentOrdinaryDraftConnection() !== connection)
       return ordinaryDraftUnsettled;
     if (outcome.status === "conflict") {
@@ -303,6 +330,7 @@ async function writeWholeOrdinaryDraft(
     ) {
       return ordinaryDraftUnsettled;
     }
+    signal.throwIfAborted();
     if (currentOrdinaryDraftConnection() !== connection)
       return ordinaryDraftUnsettled;
     unsettledOrdinaryWrites.delete(key);
@@ -483,9 +511,9 @@ export interface DraftMirrorSink {
 
 export interface DraftsHostRpc {
   list(): Promise<DraftsListResponse>;
-  upsert(write: DraftWrite): Promise<DraftsUpsertResponse>;
-  delete(draftId: string): Promise<DraftsDeleteResponse>;
-  retract(draftId: string): Promise<DraftsRetractResponse>;
+  upsert(write: DraftWrite, signal: AbortSignal): Promise<DraftsUpsertResponse>;
+  delete(draftId: string, signal: AbortSignal): Promise<DraftsDeleteResponse>;
+  retract(draftId: string, signal: AbortSignal): Promise<DraftsRetractResponse>;
 }
 
 export interface DraftsStreamSubscribe {
@@ -516,7 +544,11 @@ type PendingFlush = {
 type PendingSend = {
   promise: Promise<void>;
   highestGeneration: number;
-  next: DraftDirtyWrite | null;
+  signal: AbortSignal;
+  next: {
+    readonly entry: DraftDirtyWrite;
+    readonly signal: AbortSignal;
+  } | null;
 };
 
 /**
@@ -575,6 +607,15 @@ export class DraftMirrorSession {
   private bootPromise: Promise<void> | null = null;
   private sawSubscribeOpen = false;
 
+  private readonly unsubscribeClear = subscribeDraftsClear(() => {
+    this.clearAllTimers();
+    for (const pending of this.sendChain.values()) pending.next = null;
+    if (this.streamSession !== null) {
+      this.sawSubscribeOpen = false;
+      this.openSubscribe();
+    }
+  });
+
   constructor(options: DraftMirrorSessionOptions) {
     this.hostId = options.hostId;
     this.rpc = options.rpc;
@@ -619,6 +660,7 @@ export class DraftMirrorSession {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.unsubscribeClear();
     // Fence the blob memo too, not just the bootstrap generation. An upload
     // already on the wire when this mirror closes can be acknowledged
     // afterwards, and without this that late ACK re-confirmed a digest for a
@@ -650,15 +692,16 @@ export class DraftMirrorSession {
 
   async flush(draftIds: ReadonlyArray<string> | null): Promise<void> {
     if (this.closed || this.capabilityMissing) return;
+    const signal = draftMirrorWriteSignal();
     const ids = draftIds === null ? [...this.pending.keys()] : [...draftIds];
     for (const draftId of ids) {
       this.clearTimer(draftId);
     }
-    await this.upsertDirty(ids);
+    await this.upsertDirty(ids, signal);
     // Host treats `draftIds: []` as "publish every dirty draft". Never send
     // that sentinel from a client with nothing pending (the host half is being
     // made a no-op too; both sides stay defensive).
-    if (ids.length === 0) return;
+    if (!draftMirrorWriteIsCurrent(signal) || ids.length === 0) return;
     this.sendFlushFrame(ids);
   }
 
@@ -679,9 +722,12 @@ export class DraftMirrorSession {
     if (this.isAbandoned()) return;
     const held = this.held.get(write.draftId);
     if (held !== undefined && held.kind === "row") return;
+    const signal = draftMirrorWriteSignal();
     try {
       const prepared = await this.sink.prepareWrite(this.hostId, write);
-      const response = await this.rpc.upsert(prepared);
+      signal.throwIfAborted();
+      const response = await this.rpc.upsert(prepared, signal);
+      signal.throwIfAborted();
       this.held.set(response.draft.draftId, {
         kind: "row",
         revision: response.draft.revision,
@@ -694,6 +740,7 @@ export class DraftMirrorSession {
         response.draft.ownerHostId,
       );
     } catch (error: unknown) {
+      if (!draftMirrorWriteIsCurrent(signal)) return;
       if (isDraftsCapabilityMissing(error)) {
         this.markUnsupported();
         return;
@@ -777,18 +824,22 @@ export class DraftMirrorSession {
     draftId: string,
     deliveryAccountId: string | null,
   ): Promise<DraftDeleteOutcome> {
+    const signal = draftMirrorWriteSignal();
     this.clearTimer(draftId);
     await this.sendChain.get(draftId)?.promise;
     if (
+      !draftMirrorWriteIsCurrent(signal) ||
       this.closed ||
       (deliveryAccountId !== null && this.sessionOwnerChanged())
     )
       return "failed";
     if (this.capabilityMissing) return "unsupported";
     try {
-      const response = await this.rpc.retract(draftId);
+      const response = await this.rpc.retract(draftId, signal);
+      if (!draftMirrorWriteIsCurrent(signal)) return "failed";
       return response.retracted ? "deleted" : "absent";
     } catch (error: unknown) {
+      if (!draftMirrorWriteIsCurrent(signal)) return "failed";
       if (isDraftsCapabilityMissing(error)) return "unsupported";
       appLogger.warn("[draft-mirror] drafts.retract failed", {
         error: describeLogError(error),
@@ -801,18 +852,21 @@ export class DraftMirrorSession {
     draftId: string,
     deliveryAccountId: string | null,
   ): Promise<DraftDeleteOutcome> {
+    const signal = draftMirrorWriteSignal();
     this.clearTimer(draftId);
     // An upsert may already have passed its send-time fence. Serialize the
     // tombstone behind it so the host can never observe create-after-delete.
     await this.sendChain.get(draftId)?.promise;
     if (
+      !draftMirrorWriteIsCurrent(signal) ||
       this.closed ||
       (deliveryAccountId !== null && this.sessionOwnerChanged())
     )
       return "failed";
     if (this.capabilityMissing) return "unsupported";
     try {
-      const response = await this.rpc.delete(draftId);
+      const response = await this.rpc.delete(draftId, signal);
+      if (!draftMirrorWriteIsCurrent(signal)) return "failed";
       if (!response.deleted) return "absent";
       this.held.set(draftId, {
         kind: "tombstone",
@@ -822,6 +876,7 @@ export class DraftMirrorSession {
       this.sink.rememberSynced(draftId, 0, Number.POSITIVE_INFINITY, null);
       return "deleted";
     } catch (error: unknown) {
+      if (!draftMirrorWriteIsCurrent(signal)) return "failed";
       if (isDraftsCapabilityMissing(error)) {
         this.markUnsupported();
         return "unsupported";
@@ -905,8 +960,9 @@ export class DraftMirrorSession {
       // Tombstone ids are in `listedIds` so they are not also dropped.
       this.sink.dropAbsentFromList(this.hostId, listedIds);
       if (this.streamSession === null) this.openSubscribe();
-      await this.retryPendingDeletes();
-      await this.upsertDirty(null);
+      const signal = draftMirrorWriteSignal();
+      await this.retryPendingDeletes(signal);
+      await this.upsertDirty(null, signal);
     } catch (error: unknown) {
       if (isDraftsCapabilityMissing(error)) {
         this.markUnsupported();
@@ -1063,25 +1119,27 @@ export class DraftMirrorSession {
       0,
       Math.min(this.timing.debounceMs, this.timing.maxWaitMs - elapsed),
     );
+    const signal = draftMirrorWriteSignal();
     entry.timer = setTimeout(() => {
       entry.timer = null;
       entry.firstScheduledAt = this.now();
-      void this.upsertDirty([entry.draftId]);
+      void this.upsertDirty([entry.draftId], signal);
     }, wait);
   }
 
   private async upsertDirty(
     draftIds: ReadonlyArray<string> | null,
+    signal: AbortSignal,
   ): Promise<void> {
-    if (this.isAbandoned()) return;
+    if (!this.isCurrentWrite(signal)) return;
     const wanted = draftIds === null ? null : new Set(draftIds);
     // Adopt lazily on the first debounced sync, not on mount.
     await this.sink.adoptUnadoptedLandingDrafts(this.hostId, wanted);
     const writes = await this.sink.collectDirtyWrites(this.hostId);
     for (const entry of writes) {
       if (wanted !== null && !wanted.has(entry.write.draftId)) continue;
-      if (this.isAbandoned()) return;
-      await this.sendUpsert(entry);
+      if (!this.isCurrentWrite(signal)) return;
+      await this.sendUpsert(entry, signal);
     }
   }
 
@@ -1091,32 +1149,38 @@ export class DraftMirrorSession {
    * equal-or-newer generation already covers is dropped rather than queued
    * behind it - re-sending it would hand the host the older document last.
    */
-  private sendUpsert(entry: DraftDirtyWrite): Promise<void> {
+  private sendUpsert(
+    entry: DraftDirtyWrite,
+    signal: AbortSignal,
+  ): Promise<void> {
     const draftId = entry.write.draftId;
     if (this.writeIsRetired(draftId)) return Promise.resolve();
     const outstanding = this.sendChain.get(draftId);
     if (
       outstanding !== undefined &&
+      outstanding.signal === signal &&
       outstanding.highestGeneration >= entry.generation
     ) {
       return outstanding.promise;
     }
     if (outstanding !== undefined) {
       outstanding.highestGeneration = entry.generation;
-      outstanding.next = entry;
+      outstanding.signal = signal;
+      outstanding.next = { entry, signal };
       return outstanding.promise;
     }
     const pending: PendingSend = {
       promise: Promise.resolve(),
       highestGeneration: entry.generation,
-      next: entry,
+      signal,
+      next: { entry, signal },
     };
     pending.promise = Promise.resolve()
       .then(async () => {
         while (pending.next !== null) {
           const next = pending.next;
           pending.next = null;
-          await this.runUpsert(next);
+          await this.runUpsert(next.entry, next.signal);
         }
         // Retire the worker before its promise settles: a collector resumed
         // in the following microtask must start a new worker, not append to
@@ -1134,17 +1198,20 @@ export class DraftMirrorSession {
     return pending.promise;
   }
 
-  private async runUpsert(entry: DraftDirtyWrite): Promise<void> {
-    if (this.isAbandoned()) return;
+  private async runUpsert(
+    entry: DraftDirtyWrite,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (!this.isCurrentWrite(signal)) return;
     const draftId = entry.write.draftId;
     if (this.writeIsRetired(draftId)) return;
     try {
       const prepared = await this.sink.prepareWrite(this.hostId, entry.write);
       // Blob preparation is asynchronous. Submission can fence the row while
       // this write is waiting there, so gate again at actual RPC dispatch.
-      if (this.isAbandoned() || this.writeIsRetired(draftId)) return;
-      const response = await this.rpc.upsert(prepared);
-      if (this.isAbandoned()) return;
+      if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId)) return;
+      const response = await this.rpc.upsert(prepared, signal);
+      if (!this.isCurrentWrite(signal)) return;
       // A committed write still advances the host frontier after retirement.
       // Deletion derives its tombstone from this frontier, and another stream
       // may already have delivered a newer row or tombstone while RPC awaited.
@@ -1170,6 +1237,7 @@ export class DraftMirrorSession {
         this.schedule(response.draft.draftId);
       }
     } catch (error: unknown) {
+      if (!draftMirrorWriteIsCurrent(signal)) return;
       if (isDraftsCapabilityMissing(error)) {
         this.markUnsupported();
         return;
@@ -1185,14 +1253,19 @@ export class DraftMirrorSession {
     }
   }
 
+  private isCurrentWrite(signal: AbortSignal): boolean {
+    return draftMirrorWriteIsCurrent(signal) && !this.isAbandoned();
+  }
+
   private writeIsRetired(draftId: string): boolean {
     return (
       this.retiredDraftIds.has(draftId) || this.sink.isDeletePending(draftId)
     );
   }
 
-  private async retryPendingDeletes(): Promise<void> {
+  private async retryPendingDeletes(signal: AbortSignal): Promise<void> {
     for (const pending of this.sink.pendingDeletesForHost(this.hostId)) {
+      if (!draftMirrorWriteIsCurrent(signal)) return;
       const outcome = pending.retract
         ? await this.retractOnHostOutcome(pending.draftId)
         : await this.deleteOnHostOutcome(pending.draftId);
@@ -1220,9 +1293,10 @@ export class DraftMirrorSession {
       this.timing.retryBackoffMs * 2 ** shift,
       this.timing.maxRetryBackoffMs,
     );
+    const signal = draftMirrorWriteSignal();
     entry.timer = setTimeout(() => {
       entry.timer = null;
-      void this.upsertDirty([draftId]);
+      void this.upsertDirty([draftId], signal);
     }, wait);
   }
 

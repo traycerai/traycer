@@ -324,6 +324,7 @@ export function recordDesktopDraftDelivery({
   draftId,
   target,
   fingerprint,
+  editRevision,
 }: DesktopDraftDelivery): void {
   if (bridge === null) return;
   heard(
@@ -335,6 +336,7 @@ export function recordDesktopDraftDelivery({
       hostDeleted: false,
       hostDelivered: true,
       fingerprint,
+      editRevision,
     }),
   );
 }

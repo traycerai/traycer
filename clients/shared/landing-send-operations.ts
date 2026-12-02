@@ -28,16 +28,17 @@ const deleteTargetSchema = z.strictObject({
 });
 
 const fingerprintSchema = z.string().min(1).max(64);
-const mirroredRetirementSchema = z.strictObject({
-  fingerprint: fingerprintSchema,
-  successorId: z.uuid(),
-});
-export type MirroredDraftRetirement = z.infer<typeof mirroredRetirementSchema>;
+export interface MirroredDraftRetirement {
+  readonly fingerprint: string;
+  readonly editRevision: number;
+  readonly successorId: string;
+}
 
 export const desktopDraftDeliverySchema = z.strictObject({
   draftId: idSchema,
   target: deleteTargetSchema,
   fingerprint: fingerprintSchema.optional(),
+  editRevision: z.number().int().nonnegative().optional(),
   sourceChatId: idSchema.optional(),
 });
 
@@ -52,7 +53,7 @@ const chatScopeFields = {
 export const chatDraftSendSchema = z.strictObject({
   ...chatScopeFields,
   messageId: idSchema,
-  drafts: z.array(desktopDraftDeliverySchema).min(1).max(8),
+  drafts: z.array(desktopDraftDeliverySchema).min(1),
 });
 export type ChatDraftSend = z.infer<typeof chatDraftSendSchema>;
 export type ChatDraftSendScope = Pick<
@@ -97,6 +98,7 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     /** A confirmed delivery can finish across a device Clear. */
     hostDelivered: z.literal(true).optional(),
     fingerprint: fingerprintSchema.optional(),
+    editRevision: z.number().int().nonnegative().optional(),
   }),
   z.strictObject({ kind: z.literal("check-draft"), draftId: idSchema }),
   /**

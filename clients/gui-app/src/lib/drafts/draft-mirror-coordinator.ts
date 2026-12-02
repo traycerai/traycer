@@ -1,3 +1,7 @@
+import {
+  draftMirrorRequestLifetime,
+  draftMirrorWriteSignal,
+} from "./draft-mirror-write-lifetime";
 import type { LandingDraftDeleteTarget } from "@traycer-clients/shared/landing-send-operations";
 import type { VersionedHostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
@@ -1390,7 +1394,10 @@ async function retractDraftThroughHost(
     const response = await client.requestAsVersion(
       "drafts.retract",
       { draftId },
-      RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
+      {
+        ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
+        ...draftMirrorRequestLifetime(draftMirrorWriteSignal()),
+      },
     );
     sink.settleDelete(
       hostId,
@@ -1458,13 +1465,14 @@ export function captureMirroredDraftDelivery(
   draftId: string | null,
   hostId: string | null,
   fingerprint: string | undefined,
+  editRevision: number | undefined,
 ): DesktopDraftDelivery | null {
   if (!desktopLandingSends() || draftId === null || hostId === null)
     return null;
   const accountId = currentDraftBlobOwnerId();
   return accountId === null
     ? null
-    : { draftId, target: { hostId, accountId }, fingerprint };
+    : { draftId, target: { hostId, accountId }, fingerprint, editRevision };
 }
 
 export function captureComposerDraftDeliveries(
@@ -1476,10 +1484,12 @@ export function captureComposerDraftDeliveries(
     row.draftId,
     row.ownerHostId ?? hostId,
     composerDraftFingerprint(row),
+    row.revision,
   );
   const ancestor = captureMirroredDraftDelivery(
     row.supersedes,
     hostId,
+    undefined,
     undefined,
   );
   const draftDeliveries = [
@@ -1514,7 +1524,10 @@ export async function deleteDeliveredLandingDraft(
   if (client === null || client.getRequestContextUserId() !== target.accountId)
     return "failed";
   try {
-    const options = RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS;
+    const options = {
+      ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
+      ...draftMirrorRequestLifetime(draftMirrorWriteSignal()),
+    };
     const removed =
       target.retract === true
         ? (
@@ -1571,23 +1584,32 @@ export function acquireDraftMirrorSession(
         setCloudScopeId(args.hostId, listed.scopeId ?? null);
         return listed;
       },
-      upsert: (draft) =>
+      upsert: (draft, signal) =>
         args.client.requestAsVersion(
           "drafts.upsert",
           { draft },
-          RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS,
+          {
+            ...RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS,
+            ...draftMirrorRequestLifetime(signal),
+          },
         ),
-      delete: (draftId) =>
+      delete: (draftId, signal) =>
         args.client.requestAsVersion(
           "drafts.delete",
           { draftId },
-          RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
+          {
+            ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
+            ...draftMirrorRequestLifetime(signal),
+          },
         ),
-      retract: (draftId) =>
+      retract: (draftId, signal) =>
         args.client.requestAsVersion(
           "drafts.retract",
           { draftId },
-          RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
+          {
+            ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
+            ...draftMirrorRequestLifetime(signal),
+          },
         ),
     },
     streamClient: args.streamClient,
@@ -2152,7 +2174,10 @@ export function deleteLandingDraftThroughHost(
     .requestAsVersion(
       "drafts.delete",
       { draftId },
-      RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
+      {
+        ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
+        ...draftMirrorRequestLifetime(draftMirrorWriteSignal()),
+      },
     )
     .then((response) => {
       settleLandingDeleteOutcome(

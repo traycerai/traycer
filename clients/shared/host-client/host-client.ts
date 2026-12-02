@@ -138,6 +138,8 @@ export interface HostRequestDispatchOptions {
    * have always passed; the version-floor one threads a real signal.
    */
   readonly signal: AbortSignal | undefined;
+  /** Cancels dispatch and transport retries, including work queued in FIFO. */
+  readonly dispatchSignal?: AbortSignal;
 }
 
 export interface HostClientChangeEvent {
@@ -1075,9 +1077,16 @@ export class HostClient<
         ? undefined
         : { ...callerContract, requiredHostMethodVersion },
       (authority) => {
+        const abortSignal =
+          options.dispatchSignal === undefined
+            ? authority.abortSignal
+            : anyAbortSignal([authority.abortSignal, options.dispatchSignal]);
+        if (options.dispatchSignal !== undefined && abortSignal.aborted)
+          return Promise.reject(abortSignal.reason);
+
         const requestOptions = {
           idempotencyKey,
-          authority,
+          authority: { ...authority, abortSignal },
           ...(callerContract === undefined ? {} : { callerContract }),
           // Every dispatch this client originates is a caller's FIRST attempt.
           // The replay requirement is raised one layer down, by

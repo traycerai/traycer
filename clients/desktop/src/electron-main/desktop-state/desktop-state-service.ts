@@ -1,3 +1,5 @@
+import { chatDraftAddressFromKey } from "@traycer-clients/shared/chat-draft-address";
+import { persistedComposerDraftId } from "@traycer-clients/shared/legacy-composer-draft-id";
 import {
   accountSendKeys,
   normalizeLegacySendHeaders,
@@ -5183,7 +5185,11 @@ export class DesktopStateService {
     );
     let changed = false;
     const entries = Object.entries(rows).flatMap(([key, raw]) => {
-      const row = serializedDraftRow(raw);
+      const composerAddress =
+        unit.route.file === "composer-drafts-by-task"
+          ? chatDraftAddressFromKey(key)
+          : null;
+      const row = serializedDraftRow(raw, composerAddress?.chatId);
       if (row === null) return [[key, raw] as const];
       const admission = retirements.retiredState(row.draftId);
       if (
@@ -5193,25 +5199,31 @@ export class DesktopStateService {
         return [[key, raw] as const];
       changed = true;
       if (admission === "unknown") return [];
-      const prior = previous?.[key];
-      const priorId = serializedDraftRow(prior)?.draftId;
-      // A delayed write under a retired ID cannot replace the successor at
-      // this address (or erase a completely unrelated fresh draft).
+      const admitted = previous?.[key];
+      const prior = serializedDraftRow(admitted, composerAddress?.chatId);
       if (
         purpose === "persist" &&
-        prior !== undefined &&
-        priorId !== undefined &&
-        priorId !== row.draftId
+        admitted !== undefined &&
+        prior !== null &&
+        prior.draftId !== row.draftId
       )
-        return [[key, prior] as const];
+        return [[key, admitted] as const];
       const retirement = retirements.mirroredRetirement?.(row.draftId);
+      if (retirement === undefined) return [];
+      const authored =
+        prior?.draftId === row.draftId && prior.revision >= row.revision
+          ? prior
+          : row;
       if (
-        retirement === undefined ||
-        mirroredDraftFingerprint(row) === retirement.fingerprint
+        authored.revision <= retirement.editRevision ||
+        mirroredDraftFingerprint(authored) === retirement.fingerprint
       )
         return [];
       return [
-        [key, JSON.stringify(rekeyMirroredDraft(row, retirement))] as const,
+        [
+          key,
+          JSON.stringify(rekeyMirroredDraft(authored, retirement)),
+        ] as const,
       ];
     });
     return changed
@@ -5532,20 +5544,30 @@ function mirroredDraftField(unit: RecordUnit): string | null {
   }
 }
 
-function serializedDraftRow(raw: JsonValue | undefined):
+function serializedDraftRow(
+  raw: JsonValue | undefined,
+  composerChatId: string | undefined,
+):
   | (Readonly<Record<string, unknown>> & {
       readonly draftId: string;
       readonly generation: number;
+      readonly revision: number;
     })
   | null {
   if (typeof raw !== "string") return null;
   try {
     const row: unknown = JSON.parse(raw);
-    return isFieldRecord(row) && typeof row.draftId === "string"
+    if (!isFieldRecord(row)) return null;
+    const draftId =
+      composerChatId === undefined
+        ? row.draftId
+        : persistedComposerDraftId(row, composerChatId);
+    return typeof draftId === "string"
       ? {
           ...row,
-          draftId: row.draftId,
+          draftId,
           generation: typeof row.generation === "number" ? row.generation : 0,
+          revision: typeof row.revision === "number" ? row.revision : 0,
         }
       : null;
   } catch {
