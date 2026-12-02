@@ -197,6 +197,7 @@ import { TRANSCRIPT_JUMP_TTL_MS } from "@/components/epic-canvas/renderers/chat-
 import {
   installLegendListTestClock,
   installLegendListViewportMetrics,
+  setLegendListScrollContainerScrollHeightOverride,
   settleLegendList,
 } from "@/components/chat/__tests__/legend-list-test-environment";
 import { UNRESOLVED_BOT_MEMBERS } from "@/lib/bots/bot-member-names";
@@ -446,14 +447,22 @@ function failedHost(): HostRpcError {
   });
 }
 
+// The environment's scroll container is 700 px tall, and reports 36,000 px of
+// content by default whatever the list holds. A container no taller than its
+// viewport has nowhere to scroll, so a one or two row list that follows the end
+// reads as at it and its end correction stops, instead of running for as long
+// as a case advances the clock.
+const LIST_VIEWPORT_HEIGHT_PX = 700;
+
 beforeEach(() => {
-  // The reading position a chat's tab last saved is kept per chat, and
-  // restores into the next mount of it: a mount that follows the end must not
-  // inherit the position an earlier case left.
+  // The reading position a chat's tab last saved is kept per chat and restores
+  // into the next mount of it, so every case starts from none and its mount
+  // follows the end.
   resetReadingPositionServiceForTests();
   installLegendListTestClock();
   vi.clearAllMocks();
   installLegendListViewportMetrics();
+  setLegendListScrollContainerScrollHeightOverride(LIST_VIEWPORT_HEIGHT_PX);
   landing = null;
   paneVisible = true;
   listHeader = null;
@@ -1309,6 +1318,12 @@ describe('an "in reply to" open, with no landing asked of the transcript', () =>
 });
 
 describe("a movement the list reports from inside the commit that sets a pending jump", () => {
+  // These cases scroll the view 400 px away from the end, so they need the
+  // environment's default tall content.
+  beforeEach(() => {
+    setLegendListScrollContainerScrollHeightOverride(null);
+  });
+
   /**
    * The browser has reported the view at the end, as it does once the list
    * follows it, and then scrolls it away with no report delivered yet: the
