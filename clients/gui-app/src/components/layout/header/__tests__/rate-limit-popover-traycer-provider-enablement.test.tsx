@@ -31,7 +31,6 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
-import { hostQueryKeys } from "@/lib/query-keys";
 import type { VisibleRateLimitProvider } from "@/hooks/rate-limits/use-configured-rate-limit-providers";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Popover, PopoverTrigger } from "@/components/ui/popover";
@@ -144,6 +143,7 @@ function accountProfileFixture(): ProviderProfile {
       authStatus: "authenticated",
     }),
     aliases: [],
+    environmentProfileId: "record-profile",
   };
 }
 
@@ -345,6 +345,9 @@ function buildProvidersFixture() {
             providers: [...providersFixtureState.providers],
             native: null,
             offersSignIns: providersFixtureState.offersSignIns,
+            profileRecordsEnvironmentId: providersFixtureState.offersSignIns
+              ? "record-environment"
+              : undefined,
           };
         },
         "environment.status": () =>
@@ -492,13 +495,14 @@ describe("<RateLimitPopover /> Traycer provider enablement (integrated)", () => 
         providerId: "claude-code",
         lane: "ephemeralProcess",
         profiles: [record],
+        profileRecordsEnvironmentId: "record-environment",
         authStatus: "authenticated",
         usageReportingConfirmed: true,
         fetchEligibility: { ambient: true, managedProfiles: true },
       },
     ]);
     recordNegotiatedHostManifest(mockLocalHostEntry.hostId, {
-      "providers.list": { major: 10, minor: 12 },
+      "providers.list": { major: 10, minor: 14 },
       "environment.status": { major: 1, minor: 1 },
       "environment.host.read": { major: 1, minor: 1 },
     });
@@ -511,19 +515,6 @@ describe("<RateLimitPopover /> Traycer provider enablement (integrated)", () => 
     });
     expect(enableSwitch).toHaveProperty("disabled", false);
     expect(enableSwitch.getAttribute("aria-disabled")).toBeNull();
-    const bindingQueryKey = hostQueryKeys.method<
-      HostRpcRegistry,
-      "environment.host.read"
-    >(mockLocalHostEntry.hostId, "environment.host.read", {});
-    await waitFor(() =>
-      expect(
-        providersFixture.queryClient.getQueryState(bindingQueryKey)?.status,
-      ).toBe("success"),
-    );
-    expect(providersFixture.queryClient.getQueryData(bindingQueryKey)).toEqual(
-      accountBindingFixture(),
-    );
-
     fireEvent.click(enableSwitch);
     await waitFor(() =>
       expect(mocks.setProfileRecordEnabled).toHaveBeenCalledWith(

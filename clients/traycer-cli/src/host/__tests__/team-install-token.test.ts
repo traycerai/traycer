@@ -340,6 +340,15 @@ describe("withTeamTokenInstall", () => {
         environmentId,
       }),
     );
+    const refusalPath = identityFile(environment, "team-install-refused.json");
+    await writeFile(
+      refusalPath,
+      JSON.stringify({
+        tokenHash: createHash("sha256").update(TOKEN).digest("hex"),
+        environmentId,
+        reason: "already-registered",
+      }),
+    );
 
     await withTeamTokenInstall(
       environment,
@@ -351,6 +360,7 @@ describe("withTeamTokenInstall", () => {
 
     await expect(stat(receiptPath)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(stat(recoveryPath)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(stat(refusalPath)).rejects.toMatchObject({ code: "ENOENT" });
     expect(
       JSON.parse(await readFile(hostTeamInstallTokenPath(environment), "utf8")),
     ).toEqual({
@@ -395,7 +405,7 @@ describe("withStagedTeamToken", () => {
             }),
             { mode: 0o600 },
           );
-          return waitForTeamTokenInstall(environment, prepared, 1_000);
+          return waitForTeamTokenInstall(environment, prepared, 1_000, "acme");
         },
       ),
     ).resolves.toEqual({ hostId, environmentId: resolvedEnvironmentId });
@@ -419,7 +429,7 @@ describe("withStagedTeamToken", () => {
         environment,
         TOKEN,
         resolvedEnvironmentId,
-        (prepared) => waitForTeamTokenInstall(environment, prepared, 0),
+        (prepared) => waitForTeamTokenInstall(environment, prepared, 0, "acme"),
       ),
     ).rejects.toMatchObject({
       code: CLI_ERROR_CODES.AUTH_REJECTED,
@@ -445,7 +455,7 @@ describe("withStagedTeamToken", () => {
         resolvedEnvironmentId,
         async (prepared) => {
           await writeFile(stagePath, JSON.stringify(redeemed), { mode: 0o600 });
-          return waitForTeamTokenInstall(environment, prepared, 0);
+          return waitForTeamTokenInstall(environment, prepared, 0, "acme");
         },
       ),
     ).rejects.toMatchObject({
@@ -660,8 +670,54 @@ describe("waitForTeamTokenInstall", () => {
     );
 
     await expect(
-      waitForTeamTokenInstall(environment, prepared, timeoutMs),
+      waitForTeamTokenInstall(environment, prepared, timeoutMs, "acme"),
     ).resolves.toEqual({ hostId, environmentId });
+  });
+
+  it("reports the Give route from a matching terminal refusal", async () => {
+    const prepared = await preparePipedToken(environment, environmentId, TOKEN);
+    await writeFile(
+      identityFile(environment, "team-install-refused.json"),
+      JSON.stringify({
+        tokenHash,
+        environmentId,
+        reason: "already-registered",
+      }),
+      { mode: 0o600 },
+    );
+
+    await expect(
+      waitForTeamTokenInstall(environment, prepared, timeoutMs, "acme beta"),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.AUTH_REJECTED,
+      message:
+        "This computer is already registered. To give it to the team, run `traycer host use 'acme beta'` on this computer.",
+    });
+  });
+
+  it("ignores a terminal refusal for another staged attempt", async () => {
+    const prepared = await preparePipedToken(environment, environmentId, TOKEN);
+    await writeFile(
+      identityFile(environment, "team-install-refused.json"),
+      JSON.stringify({
+        tokenHash: "b".repeat(64),
+        environmentId,
+        reason: "already-registered",
+      }),
+      { mode: 0o600 },
+    );
+    vi.useFakeTimers();
+    const waiting = observeSettlement(
+      waitForTeamTokenInstall(environment, prepared, timeoutMs, "acme beta"),
+    );
+
+    await vi.advanceTimersByTimeAsync(timeoutMs);
+
+    const error = cliErrorFromSettlement(await waiting);
+    expect(error.code).toBe(CLI_ERROR_CODES.AUTH_REJECTED);
+    expect(error.message).toBe(
+      "host install: couldn't confirm that this computer joined the team. Check the team's Computers list in Traycer before retrying. Install tokens work once and expire after one hour; create a new token if needed.",
+    );
   });
 
   it("refuses a matching real receipt when the install deadline is zero", async () => {
@@ -673,7 +729,7 @@ describe("waitForTeamTokenInstall", () => {
     );
 
     const error = await rejectedCliErrorOf(
-      waitForTeamTokenInstall(environment, prepared, 0),
+      waitForTeamTokenInstall(environment, prepared, 0, "acme"),
     );
 
     expect(error.code).toBe(CLI_ERROR_CODES.AUTH_REJECTED);
@@ -703,7 +759,7 @@ describe("waitForTeamTokenInstall", () => {
       );
       vi.useFakeTimers();
       const waiting = observeSettlement(
-        waitForTeamTokenInstall(environment, prepared, timeoutMs),
+        waitForTeamTokenInstall(environment, prepared, timeoutMs, "acme"),
       );
 
       await vi.advanceTimersByTimeAsync(timeoutMs);
@@ -724,7 +780,7 @@ describe("waitForTeamTokenInstall", () => {
     await rm(hostTeamInstallTokenPath(environment));
     vi.useFakeTimers();
     const waiting = observeSettlement(
-      waitForTeamTokenInstall(environment, prepared, timeoutMs),
+      waitForTeamTokenInstall(environment, prepared, timeoutMs, "acme"),
     );
 
     await vi.advanceTimersByTimeAsync(timeoutMs);
@@ -772,6 +828,7 @@ describe("team install operation serialization", () => {
             environment,
             prepared,
             10_000,
+            "acme",
           );
           order.push("first confirmed");
           return receipt;
@@ -982,7 +1039,7 @@ describe("team install operation serialization", () => {
           } finally {
             await hostLock.handle.release();
           }
-          return waitForTeamTokenInstall(environment, prepared, 1_000);
+          return waitForTeamTokenInstall(environment, prepared, 1_000, "acme");
         },
       ),
     ).resolves.toEqual({ hostId, environmentId: teamSlug });

@@ -7,6 +7,7 @@ import {
 import {
   feedIdFromEnvelopeFeed,
   parseNotificationActivationPayload,
+  type NotificationActivationEnvelopeFeed,
   type NotificationActivationEnvelopeFeedSource,
 } from "@/lib/notifications/notification-activation-envelope";
 import {
@@ -14,11 +15,13 @@ import {
   useNotificationActivation,
 } from "@/hooks/notifications/use-notification-activation";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
+import { useHostDiscoveryConcluded } from "@/hooks/host/use-host-discovery-concluded";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { dialableHostEndpoint } from "@/lib/host/transport-key";
 import {
   useMergedNotificationRow,
   useMergedNotificationsActions,
+  type MergedNotificationsActions,
 } from "@/stores/notifications/merged-notifications";
 import {
   useNotificationEventsStore,
@@ -26,6 +29,16 @@ import {
 } from "@/stores/notifications/notification-events-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { activationResultHandler } from "@/lib/notifications/notification-activation-result";
+import {
+  authorizesCloudCapability,
+  useAuthStore,
+} from "@/stores/auth/auth-store";
+import { useNotificationFeedMode } from "@/lib/notifications/notification-feed-mode";
+import {
+  cloudNotificationFeedId,
+  selectCloudServingKey,
+  useCloudNotificationsStore,
+} from "@/stores/notifications/cloud-notifications-store";
 
 /**
  * Mounted consumer of `useNotificationEventsStore.notificationEvent` - the
@@ -48,6 +61,12 @@ import { activationResultHandler } from "@/lib/notifications/notification-activa
  *   identity to acknowledge.
  * - Anything left (unknown payload, or a known payload with nowhere to
  *   route) opens the center so the user can inspect it there instead.
+ *
+ * A host-bound route whose origin this window's directory has not listed yet
+ * waits for the directory's first read to conclude rather than refusing: a
+ * push tap can start the app before it has heard of any host. A read that
+ * concludes without the origin refuses as above. A click made in one account
+ * is dropped once another is signed in, whether it was waiting or not.
  */
 export function NotificationFocusBridge(): null {
   const notificationEvent = useNotificationEventsStore(
@@ -56,6 +75,7 @@ export function NotificationFocusBridge(): null {
   const effectiveHostId = useEffectiveHostId();
   const { activate } = useNotificationActivation();
   const actions = useMergedNotificationsActions();
+  useOccurrenceReadDelivery(actions.markCloudEntryRead);
 
   const parsed = useMemo(
     () =>
@@ -75,21 +95,36 @@ export function NotificationFocusBridge(): null {
   const candidateFeedId =
     parsed?.kind === "v1" ? feedIdFromEnvelopeFeed(parsed.envelope.feed) : null;
   const candidateRow = useMergedNotificationRow(candidateFeedId ?? "");
+  const discoveryConcluded = useHostDiscoveryConcluded();
+  const signedInUserId = useAuthStore(
+    (state) => state.contextMetadata?.userId ?? null,
+  );
+  const awaitingOrigin =
+    parsed?.kind === "v1" &&
+    candidateOriginHostId !== null &&
+    originHostEntry === null &&
+    !discoveryConcluded &&
+    notificationPayloadRequiresOriginHost(parsed.envelope.route);
 
   // `activate`'s identity is not guaranteed stable across renders (it closes
-  // over the host client/navigate function), and `notificationEvent` stays
-  // resident in the store rather than being cleared after dispatch - so this
-  // effect legitimately reruns on a dependency change alone, with the SAME
-  // stored click still present. Track
-  // which event object this bridge has already dispatched so a rerun can
-  // never redispatch it; only a genuinely new `recordClick()` produces a new
-  // `notificationEvent` reference and clears this guard.
+  // over the host client/navigate function), so this effect legitimately
+  // reruns on a dependency change alone while the store still holds the click
+  // it has just consumed. Track which event object this bridge has already
+  // dispatched so such a rerun can never redispatch it.
   const processedEventRef = useRef<NotificationClickEvent | null>(null);
 
   useEffect(() => {
     if (notificationEvent === null || parsed === null) return;
     if (processedEventRef.current === notificationEvent) return;
+    const { consume } = useNotificationEventsStore.getState();
+    const otherAccount = madeInAnotherAccount(
+      notificationEvent,
+      signedInUserId,
+    );
+    if (awaitingOrigin && !otherAccount) return;
     processedEventRef.current = notificationEvent;
+    consume(notificationEvent);
+    if (otherAccount) return;
 
     if (parsed.kind === "unknown") {
       useNotificationsPopoverStore.getState().setOpen(true);
@@ -139,6 +174,10 @@ export function NotificationFocusBridge(): null {
       return;
     }
     const feedId = feedIdFromEnvelopeFeed(envelope.feed);
+    const occurrenceRead = cloudOccurrenceAcknowledgement(
+      envelope.feed,
+      notificationEvent.userId,
+    );
     activate({
       payload: envelope.route,
       receivedAt: notificationEvent.receivedAt,
@@ -148,13 +187,16 @@ export function NotificationFocusBridge(): null {
         row: candidateRow,
         feedId,
         surface: "native",
-        markAsRead: actions.markAsRead,
-        onSuccess: null,
+        markAsRead:
+          occurrenceRead === null ? actions.markAsRead : leaveToOccurrenceQueue,
+        onSuccess: occurrenceRead,
       }),
     });
   }, [
     notificationEvent,
     parsed,
+    awaitingOrigin,
+    signedInUserId,
     effectiveHostId,
     originHostEntry,
     candidateRow,
@@ -163,6 +205,118 @@ export function NotificationFocusBridge(): null {
   ]);
 
   return null;
+}
+
+/** A click stamped with one account while another is signed in now. */
+function madeInAnotherAccount(
+  event: NotificationClickEvent,
+  signedInUserId: string | null,
+): boolean {
+  return (
+    event.userId !== null &&
+    signedInUserId !== null &&
+    event.userId !== signedInUserId
+  );
+}
+
+/**
+ * A cloud click's read mark goes through the occurrence queue whether or not
+ * this window paints its row: a painted row may be the replica's copy before
+ * the relay serves, which a single optimistic write cannot be sure to reach.
+ * The entry id names the occurrence, so a successful activation queues a mark
+ * owed to the account the click was made in, which `useOccurrenceReadDelivery`
+ * sends once the lane serves that account. A click made before any account
+ * was known (a cold start replays the tap before sign-in settles) is owed to
+ * none: it is never credited to whichever account signs in next. Navigation
+ * never waits on it. `null` when the click names no cloud entry.
+ */
+function cloudOccurrenceAcknowledgement(
+  feed: NotificationActivationEnvelopeFeed,
+  accountId: string | null,
+): (() => void) | null {
+  if (feed.source !== "cloud") return null;
+  return () =>
+    useCloudNotificationsStore
+      .getState()
+      .queueOccurrenceRead(feed.id, accountId);
+}
+
+function leaveToOccurrenceQueue(): void {
+  // The occurrence queue owes this click's mark; see
+  // `cloudOccurrenceAcknowledgement`.
+}
+
+/**
+ * Sends the queued occurrence read marks (`occurrenceReads`) while the cloud
+ * lane serves the account each is owed to. A mark settles only on the server
+ * applying it. Each attempt records the serving generation it went out in: a
+ * failure answered after the lane already serves a newer one goes out again
+ * at once, and any other failure waits for the lane to serve anew (it stops
+ * serving, or serves another session or account). Marks go out only while
+ * the feed is cloud and the lane's account is the one signed in and
+ * authorized, the gate `markCloudEntryRead` applies: one that failed while
+ * that gate was closed goes out again once it opens. One owed to another
+ * account is dropped once a different account is served, and one owed to no
+ * known account goes only once the served feed holds its row, which is the
+ * proof the entry is that account's.
+ */
+function useOccurrenceReadDelivery(
+  markCloudEntryRead: MergedNotificationsActions["markCloudEntryRead"],
+): void {
+  const occurrenceReads = useCloudNotificationsStore(
+    (state) => state.occurrenceReads,
+  );
+  const rows = useCloudNotificationsStore((state) => state.rows);
+  const laneKey = useCloudNotificationsStore(selectCloudServingKey);
+  const servedAccountId = useCloudNotificationsStore(
+    (state) => state.accountId,
+  );
+  const feedMode = useNotificationFeedMode();
+  const authorizedAccountId = useAuthStore((state) =>
+    authorizesCloudCapability(state.status)
+      ? (state.contextMetadata?.userId ?? null)
+      : null,
+  );
+  const servingKey =
+    feedMode === "cloud" &&
+    servedAccountId !== null &&
+    authorizedAccountId === servedAccountId
+      ? laneKey
+      : null;
+  useEffect(() => {
+    useCloudNotificationsStore.getState().observeOccurrenceDelivery(servingKey);
+    if (servingKey === null || servedAccountId === null) return;
+    const store = useCloudNotificationsStore.getState();
+    const settled: string[] = [];
+    for (const [entryId, read] of Object.entries(store.occurrenceReads)) {
+      if (read === undefined) continue;
+      if (read.accountId !== null && read.accountId !== servedAccountId) {
+        settled.push(entryId);
+        continue;
+      }
+      const ownerUnproven =
+        read.accountId === null &&
+        rows[cloudNotificationFeedId(entryId)] === undefined;
+      if (ownerUnproven) continue;
+      const attempt = store.beginOccurrenceReadAttempt(entryId);
+      if (attempt === null) continue;
+      void markCloudEntryRead(entryId, servedAccountId).then((outcome) => {
+        useCloudNotificationsStore.getState().finishOccurrenceReadAttempt({
+          entryId,
+          attempt,
+          applied: outcome === "applied",
+        });
+      });
+    }
+    store.dropOccurrenceReads(settled);
+  }, [occurrenceReads, rows, servingKey, servedAccountId, markCloudEntryRead]);
+  // Unmounted, this sender delivers nothing: its successor starts a new
+  // generation, so an answer to one of its attempts is judged by that.
+  useEffect(
+    () => () =>
+      useCloudNotificationsStore.getState().observeOccurrenceDelivery(null),
+    [],
+  );
 }
 
 /**

@@ -9,9 +9,11 @@ import {
   GUI_HARNESS_BY_PROVIDER_ID,
   providerIdFromHarnessOrProviderName,
 } from "../../../shared/providers/provider-harness-ids";
+import type { HostAuth } from "./host-auth";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import {
   callHostRpcWithDispatch,
+  callHostRpcWithDispatchAndAuth,
   PLAIN_DISPATCH,
   toAgentCliError,
 } from "./host-rpc";
@@ -54,17 +56,30 @@ export function findProfileByIdOrAlias(
   return listing.length === 1 ? (listing[0] ?? null) : null;
 }
 
-/** Null when not listed: `id` goes as typed, and the host's answer is what the person sees. */
+/** Resolve a mutation target with the environment and sign-in of that list answer. */
 export async function readListedProfile(
   providerId: ProviderId,
   id: string,
-): Promise<ProviderProfile | null> {
-  const state = (await readProviderStates()).find(
-    (provider) => provider.providerId === providerId,
+): Promise<{
+  readonly row: ProviderProfile | null;
+  readonly environmentId: string | undefined;
+  readonly auth: HostAuth;
+}> {
+  const { response, auth } = await toAgentCliError(
+    callHostRpcWithDispatchAndAuth(
+      "providers.list",
+      { native: null },
+      PLAIN_DISPATCH,
+    ),
   );
-  return state === undefined
-    ? null
-    : findProfileByIdOrAlias(state.profiles, id);
+  const profiles = response.providers.find(
+    (provider) => provider.providerId === providerId,
+  )?.profiles;
+  return {
+    row: profiles === undefined ? null : findProfileByIdOrAlias(profiles, id),
+    environmentId: response.profileRecordsEnvironmentId,
+    auth,
+  };
 }
 
 /**

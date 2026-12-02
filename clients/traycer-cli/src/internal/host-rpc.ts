@@ -255,6 +255,25 @@ export async function callHostRpcWithDispatch<
   params: RequestOfMethod<HostRpcRegistry, Method>,
   dispatch: HostRpcDispatch,
 ): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
+  const { response } = await callHostRpcWithDispatchAndAuth(
+    method,
+    params,
+    dispatch,
+  );
+  return response;
+}
+
+/** Returns the sign-in used for a read that authorizes a subsequent cloud action. */
+export async function callHostRpcWithDispatchAndAuth<
+  Method extends keyof HostRpcRegistry & string,
+>(
+  method: Method,
+  params: RequestOfMethod<HostRpcRegistry, Method>,
+  dispatch: HostRpcDispatch,
+): Promise<{
+  readonly response: ResponseOfMethod<HostRpcRegistry, Method>;
+  readonly auth: HostAuth;
+}> {
   const logger = createCliLogger(config.environment);
   logger.debug("Host RPC requested", {
     environment: config.environment,
@@ -270,13 +289,14 @@ export async function callHostRpcWithDispatch<
     throw signedOutCliError();
   }
   const endpoint = await resolveEndpoint();
-  return callHostRpcAtResolvedEndpoint(
+  const response = await callHostRpcAtResolvedEndpoint(
     method,
     params,
     endpoint,
     auth,
     dispatch,
   );
+  return { response, auth };
 }
 
 const FAIL_FAST_DISPATCH: HostRpcDispatch = {
@@ -1297,6 +1317,42 @@ function mapHostRpcError(err: HostRpcError): CliError {
   if (err instanceof HostTransportFailureError) {
     return cliError({
       code: CLI_ERROR_CODES.HOST_UNREACHABLE,
+      message: err.message,
+      details: null,
+      exitCode: 1,
+    });
+  }
+  if (
+    err.code === CLI_ERROR_CODES.HOST_UNREACHABLE ||
+    err.code === CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN
+  ) {
+    return cliError({
+      code: err.code,
+      message: err.message,
+      details: null,
+      exitCode: 1,
+    });
+  }
+  if (
+    err.code === "SANDBOX_FROZEN" ||
+    err.code === "SANDBOX_CREDIT_SHORT" ||
+    err.code === "SANDBOX_WAKE_FAILED"
+  ) {
+    return cliError({
+      code: CLI_ERROR_CODES[err.code],
+      message: err.message,
+      details: null,
+      exitCode: 1,
+    });
+  }
+  if (
+    err.code === "principal_mismatch" ||
+    (err.method === "agent.create" &&
+      (err.code === "VERB_NOT_ALLOWED" ||
+        err.code === "PROFILE_REFUSES_AGENTS"))
+  ) {
+    return cliError({
+      code: CLI_ERROR_CODES.FORBIDDEN,
       message: err.message,
       details: null,
       exitCode: 1,

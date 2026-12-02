@@ -1,3 +1,4 @@
+import { stagedSandboxCreateRequest } from "@traycer-clients/shared/sandboxes/staged-sandbox-request";
 import { stagedSandboxName } from "@/lib/sandboxes/staged-sandbox-name";
 import { stageProviderForShape } from "@/lib/sandboxes/sandbox-stage-model";
 import { sandboxReadinessContext } from "@/lib/sandboxes/sandbox-readiness";
@@ -7,6 +8,7 @@ import {
 } from "@tanstack/react-query";
 import {
   SANDBOX_VERB_FETCH_TIMEOUT_MS,
+  createAnswerNeedsFreshKey,
   type SandboxControlFailure,
   type SandboxLifecycleVerbFetchResult,
   type SandboxWakeOutcome,
@@ -15,8 +17,6 @@ import {
 import {
   SANDBOX_REFUSAL_CODE_ENVIRONMENT_NOT_FOUND,
   SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
-  SANDBOX_REFUSAL_CODE_NOT_FOUND,
-  SANDBOX_REFUSAL_CODE_PROVIDER_FAILED,
   SANDBOX_REFUSAL_CODE_PROVIDER_UNAVAILABLE,
   SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED,
   type SandboxCreateRequest,
@@ -556,26 +556,13 @@ async function startTarget(
   if (name !== target.name) {
     useStagedSandboxStore.getState().setTarget(surfaceKey, { ...target, name });
   }
-  const request: SandboxCreateRequest = {
-    os: target.shape.os,
-    cpus: target.shape.cpus,
-    memoryMb: target.shape.memoryMb,
-    diskMb: target.shape.diskMb,
-    region: target.shape.region,
-    displayName: name,
-    idleMinutes: target.shape.idleMinutes,
-    burst: false,
-    createdByHostId: null,
-    createdByAgentId: null,
+  const request = stagedSandboxCreateRequest(
+    target.shape,
+    name,
     environmentId,
-    // The shape's `null` is "never"; on a create `null` is the configuration's
-    // default and `0` is never.
-    destroyAfterRestingMinutes: target.shape.destroyAfterRestingMinutes ?? 0,
-    // The task that owns the run. A pending landing send already created it
-    // on its placement host; a landing terminal ask may have no task yet.
-    createdByTaskId: taskId,
+    taskId,
     clientRequestId,
-  };
+  );
   if (holdPendingSandboxStageObservation(surfaceKey) === null) return null;
   const result = await createSandbox(run, request, deps);
   if (!stillCurrent(surfaceKey, clientRequestId)) {
@@ -795,27 +782,6 @@ function createFailureForLine(
     kind: "refused",
     message: sandboxCreateFailureMessage(failure, teamName),
   };
-}
-
-/** These create replies follow replay and report a refusal or a failed row. */
-function createAnswerNeedsFreshKey(failure: SandboxControlFailure): boolean {
-  if (failure.kind !== "refused") return false;
-  switch (failure.code) {
-    case SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT:
-      return failure.status === 402;
-    case SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED:
-      return failure.status === 400;
-    case SANDBOX_REFUSAL_CODE_PROVIDER_UNAVAILABLE:
-      return failure.status === 503;
-    case SANDBOX_REFUSAL_CODE_NOT_FOUND:
-      // The GUI sends a person's create with no creating host. The route's
-      // earlier sandbox_not_found requires an inaccessible creating sandbox.
-      return failure.status === 404;
-    case SANDBOX_REFUSAL_CODE_PROVIDER_FAILED:
-      return failure.status === 502;
-    default:
-      return false;
-  }
 }
 
 /**

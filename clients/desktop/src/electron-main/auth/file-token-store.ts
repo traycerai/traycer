@@ -139,7 +139,6 @@ export class FileTokenStore {
   private watcherReinstallDelayMs: number = WATCHER_REINSTALL_INITIAL_MS;
   private watcherWasInterrupted = false;
   private watcherInstalledAtMs = 0;
-  private catchUpPending = false;
   private catchUpRetryTimer: NodeJS.Timeout | null = null;
   private catchUpRetryDelayMs: number = CATCH_UP_RETRY_INITIAL_MS;
   // §6 single-flight: every window reads the same shared localStorage pair, so
@@ -314,10 +313,7 @@ export class FileTokenStore {
         log.info("[file-token-store] credentials watcher reinstalled");
         // Catch up on anything written while the watch was down - a change
         // event is a hint and the reconcile re-reads the store, so a spurious
-        // one is harmless while a missed one is a stale-session hazard. Marked
-        // as the catch-up so a failed read retries: nothing else will redeliver
-        // it.
-        this.catchUpPending = true;
+        // one is harmless while a missed one is a stale-session hazard.
         this.catchUpRetryDelayMs = CATCH_UP_RETRY_INITIAL_MS;
         this.scheduleWatchUpdate(true);
       }
@@ -353,9 +349,7 @@ export class FileTokenStore {
     this.catchUpRetryDelayMs = Math.min(delayMs * 2, CATCH_UP_RETRY_MAX_MS);
     this.catchUpRetryTimer = setTimeout(() => {
       this.catchUpRetryTimer = null;
-      if (this.catchUpPending) {
-        this.scheduleWatchUpdate(true);
-      }
+      this.scheduleWatchUpdate(true);
     }, delayMs);
   }
 
@@ -401,19 +395,15 @@ export class FileTokenStore {
       log.warn("[file-token-store] credentials read after watch event failed", {
         error: describeLogError(error),
       });
-      // An ordinary watch event can be dropped - the next one re-reads. An
-      // outstanding reinstall catch-up cannot: it is standing in for events
-      // that already happened and will never be re-delivered.
-      if (this.catchUpPending) {
-        this.scheduleCatchUpRetry();
-      }
+      // The last notification before sign-out may be the only one. A failed
+      // read still owes a confirmed snapshot, including after reinstall.
+      this.scheduleCatchUpRetry();
       return;
     }
     if (this.disposed) {
       return;
     }
     // Any successful read satisfies the catch-up, whoever triggered it.
-    this.catchUpPending = false;
     this.catchUpRetryDelayMs = CATCH_UP_RETRY_INITIAL_MS;
     if (this.catchUpRetryTimer !== null) {
       clearTimeout(this.catchUpRetryTimer);

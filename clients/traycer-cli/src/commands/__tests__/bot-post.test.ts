@@ -9,9 +9,10 @@ import type { BotConversationRecord } from "@traycer/protocol/host/bot/conversat
 import type { BotRecord } from "@traycer/protocol/host/bot/schemas";
 import { TRANSCRIPT_RANGE_MAX_BYTES } from "@traycer/protocol/persistence/chat-transcript/read-range";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
+import { conversationRequestMessageId } from "@traycer/protocol/persistence/epic/messages";
 import { BOT_HOST_UPDATE_MESSAGE } from "../../internal/bot-host";
 import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
-import type { CommandResult } from "../../runner/runner";
+import type { CommandContext, CommandResult } from "../../runner/runner";
 import {
   BOT_ID_A,
   BOT_ID_B,
@@ -66,6 +67,7 @@ const hoisted = vi.hoisted(() => ({
   callHostRpc: vi.fn(),
   resolveEndpoint: vi.fn(),
   withLocalBotStream: vi.fn(),
+  refusalEndingCommand: vi.fn(),
 }));
 
 vi.mock("../../internal/host-rpc", async () => {
@@ -83,7 +85,11 @@ vi.mock("../../internal/bot-host", async () => {
   const actual = await vi.importActual<
     typeof import("../../internal/bot-host")
   >("../../internal/bot-host");
-  return { ...actual, withLocalBotStream: hoisted.withLocalBotStream };
+  return {
+    ...actual,
+    refusalEndingCommand: hoisted.refusalEndingCommand,
+    withLocalBotStream: hoisted.withLocalBotStream,
+  };
 });
 
 const ENDPOINT = {
@@ -94,6 +100,7 @@ const ENDPOINT = {
 beforeEach(() => {
   vi.resetAllMocks();
   hoisted.resolveEndpoint.mockResolvedValue(ENDPOINT);
+  hoisted.refusalEndingCommand.mockReturnValue(null);
 });
 
 afterEach(() => {
@@ -141,12 +148,13 @@ function paramsOfCalls(method: string): unknown[] {
 function post(input: {
   readonly bot: string;
   readonly wait: string | null;
+  readonly ctx?: CommandContext;
 }): Promise<CommandResult> {
   return buildBotPostCommand({
     bot: input.bot,
     text: "ship it",
     wait: input.wait,
-  })(makeCtx());
+  })(input.ctx ?? makeCtx());
 }
 
 function reply(input: {
@@ -532,12 +540,13 @@ describe("post and reply on a host without bots", () => {
 
 /** Starts a `--wait` run and returns once it is following the request. */
 async function startWaiting(
-  run: () => Promise<CommandResult>,
+  run: (ctx: CommandContext) => Promise<CommandResult>,
   threadId: string | null,
 ): Promise<{
   readonly run: Promise<CommandResult>;
   readonly client: FakeStreamClient;
   readonly session: FakeStreamSession;
+  readonly ctx: CommandContext;
 }> {
   stageSendInThread({
     bots: [botRecord({ botId: BOT_ID_A, title: "Tracy" })],
@@ -567,12 +576,13 @@ async function startWaiting(
         redial: false,
       }),
   );
-  const running = run();
+  const ctx = makeCtx();
+  const running = run(ctx);
   // Let the command get through its RPCs and subscribe.
   await vi.advanceTimersByTimeAsync(0);
   const session = client.sessions[0];
   if (session === undefined) throw new Error("the command never subscribed");
-  return { run: running, client, session };
+  return { run: running, client, session, ctx };
 }
 
 function startWaitingPost(wait: string) {
@@ -761,6 +771,61 @@ describe("bot post --wait", () => {
     expect(result.exitCode).toBe(0);
   });
 
+  it("does not attribute a user's superseding receipt to the bot when its row is out of view", async () => {
+    const receiptId = conversationRequestMessageId(REQUEST_ID);
+    const { run, client, session } = await startWaiting(
+      (ctx) => post({ bot: BOT_ID_A, wait: "30s", ctx }),
+      THREAD_ID,
+    );
+
+    session.pushFrame(resolvedSnapshot(receiptId, []));
+
+    const result = await run;
+
+    expect(result.human).toContain(
+      "A newer message replaced this request before the bot replied.",
+    );
+    expect(result.data).toMatchObject({
+      outcome: { kind: "resolved-without-reply" },
+    });
+    expect(client.sessions).toHaveLength(1);
+  });
+
+  it("keeps a known supersession when a refusal arrives after the request chat resolved", async () => {
+    const receiptId = conversationRequestMessageId(REQUEST_ID);
+    const { run, client, session } = await startWaiting(
+      (ctx) => post({ bot: BOT_ID_A, wait: "30s", ctx }),
+      THREAD_ID,
+    );
+    const refusal = new CliError({
+      code: CLI_ERROR_CODES.AUTH_REJECTED,
+      message: "traycer: sign in again.",
+      details: null,
+      exitCode: 1,
+    });
+    hoisted.refusalEndingCommand.mockReturnValue(refusal);
+
+    session.pushFrame(resolvedSnapshot(receiptId, []));
+    session.pushStatus(
+      "closed",
+      fatalClose({
+        code: "UNAUTHORIZED",
+        reason: "credential refused",
+        incompatibleMethod: null,
+      }),
+    );
+
+    const result = await run;
+
+    expect(result.human).toContain(
+      "A newer message replaced this request before the bot replied.",
+    );
+    expect(result.data).toMatchObject({
+      outcome: { kind: "resolved-without-reply" },
+    });
+    expect(client.sessions).toHaveLength(1);
+  });
+
   it("says the bot closed the request without a reply, and exits 0", async () => {
     const { run, session } = await startWaitingPost("30s");
 
@@ -792,7 +857,15 @@ describe("bot post --wait", () => {
   });
 
   it("closes the stream client when following the post fails", async () => {
-    const { run, client, session } = await startWaitingPost("30s");
+    const { run, client, session, ctx } = await startWaiting(
+      (ctx) =>
+        post({
+          bot: BOT_ID_A,
+          wait: "30s",
+          ctx: { ...ctx, runtime: { ...ctx.runtime, quiet: true, json: true } },
+        }),
+      THREAD_ID,
+    );
 
     session.pushStatus(
       "closed",
@@ -805,7 +878,56 @@ describe("bot post --wait", () => {
 
     const error = await rejection(run);
     expect(error.code).toBe(CLI_ERROR_CODES.HOST_UNREACHABLE);
+    expect(error.exitCode).toBe(1);
+    expect(error.message).toContain(
+      "The message was sent; the request stays open.",
+    );
+    expect(error.details).toMatchObject({
+      botId: BOT_ID_A,
+      conversationId: CONVERSATION_ID,
+      messageId: "msg-sent",
+      requestId: REQUEST_ID,
+      threadId: THREAD_ID,
+      delivery: "written",
+    });
+    expect(ctx.output.humanRequired).toHaveBeenCalledWith(
+      `Posted to Tracy (request ${REQUEST_ID}, thread ${THREAD_ID}, delivered).`,
+    );
     expect(client.closeReasons).toEqual(["bot-wait-settled"]);
+  });
+
+  it("retains the known reply id when the reply thread closes fatally", async () => {
+    const { run, client, session } = await startWaitingPost("30s");
+
+    session.pushFrame(resolvedSnapshot(REPLY_MESSAGE_ID, []));
+    const threadSession = await threadSessionOf(client);
+    threadSession.pushStatus(
+      "closed",
+      fatalClose({
+        code: "INTERNAL",
+        reason: "thread connection lost",
+        incompatibleMethod: null,
+      }),
+    );
+
+    const error = await rejection(run);
+
+    expect(error.code).toBe(CLI_ERROR_CODES.HOST_UNREACHABLE);
+    expect(error.message).toContain("thread connection lost");
+    expect(error.message).not.toContain("request stays open");
+    expect(error.details).toMatchObject({
+      botId: BOT_ID_A,
+      conversationId: CONVERSATION_ID,
+      messageId: "msg-sent",
+      requestId: REQUEST_ID,
+      threadId: THREAD_ID,
+      delivery: "written",
+      outcome: {
+        kind: "replied",
+        replyMessageId: REPLY_MESSAGE_ID,
+        text: null,
+      },
+    });
   });
 
   it("prints the host-update line when chat.subscribe closes as incompatible during the wait", async () => {
