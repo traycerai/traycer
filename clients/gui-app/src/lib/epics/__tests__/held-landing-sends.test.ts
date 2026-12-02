@@ -29,6 +29,7 @@ const BOB = "user-bob";
 const HOST = "host-2";
 const DRAFT = "draft-1";
 const DEADLINE_MS = 90_000;
+const SETTLE_RETRY_MS = 5_000;
 
 /**
  * Web Locks across the test's windows, which share this one global as the
@@ -523,9 +524,12 @@ describe("a landing Send on the desktop", () => {
     await writeDraft(origin, DRAFT, "ship it");
     await pressSend(origin, "epic-a", ALICE, DRAFT);
     const create = origin.held.landingSendDeadlineSignal("epic-a");
+    const sentAt = Date.now();
 
-    await landed(main.service.clear({ requestId: "clear" }));
+    // No fake time passes while the Clear is saved.
+    await main.service.clear({ requestId: "clear" });
     expect(main.stamps()).toEqual({});
+    expect(Date.now()).toBe(sentAt);
     await elapse(DEADLINE_MS);
     expect(create?.aborted).toBe(false);
   });
@@ -548,9 +552,9 @@ describe("a landing Send on the desktop", () => {
       throw new Error("not stamped");
     const { stamp } = sent.send;
     expect(await sent.send.settle("landed")).toBe("settled");
-    // 300 more deliveries from another window.
+    // More deliveries from another window than 1.5.x kept.
     const busy = main.openWindow("busy");
-    const later = Array.from({ length: 300 }, (_, index) => `later-${index}`);
+    const later = Array.from({ length: 257 }, (_, index) => `later-${index}`);
     await landed(
       busy.updateWindowState({
         landingDraftEdits: later.map((id) => ({
@@ -571,6 +575,7 @@ describe("a landing Send on the desktop", () => {
         outcome: "landed",
       });
     }
+    busy.landingSends.call({ kind: "ack", revision: later.length + 1 });
     sending.drive();
     await landed(main.disk.flush());
     await elapse(0);
@@ -582,7 +587,7 @@ describe("a landing Send on the desktop", () => {
       }),
     );
     expect(main.draftIds("w2")).toEqual([]);
-    expect(main.view().deliveries).toHaveLength(301);
+    expect(main.view().deliveries).toHaveLength(258);
 
     // It wakes, hears of them, and acknowledges once main holds its writes.
     main.deliver("w2");
@@ -703,6 +708,113 @@ describe("a landing Send on the desktop", () => {
         .pendingLandingDraftDeletesForHost("host-a")
         .map(({ draftId }) => draftId),
     ).toEqual([DRAFT]);
+  });
+
+  it("drops the settling window's draft, and opens the epic, when main's answer to the landing is lost", async () => {
+    const host = new FakeHost();
+    host.epics.add("epic-a");
+    const answer = Promise.withResolvers<void>();
+    host.beforeReply = answer.promise;
+    const main = await startMain(null);
+    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
+    await writeDraft(window, DRAFT, "ship it");
+    await pressSend(window, "epic-a", ALICE, DRAFT);
+    window.drive();
+    await elapse(DEADLINE_MS);
+    expect(host.asked).toEqual(["epic-a"]);
+
+    main.loseNextReply("w1");
+    answer.resolve();
+    await elapse(0);
+    // Main saved it, and its removal from the window file is on disk; this
+    // window did not hear so, and main keeps the evidence for it. (No fake
+    // time passes: the retry is not yet due.)
+    await main.disk.flush();
+    await elapse(0);
+    expect(main.stamps()).toEqual({});
+    expect(main.view().deliveries).toHaveLength(1);
+    expect(shownDrafts(window)).toEqual([DRAFT]);
+
+    await elapse(SETTLE_RETRY_MS);
+    expect(shownDrafts(window)).toEqual([]);
+    expect(toasts.info).toHaveBeenCalledWith("Epic created in the background.");
+    await landed(main.disk.flush());
+    await elapse(0);
+    expect(main.view().deliveries).toEqual([]);
+  });
+
+  it("keeps a delivery while the window file has not saved its removal, whatever a later delivery with nothing to remove does", async () => {
+    const host = new FakeHost();
+    const main = await startMain(null);
+    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
+    await writeDraft(window, DRAFT, "ship it");
+    await writeDraft(window, "draft-edited", "and this");
+    const first = await pressSend(window, "epic-a", ALICE, DRAFT);
+    const second = await pressSend(window, "epic-b", ALICE, "draft-edited");
+    if (first.kind !== "send" || second.kind !== "send")
+      throw new Error("not stamped");
+    await writeDraft(window, "draft-edited", "edited after Send");
+    await landed(main.disk.flush());
+    // The window file cannot be saved from here on.
+    const windowFile = join(main.directory, "desktop-windows.json");
+    await rename(windowFile, `${windowFile}.saved`);
+    await mkdir(windowFile);
+
+    await first.send.settle("landed");
+    // Its copy was edited: this delivery removes nothing of its own.
+    await second.send.settle("landed");
+    window.drive();
+    await elapse(0);
+    expect(main.view().deliveries.map(({ draftId }) => draftId)).toEqual([
+      DRAFT,
+      "draft-edited",
+    ]);
+    await rmdir(windowFile);
+    await rename(`${windowFile}.saved`, windowFile);
+  });
+
+  it("keeps a delivery for a live window that has not acknowledged it, though its first read of the sends failed", async () => {
+    const host = new FakeHost();
+    const main = await startMain(null);
+    const origin = await openWindow(main, { id: "w1", userId: ALICE, host });
+    const open = main.openWindow.bind(main);
+    vi.spyOn(main, "openWindow").mockImplementation((id) => {
+      const preload = open(id);
+      if (id !== "w2") return preload;
+      let first = true;
+      return {
+        ...preload,
+        landingSends: {
+          ...preload.landingSends,
+          // Its first read never reaches main.
+          call: (request) => {
+            if (!first) return preload.landingSends.call(request);
+            first = false;
+            return { kind: "unavailable", reason: "main did not answer" };
+          },
+        },
+      };
+    });
+    const other = await openWindow(main, { id: "w2", userId: ALICE, host });
+    await writeDraft(origin, DRAFT, "ship it");
+    await writeDraft(other, DRAFT, "ship it");
+    const row = main.windows.get("w2").landingDrafts.at(0);
+    if (row === undefined) throw new Error("no row");
+    main.hold("w2");
+    const sent = await pressSend(origin, "epic-a", ALICE, DRAFT);
+    if (sent.kind !== "send") throw new Error(sent.reason);
+    expect(await sent.send.settle("landed")).toBe("settled");
+    origin.drive();
+    await landed(main.disk.flush());
+    await elapse(0);
+
+    // Its write from before the delivery arrives.
+    await landed(
+      main.windows.update("w2", {
+        landingDraftEdits: [{ kind: "create", draft: row, clearRevision: 0 }],
+      }),
+    );
+    expect(main.draftIds("w2")).toEqual([]);
   });
 
   it("once delivered, takes its draft out of every window and main's copy of each, but keeps a copy edited since, after a relaunch too", async () => {

@@ -5048,6 +5048,55 @@ describe("useLandingComposerActions", () => {
       queryClient.clear();
     }, 15_000);
 
+    it("places the epic when main saved the landing but its answer was lost", async () => {
+      const desktop = await openDesktopWindow();
+      openDraftTab("draft-answered");
+      const reply = deferred<unknown>();
+      landingMocks.request.mockImplementation((method) =>
+        method === "epic.create" ? reply.promise : Promise.resolve({}),
+      );
+      await waitFor(() => {
+        expect(desktop.draftIds("w1")).toEqual(["draft-answered"]);
+      });
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const { result } = renderHook(
+        () => useLandingComposerActions(useTestPlacementTarget()),
+        { wrapper: queryClientWrapper(queryClient) },
+      );
+
+      submitDraft(result, "draft-answered");
+      await waitFor(() => {
+        expect(createCalls()).toHaveLength(1);
+      });
+      desktop.loseNextReply("w1");
+      await act(async () => {
+        reply.resolve({ roomInfo: null, initialTurnStarted: true });
+        await reply.promise;
+      });
+      await waitFor(() => {
+        expect(desktop.stamps()).toEqual({});
+      });
+      expect(
+        useLandingDraftStore.getState().drafts.map(({ id }) => id),
+      ).toEqual(["draft-answered"]);
+
+      // Asked again, main answers the landing it holds.
+      await waitFor(
+        () => {
+          expect(useLandingDraftStore.getState().drafts).toEqual([]);
+        },
+        { timeout: 8_000 },
+      );
+      expect(useTabsStore.getState().items[0]).toMatchObject({
+        kind: "tab",
+        ref: { kind: "epic" },
+      });
+      expect(landingMocks.navigate).toHaveBeenCalledTimes(1);
+      queryClient.clear();
+    }, 15_000);
+
     it("settles the stamp from the create's answer: landed, every other window's copy as sent goes", async () => {
       const desktop = await openDesktopWindow();
       openDraftTab("draft-answered");

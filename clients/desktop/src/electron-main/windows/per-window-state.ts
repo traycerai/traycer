@@ -618,8 +618,12 @@ export class PerWindowState {
           origin: "landing-delivered",
         });
       }
+    // Each write holds the whole file: once one that started after these
+    // removals is on disk, every earlier removal is too, a failed one
+    // included. A failure advances nothing; a later removal covers it.
     if (Object.keys(changes).length > 0)
       await this.store?.setWindowSnapshots(changes, [], null);
+    else await this.store?.flush();
     source?.removalsWritten(revision);
   }
 

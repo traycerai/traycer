@@ -31,6 +31,8 @@ const RETRY_MAX_MS = 30_000;
 /** A confirmed landing: copies still holding `fingerprint` are delivered. */
 interface StoredDelivery {
   readonly draftId: string;
+  /** The Send it delivered: a settlement of it repeated is answered again. */
+  readonly epicId: string;
   readonly fingerprint: string;
   /** The delivery revision it raised the store to. */
   readonly revision: number;
@@ -92,9 +94,9 @@ const EMPTY_STATE: LandingSendsState = {
  * shown or filtered from a change the disk does not hold.
  *
  * A delivery is kept as long as a write from before it could still arrive:
- * until main's window file no longer holds a copy as sent, and every window
- * whose renderer was alive has acknowledged it after sending main all it
- * had. A file this store cannot read is retried, never served as empty.
+ * until main's window file no longer holds a copy as sent, and every live
+ * window has acknowledged it after sending main all it had. A file this
+ * store cannot read is retried, never served as empty.
  */
 export class LandingSendStore {
   private readonly path: string;
@@ -105,8 +107,6 @@ export class LandingSendStore {
   private readonly stopLedger: () => void;
   private retry: DesktopStateTimer | null = null;
   private retryAttempt = 0;
-  /** The delivery revision each renderer started from, by its window. */
-  private readonly baselines = new Map<string, number>();
   /**
    * Each renderer's acknowledged delivery revision, by its window: it has
    * retired the deliveries no window keeps, and main holds its writes.
@@ -259,9 +259,6 @@ export class LandingSendStore {
     const { state } = status;
     switch (request.kind) {
       case "list":
-        // A renderer's first read: it holds nothing from before.
-        if (windowId !== null && !this.baselines.has(windowId))
-          this.baselines.set(windowId, state.deliveryRevision);
         return unchanged({ kind: "listed", view: viewOf(state, copies) });
       case "ack":
         if (windowId !== null)
@@ -321,8 +318,20 @@ export class LandingSendStore {
       stamp === undefined ||
       stamp.epicId !== request.epicId ||
       stamp.sentAt !== request.sentAt
-    )
-      return unchanged({ kind: "stale", view: viewOf(state, copies) });
+    ) {
+      // A landing main saved, whose answer was lost, is answered again.
+      const repeated =
+        request.outcome === "landed" &&
+        state.deliveries.some(
+          (delivery) =>
+            delivery.draftId === request.draftId &&
+            delivery.epicId === request.epicId,
+        );
+      return unchanged({
+        kind: repeated ? "settled" : "stale",
+        view: viewOf(state, copies),
+      });
+    }
     const rest = new Map(state.stamps);
     rest.delete(request.draftId);
     const landed = request.outcome === "landed";
@@ -335,6 +344,7 @@ export class LandingSendStore {
             ...state.deliveries,
             {
               draftId: request.draftId,
+              epicId: stamp.epicId,
               fingerprint: stamp.fingerprint,
               revision,
             },
@@ -355,8 +365,9 @@ export class LandingSendStore {
   /**
    * Drop the deliveries no write can still undo and nothing still needs:
    * their copies are gone from the window file, every live renderer has
-   * acknowledged them or started after them, and a renderer of this process
-   * retired them, so a host that offers one back has it deleted.
+   * acknowledged them, and a renderer of this process retired them, so a
+   * host that offers one back has it deleted. A live window that has not
+   * acknowledged, whatever it read, holds every delivery.
    */
   private prune(): void {
     if (this.status.kind !== "ready" || this.liveWindows === null) return;
@@ -364,13 +375,8 @@ export class LandingSendStore {
       this.removalsWrittenUpTo,
       Math.max(0, ...this.acks.values()),
     );
-    for (const windowId of this.liveWindows()) {
-      const acked = Math.max(
-        this.acks.get(windowId) ?? -1,
-        this.baselines.get(windowId) ?? -1,
-      );
-      if (acked >= 0) bound = Math.min(bound, acked);
-    }
+    for (const windowId of this.liveWindows())
+      bound = Math.min(bound, this.acks.get(windowId) ?? 0);
     const { state } = this.status;
     const deliveries = state.deliveries.filter(
       (delivery) => delivery.revision > bound,
@@ -549,12 +555,14 @@ function parseDelivery(value: unknown): StoredDelivery | null {
   if (
     !isRecord(value) ||
     typeof value.draftId !== "string" ||
+    typeof value.epicId !== "string" ||
     typeof value.fingerprint !== "string" ||
     typeof value.revision !== "number"
   )
     return null;
   return {
     draftId: value.draftId,
+    epicId: value.epicId,
     fingerprint: value.fingerprint,
     revision: value.revision,
   };

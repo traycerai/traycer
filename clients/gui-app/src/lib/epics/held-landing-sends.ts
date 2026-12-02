@@ -55,6 +55,10 @@ const HELD_LANDING_SEND_DEADLINE_MS = 90_000;
 /** Between tries main did not save, or while the account is still loading. */
 const SETTLE_RETRY_MS = 5_000;
 
+/** This window's landed settlements not yet answered. */
+let landingsSettling = 0;
+const landingsSettled = new Set<() => void>();
+
 /** What settling a send needs of its host: a look at the epic. */
 export interface HeldLandingSendClient {
   readonly request: HostRequester<HostRpcRegistry>["request"];
@@ -213,11 +217,23 @@ export async function settleLandingSendOnce(
   outcome: LandingSendOutcome,
   signal: AbortSignal | null,
 ): Promise<"settled" | "stale" | "stopped"> {
-  for (;;) {
-    if (signal?.aborted === true) return "stopped";
-    const result = settleLandingSend({ draftId, stamp, outcome });
-    if (result !== "unavailable") return result;
-    await waitFor(SETTLE_RETRY_MS, signal);
+  // While a landing is retried, its answer may have been lost after main
+  // saved it: main keeps the delivery, to answer the retry, until this
+  // window acknowledges it.
+  if (outcome === "landed") landingsSettling += 1;
+  try {
+    for (;;) {
+      if (signal?.aborted === true) return "stopped";
+      const result = settleLandingSend({ draftId, stamp, outcome });
+      if (result !== "unavailable") return result;
+      await waitFor(SETTLE_RETRY_MS, signal);
+    }
+  } finally {
+    if (outcome === "landed") {
+      landingsSettling -= 1;
+      if (landingsSettling === 0)
+        for (const listener of [...landingsSettled]) listener();
+    }
   }
 }
 
@@ -230,7 +246,7 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
     string,
     { readonly stamp: LandingSendStamp; readonly controller: AbortController }
   >();
-  let stopped = false;
+  const driver = new AbortController();
   let acknowledged = 0;
 
   // Each delivery main still keeps: retired here unless a window keeps an
@@ -241,11 +257,11 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
       if (!delivery.kept && !landingDraftIsRetired(delivery.draftId))
         retireLandingDraft(delivery.draftId, null);
     const revision = view.deliveryRevision;
-    if (revision <= acknowledged) return;
+    if (revision <= acknowledged || landingsSettling > 0) return;
     acknowledged = revision;
     flushLandingDraftProjection().then(
       () => {
-        if (!stopped) acknowledgeLandingDeliveries(revision);
+        if (!driver.signal.aborted) acknowledgeLandingDeliveries(revision);
       },
       () => {
         acknowledged = Math.min(acknowledged, revision - 1);
@@ -254,7 +270,7 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
   };
 
   const reconcile = (): void => {
-    if (stopped) return;
+    if (driver.signal.aborted) return;
     const state = useLandingSendStamps.getState();
     if (state.view !== null) followDeliveries(state.view);
     for (const [draftId, entry] of waiting) {
@@ -267,7 +283,10 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
       if (waiting.has(draftId)) continue;
       const controller = new AbortController();
       waiting.set(draftId, { stamp, controller });
-      void settleAtDeadline(draftId, stamp, deps, controller.signal)
+      void settleAtDeadline(draftId, stamp, deps, {
+        waiting: controller.signal,
+        driver: driver.signal,
+      })
         .catch(() => {
           // Stopped, or the lock service failed: the next change decides.
         })
@@ -279,9 +298,11 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
   };
 
   const stop = useLandingSendStamps.subscribe(reconcile);
+  landingsSettled.add(reconcile);
   reconcile();
   return () => {
-    stopped = true;
+    driver.abort();
+    landingsSettled.delete(reconcile);
     stop();
     for (const { controller } of waiting.values()) controller.abort();
     waiting.clear();
@@ -292,14 +313,17 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
  * The deadline's settlement, in one window at a time. The stamp is read
  * from main again under the lock: another window, a Clear or the create's
  * own answer may have settled it. Only the sending account may look; the
- * account is checked again once the host answered.
+ * account is checked again once the host answered. Once decided, the
+ * settlement runs until main answers it or the driver stops: its own
+ * landing takes the stamp, and a lost answer is asked again.
  */
 async function settleAtDeadline(
   draftId: string,
   stamp: LandingSendStamp,
   deps: HeldLandingSendsDeps,
-  signal: AbortSignal,
+  signals: { readonly waiting: AbortSignal; readonly driver: AbortSignal },
 ): Promise<void> {
+  const signal = signals.waiting;
   await waitFor(Math.max(0, deadlineOf(stamp) - Date.now()), signal);
   for (;;) {
     if (signal.aborted) return;
@@ -316,7 +340,7 @@ async function settleAtDeadline(
           draftId,
           stamp,
           decided,
-          signal,
+          signals.driver,
         );
         if (settled === "settled") applySettled(draftId, stamp, decided);
         return "done";
