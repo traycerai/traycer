@@ -95,6 +95,8 @@ export interface MountedController {
   readonly sent: BrowserScreencastClientFrame[];
   /** Arm epochs the controller reported as CONTROL, not a bare pre-arm. */
   readonly engaged: number[];
+  /** What the controller reported for "Composing text…", in order. */
+  readonly composingReports: boolean[];
   readonly overlay: HTMLElement;
   readonly image: HTMLImageElement;
   readonly video: HTMLVideoElement;
@@ -152,6 +154,7 @@ export function mountController(
   let requestNewTab: (() => void) | null = null;
   let requestCloseTab: (() => void) | null = null;
   const engaged: number[] = [];
+  const composingReports: boolean[] = [];
   const captured: { current: ScreencastController | null } = { current: null };
 
   function Harness(): React.JSX.Element {
@@ -182,7 +185,7 @@ export function mountController(
       listeners: {
         onControlEngaged: (epoch) => engaged.push(epoch),
         onLocalArmCleared: () => {},
-        onComposingChange: () => {},
+        onComposingChange: (composing) => composingReports.push(composing),
         onDialogSettled: () => {},
       },
     });
@@ -231,6 +234,7 @@ export function mountController(
     controller,
     sent,
     engaged,
+    composingReports,
     overlay,
     image,
     video,

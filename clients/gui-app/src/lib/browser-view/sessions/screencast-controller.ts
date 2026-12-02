@@ -630,11 +630,15 @@ export function createScreencastController(options: {
    */
   let compositionCommitted: string | null = null;
   /**
-   * The hidden input holding the keyboard's open composition, whoever it was
-   * typed for, or `null` when none is open. Unlike `composing`, a lost arm
-   * does not clear it: nothing here ended the keyboard's composition.
+   * The keyboard's open composition, whoever it was typed for, or `null` when
+   * none is open: the hidden input it is in, and what that input held when it
+   * started, which is not part of it. Unlike `composing`, a lost arm does not
+   * clear it: nothing here ended the keyboard's composition.
    */
-  let compositionInput: HTMLInputElement | null = null;
+  let openComposition: {
+    readonly input: HTMLInputElement;
+    readonly heldBefore: string;
+  } | null = null;
   /** Which hidden input typing goes to: the one of the two that last took focus. */
   let spareInputHasKeys = false;
   let frameSize: ScreencastFrameSize | null = null;
@@ -1334,30 +1338,34 @@ export function createScreencastController(options: {
       target === refs.imeSpareInputRef.current);
 
   /**
-   * A press commits the open composition, as a tap elsewhere does in a
-   * browser: what the input holds of it goes to the field it was typed for,
-   * ahead of the press. Then, while that input has focus, focus moves to the
-   * other hidden input, which is what makes the keyboard end its composition:
-   * Android restarts its input connection for a new focused node, and iOS
-   * starts a new input session. Refocusing the same input changes nothing on
-   * either. The engine's own end of the composition, during that move, sends
-   * nothing more: the press has committed it already.
+   * Commit the added text before the press changes its target. Moving to a
+   * different input lets Blink end the composition and restart Android's
+   * keyboard input. If the move leaves the composition open, keep focus with
+   * the composing input until the keyboard confirms it.
    */
   const commitCompositionForPress = (): void => {
     if (composing && compositionVoidedBy === null) {
       setPendingKey(null);
-      const composed = compositionInput?.value ?? "";
+      const value = openComposition?.input.value ?? "";
+      const heldBefore = openComposition?.heldBefore ?? "";
+      const composed = value.startsWith(heldBefore)
+        ? value.slice(heldBefore.length)
+        : value;
       const added = addedToComposition(composed);
       if (added !== "") commitText(added, typedStamp());
       compositionCommitted = composed;
     } else {
       invalidateTextTarget("displaced");
     }
-    if (compositionInput === null || compositionInput !== keyInput()) return;
-    const otherKeyInput = spareInputHasKeys
-      ? refs.imeInputRef
-      : refs.imeSpareInputRef;
+    const composition = openComposition;
+    if (composition === null) return;
+    const otherKeyInput =
+      composition.input === refs.imeInputRef.current
+        ? refs.imeSpareInputRef
+        : refs.imeInputRef;
     otherKeyInput.current?.focus();
+    // `onCompositionEnd` clears it when the engine ended it during the move.
+    if (openComposition === composition) composition.input.focus();
   };
 
   /** A press refused before it reached the page, in the order it was made. */
@@ -2562,7 +2570,10 @@ export function createScreencastController(options: {
         // The key that started it is part of the composition, not a key.
         setPendingKey(null);
         composing = true;
-        compositionInput = event.currentTarget;
+        openComposition = {
+          input: event.currentTarget,
+          heldBefore: event.currentTarget.value,
+        };
         compositionCommitted = null;
         compositionVoidedBy = null;
         if (activeDialog !== null) compositionVoidedBy = "displaced";
@@ -2585,8 +2596,12 @@ export function createScreencastController(options: {
         // must neither be typed nor ask the new owner for control.
         const ownComposition = composing;
         composing = false;
-        if (event.currentTarget === compositionInput) compositionInput = null;
         listeners.onComposingChange(false);
+        // One composition is open at a time, and WebKit fires its end on
+        // whichever input has focus, so any end closes it and empties the
+        // input that held it as well as this one.
+        if (openComposition !== null) openComposition.input.value = "";
+        openComposition = null;
         event.currentTarget.value = "";
         if (!ownComposition) return;
         const added = addedToComposition(event.data);

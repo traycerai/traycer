@@ -50,6 +50,19 @@ function compose(imeInput: HTMLInputElement, text: string): void {
   composeTo(imeInput, text);
 }
 
+/** The keyboard committing `text` outside any composition. */
+function typeText(input: HTMLInputElement, text: string): void {
+  input.value = text;
+  fireEvent(
+    input,
+    new InputEvent("input", {
+      bubbles: true,
+      inputType: "insertText",
+      data: text,
+    }),
+  );
+}
+
 /**
  * The engine ending the composition when focus leaves `field`, as Blink does
  * inside the focus move, ahead of the blur: `committed` is what it commits.
@@ -190,6 +203,7 @@ describe("a press while the keyboard composes", () => {
     const { controller, overlay, imeInput, sent } = mounted;
     armViaGesture(mounted, 1);
     controller.notePresentedFrame(presentedAt(7));
+    imeInput.focus();
 
     compose(imeInput, "abc");
     press(overlay, "touch");
@@ -286,8 +300,7 @@ describe("a press while the keyboard composes", () => {
 
   it("stamps the committed text for the plane it was composed on", () => {
     const mounted = mountController(undefined);
-    const { controller, overlay, imeInput, imeSpareInput, sent } = mounted;
-    const { setVideoPainting } = mounted;
+    const { controller, overlay, imeInput, sent, setVideoPainting } = mounted;
     setVideoPainting(true);
     controller.setCaptureMode("video");
     controller.noteViewportEpoch(4);
@@ -301,9 +314,9 @@ describe("a press while the keyboard composes", () => {
     controller.setCaptureMode("jpeg");
     const run = controller.noteFrameArrived(8, FRAME_METADATA);
     controller.notePresentedFrame({ sequence: 8, run });
-    compose(imeSpareInput, "jpeg");
+    compose(imeInput, "jpeg");
     press(overlay, "touch");
-    fireEvent.compositionEnd(imeSpareInput, { data: "jpeg" });
+    fireEvent.compositionEnd(imeInput, { data: "jpeg" });
 
     expect(pageInput(sent)).toEqual([
       "insertText video",
@@ -427,6 +440,7 @@ describe("a press ends the keyboard's composition", () => {
       press(overlay, pointerType);
 
       expect(document.activeElement).toBe(imeSpareInput);
+      expect(mounted.composingReports.at(-1)).toBe(false);
       compose(imeSpareInput, "next");
       fireEvent.compositionEnd(imeSpareInput, { data: "next" });
       expect(pageInput(sent)).toEqual([
@@ -513,5 +527,112 @@ describe("a press ends the keyboard's composition", () => {
     expect(document.activeElement).toBe(imeSpareInput);
     expect(armRequests(sent)).toEqual([{ kind: "arm", armEpoch: 1 }]);
     expect(pageInput(sent)).toEqual(["insertText t7user5", "down", "up"]);
+  });
+
+  // WebKit ends no composition on the move. Focus goes back to the input the
+  // keyboard is still composing in, as before the press, and the keyboard's
+  // own confirm (on iOS, the app's native one) ends it there later.
+  it("keeps focus with a composition the move did not end", () => {
+    const mounted = mountController(undefined);
+    const { controller, overlay, imeInput, sent, composingReports } = mounted;
+    armViaGesture(mounted, 1);
+    controller.notePresentedFrame(presentedAt(7));
+    imeInput.focus();
+
+    compose(imeInput, "abc");
+    press(overlay, "touch");
+    expect(document.activeElement).toBe(imeInput);
+    expect(composingReports.at(-1)).toBe(true);
+
+    composeTo(imeInput, "abcd");
+    fireEvent.compositionEnd(imeInput, { data: "abcd" });
+    typeText(imeInput, "x");
+
+    expect(composingReports.at(-1)).toBe(false);
+    expect(pageInput(sent)).toEqual([
+      "insertText abc",
+      "down",
+      "up",
+      "insertText d",
+      "insertText x",
+    ]);
+  });
+
+  // Safari cancels the composition when the move changes the selection, and
+  // fires its end on the input taking focus; the text stays in the old one.
+  it("closes a composition whose end the move fires on the other input", () => {
+    const mounted = mountController(undefined);
+    const { controller, overlay, imeInput, imeSpareInput, sent } = mounted;
+    armViaGesture(mounted, 1);
+    controller.notePresentedFrame(presentedAt(7));
+    imeInput.focus();
+    imeSpareInput.addEventListener(
+      "focus",
+      () => fireEvent.compositionEnd(imeSpareInput, { data: "" }),
+      { once: true },
+    );
+
+    compose(imeInput, "abc");
+    press(overlay, "touch");
+    typeText(imeSpareInput, "x");
+
+    expect(document.activeElement).toBe(imeSpareInput);
+    expect(imeInput.value).toBe("");
+    expect(pageInput(sent)).toEqual([
+      "insertText abc",
+      "down",
+      "up",
+      "insertText x",
+    ]);
+  });
+
+  it("commits none of what the input held before its composition started", () => {
+    const mounted = mountController(undefined);
+    const { controller, overlay, imeInput, sent } = mounted;
+    armViaGesture(mounted, 1);
+    controller.notePresentedFrame(presentedAt(7));
+    imeInput.focus();
+    imeInput.value = "one";
+
+    fireEvent.compositionStart(imeInput);
+    composeTo(imeInput, "onethree");
+    press(overlay, "touch");
+
+    expect(pageInput(sent)).toEqual(["insertText three", "down", "up"]);
+  });
+
+  it("releases a forwarded key at mod+L typed from the other input", () => {
+    const mounted = mountController(undefined);
+    const { controller, overlay, imeInput, imeSpareInput, sent } = mounted;
+    armViaGesture(mounted, 1);
+    controller.notePresentedFrame(presentedAt(7));
+    imeInput.focus();
+    compose(imeInput, "a");
+    endCompositionOnBlur(imeInput, "a");
+    press(overlay, "touch");
+
+    fireEvent.keyDown(imeSpareInput, {
+      key: "Shift",
+      code: "ShiftLeft",
+      shiftKey: true,
+    });
+    controller.handleTileKeyDown(
+      new KeyboardEvent("keydown", {
+        key: "l",
+        code: "KeyL",
+        metaKey: true,
+        ctrlKey: true,
+        bubbles: true,
+      }),
+    );
+
+    expect(
+      sent.filter(
+        (frame) =>
+          frame.kind === "keyboard" &&
+          frame.type === "keyUp" &&
+          frame.key === "Shift",
+      ),
+    ).toHaveLength(1);
   });
 });
