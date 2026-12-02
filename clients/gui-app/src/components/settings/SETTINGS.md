@@ -1287,7 +1287,11 @@ planes read, and the retrospective sheet lists what is still on it without
 `N commands from {host} are on hold until you choose · Review them` line
 (`1 command … is on hold until you choose · Review it`) opens the same sheet
 for that host's held rows, where Approve and Discard answer one row through
-the app's own call to authn on the person's sign-in. Stop using Personal opens the preview
+the app's own call to authn on the person's sign-in. The sheet tells an upload
+as one nobody asked for only while that host's planes read
+`shared_unrecorded`; for any other host, one that cannot be read included, the
+same rows open as `Review` · `Personal`: `Commands on hold` with Approve and
+Discard, and Got it, recording nothing. Stop using Personal opens the preview
 (`environment.move.stopPreview`) and confirm (`environment.move.stop`) after
 every needs-choice row has Keep locally, Remove from this computer, or
 Resolve.
@@ -1313,7 +1317,8 @@ page edits: each convergence notice from `environment.notices`
 with Undo (`environment.undo`, with the grant) while `undoAvailable`, and each
 "needs you" row from `environment.review` ("LOG_LEVEL is waiting for you:
 runs a command / was changed without your confirmation.") with Review, which
-opens Secrets. A variable is saved as typed, whatever its name or value, on
+opens the page's host's held rows as the Secrets line does, and Secrets when the
+page reads no host. A variable is saved as typed, whatever its name or value, on
 Variables and on a provider's Env tab, on every host a sandbox included,
 whether or not a secret declares the same name. A value
 already saved that looks like a key (`classifyCredential`) shows as dots with

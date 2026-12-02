@@ -173,10 +173,24 @@ function renderSessionWith(
     readonly applyAnswer?: EnvironmentTransportAnswer;
     readonly deferApply?: boolean;
     readonly readFailures?: number;
+    /** The date the host's review gives for the upload; null reads none. */
+    readonly evidenceAt?: number;
+    /** The computer's status cannot be read. */
+    readonly statusFails?: boolean;
   },
 ): SessionHarness {
   const handlers: MockHandlerMap<HostRpcRegistry> = {
-    "environment.status": () => status,
+    "environment.status": () => {
+      if (session.statusFails === true)
+        throw new Error("the status cannot be read");
+      return status;
+    },
+    "environment.review": () => ({
+      shownAt: null,
+      acknowledgedAt: null,
+      evidence: { version: null, at: session.evidenceAt ?? null },
+      entries: [],
+    }),
     "environment.list": () => ({
       environments: [
         {
@@ -307,7 +321,11 @@ describe("<RetrospectiveSession /> Stop using Personal", () => {
     renderSession(
       environmentStatusFixture({
         principal: { kind: "team", teamName: "Designers" },
-        planes: { records: "local", broker: "local", room: "local" },
+        planes: {
+          records: "shared_unrecorded",
+          broker: "local",
+          room: "local",
+        },
       }),
       [],
       [],
@@ -323,7 +341,11 @@ describe("<RetrospectiveSession /> Stop using Personal", () => {
       renderSession(
         environmentStatusFixture({
           principal,
-          planes: { records: "local", broker: "local", room: "local" },
+          planes: {
+            records: "shared_unrecorded",
+            broker: "local",
+            room: "local",
+          },
         }),
         [],
         [],
@@ -356,22 +378,145 @@ describe("<RetrospectiveSession /> Stop using Personal", () => {
       (await screen.findByTestId("retrospective-stop-sharing")).textContent,
     ).toBe("Stop using Personal on this computer");
   });
+});
 
-  it("hides it once every plane has stopped, and keeps Got it", async () => {
+const SHARED_UNRECORDED = environmentStatusFixture({
+  planes: { records: "shared_unrecorded", broker: "local", room: "local" },
+});
+const EVIDENCE_AT = Date.UTC(2026, 8, 14, 12);
+const RETROSPECTIVE_WORDS = [
+  /What an earlier version/,
+  /without asking/,
+  /never approved/,
+];
+
+function expectNoRetrospective(): void {
+  expect(screen.queryByTestId("retrospective-sheet")).toBeNull();
+  const text = screen.getByTestId("held-review-sheet").textContent;
+  for (const words of RETROSPECTIVE_WORDS) expect(text).not.toMatch(words);
+}
+
+describe("<RetrospectiveSession /> a computer whose upload a person accepted", () => {
+  it("opens the review of what is on hold, titled Review, not the retrospective", async () => {
     const recorded: string[] = [];
-    renderSession(
+    renderSessionWith(
+      environmentStatusFixture({
+        planes: { records: "moved", broker: "moved", room: "moved" },
+      }),
+      heldChoiceEntries(),
+      recorded,
+      { onOpenChange: vi.fn(), evidenceAt: EVIDENCE_AT },
+    );
+
+    const sheet = await screen.findByTestId("held-review-sheet");
+    expect(within(sheet).getByRole("heading", { name: "Review" })).toBeTruthy();
+    expect(within(sheet).getByText("Commands on hold")).toBeTruthy();
+    expect(
+      await within(sheet).findByTestId("retrospective-held-hook-1"),
+    ).toBeTruthy();
+    expect(within(sheet).getByTestId("retrospective-held-hook-2")).toBeTruthy();
+    expectNoRetrospective();
+    expect(recorded).toEqual([]);
+  });
+
+  it("answers Approve through authn, and records nothing", async () => {
+    const recorded: string[] = [];
+    const view = renderSessionWith(
+      environmentStatusFixture({
+        planes: { records: "moved", broker: "moved", room: "moved" },
+      }),
+      heldChoiceEntries(),
+      recorded,
+      { onOpenChange: vi.fn(), evidenceAt: EVIDENCE_AT },
+    );
+
+    fireEvent.click(
+      await screen.findByTestId("retrospective-held-hook-1-approve"),
+    );
+    await waitFor(() => expect(applyRequests(view.requests)).toHaveLength(1));
+    expect(applyRequests(view.requests)).toEqual([
+      {
+        method: "POST",
+        url: `${view.authnBaseUrl}/api/v3/environments/env-personal/review/held/hook-1/apply`,
+        body: { revision: 1, expectedLiveRevision: 1 },
+      },
+    ]);
+    expect(recorded).toEqual([]);
+  });
+
+  it("closes from Got it without recording an acknowledgement", async () => {
+    const recorded: string[] = [];
+    const onOpenChange = vi.fn<(open: boolean) => void>();
+    renderSessionWith(
+      environmentStatusFixture({
+        planes: { records: "moved", broker: "moved", room: "moved" },
+      }),
+      heldChoiceEntries(),
+      recorded,
+      { onOpenChange, evidenceAt: EVIDENCE_AT },
+    );
+
+    const sheet = await screen.findByTestId("held-review-sheet");
+    fireEvent.click(within(sheet).getByRole("button", { name: "Got it" }));
+
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(recorded).toEqual([]);
+  });
+
+  it.each([
+    [
+      "reads local",
+      environmentStatusFixture({
+        planes: { records: "local", broker: "local", room: "local" },
+      }),
+      false,
+    ],
+    [
+      "has stopped sharing",
       environmentStatusFixture({
         planes: { records: "stopped", broker: "stopped", room: "stopped" },
         stoppedAt: Date.UTC(2026, 9, 21, 12),
       }),
-      [],
-      recorded,
-    );
+      false,
+    ],
+    ["cannot be read", environmentStatusFixture({}), true],
+  ])(
+    "opens the ordinary review for a computer that %s",
+    async (_reading, status, statusFails) => {
+      const recorded: string[] = [];
+      renderSessionWith(status, heldChoiceEntries(), recorded, {
+        onOpenChange: vi.fn(),
+        evidenceAt: EVIDENCE_AT,
+        statusFails,
+      });
 
-    // The sheet records `shown` once the review and the planes have loaded.
+      const sheet = await screen.findByTestId("held-review-sheet");
+      expect(
+        await within(sheet).findByTestId("retrospective-held-hook-1"),
+      ).toBeTruthy();
+      expectNoRetrospective();
+      expect(recorded).toEqual([]);
+    },
+  );
+});
+
+describe("<RetrospectiveSession /> an upload no person accepted", () => {
+  it("opens the retrospective with the evidence line and records that it was shown", async () => {
+    const recorded: string[] = [];
+    renderSessionWith(SHARED_UNRECORDED, heldChoiceEntries(), recorded, {
+      onOpenChange: vi.fn(),
+      evidenceAt: EVIDENCE_AT,
+    });
+
+    const sheet = await screen.findByTestId("retrospective-sheet");
+    expect(within(sheet).getByText(/What an earlier version/)).toBeTruthy();
+    expect(
+      await within(sheet).findByText(
+        /shared this computer's settings into Personal .+ without asking\./,
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("held-review-sheet")).toBeNull();
     await waitFor(() => expect(recorded).toEqual(["shown"]));
-    expect(screen.queryByTestId("retrospective-stop-sharing")).toBeNull();
-    expect(screen.getByTestId("retrospective-got-it")).toBeTruthy();
   });
 });
 

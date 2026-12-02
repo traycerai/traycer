@@ -16,7 +16,10 @@ import {
   roomSharedLine,
   sharedInUseFromItems,
 } from "@/components/settings/move/review-inventory";
-import type { HeldApplyChoice } from "@/components/settings/move/retrospective-copy";
+import type {
+  HeldApplyChoice,
+  ReviewEvidence,
+} from "@/components/settings/move/retrospective-copy";
 import {
   RetrospectiveSheet,
   type HeldRow,
@@ -25,8 +28,10 @@ import {
 import { StopSharingSession } from "@/components/settings/move/stop-sharing-session";
 import {
   planesFromStatus,
+  planesHaveSharedUnrecorded,
   planesOfferStopSharing,
 } from "@/components/settings/move/status-planes";
+import { HeldReviewSheet } from "@/components/settings/move/held-review-sheet";
 import { useEnvironmentHostLists } from "@/hooks/bots/use-environment-host-lists-query";
 import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
 import { useEnvironmentReviewHeldApplyMutation } from "@/hooks/environment/use-environment-review-held-apply-mutation";
@@ -74,7 +79,6 @@ export function RetrospectiveSession(props: {
     props.stopHostId,
     props.open && props.stopHostId !== null,
   );
-  const appliedOn = useAppliedOnHosts(props.open);
   const record = useEnvironmentReviewRecordMutation(props.client);
   const entries = review.data?.entries ?? [];
   const heldApply = useEnvironmentReviewHeldApplyMutation(entries);
@@ -97,6 +101,11 @@ export function RetrospectiveSession(props: {
 
   const held = props.held ?? heldRowsFromReview(entries);
   const planes = status.data === null ? null : planesFromStatus(status.data);
+  // Only an upload no person accepted is told as one: the computer the rows
+  // came from says so in its planes. Anything else, a computer that cannot
+  // be read included, is the ordinary review of what is on hold.
+  const retrospective = sharedWithoutAsking(planes);
+  const appliedOn = useAppliedOnHosts(props.open, retrospective);
   const { stillLocal, offerStop } = planeFacts(planes);
   // A team's computer is the team's: its local planes are not the person's
   // settings, so the sheet offers no move (`localRowCohort` has the same rule).
@@ -104,8 +113,7 @@ export function RetrospectiveSession(props: {
   const statusItems = status.data?.items ?? [];
   const sharedInUse = sharedInUseFromItems(statusItems);
   const roomShared = roomSharedLine(planes, statusItems);
-  const evidence =
-    review.data === null ? { version: null, at: null } : review.data.evidence;
+  const evidence = reviewEvidence(review);
   const heldPendingId = heldApply.isPending ? heldApply.variables.heldId : null;
 
   // A closed sheet starts its next opening with no row refused.
@@ -136,6 +144,19 @@ export function RetrospectiveSession(props: {
     );
   };
 
+  if (!retrospective)
+    return (
+      <HeldReviewSheet
+        open={props.open}
+        held={held}
+        heldPendingId={heldPendingId}
+        heldApproveRefused={opening.conflicted}
+        heldIssue={heldApplyIssue(heldApply.data)}
+        inventoryRead={inventoryReadLine(review, props.hostName, retryReview)}
+        onOpenChange={props.onOpenChange}
+        onHeldApply={onHeldApply}
+      />
+    );
   return (
     <>
       <RetrospectiveSheet
@@ -258,7 +279,25 @@ function inventoryReady(
   );
 }
 
-function useAppliedOnHosts(open: boolean): readonly string[] {
+/** Whether an earlier version shared the computer with no one asked. */
+function sharedWithoutAsking(planes: EnvironmentPlanes | null): boolean {
+  return planes !== null && planesHaveSharedUnrecorded(planes);
+}
+
+function reviewEvidence(
+  review: EnvironmentRead<{ readonly evidence: ReviewEvidence }>,
+): ReviewEvidence {
+  return review.data === null
+    ? { version: null, at: null }
+    : review.data.evidence;
+}
+
+/** Read only while the retrospective that lists them is open. */
+function useAppliedOnHosts(
+  sheetOpen: boolean,
+  retrospective: boolean,
+): readonly string[] {
+  const open = sheetOpen && retrospective;
   const environments = useEnvironmentListQuery(open);
   const personalEnvironmentId =
     environments.data?.environments.find(

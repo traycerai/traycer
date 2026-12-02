@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -254,6 +255,34 @@ describe("<EnvironmentSheetsHost /> show-once", () => {
       ).toBe(true),
     );
     expect(screen.queryByTestId("retrospective-sheet")).toBeNull();
+    expect(reads.recorded).toEqual([]);
+  });
+});
+
+describe("<EnvironmentSheetsHost /> Review pressed on a held row after an accepted Move", () => {
+  it("opens the ordinary review of what is on hold and records nothing", async () => {
+    const reads = thisComputerAnswering(
+      environmentStatusFixture({
+        planes: { records: "moved", broker: "moved", room: "moved" },
+      }),
+      Date.UTC(2026, 9, 15, 12),
+    );
+    renderHost();
+    act(() => {
+      useRetrospectiveSheetStore
+        .getState()
+        .openSheet({ hostId: "old", hostName: "Old laptop" });
+    });
+
+    const sheet = await screen.findByTestId("held-review-sheet");
+    expect(within(sheet).getByRole("heading", { name: "Review" })).toBeTruthy();
+    expect(screen.queryByTestId("retrospective-sheet")).toBeNull();
+    for (const words of [
+      /What an earlier version/,
+      /without asking/,
+      /never approved/,
+    ])
+      expect(sheet.textContent).not.toMatch(words);
     expect(reads.recorded).toEqual([]);
   });
 });
