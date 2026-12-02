@@ -282,7 +282,7 @@ const READ_SHOWN = `function () {
  * How long a watch may run before it can no longer vouch for its frame, in
  * ms: past every deadline of the reads it spans.
  */
-const WATCH_LIMIT_MS = 30_000;
+export const WATCH_LIMIT_MS = 30_000;
 
 /**
  * Watches what places a frame owner in its document, read on the owner in an
@@ -294,9 +294,10 @@ const WATCH_LIMIT_MS = 30_000;
  * of it its document shows, is read as its `IntersectionObserver` computes it:
  * once the frame is painted, from where it is drawn, so after every script the
  * frame runs and with each box rounded as it is drawn. Any of them unlike its
- * first read, or an animation that may move a box (anything but opacity and
- * colours) running or about to on any of those elements, is a move. `end()`
- * answers whether none was seen.
+ * first read, a scroll of the document or of an element the owner is in, an
+ * animation that may move a box (anything but opacity and colours) running or
+ * about to on any of those elements, or a view transition running in the
+ * document, is a move. `end()` answers whether none was seen.
  */
 const WATCH_OWNER = `function () {
   const readClips = ${READ_CLIPS};
@@ -315,6 +316,9 @@ const WATCH_OWNER = `function () {
   const box = (r) => [r.x, r.y, r.width, r.height];
   const rect = (element) => box(element.getBoundingClientRect());
   const read = () => {
+    // A view transition draws its elements' images where its own animations
+    // put them, wherever layout has them.
+    if (document.documentElement.matches(":active-view-transition")) return null;
     const chain = [];
     for (let node = owner; node !== null; node = parentOf(node)) chain.push(node);
     if (chain.some((node) => node.getAnimations().some(moves))) return null;
@@ -327,6 +331,15 @@ const WATCH_OWNER = `function () {
   let firstShown = null;
   let moved = first === null;
   let watching = true;
+  // A scroll of the document or of an element the owner is in.
+  const held = new Set();
+  for (let node = owner; node !== null; node = parentOf(node)) held.add(node);
+  const listening = { capture: true, passive: true };
+  const scrolled = (event) => {
+    if (event.target === document || held.has(event.target)) moved = true;
+    if (moved) stop();
+  };
+  addEventListener("scroll", scrolled, listening);
   const check = () => {
     if (!watching) return;
     if (performance.now() - started > ${String(WATCH_LIMIT_MS)}) moved = true;
@@ -348,6 +361,7 @@ const WATCH_OWNER = `function () {
   const shown = new IntersectionObserver(compare, { root: document });
   const stop = () => {
     watching = false;
+    removeEventListener("scroll", scrolled, listening);
     laidOut.disconnect();
     shown.disconnect();
   };
@@ -372,7 +386,46 @@ const WATCH_OWNER = `function () {
   };
 }`;
 
-const END_WATCH = `function () { return this.end(); }`;
+/**
+ * How long Chromium may hold back a touch move it has queued for a document,
+ * in ms (`kAsyncTouchMoveInterval`): each other event it queued is handed to
+ * the document before the next frame's callbacks.
+ */
+const HELD_INPUT_MS = 200;
+
+/**
+ * Listens, passively, for input to a document that can scroll it or a
+ * document holding it, from the call until `end(drawn)`, which answers
+ * whether none came. A document that is `drawn` first waits for a frame past
+ * {@link HELD_INPUT_MS}, so every input its renderer queued before the end
+ * has reached the documents it is for. Its listeners go at the end, or once
+ * {@link WATCH_LIMIT_MS} passes without one.
+ */
+const WATCH_INPUT = `(() => {
+  const types = ["wheel", "touchstart", "touchmove", "pointerdown", "keydown"];
+  const listening = { capture: true, passive: true };
+  let touched = false;
+  const touch = () => { touched = true; };
+  const stop = () => { for (const type of types) removeEventListener(type, touch, listening); };
+  for (const type of types) addEventListener(type, touch, listening);
+  const expiry = setTimeout(() => { touched = true; stop(); }, ${String(WATCH_LIMIT_MS)});
+  const finish = () => { clearTimeout(expiry); stop(); return !touched; };
+  return {
+    end: (drawn) => {
+      if (!drawn) return finish();
+      const until = performance.now() + ${String(HELD_INPUT_MS)};
+      return new Promise((resolve) => {
+        const frame = (time) => (time >= until ? resolve(finish()) : requestAnimationFrame(frame));
+        requestAnimationFrame(frame);
+      });
+    },
+  };
+})()`;
+
+const END_WATCH = `function (drawn) { return this.end(drawn); }`;
+
+const UNWATCHED_FRAME_MESSAGE =
+  "The frame cannot be captured: it is in a cross-site frame that holds another one.";
 
 export interface FrameGeometryPort {
   /** The recorded parent, null for the tab's own frame; throws for a gone frame. */
@@ -704,18 +757,19 @@ export function frameRectInImage(
 }
 
 /**
- * Settles once every renderer a frame is measured in, its parent's and each
- * one above, has drawn a frame that includes every change made before the
- * call: each draws on its own, so the tab's own fence does not wait for an
- * out-of-process one. Documents that share a session share a renderer, so the
- * shallowest of each is fenced.
+ * Settles once every renderer a frame is drawn or measured in, its own, its
+ * parent's and each one above, has drawn a frame that includes every change
+ * made before the call, and every input it got before the call: each draws
+ * on its own, so the tab's own fence does not wait for an out-of-process one.
+ * Documents that share a session share a renderer, so the shallowest of each
+ * is fenced.
  */
 export async function settleFrameDocuments(
   frameId: string,
   port: FrameGeometryPort,
 ): Promise<void> {
   const documents: string[] = [];
-  for (let id = port.parentOf(frameId); id !== null; id = port.parentOf(id)) {
+  for (let id: string | null = frameId; id !== null; id = port.parentOf(id)) {
     documents.push(id);
   }
   const routes = await Promise.all(documents.map(port.resolve));
@@ -773,7 +827,9 @@ export interface FrameWatch {
 
 /**
  * Starts {@link WATCH_OWNER} on the frame's owner and on the owner of every
- * frame above it, each in the document that holds it.
+ * frame above it, each in the document that holds it, and
+ * {@link WATCH_INPUT} in each document whose input the tab's own
+ * `input-event` does not report (see {@link inputDocuments}).
  */
 export async function watchFrameOwners(
   frameId: string,
@@ -786,56 +842,136 @@ export async function watchFrameOwners(
     id = parent;
     parent = port.parentOf(id);
   }
-  const watches = await Promise.allSettled(
-    owners.map((owner) => watchOwner(port, owner)),
-  );
-  const ends = watches.flatMap((watch) =>
+  const documents = owners.map(({ parentFrameId }) => parentFrameId);
+  // The frame and the documents on its chain are drawn; any other one may
+  // not be, and its renderer hands it input in the frames they draw.
+  const drawn = new Set([frameId, ...documents]);
+  const listened = await inputDocuments(frameId, documents, port);
+  const watches = await Promise.allSettled([
+    ...owners.map((owner) => watchOwner(port, owner)),
+    ...listened.map((documentId) =>
+      watchInput(port, documentId, drawn.has(documentId)),
+    ),
+  ]);
+  const started = watches.flatMap((watch) =>
     watch.status === "fulfilled" ? [watch.value] : [],
   );
   const failure = watches.find((watch) => watch.status === "rejected");
   if (failure !== undefined) {
-    await Promise.all(ends.map((end) => end().catch(() => false)));
+    await Promise.all(started.map(({ end }) => end().catch(() => false)));
     throw failure.reason;
   }
+  const endAll = async (ends: readonly InPageEnd[]): Promise<boolean> =>
+    (await Promise.all(ends.map(({ end }) => end()))).every(Boolean);
   return {
-    end: async () =>
-      (await Promise.all(ends.map((end) => end()))).every(Boolean),
+    end: async () => {
+      const still =
+        (await endAll(started.filter((watch) => watch.drawn))) &&
+        (await endAll(started.filter((watch) => !watch.drawn)));
+      // A frame that came in the meantime may be out of the watch's reach.
+      return (
+        still &&
+        (await inputDocuments(frameId, documents, port).then(
+          () => true,
+          () => false,
+        ))
+      );
+    },
   };
+}
+
+/**
+ * The documents whose input the desktop reads itself. Input the browser
+ * routes to an out-of-process frame's widget raises no `input-event`, though
+ * a scroll it bubbles into the tab's own widget does. So when a document on
+ * the frame's chain is out of process, every document in its renderer, and in
+ * the frame's own, is read: the input their widgets get reaches one of them.
+ * A scroll bubbled between out-of-process widgets reaches no document as
+ * input, so another out-of-process frame held by one of those documents
+ * throws {@link UNWATCHED_FRAME_MESSAGE}. Chromium's frame tree leaves those
+ * frames out, so they are found among the tab's frame targets by parent.
+ */
+async function inputDocuments(
+  frameId: string,
+  documents: readonly string[],
+  port: FrameGeometryPort,
+): Promise<string[]> {
+  const ids = [frameId, ...documents];
+  // Each out-of-process frame is the root of its own session's documents.
+  const roots = new Map<string, string>();
+  for (const id of ids) {
+    const { childTargetId, sessionId } = await port.resolve(id);
+    if (childTargetId === id && sessionId !== null) roots.set(sessionId, id);
+  }
+  const rooted = new Set(roots.values());
+  if (!documents.some((id) => rooted.has(id))) return [];
+  const targets = requireRecord(
+    await port.send("Target.getTargets", {}, undefined),
+    "Target.getTargets",
+  ).targetInfos;
+  if (!Array.isArray(targets)) throw invalidCdpResponse("targetInfos");
+  const frames = targets.flatMap((target: unknown) => {
+    const info = requireRecord(target, "targetInfos[]");
+    return info.type === "iframe"
+      ? [
+          {
+            id: requireString(info.targetId, "targetId"),
+            parent: info.parentFrameId,
+          },
+        ]
+      : [];
+  });
+  const remote = new Set(frames.map(({ id }) => id));
+  const local = new Set<string>();
+  await Promise.all(
+    [...roots].map(async ([sessionId, root]) => {
+      const visit = (tree: unknown): void => {
+        const node = requireRecord(tree, "frameTree");
+        const id = requireString(
+          requireRecord(node.frame, "frameTree.frame").id,
+          "frameTree.frame.id",
+        );
+        if (id === root || !remote.has(id)) local.add(id);
+        const children = node.childFrames ?? [];
+        if (!Array.isArray(children)) throw invalidCdpResponse("childFrames");
+        children.forEach(visit);
+      };
+      visit(
+        requireRecord(
+          await port.send("Page.getFrameTree", {}, sessionId),
+          "Page.getFrameTree",
+        ).frameTree,
+      );
+    }),
+  );
+  const chain = new Set(ids);
+  if (
+    frames.some(
+      ({ id, parent }) =>
+        !chain.has(id) && typeof parent === "string" && local.has(parent),
+    )
+  ) {
+    throw new Error(UNWATCHED_FRAME_MESSAGE);
+  }
+  return [...local];
+}
+
+/** A watch's end, and whether its document is drawn. */
+interface InPageEnd {
+  readonly end: () => Promise<boolean>;
+  readonly drawn: boolean;
 }
 
 async function watchOwner(
   port: FrameGeometryPort,
   { frameId, parentFrameId }: { frameId: string; parentFrameId: string },
-): Promise<() => Promise<boolean>> {
+): Promise<InPageEnd> {
   const sessionId = (await port.resolve(parentFrameId)).sessionId ?? undefined;
   const [node, contextId] = await Promise.all([
     port.send("DOM.getFrameOwner", { frameId }, sessionId),
     isolatedWorld(port, parentFrameId, sessionId),
   ]);
-  const objectGroup = `${WORLD_NAME}:${String((objectGroups += 1))}`;
-  const release = (): void => {
-    void port
-      .send("Runtime.releaseObjectGroup", { objectGroup }, sessionId)
-      .catch(() => undefined);
-  };
-  const call = async (
-    objectId: string,
-    functionDeclaration: string,
-    returnByValue: boolean,
-  ): Promise<Record<string, unknown>> => {
-    const called = requireRecord(
-      await port.send(
-        "Runtime.callFunctionOn",
-        { objectId, functionDeclaration, returnByValue },
-        sessionId,
-      ),
-      "Runtime.callFunctionOn",
-    );
-    if (called.exceptionDetails !== undefined) {
-      throw invalidCdpResponse("Runtime.callFunctionOn.result");
-    }
-    return requireRecord(called.result, "Runtime.callFunctionOn.result");
-  };
+  const watch = new InPageWatch(port, sessionId);
   try {
     const ownerId = await resolveOwner(
       port,
@@ -844,27 +980,102 @@ async function watchOwner(
         "backendNodeId",
       ),
       contextId,
-      objectGroup,
+      watch.objectGroup,
       sessionId,
     );
-    const watchId = requireString(
-      (await call(ownerId, WATCH_OWNER, false)).objectId,
-      "Runtime.callFunctionOn.result.objectId",
+    return watch.started(
+      await watch.call("Runtime.callFunctionOn", {
+        objectId: ownerId,
+        functionDeclaration: WATCH_OWNER,
+      }),
+      true,
     );
-    return async () => {
-      try {
-        const { value } = await call(watchId, END_WATCH, true);
-        if (typeof value !== "boolean") {
-          throw invalidCdpResponse("Runtime.callFunctionOn.result.value");
-        }
-        return value;
-      } finally {
-        release();
-      }
-    };
   } catch (error) {
-    release();
+    watch.release();
     throw error;
+  }
+}
+
+async function watchInput(
+  port: FrameGeometryPort,
+  documentId: string,
+  drawn: boolean,
+): Promise<InPageEnd> {
+  const sessionId = (await port.resolve(documentId)).sessionId ?? undefined;
+  const contextId = await isolatedWorld(port, documentId, sessionId);
+  const watch = new InPageWatch(port, sessionId);
+  try {
+    return watch.started(
+      await watch.call("Runtime.evaluate", {
+        expression: WATCH_INPUT,
+        contextId,
+        objectGroup: watch.objectGroup,
+      }),
+      drawn,
+    );
+  } catch (error) {
+    watch.release();
+    throw error;
+  }
+}
+
+/** A watch held by reference in a session, in an object group of its own. */
+class InPageWatch {
+  readonly objectGroup = `${WORLD_NAME}:${String((objectGroups += 1))}`;
+
+  constructor(
+    private readonly port: FrameGeometryPort,
+    private readonly sessionId: string | undefined,
+  ) {}
+
+  /** The call's result, or a throw for one the page threw in. */
+  async call(
+    method: string,
+    params: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const called = requireRecord(
+      await this.port.send(method, params, this.sessionId),
+      method,
+    );
+    if (called.exceptionDetails !== undefined) {
+      throw invalidCdpResponse(`${method}.result`);
+    }
+    return requireRecord(called.result, `${method}.result`);
+  }
+
+  /** Its end, from the result that answered the watch by reference. */
+  started(result: Record<string, unknown>, drawn: boolean): InPageEnd {
+    const objectId = requireString(result.objectId, "result.objectId");
+    return {
+      drawn,
+      end: async () => {
+        try {
+          const { value } = await this.call("Runtime.callFunctionOn", {
+            objectId,
+            functionDeclaration: END_WATCH,
+            arguments: [{ value: drawn }],
+            awaitPromise: true,
+            returnByValue: true,
+          });
+          if (typeof value !== "boolean") {
+            throw invalidCdpResponse("Runtime.callFunctionOn.result.value");
+          }
+          return value;
+        } finally {
+          this.release();
+        }
+      },
+    };
+  }
+
+  release(): void {
+    void this.port
+      .send(
+        "Runtime.releaseObjectGroup",
+        { objectGroup: this.objectGroup },
+        this.sessionId,
+      )
+      .catch(() => undefined);
   }
 }
 
