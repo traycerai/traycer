@@ -1,3 +1,7 @@
+import {
+  isManagedSignIn,
+  managedSignInRefusal,
+} from "../internal/managed-host-auth";
 import { spawn } from "node:child_process";
 import { hostname, platform as osPlatform } from "node:os";
 import type { MutationResult } from "@traycer/protocol/config/credentials-mutation";
@@ -46,6 +50,7 @@ interface LoginSuccess {
 export async function runDeviceAuthFlow(
   ctx: CommandContext,
 ): Promise<LoginSuccess> {
+  if (isManagedSignIn()) throw managedSignInRefusal();
   const { authnBaseUrl } = config;
 
   const authorization = await startDeviceAuthorization(

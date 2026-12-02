@@ -7,7 +7,15 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  aroundEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import type { CommandContext } from "../../runner/runner";
 import type { buildHostUninstallCommand as BuildHostUninstallCommandType } from "../host-uninstall";
 
@@ -71,19 +79,26 @@ import type { buildHostUninstallCommand as BuildHostUninstallCommandType } from 
 // `createServiceController` (`../../service`) and `uninstallHost`
 // (`../../installer`) are mocked.
 
-const osHome = vi.hoisted(() => ({ current: "" }));
+const commandTest = await vi.hoisted(async () => {
+  const { createCommandTestScope } = await import("./command-test-scope");
+  return createCommandTestScope();
+});
+
+const osHome = vi.hoisted(() => commandTest.fixture(() => ({ current: "" })));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
 });
 
-const mocks = vi.hoisted(() => ({
-  uninstallMock: vi.fn(),
-  stopMock: vi.fn(),
-  statusMock: vi.fn(),
-  uninstallHostMock: vi.fn(),
-  findLiveIncumbentHostMock: vi.fn(),
-}));
+const mocks = vi.hoisted(() =>
+  commandTest.fixture(() => ({
+    uninstallMock: vi.fn(),
+    stopMock: vi.fn(),
+    statusMock: vi.fn(),
+    uninstallHostMock: vi.fn(),
+    findLiveIncumbentHostMock: vi.fn(),
+  })),
+);
 
 vi.mock("../../service", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../service")>();
@@ -145,7 +160,6 @@ import { CLI_ERROR_CODES } from "../../runner/errors";
 
 const ORIGINAL_HOME = process.env.HOME;
 const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
-let workHome: string;
 
 const LIVE_INCUMBENT_HOST = {
   pid: 55_555,
@@ -171,7 +185,7 @@ const NOT_INSTALLED_STATUS = {
  * (`protocol/src/config/host-stop-intent.ts`'s `HOST_STOP_INTENT_FILENAME`).
  * A refused request must never write it. */
 function stopIntentFilePath(): string {
-  return join(workHome, ".traycer", "host", "stop-intent.json");
+  return join(osHome.current, ".traycer", "host", "stop-intent.json");
 }
 
 /** A REAL live foreground run: this test process's own pid and identity. */
@@ -227,14 +241,18 @@ function fakeCtx(): CommandContext {
   };
 }
 
+aroundEach(commandTest.run);
+
 beforeEach(async () => {
-  workHome = mkdtempSync(join(tmpdir(), "traycer-host-uninstall-fg-test-"));
-  osHome.current = workHome;
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
+  osHome.current = mkdtempSync(
+    join(tmpdir(), "traycer-host-uninstall-fg-test-"),
+  );
+
+  process.env.HOME = osHome.current;
+  process.env.USERPROFILE = osHome.current;
   vi.resetModules();
   const { hostHomeDir } = await import("../../store/paths");
-  expect(hostHomeDir("production").startsWith(workHome)).toBe(true);
+  expect(hostHomeDir("production").startsWith(osHome.current)).toBe(true);
   rmSync(hostHomeDir("production"), { recursive: true, force: true });
   mocks.uninstallMock.mockReset();
   mocks.uninstallMock.mockResolvedValue(undefined);
@@ -246,6 +264,7 @@ beforeEach(async () => {
   mocks.uninstallHostMock.mockResolvedValue(UNINSTALL_HOST_RESULT);
   mocks.findLiveIncumbentHostMock.mockReset();
   mocks.findLiveIncumbentHostMock.mockResolvedValue(LIVE_INCUMBENT_HOST);
+  await import("../host-uninstall");
 });
 
 afterEach(() => {
@@ -259,7 +278,7 @@ afterEach(() => {
   } else {
     process.env.USERPROFILE = ORIGINAL_USERPROFILE;
   }
-  rmSync(workHome, { recursive: true, force: true });
+  rmSync(osHome.current, { recursive: true, force: true });
 });
 
 describe("buildHostUninstallCommand --all - refusal over a foreground run (desktop origin only)", () => {
