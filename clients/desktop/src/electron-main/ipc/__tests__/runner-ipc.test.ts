@@ -20,6 +20,7 @@ import {
   RunnerHostSync,
 } from "../../../ipc-contracts/ipc-channels";
 import { buildAuthBridge } from "../../../electron-preload/auth-bridge";
+import { buildPerWindowStateBridge } from "../../../electron-preload/per-window-state-bridge";
 import type {
   DesktopPublishedHostSnapshot,
   LocalHostUnresponsive,
@@ -7651,13 +7652,7 @@ describe("RunnerIpcBridge", () => {
     ).toEqual([]);
     bridge.dispose();
   });
-  it("propagates a failed durable write out of the update handler and still releases echo suppression", async () => {
-    // `perWindowStateUpdate` is `async` and awaits the durable write, so a
-    // rejection has to reach `handleInvoke` rather than being swallowed into a
-    // silent success - the renderer's projection queue decides whether to
-    // retry on exactly that signal. The release matters just as much: it lives
-    // in a `finally`, so a failed write must not leave the window permanently
-    // suppressed and deaf to every later main-initiated change.
+  it("rejects the preload update with a sanitized durable-write fault and releases echo suppression", async () => {
     const mod = await import("../register-runner-ipc");
     const registry = new FakeWindowRegistry();
     const windowA = buildWindow();
@@ -7687,11 +7682,26 @@ describe("RunnerIpcBridge", () => {
       throw new Error("perWindowStateUpdate handler missing");
     }
 
-    const invoked = Promise.resolve(
-      updateHandler(sender(101), { activeTabId: "tab-a" }),
+    const transport = vi
+      .spyOn(ipcRenderer, "invoke")
+      .mockImplementationOnce((_channel, patch) =>
+        Promise.resolve(updateHandler(sender(101), patch)),
+      );
+    const invoked = buildPerWindowStateBridge().update({
+      activeTabId: "tab-a",
+    });
+    perWindowState.failNext(
+      Object.assign(new Error("write failed at /private/account.json"), {
+        code: "EIO",
+      }),
     );
-    perWindowState.failNext(new Error("disk write rejected"));
-    await expect(invoked).rejects.toThrow("disk write rejected");
+    try {
+      await expect(invoked).rejects.toThrow(
+        /^Desktop state fault: Error \(EIO\)$/,
+      );
+    } finally {
+      transport.mockRestore();
+    }
 
     perWindowState.emitChange("window-a");
     expect(

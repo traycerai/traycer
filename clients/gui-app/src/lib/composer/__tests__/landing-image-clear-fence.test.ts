@@ -144,20 +144,66 @@ describe("draft image writes across a Clear", () => {
     expect(store.hasLandingImageBytes(hash)).toBe(false);
   });
 
-  it("returns and publishes nothing main read under a clear this window has not heard yet", async () => {
+  it("drops the old read when the renewed admission applies the Clear ahead of its broadcast", async () => {
     const store = await openWindow(main.bridge);
+    const preferences = await import("@/lib/persist/preference-storage");
+    const before = imageBytes("read under the old admission");
+    const beforeHash = await store.startImageWrite().put(before);
+    store.releaseSession(beforeHash);
+
+    const reply = Promise.withResolvers<void>();
+    images.heldGet = reply.promise;
     main.bridge.holdCleared = true;
-    await main.service.clear({ requestId: "sibling-clear" });
+    try {
+      const gets = images.answered.gets;
+      const staleRead = store.getImageBytes(beforeHash);
+      await vi.waitUntil(() => images.answered.gets === gets + 1);
+
+      const { revision } = await main.service.clear({
+        requestId: "sibling-clear",
+      });
+      expect(preferences.desktopWriteAdmission()?.clearRevision).toBe(revision);
+      expect(preferences.appliedClearRevision()).toBe(revision);
+
+      reply.resolve();
+      expect(await staleRead).toBeUndefined();
+      expect(store.hasLandingImageBytes(beforeHash)).toBe(false);
+
+      const after = imageBytes("pasted in a sibling after the clear");
+      const afterHash = await store.sha256Hex(after);
+      await images.store.put(afterHash, after, revision);
+      expect(await store.getImageBytes(afterHash)).toEqual(after);
+    } finally {
+      reply.resolve();
+      main.bridge.releaseCleared();
+    }
+  });
+
+  it("drops a read from the newer Clear while both notifications are held", async () => {
+    const onAdmission = main.bridge.onAdmission.bind(main.bridge);
+    const parkedAdmissions: Array<() => void> = [];
+    const subscription = vi
+      .spyOn(main.bridge, "onAdmission")
+      .mockImplementation((handler) =>
+        onAdmission((admission) =>
+          parkedAdmissions.push(() => handler(admission)),
+        ),
+      );
+    const store = await openWindow(main.bridge);
+    subscription.mockRestore();
+    main.bridge.holdCleared = true;
+    const { revision } = await main.service.clear({
+      requestId: "sibling-clear",
+    });
     const after = imageBytes("pasted in a sibling after the clear");
     const afterHash = await store.sha256Hex(after);
-    const fence = main.service.clearFence();
-    if (fence === null) throw new Error("the ledger is not read");
-    await images.store.put(afterHash, after, fence.revision);
+    await images.store.put(afterHash, after, revision);
 
     expect(await store.getImageBytes(afterHash)).toBeUndefined();
     expect(store.hasLandingImageBytes(afterHash)).toBe(false);
 
     main.bridge.releaseCleared();
+    for (const deliver of parkedAdmissions) deliver();
     expect(await store.getImageBytes(afterHash)).toEqual(after);
   });
 

@@ -228,6 +228,7 @@ class FakeMain implements DesktopPreferenceBridge {
   private admissionId = 1;
   private accountId: string | null = null;
   private revision = 0;
+  private clearRevision = 0;
   private binding: { admissionId: number; accountId: string } | null = null;
   private readonly records = new Map<string, StoredRecord>();
   private readonly retired = new Set<string>();
@@ -272,7 +273,13 @@ class FakeMain implements DesktopPreferenceBridge {
   }
 
   current(): PreferenceAdmission {
-    return { admissionId: this.admissionId, accountId: this.accountId };
+    return {
+      admissionId: this.admissionId,
+      accountId: this.accountId,
+      ...(this.clearRevision === 0
+        ? {}
+        : { clearRevision: this.clearRevision }),
+    };
   }
 
   admit(accountId: string | null): void {
@@ -351,6 +358,7 @@ class FakeMain implements DesktopPreferenceBridge {
     }
     this.records.clear();
     if (revision > this.revision) this.revision = revision;
+    this.clearRevision = Math.max(this.clearRevision, revision);
     this.renewAdmission(this.accountId);
     const change: PreferenceChange = {
       kind: "cleared",
@@ -2146,7 +2154,7 @@ describe("account preferences on the desktop", () => {
     ).toContain("model-inflight");
   });
 
-  it("a device cleared event does not write account defaults", async () => {
+  it("a proven Clear resets account stores without writing defaults and holds the next edit until rebind", async () => {
     const session = await start();
     await admit(session, ALICE_ID, ALICE_EMAIL);
     await releaseInstalledLoad(session);
@@ -2160,16 +2168,22 @@ describe("account preferences on the desktop", () => {
     expect(itemsBefore).toContainEqual({ accountId: ALICE_ID, key: PINS_KEY });
     const pinsBefore = callsFor(session.main.setPinsCalls, ALICE_ID);
 
-    emitCleared(session, CLEAR_EVENT_REVISION);
+    session.main.clearAll(CLEAR_EVENT_REVISION);
+    await flush();
 
     expect(callsFor(session.main.setItemCalls, ALICE_ID)).toEqual(itemsBefore);
     expect(callsFor(session.main.setPinsCalls, ALICE_ID)).toEqual(pinsBefore);
-    expectStoresDiverged(session);
-    expect(modelOf(session)).toBe("model-held");
+    expectStoresInitial(session);
 
     session.composer.useComposerRunSettingsStore
       .getState()
       .setGlobalRunSettings(HOST_ID, { ...SETTINGS, model: "model-after" }, 2);
+    expect(callsFor(session.main.setItemCalls, ALICE_ID)).toEqual(itemsBefore);
+    await act(async () => {
+      session.main.releaseLoad(1);
+      await microtasks();
+    });
+    expect(modelOf(session)).toBe("model-after");
     expect(callsFor(session.main.setItemCalls, ALICE_ID)).toEqual([
       ...itemsBefore,
       { accountId: ALICE_ID, key: RUN_KEY },
@@ -2729,7 +2743,7 @@ describe("account preferences on the desktop", () => {
     expect(session.storage.installedAccountPreferences()).toBe(ALICE_ID);
   });
 
-  it("a clear before installation resets the stores and leaves every Local Storage bucket in place", async () => {
+  it("a Clear before installation removes the anonymous bucket and preserves scoped Local Storage until the load", async () => {
     vi.useFakeTimers();
     seedLocal(composerRunSettingsKey(ALICE_ID), runRecord("model-old"));
     seedLocal(composerRunSettingsKey(ALICE_EMAIL), runRecord("model-email"));
@@ -2765,9 +2779,9 @@ describe("account preferences on the desktop", () => {
     expect(
       window.localStorage.getItem(composerHarnessMemoryKey(ALICE_ID)),
     ).toBeNull();
-    expect(window.localStorage.getItem(composerRunSettingsKey(null))).toContain(
-      "model-anon",
-    );
+    expect(
+      window.localStorage.getItem(composerRunSettingsKey(null)),
+    ).toBeNull();
   });
 
   it("main never answering leaves edits in memory and writes nothing", async () => {
