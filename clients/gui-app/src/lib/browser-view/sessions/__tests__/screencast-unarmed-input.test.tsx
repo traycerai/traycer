@@ -99,6 +99,25 @@ describe("input from a tile without control", () => {
     ).toEqual([["wheel", 60]]);
   });
 
+  it("scrolls by a wheel held across a switch to video, on the plane then painting", () => {
+    const mounted = unarmedTile();
+    wheel(mounted, 40);
+
+    mounted.setVideoPainting(true);
+    mounted.controller.setCaptureMode("video");
+    mounted.controller.noteViewportEpoch(4);
+    mounted.controller.noteArmed(1);
+
+    expect(pointerFrames(mounted.sent)).toEqual([
+      expect.objectContaining({
+        type: "wheel",
+        deltaY: 40,
+        castSequence: null,
+        viewportEpoch: 4,
+      }),
+    ]);
+  });
+
   it("engages control on a pre-armed tile's wheel, as a press does", () => {
     const mounted = unarmedTile();
     fireEvent.pointerEnter(mounted.overlay);

@@ -43,6 +43,12 @@ vi.mock("@/lib/host/stream-auth-revalidator", () =>
 
 const JPEG_SEQ_7 = new Uint8Array([1, 2, 3]);
 const JPEG_SEQ_8 = new Uint8Array([4, 5, 6]);
+
+/** A press and its release, both naming frame 7. */
+const PRESSED_ON_FRAME_7: readonly unknown[] = [
+  expect.objectContaining({ type: "down", castSequence: 7 }),
+  expect.objectContaining({ type: "up", castSequence: 7 }),
+];
 const JPEG_METADATA: BrowserScreencastMetadata = {
   offsetTop: 0,
   pageScaleFactor: 1,
@@ -1606,7 +1612,7 @@ describe("BrowserPeekTile input capture", () => {
     ]);
   });
 
-  it("drops a tap when an unpainted scrolled frame arrived between same-view paints", () => {
+  it("sends a tap on its press frame, raising no keyboard and dropping text behind it, when an unpainted scrolled frame arrived between same-view paints", () => {
     const stream = renderInputTile();
     presentLiveFrame(stream, 7, JPEG_SEQ_7, { ...JPEG_METADATA, timestamp: 7 });
     const button = overlayButton();
@@ -1630,7 +1636,7 @@ describe("BrowserPeekTile input capture", () => {
     fireEvent(imeInput(), insertTextEvent("typed after the lost press"));
     emitArmed(stream, 1);
 
-    expect(framesOfKind(stream, "pointer")).toEqual([]);
+    expect(framesOfKind(stream, "pointer")).toEqual(PRESSED_ON_FRAME_7);
     expect(framesOfKind(stream, "insertText")).toEqual([]);
     expect(document.activeElement).not.toBe(imeInput());
   });
@@ -1640,7 +1646,7 @@ describe("BrowserPeekTile input capture", () => {
     ["page scale", { ...JPEG_METADATA, pageScaleFactor: 1.25, timestamp: 8 }],
     ["device width", { ...JPEG_METADATA, deviceWidth: 1024, timestamp: 8 }],
   ] as const)(
-    "drops an armed touch tap when the %s changes",
+    "sends an armed touch tap on its press frame when the %s changes",
     (_label, nextMetadata) => {
       const stream = renderInputTile();
       presentLiveFrame(stream, 7, JPEG_SEQ_7, {
@@ -1657,7 +1663,7 @@ describe("BrowserPeekTile input capture", () => {
         ...touchPointerEvent({ clientX: 200, clientY: 300, buttons: 0 }),
       });
 
-      expect(framesOfKind(stream, "pointer")).toEqual([]);
+      expect(framesOfKind(stream, "pointer")).toEqual(PRESSED_ON_FRAME_7);
     },
   );
 
@@ -1681,13 +1687,10 @@ describe("BrowserPeekTile input capture", () => {
     });
     emitArmed(stream, 1);
 
-    expect(framesOfKind(stream, "pointer")).toEqual([
-      expect.objectContaining({ type: "down", castSequence: 7 }),
-      expect.objectContaining({ type: "up", castSequence: 7 }),
-    ]);
+    expect(framesOfKind(stream, "pointer")).toEqual(PRESSED_ON_FRAME_7);
   });
 
-  it("drops a stale queued touch tap and text typed behind it", () => {
+  it("sends a stale queued touch tap on its press frame and drops text typed behind it", () => {
     const stream = renderInputTile();
     presentLiveFrame(stream, 7, JPEG_SEQ_7, { ...JPEG_METADATA, timestamp: 7 });
     const button = overlayButton();
@@ -1709,7 +1712,7 @@ describe("BrowserPeekTile input capture", () => {
     fireEvent(imeInput(), insertTextEvent("typed after the tap"));
     emitArmed(stream, 1);
 
-    expect(framesOfKind(stream, "pointer")).toEqual([]);
+    expect(framesOfKind(stream, "pointer")).toEqual(PRESSED_ON_FRAME_7);
     expect(framesOfKind(stream, "insertText")).toEqual([]);
   });
 
@@ -1723,13 +1726,10 @@ describe("BrowserPeekTile input capture", () => {
     });
     emitArmed(stream, 1);
 
-    expect(framesOfKind(stream, "pointer")).toEqual([
-      expect.objectContaining({ type: "down", castSequence: 7 }),
-      expect.objectContaining({ type: "up", castSequence: 7 }),
-    ]);
+    expect(framesOfKind(stream, "pointer")).toEqual(PRESSED_ON_FRAME_7);
   });
 
-  it("drops a buffered mouse click when the page scrolled before arm", () => {
+  it("sends a buffered mouse click on its press frame when the page scrolled before arm", () => {
     const stream = renderInputTile();
     presentLiveFrame(stream, 7, JPEG_SEQ_7, { ...JPEG_METADATA, timestamp: 7 });
     sendPointerClick(overlayButton(), 200, 300);
@@ -1740,10 +1740,10 @@ describe("BrowserPeekTile input capture", () => {
     });
     emitArmed(stream, 1);
 
-    expect(framesOfKind(stream, "pointer")).toEqual([]);
+    expect(framesOfKind(stream, "pointer")).toEqual(PRESSED_ON_FRAME_7);
   });
 
-  it("drops a press when the page moved away and returned before release", () => {
+  it("sends a press on its own frame when the page moved away and returned before release", () => {
     const stream = renderInputTile();
     presentLiveFrame(stream, 7, JPEG_SEQ_7, { ...JPEG_METADATA, timestamp: 7 });
     armPeekTile(stream);
@@ -1764,7 +1764,7 @@ describe("BrowserPeekTile input capture", () => {
       ...touchPointerEvent({ clientX: 200, clientY: 300, buttons: 0 }),
     });
 
-    expect(framesOfKind(stream, "pointer")).toEqual([]);
+    expect(framesOfKind(stream, "pointer")).toEqual(PRESSED_ON_FRAME_7);
   });
 
   it("does not reuse a JPEG frame after video fallback before a new JPEG paints", () => {
@@ -1816,7 +1816,7 @@ describe("BrowserPeekTile input capture", () => {
     expect(screen.getByText("Connecting")).toBeTruthy();
   });
 
-  it("resets click counting when a buffered click is dropped", () => {
+  it("resets click counting when a buffered click is lost", () => {
     let now = 100;
     vi.spyOn(performance, "now").mockImplementation(() => now);
     renderPeekTile(
@@ -1864,16 +1864,16 @@ describe("BrowserPeekTile input capture", () => {
     loadScreencastImage();
     emitArmed(stream, 1);
 
-    expect(framesOfKind(stream, "pointer")).toEqual([]);
+    expect(framesOfKind(stream, "pointer")).toEqual(PRESSED_ON_FRAME_7);
     now = 200;
     sendPointerClick(button, 400, 300);
     expect(
       framesOfKind(stream, "pointer").map((frame) => frame.clickCount),
-    ).toEqual([1, 1]);
+    ).toEqual([1, 1, 1, 1]);
     expect(peekTile().querySelector(".ring-primary")).not.toBeNull();
   });
 
-  it("does not replay a cold down when arm confirms before the matching up", () => {
+  it("sends a press still held at the grant live on its press frame, then its release", () => {
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -1911,11 +1911,11 @@ describe("BrowserPeekTile input capture", () => {
       }),
     );
 
-    expect(framesOfKind(stream, "pointer")).toEqual([]);
+    expect(framesOfKind(stream, "pointer")).toEqual(PRESSED_ON_FRAME_7);
     expect(peekTile().querySelector(".ring-primary")).not.toBeNull();
   });
 
-  it("turns a buffered drag into arm-only", () => {
+  it("replays a drag made before the grant whole, on its press frame", () => {
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -1963,7 +1963,11 @@ describe("BrowserPeekTile input capture", () => {
     );
     emitArmed(stream, 1);
 
-    expect(framesOfKind(stream, "pointer")).toEqual([]);
+    expect(framesOfKind(stream, "pointer")).toEqual([
+      expect.objectContaining({ type: "down", castSequence: 7 }),
+      expect.objectContaining({ type: "move", castSequence: 7 }),
+      expect.objectContaining({ type: "up", castSequence: 7 }),
+    ]);
     expect(peekTile().querySelector(".ring-primary")).not.toBeNull();
   });
 

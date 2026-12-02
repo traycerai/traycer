@@ -20,11 +20,6 @@ function downAt(
   return { payload, surface, isPrimary: true };
 }
 
-/** The caller's judgement: aimed while the surface is the one now on screen. */
-function onScreen(current: number | null): (surface: number) => boolean {
-  return (surface) => surface === current;
-}
-
 function upAt(
   payload: string,
   isPrimary: boolean,
@@ -60,31 +55,14 @@ describe("createScreencastArmBuffer", () => {
     expect(buffer.hasPending()).toBe(true);
 
     buffer.storeMatchingUp(upAt("up", true));
-    expect(buffer.takeIfCurrent(onScreen(7))).toEqual({
+    expect(buffer.take()).toEqual({
       down: "down",
+      surface: 7,
       moves: [],
       up: "up",
     });
     expect(buffer.hasPending()).toBe(false);
-    expect(buffer.takeIfCurrent(onScreen(7))).toBeNull();
-  });
-
-  it("drops when the current token does not match the buffered one", () => {
-    const buffer = createBuffer();
-
-    buffer.storeDown(downAt("down", 7));
-    buffer.storeMatchingUp(upAt("up", true));
-    expect(buffer.takeIfCurrent(onScreen(8))).toBeNull();
-    expect(buffer.hasPending()).toBe(false);
-  });
-
-  it("drops when no surface is current", () => {
-    const buffer = createBuffer();
-
-    buffer.storeDown(downAt("down", 7));
-    buffer.storeMatchingUp(upAt("up", true));
-    expect(buffer.takeIfCurrent(onScreen(null))).toBeNull();
-    expect(buffer.hasPending()).toBe(false);
+    expect(buffer.take()).toBeNull();
   });
 
   it("delivers a press still held, with no up, for the caller to send live", () => {
@@ -92,8 +70,9 @@ describe("createScreencastArmBuffer", () => {
 
     buffer.storeDown(downAt("down", 7));
     buffer.noteMove("move-1");
-    expect(buffer.takeIfCurrent(onScreen(7))).toEqual({
+    expect(buffer.take()).toEqual({
       down: "down",
+      surface: 7,
       moves: ["move-1"],
       up: null,
     });
@@ -105,7 +84,7 @@ describe("createScreencastArmBuffer", () => {
 
     buffer.storeDown({ ...downAt("down", 7), isPrimary: false });
     expect(buffer.hasPending()).toBe(false);
-    expect(buffer.takeIfCurrent(onScreen(7))).toBeNull();
+    expect(buffer.take()).toBeNull();
   });
 
   it("holds a drag that ended before the grant whole: its press, moves and release", () => {
@@ -118,8 +97,9 @@ describe("createScreencastArmBuffer", () => {
     // Nothing after the release belongs to the gesture.
     buffer.noteMove("after-up");
 
-    expect(buffer.takeIfCurrent(onScreen(7))).toEqual({
+    expect(buffer.take()).toEqual({
       down: "down",
+      surface: 7,
       moves: ["move-1", "move-2"],
       up: "up",
     });
@@ -138,7 +118,7 @@ describe("createScreencastArmBuffer", () => {
     }
     buffer.storeMatchingUp(upAt("up", true));
 
-    const gesture = buffer.takeIfCurrent(onScreen(7));
+    const gesture = buffer.take();
     expect(gesture?.moves).toHaveLength(SCREENCAST_ARM_BUFFER_MAX_MOVES);
     expect(gesture?.moves.at(-2)).toBe(
       `move-${SCREENCAST_ARM_BUFFER_MAX_MOVES - 2}`,
@@ -154,7 +134,7 @@ describe("createScreencastArmBuffer", () => {
     buffer.storeDown(downAt("down", 7));
     buffer.storeMatchingUp(upAt("right-up", false));
     expect(buffer.hasPending()).toBe(false);
-    expect(buffer.takeIfCurrent(onScreen(7))).toBeNull();
+    expect(buffer.take()).toBeNull();
   });
 
   it("ignores a second storeDown so there is no queue", () => {
@@ -163,8 +143,9 @@ describe("createScreencastArmBuffer", () => {
     buffer.storeDown(downAt("first", 7));
     buffer.storeDown(downAt("second", 8));
     buffer.storeMatchingUp(upAt("up", true));
-    expect(buffer.takeIfCurrent(onScreen(7))).toEqual({
+    expect(buffer.take()).toEqual({
       down: "first",
+      surface: 7,
       moves: [],
       up: "up",
     });
@@ -181,7 +162,7 @@ describe("createScreencastArmBuffer", () => {
     vi.advanceTimersByTime(1);
     expect(buffer.hasPending()).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
-    expect(buffer.takeIfCurrent(onScreen(7))).toBeNull();
+    expect(buffer.take()).toBeNull();
   });
 
   it("drop clears the timeout and the pending gesture", () => {
@@ -191,13 +172,14 @@ describe("createScreencastArmBuffer", () => {
     buffer.drop();
     expect(buffer.hasPending()).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
-    expect(buffer.takeIfCurrent(onScreen(7))).toBeNull();
+    expect(buffer.take()).toBeNull();
 
     buffer.storeDown(downAt("second", 9));
     vi.advanceTimersByTime(SCREENCAST_ARM_BUFFER_TIMEOUT_MS - 1);
     buffer.storeMatchingUp(upAt("up", true));
-    expect(buffer.takeIfCurrent(onScreen(9))).toEqual({
+    expect(buffer.take()).toEqual({
       down: "second",
+      surface: 9,
       moves: [],
       up: "up",
     });
@@ -236,7 +218,7 @@ describe("createScreencastArmBuffer", () => {
     buffer.storeDown(downAt("first", 7));
     expect(setTimeoutSpy).toHaveBeenLastCalledWith(expect.any(Function), 2_000);
     buffer.storeMatchingUp(upAt("up", true));
-    buffer.takeIfCurrent(onScreen(7));
+    buffer.take();
 
     // A fresh probe landed between the two presses - the SECOND press must
     // read the new estimate, not the one captured when the buffer was built.

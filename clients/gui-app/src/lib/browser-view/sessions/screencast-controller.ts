@@ -278,10 +278,14 @@ export interface ScreencastPresentedFrame {
 }
 
 /**
- * What a press was aimed at: the correlation token on screen when it was
- * made, and on the JPEG plane the run of the frame painted then.
+ * What a press was aimed at: the plane painting when it was made, the
+ * correlation token on screen then, and on the JPEG plane the run of the frame
+ * painted then. The two planes' tokens are different number spaces, so a press
+ * is aimed only on its own plane: one made at `castSequence` 37 is not aimed
+ * at epoch 37.
  */
 interface PressSurface {
+  readonly plane: BrowserScreencastCaptureMode;
   readonly token: number | null;
   readonly run: number | null;
 }
@@ -620,6 +624,7 @@ export function createScreencastController(options: {
   };
 
   const currentSurface = (): PressSurface => ({
+    plane: captureMode,
     token: correlationToken(),
     run: captureMode === "video" ? null : (presentedFrame?.run ?? null),
   });
@@ -648,6 +653,7 @@ export function createScreencastController(options: {
    */
   const pressStillAimed = (surface: PressSurface): boolean => {
     const token = correlationToken();
+    if (surface.plane !== captureMode) return false;
     if (surface.token === null || token === null) return false;
     if (captureMode === "video") return surface.token === token;
     return surface.run !== null && surface.run === receivedRun;
@@ -959,20 +965,23 @@ export function createScreencastController(options: {
   };
 
   /**
-   * Whether the buffered mouse gesture reached the page. It goes whole - the
-   * press, the moves of a drag, the release - and every frame of it names the
-   * frame it was pressed on (a JPEG `castSequence`, or a video
-   * `viewportEpoch`), so the host lands it on the picture the person saw or
-   * refuses all of it. A press still held goes on its own, and the rest of the
-   * gesture follows it live.
+   * Sends the buffered mouse gesture, and says whether it still pointed at
+   * what it was aimed at. It goes whole - the press, the moves of a drag, the
+   * release - and every frame of it names the frame it was pressed on (a JPEG
+   * `castSequence`, or a video `viewportEpoch`), so the host lands it on the
+   * picture the person saw or refuses all of it. It goes even when the page
+   * has moved under it (`pressStillAimed`): the host refuses it then, and its
+   * press takes control all the same. A press still held goes on its own, and
+   * the rest of the gesture follows it live. `false` with no gesture held.
    */
   const deliverArmBuffer = (
     press: PointerPress,
     beforeClick: () => void,
   ): boolean => {
     const pointerId = bufferedMousePointerId;
-    const gesture = armBuffer.takeIfCurrent(pressStillAimed);
+    const gesture = armBuffer.take();
     if (gesture === null) return false;
+    const aimed = pressStillAimed(gesture.surface);
     beforeClick();
     const onPressFrame = (
       frame: ScreencastPointerInput,
@@ -988,10 +997,10 @@ export function createScreencastController(options: {
       if (pointerId !== null) {
         acceptedPointerDowns.set(down.button, { pointerId, frame: down });
       }
-      return true;
+    } else {
+      sendInput({ ...onPressFrame(gesture.up), clickCount: down.clickCount });
     }
-    sendInput({ ...onPressFrame(gesture.up), clickCount: down.clickCount });
-    return true;
+    return aimed;
   };
 
   const mapReplayWheel = (
@@ -1025,20 +1034,31 @@ export function createScreencastController(options: {
     sendInput(entry.frame);
   };
 
+  /** Sends a queued tap, and says whether it still pointed where it was aimed. */
+  const replayHeldTap = (
+    entry: Extract<PendingInput, { kind: "tap" }>,
+    beforeDiscrete: () => void,
+  ): boolean => {
+    const aimed = pressStillAimed(entry.surface);
+    logTap(aimed ? "sent-on-arm" : "stale-on-arm", entry.surface.token);
+    beforeDiscrete();
+    sendPointerClick(entry.down, entry.up, entry.press);
+    return aimed;
+  };
+
   /**
    * The input made while the arm request was in flight, replayed in the order
    * it was made now that there is an epoch to stamp it with. Without this the
    * whole first interaction with a freshly-opened tile is lost: arming is a
    * round trip, and on a relay it easily outlasts a swipe, a tap or a word.
    *
-   * A stale TAP is dropped rather than sent. Its coordinates were normalized
-   * against the frame that was on screen when the finger landed, so replaying
-   * it once the page has moved under that spot clicks whatever moved into it -
-   * the same refusal the arm buffer applies to a mouse gesture (see
-   * `pressStillAimed`). A wheel keeps no such promise: it carries a delta, and
-   * scrolling by it is right whatever the page has repainted underneath. Text
-   * typed after a press the page never received is dropped too (see
-   * `textTargetLost`).
+   * A stale TAP - one whose page has moved under it (`pressStillAimed`) - is
+   * still sent, naming the frame the finger landed on, as a stale mouse
+   * gesture is: the host refuses it rather than clicking whatever moved into
+   * that spot, and the tap takes control all the same. Here it is a lost
+   * press. A wheel keeps no such promise: it carries a delta, and scrolling by
+   * it is right whatever the page has repainted underneath. Text typed after a
+   * press the page never received is dropped (see `textTargetLost`).
    */
   const flushPendingInput = (): void => {
     const queued = pendingInput;
@@ -1058,18 +1078,12 @@ export function createScreencastController(options: {
           if (wheel !== null) wheels.push(wheel);
           break;
         }
-        case "tap": {
-          if (!pressStillAimed(entry.surface)) {
-            logTap("stale-on-arm", entry.surface.token);
+        case "tap":
+          if (!replayHeldTap(entry, beforeDiscrete)) {
             discardedOnReplay = true;
             noteLostPress();
-            break;
           }
-          logTap("sent-on-arm", entry.surface.token);
-          beforeDiscrete();
-          sendPointerClick(entry.down, entry.up, entry.press);
           break;
-        }
         case "click":
           if (!deliverArmBuffer(entry.press, beforeDiscrete)) {
             discardedOnReplay = true;
@@ -1607,37 +1621,34 @@ export function createScreencastController(options: {
     }
     invalidateTextTarget();
     const downSequence = touch.downSurface.token;
-    // Refused, not merely stamped. A tap belongs to the page as it stood under
-    // the press; once that has moved the coordinates describe content that
-    // has been replaced, and BOTH delivery paths must say so. Sending it here
-    // while the queued path rejects the identical situation would make the
-    // answer depend on how busy the host happened to be. A repaint that left
-    // the page where it was moves nothing, so the tap goes out still naming
-    // the frame it was pressed on, for the host to judge the same way.
-    if (!pressStillAimed(touch.downSurface)) {
-      logTap("stale-frame", downSequence);
-      noteLostPress();
-      return;
-    }
+    // A tap belongs to the page as it stood under the press. Once that has
+    // moved (`pressStillAimed`), the coordinates describe content that has
+    // been replaced: here it is a lost press, with no keyboard raised for it.
+    // It still goes, naming the frame it was pressed on, and BOTH delivery
+    // paths send it, so the answer does not depend on how busy the host
+    // happened to be: the host refuses it, and it takes control all the same.
+    // A repaint that left the page where it was moves nothing, and the host
+    // lands that tap.
+    const aimed = pressStillAimed(touch.downSurface);
     const pressed = touch.downFrame;
     if (pressed === null) {
-      logTap("unmapped", downSequence);
+      logTap(aimed ? "unmapped" : "stale-frame", downSequence);
       noteLostPress();
       return;
     }
     if (acceptedPointerDowns.has(pressed.button)) {
-      logTap("button-held", downSequence);
+      logTap(aimed ? "button-held" : "stale-frame", downSequence);
       noteLostPress();
       return;
     }
     // A tap is a click, and a click is where typing goes - so the hidden IME
     // input takes focus, raising the phone's keyboard. It happens HERE, after
-    // the tap has survived every check: focusing before them raises the
-    // keyboard over a gesture that is then discarded, leaving it covering the
-    // screen for a tap the page never received. Still inside the pointer-up
-    // handler, so it is still the user gesture iOS requires. Nothing has to
-    // undo it: only a deliberate release disarms, so focus leaving the IME
-    // input later costs the tile nothing.
+    // the checks above, and only for a tap still aimed: focusing for any other
+    // raises the keyboard over a tap the page never receives, leaving it
+    // covering the screen. Still inside the pointer-up handler, so it is still
+    // the user gesture iOS requires. Nothing has to undo it: only a deliberate
+    // release disarms, so focus leaving the IME input later costs the tile
+    // nothing.
     const released: ScreencastPointerInput = {
       ...pressed,
       type: "up",
@@ -1649,13 +1660,15 @@ export function createScreencastController(options: {
       clientX: touch.startX,
       clientY: touch.startY,
     });
-    refs.imeInputRef.current?.focus();
+    if (aimed) refs.imeInputRef.current?.focus();
     if (activeArmEpoch !== null) {
-      logTap("sent", downSequence);
+      logTap(aimed ? "sent" : "stale-frame", downSequence);
       sendPointerClick(pressed, released, press);
+      if (!aimed) noteLostPress();
       return;
     }
-    logTap("queued", downSequence);
+    // A stale tap is judged again, and lost, when it is replayed.
+    logTap(aimed ? "queued" : "stale-frame", downSequence);
     // Still waiting on the host's `armed`: queue the pair behind whatever the
     // finger did before it.
     pendingInput.push({
@@ -1902,28 +1915,13 @@ export function createScreencastController(options: {
       // The frame painted before the switch belongs to a cast that stopped or
       // has not restarted.
       retirePresentation();
-      // The two planes' tokens are different number spaces, so a gesture
-      // buffered under the old one must not be matched against the new one:
-      // a press held at `castSequence` 37 would replay against epoch 37.
-      armBuffer.drop();
-      // The finger's side of the same hazard: a queued tap carries the old
-      // plane's token, and so does the finger still down. The scroll it may
-      // still be making is token-free and keeps going; only the tap it could
-      // end with is refused, by the `null` both delivery paths reject. A
-      // queued tap stays in place as a press that never lands, so the text
-      // typed after it is not sent to whatever field the page holds instead.
-      pendingInput = pendingInput.flatMap((entry): PendingInput[] => {
-        if (entry.kind === "wheel") return [];
-        if (entry.kind === "tap") return [{ kind: "lostPress" }];
-        return [entry];
-      });
+      // A press made on the other plane is no longer aimed
+      // (`pressStillAimed`), and still goes, naming the old plane's token: the
+      // host refuses a JPEG frame once its cast stopped, and maps a video
+      // epoch only while that epoch's layout holds. Either way it takes
+      // control. A held wheel names no surface until it is replayed, against
+      // the plane then painting.
       pointerClickCount = null;
-      if (activeTouch !== null) {
-        activeTouch = {
-          ...activeTouch,
-          downSurface: { token: null, run: null },
-        };
-      }
     },
     setInputTransport: (transport) => {
       pendingInputTransport = transport;

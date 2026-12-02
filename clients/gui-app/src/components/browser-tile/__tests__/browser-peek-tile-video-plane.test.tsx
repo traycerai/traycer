@@ -600,7 +600,7 @@ describe("BrowserPeekTile video plane", () => {
     expect(pointerFrames()[0]?.viewportEpoch).toBe(9);
   });
 
-  it("drops a queued video tap when the painted plane's epoch changes", async () => {
+  it("sends a queued video tap on its press epoch when the painted plane's epoch changes", async () => {
     renderTile();
     await offer(1, "video");
     const video = attachTrack(0);
@@ -649,10 +649,15 @@ describe("BrowserPeekTile video plane", () => {
       );
     });
 
-    expect(pointerFrames()).toEqual([]);
+    // Epoch 9 is superseded, so the host refuses it, and the tap still takes
+    // control.
+    expect(pointerFrames()).toMatchObject([
+      { type: "down", viewportEpoch: 9, castSequence: null },
+      { type: "up", viewportEpoch: 9, castSequence: null },
+    ]);
   });
 
-  it("drops an armed video tap when the viewport epoch changes before release", async () => {
+  it("sends an armed video tap on its press epoch when the viewport epoch changes before release", async () => {
     renderTile();
     await offer(1, "video");
     const video = attachTrack(0);
@@ -691,7 +696,10 @@ describe("BrowserPeekTile video plane", () => {
     });
     fireEvent.pointerUp(button, { ...touch, buttons: 0 });
 
-    expect(pointerFrames()).toHaveLength(frameCount);
+    expect(pointerFrames().slice(frameCount)).toMatchObject([
+      { type: "down", viewportEpoch: 9 },
+      { type: "up", viewportEpoch: 9 },
+    ]);
   });
 
   it("falls back to the loader, then to JPEG once frames actually arrive", async () => {

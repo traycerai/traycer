@@ -662,20 +662,6 @@ describe("screencast input correlation", () => {
     expect(pointerFrames(sent)).toEqual([]);
   });
 
-  it("drops the arming click when the epoch moved while arming", () => {
-    const { controller, sent, overlay, setVideoPainting } =
-      mountController(undefined);
-    setVideoPainting(true);
-    controller.setCaptureMode("video");
-    controller.noteViewportEpoch(4);
-
-    clickUnarmed(overlay);
-    controller.noteViewportEpoch(5);
-    controller.noteArmed(1);
-
-    expect(pointerFrames(sent)).toEqual([]);
-  });
-
   it("sends nothing while no epoch is confirmed in video mode", () => {
     const { controller, sent, overlay, setVideoPainting } =
       mountController(undefined);
@@ -708,53 +694,6 @@ describe("screencast input correlation", () => {
     }
   });
 
-  it("drops the arming click when the page scrolled under it, epoch or not", () => {
-    const { controller, sent, overlay } = mountController(undefined);
-    controller.noteViewportEpoch(4);
-    controller.notePresentedFrame(presentedAt(7));
-
-    clickUnarmed(overlay);
-    const run = controller.noteFrameArrived(8, {
-      ...FRAME_METADATA,
-      scrollOffsetY: 40,
-    });
-    controller.notePresentedFrame({ sequence: 8, run });
-    controller.noteArmed(1);
-
-    expect(pointerFrames(sent)).toEqual([]);
-  });
-  it("drops a gesture buffered on the other plane's token space", () => {
-    // castSequence 7 and epoch 7 are different numbers that happen to be
-    // equal; a press buffered under one must never replay under the other.
-    const { controller, sent, overlay, setVideoPainting } =
-      mountController(undefined);
-    controller.notePresentedFrame(presentedAt(7));
-
-    clickUnarmed(overlay);
-    setVideoPainting(true);
-    controller.setCaptureMode("video");
-    controller.noteViewportEpoch(7);
-    controller.noteArmed(1);
-
-    expect(pointerFrames(sent)).toEqual([]);
-  });
-
-  it("drops a queued tap buffered on the other plane's token space", () => {
-    // The finger's half of the case above: a tap waiting on `armed` carries
-    // the JPEG plane's castSequence, which must not match an equal epoch.
-    const { controller, sent, overlay, setVideoPainting } =
-      mountController(undefined);
-    controller.notePresentedFrame(presentedAt(7));
-
-    tapUnarmed(overlay);
-    setVideoPainting(true);
-    controller.setCaptureMode("video");
-    controller.noteViewportEpoch(7);
-    controller.noteArmed(1);
-
-    expect(pointerFrames(sent)).toEqual([]);
-  });
-
   it("keeps a buffered gesture when the mode frame repeats the current mode", () => {
     const { controller, sent, overlay } = mountController(undefined);
     controller.notePresentedFrame(presentedAt(7));
@@ -768,4 +707,145 @@ describe("screencast input correlation", () => {
       "up",
     ]);
   });
+});
+
+/**
+ * Every way the client's fence can trip between a press and the grant. The
+ * press goes all the same, naming the surface it was aimed at - which the host
+ * refuses, and which takes control there - and here it is a lost press.
+ */
+interface FenceTrip {
+  readonly name: string;
+  readonly onVideo: boolean;
+  readonly trip: (mounted: MountedController) => void;
+  readonly stamp: {
+    readonly castSequence: number | null;
+    readonly viewportEpoch: number | null;
+  };
+}
+
+const ON_FRAME_7 = { castSequence: 7, viewportEpoch: null } as const;
+const ON_EPOCH_7 = { castSequence: null, viewportEpoch: 7 } as const;
+
+const FENCE_TRIPS: readonly FenceTrip[] = [
+  {
+    name: "a new viewport epoch on video",
+    onVideo: true,
+    trip: ({ controller }) => controller.noteViewportEpoch(8),
+    stamp: ON_EPOCH_7,
+  },
+  {
+    name: "the video no longer painting",
+    onVideo: true,
+    trip: ({ setVideoPainting }) => setVideoPainting(false),
+    stamp: ON_EPOCH_7,
+  },
+  {
+    name: "a JPEG frame of the page scrolled",
+    onVideo: false,
+    trip: ({ controller }) => {
+      const run = controller.noteFrameArrived(8, {
+        ...FRAME_METADATA,
+        scrollOffsetY: 40,
+      });
+      controller.notePresentedFrame({ sequence: 8, run });
+    },
+    stamp: ON_FRAME_7,
+  },
+  {
+    name: "a JPEG run restarted on an unchanged view (a reload at scroll 0)",
+    onVideo: false,
+    trip: ({ controller }) => {
+      controller.retirePresentedFrame();
+      const run = controller.noteFrameArrived(8, FRAME_METADATA);
+      controller.notePresentedFrame({ sequence: 8, run });
+    },
+    stamp: ON_FRAME_7,
+  },
+  {
+    name: "no JPEG frame painted since a reset",
+    onVideo: false,
+    trip: ({ controller }) => controller.retirePresentedFrame(),
+    stamp: ON_FRAME_7,
+  },
+  {
+    name: "the plane turning video, on an epoch equal to the press's frame",
+    onVideo: false,
+    trip: ({ controller, setVideoPainting }) => {
+      setVideoPainting(true);
+      controller.setCaptureMode("video");
+      controller.noteViewportEpoch(7);
+    },
+    stamp: ON_FRAME_7,
+  },
+  {
+    name: "the plane turning JPEG, on a frame equal to the press's epoch",
+    onVideo: true,
+    trip: ({ controller }) => {
+      controller.setCaptureMode("jpeg");
+      const run = controller.noteFrameArrived(7, FRAME_METADATA);
+      controller.notePresentedFrame({ sequence: 7, run });
+    },
+    stamp: ON_EPOCH_7,
+  },
+];
+
+/** The plane painting at the press, its surface named, and its stamp. */
+function aimOn(mounted: MountedController, onVideo: boolean): void {
+  if (onVideo) {
+    mounted.setVideoPainting(true);
+    mounted.controller.setCaptureMode("video");
+    mounted.controller.noteViewportEpoch(7);
+  } else {
+    mounted.controller.notePresentedFrame(presentedAt(7));
+  }
+}
+
+describe("a press its page moved under before the grant", () => {
+  it.each([
+    { plane: "JPEG", onVideo: false, stamp: ON_FRAME_7 },
+    { plane: "video", onVideo: true, stamp: ON_EPOCH_7 },
+  ])(
+    "keeps the text after a press still aimed on $plane",
+    ({ onVideo, stamp }) => {
+      const mounted = mountController(undefined);
+      aimOn(mounted, onVideo);
+
+      tapUnarmed(mounted.overlay);
+      mounted.controller.noteArmed(1);
+      fireInput(mounted.imeInput, "insertText", "typed after the press");
+
+      expect(pointerFrames(mounted.sent)).toEqual([
+        expect.objectContaining({ type: "down", ...stamp }),
+        expect.objectContaining({ type: "up", ...stamp }),
+      ]);
+      expect(
+        mounted.sent.filter((frame) => frame.kind === "insertText"),
+      ).toMatchObject([{ text: "typed after the press" }]);
+    },
+  );
+
+  it.each(
+    FENCE_TRIPS.flatMap((trip) =>
+      (["click", "tap"] as const).map((press) => ({ ...trip, press })),
+    ),
+  )(
+    "sends a $press on the surface it was aimed at after $name, and drops the text after it",
+    ({ onVideo, trip, stamp, press }) => {
+      const mounted = mountController(undefined);
+      const { controller, overlay, imeInput, sent } = mounted;
+      aimOn(mounted, onVideo);
+
+      (press === "tap" ? tapUnarmed : clickUnarmed)(overlay);
+      trip(mounted);
+      controller.noteArmed(1);
+      fireInput(imeInput, "insertText", "typed after the lost press");
+
+      expect(pointerFrames(sent)).toEqual([
+        expect.objectContaining({ type: "down", ...stamp }),
+        expect.objectContaining({ type: "up", ...stamp }),
+      ]);
+      expect(sent.filter((frame) => frame.kind === "insertText")).toEqual([]);
+    },
+  );
 });

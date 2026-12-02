@@ -11,8 +11,8 @@ export interface ScreencastArmGestureDown<T, S> {
   readonly payload: T;
   /**
    * The surface the buffered press was aimed at. The buffer never interprets
-   * it - it only replays a gesture its caller judges still aimed when the arm
-   * lands.
+   * it: its caller judges, when the arm lands, whether the press still points
+   * at what it was aimed at.
    */
   readonly surface: S;
   readonly isPrimary: boolean;
@@ -27,8 +27,9 @@ export interface ScreencastArmGestureUp<T> {
  * One mouse gesture made before the grant, whole: a click, or a drag with the
  * moves between its press and release.
  */
-export interface ScreencastArmGesture<T> {
+export interface ScreencastArmGesture<T, S> {
   readonly down: T;
+  readonly surface: S;
   readonly moves: readonly T[];
   /**
    * `null` while the press is still held: the caller sends it as a live press,
@@ -42,9 +43,8 @@ export interface ScreencastArmBuffer<T, S> {
   readonly storeMatchingUp: (up: ScreencastArmGestureUp<T>) => void;
   /** A move of the held press, in order; nothing once it is released. */
   readonly noteMove: (move: T) => void;
-  readonly takeIfCurrent: (
-    isAimed: (surface: S) => boolean,
-  ) => ScreencastArmGesture<T> | null;
+  /** The held gesture, which leaves the buffer; `null` with none held. */
+  readonly take: () => ScreencastArmGesture<T, S> | null;
   readonly drop: () => void;
   readonly hasPending: () => boolean;
 }
@@ -103,16 +103,13 @@ export function createScreencastArmBuffer<T, S>(
       if (moves.length < SCREENCAST_ARM_BUFFER_MAX_MOVES) moves.push(move);
       else moves[moves.length - 1] = move;
     },
-    takeIfCurrent: (isAimed) => {
+    take: () => {
       if (pending === null) return null;
       const gesture = pending;
-      if (!isAimed(gesture.down.surface)) {
-        drop();
-        return null;
-      }
       clearPending();
       return {
         down: gesture.down.payload,
+        surface: gesture.down.surface,
         moves: gesture.moves,
         up: gesture.up,
       };
