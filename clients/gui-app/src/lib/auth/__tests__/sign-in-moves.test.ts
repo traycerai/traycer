@@ -161,14 +161,14 @@ describe("sign-in read re-asking", () => {
   it("leaves an in-flight read live and does not re-ask if it succeeds after a move", async () => {
     const { move } = install();
     const firstRead = Promise.withResolvers<string>();
-    let signal: AbortSignal | null = null;
+    const sent: { signal: AbortSignal | null } = { signal: null };
     let reads = 0;
     const observer = observe({
       queryKey: ["auth", "in-flight-success"],
       meta: signInReadMeta("viewer", null),
       queryFn: ({ signal: readSignal }) => {
         reads += 1;
-        signal = readSignal;
+        sent.signal = readSignal;
         return firstRead.promise;
       },
     });
@@ -176,7 +176,7 @@ describe("sign-in read re-asking", () => {
     const awaiter = observer.refetch();
     await waitFor(() => expect(reads).toBe(1));
     move("verified");
-    expect(signal?.aborted).toBe(false);
+    expect(sent.signal?.aborted).toBe(false);
     firstRead.resolve("current sign-in");
     await awaiter;
     await waitFor(() =>
@@ -185,7 +185,7 @@ describe("sign-in read re-asking", () => {
         data: "current sign-in",
       }),
     );
-    expect(signal?.aborted).toBe(false);
+    expect(sent.signal?.aborted).toBe(false);
     expect(reads).toBe(1);
   });
 

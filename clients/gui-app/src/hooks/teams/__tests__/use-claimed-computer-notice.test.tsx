@@ -80,9 +80,8 @@ const mocks = vi.hoisted(() => {
       era = { ...era, identity };
     },
     switchIdentity: (identity: string) => {
-      const previous = era;
       era = { identity, credentialGeneration: 1 };
-      for (const listener of [...changes]) listener(previous, era);
+      for (const listener of [...changes]) listener(null, era);
     },
     rotateBearer: () => {
       era = { ...era, credentialGeneration: era.credentialGeneration + 1 };
@@ -798,7 +797,7 @@ describe("useClaimedComputerNotice beside a claimed computer's cover", () => {
 
   it("does not dispatch a delayed A cover read with B's sign-in or cache B's answer under A", async () => {
     const oldRead = Promise.withResolvers<ClaimedComputersResult>();
-    const readIdentities: string[] = [];
+    const readIdentities: (string | null)[] = [];
     mocks.read.mockImplementation(() => {
       readIdentities.push(mocks.auth.current.currentAuthEra().identity);
       return oldRead.promise;
