@@ -70,6 +70,7 @@ import type {
   JsonValue,
 } from "../../ipc-contracts/desktop-state-types";
 import { parseJsonValue } from "../../ipc-contracts/window-state-parsers";
+import { PENDING_INDEX_WRITE_ID } from "./pending-index-write";
 import { syncDirectory, writeFileDurably } from "../app/durable-file-write";
 import { DRAFT_IMAGES_DIRECTORY_NAME } from "../draft-images/draft-image-store";
 import {
@@ -2995,6 +2996,31 @@ export class DesktopStateService {
     );
   }
 
+  /** Whether the durable Clear covered a write made before the index read. */
+  indexWriteWasCleared(id: string): boolean | null {
+    return this.clearFence() === null
+      ? null
+      : this.ledger.cutoffs.clearFiles.includes(id);
+  }
+
+  /**
+   * A marker must outlive its payload. Clear lists these markers even when
+   * the separate window or image files cannot be read.
+   */
+  async savePendingIndexWrite(id: string): Promise<void> {
+    if (!PENDING_INDEX_WRITE_ID.test(id))
+      throw new Error("invalid pending index write");
+    await this.options.fs.writeFile(join(this.options.directory, id), "");
+    await this.options.fs.syncDirectory(this.options.directory);
+  }
+
+  async removePendingIndexWrite(id: string): Promise<void> {
+    if (!PENDING_INDEX_WRITE_ID.test(id))
+      throw new Error("invalid pending index write");
+    await this.unlinkIfPresent(join(this.options.directory, id));
+    await this.options.fs.syncDirectory(this.options.directory);
+  }
+
   /** The clear revision a window's write is judged against, read or not. */
   liveClearRevision(): number {
     return this.clearRevision;
@@ -4337,6 +4363,8 @@ export class DesktopStateService {
     const retry: string[] = [];
     let failure: unknown = null;
     for (const name of work.files) {
+      // The writer removes its marker only after the pending payload is gone.
+      if (PENDING_INDEX_WRITE_ID.test(name)) continue;
       const path = join(this.options.directory, name);
       const result = await this.readEnvelope(path);
       if (result.kind === "missing") continue;

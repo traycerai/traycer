@@ -11,6 +11,11 @@ import {
 import { readdirSync, readFileSync } from "node:fs";
 import { mkdir, readFile, readdir, rename, unlink } from "node:fs/promises";
 import { recoverJsonProperties } from "../desktop-state/recover-json-properties";
+import {
+  newPendingIndexWriteId,
+  PENDING_INDEX_WRITE_ID,
+  type PendingIndexWriteLedger,
+} from "../desktop-state/pending-index-write";
 import { basename, dirname, join } from "node:path";
 import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import { config } from "../../config";
@@ -106,6 +111,8 @@ interface DesktopStatePayload {
    * under; a file from before it has none and reads as generation 0.
    */
   readonly landingClearGeneration?: number;
+  /** Draft IDs written while the index could not supply a generation. */
+  readonly pendingLandingWrites?: Readonly<Record<string, string>>;
   /**
    * The ledger generation of the legacy prompt stash's import this file
    * took, written in the same write as its rows: a replay of the stash's
@@ -115,8 +122,7 @@ interface DesktopStatePayload {
 }
 
 /** What the window file needs from the import ledger's clear state. */
-export interface LandingClearFence {
-  unreadIndexRevision?(): number | null;
+export interface LandingClearFence extends PendingIndexWriteLedger {
   /** `null` while the ledger cannot be read. */
   clearFence(): {
     readonly generation: number;
@@ -133,6 +139,8 @@ type LandingRows = Pick<
 /** The file's landing drafts while the ledger cannot say whether a clear removed them. */
 interface HeldLandingRows {
   readonly generation: number;
+  readonly pending: Readonly<Record<string, string>>;
+  readonly startupIndexUnread: boolean;
   readonly windows: ReadonlyMap<string, LandingRows>;
 }
 
@@ -200,6 +208,8 @@ export class DesktopStateStore {
   private readonly landingLineageListeners = new Set<() => void>();
   private clearFence: LandingClearFence | null = null;
   private heldLanding: HeldLandingRows | null = null;
+  private readonly indexWriteId = newPendingIndexWriteId();
+  private readonly savedIndexWriteIds = new Set<string>();
   private readonly landingRestoreListeners = new Set<
     (restored: ReadonlyMap<string, readonly string[]>) => void
   >();
@@ -280,23 +290,30 @@ export class DesktopStateStore {
    */
   bindClearFence(fence: LandingClearFence): () => void {
     this.clearFence = fence;
+    const stopClearNames = fence.removeOnClear?.(() => [this.indexWriteId]);
     const stop = fence.onChange((change) => {
       if (change.kind === "cleared") this.dropLandingRows();
       else if (this.heldLanding !== null) this.judgeHeldLanding();
-      if (change.kind === "ledger-ready" && this.dirty) this.startBatch();
     });
     if (this.unread === null) {
       const windows = this.admitLandingRows(
         this.payload.windows,
         this.payload.landingClearGeneration ?? 0,
+        this.payload.pendingLandingWrites ?? {},
       );
-      if (windows !== this.payload.windows) {
+      if (
+        windows !== this.payload.windows ||
+        this.payload.pendingLandingWrites !== undefined
+      ) {
         this.payload = { ...this.payload, windows };
         if (this.heldLanding === null)
           void this.scheduleWrite().catch(() => undefined);
       }
     }
-    return stop;
+    return () => {
+      stop();
+      stopClearNames?.();
+    };
   }
 
   heldLandingRoute(windowId: string): string | undefined {
@@ -694,9 +711,8 @@ export class DesktopStateStore {
   }
 
   /**
-   * Accept new window edits in memory while startup cannot read the index.
-   * An accepted Clear still has to prove its write before landing rows
-   * can receive a durable acknowledgement.
+   * Startup writes carry a pending marker until the index can judge them.
+   * An unproven Clear still prevents a durable acknowledgement.
    */
   private answerWrite(
     written: readonly PerWindowSnapshot[],
@@ -704,14 +720,11 @@ export class DesktopStateStore {
   ): Promise<void> {
     if (publication !== null)
       this.owedPublications.set(publication.draftId, publication);
-    if (this.indexUnread()) {
-      this.dirty = true;
-      // The destination can load as soon as this resolves. Relinquish the
-      // source projection now even though both snapshots still owe a write.
-      if (publication !== null) this.publishSnapshot(publication);
-      return Promise.resolve();
-    }
     const pending = this.scheduleWrite();
+    if (this.indexUnread()) {
+      if (publication !== null) this.publishSnapshot(publication);
+      return pending;
+    }
     if (
       this.clearFence === null ||
       this.clearFence.clearFence() !== null ||
@@ -752,8 +765,6 @@ export class DesktopStateStore {
       await this.inFlight;
     }
     if (!this.dirty) return;
-    if (this.indexUnread())
-      throw new Error("the window state is waiting for the import index");
     const waiter = Promise.withResolvers<void>();
     this.queued.push(waiter);
     this.startWrite();
@@ -787,7 +798,7 @@ export class DesktopStateStore {
   }
 
   private startWrite(): void {
-    if (this.inFlight !== null || !this.dirty || this.indexUnread()) return;
+    if (this.inFlight !== null || !this.dirty) return;
     if (this.batchTimer !== null) {
       clearTimeout(this.batchTimer);
       this.batchTimer = null;
@@ -880,7 +891,23 @@ export class DesktopStateStore {
   private async persist(): Promise<void> {
     if (this.unread !== null) await this.mergeUnreadFile(this.unread);
     const written = this.writtenPayload();
+    const pending = new Set(Object.values(written.pendingLandingWrites ?? {}));
+    if (
+      pending.has(this.indexWriteId) &&
+      !this.savedIndexWriteIds.has(this.indexWriteId)
+    ) {
+      const ledger = this.clearFence;
+      if (ledger?.savePendingIndexWrite === undefined)
+        throw new Error("cannot mark pending window edits");
+      await ledger.savePendingIndexWrite(this.indexWriteId);
+      this.savedIndexWriteIds.add(this.indexWriteId);
+    }
     await this.writeWindowFile(this.filePath, JSON.stringify(written, null, 2));
+    for (const marker of this.savedIndexWriteIds) {
+      if (pending.has(marker)) continue;
+      await this.clearFence?.removePendingIndexWrite?.(marker);
+      this.savedIndexWriteIds.delete(marker);
+    }
     this.durableLegacyStash = written.legacyStash ?? null;
     const lineage = written.landingDraftLineage;
     if (lineage !== undefined && lineage !== this.durableLandingDraftLineage) {
@@ -953,6 +980,7 @@ export class DesktopStateStore {
     const admitted = this.admitLandingRows(
       unchanged,
       disk.landingClearGeneration ?? 0,
+      disk.pendingLandingWrites ?? {},
     );
     const filter = this.recoveredWindowFilter;
     const windows: Record<string, PerWindowSnapshot> =
@@ -1015,28 +1043,62 @@ export class DesktopStateStore {
   private admitLandingRows(
     windows: Readonly<Record<string, PerWindowSnapshot>>,
     generation: number,
+    pending: Readonly<Record<string, string>>,
   ): Readonly<Record<string, PerWindowSnapshot>> {
     if (this.clearFence === null) return windows;
+    for (const id of Object.values(pending)) this.savedIndexWriteIds.add(id);
     const fence = this.clearFence.clearFence();
-    if (fence !== null && generation >= fence.cutoff) return windows;
-    if (fence === null) {
-      const held = new Map(this.heldLanding?.windows ?? []);
-      for (const [windowId, snapshot] of Object.entries(windows)) {
-        if (hasLandingRows(snapshot))
-          held.set(windowId, {
-            landingDrafts: snapshot.landingDrafts,
-            activeLandingDraftId: snapshot.activeLandingDraftId,
-          });
-      }
-      this.heldLanding = {
-        generation: Math.min(
-          generation,
-          this.heldLanding?.generation ?? generation,
-        ),
-        windows: held,
-      };
+    if (fence !== null) {
+      if (generation >= fence.cutoff && Object.keys(pending).length === 0)
+        return windows;
+      return Object.fromEntries(
+        Object.entries(windows).map(([id, snapshot]) => [
+          id,
+          this.admittedLandingRows(snapshot, generation, pending, fence.cutoff),
+        ]),
+      );
     }
+    const held = new Map(this.heldLanding?.windows ?? []);
+    for (const [windowId, snapshot] of Object.entries(windows)) {
+      if (hasLandingRows(snapshot))
+        held.set(windowId, {
+          landingDrafts: snapshot.landingDrafts,
+          activeLandingDraftId: snapshot.activeLandingDraftId,
+        });
+    }
+    this.heldLanding = {
+      generation: Math.min(
+        generation,
+        this.heldLanding?.generation ?? generation,
+      ),
+      pending: { ...this.heldLanding?.pending, ...pending },
+      startupIndexUnread: this.indexUnread(),
+      windows: held,
+    };
     return withoutLandingRows(windows);
+  }
+
+  private admittedLandingRows<T extends LandingRows>(
+    snapshot: T,
+    generation: number,
+    pending: Readonly<Record<string, string>>,
+    cutoff: number,
+  ): T {
+    const landingDrafts = snapshot.landingDrafts.filter(({ id }) => {
+      const marker = Object.hasOwn(pending, id) ? pending[id] : undefined;
+      return marker === undefined
+        ? generation >= cutoff
+        : this.clearFence?.indexWriteWasCleared?.(marker) === false;
+    });
+    const activeLandingDraftId = landingDrafts.some(
+      ({ id }) => id === snapshot.activeLandingDraftId,
+    )
+      ? snapshot.activeLandingDraftId
+      : null;
+    return landingDrafts.length === snapshot.landingDrafts.length &&
+      activeLandingDraftId === snapshot.activeLandingDraftId
+      ? snapshot
+      : { ...snapshot, landingDrafts, activeLandingDraftId };
   }
 
   /** The ledger can say now: the held drafts go, or come back. */
@@ -1050,15 +1112,16 @@ export class DesktopStateStore {
         restored.set(windowId, []);
     }
     this.heldLanding = null;
-    if (held.generation < fence.cutoff) {
-      void this.scheduleWrite().catch(() => undefined);
-      for (const listener of this.landingRestoreListeners) listener(restored);
-      return;
-    }
     const windows = { ...this.payload.windows };
-    for (const [windowId, rows] of held.windows) {
+    for (const [windowId, heldRows] of held.windows) {
       const current = windows[windowId];
       if (current === undefined) continue;
+      const rows = this.admittedLandingRows(
+        heldRows,
+        held.generation,
+        held.pending,
+        fence.cutoff,
+      );
       const present = new Set(current.landingDrafts.map(({ id }) => id));
       const added = rows.landingDrafts.filter(({ id }) => !present.has(id));
       if (added.length === 0) continue;
@@ -1104,6 +1167,13 @@ export class DesktopStateStore {
     const held = this.heldLanding;
     if (held !== null) {
       const windows = { ...this.payload.windows };
+      const pending = new Map(Object.entries(held.pending));
+      if (held.startupIndexUnread) {
+        for (const { landingDrafts } of Object.values(windows)) {
+          for (const { id } of landingDrafts)
+            pending.set(id, this.indexWriteId);
+        }
+      }
       for (const [windowId, rows] of held.windows) {
         const current = windows[windowId];
         if (current === undefined) continue;
@@ -1118,16 +1188,28 @@ export class DesktopStateStore {
             current.activeLandingDraftId ?? rows.activeLandingDraftId,
         };
       }
+      const { pendingLandingWrites: _pending, ...payload } = this.payload;
+      const pendingLandingWrites = Object.fromEntries(
+        Object.values(windows).flatMap(({ landingDrafts }) =>
+          landingDrafts.flatMap(({ id }) => {
+            const marker = pending.get(id);
+            return marker === undefined ? [] : [[id, marker] as const];
+          }),
+        ),
+      );
       return {
-        ...this.payload,
+        ...payload,
         windows,
         landingClearGeneration: held.generation,
+        ...(Object.keys(pendingLandingWrites).length === 0
+          ? {}
+          : { pendingLandingWrites }),
       };
     }
     const fence = this.clearFence?.clearFence() ?? null;
-    return fence === null
-      ? this.payload
-      : { ...this.payload, landingClearGeneration: fence.generation };
+    if (fence === null) return this.payload;
+    const { pendingLandingWrites: _pending, ...payload } = this.payload;
+    return { ...payload, landingClearGeneration: fence.generation };
   }
 
   private async readFileState(): Promise<FileRead> {
@@ -1273,6 +1355,17 @@ function parseDesktopStatePayload(value: unknown): DesktopStatePayload {
     Number.isSafeInteger(obj.landingClearGeneration) &&
     obj.landingClearGeneration >= 0
       ? { landingClearGeneration: obj.landingClearGeneration }
+      : {}),
+    ...(isRecord(obj.pendingLandingWrites)
+      ? {
+          pendingLandingWrites: Object.fromEntries(
+            Object.entries(obj.pendingLandingWrites).flatMap(([id, marker]) =>
+              typeof marker === "string" && PENDING_INDEX_WRITE_ID.test(marker)
+                ? [[id, marker] as const]
+                : [],
+            ),
+          ),
+        }
       : {}),
     ...(typeof obj.legacyLandingAccount === "string"
       ? { legacyLandingAccount: obj.legacyLandingAccount }
