@@ -10,7 +10,11 @@ import type {
   DesktopStateRoute,
   JsonValue,
 } from "../../../ipc-contracts/desktop-state-types";
-import type { CredentialAccountRetirement } from "@traycer/protocol/config/credentials-wal";
+import type {
+  CredentialAccountRetirement,
+  CredentialRetirementHistory,
+} from "@traycer/protocol/config/credentials-wal";
+import { DesktopPreferredHostStore } from "../../selection/preferred-host-store";
 import { DESKTOP_STATE_ROUTES } from "../desktop-state-routes";
 import {
   DesktopStateService,
@@ -409,6 +413,63 @@ describe("account records", () => {
     // What main believes is on disk is what import.json proves, not every
     // receipt it ever wrote.
     expect(retiredOnDisk(service)).toEqual(onDisk);
+  });
+
+  it("keeps a WAL gap's fence when it overtakes another account's cutoff write", async () => {
+    const dir = requireDirectory();
+    const control = new FsControl();
+    const { service } = start(dir, control);
+    await service.load();
+    const hold = holdFirstWrite(control, (path) => isStoreTemp(path, "import"));
+    const signedOutB = service.retireAccount({
+      requestId: "receipt-b",
+      accountId: ACCOUNT_B,
+      retirementId: "receipt-b",
+      accepted: () => undefined,
+    });
+    const pending = await hold.wait();
+    // The gap is judged while B's cutoff write, begun before it, is held.
+    const gap = service.observeAccountRetirements(droppedHistory());
+    pending.finish(null);
+    await Promise.all([signedOutB, gap]);
+    await service.flush();
+
+    const reopened = start(dir, new FsControl()).service;
+    await reopened.load();
+    await reopened.observeAccountRetirements(droppedHistory());
+    const loaded = await load(
+      reopened,
+      "after-gap",
+      ACCOUNT_A,
+      scan({ [RUN_KEY]: JSON.stringify(record("before-missed-sign-out")) }),
+    );
+    expect(valueOf(loaded, RUN_KEY)).toBeNull();
+  });
+
+  it("answers no account choice for an account the WAL cannot prove until it is retired", async () => {
+    const dir = requireDirectory();
+    const { service } = start(dir, new FsControl());
+    const preferred = new DesktopPreferredHostStore(
+      join(dir, "desktop-preferred-host.json"),
+      new RecordingLogger(),
+    );
+    // A's only trace on this machine is its old preferred host.
+    expect(preferred.save(ACCOUNT_A, "old-host")).toEqual({ ok: true });
+    preferred.fenceByRetirement((accountId) =>
+      service.accountChoiceRetirementCutoff(accountId),
+    );
+    await service.load();
+    await service.observeAccountRetirements(droppedHistory());
+
+    expect(await service.legacyLandingEligibility(ACCOUNT_A)).toBe("pending");
+    expect(preferred.load(ACCOUNT_A)).toBeNull();
+    await service.flush();
+
+    expect(await service.legacyLandingEligibility(ACCOUNT_A)).toBe("retired");
+    expect(preferred.load(ACCOUNT_A)).toBeNull();
+    // A choice made after the retirement is A's own.
+    expect(preferred.save(ACCOUNT_A, "new-host")).toEqual({ ok: true });
+    expect(preferred.load(ACCOUNT_A)).toBe("new-host");
   });
 
   it("unlinks a transient read-error account file on retirement, and a later write starts a new record", async () => {
@@ -2523,6 +2584,18 @@ function startReadingReceipts(
     readAccountRetirements: async () => keptReceipts([...receipts]),
   });
   return { clock, fs, service };
+}
+
+/** The WAL after its cap dropped receipt 2: B's sign-out and 63 others kept. */
+function droppedHistory(): CredentialRetirementHistory {
+  return {
+    receipts: Array.from({ length: 64 }, (_, index) => ({
+      accountHash: accountHash(index === 0 ? ACCOUNT_B : `other-${index}`),
+      id: index === 0 ? "receipt-b" : `receipt-${index}`,
+      epoch: 3 + index,
+    })),
+    evictedThrough: 2,
+  };
 }
 
 /** A folder whose import.json cannot be read until `recover`. */

@@ -538,6 +538,12 @@ export class DesktopStateService {
   } | null = null;
   /** Receipts judged with their deletes queued through this epoch; written once those commit. */
   private receiptsJudgedThrough = 0;
+  /**
+   * A gap's proven accounts, judged but not yet written. Kept apart from
+   * `ledger.cutoffs`, which an older write in flight replaces with what it
+   * captured; the ledger's final write installs it with the judged mark.
+   */
+  private pendingGap: Set<string> | null = null;
   /** The dropped-receipt watermark whose unproven accounts are already being retired. */
   private unprovenRetiredThrough = 0;
   /** Credential removals naming a receipt while the ledger was not known, by account. */
@@ -1472,6 +1478,7 @@ export class DesktopStateService {
         },
         () => {
           revision = this.nextRevision();
+          this.pendingGap = null;
           this.acceptClear(request.requestId, revision, files);
         },
       );
@@ -1568,6 +1575,11 @@ export class DesktopStateService {
       (!this.accountEvidenceRead &&
         this.options.readAccountRetirements !== undefined)
     ) {
+      return null;
+    }
+    if (this.accountUnproven(hash)) {
+      // Not known until it is retired; a choice made after that is kept.
+      this.retireUnproven(hash);
       return null;
     }
     const { accountChoiceCutoffs, accountRetirements } = this.ledger.cutoffs;
@@ -1780,8 +1792,7 @@ export class DesktopStateService {
     const named = new Set(
       history.receipts.map((receipt) => receipt.accountHash),
     );
-    // Written with the ledger's next write, before the judged mark.
-    this.ledger.cutoffs = { ...this.ledger.cutoffs, accountsProven: named };
+    this.pendingGap = named;
     const hashes = new Set<string>();
     for (const unit of this.records.values()) {
       if (unit.route.scope !== "account") continue;
@@ -1800,6 +1811,25 @@ export class DesktopStateService {
       this.ledger.cutoffs.receiptsJudgedThrough,
       this.receiptsJudgedThrough,
     );
+  }
+
+  private accountUnproven(hash: string): boolean {
+    const proven = this.pendingGap ?? this.ledger.cutoffs.accountsProven;
+    return proven !== null && !proven.has(hash);
+  }
+
+  /**
+   * Fence an account the WAL can no longer prove was not signed out, at once,
+   * and retire it under a receipt of its own.
+   */
+  private retireUnproven(hash: string): void {
+    const pending = this.fenceNewReceipts([
+      { accountHash: hash, id: randomUUID(), epoch: 0 },
+    ]);
+    this.runTurn(async () => {
+      await this.queueReceiptDeletes(pending);
+      await this.flushLedger();
+    });
   }
 
   /** Runs in a turn, after the judged receipts' deletes are queued. */
@@ -2076,6 +2106,8 @@ export class DesktopStateService {
         },
         () => {
           this.scopedDeletes.shift();
+          if (deletion.account !== null)
+            this.pendingGap?.add(deletion.account.hash);
           this.releaseAccountFence(deletion);
           const revision = this.nextRevision();
           for (const unit of deletion.units) {
@@ -2638,16 +2670,10 @@ export class DesktopStateService {
       if (report.kind === "complete") this.heldAccountScans.push(request);
       return;
     }
-    const proven = this.ledger.cutoffs.accountsProven;
-    if (proven !== null && !proven.has(hash)) {
+    if (this.accountUnproven(hash)) {
       // Its sign-out may be one the WAL dropped unseen: nothing it held, on
-      // disk or in a Local Storage bucket, is served until it is retired.
-      await this.queueReceiptDeletes(
-        this.fenceNewReceipts([
-          { accountHash: hash, id: randomUUID(), epoch: 0 },
-        ]),
-      );
-      this.runTurn(() => this.flushLedger());
+      // disk or in a Local Storage bucket, is imported until it is retired.
+      this.retireUnproven(hash);
       return;
     }
     if (report.kind !== "complete") return;
@@ -3180,9 +3206,12 @@ export class DesktopStateService {
     const written = [...this.ledger.retired].toSorted();
     // Every judged receipt's delete has committed above, so the mark that
     // says so lands with them.
+    const gap = this.pendingGap;
+    const installed = gap === null ? null : new Set(gap);
     const cutoffs: Cutoffs = {
       ...this.ledger.cutoffs,
       receiptsJudgedThrough: this.judgedThrough(),
+      ...(installed === null ? {} : { accountsProven: installed }),
     };
     const outcome = await this.writeLedger(written, cutoffs);
     this.noteOutcome(this.ledger, IMPORT_FILE_NAME, outcome, "retry");
@@ -3191,6 +3220,9 @@ export class DesktopStateService {
       return;
     }
     this.ledger.cutoffs = cutoffs;
+    // A retirement that committed while this wrote is still owed.
+    if (this.pendingGap === gap && gap?.size === installed?.size)
+      this.pendingGap = null;
     this.noteLedgerRename(written, outcome);
   }
 
@@ -3198,6 +3230,7 @@ export class DesktopStateService {
     if (
       this.ledger.syncOwed !== null ||
       this.scopedDeletes.length > 0 ||
+      this.pendingGap !== null ||
       this.receiptsJudgedThrough > this.ledger.cutoffs.receiptsJudgedThrough
     )
       return true;
