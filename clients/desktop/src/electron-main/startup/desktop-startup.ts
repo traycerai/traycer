@@ -727,52 +727,54 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
       close();
       return;
     }
-    if (shellQuitState.isQuitting() || closingWindowIds.has(windowId)) return;
+    if (shellQuitState.isQuitting()) return;
+    if (closingWindowIds.has(windowId)) {
+      bridge.quitDecisions.retryTimedDecision(windowId);
+      return;
+    }
     closingWindowIds.add(windowId);
     try {
-      await bridge.unsyncedExitGate.run(
-        {
-          kind: "close-window",
-          windowId,
-          timeoutMs: QUIT_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS,
-          askNatively: async () => {
-            if (window.isDestroyed() || shellQuitState.isQuitting())
-              return false;
-            const { response } = await dialog.showMessageBox(window, {
-              type: "warning",
-              message: "You have unsynced changes.",
-              buttons: ["Close anyway", "Keep open"],
-              defaultId: 1,
-              cancelId: 1,
-              noLink: true,
-            });
-            return response === 0;
-          },
+      const attempt = bridge.unsyncedExitGate.createAttempt({
+        kind: "close-window",
+        windowId,
+        timeoutMs: QUIT_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS,
+        askNatively: async () => {
+          if (window.isDestroyed() || shellQuitState.isQuitting()) return false;
+          const { response } = await dialog.showMessageBox(window, {
+            type: "warning",
+            message: "You have unsynced changes.",
+            buttons: ["Close anyway", "Keep open"],
+            defaultId: 1,
+            cancelId: 1,
+            noLink: true,
+          });
+          return response === 0;
         },
-        async () => {
-          if (shellQuitState.isQuitting()) return;
-          if (bridge.needsFinalBrowserCaptureForWindow(windowId)) {
-            await bridge
-              .prepareBrowserWindowClose(windowId)
-              .catch((error: unknown) => {
-                log.warn(
-                  "[desktop] final browser capture failed during window close",
-                  {
-                    windowId,
-                    error,
-                  },
-                );
-              });
-          }
-          if (
-            !shellQuitState.isQuitting() &&
-            windowRegistry?.getWindowById(windowId) === window &&
-            !window.isDestroyed()
-          ) {
-            close();
-          }
-        },
-      );
+      });
+      if (bridge.needsFinalBrowserCaptureForWindow(windowId)) {
+        if (!(await attempt.run(() => true)) || shellQuitState.isQuitting())
+          return;
+        await bridge
+          .prepareBrowserWindowClose(windowId)
+          .catch((error: unknown) => {
+            log.warn(
+              "[desktop] final browser capture failed during window close",
+              {
+                windowId,
+                error,
+              },
+            );
+          });
+      }
+      if (shellQuitState.isQuitting()) return;
+      await attempt.run(() => {
+        if (
+          !shellQuitState.isQuitting() &&
+          windowRegistry?.getWindowById(windowId) === window &&
+          !window.isDestroyed()
+        )
+          close();
+      });
     } finally {
       closingWindowIds.delete(windowId);
     }
@@ -1732,38 +1734,41 @@ function wireAppLifecycle(
     services.tray?.dispose();
   };
 
-  const authorizeQuitAfterFlush = (): void => {
+  const authorizeQuitAfterFlush = async (
+    check: (() => Promise<boolean>) | null,
+    commit: () => boolean,
+  ): Promise<boolean> => {
     const finalBrowserCapture =
       state.bridge?.captureFinalBrowserState() ?? Promise.resolve();
     const finishedRecordings =
       state.bridge?.finishSoundtrackRecordings(
         QUIT_SOUNDTRACK_RECORDING_TIMEOUT_MS,
       ) ?? Promise.resolve();
-    void Promise.all([
-      flushShellState(),
-      finishedRecordings.catch((error: unknown) => {
-        log.warn(
-          "[desktop] finishing a soundtrack recording failed - quitting anyway",
-          error,
-        );
-      }),
-      finalBrowserCapture.catch((error) => {
-        log.warn(
-          "[desktop] final browser capture failed - quitting anyway",
-          error,
-        );
-      }),
-    ])
-      .then(() => {
-        quitAuthorized = true;
-        app.quit();
-      })
-      .catch((error) => {
-        log.error(
-          "[desktop] failed to authorize quit after state flush",
-          error,
-        );
-      });
+    try {
+      await Promise.all([
+        flushShellState(),
+        finishedRecordings.catch((error: unknown) => {
+          log.warn(
+            "[desktop] finishing a soundtrack recording failed - quitting anyway",
+            error,
+          );
+        }),
+        finalBrowserCapture.catch((error) => {
+          log.warn(
+            "[desktop] final browser capture failed - quitting anyway",
+            error,
+          );
+        }),
+      ]);
+      if (check !== null && !(await check())) return false;
+      if (!commit()) return false;
+      quitAuthorized = true;
+      app.quit();
+      return true;
+    } catch (error) {
+      log.error("[desktop] failed to authorize quit after state flush", error);
+      return false;
+    }
   };
 
   const quitTransactions = new QuitTransactions({
@@ -1804,7 +1809,13 @@ function wireAppLifecycle(
       services.tray?.setQuitStopping(stopping);
     },
     revealDelayMs: QUIT_STOPPING_REVEAL_DELAY_MS,
-    unsyncedEditsGate: () => runUnsyncedEditsGate(services.bridge),
+    createUnsyncedEditsGate: () => {
+      const attempt = services.bridge.unsyncedExitGate.createAttempt({
+        kind: "quit",
+        timeoutMs: QUIT_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS,
+      });
+      return async () => (await attempt.run(() => true)) === true;
+    },
     // Never START a new host mutation this late - only drain whatever
     // `HostController` mutation is already in flight (bounded), so the
     // desktop doesn't swap its own bytes out from under a subprocess
@@ -1867,7 +1878,7 @@ function wireAppLifecycle(
     }
     if (state.bridge === null) {
       event.preventDefault();
-      authorizeQuitAfterFlush();
+      void authorizeQuitAfterFlush(null, () => true);
       return;
     }
 

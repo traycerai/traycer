@@ -202,17 +202,18 @@ export interface QuitTransactionDeps {
   readonly setStoppingIndicator: (stopping: boolean) => void;
   readonly revealDelayMs: number;
   /**
-   * The existing unsynced-edits intercept: `proceed` when nothing is unsynced
-   * or the user chose to quit anyway, `stay-open` when they cancelled or the
-   * intercept failed.
+   * A single ordinary quit shares consent across its initial and final checks.
    */
-  readonly unsyncedEditsGate: () => Promise<"proceed" | "stay-open">;
+  readonly createUnsyncedEditsGate: () => () => Promise<boolean>;
   /** The existing update-install quit sequence (`runUpdateInstallQuitSequence`). */
   readonly runUpdateInstallSequence: (
     hooks: UpdateInstallQuitHooks,
   ) => Promise<void>;
-  /** Flush shell state, then let the quit through. */
-  readonly authorizeQuitAfterFlush: () => void;
+  /** Flush shell state, recheck ordinary quits, then commit and quit together. */
+  readonly authorizeQuitAfterFlush: (
+    check: (() => Promise<boolean>) | null,
+    commit: () => boolean,
+  ) => Promise<boolean>;
   /** Let the quit through now: the update path's second pass. */
   readonly authorizeQuitNow: () => void;
   /** Leave the app running (`quitState.resetQuitting()`, and a reachable window). */
@@ -330,6 +331,7 @@ class QuitTransaction {
   readonly reason: QuitReason;
   private readonly preset: HostQuitDecision | null;
   private readonly onEnded: () => void;
+  private readonly checkUnsyncedEdits: () => Promise<boolean>;
   /** Hand this quit to the relaunch whose takeover waited for its stop. */
   private readonly onRelaunchTakeover: () => void;
 
@@ -378,6 +380,7 @@ class QuitTransaction {
     onRelaunchTakeover: () => void,
   ) {
     this.deps = deps;
+    this.checkUnsyncedEdits = deps.createUnsyncedEditsGate();
     this.reason = reason;
     this.preset = preset;
     this.onEnded = onEnded;
@@ -505,7 +508,7 @@ class QuitTransaction {
     await this.deps.runUpdateInstallSequence({
       authorizeQuit: () => {
         this.quitting = true;
-        this.deps.authorizeQuitAfterFlush();
+        void this.deps.authorizeQuitAfterFlush(null, () => true);
       },
       stayOpen: () => {
         this.stayOpen("relaunch-failed");
@@ -516,9 +519,9 @@ class QuitTransaction {
   // ---- user ----------------------------------------------------------------
 
   private async runUser(): Promise<void> {
-    const gate = await this.deps.unsyncedEditsGate();
+    const approved = await this.checkUnsyncedEdits();
     if (this.superseded) return;
-    if (gate === "stay-open") {
+    if (!approved) {
       this.stayOpen("unsynced-edits");
       return;
     }
@@ -949,15 +952,30 @@ class QuitTransaction {
       await this.handOverAfterStop();
       return;
     }
-    this.quitting = true;
     this.endStopping();
-    // Permanent from here: nothing may bring the host back while the app
-    // leaves.
-    this.deps.controller.quiesce();
     await this.applyRemember();
-    this.releaseHold();
-    this.deps.publishState({ requestId: this.requestId, phase: "quitting" });
-    this.deps.authorizeQuitAfterFlush();
+    if (this.ended || this.quitting) return;
+    const authorized = await this.deps.authorizeQuitAfterFlush(
+      this.checkUnsyncedEdits,
+      () => {
+        if (this.ended || this.quitting || this.relaunchTakeoverPending)
+          return false;
+        this.quitting = true;
+        this.deps.controller.quiesce();
+        this.releaseHold();
+        this.deps.publishState({
+          requestId: this.requestId,
+          phase: "quitting",
+        });
+        return true;
+      },
+    );
+    if (authorized || this.ended) return;
+    if (this.relaunchTakeoverPending) {
+      await this.handOverAfterStop();
+      return;
+    }
+    this.stayOpen("unsynced-edits");
   }
 
   private stayOpen(reason: string): void {

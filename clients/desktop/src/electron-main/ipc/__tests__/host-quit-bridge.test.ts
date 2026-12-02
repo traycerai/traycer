@@ -475,10 +475,12 @@ function transactionsOver(fixture: Fixture): {
     publishState: (event) => {
       fixture.bridge.publishHostQuitState(event);
     },
-    unsyncedEditsGate: async () => "proceed",
+    createUnsyncedEditsGate: () => async () => true,
     runUpdateInstallSequence: async () => undefined,
-    authorizeQuitAfterFlush: () => {
+    authorizeQuitAfterFlush: async (_check, commit) => {
+      if (!commit()) return false;
       authorized += 1;
+      return true;
     },
     authorizeQuitNow: () => undefined,
     stayOpen: () => undefined,

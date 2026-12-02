@@ -10,7 +10,9 @@ export interface RendererDecisionWaiter<TDecision> {
   readonly windowId: string;
   readonly resolve: (decision: TDecision) => void;
   readonly reject: (error: Error) => void;
-  readonly serviceTimer: NodeJS.Timeout;
+  timer: NodeJS.Timeout | undefined;
+  acknowledged: boolean;
+  readonly answerTimeoutMs: number | undefined;
 }
 
 /**
@@ -94,12 +96,15 @@ export class RendererDecisionRequests<TDecision> {
   request(
     target: RendererDecisionTarget | null,
     send: (windowId: string, requestId: string) => boolean,
-    requireReady: boolean,
+    options: {
+      readonly requireReady: boolean;
+      readonly answerTimeoutMs?: number;
+    },
   ): Promise<TDecision> {
     if (target === null) {
       return Promise.reject(new Error(this.messages.noWindow));
     }
-    if (requireReady && !this.readyWindowIds.has(target.windowId)) {
+    if (options.requireReady && !this.readyWindowIds.has(target.windowId)) {
       return Promise.reject(new Error(this.messages.notReady));
     }
     this.rejectWhere(
@@ -121,7 +126,9 @@ export class RendererDecisionRequests<TDecision> {
         windowId: target.windowId,
         resolve,
         reject,
-        serviceTimer,
+        timer: serviceTimer,
+        acknowledged: false,
+        answerTimeoutMs: options.answerTimeoutMs,
       });
       this.revealTarget(target.windowId);
       if (send(target.windowId, requestId)) {
@@ -136,8 +143,7 @@ export class RendererDecisionRequests<TDecision> {
 
   /**
    * The window started servicing `requestId`: the ack timer stops, and the
-   * decision may now take as long as the person needs. `false` when no
-   * pending request of that window has that id.
+   * optional answer timer starts. Duplicate acknowledgements cannot extend it.
    */
   acknowledge(windowId: string, requestId: string): boolean {
     const waiter = this.waiters.find(
@@ -146,7 +152,20 @@ export class RendererDecisionRequests<TDecision> {
     if (waiter === undefined) {
       return false;
     }
-    clearTimeout(waiter.serviceTimer);
+    if (waiter.acknowledged) return true;
+    waiter.acknowledged = true;
+    clearTimeout(waiter.timer);
+    waiter.timer =
+      waiter.answerTimeoutMs === undefined
+        ? undefined
+        : setTimeout(() => {
+            const expired = this.remove(requestId);
+            if (expired === null) return;
+            this.onAbandoned?.(expired);
+            expired.reject(
+              new Error("Renderer did not answer the window close question"),
+            );
+          }, waiter.answerTimeoutMs);
     return true;
   }
 
@@ -164,7 +183,7 @@ export class RendererDecisionRequests<TDecision> {
       return null;
     }
     const waiter = this.waiters.splice(waiterIndex, 1)[0];
-    clearTimeout(waiter.serviceTimer);
+    clearTimeout(waiter.timer);
     return waiter;
   }
 
@@ -176,13 +195,21 @@ export class RendererDecisionRequests<TDecision> {
       return null;
     }
     const waiter = this.waiters.splice(waiterIndex, 1)[0];
-    clearTimeout(waiter.serviceTimer);
+    clearTimeout(waiter.timer);
     return waiter;
   }
 
   /** Reject `windowId`'s pending request with `error`. */
   rejectWindow(windowId: string, error: Error): void {
     this.rejectWhere((waiter) => waiter.windowId === windowId, error);
+  }
+
+  retryTimedDecision(windowId: string): void {
+    this.rejectWhere(
+      (waiter) =>
+        waiter.windowId === windowId && waiter.answerTimeoutMs !== undefined,
+      new Error("Window close requested again"),
+    );
   }
 
   rejectRendererReset(windowId: string): void {
@@ -218,7 +245,7 @@ export class RendererDecisionRequests<TDecision> {
         retained.push(waiter);
         continue;
       }
-      clearTimeout(waiter.serviceTimer);
+      clearTimeout(waiter.timer);
       this.onAbandoned?.(waiter);
       waiter.reject(error);
     }

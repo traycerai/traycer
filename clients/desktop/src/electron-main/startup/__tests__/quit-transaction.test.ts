@@ -517,10 +517,10 @@ function buildRig(scenario: Scenario): Rig {
             : `state:${event.phase}:${String(event.requestId)}`,
         );
       },
-      unsyncedEditsGate: () => {
+      createUnsyncedEditsGate: () => () => {
         counts.gate += 1;
         events.push("gate");
-        return Promise.resolve(scenario.gate);
+        return Promise.resolve(scenario.gate === "proceed");
       },
       runUpdateInstallSequence: (received) => {
         hooks = received;
@@ -529,10 +529,12 @@ function buildRig(scenario: Scenario): Rig {
           updateSequenceWaiters.push(resolve);
         });
       },
-      authorizeQuitAfterFlush: () => {
+      authorizeQuitAfterFlush: async (_check, commit) => {
+        if (!commit()) return false;
         counts.authorize += 1;
         indicatorAtAuthorize.push([...indicator]);
         events.push("authorize");
+        return true;
       },
       authorizeQuitNow: () => {
         counts.authorizeNow += 1;
@@ -721,8 +723,8 @@ describe("user quit: ask", () => {
       ...USER_START,
       ASK_PROMPT,
       "verdict:keep",
-      "quiesce",
       "setMode:background:null",
+      "quiesce",
       "holdRelease",
       "state:quitting:req-1",
       "authorize",
@@ -754,9 +756,9 @@ describe("user quit: ask", () => {
       "verdict:stop",
       "state:stopping:req-1:idleOnly=false",
       "stop:force:detached",
-      "quiesce",
       "setMode:linked:null",
       "refresh:detached",
+      "quiesce",
       "holdRelease",
       "state:quitting:req-1",
       "authorize",

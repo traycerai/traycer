@@ -1234,7 +1234,9 @@ export class RunnerIpcBridge {
           kind,
           snapshot,
         } satisfies QuitRequest),
-      true,
+      kind === "close-window"
+        ? { requireReady: true, answerTimeoutMs: 30_000 }
+        : { requireReady: true },
     );
   }
 
@@ -1258,7 +1260,7 @@ export class RunnerIpcBridge {
           RunnerHostEvent.hostQuitRequest,
           hostQuitDecisionRequestFor(requestId, prompt),
         ),
-      true,
+      { requireReady: true },
     );
   }
 

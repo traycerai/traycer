@@ -132,7 +132,7 @@ async function confirmInstall(
         return sent;
       },
       // The update dialog host can answer on the sign-in surface as well.
-      false,
+      { requireReady: false },
     );
     if (decision !== "userConfirmedDiscard") return false;
     const fresh = await readCrossWindowUnsyncableReport(bridge);

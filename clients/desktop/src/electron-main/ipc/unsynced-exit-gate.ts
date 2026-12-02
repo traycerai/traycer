@@ -19,16 +19,43 @@ type UnsyncedExitScope =
       readonly confirm: () => Promise<boolean>;
     };
 
+interface UnsyncedExitAttempt {
+  run<T>(proceed: () => T | Promise<T>): Promise<T | undefined>;
+}
+
 export class UnsyncedExitGate {
   private readonly pendingScopes = new Set<string | null>();
 
   constructor(private readonly bridge: RunnerIpcBridge) {}
 
-  async run<T>(
+  run<T>(
     scope: UnsyncedExitScope,
     proceed: () => T | Promise<T>,
   ): Promise<T | undefined> {
+    if (scope.kind === "custom") {
+      return this.runWithDecision(scope.windowId, scope.confirm, proceed);
+    }
+    return this.createAttempt(scope).run(proceed);
+  }
+
+  createAttempt(scope: OwnerExit): UnsyncedExitAttempt {
     const windowId = scope.kind === "quit" ? null : scope.windowId;
+    const discardApproved = new Map<IpcManagedWindow, Set<string>>();
+    return {
+      run: (proceed) =>
+        this.runWithDecision(
+          windowId,
+          () => this.confirm(scope, windowId, discardApproved),
+          proceed,
+        ),
+    };
+  }
+
+  private async runWithDecision<T>(
+    windowId: string | null,
+    confirm: () => Promise<boolean>,
+    proceed: () => T | Promise<T>,
+  ): Promise<T | undefined> {
     if (
       this.pendingScopes.has(null) ||
       this.pendingScopes.has(windowId) ||
@@ -39,13 +66,9 @@ export class UnsyncedExitGate {
 
     this.pendingScopes.add(windowId);
     try {
-      const approved =
-        scope.kind === "custom"
-          ? await scope.confirm()
-          : await this.confirm(scope, windowId);
-      if (!approved) return undefined;
+      if (!(await confirm())) return undefined;
     } catch (error) {
-      log.warn("[desktop] unsynced exit decision failed", { scope, error });
+      log.warn("[desktop] unsynced exit decision failed", { windowId, error });
       return undefined;
     } finally {
       this.pendingScopes.delete(windowId);
@@ -56,8 +79,8 @@ export class UnsyncedExitGate {
   private async confirm(
     scope: OwnerExit,
     windowId: string | null,
+    discardApproved: Map<IpcManagedWindow, Set<string>>,
   ): Promise<boolean> {
-    const discardApproved = new Map<IpcManagedWindow, Set<string>>();
     const synced = new Map<IpcManagedWindow, ReadonlySet<string>>();
     for (;;) {
       const snapshots = await this.bridge.requestWindowUnsyncedSnapshots(
