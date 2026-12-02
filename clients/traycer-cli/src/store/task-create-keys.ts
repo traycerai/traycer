@@ -78,6 +78,7 @@ const taskCreateKeyRecordSchema = z.discriminatedUnion("state", [
   taskCreateKeyCommon.extend({
     state: z.literal("done"),
     sandboxName: z.string().min(1).optional(),
+    defaultModel: z.string().min(1).optional(),
     destination: z
       .object({ selector: z.string().min(1), hostId: z.string().min(1) })
       .optional(),

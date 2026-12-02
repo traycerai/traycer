@@ -11,6 +11,7 @@ import {
   createAgentRequestSchemaV30,
   createAgentRequestSchemaV31,
   createAgentRequestSchemaV32,
+  createAgentRequestSchemaV33,
   createAgentResponseSchema,
   agentSelectionGuideRequestSchema,
   agentSelectionGuideResponseSchema,
@@ -26,9 +27,11 @@ import {
   getAgentTranscriptResponseSchema,
   listHarnessModelsRequestSchemaV10,
   listHarnessModelsRequestSchemaV20,
+  listHarnessModelsRequestSchemaV21,
   listHarnessModelsRequestSchema,
   listHarnessModelsResponseSchemaV20,
   listHarnessModelsResponseSchemaV21,
+  listHarnessModelsResponseSchemaV22,
   listHarnessModelsResponseSchema,
   listAgentsRequestSchema,
   listAgentsResponseSchema,
@@ -111,6 +114,23 @@ export const agentCreateV32 = defineRpcContract({
   schemaVersion: { major: 3, minor: 2 } as const,
   requestSchema: createAgentRequestSchemaV32,
   responseSchema: createAgentResponseSchema,
+});
+
+export const agentCreateV33 = defineRpcContract({
+  method: "agent.create",
+  schemaVersion: { major: 3, minor: 3 } as const,
+  requestSchema: createAgentRequestSchemaV33,
+  responseSchema: createAgentResponseSchema,
+});
+
+export const agentCreateUpgradeV32ToV33 = defineUpgradePath<
+  typeof agentCreateV32,
+  typeof agentCreateV33
+>({
+  from: agentCreateV32.schemaVersion,
+  to: agentCreateV33.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export const agentCreateUpgradeV31ToV32 = defineUpgradePath<
@@ -239,11 +259,11 @@ export const agentCreateUpgradeV30ToV31 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
-export const agentCreateDowngradeV32ToV20 = defineDowngradePath<
-  typeof agentCreateV32,
+export const agentCreateDowngradeV33ToV20 = defineDowngradePath<
+  typeof agentCreateV33,
   typeof agentCreateV20
 >({
-  from: { major: 3, minor: 2 },
+  from: agentCreateV33.schemaVersion,
   to: { major: 2, minor: 0 },
   downgradeRequest: () => ({
     ok: false,
@@ -256,11 +276,11 @@ export const agentCreateDowngradeV32ToV20 = defineDowngradePath<
   downgradeResponse: (response) => ({ ok: true, value: response }),
 });
 
-export const agentCreateDowngradeV32ToV10 = defineDowngradePath<
-  typeof agentCreateV32,
+export const agentCreateDowngradeV33ToV10 = defineDowngradePath<
+  typeof agentCreateV33,
   typeof agentCreateV10
 >({
-  from: { major: 3, minor: 2 },
+  from: agentCreateV33.schemaVersion,
   to: { major: 1, minor: 0 },
   downgradeRequest: () => ({
     ok: false,
@@ -327,15 +347,32 @@ export const agentListHarnessModelsV20 = defineRpcContract({
 export const agentListHarnessModelsV21 = defineRpcContract({
   method: "agent.listHarnessModels",
   schemaVersion: { major: 2, minor: 1 } as const,
-  requestSchema: listHarnessModelsRequestSchema,
+  requestSchema: listHarnessModelsRequestSchemaV21,
   responseSchema: listHarnessModelsResponseSchemaV21,
 });
 
 export const agentListHarnessModelsV22 = defineRpcContract({
   method: "agent.listHarnessModels",
   schemaVersion: { major: 2, minor: 2 } as const,
+  requestSchema: listHarnessModelsRequestSchemaV21,
+  responseSchema: listHarnessModelsResponseSchemaV22,
+});
+
+export const agentListHarnessModelsV23 = defineRpcContract({
+  method: "agent.listHarnessModels",
+  schemaVersion: { major: 2, minor: 3 } as const,
   requestSchema: listHarnessModelsRequestSchema,
   responseSchema: listHarnessModelsResponseSchema,
+});
+
+export const agentListHarnessModelsUpgradeV22ToV23 = defineUpgradePath<
+  typeof agentListHarnessModelsV22,
+  typeof agentListHarnessModelsV23
+>({
+  from: agentListHarnessModelsV22.schemaVersion,
+  to: agentListHarnessModelsV23.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export const agentListHarnessModelsUpgradeV21ToV22 = defineUpgradePath<
@@ -376,12 +413,24 @@ export const agentListHarnessModelsUpgradeV1ToV2 = defineUpgradePath<
 });
 
 export const agentListHarnessModelsDowngradeV2ToV1 = defineDowngradePath<
-  typeof agentListHarnessModelsV22,
+  typeof agentListHarnessModelsV23,
   typeof agentListHarnessModelsV10
 >({
-  from: { major: 2, minor: 2 },
+  from: agentListHarnessModelsV23.schemaVersion,
   to: { major: 1, minor: 0 },
   downgradeRequest: (request) => {
+    if (
+      request.targetHost !== undefined ||
+      request.defaultModelFor !== undefined
+    ) {
+      return {
+        ok: false,
+        error: {
+          code: "DOWNGRADE_UNSUPPORTED",
+          message: "This model lookup requires a newer Traycer host.",
+        },
+      };
+    }
     if (
       request.profileId !== undefined &&
       request.profileId !== null &&

@@ -821,6 +821,82 @@ describe("useMergedNotificationsActions markAllAsRead composition", () => {
       });
     });
 
+    it("records the confirmed-write floor for a write answered after the relay session changed", async () => {
+      bindHostClient();
+      notificationFeedMode.value = "cloud";
+      const held = holdCloudAnswer("host.notifications.cloudFeed.markRead");
+      seedCloudFeed();
+      const { result } = renderHook(() => useCloudActionsAndRow(), {
+        wrapper: createWrapper(),
+      });
+      const row = result.current.row;
+      if (row === null) throw new Error("expected cloud row");
+
+      act(() => {
+        result.current.actions.markAsRead(row);
+      });
+      await waitFor(() => {
+        expect(hostRequestMock).toHaveBeenCalledWith(
+          "host.notifications.cloudFeed.markRead",
+          { entryId: "entry-a" },
+        );
+      });
+      const epoch = useCloudNotificationsStore.getState().sessionEpoch;
+      act(() => {
+        useCloudNotificationsStore.getState().retainRowsForNewSession();
+      });
+      expect(useCloudNotificationsStore.getState().sessionEpoch).not.toBe(
+        epoch,
+      );
+      act(() => {
+        held.release(42);
+      });
+
+      await waitFor(() => {
+        expect(confirmedWriteSpy).toHaveBeenCalledWith("user-actions", 42);
+      });
+    });
+
+    it("records the confirmed-write floor for a write answered after the lane served again", async () => {
+      bindHostClient();
+      notificationFeedMode.value = "cloud";
+      const held = holdCloudAnswer("host.notifications.cloudFeed.markRead");
+      seedCloudFeed();
+      const { result } = renderHook(() => useCloudActionsAndRow(), {
+        wrapper: createWrapper(),
+      });
+      const row = result.current.row;
+      if (row === null) throw new Error("expected cloud row");
+
+      act(() => {
+        result.current.actions.markAsRead(row);
+      });
+      await waitFor(() => {
+        expect(hostRequestMock).toHaveBeenCalledWith(
+          "host.notifications.cloudFeed.markRead",
+          { entryId: "entry-a" },
+        );
+      });
+      const generation =
+        useCloudNotificationsStore.getState().servingGeneration;
+      act(() => {
+        useCloudNotificationsStore
+          .getState()
+          .setConnectionState("reconnecting");
+        useCloudNotificationsStore.getState().setConnectionState("connected");
+      });
+      expect(useCloudNotificationsStore.getState().servingGeneration).not.toBe(
+        generation,
+      );
+      act(() => {
+        held.release(41);
+      });
+
+      await waitFor(() => {
+        expect(confirmedWriteSpy).toHaveBeenCalledWith("user-actions", 41);
+      });
+    });
+
     it.each([
       {
         name: "markRead",
@@ -1848,6 +1924,136 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
     });
     act(() => {
       result.current.markAsRead("host:retained-local");
+    });
+
+    expect(hostRequestMock).not.toHaveBeenCalled();
+  });
+
+  it("marks an absent cloud entry by occurrence id and resolves the server applying it", async () => {
+    bindHostClient();
+    notificationFeedMode.value = "cloud";
+    hostRequestMock.mockImplementation((method: string) =>
+      method === "host.notifications.cloudFeed.markRead"
+        ? Promise.resolve({ status: "applied", version: 12 })
+        : defaultHostRequest(method),
+    );
+    const { result } = renderHook(() => useMergedNotificationsActions(), {
+      wrapper: createWrapper(),
+    });
+
+    let outcome: Promise<"applied" | "failed"> | null = null;
+    act(() => {
+      outcome = result.current.markCloudEntryRead("push-entry", "user-actions");
+    });
+
+    await expect(outcome).resolves.toBe("applied");
+    const calls = hostRequestMock.mock.calls.filter(
+      (call) => call[0] === "host.notifications.cloudFeed.markRead",
+    );
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.[1]).toEqual({ entryId: "push-entry" });
+  });
+
+  it("resolves an occurrence mark the cloud answers unavailable as failed", async () => {
+    bindHostClient();
+    notificationFeedMode.value = "cloud";
+    hostRequestMock.mockImplementation((method: string) =>
+      method === "host.notifications.cloudFeed.markRead"
+        ? Promise.resolve({ status: "unavailable", version: null })
+        : defaultHostRequest(method),
+    );
+    const { result } = renderHook(() => useMergedNotificationsActions(), {
+      wrapper: createWrapper(),
+    });
+
+    let outcome: Promise<"applied" | "failed"> | null = null;
+    act(() => {
+      outcome = result.current.markCloudEntryRead("push-entry", "user-actions");
+    });
+
+    await expect(outcome).resolves.toBe("failed");
+  });
+
+  it("leaves a lane that served again untouched by a failure sent before it", async () => {
+    bindHostClient();
+    notificationFeedMode.value = "cloud";
+    let answerMark: (answer: unknown) => void = () => {
+      throw new Error("expected the mark to be in flight");
+    };
+    hostRequestMock.mockImplementation((method: string) =>
+      method === "host.notifications.cloudFeed.markRead"
+        ? new Promise((resolve) => {
+            answerMark = resolve;
+          })
+        : defaultHostRequest(method),
+    );
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [],
+      summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+      version: 10,
+    });
+    const epoch = useCloudNotificationsStore.getState().sessionEpoch;
+    const { result } = renderHook(() => useMergedNotificationsActions(), {
+      wrapper: createWrapper(),
+    });
+
+    let outcome: Promise<"applied" | "failed"> | null = null;
+    act(() => {
+      outcome = result.current.markCloudEntryRead("push-entry", "user-actions");
+    });
+    await waitFor(() => {
+      expect(hostRequestMock).toHaveBeenCalledWith(
+        "host.notifications.cloudFeed.markRead",
+        { entryId: "push-entry" },
+      );
+    });
+    act(() => {
+      useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+      useCloudNotificationsStore.getState().setConnectionState("connected");
+    });
+    answerMark({ status: "unavailable", version: null });
+
+    await expect(outcome).resolves.toBe("failed");
+    expect(useCloudNotificationsStore.getState()).toMatchObject({
+      sessionEpoch: epoch,
+      connectionState: "connected",
+    });
+  });
+
+  it("does not mark an absent cloud entry for a different account", async () => {
+    bindHostClient();
+    notificationFeedMode.value = "cloud";
+    const { result } = renderHook(() => useMergedNotificationsActions(), {
+      wrapper: createWrapper(),
+    });
+
+    await expect(
+      result.current.markCloudEntryRead("push-entry", "user-other"),
+    ).resolves.toBe("failed");
+    expect(hostRequestMock).not.toHaveBeenCalled();
+  });
+
+  it("does not mark an absent cloud entry when the feed is not cloud", async () => {
+    bindHostClient();
+    const { result } = renderHook(() => useMergedNotificationsActions(), {
+      wrapper: createWrapper(),
+    });
+
+    await expect(
+      result.current.markCloudEntryRead("push-entry", "user-actions"),
+    ).resolves.toBe("failed");
+    expect(hostRequestMock).not.toHaveBeenCalled();
+  });
+
+  it("does not mark a cloud entry from a feed-id string without its row", () => {
+    bindHostClient();
+    notificationFeedMode.value = "cloud";
+    const { result } = renderHook(() => useMergedNotificationsActions(), {
+      wrapper: createWrapper(),
+    });
+
+    act(() => {
+      result.current.markAsRead(cloudNotificationFeedId("push-entry"));
     });
 
     expect(hostRequestMock).not.toHaveBeenCalled();

@@ -187,6 +187,18 @@ function isHostUnsupportedError(error: unknown): boolean {
 
 export interface MergedNotificationsActions {
   readonly markAsRead: (row: MergedNotificationRow | string) => void;
+  /**
+   * Marks one cloud entry read by its id, for an activation made before this
+   * window holds the row (a push tapped while its row is still in flight). An
+   * entry id names one occurrence, so the mark cannot reach another. Goes out
+   * only while `originatingAccountId` is the live account and the feed is
+   * cloud. Resolves `"applied"` only when the server applied the mark, and
+   * `"failed"` for anything else, a mark never sent included.
+   */
+  readonly markCloudEntryRead: (
+    entryId: string,
+    originatingAccountId: string | null,
+  ) => Promise<"applied" | "failed">;
   readonly clear: (row: MergedNotificationRow) => void;
   readonly clearAll: () => void;
   readonly markAllAsRead: () => void;
@@ -239,6 +251,9 @@ interface HostNotificationMutationContext {
 interface CloudFeedMutationContext {
   readonly hostId: string | null;
   readonly sessionEpoch: number;
+  /** The lane's serving stretch the write went out in; see
+   * `servingSameStretch`. */
+  readonly servingGeneration: number;
   /**
    * The account the write was made as: feed versions are per account, so a
    * result that resolves after a switch is not the new account's.
@@ -330,6 +345,12 @@ function captureOtherOriginContext(hostId: string): OtherOriginMutationContext {
 interface CloudMarkReadVariables extends CloudFeedEntryVariables {
   /** Null for a single-entry gesture; expansions retain the feed they began on. */
   readonly bulkFeed: NotificationFeedDispatchContext | null;
+  /**
+   * The entry is named by its occurrence id rather than by a row this window
+   * holds (`markCloudEntryRead`): it goes out without the row, on the same
+   * live-account gate.
+   */
+  readonly byOccurrence: boolean;
 }
 
 /** A queued gesture lost its feed before the request could leave. This is
@@ -1465,25 +1486,23 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
   const markCloudUnavailable = (): void => {
     useCloudNotificationsStore.getState().setConnectionState("unavailable");
   };
-  const handleCloudMutationResult = (data: {
-    readonly status: "applied" | "unavailable";
-    readonly version: number | null;
-  }): void => {
-    if (data.status === "unavailable") {
-      markCloudUnavailable();
-      return;
-    }
-    // A cached feed from before this write would show it undone on the next
-    // cold open.
-    const accountId = useAuthStore.getState().contextMetadata?.userId ?? null;
-    if (accountId !== null) {
-      noteNotificationFeedConfirmedWrite(accountId, data.version);
-    }
-  };
+  /**
+   * Whether the lane still serves the stretch a write went out in. A refusal
+   * or error answered after the lane went down and served again describes
+   * the old stretch, so it must not take down the recovered one.
+   */
+  const servingSameStretch = (
+    context: CloudFeedMutationContext | null,
+  ): boolean =>
+    context !== null &&
+    useCloudNotificationsStore.getState().servingGeneration ===
+      context.servingGeneration;
   const captureCloudMutationContext = useCallback(
     (): CloudFeedMutationContext => ({
       hostId: client?.getActiveHostId() ?? null,
       sessionEpoch: useCloudNotificationsStore.getState().sessionEpoch,
+      servingGeneration:
+        useCloudNotificationsStore.getState().servingGeneration,
       accountId: useAuthStore.getState().contextMetadata?.userId ?? null,
     }),
     [client],
@@ -1500,6 +1519,37 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
         context.accountId,
     [client],
   );
+  /**
+   * Settles a cloud write's answer. A refusal takes the lane down only while
+   * the write still describes it (`isCurrentCloudMutation` and the same
+   * serving stretch). A confirmed write records its account's confirmed-write
+   * floor whatever session or relay answered it, while that account is still
+   * the live, authorized one: the floor is account-wide and versioned, so a
+   * cached feed from before the write is not shown on the next cold open.
+   */
+  const handleCloudMutationResult = (
+    data: {
+      readonly status: "applied" | "unavailable";
+      readonly version: number | null;
+    },
+    context: CloudFeedMutationContext,
+  ): void => {
+    if (data.status === "unavailable") {
+      if (isCurrentCloudMutation(context) && servingSameStretch(context)) {
+        markCloudUnavailable();
+      }
+      return;
+    }
+    const liveAccountId =
+      useAuthStore.getState().contextMetadata?.userId ?? null;
+    if (
+      context.accountId !== null &&
+      context.accountId === liveAccountId &&
+      cloudAuthorizedNow()
+    ) {
+      noteNotificationFeedConfirmedWrite(context.accountId, data.version);
+    }
+  };
   const cloudMarkRead = useHostMutation<
     HostRpcRegistry,
     "host.notifications.cloudFeed.markRead",
@@ -1515,11 +1565,12 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
           "host.notifications.cloudFeed.markRead",
         );
       }
+      const accountId = variables.mutationContext.originatingAccountId;
       if (
-        !canMutateCloudEntry(
-          variables.entryId,
-          variables.mutationContext.originatingAccountId,
-        )
+        variables.byOccurrence
+          ? liveFeedMode.current !== "cloud" ||
+            !cloudFeedAuthorizedNow(accountId)
+          : !canMutateCloudEntry(variables.entryId, accountId)
       ) {
         throw new NotificationFeedChangedError(
           "host.notifications.cloudFeed.markRead",
@@ -1532,16 +1583,17 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
       mutationKey: notificationsMutationKeys.cloudMarkRead(),
       onMutate: (variables) => variables.mutationContext,
       onSuccess: (data, _variables, context) => {
-        if (
-          context.current !== null &&
-          isCurrentCloudMutation(context.current)
-        ) {
-          handleCloudMutationResult(data);
+        if (context.current !== null) {
+          handleCloudMutationResult(data, context.current);
         }
       },
       onError: (error, _variables, context) => {
         if (error instanceof NotificationFeedChangedError) return;
-        if (context !== undefined && isCurrentCloudMutation(context.current)) {
+        if (
+          context !== undefined &&
+          isCurrentCloudMutation(context.current) &&
+          servingSameStretch(context.current)
+        ) {
           markCloudUnavailable();
         }
       },
@@ -1573,18 +1625,17 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
       mutationKey: notificationsMutationKeys.cloudMarkAllRead(),
       onMutate: (variables) => variables.mutationContext,
       onSuccess: (data, _variables, context) => {
-        if (
-          context.current === null ||
-          !isCurrentCloudMutation(context.current)
-        )
-          return;
+        if (context.current === null) return;
         if (data.status === "applied") {
-          handleCloudMutationResult({
-            status: "applied",
-            version: data.version,
-          });
+          handleCloudMutationResult(
+            { status: "applied", version: data.version },
+            context.current,
+          );
         } else if (data.status === "unavailable") {
-          handleCloudMutationResult({ status: "unavailable", version: null });
+          handleCloudMutationResult(
+            { status: "unavailable", version: null },
+            context.current,
+          );
         }
       },
       onError: (error, _variables, context) => {
@@ -1592,7 +1643,11 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
         // This is an optional RPC. Older cloud relays still support the
         // established per-entry write used by the compatibility fallback.
         if (isHostUnsupportedError(error)) return;
-        if (context !== undefined && isCurrentCloudMutation(context.current)) {
+        if (
+          context !== undefined &&
+          isCurrentCloudMutation(context.current) &&
+          servingSameStretch(context.current)
+        ) {
           markCloudUnavailable();
         }
       },
@@ -1624,16 +1679,17 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
       mutationKey: notificationsMutationKeys.cloudClear(),
       onMutate: (variables) => variables.mutationContext,
       onSuccess: (data, _variables, context) => {
-        if (
-          context.current !== null &&
-          isCurrentCloudMutation(context.current)
-        ) {
-          handleCloudMutationResult(data);
+        if (context.current !== null) {
+          handleCloudMutationResult(data, context.current);
         }
       },
       onError: (error, _variables, context) => {
         if (error instanceof NotificationFeedChangedError) return;
-        if (context !== undefined && isCurrentCloudMutation(context.current)) {
+        if (
+          context !== undefined &&
+          isCurrentCloudMutation(context.current) &&
+          servingSameStretch(context.current)
+        ) {
           markCloudUnavailable();
         }
       },
@@ -1665,16 +1721,17 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
       mutationKey: notificationsMutationKeys.cloudClearAll(),
       onMutate: (variables) => variables.mutationContext,
       onSuccess: (data, _variables, context) => {
-        if (
-          context.current !== null &&
-          isCurrentCloudMutation(context.current)
-        ) {
-          handleCloudMutationResult(data);
+        if (context.current !== null) {
+          handleCloudMutationResult(data, context.current);
         }
       },
       onError: (error, _variables, context) => {
         if (error instanceof NotificationFeedChangedError) return;
-        if (context !== undefined && isCurrentCloudMutation(context.current)) {
+        if (
+          context !== undefined &&
+          isCurrentCloudMutation(context.current) &&
+          servingSameStretch(context.current)
+        ) {
           markCloudUnavailable();
         }
       },
@@ -2273,6 +2330,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
           cloudMarkRead.mutate({
             entryId: target.sourceId,
             bulkFeed: null,
+            byOccurrence: false,
             mutationContext: { originatingAccountId, current: null },
           });
           return;
@@ -2294,6 +2352,31 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
         // dispatch-time read.
         if (!cloudAuthorizedNow()) return;
         globalMarkAsRead(parsed.sourceId);
+      },
+      markCloudEntryRead: async (entryId, clickAccountId) => {
+        if (
+          liveFeedMode.current !== "cloud" ||
+          !cloudFeedAuthorizedNow(clickAccountId)
+        ) {
+          return "failed";
+        }
+        useCloudNotificationsStore
+          .getState()
+          .markReadLocally(entryId, Date.now());
+        try {
+          const result = await cloudMarkRead.mutateAsync({
+            entryId,
+            bulkFeed: null,
+            byOccurrence: true,
+            mutationContext: {
+              originatingAccountId: clickAccountId,
+              current: null,
+            },
+          });
+          return result.status === "applied" ? "applied" : "failed";
+        } catch {
+          return "failed";
+        }
       },
       markAllAsRead: () => {
         if (!isCurrentFeed(renderedFeed)) return;
@@ -2360,6 +2443,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
                 await cloudMarkRead.mutateAsync({
                   entryId,
                   bulkFeed: renderedFeed,
+                  byOccurrence: false,
                   mutationContext: { originatingAccountId, current: null },
                 });
               } catch {
@@ -2441,6 +2525,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
             const result = await cloudMarkRead.mutateAsync({
               entryId,
               bulkFeed: consumptionFeed,
+              byOccurrence: false,
               mutationContext: { originatingAccountId, current: null },
             });
             // `unavailable` is a refusal, not a transport failure - the

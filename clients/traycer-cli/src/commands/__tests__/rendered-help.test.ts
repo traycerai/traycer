@@ -936,7 +936,7 @@ const EXPECTED_PUBLIC_SURFACE: readonly ExpectedSurfaceEntry[] = [
       { flags: "--idempotency-key <key>", mandatory: false },
       { flags: "--json", mandatory: false },
       { flags: "--message <text>", mandatory: true },
-      { flags: "--model <id>", mandatory: true },
+      { flags: "--model <id>", mandatory: false },
       { flags: "--no-progress", mandatory: false },
       { flags: "--permission-mode <mode>", mandatory: false },
       { flags: "--profile <ambient|id>", mandatory: false },
@@ -978,6 +978,7 @@ const EXPECTED_PUBLIC_SURFACE: readonly ExpectedSurfaceEntry[] = [
       { flags: "--quiet", mandatory: false },
       { flags: "--reasoning-effort <effort>", mandatory: false },
       { flags: "--service-tier <id>", mandatory: false },
+      { flags: "--host <name-or-id>", mandatory: false },
       { flags: "--surface <surface>", mandatory: false },
       { flags: "--workspace-entry <workspace=path>", mandatory: false },
       { flags: "--workspace-path <path>", mandatory: false },
@@ -1024,6 +1025,7 @@ const EXPECTED_PUBLIC_SURFACE: readonly ExpectedSurfaceEntry[] = [
   {
     path: "agent list-harness-models",
     options: [
+      { flags: "--host <name-or-id>", mandatory: false },
       { flags: "--json", mandatory: false },
       { flags: "--no-progress", mandatory: false },
       { flags: "--profile <ambient|id>", mandatory: false },

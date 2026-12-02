@@ -53,7 +53,7 @@ const WAKE_POLL_INTERVAL_MS = 2_000;
 
 interface SandboxRunSelection {
   readonly harnessId: string;
-  readonly model: string;
+  readonly model: string | null;
 }
 
 export async function planTaskSandbox(
@@ -141,7 +141,7 @@ async function requireOfferedAgent(
       "the selected harness isn't offered on sandboxes. Choose a different --harness.",
     );
   }
-  if (selection.harnessId !== "traycer") return;
+  if (selection.harnessId !== "traycer" || selection.model === null) return;
   const models = await fetchTraycerModelsViaHttp(
     config.serverBaseUrl,
     cloud.bearer(),
@@ -244,7 +244,7 @@ export async function readyTaskSandbox(
   cloud: TaskCloud,
   hostId: string,
   accepted: SandboxSummary | null,
-  selection: SandboxRunSelection,
+  selection: SandboxRunSelection | null,
 ): Promise<HostListItem> {
   const proxy = await cliIapProxyToken();
   const read = async () => {
@@ -261,7 +261,7 @@ export async function readyTaskSandbox(
   };
   const initial = accepted ?? (await read());
   if (initial === null || initial === undefined) throw unreachableTaskHost();
-  if (!initial.frozen && isSandboxAsleep(initial.state)) {
+  if (selection !== null && !initial.frozen && isSandboxAsleep(initial.state)) {
     const catalogue = await fetchSandboxCatalogueViaHttp(
       config.serverBaseUrl,
       cloud.bearer(),
