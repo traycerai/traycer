@@ -26,6 +26,7 @@ import {
 import { mockLocalHostEntry } from "../../host-client/mock/mock-host-directory";
 import { NO_TRANSPORT_EVIDENCE } from "../../host-selection/transport-evidence";
 import { WsRpcClient } from "../ws-rpc-client";
+import { createReleasedHostMemory } from "../released-sign-on";
 import { resetNegotiatedManifests } from "../negotiated-manifest-registry";
 import { TEST_CLIENT_IDENTITY } from "../../test-fixtures/client-identity";
 import {
@@ -77,6 +78,7 @@ function makeClient(
   localOpenAuth: LocalOpenAuth,
 ): WsRpcClient<typeof registry> {
   return new WsRpcClient({
+    releasedHosts: createReleasedHostMemory(),
     clientIdentity: TEST_CLIENT_IDENTITY,
     registry,
     requestId: () => "req-local-team-grant",

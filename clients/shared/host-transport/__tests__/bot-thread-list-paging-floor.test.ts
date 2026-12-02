@@ -28,6 +28,7 @@ import type {
   WebSocketOpenEvent,
 } from "../ws-factory";
 import { WsRpcClient } from "../ws-rpc-client";
+import { createReleasedHostMemory } from "../released-sign-on";
 
 const BOT_ID = "bot_01HZX5Y8K3M2N4P6Q7R8S9T0V1";
 const PAGED = { botId: BOT_ID, limit: 1, cursor: "t1.x" } as const;
@@ -86,6 +87,7 @@ function harness(): {
       abortSignal: new AbortController().signal,
     },
     client: new WsRpcClient<typeof hostRpcRegistry>({
+      releasedHosts: createReleasedHostMemory(),
       clientIdentity: TEST_CLIENT_IDENTITY,
       registry: hostRpcRegistry,
       requestId: () => REQUEST_ID,

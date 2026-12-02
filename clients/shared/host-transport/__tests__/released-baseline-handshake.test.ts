@@ -39,6 +39,7 @@ import type {
   WebSocketOpenEvent,
 } from "../ws-factory";
 import { WsRpcClient } from "../ws-rpc-client";
+import { createReleasedHostMemory } from "../released-sign-on";
 import {
   HostMethodVersionUnsatisfiedError,
   HostRpcError,
@@ -310,6 +311,7 @@ function createReleasedPeerClient(
     sockets,
     authority: authorityForContext(ctx),
     client: new WsRpcClient<typeof hostRpcRegistry>({
+      releasedHosts: createReleasedHostMemory(),
       clientIdentity: TEST_CLIENT_IDENTITY,
       registry: hostRpcRegistry,
       requestId: () => requestId,
@@ -550,6 +552,7 @@ describe.skipIf(baselines.length === 0)(
         };
         const ctx = makeRequestContext("token-smoke");
         const client = new WsRpcClient<typeof hostRpcRegistry>({
+          releasedHosts: createReleasedHostMemory(),
           clientIdentity: TEST_CLIENT_IDENTITY,
           registry: hostRpcRegistry,
           requestId: () => "req-smoke",
@@ -681,6 +684,7 @@ describe.skipIf(baselines.length === 0)(
         };
         const ctx = makeRequestContext("token-smoke");
         const client = new WsRpcClient<typeof baselineFallbackRegistry>({
+          releasedHosts: createReleasedHostMemory(),
           clientIdentity: TEST_CLIENT_IDENTITY,
           registry: baselineFallbackRegistry,
           requestId: () => "req-fallback-smoke",
@@ -758,6 +762,7 @@ describe.skipIf(baselines.length === 0)(
         };
         const ctx = makeRequestContext("token-smoke");
         const client = new WsRpcClient<typeof baselineUnsupportedRegistry>({
+          releasedHosts: createReleasedHostMemory(),
           clientIdentity: TEST_CLIENT_IDENTITY,
           registry: baselineUnsupportedRegistry,
           requestId: () => "req-unsupported-smoke",

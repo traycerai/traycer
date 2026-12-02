@@ -809,6 +809,8 @@ async function requestWithHostToken<
 ): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
   const logger = createCliLogger(config.environment);
   const client = new WsRpcClient<HostRpcRegistry>({
+    // The memory `observeHostInstance` writes.
+    releasedHosts: processReleasedHosts,
     ...(localDoor === null
       ? {}
       : {
@@ -848,7 +850,6 @@ async function requestWithHostToken<
             localDoor.releasedSignOn.forgetHeldRefusal(
               authority.endpoint.hostId,
             ),
-          releasedHosts: localDoor.releasedSignOn.hosts,
           surfacesNotProvisioned: true,
         }),
     registry: hostRpcRegistry,

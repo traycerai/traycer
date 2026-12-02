@@ -33,6 +33,7 @@ import {
 import type { HostDirectoryEntry } from "../host-directory";
 import type { RemoteHostDirectoryEntry } from "../remote-fetcher";
 import { WsRpcClient } from "../../host-transport/ws-rpc-client";
+import { createReleasedHostMemory } from "../../host-transport/released-sign-on";
 import {
   HostRequestAbortedError,
   HostRpcError,
@@ -630,6 +631,7 @@ describe("HostClient", () => {
       },
     };
     const wsClient = new WsRpcClient({
+      releasedHosts: createReleasedHostMemory(),
       clientIdentity: TEST_CLIENT_IDENTITY,
       registry,
       requestId: () => "req-byte-identical",
@@ -727,6 +729,7 @@ describe("HostClient", () => {
     };
 
     const wsClient = new WsRpcClient({
+      releasedHosts: createReleasedHostMemory(),
       clientIdentity: TEST_CLIENT_IDENTITY,
       registry,
       requestId: () => "req-1",
@@ -791,6 +794,7 @@ describe("HostClient", () => {
     ctx.release();
 
     const wsClient = new WsRpcClient({
+      releasedHosts: createReleasedHostMemory(),
       clientIdentity: TEST_CLIENT_IDENTITY,
       registry,
       requestId: () => "req-1",

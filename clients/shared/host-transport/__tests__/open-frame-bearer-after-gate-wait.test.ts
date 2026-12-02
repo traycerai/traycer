@@ -32,6 +32,7 @@ import { createWhatwgStreamWebSocketFactory } from "../whatwg-stream-ws-factory"
 import { createWhatwgWebSocketFactory } from "../whatwg-ws-factory";
 import { hostDialGate } from "../ws-dial-gate";
 import { WsRpcClient } from "../ws-rpc-client";
+import { createReleasedHostMemory } from "../released-sign-on";
 import { WsStreamClient } from "../ws-stream-client";
 
 const REQUEST_ID = "req-open-frame-bearer";
@@ -96,6 +97,7 @@ function startEchoFor(
 ): RpcCall {
   let settled = false;
   const client = new WsRpcClient<typeof echoRegistry>({
+    releasedHosts: createReleasedHostMemory(),
     clientIdentity: TEST_CLIENT_IDENTITY,
     registry: echoRegistry,
     requestId: () => REQUEST_ID,

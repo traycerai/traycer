@@ -426,6 +426,7 @@ function doorHarness(): DoorHarness {
   };
   let issued = 0;
   const client = new WsRpcClient<typeof testRegistry>({
+    releasedHosts: hosts,
     clientIdentity: TEST_CLIENT_IDENTITY,
     registry: testRegistry,
     requestId: () => {

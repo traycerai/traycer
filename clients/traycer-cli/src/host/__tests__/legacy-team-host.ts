@@ -1,6 +1,7 @@
 import { MutableBearerLease } from "@traycer-clients/shared/auth/bearer-source";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import { WsRpcClient } from "@traycer-clients/shared/host-transport/ws-rpc-client";
+import { createReleasedHostMemory } from "@traycer-clients/shared/host-transport/released-sign-on";
 import type {
   RequestOfMethod,
   ResponseOfMethod,
@@ -30,6 +31,7 @@ export const LEGACY_TEAM = {
 export class LegacyTeamHost {
   readonly requests: string[] = [];
   private readonly client = new WsRpcClient({
+    releasedHosts: createReleasedHostMemory(),
     clientIdentity: TEST_CLIENT_IDENTITY,
     registry: hostRpcRegistry,
     requestId: () => "legacy-team-host",

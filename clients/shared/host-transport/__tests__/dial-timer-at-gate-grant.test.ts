@@ -39,6 +39,7 @@ import { createWhatwgStreamWebSocketFactory } from "../whatwg-stream-ws-factory"
 import { createWhatwgWebSocketFactory } from "../whatwg-ws-factory";
 import { hostDialGate } from "../ws-dial-gate";
 import { WsRpcClient } from "../ws-rpc-client";
+import { createReleasedHostMemory } from "../released-sign-on";
 import { WsStreamClient } from "../ws-stream-client";
 
 const DIAL_TIMEOUT_MS = 10_000;
@@ -60,6 +61,7 @@ async function queueFor15sThenFreeASlot(
 
 function newRpcClient(): WsRpcClient<typeof echoRegistry> {
   return new WsRpcClient<typeof echoRegistry>({
+    releasedHosts: createReleasedHostMemory(),
     clientIdentity: TEST_CLIENT_IDENTITY,
     registry: echoRegistry,
     requestId: () => REQUEST_ID,

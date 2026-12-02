@@ -33,6 +33,7 @@ import {
   RetryableTransportError,
 } from "../../../../shared/host-transport/host-messenger";
 import { RetryEpisodeOutcomeUnknownError } from "../../../../shared/host-transport/retrying-messenger";
+import { processReleasedHosts } from "../../../../shared/host-transport/released-sign-on";
 import { createCliCredentialsStore } from "../../store/credentials-store";
 import type {
   CredentialsMutationStore,
@@ -548,6 +549,11 @@ describe("agent command capability", () => {
       ...loggerMock.error.mock.calls,
     ];
     expect(JSON.stringify(loggerCalls)).not.toContain(capability);
+    // The memory the CLI observes host processes into, so an answer kept for
+    // one host process ends with it.
+    expect(rpcClientConstructorMock).toHaveBeenCalledWith(
+      expect.objectContaining({ releasedHosts: processReleasedHosts }),
+    );
   });
 
   it("presents the supplied capability from a provider hook", async () => {

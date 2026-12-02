@@ -32,7 +32,6 @@ import {
   readDoorReason,
 } from "@traycer/protocol/framework/door-reason";
 import {
-  createReleasedHostMemory,
   isReleasedHostTokenRefusal,
   markReleasedSignInRefusal,
   signInMayBeWritten,
@@ -302,10 +301,12 @@ export interface WsRpcClientOptions<Registry extends VersionedRpcRegistry> {
     cause: ReleasedUnaryCause,
   ) => ReleasedUnarySignOn | null;
   /**
-   * What this process has seen of each host's answers: a host that has named a
-   * reason is never sent the sign-in. Without it, this client keeps its own.
+   * What this process has seen of each host's answers and process instances:
+   * a host that has named a reason is never sent the sign-in, and an answer
+   * kept for one host process ends when observers report another. Every
+   * client passes the memory its process's observers write.
    */
-  readonly releasedHosts?: ReleasedHostMemory;
+  readonly releasedHosts: ReleasedHostMemory;
   /**
    * A probe answered `not_provisioned` fails with the host's own refusal, whose
    * reason is the host's sentence for the person; otherwise with the same error
@@ -536,7 +537,7 @@ export class WsRpcClient<
     this.hostBearerFor = options.hostBearerFor;
     this.runningHostMintFor = options.runningHostMintFor;
     this.releasedSignOnFor = options.releasedSignOnFor;
-    this.releasedHosts = options.releasedHosts ?? createReleasedHostMemory();
+    this.releasedHosts = options.releasedHosts;
     const doorFor = options.doorFor;
     this.door =
       doorFor === undefined

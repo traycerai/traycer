@@ -302,6 +302,7 @@ function makeClient(options: {
   readonly hostAttestationWindowMs: number | undefined;
 }): BoundWsRpcClient<typeof testRegistry> {
   const inner = new WsRpcClient<typeof testRegistry>({
+    releasedHosts: createReleasedHostMemory(),
     clientIdentity: TEST_CLIENT_IDENTITY,
     registry: testRegistry,
     requestId: () => options.requestId,
@@ -502,6 +503,7 @@ async function expectPostOpenTimeoutRecovery(fatal: HostFrame): Promise<void> {
   const { factory, sockets } = makeFactory();
   let requestNumber = 0;
   const raw = new WsRpcClient<typeof testRegistry>({
+    releasedHosts: createReleasedHostMemory(),
     clientIdentity: TEST_CLIENT_IDENTITY,
     registry: testRegistry,
     requestId: () => {
@@ -1194,6 +1196,7 @@ describe("WsRpcClient", () => {
   it("omits only a null appVersion, never the identity or the epoch", async () => {
     const { factory, sockets } = makeFactory();
     const client = new WsRpcClient<typeof testRegistry>({
+      releasedHosts: createReleasedHostMemory(),
       clientIdentity: { kind: "cli", compatibilityEpoch: 3, appVersion: null },
       registry: testRegistry,
       requestId: () => "req-no-version",
@@ -1364,6 +1367,7 @@ describe("WsRpcClient", () => {
     it("the open frame carries the verdict as it stands at dial completion, not as it stood when the request was issued", async () => {
       const { factory, sockets } = makeFactory();
       const inner = new WsRpcClient<typeof testRegistry>({
+        releasedHosts: createReleasedHostMemory(),
         clientIdentity: TEST_CLIENT_IDENTITY,
         registry: testRegistry,
         requestId: () => "req-verdict-1",
@@ -1419,6 +1423,7 @@ describe("WsRpcClient", () => {
     it("positive control: an authority with no demotion in the queued window sends the value it started with, unchanged", async () => {
       const { factory, sockets } = makeFactory();
       const inner = new WsRpcClient<typeof testRegistry>({
+        releasedHosts: createReleasedHostMemory(),
         clientIdentity: TEST_CLIENT_IDENTITY,
         registry: testRegistry,
         requestId: () => "req-verdict-2",
@@ -1452,6 +1457,7 @@ describe("WsRpcClient", () => {
     it("an authority built with no `cloudAuthorized` source omits the key rather than sending a default", async () => {
       const { factory, sockets } = makeFactory();
       const inner = new WsRpcClient<typeof testRegistry>({
+        releasedHosts: createReleasedHostMemory(),
         clientIdentity: TEST_CLIENT_IDENTITY,
         registry: testRegistry,
         requestId: () => "req-verdict-3",
@@ -1657,6 +1663,7 @@ describe("WsRpcClient", () => {
     const { factory, sockets, nextSocket } = makeFactory();
     let nextRequestId = 0;
     const client = new WsRpcClient<typeof testRegistry>({
+      releasedHosts: createReleasedHostMemory(),
       clientIdentity: TEST_CLIENT_IDENTITY,
       registry: testRegistry,
       requestId: () => `req-priority-${(nextRequestId += 1)}`,
@@ -1752,6 +1759,7 @@ describe("WsRpcClient", () => {
   it("strips a requested idempotency key on a legacy openAck and classifies post-send loss as unknown", async () => {
     const { factory, sockets } = makeFactory();
     const raw = new WsRpcClient<typeof testRegistry>({
+      releasedHosts: createReleasedHostMemory(),
       clientIdentity: TEST_CLIENT_IDENTITY,
       registry: testRegistry,
       requestId: () => "req-legacy-key",
@@ -1791,6 +1799,7 @@ describe("WsRpcClient", () => {
   it("sends a requested key only after unary idempotency negotiation and keeps post-send loss retryable", async () => {
     const { factory, sockets } = makeFactory();
     const raw = new WsRpcClient<typeof testRegistry>({
+      releasedHosts: createReleasedHostMemory(),
       clientIdentity: TEST_CLIENT_IDENTITY,
       registry: testRegistry,
       requestId: () => "req-keyed",
@@ -1836,6 +1845,7 @@ describe("WsRpcClient", () => {
   it("refuses to dispatch a replay the negotiated connection cannot key", async () => {
     const { factory, sockets, nextSocket } = makeFactory();
     const raw = new WsRpcClient<typeof testRegistry>({
+      releasedHosts: createReleasedHostMemory(),
       clientIdentity: TEST_CLIENT_IDENTITY,
       registry: testRegistry,
       requestId: () => "req-unkeyable-replay",
@@ -1899,6 +1909,7 @@ describe("WsRpcClient", () => {
   it("aborting the captured authority closes and settles the in-flight socket", async () => {
     const { factory, sockets } = makeFactory();
     const client = new WsRpcClient<typeof testRegistry>({
+      releasedHosts: createReleasedHostMemory(),
       clientIdentity: TEST_CLIENT_IDENTITY,
       registry: testRegistry,
       requestId: () => "req-abort",
@@ -1944,6 +1955,7 @@ describe("WsRpcClient", () => {
   it("an abort after the request frame was sent says the request may have reached the host", async () => {
     const { factory, sockets } = makeFactory();
     const client = new WsRpcClient<typeof testRegistry>({
+      releasedHosts: createReleasedHostMemory(),
       clientIdentity: TEST_CLIENT_IDENTITY,
       registry: testRegistry,
       requestId: () => "req-abort-after-send",
@@ -1997,6 +2009,7 @@ describe("WsRpcClient", () => {
   it("an abort before the request frame was sent says the request never left", async () => {
     const { factory, sockets } = makeFactory();
     const client = new WsRpcClient<typeof testRegistry>({
+      releasedHosts: createReleasedHostMemory(),
       clientIdentity: TEST_CLIENT_IDENTITY,
       registry: testRegistry,
       requestId: () => "req-abort-before-send",
@@ -2063,6 +2076,7 @@ describe("WsRpcClient", () => {
       const { factory, sockets } = makeFactory();
       const recorder = new RecordingEvidence();
       const client = new WsRpcClient<typeof testRegistry>({
+        releasedHosts: createReleasedHostMemory(),
         clientIdentity: TEST_CLIENT_IDENTITY,
         registry: testRegistry,
         requestId: () => requestId,
@@ -2199,6 +2213,7 @@ describe("WsRpcClient", () => {
     const recorder = new RecordingEvidence();
     let nextRequestId = 0;
     const client = new WsRpcClient<typeof testRegistry>({
+      releasedHosts: createReleasedHostMemory(),
       clientIdentity: TEST_CLIENT_IDENTITY,
       registry: testRegistry,
       requestId: () => `req-${(nextRequestId += 1)}`,
@@ -2310,6 +2325,7 @@ describe("WsRpcClient", () => {
     let nextRequestId = 0;
     const makeClient = () =>
       new WsRpcClient<typeof testRegistry>({
+        releasedHosts: createReleasedHostMemory(),
         clientIdentity: TEST_CLIENT_IDENTITY,
         registry: testRegistry,
         requestId: () => `req-${(nextRequestId += 1)}`,
@@ -2395,6 +2411,7 @@ describe("WsRpcClient", () => {
     const recorder = new RecordingEvidence();
     let nextRequestId = 0;
     const client = new WsRpcClient<typeof testRegistry>({
+      releasedHosts: createReleasedHostMemory(),
       clientIdentity: TEST_CLIENT_IDENTITY,
       registry: testRegistry,
       requestId: () => `req-${(nextRequestId += 1)}`,
@@ -2503,6 +2520,7 @@ describe("WsRpcClient", () => {
     ctx.release();
     const client = new BoundWsRpcClient(
       new WsRpcClient<typeof testRegistry>({
+        releasedHosts: createReleasedHostMemory(),
         clientIdentity: TEST_CLIENT_IDENTITY,
         registry: testRegistry,
         requestId: () => "req-released",
@@ -2870,6 +2888,7 @@ describe("WsRpcClient", () => {
     } {
       let requestNumber = 0;
       const raw = new WsRpcClient<typeof testRegistry>({
+        releasedHosts: createReleasedHostMemory(),
         clientIdentity: TEST_CLIENT_IDENTITY,
         registry: testRegistry,
         requestId: () => {
@@ -3582,6 +3601,7 @@ describe("WsRpcClient", () => {
       const { factory, sockets } = makeFactory();
       const lifetime = new AbortController();
       const client = new WsRpcClient<typeof testRegistry>({
+        releasedHosts: createReleasedHostMemory(),
         clientIdentity: TEST_CLIENT_IDENTITY,
         registry: testRegistry,
         requestId: () => "req-grace-abort",
@@ -4058,6 +4078,7 @@ describe("WsRpcClient", () => {
     const ctx = makeRequestContext("t");
     const client = new BoundWsRpcClient(
       new WsRpcClient<typeof fallbackRegistry>({
+        releasedHosts: createReleasedHostMemory(),
         clientIdentity: TEST_CLIENT_IDENTITY,
         registry: fallbackRegistry,
         requestId: () => "req-fallback",
@@ -4129,6 +4150,7 @@ describe("WsRpcClient", () => {
     const ctx = makeRequestContext("t");
     const client = new BoundWsRpcClient(
       new WsRpcClient<typeof hostRpcRegistry>({
+        releasedHosts: createReleasedHostMemory(),
         clientIdentity: TEST_CLIENT_IDENTITY,
         registry: hostRpcRegistry,
         requestId: () => "req-unsupported",
@@ -4249,6 +4271,7 @@ describe("WsRpcClient", () => {
       const ctx = makeRequestContext("t");
       return new BoundWsRpcClient(
         new WsRpcClient<typeof fallbackSkewRegistry>({
+          releasedHosts: createReleasedHostMemory(),
           clientIdentity: TEST_CLIENT_IDENTITY,
           registry: fallbackSkewRegistry,
           requestId: () => options.requestId,
@@ -4554,6 +4577,7 @@ describe("WsRpcClient", () => {
       const ctx = makeRequestContext("t");
       return new BoundWsRpcClient(
         new WsRpcClient<Registry>({
+          releasedHosts: createReleasedHostMemory(),
           clientIdentity: TEST_CLIENT_IDENTITY,
           registry,
           requestId: () => options.requestId,
@@ -5088,6 +5112,7 @@ describe("WsRpcClient dispatch provenance of a failure after the request was sen
       const { factory, sockets } = makeFactory();
       const client = new BoundWsRpcClient(
         new WsRpcClient<typeof registry>({
+          releasedHosts: createReleasedHostMemory(),
           clientIdentity: TEST_CLIENT_IDENTITY,
           registry,
           requestId: () => REQUEST_ID,

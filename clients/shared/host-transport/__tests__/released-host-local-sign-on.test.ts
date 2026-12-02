@@ -4275,6 +4275,7 @@ describe("released personal host, local unary", () => {
     const { door, refusals } = recordingDoor();
     let nextRequestId = 0;
     const client = new WsRpcClient({
+      releasedHosts: createReleasedHostMemory(),
       clientIdentity: TEST_CLIENT_IDENTITY,
       registry: echoRegistry,
       requestId: () => `req-${(nextRequestId += 1)}`,
@@ -5153,6 +5154,7 @@ function driveUnaryRefresh(
   const aborted = new AbortController();
   let nextRequestId = 0;
   const client = new WsRpcClient({
+    releasedHosts: createReleasedHostMemory(),
     clientIdentity: TEST_CLIENT_IDENTITY,
     registry: echoRegistry,
     requestId: () => `req-${(nextRequestId += 1)}`,

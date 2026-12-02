@@ -5,7 +5,10 @@ import {
 } from "../../auth/bearer-source";
 import { NO_TRANSPORT_EVIDENCE } from "../../host-selection/transport-evidence";
 import { mockLocalHostEntry } from "../../host-client/mock/mock-host-directory";
-import { processReleasedHosts } from "../released-sign-on";
+import {
+  createReleasedHostMemory,
+  processReleasedHosts,
+} from "../released-sign-on";
 import { TEST_CLIENT_IDENTITY } from "../../test-fixtures/client-identity";
 import {
   FakeNativeWebSocket,
@@ -44,6 +47,7 @@ function rpcClient(options: {
 }): WsRpcClient<typeof hostRpcRegistry> {
   let requestSequence = 0;
   return new WsRpcClient({
+    releasedHosts: createReleasedHostMemory(),
     clientIdentity: TEST_CLIENT_IDENTITY,
     registry: hostRpcRegistry,
     requestId: () => `credential-renewal-${++requestSequence}`,

@@ -639,26 +639,35 @@ function makeClientOn(
   hostAttestationWindowMs: number,
   hosts: ReleasedHostMemory,
 ): WsRpcClient<typeof testRegistry> {
-  let issued = 0;
-  return new WsRpcClient<typeof testRegistry>({
-    clientIdentity: TEST_CLIENT_IDENTITY,
-    registry: testRegistry,
-    requestId: () => {
-      issued += 1;
-      return `req-${issued}`;
-    },
-    webSocketFactory: factory,
-    dialTimeoutMs: 5_000,
-    frameTimeoutMs: 5_000,
-    hostAttestationWindowMs,
-    evidence: NO_TRANSPORT_EVIDENCE,
-    releasedHosts: hosts,
-  });
+  return buildClient(
+    testRegistry,
+    factory,
+    { dialTimeoutMs: 5_000, frameTimeoutMs: 5_000, hostAttestationWindowMs },
+    hosts,
+  );
 }
 
 function makeClientFor<Registry extends VersionedRpcRegistry>(
   registry: Registry,
   factory: IWebSocketFactory,
+): WsRpcClient<Registry> {
+  return buildClient(
+    registry,
+    factory,
+    { dialTimeoutMs: 5_000, frameTimeoutMs: 5_000, hostAttestationWindowMs: 0 },
+    createReleasedHostMemory(),
+  );
+}
+
+function buildClient<Registry extends VersionedRpcRegistry>(
+  registry: Registry,
+  factory: IWebSocketFactory,
+  timing: {
+    readonly dialTimeoutMs: number;
+    readonly frameTimeoutMs: number;
+    readonly hostAttestationWindowMs: number;
+  },
+  hosts: ReleasedHostMemory,
 ): WsRpcClient<Registry> {
   let issued = 0;
   return new WsRpcClient<Registry>({
@@ -669,10 +678,9 @@ function makeClientFor<Registry extends VersionedRpcRegistry>(
       return `req-${issued}`;
     },
     webSocketFactory: factory,
-    dialTimeoutMs: 5_000,
-    frameTimeoutMs: 5_000,
-    hostAttestationWindowMs: 0,
+    ...timing,
     evidence: NO_TRANSPORT_EVIDENCE,
+    releasedHosts: hosts,
   });
 }
 
@@ -827,20 +835,12 @@ function makeTimedClient(
   dialTimeoutMs: number,
   frameTimeoutMs: number,
 ): WsRpcClient<typeof testRegistry> {
-  let issued = 0;
-  return new WsRpcClient<typeof testRegistry>({
-    clientIdentity: TEST_CLIENT_IDENTITY,
-    registry: testRegistry,
-    requestId: () => {
-      issued += 1;
-      return `req-${issued}`;
-    },
-    webSocketFactory: factory,
-    dialTimeoutMs,
-    frameTimeoutMs,
-    hostAttestationWindowMs: 0,
-    evidence: NO_TRANSPORT_EVIDENCE,
-  });
+  return buildClient(
+    testRegistry,
+    factory,
+    { dialTimeoutMs, frameTimeoutMs, hostAttestationWindowMs: 0 },
+    createReleasedHostMemory(),
+  );
 }
 
 async function completeReplacementOnFakeClock(
