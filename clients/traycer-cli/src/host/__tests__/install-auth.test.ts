@@ -808,56 +808,6 @@ describe("install auth helpers", () => {
     expect(mocks.mintTeamInstallTokenMock).not.toHaveBeenCalled();
   });
 
-  it.each([
-    {
-      label: "the refused inline token is still stored",
-      storedToken: "inline-token-A",
-      expectedCode: CLI_ERROR_CODES.AUTH_REJECTED,
-      advice: true,
-    },
-    {
-      label: "a replacement token is stored",
-      storedToken: "replacement-token-B",
-      expectedCode: CLI_ERROR_CODES.FORBIDDEN,
-      advice: false,
-    },
-  ])(
-    "keys refusal advice on the sent token when $label",
-    async ({ storedToken, expectedCode, advice }) => {
-      const inlineToken = "inline-token-A";
-      mocks.resolveHostAuthMock
-        .mockResolvedValueOnce(null)
-        .mockResolvedValueOnce({
-          token: inlineToken,
-          authnBaseUrl: "https://authn.test",
-          userId: "member-1",
-        })
-        .mockResolvedValue({
-          token: storedToken,
-          authnBaseUrl: "https://authn.test",
-          userId: "member-1",
-        });
-      mocks.mintTeamInstallTokenMock.mockResolvedValue({
-        kind: "unauthorized",
-      });
-
-      const ended = await withInlineSignIn(inlineToken, "member-1", () =>
-        beginAttendedTeamInstall(fakeCtx(), "acme").then(
-          () => null,
-          (caught: unknown) => caught,
-        ),
-      );
-
-      expect(ended).toMatchObject({ code: expectedCode });
-      expect(String((ended as Error).message).includes("traycer login")).toBe(
-        advice,
-      );
-      expect(mocks.mintTeamInstallTokenMock.mock.calls).toEqual([
-        [expect.any(String), inlineToken, "environment-acme"],
-      ]);
-    },
-  );
-
   // F6: a refusal of the sign-in sent is asked once more with the stored
   // sign-in as authn takes it; sign-in advice only when authn refuses that one.
   describe("a team mint that authn refuses the sign-in sent", () => {
@@ -1128,15 +1078,13 @@ describe("install auth helpers", () => {
         let reads = 0;
         mocks.resolveHostAuthMock.mockImplementation(async () => {
           reads += 1;
-          if (reads === 1) return null;
-          return {
-            token:
-              mocks.mintTeamInstallTokenMock.mock.calls.length >= 1
-                ? "sibling-sign-in"
-                : inlineToken,
-            authnBaseUrl: "https://authn.test",
-            userId: "member-1",
-          };
+          return reads === 1
+            ? null
+            : {
+                token: "sibling-sign-in",
+                authnBaseUrl: "https://authn.test",
+                userId: "member-1",
+              };
         });
         mocks.validateIdentityMock.mockResolvedValue(validUser());
         mocks.mintTeamInstallTokenMock.mockResolvedValue({
