@@ -10,7 +10,7 @@
  * the registry, with NO React involved. One test mounts `TestEpicSessionTab`
  * to check the same entry through the public provider surface.
  */
-import { use, useEffect } from "react";
+import { use, useEffect, type ReactNode } from "react";
 import {
   act,
   cleanup,
@@ -138,7 +138,11 @@ import {
   PoolReplacementAbandonedWriteError,
 } from "@/lib/local-epic-write-outcome";
 import { writeFieldKeyForIntent } from "@/stores/epics/open-epic/write-field-key";
-import { useEpicSyncPillState } from "@/lib/epic-selectors";
+import {
+  useEpicArtifactFragment,
+  useEpicSyncPillState,
+  useHeldEpicArtifactBody,
+} from "@/lib/epic-selectors";
 import {
   fakeDurableStreamTransports,
   resetFakeDurableStreamTransports,
@@ -2319,9 +2323,33 @@ async function openPoolCarrySuccessor(
 ): Promise<PoolCarrySuccessorRig> {
   // The successor's body is demanded as a mounted editor demands it: the tile
   // takes its body lease again on the new handle (`useEpicArtifactBodyLease`
-  // is keyed on the handle). A display that owes nothing is no longer held, so
-  // no held body supplies that demand in this rig.
+  // is keyed on the handle). The held body demands it too, so the lane opens
+  // either way.
   return openPoolCarrySuccessorWithDemand(rig, authorityEpoch, true, undefined);
+}
+
+/**
+ * The writer's custody through a takeover: a mounted display that owes
+ * nothing is still held from the swap, with the outgoing handle as its carry
+ * source, until the successor's first fresh seed.
+ */
+function expectHeldThroughSwap(rig: DirtyComputerBodyRig): void {
+  const held = rig.registry.heldArtifactBody(rig.epicId, rig.artifactId);
+  assertTestFixture(held, "expected the display to be held through the swap");
+  expect(held.source).toBe(rig.sourceHandle);
+  expect(rig.registry.bodyCarrySources(rig.epicId)).toEqual([rig.sourceHandle]);
+}
+
+/** A clean display is released at once on the successor's first fresh seed. */
+async function expectReleasedAtFirstSeed(
+  rig: DirtyComputerBodyRig,
+): Promise<void> {
+  await waitFor(() => {
+    expect(
+      rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+    ).toBeNull();
+    expect(rig.registry.bodyCarrySources(rig.epicId)).toEqual([]);
+  });
 }
 
 async function openPoolCarrySuccessorWithDemand(
@@ -8504,7 +8532,8 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
 
   /**
    * A window that only shows the document, whose computer had served a
-   * revision after the copy the pool serves next. The window owes nothing.
+   * revision after the copy the pool serves next. The window owes nothing, so
+   * it is held through the swap and released at the successor's first seed.
    */
   async function openStaleSeedTakeover(name: string) {
     const epicId = `epic-${name}`;
@@ -8570,17 +8599,14 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     { caseName: "with the receipt of its older copy", withReceipt: true },
     { caseName: "with no receipt", withReceipt: false },
   ])(
-    "shows the successor's older copy at once and holds nothing for a clean display, reading synced, $caseName",
+    "holds a clean display through the swap, then shows the successor's older copy at once on its first seed, reading synced, $caseName",
     async ({ caseName, withReceipt }) => {
       const name = `mounted-clean-stale-seed-${caseName.replaceAll(" ", "-")}`;
       const epoch = `${name}-destination-epoch`;
       const { rig, closeTab, staleReceipt, staleCopy } =
         await openStaleSeedTakeover(name);
       const successor = await openPoolCarrySuccessor(rig, epoch);
-      expect(
-        rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
-      ).toBeNull();
-      expect(rig.registry.bodyCarrySources(rig.epicId)).toEqual([]);
+      expectHeldThroughSwap(rig);
       if (withReceipt) {
         deliverArtifactDocWithCoverage(successor.firstLane, epoch, {
           docGuid: `${name}-stale-guid`,
@@ -8605,10 +8631,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
             .getArtifactBodyAvailability(rig.artifactId),
         ).toBe("ready"),
       );
-      expect(
-        rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
-      ).toBeNull();
-      expect(rig.registry.bodyCarrySources(rig.epicId)).toEqual([]);
+      await expectReleasedAtFirstSeed(rig);
       const shown = successor.handle.store
         .getState()
         .getArtifactFragment(rig.artifactId);
@@ -8637,39 +8660,817 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     },
   );
 
-  // The remount retry (`observeArtifactBodyEditorMount`) serves a held body
-  // only; a display that owes nothing is never held, so it has no retry.
-  it("holds nothing for a clean display whose successor's body is terminally unavailable", async () => {
-    const name = "held-terminal-body-retry";
-    const epoch = `${name}-successor-epoch`;
-    const { rig, closeTab } = await openStaleSeedTakeover(name);
-    const successor = await openPoolCarrySuccessor(rig, epoch);
-    reportTerminalBodyUnavailable(successor.firstLane, epoch);
-    await waitFor(() =>
+  it.each([
+    { caseName: "after the first exact ACK", replaceBeforeAck: false },
+    { caseName: "after the first ACK is lost", replaceBeforeAck: true },
+  ])(
+    "keeps the writable target live while retained work remains protected $caseName",
+    async ({ caseName, replaceBeforeAck }) => {
+      const suffix = caseName.replaceAll(" ", "-");
+      const EPIC_ID = `epic-mounted-clean-stale-seed-${suffix}`;
+      const TAB_ID = `tab-mounted-clean-stale-seed-${suffix}`;
+      const ARTIFACT_ID = `spec-mounted-clean-stale-seed-${suffix}`;
+      const SOURCE_EPOCH = `mounted-clean-source-epoch-${suffix}`;
+      const DESTINATION_EPOCH = `mounted-clean-destination-epoch-${suffix}`;
+      const RELOAD_EPOCH = `mounted-clean-reload-epoch-${suffix}`;
+      const SOURCE_GUID = `mounted-clean-source-guid-${suffix}`;
+      const DESTINATION_GUID = `mounted-clean-covered-guid-${suffix}`;
+      resetAuth("signed-in", "synthetic-user");
+      const controller = getEpicSessionController();
+      const registry = __getOpenEpicRegistryForTests();
+      const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
+      const closeTab: HeaderTab = {
+        kind: "epic",
+        id: TAB_ID,
+        epicId: EPIC_ID,
+        hostId: "host-a",
+        route: `/epics/${EPIC_ID}/${TAB_ID}`,
+        name: "Mounted clean body task",
+        icon: null,
+        canClose: true,
+        canDuplicate: true,
+        canOpenInNewWindow: true,
+      };
+      const docs: Y.Doc[] = [];
+      onTestFinished(() => {
+        for (const doc of docs) doc.destroy();
+      });
+      setTestEffectiveHost("host-a", true);
+      openTestEpicTab(TAB_ID, EPIC_ID, "Mounted clean body task");
+      controller.attachSurface(EPIC_ID, TAB_ID);
+      await waitFor(() => expect(spy.sessions).toHaveLength(1));
+      const sourceSession = spy.sessions.at(0);
+      assertPoolTaskLanes(
+        sourceSession,
+        "expected the clean outgoing task lanes",
+      );
+      act(() => {
+        sourceSession.status.onConnectionStatus("open", null, null, null);
+        sourceSession.state.onConnectionStatus("open", null, null, null);
+        sourceSession.status.onSnapshot(statusLaneSnapshot(SOURCE_EPOCH), true);
+        sourceSession.state.onSnapshot(
+          poolStateSnapshotWithArtifact({
+            authorityEpoch: SOURCE_EPOCH,
+            title: "Mounted clean body task",
+            artifactId: ARTIFACT_ID,
+            artifactKind: undefined,
+            includeParent: undefined,
+          }),
+        );
+      });
+      await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBeNull());
+      const outgoingHandle = registry.peek(EPIC_ID);
+      assertTestFixture(outgoingHandle, "expected the clean outgoing handle");
+      const releaseBody = outgoingHandle.store
+        .getState()
+        .acquireArtifactBodyLease(ARTIFACT_ID);
+      const unmountBody = outgoingHandle.observeMountedBody?.(ARTIFACT_ID);
+      assertTestFixture(unmountBody, "expected the mounted clean editor body");
+      onTestFinished(() => {
+        releaseBody();
+        unmountBody();
+      });
+      await waitFor(() => expect(sourceSession.bodyLanes).toHaveLength(1));
+      const sourceLane = sourceSession.bodyLanes.at(0);
+      assertTestFixture(sourceLane, "expected the clean outgoing body lane");
+      const sourceSeed = paragraphBodyDoc(ARTIFACT_ID, "published words", 811);
+      docs.push(sourceSeed);
+      deliverArtifactDoc(sourceLane, SOURCE_EPOCH, SOURCE_GUID, sourceSeed);
+      await waitFor(() =>
+        expect(
+          outgoingHandle.store
+            .getState()
+            .getArtifactBodyAvailability(ARTIFACT_ID),
+        ).toBe("ready"),
+      );
+      const outgoingFragment = outgoingHandle.store
+        .getState()
+        .getArtifactFragment(ARTIFACT_ID);
+      assertTestFixture(outgoingFragment, "expected the clean outgoing body");
+      const sourceWorker = spy.workers.at(0);
+      assertTestFixture(sourceWorker, "expected the clean outgoing worker");
+      const staleReceipt = snapshotCoverage(SOURCE_GUID, sourceSeed);
+      const seedVector = Y.encodeStateVector(sourceSeed);
+      appendArtifactParagraph(
+        sourceSeed.getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID)),
+        "host revision",
+      );
+      deliverArtifactDocUpdate(
+        sourceLane,
+        SOURCE_EPOCH,
+        SOURCE_GUID,
+        Y.encodeStateAsUpdate(sourceSeed, seedVector),
+      );
+      await act(async () => {
+        await sourceWorker.flush();
+      });
+      await waitFor(() =>
+        expect(outgoingFragment.toJSON()).toContain("host revision"),
+      );
+      expect(outgoingHandle.store.getState().isDirty).toBe(false);
+      expect(sourceLane.updates).toHaveLength(0);
+      expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(false);
+      expect(tabRequiresCloseConfirm(closeTab)).toBe(false);
+      const freshReceipt = snapshotCoverage(SOURCE_GUID, sourceSeed);
+      const sourceRequirements =
+        await outgoingHandle.readBodySeedRequirements?.();
+      const sourceRequirement = sourceRequirements?.find(
+        (requirement) => requirement.artifactId === ARTIFACT_ID,
+      );
+      assertTestFixture(
+        sourceRequirement,
+        "expected the clean outgoing seed requirement",
+      );
+      expect(sourceRequirement.receipt).toEqual(freshReceipt);
+      const coveredSourceUpdate = sourceRequirement.coveredUpdate;
+      assertTestFixture(
+        coveredSourceUpdate,
+        "expected the acknowledged source body bytes",
+      );
+      const coveredSource = new Y.Doc();
+      docs.push(coveredSource);
+      Y.applyUpdate(coveredSource, coveredSourceUpdate);
+      const coveredSourceFragment = coveredSource.getXmlFragment(
+        artifactBodyFragmentName(ARTIFACT_ID),
+      );
+      expect(coveredSourceFragment.toJSON()).toContain("host revision");
+      expect(coveredSourceFragment.toJSON()).not.toContain("post-hold edit");
+
+      setTestEffectiveHost(POOL_HOST_ID, true);
+      await waitFor(() => expect(spy.sessions).toHaveLength(2));
+      const destinationSession = spy.sessions.at(1);
+      assertPoolTaskLanes(
+        destinationSession,
+        "expected the clean destination task lanes",
+      );
+      act(() => {
+        destinationSession.status.onConnectionStatus("open", null, null, null);
+        destinationSession.state.onConnectionStatus("open", null, null, null);
+        destinationSession.status.onSnapshot(
+          statusLaneSnapshot(DESTINATION_EPOCH),
+          true,
+        );
+        destinationSession.state.onSnapshot(
+          poolStateSnapshotWithArtifact({
+            authorityEpoch: DESTINATION_EPOCH,
+            title: "Mounted clean body destination",
+            artifactId: ARTIFACT_ID,
+            artifactKind: undefined,
+            includeParent: undefined,
+          }),
+        );
+      });
+      await waitFor(() => {
+        const current = registry.peek(EPIC_ID);
+        expect(current).not.toBeNull();
+        expect(current).not.toBe(outgoingHandle);
+      });
+      const destinationHandle = registry.peek(EPIC_ID);
+      assertTestFixture(
+        destinationHandle,
+        "expected the clean destination handle",
+      );
+      await waitFor(() =>
+        expect(destinationSession.bodyLanes.length).toBeGreaterThan(0),
+      );
+      const staleLane = destinationSession.bodyLanes.at(0);
+      assertTestFixture(staleLane, "expected the first clean destination lane");
+      const destinationWorker = spy.workers.at(1);
+      assertTestFixture(
+        destinationWorker,
+        "expected the clean destination worker",
+      );
+      // A clean display is held from the swap, and released at once by the
+      // first fresh seed it meets. The word is typed into the held body
+      // before the stale seed arrives, so the display owes work when it does.
+      expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).not.toBeNull();
+      expect(outgoingHandle.store.getState().isDirty).toBe(false);
+      expect(sourceLane.updates).toHaveLength(0);
+      expect(outgoingFragment.toJSON()).toContain("host revision");
+      expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
+
+      appendArtifactParagraph(outgoingFragment, "post-hold edit");
+      await act(async () => {
+        await sourceWorker.flush();
+      });
+      await waitFor(() =>
+        expect(outgoingFragment.toJSON()).toContain("post-hold edit"),
+      );
+      expect(outgoingHandle.store.getState().isDirty).toBe(true);
+      expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).not.toBeNull();
+      expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
+
+      const staleSeed = paragraphBodyDoc(ARTIFACT_ID, "published words", 812);
+      docs.push(staleSeed);
+      deliverArtifactDocWithCoverage(staleLane, DESTINATION_EPOCH, {
+        docGuid: "mounted-clean-stale-guid",
+        doc: staleSeed,
+        seedCoverage: staleReceipt,
+      });
+      await destinationWorker.flush();
+      expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).not.toBeNull();
+      expect(outgoingFragment.toJSON()).toContain("post-hold edit");
+
+      reportBodyMoved(staleLane, DESTINATION_EPOCH);
+      await waitFor(() => expect(destinationSession.bodyLanes).toHaveLength(2));
+      const reloadedStaleLane = destinationSession.bodyLanes.at(1);
+      assertTestFixture(
+        reloadedStaleLane,
+        "expected the reloaded stale destination lane",
+      );
+      const reloadedStaleSeed = paragraphBodyDoc(
+        ARTIFACT_ID,
+        "published words",
+        813,
+      );
+      docs.push(reloadedStaleSeed);
+      deliverArtifactDocWithCoverage(reloadedStaleLane, DESTINATION_EPOCH, {
+        docGuid: "mounted-clean-reloaded-stale-guid",
+        doc: reloadedStaleSeed,
+        seedCoverage: staleReceipt,
+      });
+      await destinationWorker.flush();
+      expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).not.toBeNull();
+      expect(outgoingFragment.toJSON()).toContain("post-hold edit");
+      expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
+
+      setTestEffectiveHost("host-b", true);
+      await waitFor(() => expect(spy.sessions.length).toBeGreaterThan(2));
+      const reloadSession = spy.sessions.at(-1);
+      assertPoolTaskLanes(
+        reloadSession,
+        "expected the fresh destination lanes",
+      );
+      act(() => {
+        reloadSession.status.onConnectionStatus("open", null, null, null);
+        reloadSession.state.onConnectionStatus("open", null, null, null);
+        reloadSession.status.onSnapshot(
+          cloudDurableStatusLaneSnapshot(RELOAD_EPOCH),
+          true,
+        );
+        reloadSession.state.onSnapshot(
+          poolStateSnapshotWithArtifact({
+            authorityEpoch: RELOAD_EPOCH,
+            title: "Mounted clean body reload",
+            artifactId: ARTIFACT_ID,
+            artifactKind: undefined,
+            includeParent: undefined,
+          }),
+        );
+      });
+      await waitFor(() => {
+        const current = registry.peek(EPIC_ID);
+        expect(current).not.toBeNull();
+        expect(current).not.toBe(destinationHandle);
+      });
+      const reloadedHandle = registry.peek(EPIC_ID);
+      assertTestFixture(
+        reloadedHandle,
+        "expected the fresh destination handle",
+      );
+      await waitFor(() => expect(reloadSession.bodyLanes).toHaveLength(1));
+      const coveredLane = reloadSession.bodyLanes.at(0);
+      assertTestFixture(
+        coveredLane,
+        "expected the fresh destination body lane",
+      );
+      const reloadWorker = spy.workers.at(-1);
+      assertTestFixture(reloadWorker, "expected the fresh destination worker");
+      const coveredSeed = new Y.Doc();
+      docs.push(coveredSeed);
+      Y.applyUpdate(coveredSeed, Y.encodeStateAsUpdate(sourceSeed));
+      deliverArtifactDocWithCoverage(coveredLane, RELOAD_EPOCH, {
+        docGuid: DESTINATION_GUID,
+        doc: coveredSeed,
+        seedCoverage: freshReceipt,
+      });
+      await reloadWorker.flush();
+      await waitFor(() => expect(coveredLane.updates).toHaveLength(1));
+      const carriedUpdate = coveredLane.updates.at(0);
+      assertTestFixture(carriedUpdate, "expected the post-hold carry update");
+      expect(carriedUpdate.docGuid).toBe(DESTINATION_GUID);
+      await waitFor(() =>
+        expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).toBeNull(),
+      );
+      expect(registry.bodyCarrySources(EPIC_ID)).toContain(outgoingHandle);
+      expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
       expect(
-        successor.handle.store.getState().artifactRooms.stateByArtifactId[
-          rig.artifactId
-        ],
-      ).toBe("unavailable"),
-    );
-    await act(async () => {
-      await successor.worker.flush();
-    });
-    expect(
-      rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
-    ).toBeNull();
-    expect(rig.registry.bodyCarrySources(rig.epicId)).toEqual([]);
-    expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(0);
-    expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
-    expect(tabRequiresCloseConfirm(closeTab)).toBe(false);
-    expect(successor.firstLane.updates).toHaveLength(0);
-  });
+        registry.getUnsyncedEdits().filter((row) => row.epicId === EPIC_ID),
+      ).toHaveLength(1);
+      expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
+      let activeViewHandle = reloadedHandle;
+      const { result: bodyView, rerender: rerenderBodyView } = renderHook(
+        () => {
+          const held = useHeldEpicArtifactBody(ARTIFACT_ID);
+          return {
+            heldSource: held?.source,
+            fragment: useEpicArtifactFragment(ARTIFACT_ID, held?.source),
+          };
+        },
+        {
+          wrapper: ({ children }) => (
+            <EpicSessionContext.Provider value={activeViewHandle}>
+              {children}
+            </EpicSessionContext.Provider>
+          ),
+        },
+      );
+      const { result: syncPill, rerender: rerenderSyncPill } = renderHook(
+        () => useEpicSyncPillState(),
+        {
+          wrapper: ({ children }) => (
+            <EpicSessionContext.Provider value={activeViewHandle}>
+              {children}
+            </EpicSessionContext.Provider>
+          ),
+        },
+      );
+      expect(syncPill.current).toBe("syncing");
+      await waitFor(() => expect(bodyView.current.fragment).not.toBeNull());
+      expect(bodyView.current.heldSource).toBeUndefined();
+      expect(bodyView.current.fragment).toBe(
+        reloadedHandle.store.getState().getArtifactFragment(ARTIFACT_ID),
+      );
+      const beforeAck = bodyView.current.fragment;
+      assertTestFixture(beforeAck, "expected the writable target body");
+      expect(beforeAck.toJSON().match(/post-hold edit/g)).toHaveLength(1);
+      expect(
+        coveredSeed
+          .getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID))
+          .toJSON(),
+      ).not.toContain("post-hold edit");
+
+      act(() => appendArtifactParagraph(beforeAck, "target edit"));
+      await act(async () => {
+        await reloadWorker.flush();
+      });
+      await waitFor(() => expect(beforeAck.toJSON()).toContain("target edit"));
+      expect(coveredLane.updates).toHaveLength(1);
+      expect(
+        registry.getUnsyncedEdits().filter((row) => row.epicId === EPIC_ID),
+      ).toHaveLength(1);
+      expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
+      expect(syncPill.current).toBe("syncing");
+      expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
+
+      Y.applyUpdate(coveredSeed, carriedUpdate.update);
+      const carriedBody = coveredSeed.getXmlFragment(
+        artifactBodyFragmentName(ARTIFACT_ID),
+      );
+      expect(carriedBody.toJSON().match(/host revision/g)).toHaveLength(1);
+      expect(carriedBody.toJSON().match(/post-hold edit/g)).toHaveLength(1);
+      if (replaceBeforeAck) {
+        setTestEffectiveHost("host-c", true);
+        await waitFor(() => expect(spy.sessions).toHaveLength(4));
+        const finalSession = spy.sessions.at(3);
+        assertPoolTaskLanes(finalSession, "expected the final successor lanes");
+        act(() => {
+          finalSession.status.onConnectionStatus("open", null, null, null);
+          finalSession.state.onConnectionStatus("open", null, null, null);
+          finalSession.status.onSnapshot(
+            cloudDurableStatusLaneSnapshot("final-epoch"),
+            true,
+          );
+          finalSession.state.onSnapshot(
+            poolStateSnapshotWithArtifact({
+              authorityEpoch: "final-epoch",
+              title: "Mounted clean body final successor",
+              artifactId: ARTIFACT_ID,
+              artifactKind: undefined,
+              includeParent: undefined,
+            }),
+          );
+        });
+        await waitFor(() => {
+          const current = registry.peek(EPIC_ID);
+          expect(current).not.toBeNull();
+          expect(current).not.toBe(reloadedHandle);
+        });
+        const finalHandle = registry.peek(EPIC_ID);
+        assertTestFixture(finalHandle, "expected the final successor handle");
+        activeViewHandle = finalHandle;
+        rerenderBodyView();
+        rerenderSyncPill();
+        await waitFor(() => expect(finalSession.bodyLanes).toHaveLength(1));
+        const finalLane = finalSession.bodyLanes.at(0);
+        assertTestFixture(finalLane, "expected the final successor body lane");
+        const finalWorker = spy.workers.at(3);
+        assertTestFixture(finalWorker, "expected the final successor worker");
+        const finalSeed = new Y.Doc();
+        docs.push(finalSeed);
+        Y.applyUpdate(finalSeed, Y.encodeStateAsUpdate(sourceSeed));
+        deliverArtifactDocWithCoverage(finalLane, "final-epoch", {
+          docGuid: "mounted-clean-final-guid",
+          doc: finalSeed,
+          seedCoverage: freshReceipt,
+        });
+        await finalWorker.flush();
+        await waitFor(() => expect(finalLane.updates).toHaveLength(1));
+        const finalUpdate = finalLane.updates.at(0);
+        assertTestFixture(finalUpdate, "expected the carried target edit");
+        expect(finalUpdate.docGuid).toBe("mounted-clean-final-guid");
+        expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).toBeNull();
+        expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
+        expect(
+          registry.getUnsyncedEdits().filter((row) => row.epicId === EPIC_ID),
+        ).toHaveLength(1);
+        expect(syncPill.current).toBe("syncing");
+        expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
+        await waitFor(() =>
+          expect(bodyView.current.fragment).toBe(
+            finalHandle.store.getState().getArtifactFragment(ARTIFACT_ID),
+          ),
+        );
+        expect(bodyView.current.heldSource).toBeUndefined();
+        expect(bodyView.current.fragment?.toJSON()).toContain("target edit");
+        Y.applyUpdate(finalSeed, finalUpdate.update);
+        const finalBody = finalSeed.getXmlFragment(
+          artifactBodyFragmentName(ARTIFACT_ID),
+        );
+        expect(finalBody.toJSON().match(/post-hold edit/g)).toHaveLength(1);
+        expect(finalBody.toJSON().match(/target edit/g)).toHaveLength(1);
+        const finalStateVector = encodeDocStateVectorBase64(finalSeed);
+        await act(async () => {
+          deliverArtifactDocAck(
+            finalLane,
+            "final-epoch",
+            "mounted-clean-final-guid-superseded",
+            finalStateVector,
+          );
+          await finalWorker.flush();
+        });
+        expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
+        expect(syncPill.current).toBe("syncing");
+        await act(async () => {
+          deliverArtifactDocAck(
+            finalLane,
+            "final-epoch",
+            "mounted-clean-final-guid",
+            finalStateVector,
+          );
+          await finalWorker.flush();
+        });
+        await waitFor(() => {
+          expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(false);
+          expect(registry.retainedCountForTests(EPIC_ID)).toBe(0);
+        });
+        expect(syncPill.current).toBe("synced");
+        expect(tabRequiresCloseConfirm(closeTab)).toBe(false);
+      } else {
+        const firstCoverageStateVector =
+          encodeDocStateVectorBase64(coveredSeed);
+        await act(async () => {
+          deliverArtifactDocAck(
+            coveredLane,
+            RELOAD_EPOCH,
+            `${DESTINATION_GUID}-superseded`,
+            firstCoverageStateVector,
+          );
+          await reloadWorker.flush();
+        });
+        expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
+        expect(
+          registry.getUnsyncedEdits().filter((row) => row.epicId === EPIC_ID),
+        ).toHaveLength(1);
+        expect(syncPill.current).toBe("syncing");
+        await act(async () => {
+          deliverArtifactDocAck(
+            coveredLane,
+            RELOAD_EPOCH,
+            DESTINATION_GUID,
+            firstCoverageStateVector,
+          );
+          await reloadWorker.flush();
+        });
+        await waitFor(() => expect(coveredLane.updates).toHaveLength(2));
+        const targetUpdate = coveredLane.updates.at(1);
+        assertTestFixture(targetUpdate, "expected the serialized target edit");
+        expect(targetUpdate.docGuid).toBe(DESTINATION_GUID);
+        Y.applyUpdate(coveredSeed, targetUpdate.update);
+        expect(carriedBody.toJSON().match(/post-hold edit/g)).toHaveLength(1);
+        expect(carriedBody.toJSON().match(/target edit/g)).toHaveLength(1);
+        expect(artifactParagraphTexts(beforeAck)).toContain("target edit");
+        const targetCoverageStateVector =
+          encodeDocStateVectorBase64(coveredSeed);
+        await act(async () => {
+          deliverArtifactDocAck(
+            coveredLane,
+            RELOAD_EPOCH,
+            DESTINATION_GUID,
+            targetCoverageStateVector,
+          );
+          await reloadWorker.flush();
+        });
+        await waitFor(() => {
+          expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(false);
+          expect(registry.retainedCountForTests(EPIC_ID)).toBe(0);
+        });
+        expect(syncPill.current).toBe("synced");
+        expect(tabRequiresCloseConfirm(closeTab)).toBe(false);
+      }
+      const installedHandle = registry.peek(EPIC_ID);
+      assertTestFixture(
+        installedHandle,
+        "expected the installed target handle",
+      );
+      const installedBody = installedHandle.store
+        .getState()
+        .getArtifactFragment(ARTIFACT_ID);
+      assertTestFixture(installedBody, "expected the acknowledged target body");
+      expect(installedBody.toJSON().match(/post-hold edit/g)).toHaveLength(1);
+      expect(installedBody.toJSON().match(/target edit/g)).toHaveLength(1);
+    },
+  );
+
+  // Held from the swap with no seed served, the display retries a terminally
+  // unavailable successor body only on editor remount. Until the accepted seed
+  // arrives it is held; then a word typed into it is carried once, and a clean
+  // display is released at once with nothing to carry.
+  it.each([
+    { caseName: "a word typed into the held body", typeWord: true },
+    { caseName: "nothing typed", typeWord: false },
+  ])(
+    "retries a terminally unavailable held body only on editor remount, then carries or releases it at the accepted seed ($caseName)",
+    async ({ typeWord }) => {
+      const EPIC_ID = "epic-held-terminal-body-retry";
+      const TAB_ID = "tab-held-terminal-body-retry";
+      const ARTIFACT_ID = "spec-held-terminal-body-retry";
+      const SOURCE_EPOCH = "held-terminal-source-epoch";
+      const SUCCESSOR_EPOCH = "held-terminal-successor-epoch";
+      const SOURCE_GUID = "held-terminal-source-guid";
+      const SUCCESSOR_GUID = "held-terminal-successor-guid";
+      const closeTab: HeaderTab = {
+        kind: "epic",
+        id: TAB_ID,
+        epicId: EPIC_ID,
+        hostId: "host-a",
+        route: `/epics/${EPIC_ID}/${TAB_ID}`,
+        name: "Held terminal body task",
+        icon: null,
+        canClose: true,
+        canDuplicate: true,
+        canOpenInNewWindow: true,
+      };
+      const docs: Y.Doc[] = [];
+      let observerStop: (() => void) | undefined;
+      onTestFinished(() => {
+        observerStop?.();
+        for (const doc of docs) doc.destroy();
+      });
+      resetAuth("signed-in", "synthetic-user");
+      const controller = getEpicSessionController();
+      const registry = __getOpenEpicRegistryForTests();
+      const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
+      setTestEffectiveHost("host-a", true);
+      openTestEpicTab(TAB_ID, EPIC_ID, "Held terminal body task");
+      controller.attachSurface(EPIC_ID, TAB_ID);
+      await waitFor(() => expect(spy.sessions).toHaveLength(1));
+      const sourceSession = spy.sessions.at(0);
+      assertPoolTaskLanes(sourceSession, "expected outgoing task lanes");
+      act(() => {
+        sourceSession.status.onConnectionStatus("open", null, null, null);
+        sourceSession.state.onConnectionStatus("open", null, null, null);
+        sourceSession.status.onSnapshot(statusLaneSnapshot(SOURCE_EPOCH), true);
+        sourceSession.state.onSnapshot(
+          poolStateSnapshotWithArtifact({
+            authorityEpoch: SOURCE_EPOCH,
+            title: "Held terminal body task",
+            artifactId: ARTIFACT_ID,
+            artifactKind: undefined,
+            includeParent: undefined,
+          }),
+        );
+      });
+      await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBeNull());
+      const sourceHandle = registry.peek(EPIC_ID);
+      assertTestFixture(sourceHandle, "expected outgoing handle");
+      const releaseSourceBody = sourceHandle.store
+        .getState()
+        .acquireArtifactBodyLease(ARTIFACT_ID);
+      onTestFinished(releaseSourceBody);
+      await waitFor(() => expect(sourceSession.bodyLanes).toHaveLength(1));
+      const sourceLane = sourceSession.bodyLanes.at(0);
+      assertTestFixture(sourceLane, "expected outgoing body lane");
+      const sourceSeed = paragraphBodyDoc(ARTIFACT_ID, "published words", 821);
+      docs.push(sourceSeed);
+      deliverArtifactDoc(sourceLane, SOURCE_EPOCH, SOURCE_GUID, sourceSeed);
+      await waitFor(() =>
+        expect(
+          sourceHandle.store
+            .getState()
+            .getArtifactBodyAvailability(ARTIFACT_ID),
+        ).toBe("ready"),
+      );
+      observerStop = observeArtifactBodyEditorMount(
+        ARTIFACT_ID,
+        sourceHandle,
+        undefined,
+      );
+      assertTestFixture(observerStop, "expected the outgoing editor observer");
+      const outgoingFragment = sourceHandle.store
+        .getState()
+        .getArtifactFragment(ARTIFACT_ID);
+      assertTestFixture(outgoingFragment, "expected outgoing editor body");
+      const sourceWorker = spy.workers.at(0);
+      assertTestFixture(sourceWorker, "expected outgoing worker");
+      const vectorBeforeHostUpdate = Y.encodeStateVector(sourceSeed);
+      appendArtifactParagraph(
+        sourceSeed.getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID)),
+        "host revision",
+      );
+      deliverArtifactDocUpdate(
+        sourceLane,
+        SOURCE_EPOCH,
+        SOURCE_GUID,
+        Y.encodeStateAsUpdate(sourceSeed, vectorBeforeHostUpdate),
+      );
+      await act(async () => {
+        await sourceWorker.flush();
+      });
+      await waitFor(() =>
+        expect(outgoingFragment.toJSON()).toContain("host revision"),
+      );
+      const acceptedReceipt = snapshotCoverage(SOURCE_GUID, sourceSeed);
+
+      setTestEffectiveHost(POOL_HOST_ID, true);
+      await waitFor(() => expect(spy.sessions).toHaveLength(2));
+      const successorSession = spy.sessions.at(1);
+      assertPoolTaskLanes(successorSession, "expected successor task lanes");
+      act(() => {
+        successorSession.status.onConnectionStatus("open", null, null, null);
+        successorSession.state.onConnectionStatus("open", null, null, null);
+        successorSession.status.onSnapshot(
+          statusLaneSnapshot(SUCCESSOR_EPOCH),
+          true,
+        );
+        successorSession.state.onSnapshot(
+          poolStateSnapshotWithArtifact({
+            authorityEpoch: SUCCESSOR_EPOCH,
+            title: "Held terminal body successor",
+            artifactId: ARTIFACT_ID,
+            artifactKind: undefined,
+            includeParent: undefined,
+          }),
+        );
+      });
+      await waitFor(() => {
+        const current = registry.peek(EPIC_ID);
+        expect(current).not.toBeNull();
+        expect(current).not.toBe(sourceHandle);
+      });
+      const successorHandle = registry.peek(EPIC_ID);
+      assertTestFixture(successorHandle, "expected successor handle");
+      await waitFor(() => expect(successorSession.bodyLanes).toHaveLength(1));
+      const firstLane = successorSession.bodyLanes.at(0);
+      assertTestFixture(firstLane, "expected first successor body lane");
+      const successorWorker = spy.workers.at(1);
+      assertTestFixture(successorWorker, "expected successor worker");
+      // No seed has arrived: the clean display is held from the swap.
+      expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).not.toBeNull();
+      expect(outgoingFragment.toJSON()).toContain("host revision");
+      expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
+      expect(sourceLane.closed).toBe(true);
+      if (typeWord) appendArtifactParagraph(outgoingFragment, "post-hold edit");
+      await act(async () => {
+        await sourceWorker.flush();
+      });
+      expect(sourceLane.updates).toHaveLength(0);
+      expect(outgoingFragment.toJSON().includes("post-hold edit")).toBe(
+        typeWord,
+      );
+      // A held body counts as unsynced while it is held, typed or not.
+      expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
+      expect(
+        registry.getUnsyncedEdits().filter((row) => row.epicId === EPIC_ID),
+      ).toHaveLength(1);
+
+      const sourceStop = observerStop;
+      assertTestFixture(sourceStop, "expected the outgoing observer cleanup");
+      sourceStop();
+      observerStop = observeArtifactBodyEditorMount(
+        ARTIFACT_ID,
+        successorHandle,
+        sourceHandle,
+      );
+      assertTestFixture(observerStop, "expected the held body observer");
+      reportTerminalBodyUnavailable(firstLane, SUCCESSOR_EPOCH);
+      await waitFor(() =>
+        expect(
+          successorHandle.store.getState().artifactRooms.stateByArtifactId[
+            ARTIFACT_ID
+          ],
+        ).toBe("unavailable"),
+      );
+      expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).not.toBeNull();
+      expect(outgoingFragment.toJSON()).toContain("host revision");
+      expect(outgoingFragment.toJSON().includes("post-hold edit")).toBe(
+        typeWord,
+      );
+      expect(observerStop).toBeDefined();
+      const firstMountedStop = observerStop;
+      assertTestFixture(firstMountedStop, "expected mounted observer cleanup");
+      firstMountedStop();
+      observerStop = undefined;
+      expect(successorSession.bodyLanes).toHaveLength(1);
+
+      observerStop = observeArtifactBodyEditorMount(
+        ARTIFACT_ID,
+        successorHandle,
+        sourceHandle,
+      );
+      assertTestFixture(observerStop, "expected remounted body observer");
+      await waitFor(() => expect(successorSession.bodyLanes).toHaveLength(2));
+      const secondLane = successorSession.bodyLanes.at(1);
+      assertTestFixture(secondLane, "expected the one remount retry lane");
+      reportTerminalBodyUnavailable(secondLane, SUCCESSOR_EPOCH);
+      await waitFor(() =>
+        expect(
+          successorHandle.store.getState().artifactRooms.stateByArtifactId[
+            ARTIFACT_ID
+          ],
+        ).toBe("unavailable"),
+      );
+      expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).not.toBeNull();
+      expect(outgoingFragment.toJSON()).toContain("host revision");
+      expect(outgoingFragment.toJSON().includes("post-hold edit")).toBe(
+        typeWord,
+      );
+      expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
+      const secondMountedStop = observerStop;
+      assertTestFixture(secondMountedStop, "expected second observer cleanup");
+      secondMountedStop();
+      observerStop = undefined;
+      expect(successorSession.bodyLanes).toHaveLength(2);
+
+      observerStop = observeArtifactBodyEditorMount(
+        ARTIFACT_ID,
+        successorHandle,
+        sourceHandle,
+      );
+      assertTestFixture(observerStop, "expected observer after second refusal");
+      await waitFor(() => expect(successorSession.bodyLanes).toHaveLength(3));
+      const acceptedLane = successorSession.bodyLanes.at(2);
+      assertTestFixture(acceptedLane, "expected accepted-seed body lane");
+      const acceptedSeed = new Y.Doc();
+      docs.push(acceptedSeed);
+      Y.applyUpdate(acceptedSeed, Y.encodeStateAsUpdate(sourceSeed));
+      deliverArtifactDocWithCoverage(acceptedLane, SUCCESSOR_EPOCH, {
+        docGuid: SUCCESSOR_GUID,
+        doc: acceptedSeed,
+        seedCoverage: acceptedReceipt,
+      });
+      await successorWorker.flush();
+      if (typeWord) {
+        await waitFor(() => expect(acceptedLane.updates).toHaveLength(1));
+        const carriedUpdate = acceptedLane.updates.at(0);
+        assertTestFixture(carriedUpdate, "expected normal held-body carry");
+        expect(carriedUpdate.docGuid).toBe(SUCCESSOR_GUID);
+        await waitFor(() =>
+          expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).toBeNull(),
+        );
+        expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
+        const taskRows = registry
+          .getUnsyncedEdits()
+          .filter((row) => row.epicId === EPIC_ID);
+        expect(taskRows).toHaveLength(1);
+        const hostBody = acceptedSeed.getXmlFragment(
+          artifactBodyFragmentName(ARTIFACT_ID),
+        );
+        Y.applyUpdate(acceptedSeed, carriedUpdate.update);
+        expect(hostBody.toJSON().match(/host revision/g)).toHaveLength(1);
+        expect(hostBody.toJSON().match(/post-hold edit/g)).toHaveLength(1);
+      } else {
+        // A clean display takes the accepted seed as served: nothing to carry.
+        await waitFor(() =>
+          expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).toBeNull(),
+        );
+        expect(registry.bodyCarrySources(EPIC_ID)).toEqual([]);
+        expect(acceptedLane.updates).toHaveLength(0);
+        expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(false);
+      }
+      const stateVector = encodeDocStateVectorBase64(acceptedSeed);
+      await act(async () => {
+        deliverArtifactDocAck(
+          acceptedLane,
+          SUCCESSOR_EPOCH,
+          SUCCESSOR_GUID,
+          stateVector,
+        );
+        await successorWorker.flush();
+      });
+      await waitFor(() => {
+        expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).toBeNull();
+        expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(false);
+      });
+      expect(tabRequiresCloseConfirm(closeTab)).toBe(false);
+    },
+  );
 
   it.each([
     { caseName: "omits the thread mark", destinationHasAnchor: false },
     { caseName: "preserves the thread mark", destinationHasAnchor: true },
   ])(
-    "shows the successor's copy at once and holds nothing for a clean source whether or not the copy keeps its thread anchor ($caseName)",
+    "holds a clean source through the swap, then shows the successor's copy at once on its first seed whether or not the copy keeps its thread anchor ($caseName)",
     async ({ destinationHasAnchor }) => {
       const EPIC_ID = "epic-incomparable-anchor-coverage";
       const ARTIFACT_ID = "spec-incomparable-anchor-coverage";
@@ -8688,7 +9489,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         threadId: THREAD_ID,
       });
       const successor = await openPoolCarrySuccessor(rig, SUCCESSOR_EPOCH);
-      expect(rig.registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).toBeNull();
+      expectHeldThroughSwap(rig);
       const seed = paragraphBodyDoc(ARTIFACT_ID, "published words", 852);
       onTestFinished(() => seed.destroy());
       if (destinationHasAnchor) {
@@ -8735,13 +9536,14 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
             ]
           : [{ insert: "published words" }],
       );
-      expect(rig.registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).toBeNull();
-      expect(rig.registry.bodyCarrySources(EPIC_ID)).toEqual([]);
-      expect(rig.registry.hasUnsyncedEdits(EPIC_ID)).toBe(false);
-      expect(
-        rig.registry.bodyProgressForTests(EPIC_ID, ARTIFACT_ID),
-      ).toBeNull();
-      expect(rig.registry.retainedCountForTests(EPIC_ID)).toBe(0);
+      await expectReleasedAtFirstSeed(rig);
+      await waitFor(() => {
+        expect(rig.registry.hasUnsyncedEdits(EPIC_ID)).toBe(false);
+        expect(
+          rig.registry.bodyProgressForTests(EPIC_ID, ARTIFACT_ID),
+        ).toBeNull();
+        expect(rig.registry.retainedCountForTests(EPIC_ID)).toBe(0);
+      });
     },
   );
 
@@ -8830,8 +9632,8 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
   });
 
   // Two windows show one document. One types; this one only shows it, so it
-  // holds no work. Across a stop and a return it holds its mounted body while
-  // the successor seeds. The other window's words reach this window as the
+  // holds no work. Across a stop and a return it holds its mounted body from
+  // the swap, and releases it at once on the successor's first seed. The other window's words reach this window as the
   // host's updates on its lane.
   async function showDocumentThroughStopAndReturn(
     name: string,
@@ -8856,11 +9658,9 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     // it. The tile then shows the pool's body.
     const poolEpoch = `${name}-pool-epoch`;
     const pool = await openPoolCarrySuccessor(rig, poolEpoch);
-    // The window owes nothing, so the stop holds nothing.
-    expect(
-      rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
-    ).toBeNull();
-    expect(rig.registry.bodyCarrySources(rig.epicId)).toEqual([]);
+    // The window owes nothing, but the stop holds its mounted body from the
+    // swap, until the pool's first seed.
+    expectHeldThroughSwap(rig);
     const poolServed = {
       lane: pool.firstLane,
       epoch: poolEpoch,
@@ -8877,11 +9677,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       );
       await pool.worker.flush();
     });
-    await waitFor(() =>
-      expect(
-        rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
-      ).toBeNull(),
-    );
+    await expectReleasedAtFirstSeed(rig);
     const poolSeedShown = pool.handle.store
       .getState()
       .getArtifactFragment(rig.artifactId);
@@ -8937,11 +9733,15 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     });
     const computerHandle = rig.registry.peek(rig.epicId);
     assertTestFixture(computerHandle, "expected the returning computer handle");
-    // The window still owes nothing, so the return holds nothing either.
-    expect(
-      rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
-    ).toBeNull();
-    expect(rig.registry.bodyCarrySources(rig.epicId)).toEqual([]);
+    // The window still owes nothing, but the return holds its mounted pool
+    // body from the swap, until the computer's first seed.
+    const heldOnReturn = rig.registry.heldArtifactBody(
+      rig.epicId,
+      rig.artifactId,
+    );
+    assertTestFixture(heldOnReturn, "expected the pool body held on return");
+    expect(heldOnReturn.source).toBe(pool.handle);
+    expect(rig.registry.bodyCarrySources(rig.epicId)).toEqual([pool.handle]);
     // The tile takes its body lease again on the returning handle, as a
     // mounted editor does.
     onTestFinished(
@@ -9018,11 +9818,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           typesFirst,
           receipt,
         );
-      await waitFor(() =>
-        expect(
-          rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
-        ).toBeNull(),
-      );
+      await expectReleasedAtFirstSeed(rig);
       const shown = computerHandle.store
         .getState()
         .getArtifactFragment(rig.artifactId);
@@ -10121,7 +10917,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(0);
   });
 
-  it("follows a clean display's successor seed at once even when its scoped capture is incomplete, holding nothing", async () => {
+  it("holds a clean display through the swap, then follows its successor's first seed at once even when its scoped capture is incomplete", async () => {
     const artifactId = "spec-incomplete-mounted-takeover-capture";
     const threadId = "incomplete-mounted-takeover-thread";
     const successorEpoch = "incomplete-mounted-successor-epoch";
@@ -10150,7 +10946,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     });
 
     const successor = await openPoolCarrySuccessor(rig, successorEpoch);
-    expect(rig.registry.heldArtifactBody(rig.epicId, artifactId)).toBeNull();
+    expectHeldThroughSwap(rig);
     const seed = paragraphBodyDoc(artifactId, "published words", 872);
     onTestFinished(() => seed.destroy());
     firstArtifactParagraphText(
@@ -10172,12 +10968,13 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           .getArtifactBodyAvailability(artifactId),
       ).toBe("ready"),
     );
-    expect(rig.registry.heldArtifactBody(rig.epicId, artifactId)).toBeNull();
-    expect(rig.registry.bodyCarrySources(rig.epicId)).toEqual([]);
-    expect(
-      rig.registry.bodyProgressForTests(rig.epicId, artifactId),
-    ).toBeNull();
-    expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
+    await expectReleasedAtFirstSeed(rig);
+    await waitFor(() => {
+      expect(
+        rig.registry.bodyProgressForTests(rig.epicId, artifactId),
+      ).toBeNull();
+      expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
+    });
     const shown = successor.handle.store
       .getState()
       .getArtifactFragment(artifactId);
@@ -11983,12 +12780,9 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const successor = await openPoolCarrySuccessor(rig, targetEpoch);
     const admissionGate = await admissionGatePromise;
     expect(rig.sourceLane.updates).toHaveLength(0);
-    // The display owes nothing, so the takeover holds nothing.
-    expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(0);
-    expect(rig.registry.bodyCarrySources(rig.epicId)).toEqual([]);
-    expect(
-      rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
-    ).toBeNull();
+    // The display owes nothing, but the takeover holds it from the swap until
+    // the successor's first seed.
+    expectHeldThroughSwap(rig);
 
     const seed = publishedBodyDoc(rig.artifactId, 902, body);
     onTestFinished(() => seed.destroy());
@@ -12006,6 +12800,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           .getArtifactBodyAvailability(rig.artifactId),
       ).toBe("ready"),
     );
+    await expectReleasedAtFirstSeed(rig);
 
     const successorBody = successor.handle.store
       .getState()
@@ -12030,18 +12825,17 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(admissionGate.observedRequests()).toEqual([]);
     expect(successor.firstLane.updates).toHaveLength(0);
     expect(rig.sourceLane.updates).toHaveLength(0);
-    expect(
-      rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
-    ).toBeNull();
-    expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(0);
-    expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
+    await waitFor(() => {
+      expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(0);
+      expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
+    });
   }
 
-  it("follows a read-only successor's copy at once with nothing held for a clean display", async () => {
+  it("holds a clean display through the swap, then follows a read-only successor's copy at once on its first seed", async () => {
     await followCleanDisplayToReadOnlySuccessor("plain");
   });
 
-  it("follows a read-only successor's copy at once with nothing held for a clean display beside a host reference", async () => {
+  it("holds a clean display through the swap, then follows a read-only successor's copy at once on its first seed, beside a host reference", async () => {
     await followCleanDisplayToReadOnlySuccessor("reference");
   });
 
@@ -12049,7 +12843,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
   // successor's seed is the host's copy, which carries the block's
   // `isCompleteHtml` where the app's block lacks it. Replay must read the two
   // as one body, or the held body waits for a proof that never comes.
-  it("shows a read-only successor's copy of a wireframe made in the app at once, holding nothing", async () => {
+  it("holds a clean display through the swap, then shows a read-only successor's copy of a wireframe made in the app at once on its first seed", async () => {
     const rig = await openDirtyComputerBodyRig({
       epicId: "epic-carry-clean-wireframe",
       tabId: "tab-carry-clean-wireframe",
@@ -12066,10 +12860,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       gateNextRuntimeWorkerBodyCarryAdmissionSequence(rig.spy, []);
     const successor = await openPoolCarrySuccessor(rig, targetEpoch);
     const admissionGate = await admissionGatePromise;
-    expect(
-      rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
-    ).toBeNull();
-    expect(rig.registry.bodyCarrySources(rig.epicId)).toEqual([]);
+    expectHeldThroughSwap(rig);
 
     const seed = hostCopyOfWireframeBody(rig.artifactId, 908);
     onTestFinished(() => seed.destroy());
@@ -12087,9 +12878,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           .getArtifactBodyAvailability(rig.artifactId),
       ).toBe("ready"),
     );
-    expect(
-      rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
-    ).toBeNull();
+    await expectReleasedAtFirstSeed(rig);
 
     const successorBody = successor.handle.store
       .getState()
@@ -12103,11 +12892,13 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(admissionGate.observedRequests()).toEqual([]);
     expect(successor.firstLane.updates).toHaveLength(0);
     expect(rig.sourceLane.updates).toHaveLength(0);
-    expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(0);
-    expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
+    await waitFor(() => {
+      expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(0);
+      expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
+    });
   });
 
-  it("shows a read-only successor's copy holding content no contract declares for a clean display, holding nothing", async () => {
+  it("holds a clean display through the swap, then shows a read-only successor's copy holding content no contract declares on its first seed", async () => {
     await followCleanDisplayToReadOnlySuccessor("undeclared");
   });
 
@@ -12115,8 +12906,8 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
    * The window shows a body the person changed earlier, which the computer
    * took and holds as the app wrote it. The computer stops cleanly and the
    * body is served again from the host's copy, which is what the host serves
-   * after a restart (`HOST_COPY_SHAPES`). Nothing is owed, so nothing is held
-   * and the window shows the copy as served.
+   * after a restart (`HOST_COPY_SHAPES`). Nothing is owed, so the window is
+   * held only through the swap and shows the copy as served at its first seed.
    */
   async function serveHostCopyAfterStop(
     shape: HostCopyShape,
@@ -12147,10 +12938,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       gateNextRuntimeWorkerBodyCarryAdmissionSequence(rig.spy, []);
     const successor = await openPoolCarrySuccessor(rig, targetEpoch);
     const admissionGate = await admissionGatePromise;
-    expect(
-      rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
-    ).toBeNull();
-    expect(rig.registry.bodyCarrySources(rig.epicId)).toEqual([]);
+    expectHeldThroughSwap(rig);
 
     const seed = hostWrittenBodyDoc(
       rig.artifactId,
@@ -12169,7 +12957,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
   }
 
   it.each(HOST_COPY_SHAPES)(
-    "shows the host's copy after a clean stop at once, holding nothing, for a display holding $name",
+    "holds a clean display through the swap, then shows the host's copy after a clean stop at once on its first seed, for a display holding $name",
     async (shape) => {
       const { rig, successor, admissionGate } = await serveHostCopyAfterStop(
         shape,
@@ -12183,9 +12971,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
             .getArtifactBodyAvailability(rig.artifactId),
         ).toBe("ready"),
       );
-      expect(
-        rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
-      ).toBeNull();
+      await expectReleasedAtFirstSeed(rig);
 
       const shown = successor.handle.store
         .getState()
@@ -12195,15 +12981,18 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       expect(admissionGate.observedRequests()).toEqual([]);
       expect(successor.firstLane.updates).toHaveLength(0);
       expect(rig.sourceLane.updates).toHaveLength(0);
-      expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(0);
-      expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
+      await waitFor(() => {
+        expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(0);
+        expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
+      });
     },
   );
 
   // A copy made before the computer had the resize renders to the same file
   // as the displayed body. The window owes nothing, so it shows the copy as
-  // served and loses the resize, as a reload would. Nothing is held for it.
-  it("shows the copy served after a stop even when it was made before the resize, holding nothing", async () => {
+  // served and loses the resize, as a reload would. It is held only until that
+  // first seed.
+  it("shows the copy served after a stop at its first seed even when it was made before the resize, holding nothing after", async () => {
     const resize = HOST_COPY_SHAPES[0];
     assertTestFixture(resize, "expected the resize shape");
     expect(resize.edited).toEqual(RESIZED_TABLE);
@@ -12224,10 +13013,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           .getArtifactBodyAvailability(rig.artifactId),
       ).toBe("ready"),
     );
-    expect(
-      rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
-    ).toBeNull();
-    expect(rig.registry.bodyCarrySources(rig.epicId)).toEqual([]);
+    await expectReleasedAtFirstSeed(rig);
     const shown = successor.handle.store
       .getState()
       .getArtifactFragment(rig.artifactId);
@@ -12235,10 +13021,12 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(shownBody(shown)).toEqual(asShown(PLAIN_TABLE));
     expect(shownBody(shown)).not.toEqual(asShown(RESIZED_TABLE));
     expect(successor.firstLane.updates).toHaveLength(0);
-    expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
+    await waitFor(() =>
+      expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false),
+    );
   });
 
-  it("follows a clean display from a seed holding undeclared content to the next seed without it, holding nothing", async () => {
+  it("holds a clean display through the swap, follows it from a first seed holding undeclared content to the next seed without it", async () => {
     const rig = await openDirtyComputerBodyRig({
       epicId: "epic-carry-unreadable-recovery",
       tabId: "tab-carry-unreadable-recovery",
@@ -12254,9 +13042,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       gateNextRuntimeWorkerBodyCarryAdmissionSequence(rig.spy, []);
     const successor = await openPoolCarrySuccessor(rig, targetEpoch);
     const admissionGate = await admissionGatePromise;
-    expect(
-      rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
-    ).toBeNull();
+    expectHeldThroughSwap(rig);
 
     // The successor's body is the shown one plus a paragraph holding a node no
     // contract declares, as a computer newer than this app could write.
@@ -12290,9 +13076,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         .getArtifactFragment(rig.artifactId)
         ?.toJSON(),
     ).toContain("<hostwidget");
-    expect(
-      rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
-    ).toBeNull();
+    await expectReleasedAtFirstSeed(rig);
     expect(rig.registry.unsyncableWork()).toEqual([]);
 
     // The computer removes the node. Its update is the new seed.
@@ -18719,5 +19503,681 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     expect(
       placedBody.filter((text) => text === "typed after deadline"),
     ).toHaveLength(1);
+  });
+});
+
+describe("EpicSessionController: a clean display held through the swap is released at the first seed", () => {
+  let previousWorkerFactory: (() => RuntimeWorkerLike) | null = null;
+
+  beforeEach(() => {
+    poolReplacementDisposition.current = null;
+    window.localStorage.clear();
+    __getOpenEpicRegistryForTests().disposeAll();
+    __resetEpicParkingForTests();
+    __setAgentActivityPlaneAnsweringForTests();
+    resetFakeDurableStreamTransports();
+    installTestEpicSessionEnvironment(defaultTestEpicSessionEnvironment());
+    setTestEffectiveHost("host-a", true);
+    previousWorkerFactory = getEpicRuntimeWorkerFactoryOverride();
+  });
+
+  afterEach(() => {
+    cleanup();
+    __getOpenEpicRegistryForTests().disposeAll();
+    resetCanvasStore();
+    __resetEpicParkingForTests();
+    __resetAgentActivityStoreForTests();
+    useSelectionAuthorityStore.getState().reset();
+    __setEpicRuntimeWorkerFactoryForTests(previousWorkerFactory);
+    setDesktopEpicOwnershipBridge(null);
+    resetAuth("signed-out", null);
+    vi.useRealTimers();
+  });
+
+  function epicWrapper(handle: OpenEpicStoreHandle) {
+    return ({ children }: { readonly children: ReactNode }) => (
+      <EpicSessionContext.Provider value={handle}>
+        {children}
+      </EpicSessionContext.Provider>
+    );
+  }
+
+  /** The window's sync pill, as the tile's header reads it. */
+  function readSyncPill(handle: OpenEpicStoreHandle) {
+    return renderHook(() => useEpicSyncPillState(), {
+      wrapper: epicWrapper(handle),
+    }).result;
+  }
+
+  /** What the tile shows for the body: the held body's fragment while one is
+   * held, the handle's own fragment otherwise. */
+  function readTile(handle: OpenEpicStoreHandle, artifactId: string) {
+    return renderHook(
+      () => {
+        const held = useHeldEpicArtifactBody(artifactId);
+        return {
+          heldSource: held?.source,
+          fragment: useEpicArtifactFragment(artifactId, held?.source),
+        };
+      },
+      { wrapper: epicWrapper(handle) },
+    ).result;
+  }
+
+  function liveBodyLane(
+    session: CapturedPoolTaskSession,
+    artifactId: string,
+    epoch: string,
+  ): CapturedPoolBodyLane | undefined {
+    return session.bodyLanes.find(
+      (lane) =>
+        lane.artifactId === artifactId &&
+        lane.authorityEpoch === epoch &&
+        !lane.closed,
+    );
+  }
+
+  /**
+   * A clean mounted computer editor, taken over by the pool, with the pool's
+   * lanes open and its status snapshot delivered but not its task snapshot:
+   * the swap has not happened.
+   */
+  async function openCleanTakeoverBeforeSwap(name: string) {
+    const epicId = `epic-${name}`;
+    const tabId = `tab-${name}`;
+    const artifactId = `spec-${name}`;
+    const rig = await openCleanMountedComputerBodyRig({
+      epicId,
+      tabId,
+      artifactId,
+      sourceEpoch: `${name}-source-epoch`,
+      sourceGuid: `${name}-source-guid`,
+      sourceClientId: 1101,
+      threadId: `${name}-thread`,
+    });
+    const epoch = `${name}-pool-epoch`;
+    setTestEffectiveHost(POOL_HOST_ID, true);
+    await waitFor(() => expect(rig.spy.sessions).toHaveLength(2));
+    const session = rig.spy.sessions.at(1);
+    assertPoolTaskLanes(session, "expected the successor task lanes");
+    act(() => {
+      session.status.onConnectionStatus("open", null, null, null);
+      session.state.onConnectionStatus("open", null, null, null);
+      session.status.onSnapshot(statusLaneSnapshot(epoch), true);
+    });
+    const worker = rig.spy.workers.at(1);
+    assertTestFixture(worker, "expected the successor worker");
+    const snapshot = () =>
+      session.state.onSnapshot(
+        poolStateSnapshotWithArtifact({
+          authorityEpoch: epoch,
+          title: "Body carry race successor",
+          artifactId,
+          artifactKind: undefined,
+          includeParent: undefined,
+          additionalArtifacts: undefined,
+        }),
+      );
+    const servedSeed = (clientId: number): Y.Doc => {
+      const doc = paragraphBodyDoc(artifactId, "published words", clientId);
+      onTestFinished(() => doc.destroy());
+      return doc;
+    };
+    return {
+      rig,
+      tabId,
+      artifactId,
+      epicId,
+      epoch,
+      session,
+      worker,
+      snapshot,
+      servedSeed,
+    };
+  }
+
+  /** The held body's source and its carry sources, as the registry reads them. */
+  function expectHeldFrom(
+    rig: DirtyComputerBodyRig,
+    source: OpenEpicStoreHandle,
+  ): void {
+    const held = rig.registry.heldArtifactBody(rig.epicId, rig.artifactId);
+    assertTestFixture(held, "expected the display to be held");
+    expect(held.source).toBe(source);
+    expect(rig.registry.bodyCarrySources(rig.epicId)).toEqual([source]);
+  }
+
+  async function expectSyncedAfter(
+    handle: OpenEpicStoreHandle,
+    rig: DirtyComputerBodyRig,
+    session: CapturedPoolTaskSession,
+    epoch: string,
+  ): Promise<void> {
+    act(() => {
+      session.status?.onSnapshot(cloudDurableStatusLaneSnapshot(epoch), true);
+    });
+    const pill = readSyncPill(handle);
+    await waitFor(() => expect(pill.current).toBe("synced"));
+    expect(
+      rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+    ).toBeNull();
+    expect(rig.registry.bodyCarrySources(rig.epicId)).toEqual([]);
+    expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
+  }
+
+  describe("requirement 2: a successor that never seeds", () => {
+    it("holds the old text and reads reconnecting while no seed arrives, then releases and reads synced when one comes", async () => {
+      const t = await openCleanTakeoverBeforeSwap("never-seeds");
+      const controller = getEpicSessionController();
+      const outgoingText = artifactParagraphTexts(t.rig.sourceFragment);
+      act(() => t.snapshot());
+      const handle = t.rig.registry.peek(t.epicId);
+      assertTestFixture(handle, "expected the successor handle");
+      expect(handle).not.toBe(t.rig.sourceHandle);
+      // Every other leg is green: the cloud and durability status are in.
+      act(() => {
+        t.session.status.onSnapshot(
+          cloudDurableStatusLaneSnapshot(t.epoch),
+          true,
+        );
+      });
+      const pill = readSyncPill(handle);
+      const tile = readTile(handle, t.artifactId);
+      for (let pass = 0; pass < 4; pass += 1)
+        await act(async () => {
+          await t.worker.flush();
+        });
+
+      // No seed has come. The window reads as served by the pool, the pill
+      // is not synced, and the tile keeps showing the outgoing body's text.
+      expect(
+        controller.readTabSnapshot(t.epicId, t.tabId).presentation,
+      ).toEqual({
+        kind: "ready",
+        targetHostId: POOL_HOST_ID,
+        originalHostId: "host-a",
+      });
+      expect(pill.current).toBe("reconnecting");
+      expect(pill.current).not.toBe("synced");
+      expect(
+        handle.store.getState().getArtifactBodyAvailability(t.artifactId),
+      ).toBe("unavailable");
+      expect(
+        handle.store.getState().getArtifactFragment(t.artifactId),
+      ).toBeNull();
+      expectHeldFrom(t.rig, t.rig.sourceHandle);
+      expect(tile.current.heldSource).toBe(t.rig.sourceHandle);
+      expect(tile.current.fragment).toBe(t.rig.sourceFragment);
+      assertTestFixture(tile.current.fragment, "expected the tile's body");
+      expect(artifactParagraphTexts(tile.current.fragment)).toEqual(
+        outgoingText,
+      );
+      expect(outgoingText).toHaveLength(1);
+
+      // The seed comes later: the display is released and reads synced.
+      const lane = liveBodyLane(t.session, t.artifactId, t.epoch);
+      assertTestFixture(lane, "expected the successor body lane");
+      deliverArtifactDoc(lane, t.epoch, "never-seeds-guid", t.servedSeed(1106));
+      await act(async () => {
+        await t.worker.flush();
+      });
+      await expectReleasedAtFirstSeed(t.rig);
+      await waitFor(() => expect(pill.current).toBe("synced"));
+      await waitFor(() => expect(tile.current.heldSource).toBeUndefined());
+      expect(tile.current.fragment).toBe(
+        handle.store.getState().getArtifactFragment(t.artifactId),
+      );
+      assertTestFixture(tile.current.fragment, "expected the successor body");
+      expect(artifactParagraphTexts(tile.current.fragment)).toEqual([
+        "published words",
+      ]);
+      expect(
+        controller.readTabSnapshot(t.epicId, t.tabId).presentation,
+      ).toEqual({
+        kind: "ready",
+        targetHostId: POOL_HOST_ID,
+        originalHostId: "host-a",
+      });
+      expect(t.rig.registry.hasUnsyncedEdits(t.epicId)).toBe(false);
+    });
+  });
+
+  describe("requirement 1: the order of the swap, the hold and the seed does not matter", () => {
+    it("(a) a seed cannot reach the successor before the hold: its body lane exists only from the swap, where the hold is already taken", async () => {
+      const t = await openCleanTakeoverBeforeSwap("order-a");
+      // Lanes are open and the status snapshot is in, yet no body lane
+      // exists: nothing demands the body before the swap installs the handle.
+      await act(async () => {
+        await t.worker.flush();
+      });
+      expect(t.session.bodyLanes).toEqual([]);
+      let laneAtSwap = false;
+      let heldAtSwap = false;
+      const unsubscribe = t.rig.registry.subscribe(() => {
+        if (t.rig.registry.peek(t.epicId) === t.rig.sourceHandle) return;
+        laneAtSwap =
+          liveBodyLane(t.session, t.artifactId, t.epoch) !== undefined;
+        heldAtSwap =
+          t.rig.registry.heldArtifactBody(t.epicId, t.artifactId) !== null;
+      });
+      onTestFinished(unsubscribe);
+      act(() => t.snapshot());
+      // In the swap's own notification the lane is there and the hold is
+      // taken, so no seed can be delivered ahead of the hold.
+      expect(laneAtSwap).toBe(true);
+      expect(heldAtSwap).toBe(true);
+      expectHeldFrom(t.rig, t.rig.sourceHandle);
+    });
+
+    it("(b) a seed delivered in the same tick as the swap releases the display at once", async () => {
+      const t = await openCleanTakeoverBeforeSwap("order-b");
+      const seed = t.servedSeed(1102);
+      let delivered = false;
+      const unsubscribe = t.rig.registry.subscribe(() => {
+        if (delivered) return;
+        if (t.rig.registry.peek(t.epicId) === t.rig.sourceHandle) return;
+        const lane = liveBodyLane(t.session, t.artifactId, t.epoch);
+        if (lane === undefined) return;
+        delivered = true;
+        deliverArtifactDoc(lane, t.epoch, "order-b-guid", seed);
+      });
+      onTestFinished(unsubscribe);
+      act(() => t.snapshot());
+      expect(delivered).toBe(true);
+      await act(async () => {
+        await t.worker.flush();
+      });
+      const handle = t.rig.registry.peek(t.epicId);
+      assertTestFixture(handle, "expected the successor handle");
+      expect(handle).not.toBe(t.rig.sourceHandle);
+      await expectReleasedAtFirstSeed(t.rig);
+      await expectSyncedAfter(handle, t.rig, t.session, t.epoch);
+      const shown = handle.store.getState().getArtifactFragment(t.artifactId);
+      assertTestFixture(shown, "expected the successor body");
+      expect(artifactParagraphTexts(shown)).toEqual(["published words"]);
+    });
+
+    it("(c) a seed delivered after the swap releases the display at once", async () => {
+      const t = await openCleanTakeoverBeforeSwap("order-c");
+      act(() => t.snapshot());
+      const handle = t.rig.registry.peek(t.epicId);
+      assertTestFixture(handle, "expected the successor handle");
+      expect(handle).not.toBe(t.rig.sourceHandle);
+      expectHeldFrom(t.rig, t.rig.sourceHandle);
+      await act(async () => {
+        await t.worker.flush();
+      });
+      // Held, with the seed still to come.
+      expectHeldFrom(t.rig, t.rig.sourceHandle);
+      const lane = liveBodyLane(t.session, t.artifactId, t.epoch);
+      assertTestFixture(lane, "expected the successor body lane");
+      deliverArtifactDoc(lane, t.epoch, "order-c-guid", t.servedSeed(1103));
+      await act(async () => {
+        await t.worker.flush();
+      });
+      await expectReleasedAtFirstSeed(t.rig);
+      await expectSyncedAfter(handle, t.rig, t.session, t.epoch);
+    });
+
+    it("a seed superseded by another docGuid before it is read does not release the display, and the successor's fresh seed does", async () => {
+      const t = await openCleanTakeoverBeforeSwap("order-stale");
+      act(() => t.snapshot());
+      const handle = t.rig.registry.peek(t.epicId);
+      assertTestFixture(handle, "expected the successor handle");
+      const lane = liveBodyLane(t.session, t.artifactId, t.epoch);
+      assertTestFixture(lane, "expected the successor body lane");
+      const superseded = paragraphBodyDoc(
+        t.artifactId,
+        "superseded words",
+        1104,
+      );
+      onTestFinished(() => superseded.destroy());
+      const fresh = paragraphBodyDoc(t.artifactId, "fresh words", 1105);
+      onTestFinished(() => fresh.destroy());
+      // Both docs arrive before either is read: the first is already
+      // superseded when its qualification runs.
+      act(() => {
+        deliverArtifactDoc(lane, t.epoch, "order-stale-old-guid", superseded);
+        deliverArtifactDoc(lane, t.epoch, "order-stale-fresh-guid", fresh);
+      });
+      await act(async () => {
+        await t.worker.flush();
+      });
+      await expectReleasedAtFirstSeed(t.rig);
+      await waitFor(() =>
+        expect(
+          handle.store.getState().artifactRooms.docGuidByArtifactId?.[
+            t.artifactId
+          ],
+        ).toBe("order-stale-fresh-guid"),
+      );
+      const shown = handle.store.getState().getArtifactFragment(t.artifactId);
+      assertTestFixture(shown, "expected the successor body");
+      expect(artifactParagraphTexts(shown)).toEqual(["fresh words"]);
+      await expectSyncedAfter(handle, t.rig, t.session, t.epoch);
+    });
+  });
+
+  describe("requirement 3: a keystroke in the swap frame, in every order of keystroke, rebind and seed", () => {
+    /** A clean pool editor, mounted, with its body seeded: the starting
+     * point of the pool-return moments. */
+    async function openMountedPoolEditor(
+      slug: string,
+    ): Promise<MountedPoolEditor> {
+      const rig = await openDirtyComputerBodyRig({
+        epicId: `epic-swap-word-${slug}`,
+        tabId: `tab-swap-word-${slug}`,
+        artifactId: `spec-swap-word-${slug}`,
+        sourceEpoch: `swap-word-${slug}-source-epoch`,
+        sourceGuid: `swap-word-${slug}-source-guid`,
+        sourceClientId: 1200,
+        sourceEdit: null,
+      });
+      const pool = await openPoolCarrySuccessor(rig, `swap-word-${slug}-pool`);
+      const poolSeed = paragraphBodyDoc(
+        rig.artifactId,
+        "published words",
+        1201,
+      );
+      onTestFinished(() => poolSeed.destroy());
+      deliverArtifactDoc(
+        pool.firstLane,
+        `swap-word-${slug}-pool`,
+        `swap-word-${slug}-pool-guid`,
+        poolSeed,
+      );
+      await pool.worker.flush();
+      await waitFor(() =>
+        expect(
+          pool.handle.store
+            .getState()
+            .getArtifactBodyAvailability(rig.artifactId),
+        ).toBe("ready"),
+      );
+      const poolFragment = pool.handle.store
+        .getState()
+        .getArtifactFragment(rig.artifactId);
+      assertTestFixture(poolFragment, "expected the pool body");
+      const stopPoolMount = pool.handle.observeMountedBody?.(rig.artifactId);
+      assertTestFixture(stopPoolMount, "expected the mounted pool body");
+      onTestFinished(stopPoolMount);
+      return { rig, pool, poolFragment, stopPoolMount };
+    }
+
+    interface MountedPoolEditor {
+      readonly rig: DirtyComputerBodyRig;
+      readonly pool: PoolCarrySuccessorRig;
+      readonly poolFragment: Y.XmlFragment;
+      readonly stopPoolMount: () => void;
+    }
+
+    /**
+     * The return to the computer: its candidate session opens and its task
+     * snapshot swaps the handle in. `inSwapFrame` runs inside the registry's
+     * notification of the swap; `afterSnapshot` runs synchronously after the
+     * snapshot delivery, before anything has awaited.
+     */
+    async function swapToComputer(
+      editor: MountedPoolEditor,
+      slug: string,
+      hooks: {
+        readonly inSwapFrame?: () => void;
+        readonly afterSnapshot?: () => void;
+      },
+    ): Promise<Returned> {
+      const { rig, pool } = editor;
+      const computerEpoch = `swap-word-${slug}-computer`;
+      setTestEffectiveHost("host-b", true);
+      await waitFor(() => expect(rig.spy.sessions).toHaveLength(3));
+      const candidate = rig.spy.sessions.at(2);
+      assertPoolTaskLanes(candidate, "expected the returning candidate");
+      act(() => {
+        candidate.status.onConnectionStatus("open", null, null, null);
+        candidate.state.onConnectionStatus("open", null, null, null);
+        candidate.status.onSnapshot(statusLaneSnapshot(computerEpoch), true);
+      });
+      let inFrame = false;
+      const unsubscribe = rig.registry.subscribe(() => {
+        if (inFrame || hooks.inSwapFrame === undefined) return;
+        const current = rig.registry.peek(rig.epicId);
+        if (current === null || current === pool.handle) return;
+        inFrame = true;
+        hooks.inSwapFrame();
+      });
+      onTestFinished(unsubscribe);
+      act(() => {
+        candidate.state.onSnapshot(
+          poolStateSnapshotWithArtifact({
+            authorityEpoch: computerEpoch,
+            title: "Body carry race successor",
+            artifactId: rig.artifactId,
+            artifactKind: undefined,
+            includeParent: undefined,
+            additionalArtifacts: undefined,
+          }),
+        );
+      });
+      hooks.afterSnapshot?.();
+      if (hooks.inSwapFrame !== undefined) expect(inFrame).toBe(true);
+      const computerHandle = rig.registry.peek(rig.epicId);
+      assertTestFixture(computerHandle, "expected the computer handle");
+      expect(computerHandle).not.toBe(pool.handle);
+      const computerWorker = rig.spy.workers.at(2);
+      assertTestFixture(computerWorker, "expected the computer worker");
+      const computerLane = liveBodyLane(
+        candidate,
+        rig.artifactId,
+        computerEpoch,
+      );
+      assertTestFixture(computerLane, "expected the computer body lane");
+      const computerSeed = paragraphBodyDoc(
+        rig.artifactId,
+        "published words",
+        1202,
+      );
+      onTestFinished(() => computerSeed.destroy());
+      return {
+        candidate,
+        computerEpoch,
+        computerHandle,
+        computerWorker,
+        computerLane,
+        computerSeed,
+        computerGuid: `swap-word-${slug}-computer-guid`,
+      };
+    }
+
+    interface Returned {
+      readonly candidate: ReadyPoolTaskSession;
+      readonly computerEpoch: string;
+      readonly computerHandle: OpenEpicStoreHandle;
+      readonly computerWorker: InProcessEpicRuntimeWorker;
+      readonly computerLane: CapturedPoolBodyLane;
+      readonly computerSeed: Y.Doc;
+      readonly computerGuid: string;
+    }
+
+    async function serveComputerSeed(returned: Returned): Promise<void> {
+      deliverArtifactDoc(
+        returned.computerLane,
+        returned.computerEpoch,
+        returned.computerGuid,
+        returned.computerSeed,
+      );
+      await act(async () => {
+        await returned.computerWorker.flush();
+      });
+    }
+
+    /**
+     * The word is in the computer's body exactly once, in its placed
+     * updates exactly once, nothing is held, and, once the host
+     * acknowledges what it was given, the pill reads synced.
+     */
+    async function expectWordOnceThenSynced(
+      editor: MountedPoolEditor,
+      returned: Returned,
+      word: string,
+    ): Promise<void> {
+      const { rig, pool } = editor;
+      await act(async () => {
+        await Promise.all([
+          pool.worker.flush(),
+          returned.computerWorker.flush(),
+        ]);
+      });
+      await waitFor(() => {
+        const fragment = returned.computerHandle.store
+          .getState()
+          .getArtifactFragment(rig.artifactId);
+        assertTestFixture(fragment, "expected the computer body");
+        expect(artifactParagraphTexts(fragment)).toEqual([
+          "published words",
+          word,
+        ]);
+      });
+      const placed = new Y.Doc();
+      onTestFinished(() => placed.destroy());
+      Y.applyUpdate(placed, Y.encodeStateAsUpdate(returned.computerSeed));
+      for (const update of returned.computerLane.updates)
+        Y.applyUpdate(placed, update.update);
+      const placedBody = artifactParagraphTexts(
+        placed.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+      );
+      expect(placedBody.filter((text) => text === word)).toHaveLength(1);
+      expect(placedBody).toContain("published words");
+      await act(async () => {
+        deliverArtifactDocAck(
+          returned.computerLane,
+          returned.computerEpoch,
+          returned.computerGuid,
+          encodeDocStateVectorBase64(placed),
+        );
+        await returned.computerWorker.flush();
+      });
+      await waitFor(() => {
+        expect(
+          rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+        ).toBeNull();
+        expect(rig.registry.bodyCarrySources(rig.epicId)).toEqual([]);
+        expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
+      });
+      await expectSyncedAfter(
+        returned.computerHandle,
+        rig,
+        returned.candidate,
+        returned.computerEpoch,
+      );
+      const finalFragment = returned.computerHandle.store
+        .getState()
+        .getArtifactFragment(rig.artifactId);
+      assertTestFixture(finalFragment, "expected the computer body");
+      expect(
+        artifactParagraphTexts(finalFragment).filter((text) => text === word),
+      ).toHaveLength(1);
+    }
+
+    it("(i) a word typed inside the registry notification of the swap, then the seed: the display owes work, and the word is placed once", async () => {
+      const slug = "i";
+      const word = "typed in the swap frame";
+      const editor = await openMountedPoolEditor(slug);
+      const { rig, pool, poolFragment } = editor;
+      let owedAfterKeystroke: boolean | undefined;
+      const returned = await swapToComputer(editor, slug, {
+        inSwapFrame: () => {
+          appendArtifactParagraph(poolFragment, word);
+          owedAfterKeystroke = pool.handle.mountedBodyOwesWork?.(
+            rig.artifactId,
+          );
+        },
+      });
+      expect(owedAfterKeystroke).toBe(true);
+      expectHeldFrom(rig, pool.handle);
+      await serveComputerSeed(returned);
+      // The seed is not adopted without the word.
+      const fragment = returned.computerHandle.store
+        .getState()
+        .getArtifactFragment(rig.artifactId);
+      assertTestFixture(fragment, "expected the computer body");
+      await waitFor(() =>
+        expect(artifactParagraphTexts(fragment)).toContain(word),
+      );
+      await expectWordOnceThenSynced(editor, returned, word);
+    });
+
+    it("(ii) a word typed synchronously after the snapshot, then the seed: the display owes work, and the word is placed once", async () => {
+      const slug = "ii";
+      const word = "typed right after the snapshot";
+      const editor = await openMountedPoolEditor(slug);
+      const { rig, pool, poolFragment } = editor;
+      let owedAfterKeystroke: boolean | undefined;
+      const returned = await swapToComputer(editor, slug, {
+        afterSnapshot: () => {
+          appendArtifactParagraph(poolFragment, word);
+          owedAfterKeystroke = pool.handle.mountedBodyOwesWork?.(
+            rig.artifactId,
+          );
+        },
+      });
+      expect(owedAfterKeystroke).toBe(true);
+      expectHeldFrom(rig, pool.handle);
+      await serveComputerSeed(returned);
+      const fragment = returned.computerHandle.store
+        .getState()
+        .getArtifactFragment(rig.artifactId);
+      assertTestFixture(fragment, "expected the computer body");
+      await waitFor(() =>
+        expect(artifactParagraphTexts(fragment)).toContain(word),
+      );
+      await expectWordOnceThenSynced(editor, returned, word);
+    });
+
+    it("(iii) the seed first: the outgoing editor is sealed at the release and stays sealed until it rebinds, so it takes no keystroke there", async () => {
+      const slug = "iii";
+      const editor = await openMountedPoolEditor(slug);
+      const { rig, pool, poolFragment } = editor;
+      // The tile registers its editor as the body's writer and makes it
+      // non-editable while suspended (`collab-tile-body.tsx`,
+      // `registerBodyWriter` -> `editor.setEditable(!suspended)`).
+      const suspensions: boolean[] = [];
+      const stopWriter = pool.handle.registerBodyWriter?.(
+        rig.artifactId,
+        (suspended) => suspensions.push(suspended),
+      );
+      assertTestFixture(stopWriter, "expected the pool body writer");
+      onTestFinished(stopWriter);
+      const returned = await swapToComputer(editor, slug, {});
+      expectHeldFrom(rig, pool.handle);
+      await serveComputerSeed(returned);
+      await expectReleasedAtFirstSeed(rig);
+      // Sealed at the release and never unsealed: the editor still bound to
+      // the outgoing body refuses input until it rebinds to the computer's.
+      expect(pool.handle.isBodyWriterSealed?.(rig.artifactId)).toBe(true);
+      expect(suspensions.at(-1)).toBe(true);
+      expect(suspensions).not.toContain(false);
+      expect(poolFragment.toJSON()).not.toContain("typed");
+    });
+
+    it("(iv) a word typed after the rebind goes to the computer body directly", async () => {
+      const slug = "iv";
+      const word = "typed after the rebind";
+      const editor = await openMountedPoolEditor(slug);
+      const { rig, pool } = editor;
+      const returned = await swapToComputer(editor, slug, {});
+      expectHeldFrom(rig, pool.handle);
+      await serveComputerSeed(returned);
+      await expectReleasedAtFirstSeed(rig);
+      const stopComputerMount = returned.computerHandle.observeMountedBody?.(
+        rig.artifactId,
+      );
+      assertTestFixture(stopComputerMount, "expected the computer mount");
+      onTestFinished(stopComputerMount);
+      const computerFragment = returned.computerHandle.store
+        .getState()
+        .getArtifactFragment(rig.artifactId);
+      assertTestFixture(computerFragment, "expected the computer body");
+      appendArtifactParagraph(computerFragment, word);
+      await expectWordOnceThenSynced(editor, returned, word);
+    });
   });
 });

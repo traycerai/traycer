@@ -2900,6 +2900,70 @@ export function createOpenEpicStore(
       );
     }
 
+    /** The held display, when it has no acknowledged archive and owes nothing. */
+    function heldDisplayToFollow(
+      held: HeldArtifactBody | null,
+      archived: number,
+      owedCuts: number,
+    ): HeldArtifactBody | null {
+      return held !== null &&
+        archived === 0 &&
+        heldDisplayOwesNothing(held, owedCuts)
+        ? held
+        : null;
+    }
+
+    /**
+     * Releases a held display that owes nothing onto the seed, as served.
+     * The outgoing writer is sealed first, so its editor takes no keystroke
+     * from here; one typed before the seal is owed work by now, and the
+     * display is then carried like any other edit instead. No capture runs:
+     * there is nothing to capture, and an incomplete capture must not keep a
+     * display held that owes nothing. If adopted, the seal stays with the
+     * retired writer.
+     */
+    async function followHeldBody(
+      {
+        held,
+        seed,
+        isFresh,
+      }: {
+        readonly held: HeldArtifactBody;
+        readonly seed: ArtifactBodyTakeoverSeed;
+        readonly isFresh: () => boolean;
+      },
+      owedCuts: number,
+      signal: AbortSignal,
+    ): Promise<BodyProgressResult> {
+      const unseal = held.source.sealBodyWriter?.(artifactId);
+      const adoption = { adopted: false };
+      try {
+        if (!isFresh()) return { kind: "wait", for: "proof" };
+        if (!heldDisplayOwesNothing(held, owedCuts))
+          return { kind: "wait", for: "capture" };
+        const placed = await placeHeldBodyCarry(artifactId, seed, [], {
+          signal,
+          ownsCut: () =>
+            isFresh() &&
+            held.ownsBinding() &&
+            heldContext.getHeldBody() === held &&
+            heldDisplayOwesNothing(held, owedCuts),
+          adopt: (publish) =>
+            heldContext.adoptHeldBody(held, () => {
+              adoption.adopted = true;
+              publish();
+            }),
+        });
+        if (!placed) return { kind: "wait", for: "proof" };
+        // The outgoing handle stays a carry source until the registry finds
+        // nothing left in it; this asks for that scan, as a capture does.
+        heldContext.retireCoveredSource(held.source);
+        return { kind: "wait", for: "coverage" };
+      } finally {
+        if (!adoption.adopted) unseal?.();
+      }
+    }
+
     async function qualifyBodyProgressSeed(
       held: HeldArtifactBody | null,
       target: BodyTarget,
@@ -2910,6 +2974,12 @@ export function createOpenEpicStore(
           readonly kind: "ready";
           readonly seed: ArtifactBodyTakeoverSeed | null;
           readonly archives: ReadonlyMap<object, AcknowledgedArchiveProof>;
+          readonly isFresh: () => boolean;
+        }
+      | {
+          readonly kind: "follow";
+          readonly held: HeldArtifactBody;
+          readonly seed: ArtifactBodyTakeoverSeed;
           readonly isFresh: () => boolean;
         }
       | { readonly kind: "wait"; readonly for: "capture" | "proof" }
@@ -2939,12 +3009,9 @@ export function createOpenEpicStore(
       if (!isFresh()) return { kind: "wait", for: "proof" };
       // Nothing to place and nothing to prove: the display takes the seed as
       // served, whatever it holds.
-      if (
-        held !== null &&
-        archived.length === 0 &&
-        heldDisplayOwesNothing(held, owedCuts)
-      )
-        return { kind: "ready", seed, archives, isFresh };
+      const following = heldDisplayToFollow(held, archived.length, owedCuts);
+      if (following !== null)
+        return { kind: "follow", held: following, seed, isFresh };
       // A body holding content the replay schema does not declare can never
       // be proved or placed by this app version. Said here, instead of
       // waiting for a proof that no later seed with the same content gives.
@@ -3075,6 +3142,8 @@ export function createOpenEpicStore(
           cuts.length,
           isCurrent,
         );
+        if (qualified.kind === "follow")
+          return followHeldBody(qualified, cuts.length, signal);
         if (qualified.kind !== "ready") return qualified;
         const { seed, archives, isFresh } = qualified;
         if (!isFresh()) return { kind: "wait", for: "proof" };
