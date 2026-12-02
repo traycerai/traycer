@@ -27,7 +27,7 @@ import {
 } from "./browser-view-ipc-payload";
 import type { IpcManagedWindow } from "./runner-ipc-bridge";
 import { BrowserViewManager } from "../browser-view/browser-view-manager";
-import { noteGuestReloadKey } from "../menu/reload-keys";
+import { notePageKey } from "../menu/accelerator-keys";
 import type {
   BrowserViewGuestAttachResult,
   BrowserViewPopupCreateWindowOptions,
@@ -149,8 +149,6 @@ export interface BrowserViewIpcRegistration {
   readonly manager: BrowserViewManager;
   readonly sessions: BrowserSessionsRegistry;
   readonly preparation: BrowserDesktopControl;
-  /** The window holding `guest` as a tile's guest, if it is one. */
-  readonly tileGuestWindow: (guest: WebContents) => BrowserWindow | null;
 }
 
 export function registerBrowserViewIpc(
@@ -358,12 +356,6 @@ export function registerBrowserViewIpc(
     const window = bridge.windowRegistry.getRecordById(windowId)?.window;
     return isElectronBrowserWindow(window) ? window : null;
   };
-  const tileGuestWindow = (guest: {
-    readonly id: number;
-  }): BrowserWindow | null => {
-    const windowId = manager.tileGuestWindowId(guest.id);
-    return windowId === null ? null : electronWindow(windowId);
-  };
   const manager = new BrowserViewManager({
     attachRendererGuest: (windowId, request) =>
       requestRendererGuestMount(bridge, windowId, request),
@@ -375,14 +367,8 @@ export function registerBrowserViewIpc(
         bridge.windowRegistry.getRecordById(windowId)?.window,
       ),
     isRemoteDebuggingOn,
-    noteGuestKey: (guest, input, byPerson) => {
-      noteGuestReloadKey(
-        input,
-        byPerson,
-        process.platform,
-        guest,
-        tileGuestWindow,
-      );
+    notePageKey: (windowId, input, byPerson) => {
+      notePageKey(input, byPerson, process.platform, electronWindow(windowId));
     },
     getFocusWindow: electronWindow,
     localHostId: () => bridge.options.host.getSnapshot()?.hostId ?? null,
@@ -1433,12 +1419,7 @@ export function registerBrowserViewIpc(
     manager.dispose();
     clearAllAttachmentGrants();
   });
-  return {
-    manager,
-    sessions,
-    preparation: desktopControl,
-    tileGuestWindow,
-  };
+  return { manager, sessions, preparation: desktopControl };
 }
 
 export function requestRendererGuestMount(

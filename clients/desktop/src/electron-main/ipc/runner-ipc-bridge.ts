@@ -139,16 +139,9 @@ import { registerAppUpdateIpc } from "./app-update-ipc";
 import { registerGlobalShortcutsIpc } from "./global-shortcuts-ipc";
 import { registerZoomIpc } from "./zoom-ipc";
 import { zoomPercentToFactor } from "../windows/window-zoom";
-import {
-  registerBrowserViewIpc,
-  type BrowserViewIpcRegistration,
-} from "./browser-view-ipc";
+import { registerBrowserViewIpc } from "./browser-view-ipc";
 import { relaysPagePrompts } from "../browser-view/capture/native-dialog-relay";
-import {
-  GUEST_PAGE_KEY_CHANNEL,
-  GUEST_PROMPT_RELAYED_CHANNEL,
-} from "../../ipc-contracts/guest-page-channels";
-import { runGuestPageKeyReport } from "../menu/reload-keys";
+import { GUEST_PROMPT_RELAYED_CHANNEL } from "../../ipc-contracts/guest-prompt-channel";
 import type { BrowserSessionsRegistry } from "../browser-sessions/browser-sessions-owner";
 import { registerPipCaptureIpc } from "./pip-capture-ipc";
 import type { BrowserViewManager } from "../browser-view/browser-view-manager";
@@ -825,7 +818,6 @@ export class RunnerIpcBridge {
     registerZoomIpc(this);
     const browserView = registerBrowserViewIpc(this);
     this.answerGuestPromptChecks();
-    this.runGuestPageKeys(browserView.tileGuestWindow);
     this.browserViewManager = browserView.manager;
     this.browserSessions = browserView.sessions;
     this.browserPreparation = browserView.preparation;
@@ -1329,23 +1321,6 @@ export class RunnerIpcBridge {
       channel: GUEST_PROMPT_RELAYED_CHANNEL,
       listener,
     });
-  }
-
-  /** A browser guest page's reports on the keys it is given (`reload-keys.ts`). */
-  private runGuestPageKeys(
-    tileGuestWindow: BrowserViewIpcRegistration["tileGuestWindow"],
-  ): void {
-    const listener = (event: IpcMainEvent, report: unknown): void => {
-      runGuestPageKeyReport(
-        report,
-        event.sender,
-        event.senderFrame,
-        process.platform,
-        tileGuestWindow,
-      );
-    };
-    ipcMain.on(GUEST_PAGE_KEY_CHANNEL, listener);
-    this.syncListeners.push({ channel: GUEST_PAGE_KEY_CHANNEL, listener });
   }
 
   handleSync(

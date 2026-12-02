@@ -11,8 +11,24 @@ interface CapturedMenuItem {
   readonly registerAccelerator?: boolean;
   readonly enabled?: boolean;
   readonly submenu?: readonly CapturedMenuItem[];
-  readonly click?: (menuItem: unknown, browserWindow: unknown) => void;
+  readonly click?: (
+    menuItem: unknown,
+    browserWindow: unknown,
+    event: { readonly triggeredByAccelerator: boolean },
+  ) => void;
 }
+
+/** A click on the item in the open menu, as Electron passes it. */
+const MENU_CLICK = { triggeredByAccelerator: false };
+
+/** Menu actions that do nothing, which a test spreads and overrides. */
+const NO_ACTIONS: MenuBuildActions = {
+  command: () => undefined,
+  acceleratorKeyRuns: () => true,
+  focusWindow: () => undefined,
+  openExternal: () => undefined,
+  toggleAppDevTools: () => undefined,
+};
 
 vi.mock("electron", () => ({
   app: { isPackaged: false },
@@ -23,7 +39,7 @@ vi.mock("electron", () => ({
   },
 }));
 
-import { buildApplicationMenu } from "../menu-builder";
+import { buildApplicationMenu, type MenuBuildActions } from "../menu-builder";
 import {
   TRAYCER_DOCUMENTATION_URL,
   TRAYCER_RELEASE_NOTES_URL,
@@ -116,12 +132,7 @@ function menuByRole(
 describe("buildApplicationMenu", () => {
   it("assigns stable ids to every renderer-visible Windows submenu", () => {
     const items = template(
-      buildApplicationMenu(buildState("win32"), {
-        command: () => undefined,
-        focusWindow: () => undefined,
-        openExternal: () => undefined,
-        toggleAppDevTools: () => undefined,
-      }),
+      buildApplicationMenu(buildState("win32"), NO_ACTIONS),
     );
 
     expect(items.map((item) => item.id)).toEqual([
@@ -141,10 +152,8 @@ describe("buildApplicationMenu", () => {
       hostUpdateAvailableVersion: "2.0.0",
     };
     const actions = {
+      ...NO_ACTIONS,
       command: (command: MenuCommandId) => commands.push(command),
-      focusWindow: () => undefined,
-      openExternal: () => undefined,
-      toggleAppDevTools: () => undefined,
     };
     const appMenu =
       menuByLabel(
@@ -153,7 +162,7 @@ describe("buildApplicationMenu", () => {
       ).submenu ?? [];
 
     const update = menuByLabel(appMenu, "Update to 2.0.0");
-    update.click?.(null, null);
+    update.click?.(null, null, MENU_CLICK);
     expect(commands).toEqual(["host.installUpdate"]);
 
     const withoutUpdate =
@@ -169,14 +178,13 @@ describe("buildApplicationMenu", () => {
     const externalUrls: string[] = [];
     const items = template(
       buildApplicationMenu(buildState("darwin"), {
+        ...NO_ACTIONS,
         command: (command) => {
           commands.push(command);
         },
-        focusWindow: () => undefined,
         openExternal: (url) => {
           externalUrls.push(url);
         },
-        toggleAppDevTools: () => undefined,
       }),
     );
 
@@ -187,10 +195,10 @@ describe("buildApplicationMenu", () => {
     const releaseNotes = menuByLabel(helpMenu, "Release Notes");
     const helpAbout = menuByLabel(helpMenu, "About Traycer");
     expect(appAbout.role).toBeUndefined();
-    appAbout.click?.(null, null);
-    documentation.click?.(null, null);
-    releaseNotes.click?.(null, null);
-    helpAbout.click?.(null, null);
+    appAbout.click?.(null, null, MENU_CLICK);
+    documentation.click?.(null, null, MENU_CLICK);
+    releaseNotes.click?.(null, null, MENU_CLICK);
+    helpAbout.click?.(null, null, MENU_CLICK);
     expect(commands).toEqual(["app.aboutDetails", "app.aboutDetails"]);
     expect(externalUrls).toEqual([
       TRAYCER_DOCUMENTATION_URL,
@@ -203,17 +211,15 @@ describe("buildApplicationMenu", () => {
       const commands: MenuCommandId[] = [];
       const items = template(
         buildApplicationMenu(buildState(platform), {
+          ...NO_ACTIONS,
           command: (command) => {
             commands.push(command);
           },
-          focusWindow: () => undefined,
-          openExternal: () => undefined,
-          toggleAppDevTools: () => undefined,
         }),
       );
       const helpMenu = menuByLabel(items, "Help").submenu ?? [];
       const about = menuByLabel(helpMenu, "About Traycer");
-      about.click?.(null, null);
+      about.click?.(null, null, MENU_CLICK);
       expect(commands).toEqual(["app.aboutDetails"]);
     }
   });
@@ -222,18 +228,16 @@ describe("buildApplicationMenu", () => {
     const commands: MenuCommandId[] = [];
     const items = template(
       buildApplicationMenu(buildState("darwin"), {
+        ...NO_ACTIONS,
         command: (command) => {
           commands.push(command);
         },
-        focusWindow: () => undefined,
-        openExternal: () => undefined,
-        toggleAppDevTools: () => undefined,
       }),
     );
     const fileMenu = menuByLabel(items, "File").submenu ?? [];
     const item = menuByLabel(fileMenu, "Open Epic in New Window...");
     expect(item.enabled).toBe(true);
-    item.click?.(null, null);
+    item.click?.(null, null, MENU_CLICK);
     expect(commands).toEqual(["epic.openInNewWindow"]);
   });
 
@@ -241,29 +245,22 @@ describe("buildApplicationMenu", () => {
     const commands: MenuCommandId[] = [];
     const items = template(
       buildApplicationMenu(buildState("darwin"), {
+        ...NO_ACTIONS,
         command: (command) => {
           commands.push(command);
         },
-        focusWindow: () => undefined,
-        openExternal: () => undefined,
-        toggleAppDevTools: () => undefined,
       }),
     );
     const fileMenu = menuByLabel(items, "File").submenu ?? [];
     const item = menuByLabel(fileMenu, "Close Tab");
     expect(item.enabled).toBe(true);
     expect(item.accelerator).toBe("CmdOrCtrl+Shift+W");
-    item.click?.(null, null);
+    item.click?.(null, null, MENU_CLICK);
     expect(commands).toEqual(["epic.closeTab"]);
   });
 
   it("leaves undo and redo accelerators with the focused renderer", () => {
-    const actions = {
-      command: () => undefined,
-      focusWindow: () => undefined,
-      openExternal: () => undefined,
-      toggleAppDevTools: () => undefined,
-    };
+    const actions = NO_ACTIONS;
     const macEditMenu =
       menuByLabel(
         template(buildApplicationMenu(buildState("darwin"), actions)),
@@ -291,12 +288,7 @@ describe("buildApplicationMenu", () => {
 
   it("omits the obsolete Switch Host file menu item", () => {
     const items = template(
-      buildApplicationMenu(buildState("darwin"), {
-        command: () => undefined,
-        focusWindow: () => undefined,
-        openExternal: () => undefined,
-        toggleAppDevTools: () => undefined,
-      }),
+      buildApplicationMenu(buildState("darwin"), NO_ACTIONS),
     );
     const fileMenu = menuByLabel(items, "File").submenu ?? [];
 
@@ -307,36 +299,73 @@ describe("buildApplicationMenu", () => {
 
   it("lets macOS provide the native View fullscreen item", () => {
     const items = template(
-      buildApplicationMenu(buildState("darwin"), {
-        command: () => undefined,
-        focusWindow: () => undefined,
-        openExternal: () => undefined,
-        toggleAppDevTools: () => undefined,
-      }),
+      buildApplicationMenu(buildState("darwin"), NO_ACTIONS),
     );
     const viewMenu = menuByLabel(items, "View").submenu ?? [];
 
     expect(
-      viewMenu.filter((item) => item.role === "togglefullscreen"),
+      viewMenu.filter((item) => item.label === "Toggle Full Screen"),
     ).toHaveLength(0);
     expect(viewMenu.at(-1)?.type).not.toBe("separator");
   });
 
-  it("keeps the View fullscreen role on Windows and Linux", () => {
+  it("toggles the window's full screen from View on F11 on Windows and Linux", () => {
     for (const platform of ["win32", "linux"] as const) {
       const items = template(
+        buildApplicationMenu(buildState(platform), NO_ACTIONS),
+      );
+      const viewMenu = menuByLabel(items, "View").submenu ?? [];
+      const fullScreen = menuByLabel(viewMenu, "Toggle Full Screen");
+      const window = { isFullScreen: () => true, setFullScreen: vi.fn() };
+
+      fullScreen.click?.(null, window, MENU_CLICK);
+
+      expect(fullScreen.accelerator).toBe("F11");
+      expect(window.setFullScreen).toHaveBeenCalledExactlyOnceWith(false);
+    }
+  });
+
+  it("registers Reload's Ctrl+R everywhere, and off macOS runs an item for its accelerator only as acceleratorKeyRuns allows", () => {
+    const senderWindow = { id: 7 };
+    for (const platform of ["darwin", "win32", "linux"] as const) {
+      const command = vi.fn();
+      const acceleratorKeyRuns = vi.fn(() => false);
+      const items = template(
         buildApplicationMenu(buildState(platform), {
-          command: () => undefined,
+          command,
+          acceleratorKeyRuns,
           focusWindow: () => undefined,
           openExternal: () => undefined,
           toggleAppDevTools: () => undefined,
         }),
       );
       const viewMenu = menuByLabel(items, "View").submenu ?? [];
+      const editMenu = menuByLabel(items, "Edit").submenu ?? [];
+      const reload = menuByLabel(viewMenu, "Reload");
 
-      expect(
-        viewMenu.filter((item) => item.role === "togglefullscreen"),
-      ).toHaveLength(1);
+      reload.click?.(null, senderWindow, { triggeredByAccelerator: true });
+      menuByLabel(editMenu, "Find Previous").click?.(null, senderWindow, {
+        triggeredByAccelerator: true,
+      });
+
+      expect(reload.registerAccelerator).toBeUndefined();
+      const gated = platform !== "darwin";
+      expect(acceleratorKeyRuns.mock.calls).toEqual(
+        gated
+          ? [
+              [senderWindow, "CmdOrCtrl+R", false],
+              [senderWindow, "Shift+CommandOrControl+G", true],
+            ]
+          : [],
+      );
+      expect(command.mock.calls).toEqual(
+        gated
+          ? []
+          : [
+              ["view.reload", senderWindow],
+              ["view.findPrevious", senderWindow],
+            ],
+      );
     }
   });
 
@@ -344,12 +373,10 @@ describe("buildApplicationMenu", () => {
     const commands: MenuCommandId[] = [];
     const items = template(
       buildApplicationMenu(buildState("darwin"), {
+        ...NO_ACTIONS,
         command: (command) => {
           commands.push(command);
         },
-        focusWindow: () => undefined,
-        openExternal: () => undefined,
-        toggleAppDevTools: () => undefined,
       }),
     );
     const viewMenu = menuByLabel(items, "View").submenu ?? [];
@@ -364,9 +391,9 @@ describe("buildApplicationMenu", () => {
     expect(zoomIn.accelerator).toBeUndefined();
     expect(zoomOut.accelerator).toBeUndefined();
 
-    actualSize.click?.(null, null);
-    zoomIn.click?.(null, null);
-    zoomOut.click?.(null, null);
+    actualSize.click?.(null, null, MENU_CLICK);
+    zoomIn.click?.(null, null, MENU_CLICK);
+    zoomOut.click?.(null, null, MENU_CLICK);
     expect(commands).toEqual(["view.resetZoom", "view.zoomIn", "view.zoomOut"]);
   });
 
@@ -374,12 +401,10 @@ describe("buildApplicationMenu", () => {
     const commands: MenuCommandId[] = [];
     const items = template(
       buildApplicationMenu(buildState("darwin"), {
+        ...NO_ACTIONS,
         command: (command) => {
           commands.push(command);
         },
-        focusWindow: () => undefined,
-        openExternal: () => undefined,
-        toggleAppDevTools: () => undefined,
       }),
     );
     const fileMenu = menuByLabel(items, "File").submenu ?? [];
@@ -400,10 +425,10 @@ describe("buildApplicationMenu", () => {
     expect(zoom.enabled).toBe(true);
     expect(closeWindow.enabled).toBe(true);
 
-    closeTab.click?.(null, null);
-    minimize.click?.(null, null);
-    zoom.click?.(null, null);
-    closeWindow.click?.(null, null);
+    closeTab.click?.(null, null, MENU_CLICK);
+    minimize.click?.(null, null, MENU_CLICK);
+    zoom.click?.(null, null, MENU_CLICK);
+    closeWindow.click?.(null, null, MENU_CLICK);
     expect(commands).toEqual([
       "epic.closeTab",
       "window.minimizeWindow",
@@ -426,14 +451,7 @@ describe("buildApplicationMenu", () => {
         },
       ],
     };
-    const items = template(
-      buildApplicationMenu(state, {
-        command: () => undefined,
-        focusWindow: () => undefined,
-        openExternal: () => undefined,
-        toggleAppDevTools: () => undefined,
-      }),
-    );
+    const items = template(buildApplicationMenu(state, NO_ACTIONS));
     const fileMenu = menuByLabel(items, "File").submenu ?? [];
     const windowMenu = menuByLabel(items, "Window").submenu ?? [];
 
@@ -452,14 +470,7 @@ describe("buildApplicationMenu", () => {
       focusedWindowId: null,
       windows: [],
     };
-    const items = template(
-      buildApplicationMenu(state, {
-        command: () => undefined,
-        focusWindow: () => undefined,
-        openExternal: () => undefined,
-        toggleAppDevTools: () => undefined,
-      }),
-    );
+    const items = template(buildApplicationMenu(state, NO_ACTIONS));
     const windowMenu = menuByLabel(items, "Window").submenu ?? [];
 
     expect(menuByLabel(windowMenu, "Minimize").enabled).toBe(false);
@@ -472,19 +483,21 @@ describe("buildApplicationMenu", () => {
     const senderWindow = { marker: "focused-window" };
     const items = template(
       buildApplicationMenu(buildState("darwin"), {
+        ...NO_ACTIONS,
         command: (_command, browserWindow) => {
           senderWindows.push(browserWindow);
         },
-        focusWindow: () => undefined,
-        openExternal: () => undefined,
-        toggleAppDevTools: () => undefined,
       }),
     );
     const windowMenu = menuByLabel(items, "Window").submenu ?? [];
 
-    menuByLabel(windowMenu, "Minimize").click?.(null, senderWindow);
-    menuByLabel(windowMenu, "Zoom").click?.(null, senderWindow);
-    menuByLabel(windowMenu, "Close Window").click?.(null, senderWindow);
+    menuByLabel(windowMenu, "Minimize").click?.(null, senderWindow, MENU_CLICK);
+    menuByLabel(windowMenu, "Zoom").click?.(null, senderWindow, MENU_CLICK);
+    menuByLabel(windowMenu, "Close Window").click?.(
+      null,
+      senderWindow,
+      MENU_CLICK,
+    );
 
     expect(senderWindows).toEqual([senderWindow, senderWindow, senderWindow]);
   });
@@ -492,12 +505,7 @@ describe("buildApplicationMenu", () => {
   it("keeps Windows and Linux native close and quit roles", () => {
     for (const platform of ["win32", "linux"] as const) {
       const items = template(
-        buildApplicationMenu(buildState(platform), {
-          command: () => undefined,
-          focusWindow: () => undefined,
-          openExternal: () => undefined,
-          toggleAppDevTools: () => undefined,
-        }),
+        buildApplicationMenu(buildState(platform), NO_ACTIONS),
       );
       const fileMenu = menuByLabel(items, "File").submenu ?? [];
       const windowMenu = menuByLabel(items, "Window").submenu ?? [];
@@ -521,12 +529,7 @@ describe("buildApplicationMenu", () => {
   it("keeps terminal-conflicting accelerator labels visible but unregisters them off macOS", () => {
     (["win32", "linux"] as const).forEach((platform) => {
       const items = template(
-        buildApplicationMenu(buildState(platform), {
-          command: () => undefined,
-          focusWindow: () => undefined,
-          openExternal: () => undefined,
-          toggleAppDevTools: () => undefined,
-        }),
+        buildApplicationMenu(buildState(platform), NO_ACTIONS),
       );
       const fileMenu = menuByLabel(items, "File").submenu ?? [];
       const editMenu = menuByLabel(items, "Edit").submenu ?? [];
@@ -553,21 +556,13 @@ describe("buildApplicationMenu", () => {
       expect(findPrevious.registerAccelerator).toBeUndefined();
       expect(menuByRole(fileMenu, "quit").registerAccelerator).toBe(false);
       expect(menuByRole(editMenu, "selectAll").registerAccelerator).toBe(false);
-      const reload = menuByLabel(viewMenu, "Reload");
-      expect(reload.accelerator).toBe("CmdOrCtrl+R");
-      expect(reload.registerAccelerator).toBe(false);
       expect(menuByRole(windowMenu, "close").registerAccelerator).toBe(false);
     });
   });
 
   it("keeps terminal-conflicting accelerators registered on macOS", () => {
     const items = template(
-      buildApplicationMenu(buildState("darwin"), {
-        command: () => undefined,
-        focusWindow: () => undefined,
-        openExternal: () => undefined,
-        toggleAppDevTools: () => undefined,
-      }),
+      buildApplicationMenu(buildState("darwin"), NO_ACTIONS),
     );
     const appMenu = menuByLabel(items, "Traycer").submenu ?? [];
     const fileMenu = menuByLabel(items, "File").submenu ?? [];
@@ -581,7 +576,6 @@ describe("buildApplicationMenu", () => {
     expect(menuByLabel(editMenu, "Find Next").registerAccelerator).toBe(true);
     expect(menuByLabel(windowMenu, "Minimize").registerAccelerator).toBe(true);
     expect(menuByRole(editMenu, "selectAll").registerAccelerator).toBe(true);
-    expect(menuByLabel(viewMenu, "Reload").registerAccelerator).toBe(true);
   });
 
   it("routes View Reload and Force Reload to the owning renderer instead of native roles", () => {
@@ -590,10 +584,8 @@ describe("buildApplicationMenu", () => {
       const command = vi.fn();
       const items = template(
         buildApplicationMenu(buildState(platform), {
+          ...NO_ACTIONS,
           command,
-          focusWindow: () => undefined,
-          openExternal: () => undefined,
-          toggleAppDevTools: () => undefined,
         }),
       );
       const viewMenu = menuByLabel(items, "View").submenu ?? [];
@@ -605,14 +597,14 @@ describe("buildApplicationMenu", () => {
       expect(reload.accelerator).toBe("CmdOrCtrl+R");
       expect(forceReload.accelerator).toBe("Shift+CmdOrCtrl+R");
 
-      reload.click?.(null, senderWindow);
+      reload.click?.(null, senderWindow, MENU_CLICK);
       expect(command).toHaveBeenCalledExactlyOnceWith(
         "view.reload",
         senderWindow,
       );
 
       command.mockClear();
-      forceReload.click?.(null, senderWindow);
+      forceReload.click?.(null, senderWindow, MENU_CLICK);
       expect(command).toHaveBeenCalledExactlyOnceWith(
         "view.forceReload",
         senderWindow,
@@ -622,14 +614,7 @@ describe("buildApplicationMenu", () => {
 
   it("disables File Close Tab when no target window tab is closable", () => {
     const state = { ...buildState("darwin"), canCloseTab: false };
-    const items = template(
-      buildApplicationMenu(state, {
-        command: () => undefined,
-        focusWindow: () => undefined,
-        openExternal: () => undefined,
-        toggleAppDevTools: () => undefined,
-      }),
-    );
+    const items = template(buildApplicationMenu(state, NO_ACTIONS));
     const fileMenu = menuByLabel(items, "File").submenu ?? [];
     expect(menuByLabel(fileMenu, "Close Tab").enabled).toBe(false);
   });
@@ -643,11 +628,10 @@ describe("buildApplicationMenu", () => {
         buildApplicationMenu(
           { ...buildState(platform), canOpenDevTools: true },
           {
+            ...NO_ACTIONS,
             command: (command) => {
               commands.push(command);
             },
-            focusWindow: () => undefined,
-            openExternal: () => undefined,
             toggleAppDevTools: (window) => {
               toggled.push(window);
             },
@@ -665,8 +649,8 @@ describe("buildApplicationMenu", () => {
         platform === "darwin" ? "Alt+Command+I" : "Ctrl+Shift+I",
       );
 
-      devTools.click?.(null, senderWindow);
-      devTools.click?.(null, undefined);
+      devTools.click?.(null, senderWindow, MENU_CLICK);
+      devTools.click?.(null, undefined, MENU_CLICK);
 
       expect(toggled).toEqual([senderWindow, undefined]);
       expect(commands).toEqual([]);
@@ -678,12 +662,7 @@ describe("buildApplicationMenu", () => {
       const items = template(
         buildApplicationMenu(
           { ...buildState(platform), canOpenDevTools: false },
-          {
-            command: () => undefined,
-            focusWindow: () => undefined,
-            openExternal: () => undefined,
-            toggleAppDevTools: () => undefined,
-          },
+          NO_ACTIONS,
         ),
       );
       const helpMenu = menuByLabel(items, "Help").submenu ?? [];
@@ -703,12 +682,7 @@ describe("buildApplicationMenu", () => {
         const items = template(
           buildApplicationMenu(
             { ...buildState(platform), offerRestartHost: false },
-            {
-              command: () => undefined,
-              focusWindow: () => undefined,
-              openExternal: () => undefined,
-              toggleAppDevTools: () => undefined,
-            },
+            NO_ACTIONS,
           ),
         );
         expect(collectLabels(items)).not.toContain("Restart Host");
@@ -722,19 +696,17 @@ describe("buildApplicationMenu", () => {
           buildApplicationMenu(
             { ...buildState(platform), offerRestartHost: true },
             {
+              ...NO_ACTIONS,
               command: (command) => {
                 commands.push(command);
               },
-              focusWindow: () => undefined,
-              openExternal: () => undefined,
-              toggleAppDevTools: () => undefined,
             },
           ),
         );
 
         const helpMenu = menuByLabel(items, "Help").submenu ?? [];
         const helpRestart = menuByLabel(helpMenu, "Restart Host");
-        helpRestart.click?.(null, null);
+        helpRestart.click?.(null, null, MENU_CLICK);
         expect(commands).toEqual(["host.restart"]);
 
         if (platform === "darwin") {

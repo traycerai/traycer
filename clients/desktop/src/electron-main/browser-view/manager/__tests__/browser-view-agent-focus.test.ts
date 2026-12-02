@@ -569,6 +569,8 @@ class FocusHarness {
   readonly commands: RecordedCommand[] = [];
   readonly attaches: RecordedAttach[] = [];
   readonly played: PlayedMouse[] = [];
+  /** Each key-down noted as a DevTools client sent it the app page: its key and whether it was the person's. */
+  readonly notedPageKeys: Array<readonly [string, boolean]> = [];
   /** For each press with a button delivered to a tile, whether it read as injected. */
   readonly injected: boolean[] = [];
   /** For each such press, whether it read exactly as the person's. */
@@ -631,6 +633,9 @@ class FocusHarness {
       }),
       getWindow: () => this.window,
       isRemoteDebuggingOn: () => this.isRemoteDebuggingOn,
+      notePageKey: (_windowId, input, byPerson) => {
+        this.notedPageKeys.push([input.key, byPerson]);
+      },
       send: (_windowId, _channel, payload) => {
         if (!isFocusSignal(payload)) return false;
         this.signals.push(payload);
@@ -1646,6 +1651,48 @@ describe("BrowserViewAgentFocus", () => {
     expect(h.keyCommands("app")).toEqual([
       ...strayKey("a", "KeyA"),
       ...strayKey("b", "KeyB"),
+    ]);
+    h.releaseMouseAnswers();
+    await pending;
+  });
+
+  it("notes a key a DevTools client sent the app page as an agent's", async () => {
+    const h = new FocusHarness();
+    await h.dispatch(PRESS);
+
+    expect(h.emitAppKey(debuggerKey("r", "KeyR"))).toBe(false);
+    expect(h.emitAppKey(personKey("s", "KeyS"))).toBe(false);
+
+    expect(h.notedPageKeys).toEqual([["r", false]]);
+  });
+
+  it("notes a held key of the person's it sends on to the app page as theirs", async () => {
+    const h = new FocusHarness();
+    h.holdDeliveries = true;
+    h.holdMouseAnswers = true;
+    const pending = h.dispatch(PRESS);
+    await untilQueued(h, "app");
+    expect(h.focus.redirectStrayKey(h.entry, personKey("a", "KeyA"))).toBe(
+      true,
+    );
+    expect(h.emitAppKey(personKey("b", "KeyB"))).toBe(true);
+    const sendCommand = vi.mocked(h.window.debugger.sendCommand);
+    const answer = sendCommand.getMockImplementation();
+    if (answer === undefined) throw new Error("expected the harness's answer");
+    // Chromium hands a dispatched key-down to the page's
+    // `before-input-event` before it answers.
+    sendCommand.mockImplementation((method, params, sessionId) => {
+      if (method === "Input.dispatchKeyEvent" && params.type === "rawKeyDown") {
+        h.emitAppKey(debuggerKey(String(params.key), String(params.code)));
+      }
+      return answer(method, params, sessionId);
+    });
+
+    h.flush();
+
+    expect(h.notedPageKeys).toEqual([
+      ["a", true],
+      ["b", true],
     ]);
     h.releaseMouseAnswers();
     await pending;

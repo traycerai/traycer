@@ -1,5 +1,36 @@
 import { describe, expect, it } from "vitest";
-import { isValidChordString, toAccelerator } from "../chord-core";
+import {
+  fromAccelerator,
+  isValidChordString,
+  toAccelerator,
+} from "../chord-core";
+
+describe("fromAccelerator", () => {
+  it("reads back each chord toAccelerator writes", () => {
+    for (const chord of [
+      "mod+shift+space",
+      "mod+ctrl+k",
+      "ctrl+alt+delete",
+      "mod+enter",
+      "mod+f5",
+      "f11",
+    ]) {
+      expect(fromAccelerator(toAccelerator(chord, "mac"))).toBe(chord);
+    }
+  });
+
+  it("reads Electron's modifier aliases in any order", () => {
+    expect(fromAccelerator("Shift+CmdOrCtrl+R")).toBe("mod+shift+r");
+    expect(fromAccelerator("Alt+Command+I")).toBe("mod+alt+i");
+    expect(fromAccelerator("Ctrl+Shift+I")).toBe("ctrl+shift+i");
+    expect(fromAccelerator("CmdOrCtrl+,")).toBe("mod+,");
+  });
+
+  it("reads no chord from a modifier no chord token names", () => {
+    expect(fromAccelerator("Super+K")).toBeNull();
+    expect(fromAccelerator("")).toBeNull();
+  });
+});
 
 describe("toAccelerator", () => {
   it("maps a lone `mod` to the cross-platform CommandOrControl token on both platforms", () => {

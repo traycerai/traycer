@@ -1,4 +1,5 @@
 import {
+  formatChord,
   isValidChordString,
   normalizeCode,
   parseChordString,
@@ -197,23 +198,33 @@ function chordsEqual(a: ChordParts, b: ChordParts): boolean {
 }
 
 /**
- * Whether a key is `chord` on `platform`, read as the native menu reads its
+ * The chord a key types on `platform`, read as the native menu reads its
  * accelerators: a Latin letter by the letter it types, whatever the layout
  * (`windowsKeyCode` in `held-key-events.ts`), and any other key as the guest
- * seam reads it.
+ * seam reads it. It equals `chordOnPlatform` of each chord the key is.
  */
-export function keyTypesChord(
+export function chordTyped(
   input: BrowserViewKeyInput,
+  platform: HostPlatform,
+): ChordString | null {
+  const pressed = chordFromKeyEvent(input, platform);
+  if (pressed === null) return null;
+  return formatChord(
+    /^[a-z]$/i.test(input.key)
+      ? { ...pressed, key: input.key.toLowerCase() }
+      : pressed,
+  );
+}
+
+/** `chord` as `chordTyped` reads a key that is it on `platform`. */
+export function chordOnPlatform(
   chord: ChordString,
   platform: HostPlatform,
-): boolean {
-  const wanted = parseChordString(chord);
-  const pressed = chordFromKeyEvent(input, platform);
-  if (wanted === null || pressed === null) return false;
-  const typed = /^[a-z]$/i.test(input.key)
-    ? { ...pressed, key: input.key.toLowerCase() }
-    : pressed;
-  return chordsEqual(resolveChordForPlatform(wanted, platform), typed);
+): ChordString | null {
+  const parts = parseChordString(chord);
+  return parts === null
+    ? null
+    : formatChord(resolveChordForPlatform(parts, platform));
 }
 
 /** A registered policy row, resolved for this platform. */
