@@ -2,6 +2,7 @@ import {
   Fragment,
   useCallback,
   useEffect,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -46,8 +47,11 @@ import { useStatusReadFromNow } from "@/components/settings/move/use-status-read
 import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
 import {
   moveAttemptUnderWay,
+  moveAwaitsConsent,
   moveStoppedReason,
 } from "@/lib/environment/move-in-progress";
+import { useHostOwnership } from "@/hooks/auth/use-host-ownership";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   moveWentOn,
   useMoveRerun,
@@ -330,6 +334,7 @@ function MoveSheetBody(props: {
             hostId={target.hostId}
             hostName={target.hostName}
             onMoveUnderWay={showProgress}
+            onNotTheirs={onClose}
             pending={rerun.pending}
             onRetry={retryPlan}
           />
@@ -367,26 +372,96 @@ function MoveSheetBody(props: {
 
 /**
  * What the computer's own status says once it has no move waiting for a word.
- * A move under way or finished, or an attempt the computer has not ended, is
- * the move's progress, exactly as after Accept; a stopped one is the sheet's own stopped line (`planRefusal`); a
- * computer that moved nothing says so.
+ * A move its setup shows past the word, or finished, is this move's progress,
+ * exactly as after Accept. An attempt its setup does not show (a give to a
+ * team, which the status does not name) claims nothing: the sheet waits, and
+ * once it ends reads the plan again if the computer waits for the person
+ * again. Otherwise the computer moved nothing for this sheet, unless it is no
+ * longer the person's, which closes the sheet. A stopped move is the sheet's
+ * own stopped line (`planRefusal`).
  */
 function MovedOnState(props: {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly hostId: string;
   readonly hostName: string;
   readonly onMoveUnderWay: () => void;
+  readonly onNotTheirs: () => void;
   readonly pending: boolean;
   readonly onRetry: () => void;
 }): ReactNode {
-  const { onMoveUnderWay } = props;
+  const { onMoveUnderWay, onRetry } = props;
   // Unread, the Accept or plan this sheet holds still moved nothing.
   const { data, unread } = useStatusReadFromNow(props.client, props.hostId);
-  const underWay = data !== null && moveGoesOn(data);
+  const reading = data === null ? null : movedOnReading(data);
+  const [seenAttempt, setSeenAttempt] = useState(false);
+  if (reading === "attempt" && !seenAttempt) setSeenAttempt(true);
+  const waitsAgain = seenAttempt && reading === "waits";
   useEffect(() => {
-    if (underWay) onMoveUnderWay();
-  }, [underWay, onMoveUnderWay]);
-  if (!unread && (data === null || underWay)) return <PlanLoading shown />;
+    if (reading === "this_move") onMoveUnderWay();
+  }, [reading, onMoveUnderWay]);
+  const askedPlanAgain = useRef(false);
+  useEffect(() => {
+    if (!waitsAgain || askedPlanAgain.current) return;
+    askedPlanAgain.current = true;
+    onRetry();
+  }, [waitsAgain, onRetry]);
+  const waiting =
+    reading === null ||
+    reading === "attempt" ||
+    reading === "this_move" ||
+    waitsAgain;
+  if (!unread && waiting) return <PlanLoading shown />;
+  return (
+    <NothingMovedState
+      hostId={props.hostId}
+      hostName={props.hostName}
+      onNotTheirs={props.onNotTheirs}
+      pending={props.pending}
+      onRetry={onRetry}
+    />
+  );
+}
+
+type MovedOnReading = "this_move" | "attempt" | "waits" | "other";
+
+/**
+ * `this_move` once the setup shows the move past the word or done. A stopped
+ * move's attempt reads `retry` too; its setup says it stopped.
+ */
+function movedOnReading(status: EnvironmentStatusResponseV13): MovedOnReading {
+  if (moveWentOn(status)) return "this_move";
+  const setup = status.setup;
+  if (
+    moveAttemptUnderWay(status) &&
+    (setup === null || moveStoppedReason(setup.state) === null)
+  )
+    return "attempt";
+  return moveAwaitsConsent(status) ? "waits" : "other";
+}
+
+/**
+ * No move waiting and none under way: nothing moved for this sheet. A
+ * computer this opening reads as no longer the person's closes the sheet.
+ */
+function NothingMovedState(props: {
+  readonly hostId: string;
+  readonly hostName: string;
+  readonly onNotTheirs: () => void;
+  readonly pending: boolean;
+  readonly onRetry: () => void;
+}): ReactNode {
+  const { onNotTheirs } = props;
+  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
+  const ownership = useHostOwnership(props.hostId, true);
+  const owner = answeredThisOpening(ownership)
+    ? (ownership.data?.owner ?? null)
+    : null;
+  const notTheirs =
+    owner !== null && !(owner.kind === "user" && owner.id === userId);
+  useEffect(() => {
+    if (notTheirs) onNotTheirs();
+  }, [notTheirs, onNotTheirs]);
+  if (notTheirs || ownership.isFetching) return <PlanLoading shown />;
   // Retry reads the plan again: the computer may yet wait for the person.
   return (
     <PlanRefusedLine
@@ -395,20 +470,6 @@ function MovedOnState(props: {
       pending={props.pending}
       onRetry={props.onRetry}
     />
-  );
-}
-
-/**
- * Past the person's word, or an attempt the computer works on by itself. A
- * stopped attempt also reads `retry`; its setup says it stopped, and the sheet
- * shows it as its stopped line instead.
- */
-function moveGoesOn(status: EnvironmentStatusResponseV13): boolean {
-  if (moveWentOn(status)) return true;
-  const setup = status.setup;
-  return (
-    moveAttemptUnderWay(status) &&
-    (setup === null || moveStoppedReason(setup.state) === null)
   );
 }
 

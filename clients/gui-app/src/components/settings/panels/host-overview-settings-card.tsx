@@ -83,6 +83,7 @@ import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-envi
 /** A give whose start answered: the team it names and the line its receipt shows. */
 export interface StartedGive {
   readonly teamId: string;
+  readonly teamLabel: string;
   readonly line: string;
 }
 
@@ -509,7 +510,11 @@ function TeamEnvironmentSourceControl(
           onClose={() => setSelected(null)}
           onSent={(team, answer) =>
             props.receipt.giveSent(
-              { teamId: team.ownerId, line: givenLine(props.hostName, team) },
+              {
+                teamId: team.ownerId,
+                teamLabel: team.label,
+                line: givenLine(props.hostName, team),
+              },
               answer,
             )
           }

@@ -51,13 +51,26 @@ interface StopSharingSessionProps {
   readonly onOpenChange: (open: boolean) => void;
 }
 
+/**
+ * The sheet comes and goes with `open`; what a stop answers after the sheet
+ * closed is still said, here: each sign-in the stop could not keep is told
+ * once, whether or not the sheet is still there.
+ */
 export function StopSharingSession(props: StopSharingSessionProps): ReactNode {
   return props.open ? (
-    <OpenStopSharingSession key={props.hostId} {...props} />
+    <OpenStopSharingSession
+      key={props.hostId}
+      {...props}
+      onStopSent={announceUnkeptSignIns}
+    />
   ) : null;
 }
 
-function OpenStopSharingSession(props: StopSharingSessionProps): ReactNode {
+function OpenStopSharingSession(
+  props: StopSharingSessionProps & {
+    readonly onStopSent: (unkept: Promise<readonly string[]>) => void;
+  },
+): ReactNode {
   const offersLeave = usePersonalLeaveSupport(props.client);
   const accounts = usePersonalLeaveAccounts(props.client);
   const [signingIn, setSigningIn] =
@@ -128,13 +141,12 @@ function OpenStopSharingSession(props: StopSharingSessionProps): ReactNode {
 
   const onStop = (choices: readonly StopChoiceEntry[]): void => {
     const answered = new Set(needsChoice.map(stopRowAddress));
-    stop.mutate(
+    const rows = personalProfiles ?? [];
+    const states = accounts.states;
+    const stopped = stop.mutateAsync(
       {
         profileMode: personalProfiles === null ? null : "keep-personal",
-        profileSignIns: personalLeaveSignIns(
-          personalProfiles ?? [],
-          accounts.states,
-        ),
+        profileSignIns: personalLeaveSignIns(rows, states),
         choices: choices.map((entry) => ({
           kind: entry.kind,
           key: entry.key,
@@ -148,7 +160,6 @@ function OpenStopSharingSession(props: StopSharingSessionProps): ReactNode {
             void preview.refetch();
             return;
           }
-          announceUnkeptSignIns(data, personalProfiles ?? [], accounts.states);
           accounts.committed();
           onOpenChange(false);
         },
@@ -162,6 +173,12 @@ function OpenStopSharingSession(props: StopSharingSessionProps): ReactNode {
           });
         },
       },
+    );
+    props.onStopSent(
+      stopped.then(
+        (data) => unkeptSignInLines(data, rows, states),
+        () => [],
+      ),
     );
   };
 
@@ -228,14 +245,23 @@ function PersonalLeaveGuidance(props: {
   ) : null;
 }
 
-function announceUnkeptSignIns(
+function announceUnkeptSignIns(unkept: Promise<readonly string[]>): void {
+  void unkept.then((lines) => {
+    for (const line of lines) toast(line);
+  });
+}
+
+/** The sign-ins a stop that went through could not keep, in the app's words. */
+function unkeptSignInLines(
   data: EnvironmentMoveStopResponseV11,
   rows: readonly EnvironmentMovePersonalProfile[],
   states: PersonalLeaveAccountStates,
-): void {
+): readonly string[] {
+  if (data.outcome === "choices_missing") return [];
   const byAddress = new Map(
     rows.map((row) => [personalLeaveAddress(row), row]),
   );
+  const lines: string[] = [];
   for (const result of data.profileResults ?? []) {
     if (
       result.signIn !== "sign-in-unavailable" &&
@@ -245,7 +271,7 @@ function announceUnkeptSignIns(
     const address = personalLeaveAddress(result);
     const row = byAddress.get(address);
     if (row !== undefined && states.get(address)?.kind === "signed-in")
-      toast(
+      lines.push(
         personalLeaveSignInNotKept(
           row.label,
           providerDisplayName(row.providerId),
@@ -253,6 +279,7 @@ function announceUnkeptSignIns(
         ),
       );
   }
+  return lines;
 }
 
 function stopRowsForMode(
