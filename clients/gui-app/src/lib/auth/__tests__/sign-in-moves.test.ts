@@ -95,9 +95,7 @@ describe("sign-in read re-asking", () => {
 
   function observe<TData>(options: {
     readonly queryKey: readonly unknown[];
-    readonly queryFn: (
-      context: QueryFunctionContext,
-    ) => Promise<TData>;
+    readonly queryFn: (context: QueryFunctionContext) => Promise<TData>;
     readonly meta?: Record<string, unknown>;
   }): QueryObserver<TData> {
     if (queryClient === null) throw new Error("query client not installed");
@@ -153,7 +151,9 @@ describe("sign-in read re-asking", () => {
     expect(signals[0]?.aborted).toBe(false);
     firstRead.reject(new Error("refused under the old sign-in"));
     await oldAwaiter;
-    await waitFor(() => expect(observer.getCurrentResult().data).toBe("new sign-in"));
+    await waitFor(() =>
+      expect(observer.getCurrentResult().data).toBe("new sign-in"),
+    );
     expect(signals[0]?.aborted).toBe(false);
     expect(reads).toBe(2);
   });

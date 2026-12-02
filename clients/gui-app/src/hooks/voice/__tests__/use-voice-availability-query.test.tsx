@@ -139,7 +139,9 @@ function VoiceCallAvailabilityHarness(): ReactNode {
 
 beforeEach(() => {
   queryClient = new QueryClient({
-    defaultOptions: { queries: { queryKeyHashFn: hashAppQueryKey, retry: false } },
+    defaultOptions: {
+      queries: { queryKeyHashFn: hashAppQueryKey, retry: false },
+    },
   });
   fake.changes.clear();
   fake.bearerRotations.clear();
@@ -264,7 +266,8 @@ describe("useVoiceAvailabilityQuery", () => {
         voiceSelection: null,
       });
     const auth = fake.binding?.auth;
-    if (auth === undefined) throw new Error("Voice auth binding is unavailable");
+    if (auth === undefined)
+      throw new Error("Voice auth binding is unavailable");
     stopReasking = subscribeSignInReadsReask({ auth, queryClient });
     useVoiceSessionStore.setState({
       availability: "unknown",
@@ -272,11 +275,15 @@ describe("useVoiceAvailabilityQuery", () => {
     });
     render(<VoiceCallAvailabilityHarness />, { wrapper });
 
-    await waitFor(() => expect(fake.getVoiceAvailability).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(fake.getVoiceAvailability).toHaveBeenCalledTimes(1),
+    );
     expect(screen.queryByRole("button", { name: "Call Tracy" })).toBeNull();
     act(rotateBearer);
 
-    expect(await screen.findByRole("button", { name: "Call Tracy" })).toBeTruthy();
+    expect(
+      await screen.findByRole("button", { name: "Call Tracy" }),
+    ).toBeTruthy();
     expect(fake.getVoiceAvailability).toHaveBeenCalledTimes(2);
   });
 });

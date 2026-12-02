@@ -1022,10 +1022,7 @@ describe("HostEnvironmentSection", () => {
     let moved = false;
     const readbackHash = hashAppQueryKey(giveReadbackKey());
     const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
-      if (
-        event.type !== "updated" ||
-        event.query.queryHash !== readbackHash
-      )
+      if (event.type !== "updated" || event.query.queryHash !== readbackHash)
         return;
       if (event.action.type === "fetch") readbackFetches += 1;
       if (

@@ -72,10 +72,7 @@ function authServiceMethods(): ReadonlySet<string> {
   const parsed = parseSource(AUTH_SERVICE_PATH, source);
   const methods = new Set<string>();
   const visit = (node: ts.Node): void => {
-    if (
-      ts.isClassDeclaration(node) &&
-      node.name?.text === "AuthService"
-    ) {
+    if (ts.isClassDeclaration(node) && node.name?.text === "AuthService") {
       for (const member of node.members) {
         if (
           (ts.isMethodDeclaration(member) ||
@@ -163,9 +160,7 @@ function normalizeQueryKeyText(text: string): string {
 }
 
 function propertyName(name: ts.PropertyName): string | null {
-  return ts.isIdentifier(name) || ts.isStringLiteral(name)
-    ? name.text
-    : null;
+  return ts.isIdentifier(name) || ts.isStringLiteral(name) ? name.text : null;
 }
 
 function containsSignInReadMeta(node: ts.Node): boolean {

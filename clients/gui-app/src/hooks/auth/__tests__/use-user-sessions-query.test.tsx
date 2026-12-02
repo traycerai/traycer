@@ -13,9 +13,8 @@ import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 const mocks = vi.hoisted(() => ({
-  fetchUserSessions: vi.fn<
-    (signal: AbortSignal) => Promise<ListUserSessionsResponse | null>
-  >(),
+  fetchUserSessions:
+    vi.fn<(signal: AbortSignal) => Promise<ListUserSessionsResponse | null>>(),
   boundAuth: null as Pick<AuthService, "fetchUserSessions"> | null,
 }));
 const fetchUserSessions = mocks.fetchUserSessions;
