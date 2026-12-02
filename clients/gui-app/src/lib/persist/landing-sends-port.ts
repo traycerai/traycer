@@ -11,6 +11,13 @@ import type {
   LandingSendsView,
 } from "@traycer-clients/shared/landing-send-operations";
 
+import {
+  forgetStoredLandingDraftRetirement,
+  readStoredLandingDraftRetirement,
+  storedLandingDraftRetirementIds,
+  type LegacyLandingDraftRetirement,
+} from "./legacy-landing-draft-retirements";
+
 /**
  * The desktop main process's landing sends
  * (`window.runnerHost.landingSends`): the drafts with a Send in flight, and
@@ -40,12 +47,14 @@ export const useLandingSendStamps = create<LandingSendsMirror>()(() => ({
 export interface LandingDraftRetirementMirror {
   readonly revision: number;
   readonly retiredIds: ReadonlySet<string> | null;
+  readonly pendingIds: ReadonlySet<string>;
   readonly freshIds: ReadonlyMap<string, number>;
 }
 
 const UNREAD_RETIREMENTS: LandingDraftRetirementMirror = {
   revision: -1,
   retiredIds: null,
+  pendingIds: new Set(),
   freshIds: new Map(),
 };
 
@@ -59,6 +68,7 @@ function hearRetirements(snapshot: LandingDraftRetirementSnapshot): void {
     revision: snapshot.revision,
     retiredIds:
       snapshot.retiredIds === null ? null : new Set(snapshot.retiredIds),
+    pendingIds: new Set(snapshot.pendingIds),
     freshIds: new Map(
       [...current.freshIds].filter(([, heldRevision]) =>
         snapshot.retiredIds === null
@@ -73,8 +83,9 @@ export function desktopLandingDraftPresentation(
   draftId: string,
   view: LandingDraftRetirementMirror | undefined,
 ): LandingDraftAdmission {
-  const { retiredIds, freshIds } =
+  const { retiredIds, pendingIds, freshIds } =
     view ?? useLandingDraftRetirements.getState();
+  if (pendingIds.has(draftId)) return "unavailable";
   if (retiredIds === null)
     return freshIds.has(draftId) ? "allowed" : "unavailable";
   return retiredIds.has(draftId) ? "retired" : "allowed";
@@ -95,7 +106,12 @@ export function installDesktopLandingSends(next: LandingSendsBridge): void {
   next.onRetirementsChange((snapshot) => {
     if (bridge === next) hearRetirements(snapshot);
   });
-  const retirement = next.call({ kind: "retirement-view" });
+  for (const id of storedLandingDraftRetirementIds()) {
+    const receipt = readStoredLandingDraftRetirement(id);
+    if (receipt !== undefined)
+      importDesktopLandingDraftRetirement(id, receipt, null);
+  }
+  const retirement = callLandingRetirement({ kind: "retirement-view" });
   if (retirement.kind === "retirement-view")
     hearRetirements(retirement.snapshot);
   next.onChange((view) => {
@@ -125,6 +141,16 @@ function hearView(view: LandingSendsView | null): void {
   useLandingSendStamps.setState({ view });
 }
 
+function callLandingRetirement(
+  request: LandingSendsRequest,
+): LandingSendsResponse {
+  try {
+    return requireBridge().call(request);
+  } catch {
+    return { kind: "unavailable", reason: "main did not answer" };
+  }
+}
+
 export function desktopLandingDraftIsDelivered(draftId: string): boolean {
   return desktopLandingDraftAdmission(draftId) === "retired";
 }
@@ -136,7 +162,7 @@ export function desktopLandingDraftAdmission(
   draftId: string,
 ): LandingDraftAdmission {
   if (bridge === null) return "allowed";
-  const answer = bridge.call({ kind: "check-draft", draftId });
+  const answer = callLandingRetirement({ kind: "check-draft", draftId });
   if (answer.kind !== "draft-checked") return "unavailable";
   return answer.delivered ? "retired" : "allowed";
 }
@@ -168,7 +194,7 @@ export function retireDesktopLandingDraft(
   hostDeleted: boolean,
 ): boolean {
   if (bridge === null) return true;
-  const answer = bridge.call({
+  const answer = callLandingRetirement({
     kind: "retire-draft",
     draftId,
     clearRevision: appliedDraftClear,
@@ -177,6 +203,41 @@ export function retireDesktopLandingDraft(
   });
   heard(answer);
   return answer.kind === "draft-retired";
+}
+
+export function importDesktopLandingDraftRetirement(
+  draftId: string,
+  receipt: LegacyLandingDraftRetirement,
+  accountId: string | null,
+): boolean {
+  const hostDeleted = receipt.ownerResolved && !receipt.pendingDelete;
+  const deleteTarget =
+    !hostDeleted &&
+    !receipt.retract &&
+    receipt.hostId !== null &&
+    accountId !== null
+      ? { hostId: receipt.hostId, accountId }
+      : null;
+  const answer = callLandingRetirement({
+    kind: "retire-draft",
+    draftId,
+    clearRevision: appliedDraftClear,
+    hostDeleted,
+    deleteTarget,
+    legacy: { confirmedAt: receipt.confirmedAt ?? null },
+  });
+  heard(answer);
+  if (answer.kind !== "draft-retired") return false;
+  const ownsDelete =
+    deleteTarget !== null &&
+    answer.view.deliveries.some(
+      (delivery) =>
+        delivery.draftId === draftId &&
+        delivery.deleteTarget?.hostId === deleteTarget.hostId &&
+        delivery.deleteTarget.accountId === deleteTarget.accountId,
+    );
+  if (hostDeleted || ownsDelete) forgetStoredLandingDraftRetirement(draftId);
+  return true;
 }
 
 function heard(response: LandingSendsResponse): void {

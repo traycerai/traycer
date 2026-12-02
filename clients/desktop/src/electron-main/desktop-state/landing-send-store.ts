@@ -77,6 +77,17 @@ interface StoredDelivery {
   readonly revision: number;
 }
 
+interface PendingRetirement {
+  readonly delivery: Omit<StoredDelivery, "revision"> | null;
+  readonly confirmedAt: number | null;
+  readonly windowId: string | null;
+}
+
+type RetireDraftRequest = Extract<
+  LandingSendsRequest,
+  { kind: "retire-draft" }
+>;
+
 interface LandingSendsState {
   readonly stamps: ReadonlyMap<string, StoredStamp>;
   readonly sendSequence: number;
@@ -131,8 +142,8 @@ const EMPTY_STATE: LandingSendsState = {
  * Every call runs whole inside one synchronous IPC turn of the main process,
  * so two windows are serialized and each compare-and-set judges the live
  * stamps. A change is answered only once its file is renamed into place and
- * the folder is synced; memory takes it only then, so nothing is answered,
- * shown or filtered from a change the disk does not hold.
+ * the folder is synced. Drafts are removed only after that proof. A known
+ * retirement waiting for a write withholds its ID until the write is proven.
  *
  * A delivery can be pruned after the owner confirms deletion and the window
  * file holds the removals. A compact tombstone then fences stale directory
@@ -155,6 +166,12 @@ export class LandingSendStore {
   private retry: DesktopStateTimer | null = null;
   private retryAttempt = 0;
   private pendingDirectorySync = false;
+  private readonly pendingRetirements = new Map<string, PendingRetirement>();
+  private retirementRetry: DesktopStateTimer | null = null;
+  private retirementRetryAttempt = 0;
+  private retryCommitted:
+    | ((id: string, windowId: string | null) => void)
+    | null = null;
   private readonly writeFailures = new Map<LandingSendWrite, number>();
   /**
    * Each renderer's acknowledged delivery revision, by its window: main
@@ -313,6 +330,8 @@ export class LandingSendStore {
     this.stopLedger();
     this.retry?.cancel();
     this.retry = null;
+    this.retirementRetry?.cancel();
+    this.retirementRetry = null;
     this.changeListeners.clear();
     this.retirementListeners.clear();
   }
@@ -344,17 +363,27 @@ export class LandingSendStore {
       if (origin === windowId) this.createWindows.delete(draftId);
   }
 
+  onRetirementRetryCommitted(
+    listener: (id: string, windowId: string | null) => void,
+  ): void {
+    this.retryCommitted = listener;
+  }
+
   retirementReady(): boolean {
     return this.status.kind === "ready";
   }
 
   /** The admission authority for persisted, mirrored and imported IDs. */
   retiredState(draftId: string): LandingDraftRetiredState {
-    if (this.status.kind !== "ready")
+    if (
+      this.status.kind === "ready" &&
+      this.status.state.retirements.entries.has(draftId)
+    )
+      return "retired";
+    if (this.pendingRetirements.has(draftId)) return "unknown";
+    if (!this.retirementReady())
       return this.freshDraftIds.has(draftId) ? "live" : "unknown";
-    return this.status.state.retirements.entries.has(draftId)
-      ? "retired"
-      : "live";
+    return "live";
   }
 
   retirementSnapshot(): LandingDraftRetirementSnapshot {
@@ -444,6 +473,8 @@ export class LandingSendStore {
         ? unchanged({ kind: "unavailable", reason: "the ledger is unread" })
         : unchanged({ kind: "draft-checked", delivered: state === "retired" });
     }
+    if (request.kind === "retire-draft")
+      return this.retireDraft(request, windowId);
     if (!this.accountEvidenceReady())
       return unchanged({
         kind: "unavailable",
@@ -460,8 +491,6 @@ export class LandingSendStore {
       });
     const { state } = status;
     switch (request.kind) {
-      case "retire-draft":
-        return this.retireDraft(request, state);
       case "list":
         return unchanged({ kind: "listed", view: this.viewOf(state) });
       case "ack":
@@ -489,62 +518,199 @@ export class LandingSendStore {
       case "stamp":
         return this.stamp(request, windowId, copies, state);
       case "settle":
-        return this.settle(request, state);
+        return this.settle(request, state, windowId);
     }
   }
 
   private retireDraft(
-    request: Extract<LandingSendsRequest, { readonly kind: "retire-draft" }>,
-    state: LandingSendsState,
+    request: RetireDraftRequest,
+    windowId: string | null,
   ): LandingSendsAnswer {
-    const { draftId, deleteTarget, hostDeleted, clearRevision } = request;
+    const { draftId, deleteTarget, hostDeleted, clearRevision, legacy } =
+      request;
+    const fence = this.options.ledger.clearFence();
+    const retiredAccount =
+      deleteTarget !== null && this.isRetiredAccount(deleteTarget.accountId);
     if (
-      this.options.ledger.clearFence()?.revision !== clearRevision ||
-      (deleteTarget !== null && this.isRetiredAccount(deleteTarget.accountId))
+      legacy === undefined &&
+      (fence === null || fence.revision !== clearRevision || retiredAccount)
+    ) {
+      return unchanged(
+        fence === null
+          ? { kind: "unavailable", reason: "the ledger is unread" }
+          : { kind: "stale", view: this.viewOf(this.readyState()) },
+      );
+    }
+    const target = retiredAccount ? null : deleteTarget;
+    const pending = this.pendingRetirements.get(draftId);
+    const confirmedAt = hostDeleted
+      ? (legacy?.confirmedAt ??
+        pending?.confirmedAt ??
+        this.options.clock.now())
+      : null;
+    if (
+      legacy !== undefined &&
+      pending !== undefined &&
+      (confirmedAt === null || pending.confirmedAt !== null) &&
+      (target === null || pending.delivery?.deleteTarget != null)
     )
-      return unchanged({ kind: "stale", view: this.viewOf(state) });
-    const alreadyRetired = state.retirements.entries.has(draftId);
+      return unchanged({ kind: "unavailable", reason: "retirement not saved" });
+    // An ordinary discard cannot confirm someone else's outstanding delete.
+    const confirmation =
+      legacy === undefined &&
+      this.readyState().deliveries.some((row) => row.draftId === draftId)
+        ? null
+        : confirmedAt;
+    return this.saveRetirement(
+      draftId,
+      {
+        confirmedAt: confirmation,
+        windowId,
+        delivery: hostDeleted
+          ? null
+          : {
+              draftId,
+              epicId: null,
+              sendSequence: null,
+              deleteTarget: target,
+              fingerprint: null,
+              cleared: false,
+            },
+      },
+      "retire-draft",
+    );
+  }
+
+  private saveRetirement(
+    draftId: string,
+    intent: PendingRetirement,
+    what: "retire-draft" | "settle",
+  ): LandingSendsAnswer {
+    const pending = this.pendingRetirements.get(draftId);
+    const nextIntent =
+      pending === undefined
+        ? intent
+        : {
+            ...pending,
+            delivery:
+              pending.delivery?.epicId != null
+                ? pending.delivery
+                : (intent.delivery ?? pending.delivery),
+            confirmedAt: pending.confirmedAt ?? intent.confirmedAt,
+          };
+    const before = this.readyState();
+    const wasRetired = before.retirements.entries.has(draftId);
+    const cleared =
+      before.clearedStampIds.has(draftId) ||
+      nextIntent.delivery?.cleared === true;
+    this.pendingRetirements.set(draftId, nextIntent);
+    if (this.persistRetirement(draftId, nextIntent, what)) {
+      if (what === "retire-draft") this.prune();
+      return {
+        response: {
+          kind:
+            what === "retire-draft"
+              ? "draft-retired"
+              : cleared
+                ? "stale"
+                : "settled",
+          view: this.viewOf(this.readyState()),
+        },
+        changed: this.readyState() !== before,
+        delivered: wasRetired ? null : draftId,
+      };
+    }
+    if (!this.retirementView.pendingIds?.includes(draftId))
+      this.emitRetirementChange();
+    this.scheduleRetirementRetry();
+    return unchanged({ kind: "unavailable", reason: "retirement not saved" });
+  }
+
+  private persistRetirement(
+    draftId: string,
+    intent: PendingRetirement,
+    what: "retire-draft" | "settle",
+  ): boolean {
+    if (!this.accountEvidenceReady() || this.status.kind !== "ready")
+      return false;
+    const { state } = this.status;
+    const { delivery, confirmedAt } = intent;
+    const retired = state.retirements.entries.has(draftId);
     let retirements = retireLandingDraftId(state.retirements, draftId);
-    if (
-      hostDeleted &&
-      !state.deliveries.some((delivery) => delivery.draftId === draftId)
-    )
+    if (confirmedAt !== null)
       retirements = confirmLandingDraftHostDelete(
         retirements,
         draftId,
-        this.options.clock.now(),
+        confirmedAt,
       );
-    if (retirements === state.retirements)
-      return unchanged({ kind: "draft-retired", view: this.viewOf(state) });
-    const revision = state.deliveryRevision + (alreadyRetired ? 0 : 1);
-    const next: LandingSendsState = {
-      ...state,
-      retirements,
-      deliveryRevision: revision,
-      deliveries:
-        alreadyRetired || hostDeleted
-          ? state.deliveries
-          : [
-              ...state.deliveries,
-              {
-                draftId,
-                epicId: null,
-                sendSequence: null,
-                deleteTarget,
-                fingerprint: null,
-                cleared: false,
-                revision,
-              },
-            ],
-    };
-    if (!this.commit(next, "retire-draft"))
-      return unchanged({ kind: "unavailable", reason: "not saved" });
-    this.prune();
-    return {
-      response: { kind: "draft-retired", view: this.viewOf(this.readyState()) },
-      changed: true,
-      delivered: alreadyRetired ? null : draftId,
-    };
+    const stamp = state.stamps.get(draftId);
+    const settles =
+      delivery?.epicId != null && stamp?.epicId === delivery.epicId;
+    const target = delivery?.deleteTarget ?? null;
+    const resolveTarget =
+      target !== null &&
+      !this.isRetiredAccount(target.accountId) &&
+      confirmedAt === null &&
+      !hostDeleteConfirmed(state, draftId) &&
+      state.deliveries.some(
+        (row) => row.draftId === draftId && row.deleteTarget === null,
+      );
+    if (retirements !== state.retirements || settles || resolveTarget) {
+      const stamps = new Map(state.stamps);
+      const clearedStampIds = new Set(state.clearedStampIds);
+      const cleared = settles && clearedStampIds.delete(draftId);
+      if (settles) stamps.delete(draftId);
+      const revision = state.deliveryRevision + (retired ? 0 : 1);
+      const next: LandingSendsState = {
+        ...state,
+        stamps,
+        clearedStampIds,
+        retirements,
+        deliveryRevision: revision,
+        deliveries: resolveTarget
+          ? state.deliveries.map((row) =>
+              row.draftId === draftId && row.deleteTarget === null
+                ? { ...row, deleteTarget: target }
+                : row,
+            )
+          : retired || delivery === null || confirmedAt !== null
+            ? state.deliveries
+            : [
+                ...state.deliveries,
+                { ...delivery, cleared: cleared || delivery.cleared, revision },
+              ],
+      };
+      if (!this.commit(next, what)) return false;
+    }
+    if (settles) this.createWindows.delete(draftId);
+    this.pendingRetirements.delete(draftId);
+    if (this.retirementView.pendingIds?.includes(draftId))
+      this.emitRetirementChange();
+    return true;
+  }
+
+  private scheduleRetirementRetry(): void {
+    if (this.retirementRetry !== null) return;
+    const delay = Math.min(
+      RETRY_BASE_MS * 2 ** this.retirementRetryAttempt,
+      RETRY_MAX_MS,
+    );
+    this.retirementRetryAttempt += 1;
+    this.retirementRetry = this.options.clock.schedule(delay, () => {
+      this.retirementRetry = null;
+      if (this.status.kind !== "ready") this.load();
+      for (const [id, intent] of this.pendingRetirements) {
+        const what =
+          intent.delivery?.epicId != null ? "settle" : "retire-draft";
+        const before = this.readyState();
+        if (!this.persistRetirement(id, intent, what)) continue;
+        if (!before.retirements.entries.has(id))
+          this.retryCommitted?.(id, intent.windowId);
+        if (this.readyState() !== before) this.emit();
+      }
+      if (this.pendingRetirements.size > 0) this.scheduleRetirementRetry();
+      else this.retirementRetryAttempt = 0;
+    });
   }
 
   private stamp(
@@ -581,6 +747,7 @@ export class LandingSendStore {
   private settle(
     request: Extract<LandingSendsRequest, { readonly kind: "settle" }>,
     state: LandingSendsState,
+    windowId: string | null,
   ): LandingSendsAnswer {
     const stamp = state.stamps.get(request.draftId);
     if (
@@ -607,39 +774,33 @@ export class LandingSendStore {
       this.deadlineCannotSettleClearedSend(request.draftId, request.outcome)
     )
       return unchanged({ kind: "held-after-clear", view: this.viewOf(state) });
-    const rest = new Map(state.stamps);
-    rest.delete(request.draftId);
+    if (request.outcome === "landed")
+      return this.saveRetirement(
+        request.draftId,
+        {
+          confirmedAt: null,
+          windowId,
+          delivery: {
+            draftId: request.draftId,
+            epicId: stamp.epicId,
+            sendSequence: stamp.sendSequence,
+            fingerprint: stamp.fingerprint,
+            deleteTarget: {
+              hostId: stamp.draftHostId ?? stamp.hostId,
+              accountId: stamp.accountId,
+            },
+            cleared: state.clearedStampIds.has(request.draftId),
+          },
+        },
+        "settle",
+      );
+    if (this.pendingRetirements.has(request.draftId))
+      return unchanged({ kind: "unavailable", reason: "retirement not saved" });
+    const stamps = new Map(state.stamps);
+    stamps.delete(request.draftId);
     const clearedStampIds = new Set(state.clearedStampIds);
     const cleared = clearedStampIds.delete(request.draftId);
-    const landed = request.outcome === "landed";
-    const revision = state.deliveryRevision + (landed ? 1 : 0);
-    const next: LandingSendsState = {
-      ...state,
-      stamps: rest,
-      clearedStampIds,
-      deliveryRevision: revision,
-      retirements: landed
-        ? retireLandingDraftId(state.retirements, request.draftId)
-        : state.retirements,
-      deliveries: landed
-        ? [
-            ...state.deliveries,
-            {
-              draftId: request.draftId,
-              epicId: stamp.epicId,
-              sendSequence: stamp.sendSequence,
-              fingerprint: stamp.fingerprint,
-              deleteTarget: {
-                hostId: stamp.draftHostId ?? stamp.hostId,
-                accountId: stamp.accountId,
-              },
-              cleared,
-              revision,
-            },
-          ]
-        : state.deliveries,
-    };
-    if (!this.commit(next, "settle"))
+    if (!this.commit({ ...state, stamps, clearedStampIds }, "settle"))
       return unchanged({ kind: "unavailable", reason: "not saved" });
     this.createWindows.delete(request.draftId);
     return {
@@ -648,7 +809,7 @@ export class LandingSendStore {
         view: this.viewOf(this.readyState()),
       },
       changed: true,
-      delivered: landed ? request.draftId : null,
+      delivered: null,
     };
   }
 
@@ -926,16 +1087,25 @@ export class LandingSendStore {
       this.status.kind === "ready"
         ? this.status.state.retirements.entries
         : null;
+    const pendingIds = [...this.pendingRetirements.keys()].filter(
+      (id) => !entries?.has(id),
+    );
+    const previousPending = previous.pendingIds ?? [];
     const membershipChanged =
       entries === null
         ? previous.retiredIds !== null
         : previous.retiredIds === null ||
           previous.retiredIds.length !== entries.size ||
           previous.retiredIds.some((id) => !entries.has(id));
-    if (membershipChanged) {
+    if (
+      membershipChanged ||
+      pendingIds.length !== previousPending.length ||
+      pendingIds.some((id, index) => id !== previousPending[index])
+    ) {
       this.retirementView = {
         revision: previous.revision + 1,
         retiredIds: entries === null ? null : [...entries.keys()],
+        ...(pendingIds.length > 0 ? { pendingIds } : {}),
       };
     }
     for (const listener of [...this.retirementListeners]) listener();
@@ -1061,7 +1231,7 @@ function parseFile(
       ? new Set(stamps.keys())
       : parseIds(body.clearedStampIds);
   const retirements =
-    parsed.formatVersion === 1
+    parsed.formatVersion === 1 && body.retirements === undefined
       ? migrateLandingDraftRetirements(
           deliveries.map(({ draftId }) => draftId),
           parseIds(body.retiredDraftIds),

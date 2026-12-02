@@ -290,7 +290,11 @@ export class PerWindowState {
       throw new Error("the window file has not been read");
     }
     const ledger = this.delivered;
-    if (ledger !== null && !ledger.retirementReady()) {
+    if (
+      ledger !== null &&
+      (!ledger.retirementReady() ||
+        rows.some(({ id }) => ledger.retiredState(id) === "unknown"))
+    ) {
       throw new Error("the retired landing drafts are not read");
     }
     const restorable =
@@ -576,7 +580,7 @@ export class PerWindowState {
     accepted: readonly PerWindowLandingDraft[],
   ): readonly PerWindowLandingDraft[] {
     const ledger = this.delivered;
-    if (ledger === null || ledger.retirementReady()) return accepted;
+    if (ledger === null) return accepted;
     // A projection cannot remove rows quarantined from the renderer's view.
     const present = new Set(accepted.map(({ id }) => id));
     const held = before.filter(
@@ -1024,7 +1028,8 @@ export class PerWindowState {
     const owner = this.transferredDrafts.get(draft.id);
     const destination = this.storedSnapshot(destinationWindowId);
     if (
-      this.delivered?.retiredState(draft.id) === "retired" ||
+      (this.delivered !== null &&
+        this.delivered.retiredState(draft.id) !== "live") ||
       owner?.windowId !== destinationWindowId ||
       owner.epoch !== draft.ownershipEpoch ||
       destination.landingDrafts.find((row) => row.id === draft.id) !== draft

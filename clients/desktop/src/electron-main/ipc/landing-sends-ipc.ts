@@ -101,6 +101,16 @@ export function registerLandingSendsIpc(
     contents.on("destroyed", ended);
     observedDocuments.set(contents.id, stop);
   };
+  const removeDraft = (draftId: string, windowId: string | null): void => {
+    windows
+      .removeDeliveredLandingDraft(draftId, windowId)
+      .catch((error: unknown) => {
+        log.warn("[landing-sends] delivered draft not yet removed", {
+          error: loggableError(error),
+        });
+      });
+  };
+  store.onRetirementRetryCommitted(removeDraft);
   bridge.handleSync(
     RunnerHostSync.landingSends,
     (event, raw): LandingSendsResponse => {
@@ -114,16 +124,7 @@ export function registerLandingSendsIpc(
         return { kind: "unavailable", reason: "not a window" };
       observeDocument(event.sender, windowId);
       const answer = store.call(request.data, windowId, copies);
-      if (answer.delivered !== null) {
-        // The delivery is on disk: a copy this write misses is never served.
-        windows
-          .removeDeliveredLandingDraft(answer.delivered, windowId)
-          .catch((error: unknown) => {
-            log.warn("[landing-sends] delivered draft not yet removed", {
-              error: loggableError(error),
-            });
-          });
-      }
+      if (answer.delivered !== null) removeDraft(answer.delivered, windowId);
       if (answer.changed) fanOutView();
       return !("view" in answer.response)
         ? answer.response

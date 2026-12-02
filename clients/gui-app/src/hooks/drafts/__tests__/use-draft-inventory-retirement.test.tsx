@@ -174,7 +174,7 @@ it("keeps a fresh draft allowed when a queued ready view predates its held alloc
   expect(desktopLandingDraftPresentation(fresh, undefined)).toBe("unavailable");
 });
 
-it("uses main's live verdict while a legacy retirement write is refused", async () => {
+it("holds a legacy retirement while main cannot save it", async () => {
   vi.useFakeTimers();
   const draftId = "legacy-receipt";
   const key = `${persistKey(STORE_KEYS.landingDraftRetirement)}:${draftId}`;
@@ -192,7 +192,7 @@ it("uses main's live verdict while a legacy retirement write is refused", async 
     if (request.kind === "retirement-view") {
       return {
         kind: "retirement-view",
-        snapshot: { revision: 1, retiredIds: [] },
+        snapshot: { revision: 1, retiredIds: [], pendingIds: [draftId] },
       };
     }
     if (request.kind === "check-draft")
@@ -218,7 +218,8 @@ it("uses main's live verdict while a legacy retirement write is refused", async 
     expect(call).toHaveBeenCalledWith(
       expect.objectContaining({ kind: "retire-draft", draftId }),
     );
-    expect(landingDraftPresentation(draftId, undefined)).toBe("allowed");
+    expect(landingDraftPresentation(draftId, undefined)).toBe("unavailable");
+    expect(landingDraftMayRestore(draftId)).toBe(false);
     expect(pendingLandingDraftDeletesForHost("legacy-host")).toEqual([]);
     call.mockClear();
     await act(() => vi.advanceTimersByTimeAsync(1_000));

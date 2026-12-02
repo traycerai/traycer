@@ -320,10 +320,12 @@ it("retires with the delivery commit and keeps the ID after host confirmation, p
   expect(store.call(settlement, "w1", NO_COPIES).response.kind).toBe(
     "unavailable",
   );
-  expect(store.retiredState("sent")).toBe("live");
+  expect(store.retiredState("sent")).toBe("unknown");
+  expect(store.retiredState("unrelated")).toBe("live");
   fs.deniedWrites = false;
+  clock.advance(1_000);
+  expect(changes).toEqual(["live", "unknown", "retired"]);
   expect(store.call(settlement, "w1", NO_COPIES).response.kind).toBe("settled");
-  expect(changes).toEqual(["live", "retired"]);
 
   store.call({ kind: "ack", revision: 1 }, "w1", NO_COPIES);
   expect(
@@ -373,11 +375,96 @@ it("retires with the delivery commit and keeps the ID after host confirmation, p
       deliveries: [],
       retirements: {
         sequence: 1,
-        entries: { sent: { sequence: 1, hostDeleteConfirmedAt: 1_000 } },
+        entries: { sent: { sequence: 1, hostDeleteConfirmedAt: 2_000 } },
       },
     },
   });
   relaunched.dispose();
+});
+
+it("holds a known legacy retirement until account evidence is readable", async () => {
+  const clock = new FakeClock(1_000);
+  const options = {
+    directory,
+    routes: DESKTOP_STATE_ROUTES,
+    fs: nodeDesktopStateFs,
+    clock,
+    logger: new LinesLogger(),
+  };
+  service = new DesktopStateService(options);
+  await service.load();
+  const store = new LandingSendStore({
+    ...options,
+    fs: nodeUndeliveredSendsFs,
+    ledger: service,
+  });
+  let accountReady = false;
+  store.setAccountRetirementEvidence(() => accountReady);
+  store.load();
+  expect(
+    store.call(
+      {
+        kind: "retire-draft",
+        draftId: "legacy",
+        clearRevision: 0,
+        deleteTarget: null,
+        hostDeleted: false,
+        legacy: { confirmedAt: null },
+      },
+      "w1",
+      NO_COPIES,
+    ).response.kind,
+  ).toBe("unavailable");
+  expect(store.retiredState("legacy")).toBe("unknown");
+  expect(store.retiredState("unrelated")).toBe("live");
+  expect(store.retirementSnapshot().pendingIds).toEqual(["legacy"]);
+  accountReady = true;
+  clock.advance(1_000);
+  expect(store.retiredState("legacy")).toBe("retired");
+  expect(store.retirementSnapshot().pendingIds).toBeUndefined();
+  store.dispose();
+});
+
+it("preserves confirmed retirement fields when rewriting an older envelope", async () => {
+  const clock = new FakeClock(10_000);
+  const options = {
+    directory,
+    routes: DESKTOP_STATE_ROUTES,
+    fs: nodeDesktopStateFs,
+    clock,
+    logger: new LinesLogger(),
+  };
+  service = new DesktopStateService(options);
+  await service.load();
+  const path = join(directory, LANDING_SENDS_FILE_NAME);
+  const entries = {
+    completed: { sequence: 17, hostDeleteConfirmedAt: 4_000 },
+    pending: { sequence: 21, hostDeleteConfirmedAt: null },
+  };
+  await writeFile(
+    path,
+    JSON.stringify({
+      formatVersion: 1,
+      body: {
+        stamps: {},
+        deliveries: [],
+        retirements: { sequence: 25, hardCapActive: true, entries },
+      },
+    }),
+  );
+  const store = new LandingSendStore({
+    ...options,
+    fs: nodeUndeliveredSendsFs,
+    ledger: service,
+  });
+  store.load();
+  await service.clear({ requestId: "rewrite older landing ledger" });
+  expect(store.retiredState("completed")).toBe("retired");
+  expect(JSON.parse(await readFile(path, "utf8"))).toMatchObject({
+    formatVersion: 2,
+    body: { retirements: { sequence: 25, hardCapActive: true, entries } },
+  });
+  store.dispose();
 });
 
 it("keeps IDs unknown until a damaged retirement ledger is readable again", async () => {

@@ -34,10 +34,7 @@ import {
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import { isMobileApp } from "@/lib/mobile-app";
-import {
-  landingDraftIsRetired,
-  landingDraftMayRestore,
-} from "@/lib/drafts/landing-draft-retirement";
+import { landingDraftMayRestore } from "@/lib/drafts/landing-draft-retirement";
 import { tabSurfaceDescriptor } from "@/stores/tabs/registry";
 import { isRegisteredTabKind } from "@/stores/tabs/tab-kind-policy";
 import {
@@ -1477,7 +1474,7 @@ export class TabCommandCoordinator {
     if (
       !drafts.some((draft) => draft.id === command.previousDraftId) ||
       drafts.some((draft) => draft.id === command.nextDraftId) ||
-      landingDraftIsRetired(command.nextDraftId)
+      !landingDraftMayRestore(command.nextDraftId)
     ) {
       return null;
     }
@@ -1534,7 +1531,7 @@ export class TabCommandCoordinator {
     if (
       !drafts.some((draft) => draft.id === command.previousDraftId) ||
       drafts.some((draft) => draft.id === command.nextDraftId) ||
-      landingDraftIsRetired(command.nextDraftId)
+      !landingDraftMayRestore(command.nextDraftId)
     ) {
       return null;
     }
