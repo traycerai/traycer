@@ -104,9 +104,11 @@ const READ_CLIPS = `function () {
   const rounded = (s) => s.borderTopLeftRadius !== "0px" || s.borderTopRightRadius !== "0px" ||
     s.borderBottomRightRadius !== "0px" || s.borderBottomLeftRadius !== "0px";
   const paints = (s) => /\\b(paint|strict|content)\\b/.test(s.contain) || s.contentVisibility !== "visible";
-  // Overflow and containment do not apply to a box that is not atomic inline.
-  const cuts = (s) => s.display !== "inline" &&
-    (s.overflowX !== "visible" || s.overflowY !== "visible" || paints(s));
+  // Overflow and paint containment do not apply to a box that is not atomic
+  // inline, nor to a table's rows, row groups and columns.
+  const boxed = (s) => s.display !== "inline" &&
+    !/^table-(row|row-group|header-group|footer-group|column|column-group)$/.test(s.display);
+  const cuts = (s) => boxed(s) && (s.overflowX !== "visible" || s.overflowY !== "visible" || paints(s));
   const contained = (s) => !none(s.contain) || s.containerType !== "normal" || s.contentVisibility !== "visible";
   const masked = (s) => !none(s.maskImage) || !none(s.webkitMaskBoxImageSource) ||
     (positioned(s) !== null && s.clip !== "auto");
@@ -163,7 +165,7 @@ const READ_CLIPS = `function () {
     if (!origin.every(Number.isFinite) || oz !== "0px") return false;
     const shift = [map[4] * zoom, map[5] * zoom];
     const linear = map[0] === 1 && map[1] === 0 && map[2] === 0 && map[3] === 1;
-    if (!linear || paints(s) || /\\b(transform|translate|rotate|scale)\\b/.test(s.willChange)) {
+    if (!linear || (paints(s) && (replaced || boxed(s))) || /\\b(transform|translate|rotate|scale)\\b/.test(s.willChange)) {
       out.steps.push({ kind: "space", at: element === this ? null : at(element), linear: map.slice(0, 4), shift, origin });
     } else if (shift[0] !== 0 || shift[1] !== 0) {
       out.steps.push({ kind: "shift", x: shift[0], y: shift[1] });
@@ -232,7 +234,7 @@ const READ_CLIPS = `function () {
     if (shaped(node, s)) return fail();
     const viewport = node === root || (node === body && node.parentNode === root &&
       !cuts(rootStyle) && !contained(rootStyle) && !contained(s));
-    if (!viewport && s.display !== "inline" && (scrolls(s.overflowX) || scrolls(s.overflowY))) scrolled(node);
+    if (!viewport && boxed(s) && (scrolls(s.overflowX) || scrolls(s.overflowY))) scrolled(node);
     if (cuts(s)) {
       if (viewport ? paints(s) : rounded(s)) return fail();
       if (((s.overflowX === "clip" || s.overflowY === "clip" || paints(s)) && s.overflowClipMargin !== "0px") ||
@@ -584,9 +586,9 @@ export async function measureFrameInViewport(
 
 /**
  * The device-px rect of the copy a frame shows in, or null if it is off the
- * copy. Its edges are whole device px, except where a frame is drawn scaled:
- * there each is the nearest, and the copy has the edge as the screen
- * composites it.
+ * copy. Each edge is the nearest whole device px to where Chromium draws it.
+ * An edge pixel is as the screen composites it, and can blend the frame with
+ * what is beside it.
  */
 export function frameRectInImage(
   frame: ViewportRegion,
@@ -1539,6 +1541,13 @@ function intersect(a: CssRect, b: CssRect): CssRect | null {
   });
 }
 
+/** A box drawn as an upright rectangle, and its two edges as drawn. */
+interface UprightQuad {
+  readonly rect: CssRect;
+  readonly across: number;
+  readonly down: number;
+}
+
 /**
  * A box model quad that is still an upright rectangle as drawn: its
  * points run from the box's own top-left, along its top edge, then down its
@@ -1546,12 +1555,6 @@ function intersect(a: CssRect, b: CssRect): CssRect | null {
  * mirrored and zero where it is turned a quarter. Throws
  * {@link INEXACT_FRAME_MESSAGE} for a rotated or skewed quad.
  */
-interface UprightQuad {
-  readonly rect: CssRect;
-  readonly across: number;
-  readonly down: number;
-}
-
 function uprightQuad(value: unknown, field: string): UprightQuad {
   if (!Array.isArray(value) || value.length !== 8) {
     throw invalidCdpResponse(field);

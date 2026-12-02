@@ -9791,6 +9791,62 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     },
   );
 
+  it("cuts a CDP screenshot of a frame in a frame by a box there, its edge snapped from that frame's drawn origin", async () => {
+    const { result, view } = await screenshotNestedFrame((frames) => {
+      frames.viewportDeviceWidth = ZOOMED_TAB;
+      frames.ownerBoxes["root:FRAME-2"] = HALF_PX_PARENT;
+      frames.ownerBoxes["root:FRAME-3"] = {
+        x: 10,
+        y: 10,
+        width: 40,
+        height: 24,
+      };
+      // Its right edge is laid out at device 40, 27.5 into FRAME-2: drawn at
+      // 13 + 28, not at the 40 nearest the unsnapped edge.
+      frames.ownerAncestors["root:FRAME-3"] = [
+        {
+          ...HIDING_BOX,
+          content: { x: 10, y: 10, width: 22, height: 40 },
+        },
+      ];
+      frames.shownByChromium["root:FRAME-3"] = {
+        x: 10,
+        y: 10,
+        width: 22,
+        height: 24,
+      };
+    });
+
+    expect(result).toEqual(CROPPED_SCREENSHOT);
+    expect(view.crops).toEqual([{ x: 13, y: 13, width: 28, height: 30 }]);
+  });
+
+  it.each([
+    { localName: "tr", display: "table-row" },
+    { localName: "tbody", display: "table-row-group" },
+  ])(
+    "leaves a CDP screenshot of a frame in a $display with overflow: hidden, which does not apply to it, at the frame's own drawn size",
+    async ({ localName, display }) => {
+      // The row's edges are the frame's, laid out at device x 12.5 to 100: a
+      // cut there would end at 100, inside the frame drawn from 13, 88 wide.
+      const box = { x: 10, y: 30, width: 70, height: 50 };
+      const { result, view } = await screenshotCutFrame(box, (frames) => {
+        frames.viewportDeviceWidth = ZOOMED_TAB;
+        frames.ownerAncestors["root:FRAME-2"] = [
+          {
+            ...HIDING_BOX,
+            localName,
+            style: { ...HIDING_BOX.style, display },
+            content: box,
+          },
+        ];
+      });
+
+      expect(result).toEqual(CROPPED_SCREENSHOT);
+      expect(view.crops).toEqual([{ x: 13, y: 38, width: 88, height: 63 }]);
+    },
+  );
+
   /** A box at device (12.5, 12.5) in the zoomed tab. */
   const HALF_PX_BOX = {
     ...ANCESTOR,
