@@ -2,6 +2,8 @@ import {
   defineRpcContract,
   defineUpgradePath,
 } from "@traycer/protocol/framework/index";
+import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import { withSettingsSaveProposalId } from "@traycer/protocol/host/environment/settings-save-proposal-id";
 import {
   configAgentMemoriesGetRequestSchema,
   configAgentMemoriesResponseSchema,
@@ -70,6 +72,7 @@ import {
   configShellSetRequestSchema,
   configShellSetRequestSchemaV10,
   configShellSetRequestSchemaV12,
+  configShellSetRequestSchemaV13,
   configShellSetResponseSchema,
 } from "./schemas";
 
@@ -183,6 +186,26 @@ export const configEnvDeleteV10 = defineRpcContract({
   responseSchema: configEnvDeleteResponseSchema,
 });
 
+/** Carries the id the app chose for this save (`settings-save-proposal-id.ts`). */
+export const configEnvDeleteV11 = defineRpcContract({
+  method: "config.env.delete",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: lazySchema(() =>
+    withSettingsSaveProposalId(configEnvDeleteV10.requestSchema),
+  ),
+  responseSchema: configEnvDeleteV10.responseSchema,
+});
+
+export const configEnvDeleteUpgradeV10ToV11 = defineUpgradePath<
+  typeof configEnvDeleteV10,
+  typeof configEnvDeleteV11
+>({
+  from: configEnvDeleteV10.schemaVersion,
+  to: configEnvDeleteV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
 /** Reads machine-user-global CLI and host log thresholds; desktop is local-only. */
 export const configLogLevelsGetV10 = defineRpcContract({
   method: "config.logLevels.get",
@@ -215,6 +238,26 @@ export const configBrowserSetV10 = defineRpcContract({
   responseSchema: configBrowserSetResponseSchema,
 });
 
+/** Carries the id the app chose for this save (`settings-save-proposal-id.ts`). */
+export const configBrowserSetV11 = defineRpcContract({
+  method: "config.browser.set",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: lazySchema(() =>
+    withSettingsSaveProposalId(configBrowserSetV10.requestSchema),
+  ),
+  responseSchema: configBrowserSetV10.responseSchema,
+});
+
+export const configBrowserSetUpgradeV10ToV11 = defineUpgradePath<
+  typeof configBrowserSetV10,
+  typeof configBrowserSetV11
+>({
+  from: configBrowserSetV10.schemaVersion,
+  to: configBrowserSetV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
 /** Reads whether the configuration's agents take part in its shared memories. */
 export const configAgentMemoriesGetV10 = defineRpcContract({
   method: "config.agentMemories.get",
@@ -236,6 +279,26 @@ export const configAgentMemoriesSetV11 = defineRpcContract({
   schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: configAgentMemoriesSetRequestSchema,
   responseSchema: configAgentMemoriesSetResponseSchema,
+});
+
+/** Carries the id the app chose for this save (`settings-save-proposal-id.ts`). */
+export const configAgentMemoriesSetV12 = defineRpcContract({
+  method: "config.agentMemories.set",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  requestSchema: lazySchema(() =>
+    withSettingsSaveProposalId(configAgentMemoriesSetV11.requestSchema),
+  ),
+  responseSchema: configAgentMemoriesSetV11.responseSchema,
+});
+
+export const configAgentMemoriesSetUpgradeV11ToV12 = defineUpgradePath<
+  typeof configAgentMemoriesSetV11,
+  typeof configAgentMemoriesSetV12
+>({
+  from: configAgentMemoriesSetV11.schemaVersion,
+  to: configAgentMemoriesSetV12.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export const configAgentMemoriesSetUpgradeV10ToV11 = defineUpgradePath<
@@ -431,6 +494,26 @@ export const configShellResetV11 = defineRpcContract({
   responseSchema: configShellResetResponseSchema,
 });
 
+/** Carries the id the app chose for this save (`settings-save-proposal-id.ts`). */
+export const configShellResetV12 = defineRpcContract({
+  method: "config.shell.reset",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  requestSchema: lazySchema(() =>
+    withSettingsSaveProposalId(configShellResetV11.requestSchema),
+  ),
+  responseSchema: configShellResetV11.responseSchema,
+});
+
+export const configShellResetUpgradeV11ToV12 = defineUpgradePath<
+  typeof configShellResetV11,
+  typeof configShellResetV12
+>({
+  from: configShellResetV11.schemaVersion,
+  to: configShellResetV12.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
 export const configShellResetUpgradeV10ToV11 = defineUpgradePath<
   typeof configShellResetV10,
   typeof configShellResetV11
@@ -499,6 +582,26 @@ export const configEnvSetV11 = defineRpcContract({
   responseSchema: configEnvSetResponseSchema,
 });
 
+/** Carries the id the app chose for this save (`settings-save-proposal-id.ts`). */
+export const configEnvSetV12 = defineRpcContract({
+  method: "config.env.set",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  requestSchema: lazySchema(() =>
+    withSettingsSaveProposalId(configEnvSetV11.requestSchema),
+  ),
+  responseSchema: configEnvSetV11.responseSchema,
+});
+
+export const configEnvSetUpgradeV11ToV12 = defineUpgradePath<
+  typeof configEnvSetV11,
+  typeof configEnvSetV12
+>({
+  from: configEnvSetV11.schemaVersion,
+  to: configEnvSetV12.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
 export const configEnvSetUpgradeV10ToV11 = defineUpgradePath<
   typeof configEnvSetV10,
   typeof configEnvSetV11
@@ -542,6 +645,24 @@ export const configShellSetV12 = defineRpcContract({
   responseSchema: configShellSetResponseSchema,
 });
 
+/** Carries the id the app chose for this save (`settings-save-proposal-id.ts`). */
+export const configShellSetV13 = defineRpcContract({
+  method: "config.shell.set",
+  schemaVersion: { major: 1, minor: 3 } as const,
+  requestSchema: configShellSetRequestSchemaV13,
+  responseSchema: configShellSetV12.responseSchema,
+});
+
+export const configShellSetUpgradeV12ToV13 = defineUpgradePath<
+  typeof configShellSetV12,
+  typeof configShellSetV13
+>({
+  from: configShellSetV12.schemaVersion,
+  to: configShellSetV13.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
 export const configShellSetUpgradeV11ToV12 = defineUpgradePath<
   typeof configShellSetV11,
   typeof configShellSetV12
@@ -557,6 +678,26 @@ export const configShellAddV12 = defineRpcContract({
   schemaVersion: { major: 1, minor: 2 } as const,
   requestSchema: configShellAddRequestSchemaV12,
   responseSchema: configShellAddResponseSchema,
+});
+
+/** Carries the id the app chose for this save (`settings-save-proposal-id.ts`). */
+export const configShellAddV13 = defineRpcContract({
+  method: "config.shell.add",
+  schemaVersion: { major: 1, minor: 3 } as const,
+  requestSchema: lazySchema(() =>
+    withSettingsSaveProposalId(configShellAddV12.requestSchema),
+  ),
+  responseSchema: configShellAddV12.responseSchema,
+});
+
+export const configShellAddUpgradeV12ToV13 = defineUpgradePath<
+  typeof configShellAddV12,
+  typeof configShellAddV13
+>({
+  from: configShellAddV12.schemaVersion,
+  to: configShellAddV13.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export const configShellAddUpgradeV11ToV12 = defineUpgradePath<
@@ -576,6 +717,26 @@ export const configShellRemoveV12 = defineRpcContract({
   responseSchema: configShellRemoveResponseSchema,
 });
 
+/** Carries the id the app chose for this save (`settings-save-proposal-id.ts`). */
+export const configShellRemoveV13 = defineRpcContract({
+  method: "config.shell.remove",
+  schemaVersion: { major: 1, minor: 3 } as const,
+  requestSchema: lazySchema(() =>
+    withSettingsSaveProposalId(configShellRemoveV12.requestSchema),
+  ),
+  responseSchema: configShellRemoveV12.responseSchema,
+});
+
+export const configShellRemoveUpgradeV12ToV13 = defineUpgradePath<
+  typeof configShellRemoveV12,
+  typeof configShellRemoveV13
+>({
+  from: configShellRemoveV12.schemaVersion,
+  to: configShellRemoveV13.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
 export const configShellRemoveUpgradeV11ToV12 = defineUpgradePath<
   typeof configShellRemoveV11,
   typeof configShellRemoveV12
@@ -591,6 +752,26 @@ export const configShellRevertArgsV12 = defineRpcContract({
   schemaVersion: { major: 1, minor: 2 } as const,
   requestSchema: configShellRevertArgsRequestSchemaV12,
   responseSchema: configShellRevertArgsResponseSchema,
+});
+
+/** Carries the id the app chose for this save (`settings-save-proposal-id.ts`). */
+export const configShellRevertArgsV13 = defineRpcContract({
+  method: "config.shell.revertArgs",
+  schemaVersion: { major: 1, minor: 3 } as const,
+  requestSchema: lazySchema(() =>
+    withSettingsSaveProposalId(configShellRevertArgsV12.requestSchema),
+  ),
+  responseSchema: configShellRevertArgsV12.responseSchema,
+});
+
+export const configShellRevertArgsUpgradeV12ToV13 = defineUpgradePath<
+  typeof configShellRevertArgsV12,
+  typeof configShellRevertArgsV13
+>({
+  from: configShellRevertArgsV12.schemaVersion,
+  to: configShellRevertArgsV13.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export const configShellRevertArgsUpgradeV11ToV12 = defineUpgradePath<

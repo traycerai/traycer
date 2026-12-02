@@ -4,6 +4,7 @@ import { AGENT_WORKTREE_CREATE_POLICIES } from "@traycer/protocol/config/schema"
 import { SESSION_NAME_TEMPLATE_MAX_LENGTH } from "@traycer/protocol/config/session-name-template";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { releasedExecutableWriteGrantSchema } from "@traycer/protocol/host/released-executable-write-grant";
+import { settingsSaveProposalIdShape } from "@traycer/protocol/host/environment/settings-save-proposal-id";
 
 /**
  * RPC payloads for the machine-user-global CLI config store.
@@ -120,6 +121,14 @@ export const configShellSetRequestSchemaV12 = lazySchema(() =>
 export type ConfigShellSetRequestV12 = z.infer<
   typeof configShellSetRequestSchemaV12
 >;
+/** Each choice of `@1.2`, with the id the app chose for this save. */
+export const configShellSetRequestSchemaV13 = lazySchema(() => {
+  const [chosen, inherited] = configShellSetRequestSchemaV12.options;
+  return z.union([
+    chosen.extend(settingsSaveProposalIdShape()),
+    inherited.extend(settingsSaveProposalIdShape()),
+  ]);
+});
 /**
  * The shell choice the Settings editor produces and the local CLI bridge writes.
  */

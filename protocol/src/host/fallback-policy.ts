@@ -19,6 +19,7 @@ import {
   type HostNotificationStoppedReason,
 } from "./notifications/payloads";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import { withSettingsSaveProposalId } from "@traycer/protocol/host/environment/settings-save-proposal-id";
 
 export const FALLBACK_RUNG_KINDS = [
   "profile",
@@ -1109,6 +1110,36 @@ export const providersFallbackPolicySetDowngradeV20ToV11 = defineDowngradePath<
     }
     return { ok: true, value: parsed.data };
   },
+});
+
+/** Carries the id the app chose for this save (`settings-save-proposal-id.ts`). */
+export const providersFallbackPolicySetV21 = defineRpcContract({
+  method: "providers.fallbackPolicy.set",
+  schemaVersion: { major: 2, minor: 1 } as const,
+  requestSchema: lazySchema(() =>
+    withSettingsSaveProposalId(providersFallbackPolicySetV20.requestSchema),
+  ),
+  responseSchema: providersFallbackPolicySetV20.responseSchema,
+});
+
+export const providersFallbackPolicySetUpgradeV20ToV21 = defineUpgradePath<
+  typeof providersFallbackPolicySetV20,
+  typeof providersFallbackPolicySetV21
+>({
+  from: providersFallbackPolicySetV20.schemaVersion,
+  to: providersFallbackPolicySetV21.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const providersFallbackPolicySetDowngradeV21ToV11 = defineDowngradePath<
+  typeof providersFallbackPolicySetV21,
+  typeof providersFallbackPolicySetV11
+>({
+  from: providersFallbackPolicySetV21.schemaVersion,
+  to: providersFallbackPolicySetDowngradeV20ToV11.to,
+  downgradeRequest: (request) => providersFallbackPolicySetDowngradeV20ToV11.downgradeRequest(request),
+  downgradeResponse: (response) => providersFallbackPolicySetDowngradeV20ToV11.downgradeResponse(response),
 });
 
 // ---------------------------------------------------------------------------

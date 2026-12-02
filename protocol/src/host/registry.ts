@@ -70,6 +70,8 @@ import {
   type DowngradeResult,
   type VersionedRpcRegistry,
 } from "@traycer/protocol/framework/index";
+import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import { withSettingsSaveProposalId } from "@traycer/protocol/host/environment/settings-save-proposal-id";
 import {
   defineVersionedStreamRpcRegistry,
   type UncheckedStreamMethodVersionRegistry,
@@ -557,8 +559,10 @@ import {
   providersFallbackPolicySetV10,
   providersFallbackPolicySetV11,
   providersFallbackPolicySetV20,
+  providersFallbackPolicySetV21,
+  providersFallbackPolicySetUpgradeV20ToV21,
+  providersFallbackPolicySetDowngradeV21ToV11,
   providersFallbackPolicySetUpgradeV11ToV20,
-  providersFallbackPolicySetDowngradeV20ToV11,
 } from "@traycer/protocol/host/fallback-policy";
 import {
   chatFallbackCancelV10,
@@ -615,13 +619,21 @@ import {
   configAgentMemoriesGetV10,
   configAgentMemoriesSetV10,
   configAgentMemoriesSetV11,
+  configAgentMemoriesSetV12,
+  configAgentMemoriesSetUpgradeV11ToV12,
   configAgentMemoriesSetUpgradeV10ToV11,
   configBrowserGetV10,
   configBrowserSetV10,
+  configBrowserSetV11,
+  configBrowserSetUpgradeV10ToV11,
   configEnvDeleteV10,
+  configEnvDeleteV11,
+  configEnvDeleteUpgradeV10ToV11,
   configEnvListV10,
   configEnvSetV10,
   configEnvSetV11,
+  configEnvSetV12,
+  configEnvSetUpgradeV11ToV12,
   configEnvSetUpgradeV10ToV11,
   configLogLevelsGetV10,
   configLogLevelsSetV10,
@@ -629,6 +641,8 @@ import {
   configShellAddV11,
   configShellAddUpgradeV10ToV11,
   configShellAddV12,
+  configShellAddV13,
+  configShellAddUpgradeV12ToV13,
   configShellAddUpgradeV11ToV12,
   configShellGetV10,
   configShellGetV11,
@@ -641,19 +655,27 @@ import {
   configShellRemoveV11,
   configShellRemoveUpgradeV10ToV11,
   configShellRemoveV12,
+  configShellRemoveV13,
+  configShellRemoveUpgradeV12ToV13,
   configShellRemoveUpgradeV11ToV12,
   configShellResetV10,
   configShellResetV11,
+  configShellResetV12,
+  configShellResetUpgradeV11ToV12,
   configShellResetUpgradeV10ToV11,
   configShellRevertArgsV10,
   configShellRevertArgsV11,
   configShellRevertArgsUpgradeV10ToV11,
   configShellRevertArgsV12,
+  configShellRevertArgsV13,
+  configShellRevertArgsUpgradeV12ToV13,
   configShellRevertArgsUpgradeV11ToV12,
   configShellSetV10,
   configShellSetV11,
   configShellSetUpgradeV10ToV11,
   configShellSetV12,
+  configShellSetV13,
+  configShellSetUpgradeV12ToV13,
   configShellSetUpgradeV11ToV12,
   configWorktreesGetUpgradeV10ToV11,
   configWorktreesGetV10,
@@ -5457,6 +5479,26 @@ export const providersNativeMutateV15 = defineRpcContract({
   responseSchema: providersNativeMutateResponseSchemaV15,
 });
 
+/** Carries the id the app chose for this save (`settings-save-proposal-id.ts`). */
+export const providersNativeMutateV16 = defineRpcContract({
+  method: "providers.nativeMutate",
+  schemaVersion: { major: 1, minor: 6 } as const,
+  requestSchema: lazySchema(() =>
+    withSettingsSaveProposalId(providersNativeMutateV15.requestSchema),
+  ),
+  responseSchema: providersNativeMutateV15.responseSchema,
+});
+
+export const providersNativeMutateUpgradeV15ToV16 = defineUpgradePath<
+  typeof providersNativeMutateV15,
+  typeof providersNativeMutateV16
+>({
+  from: providersNativeMutateV15.schemaVersion,
+  to: providersNativeMutateV16.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
 /** A `@1.4` caller states no intent: its promote arm gains null. */
 export const providersNativeMutateUpgradeV14ToV15 = defineUpgradePath<
   typeof providersNativeMutateV14,
@@ -5601,6 +5643,26 @@ export const providersUsePackVersionV12 = defineRpcContract({
   responseSchema: providersUsePackVersionResponseSchema,
 });
 
+/** Carries the id the app chose for this save (`settings-save-proposal-id.ts`). */
+export const providersUsePackVersionV13 = defineRpcContract({
+  method: "providers.usePackVersion",
+  schemaVersion: { major: 1, minor: 3 } as const,
+  requestSchema: lazySchema(() =>
+    withSettingsSaveProposalId(providersUsePackVersionV12.requestSchema),
+  ),
+  responseSchema: providersUsePackVersionV12.responseSchema,
+});
+
+export const providersUsePackVersionUpgradeV12ToV13 = defineUpgradePath<
+  typeof providersUsePackVersionV12,
+  typeof providersUsePackVersionV13
+>({
+  from: providersUsePackVersionV12.schemaVersion,
+  to: providersUsePackVersionV13.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
 export const providersUsePackVersionUpgradeV11ToV12 = defineUpgradePath<
   typeof providersUsePackVersionV11,
   typeof providersUsePackVersionV12
@@ -5616,6 +5678,26 @@ export const providersSetPackPolicyV11 = defineRpcContract({
   schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: providersSetPackPolicyRequestSchemaV11,
   responseSchema: providersSetPackPolicyResponseSchema,
+});
+
+/** Carries the id the app chose for this save (`settings-save-proposal-id.ts`). */
+export const providersSetPackPolicyV12 = defineRpcContract({
+  method: "providers.setPackPolicy",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  requestSchema: lazySchema(() =>
+    withSettingsSaveProposalId(providersSetPackPolicyV11.requestSchema),
+  ),
+  responseSchema: providersSetPackPolicyV11.responseSchema,
+});
+
+export const providersSetPackPolicyUpgradeV11ToV12 = defineUpgradePath<
+  typeof providersSetPackPolicyV11,
+  typeof providersSetPackPolicyV12
+>({
+  from: providersSetPackPolicyV11.schemaVersion,
+  to: providersSetPackPolicyV12.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export const providersSetPackPolicyUpgradeV10ToV11 = defineUpgradePath<
@@ -6121,6 +6203,36 @@ export const providersSetEnabledDowngradeV22ToV10 = defineDowngradePath<
   },
 });
 
+/** Carries the id the app chose for this save (`settings-save-proposal-id.ts`). */
+export const providersSetEnabledV23 = defineRpcContract({
+  method: "providers.setEnabled",
+  schemaVersion: { major: 2, minor: 3 } as const,
+  requestSchema: lazySchema(() =>
+    withSettingsSaveProposalId(providersSetEnabledV22.requestSchema),
+  ),
+  responseSchema: providersSetEnabledV22.responseSchema,
+});
+
+export const providersSetEnabledUpgradeV22ToV23 = defineUpgradePath<
+  typeof providersSetEnabledV22,
+  typeof providersSetEnabledV23
+>({
+  from: providersSetEnabledV22.schemaVersion,
+  to: providersSetEnabledV23.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const providersSetEnabledDowngradeV23ToV10 = defineDowngradePath<
+  typeof providersSetEnabledV23,
+  typeof providersSetEnabledV10
+>({
+  from: providersSetEnabledV23.schemaVersion,
+  to: providersSetEnabledDowngradeV22ToV10.to,
+  downgradeRequest: (request) => providersSetEnabledDowngradeV22ToV10.downgradeRequest(request),
+  downgradeResponse: (response) => providersSetEnabledDowngradeV22ToV10.downgradeResponse(response),
+});
+
 // An earlier 2.2 with a `mode` was withdrawn before release, so no peer negotiates
 // another 2.2. A new minor of major 2 brings its own bridge down to v1.0.
 
@@ -6515,6 +6627,36 @@ export const providersSetEnvOverrideDowngradeV22ToV10 = defineDowngradePath<
   },
 });
 
+/** Carries the id the app chose for this save (`settings-save-proposal-id.ts`). */
+export const providersSetEnvOverrideV23 = defineRpcContract({
+  method: "providers.setEnvOverride",
+  schemaVersion: { major: 2, minor: 3 } as const,
+  requestSchema: lazySchema(() =>
+    withSettingsSaveProposalId(providersSetEnvOverrideV22.requestSchema),
+  ),
+  responseSchema: providersSetEnvOverrideV22.responseSchema,
+});
+
+export const providersSetEnvOverrideUpgradeV22ToV23 = defineUpgradePath<
+  typeof providersSetEnvOverrideV22,
+  typeof providersSetEnvOverrideV23
+>({
+  from: providersSetEnvOverrideV22.schemaVersion,
+  to: providersSetEnvOverrideV23.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const providersSetEnvOverrideDowngradeV23ToV10 = defineDowngradePath<
+  typeof providersSetEnvOverrideV23,
+  typeof providersSetEnvOverrideV10
+>({
+  from: providersSetEnvOverrideV23.schemaVersion,
+  to: providersSetEnvOverrideDowngradeV22ToV10.to,
+  downgradeRequest: (request) => providersSetEnvOverrideDowngradeV22ToV10.downgradeRequest(request),
+  downgradeResponse: (response) => providersSetEnvOverrideDowngradeV22ToV10.downgradeResponse(response),
+});
+
 export const providersDeleteEnvOverrideV10 = defineRpcContract({
   method: "providers.deleteEnvOverride",
   schemaVersion: { major: 1, minor: 0 } as const,
@@ -6603,6 +6745,36 @@ export const providersDeleteEnvOverrideDowngradeV21ToV10 = defineDowngradePath<
       }),
     };
   },
+});
+
+/** Carries the id the app chose for this save (`settings-save-proposal-id.ts`). */
+export const providersDeleteEnvOverrideV22 = defineRpcContract({
+  method: "providers.deleteEnvOverride",
+  schemaVersion: { major: 2, minor: 2 } as const,
+  requestSchema: lazySchema(() =>
+    withSettingsSaveProposalId(providersDeleteEnvOverrideV21.requestSchema),
+  ),
+  responseSchema: providersDeleteEnvOverrideV21.responseSchema,
+});
+
+export const providersDeleteEnvOverrideUpgradeV21ToV22 = defineUpgradePath<
+  typeof providersDeleteEnvOverrideV21,
+  typeof providersDeleteEnvOverrideV22
+>({
+  from: providersDeleteEnvOverrideV21.schemaVersion,
+  to: providersDeleteEnvOverrideV22.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const providersDeleteEnvOverrideDowngradeV22ToV10 = defineDowngradePath<
+  typeof providersDeleteEnvOverrideV22,
+  typeof providersDeleteEnvOverrideV10
+>({
+  from: providersDeleteEnvOverrideV22.schemaVersion,
+  to: providersDeleteEnvOverrideDowngradeV21ToV10.to,
+  downgradeRequest: (request) => providersDeleteEnvOverrideDowngradeV21ToV10.downgradeRequest(request),
+  downgradeResponse: (response) => providersDeleteEnvOverrideDowngradeV21ToV10.downgradeResponse(response),
 });
 
 export const worktreeListBindingsForEpicV10 = defineRpcContract({
@@ -7097,7 +7269,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "config.shell.set": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: configShellSetV10,
@@ -7111,6 +7283,10 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
           contract: configShellSetV12,
           upgradeFromPreviousVersion: configShellSetUpgradeV11ToV12,
         },
+        3: {
+          contract: configShellSetV13,
+          upgradeFromPreviousVersion: configShellSetUpgradeV12ToV13,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -7118,7 +7294,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "config.shell.reset": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: configShellResetV10,
@@ -7128,6 +7304,10 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
           contract: configShellResetV11,
           upgradeFromPreviousVersion: configShellResetUpgradeV10ToV11,
         },
+        2: {
+          contract: configShellResetV12,
+          upgradeFromPreviousVersion: configShellResetUpgradeV11ToV12,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -7135,7 +7315,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "config.shell.add": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: configShellAddV10,
@@ -7149,6 +7329,10 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
           contract: configShellAddV12,
           upgradeFromPreviousVersion: configShellAddUpgradeV11ToV12,
         },
+        3: {
+          contract: configShellAddV13,
+          upgradeFromPreviousVersion: configShellAddUpgradeV12ToV13,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -7156,7 +7340,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "config.shell.remove": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: configShellRemoveV10,
@@ -7170,6 +7354,10 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
           contract: configShellRemoveV12,
           upgradeFromPreviousVersion: configShellRemoveUpgradeV11ToV12,
         },
+        3: {
+          contract: configShellRemoveV13,
+          upgradeFromPreviousVersion: configShellRemoveUpgradeV12ToV13,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -7177,7 +7365,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "config.shell.revertArgs": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: configShellRevertArgsV10,
@@ -7190,6 +7378,10 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
         2: {
           contract: configShellRevertArgsV12,
           upgradeFromPreviousVersion: configShellRevertArgsUpgradeV11ToV12,
+        },
+        3: {
+          contract: configShellRevertArgsV13,
+          upgradeFromPreviousVersion: configShellRevertArgsUpgradeV12ToV13,
         },
       },
       downgradePathsFromLatest: {},
@@ -7241,7 +7433,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "config.env.set": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: configEnvSetV10,
@@ -7251,6 +7443,10 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
           contract: configEnvSetV11,
           upgradeFromPreviousVersion: configEnvSetUpgradeV10ToV11,
         },
+        2: {
+          contract: configEnvSetV12,
+          upgradeFromPreviousVersion: configEnvSetUpgradeV11ToV12,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -7258,11 +7454,15 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "config.env.delete": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: configEnvDeleteV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: configEnvDeleteV11,
+          upgradeFromPreviousVersion: configEnvDeleteUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -7310,11 +7510,15 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "config.browser.set": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: configBrowserSetV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: configBrowserSetV11,
+          upgradeFromPreviousVersion: configBrowserSetUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -7336,7 +7540,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "config.agentMemories.set": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: configAgentMemoriesSetV10,
@@ -7346,6 +7550,10 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
           contract: configAgentMemoriesSetV11,
           upgradeFromPreviousVersion: configAgentMemoriesSetUpgradeV10ToV11,
           responseGrowthProjectionGated: true,
+        },
+        2: {
+          contract: configAgentMemoriesSetV12,
+          upgradeFromPreviousVersion: configAgentMemoriesSetUpgradeV11ToV12,
         },
       },
       downgradePathsFromLatest: {},
@@ -13819,7 +14027,7 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
   "providers.nativeMutate": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 5,
+      latestMinor: 6,
       versions: {
         0: {
           contract: providersNativeMutateV10,
@@ -13851,6 +14059,10 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
           contract: providersNativeMutateV15,
           upgradeFromPreviousVersion: providersNativeMutateUpgradeV14ToV15,
           responseGrowthProjectionGated: true,
+        },
+        6: {
+          contract: providersNativeMutateV16,
+          upgradeFromPreviousVersion: providersNativeMutateUpgradeV15ToV16,
         },
       },
       downgradePathsFromLatest: {},
@@ -13941,7 +14153,7 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
   "providers.usePackVersion": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: providersUsePackVersionV10,
@@ -13957,6 +14169,10 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
           contract: providersUsePackVersionV12,
           upgradeFromPreviousVersion: providersUsePackVersionUpgradeV11ToV12,
         },
+        3: {
+          contract: providersUsePackVersionV13,
+          upgradeFromPreviousVersion: providersUsePackVersionUpgradeV12ToV13,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -13964,7 +14180,7 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
   "providers.setPackPolicy": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: providersSetPackPolicyV10,
@@ -13973,6 +14189,10 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
         1: {
           contract: providersSetPackPolicyV11,
           upgradeFromPreviousVersion: providersSetPackPolicyUpgradeV10ToV11,
+        },
+        2: {
+          contract: providersSetPackPolicyV12,
+          upgradeFromPreviousVersion: providersSetPackPolicyUpgradeV11ToV12,
         },
       },
       downgradePathsFromLatest: {},
@@ -14310,7 +14530,7 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
       downgradePathsFromLatest: {},
     },
     2: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: providersSetEnvOverrideV20,
@@ -14324,9 +14544,13 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
           contract: providersSetEnvOverrideV22,
           upgradeFromPreviousVersion: providersSetEnvOverrideUpgradeV21ToV22,
         },
+        3: {
+          contract: providersSetEnvOverrideV23,
+          upgradeFromPreviousVersion: providersSetEnvOverrideUpgradeV22ToV23,
+        },
       },
       downgradePathsFromLatest: {
-        1: providersSetEnvOverrideDowngradeV22ToV10,
+        1: providersSetEnvOverrideDowngradeV23ToV10,
       },
     },
   },
@@ -14342,7 +14566,7 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
       downgradePathsFromLatest: {},
     },
     2: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: providersDeleteEnvOverrideV20,
@@ -14352,9 +14576,13 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
           contract: providersDeleteEnvOverrideV21,
           upgradeFromPreviousVersion: providersDeleteEnvOverrideUpgradeV20ToV21,
         },
+        2: {
+          contract: providersDeleteEnvOverrideV22,
+          upgradeFromPreviousVersion: providersDeleteEnvOverrideUpgradeV21ToV22,
+        },
       },
       downgradePathsFromLatest: {
-        1: providersDeleteEnvOverrideDowngradeV21ToV10,
+        1: providersDeleteEnvOverrideDowngradeV22ToV10,
       },
     },
   },
@@ -14370,7 +14598,7 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
       downgradePathsFromLatest: {},
     },
     2: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: providersSetEnabledV20,
@@ -14384,9 +14612,13 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
           contract: providersSetEnabledV22,
           upgradeFromPreviousVersion: providersSetEnabledUpgradeV21ToV22,
         },
+        3: {
+          contract: providersSetEnabledV23,
+          upgradeFromPreviousVersion: providersSetEnabledUpgradeV22ToV23,
+        },
       },
       downgradePathsFromLatest: {
-        1: providersSetEnabledDowngradeV22ToV10,
+        1: providersSetEnabledDowngradeV23ToV10,
       },
     },
   },
@@ -14988,15 +15220,19 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
       downgradePathsFromLatest: {},
     },
     2: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: providersFallbackPolicySetV20,
           upgradeFromPreviousVersion: providersFallbackPolicySetUpgradeV11ToV20,
         },
+        1: {
+          contract: providersFallbackPolicySetV21,
+          upgradeFromPreviousVersion: providersFallbackPolicySetUpgradeV20ToV21,
+        },
       },
       downgradePathsFromLatest: {
-        1: providersFallbackPolicySetDowngradeV20ToV11,
+        1: providersFallbackPolicySetDowngradeV21ToV11,
       },
     },
   },

@@ -293,16 +293,16 @@ describe("per-pack RPC contracts", () => {
     },
     {
       method: "providers.usePackVersion",
-      // 1.1 opened for the typed `macos-ineligible` arm and 1.2 for the
-      // stated `policy`; 1.0 is frozen at the three-code response and stays
-      // registered unchanged.
-      latestMinor: 2,
+      // 1.1 opened for the typed `macos-ineligible` arm, 1.2 for the stated
+      // `policy` and 1.3 for the save's proposal id; 1.0 is frozen at the
+      // three-code response and stays registered unchanged.
+      latestMinor: 3,
       requestSchema: providersUsePackVersionRequestSchema,
       responseSchema: providersUsePackVersionResponseSchemaV10,
     },
     {
       method: "providers.setPackPolicy",
-      latestMinor: 1,
+      latestMinor: 2,
       requestSchema: providersSetPackPolicyRequestSchema,
       responseSchema: providersSetPackPolicyResponseSchema,
     },

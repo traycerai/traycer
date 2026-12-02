@@ -1,4 +1,6 @@
 import { defineRpcContract, defineUpgradePath } from "../framework/index";
+import { lazySchema } from "../framework/lazy-schema";
+import { withSettingsSaveProposalId } from "./environment/settings-save-proposal-id";
 import * as schemas from "./environment-schemas";
 import { environmentProposalsV10 } from "./environment/settings-proposals";
 import { RETIRED_PROVIDER_VARIABLES } from "./released-wire-rows";
@@ -515,6 +517,26 @@ export const environmentAgentDefinitionsPutV11 = defineRpcContract({
   requestSchema: schemas.environmentAgentDefinitionsPutRequestSchema,
   responseSchema: schemas.environmentLocalWriteOutcomeSchema,
 });
+
+/** Carries the id the app chose for this save (`settings-save-proposal-id.ts`). */
+export const environmentAgentDefinitionsPutV12 = defineRpcContract({
+  method: "environment.agentDefinitions.put",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  requestSchema: lazySchema(() =>
+    withSettingsSaveProposalId(environmentAgentDefinitionsPutV11.requestSchema),
+  ),
+  responseSchema: environmentAgentDefinitionsPutV11.responseSchema,
+});
+
+export const environmentAgentDefinitionsPutUpgradeV11ToV12 = defineUpgradePath<
+  typeof environmentAgentDefinitionsPutV11,
+  typeof environmentAgentDefinitionsPutV12
+>({
+  from: environmentAgentDefinitionsPutV11.schemaVersion,
+  to: environmentAgentDefinitionsPutV12.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
 export const environmentAgentDefinitionsPutUpgradeV10ToV11 = defineUpgradePath<
   typeof environmentAgentDefinitionsPutV10,
   typeof environmentAgentDefinitionsPutV11
@@ -536,6 +558,26 @@ export const environmentAgentDefinitionsDeleteV11 = defineRpcContract({
   schemaVersion: { major: 1, minor: 1 },
   requestSchema: schemas.environmentAgentDefinitionsDeleteRequestSchema,
   responseSchema: schemas.environmentLocalWriteOutcomeSchema,
+});
+
+/** Carries the id the app chose for this save (`settings-save-proposal-id.ts`). */
+export const environmentAgentDefinitionsDeleteV12 = defineRpcContract({
+  method: "environment.agentDefinitions.delete",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  requestSchema: lazySchema(() =>
+    withSettingsSaveProposalId(environmentAgentDefinitionsDeleteV11.requestSchema),
+  ),
+  responseSchema: environmentAgentDefinitionsDeleteV11.responseSchema,
+});
+
+export const environmentAgentDefinitionsDeleteUpgradeV11ToV12 = defineUpgradePath<
+  typeof environmentAgentDefinitionsDeleteV11,
+  typeof environmentAgentDefinitionsDeleteV12
+>({
+  from: environmentAgentDefinitionsDeleteV11.schemaVersion,
+  to: environmentAgentDefinitionsDeleteV12.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 export const environmentAgentDefinitionsDeleteUpgradeV10ToV11 =
   defineUpgradePath<
@@ -559,6 +601,26 @@ export const environmentSetupPutV11 = defineRpcContract({
   schemaVersion: { major: 1, minor: 1 },
   requestSchema: schemas.environmentSetupPutRequestSchema,
   responseSchema: schemas.environmentLocalWriteOutcomeSchema,
+});
+
+/** Carries the id the app chose for this save (`settings-save-proposal-id.ts`). */
+export const environmentSetupPutV12 = defineRpcContract({
+  method: "environment.setup.put",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  requestSchema: lazySchema(() =>
+    withSettingsSaveProposalId(environmentSetupPutV11.requestSchema),
+  ),
+  responseSchema: environmentSetupPutV11.responseSchema,
+});
+
+export const environmentSetupPutUpgradeV11ToV12 = defineUpgradePath<
+  typeof environmentSetupPutV11,
+  typeof environmentSetupPutV12
+>({
+  from: environmentSetupPutV11.schemaVersion,
+  to: environmentSetupPutV12.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 export const environmentSetupPutUpgradeV10ToV11 = defineUpgradePath<
   typeof environmentSetupPutV10,
@@ -821,7 +883,7 @@ export const ENVIRONMENT_RPC_METHODS = {
   "environment.agentDefinitions.put": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: environmentAgentDefinitionsPutV10,
@@ -833,6 +895,10 @@ export const ENVIRONMENT_RPC_METHODS = {
             environmentAgentDefinitionsPutUpgradeV10ToV11,
           responseGrowthProjectionGated: true,
         },
+        2: {
+          contract: environmentAgentDefinitionsPutV12,
+          upgradeFromPreviousVersion: environmentAgentDefinitionsPutUpgradeV11ToV12,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -840,7 +906,7 @@ export const ENVIRONMENT_RPC_METHODS = {
   "environment.agentDefinitions.delete": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: environmentAgentDefinitionsDeleteV10,
@@ -851,6 +917,10 @@ export const ENVIRONMENT_RPC_METHODS = {
           upgradeFromPreviousVersion:
             environmentAgentDefinitionsDeleteUpgradeV10ToV11,
           responseGrowthProjectionGated: true,
+        },
+        2: {
+          contract: environmentAgentDefinitionsDeleteV12,
+          upgradeFromPreviousVersion: environmentAgentDefinitionsDeleteUpgradeV11ToV12,
         },
       },
       downgradePathsFromLatest: {},
@@ -877,7 +947,7 @@ export const ENVIRONMENT_RPC_METHODS = {
   "environment.setup.put": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: environmentSetupPutV10,
@@ -887,6 +957,10 @@ export const ENVIRONMENT_RPC_METHODS = {
           contract: environmentSetupPutV11,
           upgradeFromPreviousVersion: environmentSetupPutUpgradeV10ToV11,
           responseGrowthProjectionGated: true,
+        },
+        2: {
+          contract: environmentSetupPutV12,
+          upgradeFromPreviousVersion: environmentSetupPutUpgradeV11ToV12,
         },
       },
       downgradePathsFromLatest: {},

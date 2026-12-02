@@ -35,7 +35,10 @@ import type {
   ProvidersUsePackVersionRequestV12,
 } from "@traycer/protocol/host/provider-schemas";
 import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
-import type { HostOs } from "@traycer/protocol/host/environment/host-os";
+import {
+  HOST_OS_VALUES,
+  type HostOs,
+} from "@traycer/protocol/host/environment/host-os";
 import {
   settingValueSchema,
   type SettingValue,
@@ -461,6 +464,19 @@ export function settingsSaveItemEdit(
   return settingsSaveBaseAddress(save) === null
     ? mapping
     : unlessUnchanged(mapping, base);
+}
+
+/**
+ * A save's edit for an editor that could not read the configuration's rows:
+ * nothing is compared with a row, a value built over a row is not known
+ * (`local_only`), and a per-OS item stands at `any` until the receipt of the
+ * save's own proposal names the OS it was proposed at. Over no rows, any host
+ * OS puts a per-OS item at `any`.
+ */
+export function settingsSaveItemEditUnread(
+  save: SettingsSave,
+): SettingsSaveMapping {
+  return itemEditOf(save, { rows: [], hostOs: HOST_OS_VALUES[0] });
 }
 
 function itemEditOf(

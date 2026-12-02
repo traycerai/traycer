@@ -41,6 +41,7 @@ import {
 } from "@traycer/protocol/host/provider-schemas";
 import {
   providersSetEnabledDowngradeV22ToV10,
+  providersSetEnabledDowngradeV23ToV10,
   providersSetEnabledUpgradeV21ToV22,
   providersSetEnabledV22,
   providersSetPackPolicyUpgradeV10ToV11,
@@ -1677,43 +1678,43 @@ describe("stated-item contracts", () => {
     });
   });
 
-  it("registers each stated-item version as its method's latest", () => {
+  it("registers each stated-item version under the minor that carries the save's proposal id", () => {
     const shellGet = hostRpcRegistry["config.shell.get"][1];
     expect(shellGet.latestMinor).toEqual(1);
     expect(shellGet.versions[1].contract).toBe(configShellGetV11);
 
     const shellSet = hostRpcRegistry["config.shell.set"][1];
-    expect(shellSet.latestMinor).toEqual(2);
+    expect(shellSet.latestMinor).toEqual(3);
     expect(shellSet.versions[2].contract).toBe(configShellSetV12);
     expect(shellSet.versions[2].upgradeFromPreviousVersion).toBe(
       configShellSetUpgradeV11ToV12,
     );
 
     const shellAdd = hostRpcRegistry["config.shell.add"][1];
-    expect(shellAdd.latestMinor).toEqual(2);
+    expect(shellAdd.latestMinor).toEqual(3);
     expect(shellAdd.versions[2].contract).toBe(configShellAddV12);
 
     const shellRemove = hostRpcRegistry["config.shell.remove"][1];
-    expect(shellRemove.latestMinor).toEqual(2);
+    expect(shellRemove.latestMinor).toEqual(3);
     expect(shellRemove.versions[2].contract).toBe(configShellRemoveV12);
 
     const shellRevert = hostRpcRegistry["config.shell.revertArgs"][1];
-    expect(shellRevert.latestMinor).toEqual(2);
+    expect(shellRevert.latestMinor).toEqual(3);
     expect(shellRevert.versions[2].contract).toBe(configShellRevertArgsV12);
 
     const usePack = hostRpcRegistry["providers.usePackVersion"][1];
-    expect(usePack.latestMinor).toEqual(2);
+    expect(usePack.latestMinor).toEqual(3);
     expect(usePack.versions[2].contract).toBe(providersUsePackVersionV12);
 
     const setPolicy = hostRpcRegistry["providers.setPackPolicy"][1];
-    expect(setPolicy.latestMinor).toEqual(1);
+    expect(setPolicy.latestMinor).toEqual(2);
     expect(setPolicy.versions[1].contract).toBe(providersSetPackPolicyV11);
 
     const setEnabled = hostRpcRegistry["providers.setEnabled"][2];
-    expect(setEnabled.latestMinor).toEqual(2);
+    expect(setEnabled.latestMinor).toEqual(3);
     expect(setEnabled.versions[2].contract).toBe(providersSetEnabledV22);
     expect(setEnabled.downgradePathsFromLatest[1]).toBe(
-      providersSetEnabledDowngradeV22ToV10,
+      providersSetEnabledDowngradeV23ToV10,
     );
 
     const proposals = hostRpcRegistry["environment.proposals"];

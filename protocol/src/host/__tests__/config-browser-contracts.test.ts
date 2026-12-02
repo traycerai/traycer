@@ -19,7 +19,6 @@ describe("config.browser contracts", () => {
     ] as const) {
       const entry = hostRpcRegistry[method];
       expect(entry.degrade).toEqual({ kind: "unsupported" });
-      expect(entry[1].latestMinor).toBe(0);
       expect(entry[1].versions[0].upgradeFromPreviousVersion).toBeNull();
       expect(entry[1].downgradePathsFromLatest).toEqual({});
     }
@@ -29,6 +28,9 @@ describe("config.browser contracts", () => {
     expect(hostRpcRegistry["config.browser.set"][1].versions[0].contract).toBe(
       configBrowserSetV10,
     );
+    expect(hostRpcRegistry["config.browser.get"][1].latestMinor).toBe(0);
+    // `@1.1` carries the save's proposal id.
+    expect(hostRpcRegistry["config.browser.set"][1].latestMinor).toBe(1);
   });
 
   it("carries an empty get request and a boolean-only payload both ways", () => {
