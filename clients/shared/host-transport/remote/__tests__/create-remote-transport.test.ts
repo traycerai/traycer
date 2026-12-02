@@ -44,10 +44,7 @@ import {
   type HostTokenMintOutcome,
   type HostTokenSource,
 } from "../../../auth/host-token-source";
-import type {
-  HostToken,
-  HostTokenTable,
-} from "../../../auth/host-token-store";
+import type { HostToken, HostTokenTable } from "../../../auth/host-token-store";
 import {
   createRemoteHostTransport,
   type RemoteHostTransport,
@@ -1300,196 +1297,216 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     }
   });
 
-  it("keeps a newer saved token when an older adoption fails late", async () => {
-    const hostId = "era-unreadable-adopt-late-failure";
-    const backing = createMemoryHostTokenPersistence();
-    let firstUpdateStarted = false;
-    const rejectFirstUpdate = deferred<void>();
-    const persistence: HostTokenPersistence = {
-      load: () => backing.load(),
-      update: async (change) => {
-        if (!firstUpdateStarted) {
-          firstUpdateStarted = true;
-          await rejectFirstUpdate.promise;
-          throw new Error("The credentials lock stayed busy; nothing was saved");
-        }
-        return backing.update(change);
-      },
-    };
-    const relay = new E17RelayHost(null);
-    const pending = await startPendingRelayMint(hostId, persistence, relay);
-    const newerToken: HostToken = {
-      token: "newer-saved-host-token",
-      expiresAtMs: Date.now() + 3_600_000,
-    };
+  it(
+    "keeps a newer saved token when an older adoption fails late",
+    async () => {
+      const hostId = "era-unreadable-adopt-late-failure";
+      const backing = createMemoryHostTokenPersistence();
+      let firstUpdateStarted = false;
+      const rejectFirstUpdate = deferred<void>();
+      const persistence: HostTokenPersistence = {
+        load: () => backing.load(),
+        update: async (change) => {
+          if (!firstUpdateStarted) {
+            firstUpdateStarted = true;
+            await rejectFirstUpdate.promise;
+            throw new Error(
+              "The credentials lock stayed busy; nothing was saved",
+            );
+          }
+          return backing.update(change);
+        },
+      };
+      const relay = new E17RelayHost(null);
+      const pending = await startPendingRelayMint(hostId, persistence, relay);
+      const newerToken: HostToken = {
+        token: "newer-saved-host-token",
+        expiresAtMs: Date.now() + 3_600_000,
+      };
 
-    try {
-      pending.answer(
-        relayGrantResponse("older-pass", "older-unsaved-host-token", 3_600),
-      );
-      await vi.waitFor(() => expect(firstUpdateStarted).toBe(true), WAIT);
+      try {
+        pending.answer(
+          relayGrantResponse("older-pass", "older-unsaved-host-token", 3_600),
+        );
+        await vi.waitFor(() => expect(firstUpdateStarted).toBe(true), WAIT);
 
-      await expect(
-        pending.tokens.adopt(
-          pending.userId,
-          hostId,
+        await expect(
+          pending.tokens.adopt(
+            pending.userId,
+            hostId,
+            newerToken,
+            pending.tokens.era(pending.userId),
+            () => true,
+          ),
+        ).resolves.toBe(true);
+        expect(pending.tokens.current(pending.userId, hostId)).toEqual(
           newerToken,
-          pending.tokens.era(pending.userId),
-          () => true,
-        ),
-      ).resolves.toBe(true);
-      expect(pending.tokens.current(pending.userId, hostId)).toEqual(
-        newerToken,
-      );
+        );
 
-      rejectFirstUpdate.resolve();
-      await vi.waitFor(
-        () => expect(pending.built.session.isReady()).toBe(true),
-        WAIT,
-      );
+        rejectFirstUpdate.resolve();
+        await vi.waitFor(
+          () => expect(pending.built.session.isReady()).toBe(true),
+          WAIT,
+        );
 
-      expect(relay.openFramesSeen).toBe(1);
-      expect(grantOnOpen(relay.openFrames[0])).toBe(newerToken.token);
-      expect(await persistence.load()).toEqual(
-        new Map([[pending.userId, new Map([[hostId, newerToken]])]]),
-      );
-      expect(relay.errors).toEqual([]);
-    } finally {
-      rejectFirstUpdate.resolve();
-      closeAndRetire(pending.built.session);
-    }
-  }, TEST_BUDGET_MS);
+        expect(relay.openFramesSeen).toBe(1);
+        expect(grantOnOpen(relay.openFrames[0])).toBe(newerToken.token);
+        expect(await persistence.load()).toEqual(
+          new Map([[pending.userId, new Map([[hostId, newerToken]])]]),
+        );
+        expect(relay.errors).toEqual([]);
+      } finally {
+        rejectFirstUpdate.resolve();
+        closeAndRetire(pending.built.session);
+      }
+    },
+    TEST_BUDGET_MS,
+  );
 
-  it("uses a later token merged by a write for another host", async () => {
-    const hostId = "era-unreadable-adopt-unannounced-change";
-    const otherHostId = `${hostId}-other`;
-    const userId = `user-${hostId}`;
-    const tokenAt = (label: string, iat: number): HostToken => ({
-      token: `${label}.${Buffer.from(
-        JSON.stringify({ exp: 2_000_000_000, iat }),
-      ).toString("base64url")}.signature`,
-      expiresAtMs: Date.now() + 3_600_000,
-    });
-    const ownToken = tokenAt("session-minted", 1_900_000_000);
-    const newerToken = tokenAt("other-process", 1_900_000_001);
-    const otherHostToken: HostToken = {
-      token: "other-host-token",
-      expiresAtMs: Date.now() + 3_600_000,
-    };
-    let table: HostTokenTable = new Map();
-    let firstUpdateStarted = false;
-    const rejectFirstUpdate = deferred<void>();
-    let updates = 0;
-    const persistence: HostTokenPersistence = {
-      load: async () => table,
-      update: async (change) => {
-        updates += 1;
-        if (updates === 1) {
-          firstUpdateStarted = true;
-          await rejectFirstUpdate.promise;
-          throw new Error("The credentials lock stayed busy; nothing was saved");
-        }
-        const latest = new Map(table);
-        const userTokens = new Map(latest.get(userId) ?? []);
-        userTokens.set(hostId, newerToken);
-        latest.set(userId, userTokens);
-        table = change(latest);
-        return table;
-      },
-    };
-    const relay = new E17RelayHost(null);
-    const pending = await startPendingRelayMint(hostId, persistence, relay);
+  it(
+    "uses a later token merged by a write for another host",
+    async () => {
+      const hostId = "era-unreadable-adopt-unannounced-change";
+      const otherHostId = `${hostId}-other`;
+      const userId = `user-${hostId}`;
+      const tokenAt = (label: string, iat: number): HostToken => ({
+        token: `${label}.${Buffer.from(
+          JSON.stringify({ exp: 2_000_000_000, iat }),
+        ).toString("base64url")}.signature`,
+        expiresAtMs: Date.now() + 3_600_000,
+      });
+      const ownToken = tokenAt("session-minted", 1_900_000_000);
+      const newerToken = tokenAt("other-process", 1_900_000_001);
+      const otherHostToken: HostToken = {
+        token: "other-host-token",
+        expiresAtMs: Date.now() + 3_600_000,
+      };
+      let table: HostTokenTable = new Map();
+      let firstUpdateStarted = false;
+      const rejectFirstUpdate = deferred<void>();
+      let updates = 0;
+      const persistence: HostTokenPersistence = {
+        load: async () => table,
+        update: async (change) => {
+          updates += 1;
+          if (updates === 1) {
+            firstUpdateStarted = true;
+            await rejectFirstUpdate.promise;
+            throw new Error(
+              "The credentials lock stayed busy; nothing was saved",
+            );
+          }
+          const latest = new Map(table);
+          const userTokens = new Map(latest.get(userId) ?? []);
+          userTokens.set(hostId, newerToken);
+          latest.set(userId, userTokens);
+          table = change(latest);
+          return table;
+        },
+      };
+      const relay = new E17RelayHost(null);
+      const pending = await startPendingRelayMint(hostId, persistence, relay);
 
-    try {
-      pending.answer(relayGrantResponse("older-pass", ownToken.token, 3_600));
-      await vi.waitFor(() => expect(firstUpdateStarted).toBe(true), WAIT);
+      try {
+        pending.answer(relayGrantResponse("older-pass", ownToken.token, 3_600));
+        await vi.waitFor(() => expect(firstUpdateStarted).toBe(true), WAIT);
 
-      await expect(
-        pending.tokens.adopt(
-          userId,
-          otherHostId,
-          otherHostToken,
-          pending.tokens.era(userId),
-          () => true,
-        ),
-      ).resolves.toBe(true);
-      expect(pending.tokens.current(userId, hostId)).toEqual(newerToken);
+        await expect(
+          pending.tokens.adopt(
+            userId,
+            otherHostId,
+            otherHostToken,
+            pending.tokens.era(userId),
+            () => true,
+          ),
+        ).resolves.toBe(true);
+        expect(pending.tokens.current(userId, hostId)).toEqual(newerToken);
 
-      rejectFirstUpdate.resolve();
-      await vi.waitFor(
-        () => expect(pending.built.session.isReady()).toBe(true),
-        WAIT,
-      );
+        rejectFirstUpdate.resolve();
+        await vi.waitFor(
+          () => expect(pending.built.session.isReady()).toBe(true),
+          WAIT,
+        );
 
-      expect(grantOnOpen(relay.openFrames[0])).toBe(newerToken.token);
-      const persisted = await persistence.load();
-      expect(persisted.get(userId)?.get(hostId)).toEqual(newerToken);
-      expect(persisted.get(userId)?.get(otherHostId)).toEqual(otherHostToken);
-      expect(relay.errors).toEqual([]);
-    } finally {
-      rejectFirstUpdate.resolve();
-      closeAndRetire(pending.built.session);
-    }
-  }, TEST_BUDGET_MS);
+        expect(grantOnOpen(relay.openFrames[0])).toBe(newerToken.token);
+        const persisted = await persistence.load();
+        expect(persisted.get(userId)?.get(hostId)).toEqual(newerToken);
+        expect(persisted.get(userId)?.get(otherHostId)).toEqual(otherHostToken);
+        expect(relay.errors).toEqual([]);
+      } finally {
+        rejectFirstUpdate.resolve();
+        closeAndRetire(pending.built.session);
+      }
+    },
+    TEST_BUDGET_MS,
+  );
 
-  it("sends a reauth token update when its save fails", async () => {
-    vi.useFakeTimers();
-    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
-    const hostId = "era-unreadable-reauth-save-failure";
-    const backing = createMemoryHostTokenPersistence();
-    let updates = 0;
-    const persistence: HostTokenPersistence = {
-      load: () => backing.load(),
-      update: async (change) => {
-        updates += 1;
-        if (updates === 2)
-          throw new Error("The credentials lock stayed busy; nothing was saved");
-        return backing.update(change);
-      },
-    };
-    const relay = new E17RelayHost(null);
-    const pending = await startPendingRelayMint(hostId, persistence, relay);
+  it(
+    "sends a reauth token update when its save fails",
+    async () => {
+      vi.useFakeTimers();
+      const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+      const hostId = "era-unreadable-reauth-save-failure";
+      const backing = createMemoryHostTokenPersistence();
+      let updates = 0;
+      const persistence: HostTokenPersistence = {
+        load: () => backing.load(),
+        update: async (change) => {
+          updates += 1;
+          if (updates === 2)
+            throw new Error(
+              "The credentials lock stayed busy; nothing was saved",
+            );
+          return backing.update(change);
+        },
+      };
+      const relay = new E17RelayHost(null);
+      const pending = await startPendingRelayMint(hostId, persistence, relay);
 
-    try {
-      pending.answer(
-        relayGrantResponse("first-pass", "first-saved-host-token", 3_600),
-      );
-      await vi.waitFor(
-        () => expect(pending.built.session.isReady()).toBe(true),
-        WAIT,
-      );
-      expect(grantOnOpen(relay.openFrames[0])).toBe("first-saved-host-token");
+      try {
+        pending.answer(
+          relayGrantResponse("first-pass", "first-saved-host-token", 3_600),
+        );
+        await vi.waitFor(
+          () => expect(pending.built.session.isReady()).toBe(true),
+          WAIT,
+        );
+        expect(grantOnOpen(relay.openFrames[0])).toBe("first-saved-host-token");
 
-      const reauthStarted = pending.waitForGrantRequest(1);
-      const reauthTimer = [...setTimeoutSpy.mock.calls].reverse().find(
-        ([, delay]) =>
-          typeof delay === "number" &&
-          delay >= CLIENT_REAUTH_INTERVAL_MS - 5 * 60_000,
-      );
-      const reauthCallback = reauthTimer?.[0];
-      if (typeof reauthCallback !== "function")
-        throw new Error("the session did not arm its relay reauth timer");
-      reauthCallback();
-      await reauthStarted;
-      expect(pending.grantRequests()).toBe(2);
-      pending.answerAt(
-        1,
-        relayGrantResponse("reauth-pass", "reauth-unsaved-host-token", 3_600),
-      );
-      await relay.firstCredentialUpdateReceived.promise;
-      expect(relay.credentialUpdates).toEqual(["reauth-unsaved-host-token"]);
+        const reauthStarted = pending.waitForGrantRequest(1);
+        const reauthTimer = [...setTimeoutSpy.mock.calls]
+          .reverse()
+          .find(
+            ([, delay]) =>
+              typeof delay === "number" &&
+              delay >= CLIENT_REAUTH_INTERVAL_MS - 5 * 60_000,
+          );
+        const reauthCallback = reauthTimer?.[0];
+        if (typeof reauthCallback !== "function")
+          throw new Error("the session did not arm its relay reauth timer");
+        reauthCallback();
+        await reauthStarted;
+        expect(pending.grantRequests()).toBe(2);
+        pending.answerAt(
+          1,
+          relayGrantResponse("reauth-pass", "reauth-unsaved-host-token", 3_600),
+        );
+        await relay.firstCredentialUpdateReceived.promise;
+        expect(relay.credentialUpdates).toEqual(["reauth-unsaved-host-token"]);
 
-      expect(
-        (await persistence.load()).get(pending.userId)?.get(hostId)?.token,
-      ).toBe("first-saved-host-token");
-      expect(relay.errors).toEqual([]);
-    } finally {
-      closeAndRetire(pending.built.session);
-      vi.clearAllTimers();
-      vi.restoreAllMocks();
-      vi.useRealTimers();
-    }
-  }, TEST_BUDGET_MS);
+        expect(
+          (await persistence.load()).get(pending.userId)?.get(hostId)?.token,
+        ).toBe("first-saved-host-token");
+        expect(relay.errors).toEqual([]);
+      } finally {
+        closeAndRetire(pending.built.session);
+        vi.clearAllTimers();
+        vi.restoreAllMocks();
+        vi.useRealTimers();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
 
   it(
     "does not present an unsaved host token after its era moves during adopt",

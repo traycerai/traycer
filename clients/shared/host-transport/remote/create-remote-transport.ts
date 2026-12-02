@@ -328,10 +328,7 @@ export function createRemoteHostTransport<
       // token can reach this process's table with no change announced for
       // this host, when this process writes the shared file for any host.
       const hostToken = (): string | null => {
-        const held = options.hostTokens.current(
-          options.userId,
-          options.hostId,
-        );
+        const held = options.hostTokens.current(options.userId, options.hostId);
         const own =
           lastMinted !== null &&
           options.hostTokens.era(options.userId) === lastMinted.era &&
