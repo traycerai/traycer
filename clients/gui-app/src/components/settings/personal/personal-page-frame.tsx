@@ -21,6 +21,8 @@ import {
   PERMISSIONS_HELD_KINDS,
   personalPageHeldKinds,
   personalPageItemKinds,
+  personalHostStateOf,
+  personalSaveRefusedHere,
   UPDATE_HOST_TEXT,
   type PersonalHostState,
 } from "@/components/settings/personal/personal-page-status";
@@ -78,14 +80,7 @@ function useWindowHostEnvironmentState(
     scope.hostId,
     readsLocalOverrides,
   );
-  let state: PersonalHostState = { kind: "unknown" };
-  if (status.supported === false) state = { kind: "unsupported" };
-  else if (status.data !== null) {
-    state =
-      status.data.principal === null
-        ? { kind: "not-set-up" }
-        : { kind: "ready", status: status.data };
-  }
+  const state = personalHostStateOf(status);
   // Notices and "needs you" rows are the person's own settings' facts: none
   // on a host without them, or on a team's host.
   const personal =
@@ -440,7 +435,7 @@ function PersonalPageFrameForKinds(props: {
   const { state } = environment;
   // A save on this page that lost to a change made elsewhere re-reads it.
   useRereadOnStaleWrite(environment.hostId, null);
-  const readOnly = readOnlyHere(state);
+  const readOnly = personalSaveRefusedHere(state);
   return (
     <PersonalPageContext.Provider
       value={{ ...environment, section: props.section, pick }}
@@ -466,7 +461,7 @@ function PersonalPageFrameForKinds(props: {
  */
 function PersonalPageReadOnlyLine(): ReactNode {
   const value = useContext(PersonalPageContext);
-  if (value === null || !readOnlyHere(value.state)) return null;
+  if (value === null || !personalSaveRefusedHere(value.state)) return null;
   return (
     <div className="mx-auto w-full max-w-5xl px-5 pt-5">
       <PersonalReadOnlyNote state={value.state} />
@@ -478,10 +473,6 @@ function PersonalPageReadOnlyLine(): ReactNode {
  * Read-only on a host whose version predates these settings, and on a team's
  * host, whose settings are the team's.
  */
-function readOnlyHere(state: PersonalHostState): boolean {
-  return state.kind === "unsupported" || teamNameOf(state) !== null;
-}
-
 /** Why a Personal page or part is read-only here: the team line, or the update line. */
 function PersonalReadOnlyNote(props: {
   readonly state: PersonalHostState;
@@ -508,7 +499,8 @@ export function PersonalReadOnlyRegion(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const value = useContext(PersonalPageContext);
-  if (value === null || !readOnlyHere(value.state)) return props.children;
+  if (value === null || !personalSaveRefusedHere(value.state))
+    return props.children;
   return (
     <div className="flex flex-col gap-2">
       <PersonalReadOnlyNote state={value.state} />
@@ -535,7 +527,7 @@ export function PersonalPageHeaderStatus(): ReactNode {
         <PersonalPageNotices />
       </>
     );
-  if (readOnlyHere(value.state)) return null;
+  if (personalSaveRefusedHere(value.state)) return null;
   return (
     <>
       <SecretsDetailsRow section={value.section} />

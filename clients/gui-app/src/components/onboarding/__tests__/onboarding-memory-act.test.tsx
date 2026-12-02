@@ -191,6 +191,7 @@ describe("the Memory act: host gates", () => {
         "providers.list": { major: 10, minor: 8 },
         "config.agentMemories.get": { major: 1, minor: 0 },
         "config.agentMemories.set": { major: 1, minor: 0 },
+        "environment.status": { major: 1, minor: 2 },
       },
     ],
     [
@@ -200,6 +201,7 @@ describe("the Memory act: host gates", () => {
         "providers.setNativeMemory": { major: 1, minor: 0 },
         "config.agentMemories.get": { major: 1, minor: 0 },
         "config.agentMemories.set": { major: 1, minor: 0 },
+        "environment.status": { major: 1, minor: 2 },
       },
     ],
   ])("offers no provider switches when %s", async (_name, manifest) => {

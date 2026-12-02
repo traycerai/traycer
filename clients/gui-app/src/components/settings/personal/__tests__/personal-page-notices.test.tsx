@@ -85,10 +85,18 @@ vi.mock(
     return {
       ...actual,
       useTeamEnvironmentReviewApply: (
-        ...args: Parameters<typeof actual.useTeamEnvironmentReviewApply>
+        environmentId: string,
+        viewerId: string,
+        canEdit: boolean,
+        entries: readonly TeamReviewEntry[],
       ) => {
-        const mutation = actual.useTeamEnvironmentReviewApply(...args);
-        reviewApply.current = { mutation, canEdit: args[2] };
+        const mutation = actual.useTeamEnvironmentReviewApply(
+          environmentId,
+          viewerId,
+          canEdit,
+          entries,
+        );
+        reviewApply.current = { mutation, canEdit };
         return mutation;
       },
     };
@@ -167,6 +175,7 @@ import {
   type HostRpcRegistry,
 } from "@/lib/host";
 import type { SettingsSectionId } from "@/lib/settings-sections";
+import type { TeamReviewEntry } from "@/components/settings/move/team-review-values";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
