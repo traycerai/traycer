@@ -408,7 +408,11 @@ import { createAppQueryClient } from "@/lib/query-client";
 import { NewConversationModalBody } from "../new-conversation-modal";
 import { NewConversationTransientContext } from "../new-conversation-transient-context";
 import { pickedRunSettings } from "@/lib/sandboxes/pending-sandbox-send";
-import { chipModelName } from "@/stores/composer/composer-toolbar-store";
+import {
+  chipModelName,
+  createComposerToolbarStore,
+} from "@/stores/composer/composer-toolbar-store";
+import { commitProfileSelection } from "@/stores/composer/commit-selection";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -720,6 +724,32 @@ function payloadProfileId(root: unknown, path: readonly string[]): string {
   return value;
 }
 
+/** A person's account pick made in another composer, on `hostId`. */
+function pickProfileOnHost(hostId: string, profileId: string): void {
+  const store = createComposerToolbarStore({
+    purpose: "run",
+    reasoningFallback: "model-default",
+    seedKey: `pick-on-${hostId}`,
+    values: {
+      ultracode: false,
+      permission: "supervised",
+      selection: {
+        harnessId: "claude",
+        modelSlug: EMPTY_TERMINAL_SEED.model,
+        profileId: null,
+      },
+      reasoning: "low",
+      serviceTier: "",
+    },
+    onSettingsChange: null,
+    tuiOnly: false,
+    chatLineCarriesAutoMode: null,
+    ultracodeCarried: false,
+    hostId,
+  });
+  commitProfileSelection(store, profileId);
+}
+
 describe("a new conversation seeded on a signed-out Terminal login", () => {
   beforeEach(() => {
     useNewConversationModalStore.getState().resetForTests();
@@ -742,16 +772,40 @@ describe("a new conversation seeded on a signed-out Terminal login", () => {
     );
   });
 
-  it("keeps the Terminal login when two profiles are signed in", async () => {
+  it("selects the first signed-in profile when two are signed in and none was picked", async () => {
     host.providers = claudeListing(["profile-work", "profile-home"]);
     renderModal();
     await waitFor(() =>
-      expect(toolbar().getState().selection.harnessId).toBe("claude"),
+      expect(toolbar().getState().selection.profileId).toBe("profile-work"),
     );
-    expect(toolbar().getState().selection.profileId).toBeNull();
+    // An automatic account is not a pick.
+    expect(toolbar().getState().accountChosen).toBe(false);
+    expect(toolbar().getState().values.selection.profileId).toBeNull();
+    expect(
+      useComposerHarnessMemoryStore.getState().lastExplicitProfileByHarness,
+    ).toEqual({});
+  });
+
+  it("selects the profile last picked for the harness on another host", async () => {
+    host.providers = claudeListing(["profile-work", "profile-home"]);
+    pickProfileOnHost("host-b", "profile-home");
+    renderModal();
+    await waitFor(() =>
+      expect(toolbar().getState().selection.profileId).toBe("profile-home"),
+    );
+  });
+
+  it("selects the first signed-in profile when the picked one is not on this host", async () => {
+    host.providers = claudeListing(["profile-work", "profile-home"]);
+    pickProfileOnHost("host-b", "profile-elsewhere");
+    renderModal();
+    await waitFor(() =>
+      expect(toolbar().getState().selection.profileId).toBe("profile-work"),
+    );
   });
 
   it("keeps a Terminal login the person already chose", async () => {
+    pickProfileOnHost("host-b", "profile-work");
     useNewConversationModalStore
       .getState()
       .setSettings(EPIC_ID, EMPTY_TERMINAL_SEED);
