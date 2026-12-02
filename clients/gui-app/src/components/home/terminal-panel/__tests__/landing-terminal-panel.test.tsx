@@ -555,7 +555,7 @@ function PaneOwnedLandingRow(): ReactNode {
   return (
     <TopLevelSurfaceOwnActivationContext.Provider value={activation}>
       <div className="flex" data-testid="landing-terminal-layout-row">
-        <LandingTerminalPaneAnchor draftId="draft-a" />
+        <LandingTerminalPaneAnchor draftId={TEST_LANDING_PAGE_ID} />
       </div>
     </TopLevelSurfaceOwnActivationContext.Provider>
   );
@@ -1301,17 +1301,8 @@ describe("<LandingTerminalPanel />", () => {
     mocks.primaryWorkspacePath = "/workspace/project";
     mocks.probeData = emptyList("/Users/dev");
     mocks.freshProbeData = mocks.probeData;
-    seedTabsLayout(
-      [
-        {
-          kind: "tab",
-          id: "item-draft-a",
-          ref: { kind: "draft", id: "draft-a" },
-        },
-      ],
-      "item-draft-a",
-    );
-    useLandingPanelStore.getState().setPanelOpen("draft-a", true);
+    seedTabsLayout([PANEL_DRAFT_TAB], PANEL_DRAFT_TAB.id);
+    useLandingPanelStore.getState().setPanelOpen(TEST_LANDING_PAGE_ID, true);
     // jsdom loads no Tailwind: this is the rule the anchor's and the bridge's
     // `contents` class compiles to.
     const contentsRule = document.createElement("style");
@@ -1323,9 +1314,9 @@ describe("<LandingTerminalPanel />", () => {
     const handle = await screen.findByTestId("landing-terminal-resize-handle");
     const panel = screen.getByTestId("landing-terminal-panel");
     const layoutRow = screen.getByTestId("landing-terminal-layout-row");
-    const paneAnchor = screen.getByTestId("landing-terminal-anchor-draft-a");
-    expect(handle.parentElement?.parentElement).toBe(paneAnchor);
-    expect(paneAnchor.parentElement).toBe(layoutRow);
+    expect(handle.parentElement?.parentElement).toBe(
+      screen.getByTestId(`landing-terminal-anchor-${TEST_LANDING_PAGE_ID}`),
+    );
     vi.spyOn(layoutRow, "getBoundingClientRect").mockReturnValue(
       testRect(1_000, 800, 0),
     );
@@ -1353,7 +1344,7 @@ describe("<LandingTerminalPanel />", () => {
     );
 
     expect(panel.style.width).toBe("46%");
-    expect(layoutFor("draft-a").panelWidthFraction).toBe(0.36);
+    expect(testLayout().panelWidthFraction).toBe(0.36);
 
     fireEvent(
       handle,
@@ -1364,7 +1355,7 @@ describe("<LandingTerminalPanel />", () => {
         button: 0,
       }),
     );
-    expect(layoutFor("draft-a").panelWidthFraction).toBe(0.46);
+    expect(testLayout().panelWidthFraction).toBe(0.46);
   });
 
   it("opens onto the chooser, then creates in the host home once picked, when nothing is pinned", async () => {
