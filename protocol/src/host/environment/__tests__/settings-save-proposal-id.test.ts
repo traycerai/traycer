@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
-  getLatestContract,
-  upgradeRequestToVersion,
-} from "@traycer/protocol/framework/versioned-rpc";
+import type { MethodVersionRegistry } from "@traycer/protocol/framework/index";
+import { upgradeRequestToVersion } from "@traycer/protocol/framework/versioned-rpc";
 import type { SettingsSaveMethod } from "@traycer/protocol/host/environment/settings-save-mapping";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import { createDefaultFallbackPolicy } from "@traycer/protocol/host/fallback-policy";
@@ -52,7 +50,11 @@ const REQUESTS: Record<SettingsSaveMethod, Record<string, unknown>> = {
     selection: { kind: "shell", path: "/bin/zsh", args: ["-l"] },
     executableWriteGrant: null,
   },
-  "config.env.set": { key: "TOKEN", value: "value", executableWriteGrant: null },
+  "config.env.set": {
+    key: "TOKEN",
+    value: "value",
+    executableWriteGrant: null,
+  },
   "config.env.delete": { key: "TOKEN" },
   "config.browser.set": { agentAccess: true },
   "config.agentMemories.set": { enabled: true },
@@ -73,7 +75,11 @@ const REQUESTS: Record<SettingsSaveMethod, Record<string, unknown>> = {
     autoDownload: true,
     policy: { pinnedVersion: null, autoDownload: true },
   },
-  "providers.setEnabled": { providerId: "claude-code", enabled: true, profileAction: null },
+  "providers.setEnabled": {
+    providerId: "claude-code",
+    enabled: true,
+    profileAction: null,
+  },
   "providers.fallbackPolicy.set": { policy: createDefaultFallbackPolicy() },
   "providers.nativeMutate": {
     providerId: "claude-code",
@@ -98,26 +104,41 @@ const REQUESTS: Record<SettingsSaveMethod, Record<string, unknown>> = {
     expectedRevision: null,
     executableWriteGrant: null,
   },
-  "environment.agentDefinitions.delete": { name: "reviewer", expectedRevision: 1 },
+  "environment.agentDefinitions.delete": {
+    name: "reviewer",
+    expectedRevision: 1,
+  },
 };
 
 const METHODS_IN_ORDER = Object.keys(METHODS) as SettingsSaveMethod[];
 const PROPOSAL_ID = "6f1c1f0e-3a54-4c3e-9b1d-0d3c5a8f2a11";
 
- describe("settings-save proposal id wire compatibility", () => {
+describe("settings-save proposal id wire compatibility", () => {
   it.each(METHODS_IN_ORDER)("versions %s", (method) => {
-    const registry = hostRpcRegistry[method];
-    const latest = getLatestContract(registry);
-    const versionLine = registry[latest.schemaVersion.major];
-    const previousMinor = latest.schemaVersion.minor - 1;
-    const previous = versionLine.versions[previousMinor].contract;
+    const registry: MethodVersionRegistry = hostRpcRegistry[method];
+    const major = Math.max(
+      ...Object.keys(registry).map(Number).filter(Number.isInteger),
+    );
+    const line = registry[major];
+    const latest = line?.versions[line.latestMinor]?.contract;
+    const previous = line?.versions[line.latestMinor - 1]?.contract;
+    if (latest === undefined || previous === undefined) {
+      throw new Error(`${method} has no minor before its latest`);
+    }
     const request = REQUESTS[method];
 
-    expect(latest.requestSchema.parse({ ...request, proposalId: PROPOSAL_ID })).toMatchObject({
+    expect(
+      latest.requestSchema.parse({ ...request, proposalId: PROPOSAL_ID }),
+    ).toMatchObject({
       proposalId: PROPOSAL_ID,
     });
-    expect(latest.requestSchema.safeParse({ ...request, proposalId: "not-a-uuid" }).success).toBe(false);
-    expect(previous.requestSchema.parse({ ...request, proposalId: PROPOSAL_ID })).not.toHaveProperty("proposalId");
+    expect(
+      latest.requestSchema.safeParse({ ...request, proposalId: "not-a-uuid" })
+        .success,
+    ).toBe(false);
+    expect(
+      previous.requestSchema.parse({ ...request, proposalId: PROPOSAL_ID }),
+    ).not.toHaveProperty("proposalId");
 
     const upgraded = upgradeRequestToVersion(
       registry,
@@ -126,6 +147,8 @@ const PROPOSAL_ID = "6f1c1f0e-3a54-4c3e-9b1d-0d3c5a8f2a11";
       previous.requestSchema.parse(request),
     );
     expect(upgraded).not.toHaveProperty("proposalId");
-    expect(latest.requestSchema.parse(upgraded)).not.toHaveProperty("proposalId");
+    expect(latest.requestSchema.parse(upgraded)).not.toHaveProperty(
+      "proposalId",
+    );
   });
 });
