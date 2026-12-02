@@ -2,6 +2,7 @@ import { resolve as resolveTestSetup } from "node:path";
 import { configDefaults, defineConfig } from "vitest/config";
 import os from "node:os";
 import path from "path";
+import { vitestRunTemp } from "../scripts/vitest-run-temp";
 
 // Cap of 2, the same cap gui-app's config carries. A fork per core holds the
 // whole contract in memory: a multi-file run on a 14-core laptop passed 50 GB
@@ -35,6 +36,7 @@ const FRESH_MODULE_FILES = [
   "**/src/config/__tests__/data-root-consumers.test.ts",
   "**/src/config/__tests__/data-root-target-transient.test.ts",
   "**/src/config/__tests__/detect-shells.test.ts",
+  "**/src/config/__tests__/host-update-attempt-fs-bounded.test.ts",
   "**/src/config/__tests__/store.test.ts",
   "**/src/config/__tests__/store-windows-rename-retry.test.ts",
   "**/src/config/__tests__/store-concurrent-writes.test.ts",
@@ -63,15 +65,16 @@ const freshIsolateFiles = FRESH_MODULE_FILES.filter(
 const lockClockFiles = FRESH_MODULE_FILES.filter((file) =>
   LOCK_CLOCK_FILES.has(file),
 );
-if (freshIsolateFiles.length !== 18 || lockClockFiles.length !== 3) {
+if (freshIsolateFiles.length !== 19 || lockClockFiles.length !== 3) {
   throw new Error(
-    `protocol vitest projects expected 18 fresh-isolate files and 3 lock-clock files, got ${freshIsolateFiles.length} and ${lockClockFiles.length}`,
+    `protocol vitest projects expected 19 fresh-isolate files and 3 lock-clock files, got ${freshIsolateFiles.length} and ${lockClockFiles.length}`,
   );
 }
 
 const projectExclude = [...configDefaults.exclude];
 
 export default defineConfig({
+  plugins: [vitestRunTemp()],
   resolve: {
     alias: [
       {

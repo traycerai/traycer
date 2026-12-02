@@ -1691,7 +1691,10 @@ describe("RemoteSession relink on an own-leg loss", () => {
       const fixture = await readyFixture(LIVE);
       const { relay } = fixture;
       relay.expireRows = true;
+      // Once: the relay sends `host_attached` for a host's attach, not for
+      // every client attach after it.
       relay.onFreshAck = (leg) => {
+        relay.onFreshAck = null;
         leg.deliverControl("host_attached");
         leg.closed = true;
         relay.onLegClosed(leg, 1006);

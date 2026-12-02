@@ -112,6 +112,7 @@ export function TileBarSurface(): React.ReactElement {
   return (
     <MobileCurrentTileBar
       epicId={EPIC_ID}
+      tabId="fixture-tab"
       tile={TILE}
       onSwitch={() => undefined}
       trailing={null}

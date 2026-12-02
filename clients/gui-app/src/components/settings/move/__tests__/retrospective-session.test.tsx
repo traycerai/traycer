@@ -229,7 +229,9 @@ function renderSessionWith(
      * `environment.review` dates the upload, or fails.
      */
     readonly source?:
-      { readonly evidenceAt: number | null } | "review-fails" | "no-manifest";
+      | { readonly evidenceAt: number | null }
+      | "review-fails"
+      | "no-manifest";
     /** The source computer's `environment.status` is not answered until released. */
     readonly holdStatus?: boolean;
     /** `environment.list` fails until the harness is told it answers. */
