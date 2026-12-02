@@ -802,6 +802,46 @@ function aimOn(mounted: MountedController, onVideo: boolean): void {
 }
 
 describe("a press its page moved under before the grant", () => {
+  it.each(
+    FENCE_TRIPS.flatMap((trip) =>
+      (["click", "tap"] as const).map((press) => ({ ...trip, press })),
+    ),
+  )(
+    "drops a $press after $name on a host older than @2.2, and the text after it",
+    ({ onVideo, trip, press }) => {
+      const mounted = mountController(undefined);
+      mounted.setHostJudgesStalePress(false);
+      aimOn(mounted, onVideo);
+
+      (press === "tap" ? tapUnarmed : clickUnarmed)(mounted.overlay);
+      trip(mounted);
+      mounted.controller.noteArmed(1);
+      fireInput(mounted.imeInput, "insertText", "typed after the lost press");
+
+      expect(pointerFrames(mounted.sent)).toEqual([]);
+      expect(
+        mounted.sent.filter((frame) => frame.kind === "insertText"),
+      ).toEqual([]);
+    },
+  );
+
+  it("drops a finger held across a switch to video on a host older than @2.2", () => {
+    const mounted = mountController(undefined);
+    const { controller, overlay, sent, setVideoPainting } = mounted;
+    mounted.setHostJudgesStalePress(false);
+    armViaGesture(mounted, 1);
+    controller.notePresentedFrame(presentedAt(7));
+    const touch = { pointerId: 2, pointerType: "touch", ...CLICK_POINT };
+
+    fireEvent.pointerDown(overlay, { ...touch, button: 0, buttons: 1 });
+    setVideoPainting(true);
+    controller.setCaptureMode("video");
+    controller.noteViewportEpoch(7);
+    fireEvent.pointerUp(overlay, { ...touch, button: 0, buttons: 0 });
+
+    expect(pointerFrames(sent)).toEqual([]);
+  });
+
   it("sends a finger held across a switch to video on the frame it landed on, raising no keyboard", () => {
     const mounted = mountController(undefined);
     const { controller, overlay, imeInput, sent, setVideoPainting } = mounted;

@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  CURRENT_SCREENCAST_LINE,
   FakeStreamClient,
   PEEK_NODE,
   hostDirectoryEntryModule,
@@ -12,6 +13,7 @@ import {
   streamAuthRevalidatorModule,
   tabHostIdModule,
   type FakeStreamSession,
+  ScreencastLineStreamClient,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import { BrowserPeekTile } from "@/components/browser-tile/browser-peek-tile";
 
@@ -326,7 +328,10 @@ function armViaTouchDown(
 describe("BrowserPeekTile touch translation", () => {
   beforeEach(() => {
     hookState.visible = true;
-    hookState.streamClient = new FakeStreamClient(true);
+    hookState.streamClient = new ScreencastLineStreamClient(
+      true,
+      CURRENT_SCREENCAST_LINE,
+    );
   });
 
   afterEach(() => {
@@ -674,6 +679,21 @@ describe("BrowserPeekTile touch translation", () => {
     // moved into that spot.
     expect(pointerFrames(stream, "up")).toHaveLength(1);
     expect(pressStamps(stream)).toEqual([7]);
+  });
+
+  it("drops a queued tap whose page scrolled under it on a host serving @2.1, which v1.5.4 does", () => {
+    hookState.streamClient = new ScreencastLineStreamClient(true, {
+      major: 2,
+      minor: 1,
+    });
+    const stream = renderTile();
+
+    tapAt(overlayButton(), 200, 300);
+    paintNextFrame(stream, 8);
+    emitArmed(stream);
+
+    expect(pressStamps(stream)).toEqual([]);
+    expect(pointerFrames(stream, "up")).toEqual([]);
   });
 
   it("treats a flick reported only on release as a scroll, not a tap", () => {

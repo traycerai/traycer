@@ -102,7 +102,10 @@ const CODE_DERIVED_MATCHERS: ReadonlyArray<{
  */
 const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "desktop/src/electron-main/browser-view/annotation/browser-annotation-overlay-guest.ts": 3,
-  "desktop/src/electron-main/browser-view/manager/browser-view-chords.ts": 2,
+  // Two more for `keyTypesChord`: a menu accelerator's Latin letter matches
+  // the letter the key types, whatever the layout, as the native menu reads
+  // its accelerators. A platform convention, not a registered chord.
+  "desktop/src/electron-main/browser-view/manager/browser-view-chords.ts": 4,
   // A key held while focus was in an agent's tab is sent on as the key that
   // was typed: its `key` and the character it types go to Chromium as they
   // came, and macOS's standard key bindings are looked up by that character,
@@ -206,11 +209,18 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // trackpad pinch; this does not resolve a registered shortcut.
   "gui-app/src/hooks/ui/use-wheel-zoom.ts": 1,
   "gui-app/src/hooks/use-primary-action-shortcut.ts": 1,
+  // A key typed at a page that takes none is reported to main with its
+  // `key` beside its `code`, and the browser's zoom keys are read by the
+  // character they type, as the zoom shortcuts are. Not a registered chord.
+  "gui-app/src/lib/browser-view/guest/persistent-browser-guest-host.ts": 2,
   // The streamed tab's page input asks whether a key is a bare modifier, a
   // dead key, or one typed character, which is held until its keystroke shows
   // whether it typed or began a composition, and is then sent as the typed
-  // character. Typed text, not a registered chord.
-  "gui-app/src/lib/browser-view/sessions/screencast-controller.ts": 1,
+  // character. A key's release is matched to its press by the character it
+  // typed where the browser reports no code (an Android soft keyboard), and
+  // the key goes to the page under its own name. Typed text and page input,
+  // not a registered chord.
+  "gui-app/src/lib/browser-view/sessions/screencast-controller.ts": 11,
   // Four for the paste chord and history-key translation, plus
   // screencastKeyCode: a named editing key the browser reports with no code
   // (every key from an Android soft keyboard) is sent under its own name, so

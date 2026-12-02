@@ -4,6 +4,7 @@ import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useEffect } from "react";
 import {
+  CURRENT_SCREENCAST_LINE,
   FakeStreamClient,
   runnerOpenExternalLinkModule,
   type FakeStreamSession,
@@ -16,6 +17,7 @@ import {
   makeFreshPeekNode,
   streamAuthRevalidatorModule,
   tabHostIdModule,
+  ScreencastLineStreamClient,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import {
   BrowserPeekTile,
@@ -466,7 +468,10 @@ describe("BrowserPeekTile video plane", () => {
     peers.length = 0;
     peekNode = freshNode();
     hookState.visible = true;
-    hookState.streamClient = new FakeStreamClient(true);
+    hookState.streamClient = new ScreencastLineStreamClient(
+      true,
+      CURRENT_SCREENCAST_LINE,
+    );
   });
 
   afterEach(() => {
@@ -2009,7 +2014,10 @@ describe("BrowserPeekTile input ack", () => {
     peers.length = 0;
     peekNode = freshNode();
     hookState.visible = true;
-    hookState.streamClient = new FakeStreamClient(true);
+    hookState.streamClient = new ScreencastLineStreamClient(
+      true,
+      CURRENT_SCREENCAST_LINE,
+    );
   });
 
   afterEach(() => {

@@ -471,6 +471,8 @@ export function useScreencastSession(
       // The same latest-value ref the dormant snapshot reads, synced by the
       // passive effect below: pointer events always land after that commit.
       readVideoPainting: () => videoActiveRef.current,
+      readHostJudgesStalePress: () =>
+        streamRef.current?.servesPresentedInput() ?? false,
       readRequestNewTab: () => requestNewTabRef.current,
       readRequestCloseTab: () => requestCloseTabRef.current,
       listeners: {

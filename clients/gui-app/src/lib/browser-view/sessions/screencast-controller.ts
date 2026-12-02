@@ -442,6 +442,14 @@ export function createScreencastController(options: {
    */
   readonly readVideoPainting: () => boolean;
   /**
+   * Whether the host refuses a press naming a frame or epoch it no longer
+   * presents (`browser.screencast@2.2`), so a press the page moved under can
+   * be sent for it to judge. An older host (v1.5.4) lands some of them and
+   * then strands the button their drag holds; there a bare arm already takes
+   * a driven tab, so such a press is dropped here instead, as before.
+   */
+  readonly readHostJudgesStalePress: () => boolean;
+  /**
    * What the surface hosting this tile does with `mod+t`, or `null` where it
    * has no answer and the key belongs to the page.
    *
@@ -474,6 +482,7 @@ export function createScreencastController(options: {
     listeners,
     readControlPlaneRttMs,
     readRequestCloseTab,
+    readHostJudgesStalePress,
     readRequestNewTab,
     readVideoPainting,
     refs,
@@ -680,6 +689,13 @@ export function createScreencastController(options: {
     if (captureMode === "video") return surface.token === token;
     return surface.run !== null && surface.run === receivedRun;
   };
+
+  /**
+   * Whether a press the page moved under stays here, unsent: on a host that
+   * does not judge one (`readHostJudgesStalePress`), as before it could.
+   */
+  const dropsStalePress = (aimed: boolean): boolean =>
+    !aimed && !readHostJudgesStalePress();
 
   /**
    * What became of one touch tap, at debug level: a tap the page never
@@ -992,8 +1008,9 @@ export function createScreencastController(options: {
    * release - and every frame of it names the frame it was pressed on (a JPEG
    * `castSequence`, or a video `viewportEpoch`), so the host lands it on the
    * picture the person saw or refuses all of it. It goes even when the page
-   * has moved under it (`pressStillAimed`): the host refuses it then, and its
-   * press takes control all the same. A press still held goes on its own, and
+   * has moved under it (`pressStillAimed`), to a host that judges it
+   * (`dropsStalePress`): the host refuses it then, and its press takes
+   * control all the same. A press still held goes on its own, and
    * the rest of the gesture follows it live. `false` with no gesture held.
    */
   const deliverArmBuffer = (
@@ -1004,6 +1021,12 @@ export function createScreencastController(options: {
     const gesture = armBuffer.take();
     if (gesture === null) return false;
     const aimed = pressStillAimed(gesture.surface);
+    if (dropsStalePress(aimed)) {
+      // A press still held goes no further either.
+      suppressPointerId = pointerId;
+      bufferedMousePointerId = null;
+      return false;
+    }
     beforeClick();
     const down = sendPointerDown(gesture.down, press);
     for (const move of gesture.moves) sendInput(onFrameOf(down, move));
@@ -1063,6 +1086,7 @@ export function createScreencastController(options: {
   ): boolean => {
     const aimed = pressStillAimed(entry.surface);
     logTap(aimed ? "sent-on-arm" : "stale-on-arm", entry.surface.token);
+    if (dropsStalePress(aimed)) return false;
     beforeDiscrete();
     sendPointerClick(entry.down, entry.up, entry.press);
     return aimed;
@@ -1075,7 +1099,8 @@ export function createScreencastController(options: {
    * round trip, and on a relay it easily outlasts a swipe, a tap or a word.
    *
    * A stale TAP - one whose page has moved under it (`pressStillAimed`) - is
-   * still sent, naming the frame the finger landed on, as a stale mouse
+   * still sent to a host that judges it (`dropsStalePress`), naming the frame
+   * the finger landed on, as a stale mouse
    * gesture is: the host refuses it rather than clicking whatever moved into
    * that spot, and the tap takes control all the same. Here it is a lost
    * press. A wheel keeps no such promise: it carries a delta, and scrolling by
@@ -1626,6 +1651,17 @@ export function createScreencastController(options: {
     translateTouchScroll(event, deltaX, deltaY);
   };
 
+  /** Why a released tap goes nowhere, or `null` when it is sent. */
+  const lostTapOutcome = (
+    aimed: boolean,
+    pressed: ScreencastPointerInput | null,
+  ): string | null => {
+    if (dropsStalePress(aimed)) return "stale-frame";
+    if (pressed === null) return aimed ? "unmapped" : "stale-frame";
+    if (!acceptedPointerDowns.has(pressed.button)) return null;
+    return aimed ? "button-held" : "stale-frame";
+  };
+
   const onTouchPointerUp = (
     event: ReactPointerEvent<HTMLButtonElement>,
   ): void => {
@@ -1656,20 +1692,17 @@ export function createScreencastController(options: {
     // A tap belongs to the page as it stood under the press. Once that has
     // moved (`pressStillAimed`), the coordinates describe content that has
     // been replaced: here it is a lost press, with no keyboard raised for it.
-    // It still goes, naming the frame it was pressed on, and BOTH delivery
-    // paths send it, so the answer does not depend on how busy the host
-    // happened to be: the host refuses it, and it takes control all the same.
+    // To a host that judges it (`dropsStalePress`) it still goes, naming the
+    // frame it was pressed on, and BOTH delivery paths send it, so the answer
+    // does not depend on how busy the host happened to be: the host refuses
+    // it, and it takes control all the same.
     // A repaint that left the page where it was moves nothing, and the host
     // lands that tap.
     const aimed = pressStillAimed(touch.downSurface);
     const pressed = touch.downFrame;
-    if (pressed === null) {
-      logTap(aimed ? "unmapped" : "stale-frame", downSequence);
-      noteLostPress();
-      return;
-    }
-    if (acceptedPointerDowns.has(pressed.button)) {
-      logTap(aimed ? "button-held" : "stale-frame", downSequence);
+    const lost = lostTapOutcome(aimed, pressed);
+    if (pressed === null || lost !== null) {
+      logTap(lost ?? "unmapped", downSequence);
       noteLostPress();
       return;
     }

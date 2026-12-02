@@ -1,3 +1,4 @@
+import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import type { BrowserPeekNode } from "@/components/browser-tile/browser-peek-tile";
 import type {
   MediaPeer,
@@ -10,6 +11,31 @@ import {
 } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 
 export { FakeStreamSession, FakeStreamClient };
+
+/** The `browser.screencast` line a current host serves; v1.5.4 serves `@2.1`. */
+export const CURRENT_SCREENCAST_LINE: SchemaVersion = { major: 2, minor: 2 };
+
+/**
+ * A stream client whose `browser.screencast` sessions negotiated `line`: the
+ * host's line decides what a tile may send it, such as a press the page moved
+ * under, which only a `@2.2` host refuses.
+ */
+export class ScreencastLineStreamClient extends FakeStreamClient {
+  private readonly line: SchemaVersion;
+
+  constructor(autoOpen: boolean, line: SchemaVersion) {
+    super(autoOpen);
+    this.line = line;
+  }
+
+  override subscribe(method: string, params: unknown): FakeStreamSession {
+    const session = super.subscribe(method, params);
+    if (method === "browser.screencast") {
+      session.negotiatedSchemaVersion = this.line;
+    }
+    return session;
+  }
+}
 
 /**
  * Shared `beforeEach`-populated state behind the tile's hook mocks below.

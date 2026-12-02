@@ -323,4 +323,31 @@ describe("input from a tile without control", () => {
     ]);
     expect(inputKinds(mounted.sent)).not.toContain("insertText");
   });
+
+  it("drops a press the page moved under before the grant, still held, and its whole drag on a host older than @2.2", () => {
+    const mounted = unarmedTile();
+    mounted.setHostJudgesStalePress(false);
+
+    firePointerDown(mounted.overlay, POINT);
+    const run = mounted.controller.noteFrameArrived(8, {
+      ...FRAME_METADATA,
+      scrollOffsetY: 40,
+    });
+    mounted.controller.notePresentedFrame({ sequence: 8, run });
+    mounted.controller.noteArmed(1);
+    dragMove(mounted.overlay, 260);
+    firePointerUp(mounted.overlay, { ...POINT, clientX: 260 });
+    // The next press sends any move still waiting for its frame ahead of it.
+    firePointerPress(mounted.overlay, POINT);
+
+    expect(
+      pointerFrames(mounted.sent).map((frame) => [
+        frame.type,
+        frame.castSequence,
+      ]),
+    ).toEqual([
+      ["down", 8],
+      ["up", 8],
+    ]);
+  });
 });

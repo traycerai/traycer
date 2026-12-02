@@ -65,6 +65,11 @@ export interface MountedController {
    */
   readonly setVideoPainting: (value: boolean) => void;
   /**
+   * What `readHostJudgesStalePress` answers: `true` (the default) is a host
+   * serving `browser.screencast@2.2`, `false` an older one such as v1.5.4.
+   */
+  readonly setHostJudgesStalePress: (value: boolean) => void;
+  /**
    * What `readRequestNewTab` answers: the hosting surface's `mod+t` action, or
    * `null` (the default) for a surface with none, where the chord belongs to
    * the remote page.
@@ -99,6 +104,7 @@ export function mountController(
 ): MountedController {
   const sent: BrowserScreencastClientFrame[] = [];
   let videoPainting = false;
+  let hostJudgesStalePress = true;
   let requestNewTab: (() => void) | null = null;
   let requestCloseTab: (() => void) | null = null;
   const engaged: number[] = [];
@@ -118,6 +124,7 @@ export function mountController(
       readRequestNewTab: () => requestNewTab,
       readRequestCloseTab: () => requestCloseTab,
       readVideoPainting: () => videoPainting,
+      readHostJudgesStalePress: () => hostJudgesStalePress,
       refs: {
         tileRef,
         viewportRef,
@@ -178,6 +185,9 @@ export function mountController(
     imeInput,
     setVideoPainting: (value) => {
       videoPainting = value;
+    },
+    setHostJudgesStalePress: (value) => {
+      hostJudgesStalePress = value;
     },
     setRequestNewTab: (value) => {
       requestNewTab = value;
