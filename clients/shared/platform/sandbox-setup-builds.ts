@@ -101,15 +101,20 @@ export type SandboxSetupBuild = z.infer<typeof buildSchema>;
 /**
  * The build a version's setup shows: its newest on that platform, whatever
  * turn-on count it ran at. A build keeps the count it ran under, and turning
- * setup off and on leaves a version's builds, logs and image standing.
- * `builds` is the list's own order, newest first.
+ * setup off and on leaves a version's builds, logs and image standing. A build
+ * the switch stopped is no result of the version's, so it is passed over: the
+ * build before it still stands, and a current approval with none left is
+ * built again at the next turn-on. `builds` is the list's own order, newest first.
  */
 export function sandboxSetupVersionBuild(
   builds: readonly SandboxSetupBuild[],
   version: { readonly versionId: string; readonly os: SandboxSetupBuild["os"] },
 ): SandboxSetupBuild | undefined {
   return builds.find(
-    (build) => build.versionId === version.versionId && build.os === version.os,
+    (build) =>
+      build.versionId === version.versionId &&
+      build.os === version.os &&
+      build.failureKind !== "stopped",
   );
 }
 export type SandboxSetupApproval = z.infer<typeof sandboxSetupApprovalSchema>;

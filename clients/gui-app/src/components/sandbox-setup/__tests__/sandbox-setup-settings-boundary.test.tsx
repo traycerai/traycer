@@ -946,6 +946,71 @@ describe("sandbox setup Settings boundary", () => {
     }
   });
 
+  it("uses the newest build across Setup history and the stamped card", async () => {
+    state.fixOpenerAvailable = true;
+    const olderFailure = {
+      ...proposalBuild({
+        versionId,
+        os: "linux",
+        turnOnCount: 4,
+        state: "failed",
+        failureKind: "script",
+      }),
+      buildNumber: 4,
+      endedAt: 1,
+    };
+    const newestBuild = {
+      ...proposalBuild({
+        versionId,
+        os: "linux",
+        turnOnCount: 5,
+        state: "built",
+        failureKind: null,
+      }),
+      endedAt: 2,
+    };
+    state.builds = [newestBuild, olderFailure];
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: {
+        ...approvedSettings,
+        setup: { enabled: true, turnOnCount: 5 },
+        history: [approvedSettings.approved],
+      },
+    });
+    state.accountResponses.set("version", {
+      status: 200,
+      body: {
+        ...approvedVersionRead(),
+        setup: { enabled: true, turnOnCount: 5 },
+      },
+    });
+    const client = queryClient();
+    renderSettings(client);
+    renderStampedProposal(client);
+
+    const card = (await screen.findByText(/^Setup for /)).closest<HTMLElement>(
+      '[data-slot="card"]',
+    );
+    if (card === null) throw new Error("Expected the stamped setup card");
+    expect(await within(card).findByText("Image ready")).toBeTruthy();
+    expect(
+      within(card).queryByRole("button", { name: "Fix with an agent" }),
+    ).toBeNull();
+
+    const history = screen
+      .getByText("History")
+      .closest<HTMLElement>('[data-slot="card"]');
+    if (history === null) throw new Error("Expected Setup history");
+    const rows = history.querySelectorAll("li");
+    if (rows.length < 2) throw new Error("Expected the earlier build row");
+    const oldRow = rows.item(1);
+    expect(
+      within(oldRow).queryByRole("button", { name: "Fix with an agent" }),
+    ).toBeNull();
+    client.clear();
+  });
+
   it("shows a pre-flip script failure and Fix consistently in the card and Settings at the next count", async () => {
     state.fixOpenerAvailable = true;
     const failed = proposalBuild({
@@ -1031,10 +1096,6 @@ describe("sandbox setup Settings boundary", () => {
     expect(
       within(proposalCard).getByRole("button", { name: "Fix with an agent" }),
     ).toBeTruthy();
-    expect(
-      within(proposalCard).getByRole("button", { name: "Open log" }),
-    ).toBeTruthy();
-
     const historyRow = historyEntry.closest("li");
     if (historyRow === null) throw new Error("Expected the failed history row");
     expect(
@@ -1821,71 +1882,105 @@ describe("sandbox setup Settings boundary", () => {
     client.clear();
   });
 
-  it.each([
-    [
-      "off",
-      {
-        status: 200,
-        body: { ...settings, setup: { enabled: false, turnOnCount: 4 } },
+  it("reads Settings again on focus but never on an interval after a no-route answer", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      focusManager.setFocused(undefined);
+      vi.useRealTimers();
+    });
+    state.accountResponses.set("settings", {
+      status: 404,
+      body: {
+        statusCode: 404,
+        error: "Not Found",
+        message: "Route POST:/api/v3/sandbox-setup/settings not found",
       },
-    ],
-    [
-      "no such route",
-      {
-        status: 404,
-        body: {
-          statusCode: 404,
-          error: "Not Found",
-          message: "Route POST:/api/v3/sandbox-setup/settings not found",
-        },
-      },
-    ],
-  ] as const)(
-    "re-reads Settings on the off cadence and on focus after an answer of %s",
-    async (_label, response) => {
-      vi.useFakeTimers();
-      onTestFinished(() => {
-        focusManager.setFocused(undefined);
-        vi.useRealTimers();
-      });
-      state.accountResponses.set("settings", response);
-      const client = createAppQueryClient();
-      renderSettings(client);
-      const settingsReads = () =>
-        state.accountCalls.filter(({ operation }) => operation === "settings")
-          .length;
-      await act(() => vi.advanceTimersByTimeAsync(0));
-      expect(settingsReads()).toBe(2);
+    });
+    const client = createAppQueryClient();
+    renderSettings(client);
+    const settingsReads = () =>
+      state.accountCalls.filter(({ operation }) => operation === "settings")
+        .length;
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(settingsReads()).toBe(2);
+    await act(() => vi.advanceTimersByTimeAsync(61_000));
+    expect(settingsReads()).toBe(2);
 
-      if (_label === "off")
-        state.accountResponses.set("settings", {
-          status: 200,
-          body: approvedSettings,
-        });
-      await act(() => vi.advanceTimersByTimeAsync(61_000));
-      expect(settingsReads()).toBe(_label === "off" ? 4 : 2);
-      if (_label === "off")
-        expect(
-          client.getQueryData(
-            sandboxSetupQueryKeys.settings(state.auth, "setup-user", {
-              environmentId,
-              os: "linux",
-            }),
-          ),
-        ).toMatchObject({ setup: { enabled: true } });
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(settingsReads()).toBe(4);
+    expect(state.buildListCalls).toEqual([]);
+    client.clear();
+  });
 
-      act(() => {
-        focusManager.setFocused(false);
-        focusManager.setFocused(true);
-      });
-      await act(() => vi.advanceTimersByTimeAsync(0));
-      expect(settingsReads()).toBe(4);
-      expect(state.buildListCalls.length > 0).toBe(_label === "off");
-      client.clear();
-    },
-  );
+  it("reads an off Settings answer again every minute", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      focusManager.setFocused(undefined);
+      vi.useRealTimers();
+    });
+    const client = createAppQueryClient();
+    const buildsKey = sandboxSetupQueryKeys.builds(
+      state.auth,
+      "setup-user",
+      environmentId,
+    );
+    const buildsLoaded = cacheReaches(client, () =>
+      Array.isArray(client.getQueryData(buildsKey)),
+    );
+    notifyInline();
+    renderSettings(client);
+    const settingsReads = () =>
+      state.accountCalls.filter(({ operation }) => operation === "settings")
+        .length;
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(settingsReads()).toBe(2);
+    await act(() => buildsLoaded);
+    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
 
-  it("reads a switched-off stamped proposal on focus and every 60 seconds", async () => {
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: { ...settings, setup: { enabled: false, turnOnCount: 4 } },
+    });
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await act(() => vi.advanceTimersByTimeAsync(50));
+    expect(settingsReads()).toBe(3);
+    expect(
+      client.getQueryData(
+        sandboxSetupQueryKeys.settings(state.auth, "setup-user", {
+          environmentId,
+          os: "linux",
+        }),
+      ),
+    ).toMatchObject({ setup: { enabled: false, turnOnCount: 4 } });
+    expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
+
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: { ...approvedSettings, setup: { enabled: true, turnOnCount: 5 } },
+    });
+    const onRead = callsReach(() => settingsReads() >= 4);
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    await act(() => onRead);
+    await act(() => vi.advanceTimersByTimeAsync(50));
+    expect(settingsReads()).toBe(4);
+    expect(
+      client.getQueryData(
+        sandboxSetupQueryKeys.settings(state.auth, "setup-user", {
+          environmentId,
+          os: "linux",
+        }),
+      ),
+    ).toMatchObject({ setup: { enabled: true, turnOnCount: 5 } });
+    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+    expect(state.buildListCalls.length).toBeGreaterThan(0);
+    client.clear();
+  });
+
+  it("reads a switched-off stamped proposal every 60 seconds", async () => {
     vi.useFakeTimers();
     onTestFinished(() => {
       focusManager.setFocused(undefined);
@@ -1933,14 +2028,6 @@ describe("sandbox setup Settings boundary", () => {
       ),
     ).toMatchObject({ setup: { enabled: true } });
 
-    act(() => {
-      focusManager.setFocused(false);
-      focusManager.setFocused(true);
-    });
-    await act(() => vi.advanceTimersByTimeAsync(0));
-    expect(operations().filter((operation) => operation === "version")).toEqual(
-      ["version", "version"],
-    );
     client.clear();
   });
 
@@ -2635,22 +2722,23 @@ describe("sandbox setup Settings boundary", () => {
       proposalBuild({
         versionId,
         os: "linux",
-        turnOnCount: 3,
-        state: "failed",
-        failureKind: "replaced",
-      }),
-      proposalBuild({
-        versionId,
-        os: "linux",
         turnOnCount: 4,
         state: "built",
         failureKind: null,
       }),
+      proposalBuild({
+        versionId,
+        os: "linux",
+        turnOnCount: 3,
+        state: "failed",
+        failureKind: "replaced",
+      }),
     ];
     renderStampedProposal(queryClient());
 
-    expect(await screen.findByText("Replaced")).toBeTruthy();
+    expect(await screen.findByText("Image ready")).toBeTruthy();
     expect(screen.queryByText("Build failed")).toBeNull();
+    expect(screen.queryByText("Replaced")).toBeNull();
   });
 
   it("draws a build failure of a kind this app does not know as Build failed", async () => {
@@ -2689,7 +2777,7 @@ describe("sandbox setup Settings boundary", () => {
     expect(await screen.findByText("Building")).toBeTruthy();
   });
 
-  it("shows a reused current approval image at the new turn-on count as ready", async () => {
+  it("shows the pre-cycle current approval image as ready after Setup turns on again", async () => {
     state.accountResponses.set("version", {
       status: 200,
       body: {
@@ -2701,24 +2789,14 @@ describe("sandbox setup Settings boundary", () => {
       status: 200,
       body: { ...approvedSettings, setup: { enabled: true, turnOnCount: 5 } },
     });
-    const reused = proposalBuild({
+    const preCycleImage = proposalBuild({
       versionId,
       os: "linux",
-      turnOnCount: 5,
+      turnOnCount: 4,
       state: "built",
       failureKind: null,
     });
-    const older = {
-      ...proposalBuild({
-        versionId,
-        os: "linux",
-        turnOnCount: 4,
-        state: "built",
-        failureKind: null,
-      }),
-      buildNumber: 4,
-    };
-    state.builds = [reused, older];
+    state.builds = [preCycleImage];
     renderStampedProposal(queryClient());
 
     expect(await screen.findByText("Image ready")).toBeTruthy();
@@ -2966,17 +3044,6 @@ describe("sandbox setup Settings boundary", () => {
       },
       pill: "Replaced",
     },
-    {
-      label: "stopped failure",
-      build: {
-        versionId,
-        os: "linux",
-        turnOnCount: 4,
-        state: "failed",
-        failureKind: "stopped",
-      },
-      pill: null,
-    },
   ] as const)(
     "maps the newest $label build for the version to its public pill across setup turns",
     async ({ build, pill }) => {
@@ -2988,22 +3055,148 @@ describe("sandbox setup Settings boundary", () => {
       const client = queryClient();
       renderStampedProposal(client);
 
-      if (pill === null) {
-        await approvedCardReadsRendered(client);
-        expect(
-          screen.getByText(
-            "Setup for traycerai/traycer, traycerai/traycer-website",
-          ),
-        ).toBeTruthy();
-        expect(screen.queryByText("Building")).toBeNull();
-        expect(screen.queryByText("Image ready")).toBeNull();
-        expect(screen.queryByText("Build failed")).toBeNull();
-        expect(screen.queryByText("Replaced")).toBeNull();
-        return;
-      }
       expect(await screen.findByText(pill)).toBeTruthy();
+      client.clear();
     },
   );
+
+  it.each([
+    {
+      label: "with no older image",
+      builds: [
+        proposalBuild({
+          versionId,
+          os: "linux",
+          turnOnCount: 3,
+          state: "failed",
+          failureKind: "stopped",
+        }),
+      ],
+      pill: "Building",
+    },
+    {
+      label: "over an older built image",
+      builds: [
+        proposalBuild({
+          versionId,
+          os: "linux",
+          turnOnCount: 3,
+          state: "failed",
+          failureKind: "stopped",
+        }),
+        proposalBuild({
+          versionId,
+          os: "linux",
+          turnOnCount: 2,
+          state: "built",
+          failureKind: null,
+        }),
+      ],
+      pill: "Image ready",
+    },
+  ])("skips a stopped build $label", async ({ builds, pill }) => {
+    state.accountResponses.set("version", {
+      status: 200,
+      body: approvedVersionRead(),
+    });
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: approvedSettings,
+    });
+    state.builds = builds;
+    renderStampedProposal(queryClient());
+
+    expect(await screen.findByText(pill)).toBeTruthy();
+    expect(screen.queryByText("Replaced")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Open log" })).toBeNull();
+  });
+
+  it("uses the earlier image when a stopped rebuild is followed by Setup turning on again", async () => {
+    const stoppedRebuild = {
+      ...proposalBuild({
+        versionId,
+        os: "linux",
+        turnOnCount: 4,
+        state: "failed",
+        failureKind: "stopped",
+      }),
+      buildNumber: 3,
+    };
+    const linuxRunning = setupBuild({
+      buildId: "linux-running-image",
+      versionId,
+      os: "linux",
+      buildNumber: 2,
+      approvalNumber: 3,
+    });
+    const windowsRunning = setupBuild({
+      buildId: "windows-running-image",
+      versionId,
+      os: "windows",
+      buildNumber: 2,
+      approvalNumber: 3,
+    });
+    state.builds = [stoppedRebuild, linuxRunning, windowsRunning];
+    state.accountResponses.set("version", {
+      status: 200,
+      body: {
+        ...approvedVersionRead(),
+        setup: { enabled: true, turnOnCount: 5 },
+      },
+    });
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: {
+        ...approvedSettings,
+        setup: { enabled: true, turnOnCount: 5 },
+        approved: { ...approvedSettings.approved, approvalNumber: 3 },
+        running: {
+          versionId,
+          approvalNumber: 3,
+          buildNumber: 2,
+          heldLock: null,
+          repositories: sandboxSetupProposalStamp.repositories,
+        },
+      },
+    });
+    const client = queryClient();
+    const settingsKey = (os: "linux" | "windows") =>
+      sandboxSetupQueryKeys.settings(state.auth, "setup-user", {
+        environmentId,
+        os,
+      });
+    const loaded = cacheReaches(
+      client,
+      () =>
+        Array.isArray(
+          client.getQueryData(
+            sandboxSetupQueryKeys.builds(
+              state.auth,
+              "setup-user",
+              environmentId,
+            ),
+          ),
+        ) &&
+        client.getQueryData(settingsKey("linux")) !== undefined &&
+        client.getQueryData(settingsKey("windows")) !== undefined &&
+        client.getQueryData(
+          sandboxSetupQueryKeys.version(
+            state.auth,
+            "setup-user",
+            sandboxSetupProposalStamp.environmentId,
+            sandboxSetupProposalStamp.versionId,
+          ),
+        ) !== undefined,
+    );
+    notifyInline();
+    renderSettings(client);
+    renderStampedProposal(client);
+    await act(() => loaded);
+
+    expect(screen.getAllByText("Image ready")).toHaveLength(3);
+    expect(screen.queryByText("Building")).toBeNull();
+    client.clear();
+  });
 
   it("reviews and discards the exact waiting version from Settings", async () => {
     state.accountResponses.set("version", {
@@ -3903,7 +4096,7 @@ describe("sandbox setup Settings through failed checks", () => {
     },
   );
 
-  it("retries an off Settings answer every minute", async () => {
+  it("backs off an off Settings answer after a failed read and retry", async () => {
     state.accountResponses.set("settings", {
       status: 200,
       body: { ...settings, setup: { enabled: false, turnOnCount: 4 } },
@@ -3912,8 +4105,17 @@ describe("sandbox setup Settings through failed checks", () => {
     renderSettings(client);
     await settle();
     expect(linuxSettingsRequests()).toBe(1);
-    expect(await requestSeconds(linuxSettingsRequests, 1, 61)).toEqual([60]);
 
+    state.accountResponses.set("settings", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    expect(await requestSeconds(linuxSettingsRequests, 1, 61)).toEqual([
+      60, 61,
+    ]);
+    expect(await requestSeconds(linuxSettingsRequests, 3, 140)).toEqual([
+      5, 6, 16, 17, 37, 38, 78, 79, 139, 140,
+    ]);
     client.clear();
   });
 

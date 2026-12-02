@@ -306,9 +306,21 @@ function SettingsBuildHistory(props: {
   readonly usingBuildId: string | undefined;
 }) {
   const entries = props.platforms
-    .flatMap(({ settings, builds }) => {
+    .flatMap(({ target, settings, builds }) => {
       const runningBuildId = findRunningBuild(settings, builds)?.buildId;
-      return builds.map((build) => ({ build, runningBuildId, settings }));
+      const approvedBuildId =
+        settings.approved === null
+          ? undefined
+          : sandboxSetupVersionBuild(builds, {
+              versionId: settings.approved.versionId,
+              os: target.os,
+            })?.buildId;
+      return builds.map((build) => ({
+        build,
+        runningBuildId,
+        approvedBuildId,
+        settings,
+      }));
     })
     .sort(
       (a, b) =>
@@ -319,7 +331,7 @@ function SettingsBuildHistory(props: {
   return (
     <SettingsCard title="History" action={null}>
       <ul className="divide-y">
-        {entries.map(({ build, runningBuildId, settings }) => (
+        {entries.map(({ build, runningBuildId, approvedBuildId, settings }) => (
           <BuildHistoryRow
             key={build.buildId}
             build={build}
@@ -347,7 +359,7 @@ function SettingsBuildHistory(props: {
                   build={build}
                   canFix={
                     build.failureKind === "script" &&
-                    build.versionId === settings.approved?.versionId
+                    build.buildId === approvedBuildId
                   }
                   beforeFixOpen={props.beforeFixOpen}
                 />
@@ -438,12 +450,7 @@ function failedSetupRepositories({
     versionId: approved.versionId,
     os: target.os,
   });
-  if (
-    build?.state !== "failed" ||
-    build.failureKind === "replaced" ||
-    build.failureKind === "stopped"
-  )
-    return [];
+  if (build?.state !== "failed" || build.failureKind === "replaced") return [];
   return approved.repositories;
 }
 
