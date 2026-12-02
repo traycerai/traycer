@@ -2991,7 +2991,13 @@ export class DesktopStateService {
     unit: RecordUnit,
     reason: string,
   ): Promise<void> {
-    if (!(await this.setAside(unit.stem, unit.route.key, reason))) {
+    // A Clear awaiting its proof deletes this file by its name, now or at
+    // the next start. A copy renamed aside now would be named by no Clear's
+    // list, so the read waits for the proof instead.
+    if (
+      this.unprovenClear !== null ||
+      !(await this.setAside(unit.stem, unit.route.key, reason))
+    ) {
       unit.blocked = true;
       this.oweReread(unit);
       return;

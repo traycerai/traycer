@@ -1945,6 +1945,49 @@ describe("DesktopStateService", () => {
     expect(await fileExists(join(dir, "layout.json"))).toBe(false);
   });
 
+  it("leaves no set-aside copy of a cleared record after a restart between the Clear's proof and its cleanup", async () => {
+    const dir = requireDirectory();
+    await writeFile(join(dir, "layout.json"), "not a record");
+    const control = new FsControl();
+    let failLayoutRead = true;
+    control.readFileError = (path) =>
+      failLayoutRead && basename(path) === "layout.json" ? errno("EIO") : null;
+    const { service, clock } = start(dir, control);
+    await service.load();
+    await scanEmpty(service);
+    let failLedgerSync = false;
+    control.renameError = (_from, to) => {
+      if (basename(to) === "import.json") failLedgerSync = true;
+      return null;
+    };
+    control.syncDirectoryError = () => (failLedgerSync ? errno("EIO") : null);
+    const clearing = service.clear({ requestId: "clear-over-unreadable" });
+    await service.flush();
+    // The record's read retry runs while the Clear awaits its proof, and
+    // finds bytes it cannot read.
+    failLayoutRead = false;
+    clock.advance(60_000);
+    await service.flush();
+    expect(service.clearAwaitingProof()).toBe(true);
+
+    // The proof lands; the cleanup's folder listing fails, and main stops.
+    failLedgerSync = false;
+    control.readdirError = () => errno("EIO");
+    for (let step = 0; step < 5 && service.clearAwaitingProof(); step += 1) {
+      clock.advance(60_000);
+      await service.flush();
+    }
+    await clearing;
+
+    const next = start(dir, new FsControl());
+    await next.service.load();
+    await next.service.flush();
+    const left = (await readdir(dir)).filter((name) =>
+      name.startsWith("layout"),
+    );
+    expect(left).toEqual([]);
+  });
+
   it("unlinks a confirmed save first written while a Clear awaited its proof, before the next launch", async () => {
     const dir = requireDirectory();
     const control = new FsControl();
