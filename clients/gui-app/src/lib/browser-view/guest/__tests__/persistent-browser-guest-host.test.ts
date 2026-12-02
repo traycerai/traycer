@@ -15,12 +15,15 @@ import { startAgentFocusGuard } from "@/lib/browser-view/guest/agent-focus-guard
 import {
   browserGuestCssAnchorName,
   browserGuestCssSheetAnchorName,
+  browserGuestTileOf,
   browserGuestOverlay,
   clearBrowserGuestTilePlacement,
   confirmBrowserGuestViewport,
   focusBrowserGuest,
+  markBrowserGuestTile,
   readBrowserGuestViewport,
   setBrowserGuestTilePlacement,
+  sameBrowserGuest,
   startPersistentBrowserGuestHost,
   subscribeBrowserGuestOverlays,
 } from "@/lib/browser-view/guest/persistent-browser-guest-host";
@@ -806,6 +809,28 @@ describe("a guest whose input is held", () => {
     hold(bridge, false);
     expect(inputReports(bridge)).toEqual([]);
     expect(document.activeElement).toBe(webview);
+  });
+
+  it("resolves a held key catcher to its presented guest and marked tile", () => {
+    const { bridge, webview } = mountedGuest();
+    const tile = document.createElement("div");
+    markBrowserGuestTile(tile, REGISTRATION_A);
+    document.body.appendChild(tile);
+
+    try {
+      webview.focus();
+      hold(bridge, true);
+      const catcher = document.activeElement;
+      if (!(catcher instanceof HTMLElement)) {
+        throw new Error("expected held guest key catcher");
+      }
+
+      expect(catcher).not.toBe(webview);
+      expect(browserGuestTileOf(catcher)).toBe(tile);
+      expect(sameBrowserGuest(webview, catcher)).toBe(true);
+    } finally {
+      tile.remove();
+    }
   });
 
   it("gets the focus a menu puts back after the hold, as a held one keeps it", () => {
