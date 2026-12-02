@@ -2911,10 +2911,8 @@ export function createOpenEpicStore(
      * shows may be older on the seed, as for any display that owes nothing.
      * With no position, or a word past it, the outgoing body must still be
      * covered by receipt or equality. Such a display follows the seed through
-     * `followHeldBody`, which never seals its writer. Only onto a successor
-     * that admits writes: the archive left with the outgoing source settles
-     * through a write admission (`writableCarryGeneration`), so a read-only
-     * successor keeps the display held, as without a position.
+     * `followHeldBody`, which never seals its writer, and only once the
+     * successor admits writes (`followByPosition`).
      */
     function positionProvesHeldDisplay(
       held: HeldArtifactBody,
@@ -2924,7 +2922,6 @@ export function createOpenEpicStore(
     ): boolean {
       return (
         owedCuts === 0 &&
-        writableCarryGeneration(artifactId, seed.docGuid) !== undefined &&
         held.source.mountedBodyOwesUnacknowledgedWork?.(artifactId) === false &&
         archived.length > 0 &&
         archived.every(({ archive }) =>
@@ -2941,12 +2938,25 @@ export function createOpenEpicStore(
       readonly isFresh: () => boolean;
       /** Asked live at adoption: the display may still take the seed. */
       readonly releasable: () => boolean;
+      /**
+       * Whether the display waits for the successor to admit writes before
+       * it may take the seed. Asked before adoption and when it is refused,
+       * so the wait is named for the admission wake that ends it.
+       */
+      readonly awaitsAdmission: () => boolean;
     }
 
     /**
      * The follow for a held display the seed's position proves, or null. Its
      * archive is proved against this candidate only, and `releasable` asks
      * the position again against the live archive and display.
+     *
+     * Coverage and admission are separate decisions. The archive left with
+     * the outgoing source settles only through a write admission
+     * (`writableCarryGeneration`), so the display is released only onto a
+     * successor that admits writes. Until then it waits for admission, as
+     * the display stays held without a position, and the admission wake
+     * releases it with no new seed.
      */
     function followByPosition({
       held,
@@ -2967,18 +2977,22 @@ export function createOpenEpicStore(
         !proveArchivedSources(archived, seed, new Map())
       )
         return null;
+      const awaitsAdmission = () =>
+        writableCarryGeneration(artifactId, seed.docGuid) === undefined;
       return {
         kind: "follow",
         held,
         seed,
         isFresh,
         releasable: () =>
+          !awaitsAdmission() &&
           positionProvesHeldDisplay(
             held,
             owedCuts,
             readAcknowledgedSources(),
             seed,
           ),
+        awaitsAdmission,
       };
     }
 
@@ -3018,20 +3032,11 @@ export function createOpenEpicStore(
      * editor and the word is carried once instead of refused or orphaned.
      */
     async function followHeldBody(
-      {
-        held,
-        seed,
-        isFresh,
-        releasable,
-      }: {
-        readonly held: HeldArtifactBody;
-        readonly seed: ArtifactBodyTakeoverSeed;
-        readonly isFresh: () => boolean;
-        readonly releasable: () => boolean;
-      },
+      { held, seed, isFresh, releasable, awaitsAdmission }: HeldBodyFollow,
       signal: AbortSignal,
     ): Promise<BodyProgressResult> {
       if (!isFresh()) return { kind: "wait", for: "proof" };
+      if (awaitsAdmission()) return { kind: "wait", for: "admission" };
       if (!releasable()) return { kind: "wait", for: "capture" };
       const placed = await placeHeldBodyCarry(artifactId, seed, [], {
         signal,
@@ -3042,7 +3047,8 @@ export function createOpenEpicStore(
           releasable(),
         adopt: (publish) => heldContext.adoptHeldBody(held, publish),
       });
-      if (!placed) return { kind: "wait", for: "proof" };
+      if (!placed)
+        return { kind: "wait", for: awaitsAdmission() ? "admission" : "proof" };
       // The outgoing handle stays a carry source until the registry finds
       // nothing left in it once its writer has gone; this asks for that scan.
       heldContext.retireCoveredSource(held.source);
@@ -3100,6 +3106,8 @@ export function createOpenEpicStore(
           seed,
           isFresh,
           releasable: () => heldDisplayOwesNothing(following, owedCuts),
+          // Nothing is left to settle, so no write admission is needed.
+          awaitsAdmission: () => false,
         };
       // A body holding content the replay schema does not declare can never
       // be proved or placed by this app version. Said here, instead of
