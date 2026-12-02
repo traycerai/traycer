@@ -34,3 +34,27 @@ export function negotiatedUsageServesLocalOnly(
   if (version === null || version === false) return false;
   return version.major >= USAGE_SUMMARY_LOCAL_ONLY_MAJOR;
 }
+
+/**
+ * The `host.usage.summary` MAJOR whose request names whose usage it reads
+ * (`owner`): an environment, or the person's own usage outside any.
+ */
+export const USAGE_SUMMARY_OWNER_SCOPE_MAJOR = 3;
+
+/**
+ * Whether this host can be asked for an environment's usage.
+ *
+ * Below `@3.0` the downgrade REFUSES a request naming an environment, because
+ * an older host files every fact under a person and would answer with the
+ * caller's own usage under the environment's name. Such a host can only be
+ * asked for `{ kind: "none" }`, which downgrades to the read it always served.
+ *
+ * Fails closed on both non-version answers, like
+ * {@link negotiatedUsageServesLocalOnly}.
+ */
+export function negotiatedUsageTakesOwnerScope(
+  version: SchemaVersion | null | false,
+): boolean {
+  if (version === null || version === false) return false;
+  return version.major >= USAGE_SUMMARY_OWNER_SCOPE_MAJOR;
+}

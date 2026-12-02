@@ -8072,6 +8072,22 @@ level`, `Host log level` and the host's log tails described the selected host.
     owner of the presentation across the dashboard AND both ticket-12 scoped
     dialogs (epic + chat) - see that file's own doc comment for the current
     rule, not this one, so the rule can't fragment across two descriptions.
+  - **Usage belongs to an environment** (`host.usage.summary@3.0`'s `owner`).
+    Every member of an environment reads its usage; usage from a computer in
+    no environment is the person's alone. The dashboard's read is
+    account-wide, which must name one owner, so it carries a **"Usage for"
+    picker** (`usage-owner-picker.tsx`) beside the window and host controls:
+    each environment from the app's `environment.list` read (Personal, then
+    teams by name), then "No environment". There is no "all" entry. It opens
+    on the environment the active host is in now, read the way
+    `useHostOwnEnvironment` reads it (`use-usage-owner-control.ts`). The
+    reads wait only while one of those reads is in flight. A host in no
+    environment, or a read that failed, was refused or cannot run, opens it
+    on "No environment" rather than holding the dashboard on an answer that
+    is not coming. Against a host below `@3.0` the picker
+    is hidden and the reads send `{ kind: "none" }`, because the downgrade
+    refuses an environment owner. The epic and chat dialogs send a `null`
+    owner: every owner the viewer can read in that task or chat.
 
 - `Delete account` (`panels/delete-account-settings-panel.tsx`,
   `/settings/delete-account`, last in the **Account** group) **Installed mobile

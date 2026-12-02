@@ -227,6 +227,7 @@ function renderPanel(
       hostNames={new Map()}
       currentHostId={mockLocalHostEntry.hostId}
       plane={null}
+      ownerControl={{ kind: "fixed", owner: { kind: "none" } }}
     />,
     { wrapper },
   );

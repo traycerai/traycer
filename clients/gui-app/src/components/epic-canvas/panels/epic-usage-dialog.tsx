@@ -105,6 +105,8 @@ export function EpicUsageDialog(props: EpicUsageDialogProps): ReactNode {
         // Same as the chat dialog: an epic-scoped surface that has not been
         // given the verdict-less cohort, so the host keeps picking the reader.
         plane: null,
+        // A task's usage is every owner's the viewer can read in it.
+        owner: null,
       }),
     [epicId, windowDays],
   );

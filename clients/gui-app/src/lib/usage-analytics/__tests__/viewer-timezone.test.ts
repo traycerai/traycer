@@ -33,8 +33,12 @@ function stubResolvedTimeZone(timeZone: string | undefined): void {
 }
 
 function requestTimeZone(): string {
-  return buildUsageSummaryRequest({ windowDays: 7, epicId: null, plane: null })
-    .timezone;
+  return buildUsageSummaryRequest({
+    windowDays: 7,
+    epicId: null,
+    plane: null,
+    owner: { kind: "none" },
+  }).timezone;
 }
 
 describe("getViewerTimeZone", () => {
