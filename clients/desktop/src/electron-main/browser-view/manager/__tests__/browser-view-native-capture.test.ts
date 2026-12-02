@@ -248,61 +248,15 @@ describe("BrowserViewNativeCapture input reporting", () => {
     second.stop();
   });
 
-  it("fences the guest's scrolls through an injected input's 150 ms grace period", async () => {
-    vi.useFakeTimers();
+  it("takes nothing over for a guest scroll", () => {
     const h = setup();
     const source = h.capture.createSource(h.entry);
     source.start(CAPTURE_PARAMS, SILENT_SINK);
-    await h.capture.withInjectedInput(h.entry, async () => undefined);
-    vi.advanceTimersByTime(149);
+
     h.capture.observeGuestScroll(h.entry, "begin");
+
     expect(h.interactions).toEqual([]);
     expect(h.takeovers).toEqual([]);
-    vi.advanceTimersByTime(1);
-    h.capture.observeGuestScroll(h.entry, "begin");
-    expect(h.interactions).toEqual([h.entry]);
-    expect(h.takeovers).toEqual(["wheel"]);
-    source.stop();
-  });
-
-  it("reports the person's input at any time while an injected input is unanswered", () => {
-    vi.useFakeTimers();
-    const h = setup();
-    const source = h.capture.createSource(h.entry);
-    source.start(CAPTURE_PARAMS, SILENT_SINK);
-    void h.capture.withInjectedInput(
-      h.entry,
-      () => new Promise<void>(() => undefined),
-    );
-
-    for (const trigger of ["pointer", "wheel", "keyboard"] as const) {
-      h.capture.observeDesktopInput(h.entry, trigger);
-      vi.advanceTimersByTime(500);
-    }
-
-    expect(h.takeovers).toEqual(["pointer", "wheel", "keyboard"]);
-    source.stop();
-  });
-
-  it("reports a keyboard interaction and takeover during the injected-input grace period", async () => {
-    vi.useFakeTimers();
-    const h = setup();
-    const source = h.capture.createSource(h.entry);
-    source.start(
-      { quality: 80, maxFramesPerSecond: 30, maxWidth: 800, maxHeight: 600 },
-      {
-        frame: () => undefined,
-        drawState: () => undefined,
-        failed: () => undefined,
-      },
-    );
-
-    await h.capture.withInjectedInput(h.entry, async () => undefined);
-    vi.advanceTimersByTime(149);
-    h.capture.observeDesktopInput(h.entry, "keyboard");
-
-    expect(h.interactions).toEqual([h.entry]);
-    expect(h.takeovers).toEqual(["keyboard"]);
     source.stop();
   });
 });

@@ -18,10 +18,10 @@ import { BrowserViewDebugSessions } from "../debug-session-for";
 import type { BrowserViewEntry } from "../browser-view-entry";
 import { BrowserViewEntryRegistry } from "../browser-view-entry-registry";
 import { NativeBrowserViewLifecycle } from "../native-browser-view-lifecycle";
+import { debuggerKey, FROM_DEBUGGER, personKey } from "./input-event-fixtures";
 
 const WINDOW_ID = "window-1";
 const TARGET: BrowserCdpTarget = { kind: "root" };
-const FROM_DEBUGGER = 1 << 23;
 const ENSURE_FOCUSED_FRAME = `(() => {
   const active = document.activeElement;
   if (active === null || active === document.body || active === document.documentElement) window.focus();
@@ -194,28 +194,6 @@ function mouseDown(button: string): MouseInputEvent {
 function mouseDownInput(button: string): InputEvent {
   const input: InputEvent = { type: "mouseDown" };
   Reflect.set(input, "button", button);
-  return input;
-}
-
-function personKey(key: string, code: string): Input {
-  return {
-    type: "keyDown",
-    key,
-    code,
-    isAutoRepeat: false,
-    isComposing: false,
-    shift: false,
-    control: false,
-    alt: false,
-    meta: false,
-    location: 0,
-    modifiers: [],
-  };
-}
-
-function debuggerKey(key: string, code: string): Input {
-  const input = personKey(key, code);
-  Reflect.set(input, "_modifiers", FROM_DEBUGGER);
   return input;
 }
 
@@ -602,6 +580,7 @@ class FocusHarness {
   focusEmulationGate: Promise<void> | null = null;
   tileFrame: FocusedFrame = TILE_FRAME;
   beforeRealPress: (() => void) | null = null;
+  isRemoteDebuggingOn = false;
   readonly focus: BrowserViewAgentFocus;
   readonly entry: BrowserViewEntry;
   readonly owner: BrowserViewEntry;
@@ -648,6 +627,7 @@ class FocusHarness {
         isOnScreen: () => false,
       }),
       getWindow: () => this.window,
+      isRemoteDebuggingOn: () => this.isRemoteDebuggingOn,
       send: (_windowId, _channel, payload) => {
         if (!isFocusSignal(payload)) return false;
         this.signals.push(payload);
@@ -1362,21 +1342,52 @@ describe("BrowserViewAgentFocus", () => {
     expect(h.personPressesAgentTile()).toBe(false);
   });
 
-  it("reads one press as injected for each sent into a window that runs no guard", async () => {
+  it("refuses a press into a window that runs no guard, and leaves the person's press there theirs", async () => {
     const h = new FocusHarness();
     h.focus.report(WINDOW_ID, { kind: "guardStopped" });
     h.window.destroyed = true;
-    h.holdMouseAnswers = true;
 
+    await expect(h.dispatch(POINTER_PRESS)).resolves.toEqual({
+      ...NOT_SENT_KEY,
+      kind: "cdpDispatchPointerEvent",
+    });
+    expect(h.personPressesAgentTile()).toBe(false);
+    expect(h.matching("agent", "Input.dispatchMouseEvent")).toEqual([]);
+    // A key carries Chromium's debugger mark, so it is still sent.
+    await expect(h.dispatch(KEY)).resolves.toEqual(KEY_OK);
+  });
+
+  it("reads every press on a tile as injected while the run has a DevTools port open", () => {
+    const h = new FocusHarness();
+    expect(h.personPressesAgentTile()).toBe(false);
+
+    h.isRemoteDebuggingOn = true;
+    expect(h.personPressesAgentTile()).toBe(true);
+  });
+
+  it("keeps focus where an unmarked press lands while a DevTools port is open, so the person's next key goes there", async () => {
+    const h = new FocusHarness();
+    h.isRemoteDebuggingOn = true;
+    h.holdMouseAnswers = true;
     const pending = h.dispatch(POINTER_PRESS);
     await vi.waitFor(() => expect(h.injected).toEqual([true]));
-    expect(h.personPressesAgentTile()).toBe(false);
+
+    expect(h.focus.handleGuestMouse(h.entry, mouseDown("left"))).toBe(false);
+    h.focusTile("agent");
+    h.focus.handleGuestInput(h.entry, mouseDownInput("left"));
+
+    expect(h.signals).toContainEqual({
+      kind: "personPress",
+      registrationId: "agent",
+    });
+    expect(h.focus.redirectStrayKey(h.entry, personKey("a", "KeyA"))).toBe(
+      false,
+    );
     h.releaseMouseAnswers();
     await pending;
-
-    h.holdDeliveries = true;
-    await h.dispatch(POINTER_PRESS);
-    expect(h.personPressesAgentTile()).toBe(false);
+    expect(h.focus.redirectStrayKey(h.entry, personKey("b", "KeyB"))).toBe(
+      false,
+    );
   });
 
   it("treats a press after the hand-back as the person's and hands the next press back there", async () => {

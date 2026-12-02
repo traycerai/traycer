@@ -23,13 +23,6 @@ import type { BrowserViewEntry } from "./browser-view-entry";
 import type { BrowserViewGuestDrawingHolds } from "./browser-view-guest-drawing";
 
 /**
- * How long after a curated Input command settles its own events may still
- * reach the guest's input listeners. Chromium answers the command once the
- * renderer has the event, so the listeners have normally run by then; the
- * grace covers a coalesced follow-up (a wheel's scroll gesture).
- */
-const INJECTED_INPUT_GRACE_MS = 150;
-/**
  * One report per gesture is enough, for the host's takeover and the tile's
  * claim alike; a burst of presses or keys is one gesture.
  */
@@ -88,8 +81,6 @@ interface NavigationState {
 }
 
 interface InputState {
-  /** Curated Input commands in flight, plus their grace. */
-  injecting: number;
   lastInteractionAt: number | null;
   /** The last takeover reported since the guest's captures began. */
   lastTakeoverAt: number | null;
@@ -104,14 +95,12 @@ export type BrowserViewGuestScrollPhase = "begin" | "update" | "end";
  *
  * While at least one capture runs on a guest, its dialogs go through the
  * {@link NativeDialogRelay}, and a deliberate desktop gesture on it (a press,
- * a key, a scroll) is reported as a takeover. Scrolls the host itself injected
- * through a curated Input command are fenced out here: Chromium reports them
- * to the same listener as the person's.
+ * a key, a wheel) is reported as a takeover. The guest seam decides which
+ * gestures are the person's, from each event.
  */
 export class BrowserViewNativeCapture {
   private readonly options: BrowserViewNativeCaptureOptions;
-  // Per guest, held weakly: a call that waited out the guest's end (an input
-  // behind its debugger's first enable) may record state after `forget`.
+  // Per guest, held weakly: a guest's events can still arrive after `forget`.
   private readonly inputs = new WeakMap<BrowserViewEntry, InputState>();
   /** Each guest's captures that have started and not stopped. */
   private readonly captures = new WeakMap<
@@ -249,28 +238,9 @@ export class BrowserViewNativeCapture {
   }
 
   /**
-   * Runs one curated Input command with its own scrolls fenced out, whether a
-   * remote device or an agent sent it: neither is the person at this tile.
-   */
-  async withInjectedInput<T>(
-    entry: BrowserViewEntry,
-    run: () => Promise<T>,
-  ): Promise<T> {
-    const state = this.inputFor(entry);
-    state.injecting += 1;
-    try {
-      return await run();
-    } finally {
-      setTimeout(() => {
-        state.injecting -= 1;
-      }, INJECTED_INPUT_GRACE_MS);
-    }
-  }
-
-  /**
    * The guest received a scroll or pinch gesture event. Whoever made it, the
-   * content moves under the newest frame. A scroll that begins is the
-   * person's doing, unless an injected command is in flight.
+   * content moves under the newest frame. Takes nothing over: the gesture
+   * does not say who made it, and the wheel that starts it does.
    */
   observeGuestScroll(
     entry: BrowserViewEntry,
@@ -279,8 +249,6 @@ export class BrowserViewNativeCapture {
     for (const source of this.captures.get(entry) ?? []) {
       source.guestScrolled(phase === "end");
     }
-    if (phase !== "begin" || this.inputFor(entry).injecting > 0) return;
-    this.observeDesktopInput(entry, "wheel");
   }
 
   /** The person at this desktop gave the guest input. */
@@ -354,7 +322,6 @@ export class BrowserViewNativeCapture {
     const existing = this.inputs.get(entry);
     if (existing !== undefined) return existing;
     const state: InputState = {
-      injecting: 0,
       lastInteractionAt: null,
       lastTakeoverAt: null,
     };

@@ -63,6 +63,7 @@ import type {
   BrowserSessionDownloadChange,
   BrowserSessionProfileRequest,
 } from "../browser-session";
+import { FROM_DEBUGGER } from "../manager/__tests__/input-event-fixtures";
 
 // The popup path hands non-http(s) targets to the OS through the app's
 // scheme allowlist; mocking the seam keeps the assertion on "we delegated"
@@ -205,6 +206,12 @@ const REMOTE_POINTER_PRESS = {
   deltaX: null,
   deltaY: null,
   frameDocument: null,
+} as const;
+
+/** Moves no focus, so it goes to a window whose page runs no guard. */
+const REMOTE_POINTER_MOVE = {
+  ...REMOTE_POINTER_PRESS,
+  type: "mouseMoved",
 } as const;
 
 /** A dispatch the sending side lets through whatever the page does. */
@@ -906,6 +913,8 @@ interface Harness {
   readonly pagePrompts: Array<
     BrowserViewPagePromptChange & { readonly windowId: string }
   >;
+  /** Whether the harness's run reads as having a DevTools port open. */
+  readonly setRemoteDebuggingOn: (on: boolean) => void;
   readonly guestInputHeld: Array<
     BrowserViewGuestInputHeld & { readonly windowId: string }
   >;
@@ -1006,6 +1015,7 @@ function createHarnessWithOptions(
   const interactedTiles: BrowserViewTileKey[] = [];
   const interactionWindowIds: string[] = [];
   const guestInputHeld: Harness["guestInputHeld"] = [];
+  let remoteDebuggingOn = false;
   const pagePrompts: Harness["pagePrompts"] = [];
   const heldDrawingWindowIds: string[] = [];
   const windowDrawingReleases: string[] = [];
@@ -1123,6 +1133,7 @@ function createHarnessWithOptions(
     releaseRendererGuest,
     getWindow: (windowId) => windows.get(windowId) ?? null,
     getFocusWindow: () => null,
+    isRemoteDebuggingOn: () => remoteDebuggingOn,
     isWindowShown: (windowId) => !hiddenWindowIds.has(windowId),
     isScreenLocked: () => false,
     isWindowHeldDrawing: () => false,
@@ -1337,6 +1348,9 @@ function createHarnessWithOptions(
     interactedTiles,
     interactionWindowIds,
     guestInputHeld,
+    setRemoteDebuggingOn: (on) => {
+      remoteDebuggingOn = on;
+    },
     pagePrompts,
     heldDrawingWindowIds,
     windowDrawingReleases,
@@ -1628,7 +1642,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
     expect(harness.interactedTiles).toEqual([]);
   });
 
-  it("routes a remote pointer press through the agent focus guard to the guest", async () => {
+  it("routes a remote pointer move through the agent focus guard to the guest", async () => {
     const harness = createHarness();
     const { capability, view } = await attachNativeTab(
       harness,
@@ -1642,7 +1656,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         refusal: noRefusal,
         ...capability,
         target: { kind: "root" },
-        command: REMOTE_POINTER_PRESS,
+        command: REMOTE_POINTER_MOVE,
       }),
     ).resolves.toMatchObject({ kind: "cdpDispatchPointerEvent", ok: true });
 
@@ -1650,7 +1664,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       expect.objectContaining({
         method: "Input.dispatchMouseEvent",
         params: expect.objectContaining({
-          type: "mousePressed",
+          type: "mouseMoved",
           button: "left",
         }),
       }),
@@ -1671,7 +1685,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         ...capability,
         target: { kind: "root" },
         command: {
-          ...REMOTE_POINTER_PRESS,
+          ...REMOTE_POINTER_MOVE,
           frameDocument: {
             captureGeneration: 1,
             navigationGeneration: 2,
@@ -1775,7 +1789,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...capability,
       target: { kind: "root" },
       command: {
-        ...REMOTE_POINTER_PRESS,
+        ...REMOTE_POINTER_MOVE,
         frameDocument: {
           captureGeneration: 1,
           navigationGeneration: 2,
@@ -1810,7 +1824,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
     ).toBe(false);
   });
 
-  it("fences a remote pointer press from takeover and interaction while capture runs", async () => {
+  it("refuses a remote press in a window that runs no guard, and takes the person's press there over", async () => {
     const harness = createHarness();
     const { capability, view } = await attachNativeTab(
       harness,
@@ -1822,22 +1836,6 @@ describe("BrowserViewManager native tab lifecycle", () => {
     harness.manager.onNativeTabTakeover((takeover) => takeovers.push(takeover));
     const source = harness.manager.createNativeCaptureSource(capability);
     if (source === null) throw new Error("expected native capture source");
-    const sendCommand = view.debugger.sendCommand.bind(view.debugger);
-    vi.spyOn(view.debugger, "sendCommand").mockImplementation(
-      (method, params, sessionId) => {
-        if (
-          method === "Input.dispatchMouseEvent" &&
-          params.type === "mousePressed"
-        ) {
-          view.emit(
-            "before-mouse-event",
-            { preventDefault: () => undefined },
-            { type: "mouseDown", x: 1, y: 2, button: "left" },
-          );
-        }
-        return sendCommand(method, params, sessionId);
-      },
-    );
     source.start(
       { quality: 80, maxFramesPerSecond: 30, maxWidth: 800, maxHeight: 600 },
       {
@@ -1854,10 +1852,72 @@ describe("BrowserViewManager native tab lifecycle", () => {
         target: { kind: "root" },
         command: REMOTE_POINTER_PRESS,
       }),
-    ).resolves.toMatchObject({ kind: "cdpDispatchPointerEvent", ok: true });
-
+    ).resolves.toMatchObject({ kind: "cdpDispatchPointerEvent", ok: false });
+    expect(
+      view.debugger.commands.some(
+        (command) => command.method === "Input.dispatchMouseEvent",
+      ),
+    ).toBe(false);
     expect(takeovers).toEqual([]);
-    expect(harness.interactedTiles).toEqual([]);
+
+    view.emit(
+      "before-mouse-event",
+      { preventDefault: () => undefined },
+      { type: "mouseDown", x: 1, y: 2, button: "left" },
+    );
+
+    expect(takeovers).toEqual([{ key: capability, trigger: "pointer" }]);
+    source.stop();
+  });
+
+  it("takes the person's scroll over while an injected move is pending, and no injected wheel", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+    const takeovers: unknown[] = [];
+    harness.manager.onNativeTabTakeover((takeover) => takeovers.push(takeover));
+    const source = harness.manager.createNativeCaptureSource(capability);
+    if (source === null) throw new Error("expected native capture source");
+    source.start(
+      { quality: 80, maxFramesPerSecond: 30, maxWidth: 800, maxHeight: 600 },
+      {
+        frame: () => undefined,
+        drawState: () => undefined,
+        failed: () => undefined,
+      },
+    );
+    view.debugger.deferMethod("Input.dispatchMouseEvent");
+    const move = harness.manager.dispatchElectronTabCdp({
+      refusal: noRefusal,
+      ...capability,
+      target: { kind: "root" },
+      command: REMOTE_POINTER_MOVE,
+    });
+    await view.debugger.until(() =>
+      view.debugger.commands.some(
+        (command) => command.method === "Input.dispatchMouseEvent",
+      ),
+    );
+    const scroll = (modifiers: number): void => {
+      const wheel = { type: "mouseWheel" };
+      Reflect.set(wheel, "_modifiers", modifiers);
+      view.emit("input-event", {}, wheel);
+      // Chromium drops the debugger's mark on the gesture a wheel starts.
+      view.emit("input-event", {}, { type: "gestureScrollBegin" });
+    };
+
+    scroll(FROM_DEBUGGER);
+    expect(takeovers).toEqual([]);
+
+    scroll(0);
+    expect(takeovers).toEqual([{ key: capability, trigger: "wheel" }]);
+
+    view.debugger.resolveDeferredMethod("Input.dispatchMouseEvent", {});
+    await move;
     source.stop();
   });
 
@@ -2202,6 +2262,19 @@ describe("BrowserViewManager native tab lifecycle", () => {
     }
     expect(takeovers).toHaveLength(3);
 
+    harness.setRemoteDebuggingOn(true);
+    for (const report of reports) {
+      harness.manager.reportHeldGuestInput("window-1", report);
+      elapsed += 500;
+    }
+    expect(takeovers).toHaveLength(3);
+    harness.manager.reportHeldGuestInput("window-1", {
+      kind: "focused",
+      registrationId,
+    });
+    expect(isHeldGuestFocused(view)).toBe(true);
+    harness.setRemoteDebuggingOn(false);
+
     harness.manager.setNativeTabDialogOwner(
       capability,
       opened.dialog.dialogId,
@@ -2279,64 +2352,6 @@ describe("BrowserViewManager native tab lifecycle", () => {
     expect(harness.pagePrompts.at(-1)?.kind).toBe("closed");
   });
 
-  it("reads a press on a guest whose injected press is still unanswered as a takeover", async () => {
-    const harness = createHarness();
-    const { capability, view } = await attachNativeTab(
-      harness,
-      "window-1",
-      BASE_KEY,
-      "https://example.com/",
-    );
-    const takeovers: unknown[] = [];
-    harness.manager.onNativeTabTakeover((takeover) => takeovers.push(takeover));
-    const source = harness.manager.createNativeCaptureSource(capability);
-    if (source === null) throw new Error("expected native capture source");
-    source.start(
-      { quality: 80, maxFramesPerSecond: 30, maxWidth: 800, maxHeight: 600 },
-      {
-        frame: () => undefined,
-        drawState: () => undefined,
-        failed: () => undefined,
-      },
-    );
-    const press = (): void => {
-      view.emit(
-        "before-mouse-event",
-        { preventDefault: () => undefined },
-        { type: "mouseDown", x: 1, y: 2, button: "left" },
-      );
-    };
-    const sendCommand = view.debugger.sendCommand.bind(view.debugger);
-    const arrived = Promise.withResolvers<void>();
-    vi.spyOn(view.debugger, "sendCommand").mockImplementation(
-      (method, params, sessionId) => {
-        if (
-          method !== "Input.dispatchMouseEvent" ||
-          params.type !== "mousePressed"
-        ) {
-          return sendCommand(method, params, sessionId);
-        }
-        press();
-        arrived.resolve();
-        // Its handler opened a dialog: no answer until the dialog closes.
-        return new Promise(() => undefined);
-      },
-    );
-    void harness.manager.dispatchElectronTabCdp({
-      refusal: noRefusal,
-      ...capability,
-      target: { kind: "root" },
-      command: REMOTE_POINTER_PRESS,
-    });
-    await arrived.promise;
-    expect(takeovers).toEqual([]);
-
-    press();
-
-    expect(takeovers).toEqual([{ key: capability, trigger: "pointer" }]);
-    source.stop();
-  });
-
   it("renews input only for the current native tab registration", async () => {
     const harness = createHarness();
     const { capability, view } = await attachNativeTab(
@@ -2394,14 +2409,14 @@ describe("BrowserViewManager native tab lifecycle", () => {
       BASE_KEY,
       "https://example.com/",
     );
-    const dispatch = (command: typeof REMOTE_POINTER_PRESS) =>
+    const dispatch = (command: typeof REMOTE_POINTER_MOVE) =>
       harness.manager.dispatchElectronTabCdp({
         refusal: noRefusal,
         ...capability,
         target: { kind: "root" },
         command,
       });
-    await expect(dispatch(REMOTE_POINTER_PRESS)).resolves.toMatchObject({
+    await expect(dispatch(REMOTE_POINTER_MOVE)).resolves.toMatchObject({
       kind: "cdpDispatchPointerEvent",
       ok: true,
     });
@@ -2414,16 +2429,15 @@ describe("BrowserViewManager native tab lifecycle", () => {
     harness.manager.resetNativeTabInput(capability);
     expect(enableCount()).toBe(2);
     const focusDispatch = vi.spyOn(harness.manager.agentFocus, "dispatchInput");
-    const nextDispatch = dispatch(REMOTE_POINTER_PRESS);
+    const nextDispatch = dispatch(REMOTE_POINTER_MOVE);
     // `dispatchElectronTabCdp` runs synchronously to its first await. Since
     // the renewed Page.enable is still deferred, it must not enter focus
-    // preparation or send the second press yet.
+    // preparation or send the second move yet.
     expect(focusDispatch).not.toHaveBeenCalled();
     expect(
       view.debugger.commands.filter(
         ({ method, params }) =>
-          method === "Input.dispatchMouseEvent" &&
-          params.type === "mousePressed",
+          method === "Input.dispatchMouseEvent" && params.type === "mouseMoved",
       ),
     ).toHaveLength(1);
 
@@ -2435,8 +2449,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
     expect(
       view.debugger.commands.filter(
         ({ method, params }) =>
-          method === "Input.dispatchMouseEvent" &&
-          params.type === "mousePressed",
+          method === "Input.dispatchMouseEvent" && params.type === "mouseMoved",
       ),
     ).toHaveLength(2);
     expect(enableCount()).toBe(2);
@@ -8281,9 +8294,36 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
   );
 
   it.each([
-    { kind: "cdpDispatchMouseEvent" as const, type: "mousePressed" as const },
+    { kind: "cdpDispatchMouseEvent" as const },
+    { kind: "cdpDispatchPointerEvent" as const },
+  ])(
+    "refuses a $kind press in a window that runs no guard, and takes no drawing hold",
+    async ({ kind }) => {
+      const harness = createHarness();
+      const { capability, view } = await attach(harness);
+
+      await expect(
+        harness.manager.dispatchElectronTabCdp(
+          screenshotDispatch(
+            capability,
+            buttonInputCommand(kind, "mousePressed"),
+          ),
+        ),
+      ).resolves.toMatchObject({ kind, ok: false });
+
+      expect(
+        view.debugger.commands.some(
+          (command) => command.method === "Input.dispatchMouseEvent",
+        ),
+      ).toBe(false);
+      expect(view.lifecycle).not.toContain("drawHoldRequested");
+      expect(view.backgroundThrottlingStates).toEqual([]);
+      expect(harness.heldDrawingWindowIds).toEqual([]);
+    },
+  );
+
+  it.each([
     { kind: "cdpDispatchMouseEvent" as const, type: "mouseReleased" as const },
-    { kind: "cdpDispatchPointerEvent" as const, type: "mousePressed" as const },
     {
       kind: "cdpDispatchPointerEvent" as const,
       type: "mouseReleased" as const,
