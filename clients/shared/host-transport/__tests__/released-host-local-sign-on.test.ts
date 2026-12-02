@@ -628,6 +628,121 @@ describe("a late refusal of an earlier sign-in, on the real token source", () =>
 });
 
 describe("released personal host, local stream", () => {
+  it("redials a registering probe without declining or reporting it, then accepts the settled invitation", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const hosts = createReleasedHostMemory();
+    const invitation = hosts.invitationHeard(
+      hosts.currentInstance(mockLocalHostEntry.hostId),
+    );
+    const signIn = new MutableBearerLease(SIGN_IN, USER_ID);
+    const { factory, sockets } = makeStubSocketFactory();
+    const { door, refusals } = recordingDoor();
+    const warnings = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const client = makeStreamClientHolding(
+      factory,
+      () => null,
+      USER_ID,
+      signOnWithMemory(PERSONAL_ROW, signIn, hosts),
+      door,
+      NO_TRANSPORT_EVIDENCE,
+    );
+    try {
+      const { statuses } = subscribe(client);
+
+      await vi.waitFor(() => expect(sockets).toHaveLength(1), WAIT);
+      expect((await openFrame(sockets[0])).token).toBe(NO_HOST_TOKEN_PROBE);
+      const wireText = "This computer does not know its owner yet. Reconnect in a moment.";
+      const registering = retryableNamedRefusal("registering");
+      sockets[0].fireText({
+        ...registering,
+        details: { ...registering.details, reason: wireText },
+      });
+      await vi.waitFor(() => expect(sockets).toHaveLength(2), WAIT);
+      expect((await openFrame(sockets[1])).token).toBe(NO_HOST_TOKEN_PROBE);
+      expect(hosts.probeDeclined(USER_ID, mockLocalHostEntry.hostId)).toBe(false);
+      expect(hosts.invitationWithdrawn(invitation)).toBe(false);
+      expect(refusals).toEqual([]);
+      expect(
+        warnings.mock.calls
+          .flatMap((args) => args.map(String))
+          .join("\n"),
+      ).not.toContain(wireText);
+
+      sockets[1].fireText(namedRefusal("owner_sign_in"));
+      expect(
+        hosts.currentInstance(mockLocalHostEntry.hostId).registrationFor(USER_ID)
+          ?.pending,
+      ).toBe(false);
+      await vi.waitFor(() => expect(sockets).toHaveLength(3), WAIT);
+      const admitted = await openFrame(sockets[2]);
+      expect(admitted.token).toBe(SIGN_IN);
+      ack(sockets[2], admitted, ["credentialUpdate"]);
+      await untilStatus(statuses, "open");
+      expect(
+        hosts.currentInstance(mockLocalHostEntry.hostId).registrationFor(USER_ID)
+          ?.pending,
+      ).toBe(false);
+      expect(
+        sockets.map((socket) => tokensOf(socket)[0]),
+      ).toEqual([NO_HOST_TOKEN_PROBE, NO_HOST_TOKEN_PROBE, SIGN_IN]);
+      expect(refusals).toEqual([]);
+    } finally {
+      warnings.mockRestore();
+    }
+  });
+
+  it("drops a registering mark when the host process instance changes", () => {
+    const hosts = createReleasedHostMemory();
+    hosts.observeInstance(mockLocalHostEntry.hostId, "original-process");
+    const instance = hosts.currentInstance(mockLocalHostEntry.hostId);
+    instance.probeAnswered(USER_ID, true);
+    expect(instance.registrationFor(USER_ID)?.pending).toBe(true);
+
+    hosts.observeInstance(mockLocalHostEntry.hostId, "replacement-process");
+
+    expect(
+      hosts.currentInstance(mockLocalHostEntry.hostId).registrationFor(USER_ID),
+    ).toBeNull();
+  });
+
+  it("clears a registering mark when the redial is admitted", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const hosts = createReleasedHostMemory();
+    const signIn = new MutableBearerLease(SIGN_IN, USER_ID);
+    const { factory, sockets } = makeStubSocketFactory();
+    const { door, refusals } = recordingDoor();
+    const client = makeStreamClientHolding(
+      factory,
+      () => null,
+      USER_ID,
+      signOnWithMemory(PERSONAL_ROW, signIn, hosts),
+      door,
+      NO_TRANSPORT_EVIDENCE,
+    );
+    const { statuses } = subscribe(client);
+
+    await vi.waitFor(() => expect(sockets).toHaveLength(1), WAIT);
+    expect((await openFrame(sockets[0])).token).toBe(NO_HOST_TOKEN_PROBE);
+    sockets[0].fireText(retryableNamedRefusal("registering"));
+    await vi.waitFor(() => expect(sockets).toHaveLength(2), WAIT);
+    const admitted = await openFrame(sockets[1]);
+    expect(admitted.token).toBe(NO_HOST_TOKEN_PROBE);
+    expect(
+      hosts.currentInstance(mockLocalHostEntry.hostId).registrationFor(USER_ID)
+        ?.pending,
+    ).toBe(true);
+
+    ack(sockets[1], admitted, ["credentialUpdate"]);
+    await untilStatus(statuses, "open");
+
+    expect(
+      hosts.currentInstance(mockLocalHostEntry.hostId).registrationFor(USER_ID)
+        ?.pending,
+    ).toBe(false);
+    expect(hosts.probeDeclined(USER_ID, mockLocalHostEntry.hostId)).toBe(false);
+    expect(refusals).toEqual([]);
+  });
+
   it("opens with the sign-in after the refusal and pushes that sign-in", async () => {
     const { factory, sockets } = makeStubSocketFactory();
     const hostToken = new MutableBearerLease(HOST_TOKEN, USER_ID);

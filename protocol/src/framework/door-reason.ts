@@ -21,6 +21,11 @@ export const HOST_DOOR_REASONS = [
    */
   "owner_sign_in",
   /**
+   * A personal computer's local door is enrolling with its stored sign-in.
+   * Sent only in answer to {@link NO_HOST_TOKEN_PROBE}. Probe again after backoff.
+   */
+  "registering",
+  /**
    * Nobody is signed in on this personal computer. Sent on its local door to an
    * open that carried {@link NO_HOST_TOKEN_PROBE} while the computer has no owner
    * yet, not retryable. Sent on its remote door, retryable, while the person it

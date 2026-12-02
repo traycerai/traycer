@@ -578,7 +578,11 @@ export class WsStreamClient<
     this.options = options;
     this.bearer = (hostId, caller) =>
       bearerSourceForUser(
-        () => options.bearer(hostId, caller),
+        () =>
+          this.hosts.currentInstance(hostId).registrationFor?.(options.userId)
+            ?.pending === true
+            ? null
+            : options.bearer(hostId, caller),
         options.userId,
       )();
     const releasedSignOn = options.releasedSignOn;
@@ -606,7 +610,7 @@ export class WsStreamClient<
         ? undefined
         : (hostId) =>
             cloudVerdictForUser(
-              () => options.bearer(hostId, NO_MINT_CALLER),
+              () => this.bearer(hostId, NO_MINT_CALLER),
               options.userId,
               cloudAuthorized,
             )();
@@ -2586,8 +2590,13 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     // where it still may be written, asked again here: the row, a reason
     // another transport heard since, and the invitation's eligibility.
     const dialedOwner = this.config.hosts.currentInstance(selected.hostId);
+    const registering =
+      signInNow !== null &&
+      dialedOwner.registrationFor?.(signInNow.identity.userId)?.pending ===
+        true;
     const authority = this.signInAuthority;
     const signInPlanned =
+      !registering &&
       signInNow !== null &&
       released !== null &&
       authority !== null &&
@@ -2600,7 +2609,8 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
           ? "owner-sign-in"
           : "host-token";
     this.probing =
-      this.probeNextOwner === dialedOwner && this.releasedPlan === "host-token";
+      (registering || this.probeNextOwner === dialedOwner) &&
+      this.releasedPlan === "host-token";
     this.probeNextOwner = null;
     const bearer = this.wireBearer(selected.hostId);
     this.openFrameBearer = bearer;
@@ -3085,6 +3095,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     this.dialSequence = null;
     if (owner !== null && this.releasedPlan === "host-token" && !this.probing)
       this.config.hosts.hostTokenAdmitted(owner);
+    else owner?.registrationSettled?.();
     this.supportsCredentialUpdate = ackParse.data.capabilities.includes(
       STREAM_CAPABILITY_CREDENTIAL_UPDATE,
     );
@@ -3556,6 +3567,21 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     const details = termParse.data.details;
     // `handleMessage` passed this fatal only from the instance now observed.
     const owner = this.socketOwner;
+    const reason = readDoorReason(details.doorReason);
+    const probeUser = this.openFrameBearer?.identity.userId;
+    if (
+      this.probing &&
+      owner !== null &&
+      probeUser !== undefined &&
+      !this.openAcknowledged
+    ) {
+      owner.probeAnswered?.(probeUser, reason === "registering");
+      if (reason === "registering") {
+        this.teardownSocket(1000, "no-host-token-probe");
+        this.onTransportDrop();
+        return;
+      }
+    }
     this.answerInvitedSignIn();
     // A fatal frame ends this connection: it is no longer admitted when its
     // own refusal is reported.
@@ -3582,7 +3608,6 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       details.retryable === true ||
       details.code === STREAM_SUBSCRIBE_TIMEOUT_FATAL_CODE ||
       isRetryableSessionLifecycleFatal(this.config.method, details);
-    const reason = readDoorReason(details.doorReason);
     const namedReason = reason !== "absent";
     const released = this.config.releasedSignOn;
     const releasedWay = this.answersReleasedWay(details);

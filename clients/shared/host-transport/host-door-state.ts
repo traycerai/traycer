@@ -232,6 +232,7 @@ const DOOR_REASON_STATES: Readonly<
   session_revoked: null,
   // Answered by the owner's sign-in on the next dial.
   owner_sign_in: null,
+  registering: null,
   // Raised only from a computer's remote door: a host names this reason there
   // only to an open that declares CLIENT_CAPABILITY_NOBODY_SIGNED_IN_V1, which no
   // local open does, and the probe reports to no door.

@@ -45,6 +45,10 @@ import {
   type ReleasedUnarySignOn,
 } from "./released-sign-on";
 import { hostSignInKey } from "../auth/host-token-source";
+import {
+  composeRequestAbort,
+  type ComposedRequestAbort,
+} from "../auth/request-abort";
 import type { OpenFrameBearerSource } from "@traycer-clients/shared/auth/bearer-source";
 import type { TransportEvidenceReporter } from "@traycer-clients/shared/host-selection/transport-evidence";
 import {
@@ -70,6 +74,8 @@ import {
 } from "./host-door-state";
 import { isRpcRequestTimeout } from "./rpc-request-timeout";
 import { dialPriorityForMethod } from "./dial-priority";
+import { backoffFor } from "./backoff";
+import { DEFAULT_TRANSPORT_RETRY_POLICY } from "./retrying-messenger";
 import type {
   IWebSocketFactory,
   WebSocketCloseEvent,
@@ -462,6 +468,7 @@ export class WsRpcClient<
   >();
   /** Authorities carrying `NO_HOST_TOKEN_PROBE` in place of a host-only token that cannot be had. */
   private readonly probeAuthorities = new WeakSet<HostRequestAuthority>();
+  private readonly registrationRefusals = new WeakSet<HostRpcError>();
   private readonly releasedHosts: ReleasedHostMemory;
   private readonly surfacesNotProvisioned: boolean;
   private readonly heldTokenRefusedFor: WsRpcClientOptions<Registry>["heldTokenRefusedFor"];
@@ -561,6 +568,8 @@ export class WsRpcClient<
     options: HostRequestOptions,
   ): Promise<ResponseOfMethod<Registry, Method>> {
     let challengeRetried = false;
+    const registrationDeadline = Date.now() + responseTimeoutMs;
+    let registrationRetries = 0;
     let grantReprobed = false;
     let heldRetried = false;
     // One call is one dial sequence, and it spends at most one sign-in refresh
@@ -593,15 +602,69 @@ export class WsRpcClient<
       const releasedBeforeClaim =
         !probing && this.localReleases !== releasesSeen;
       if (!probing) releasesSeen = this.localReleases;
+      let registrationAbort: ComposedRequestAbort | null = null;
       try {
+        let attemptOptions = hostOptions;
+        if (probing && registrationRetries > 0) {
+          const remaining = registrationDeadline - Date.now();
+          if (remaining <= 0)
+            throw noHostTokenError(this.requestIdProvider(), method);
+          registrationAbort = composeRequestAbort(
+            hostOptions.authority.abortSignal,
+            remaining,
+          );
+          const authority = {
+            ...hostOptions.authority,
+            abortSignal: registrationAbort.signal,
+          };
+          this.probeAuthorities.add(authority);
+          attemptOptions = { ...hostOptions, authority };
+        }
         return await this.requestWithResponseTimeoutInternal(
           method,
           params,
           responseTimeoutMs,
-          hostOptions,
+          attemptOptions,
           releasedBeforeClaim,
         );
       } catch (cause) {
+        if (
+          registrationAbort?.signal.aborted === true &&
+          !options.authority.abortSignal.aborted &&
+          !mayHaveReachedHost(cause)
+        )
+          throw noHostTokenError(this.requestIdProvider(), method);
+        if (
+          cause instanceof HostRpcError &&
+          this.registrationRefusals.has(cause)
+        ) {
+          const remaining = registrationDeadline - Date.now();
+          const { initialDelayMs, maxDelayMs } = DEFAULT_TRANSPORT_RETRY_POLICY;
+          const delay = backoffFor(
+            registrationRetries,
+            initialDelayMs,
+            maxDelayMs,
+          );
+          if (remaining <= 0) throw noHostTokenError(cause.requestId, method);
+          const signal = options.authority.abortSignal;
+          let timer: TimerHandle | null = null;
+          try {
+            await untilAborted(
+              new Promise<null>((resolve) => {
+                timer = setTimeout(
+                  () => resolve(null),
+                  Math.min(remaining, delay),
+                );
+              }),
+              signal,
+            );
+          } finally {
+            if (timer !== null) clearTimeout(timer);
+          }
+          throwIfAuthorityAborted(options.authority, cause.requestId, method);
+          registrationRetries += 1;
+          continue;
+        }
         if (
           cause instanceof HostRpcError &&
           lostToReplacedProcess.has(cause) &&
@@ -896,6 +959,8 @@ export class WsRpcClient<
           continue;
         }
         throw cause;
+      } finally {
+        registrationAbort?.clear();
       }
     }
   }
@@ -907,22 +972,26 @@ export class WsRpcClient<
     cause: "no-host-token" | "held-token-refused",
   ): Promise<HostRequestOptions> {
     const hostId = options.authority.endpoint.hostId;
-    const bearer = await hostBearerFor(
-      hostId,
-      options.authority.bearer,
-      false,
-      options.authority.abortSignal,
-    );
+    const userId = options.authority.bearer.identity.userId;
+    const registering =
+      this.releasedHosts.currentInstance(hostId).registrationFor?.(userId)
+        ?.pending === true;
+    const bearer = registering
+      ? null
+      : await hostBearerFor(
+          hostId,
+          options.authority.bearer,
+          false,
+          options.authority.abortSignal,
+        );
     if (bearer !== null)
       return { ...options, authority: { ...options.authority, bearer } };
-    const signIn = this.releasedHosts.probeDeclined(
-      options.authority.bearer.identity.userId,
-      hostId,
-    )
-      ? null
-      : this.askReleasedSignOn(options.authority, cause);
     // Only a host that answers the probe the released way is then sent the sign-in.
-    if (signIn !== null) {
+    if (
+      registering ||
+      (!this.releasedHosts.probeDeclined(userId, hostId) &&
+        this.askReleasedSignOn(options.authority, cause) !== null)
+    ) {
       const authority: HostRequestAuthority = {
         ...options.authority,
         bearer: {
@@ -1302,8 +1371,15 @@ export class WsRpcClient<
 
     try {
       const clientManifest = this.buildManifest();
+      const probe = this.probeAuthorities.has(authority);
       const usesSessionGrant =
-        this.localOpenAuth?.requiresSessionGrant(selected.hostId) === true;
+        !(
+          probe &&
+          this.releasedHosts
+            .currentInstance(selected.hostId)
+            .registrationFor?.(authority.bearer.identity.userId)?.pending ===
+            true
+        ) && this.localOpenAuth?.requiresSessionGrant(selected.hostId) === true;
       let sessionGrant: string | null = null;
       if (usesSessionGrant && this.localOpenAuth !== undefined) {
         const readiness = await this.localOpenAuth.ensureMemberReady(
@@ -1448,6 +1524,19 @@ export class WsRpcClient<
         // The memory and the door drop it themselves; `live` gates what this
         // client plans and what it writes to stores keyed by host id.
         const live = this.releasedHosts.isCurrent(instance);
+        const reason = readDoorReason(ackFrame.details.doorReason);
+        if (probe) {
+          if (live)
+            instance.probeAnswered?.(
+              authority.bearer.identity.userId,
+              reason === "registering",
+            );
+          if (reason === "registering") {
+            const error = noHostTokenError(requestId, method);
+            if (live) this.registrationRefusals.add(error);
+            throw error;
+          }
+        }
         const releasedWay =
           live &&
           this.answersReleasedWay(
@@ -1460,8 +1549,6 @@ export class WsRpcClient<
           live &&
           isReleasedHostTokenRefusal(ackFrame.details) &&
           this.signInAuthorities.has(authority);
-        const probe = this.probeAuthorities.has(authority);
-        const reason = readDoorReason(ackFrame.details.doorReason);
         const named = reason !== "absent";
         if (named)
           this.releasedHosts.refusedNamingReason(
@@ -1576,6 +1663,7 @@ export class WsRpcClient<
         !this.ownerSignInAuthorities.has(authority)
       )
         this.releasedHosts.hostTokenAdmitted(instance);
+      else instance.registrationSettled?.();
       const release = this.door?.admitted(instance);
       if (release !== undefined) session.whenEnded(release);
       if (usesSessionGrant)

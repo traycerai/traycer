@@ -11,6 +11,7 @@ import {
   type TrackedHostTokens,
 } from "../auth/host-token-lease";
 import { isUsableHostToken } from "../auth/host-token-store";
+import { drawHostMintOrder } from "../auth/host-mint-order";
 import { hostDoorStateOfRefusal } from "./host-door-state";
 import type { HostRequestAuthority } from "./host-messenger";
 
@@ -157,15 +158,33 @@ export interface HostInstance {
    * different observation makes a new instance.
    */
   readonly observed: string | null;
+  /** In-memory instances alone hold door facts. The order survives the wait to fence earlier mints. */
+  readonly registrationFor?: (userId: string) => RegistrationMark | null;
+  /** Written only by a local probe of this still-current instance. */
+  readonly probeAnswered?: (userId: string, registering: boolean) => void;
+  readonly registrationSettled?: () => void;
 }
 
 /** The only implementation: the memory alone builds instances, and only it adopts the first observation. */
 class ObservedHostInstance implements HostInstance {
   readonly hostId: string;
   private current: string | null;
-  constructor(hostId: string, observed: string | null) {
+  private registration:
+    | (RegistrationMark & {
+        readonly userId: string;
+        readonly era: object;
+      })
+    | null = null;
+  private readonly registrationEra: () => object;
+
+  constructor(
+    hostId: string,
+    observed: string | null,
+    registrationEra: () => object,
+  ) {
     this.hostId = hostId;
     this.current = observed;
+    this.registrationEra = registrationEra;
   }
   get observed(): string | null {
     return this.current;
@@ -173,12 +192,41 @@ class ObservedHostInstance implements HostInstance {
   adopt(observed: string): void {
     this.current = observed;
   }
+  registrationFor(userId: string): RegistrationMark | null {
+    const registration = this.registration;
+    return registration?.userId === userId &&
+      registration.era === this.registrationEra()
+      ? registration
+      : null;
+  }
+  probeAnswered(userId: string, registering: boolean): void {
+    if (registering) {
+      this.registration = {
+        userId,
+        era: this.registrationEra(),
+        pending: true,
+        order: drawHostMintOrder(),
+      };
+    } else {
+      this.registrationSettled();
+    }
+  }
+  registrationSettled(): void {
+    if (this.registration?.pending === true)
+      this.registration = { ...this.registration, pending: false };
+  }
 }
 
 /** Opaque: an invitation as its attempt heard it. Only `invitationHeard` makes one. */
 export interface InvitationMark {
   readonly instance: HostInstance;
   readonly refusalsBefore: number;
+}
+
+/** The last registering answer, ordered against this process's mint requests. */
+interface RegistrationMark {
+  readonly order: number;
+  readonly pending: boolean;
 }
 
 /**
@@ -277,10 +325,16 @@ interface InstanceMarks {
   declined: object | null;
 }
 
-export function createReleasedHostMemory(): ReleasedHostMemory {
+type ObservedReleasedHostMemory = Omit<ReleasedHostMemory, "currentInstance"> & {
+  readonly currentInstance: (hostId: string) => Required<HostInstance>;
+};
+
+export function createReleasedHostMemory(): ObservedReleasedHostMemory {
   let person: string | null = null;
   /** Replaced by `forgetAll`, so every released and declined mark of the earlier person ends. */
   let personEra: object = {};
+  let registrationEra: object = {};
+  const currentRegistrationEra = (): object => registrationEra;
   /** Per host id: its current instance. */
   const instances = new Map<string, ObservedHostInstance>();
   const marks = new WeakMap<HostInstance, InstanceMarks>();
@@ -297,10 +351,14 @@ export function createReleasedHostMemory(): ReleasedHostMemory {
     marks.set(instance, created);
     return created;
   };
-  const currentInstance = (hostId: string): HostInstance => {
+  const currentInstance = (hostId: string): ObservedHostInstance => {
     const known = instances.get(hostId);
     if (known !== undefined) return known;
-    const instance = new ObservedHostInstance(hostId, null);
+    const instance = new ObservedHostInstance(
+      hostId,
+      null,
+      currentRegistrationEra,
+    );
     instances.set(hostId, instance);
     return instance;
   };
@@ -311,12 +369,12 @@ export function createReleasedHostMemory(): ReleasedHostMemory {
     const known = instances.get(hostId);
     return known === undefined ? null : (marks.get(known) ?? null);
   };
-  const forgetAll = (): void => {
+  const forgetPerson = (): void => {
     person = null;
     personEra = {};
   };
   const forPerson = (userId: string): void => {
-    if (person !== userId) forgetAll();
+    if (person !== userId) forgetPerson();
     person = userId;
   };
   return {
@@ -325,7 +383,10 @@ export function createReleasedHostMemory(): ReleasedHostMemory {
     observeInstance: (hostId, observed) => {
       const known = instances.get(hostId);
       if (known === undefined) {
-        instances.set(hostId, new ObservedHostInstance(hostId, observed));
+        instances.set(
+          hostId,
+          new ObservedHostInstance(hostId, observed, currentRegistrationEra),
+        );
         return;
       }
       if (known.observed === null) {
@@ -333,15 +394,19 @@ export function createReleasedHostMemory(): ReleasedHostMemory {
         return;
       }
       if (known.observed === observed) return;
-      instances.set(hostId, new ObservedHostInstance(hostId, observed));
+      instances.set(
+        hostId,
+        new ObservedHostInstance(hostId, observed, currentRegistrationEra),
+      );
     },
     opensReleasedWay: (userId, hostId) => {
-      if (person !== userId) forgetAll();
+      if (person !== userId) forgetPerson();
       return currentMarks(hostId)?.released === personEra;
     },
     namedReason: (hostId) => currentMarks(hostId)?.named === true,
     signInAdmitted: (userId, instance) => {
       if (!isCurrent(instance)) return;
+      instance.registrationSettled?.();
       const own = marksOf(instance);
       if (own.named) return;
       forPerson(userId);
@@ -349,6 +414,7 @@ export function createReleasedHostMemory(): ReleasedHostMemory {
     },
     hostTokenAdmitted: (instance) => {
       if (!isCurrent(instance)) return;
+      instance.registrationSettled?.();
       const own = marksOf(instance);
       own.released = null;
       own.declined = null;
@@ -384,7 +450,10 @@ export function createReleasedHostMemory(): ReleasedHostMemory {
       const own = marks.get(instance);
       if (own !== undefined && own.invitedPending > 0) own.invitedPending -= 1;
     },
-    forgetAll,
+    forgetAll: () => {
+      forgetPerson();
+      registrationEra = {};
+    },
   };
 }
 
@@ -440,7 +509,7 @@ export function signInMayBeWritten(
 }
 
 /** The memory every transport of this process shares. */
-export const processReleasedHosts: ReleasedHostMemory =
+export const processReleasedHosts: ObservedReleasedHostMemory =
   createReleasedHostMemory();
 
 /**

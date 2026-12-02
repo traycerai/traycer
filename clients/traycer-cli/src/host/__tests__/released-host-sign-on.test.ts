@@ -25,7 +25,13 @@ const SIGN_IN = "person-sign-in";
 const HOST_CREDENTIAL = "provisioned-host-credential";
 
 /** What authn mints and what the host answers; neither reads the host's row. */
-type Scenario = "personal" | "missing" | "current-probe" | "current-token";
+type Scenario =
+  | "personal"
+  | "missing"
+  | "current-probe"
+  | "current-token"
+  | "owner-sign-in"
+  | "registering";
 
 const harness = vi.hoisted(() => {
   class ScriptSocket {
@@ -66,10 +72,14 @@ const harness = vi.hoisted(() => {
     ownership: Scenario;
     table: HostTokenTable;
     hostRowReads: string[];
+    registrationSettled: boolean;
+    sessionGrantRequests: number;
   } = {
     ownership: "personal",
     table: new Map(),
     hostRowReads: [],
+    registrationSettled: false,
+    sessionGrantRequests: 0,
   };
 
   function wake(): void {
@@ -232,6 +242,7 @@ import {
   provisionInstalledHostCredential,
   type HostCredentialProvisionOutcome,
 } from "../credential-provisioning";
+import { formatCredentialProvisionNote } from "../install-auth";
 import { noopLogger } from "../../logger";
 import { nextCasePerson } from "../../internal/__tests__/case-person-test-support";
 
@@ -338,6 +349,33 @@ function namedRefusal(): {
   };
 }
 
+function doorRefusal(
+  doorReason: string,
+  retryable: boolean,
+): {
+  readonly kind: "fatalError";
+  readonly details: {
+    readonly code: "UNAUTHORIZED";
+    readonly reason: string;
+    readonly doorReason: string;
+    readonly retryable: boolean;
+    readonly incompatibleMethods: null;
+    readonly upgradeGuidance: null;
+  };
+} {
+  return {
+    kind: "fatalError",
+    details: {
+      code: "UNAUTHORIZED",
+      reason: "The computer is enrolling this sign-in",
+      doorReason,
+      retryable,
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+    },
+  };
+}
+
 function installFetch(): void {
   vi.stubGlobal(
     "fetch",
@@ -354,9 +392,13 @@ function installFetch(): void {
         return new Promise<Response>(() => undefined);
       }
       if (method === "POST" && url.pathname.endsWith("/session-grant")) {
+        harness.state.sessionGrantRequests += 1;
         if (
           harness.state.ownership === "missing" ||
-          harness.state.ownership === "current-probe"
+          harness.state.ownership === "current-probe" ||
+          harness.state.ownership === "owner-sign-in" ||
+          (harness.state.ownership === "registering" &&
+            !harness.state.registrationSettled)
         ) {
           return jsonResponse({ message: "missing" }, 404);
         }
@@ -421,6 +463,14 @@ async function answerReleasedHost(
       }
       answered.add(socket);
       const admitsSignIn = ownership === "personal" || ownership === "missing";
+      if (ownership === "owner-sign-in" && open.token === NO_HOST_TOKEN_PROBE) {
+        socket.fireText(doorRefusal("owner_sign_in", false));
+        continue;
+      }
+      if (ownership === "owner-sign-in" && open.token === SIGN_IN) {
+        socket.fireText(doorRefusal("not_admitted", false));
+        continue;
+      }
       if (open.token === SIGN_IN && admitsSignIn) {
         signInAcks += 1;
         socket.fireText({
@@ -476,6 +526,8 @@ beforeEach(() => {
   harness.listeners.clear();
   harness.state.table = new Map();
   harness.state.ownership = "personal";
+  harness.state.registrationSettled = false;
+  harness.state.sessionGrantRequests = 0;
   harness.state.hostRowReads = [];
   installFetch();
 });
@@ -485,6 +537,142 @@ afterEach(() => {
 });
 
 describe("CLI credential probe against a released host", () => {
+  it("ends on the first 404 after owner_sign_in with today's authorization note", async () => {
+    const outcome = await probe("owner-sign-in", 20_000);
+
+    expect(outcome).toEqual({ kind: "mint-unavailable" });
+    expect(openTokens()).toEqual([NO_HOST_TOKEN_PROBE, SIGN_IN]);
+    expect(harness.state.hostRowReads).toEqual([]);
+    expect(provisionFrames()).toEqual([]);
+  }, 30_000);
+
+  it("keeps probing through registering, then admits with a fresh grant", async () => {
+    harness.state.ownership = "registering";
+    const stop = { current: false };
+    const answered = new Set<InstanceType<typeof harness.ScriptSocket>>();
+    let probeAnswers = 0;
+    const answerRegistration = async (): Promise<void> => {
+      while (!stop.current) {
+        const pending = harness.sockets.filter((socket) => !answered.has(socket));
+        if (pending.length === 0) {
+          await waitForWork(stop);
+          continue;
+        }
+        let waiting = false;
+        for (const socket of pending) {
+          if (socket.textSent.length === 0) socket.fireOpen();
+          const open = openOf(socket);
+          if (open === null) {
+            waiting = true;
+            continue;
+          }
+          answered.add(socket);
+          if (open.token === NO_HOST_TOKEN_PROBE && probeAnswers === 0) {
+            probeAnswers += 1;
+            socket.fireText(doorRefusal("registering", true));
+          } else if (open.token === NO_HOST_TOKEN_PROBE) {
+            probeAnswers += 1;
+            harness.state.registrationSettled = true;
+            socket.fireText(doorRefusal("owner_sign_in", false));
+          } else {
+            socket.fireText({
+              kind: "openAck",
+              manifest: open.manifest,
+              capabilities: ["hostCredentialProvision"],
+              hostCredentialState: "active",
+            });
+          }
+        }
+        if (waiting) await waitForWork(stop);
+      }
+    };
+    const answering = answerRegistration();
+    try {
+      const outcome = await provisionInstalledHostCredential({
+        environment: "dev",
+        auth: {
+          token: SIGN_IN,
+          authnBaseUrl: config.authnBaseUrl,
+          userId: USER_ID,
+        },
+        deadlineMs: 20_000,
+        progress: () => undefined,
+        logger: noopLogger,
+      });
+
+      expect(outcome).toEqual({ kind: "active", minted: false });
+      expect(openTokens()).toEqual([
+        NO_HOST_TOKEN_PROBE,
+        NO_HOST_TOKEN_PROBE,
+        NO_HOST_TOKEN_PROBE,
+        HOST_TOKEN,
+      ]);
+      expect(probeAnswers).toBe(3);
+      expect(harness.state.hostRowReads).toEqual([]);
+    } finally {
+      stop.current = true;
+      harness.wake();
+      await answering;
+    }
+  }, 30_000);
+
+  it("keeps registering probes inside the 30-second deadline without minting again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    harness.state.ownership = "registering";
+    const stop = { current: false };
+    const answered = new Set<InstanceType<typeof harness.ScriptSocket>>();
+    const answerRegistration = async (): Promise<void> => {
+      while (!stop.current) {
+        const pending = harness.sockets.filter((socket) => !answered.has(socket));
+        if (pending.length === 0) {
+          await waitForWork(stop);
+          continue;
+        }
+        let waiting = false;
+        for (const socket of pending) {
+          if (socket.textSent.length === 0) socket.fireOpen();
+          const open = openOf(socket);
+          if (open === null) {
+            waiting = true;
+            continue;
+          }
+          answered.add(socket);
+          socket.fireText(doorRefusal("registering", true));
+        }
+        if (waiting) await waitForWork(stop);
+      }
+    };
+    const answering = answerRegistration();
+    try {
+      const outcome = await provisionInstalledHostCredential({
+        environment: "dev",
+        auth: {
+          token: SIGN_IN,
+          authnBaseUrl: config.authnBaseUrl,
+          userId: USER_ID,
+        },
+        deadlineMs: 30_000,
+        progress: () => undefined,
+        logger: noopLogger,
+      });
+
+      expect(outcome).toEqual({ kind: "mint-unavailable" });
+      expect(formatCredentialProvisionNote(outcome)).toBe(
+        "host authorization not confirmed (the authorization did not complete) - run `traycer host doctor` to see how to fix it",
+      );
+      expect(harness.state.sessionGrantRequests).toBe(1);
+      expect(openTokens().length).toBeGreaterThan(1);
+      expect(openTokens().every((token) => token === NO_HOST_TOKEN_PROBE)).toBe(
+        true,
+      );
+    } finally {
+      stop.current = true;
+      harness.wake();
+      await answering;
+      vi.useRealTimers();
+    }
+  }, 45_000);
+
   it("probes the first dial sequence without waiting for the mint, then signs in after the bare refusal; the next sequence opens with the host-only token that mint bought, and signs in only after the released host refuses it bare", async () => {
     const outcome = await probe("personal", 20_000);
     expect(outcome).toEqual({ kind: "active", minted: true });

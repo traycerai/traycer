@@ -325,15 +325,18 @@ function mutableTokenAccess(
 ): {
   readonly access: HostTokenAccess;
   readonly setCurrent: (token: HostToken | null) => void;
+  readonly mintAttempts: () => number;
 } {
   let current = initial;
   let lastFailure: HostTokenMintFailure | null = null;
+  let mintAttempts = 0;
   return {
     access: {
       current: () => current,
       loaded: () => true,
       whenLoaded: () => Promise.resolve(),
       obtain: async () => {
+        mintAttempts += 1;
         const outcome =
           outcomes.shift() ??
           ({ kind: "unavailable", detail: "authn offline" } as const);
@@ -346,6 +349,7 @@ function mutableTokenAccess(
     setCurrent: (token) => {
       current = token;
     },
+    mintAttempts: () => mintAttempts,
   };
 }
 
@@ -395,19 +399,24 @@ function makeReleasedUnaryRig(input: {
     tokens,
     hosts,
     doorRefusals: () => doorRefusals,
+    mintAttempts: mutable.mintAttempts,
     setCurrent: mutable.setCurrent,
-    start: async () => {
+    start: async (responseTimeoutMs: number | undefined) => {
       const previousCount = sockets.length;
-      const pending = client.request(
-        "host.status",
-        {},
-        {
+      const requestOptions = {
           replayMustBeKeyed: false,
           requiredHostMethodVersion: null,
           idempotencyKey: null,
           authority,
-        },
-      );
+        } as const;
+      const pending = responseTimeoutMs === undefined
+        ? client.request("host.status", {}, requestOptions)
+        : client.requestWithResponseTimeout(
+            "host.status",
+            {},
+            responseTimeoutMs,
+            requestOptions,
+          );
       await vi.waitFor(
         () => expect(sockets).toHaveLength(previousCount + 1),
         RELEASED_WAIT,
@@ -482,8 +491,10 @@ function doorFatal(
     | "not_admitted"
     | "owner_sign_in"
     | "not_provisioned"
+    | "registering"
     | "token_expired",
   reason: string,
+  retryable: boolean,
 ): HostFrame {
   return {
     kind: "fatalError",
@@ -491,7 +502,7 @@ function doorFatal(
       code: "UNAUTHORIZED",
       reason,
       doorReason,
-      retryable: false,
+      retryable,
       incompatibleMethods: null,
       upgradeGuidance: null,
     },
@@ -877,6 +888,10 @@ class RecordingEvidence implements TransportEvidenceReporter {
 
 describe("WsRpcClient", () => {
   describe("released local unary probes", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
     const unavailable: HostTokenMintOutcome = {
       kind: "unavailable",
       detail: "authn offline",
@@ -889,12 +904,13 @@ describe("WsRpcClient", () => {
         outcomes: [unavailable, unavailable, unavailable],
       });
 
-      const first = await rig.start();
+      const first = await rig.start(undefined);
       expect(first.open.token).toBe(NO_HOST_TOKEN_PROBE);
       first.socket.fireMessage(
         doorFatal(
           "not_provisioned",
           "Host is not provisioned - enroll this computer",
+          false,
         ),
       );
       await expect(first.pending).rejects.toSatisfy(
@@ -902,9 +918,11 @@ describe("WsRpcClient", () => {
           error instanceof HostRpcError &&
           error.message.includes("No host-only token is held for this host"),
       );
-      const second = await rig.start();
+      const second = await rig.start(undefined);
       expect(second.open.token).toBe(NO_HOST_TOKEN_PROBE);
-      second.socket.fireMessage(doorFatal("owner_sign_in", "sign-in invited"));
+      second.socket.fireMessage(
+        doorFatal("owner_sign_in", "sign-in invited", false),
+      );
       const invited = await socketAfter(rig.sockets, 2);
       const signIn = await openRecordedSocket(invited);
       expect(signIn.open.token).toBe(RELEASED_TEST_SIGN_IN);
@@ -927,23 +945,25 @@ describe("WsRpcClient", () => {
           outcomes: [unavailable, unavailable, unavailable],
         });
 
-        const first = await rig.start();
+        const first = await rig.start(undefined);
         expect(first.open.token).toBe(NO_HOST_TOKEN_PROBE);
         first.socket.fireMessage(
-          doorFatal("owner_sign_in", "current computer invited sign-in"),
+          doorFatal("owner_sign_in", "current computer invited sign-in", false),
         );
         const invited = await socketAfter(rig.sockets, 1);
         expect((await openRecordedSocket(invited)).open.token).toBe(
           RELEASED_TEST_SIGN_IN,
         );
         invited.socket.fireMessage(
-          doorFatal(doorReason, "the invited sign-in was not taken"),
+          doorFatal(doorReason, "the invited sign-in was not taken", false),
         );
         await expect(first.pending).rejects.toBeInstanceOf(HostRpcError);
 
-        const next = await rig.start();
+        const next = await rig.start(undefined);
         expect(next.open.token).toBe(NO_HOST_TOKEN_PROBE);
-        next.socket.fireMessage(doorFatal("not_admitted", "not admitted"));
+        next.socket.fireMessage(
+          doorFatal("not_admitted", "not admitted", false),
+        );
         await expect(next.pending).rejects.toBeInstanceOf(HostRpcError);
       },
     );
@@ -955,10 +975,10 @@ describe("WsRpcClient", () => {
         outcomes: [unavailable, unavailable],
       });
 
-      const first = await rig.start();
+      const first = await rig.start(undefined);
       expect(first.open.token).toBe(NO_HOST_TOKEN_PROBE);
       first.socket.fireMessage(
-        doorFatal("owner_sign_in", "current computer invited sign-in"),
+        doorFatal("owner_sign_in", "current computer invited sign-in", false),
       );
       const invited = await socketAfter(rig.sockets, 1);
       const open = await openRecordedSocket(invited);
@@ -981,15 +1001,144 @@ describe("WsRpcClient", () => {
         outcomes: [{ kind: "not-admitted" }],
       });
 
-      const first = await rig.start();
+      const first = await rig.start(undefined);
       expect(first.open.token).toBe(NO_HOST_TOKEN_PROBE);
       first.socket.fireMessage(
-        doorFatal("owner_sign_in", "authn already answered not-admitted"),
+        doorFatal("owner_sign_in", "authn already answered not-admitted", false),
       );
       await expect(first.pending).rejects.toBeInstanceOf(HostRpcError);
       expect(
         rig.sockets.map(({ sent }) => expectOpenFrame(sent[0] ?? "").token),
       ).toEqual([NO_HOST_TOKEN_PROBE]);
+    });
+
+    it("redials with a probe after registering, then follows the settled invitation", async () => {
+      const rig = makeReleasedUnaryRig({
+        row: { owner: { kind: "user", id: RELEASED_TEST_USER } },
+        initialToken: null,
+        outcomes: [unavailable, unavailable],
+      });
+
+      const first = await rig.start(undefined);
+      expect(first.open.token).toBe(NO_HOST_TOKEN_PROBE);
+      const mintAttemptsBeforeRegistering = rig.mintAttempts();
+      first.socket.fireMessage(
+        doorFatal("registering", "This computer does not know its owner yet", true),
+      );
+      const second = await socketAfter(rig.sockets, 1);
+      expect((await openRecordedSocket(second)).open.token).toBe(
+        NO_HOST_TOKEN_PROBE,
+      );
+      expect(rig.mintAttempts()).toBe(mintAttemptsBeforeRegistering);
+      expect(rig.doorRefusals()).toBe(0);
+      second.socket.fireMessage(
+        doorFatal("owner_sign_in", "sign-in invited", false),
+      );
+      const invited = await socketAfter(rig.sockets, 2);
+      expect((await openRecordedSocket(invited)).open.token).toBe(
+        RELEASED_TEST_SIGN_IN,
+      );
+      await completeReleasedStatusCall(invited, first.pending);
+      expect(rig.doorRefusals()).toBe(0);
+      expect(
+        rig.sockets.map(({ sent }) => expectOpenFrame(sent[0] ?? "").token),
+      ).toEqual([
+        NO_HOST_TOKEN_PROBE,
+        NO_HOST_TOKEN_PROBE,
+        RELEASED_TEST_SIGN_IN,
+      ]);
+    });
+
+    it("returns the existing no-token error when registering lasts through a unary response deadline", async () => {
+      vi.useFakeTimers();
+      const rig = makeReleasedUnaryRig({
+        row: { owner: { kind: "user", id: RELEASED_TEST_USER } },
+        initialToken: null,
+        outcomes: [unavailable],
+      });
+
+      const t0 = Date.now();
+      const first = await rig.start(25);
+      expect(first.open.token).toBe(NO_HOST_TOKEN_PROBE);
+      const expectedNoToken = expect(first.pending).rejects.toSatisfy(
+        (error: unknown) =>
+          error instanceof HostRpcError &&
+          error.message.includes("No host-only token is held for this host") &&
+          !error.message.includes("This computer does not know"),
+      );
+      let settled = false;
+      const observed = first.pending.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        },
+      );
+      first.socket.fireMessage(
+        doorFatal("registering", "This computer does not know its owner yet", true),
+      );
+      await vi.advanceTimersByTimeAsync(Math.max(0, t0 + 24 - Date.now()));
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expectedNoToken;
+      await observed;
+      expect(rig.sockets).toHaveLength(1);
+      expect(first.recorded.sent.map(({ kind }) => kind)).toEqual(["open"]);
+      expect(rig.doorRefusals()).toBe(0);
+      expect(
+        rig.hosts.currentInstance(RELEASED_TEST_HOST)
+          .registrationFor(RELEASED_TEST_USER)?.pending,
+      ).toBe(true);
+      expect(
+        rig.hosts.probeDeclined(RELEASED_TEST_USER, RELEASED_TEST_HOST),
+      ).toBe(false);
+    });
+
+    it("returns the existing no-token error when registering arrives after the unary deadline", async () => {
+      vi.useFakeTimers();
+      const rig = makeReleasedUnaryRig({
+        row: { owner: { kind: "user", id: RELEASED_TEST_USER } },
+        initialToken: null,
+        outcomes: [unavailable],
+      });
+
+      const t0 = Date.now();
+      const first = await rig.start(25);
+      expect(first.open.token).toBe(NO_HOST_TOKEN_PROBE);
+      const expectedNoToken = expect(first.pending).rejects.toSatisfy(
+        (error: unknown) =>
+          error instanceof HostRpcError &&
+          error.message.includes("No host-only token is held for this host") &&
+          !error.message.includes("This computer does not know"),
+      );
+      let settled = false;
+      const observed = first.pending.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        },
+      );
+
+      await vi.advanceTimersByTimeAsync(Math.max(0, t0 + 26 - Date.now()));
+      expect(settled).toBe(false);
+      first.socket.fireMessage(
+        doorFatal("registering", "This computer does not know its owner yet", true),
+      );
+      await expectedNoToken;
+      await observed;
+      expect(rig.sockets).toHaveLength(1);
+      expect(first.recorded.sent.map(({ kind }) => kind)).toEqual(["open"]);
+      expect(rig.doorRefusals()).toBe(0);
+      expect(
+        rig.hosts.currentInstance(RELEASED_TEST_HOST)
+          .registrationFor(RELEASED_TEST_USER)?.pending,
+      ).toBe(true);
+      expect(
+        rig.hosts.probeDeclined(RELEASED_TEST_USER, RELEASED_TEST_HOST),
+      ).toBe(false);
     });
 
     it("uses the host-only token on the call after invited sign-in admission", async () => {
@@ -1006,10 +1155,10 @@ describe("WsRpcClient", () => {
         ],
       });
 
-      const invitedCall = await rig.start();
+      const invitedCall = await rig.start(undefined);
       expect(invitedCall.open.token).toBe(NO_HOST_TOKEN_PROBE);
       invitedCall.socket.fireMessage(
-        doorFatal("owner_sign_in", "current computer invited sign-in"),
+        doorFatal("owner_sign_in", "current computer invited sign-in", false),
       );
       const invited = await socketAfter(rig.sockets, 1);
       expect((await openRecordedSocket(invited)).open.token).toBe(
@@ -1017,7 +1166,7 @@ describe("WsRpcClient", () => {
       );
       await completeReleasedStatusCall(invited, invitedCall.pending);
 
-      const nextCall = await rig.start();
+      const nextCall = await rig.start(undefined);
       expect(nextCall.open.token).toBe(freshToken);
       await completeReleasedStatusCall(nextCall.recorded, nextCall.pending);
       expect(
@@ -1040,17 +1189,17 @@ describe("WsRpcClient", () => {
         outcomes: [unavailable, unavailable, unavailable],
       });
 
-      const attempt = await rig.start();
+      const attempt = await rig.start(undefined);
       expect(attempt.open.token).toBe(expired.token);
       attempt.socket.fireMessage(
-        doorFatal("token_expired", "held host-only token expired"),
+        doorFatal("token_expired", "held host-only token expired", false),
       );
       const probe = await socketAfter(rig.sockets, 1);
       expect((await openRecordedSocket(probe)).open.token).toBe(
         NO_HOST_TOKEN_PROBE,
       );
       probe.socket.fireMessage(
-        doorFatal("owner_sign_in", "current computer invited sign-in"),
+        doorFatal("owner_sign_in", "current computer invited sign-in", false),
       );
       const invited = await socketAfter(rig.sockets, 2);
       expect((await openRecordedSocket(invited)).open.token).toBe(
@@ -1081,19 +1230,21 @@ describe("WsRpcClient", () => {
         ],
       });
 
-      const first = await rig.start();
+      const first = await rig.start(undefined);
       expect(first.open.token).toBe(NO_HOST_TOKEN_PROBE);
-      first.socket.fireMessage(doorFatal("not_admitted", "not admitted"));
+      first.socket.fireMessage(
+        doorFatal("not_admitted", "not admitted", false),
+      );
       await expect(first.pending).rejects.toBeInstanceOf(HostRpcError);
-      const admitted = await rig.start();
+      const admitted = await rig.start(undefined);
       expect(admitted.open.token).toBe("unary-admitted-host-token");
       await completeReleasedStatusCall(admitted.recorded, admitted.pending);
 
       rig.setCurrent(null);
-      const laterOutage = await rig.start();
+      const laterOutage = await rig.start(undefined);
       expect(laterOutage.open.token).toBe(NO_HOST_TOKEN_PROBE);
       laterOutage.socket.fireMessage(
-        doorFatal("not_admitted", "not admitted during the later outage"),
+        doorFatal("not_admitted", "not admitted during the later outage", false),
       );
       await expect(laterOutage.pending).rejects.toBeInstanceOf(HostRpcError);
     });
@@ -1118,7 +1269,7 @@ describe("WsRpcClient", () => {
         ],
       });
 
-      const first = await rig.start();
+      const first = await rig.start(undefined);
       expect(first.open.token).toBe("held-expired-before-mint");
       const minted = await rig.tokens.obtain(
         RELEASED_TEST_USER,
@@ -1129,7 +1280,7 @@ describe("WsRpcClient", () => {
       expect(minted.kind).toBe("ok");
 
       first.socket.fireMessage(
-        doorFatal("token_expired", "expired held token"),
+        doorFatal("token_expired", "expired held token", false),
       );
       await expect(first.pending).rejects.toBeInstanceOf(HostRpcError);
 
@@ -1138,7 +1289,7 @@ describe("WsRpcClient", () => {
         expiresAtMs: Date.now() - 1,
       });
 
-      const afterExpiry = await rig.start();
+      const afterExpiry = await rig.start(undefined);
       expect(afterExpiry.open.token).toBe("minted-before-refusal-handled");
       await completeReleasedStatusCall(
         afterExpiry.recorded,
