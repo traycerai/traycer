@@ -145,6 +145,14 @@ export interface PerWindowSnapshot {
    * and changes nothing else.
    */
   readonly landingDraftsRestored?: readonly string[];
+  /**
+   * A Send of each draft named was confirmed delivered: a copy whose content
+   * is still the one sent (`fingerprint`) goes; an edited one stays.
+   */
+  readonly landingDraftsRemoved?: readonly {
+    readonly draftId: string;
+    readonly fingerprint: string;
+  }[];
   readonly epicTabs: readonly PerWindowEpicViewTab[];
   readonly activeTabId: string | null;
   readonly canvasByTabId: Readonly<Record<string, JsonValue>>;

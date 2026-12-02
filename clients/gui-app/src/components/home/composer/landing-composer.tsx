@@ -170,10 +170,9 @@ import { useTeamSandboxHarnessGate } from "@/hooks/sandboxes/use-team-sandbox-ha
 import { useLandingReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 import { ComposerUploadProgressNotice } from "@/components/home/composer/composer-upload-progress-notice";
 import {
-  selectHeldLandingSendForDraft,
-  useInitialChatHandoffStore,
-  type InitialChatHandoff,
-} from "@/stores/epics/initial-chat-handoff-store";
+  selectLandingSendStamp,
+  useLandingSendStamps,
+} from "@/lib/persist/landing-sends-port";
 import { toggleActiveModelPicker } from "@/lib/commands/active-model-picker-registry";
 import { useComposerHostNotice } from "@/hooks/composer/use-composer-host-notice";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
@@ -205,15 +204,23 @@ function useLandingDraftComposerMode(
 }
 
 /**
- * This draft is being sent: by this window's own create, or by a Send of it
- * in any window that is still held.
+ * A Send of this draft in flight, from this window or another: main's stamp
+ * is the only gate, and the draft is not sent again meanwhile.
  */
+function useLandingDraftStamped(draftId: string | null): boolean {
+  return useLandingSendStamps(
+    (state) =>
+      draftId !== null && selectLandingSendStamp(state, draftId) !== null,
+  );
+}
+
+/** This window's create, or a Send of the draft stamped in any window. */
 function landingDraftSubmitting(
   runtimeSubmitting: boolean,
   createPending: boolean,
-  heldSend: InitialChatHandoff | null,
+  stamped: boolean,
 ): boolean {
-  return runtimeSubmitting || createPending || heldSend !== null;
+  return runtimeSubmitting || createPending || stamped;
 }
 
 function landingComposerCanSubmit(args: {
@@ -601,15 +608,10 @@ export function LandingComposer(props: LandingComposerProps) {
   // re-pointed: they also cost two live mutation subscriptions for an answer
   // they could not give.
   const actions = useLandingComposerActions(submitTarget);
-  // A Send of this draft still being delivered, from this window or another:
-  // the draft is not sent a second time meanwhile.
-  const heldSend = useInitialChatHandoffStore((state) =>
-    selectHeldLandingSendForDraft(state, draftId),
-  );
   const isSubmitting = landingDraftSubmitting(
     runtimeState.isSubmitting,
     actions.isPending,
-    heldSend,
+    useLandingDraftStamped(draftId),
   );
   const mutationsDisabled = isSubmitting;
 

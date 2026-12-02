@@ -300,11 +300,11 @@ export function useEpicCreateForClient(
           );
           return;
         }
-        // A create with a first message and no answer is HELD, not failed:
-        // its draft stays unsendable until its deadline, when one look at the
+        // A stamped landing Send with no answer is not failed here: its
+        // draft shows as sending until its deadline, when one look at the
         // host settles it and says so (`held-landing-sends.ts`).
         if (
-          (variables.chat?.initialMessage ?? null) !== null &&
+          landingSendDeadlineSignal(variables.epic.id) !== undefined &&
           createLeftNoAnswer(error)
         ) {
           return;

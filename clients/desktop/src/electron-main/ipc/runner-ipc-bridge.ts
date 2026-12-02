@@ -142,6 +142,11 @@ import { SessionRecordings } from "../soundtrack/session-recordings";
 import { registerAppUpdateIpc } from "./app-update-ipc";
 import { registerGlobalShortcutsIpc } from "./global-shortcuts-ipc";
 import { registerUndeliveredSendsIpc } from "./undelivered-sends-ipc";
+import {
+  registerLandingSendsIpc,
+  type LandingSendWindows,
+} from "./landing-sends-ipc";
+import type { LandingSendStore } from "../desktop-state/landing-send-store";
 import type { UndeliveredSendsStore } from "../desktop-state/undelivered-sends-store";
 import { registerDesktopStateIpc } from "./desktop-state-ipc";
 import { registerDraftImagesIpc } from "./draft-images-ipc";
@@ -866,6 +871,13 @@ export class RunnerIpcBridge {
 
   installUndeliveredSends(store: UndeliveredSendsStore): void {
     registerUndeliveredSendsIpc(this, store);
+  }
+
+  installLandingSends(
+    store: LandingSendStore,
+    windows: LandingSendWindows,
+  ): void {
+    registerLandingSendsIpc(this, store, windows);
   }
 
   install(): void {

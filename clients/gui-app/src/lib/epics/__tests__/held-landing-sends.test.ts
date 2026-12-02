@@ -1,18 +1,11 @@
 /// <reference types="node" />
-import { rm } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
-import { nodeUndeliveredSendsFs } from "../../../../../desktop/src/electron-main/desktop-state/undelivered-sends-store";
 import type { HostRpcRegistry } from "@/lib/host";
-import {
-  connectUndeliveredSendsPreferences,
-  UndeliveredSendsTestMain,
-} from "@/lib/persist/__tests__/undelivered-sends-test-main";
-import {
-  MESSAGE_CONTENT,
-  PICKED_SETTINGS,
-} from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test-main";
 import type { HeldLandingSendClient } from "@/lib/epics/held-landing-sends";
 
 const toasts = vi.hoisted(() => ({
@@ -28,32 +21,12 @@ vi.mock("sonner", () => ({
     dismiss: vi.fn(),
   }),
 }));
-// What Clear local app state reaches beyond the stores under test, as the
-// wipe suite stubs it.
-vi.mock("@/lib/windows/per-window-projection-debounce", () => ({
-  drainActiveDesktopPerWindowProjection: () => Promise.resolve(),
-}));
-vi.mock("@/stores/tabs/desktop-tabs-persistence", () => ({
-  drainDesktopTabsPersistence: () => Promise.resolve(),
-}));
-vi.mock("@/lib/tab-recovery/history", () => ({
-  resetTabRecoveryHistory: () => Promise.resolve(),
-  pruneRecoveryDraft: () => undefined,
-}));
-vi.mock("@/stores/epics/canvas/canvas-browser-storage", () => ({
-  CANVAS_BROWSER_DB_NAME: "traycer-gui-app:epic-canvas",
-  retireCanvasBrowserStorage: () => Promise.resolve(),
-}));
-vi.mock("@/lib/appearance/appearance-cache", () => ({
-  APPEARANCE_DB_NAME: "traycer-gui-app:appearance",
-  clearAppearanceCache: () => Promise.resolve(),
-}));
 
 const ALICE = "user-alice";
 const BOB = "user-bob";
 const HOST = "host-2";
 const DRAFT = "draft-1";
-const HANDOFFS = "traycer-gui-app:initial-chat-handoffs";
+const DEADLINE_MS = 90_000;
 
 /**
  * Web Locks across the test's windows, which share this one global as the
@@ -111,10 +84,10 @@ type Messenger =
 
 /**
  * The host, off the network until `reachable`. It is only ever asked whether
- * an epic exists: nothing settling a held send creates one.
+ * an epic exists: nothing settling a send creates one.
  */
 class FakeHost {
-  reachable = false;
+  reachable = true;
   /** While set, the host answers only once it settles. */
   beforeReply: Promise<void> | null = null;
   readonly epics = new Set<string>();
@@ -159,93 +132,69 @@ function doc(text: string): JsonContent {
   };
 }
 
-/** One renderer: its own module graph, reaching main through its own bridge. */
-interface HeldWindow {
-  readonly handoffs: typeof import("@/stores/epics/initial-chat-handoff-store");
+/** One renderer: its own module graph, reaching main through its preload. */
+interface SendWindow {
+  readonly id: string;
   readonly held: typeof import("@/lib/epics/held-landing-sends");
+  readonly port: typeof import("@/lib/persist/landing-sends-port");
   readonly drafts: typeof import("@/stores/home/landing-draft-store");
   readonly auth: typeof import("@/stores/auth/auth-store");
-  readonly preferences: typeof import("@/lib/persist/preference-storage");
-  readonly wipe: typeof import("@/lib/persist/wipe");
-  /** The landing drafts this window told main's copy of it to remove. */
-  readonly removedInMain: string[];
+  readonly retirement: typeof import("@/lib/drafts/landing-draft-retirement");
   /** Starts this window's driver, as the app mounts it. */
   readonly drive: () => void;
 }
 
 const stops: (() => void)[] = [];
+const mains: LandingSendsTestMain[] = [];
 
 async function openWindow(
-  main: UndeliveredSendsTestMain,
+  main: LandingSendsTestMain,
   window: {
     readonly id: string;
     readonly userId: string | null;
     readonly host: FakeHost;
-    /** The landing drafts it shows. */
-    readonly draftIds: readonly string[];
   },
-): Promise<HeldWindow> {
-  const { id: windowId, userId, host, draftIds: shown } = window;
+): Promise<SendWindow> {
   vi.resetModules();
-  const port = await import("@/lib/persist/undelivered-sends-port");
+  const preload = main.openWindow(window.id);
+  const port = await import("@/lib/persist/landing-sends-port");
   // The desktop entry installs the channel before the app's stores load.
-  port.installDesktopUndeliveredSends(main.bridgeFor(windowId));
+  port.installDesktopLandingSends(preload.landingSends);
   const auth = await import("@/stores/auth/auth-store");
-  signIn(auth, userId);
-  const handoffs = await import("@/stores/epics/initial-chat-handoff-store");
+  signIn(auth, window.userId);
+  const drafts = await import("@/stores/home/landing-draft-store");
+  const projection =
+    await import("@/lib/windows/per-window-projection-debounce");
+  drafts.setLandingDraftDesktopProjectionBridge(
+    projection.createDesktopPerWindowProjectionBridge({
+      update: preload.updateWindowState,
+    }),
+  );
+  drafts.applyLandingDraftDesktopProjection(preload.firstSnapshot());
+  preload.onSnapshot((snapshot) => {
+    drafts.applyLandingDraftDesktopProjection(snapshot);
+  });
   const held = await import("@/lib/epics/held-landing-sends");
   const messenger =
     await import("@traycer-clients/shared/host-transport/host-messenger");
-  const drafts = await import("@/stores/home/landing-draft-store");
-  showDrafts(drafts, shown);
-  // What main's copy of this window is told of its landing drafts.
-  const removedInMain: string[] = [];
-  drafts.setLandingDraftDesktopProjectionBridge({
-    update: (patch) => {
-      for (const edit of patch.landingDraftEdits ?? []) {
-        if (edit.kind === "remove") removedInMain.push(edit.draftId);
-      }
-      return Promise.resolve();
-    },
-    flush: () => Promise.resolve(),
-    dispose: () => undefined,
+  stops.push(() => {
+    drafts.setLandingDraftDesktopProjectionBridge(null);
   });
   return {
-    handoffs,
+    id: window.id,
     held,
+    port,
     drafts,
     auth,
-    preferences: await import("@/lib/persist/preference-storage"),
-    wipe: await import("@/lib/persist/wipe"),
-    removedInMain,
+    retirement: await import("@/lib/drafts/landing-draft-retirement"),
     drive: () => {
       stops.push(
         held.startHeldLandingSends({
-          clientFor: () => host.client(messenger),
+          clientFor: () => window.host.client(messenger),
         }),
       );
     },
   };
-}
-
-/** The landing drafts a window shows, each holding the message to send. */
-function showDrafts(
-  drafts: typeof import("@/stores/home/landing-draft-store"),
-  draftIds: readonly string[],
-): void {
-  drafts.useLandingDraftStore.setState({
-    drafts: draftIds.map((id) => ({
-      id,
-      content: MESSAGE_CONTENT,
-      selection: null,
-      lastTouchedAt: 1,
-      settings: null,
-      composerMode: "chat" as const,
-      workspace: drafts.emptyLandingDraftWorkspaceSnapshot(),
-      ...drafts.freshLandingMirrorState(),
-    })),
-    activeDraftId: draftIds[0] ?? null,
-  });
 }
 
 function signIn(
@@ -263,512 +212,517 @@ function signIn(
   );
 }
 
-/**
- * Hold a Send of `draftId` as the composer registers it, now: its handoff,
- * and the draft it came from as sent. Answers whether it was saved.
- */
-function pressSend(
-  window: HeldWindow,
-  epicId: string,
-  userId: string,
+/** The window's draft, with `text`, in main's copy of the window too. */
+async function writeDraft(
+  window: SendWindow,
   draftId: string,
-): boolean {
-  const draft = window.drafts.useLandingDraftStore
+  text: string,
+): Promise<void> {
+  const store = window.drafts.useLandingDraftStore.getState();
+  if (!store.drafts.some(({ id }) => id === draftId))
+    store.createDraftWithId(draftId, null);
+  window.drafts.useLandingDraftStore
     .getState()
-    .drafts.find(({ id }) => id === draftId);
-  if (draft === undefined) throw new Error("no draft");
-  return window.handoffs.registerInitialChatHandoff({
-    hostId: HOST,
-    userId,
+    .setDraftContent(draftId, doc(text), null);
+  await landed(window.drafts.flushLandingDraftProjection());
+}
+
+/** Send as the composer does: main's copy brought up to date, then stamped. */
+async function pressSend(
+  window: SendWindow,
+  epicId: string,
+  accountId: string,
+  draftId: string,
+) {
+  await landed(window.drafts.flushLandingDraftProjection());
+  return window.held.beginLandingSend({
+    draftId,
     epicId,
-    chatId: `chat-${epicId}`,
-    content: MESSAGE_CONTENT,
-    settings: PICKED_SETTINGS,
-    worktreeIntent: null,
-    placement: null,
-    messageId: `message-${epicId}`,
-    clientActionId: `action-${epicId}`,
-    createdAt: Date.now(),
-    landing: {
-      draftId,
-      draftFingerprint: window.handoffs.landingDraftFingerprint(draft.content),
-      landedAt: null,
-    },
+    hostId: HOST,
+    accountId,
+    sentAt: Date.now(),
   });
 }
 
-function handoffOf(window: HeldWindow, epicId: string, userId: string) {
-  return window.handoffs.selectInitialChatHandoff(
-    window.handoffs.useInitialChatHandoffStore.getState(),
-    { hostId: HOST, userId, epicId },
-  );
-}
-
-function heldFor(window: HeldWindow, draftId: string) {
-  return window.handoffs.selectHeldLandingSendForDraft(
-    window.handoffs.useInitialChatHandoffStore.getState(),
-    draftId,
-  );
-}
-
-function draftIds(window: HeldWindow): string[] {
+function shownDrafts(window: SendWindow): string[] {
   return window.drafts.useLandingDraftStore
     .getState()
     .drafts.map(({ id }) => id);
 }
 
-function recordKey(userId: string, epicId: string): string {
-  return `${HANDOFFS}:records:${encodeURIComponent(`${userId}\u001f${epicId}`)}`;
+function textOf(window: SendWindow, draftId: string): JsonContent | null {
+  return (
+    window.drafts.useLandingDraftStore
+      .getState()
+      .drafts.find(({ id }) => id === draftId)?.content ?? null
+  );
+}
+
+function stampShown(window: SendWindow, draftId: string): boolean {
+  return (
+    window.port.selectLandingSendStamp(
+      window.port.useLandingSendStamps.getState(),
+      draftId,
+    ) !== null
+  );
+}
+
+/**
+ * Wait for `work`, which waits on main's window file: its writes go out in
+ * batches on a timer, and land on the real disk.
+ */
+async function landed<T>(work: Promise<T>): Promise<T> {
+  const state = { done: false };
+  const tracked = work.finally(() => {
+    state.done = true;
+  });
+  while (!state.done) {
+    await vi.advanceTimersByTimeAsync(100);
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+  }
+  return tracked;
 }
 
 /** Let the windows' reads, locks and timers run, `ms` of fake time. */
-async function settle(ms: number): Promise<void> {
+async function elapse(ms: number): Promise<void> {
   await vi.advanceTimersByTimeAsync(ms);
 }
 
-const mains: UndeliveredSendsTestMain[] = [];
-
-async function start(
-  directory: string | null,
-): Promise<UndeliveredSendsTestMain> {
-  const main = await UndeliveredSendsTestMain.start(
-    directory,
-    nodeUndeliveredSendsFs,
-  );
+async function startMain(directory: string | null) {
+  const main = await LandingSendsTestMain.start(directory);
   mains.push(main);
   return main;
 }
 
 beforeEach(() => {
-  localStorage.clear();
-  toasts.error.mockClear();
-  toasts.info.mockClear();
+  // A draft a test delivered stays retired in this origin's storage.
+  window.localStorage.clear();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   Object.defineProperty(navigator, "locks", {
     configurable: true,
     value: new SharedLocks(),
   });
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-  vi.setSystemTime(1_767_225_600_000);
+  toasts.error.mockClear();
+  toasts.info.mockClear();
 });
 
 afterEach(async () => {
   for (const stop of stops.splice(0)) stop();
+  for (const main of mains.splice(0)) await landed(main.remove());
   vi.useRealTimers();
   Reflect.deleteProperty(navigator, "locks");
-  const folders = new Set(mains.map((main) => main.directory));
-  for (const main of mains.splice(0)) await main.close();
-  for (const folder of folders) {
-    await rm(folder, { recursive: true, force: true });
-  }
 });
 
-describe("a landing Send held without an answer", () => {
-  it("is settled by its own account at the deadline set at Send, which a sign-out and sign-in do not restart", async () => {
+describe("a landing Send on the desktop", () => {
+  it("is settled at the deadline set at Send by its own account, which a reload and a sign-in do not restart", async () => {
     const host = new FakeHost();
-    const main = await start(null);
-    const window = await openWindow(main, {
-      id: "w0",
-      userId: ALICE,
-      host,
-      draftIds: [DRAFT],
-    });
-    window.drive();
-    expect(pressSend(window, "epic-1", ALICE, DRAFT)).toBe(true);
-    // The create reached the host; its answer was lost with the identity.
-    host.epics.add("epic-1");
-    host.reachable = true;
-    await settle(5_000);
-    signIn(window.auth, null);
-    await settle(55_000);
-    signIn(window.auth, ALICE);
-    await settle(29_999);
-    expect(host.asked).toEqual([]);
-    expect(handoffOf(window, "epic-1", ALICE)?.landing?.landedAt).toBeNull();
+    const main = await startMain(null);
+    const first = await openWindow(main, { id: "w1", userId: ALICE, host });
+    await writeDraft(first, DRAFT, "ship it");
+    expect((await pressSend(first, "epic-a", ALICE, DRAFT)).kind).toBe("send");
+    host.epics.add("epic-a");
+    await elapse(60_000);
 
-    await settle(1);
-    expect(host.asked).toEqual(["epic-1"]);
-    expect(
-      handoffOf(window, "epic-1", ALICE)?.landing?.landedAt,
-    ).not.toBeNull();
-    expect(draftIds(window)).toEqual([]);
+    // The window reloads 60 s in, and its account signs out and in again.
+    const reloaded = await openWindow(main, { id: "w1", userId: null, host });
+    reloaded.drive();
+    await elapse(1_000);
+    signIn(reloaded.auth, ALICE);
+    expect(stampShown(reloaded, DRAFT)).toBe(true);
+    await elapse(28_000);
+    expect(host.asked).toEqual([]);
+
+    await elapse(1_000);
+    expect(host.asked).toEqual(["epic-a"]);
+    expect(main.stamps()).toEqual({});
+    expect(main.draftIds("w1")).toEqual([]);
+    expect(shownDrafts(reloaded)).toEqual([]);
+    expect(toasts.info).toHaveBeenCalledWith("Epic created in the background.");
   });
 
-  it("is retired at its deadline under another account, with no look at the host, and its draft handed back", async () => {
+  it("is given up when the account that looked is no longer signed in once the host answers", async () => {
     const host = new FakeHost();
-    host.reachable = true;
-    const main = await start(null);
-    const window = await openWindow(main, {
-      id: "w0",
-      userId: ALICE,
-      host,
-      draftIds: [DRAFT],
+    host.epics.add("epic-a");
+    let reply = (): void => undefined;
+    host.beforeReply = new Promise<void>((resolve) => {
+      reply = resolve;
     });
+    const main = await startMain(null);
+    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
+    await writeDraft(window, DRAFT, "ship it");
+    await pressSend(window, "epic-a", ALICE, DRAFT);
     window.drive();
-    expect(pressSend(window, "epic-1", ALICE, DRAFT)).toBe(true);
-    await settle(5_000);
-    signIn(window.auth, null);
+    await elapse(DEADLINE_MS);
+    expect(host.asked).toEqual(["epic-a"]);
+
     signIn(window.auth, BOB);
-    await settle(84_999);
-    expect(heldFor(window, DRAFT)?.userId).toBe(ALICE);
-
-    await settle(1);
-    expect(host.asked).toEqual([]);
-    expect(handoffOf(window, "epic-1", ALICE)).toMatchObject({
-      status: "failed",
-    });
-    expect(heldFor(window, DRAFT)).toBeNull();
-    expect(draftIds(window)).toEqual([DRAFT]);
-    expect(toasts.error).toHaveBeenCalledTimes(1);
+    reply();
+    await elapse(0);
+    expect(main.stamps()).toEqual({});
+    expect(main.draftIds("w1")).toEqual([DRAFT]);
+    expect(toasts.error).toHaveBeenCalledWith("Couldn't create epic.");
   });
 
-  it("after a relaunch, is settled at the deadline set at Send: delivered if the host has it, else handed back", async () => {
+  it("waits for a window that does not know its account yet, so a sibling that does makes the one look", async () => {
     const host = new FakeHost();
-    const main = await start(null);
-    const before = await openWindow(main, {
-      id: "w0",
-      userId: ALICE,
-      host,
-      draftIds: [DRAFT, "draft-2"],
-    });
-    expect(pressSend(before, "epic-held", ALICE, DRAFT)).toBe(true);
-    expect(pressSend(before, "epic-answered", ALICE, "draft-2")).toBe(true);
-    host.epics.add("epic-answered");
+    host.epics.add("epic-a");
+    const main = await startMain(null);
+    const sending = await openWindow(main, { id: "w1", userId: ALICE, host });
+    const loading = await openWindow(main, { id: "w2", userId: null, host });
+    loading.auth.useAuthStore.setState({ status: "signing-in" });
+    await writeDraft(sending, DRAFT, "ship it");
+    await pressSend(sending, "epic-a", ALICE, DRAFT);
+    // The loading window's driver is first in line at the deadline.
+    loading.drive();
+    sending.drive();
 
-    // A kill 30 s in: nothing of the window survives but main.
-    await settle(30_000);
-    localStorage.clear();
-    await main.close();
-    const relaunched = await start(main.directory);
+    await elapse(DEADLINE_MS);
+    expect(host.asked).toEqual(["epic-a"]);
+    expect(main.stamps()).toEqual({});
+    expect(main.draftIds("w1")).toEqual([]);
+    expect(toasts.error).not.toHaveBeenCalled();
+  });
+
+  it("is given up at its deadline under another account with no look at the host, and its draft is an ordinary draft again", async () => {
+    const host = new FakeHost();
+    host.epics.add("epic-a");
+    const main = await startMain(null);
+    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
+    await writeDraft(window, DRAFT, "ship it");
+    await pressSend(window, "epic-a", ALICE, DRAFT);
+    window.drive();
+    // Bob signs in on this machine before the deadline.
+    signIn(window.auth, BOB);
+
+    await elapse(DEADLINE_MS);
+    expect(host.asked).toEqual([]);
+    expect(main.stamps()).toEqual({});
+    expect(stampShown(window, DRAFT)).toBe(false);
+    expect(main.draftIds("w1")).toEqual([DRAFT]);
+    expect(textOf(window, DRAFT)).toEqual(doc("ship it"));
+    expect(toasts.error).toHaveBeenCalledWith("Couldn't create epic.");
+  });
+
+  it("after a relaunch at 30 s is settled at Send+90 s: delivered if the host has it, from main's copy too", async () => {
+    const host = new FakeHost();
+    const main = await startMain(null);
+    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
+    await writeDraft(window, DRAFT, "ship it");
+    await pressSend(window, "epic-a", ALICE, DRAFT);
+    await elapse(30_000);
+    await landed(main.close());
+    mains.splice(mains.indexOf(main), 1);
+
+    const relaunched = await startMain(main.directory);
+    host.epics.add("epic-a");
     const after = await openWindow(relaunched, {
-      id: "w0",
+      id: "w1",
       userId: ALICE,
       host,
-      draftIds: [DRAFT, "draft-2"],
     });
     after.drive();
-    host.reachable = true;
-    await settle(59_000);
+    expect(shownDrafts(after)).toEqual([DRAFT]);
+    expect(stampShown(after, DRAFT)).toBe(true);
+    await elapse(59_000);
     expect(host.asked).toEqual([]);
-    expect(heldFor(after, DRAFT)?.epicId).toBe("epic-held");
-
-    await settle(1_000);
-    expect(host.asked.toSorted()).toEqual(["epic-answered", "epic-held"]);
-    expect(
-      handoffOf(after, "epic-answered", ALICE)?.landing?.landedAt,
-    ).not.toBeNull();
-    expect(handoffOf(after, "epic-held", ALICE)).toMatchObject({
-      status: "failed",
-    });
-    expect(draftIds(after)).toEqual([DRAFT]);
-    expect(heldFor(after, DRAFT)).toBeNull();
-    expect(toasts.error).toHaveBeenCalledTimes(1);
+    await elapse(1_000);
+    expect(host.asked).toEqual(["epic-a"]);
+    expect(relaunched.draftIds("w1")).toEqual([]);
+    expect(shownDrafts(after)).toEqual([]);
   });
 
-  it("gives up at 90 s, shows it, and nothing delivers it after, whenever the host comes back", async () => {
+  it("gives up at 90 s, cancels the create, says so, and nothing delivers it after, whenever the host comes back", async () => {
     const host = new FakeHost();
-    const main = await start(null);
-    const window = await openWindow(main, {
-      id: "w0",
-      userId: ALICE,
-      host,
-      draftIds: [DRAFT, "draft-gone"],
-    });
+    host.reachable = false;
+    const main = await startMain(null);
+    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
+    await writeDraft(window, DRAFT, "ship it");
+    await pressSend(window, "epic-a", ALICE, DRAFT);
+    const create = window.held.landingSendDeadlineSignal("epic-a");
     window.drive();
-    const sentAt = Date.now();
-    expect(pressSend(window, "epic-1", ALICE, DRAFT)).toBe(true);
-    expect(pressSend(window, "epic-2", ALICE, "draft-gone")).toBe(true);
-    // The composer's own create, cancelled at the deadline.
-    const { release } = window.held.holdLandingSend("epic-1", sentAt);
-    const create = window.held.landingSendDeadlineSignal("epic-1");
-    // A draft that went while its Send was held still comes back as text.
-    window.drafts.useLandingDraftStore.getState().deleteDraft("draft-gone");
-
-    await settle(60_000);
-    host.reachable = true;
-    await settle(29_999);
-    expect(handoffOf(window, "epic-1", ALICE)?.status).toBe("pending");
+    await elapse(DEADLINE_MS - 1);
     expect(create?.aborted).toBe(false);
-    expect(toasts.error).not.toHaveBeenCalled();
-    await settle(1);
+
+    await elapse(1);
     expect(create?.aborted).toBe(true);
-    release();
-    await settle(0);
+    expect(main.stamps()).toEqual({});
+    expect(toasts.error).toHaveBeenCalledTimes(1);
+    expect(textOf(window, DRAFT)).toEqual(doc("ship it"));
 
-    expect(host.asked.toSorted()).toEqual(["epic-1", "epic-2"]);
-    expect(handoffOf(window, "epic-1", ALICE)).toMatchObject({
-      status: "failed",
-    });
-    expect(handoffOf(window, "epic-1", ALICE)?.landing).toBeUndefined();
-    expect(heldFor(window, DRAFT)).toBeNull();
-    expect(toasts.error).toHaveBeenCalledTimes(2);
-    const drafts = window.drafts.useLandingDraftStore.getState().drafts;
-    expect(drafts.map(({ id }) => id)).toContain(DRAFT);
-    expect(
-      drafts.filter(({ id }) => id !== DRAFT).map(({ content }) => content),
-    ).toEqual([MESSAGE_CONTENT]);
-
-    await settle(10 * 60_000);
-    expect(host.asked).toHaveLength(2);
-    expect(host.epics).toEqual(new Set());
-    expect(main.read(recordKey(ALICE, "epic-1"))).toContain('"failed"');
-  });
-
-  it("takes its draft out of every window and main's copy of each once delivered, but not a draft edited since", async () => {
-    const host = new FakeHost();
+    // The host comes back holding the epic: nothing asks or delivers again.
     host.reachable = true;
-    const main = await start(null);
-    const first = await openWindow(main, {
-      id: "w0",
-      userId: ALICE,
-      host,
-      draftIds: [DRAFT],
-    });
-    const second = await openWindow(main, {
-      id: "w1",
-      userId: ALICE,
-      host,
-      draftIds: [DRAFT],
-    });
-    first.drive();
-    second.drive();
-    expect(pressSend(first, "epic-1", ALICE, DRAFT)).toBe(true);
-    host.epics.add("epic-1");
-    await settle(90_000);
-
-    expect(host.asked).toEqual(["epic-1"]);
-    expect(draftIds(first)).toEqual([]);
-    expect(draftIds(second)).toEqual([]);
-    expect(first.removedInMain).toEqual([DRAFT]);
-    expect(second.removedInMain).toEqual([DRAFT]);
-    expect(toasts.info).toHaveBeenCalledTimes(1);
-
-    const third = await openWindow(main, {
-      id: "w2",
-      userId: ALICE,
-      host,
-      draftIds: ["draft-2"],
-    });
-    const fourth = await openWindow(main, {
-      id: "w3",
-      userId: ALICE,
-      host,
-      draftIds: ["draft-2"],
-    });
-    third.drive();
-    fourth.drive();
-    expect(pressSend(third, "epic-2", ALICE, "draft-2")).toBe(true);
-    host.epics.add("epic-2");
-    fourth.drafts.useLandingDraftStore
-      .getState()
-      .setDraftContent("draft-2", doc("and the signup bug"), null);
-    await settle(90_000);
-    expect(draftIds(third)).toEqual([]);
-    expect(third.removedInMain).toEqual(["draft-2"]);
-    expect(draftIds(fourth)).toEqual(["draft-2"]);
-    expect(fourth.removedInMain).toEqual([]);
-  });
-
-  it("holds its draft in a sibling window, never as a draft to send, until it is handed back", async () => {
-    const host = new FakeHost();
-    host.reachable = true;
-    const main = await start(null);
-    const first = await openWindow(main, {
-      id: "w0",
-      userId: ALICE,
-      host,
-      draftIds: [DRAFT],
-    });
-    const second = await openWindow(main, {
-      id: "w1",
-      userId: ALICE,
-      host,
-      draftIds: [DRAFT],
-    });
-    second.drive();
-    expect(pressSend(first, "epic-1", ALICE, DRAFT)).toBe(true);
-    await settle(5_000);
-    expect(heldFor(second, DRAFT)).toMatchObject({
-      epicId: "epic-1",
-      userId: ALICE,
-    });
-    // Another account's window holds it too, as that account's.
-    const other = await openWindow(main, {
-      id: "w2",
-      userId: BOB,
-      host,
-      draftIds: [DRAFT],
-    });
-    expect(heldFor(other, DRAFT)).toMatchObject({ userId: ALICE });
-
-    await settle(85_000);
-    expect(heldFor(first, DRAFT)).toBeNull();
-    expect(heldFor(second, DRAFT)).toBeNull();
-    expect(draftIds(second)).toEqual([DRAFT]);
-  });
-
-  it("admits one Send of a draft when a sibling sends it before hearing of the first", async () => {
-    const host = new FakeHost();
-    const main = await start(null);
-    const first = await openWindow(main, {
-      id: "w0",
-      userId: ALICE,
-      host,
-      draftIds: [DRAFT],
-    });
-    const sibling = await openWindow(main, {
-      id: "w1",
-      userId: ALICE,
-      host,
-      draftIds: [DRAFT],
-    });
-    main.hold("w1");
-    const sends: string[] = [];
-    const send = (window: HeldWindow, epicId: string) =>
-      window.held.admitLandingDraftSend(DRAFT, () => {
-        expect(pressSend(window, epicId, ALICE, DRAFT)).toBe(true);
-        sends.push(epicId);
-      });
-    await expect(send(first, "epic-first")).resolves.toBe("admitted");
-    expect(heldFor(sibling, DRAFT)).toBeNull();
-    await expect(send(sibling, "epic-second")).resolves.toBe("held");
-
-    expect(sends).toEqual(["epic-first"]);
-    expect(main.read(recordKey(ALICE, "epic-first"))).not.toBeNull();
-    expect(main.read(recordKey(ALICE, "epic-second"))).toBeNull();
-    expect(heldFor(sibling, DRAFT)?.epicId).toBe("epic-first");
-  });
-
-  it("refuses a Send whose check against the other windows could not be read", async () => {
-    const host = new FakeHost();
-    const main = await start(null);
-    const first = await openWindow(main, {
-      id: "w0",
-      userId: ALICE,
-      host,
-      draftIds: [DRAFT],
-    });
-    const bridgeFor = main.bridgeFor.bind(main);
-    let failList = false;
-    vi.spyOn(main, "bridgeFor").mockImplementation((id) => {
-      const bridge = bridgeFor(id);
-      return {
-        ...bridge,
-        call: (request) => {
-          if (
-            failList &&
-            request.kind === "list" &&
-            request.name === HANDOFFS
-          ) {
-            failList = false;
-            return { kind: "unavailable", reason: "held for one read" };
-          }
-          return bridge.call(request);
-        },
-      };
-    });
-    const sibling = await openWindow(main, {
-      id: "w1",
-      userId: ALICE,
-      host,
-      draftIds: [DRAFT],
-    });
-    main.hold("w1");
-    expect(pressSend(first, "epic-first", ALICE, DRAFT)).toBe(true);
-    expect(heldFor(sibling, DRAFT)).toBeNull();
-    failList = true;
-    const admission = await sibling.held.admitLandingDraftSend(DRAFT, () => {
-      expect(pressSend(sibling, "epic-second", ALICE, DRAFT)).toBe(true);
-    });
-    expect(admission).toBe("unchecked");
-    expect(main.read(recordKey(ALICE, "epic-second"))).toBeNull();
-  });
-
-  it("takes a delivered draft out of a window whose drafts load after it landed", async () => {
-    const host = new FakeHost();
-    host.reachable = true;
-    const main = await start(null);
-    const first = await openWindow(main, {
-      id: "w0",
-      userId: ALICE,
-      host,
-      draftIds: [DRAFT],
-    });
-    const late = await openWindow(main, {
-      id: "w1",
-      userId: ALICE,
-      host,
-      draftIds: [],
-    });
-    first.drive();
-    late.drive();
-    expect(pressSend(first, "epic-1", ALICE, DRAFT)).toBe(true);
-    host.epics.add("epic-1");
-    await settle(90_000);
-    expect(draftIds(first)).toEqual([]);
-    expect(handoffOf(late, "epic-1", ALICE)?.landing?.landedAt).not.toBeNull();
-
-    showDrafts(late.drafts, [DRAFT]);
-    await settle(0);
-    expect(draftIds(late)).toEqual([]);
-    expect(late.removedInMain).toEqual([DRAFT]);
-  });
-
-  it("hands nothing back when an accepted Clear overtakes the deadline's look", async () => {
-    const host = new FakeHost();
-    host.reachable = true;
-    const answer = Promise.withResolvers<void>();
-    host.beforeReply = answer.promise;
-    const main = await start(null);
-    const window = await openWindow(main, {
-      id: "w0",
-      userId: ALICE,
-      host,
-      draftIds: [DRAFT],
-    });
-    window.drive();
-    expect(pressSend(window, "epic-1", ALICE, DRAFT)).toBe(true);
-    await settle(90_000);
-    expect(host.asked).toEqual(["epic-1"]);
-    // The Clear is heard through the preferences before the sends' notice.
-    main.hold("w0");
-    await window.preferences.openDesktopPreferences(
-      connectUndeliveredSendsPreferences(main),
-    );
-    await window.wipe.clearAllPersistedStores({ hostClear: null });
-    expect(main.read(recordKey(ALICE, "epic-1"))).toBeNull();
-    expect(draftIds(window)).toEqual([]);
-
-    answer.resolve();
-    await settle(1_000);
-    expect(draftIds(window)).toEqual([]);
-    expect(main.read(recordKey(ALICE, "epic-1"))).toBeNull();
-    expect(toasts.error).not.toHaveBeenCalled();
-  });
-
-  it("leaves nothing to hand back once an accepted Clear took it", async () => {
-    const host = new FakeHost();
-    host.reachable = true;
-    const main = await start(null);
-    const window = await openWindow(main, {
-      id: "w0",
-      userId: ALICE,
-      host,
-      draftIds: [DRAFT],
-    });
-    window.drive();
-    expect(pressSend(window, "epic-1", ALICE, DRAFT)).toBe(true);
-    await window.preferences.openDesktopPreferences(
-      connectUndeliveredSendsPreferences(main),
-    );
-    await window.wipe.clearAllPersistedStores({ hostClear: null });
-    expect(
-      window.handoffs.useInitialChatHandoffStore.getState().handoffs,
-    ).toEqual({});
-    expect(main.read(recordKey(ALICE, "epic-1"))).toBeNull();
-
-    await settle(10 * 60_000);
+    host.epics.add("epic-a");
+    await elapse(10 * 60_000);
     expect(host.asked).toEqual([]);
-    expect(draftIds(window)).toEqual([]);
+    expect(shownDrafts(window)).toEqual([DRAFT]);
+    expect(main.draftIds("w1")).toEqual([DRAFT]);
+  });
+
+  it("once delivered, takes its draft out of every window and main's copy of each, but keeps a copy edited since, after a relaunch too", async () => {
+    const host = new FakeHost();
+    host.epics.add("epic-a");
+    const main = await startMain(null);
+    const sending = await openWindow(main, { id: "w1", userId: ALICE, host });
+    const sibling = await openWindow(main, { id: "w2", userId: ALICE, host });
+    const closed = await openWindow(main, { id: "w3", userId: ALICE, host });
+    await writeDraft(sending, DRAFT, "ship it");
+    await writeDraft(sibling, DRAFT, "ship it");
+    await writeDraft(closed, DRAFT, "ship it");
+    main.hold("w3");
+    await pressSend(sending, "epic-a", ALICE, DRAFT);
+    // The sibling's copy is edited after the Send.
+    await writeDraft(sibling, DRAFT, "ship it, and the docs");
+    sending.drive();
+
+    await elapse(DEADLINE_MS);
+    expect(main.draftIds("w1")).toEqual([]);
+    expect(main.draftIds("w3")).toEqual([]);
+    expect(shownDrafts(sending)).toEqual([]);
+    // Deleted as a draft is: retired, so no host mirror brings it back.
+    expect(sending.retirement.landingDraftIsRetired(DRAFT)).toBe(true);
+    expect(textOf(sibling, DRAFT)).toEqual(doc("ship it, and the docs"));
+    expect(main.draftIds("w2")).toEqual([DRAFT]);
+
+    // The held window's own write of the text as sent lands late: refused.
+    await landed(closed.drafts.flushLandingDraftProjection());
+    main.deliver("w3");
+    expect(shownDrafts(closed)).toEqual([]);
+    await landed(main.close());
+    mains.splice(mains.indexOf(main), 1);
+    const relaunched = await startMain(main.directory);
+    expect(relaunched.draftIds("w1")).toEqual([]);
+    expect(relaunched.draftIds("w3")).toEqual([]);
+    expect(relaunched.windows.get("w2").landingDrafts).toMatchObject([
+      { id: DRAFT, content: doc("ship it, and the docs") },
+    ]);
+  });
+
+  it("never brings a delivered draft back from a write made before the delivery, whole or as an edit", async () => {
+    const host = new FakeHost();
+    const main = await startMain(null);
+    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
+    await writeDraft(window, DRAFT, "ship it");
+    const row = main.windows.get("w1").landingDrafts.at(0);
+    if (row === undefined) throw new Error("no row");
+    const sent = await pressSend(window, "epic-a", ALICE, DRAFT);
+    if (sent.kind !== "send") throw new Error(sent.reason);
+    sent.send.settle("landed");
+    await elapse(0);
+    expect(main.draftIds("w1")).toEqual([]);
+
+    await landed(
+      main.windows.update("w1", {
+        landingDraftEdits: [{ kind: "create", draft: row, clearRevision: 0 }],
+      }),
+    );
+    await landed(
+      main.windows.update("w1", {
+        landingDrafts: [row],
+        activeLandingDraftId: DRAFT,
+      }),
+    );
+    expect(main.draftIds("w1")).toEqual([]);
+  });
+
+  it("serves no delivered draft from a window file written before the delivery", async () => {
+    const host = new FakeHost();
+    const main = await startMain(null);
+    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
+    await writeDraft(window, DRAFT, "ship it");
+    await landed(main.disk.flush());
+    const windowFile = join(main.directory, "desktop-windows.json");
+    const beforeDelivery = await readFile(windowFile, "utf8");
+    const sent = await pressSend(window, "epic-a", ALICE, DRAFT);
+    if (sent.kind !== "send") throw new Error(sent.reason);
+    sent.send.settle("landed");
+    await elapse(0);
+    await landed(main.close());
+    mains.splice(mains.indexOf(main), 1);
+
+    // A crash left the window file as it was before the delivery.
+    await writeFile(windowFile, beforeDelivery);
+    const relaunched = await startMain(main.directory);
+    expect(relaunched.draftIds("w1")).toEqual([]);
+  });
+
+  it("shows as sending in a sibling window, never as a draft to send, until it is given up", async () => {
+    const host = new FakeHost();
+    const main = await startMain(null);
+    const sending = await openWindow(main, { id: "w1", userId: ALICE, host });
+    const sibling = await openWindow(main, { id: "w2", userId: ALICE, host });
+    await writeDraft(sending, DRAFT, "ship it");
+    await writeDraft(sibling, DRAFT, "ship it");
+    await pressSend(sending, "epic-a", ALICE, DRAFT);
+    sibling.drive();
+    expect(stampShown(sibling, DRAFT)).toBe(true);
+    expect((await pressSend(sibling, "epic-b", ALICE, DRAFT)).kind).toBe(
+      "refused",
+    );
+
+    await elapse(DEADLINE_MS);
+    expect(stampShown(sibling, DRAFT)).toBe(false);
+    expect(stampShown(sending, DRAFT)).toBe(false);
+  });
+
+  it("stamps one Send of a draft when a sibling sends it before hearing of the first", async () => {
+    const host = new FakeHost();
+    const main = await startMain(null);
+    const first = await openWindow(main, { id: "w1", userId: ALICE, host });
+    const second = await openWindow(main, { id: "w2", userId: ALICE, host });
+    await writeDraft(first, DRAFT, "ship it");
+    await writeDraft(second, DRAFT, "ship it");
+    main.hold("w2");
+    await pressSend(first, "epic-a", ALICE, DRAFT);
+    expect(stampShown(second, DRAFT)).toBe(false);
+
+    expect(await pressSend(second, "epic-b", ALICE, DRAFT)).toEqual({
+      kind: "refused",
+      reason: "sending",
+    });
+    expect(Object.values(main.stamps()).map(({ epicId }) => epicId)).toEqual([
+      "epic-a",
+    ]);
+    expect(second.held.landingSendDeadlineSignal("epic-b")).toBeUndefined();
+  });
+
+  it("stamps only the content main holds: an edit not yet in main is not sent", async () => {
+    const host = new FakeHost();
+    const main = await startMain(null);
+    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
+    await writeDraft(window, DRAFT, "ship it");
+    window.drafts.useLandingDraftStore
+      .getState()
+      .setDraftContent(DRAFT, doc("ship it now"), null);
+
+    expect(
+      window.held.beginLandingSend({
+        draftId: DRAFT,
+        epicId: "epic-a",
+        hostId: HOST,
+        accountId: ALICE,
+        sentAt: Date.now(),
+      }),
+    ).toEqual({ kind: "refused", reason: "changed" });
+    expect((await pressSend(window, "epic-a", ALICE, DRAFT)).kind).toBe("send");
+  });
+
+  it("sends nothing when main does not save the stamp, and settles with the same outcome when main does not save it the first time", async () => {
+    const host = new FakeHost();
+    host.epics.add("epic-a");
+    const main = await startMain(null);
+    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
+    await writeDraft(window, DRAFT, "ship it");
+    main.fs.failNext = "write";
+    expect(await pressSend(window, "epic-a", ALICE, DRAFT)).toEqual({
+      kind: "refused",
+      reason: "unavailable",
+    });
+    expect(main.stamps()).toEqual({});
+    expect(window.held.landingSendDeadlineSignal("epic-a")).toBeUndefined();
+
+    await pressSend(window, "epic-a", ALICE, DRAFT);
+    window.drive();
+    await elapse(DEADLINE_MS - 1);
+    main.fs.failNext = "rename";
+    await elapse(1);
+    expect(host.asked).toEqual(["epic-a"]);
+    expect(main.stamps()).not.toEqual({});
+    expect(main.draftIds("w1")).toEqual([DRAFT]);
+    // The host loses the epic before the retry: the outcome stays.
+    host.epics.clear();
+    await elapse(5_000);
+    expect(host.asked).toEqual(["epic-a"]);
+    expect(main.stamps()).toEqual({});
+    expect(main.draftIds("w1")).toEqual([]);
+  });
+
+  it("gives up a stamp whose answer was lost before the window sent anything, at its deadline", async () => {
+    const host = new FakeHost();
+    const main = await startMain(null);
+    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
+    const sibling = await openWindow(main, { id: "w2", userId: ALICE, host });
+    await writeDraft(window, DRAFT, "ship it");
+    main.loseNextReply("w1");
+    expect(await pressSend(window, "epic-a", ALICE, DRAFT)).toEqual({
+      kind: "refused",
+      reason: "unavailable",
+    });
+    // Main saved it: every window shows it as sending.
+    expect(stampShown(sibling, DRAFT)).toBe(true);
+    sibling.drive();
+
+    await elapse(DEADLINE_MS);
+    expect(host.asked).toEqual(["epic-a"]);
+    expect(main.stamps()).toEqual({});
+    expect(textOf(window, DRAFT)).toEqual(doc("ship it"));
+    expect(stampShown(window, DRAFT)).toBe(false);
+  });
+
+  it("applies nothing when an accepted Clear overtakes the deadline's look", async () => {
+    const host = new FakeHost();
+    host.epics.add("epic-a");
+    let reply = (): void => undefined;
+    host.beforeReply = new Promise<void>((resolve) => {
+      reply = resolve;
+    });
+    const main = await startMain(null);
+    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
+    await writeDraft(window, DRAFT, "ship it");
+    await pressSend(window, "epic-a", ALICE, DRAFT);
+    window.drive();
+    await elapse(DEADLINE_MS);
+    expect(host.asked).toEqual(["epic-a"]);
+
+    await landed(main.service.clear({ requestId: "clear" }));
+    expect(main.stamps()).toEqual({});
+    reply();
+    await elapse(0);
+    expect(toasts.info).not.toHaveBeenCalled();
     expect(toasts.error).not.toHaveBeenCalled();
+  });
+
+  it("fences the settlement of an earlier Send once the draft is sent again", async () => {
+    const host = new FakeHost();
+    const main = await startMain(null);
+    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
+    await writeDraft(window, DRAFT, "ship it");
+    const first = await pressSend(window, "epic-a", ALICE, DRAFT);
+    if (first.kind !== "send") throw new Error(first.reason);
+    const { stamp } = first.send;
+    if (stamp === null) throw new Error("not stamped");
+    first.send.settle("given-up");
+    await elapse(0);
+    await pressSend(window, "epic-b", ALICE, DRAFT);
+
+    expect(
+      await window.held.settleLandingSendOnce(DRAFT, stamp, "landed", null),
+    ).toBe("stale");
+    expect(Object.values(main.stamps()).map(({ epicId }) => epicId)).toEqual([
+      "epic-b",
+    ]);
+    expect(main.draftIds("w1")).toEqual([DRAFT]);
+  });
+
+  it("keeps its stamp across a move to another window, and a landing takes the moved copy", async () => {
+    const host = new FakeHost();
+    host.epics.add("epic-a");
+    const main = await startMain(null);
+    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
+    const other = await openWindow(main, { id: "w2", userId: ALICE, host });
+    await writeDraft(window, DRAFT, "ship it");
+    await pressSend(window, "epic-a", ALICE, DRAFT);
+    const transfer = main.windows.moveLandingDraft("w1", "w2", DRAFT);
+    if (transfer === null) throw new Error("not moved");
+    await landed(transfer.durable);
+    expect(main.draftIds("w2")).toEqual([DRAFT]);
+    expect(Object.keys(main.stamps())).toEqual([DRAFT]);
+    other.drive();
+
+    await elapse(DEADLINE_MS);
+    expect(main.draftIds("w2")).toEqual([]);
+    expect(main.draftIds("w1")).toEqual([]);
+    expect(main.windows.rollbackLandingDraftMove(transfer)).toBeNull();
   });
 });

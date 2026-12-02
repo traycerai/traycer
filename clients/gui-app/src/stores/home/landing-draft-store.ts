@@ -1,3 +1,4 @@
+import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import {
   applyLandingDraftLineageEdits,
   lineageKey,
@@ -495,6 +496,11 @@ export function setLandingDraftDesktopProjectionBridge(
   setLandingDraftLocalPersistenceEnabled(bridge === null);
 }
 
+/** Main's copy of this window's landing drafts, brought up to date. */
+export function flushLandingDraftProjection(): Promise<void> {
+  return desktopProjectionBridge?.flush() ?? Promise.resolve();
+}
+
 export function applyLandingDraftDesktopProjection(
   snapshot: DesktopPerWindowSnapshot,
 ): void {
@@ -519,6 +525,7 @@ export function applyLandingDraftDesktopProjection(
     };
   }
   if (snapshot.landingDraftLineageOnly === true) return;
+  if (applyLandingDraftsRemoved(snapshot)) return;
   if (
     snapshot.landingDraftsRestored !== undefined &&
     hasAppliedDesktopProjection
@@ -633,6 +640,41 @@ function applyRestoredLandingDrafts(
   } finally {
     applyingDesktopProjection = false;
   }
+}
+
+/** Whether `snapshot` is main's notice of delivered drafts, now applied. */
+function applyLandingDraftsRemoved(
+  snapshot: DesktopPerWindowSnapshot,
+): boolean {
+  const removed = snapshot.landingDraftsRemoved;
+  if (removed === undefined) return false;
+  if (hasAppliedDesktopProjection) removeDeliveredLandingDrafts(removed);
+  return true;
+}
+
+/**
+ * A Send of each draft was confirmed delivered: this window's copy goes when
+ * it still holds the content sent, as a delete of the draft, so an adopted
+ * draft's host row goes with it. A copy edited since stays.
+ */
+function removeDeliveredLandingDrafts(
+  removed: NonNullable<DesktopPerWindowSnapshot["landingDraftsRemoved"]>,
+): void {
+  for (const { draftId, fingerprint } of removed) {
+    const draft = useLandingDraftStore
+      .getState()
+      .drafts.find(({ id }) => id === draftId);
+    if (draft === undefined) continue;
+    if (landingDraftFingerprint(draft) !== fingerprint) continue;
+    useLandingDraftStore.getState().deleteDraft(draftId);
+  }
+}
+
+/** The fingerprint main holds for this draft's content, once projected. */
+export function landingDraftFingerprint(draft: LandingDraftTab): string {
+  return landingDraftContentFingerprint(
+    projectLandingDraftForDesktop(draft).content,
+  );
 }
 
 function applyLandingDraftOwnershipChange(

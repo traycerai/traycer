@@ -13,14 +13,10 @@ import { createDesktopRecordMapStorage } from "@/lib/persist/desktop-record-map-
 import { installDesktopUndeliveredSendsFollow } from "@/lib/persist/cross-window-rehydrate";
 import {
   desktopUndeliveredSends,
-  listUndeliveredSends,
   readUndeliveredSend,
   requireUndeliveredSendsLoaded,
 } from "@/lib/persist/undelivered-sends-port";
-import {
-  recordMapStorageKey,
-  recordMapStoragePrefix,
-} from "@/lib/persist/keys";
+import { recordMapStorageKey } from "@/lib/persist/keys";
 
 export type InitialChatHandoffStatus =
   | "pending"
@@ -64,32 +60,6 @@ export interface InitialChatHandoff {
   readonly failureReason: string | null;
   readonly createdAt: number;
   readonly updatedAt: number;
-  /**
-   * The landing composer's `epic.create` for this epic, from Send until it
-   * is settled. Absent on every other handoff, and once a create failed.
-   */
-  readonly landing?: LandingCreateHold;
-}
-
-/**
- * A landing Send's create, kept with its handoff until it is settled.
- *
- * While `landedAt` is `null` the send is HELD: it was pressed, and nothing
- * has shown yet whether its epic exists. The draft it came from cannot be
- * sent a second time meanwhile, in any window. The send's deadline is
- * `createdAt` plus `HELD_LANDING_SEND_DEADLINE_MS`: the host is asked then,
- * and the send is landed or failed for good (`held-landing-sends.ts`).
- */
-export interface LandingCreateHold {
-  /** The landing draft the message was sent from, `null` for none. */
-  readonly draftId: string | null;
-  /**
-   * {@link landingDraftFingerprint} of that draft when it was sent: a draft
-   * edited since is the person's newer text and is kept when the epic lands.
-   */
-  readonly draftFingerprint: string;
-  /** When the epic was shown to exist; `null` while held. */
-  readonly landedAt: number | null;
 }
 
 export interface RegisterInitialChatHandoffInput extends InitialChatHandoffScope {
@@ -109,8 +79,6 @@ export interface RegisterInitialChatHandoffInput extends InitialChatHandoffScope
   readonly messageId: string;
   readonly clientActionId: string;
   readonly createdAt: number;
-  /** Only the landing composer's create is held; see {@link LandingCreateHold}. */
-  readonly landing?: LandingCreateHold;
 }
 
 interface InitialChatHandoffStore {
@@ -142,8 +110,6 @@ interface InitialChatHandoffStore {
     reason: string,
   ) => boolean;
   consume: (scope: InitialChatHandoffScope) => void;
-  /** The held create's epic was shown to exist. */
-  markLanded: (scope: InitialChatHandoffScope, at: number) => boolean;
   resetForTests: () => void;
 }
 
@@ -266,29 +232,13 @@ export function migrateInitialChatHandoffState(
   for (const value of Object.values(persisted.handoffs)) {
     if (!isPersistedHandoff(value)) continue;
     const key = initialChatHandoffKey(value);
-    const { landing: _landing, ...rest } = value;
-    const landing = readPersistedLanding(value.landing);
     handoffs[key] = {
-      ...rest,
+      ...value,
       key,
       placement: readPersistedPlacement(value.placement),
-      ...(landing === null ? {} : { landing }),
     };
   }
   return { handoffs };
-}
-
-/**
- * A held create read back, or `null` for none. One the shape does not match
- * is dropped, and its handoff reads as an ordinary one.
- */
-function readPersistedLanding(value: unknown): LandingCreateHold | null {
-  if (!isRecord(value)) return null;
-  const { draftId, draftFingerprint, landedAt } = value;
-  if (draftId !== null && typeof draftId !== "string") return null;
-  if (typeof draftFingerprint !== "string") return null;
-  if (landedAt !== null && typeof landedAt !== "number") return null;
-  return { draftId, draftFingerprint, landedAt };
 }
 
 export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
@@ -316,9 +266,6 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
               failureReason: null,
               createdAt: input.createdAt,
               updatedAt: input.createdAt,
-              ...(input.landing === undefined
-                ? {}
-                : { landing: input.landing }),
             },
           },
         }));
@@ -376,11 +323,9 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
             updatedAt: Date.now(),
           };
         }),
-      // A failure ends a held create: nothing sends it again, and its draft
-      // is the person's to send.
       markFailed: (scope, reason) =>
         updateHandoff(set, scope, (handoff) => ({
-          ...withoutLanding(handoff),
+          ...handoff,
           status: "failed",
           failureReason: reason,
           updatedAt: Date.now(),
@@ -390,7 +335,7 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
           if (handoff.chatId !== chatId) return null;
           if (handoff.clientActionId !== clientActionId) return null;
           return {
-            ...withoutLanding(handoff),
+            ...handoff,
             status: "failed",
             failureReason: reason,
             updatedAt: Date.now(),
@@ -405,17 +350,6 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
           return { handoffs: next };
         });
       },
-      markLanded: (scope, at) =>
-        updateHandoff(set, scope, (handoff) => {
-          const landing = handoff.landing;
-          if (landing === undefined || landing.landedAt !== null) return null;
-          if (handoff.status === "failed") return null;
-          return {
-            ...handoff,
-            landing: { ...landing, landedAt: at },
-            updatedAt: at,
-          };
-        }),
       resetForTests: () => {
         set({ handoffs: {} });
       },
@@ -526,39 +460,6 @@ function handoffSaved(input: RegisterInitialChatHandoffInput): boolean {
   }
 }
 
-/**
- * The handoffs where they are kept, not this window's copy of them: on the
- * desktop main, which another window or a Clear may have changed without
- * this window hearing yet; elsewhere Local Storage, which every window
- * reads. `null` when main cannot be read.
- */
-export async function readLiveInitialChatHandoffs(): Promise<Readonly<
-  Record<string, InitialChatHandoff>
-> | null> {
-  if (!desktopUndeliveredSends()) {
-    await useInitialChatHandoffStore.persist.rehydrate();
-    return useInitialChatHandoffStore.getState().handoffs;
-  }
-  const name = persistKey(STORE_KEYS.initialChatHandoff);
-  let entries: Readonly<Record<string, string>>;
-  try {
-    entries = listUndeliveredSends(name).entries;
-  } catch {
-    return null;
-  }
-  const prefix = recordMapStoragePrefix(name);
-  const records: Record<string, unknown> = {};
-  for (const [key, text] of Object.entries(entries)) {
-    if (!key.startsWith(prefix)) continue;
-    try {
-      records[key] = JSON.parse(text);
-    } catch {
-      // Not a handoff the store could load either.
-    }
-  }
-  return migrateInitialChatHandoffState({ handoffs: records }).handoffs;
-}
-
 /** Memory only: main never saved it, and reloads the store from disk. */
 function forgetUnsavedHandoff(input: RegisterInitialChatHandoffInput): void {
   const key = initialChatHandoffKey(input);
@@ -624,66 +525,6 @@ function updateHandoff(
     };
   });
   return updated;
-}
-
-function withoutLanding(handoff: InitialChatHandoff): InitialChatHandoff {
-  const { landing: _landing, ...rest } = handoff;
-  return rest;
-}
-
-/** The held create a handoff carries, or `null` once it landed or failed. */
-export function heldLandingCreate(
-  handoff: InitialChatHandoff,
-): LandingCreateHold | null {
-  const landing = handoff.landing;
-  if (landing === undefined || landing.landedAt !== null) return null;
-  return handoff.status === "failed" ? null : landing;
-}
-
-/**
- * The held send of `draftId`, whatever account sent it: its draft is not
- * sent a second time while it is held.
- */
-export function selectHeldLandingSendForDraft(
-  state: Pick<InitialChatHandoffStore, "handoffs">,
-  draftId: string | null,
-): InitialChatHandoff | null {
-  if (draftId === null) return null;
-  for (const handoff of Object.values(state.handoffs)) {
-    if (heldLandingCreate(handoff)?.draftId === draftId) return handoff;
-  }
-  return null;
-}
-
-/**
- * A landing draft's content, compared across windows and launches: images
- * by hash, keys in one order.
- */
-export function landingDraftFingerprint(content: JsonContent): string {
-  const text = canonicalJson(stripBase64ImageNodes(content));
-  // FNV-1a, twice over with different offsets: a mismatch only keeps a draft.
-  let first = 0x811c9dc5;
-  let second = 0x01000193;
-  for (let index = 0; index < text.length; index += 1) {
-    const code = text.charCodeAt(index);
-    first = Math.imul(first ^ code, 0x01000193) >>> 0;
-    second = Math.imul(second ^ code, 0x811c9dc5) >>> 0;
-  }
-  return `${text.length.toString(36)}-${first.toString(36)}-${second.toString(36)}`;
-}
-
-function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) {
-    return `[${value.map((item) => canonicalJson(item)).join(",")}]`;
-  }
-  if (isRecord(value)) {
-    return `{${Object.keys(value)
-      .filter((key) => value[key] !== undefined)
-      .sort()
-      .map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`)
-      .join(",")}}`;
-  }
-  return JSON.stringify(value);
 }
 
 /**

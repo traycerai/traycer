@@ -53,6 +53,7 @@ import { parseJsonValue } from "../../ipc-contracts/window-state-parsers";
 import { syncDirectory, writeFileDurably } from "../app/durable-file-write";
 import { DRAFT_IMAGES_DIRECTORY_NAME } from "../draft-images/draft-image-store";
 import { UNDELIVERED_SENDS_CLEARED_BY_STORE } from "./undelivered-sends-store";
+import { LANDING_SENDS_CLEARED_BY_STORE } from "./landing-send-store";
 import { loggableError } from "./loggable-error";
 
 export const DESKTOP_STATE_DIRECTORY_NAME = "desktop-state";
@@ -3042,13 +3043,14 @@ export class DesktopStateService {
         cause: error,
       });
     }
-    // The draft image folder and the undelivered sends are not records here;
-    // each has its own clear.
+    // The draft image folder, the undelivered sends and the landing sends
+    // are not records here; each has its own clear.
     const listed = names.filter(
       (name) =>
         name !== IMPORT_FILE_NAME &&
         name !== DRAFT_IMAGES_DIRECTORY_NAME &&
-        !UNDELIVERED_SENDS_CLEARED_BY_STORE.has(name),
+        !UNDELIVERED_SENDS_CLEARED_BY_STORE.has(name) &&
+        !LANDING_SENDS_CLEARED_BY_STORE.has(name),
     );
     const named = [...this.clearNameSources].flatMap((source) => source());
     return [...new Set([...listed, ...named])];

@@ -611,6 +611,12 @@ function buildFakeBridge(
       },
       onChange: (_handler) => ({ dispose: () => undefined }),
     },
+    landingSends: {
+      call: () => {
+        throw new Error("not used by the runner host");
+      },
+      onChange: (_handler) => ({ dispose: () => undefined }),
+    },
     support: {
       getSnapshot: async () => ({
         appName: "Traycer",

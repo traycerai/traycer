@@ -5,6 +5,7 @@ import {
   type LandingDraftLineage,
   type LandingDraftLineageEdit,
 } from "@traycer-clients/shared/landing-draft-lineage";
+import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import { randomUUID } from "node:crypto";
 import { movedTabLayout } from "./moved-tab-layout";
 import { EventEmitter } from "node:events";
@@ -24,7 +25,17 @@ export interface PerWindowStateChange {
    * Only renderer-authored updates can be echoes; `landing-restore` is main
    * letting back drafts it held while the import ledger could not be read.
    */
-  readonly origin: "update" | "clear" | "landing-transfer" | "landing-restore";
+  readonly origin:
+    | "update"
+    | "clear"
+    | "landing-transfer"
+    | "landing-restore"
+    | "landing-delivered";
+}
+
+/** The landing drafts a confirmed Send delivered, by content as sent. */
+export interface DeliveredLandingDrafts {
+  deliveredFingerprints(draftId: string): ReadonlySet<string>;
 }
 
 type PerWindowStateListener = (change: PerWindowStateChange) => void;
@@ -85,6 +96,7 @@ export class PerWindowState {
   private readonly transferredDrafts = new Map<string, TransferredDraftOwner>();
   /** The last clear of local app state applied to the landing drafts. */
   private landingClearRevision = 0;
+  private delivered: DeliveredLandingDrafts | null = null;
 
   constructor(store: DesktopStateStore | null) {
     this.store = store;
@@ -112,7 +124,8 @@ export class PerWindowState {
     }
   }
 
-  private takeSnapshot(windowId: string, snapshot: PerWindowSnapshot): void {
+  private takeSnapshot(windowId: string, loaded: PerWindowSnapshot): void {
+    const snapshot = this.withoutDelivered(loaded);
     this.snapshots.set(windowId, snapshot);
     for (const draft of snapshot.landingDrafts) {
       if (draft.ownershipEpoch !== undefined)
@@ -215,21 +228,25 @@ export class PerWindowState {
       "landingDrafts" in patch &&
       this.landingClearRevision > 0 &&
       (patch.landingDrafts ?? []).length > 0;
-    const landingDrafts = staleList
-      ? uniqueLandingDrafts(current.landingDrafts)
-      : patch.landingDraftEdits !== undefined
-        ? this.applyLandingDraftEdits(
-            windowId,
-            current.landingDrafts,
-            patch.landingDraftEdits,
-          )
-        : "landingDrafts" in patch
-          ? this.acceptLandingDrafts(
+    // A delivered draft's copy as sent never comes back, from a write the
+    // window made before it heard of the delivery or from any other.
+    const landingDrafts = this.withoutDeliveredDrafts(
+      staleList
+        ? uniqueLandingDrafts(current.landingDrafts)
+        : patch.landingDraftEdits !== undefined
+          ? this.applyLandingDraftEdits(
               windowId,
-              patch.landingDrafts ?? [],
-              current,
+              current.landingDrafts,
+              patch.landingDraftEdits,
             )
-          : uniqueLandingDrafts(current.landingDrafts);
+          : "landingDrafts" in patch
+            ? this.acceptLandingDrafts(
+                windowId,
+                patch.landingDrafts ?? [],
+                current,
+              )
+            : uniqueLandingDrafts(current.landingDrafts),
+    );
     const activeLandingDraftId =
       "activeLandingDraftId" in patch && !staleList
         ? (patch.activeLandingDraftId ?? null)
@@ -512,6 +529,86 @@ export class PerWindowState {
     );
   }
 
+  /**
+   * Bind the deliveries a confirmed Send recorded: from here on no copy of a
+   * delivered draft as sent is kept, and the ones loaded already go.
+   */
+  bindDeliveredLandingDrafts(delivered: DeliveredLandingDrafts): void {
+    this.delivered = delivered;
+    void this.commitDelivered(null);
+  }
+
+  /**
+   * A Send of `draftId` was confirmed delivered: every window's copy that
+   * still holds the content as sent goes, held and closed windows' too. A
+   * copy edited since stays, an ordinary draft. The delivery is on disk
+   * already, so a copy this write fails to remove is still never served.
+   */
+  removeDeliveredLandingDraft(
+    draftId: string,
+    fingerprint: string,
+  ): Promise<void> {
+    return this.commitDelivered({ draftId, fingerprint });
+  }
+
+  /** Drop every window's delivered copies, and tell the windows of `removed`. */
+  private async commitDelivered(
+    removed: { readonly draftId: string; readonly fingerprint: string } | null,
+  ): Promise<void> {
+    const changes: Record<string, PerWindowSnapshot> = {};
+    for (const [windowId, snapshot] of this.snapshots) {
+      const kept = this.withoutDelivered(snapshot);
+      if (kept === snapshot) continue;
+      changes[windowId] = kept;
+      this.snapshots.set(windowId, kept);
+    }
+    // Every window is told before the write, its copy in main or not: one
+    // whose own copy is still as sent drops it; an edited one keeps it.
+    if (removed !== null)
+      for (const windowId of this.snapshots.keys())
+        this.events.emit("change", {
+          windowId,
+          snapshot: {
+            ...this.landingProjection(windowId),
+            landingDraftsRemoved: [removed],
+          },
+          origin: "landing-delivered",
+        });
+    if (Object.keys(changes).length > 0)
+      await this.store?.setWindowSnapshots(changes, [], null);
+  }
+
+  private withoutDelivered(snapshot: PerWindowSnapshot): PerWindowSnapshot {
+    const landingDrafts = this.withoutDeliveredDrafts(snapshot.landingDrafts);
+    if (landingDrafts.length === snapshot.landingDrafts.length) return snapshot;
+    const kept = new Set(landingDrafts.map(({ id }) => id));
+    return {
+      ...snapshot,
+      revision: (snapshot.revision ?? 0) + 1,
+      landingDrafts,
+      activeLandingDraftId:
+        snapshot.activeLandingDraftId !== null &&
+        kept.has(snapshot.activeLandingDraftId)
+          ? snapshot.activeLandingDraftId
+          : null,
+    };
+  }
+
+  private withoutDeliveredDrafts(
+    drafts: readonly PerWindowLandingDraft[],
+  ): readonly PerWindowLandingDraft[] {
+    const delivered = this.delivered;
+    if (delivered === null) return drafts;
+    const kept = drafts.filter((draft) => {
+      const sent = delivered.deliveredFingerprints(draft.id);
+      return (
+        sent.size === 0 ||
+        !sent.has(landingDraftContentFingerprint(draft.content))
+      );
+    });
+    return kept.length === drafts.length ? drafts : kept;
+  }
+
   moveLandingDraft(
     sourceWindowId: string,
     destinationWindowId: string,
@@ -591,12 +688,18 @@ export class PerWindowState {
   }
 
   private async commitSnapshots(
-    entries: Readonly<Record<string, PerWindowSnapshot>>,
+    proposed: Readonly<Record<string, PerWindowSnapshot>>,
     transfer: {
       readonly draftId: string;
       readonly owner: TransferredDraftOwner;
     } | null,
   ): Promise<void> {
+    const entries = Object.fromEntries(
+      Object.entries(proposed).map(([windowId, snapshot]) => [
+        windowId,
+        this.withoutDelivered(snapshot),
+      ]),
+    );
     for (const [windowId, snapshot] of Object.entries(entries))
       this.snapshots.set(windowId, snapshot);
     const windowIds = Object.keys(entries);

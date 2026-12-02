@@ -7,10 +7,12 @@ import {
   nodeUndeliveredSendsFs,
   type UndeliveredSendsFs,
 } from "../../../../../desktop/src/electron-main/desktop-state/undelivered-sends-store";
+import { DesktopStateAdmissions } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-admissions";
 import {
-  connectUndeliveredSendsPreferences as connect,
-  UndeliveredSendsTestMain,
-} from "@/lib/persist/__tests__/undelivered-sends-test-main";
+  DesktopStateTestAuthSession,
+  DesktopStateTestBridge,
+} from "@/lib/persist/__tests__/desktop-state-test-bridge";
+import { UndeliveredSendsTestMain } from "@/lib/persist/__tests__/undelivered-sends-test-main";
 import {
   MESSAGE_CONTENT,
   PICKED_SETTINGS,
@@ -661,3 +663,25 @@ describe("undelivered sends on the desktop", () => {
     });
   });
 });
+
+/** The preference bridge a window opens, on the same service as the sends. */
+function connect(main: UndeliveredSendsTestMain): DesktopStateTestBridge {
+  const session = new DesktopStateTestAuthSession();
+  const admissions = new DesktopStateAdmissions(session);
+  const bridge = new DesktopStateTestBridge(
+    main.service,
+    admissions,
+    "sends-window",
+    false,
+  );
+  const stop = main.service.onChange((change) => {
+    if (change.kind === "cleared") admissions.renew(change.revision);
+    bridge.receive(change);
+  });
+  main.disposeFns.push(() => {
+    stop();
+    bridge.close();
+    admissions.dispose();
+  });
+  return bridge;
+}

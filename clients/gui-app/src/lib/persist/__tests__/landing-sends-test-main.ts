@@ -1,0 +1,322 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  DesktopStateService,
+  nodeDesktopStateFs,
+  type DesktopStateLogger,
+} from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
+import { DESKTOP_STATE_ROUTES } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-routes";
+import { LandingSendStore } from "../../../../../desktop/src/electron-main/desktop-state/landing-send-store";
+import {
+  nodeUndeliveredSendsFs,
+  type UndeliveredSendsFs,
+} from "../../../../../desktop/src/electron-main/desktop-state/undelivered-sends-store";
+import {
+  registerLandingSendsIpc,
+  type LandingSendsIpcBridge,
+} from "../../../../../desktop/src/electron-main/ipc/landing-sends-ipc";
+import { DesktopStateStore } from "../../../../../desktop/src/electron-main/windows/desktop-state-store";
+import {
+  PerWindowState,
+  type PerWindowStateChange,
+} from "../../../../../desktop/src/electron-main/windows/per-window-state";
+import type {
+  LandingSendStamps,
+  LandingSendsResponse,
+} from "@traycer-clients/shared/landing-send-operations";
+import { ManualSendsClock } from "@/lib/persist/__tests__/undelivered-sends-test-main";
+import type { LandingSendsBridge } from "@/lib/persist/landing-sends-port";
+import type { DesktopPerWindowSnapshot } from "@/lib/windows/types";
+
+const quietLogger: DesktopStateLogger = {
+  info: () => undefined,
+  warn: () => undefined,
+  error: () => undefined,
+};
+
+/** The landing sends' file work, failing whichever step a test names. */
+export class FaultyLandingSendsFs implements UndeliveredSendsFs {
+  /** Writes the next calls fail, by step. */
+  failNext: "write" | "rename" | null = null;
+
+  readFile(path: string): string {
+    return nodeUndeliveredSendsFs.readFile(path);
+  }
+
+  writeFile(path: string, data: string): void {
+    if (this.failNext === "write") {
+      this.failNext = null;
+      throw new Error("disk full");
+    }
+    nodeUndeliveredSendsFs.writeFile(path, data);
+  }
+
+  rename(from: string, to: string): void {
+    if (this.failNext === "rename") {
+      this.failNext = null;
+      throw new Error("rename failed");
+    }
+    nodeUndeliveredSendsFs.rename(from, to);
+  }
+
+  syncDirectory(path: string): void {
+    nodeUndeliveredSendsFs.syncDirectory(path);
+  }
+
+  unlink(path: string): void {
+    nodeUndeliveredSendsFs.unlink(path);
+  }
+
+  mkdir(path: string): string | undefined {
+    return nodeUndeliveredSendsFs.mkdir(path);
+  }
+
+  readdir(path: string): readonly string[] {
+    return nodeUndeliveredSendsFs.readdir(path);
+  }
+
+  link(existing: string, path: string): void {
+    nodeUndeliveredSendsFs.link(existing, path);
+  }
+}
+
+interface TestWindow {
+  readonly webContentsId: number;
+  readonly stampHandlers: Set<(stamps: LandingSendStamps) => void>;
+  readonly snapshotHandlers: Set<(snapshot: DesktopPerWindowSnapshot) => void>;
+  /** While false, main's notices to this window wait in transit. */
+  delivers: boolean;
+  readonly held: (() => void)[];
+  /** Main answered, but the answer never reached the window. */
+  loseNextReply: boolean;
+}
+
+/**
+ * The main process for landing sends: the real preference service, window
+ * state and landing send store on one folder, reached through the real IPC
+ * module. Main's notices to a window can be held in transit.
+ */
+export class LandingSendsTestMain implements LandingSendsIpcBridge {
+  readonly disposeFns: Array<() => void> = [];
+  private compute:
+    | ((
+        event: { readonly sender: { readonly id: number } },
+        ...args: unknown[]
+      ) => unknown)
+    | null = null;
+  private readonly windowsById = new Map<string, TestWindow>();
+  readonly windowRegistry = {
+    getRecordByWebContentsId: (
+      webContentsId: number,
+    ): { readonly windowId: string } | null => {
+      for (const [windowId, window] of this.windowsById) {
+        if (window.webContentsId === webContentsId) return { windowId };
+      }
+      return null;
+    },
+  };
+
+  readonly directory: string;
+  readonly service: DesktopStateService;
+  readonly disk: DesktopStateStore;
+  readonly windows: PerWindowState;
+  readonly store: LandingSendStore;
+  readonly fs: FaultyLandingSendsFs;
+
+  private constructor(parts: {
+    readonly directory: string;
+    readonly service: DesktopStateService;
+    readonly disk: DesktopStateStore;
+    readonly windows: PerWindowState;
+    readonly store: LandingSendStore;
+    readonly fs: FaultyLandingSendsFs;
+  }) {
+    const { service, windows, store } = parts;
+    this.directory = parts.directory;
+    this.service = service;
+    this.disk = parts.disk;
+    this.windows = windows;
+    this.store = store;
+    this.fs = parts.fs;
+    windows.bindDeliveredLandingDrafts(store);
+    registerLandingSendsIpc(this, store, windows);
+    const onChange = (change: PerWindowStateChange): void => {
+      // A window's own update is not echoed back to it, as in production.
+      if (change.origin === "update" || change.origin === "clear") return;
+      this.notify(change.windowId, (window) => {
+        for (const handler of window.snapshotHandlers) handler(change.snapshot);
+      });
+    };
+    windows.on("change", onChange);
+    this.disposeFns.push(() => {
+      windows.off("change", onChange);
+    });
+    const stopClear = service.onChange((change) => {
+      if (change.kind === "cleared")
+        void windows.clearLandingDrafts(change.revision);
+    });
+    this.disposeFns.push(stopClear);
+  }
+
+  /** A process start on `directory`, or on a new folder. */
+  static async start(directory: string | null): Promise<LandingSendsTestMain> {
+    const folder =
+      directory ?? (await mkdtemp(join(tmpdir(), "traycer-landing-sends-")));
+    const clock = new ManualSendsClock();
+    const service = new DesktopStateService({
+      directory: folder,
+      routes: DESKTOP_STATE_ROUTES,
+      fs: nodeDesktopStateFs,
+      clock,
+      logger: quietLogger,
+    });
+    await service.load();
+    const disk = new DesktopStateStore({
+      filePath: join(folder, "desktop-windows.json"),
+      logger: { warn: () => undefined, error: () => undefined },
+    });
+    await disk.load();
+    disk.bindClearFence(service);
+    const fs = new FaultyLandingSendsFs();
+    const store = new LandingSendStore({
+      directory: folder,
+      fs,
+      clock,
+      logger: quietLogger,
+      ledger: service,
+    });
+    store.load();
+    return new LandingSendsTestMain({
+      directory: folder,
+      service,
+      disk,
+      windows: new PerWindowState(disk),
+      store,
+      fs,
+    });
+  }
+
+  handleSync(
+    channel: string,
+    compute: (
+      event: { readonly sender: { readonly id: number } },
+      ...args: unknown[]
+    ) => unknown,
+  ): void {
+    void channel;
+    this.compute = compute;
+  }
+
+  fanOut(channel: string, payload: unknown): void {
+    void channel;
+    for (const windowId of this.windowsById.keys()) {
+      this.notify(windowId, (window) => {
+        for (const handler of window.stampHandlers)
+          handler(payload as LandingSendStamps);
+      });
+    }
+  }
+
+  private notify(windowId: string, deliver: (window: TestWindow) => void) {
+    const window = this.windowsById.get(windowId);
+    if (window === undefined) return;
+    if (window.delivers) deliver(window);
+    else window.held.push(() => deliver(window));
+  }
+
+  /** `windowId`'s preload: its landing sends channel and its window state. */
+  openWindow(windowId: string): {
+    readonly landingSends: LandingSendsBridge;
+    readonly updateWindowState: (
+      patch: Parameters<PerWindowState["update"]>[1],
+    ) => Promise<unknown>;
+    readonly onSnapshot: (
+      handler: (snapshot: DesktopPerWindowSnapshot) => void,
+    ) => void;
+    readonly firstSnapshot: () => DesktopPerWindowSnapshot;
+  } {
+    const window: TestWindow = {
+      webContentsId: this.windowsById.size + 1,
+      stampHandlers: new Set(),
+      snapshotHandlers: new Set(),
+      delivers: true,
+      held: [],
+      loseNextReply: false,
+    };
+    this.windowsById.set(windowId, window);
+    return {
+      landingSends: {
+        call: (request) => {
+          if (this.compute === null) throw new Error("no handler registered");
+          const answer: unknown = this.compute(
+            { sender: { id: window.webContentsId } },
+            request,
+          );
+          if (window.loseNextReply) {
+            window.loseNextReply = false;
+            return { kind: "unavailable", reason: "main did not answer" };
+          }
+          return answer as LandingSendsResponse;
+        },
+        onChange: (handler) => {
+          window.stampHandlers.add(handler);
+          return {
+            dispose: () => {
+              window.stampHandlers.delete(handler);
+            },
+          };
+        },
+      },
+      updateWindowState: (patch) => this.windows.update(windowId, patch),
+      onSnapshot: (handler) => {
+        window.snapshotHandlers.add(handler);
+      },
+      firstSnapshot: () => this.windows.landingProjection(windowId),
+    };
+  }
+
+  /** Hold `windowId`'s notices from main until `deliver`. */
+  hold(windowId: string): void {
+    const window = this.windowsById.get(windowId);
+    if (window !== undefined) window.delivers = false;
+  }
+
+  deliver(windowId: string): void {
+    const window = this.windowsById.get(windowId);
+    if (window === undefined) return;
+    window.delivers = true;
+    for (const notice of window.held.splice(0)) notice();
+  }
+
+  /** The next answer main gives `windowId` is lost on the way. */
+  loseNextReply(windowId: string): void {
+    const window = this.windowsById.get(windowId);
+    if (window !== undefined) window.loseNextReply = true;
+  }
+
+  /** Main's stamps right now. */
+  stamps(): LandingSendStamps {
+    const answer = this.store.call({ kind: "list" }, null, () => null).response;
+    if (answer.kind !== "listed") throw new Error(`answered ${answer.kind}`);
+    return answer.stamps;
+  }
+
+  /** The landing draft ids main holds for `windowId`. */
+  draftIds(windowId: string): string[] {
+    return this.windows.get(windowId).landingDrafts.map(({ id }) => id);
+  }
+
+  /** Quit: main drains its writes, then stops. */
+  async close(): Promise<void> {
+    await this.disk.flush();
+    await this.service.flush();
+    for (const dispose of this.disposeFns.splice(0)) dispose();
+    this.store.dispose();
+  }
+
+  async remove(): Promise<void> {
+    await this.close();
+    await rm(this.directory, { recursive: true, force: true });
+  }
+}
