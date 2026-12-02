@@ -159,8 +159,8 @@ export interface ScreencastSession {
    * frame whose sequence pointer frames carry for host-side hit-test
    * correlation,
    * and marks the tile lifecycle live. The ack the host gates its next
-   * capture on has already gone out at frame arrival - see
-   * `noteFrameArrived` in the transport effect below.
+   * capture on is not sent here: `noteFrameArrived`, in the transport effect
+   * below, sends it at arrival or once a held key settles.
    */
   readonly notePresented: (image: ScreencastImage) => void;
   /**
@@ -740,7 +740,8 @@ export function useScreencastSession(
       frame: Extract<BrowserScreencastServerFrame, { kind: "frame" }>,
       binaryPayload: Uint8Array | null,
     ): void => {
-      // Ack at arrival so the host can send its next frame before paint.
+      // Acked from arrival rather than paint, so the host can send its next
+      // frame while this one paints.
       const run = controller.noteFrameArrived(frame.sequence, frame.metadata);
       if (binaryPayload === null) return;
       const image: ScreencastImage = {
