@@ -1891,6 +1891,198 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
   );
 
   it(
+    "pushes a short-lived reauth token before its held save settles",
+    async () => {
+      vi.useFakeTimers();
+      countWebCrypto();
+      const hostId = "era-unreadable-reauth-push-before-held-save";
+      const backing = createMemoryHostTokenPersistence();
+      let updates = 0;
+      let secondUpdateSettled = false;
+      const secondUpdateStarted = deferred<void>();
+      const releaseSecondUpdate = deferred<void>();
+      const secondUpdateFinished = deferred<void>();
+      const persistence: HostTokenPersistence = {
+        load: () => backing.load(),
+        update: async (change) => {
+          updates += 1;
+          if (updates === 2) {
+            secondUpdateStarted.resolve(undefined);
+            await releaseSecondUpdate.promise;
+            secondUpdateSettled = true;
+            secondUpdateFinished.resolve(undefined);
+            throw new Error("The credentials lock stayed busy; nothing saved");
+          }
+          return backing.update(change);
+        },
+      };
+      const relay = new FakeRelayHost();
+      relay.openAckCapabilities = [SESSION_CAPABILITY_CREDENTIAL_UPDATE];
+      const pending = await startPendingRelayMint(
+        hostId,
+        persistence,
+        pendingRelayHost(relay),
+        DEFAULT_PENDING_TOKEN_SOURCE,
+      );
+
+      try {
+        (await pending.request(0)).answer(
+          relayGrantResponseForLifetime(
+            "first-pass",
+            "first-saved-host-token",
+            3_600,
+            3_600,
+          ),
+        );
+        await vi.waitFor(
+          () => expect(pending.built.session.isReady()).toBe(true),
+          WAIT,
+        );
+
+        const reauthRequest = await waitForReauthRequest(
+          () => relay.sendSignOfLife(),
+          pending.request(1),
+        );
+        const mintedAt = Date.now();
+        const shortToken = "reauth-short-lived-host-token";
+        const credentialUpdate = relay.received.next(
+          credentialUpdateOf(shortToken),
+        );
+        const shortTtlMs = 60_000;
+        reauthRequest.answer(
+          relayGrantResponseForLifetime(
+            "reauth-pass",
+            shortToken,
+            shortTtlMs / 1_000,
+            3_600,
+          ),
+        );
+
+        await secondUpdateStarted.promise;
+        await vi.waitFor(
+          () =>
+            expect(relay.credentialUpdates).toEqual([
+              { bearer: shortToken },
+            ]),
+          WAIT,
+        );
+        await credentialUpdate;
+        expect(secondUpdateSettled).toBe(false);
+        expect(Date.now()).toBeLessThan(mintedAt + shortTtlMs);
+
+        await vi.advanceTimersByTimeAsync(shortTtlMs + 1_000);
+        expect(Date.now()).toBeGreaterThanOrEqual(mintedAt + shortTtlMs);
+        releaseSecondUpdate.resolve(undefined);
+        await secondUpdateFinished.promise;
+        await settleNoise();
+
+        expect(relay.errors).toEqual([]);
+      } finally {
+        releaseSecondUpdate.resolve(undefined);
+        closeAndRetire(pending.built.session);
+        vi.clearAllTimers();
+        vi.restoreAllMocks();
+        vi.useRealTimers();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it(
+    "pushes only one credential update when the reauth save succeeds",
+    async () => {
+      vi.useFakeTimers();
+      countWebCrypto();
+      const hostId = "era-unreadable-reauth-success-single-update";
+      const persistence = createMemoryHostTokenPersistence();
+      const baseTokens = createHostTokenSource({
+        persistence,
+        mint: (): Promise<HostTokenMintOutcome> =>
+          Promise.resolve({ kind: "no-sign-in" }),
+        signIn: null,
+        now: () => Date.now(),
+      });
+      const reauthAdoptionSettled = deferred<void>();
+      let watchReauthAdoption = false;
+      const tokens: HostTokenSource = {
+        ...baseTokens,
+        adopt: async (userId, hostId, token, era, stillWanted) => {
+          const kept = await baseTokens.adopt(
+            userId,
+            hostId,
+            token,
+            era,
+            stillWanted,
+          );
+          if (watchReauthAdoption) {
+            watchReauthAdoption = false;
+            queueMicrotask(() => reauthAdoptionSettled.resolve(undefined));
+          }
+          return kept;
+        },
+      };
+      const relay = new FakeRelayHost();
+      relay.openAckCapabilities = [SESSION_CAPABILITY_CREDENTIAL_UPDATE];
+      const pending = await startPendingRelayMint(
+        hostId,
+        persistence,
+        pendingRelayHost(relay),
+        { kind: "provided", source: tokens },
+      );
+
+      try {
+        (await pending.request(0)).answer(
+          relayGrantResponseForLifetime(
+            "first-pass",
+            "first-saved-host-token",
+            3_600,
+            3_600,
+          ),
+        );
+        await vi.waitFor(
+          () => expect(pending.built.session.isReady()).toBe(true),
+          WAIT,
+        );
+        watchReauthAdoption = true;
+
+        const reauthRequest = await waitForReauthRequest(
+          () => relay.sendSignOfLife(),
+          pending.request(1),
+        );
+        const newToken = "reauth-successful-host-token";
+        const credentialUpdate = relay.received.next(
+          credentialUpdateOf(newToken),
+        );
+        reauthRequest.answer(
+          relayGrantResponseForLifetime(
+            "reauth-pass",
+            newToken,
+            3_600,
+            3_600,
+          ),
+        );
+        await Promise.all([
+          credentialUpdate,
+          reauthAdoptionSettled.promise,
+        ]);
+        await settleNoise();
+
+        expect(relay.credentialUpdates).toEqual([{ bearer: newToken }]);
+        expect(
+          (await persistence.load()).get(pending.userId)?.get(hostId)?.token,
+        ).toBe(newToken);
+        expect(relay.errors).toEqual([]);
+      } finally {
+        closeAndRetire(pending.built.session);
+        vi.clearAllTimers();
+        vi.restoreAllMocks();
+        vi.useRealTimers();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it(
     "does not fall back to an older stored token after an unsaved reauth token expires",
     async () => {
       vi.useFakeTimers();
@@ -1934,12 +2126,11 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
             3_600,
           ),
         );
-        await vi.waitFor(() => expect(relay.openGrants).toHaveLength(1), WAIT);
-        expect(relay.openGrants).toEqual([storedToken.token]);
         await vi.waitFor(
           () => expect(pending.built.session.isReady()).toBe(true),
           WAIT,
         );
+        expect(relay.openGrants).toEqual([storedToken.token]);
 
         const reauthRequest = await waitForReauthRequest(
           () => relay.sendSignOfLife(),
@@ -1962,9 +2153,6 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
           ),
         );
         await credentialUpdate;
-        expect(relay.credentialUpdates).toEqual([
-          { bearer: expiredToken.token },
-        ]);
         expect(pending.tokens.current(userId, hostId)?.token).toBe(
           storedToken.token,
         );
@@ -1976,6 +2164,113 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
         expect(relay.credentialUpdates).toEqual([
           { bearer: expiredToken.token },
         ]);
+        expect(relay.errors).toEqual([]);
+      } finally {
+        closeAndRetire(pending.built.session);
+        vi.clearAllTimers();
+        vi.restoreAllMocks();
+        vi.useRealTimers();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it(
+    "does not return a minted token after a later stored token expires",
+    async () => {
+      vi.useFakeTimers();
+      countWebCrypto();
+      const hostId = "era-unreadable-reverse-expiry-after-later-save";
+      const userId = `user-${hostId}`;
+      const initialToken = tokenAt(
+        "initial-session-token",
+        1_900_000_000,
+        Date.now() + 3_600_000,
+      );
+      const mintedToken = tokenAt(
+        "reauth-session-token-A",
+        1_900_000_001,
+        Date.now() + 3_600_000,
+      );
+      let mergedToken: HostToken | null = null;
+      const backing = createMemoryHostTokenPersistence();
+      let updates = 0;
+      const persistence: HostTokenPersistence = {
+        load: () => backing.load(),
+        update: (change) =>
+          backing.update((current) => {
+            updates += 1;
+            const latest = new Map(current);
+            if (updates === 2) {
+              if (mergedToken === null)
+                throw new Error("expected the later token before reauth save");
+              const userTokens = new Map(latest.get(userId) ?? []);
+              userTokens.set(hostId, mergedToken);
+              latest.set(userId, userTokens);
+            }
+            return change(latest);
+          }),
+      };
+      const relay = new FakeRelayHost();
+      relay.openAckCapabilities = [SESSION_CAPABILITY_CREDENTIAL_UPDATE];
+      const pending = await startPendingRelayMint(
+        hostId,
+        persistence,
+        pendingRelayHost(relay),
+        DEFAULT_PENDING_TOKEN_SOURCE,
+      );
+
+      try {
+        (await pending.request(0)).answer(
+          relayGrantResponseForLifetime(
+            "initial-pass",
+            initialToken.token,
+            3_600,
+            3_600,
+          ),
+        );
+        await vi.waitFor(
+          () => expect(pending.built.session.isReady()).toBe(true),
+          WAIT,
+        );
+        expect(relay.openGrants).toEqual([initialToken.token]);
+
+        const reauthRequest = await waitForReauthRequest(
+          () => relay.sendSignOfLife(),
+          pending.request(1),
+        );
+        const mintedAt = Date.now();
+        mergedToken = tokenAt(
+          "later-stored-token-B",
+          1_900_000_002,
+          Date.now() + 1_000,
+        );
+        const laterUpdate = relay.received.next(
+          credentialUpdateOf(mergedToken.token),
+        );
+        reauthRequest.answer(
+          relayGrantResponseForLifetime(
+            "reauth-pass",
+            mintedToken.token,
+            3_600,
+            3_600,
+          ),
+        );
+        await laterUpdate;
+        const updatesBeforeExpiry = [...relay.credentialUpdates];
+        expect(updatesBeforeExpiry.at(-1)).toEqual({
+          bearer: mergedToken.token,
+        });
+
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(Date.now()).toBeLessThan(mintedAt + 3_600_000);
+        pending.built.session.notifyBearerRotated();
+        await settleNoise();
+
+        expect(relay.credentialUpdates).toEqual(updatesBeforeExpiry);
+        expect((await persistence.load()).get(userId)?.get(hostId)).toEqual(
+          mergedToken,
+        );
         expect(relay.errors).toEqual([]);
       } finally {
         closeAndRetire(pending.built.session);
