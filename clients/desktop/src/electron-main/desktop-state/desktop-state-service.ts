@@ -1451,11 +1451,11 @@ export class DesktopStateService {
       const accountRetirements = new Map(previous.accountRetirements);
       const accountChoiceCutoffs = new Map(previous.accountChoiceCutoffs);
       // Clear leaves standalone account choices (the preferred host) on disk,
-      // so a WAL gap's fence outlives it; each account this clear retires
-      // joins the proven set.
-      const gap = this.pendingGap ?? previous.accountsProven;
-      const accountsProven = gap === null ? null : new Set(gap);
-      const clearedAccounts: string[] = [];
+      // so a WAL gap's fence outlives it, a pending one installed here; each
+      // account this clear retires joins the proven set.
+      const gap = this.pendingGap;
+      const proven = gap ?? previous.accountsProven;
+      const accountsProven = proven === null ? null : new Set(proven);
       for (const { account } of this.scopedDeletes) {
         if (account === null) continue;
         // As at `commitScopedDeletes`: a receipt the ledger holds is retired.
@@ -1468,8 +1468,8 @@ export class DesktopStateService {
         if (account.receipt !== undefined)
           accountRetirements.set(account.hash, account.receipt);
         accountsProven?.add(account.hash);
-        clearedAccounts.push(account.hash);
       }
+      const pendingSize = gap?.size;
       let revision = 0;
       const outcome = await this.commitCutoff(
         [...keys, ...(recovered?.keys ?? [])],
@@ -1486,8 +1486,9 @@ export class DesktopStateService {
         },
         () => {
           revision = this.nextRevision();
-          // A pending gap is still installed with its judged mark.
-          for (const hash of clearedAccounts) this.pendingGap?.add(hash);
+          // A retirement that committed while this wrote is still owed.
+          if (this.pendingGap === gap && gap?.size === pendingSize)
+            this.pendingGap = null;
           this.acceptClear(request.requestId, revision, files);
         },
       );

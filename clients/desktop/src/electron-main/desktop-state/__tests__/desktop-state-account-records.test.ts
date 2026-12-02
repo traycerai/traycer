@@ -487,7 +487,23 @@ describe("account records", () => {
     "keeps a WAL gap's fence, $gap, on a preferred host that Clear leaves on disk",
     async ({ written }) => {
       const dir = requireDirectory();
-      const { service } = start(dir, new FsControl());
+      const fs = createTrackedFs(new FsControl());
+      const writeFile = fs.writeFile;
+      let refusedGapWrite = false;
+      // Refusing the write that installs the gap leaves it pending at Clear.
+      fs.writeFile = async (path, data) => {
+        if (
+          !written &&
+          !refusedGapWrite &&
+          isStoreTemp(path, "import") &&
+          String(data).includes('"accountsProven": [')
+        ) {
+          refusedGapWrite = true;
+          throw Object.assign(new Error("gap write refused"), { code: "EIO" });
+        }
+        return writeFile(path, data);
+      };
+      const { service } = startWithFs(dir, fs, routes);
       const standalone = join(dir, "standalone");
       await mkdir(standalone);
       const file = join(standalone, "desktop-preferred-host.json");
@@ -512,7 +528,20 @@ describe("account records", () => {
         await service.load();
         await service.observeAccountRetirements(droppedHistory());
         expect(preferred.pruneRetired(cutoff)).toBe(false);
-        if (written) await service.flush();
+        const ledger: unknown = JSON.parse(
+          await readFile(join(dir, "import.json"), "utf8"),
+        );
+        expect(ledger).toMatchObject(
+          written
+            ? {
+                receiptsJudgedThrough: 66,
+                accountsProven: expect.arrayContaining([
+                  accountHash(ACCOUNT_B),
+                ]),
+              }
+            : { receiptsJudgedThrough: 0, accountsProven: null },
+        );
+        expect(refusedGapWrite).toBe(!written);
         await service.clear({ requestId: "clear" });
         await service.flush();
         await rm(file, { recursive: true });
