@@ -241,15 +241,6 @@ function claudeAmbient(enabled: boolean): ProviderCliState {
   ]);
 }
 
-function variableOverride(key: string, value: string): LocalOverride {
-  return {
-    target: { kind: "variable", key },
-    os: "any",
-    value,
-    setAt: 1,
-  };
-}
-
 function providerOverride(
   providerId: "claude-code" | "codex",
   key: string,
@@ -467,7 +458,7 @@ describe("<HostOverviewAccessTab /> on a team's host", () => {
       },
       {
         providers: [claudeAmbient(true)],
-        overrides: [variableOverride("LOG_LEVEL", "debug")],
+        overrides: [providerOverride("claude-code", "LOG_LEVEL", "debug")],
       },
     );
     renderTab(host, READY);
@@ -688,7 +679,7 @@ describe("<HostOverviewAccessTab /> this host's own values", () => {
       {},
       {
         overrides: [
-          variableOverride("LOG_LEVEL", "debug"),
+          providerOverride("codex", "OPENAI_BASE_URL", "debug"),
           providerOverride("claude-code", "ANTHROPIC_BASE_URL", "http://proxy"),
         ],
       },
@@ -697,7 +688,7 @@ describe("<HostOverviewAccessTab /> this host's own values", () => {
 
     const rows = await screen.findAllByTestId("local-value-row");
     expect(rows.map((row) => row.textContent)).toEqual([
-      expect.stringContaining("LOG_LEVEL"),
+      expect.stringContaining("OPENAI_BASE_URL (Codex)"),
       expect.stringContaining("ANTHROPIC_BASE_URL (Claude Code)"),
     ]);
     expect(within(rows[0]).getByText("debug")).toBeTruthy();
@@ -720,7 +711,10 @@ describe("<HostOverviewAccessTab /> this host's own values", () => {
   });
 
   it("is absent on a host that does not have environment.localOverrides", async () => {
-    const host = hostWith({}, { overrides: [variableOverride("A", "1")] });
+    const host = hostWith(
+      {},
+      { overrides: [providerOverride("codex", "A", "1")] },
+    );
     renderTab(host, {
       ...READY,
       methods: ACCESS_METHODS.filter(
@@ -733,44 +727,7 @@ describe("<HostOverviewAccessTab /> this host's own values", () => {
     expect(screen.queryByTestId("local-values-section")).toBeNull();
   });
 
-  it("Edit then Save sends the target and the new value", async () => {
-    const host = hostWith(
-      {},
-      { overrides: [variableOverride("LOG_LEVEL", "debug")] },
-    );
-    renderTab(host, READY);
-    const row = await screen.findByTestId("local-value-row");
-
-    fireEvent.click(within(row).getByRole("button", { name: "Edit" }));
-    const field = within(row).getByLabelText("LOG_LEVEL value on this host");
-    expect(field).toHaveProperty("value", "debug");
-    // Nothing to save until the value differs.
-    expect(
-      within(row)
-        .getByRole("button", { name: "Save" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
-    fireEvent.change(field, { target: { value: "info" } });
-    fireEvent.click(within(row).getByRole("button", { name: "Save" }));
-
-    await waitFor(() => {
-      expect(host.paramsOf("config.env.localOverride.set")).toEqual([
-        {
-          target: { kind: "variable", key: "LOG_LEVEL" },
-          value: "info",
-          executableWriteGrant: null,
-        },
-      ]);
-    });
-    // Saved: the editor closes.
-    await waitFor(() => {
-      expect(
-        screen.queryByLabelText("LOG_LEVEL value on this host"),
-      ).toBeNull();
-    });
-  });
-
-  it("Save on a provider's variable sends that provider's target", async () => {
+  it("Edit then Save sends the provider's target and the new value, and closes the editor", async () => {
     const host = hostWith(
       {},
       {
@@ -781,12 +738,17 @@ describe("<HostOverviewAccessTab /> this host's own values", () => {
     const row = await screen.findByTestId("local-value-row");
 
     fireEvent.click(within(row).getByRole("button", { name: "Edit" }));
-    fireEvent.change(
-      within(row).getByLabelText(
-        "ANTHROPIC_BASE_URL (Claude Code) value on this host",
-      ),
-      { target: { value: "b" } },
+    const field = within(row).getByLabelText(
+      "ANTHROPIC_BASE_URL (Claude Code) value on this host",
     );
+    expect(field).toHaveProperty("value", "a");
+    // Nothing to save until the value differs.
+    expect(
+      within(row)
+        .getByRole("button", { name: "Save" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    fireEvent.change(field, { target: { value: "b" } });
     fireEvent.click(within(row).getByRole("button", { name: "Save" }));
 
     await waitFor(() => {
@@ -802,26 +764,36 @@ describe("<HostOverviewAccessTab /> this host's own values", () => {
         },
       ]);
     });
+    // Saved: the editor closes.
+    await waitFor(() => {
+      expect(
+        screen.queryByLabelText(
+          "ANTHROPIC_BASE_URL (Claude Code) value on this host",
+        ),
+      ).toBeNull();
+    });
   });
 
   it("Cancel closes the editor and sends nothing", async () => {
     const host = hostWith(
       {},
-      { overrides: [variableOverride("LOG_LEVEL", "debug")] },
+      { overrides: [providerOverride("claude-code", "LOG_LEVEL", "debug")] },
     );
     renderTab(host, READY);
     const row = await screen.findByTestId("local-value-row");
 
     fireEvent.click(within(row).getByRole("button", { name: "Edit" }));
     fireEvent.change(
-      within(row).getByLabelText("LOG_LEVEL value on this host"),
+      within(row).getByLabelText("LOG_LEVEL (Claude Code) value on this host"),
       {
         target: { value: "info" },
       },
     );
     fireEvent.click(within(row).getByRole("button", { name: "Cancel" }));
 
-    expect(screen.queryByLabelText("LOG_LEVEL value on this host")).toBeNull();
+    expect(
+      screen.queryByLabelText("LOG_LEVEL (Claude Code) value on this host"),
+    ).toBeNull();
     expect(within(row).getByText("debug")).toBeTruthy();
     expect(host.requests).toEqual([]);
   });
@@ -831,7 +803,7 @@ describe("<HostOverviewAccessTab /> this host's own values", () => {
       {},
       {
         overrides: [
-          variableOverride("LOG_LEVEL", "debug"),
+          providerOverride("claude-code", "LOG_LEVEL", "debug"),
           providerOverride("codex", "OPENAI_BASE_URL", "x"),
         ],
       },
