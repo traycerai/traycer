@@ -195,17 +195,16 @@ describe("artifactReplaySchema", () => {
           additions.push(`mark attribute ${name}.${attribute}`);
     }
 
-    expect(additions).toEqual([
-      "node attribute uiPreviewBlock.isCompleteHtml",
-      "node mention",
-    ]);
-    expect(Object.hasOwn(editorSchema.nodes, "mention")).toBe(false);
-    expect(replayNode("mention")?.spec.attrs).toEqual(
-      Object.fromEntries(
-        Object.entries(hostNode("mention")?.attributes ?? {}).map(
-          ([name, hostDefault]) => [name, { default: hostDefault }],
-        ),
-      ),
+    expect(additions).toEqual(["node attribute uiPreviewBlock.isCompleteHtml"]);
+  });
+
+  // The editor declares the host's reference (`mention`) from the contract,
+  // so replay keeps the editor's declaration, with the host's defaults.
+  it("reads a host reference with the editor's declaration of it", () => {
+    expect(Object.hasOwn(editorSchema.nodes, "mention")).toBe(true);
+    expect(replayNode("mention")?.spec).toBe(editorSchema.nodes.mention.spec);
+    expect(attributeDefaults(replayNode("mention")?.spec.attrs)).toEqual(
+      hostNode("mention")?.attributes,
     );
   });
 });
