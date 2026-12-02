@@ -1135,10 +1135,22 @@ export function createNamedBodyObligations(options: Options) {
     retainMountedBody(
       key: string,
     ): { target: BodyTarget; release: () => void } | null {
-      if (!active || !attached || !workerAlive) return null;
+      if (!workerAlive) return null;
       const room = rooms.get(key);
       if (room === undefined) return null;
-      const target = usableDisplay(room);
+      // A display that owes work keeps what it shows, even while its host is
+      // gone: the acknowledged words and the words typed since live in it.
+      // Only work this display holds counts: owed and typed edits, a replay
+      // or transfer not yet observed, and acknowledged edits. Work the worker
+      // archived replays into the successor, not into this display.
+      const owesWork =
+        room.edits.size > 0 ||
+        room.pending !== null ||
+        room.transferRevision !== null ||
+        (acknowledgedEdits.get(room.key)?.length ?? 0) > 0;
+      const target =
+        (active && attached ? usableDisplay(room) : null) ??
+        (owesWork ? room.displayed : null);
       if (target === null) return null;
       // Takeover must retain the grant that produced the visible fragment.
       // Acquiring demand can instead start a different attachment.

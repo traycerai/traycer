@@ -10070,6 +10070,200 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     });
   });
 
+  // Row 1's hard kill as the VM ran it. The computer acknowledges tk1 and is
+  // killed; the window reconnects for a while, and the person types th1 into
+  // the body it shows. The pool then takes over without tk1, and the computer
+  // returns with its journal folded in. The window owes work the whole time,
+  // so it keeps its body, and each word reaches the computer once.
+  it("keeps the body and a word typed while the killed computer reconnects through the pool's takeover, and places that word once when the computer returns", async () => {
+    const name = "kill-reconnect-typed";
+    const rig = await openDirtyComputerBodyRig({
+      epicId: `epic-${name}`,
+      tabId: `tab-${name}`,
+      artifactId: `spec-${name}`,
+      sourceEpoch: `${name}-computer-epoch`,
+      sourceGuid: `${name}-computer-guid`,
+      sourceClientId: 985,
+      sourceEdit: "tk1",
+    });
+    const sourceWorker = rig.spy.workers.at(0);
+    assertTestFixture(sourceWorker, "expected the computer's worker");
+    const typed = rig.sourceLane.updates.at(0);
+    assertTestFixture(typed, "expected the window's word on the computer");
+    const computerBody = paragraphBodyDoc(
+      rig.artifactId,
+      "published words",
+      985,
+    );
+    onTestFinished(() => computerBody.destroy());
+    Y.applyUpdate(computerBody, typed.update);
+    await act(async () => {
+      deliverArtifactDocAck(
+        rig.sourceLane,
+        `${name}-computer-epoch`,
+        `${name}-computer-guid`,
+        encodeDocStateVectorBase64(computerBody),
+      );
+      await sourceWorker.flush();
+    });
+    await waitFor(() =>
+      expect(rig.sourceHandle.readOwedBodyCuts?.(rig.artifactId)).toHaveLength(
+        0,
+      ),
+    );
+    // The kill: the computer's connection drops and the window reconnects.
+    const sourceSession = rig.spy.sessions.at(0);
+    assertPoolTaskLanes(sourceSession, "expected the computer's lanes");
+    await act(async () => {
+      sourceSession.status.onConnectionStatus("connecting", null, null, null);
+      sourceSession.state.onConnectionStatus("connecting", null, null, null);
+      rig.sourceLane.callbacks.onConnectionStatus(
+        "connecting",
+        null,
+        null,
+        null,
+      );
+      await sourceWorker.flush();
+    });
+    // The person types while the window reconnects.
+    const shown = rig.sourceHandle.store
+      .getState()
+      .getArtifactFragment(rig.artifactId);
+    assertTestFixture(shown, "expected the shown body");
+    appendArtifactParagraph(shown, "th1");
+    await act(async () => {
+      await sourceWorker.flush();
+    });
+    const retained = rig.sourceHandle.retainMountedBody?.(rig.artifactId);
+    const retainable = retained !== null && retained !== undefined;
+    retained?.release();
+    const poolEpoch = `${name}-pool-epoch`;
+    const poolGuid = `${name}-pool-guid`;
+    const pool = await openPoolCarrySuccessor(rig, poolEpoch);
+    const poolBody = paragraphBodyDoc(rig.artifactId, "published words", 986);
+    onTestFinished(() => poolBody.destroy());
+    await act(async () => {
+      deliverArtifactDoc(pool.firstLane, poolEpoch, poolGuid, poolBody);
+      await pool.worker.flush();
+    });
+    for (let pass = 0; pass < 5; pass += 1)
+      await act(async () => {
+        await pool.worker.flush();
+      });
+    const held = rig.registry.heldArtifactBody(rig.epicId, rig.artifactId);
+    const shownAfter = (held === null ? pool.handle : held.source).store
+      .getState()
+      .getArtifactFragment(rig.artifactId);
+    expect(retainable).toBe(true);
+    expect(held).toMatchObject({
+      source: rig.sourceHandle,
+      artifactId: rig.artifactId,
+    });
+    assertTestFixture(shownAfter, "expected the held body");
+    expect(artifactParagraphTexts(shownAfter)).toEqual([
+      "published words",
+      "tk1",
+      "th1",
+    ]);
+    expect(pool.firstLane.updates).toHaveLength(0);
+    // The return: the computer folds its journal, so its seed holds tk1.
+    setTestEffectiveHost("host-a", true);
+    await waitFor(() => expect(rig.spy.sessions).toHaveLength(3));
+    const computerSession = rig.spy.sessions.at(2);
+    assertPoolTaskLanes(computerSession, "expected the returning computer");
+    const returnEpoch = `${name}-return-epoch`;
+    const returnGuid = `${name}-return-guid`;
+    act(() => {
+      computerSession.status.onConnectionStatus("open", null, null, null);
+      computerSession.state.onConnectionStatus("open", null, null, null);
+      computerSession.status.onSnapshot(statusLaneSnapshot(returnEpoch), true);
+      computerSession.state.onSnapshot(
+        poolStateSnapshotWithArtifact({
+          authorityEpoch: returnEpoch,
+          title: "Body carry race task",
+          artifactId: rig.artifactId,
+          artifactKind: undefined,
+          includeParent: undefined,
+        }),
+      );
+    });
+    await waitFor(() => {
+      const current = rig.registry.peek(rig.epicId);
+      expect(current).not.toBeNull();
+      expect(current).not.toBe(pool.handle);
+    });
+    const computerHandle = rig.registry.peek(rig.epicId);
+    assertTestFixture(computerHandle, "expected the returning computer handle");
+    const liveComputerLane = () =>
+      computerSession.bodyLanes.find(
+        (lane) =>
+          lane.artifactId === rig.artifactId &&
+          lane.authorityEpoch === returnEpoch &&
+          !lane.closed,
+      );
+    await waitFor(() => expect(liveComputerLane()).toBeDefined());
+    const computerLane = liveComputerLane();
+    assertTestFixture(computerLane, "expected the returning computer's lane");
+    const computerWorker = rig.spy.workers.at(2);
+    assertTestFixture(computerWorker, "expected the returning computer worker");
+    const returned = paragraphBodyDoc(
+      rig.artifactId,
+      ["published words", "tk1"],
+      987,
+    );
+    onTestFinished(() => returned.destroy());
+    await act(async () => {
+      deliverArtifactDoc(computerLane, returnEpoch, returnGuid, returned);
+      await computerWorker.flush();
+    });
+    for (let pass = 0; pass < 8; pass += 1)
+      await act(async () => {
+        await computerWorker.flush();
+      });
+    await waitFor(() => expect(computerLane.updates.length).toBeGreaterThan(0));
+    const onComputer = new Y.Doc();
+    onTestFinished(() => onComputer.destroy());
+    Y.applyUpdate(onComputer, Y.encodeStateAsUpdate(returned));
+    for (const write of computerLane.updates)
+      Y.applyUpdate(onComputer, write.update);
+    // The computer journals the placed word and acknowledges it.
+    await act(async () => {
+      deliverArtifactDocAck(
+        computerLane,
+        returnEpoch,
+        returnGuid,
+        encodeDocStateVectorBase64(onComputer),
+      );
+      await computerWorker.flush();
+    });
+    for (let pass = 0; pass < 8; pass += 1)
+      await act(async () => {
+        await computerWorker.flush();
+      });
+    await waitFor(() => {
+      expect(
+        rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+      ).toBeNull();
+      expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
+      expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(0);
+    });
+    const shownAtEnd = computerHandle.store
+      .getState()
+      .getArtifactFragment(rig.artifactId);
+    assertTestFixture(shownAtEnd, "expected the returning computer's body");
+    expect(artifactParagraphTexts(shownAtEnd)).toEqual([
+      "published words",
+      "tk1",
+      "th1",
+    ]);
+    expect(
+      artifactParagraphTexts(
+        onComputer.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+      ),
+    ).toEqual(["published words", "tk1", "th1"]);
+    expect(pool.firstLane.updates).toHaveLength(0);
+  });
+
   // Row 1's hard kill. The computer acknowledges the window's word, so its
   // journal holds it, and is killed before it publishes it. The pool serves
   // the body without the word. The computer folds its journal when it
