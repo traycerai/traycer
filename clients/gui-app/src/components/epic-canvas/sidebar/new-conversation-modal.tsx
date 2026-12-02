@@ -1207,6 +1207,7 @@ export function NewConversationModalBody(props: {
       stagedSurfaceKey:
         hostId === null ? newConversationSurfaceKey(epicId) : null,
       sendsToRestingSandbox: false,
+      defaultsSignedOutAccount: true,
     },
   );
   // A stage's kept pick goes to this modal's draft, as its own emit does,
