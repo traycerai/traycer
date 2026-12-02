@@ -11,6 +11,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   statSync,
   watch,
@@ -1078,6 +1079,147 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         await afterEach();
       }
     }
+
+    it.each(["retained", "evicted"] as const)(
+      "recovers malformed shared sends with a %s sign-out receipt",
+      async (receipt) => {
+        const auth = makeStore();
+        const options = { seedPicks: false, sharedRecords: true } as const;
+        const token = "before-malformed";
+        await auth.signIn({ token, refreshToken: "fixture-refresh" }, IDENTITY);
+        const first = await registerAccountRetirement(auth, token, options);
+        const layout = {
+          version: 2,
+          items: [],
+          customizations: { outgoing: { organizationOwnerId: IDENTITY.id } },
+        };
+        try {
+          await first.shared?.liveWindows.update("w1", {
+            tabStripLayout: layout,
+          });
+        } finally {
+          await first.dispose();
+        }
+        expect((await auth.deleteIfAccount(IDENTITY.id)).kind).toBe("deleted");
+        if (receipt === "evicted")
+          await signOthersInAndOut(auth, () => Promise.resolve());
+        const history = await auth.readAccountRetirements();
+        expect(
+          history.receipts.some(
+            ({ accountHash }) =>
+              accountHash === credentialAccountHash(IDENTITY.id),
+          ),
+        ).toBe(receipt === "retained");
+
+        const directory = join(homeDir, "desktop-state");
+        const path = join(directory, UNDELIVERED_SENDS_FILE_NAME);
+        const newer = JSON.stringify({ formatVersion: 999 });
+        writeFileSync(path, receipt === "evicted" ? newer : "{");
+        let denyRename = receipt === "evicted";
+        let denySync = false;
+        const sharedFs: UndeliveredSendsFs = {
+          ...nodeUndeliveredSendsFs,
+          rename(from, to) {
+            if (denyRename && from === path) {
+              throw Object.assign(new Error("cannot move live sends"), {
+                code: "EIO",
+              });
+            }
+            nodeUndeliveredSendsFs.rename(from, to);
+          },
+          syncDirectory(path) {
+            if (denySync) {
+              throw Object.assign(new Error("cannot prove sends quarantine"), {
+                code: "EIO",
+              });
+            }
+            nodeUndeliveredSendsFs.syncDirectory(path);
+          },
+        };
+        const next = await registerAccountRetirement(makeStore(), null, {
+          ...options,
+          sharedFs,
+        });
+        try {
+          if (next.shared === null) throw new Error("missing shared stores");
+          const { landing, liveWindows } = next.shared;
+          if (receipt === "evicted") {
+            expect(next.state.sharedAccountRecordsReady()).toBe(false);
+            expect(readFileSync(path, "utf8")).toBe(newer);
+            writeFileSync(path, "{");
+            await next.state.observeAccountRetirements(history);
+            expect(next.state.sharedAccountRecordsReady()).toBe(false);
+            expect(readFileSync(path, "utf8")).toBe("{");
+
+            denyRename = false;
+            denySync = true;
+            await next.state.observeAccountRetirements(history);
+            expect(existsSync(path)).toBe(false);
+            await next.state.observeAccountRetirements(history);
+            expect(next.state.sharedAccountRecordsReady()).toBe(false);
+            expect(landing.view()).toBeNull();
+            expect(liveWindows.get("w1").tabStripLayout).toEqual({
+              ...layout,
+              customizations: {},
+            });
+            expect(
+              readFileSync(join(homeDir, "desktop-windows.json"), "utf8"),
+            ).toContain(IDENTITY.id);
+
+            denySync = false;
+            await next.state.observeAccountRetirements(history);
+          }
+          expect(next.state.sharedAccountRecordsReady()).toBe(true);
+          expect(landing.view()?.stamps).toEqual({});
+          expect(
+            readFileSync(join(homeDir, "desktop-windows.json"), "utf8"),
+          ).not.toContain(IDENTITY.id);
+          expect(existsSync(path)).toBe(false);
+          const copies = readdirSync(directory).filter((name) =>
+            name.startsWith("undelivered-sends.unreadable-"),
+          );
+          expect(copies).toHaveLength(1);
+          expect(readFileSync(join(directory, copies[0] ?? ""), "utf8")).toBe(
+            "{",
+          );
+        } finally {
+          await next.dispose();
+        }
+
+        const restarted = await registerAccountRetirement(
+          makeStore(),
+          null,
+          options,
+        );
+        try {
+          const [initial] = UNDELIVERED_SEND_STORE_NAMES;
+          const legacy = undeliveredSendRecordKey(initial, "old-handoff");
+          expect(
+            await restarted.state.importLegacy({
+              family: "sends",
+              scan: {
+                kind: "complete",
+                batch: {
+                  entries: {
+                    [legacy]: JSON.stringify({ content: "old legacy text" }),
+                  },
+                },
+              },
+            }),
+          ).toEqual({ kind: "done" });
+          const writer = { windowId: "w1", liveWindowIds: ["w1"] };
+          expect(
+            restarted.shared?.undelivered.call(
+              { kind: "get", key: legacy },
+              writer,
+            ).response,
+          ).toMatchObject({ kind: "value", value: null });
+        } finally {
+          await restarted.dispose();
+        }
+      },
+      60_000,
+    );
 
     it.each(["staged", "late"] as const)(
       "retires shared-only owners across an evicted WAL receipt (%s legacy sends)",

@@ -65,6 +65,7 @@ export const UNDELIVERED_SENDS_CLEARED_BY_STORE: ReadonlySet<string> = new Set([
  * created after the clear listed the folder is still the clear's.
  */
 const HELD_JOURNAL_PREFIX = "undelivered-sends.held-";
+const QUARANTINED_FILE_PREFIX = "undelivered-sends.unreadable-";
 /** The record envelope `DesktopStateService` writes, so its clear keeps a current file. */
 const FORMAT_VERSION = 1;
 /**
@@ -383,19 +384,24 @@ export class UndeliveredSendsStore {
 
   /** Read the owners before the account evidence lets the records load. */
   accountOwnerHashes(cutoff: number): ReadonlySet<string> | null {
-    const read = this.readLive();
-    if (read.kind === "error") return null;
-    const parsed = parseFile(read.text, cutoff);
-    if (parsed.kind !== "ok") return null;
+    const live = this.readRecoverableLive(cutoff);
+    if (live === null) return null;
+    const { text, parsed } = live;
     const hashes = new Set(undeliveredSendAccountHashes(parsed.entries));
+    if (this.state.kind === "ready") {
+      for (const hash of undeliveredSendAccountHashes(this.state.entries))
+        hashes.add(hash);
+    }
     let names: readonly string[];
     try {
-      names = this.heldFileNames();
+      names = this.sendDirectoryFiles();
     } catch {
       return null;
     }
+    if (this.quarantinedImportReceipt(text, names) === null) return null;
     for (const name of names) {
       if (
+        !name.startsWith(HELD_JOURNAL_PREFIX) ||
         !name.endsWith(".json") ||
         parsed.replayed.includes(name) ||
         this.options.ledger.clearOwes(name)
@@ -424,54 +430,37 @@ export class UndeliveredSendsStore {
   private loadWithFence(fence: UndeliveredSendsClearFence): void {
     const wasServing = this.state.kind === "ready";
     const wasJournaling = this.state.kind === "journaling";
-    const read = this.readLive();
-    if (read.kind === "error") {
-      this.hold("could not read the file", true, read.error);
+    const live = this.readRecoverableLive(fence.cutoff);
+    if (live === null) return;
+    const { text, parsed } = live;
+    // A prior launch's legacy import receipt is usable once proven on disk.
+    if (parsed.imported) {
+      try {
+        this.options.fs.syncDirectory(this.options.directory);
+      } catch (error) {
+        this.hold("could not prove the file", true, error);
+        return;
+      }
+    }
+    let files: readonly string[];
+    try {
+      files = this.sendDirectoryFiles();
+    } catch (error) {
+      this.keepJournaling("could not list the held sends", error);
       return;
     }
-    const parsed = parseFile(read.text, fence.cutoff);
-    let base: ReadyState;
-    switch (parsed.kind) {
-      case "ok":
-        // A legacy import's receipt is what lets its stage go: one an earlier
-        // launch left unproven is served, or written over, only once proven.
-        if (parsed.imported) {
-          try {
-            this.options.fs.syncDirectory(this.options.directory);
-          } catch (error) {
-            this.hold("could not prove the file", true, error);
-            return;
-          }
-        }
-        this.text = read.text;
-        this.replayedJournals = parsed.replayed;
-        base = {
-          kind: "ready",
-          // No window can have seen a record from before this load, so a
-          // tombstone has nothing left to fence.
-          entries: withoutTombstones(parsed.entries),
-          imported: parsed.imported,
-          wipedBeforeImport: parsed.wipedBeforeImport,
-        };
-        break;
-      case "newer":
-        this.hold("a newer build wrote this file", false, null);
-        return;
-      case "unreadable":
-        if (!this.setAside(parsed.reason)) return;
-        this.text = null;
-        // Its receipt cannot be read, which is no proof it is absent: legacy
-        // sends it may have taken in, and that were delivered since, must not
-        // come back.
-        base = {
-          kind: "ready",
-          entries: new Map(),
-          imported: true,
-          wipedBeforeImport: new Set(),
-        };
-        break;
-    }
-    const replayed = this.replayJournals(base, fence);
+    const quarantined = this.quarantinedImportReceipt(text, files);
+    if (quarantined === null) return;
+    this.text = text;
+    this.replayedJournals = parsed.replayed;
+    const base: ReadyState = {
+      kind: "ready",
+      // No window has seen a record from before this load.
+      entries: withoutTombstones(parsed.entries),
+      imported: parsed.imported || quarantined,
+      wipedBeforeImport: parsed.wipedBeforeImport,
+    };
+    const replayed = this.replayJournals(base, fence, files);
     if (replayed === null) return;
     this.state = replayed;
     if (!this.removeRetiredEntries(fence)) return;
@@ -491,7 +480,7 @@ export class UndeliveredSendsStore {
       }
     }
     // A clear's rewrite that never landed: the cleared bytes still leave.
-    if (replayed === base && parsed.kind === "ok" && parsed.cleared)
+    if (replayed === base && parsed.cleared)
       this.rewriteCleared(fence.generation);
     cancelTimer(this.retry);
     this.retry = null;
@@ -996,17 +985,12 @@ export class UndeliveredSendsStore {
   private replayJournals(
     base: ReadyState,
     fence: UndeliveredSendsClearFence,
+    directoryFiles: readonly string[],
   ): ReadyState | null {
     const own = this.state.kind === "journaling" ? this.state.journal : null;
-    // One listing: what it shows is replayed or cleaned, never lost to a
-    // second listing that fails.
-    let files: readonly string[];
-    try {
-      files = this.heldFileNames();
-    } catch (error) {
-      this.keepJournaling("could not list the held sends", error);
-      return null;
-    }
+    const files = directoryFiles.filter((name) =>
+      name.startsWith(HELD_JOURNAL_PREFIX),
+    );
     const names = files.filter((name) => name.endsWith(".json")).sort();
     if (!this.settleUndecidedJournal()) {
       this.keepJournaling("held sends are not proven saved yet", null);
@@ -1184,21 +1168,21 @@ export class UndeliveredSendsStore {
   }
 
   private journalNames(): readonly string[] {
-    return this.heldFileNames()
-      .filter((name) => name.endsWith(".json"))
+    return this.sendDirectoryFiles()
+      .filter(
+        (name) =>
+          name.startsWith(HELD_JOURNAL_PREFIX) && name.endsWith(".json"),
+      )
       .sort();
   }
 
-  /** Every journal and kept copy in the folder. */
-  private heldFileNames(): readonly string[] {
-    let names: readonly string[];
+  private sendDirectoryFiles(): readonly string[] {
     try {
-      names = this.options.fs.readdir(this.options.directory);
+      return this.options.fs.readdir(this.options.directory);
     } catch (error) {
       if (errorCode(error) === "ENOENT") return [];
       throw error;
     }
-    return names.filter((name) => name.startsWith(HELD_JOURNAL_PREFIX));
   }
 
   private readJournal(
@@ -1387,7 +1371,11 @@ export class UndeliveredSendsStore {
       this.state = {
         kind: "ready",
         entries: parsed.entries,
-        imported: parsed.imported,
+        imported:
+          parsed.imported ||
+          (liveText === null &&
+            this.state.kind === "ready" &&
+            this.state.imported),
         wipedBeforeImport: parsed.wipedBeforeImport,
       };
       // A tombstone reclaimed in memory may be back with the older file.
@@ -1719,11 +1707,60 @@ export class UndeliveredSendsStore {
     }
   }
 
+  private readRecoverableLive(cutoff: number): ReadableSendsFile | null {
+    const read = this.readLive();
+    if (read.kind === "error") {
+      this.hold("could not read the file", true, read.error);
+      return null;
+    }
+    const parsed = parseFile(read.text, cutoff);
+    switch (parsed.kind) {
+      case "ok":
+        return { text: read.text, parsed };
+      case "newer":
+        this.hold("a newer build wrote this file", false, null);
+        return null;
+      case "unreadable":
+        return this.setAside(parsed.reason)
+          ? { text: null, parsed: EMPTY_SENDS_FILE }
+          : null;
+    }
+  }
+
+  /**
+   * Quarantine leaves no live import receipt to read. A proven set-aside file
+   * still rules out taking legacy copies again, even across restart.
+   */
+  private quarantinedImportReceipt(
+    text: string | null,
+    files: readonly string[],
+  ): boolean | null {
+    if (
+      text !== null ||
+      !files.some(
+        (name) =>
+          name.startsWith(QUARANTINED_FILE_PREFIX) && name.endsWith(".json"),
+      )
+    )
+      return false;
+    try {
+      this.options.fs.syncDirectory(this.options.directory);
+      return true;
+    } catch (error) {
+      this.hold(
+        "could not prove the unreadable file was set aside",
+        true,
+        error,
+      );
+      return null;
+    }
+  }
+
   /** Move an unreadable file aside so its bytes are kept. Answers whether it moved. */
   private setAside(reason: string): boolean {
     const to = join(
       this.options.directory,
-      `undelivered-sends.unreadable-${this.options.clock.now()}.json`,
+      `${QUARANTINED_FILE_PREFIX}${this.options.clock.now()}.json`,
     );
     try {
       this.options.fs.rename(this.path, to);
@@ -1799,32 +1836,38 @@ export class UndeliveredSendsStore {
   }
 }
 
+interface ValidSendsFile {
+  readonly kind: "ok";
+  readonly entries: ReadonlyMap<string, string>;
+  readonly imported: boolean;
+  readonly wipedBeforeImport: ReadonlySet<UndeliveredSendStoreName>;
+  /** Written before the clear cutoff: its entries are not served. */
+  readonly cleared: boolean;
+  readonly replayed: readonly string[];
+}
+
+interface ReadableSendsFile {
+  readonly text: string | null;
+  readonly parsed: ValidSendsFile;
+}
+
+const EMPTY_SENDS_FILE: ValidSendsFile = {
+  kind: "ok",
+  entries: new Map(),
+  imported: false,
+  wipedBeforeImport: new Set(),
+  cleared: false,
+  replayed: [],
+};
+
 type ParsedFile =
-  | {
-      readonly kind: "ok";
-      readonly entries: ReadonlyMap<string, string>;
-      readonly imported: boolean;
-      readonly wipedBeforeImport: ReadonlySet<UndeliveredSendStoreName>;
-      /** Written before the clear cutoff: its entries are not served. */
-      readonly cleared: boolean;
-      /** The held journals its entries already hold. */
-      readonly replayed: readonly string[];
-    }
+  | ValidSendsFile
   | { readonly kind: "newer" }
   | { readonly kind: "unreadable"; readonly reason: string };
 
 /** A missing file is an empty, unimported store; one below the clear cutoff is cleared. */
 function parseFile(text: string | null, cutoff: number): ParsedFile {
-  if (text === null) {
-    return {
-      kind: "ok",
-      entries: new Map(),
-      imported: false,
-      wipedBeforeImport: new Set(),
-      cleared: false,
-      replayed: [],
-    };
-  }
+  if (text === null) return EMPTY_SENDS_FILE;
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
