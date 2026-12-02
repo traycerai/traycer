@@ -175,6 +175,7 @@ import type {
 } from "@traycer/protocol/host/sandbox-control";
 import type { AuthIdentityValidationResult } from "@traycer-clients/shared/auth/auth-validation";
 import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
+import type { IdentityFence } from "@traycer-clients/shared/auth/account-caches";
 import {
   DefaultRequestContextProvider,
   type AuthEra,
@@ -217,11 +218,13 @@ import {
 import {
   readVerifiedProfile,
   useVerifiedProfileCacheStore,
+  type VerifiedProfile,
 } from "@/stores/auth/verified-profile-cache-store";
 import { normalizeAvatarUrl } from "@/lib/avatar-url";
 import {
   browserChatPartCacheStorage,
   clearChatPartCache,
+  startChatPartLeases,
 } from "@/lib/chats/cloud-chat-part-cache";
 import {
   Analytics,
@@ -241,6 +244,7 @@ import {
   readProvisionalSessionSnapshot,
   writeProvisionalSessionSnapshot,
 } from "./provisional-session-snapshot";
+import { DesktopIdentityCache } from "./desktop-identity-cache";
 
 // Legacy encrypted-localStorage token slots (the old desktop store). Two
 // separate string slots — NOT one JSON blob — matching the retired
@@ -667,7 +671,7 @@ export type LiveRevalidationOutcome =
  *  - `signed-out`     - the UI session was cleared; the request cannot proceed.
  *                       The credentials file is kept: only explicit user intent
  *                       destroys it, and every automatic path clears the UI
- *                       session alone - see `clearUiSession`.
+ *                       session alone.
  *  - `credential-dead`- the refresh token is terminally rejected, so the request
  *                       cannot proceed EITHER, but the session was demoted to
  *                       `unverified` rather than cleared and the local plane is
@@ -774,6 +778,17 @@ export class AuthService
     ProfileRecordColorClient
 {
   private readonly runnerHost: IRunnerHost;
+  /** The desktop's sealed identity record; `null` where secure storage keeps it. */
+  private readonly desktopIdentity: DesktopIdentityCache | null;
+  private readonly stopChatPartLeases: (() => void) | null;
+  /**
+   * On the desktop, the bearer each validated identity was validated with and
+   * the fence main gave its validation before it started.
+   */
+  private readonly validations = new WeakMap<
+    AuthenticatedUser,
+    { readonly token: string; readonly fence: IdentityFence }
+  >();
   private readonly tokenStore: AuthTokenStore;
   private readonly contextProvider: DefaultRequestContextProvider;
   private readonly listeners = new Set<AuthListener>();
@@ -833,6 +848,12 @@ export class AuthService
    */
   private currentBearer: string | null = null;
   /**
+   * The account a promotion into `signed-in` is being projected for, set only
+   * inside `applySessionProjection`'s synchronous window; `null` otherwise.
+   * Read through {@link isProjectingVerdictFor}.
+   */
+  private verdictProjectionIdentity: string | null = null;
+  /**
    * The `GET /api/v3/hosts` request currently in flight, together with the
    * bearer it was ISSUED UNDER. Both halves are load-bearing — see
    * `fetchRegisteredHosts`.
@@ -842,6 +863,10 @@ export class AuthService
     readonly request: Promise<HostListResponse | null>;
   } | null = null;
   private currentProfile: AuthProfile | null = null;
+  // The last confirmed owner survives a temporary withdrawal of the live
+  // profile. Undefined means this service has yet to confirm an owner or
+  // complete a retirement.
+  private localCacheOwnerId: string | null | undefined = undefined;
   /**
    * The session main last projected as verified. While it names another
    * account than the credentials file, whose account authn has not confirmed
@@ -1089,6 +1114,19 @@ export class AuthService
 
   constructor(options: AuthServiceOptions) {
     this.runnerHost = options.runnerHost;
+    const accountCaches = options.runnerHost.accountCaches;
+    this.desktopIdentity =
+      accountCaches === null ? null : new DesktopIdentityCache(accountCaches);
+    this.stopChatPartLeases =
+      accountCaches === null
+        ? null
+        : startChatPartLeases(accountCaches, browserChatPartCacheStorage());
+    if (accountCaches !== null) {
+      // Main keeps the identity now. What this window kept before cannot
+      // prove which sign-in it came from, so it is dropped, never read.
+      void clearProvisionalSessionSnapshot(options.runnerHost.secureStorage);
+      useVerifiedProfileCacheStore.persist.clearStorage();
+    }
     this.tokenStore = new AuthTokenStore(options.runnerHost.tokenStore);
     // A host-only token is minted only with a sign-in authn has confirmed.
     options.runnerHost.hostTokens.bindSignIn((userId) =>
@@ -1230,6 +1268,26 @@ export class AuthService
         held.session.token === end.cancelledToken);
     if (held !== null && !ended && held.generation === this.identityGeneration)
       this.applyUnverifiedSession(held.session);
+  }
+
+  /**
+   * Whether a verdict is being projected for `era` right now: the credential
+   * is committed, the store does not read `signed-in` yet, and the verdict
+   * edge (`announceSessionVerified`) will go out once it does (see
+   * `applySessionProjection`). A cloud read {@link cloudBearer} refuses inside
+   * that window was not asked rather than failed, and is asked again.
+   *
+   * Scoped to the synchronous projection and its incoming account, never to
+   * a status: a settled `unverified` session, whose check came back without a
+   * verdict, answers `false`, so a read refused there is an honest "could not
+   * load". The generation is deliberately not compared: the provider bumps it
+   * inside the very calls whose listeners ask, so a stamp taken before them
+   * is always one behind. A read issued for an older generation is refused
+   * by the era check (`SupersededAuthEraError`) before this is consulted.
+   */
+  isProjectingVerdictFor(era: AuthEra): boolean {
+    const identity = this.verdictProjectionIdentity;
+    return identity !== null && identity === era.identity;
   }
 
   /**
@@ -1426,6 +1484,7 @@ export class AuthService
       this.clearPendingSignIn(end.token);
       if (end.cancelledToken !== undefined)
         this.clearPendingSignIn(end.cancelledToken);
+      this.retireCacheOwnerOnEnd(end, heldToken);
       if (!holdsEndedToken) {
         if (
           !end.retired ||
@@ -1591,7 +1650,6 @@ export class AuthService
       if (stored === null || stored.token.length === 0) {
         return;
       }
-
       // PAINT BEFORE VALIDATING, when there is a validated identity to paint
       // with. The awaited `validateToken` below is a cloud round trip, and the
       // app shell renders `HostRuntimeBootFallback` until this method resolves
@@ -1695,6 +1753,13 @@ export class AuthService
     stored: StoredCredentials,
     startGeneration: number,
   ): Promise<AuthenticatedUser | null> {
+    // The identity main saved for this credential, read once: the
+    // provisional apply paints with it, and an unverified projection takes
+    // its name and picture.
+    const saved =
+      this.desktopIdentity === null
+        ? null
+        : await this.desktopIdentity.read(stored.user.id, stored.token);
     // An access token this client can already see is expired cannot open
     // anything: painting with it would move the wait from one round trip to a
     // cascade of host 401s. Fall through to the rotate path instead. The read
@@ -1704,10 +1769,13 @@ export class AuthService
     if (expiresAtMs !== null && expiresAtMs <= Date.now()) {
       return null;
     }
-    const snapshot = await readProvisionalSessionSnapshot(
-      this.runnerHost.secureStorage,
-      stored.user.id,
-    );
+    const snapshot =
+      this.desktopIdentity === null
+        ? await readProvisionalSessionSnapshot(
+            this.runnerHost.secureStorage,
+            stored.user.id,
+          )
+        : saved;
     if (snapshot === null || this.shouldStopStartFlow(startGeneration)) {
       return null;
     }
@@ -2717,25 +2785,6 @@ export class AuthService
       return false;
     }
     this.setLastError(null);
-    // Published chat bytes do not survive leaving the account.
-    //
-    // The part store is shared across every viewer on the installation, which
-    // is sound while they are signed in - a part is named by the sha256 of its
-    // own bytes, so the only way to learn an address is to resolve a head the
-    // server authorized you for. It is not sound as a residue: "leave the
-    // account" reasonably means "leave the content", and the cost of honoring
-    // that is one cold read next time.
-    //
-    // HERE and not in `applySignedOut`, which also runs for the UI-only
-    // signed-out projection a dead credential produces (the file is kept, and
-    // the same user is one refresh from being back). This is the deliberate
-    // path, and it runs only after the delete actually landed.
-    //
-    // Not awaited into the sign-out's critical path and unable to fail it: the
-    // clear swallows its own errors by contract, and a sign-out that stalled on
-    // a storage quirk would be a worse outcome than a cache that outlives it by
-    // a moment.
-    void clearChatPartCache(browserChatPartCacheStorage());
     // Drop any in-flight reconcile that raced the delete chain (a superseded
     // finalization's signIn may have re-written the file and notified before
     // delete landed; its adopt must not resurrect signed-in after we cleared).
@@ -4503,7 +4552,7 @@ export class AuthService
   ): Promise<ProfileRecordEnablementResult> {
     const bearer = this.cloudBearer();
     if (bearer === null) return { kind: "failed" };
-    return setProfileRecordEnabledViaHttp(
+    const result = await setProfileRecordEnabledViaHttp(
       this.runnerHost.authnBaseUrl,
       bearer,
       environmentId,
@@ -4512,6 +4561,9 @@ export class AuthService
       change.enabled,
       callerSignal,
     );
+    return result.kind === "unauthorized" || result.kind === "not-found"
+      ? { kind: "failed" }
+      : result;
   }
 
   /** A 401 hands the session to the shared revalidator: it rotates, or signs out. */
@@ -4873,7 +4925,7 @@ export class AuthService
   /**
    * The ordinary mid-session expiry: a signed-in user editing local work whose
    * refresh authn rejects with a verdict about the TOKEN. This arm used to
-   * `clearUiSession()` - it produced a real
+   * a signed-out projection - it produced a real
    * `signed-out`, redirecting the shell out from under the work and firing
    * `useAuthIdentityTransition`'s destructive arm (which PURGES account-scoped
    * persisted state; reading positions are deleted from disk). The
@@ -4967,6 +5019,7 @@ export class AuthService
     explicitSignOut: boolean,
   ): void {
     const target = this.localPreferenceAccount;
+    this.retireDepartedCacheOwner(accountId);
     releaseRetiredAccountLocally({
       accountId,
       legacyEmail: target?.accountId === accountId ? target.legacyEmail : null,
@@ -5206,13 +5259,8 @@ export class AuthService
     // locked rotate - never latch a dead state over a file that is one refresh
     // call away from a live session.
     //
-    // HOLDS rather than clears, and this arm used to call
-    // `clearUiSessionIfSignedIn()`. That guard fires on a non-null bearer or
-    // context, both of which an `unverified` session has - so a window working
-    // offline on T1 was signed out the moment a sibling wrote a same-user T2
-    // whose validation happened to reject: route unmounted, every destructive
-    // identity-transition consumer fired, local work gone. The rejection is a
-    // verdict about the FILE's token, and this window was not using it.
+    // The rejection concerns the file's new token. This window can still
+    // hold a different bearer and an unverified local session for that account.
     //
     // `stored` is non-null here, so an identity to hold the plane for exists by
     // construction - the same identity the network-error arm above holds on.
@@ -5944,6 +5992,8 @@ export class AuthService
     this.disposed = true;
     this.identityGeneration += 1;
     this.refreshScheduler.stop();
+    this.desktopIdentity?.dispose();
+    this.stopChatPartLeases?.();
     if (this.sessionRecoveryTimer !== null) {
       AuthService.cancelTimeout(this.sessionRecoveryTimer);
       this.sessionRecoveryTimer = null;
@@ -6079,10 +6129,16 @@ export class AuthService
    * what used to be the terminal loop lands a sample.
    */
   private async validateToken(token: string): Promise<ValidationOutcome> {
+    // Fenced before the request goes out: what it validates is saved only in
+    // the cache generation its account had then.
+    const fence =
+      this.desktopIdentity === null ? null : await this.desktopIdentity.fence();
     const outcome = await this.runnerHost.validateAuthTokenIdentity(token);
     if (outcome.kind !== "network-error") {
       recordAuthServerTime(outcome.serverTime);
     }
+    if (outcome.kind === "valid" && fence !== null)
+      this.validations.set(outcome.user, { token, fence });
     return outcome;
   }
 
@@ -6124,9 +6180,18 @@ export class AuthService
   /**
    * What a validated identity leaves behind for a later launch: the snapshot
    * the provisional apply paints with, and the picture and name a restored
-   * session the file cannot name falls back on.
+   * session the file cannot name falls back on. On the desktop main keeps it,
+   * under the fence its validation took; an identity no validation here
+   * produced is not saved.
    */
   private cacheValidatedIdentity(user: AuthenticatedUser): void {
+    if (this.desktopIdentity !== null) {
+      const validation = this.validations.get(user);
+      this.validations.delete(user);
+      if (validation !== undefined)
+        this.desktopIdentity.remember(user, validation.token, validation.fence);
+      return;
+    }
     void writeProvisionalSessionSnapshot(this.runnerHost.secureStorage, user);
     const profile = this.profileFromUser(user);
     useVerifiedProfileCacheStore.getState().remember(profile.userId, {
@@ -6180,8 +6245,11 @@ export class AuthService
     this.setLinkLoginProgress(null);
     const liveContext = this.contextProvider.current();
     const sourceProfile = profileOverride ?? this.profileFromUser(user);
+    // Only the desktop bridge reads the mark, to hand main a provisional
+    // session as local rather than verified. Without main it would only make
+    // the same-user verdict a second announcement.
     const profile: AuthProfile =
-      entitlement === "defer"
+      entitlement === "defer" && this.mainAuthority !== "absent"
         ? { ...sourceProfile, displayCachedAvatar: true }
         : sourceProfile;
     const contextMetadata = this.contextMetadataFromUser(user);
@@ -6212,56 +6280,72 @@ export class AuthService
     // `announceSessionVerified()` call at the end of this method, which is
     // what actually loads the directory for those transitions.
     this.commitLiveCredential(bearerToken, profile);
-    if (entitlement === "commit") {
-      this.commitSubscriptionStatus(user.userSubscription.subscriptionStatus);
-    }
-    let rotatedInPlace = false;
-    if (liveContext !== null && liveContext.identity.userId === user.user.id) {
-      try {
-        // RESTORE THE VERDICT, the exact inverse of the withdrawal in
-        // `projectUnverifiedSession`. A context minted by `setUnverified`
-        // carries `cloudAuthorized: false`, and rotating its bearer does not
-        // undo that - so without this an `unverified` session that recovers
-        // keeps every direct cloud worker fenced off permanently, the fence
-        // outliving the condition it was raised for. That half is as real as
-        // the over-permissive half and has no other edge to clear it: the
-        // recovery path rotates rather than mints precisely so nothing tears
-        // down, which also means nothing re-authorizes.
-        //
-        // Unconditional rather than gated on `heldVerdict`: arriving here means
-        // a validated `AuthenticatedUser`, which IS the verdict, so asserting
-        // it states ground truth and is idempotent on a context already
-        // holding it. Ordered before the rotation announces, per COMMIT BEFORE
-        // EMIT above. A rotation that then throws is harmless - the
-        // `setSignedIn` fallback aborts this context, and an aborted context
-        // fails closed ahead of any verdict read.
-        liveContext.setCloudAuthorized(true);
-        this.contextProvider.rotateCurrentBearer({
-          userId: liveContext.identity.userId,
-          bearerToken,
-        });
-        rotatedInPlace = true;
-      } catch {
-        // The provider's own contract: rotation refusals (no current context,
-        // a released lease, an identity mismatch) are translated by
-        // auth-boundary callers into a clean sign-out + re-sign-in
-        // transition. Falling through to `setSignedIn` IS that transition -
-        // without it, a refused rotation would abort the whole sign-in
-        // projection mid-way (device progress already cleared, store never
-        // updated).
-        rotatedInPlace = false;
+    // The window the note above describes, named for the fetch layer: from
+    // here until the store reads `signed-in`, a cloud read the listeners
+    // issue for the incoming era is refused without a request, and on a
+    // promotion the verdict edge below asks it again. See
+    // `isProjectingVerdictFor`.
+    this.verdictProjectionIdentity = heldVerdict ? null : profile.userId;
+    try {
+      if (entitlement === "commit") {
+        this.commitSubscriptionStatus(user.userSubscription.subscriptionStatus);
       }
+      let rotatedInPlace = false;
+      if (
+        liveContext !== null &&
+        liveContext.identity.userId === user.user.id
+      ) {
+        try {
+          // RESTORE THE VERDICT, the exact inverse of the withdrawal in
+          // `projectUnverifiedSession`. A context minted by `setUnverified`
+          // carries `cloudAuthorized: false`, and rotating its bearer does not
+          // undo that - so without this an `unverified` session that recovers
+          // keeps every direct cloud worker fenced off permanently, the fence
+          // outliving the condition it was raised for. That half is as real as
+          // the over-permissive half and has no other edge to clear it: the
+          // recovery path rotates rather than mints precisely so nothing tears
+          // down, which also means nothing re-authorizes.
+          //
+          // Unconditional rather than gated on `heldVerdict`: arriving here means
+          // a validated `AuthenticatedUser`, which IS the verdict, so asserting
+          // it states ground truth and is idempotent on a context already
+          // holding it. Ordered before the rotation announces, per COMMIT BEFORE
+          // EMIT above. A rotation that then throws is harmless - the
+          // `setSignedIn` fallback aborts this context, and an aborted context
+          // fails closed ahead of any verdict read.
+          liveContext.setCloudAuthorized(true);
+          this.contextProvider.rotateCurrentBearer({
+            userId: liveContext.identity.userId,
+            bearerToken,
+          });
+          rotatedInPlace = true;
+        } catch {
+          // The provider's own contract: rotation refusals (no current context,
+          // a released lease, an identity mismatch) are translated by
+          // auth-boundary callers into a clean sign-out + re-sign-in
+          // transition. Falling through to `setSignedIn` IS that transition -
+          // without it, a refused rotation would abort the whole sign-in
+          // projection mid-way (device progress already cleared, store never
+          // updated).
+          rotatedInPlace = false;
+        }
+      }
+      if (!rotatedInPlace) {
+        this.contextProvider.setSignedIn({
+          user,
+          bearerToken,
+          operationId: undefined,
+          externalAbortSignal: undefined,
+        });
+      }
+      this.projectSignedInPresentation(
+        profile,
+        contextMetadata,
+        projectShareableTeams(user),
+      );
+    } finally {
+      this.verdictProjectionIdentity = null;
     }
-    if (!rotatedInPlace) {
-      this.contextProvider.setSignedIn({
-        user,
-        bearerToken,
-        operationId: undefined,
-        externalAbortSignal: undefined,
-      });
-    }
-    const shareableTeams = projectShareableTeams(user);
-    this.projectSignedInPresentation(profile, contextMetadata, shareableTeams);
     // A server-confirmed session clears the terminal-rejection latch: whatever
     // authn refused before, it has just accepted something now, so wake
     // recovery is meaningful again.
@@ -6317,7 +6401,7 @@ export class AuthService
    * every consumer decides deletion by (see {@link SignedOutCause}): the same
    * `unverified -> signing-in -> signed-out` sequence is a retirement when an
    * explicit `signOut()`'s delete lands after a sign-in began, and a hold when
-   * the attempt failed.
+   * the attempt failed. Only a named retirement retires account caches.
    */
   private applySignedOut(cause: SignedOutCause, nameRetirement: boolean): void {
     if (this.disposed) {
@@ -6327,13 +6411,7 @@ export class AuthService
     this.setDeviceProgress(null);
     this.setLinkLoginProgress(null);
     this.refreshScheduler.stop();
-    // `retired` means the identity is gone from this machine, so its picture
-    // and name go with it. `attempt-failed` leaves the account where it was.
-    if (cause === "retired" && this.currentProfile !== null) {
-      useVerifiedProfileCacheStore
-        .getState()
-        .forget(this.currentProfile.userId);
-    }
+    if (cause === "retired" && nameRetirement) this.retireLocalAuthCache(null);
     // COMMIT BEFORE EMIT (see `applySignedIn`). `signOut()` announces the
     // null context synchronously and the runtime refreshes the directory
     // inside that announcement; a bearer still readable here would be sent on
@@ -6363,8 +6441,14 @@ export class AuthService
     // `signOut()`, so the UI-only signed-out projection a dead credential
     // produces cannot leave a snapshot the next launch would paint with. A
     // recovery that gets the same user back re-writes it through
-    // `applySignedIn`, so the cost of clearing eagerly is one slow boot.
-    void clearProvisionalSessionSnapshot(this.runnerHost.secureStorage);
+    // `applySignedIn`, so the cost of clearing eagerly is one slow boot. On
+    // the desktop the saved identity is the ledger's to retire, by a sign-out
+    // receipt or a Clear: this window only lets go of what it read.
+    if (this.desktopIdentity === null) {
+      void clearProvisionalSessionSnapshot(this.runnerHost.secureStorage);
+    } else {
+      this.desktopIdentity.drop();
+    }
   }
 
   /**
@@ -6442,6 +6526,8 @@ export class AuthService
     profile: AuthProfile | null,
   ): void {
     const outgoingUserId = this.currentProfile?.userId ?? null;
+    if (!this.disposed && profile !== null)
+      this.retireLocalAuthCache(profile.userId);
     if ((profile?.userId ?? null) !== outgoingUserId) {
       if (
         !this.disposed &&
@@ -6455,6 +6541,37 @@ export class AuthService
     }
     this.currentBearer = bearer;
     this.currentProfile = profile;
+  }
+
+  /**
+   * A named retirement of the account whose caches this device last kept
+   * retires them even when this window shows no session for it.
+   */
+  private retireDepartedCacheOwner(accountId: string): void {
+    if (this.localCacheOwnerId === accountId) this.retireLocalAuthCache(null);
+  }
+
+  /** Main retired an account this window holds no session for. */
+  private retireCacheOwnerOnEnd(
+    end: DesktopCredentialEnd,
+    heldToken: string | null,
+  ): void {
+    if (!end.retired) return;
+    if (heldToken !== null && useAuthStore.getState().status !== "signed-out")
+      return;
+    this.retireDepartedCacheOwner(end.accountId);
+  }
+
+  private retireLocalAuthCache(currentUserId: string | null): void {
+    const previousUserId = this.localCacheOwnerId;
+    if (previousUserId === currentUserId) return;
+    this.localCacheOwnerId = currentUserId;
+    if (typeof previousUserId === "string" && this.desktopIdentity === null)
+      useVerifiedProfileCacheStore.getState().forget(previousUserId);
+    // Published parts are content-addressed in shared storage. Retiring their
+    // account drops the storage and the renderer's handle together.
+    if (typeof previousUserId === "string" || currentUserId === null)
+      void clearChatPartCache(browserChatPartCacheStorage());
   }
 
   /**
@@ -6780,7 +6897,7 @@ export class AuthService
    * `refresh-rejected-credential`):
    * authn has said this refresh token is dead, which is a fact about the token
    * and not about the person or their disk. Before this existed that arm called
-   * `clearUiSession()`, producing a real `signed-out` - which redirected the
+   * a signed-out projection, producing a real `signed-out` - which redirected the
    * shell out from under someone editing local work AND made
    * `useAuthIdentityTransition` run its destructive arm, purging account-scoped
    * persisted state (reading positions are deleted from disk outright). That
@@ -6843,13 +6960,8 @@ export class AuthService
     // a local plane to hold it open FOR; a shell without one lands in an app
     // with neither plane, which is worse than the auth surface.
     //
-    // `attempt-failed`, deliberately NOT the `retired` that `clearUiSession`
-    // projects: `retired` means the identity is gone and PURGES account-scoped
-    // state (reading positions are deleted from disk). Nothing about a refused
-    // refresh token says the account is gone, and the person may sign straight
-    // back in. This keeps the ruling - a server verdict must not
-    // destroy local state - on the shell where the rest of that fix (holding
-    // the plane) has nothing to act on.
+    // A refused refresh can withdraw the live session while the stored
+    // account still owns its caches and any pending route restore.
     const projected = this.shellServesLocalPlane()
       ? this.projectUnverifiedSession({ ...session, desktopAvatar: null })
       : this.projectSignedOutOnVerdictLossWithoutLocalPlane();
@@ -6941,13 +7053,25 @@ export class AuthService
       };
     }
     // The credentials file carries no avatar and can omit the display name.
-    const verified = readVerifiedProfile(user.id);
+    const verified = this.cachedProfile(user.id);
     return {
       userId: user.id,
       userName:
         user.name.length > 0 ? user.name : (verified?.displayName ?? user.name),
       email: user.email,
       avatarUrl: verified?.avatarUrl ?? null,
+    };
+  }
+
+  /** The name and picture a validation left for `userId`, where this shell keeps one. */
+  private cachedProfile(userId: string): VerifiedProfile | null {
+    if (this.desktopIdentity === null) return readVerifiedProfile(userId);
+    const saved = this.desktopIdentity.savedUser(userId);
+    if (saved === null) return null;
+    const profile = this.profileFromUser(saved);
+    return {
+      displayName: profile.userName,
+      avatarUrl: profile.avatarUrl ?? null,
     };
   }
 

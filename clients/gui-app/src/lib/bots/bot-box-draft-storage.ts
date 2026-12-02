@@ -30,6 +30,7 @@ import {
 import { isJsonContent, isRecord } from "@/lib/editor/prosemirror-json";
 import { appLogger } from "@/lib/logger";
 import { deserializedEntries } from "@/lib/persist/serialized-entries";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 import { botBoxDraftsKey, persistKey, STORE_KEYS } from "@/lib/persist/keys";
 import {
   BOT_BOX_DRAFTS_ROUTE_KEY,
@@ -37,7 +38,7 @@ import {
 } from "@traycer-clients/shared/bot-box-draft-operations";
 import {
   draftsServedByMainProcess,
-  sendDraftEdit,
+  sendDraftEditUnder,
   servedDraftRecord,
   whenDraftRecordServed,
 } from "@/lib/persist/desktop-drafts";
@@ -332,13 +333,10 @@ export function replyOnStoredBotBoxDraft(
       // On the box as stored when the main process applies it, and on no box
       // another window has since taken out.
       if (account !== null) {
-        sendBotDraftOperation({
-          kind: "bot-box-reply",
-          account,
-          botId,
-          key,
-          replyTo,
-        });
+        sendBotDraftOperation(
+          { kind: "bot-box-reply", account, botId, key, replyTo },
+          preferenceStorage.editClearRevision(),
+        );
       }
       return;
     }
@@ -492,11 +490,23 @@ interface QueuedWrite extends PendingWrite {
    * hold it, and writes no box of a bot forgotten after them.
    */
   readonly knows: number;
+  /**
+   * The clear its drafts were taken under, sent with the write whenever it
+   * lands, so main refuses it once a clear has been accepted since.
+   */
+  readonly clearRevision: number;
+  /** Its images' write, begun with its drafts: a clear adopted since refuses them. */
+  readonly images: LandingImageWrite;
 }
 
 /** `write`, its drafts taken now. */
 function snapshot(write: PendingWrite): QueuedWrite {
-  return { ...write, knows: writer.handOvers };
+  return {
+    ...write,
+    knows: writer.handOvers,
+    clearRevision: preferenceStorage.editClearRevision(),
+    images: startImageWrite(),
+  };
 }
 
 /** A box a read handed over on its own, and when. */
@@ -677,7 +687,7 @@ async function writePending(): Promise<void> {
   writer.inFlight = pending;
   writer.inFlightHashByInline = stored;
   const batch: ImageBatch = {
-    write: startImageWrite(),
+    write: pending.images,
     admitted: [],
     tried: new Set(),
   };
@@ -778,7 +788,12 @@ function land(
     // when the write reaches it, and owes it to disk from there.
     const account = draftsAccountOf(write.name);
     if (account !== null) {
-      sendBoxWrite(account, [...writer.forgotten.keys()], writes);
+      sendBoxWrite(
+        account,
+        [...writer.forgotten.keys()],
+        writes,
+        write.clearRevision,
+      );
     }
   } else {
     try {
@@ -1611,22 +1626,26 @@ function sendBoxWrite(
   account: string,
   forgetBots: ReadonlyArray<string>,
   boxes: ReadonlyArray<BoxWrite>,
+  clearRevision: number,
 ): void {
   if (forgetBots.length === 0 && boxes.length === 0) return;
-  sendBotDraftOperation({
-    kind: "bot-box-write",
-    account,
-    forgetBots: [...forgetBots],
-    boxes: boxes.map(({ botId, key, next, onlyOver }) => ({
-      botId,
-      key,
-      next: next === null ? null : serializedBox(next),
-      when:
-        onlyOver === null
-          ? { kind: "always" }
-          : { kind: "stored", draft: serializedBox(onlyOver) },
-    })),
-  });
+  sendBotDraftOperation(
+    {
+      kind: "bot-box-write",
+      account,
+      forgetBots: [...forgetBots],
+      boxes: boxes.map(({ botId, key, next, onlyOver }) => ({
+        botId,
+        key,
+        next: next === null ? null : serializedBox(next),
+        when:
+          onlyOver === null
+            ? { kind: "always" }
+            : { kind: "stored", draft: serializedBox(onlyOver) },
+      })),
+    },
+    clearRevision,
+  );
 }
 
 /**
@@ -1654,8 +1673,16 @@ function deserializedBoxes(value: unknown): Record<string, unknown> {
   );
 }
 
-function sendBotDraftOperation(operation: BotBoxDraftOperation): void {
-  sendDraftEdit(BOT_BOX_DRAFTS_ROUTE_KEY, { fields: [], operation });
+/** Sent under `clearRevision`, the clear the operation's drafts were taken under. */
+function sendBotDraftOperation(
+  operation: BotBoxDraftOperation,
+  clearRevision: number,
+): void {
+  sendDraftEditUnder(
+    BOT_BOX_DRAFTS_ROUTE_KEY,
+    { fields: [], operation },
+    clearRevision,
+  );
 }
 
 /**

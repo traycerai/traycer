@@ -39,14 +39,7 @@ const fixture = vi.hoisted(() => ({
   offersSignIns: false,
   listScope: undefined as ProvidersListResponse["scope"],
   environments: undefined as EnvironmentListResponseV11 | undefined,
-  bindingAnswer: "bound" as
-    | "bound"
-    | "own_settings"
-    | "pending"
-    | "failed"
-    | "cached-bound-error"
-    | "empty",
-  bindingRefetch: vi.fn(),
+  profileRecordsEnvironmentId: undefined as string | undefined,
   hostBinding: (): EnvironmentHostReadResponseV11 => {
     throw new Error("no host binding answer");
   },
@@ -115,41 +108,16 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
 vi.mock("@/hooks/host/use-host-negotiated-method-version", () => ({
   useHostNegotiatedMethodVersion: () => ({ major: 1, minor: 0 }),
 }));
-vi.mock("@/hooks/bots/use-environment-host-read-query", () => ({
-  useEnvironmentHostReadQuery: () => {
-    if (fixture.bindingAnswer === "own_settings")
-      return { kind: "own_settings" };
-    if (fixture.bindingAnswer === "pending") return { kind: "pending" };
-    if (fixture.bindingAnswer === "failed") {
-      return { kind: "failed", retry: vi.fn() };
-    }
-    if (fixture.bindingAnswer === "cached-bound-error") {
-      return {
-        kind: "binding",
-        query: {
-          data: { environment: { environmentId: "bound-environment" } },
-          isError: true,
-          refetch: fixture.bindingRefetch,
-        },
-      };
-    }
-    return {
-      kind: "binding",
-      query: {
-        data:
-          fixture.bindingAnswer === "bound"
-            ? { environment: { environmentId: "bound-environment" } }
-            : undefined,
-        refetch: fixture.bindingRefetch,
-      },
-    };
-  },
-}));
 vi.mock("@/hooks/providers/use-providers-list-query", () => ({
   useProvidersList: () => ({
-    data: fixture.offersSignIns
-      ? { offersSignIns: true, scope: fixture.listScope }
-      : undefined,
+    data:
+      fixture.offersSignIns || fixture.profileRecordsEnvironmentId !== undefined
+        ? {
+            offersSignIns: fixture.offersSignIns,
+            profileRecordsEnvironmentId: fixture.profileRecordsEnvironmentId,
+            scope: fixture.listScope,
+          }
+        : undefined,
   }),
 }));
 vi.mock("@/hooks/bots/use-environment-list-query", async (importOriginal) => ({
@@ -209,7 +177,7 @@ import { ProfileEditDialog } from "@/components/settings/panels/provider-profile
 import {
   profilePersonActionCopy,
   profilePersonActionLabel,
-} from "@/components/settings/panels/profile-person-action-copy";
+} from "@traycer-clients/shared/providers/profile-person-action-copy";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 type CredentialHome = NonNullable<ProviderProfile["credentialHome"]>;
@@ -536,6 +504,7 @@ function renderDialog(current: ProviderProfile) {
       <TooltipProvider>
         <ProfileEditDialog
           state={providerState(current)}
+          profileRecordsEnvironmentId={fixture.profileRecordsEnvironmentId}
           profile={current}
           profiles={[current]}
           canOauth={false}
@@ -603,8 +572,7 @@ describe("<ProfileEditDialog /> sign-out gate", () => {
     fixture.offersSignIns = false;
     fixture.listScope = undefined;
     fixture.environments = undefined;
-    fixture.bindingAnswer = "bound";
-    fixture.bindingRefetch.mockReset();
+    fixture.profileRecordsEnvironmentId = undefined;
     fixture.auth.signOutProfileRecord.mockReset().mockResolvedValue({
       kind: "ok",
       profileId: "profile-work",
@@ -731,11 +699,15 @@ describe("<ProfileEditDialog /> sign-out gate", () => {
     expect(fixture.authnRequests).toEqual([]);
   });
 
-  it("offers the record action without local credentials or legacy host support", async () => {
+  it("signs out in the listed environment when the host cannot offer sign-ins", async () => {
+    fixture.profileRecordsEnvironmentId = "listed-environment";
     fixture.supportsSignOut = false;
-    fixture.offersSignIns = true;
     const messenger = installSignOutClient();
-    const mirrorProfile = { ...profile(undefined, undefined), aliases: [] };
+    const mirrorProfile = {
+      ...profile(undefined, undefined),
+      environmentProfileId: "profile-work",
+      aliases: [],
+    };
     renderDialog(mirrorProfile);
 
     fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
@@ -754,54 +726,34 @@ describe("<ProfileEditDialog /> sign-out gate", () => {
       expect(fixture.auth.signOutProfileRecord).toHaveBeenCalledTimes(1),
     );
     expect(fixture.auth.signOutProfileRecord).toHaveBeenCalledWith(
-      "bound-environment",
+      "listed-environment",
       "claude-code",
       "profile-work",
       null,
     );
     expect(messenger.calls).toEqual([]);
-    expect(fixture.bindingRefetch).not.toHaveBeenCalled();
     await waitFor(() => expect(fixture.openChanges).toEqual([false]));
   });
 
-  it.each(["own_settings", "pending", "failed", "empty"] as const)(
-    "fails closed with existing copy when the record binding is %s",
-    async (bindingAnswer) => {
-      fixture.offersSignIns = true;
-      fixture.bindingAnswer = bindingAnswer;
-      const messenger = installSignOutClient();
-      renderDialog({ ...profile(undefined, undefined), aliases: [] });
-
-      fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
-      fireEvent.click(screen.getByTestId("confirm-action"));
-
-      await waitFor(() =>
-        expect(storedToastTitles()).toContain("Couldn't sign out."),
-      );
-      expect(fixture.auth.signOutProfileRecord).not.toHaveBeenCalled();
-      expect(fixture.bindingRefetch).not.toHaveBeenCalled();
-      expect(messenger.calls).toEqual([]);
-      expect(fixture.openChanges).toEqual([]);
-    },
-  );
-
-  it("fails closed when a cached binding is present but its query failed", async () => {
+  it("asks for an update when a record list has no environment witness", async () => {
     fixture.offersSignIns = true;
-    fixture.bindingAnswer = "cached-bound-error";
     const messenger = installSignOutClient();
-    renderDialog({ ...profile(undefined, undefined), aliases: [] });
+    renderDialog({
+      ...profile(undefined, undefined),
+      environmentProfileId: "profile-work",
+      aliases: [],
+    });
 
     fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
     fireEvent.click(screen.getByTestId("confirm-action"));
 
     await waitFor(() =>
-      expect(storedToastTitles()).toContain("Couldn't sign out."),
+      expect(storedToastTitles()).toContain(
+        "This needs a newer Traycer host. Update the host to continue.",
+      ),
     );
     expect(fixture.auth.signOutProfileRecord).not.toHaveBeenCalled();
-    expect(fixture.auth.removeProfileRecord).not.toHaveBeenCalled();
-    expect(fixture.bindingRefetch).not.toHaveBeenCalled();
     expect(messenger.calls).toEqual([]);
-    expect(fixture.openChanges).toEqual([]);
   });
 
   it("tells the person to refresh when the connection changed, and leaves the retry to them", async () => {
@@ -1292,12 +1244,14 @@ function recordRowWithFolder(presence: EnvironmentPresence): ProviderProfile {
       ...credentialHome("self-sufficient"),
       environmentPresence: presence,
     }),
+    environmentProfileId: "profile-work",
     aliases: [],
   };
 }
 
 const RECORD_ROW_WITHOUT_FOLDER: ProviderProfile = {
   ...profile(undefined, undefined),
+  environmentProfileId: "profile-work",
   aliases: [],
 };
 
@@ -1307,7 +1261,7 @@ describe("<ProfileEditDialog /> record sign-out and remove name the environment"
     fixture.offersSignIns = true;
     fixture.listScope = undefined;
     fixture.environments = undefined;
-    fixture.bindingAnswer = "bound";
+    fixture.profileRecordsEnvironmentId = undefined;
   });
 
   afterEach(() => {

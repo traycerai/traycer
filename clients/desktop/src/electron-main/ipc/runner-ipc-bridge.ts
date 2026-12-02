@@ -1,5 +1,5 @@
 import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
-import type { CredentialAccountRetirement } from "@traycer/protocol/config/credentials-wal";
+import type { CredentialRetirementHistory } from "@traycer/protocol/config/credentials-wal";
 import { SandboxArtifactServer } from "../app/sandbox-artifact-server";
 import {
   createHostTokenSource,
@@ -140,8 +140,15 @@ import {
 } from "./soundtrack-recording-ipc";
 import { SessionRecordings } from "../soundtrack/session-recordings";
 import { registerAppUpdateIpc } from "./app-update-ipc";
+import type { AccountCacheIo } from "./account-cache-ipc";
+import { electronAccountCacheIo } from "../account-caches/electron-account-cache-io";
 import { registerGlobalShortcutsIpc } from "./global-shortcuts-ipc";
 import { registerUndeliveredSendsIpc } from "./undelivered-sends-ipc";
+import {
+  registerLandingSendsIpc,
+  type LandingSendWindows,
+} from "./landing-sends-ipc";
+import type { LandingSendStore } from "../desktop-state/landing-send-store";
 import type { UndeliveredSendsStore } from "../desktop-state/undelivered-sends-store";
 import { registerDesktopStateIpc } from "./desktop-state-ipc";
 import { registerDraftImagesIpc } from "./draft-images-ipc";
@@ -303,6 +310,10 @@ export interface IpcDesktopAuthSession {
    * `DesktopAuthSession.beginSet`.
    */
   beginSet(): number;
+  /** A local restore of the stored pair the window holds. */
+  beginLocalSet(token: string): number;
+  /** A set ended, on every path, whether or not it landed. */
+  settleSet(generation: number): void;
   /**
    * Like `beginSet`, and records the credential version of this set so a
    * retirement can fence it before it commits. See
@@ -370,7 +381,7 @@ export interface IpcAuthTokenStore {
     listener: (previous: RemovedAccountCredentials) => void,
   ): () => void;
   onAccountRetirements?(
-    listener: (receipts: readonly CredentialAccountRetirement[] | null) => void,
+    listener: (history: CredentialRetirementHistory | null) => void,
   ): () => void;
   subscribe(listener: (change: TokenStoreChange) => void): () => void;
   migrateLegacyCredentials(
@@ -721,6 +732,10 @@ export class RunnerIpcBridge {
   readonly zoomController: IpcZoomController;
   readonly quitState: IpcShellQuitState;
   readonly disposeFns: Array<() => void> = [];
+  /** Read by `registerDesktopStateIpc`: the saved identity's folder and sealer. */
+  get accountCacheIo(): AccountCacheIo {
+    return electronAccountCacheIo(app.getPath("userData"));
+  }
   private readonly syncListeners: Array<{
     channel: string;
     listener: (event: IpcMainEvent, ...args: unknown[]) => void;
@@ -862,6 +877,13 @@ export class RunnerIpcBridge {
 
   installUndeliveredSends(store: UndeliveredSendsStore): void {
     registerUndeliveredSendsIpc(this, store);
+  }
+
+  installLandingSends(
+    store: LandingSendStore,
+    windows: LandingSendWindows,
+  ): void {
+    registerLandingSendsIpc(this, store, windows);
   }
 
   install(): void {

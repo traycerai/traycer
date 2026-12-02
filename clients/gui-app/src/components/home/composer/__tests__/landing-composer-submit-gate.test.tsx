@@ -2,6 +2,9 @@ import type { QueryObserverResult } from "@tanstack/react-query";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
 import { SupersededAuthEraError } from "@/lib/auth/auth-service";
+import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
+import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test-main";
+import { installDesktopLandingSends } from "@/lib/persist/landing-sends-port";
 import {
   userSubscription,
   userWith,
@@ -284,6 +287,8 @@ vi.mock("@/stores/home/landing-draft-store", () => {
     isOpenLandingDraft: (draft: { readonly closed: boolean }) => !draft.closed,
     // Every draft in this suite is an ordinary one: none was opened for a host.
     useLandingDraftNamedHostId: () => null,
+    // Off desktop no draft holds an account-scoped run selection.
+    useLandingDraftRunSelection: () => null,
   };
 });
 
@@ -2278,6 +2283,83 @@ describe("LandingComposer direct submit gate", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Submit landing" }));
     expect(testState.submit).toHaveBeenCalledTimes(1);
+  });
+
+  // Last in this file: once a window keeps its landing Sends in main, it
+  // keeps them for the rest of its life, as on the desktop.
+  it("keeps Send off on a draft another window's Send stamped, until that Send is given up", async () => {
+    landingDrafts.drafts = [{ id: "draft-held", closed: false }];
+    const main = await LandingSendsTestMain.start(null);
+    onTestFinished(async () => {
+      landingDrafts.drafts = [];
+      await main.remove();
+    });
+    installDesktopLandingSends(main.openWindow("w1").landingSends);
+    // Another window shows the same draft and presses Send; its host has
+    // not answered.
+    const sibling = main.openWindow("w2");
+    const row = {
+      id: "draft-held",
+      content: { type: "doc", content: [{ type: "paragraph" }] },
+      selection: null,
+      lastTouchedAt: 1,
+      settings: null,
+      composerMode: null,
+      workspace: null,
+      closed: false,
+    };
+    await sibling.updateWindowState({
+      landingDraftEdits: [{ kind: "create", draft: row, clearRevision: 0 }],
+    });
+    const stamp = {
+      epicId: "epic-1",
+      hostId: "host-test",
+      accountId: "user-1",
+      sentAt: 1,
+      fingerprint: landingDraftContentFingerprint(row.content),
+    };
+    const view = render(
+      <LandingComposer
+        draftId="draft-held"
+        pendingCreateId={null}
+        initialSettings={null}
+        workspaceControls={() => null}
+      />,
+    );
+    testState.installEditor?.();
+    testState.snapshot?.();
+    view.rerender(
+      <LandingComposer
+        draftId="draft-held"
+        pendingCreateId={null}
+        initialSettings={null}
+        workspaceControls={() => null}
+      />,
+    );
+    const send = (): HTMLElement =>
+      screen.getByRole("button", { name: "Submit landing" });
+    expect(send()).toHaveProperty("disabled", false);
+
+    act(() => {
+      sibling.landingSends.call({
+        kind: "stamp",
+        draftId: "draft-held",
+        stamp,
+      });
+    });
+    expect(send()).toHaveProperty("disabled", true);
+
+    // Its deadline passed with no epic: the draft is an ordinary draft again.
+    act(() => {
+      sibling.landingSends.call({
+        kind: "settle",
+        draftId: "draft-held",
+        epicId: stamp.epicId,
+        sentAt: stamp.sentAt,
+        outcome: "given-up",
+      });
+    });
+    expect(send()).toHaveProperty("disabled", false);
   });
 });
 

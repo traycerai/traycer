@@ -21,6 +21,7 @@ import type {
   DesktopStateClock,
   DesktopStateTimer,
 } from "../desktop-state/desktop-state-service";
+import { loggableError } from "../desktop-state/loggable-error";
 
 /**
  * The folder, inside `<userData>/desktop-state`, holding the bytes of the
@@ -138,9 +139,12 @@ function assertHash(hash: unknown): asserts hash is string {
   }
 }
 
-/** A collection in flight: what it may delete, and which of those were since put or read. */
+/**
+ * A collection in flight: what it may delete, `null` while it is still
+ * listing, and which hashes were put or read since it began.
+ */
 interface Collecting {
-  readonly candidates: ReadonlySet<string>;
+  candidates: ReadonlySet<string> | null;
   readonly touched: Set<string>;
 }
 
@@ -178,9 +182,10 @@ class Mutex {
  * until it succeeds, at the next start too. A write carries the clear
  * revision it began under and is refused once a clear has overtaken it.
  *
- * Collection: only `collect` deletes, and only a hash that no persisted row
- * names, no live window roots when polled, and nothing put or read while the
- * poll ran. Every operation's decision runs one at a time, behind the clear.
+ * Collection: only `collect` deletes, one pass at a time, and only a hash
+ * that no persisted row names, no live window roots when polled, and nothing
+ * put or read since the pass began. Every operation's decision runs one at a
+ * time, behind the clear.
  */
 export class DraftImageStore {
   private readonly directory: string;
@@ -264,8 +269,11 @@ export class DraftImageStore {
     if (sha256Hex(bytes) !== hash) {
       throw new Error("draft image bytes do not match their hash");
     }
+    // At once, for a pass deciding now, and again in this put's turn, for a
+    // pass that claimed while it waited.
     this.touch(hash);
     return this.serialized(async (fence) => {
+      this.touch(hash);
       if (clearRevision !== fence.revision) {
         return { kind: "fenced", revision: fence.revision };
       }
@@ -287,17 +295,21 @@ export class DraftImageStore {
    */
   async get(hash: unknown): Promise<DraftImageRead> {
     assertHash(hash);
+    // At once, for a pass deciding now, and again before each read, for a
+    // pass that claimed while this one waited.
     this.touch(hash);
     for (;;) {
       await this.ready();
       const fence = this.ledger.clearFence();
       const clears = this.clears;
+      this.touch(hash);
       const fast = fence === null ? null : await this.read(hash);
       if (fast !== null && fence !== null && this.stillServing(fence, clears)) {
         return { revision: fence.revision, bytes: fast };
       }
       // A miss can be a collection's rename in flight: wait for its decision.
       const settled = await this.serialized(async (current) => {
+        this.touch(hash);
         const bytes = await this.read(hash);
         return this.ledger.clearFence()?.revision === current.revision
           ? { revision: current.revision, bytes }
@@ -405,14 +417,18 @@ export class DraftImageStore {
     if (persisted === null) return { kind: "held", reason: "roots unreadable" };
     const clears = this.clears;
     const revision = this.ledger.clearFence()?.revision;
-    const candidates = new Set<string>();
-    for (const { hash } of await this.listFolder()) {
-      if (!persisted.has(hash)) candidates.add(hash);
-    }
-    if (candidates.size === 0) return { kind: "collected", hashes: [] };
-    const collecting: Collecting = { candidates, touched: new Set() };
+    // Claimed before the first await and held until this pass has decided:
+    // no other pass starts meanwhile, and every put or read from here on is
+    // this pass's to see.
+    const collecting: Collecting = { candidates: null, touched: new Set() };
     this.collecting = collecting;
     try {
+      const candidates = new Set<string>();
+      for (const { hash } of await this.listFolder()) {
+        if (!persisted.has(hash)) candidates.add(hash);
+      }
+      if (candidates.size === 0) return { kind: "collected", hashes: [] };
+      collecting.candidates = candidates;
       const answer = await poll(candidates);
       if (answer === null) return { kind: "held", reason: "poll incomplete" };
       return await this.mutex.run<DraftImageCollectOutcome>(async () => {
@@ -423,7 +439,7 @@ export class DraftImageStore {
         ) {
           return { kind: "held", reason: "cleared" };
         }
-        return this.decide(collecting, answer);
+        return this.decide(collecting, candidates, answer);
       });
     } finally {
       this.collecting = null;
@@ -432,12 +448,13 @@ export class DraftImageStore {
 
   private async decide(
     collecting: Collecting,
+    candidates: ReadonlySet<string>,
     answer: DraftImagePollAnswer,
   ): Promise<DraftImageCollectOutcome> {
     const persisted = this.persistedRoots();
     if (persisted === null) return { kind: "held", reason: "roots unreadable" };
     const collected: string[] = [];
-    for (const hash of collecting.candidates) {
+    for (const hash of candidates) {
       // A document that was not asked may list what is still here: keep it all.
       if (!answer.current()) break;
       if (
@@ -454,10 +471,13 @@ export class DraftImageStore {
       } catch {
         continue;
       }
-      // A get that arrived during the rename read it, or will wait for this
-      // decision: either way it is kept.
-      if (collecting.touched.has(hash)) {
+      // A get or put that arrived during the rename read it, or will wait
+      // for this decision: either way it is kept. A document that appeared
+      // during it may root it, so it is kept, and nothing more is decided.
+      const current = answer.current();
+      if (collecting.touched.has(hash) || !current) {
         await this.restore(aside, path);
+        if (!current) break;
         continue;
       }
       try {
@@ -465,7 +485,7 @@ export class DraftImageStore {
         collected.push(hash);
       } catch (error) {
         this.logger.warn("[draft-images] could not delete an image", {
-          error,
+          error: loggableError(error),
         });
         await this.restore(aside, path);
       }
@@ -473,7 +493,7 @@ export class DraftImageStore {
     if (collected.length > 0) {
       await syncDirectory(this.directory).catch((error: unknown) => {
         this.logger.warn("[draft-images] could not sync after collection", {
-          error,
+          error: loggableError(error),
         });
       });
     }
@@ -536,7 +556,7 @@ export class DraftImageStore {
           this.reconciling = false;
           this.logger.warn(
             "[draft-images] could not delete the images a clear retired; retrying",
-            { error },
+            { error: loggableError(error) },
           );
           for (let index = this.waiters.length - 1; index >= 0; index -= 1) {
             const waiter = this.waiters[index];
@@ -588,7 +608,7 @@ export class DraftImageStore {
         if (errorCode(error) === "ENOENT") continue;
         failed += 1;
         this.logger.warn("[draft-images] could not delete an entry", {
-          error,
+          error: loggableError(error),
         });
       }
     }
@@ -683,7 +703,7 @@ export class DraftImageStore {
     await rename(aside, path).catch((error: unknown) => {
       // `load` puts it back at the next start.
       this.logger.warn("[draft-images] could not restore a set-aside image", {
-        error,
+        error: loggableError(error),
       });
     });
   }
@@ -695,15 +715,20 @@ export class DraftImageStore {
         for (const hash of source()) roots.add(hash);
       }
     } catch (error) {
-      this.logger.warn("[draft-images] persisted roots unreadable", { error });
+      this.logger.warn("[draft-images] persisted roots unreadable", {
+        error: loggableError(error),
+      });
       return null;
     }
     return roots;
   }
 
   private touch(hash: string): void {
-    if (this.collecting?.candidates.has(hash) === true) {
-      this.collecting.touched.add(hash);
+    const collecting = this.collecting;
+    if (collecting === null) return;
+    // While it lists, any hash may become a candidate.
+    if (collecting.candidates === null || collecting.candidates.has(hash)) {
+      collecting.touched.add(hash);
     }
   }
 

@@ -250,6 +250,12 @@ export const RunnerHostInvoke = {
   authSessionAcknowledgeAccountRetirements:
     "runnerHost:authSession:acknowledgeAccountRetirements",
   authSessionSet: "runnerHost:windows:authSession:set",
+  accountCachesLease: "runnerHost:accountCaches:lease",
+  accountCachesRelease: "runnerHost:accountCaches:release",
+  accountCachesRetiredBuckets: "runnerHost:accountCaches:retiredBuckets",
+  accountCachesReadIdentity: "runnerHost:accountCaches:readIdentity",
+  accountCachesIdentityFence: "runnerHost:accountCaches:identityFence",
+  accountCachesWriteIdentity: "runnerHost:accountCaches:writeIdentity",
   authSessionRestoreLocal: "runnerHost:windows:authSession:restoreLocal",
   authSessionRevoke: "runnerHost:windows:authSession:revoke",
   supportSnapshotGet: "runnerHost:support:snapshot:get",
@@ -604,6 +610,10 @@ export const RunnerHostEvent = {
   authPresentation: "runnerHost:event:windows:authPresentation",
   /** Main accepted retirement and names the account's renderer-local buckets. */
   authAccountRetired: "runnerHost:event:windows:authAccountRetired",
+  /** Main ended one of this window's account cache leases. */
+  accountCachesRevoked: "runnerHost:event:accountCaches:revoked",
+  /** What main may grant or retire for account caches changed. */
+  accountCachesChanged: "runnerHost:event:accountCaches:changed",
   /**
    * A terminal verdict loss, fanned to EVERY window.
    *
@@ -704,6 +714,8 @@ export const RunnerHostEvent = {
   desktopStateAdmission: "runnerHost:event:desktopState:admission",
   // Keys of the undelivered sends another window or main changed.
   undeliveredSendsChange: "runnerHost:event:undeliveredSends:change",
+  // Every landing draft's Send in flight, after main changed them.
+  landingSendsChange: "runnerHost:event:landingSends:change",
   // Selection-authority broadcasts. THREE kinds, each emission carrying its
   // own unique authority revision, so one high-water mark per client totally
   // orders all three (see `selection-authority-ipc.ts`).
@@ -757,6 +769,9 @@ export const RunnerHostSync = {
   // (`undelivered-sends-store.ts`): every read and write is one synchronous
   // call, answered once the change is on disk.
   undeliveredSends: "runnerHost:sync:undeliveredSends",
+  // The landing drafts with a Send in flight (`landing-send-store.ts`): a
+  // stamp or a settlement is answered once it is on disk.
+  landingSends: "runnerHost:sync:landingSends",
   // The clear revision main had accepted when this document began, read once
   // by its preload: a clear above it happened during the document's life.
   desktopStateNoticeFrom: "runnerHost:sync:desktopStateNoticeFrom",

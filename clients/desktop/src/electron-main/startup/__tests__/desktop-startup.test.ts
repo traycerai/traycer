@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { MutableBearerLease } from "@traycer-clients/shared/auth/bearer-source";
 import {
   hostSignInKey,
@@ -42,24 +45,15 @@ import {
 // suite imports the genuine `desktop-startup.ts` module and drives the real
 // proxy against a real `WindowRegistry`.
 //
-// `desktop-startup.ts` is the Electron main-process boot sequence: importing
-// it pulls in ~40 sibling modules (tray, updater, host lifecycle, IPC,
-// crash reporting, ...) that are only ever called from inside
-// `runDesktopStartup`/`runOnReady`/`runWindowPhase`/`runDeferred`/`runPreReady`,
-// none of which this suite invokes end-to-end (the "runPreReady - scheme/
-// crash-reporter ordering" suite below calls the real `runPreReady()`
-// directly, but only to assert call order on two already-stubbed sibling
-// mocks). Every one of those sibling imports is stubbed below so the module
-// loads without touching real Electron APIs, real filesystem state, or
-// third-party SDKs (e.g. `@sentry/electron`, pulled in transitively by
-// `../app/diagnostics`) - only `electron` itself and
-// `../windows/window-registry` need to behave like the real thing, and
-// `window-registry` is left completely real.
+// Startup tests stub Electron and the platform services. The host-token cases
+// run the real startup wiring and stores against temporary files, stopping
+// after main builds its host-token source.
+const startupPaths = vi.hoisted(() => ({ userData: "" }));
 
 vi.mock("electron", () => ({
   app: {
     getName: () => "Traycer",
-    getPath: () => "/tmp",
+    getPath: () => startupPaths.userData,
     getVersion: () => "0.0.0-test",
     on: () => undefined,
     exit: () => undefined,
@@ -144,16 +138,26 @@ vi.mock("../../app/relocate-to-applications", () => ({
   maybePromptRelocateToApplications: () => Promise.resolve(),
   UPDATE_BLOCKED_LOCATION_REASON: "blocked",
 }));
-vi.mock("../../windows/desktop-state-store", () => ({
-  DesktopStateStore: class {
+vi.mock("../../windows/desktop-state-store", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../windows/desktop-state-store")>();
+  return {
+    ...actual,
+    resolveDesktopStateFilePath: () =>
+      join(startupPaths.userData, "desktop-windows.json"),
+  };
+});
+// The token tests stop startup before quit wiring can dispose image maintenance.
+vi.mock("../../draft-images/draft-image-store", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("../../draft-images/draft-image-store")
+  >()),
+  DraftImageStore: class {
     load(): Promise<void> {
       return Promise.resolve();
     }
-    getRestorableWindowEntries(): ReadonlyArray<unknown> {
-      return [];
-    }
+    registerPersistedImageRootSource(): void {}
   },
-  resolveDesktopStateFilePath: () => "/tmp/state.json",
 }));
 vi.mock("../../windows/window-zoom", () => ({
   createWindowZoomController: () => ({ getZoomFactor: () => 1 }),
@@ -538,8 +542,13 @@ class FakeRegistryWindow implements RegistryManagedWindow {
 
 // The desktop config keeps call history across tests (`clearMocks: false`), and
 // several cases run the real startup: each case counts only its own calls.
-beforeEach(() => {
+beforeEach(async () => {
+  startupPaths.userData = await mkdtemp(join(tmpdir(), "traycer-startup-"));
   vi.clearAllMocks();
+});
+
+afterEach(async () => {
+  await rm(startupPaths.userData, { recursive: true, force: true });
 });
 
 describe("createMruWindowProxy (decision 10) - real production proxy", () => {

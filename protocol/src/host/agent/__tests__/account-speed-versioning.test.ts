@@ -72,7 +72,7 @@ const harnessModelsResponse = {
 
 describe("per-account speed protocol versions", () => {
   it("installs the new request heads after the released versions", () => {
-    expect(hostRpcRegistry["agent.create"][3].latestMinor).toBe(2);
+    expect(hostRpcRegistry["agent.create"][3].latestMinor).toBe(3);
     expect(hostRpcRegistry["agent.create"][3].versions[2].contract).toBe(
       agentCreateV32,
     );

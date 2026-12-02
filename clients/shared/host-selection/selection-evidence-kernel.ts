@@ -421,6 +421,47 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
     attemptId: string,
     transportKind: SelectionTransportKind,
   ): void {
+    this.reportRefusal(hostId, attemptId, transportKind, null);
+  }
+
+  /**
+   * A refusal the relay gave by saying it holds no leg for the host. Inert
+   * under the same sleep rule as any refusal.
+   */
+  reportDialHostAbsent(
+    hostId: string,
+    attemptId: string,
+    parkId: string,
+    transportKind: SelectionTransportKind,
+  ): void {
+    this.reportRefusal(hostId, attemptId, transportKind, parkId);
+  }
+
+  /**
+   * The relay connection that reported `hostId` absent is gone. Reported
+   * whatever the window's sleep state: it withdraws an observation rather
+   * than making one.
+   */
+  reportHostAbsenceEnded(
+    hostId: string,
+    parkId: string,
+    transportKind: SelectionTransportKind,
+  ): void {
+    void this.options.client.reportEvidence({
+      kind: "host-absence-ended",
+      hostId,
+      parkId,
+      transportKind,
+      at: this.options.now(),
+    });
+  }
+
+  private reportRefusal(
+    hostId: string,
+    attemptId: string,
+    transportKind: SelectionTransportKind,
+    absentParkId: string | null,
+  ): void {
     if (this.takeSleepFailure(hostId)) {
       this.reportDial(hostId, attemptId, transportKind, "indeterminate");
       return;
@@ -430,6 +471,7 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
       hostId,
       attemptId,
       outcome: "confirmed-refusal",
+      absentParkId,
       transportKind,
       at: this.options.now(),
     });
@@ -551,6 +593,7 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
       hostId,
       attemptId,
       outcome,
+      absentParkId: null,
       transportKind,
       at: this.options.now(),
     });

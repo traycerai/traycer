@@ -19,6 +19,7 @@ import {
   parseLandingDrafts,
 } from "../../ipc-contracts/window-state-parsers";
 import { syncDirectory, writeFileDurably } from "../app/durable-file-write";
+import { loggableError } from "../desktop-state/loggable-error";
 import { environmentSubdir } from "../host/host-paths";
 
 const DESKTOP_STATE_VERSION = 2;
@@ -167,6 +168,13 @@ export class DesktopStateStore {
   >();
   /** Whether the windows served are the file's; see `loadedAuthoritatively`. */
   private authoritative = false;
+  /** Applied to the windows a file read late brings back, before any write. */
+  private recoveredWindowFilter:
+    | ((snapshot: PerWindowSnapshot) => PerWindowSnapshot)
+    | null = null;
+  private readonly recoveredListeners = new Set<() => void>();
+  /** A late read made the file authoritative; its write is not yet on disk. */
+  private recoveryUnwritten = false;
   private dirty = false;
   private queued: Array<PromiseWithResolvers<void>> = [];
   private readonly owedPublications = new Map<
@@ -207,7 +215,7 @@ export class DesktopStateStore {
         if (failed !== null) {
           this.logger.error(
             "[desktop-state] could not set the unreadable state file aside",
-            { err: failed.error },
+            { err: loggableError(failed.error) },
           );
           this.unread = emptyUnreadChanges();
         }
@@ -216,7 +224,7 @@ export class DesktopStateStore {
       case "error":
         this.logger.error(
           "[desktop-state] could not read the state file; keeping it until it can be read",
-          { err: read.error },
+          { err: loggableError(read.error) },
         );
         this.unread = emptyUnreadChanges();
         break;
@@ -258,6 +266,24 @@ export class DesktopStateStore {
     this.landingRestoreListeners.add(listener);
     return () => {
       this.landingRestoreListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Pass every window a file read late brings back through `filter` before
+   * it is written or served. Bound before any window reads the store.
+   */
+  filterRecoveredWindows(
+    filter: (snapshot: PerWindowSnapshot) => PerWindowSnapshot,
+  ): void {
+    this.recoveredWindowFilter = filter;
+  }
+
+  /** Hear when a file that could not be read at launch is read and written. */
+  onRecovered(listener: () => void): () => void {
+    this.recoveredListeners.add(listener);
+    return () => {
+      this.recoveredListeners.delete(listener);
     };
   }
 
@@ -483,6 +509,10 @@ export class DesktopStateStore {
         this.unreadable = null;
         for (const waiter of waiters) waiter.resolve();
         this.publishDurableSnapshots(publications);
+        if (this.recoveryUnwritten) {
+          this.recoveryUnwritten = false;
+          for (const listener of [...this.recoveredListeners]) listener();
+        }
       },
       (err: unknown) => {
         this.dirty = true;
@@ -492,8 +522,8 @@ export class DesktopStateStore {
           this.logger.error(
             "[desktop-state] could not save the state file; will retry",
             {
-              err,
-              filePath: this.filePath,
+              err: loggableError(err),
+              file: basename(this.filePath),
             },
           );
         } else if (
@@ -502,7 +532,7 @@ export class DesktopStateStore {
         ) {
           this.logger.error(
             "[desktop-state] still cannot read the state file; keeping this launch's changes",
-            { attempts: this.retryAttempt, filePath: this.filePath },
+            { attempts: this.retryAttempt, file: basename(this.filePath) },
           );
         }
         this.scheduleRetry();
@@ -536,7 +566,7 @@ export class DesktopStateStore {
       } catch (err) {
         this.logger.error(
           "[desktop-state] could not publish the saved draft ownership",
-          { err },
+          { err: loggableError(err) },
         );
       }
     }
@@ -616,9 +646,20 @@ export class DesktopStateStore {
         ([windowId]) => !changes.windows.has(windowId),
       ),
     );
-    const windows: Record<string, PerWindowSnapshot> = {
-      ...this.admitLandingRows(unchanged, disk.landingClearGeneration ?? 0),
-    };
+    const admitted = this.admitLandingRows(
+      unchanged,
+      disk.landingClearGeneration ?? 0,
+    );
+    const filter = this.recoveredWindowFilter;
+    const windows: Record<string, PerWindowSnapshot> =
+      filter === null
+        ? { ...admitted }
+        : Object.fromEntries(
+            Object.entries(admitted).map(([windowId, snapshot]) => [
+              windowId,
+              filter(snapshot),
+            ]),
+          );
     for (const [windowId, snapshot] of changes.windows) {
       if (snapshot === null) {
         delete windows[windowId];
@@ -648,10 +689,11 @@ export class DesktopStateStore {
     };
     this.unread = null;
     this.authoritative = authoritative;
+    this.recoveryUnwritten = authoritative;
     this.logger.warn(
       "[desktop-state] read the state file again and kept its windows",
       {
-        filePath: this.filePath,
+        file: basename(this.filePath),
       },
     );
   }
@@ -831,7 +873,7 @@ export class DesktopStateStore {
     this.logger.warn(
       "[desktop-state] state file was unreadable and was set aside",
       {
-        aside,
+        aside: basename(aside),
       },
     );
     return null;

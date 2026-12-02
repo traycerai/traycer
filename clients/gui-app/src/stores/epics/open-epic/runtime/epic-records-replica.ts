@@ -1008,10 +1008,12 @@ export function createEpicRecordsReplica(
     return { removed: true, parentId: typeof pid === "string" ? pid : null };
   }
 
+  // A cancelled entry's tombstone records it as complete: an older host
+  // refuses a tombstone whose status it does not know.
   function readTicketStatus(entry: Y.Map<unknown>): 0 | 1 | 2 {
     const value = entry.get("status");
     if (value === 1) return 1;
-    if (value === 2) return 2;
+    if (value === 2 || value === 3) return 2;
     return 0;
   }
 

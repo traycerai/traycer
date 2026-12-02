@@ -23,9 +23,13 @@ import type {
   WorktreeIntent,
 } from "@traycer/protocol/host/worktree-schemas";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostOwnership } from "@traycer-clients/shared/host-client/host-ownership";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostRequestAbortedError,
+  HostRpcError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import type { TuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
 import { CURRENT_EPIC_VERSION } from "@traycer-clients/shared/epic/epic-version";
 
@@ -71,6 +75,7 @@ import {
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
 import type { WorkspaceFolderInfo } from "@/stores/workspace/workspace-folders-store";
 import {
+  flushLandingDraftProjection,
   useLandingDraftStore,
   type LandingDraftWorkspaceSnapshot,
 } from "@/stores/home/landing-draft-store";
@@ -138,9 +143,15 @@ import {
 } from "@/lib/drafts/draft-blob-transport";
 import { mapWithConcurrency } from "@/lib/map-with-concurrency";
 import {
+  createLeftNoAnswer,
   createOutcomeIsDecidable,
   pollEpicExistence,
 } from "@/lib/epics/epic-existence-poll";
+import {
+  beginLandingSend,
+  type LandingSend,
+} from "@/lib/epics/held-landing-sends";
+import { desktopLandingSends } from "@/lib/persist/landing-sends-port";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
@@ -823,6 +834,22 @@ export function useLandingComposerActions(
             }
           : null;
 
+      // On the desktop a Send with a first message is stamped in main before
+      // anything else: from here until the host confirms the create landed,
+      // or the send is given up at its deadline, the draft shows as sending
+      // in every window and stays the only copy of the text
+      // (`held-landing-sends.ts`). A Send another window stamped first sends
+      // nothing here.
+      const landingSend = beginComposerLandingSend({
+        attempt,
+        epicId,
+        hostId: activeHostId,
+        accountId: userId,
+        firstMessage: initialMessage !== null,
+        sentAt: now,
+      });
+      if (landingSend === null) return;
+
       // A message this device did not save is not sent; the draft stays, and
       // nothing is remembered for an epic that is never created.
       markMintedInitialChatHandoff({ userId, epicId });
@@ -841,16 +868,8 @@ export function useLandingComposerActions(
           createdAt: now,
         })
       ) {
-        reportableErrorToast(
-          "Couldn't create epic.",
-          { description: "Your message couldn't be saved. Try again." },
-          {
-            title: "Could not create Epic",
-            message: "The initial message could not be saved.",
-            code: null,
-            source: "Epic creation",
-          },
-        );
+        void landingSend.settle("given-up");
+        reportMessageNotSaved();
         draftRuntimeRegistry.complete(attempt);
         return;
       }
@@ -859,9 +878,7 @@ export function useLandingComposerActions(
       // until this exact runtime's create reports success. Last-run memory is
       // keyed by the host the chat is created on (`activeHostId`, resolved
       // and null-guarded above).
-      const lastRunSettings = toolbar.showsDefaultAccount
-        ? { ...settings, profileId: null }
-        : settings;
+      const lastRunSettings = lastRunSettingsOf(toolbar, settings);
       applyAccountWrite(workspaceContext.lifetime, () => {
         const preferences = useComposerRunSettingsStore.getState();
         preferences.setGlobalRunSettings(activeHostId, lastRunSettings, now);
@@ -889,6 +906,7 @@ export function useLandingComposerActions(
       }
 
       if (!runtime.markCreateStarted(attempt)) {
+        void landingSend.settle("given-up");
         draftRuntimeRegistry.complete(attempt);
         return;
       }
@@ -945,6 +963,29 @@ export function useLandingComposerActions(
         }
       };
 
+      // A landed send is placed only once main holds the landing: until then
+      // its draft stays, sending, and main is retried with the same outcome.
+      // A Clear or the deadline that took the send first leaves it be.
+      const landOnceSettled = (
+        place: (settlement: DraftSubmissionSettlement) => void,
+      ): void => {
+        if (landingSend.stamp === null) {
+          place(draftRuntimeRegistry.settlement(attempt));
+          draftRuntimeRegistry.complete(attempt);
+          return;
+        }
+        void landingSend.land((settled) => {
+          const current = draftRuntimeRegistry.settlement(attempt);
+          if (settled === "settled" && current.kind === "retired") {
+            discardRetiredLandingEpic({ epicId, chatId });
+            landingSend.dropAsSent();
+          } else if (settled === "settled") {
+            place(current);
+          }
+          draftRuntimeRegistry.complete(attempt);
+        });
+      };
+
       // The opt-in, on the four facts this surface has in hand. It travels with
       // the UI for the state it produces (the queued row, the setup card and
       // its Retry), which all ship in the same change - so no client ever asks
@@ -998,8 +1039,16 @@ export function useLandingComposerActions(
       })
         .then((response) => {
           const settlement = draftRuntimeRegistry.settlement(attempt);
+          if (settlement.kind === "retired" && response.refusal === undefined) {
+            landOnceSettled(() => {
+              discardRetiredLandingEpic({ epicId, chatId });
+              landingSend.dropAsSent();
+            });
+            return;
+          }
           if (settlement.kind === "retired") {
             discardRetiredLandingEpic({ epicId, chatId });
+            void landingSend.settle("given-up");
             draftRuntimeRegistry.complete(attempt);
             return;
           }
@@ -1027,6 +1076,7 @@ export function useLandingComposerActions(
               hostId: activeHostId,
               userId,
             });
+            void landingSend.settle("given-up");
             draftRuntimeRegistry.complete(attempt);
             return;
           }
@@ -1052,10 +1102,16 @@ export function useLandingComposerActions(
                 chatId,
               );
           }
-          placeLandedEpic(settlement);
-          draftRuntimeRegistry.complete(attempt);
+          landOnceSettled(placeLandedEpic);
         })
         .catch((error: unknown) => {
+          // A stamped send the host did not answer is not settled here: unless
+          // the look below finds its epic first, the deadline settles it with
+          // one look at the host (`held-landing-sends.ts`). An answer of any
+          // other kind gives it up now.
+          const leftToDeadline =
+            landingSend.stamp !== null && createLeftNoAnswer(error);
+          if (!leftToDeadline) void landingSend.settle("given-up");
           // A retired attempt takes the same exit as the success path above:
           // the id-scoped leftovers still have to go, but `markFailed` must
           // not - it would re-insert a handoff entry keyed to an identity the
@@ -1074,16 +1130,19 @@ export function useLandingComposerActions(
           // moves to `failed`, the create marker is dropped, and the user is
           // told a task they now own was not created. Every other rejection is
           // its own answer and settles immediately, as before.
+          // A create the deadline cancelled is the deadline's to settle.
           if (
             !(error instanceof HostRpcError) ||
+            error instanceof HostRequestAbortedError ||
             !createOutcomeIsDecidable(error)
           ) {
-            settleUnlandedLandingEpic({
-              epicId,
-              chatId,
-              hostId: activeHostId,
-              userId,
-            });
+            if (!leftToDeadline)
+              settleUnlandedLandingEpic({
+                epicId,
+                chatId,
+                hostId: activeHostId,
+                userId,
+              });
             draftRuntimeRegistry.complete(attempt);
             return;
           }
@@ -1095,13 +1154,16 @@ export function useLandingComposerActions(
             epicId,
           }).then(
             (verdict) => {
-              if (verdict !== "exists") {
-                settleUnlandedLandingEpic({
-                  epicId,
-                  chatId,
-                  hostId: activeHostId,
-                  userId,
-                });
+              // Past its deadline a stamped send is the deadline's: a late
+              // reading here decides nothing.
+              if (verdict !== "exists" || landingSend.pastDeadline()) {
+                if (!leftToDeadline)
+                  settleUnlandedLandingEpic({
+                    epicId,
+                    chatId,
+                    hostId: activeHostId,
+                    userId,
+                  });
                 draftRuntimeRegistry.complete(attempt);
                 return;
               }
@@ -1115,8 +1177,10 @@ export function useLandingComposerActions(
               // answer would have taken.
               const settled = draftRuntimeRegistry.settlement(attempt);
               if (settled.kind === "retired") {
-                discardRetiredLandingEpic({ epicId, chatId });
-                draftRuntimeRegistry.complete(attempt);
+                landOnceSettled(() => {
+                  discardRetiredLandingEpic({ epicId, chatId });
+                  landingSend.dropAsSent();
+                });
                 return;
               }
               clearConsumedLandingWorktreeIntent(workspaceContext);
@@ -1134,22 +1198,43 @@ export function useLandingComposerActions(
               // placed, so the tile mounts onto the seeded rows rather than
               // onto the hole.
               seedRecovery.run?.();
-              placeLandedEpic(settled);
-              draftRuntimeRegistry.complete(attempt);
+              landOnceSettled(placeLandedEpic);
             },
             () => {
-              settleUnlandedLandingEpic({
-                epicId,
-                chatId,
-                hostId: activeHostId,
-                userId,
-              });
+              if (!leftToDeadline)
+                settleUnlandedLandingEpic({
+                  epicId,
+                  chatId,
+                  hostId: activeHostId,
+                  userId,
+                });
               draftRuntimeRegistry.complete(attempt);
             },
           );
         });
     },
     [createLandingEpic, navigate, submitClient],
+  );
+
+  // On the desktop main's copy of the draft is brought up to date first: the
+  // stamp is taken only against the content the create sends.
+  const flushThenFinalize = useCallback(
+    (input: FinalizeLandingSubmissionInput): void => {
+      if (!desktopLandingSends()) {
+        finalizePreparedSubmission(input);
+        return;
+      }
+      void flushLandingDraftProjection().then(
+        () => {
+          finalizePreparedSubmission(input);
+        },
+        () => {
+          reportMessageNotSaved();
+          draftRuntimeRegistry.complete(input.attempt);
+        },
+      );
+    },
+    [finalizePreparedSubmission],
   );
 
   const finalizeSubmission = useCallback(
@@ -1159,7 +1244,7 @@ export function useLandingComposerActions(
         .getState()
         .drafts.find(({ id }) => id === attempt.draftId)?.sandboxSetupFixFile;
       if (source === undefined) {
-        finalizePreparedSubmission(input);
+        flushThenFinalize(input);
         return;
       }
       const stillCurrent = () =>
@@ -1181,7 +1266,7 @@ export function useLandingComposerActions(
       // attempt, so a newer one is untouched.
       void ready
         .then(() => {
-          if (stillCurrent()) finalizePreparedSubmission(input);
+          if (stillCurrent()) flushThenFinalize(input);
           else draftRuntimeRegistry.complete(attempt);
         })
         .catch(() => {
@@ -1202,7 +1287,7 @@ export function useLandingComposerActions(
           draftRuntimeRegistry.complete(attempt);
         });
     },
-    [finalizePreparedSubmission, prepareFixFile, submitClient],
+    [flushThenFinalize, prepareFixFile, submitClient],
   );
 
   /**
@@ -2194,6 +2279,56 @@ function draftOwnsFocusedRoute(draftId: string): boolean {
     focused?.kind === "draft" &&
     focused.id === draftId
   );
+}
+
+/**
+ * This Send, stamped in main when it carries a first message on the
+ * desktop. `null`: main did not stamp it and nothing is sent. One another
+ * window stamped first already shows as sending; any other refusal is said.
+ */
+function beginComposerLandingSend(input: {
+  readonly attempt: DraftSubmissionAttempt;
+  readonly epicId: string;
+  readonly hostId: string;
+  readonly accountId: string | null;
+  readonly firstMessage: boolean;
+  readonly sentAt: number;
+}): LandingSend | null {
+  const sending = beginLandingSend({
+    draftId: input.attempt.draftId,
+    epicId: input.epicId,
+    hostId: input.hostId,
+    accountId: input.firstMessage ? input.accountId : null,
+    sentAt: input.sentAt,
+  });
+  if (sending.kind === "send") return sending.send;
+  if (sending.reason !== "sending") reportMessageNotSaved();
+  draftRuntimeRegistry.complete(input.attempt);
+  return null;
+}
+
+/** A message this device could not save, or not stamp, is not sent. */
+function reportMessageNotSaved(): void {
+  reportableErrorToast(
+    "Couldn't create epic.",
+    { description: "Your message couldn't be saved. Try again." },
+    {
+      title: "Could not create Epic",
+      message: "The initial message could not be saved.",
+      code: null,
+      source: "Epic creation",
+    },
+  );
+}
+
+/** The run settings remembered for next time: no account when it followed the default. */
+function lastRunSettingsOf(
+  toolbar: { readonly showsDefaultAccount: boolean },
+  settings: ChatRunSettings,
+): ChatRunSettings {
+  return toolbar.showsDefaultAccount
+    ? { ...settings, profileId: null }
+    : settings;
 }
 
 function discardRetiredLandingEpic(input: {

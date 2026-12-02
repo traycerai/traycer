@@ -28,11 +28,16 @@ import {
   type DesktopStateService,
   type DesktopStateWrites,
 } from "../desktop-state/desktop-state-service";
-import { describeLogError, log } from "../app/logger";
+import { log } from "../app/logger";
 import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import type { DesktopAuthSession } from "../auth/desktop-auth-session";
 import type { FileTokenStore } from "../auth/file-token-store";
+import { loggableError } from "../desktop-state/loggable-error";
+import {
+  registerAccountCacheIpc,
+  type AccountCacheIo,
+} from "./account-cache-ipc";
 
 /** The main-process services used by the desktop state invokes. */
 export interface DesktopStateIpcBridge {
@@ -46,10 +51,16 @@ export interface DesktopStateIpcBridge {
   readonly authTokenStore?: Partial<
     Pick<
       FileTokenStore,
-      "onCredentialRemoved" | "onCredentialAbsent" | "onAccountRetirements"
+      | "onCredentialRemoved"
+      | "onCredentialAbsent"
+      | "onAccountRetirements"
+      | "get"
+      | "subscribe"
     >
   >;
   readonly disposeFns: Array<() => void>;
+  /** Where account caches keep the saved identity; absent, none is kept. */
+  readonly accountCacheIo?: AccountCacheIo;
   readonly windowRegistry: {
     getRecordById(windowId: string): { readonly windowId: string } | null;
     getRecordByWebContentsId(id: number): { readonly windowId: string } | null;
@@ -212,6 +223,8 @@ export function registerDesktopStateIpc(
     (accountId) => service.accountRetirementReceipt(accountId),
     () => service.stagingCutoffs(),
   );
+  if (bridge.accountCacheIo !== undefined)
+    registerAccountCacheIpc(bridge, service, accounts, bridge.accountCacheIo);
   const windowOf = (event: IpcMainInvokeEvent): string | null =>
     bridge.windowRegistry.getRecordByWebContentsId(event.sender.id)?.windowId ??
     null;
@@ -451,7 +464,7 @@ export function registerDesktopStateIpc(
 
   const logRetirementFailure = (error: unknown): void => {
     log.error("[desktop-state] could not retire the removed credential", {
-      error: describeLogError(error),
+      error: loggableError(error),
     });
   };
   const unsubscribeRemoval = bridge.authTokenStore?.onCredentialRemoved?.(
@@ -483,9 +496,9 @@ export function registerDesktopStateIpc(
     (previous) => endRemovedCredential(previous, null, false),
   );
   const unsubscribeReceipts = bridge.authTokenStore?.onAccountRetirements?.(
-    (receipts) => {
+    (history) => {
       void service
-        .observeAccountRetirements(receipts)
+        .observeAccountRetirements(history)
         .catch(logRetirementFailure);
     },
   );
@@ -533,7 +546,7 @@ export function registerDesktopStateIpc(
         accounts.renew(change.revision);
         windows?.clearLandingDrafts(change.revision).catch((error: unknown) => {
           log.error("[desktop-state] could not clear the landing drafts", {
-            error: describeLogError(error),
+            error: loggableError(error),
           });
         });
       }

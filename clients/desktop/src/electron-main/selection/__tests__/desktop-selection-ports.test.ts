@@ -601,7 +601,7 @@ describe("DesktopHostFleetSource", () => {
     fleet.dispose();
   });
 
-  it("maps registry rows to fleet entries carrying only hostId and kind", async () => {
+  it("maps registry rows to fleet entries carrying only identity, membership and the relay-lease rank", async () => {
     const dir = await makeTempDir();
     const enrollmentFile = await writeEnrollment(dir, "local-host");
     const authSession = new DesktopAuthSession();
@@ -626,6 +626,7 @@ describe("DesktopHostFleetSource", () => {
       expect(Object.keys(entry).sort()).toEqual([
         "hostId",
         "kind",
+        "route",
         "teamOwned",
       ]);
     }
@@ -658,8 +659,18 @@ describe("DesktopHostFleetSource", () => {
     await fleet.refresh();
 
     expect(fleet.snapshot().hosts).toEqual([
-      { hostId: "local-host", kind: "local", teamOwned: false },
-      { hostId: "remote-host", kind: "remote", teamOwned: false },
+      {
+        hostId: "local-host",
+        kind: "local",
+        teamOwned: false,
+        route: "direct",
+      },
+      {
+        hostId: "remote-host",
+        kind: "remote",
+        teamOwned: false,
+        route: "relay",
+      },
     ]);
     fleet.dispose();
   });
@@ -698,10 +709,30 @@ describe("DesktopHostFleetSource", () => {
     await fleet.refresh();
 
     expect(fleet.snapshot().hosts).toEqual([
-      { hostId: "local-host", kind: "local", teamOwned: false },
-      { hostId: "own-host", kind: "remote", teamOwned: false },
-      { hostId: "remote-host", kind: "remote", teamOwned: false },
-      { hostId: "team-host", kind: "remote", teamOwned: true },
+      {
+        hostId: "local-host",
+        kind: "local",
+        teamOwned: false,
+        route: "direct",
+      },
+      {
+        hostId: "own-host",
+        kind: "remote",
+        teamOwned: false,
+        route: "relay",
+      },
+      {
+        hostId: "remote-host",
+        kind: "remote",
+        teamOwned: false,
+        route: "relay",
+      },
+      {
+        hostId: "team-host",
+        kind: "remote",
+        teamOwned: true,
+        route: "relay",
+      },
     ]);
     fleet.dispose();
   });
@@ -727,8 +758,71 @@ describe("DesktopHostFleetSource", () => {
     await fleet.refresh();
 
     expect(fleet.snapshot().hosts).toEqual([
-      { hostId: "local-host", kind: "local", teamOwned: false },
-      { hostId: "remote-host", kind: "remote", teamOwned: false },
+      {
+        hostId: "local-host",
+        kind: "local",
+        teamOwned: false,
+        route: "direct",
+      },
+      {
+        hostId: "remote-host",
+        kind: "remote",
+        teamOwned: false,
+        route: "relay",
+      },
+    ]);
+    fleet.dispose();
+  });
+
+  it("routes a registry row by its relay-lease word and how recently it was seen, and this machine's own host direct", async () => {
+    const dir = await makeTempDir();
+    const enrollmentFile = await writeEnrollment(dir, "local-host");
+    const authSession = new DesktopAuthSession();
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    const identity = new FakeIdentitySource("user-a", 0);
+    const host = new FakeHostLifecycle();
+    host.identityEnrollmentFile = enrollmentFile;
+    // The builder's clock reads 1_000 ms past the epoch.
+    const seenJustNow = new Date(0).toISOString();
+    const seenLongAgo = new Date(1_000 - 5 * 60 * 60 * 1000).toISOString();
+    const withStatus = (
+      hostId: string,
+      connectivity: HostConnectivity,
+      lastSeenAt: string | null,
+    ): HostListItem => {
+      const base = buildHostListItem(hostId);
+      return { ...base, status: { ...base.status, connectivity, lastSeenAt } };
+    };
+    const fleet = buildFleetSource({
+      identity,
+      authSession,
+      host,
+      listRegisteredHosts: async () => ({
+        kind: "ok",
+        response: {
+          hosts: [
+            withStatus("a-connectable", "connectable", null),
+            withStatus("b-unknown", "unknown", null),
+            withStatus("c-recent-offline", "offline", seenJustNow),
+            withStatus("d-old-offline", "offline", seenLongAgo),
+            withStatus("e-never-seen-offline", "offline", null),
+            withStatus("local-host", "offline", null),
+          ],
+        },
+      }),
+    });
+
+    await fleet.refresh();
+
+    expect(
+      fleet.snapshot().hosts.map((entry) => [entry.hostId, entry.route]),
+    ).toEqual([
+      ["a-connectable", "relay"],
+      ["b-unknown", "relay-unconfirmed"],
+      ["c-recent-offline", "relay-recovery"],
+      ["d-old-offline", "relay-refused"],
+      ["e-never-seen-offline", "relay-refused"],
+      ["local-host", "direct"],
     ]);
     fleet.dispose();
   });
@@ -942,6 +1036,7 @@ describe("DesktopHostFleetSource", () => {
       hostId: "host-b",
       kind: "remote",
       teamOwned: false,
+      route: "relay",
     });
 
     // ...THEN resolve A's now-doubly-stale fetch LAST.
@@ -1044,7 +1139,14 @@ describe("DesktopHostFleetSource", () => {
       expect(snapshots).toHaveLength(1);
       expect(snapshots[0]).toMatchObject({
         localHostId: "local-host",
-        hosts: [{ hostId: "local-host", kind: "local", teamOwned: false }],
+        hosts: [
+          {
+            hostId: "local-host",
+            kind: "local",
+            teamOwned: false,
+            route: "direct",
+          },
+        ],
       });
       fleet.dispose();
     }
@@ -1090,8 +1192,18 @@ describe("DesktopHostFleetSource", () => {
     expect(snapshots[0]).toMatchObject({
       localHostId: "local-host",
       hosts: [
-        { hostId: "local-host", kind: "local", teamOwned: false },
-        { hostId: "remote-1", kind: "remote", teamOwned: false },
+        {
+          hostId: "local-host",
+          kind: "local",
+          teamOwned: false,
+          route: "direct",
+        },
+        {
+          hostId: "remote-1",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay",
+        },
       ],
     });
     fleet.dispose();
@@ -2042,13 +2154,14 @@ describe("DesktopHostFleetSource publishRegistryResponse", () => {
 
     // The push carries the full row - status DTO and all.
     expect(published[0]?.response.hosts[0]).toHaveProperty("status");
-    // The snapshot the authority itself reads carries ONLY hostId/kind/teamOwned -
+    // The snapshot the authority itself reads carries ONLY hostId/kind/teamOwned/route -
     // unchanged by this port gaining a second consumer of the same fetch.
     expect(fleet.snapshot().hosts).toHaveLength(1);
     for (const entry of fleet.snapshot().hosts) {
       expect(Object.keys(entry).sort()).toEqual([
         "hostId",
         "kind",
+        "route",
         "teamOwned",
       ]);
     }
@@ -2806,7 +2919,12 @@ describe("DesktopHostFleetSource merges the registry by scope", () => {
         wired.fleet
           .snapshot()
           .hosts.find((entry) => entry.hostId === "team-new"),
-      ).toEqual({ hostId: "team-new", kind: "sandbox", teamOwned: true });
+      ).toEqual({
+        hostId: "team-new",
+        kind: "sandbox",
+        teamOwned: true,
+        route: "relay",
+      });
     });
     wired.dispose();
   });

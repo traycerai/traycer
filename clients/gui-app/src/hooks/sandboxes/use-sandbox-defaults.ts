@@ -1,10 +1,18 @@
+import type { SandboxConfigurationDefaults } from "@traycer-clients/shared/sandboxes/sandbox-stage-shape";
+import {
+  sandboxDefaultsOf,
+  type ConfigurationSandboxDefaults,
+} from "@traycer-clients/shared/sandboxes/sandbox-defaults";
+export {
+  SANDBOX_DEFAULTS_KIND,
+  SANDBOX_DEFAULTS_KEY,
+} from "@traycer-clients/shared/sandboxes/sandbox-defaults";
 import { useCallback, useMemo } from "react";
 import {
   queryOptions,
   useQueries,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import { z } from "zod";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import {
@@ -13,56 +21,17 @@ import {
 } from "@/components/settings/environment/configuration-source";
 import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
-import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
 import {
   environmentCloudQueryKey,
   beginEnvironmentCloudOperation,
   useEnvironmentCloud,
 } from "@/hooks/environment/use-environment-cloud";
-import type { SandboxConfigurationDefaults } from "@/lib/sandboxes/sandbox-stage-model";
 import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
 
 const METHOD = "environment.configuration.items";
-
-/** The item every reader and the defaults card address. */
-export const SANDBOX_DEFAULTS_KIND = "sandbox_defaults";
-export const SANDBOX_DEFAULTS_KEY = "sandbox";
-
-/** The item's value as authn validates it (`items.ts`); anything else reads as none. */
-const sandboxDefaultsValueSchema = z.strictObject({
-  os: z.enum(["linux", "windows"]),
-  cpus: z.number().positive(),
-  memoryMb: z.number().int().positive(),
-  diskMb: z.number().int().positive(),
-  idleMinutes: z.number().int().min(2),
-  restingMinutes: z.number().int().min(1).nullable(),
-});
-
-/** A configuration's defaults as last read, with the revision a save quotes. */
-export interface ConfigurationSandboxDefaults {
-  /** `null`: none set, so a create takes the built-in defaults. */
-  readonly defaults: SandboxConfigurationDefaults | null;
-  /** `null` when there is no item yet: a save creates it. */
-  readonly revision: number | null;
-}
-
-function sandboxDefaultsOf(
-  items: readonly ConfigurationItem[],
-): ConfigurationSandboxDefaults {
-  const item = items.find(
-    (row) =>
-      row.kind === SANDBOX_DEFAULTS_KIND && row.key === SANDBOX_DEFAULTS_KEY,
-  );
-  if (item === undefined) return { defaults: null, revision: null };
-  const parsed = sandboxDefaultsValueSchema.safeParse(item.value);
-  return {
-    defaults: parsed.success ? parsed.data : null,
-    revision: item.revision,
-  };
-}
 
 export type SandboxDefaultsRead =
   | { readonly kind: "pending" }

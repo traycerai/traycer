@@ -164,6 +164,7 @@ import {
   UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
   UndeliveredSendsStore,
 } from "../desktop-state/undelivered-sends-store";
+import { LandingSendStore } from "../desktop-state/landing-send-store";
 import { draftRecordImageRoots } from "../desktop-state/draft-record-image-roots";
 import { QUIT_STATE_FLUSH_TIMEOUT_MS, QuitGate } from "./quit-gate";
 import { DesktopStateAdmissions } from "../desktop-state/desktop-state-admissions";
@@ -763,6 +764,14 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
   });
   undeliveredSends.load();
+  const landingSends = new LandingSendStore({
+    directory: join(app.getPath("userData"), DESKTOP_STATE_DIRECTORY_NAME),
+    fs: nodeUndeliveredSendsFs,
+    clock: systemDesktopStateClock,
+    logger: log,
+    ledger: desktopStateService,
+  });
+  landingSends.load();
   // A send not yet delivered keeps its images; unread or held, collection holds.
   draftImageStore.registerPersistedImageRootSource(() =>
     undeliveredSends.rootHashes(),
@@ -903,6 +912,8 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
 
   const ownership = new EpicWindowOwnership(desktopStateStore);
   const perWindowState = new PerWindowState(desktopStateStore);
+  // Before any window reads its drafts: a delivered draft is never served.
+  perWindowState.bindDeliveredLandingDrafts(landingSends);
   // Every window's landing drafts and canvases, as main holds them and as the
   // file has them: never narrower than either.
   draftImageStore.registerPersistedImageRootSource(() => {
@@ -925,6 +936,9 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
       environment: config.environment,
       lockWaitMs: HOST_TOKENS_LOCK_WAIT_MS,
       lockPollIntervalMs: HOST_TOKENS_LOCK_POLL_MS,
+      // A file change can commit before its debounced watcher notification.
+      readCurrentUserId: async () =>
+        (await authTokenStore.get())?.user.id ?? null,
     }),
     mint: (hostId, signInToken, signal) =>
       mintHostTokenViaHttp(config.authnBaseUrl, hostId, signInToken, signal),
@@ -1113,7 +1127,9 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   bridge.installDesktopState(desktopStateService, desktopStateAdmissions);
   bridge.installDraftImages(draftImageStore);
   bridge.installUndeliveredSends(undeliveredSends);
+  bridge.installLandingSends(landingSends, perWindowState);
   bridge.disposeFns.push(() => {
+    landingSends.dispose();
     undeliveredSends.dispose();
     draftImageStore.dispose();
   });
