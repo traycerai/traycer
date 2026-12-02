@@ -460,6 +460,10 @@ describe("a click on a rail tab whose Terminal login is signed out", () => {
 
     expect(store.getState().selection.harnessId).toBe("claude");
     expect(store.getState().selection.profileId).toBe("work-uuid");
+    // The rail adopted the only account there was: not an account pick.
+    expect(
+      useComposerHarnessMemoryStore.getState().lastExplicitProfileByHarness,
+    ).toEqual({});
   });
 
   it("commits nothing for two signed-in managed profiles: the person picks", async () => {

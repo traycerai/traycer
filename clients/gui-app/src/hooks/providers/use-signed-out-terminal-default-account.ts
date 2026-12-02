@@ -1,10 +1,11 @@
 import { useLayoutEffect } from "react";
 import { useStore } from "zustand";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { soleSignedInProfileForSignedOutTerminal } from "@traycer-clients/shared/providers/provider-ambient-auth";
+import { defaultProfileForSignedOutTerminal } from "@traycer-clients/shared/providers/provider-ambient-auth";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import { providerCliIdForHarness } from "@/lib/provider-ordering";
+import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 
 /**
@@ -19,6 +20,9 @@ export function useSignedOutTerminalDefaultAccount(
   const harnessId = useStore(
     toolbarStore,
     (state) => state.values.selection.harnessId,
+  );
+  const rememberedProfileId = useComposerHarnessMemoryStore(
+    (state) => state.lastExplicitProfileByHarness[harnessId] ?? null,
   );
   const unchosenTerminal = useStore(
     toolbarStore,
@@ -44,7 +48,7 @@ export function useSignedOutTerminalDefaultAccount(
   const profileId =
     provider === undefined
       ? null
-      : soleSignedInProfileForSignedOutTerminal(provider);
+      : defaultProfileForSignedOutTerminal(provider, rememberedProfileId);
   // A layout effect, like the seed's: a Send right after the list lands must
   // read the account the chip shows.
   useLayoutEffect(() => {

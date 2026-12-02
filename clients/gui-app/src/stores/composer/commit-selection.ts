@@ -75,7 +75,21 @@ export function commitProfileSelection(
   store: ComposerToolbarStore,
   profileId: string | null,
 ): void {
-  // An account picked by a person, even the one already shown.
+  const state = store.getState();
+  applyProfileSelection(store, profileId);
+  if (state.catalog.hostId !== null) {
+    useComposerHarnessMemoryStore
+      .getState()
+      .recordExplicitProfilePick(state.selection.harnessId, profileId);
+  }
+}
+
+/** The rail can adopt a browsed profile without making a new account pick. */
+export function applyProfileSelection(
+  store: ComposerToolbarStore,
+  profileId: string | null,
+): void {
+  // Preserve the selection when the automatic account default runs.
   store.getState().setAccountChosen(true);
   const state = store.getState();
   const selection = { ...state.selection, profileId };

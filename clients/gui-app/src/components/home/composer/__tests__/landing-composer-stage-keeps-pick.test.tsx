@@ -1394,21 +1394,25 @@ describe("a signed-out Terminal login on the landing composer", () => {
     expect(toolbar().getState().selection.profileId).toBeNull();
   });
 
-  it("mints Terminal when two profiles are signed in", async () => {
+  it("shows the remembered one of two signed-in profiles, and mints Terminal with the default bit", async () => {
     publishSignedOutTerminal([WORK_PROFILE, HOME_PROFILE], false);
     const stored = seedSignedOutTerminal();
+    useComposerHarnessMemoryStore
+      .getState()
+      .recordExplicitProfilePick("claude", HOME_PROFILE);
     mount(null, null);
 
     await waitFor(() =>
-      expect(toolbar().getState().selection.harnessId).toBe("claude"),
+      expect(toolbar().getState().selection.profileId).toBe(HOME_PROFILE),
     );
-    expect(toolbar().getState().selection.profileId).toBeNull();
+    expect(toolbar().getState().values.selection.profileId).toBeNull();
 
     typeFirstKeystroke();
 
-    expect(mintedDraft().settings?.profileId).toBeNull();
+    const draft = mintedDraft();
+    expect(draft.settings?.profileId).toBeNull();
+    expect(draft.accountFollowsDefault).toBe(true);
     expect(lastRunSettings()).toBe(stored);
-    expect(toolbar().getState().selection.profileId).toBeNull();
   });
 
   it("mints Terminal when the Terminal login is signed in", async () => {
