@@ -15,6 +15,7 @@ import {
   queryPidStartFingerprint,
   withCredentialsLock,
   type AcquireCredentialsLockOptions,
+  type AcquireCredentialsLockResult,
   type CredentialsLockHandle,
 } from "../credentials-lock";
 
@@ -260,30 +261,36 @@ describe("acquireCredentialsLock", () => {
       ]);
     } finally {
       held.release();
+      await pending;
     }
 
     expect(outcome).toEqual({ acquired: false });
-    expect(await pending).toEqual({ acquired: false });
   });
 
   it("does not acquire after a positive wait budget expires during release recovery", async () => {
     await acquireWithUnfinishedRelease();
     vi.useFakeTimers();
+    const held = holdNextLockUnlink(lockPath);
+    let pending: Promise<AcquireCredentialsLockResult> | null = null;
+    const stillWaiting = Symbol("still waiting");
+    let outcome: AcquireCredentialsLockResult | typeof stillWaiting =
+      stillWaiting;
     try {
-      const startedAt = Date.now();
-      const held = holdNextLockUnlink(lockPath);
-      const pending = acquireCredentialsLock(opts({ waitMs: 25 }));
-      try {
-        await held.entered;
-        vi.setSystemTime(startedAt + 26);
-      } finally {
-        held.release();
-      }
-      const result = await pending;
-      if (result.acquired) await result.handle.release();
-      expect(result.acquired).toBe(false);
+      pending = acquireCredentialsLock(opts({ waitMs: 25 }));
+      await held.entered;
+      await vi.advanceTimersByTimeAsync(26);
+      outcome = await Promise.race([pending, Promise.resolve(stillWaiting)]);
+      expect(outcome).toEqual({ acquired: false });
     } finally {
-      vi.useRealTimers();
+      held.release();
+      try {
+        if (pending !== null) {
+          const result = await pending;
+          if (result.acquired) await result.handle.release();
+        }
+      } finally {
+        vi.useRealTimers();
+      }
     }
   });
 
@@ -293,22 +300,43 @@ describe("acquireCredentialsLock", () => {
     lockRemoval.observedPath = lockPath;
     const held = holdNextLockUnlink(lockPath);
     const pending = acquireCredentialsLock(opts({ waitMs: 0 }));
-    await held.entered;
-    writeRawLock(lockPath, {
-      pid: process.pid,
-      pidStartTime: null,
-      acquisitionNonce: "replacement",
-      acquiredAt: Date.now(),
-      reason: "replacement",
-    });
+    let originalRelease: Promise<void> | null = null;
+    let ownerChecksWhileHeld = 0;
+    let unlinkAttemptsWhileHeld = 0;
+    let result: Awaited<typeof pending> | null = null;
+    try {
+      await held.entered;
+      writeRawLock(lockPath, {
+        pid: process.pid,
+        pidStartTime: null,
+        acquisitionNonce: "replacement",
+        acquiredAt: Date.now(),
+        reason: "replacement",
+      });
 
-    const originalRelease = firstHandle.release();
-    expect(lockRemoval.ownerChecks).toBe(1);
-    expect(lockRemoval.unlinkAttempts).toBe(1);
-    held.release();
+      originalRelease = firstHandle.release();
+      ownerChecksWhileHeld = lockRemoval.ownerChecks;
+      unlinkAttemptsWhileHeld = lockRemoval.unlinkAttempts;
+      held.release();
 
-    const [result] = await Promise.all([pending, originalRelease]);
-    expect(result.acquired).toBe(false);
+      [result] = await Promise.all([pending, originalRelease]);
+    } finally {
+      held.release();
+      const joined = await Promise.allSettled([
+        pending,
+        originalRelease ?? Promise.resolve(),
+      ]);
+      const pendingResult = joined[0];
+      const releaseResult = joined[1];
+      if (pendingResult.status === "fulfilled" && pendingResult.value.acquired)
+        await pendingResult.value.handle.release();
+      if (pendingResult.status === "rejected") throw pendingResult.reason;
+      if (releaseResult.status === "rejected") throw releaseResult.reason;
+    }
+
+    expect(ownerChecksWhileHeld).toBe(1);
+    expect(unlinkAttemptsWhileHeld).toBe(1);
+    expect(result?.acquired).toBe(false);
     expect(lockRemoval.ownerChecks).toBe(2);
     expect(lockRemoval.unlinkAttempts).toBe(1);
     expect(JSON.parse(readFileSync(lockPath, "utf8")).acquisitionNonce).toBe(
