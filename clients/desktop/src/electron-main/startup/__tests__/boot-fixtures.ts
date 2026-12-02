@@ -1,0 +1,243 @@
+import { EventEmitter } from "node:events";
+import {
+  RunnerHostEvent,
+  RunnerHostInvoke,
+} from "../../../ipc-contracts/ipc-channels";
+import type {
+  QuitDecision,
+  UnsyncedEditsSnapshot,
+} from "../../../ipc-contracts/app-lifecycle-types";
+import type { CloseToTrayManagedWindow } from "../../windows/close-to-tray";
+
+/** What a native `close` listener receives. */
+export interface CloseEvent {
+  defaultPrevented: boolean;
+  preventDefault(): void;
+}
+
+export interface SentToWindow {
+  readonly channel: string;
+  readonly payload: unknown;
+}
+
+type Listener = (...args: unknown[]) => void;
+
+/**
+ * The BrowserWindow surface the real boot, the real window registry, the real
+ * bridge and the real close-to-tray read. `close()` behaves like Electron's:
+ * the `close` listeners run first and the window goes away only if none of
+ * them called `preventDefault()`.
+ */
+export class BootWindow implements CloseToTrayManagedWindow {
+  readonly sent: SentToWindow[] = [];
+  private readonly sendListeners = new Set<(message: SentToWindow) => void>();
+  readonly webContents: {
+    readonly id: number;
+    send(channel: string, payload: unknown): void;
+    isDestroyed(): boolean;
+    on(event: string, listener: Listener): void;
+    once(event: string, listener: Listener): void;
+    removeListener(event: string, listener: Listener): void;
+  };
+  closeCalls = 0;
+  private readonly emitter = new EventEmitter();
+  private destroyed = false;
+  private visible = true;
+  private focused = false;
+  private minimized = false;
+
+  constructor(
+    readonly windowId: string,
+    webContentsId: number,
+  ) {
+    this.webContents = {
+      id: webContentsId,
+      send: (channel, payload) => {
+        const message = { channel, payload };
+        this.sent.push(message);
+        for (const listener of this.sendListeners) listener(message);
+      },
+      isDestroyed: () => this.destroyed,
+      on: (event, listener) => {
+        this.emitter.on(`wc:${event}`, listener);
+      },
+      once: (event, listener) => {
+        this.emitter.once(`wc:${event}`, listener);
+      },
+      removeListener: (event, listener) => {
+        this.emitter.removeListener(`wc:${event}`, listener);
+      },
+    };
+  }
+
+  onSend(listener: (message: SentToWindow) => void): void {
+    this.sendListeners.add(listener);
+  }
+
+  messagesOn(channel: string): readonly SentToWindow[] {
+    return this.sent.filter((message) => message.channel === channel);
+  }
+
+  on(event: string, listener: Listener): void {
+    this.emitter.on(event, listener);
+  }
+  once(event: string, listener: Listener): void {
+    this.emitter.once(event, listener);
+  }
+  off(event: string, listener: Listener): void {
+    this.emitter.off(event, listener);
+  }
+  close(): void {
+    this.closeCalls += 1;
+    const event: CloseEvent = {
+      defaultPrevented: false,
+      preventDefault() {
+        this.defaultPrevented = true;
+      },
+    };
+    this.emitter.emit("close", event);
+    if (event.defaultPrevented) return;
+    this.destroy();
+  }
+  destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.emitter.emit("closed");
+  }
+  hide(): void {
+    this.visible = false;
+    this.emitter.emit("hide");
+  }
+  show(): void {
+    this.visible = true;
+    this.emitter.emit("show");
+  }
+  focus(): void {
+    this.focused = true;
+    this.emitter.emit("focus");
+  }
+  restore(): void {
+    this.minimized = false;
+  }
+  minimize(): void {
+    this.minimized = true;
+  }
+  maximize(): void {}
+  unmaximize(): void {}
+  getTitle(): string {
+    return "";
+  }
+  isMaximized(): boolean {
+    return false;
+  }
+  isMinimized(): boolean {
+    return this.minimized;
+  }
+  isDestroyed(): boolean {
+    return this.destroyed;
+  }
+  isFocused(): boolean {
+    return this.focused;
+  }
+  isVisible(): boolean {
+    return this.visible;
+  }
+}
+
+export type Invoke = (
+  channel: string,
+  window: BootWindow,
+  ...args: unknown[]
+) => Promise<unknown>;
+
+/**
+ * "hold" leaves the question unanswered until the test answers it.
+ */
+export type QuitAnswer = QuitDecision | "hold";
+
+/**
+ * One window's renderer, speaking the same channels the shipped one does
+ * (`QuitInterceptBridge`): it pushes the rows its own Open-Epic registry holds,
+ * answers main's fresh-snapshot query from them, and answers the quit question
+ * the way the shipped bridge does - a registry holding nothing answers
+ * `proceed` at once; one holding words shows the dialog, which the person
+ * answers (scripted by `answer`).
+ */
+export class FakeRenderer {
+  rows: UnsyncedEditsSnapshot = [];
+  answer: QuitAnswer = "userCancelled";
+  readonly quitQuestions: string[] = [];
+  private readonly held: string[] = [];
+
+  constructor(
+    readonly window: BootWindow,
+    private readonly invoke: Invoke,
+  ) {
+    window.onSend((message) => {
+      this.receive(message);
+    });
+  }
+
+  holdsWords(): boolean {
+    return this.rows.some((row) => row.isDirty);
+  }
+
+  /** The ambient push a mounted renderer makes; also marks the window ready. */
+  async push(rows: UnsyncedEditsSnapshot): Promise<void> {
+    this.rows = rows;
+    await this.invoke(
+      RunnerHostInvoke.setUnsyncedEditsSnapshot,
+      this.window,
+      rows,
+    );
+  }
+
+  /** The person's answer to the question still held open. */
+  async answerHeld(decision: QuitDecision): Promise<void> {
+    const requestId = this.held.shift();
+    if (requestId === undefined) throw new Error("no held quit question");
+    await this.respond(requestId, decision);
+  }
+
+  private respond(requestId: string, decision: QuitDecision): Promise<unknown> {
+    return this.invoke(RunnerHostInvoke.respondToQuitRequest, this.window, {
+      requestId,
+      decision,
+    });
+  }
+
+  private receive(message: SentToWindow): void {
+    const payload = message.payload;
+    if (payload === null || typeof payload !== "object") return;
+    const requestId: unknown = Reflect.get(payload, "requestId");
+    if (typeof requestId !== "string") return;
+    if (message.channel === RunnerHostEvent.getFreshUnsyncedSnapshot) {
+      void Promise.resolve().then(() =>
+        this.invoke(
+          RunnerHostInvoke.freshUnsyncedSnapshotResponse,
+          this.window,
+          { requestId, snapshot: this.rows },
+        ),
+      );
+      return;
+    }
+    if (message.channel !== RunnerHostEvent.quitRequested) return;
+    this.quitQuestions.push(requestId);
+    void Promise.resolve().then(async () => {
+      await this.invoke(
+        RunnerHostInvoke.acknowledgeQuitRequest,
+        this.window,
+        requestId,
+      );
+      if (!this.holdsWords()) {
+        await this.respond(requestId, "proceed");
+        return;
+      }
+      if (this.answer === "hold") {
+        this.held.push(requestId);
+        return;
+      }
+      await this.respond(requestId, this.answer);
+    });
+  }
+}
