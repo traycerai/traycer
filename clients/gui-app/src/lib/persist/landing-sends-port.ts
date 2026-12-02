@@ -313,12 +313,29 @@ export function trackDesktopChatDraftSend(
   messageId: string,
   drafts: readonly DesktopDraftDelivery[] | undefined,
 ): boolean {
+  return trackChatDraft(scope, messageId, drafts, undefined);
+}
+
+export function trackDesktopQueueEditDraft(
+  scope: ChatDraftSendScope | null,
+  actionId: string,
+  drafts: readonly DesktopDraftDelivery[] | undefined,
+): boolean {
+  return trackChatDraft(scope, actionId, drafts, true);
+}
+
+function trackChatDraft(
+  scope: ChatDraftSendScope | null,
+  messageId: string,
+  drafts: readonly DesktopDraftDelivery[] | undefined,
+  queueEdit: true | undefined,
+): boolean {
   if (bridge === null || drafts === undefined || drafts.length === 0)
     return true;
   if (scope === null) return false;
   const answer = callLandingRetirement({
     kind: "track-chat-draft-send",
-    send: { ...scope, messageId, drafts: [...drafts] },
+    send: { ...scope, messageId, queueEdit, drafts: [...drafts] },
   });
   return answer.kind === "chat-draft-send-tracked";
 }
@@ -335,6 +352,31 @@ export function settleDesktopChatDraftSend(
   }
   heard(
     callLandingRetirement({ kind: "refuse-chat-draft-send", scope, messageId }),
+  );
+}
+
+export function settleDesktopQueueEditDraft(
+  scope: ChatDraftSendScope | null,
+  actionId: string,
+  accepted: boolean,
+): void {
+  if (bridge === null || scope === null) return;
+  heard(
+    callLandingRetirement(
+      accepted
+        ? {
+            kind: "confirm-chat-draft-sends",
+            scope,
+            messageIds: [actionId],
+            queueEdit: true,
+          }
+        : {
+            kind: "refuse-chat-draft-send",
+            scope,
+            messageId: actionId,
+            queueEdit: true,
+          },
+    ),
   );
 }
 

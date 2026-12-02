@@ -208,7 +208,11 @@ export class LandingSendStore {
   private readonly pendingRetirements = new Map<string, PendingRetirement>();
   private readonly unverifiedChatDeliveries = new Map<
     string,
-    { readonly scope: ChatDraftSendScope; readonly messageIds: Set<string> }
+    {
+      readonly scope: ChatDraftSendScope;
+      readonly messageIds: Set<string>;
+      readonly queueEdit: true | undefined;
+    }
   >();
   private readonly unverifiedLandings = new Map<
     string,
@@ -577,6 +581,7 @@ export class LandingSendStore {
         request.scope,
         new Set(request.messageIds),
         windowId,
+        request.queueEdit,
       );
     if (request.kind === "save-successor-draft-owner")
       return this.saveSuccessorDraftOwner(request);
@@ -670,7 +675,9 @@ export class LandingSendStore {
       return unchanged(ACCOUNT_EVIDENCE_UNAVAILABLE);
     const current = state.chatSends.find(
       (row) =>
-        row.messageId === send.messageId && sameChatDraftScope(row, send),
+        row.messageId === send.messageId &&
+        row.queueEdit === send.queueEdit &&
+        sameChatDraftScope(row, send),
     );
     if (current !== undefined) {
       return unchanged(
@@ -728,6 +735,7 @@ export class LandingSendStore {
     const chatSends = state.chatSends.filter(
       (send) =>
         send.messageId !== request.messageId ||
+        send.queueEdit !== request.queueEdit ||
         !sameChatDraftScope(send, request.scope),
     );
     return unchanged(
@@ -741,16 +749,19 @@ export class LandingSendStore {
   private holdChatDelivery(
     scope: ChatDraftSendScope,
     messageIds: Iterable<string>,
+    queueEdit: true | undefined,
   ): void {
     const key = JSON.stringify([
       scope.accountId,
       scope.hostId,
       scope.epicId,
       scope.chatId,
+      queueEdit,
     ]);
     const pending = this.unverifiedChatDeliveries.get(key) ?? {
       scope,
       messageIds: new Set<string>(),
+      queueEdit,
     };
     for (const id of messageIds) pending.messageIds.add(id);
     this.unverifiedChatDeliveries.set(key, pending);
@@ -762,8 +773,12 @@ export class LandingSendStore {
     for (const [key, evidence] of [...this.unverifiedChatDeliveries]) {
       this.unverifiedChatDeliveries.delete(key);
       changed =
-        this.confirmChatDraftSends(evidence.scope, evidence.messageIds, null)
-          .changed || changed;
+        this.confirmChatDraftSends(
+          evidence.scope,
+          evidence.messageIds,
+          null,
+          evidence.queueEdit,
+        ).changed || changed;
     }
     return changed;
   }
@@ -772,26 +787,32 @@ export class LandingSendStore {
     scope: ChatDraftSendScope,
     messageIds: ReadonlySet<string>,
     windowId: string | null,
+    queueEdit: true | undefined,
   ): LandingSendsAnswer {
     if (this.status.kind !== "ready" || this.indexHeld) {
-      this.holdChatDelivery(scope, messageIds);
+      this.holdChatDelivery(scope, messageIds, queueEdit);
       return unchanged({ kind: "unavailable", reason: "the ledger is unread" });
     }
     let changed = false;
     const candidates = this.status.state.chatSends
       .filter(
         (send) =>
-          messageIds.has(send.messageId) && sameChatDraftScope(send, scope),
+          messageIds.has(send.messageId) &&
+          send.queueEdit === queueEdit &&
+          sameChatDraftScope(send, scope),
       )
       .map((send) => send.messageId);
     for (const messageId of candidates) {
       if (this.status.kind !== "ready") {
-        this.holdChatDelivery(scope, [messageId]);
+        this.holdChatDelivery(scope, [messageId], queueEdit);
         continue;
       }
       // A preceding confirmation can redirect another send in this batch.
       const send = this.status.state.chatSends.find(
-        (row) => row.messageId === messageId && sameChatDraftScope(row, scope),
+        (row) =>
+          row.messageId === messageId &&
+          row.queueEdit === queueEdit &&
+          sameChatDraftScope(row, scope),
       );
       if (send === undefined) continue;
       for (const {
@@ -806,7 +827,7 @@ export class LandingSendStore {
         const draftId = settlementDraftId ?? sourceId;
         if (this.readyState().retirements.entries.has(draftId)) continue;
         if (this.pendingRetirements.has(draftId)) {
-          this.holdChatDelivery(scope, [send.messageId]);
+          this.holdChatDelivery(scope, [send.messageId], queueEdit);
           continue;
         }
         const answer = this.retireDraft(
@@ -880,16 +901,30 @@ export class LandingSendStore {
   }
 
   /** Capture owners already recorded in preferences before their rows are cleared. */
-  preserveMirroredDraftOwnersForClear(): boolean {
-    if (this.status.kind !== "ready" || this.indexHeld) return false;
-    const { state } = this.status;
+  preserveMirroredDraftOwnersForClear(
+    ownerSourcesReadable: boolean,
+  ): "saved" | "stage" | "owner-unread" {
+    if (!this.retirementReady())
+      return ownerSourcesReadable ? "stage" : "owner-unread";
+    const state = this.readyState();
     const chatSends = withSuccessorOwners(state.chatSends, (draftId) =>
       this.knownMirroredDraftOwner(draftId),
     );
-    return (
-      chatSends === state.chatSends ||
+    if (
+      !ownerSourcesReadable &&
+      chatSends.some((send) =>
+        send.drafts.some(
+          (draft) =>
+            draft.settlementDraftId !== undefined &&
+            draft.settlementHostId === undefined,
+        ),
+      )
+    )
+      return "owner-unread";
+    return chatSends === state.chatSends ||
       this.commit({ ...state, chatSends }, "save-successor-draft-owner")
-    );
+      ? "saved"
+      : "stage";
   }
 
   private successorDeleteTarget(

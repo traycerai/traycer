@@ -1,3 +1,4 @@
+import type { OpenChatQueueState } from "@traycer/protocol/host/agent/gui/subscribe";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   type DraftsUpsertResponse,
@@ -824,6 +825,15 @@ it("keeps a newer edit on a restored host draft when the old send confirms acros
   );
 });
 
+function readSuccessor(renderer: Renderer, predecessorId: string) {
+  const row = renderer.composer.readComposerDraftSnapshot(address);
+  expect(row.content).toEqual(editedContent);
+  const { draftId } = row;
+  if (draftId === null) throw new Error("expected a saved successor");
+  expect(draftId).not.toBe(predecessorId);
+  return { ...row, draftId };
+}
+
 async function beginSuccessorUpsert(
   renderer: Renderer,
   draftId: string,
@@ -956,11 +966,60 @@ async function reopenSuccessorObserver(
   };
 }
 
+async function reopenWithUnreadOwner(
+  main: DesktopStateTestMain,
+  ledger: LandingSendsTestMain,
+) {
+  await ledger.close();
+  await main.quit();
+  const draftFile = join(main.directory, "composer-drafts-by-task.json");
+  expect(await readFile(draftFile, "utf8")).toContain("successor-owner");
+  let readable = false;
+  const activeMain = await DesktopStateTestMain.createIn(
+    main.directory,
+    new DesktopStateTestAuthSession(),
+    {
+      ...nodeDesktopStateFs,
+      readFile: (path) => {
+        if (path !== draftFile || readable)
+          return nodeDesktopStateFs.readFile(path);
+        return Promise.reject(
+          Object.assign(new Error("cannot read draft row"), { code: "EACCES" }),
+        );
+      },
+    },
+  );
+  preferences = activeMain;
+  const active = await LandingSendsTestMain.attach(
+    activeMain.service,
+    activeMain.directory,
+    new ManualSendsClock(),
+  );
+  retirements = active;
+  expect(active.store.retirementReady()).toBe(true);
+  const before = activeMain.service.publishedClearRevision();
+  await expect(
+    activeMain.service.clear({ requestId: "clear-while-unread" }),
+  ).rejects.toThrow("draft owner could not be read");
+  expect(activeMain.service.publishedClearRevision()).toBe(before);
+  readable = true;
+  const cleared = await activeMain.service.clear({
+    requestId: "clear-after-owner-read",
+  });
+  expect(cleared.revision).toBeGreaterThan(before);
+  return {
+    activeMain,
+    active,
+    observer: await openRenderer(activeMain, active, "after-owner-recovery"),
+  };
+}
+
 it.each([
   "retires the successor after restart",
   "replays delivery after a failed ledger write",
   "keeps a third unsent edit",
   "keeps a saved owner across Clear and restart",
+  "preserves the saved owner through an unread preferences file",
   "keeps a saved owner across repeated Clears with an unread send ledger",
   "keeps the dispatch route while the owner ACK is delayed across Clear",
 ])(
@@ -1031,11 +1090,7 @@ it.each([
     confirm(first, firstId, 1);
     await main.flush();
     const before = await openRenderer(main, ledger, "w3");
-    const successor = before.composer.readComposerDraftSnapshot(address);
-    expect(successor.content).toEqual(editedContent);
-    if (successor.draftId === null)
-      throw new Error("expected a saved successor");
-    expect(successor.draftId).not.toBe(draftId);
+    const successor = readSuccessor(before, draftId);
     const owner = "successor-owner";
     const lateAck =
       outcome ===
@@ -1091,6 +1146,14 @@ it.each([
         unreadLedger,
       ));
     }
+    if (
+      outcome === "preserves the saved owner through an unread preferences file"
+    ) {
+      ({ activeMain, active, observer } = await reopenWithUnreadOwner(
+        main,
+        ledger,
+      ));
+    }
     confirm(observer, secondSend.messageId, 2);
     await releaseAck?.();
     expect(
@@ -1112,5 +1175,139 @@ it.each([
     } else {
       expect(reopened.draftId).toBeNull();
     }
+  },
+);
+
+it.each(["Clear with an unacknowledged upsert", "unread send ledger"])(
+  "routes a confirmed queue edit to its successor owner after %s",
+  async (fault) => {
+    const { main, ledger, renderer: first } = await start();
+    first.composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(address, MESSAGE_CONTENT, null);
+    const { draftId } = first.composer.readComposerDraftSnapshot(address);
+    if (draftId === null) throw new Error("expected a draft");
+    await main.flush();
+    const second = await openRenderer(main, ledger, "w2");
+    const firstId = dispatchCaptured(first);
+    second.composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(address, editedContent, null);
+    await main.flush();
+    const queue: OpenChatQueueState = {
+      status: "idle",
+      items: [
+        {
+          kind: "prompt",
+          queueItemId: "q1",
+          messageId: "queued-message",
+          message: {
+            kind: "user",
+            content: MESSAGE_CONTENT,
+            browserAnnotations: [],
+          },
+          sender: { type: "user", userId: target.accountId },
+          settings: PICKED_SETTINGS,
+          accountContext: { type: "PERSONAL" },
+          sentFromHostId: null,
+          delivery: "next_turn",
+          status: "pending",
+          targetTurnId: null,
+          steerRequest: null,
+          fallbackReason: null,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+    };
+    second.session
+      .callbacks()
+      .onQueueChanged({ ...base, kind: "queueChanged", queue });
+    const editId = second.session.handle.store.getState().submitQueueEdit({
+      queueItemId: "q1",
+      editSessionId: "edit-1",
+      content: editedContent,
+      restore: {
+        content: editedContent,
+        browserAnnotations: [],
+        ...second.mirror.captureComposerDraftDeliveries(address, target.hostId),
+      },
+      settings: PICKED_SETTINGS,
+      intent: "save",
+      steerRestartConfirmed: false,
+      steerInitiatorId: "tile-1",
+    });
+    if (editId === null)
+      throw new Error("expected the real queue edit to dispatch");
+    second.session
+      .callbacks()
+      .onQueueChanged({ ...base, kind: "queueChanged", queue });
+    expect(ledger.store.retiredState(draftId)).toBe("live");
+
+    first.session.callbacks().onMessageDeliveryChanged({
+      ...base,
+      kind: "messageDeliveryChanged",
+      delivery: {
+        messageId: firstId,
+        revision: 1,
+        state: {
+          phase: "started",
+          turnId: "turn",
+          assistantMessageId: "assistant-message",
+        },
+        worktreeIntent: null,
+      },
+    });
+    await main.flush();
+    const third = await openRenderer(main, ledger, "w3");
+    const successor = readSuccessor(third, draftId);
+    const owner = "successor-owner";
+    const releaseAck = await beginSuccessorUpsert(
+      third,
+      successor.draftId,
+      owner,
+    );
+    expect(main.service.mirroredDraftOwner(successor.draftId)).toBeNull();
+    const acceptEdit = () =>
+      second.session.callbacks().onActionAck({
+        ...base,
+        kind: "actionAck",
+        clientActionId: editId,
+        action: "queueEdit",
+        status: "accepted",
+        reason: null,
+        code: null,
+        backgroundStopTaskIds: [],
+        token: null,
+      });
+    if (fault === "unread send ledger") {
+      await releaseAck();
+      await main.flush();
+      const read = vi.spyOn(ledger.fs, "readFile").mockImplementation(() => {
+        throw new Error("temporarily unreadable landing sends");
+      });
+      try {
+        ledger.store.load();
+        expect(ledger.store.retirementReady()).toBe(false);
+        acceptEdit();
+      } finally {
+        read.mockRestore();
+      }
+      ledger.store.load();
+      ledger.clock.advance(1_000);
+    } else {
+      await main.service.clear({ requestId: "clear-before-edit-ack" });
+      acceptEdit();
+      await releaseAck();
+    }
+    await main.flush();
+    expect(ledger.store.retiredState(successor.draftId)).toBe("retired");
+    expect(ledger.view().deliveries).toMatchObject([
+      { draftId, deleteTarget: target },
+      {
+        draftId: successor.draftId,
+        deleteTarget: { ...target, hostId: owner },
+      },
+    ]);
   },
 );

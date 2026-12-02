@@ -123,7 +123,9 @@ export type DesktopStateAdmit = (id: DesktopStateRecordId) => void;
 export interface LandingStagingRetirements {
   retiredState(draftId: string): "retired" | "live" | "unknown";
   retirementReady(): boolean;
-  preserveMirroredDraftOwnersForClear?(): boolean;
+  preserveMirroredDraftOwnersForClear?(
+    ownerSourcesReadable: boolean,
+  ): "saved" | "stage" | "owner-unread";
   mirroredRetirement?(draftId: string): MirroredDraftRetirement | undefined;
   onRetirementChange(listener: () => void): () => void;
 }
@@ -1974,12 +1976,8 @@ export class DesktopStateService {
       clearedAccounts,
     );
     // A sign-out still held or queued during the commit is retried on top.
-    const routesSaved =
-      this.landingStagingRetirements?.preserveMirroredDraftOwnersForClear?.();
     const clearedMirroredDraftOwners =
-      routesSaved === true
-        ? new Map<string, string>()
-        : this.snapshotMirroredDraftOwners(previous);
+      await this.keepMirroredDraftOwnersForClear(previous);
     const outcome = await this.commitClear(
       keys,
       {
@@ -2029,6 +2027,36 @@ export class DesktopStateService {
     if (this.unprovenClear === null) await this.judgeDeferredReceipts();
     if (this.ledgerOwed()) await this.flushLedger();
     return { revision };
+  }
+
+  private async keepMirroredDraftOwnersForClear(
+    previous: Cutoffs,
+  ): Promise<ReadonlyMap<string, string>> {
+    const unread = () =>
+      [...this.records.values()].filter(
+        (unit) =>
+          mirroredDraftField(unit) !== null &&
+          (unit.blocked || unit.rereadOwed),
+      );
+    const retirements = this.landingStagingRetirements;
+    let result = retirements?.preserveMirroredDraftOwnersForClear?.(
+      unread().length === 0,
+    );
+    if (result === "owner-unread") {
+      for (const unit of unread()) {
+        if (unit.rereadOwed) await this.rereadRecord(unit);
+      }
+      result = retirements?.preserveMirroredDraftOwnersForClear?.(
+        unread().length === 0,
+      );
+      if (result === "owner-unread")
+        throw new Error(
+          "The draft owner could not be read. Try clearing local state again.",
+        );
+    }
+    return result === "saved"
+      ? new Map()
+      : this.snapshotMirroredDraftOwners(previous);
   }
 
   private acceptClear(

@@ -4,9 +4,10 @@ import {
   type AccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
 import {
-  recordDesktopDraftDeliveries,
   observeDesktopChatDraftSends,
   trackDesktopChatDraftSend,
+  trackDesktopQueueEditDraft,
+  settleDesktopQueueEditDraft,
   settleDesktopChatDraftSend,
   type DesktopDraftDelivery,
 } from "@/lib/persist/landing-sends-port";
@@ -638,23 +639,6 @@ export interface ChatSendRestore {
   readonly content: JsonContent;
   readonly browserAnnotations: ReadonlyArray<BrowserAnnotationRecord>;
   readonly draftDeliveries?: readonly DesktopDraftDelivery[];
-}
-
-function retireDeliveredComposerDrafts(restore: ChatSendRestore | null): void {
-  recordDesktopDraftDeliveries(restore?.draftDeliveries);
-}
-
-function retireAcceptedQueueDraft(
-  state: ChatSessionState,
-  frame: ChatActionAckFrame,
-): void {
-  if (frame.status !== "accepted") return;
-  const edit = queueEditRecordForAction(
-    state.queueEditRecords,
-    frame.clientActionId,
-  );
-  if (edit?.editActionId === frame.clientActionId)
-    retireDeliveredComposerDrafts(edit.restore);
 }
 
 /**
@@ -4134,7 +4118,17 @@ export function createChatSessionStoreWithNotificationDependencies(
     readonly content: JsonContent;
     /** Non-null only on a line that carries it; see `submitQueueEdit`. */
     readonly worktreeIntent: WorktreeIntent | null;
+    readonly draftDeliveries?: readonly DesktopDraftDelivery[] | undefined;
   }): string | null => {
+    if (
+      !canSendAction(input.get) ||
+      !trackDesktopQueueEditDraft(
+        chatDraftScope,
+        input.clientActionId,
+        input.draftDeliveries,
+      )
+    )
+      return null;
     const frame: ChatOwnerActionFrame = {
       kind: "queueEdit",
       hasBinaryPayload: false,
@@ -4145,7 +4139,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       content: input.content,
       worktreeIntent: input.worktreeIntent,
     };
-    return sendAction({
+    const sent = sendAction({
       set: input.set,
       get: input.get,
       frame,
@@ -4155,6 +4149,9 @@ export function createChatSessionStoreWithNotificationDependencies(
       },
       pendingUserMessage: null,
     });
+    if (sent === null)
+      settleDesktopQueueEditDraft(chatDraftScope, input.clientActionId, false);
+    return sent;
   };
   /**
    * The folders a queue edit carries, from the edit session's own slot (never
@@ -9262,7 +9259,12 @@ export function createChatSessionStoreWithNotificationDependencies(
           pendingActionForId(get().pendingActions, frame.clientActionId),
           frame.status,
         );
-        retireAcceptedQueueDraft(get(), frame);
+        if (frame.action === "queueEdit")
+          settleDesktopQueueEditDraft(
+            chatDraftScope,
+            frame.clientActionId,
+            frame.status === "accepted",
+          );
         retireSweptEvidenceOnAck(frame);
         if (ackStatesItsRefusal(frame)) {
           suppressNoticeAfterDispatch(frame.clientActionId);
@@ -12046,6 +12048,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           queueItemId: input.queueItemId,
           content: input.content,
           worktreeIntent,
+          draftDeliveries: input.restore.draftDeliveries,
         });
         // Save-and-steer (decision 14): the steer carries the settings and the
         // host picks safe-point vs interrupt-restart. A plain save restamps

@@ -55,7 +55,9 @@ const chatScopeFields = {
 };
 export const chatDraftSendSchema = z.strictObject({
   ...chatScopeFields,
+  /** The edit action ID when queueEdit is set, otherwise the new message ID. */
   messageId: idSchema,
+  queueEdit: z.literal(true).optional(),
   drafts: z.array(desktopDraftDeliverySchema).min(1),
 });
 export type ChatDraftSend = z.infer<typeof chatDraftSendSchema>;
@@ -83,11 +85,13 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     kind: z.literal("confirm-chat-draft-sends"),
     scope: z.strictObject(chatScopeFields),
     messageIds: z.array(idSchema),
+    queueEdit: z.literal(true).optional(),
   }),
   z.strictObject({
     kind: z.literal("refuse-chat-draft-send"),
     scope: z.strictObject(chatScopeFields),
     messageId: idSchema,
+    queueEdit: z.literal(true).optional(),
   }),
   z.strictObject({
     kind: z.literal("save-successor-draft-owner"),
