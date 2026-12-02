@@ -13,6 +13,16 @@ import type {
   DesktopStateLogger,
   DesktopStateTimer,
 } from "./desktop-state-service";
+import {
+  confirmLandingDraftHostDelete,
+  EMPTY_LANDING_DRAFT_RETIREMENTS,
+  migrateLandingDraftRetirements,
+  readLandingDraftRetirements,
+  retireLandingDraftId,
+  trimLandingDraftRetirements,
+  type LandingDraftRetiredState,
+  type LandingDraftRetirements,
+} from "./landing-draft-retirements";
 import { loggableError } from "./loggable-error";
 import type { UndeliveredSendsFs } from "./undelivered-sends-store";
 
@@ -26,7 +36,7 @@ export const LANDING_SENDS_CLEARED_BY_STORE: ReadonlySet<string> = new Set([
   TMP_FILE_NAME,
 ]);
 /** The record envelope `DesktopStateService` writes. */
-const FORMAT_VERSION = 1;
+const FORMAT_VERSION = 2;
 const RETRY_BASE_MS = 1_000;
 const RETRY_MAX_MS = 30_000;
 /** While held, one line in this many retries says so again. */
@@ -51,7 +61,7 @@ interface LandingSendsState {
   readonly deliveries: readonly StoredDelivery[];
   readonly deliveryRevision: number;
   readonly clearedStampIds: ReadonlySet<string>;
-  readonly retiredDraftIds: ReadonlySet<string>;
+  readonly retirements: LandingDraftRetirements;
 }
 
 type StoreStatus =
@@ -88,7 +98,7 @@ const EMPTY_STATE: LandingSendsState = {
   deliveries: [],
   deliveryRevision: 0,
   clearedStampIds: new Set(),
-  retiredDraftIds: new Set(),
+  retirements: EMPTY_LANDING_DRAFT_RETIREMENTS,
 };
 
 /**
@@ -109,6 +119,7 @@ export class LandingSendStore {
   private readonly tmpPath: string;
   private status: StoreStatus = { kind: "unread" };
   private readonly changeListeners = new Set<() => void>();
+  private readonly retirementListeners = new Set<() => void>();
   private readonly loadListeners = new Set<() => void>();
   private readonly stopLedger: () => void;
   private retry: DesktopStateTimer | null = null;
@@ -156,29 +167,14 @@ export class LandingSendStore {
       }
       text = null;
     }
-    const parsed = parseFile(text, fence.cutoff);
+    const parsed = parseFile(text, fence.cutoff, this.options.clock.now());
     if (parsed.kind === "newer") {
       this.hold("a newer build wrote this file", null);
       return;
     }
     if (parsed.kind === "unreadable") {
-      // Set aside, never served as empty while it is still the file.
-      try {
-        this.options.fs.rename(
-          this.path,
-          `${this.path}.unreadable-${this.options.clock.now()}`,
-        );
-        this.options.fs.syncDirectory(dirname(this.path));
-      } catch (error) {
-        this.hold(
-          `unreadable (${parsed.reason}); could not set it aside`,
-          error,
-        );
-        return;
-      }
-      this.options.logger.warn("[landing-sends] set an unreadable file aside", {
-        reason: parsed.reason,
-      });
+      this.hold(`unreadable (${parsed.reason})`, null);
+      return;
     }
     this.retry?.cancel();
     this.retry = null;
@@ -191,6 +187,8 @@ export class LandingSendStore {
       kind: "ready",
       state: parsed.kind === "ok" ? parsed.state : EMPTY_STATE,
     };
+    this.prune();
+    this.emitRetirementChange();
     for (const listener of [...this.loadListeners]) listener();
     this.emit();
   }
@@ -201,6 +199,7 @@ export class LandingSendStore {
     this.retry = null;
     this.changeListeners.clear();
     this.loadListeners.clear();
+    this.retirementListeners.clear();
   }
 
   /** A change not made by a window's call: a load or a clear. */
@@ -232,18 +231,31 @@ export class LandingSendStore {
     this.prune();
   }
 
-  deliveriesAvailable(): boolean {
+  retirementReady(): boolean {
     return this.status.kind === "ready";
   }
 
-  /** One admission rule for disk recovery, snapshots and renderer mirrors. */
+  /** The admission authority for persisted, mirrored and imported IDs. */
+  retiredState(draftId: string): LandingDraftRetiredState {
+    if (this.status.kind !== "ready") return "unknown";
+    return this.status.state.retirements.entries.has(draftId)
+      ? "retired"
+      : "live";
+  }
+
+  onRetirementChange(listener: () => void): () => void {
+    this.retirementListeners.add(listener);
+    return () => {
+      this.retirementListeners.delete(listener);
+    };
+  }
+
+  deliveriesAvailable(): boolean {
+    return this.retirementReady();
+  }
+
   isDeliveredDraft(draftId: string): boolean {
-    if (this.status.kind !== "ready") return false;
-    const { state } = this.status;
-    return (
-      state.retiredDraftIds.has(draftId) ||
-      state.deliveries.some((delivery) => delivery.draftId === draftId)
-    );
+    return this.retiredState(draftId) === "retired";
   }
 
   sentFingerprints(draftId: string): ReadonlySet<string> {
@@ -305,7 +317,7 @@ export class LandingSendStore {
       case "check-draft":
         return unchanged({
           kind: "draft-checked",
-          delivered: this.isDeliveredDraft(request.draftId),
+          delivered: this.retiredState(request.draftId) === "retired",
         });
       case "list":
         return unchanged({ kind: "listed", view: this.viewOf(state) });
@@ -348,7 +360,7 @@ export class LandingSendStore {
       return unchanged({ kind: "sending", view: this.viewOf(state) });
     if (
       windowId === null ||
-      this.isDeliveredDraft(request.draftId) ||
+      this.retiredState(request.draftId) !== "live" ||
       copies.fingerprint(windowId, request.draftId) !==
         request.stamp.fingerprint
     )
@@ -407,6 +419,13 @@ export class LandingSendStore {
       stamps: rest,
       clearedStampIds,
       deliveryRevision: revision,
+      retirements: landed
+        ? retireLandingDraftId(
+            state.retirements,
+            request.draftId,
+            this.options.clock.now(),
+          )
+        : state.retirements,
       deliveries: landed
         ? [
             ...state.deliveries,
@@ -457,7 +476,7 @@ export class LandingSendStore {
     state: LandingSendsState,
   ): LandingSendsAnswer {
     if (
-      state.retiredDraftIds.has(draftId) ||
+      hostDeleteConfirmed(state, draftId) ||
       !state.deliveries.some(
         (delivery) =>
           delivery.draftId === draftId && delivery.deleteTarget === null,
@@ -497,7 +516,10 @@ export class LandingSendStore {
       return unchanged({ kind: "stale", view: this.viewOf(state) });
     const next = {
       ...state,
-      retiredDraftIds: new Set([...state.retiredDraftIds, request.draftId]),
+      retirements: confirmLandingDraftHostDelete(
+        state.retirements,
+        request.draftId,
+      ),
     };
     if (!this.commit(next, "confirm-delete"))
       return unchanged({ kind: "unavailable", reason: "not saved" });
@@ -526,10 +548,18 @@ export class LandingSendStore {
     const deliveries = state.deliveries.filter(
       ({ draftId, revision }) =>
         revision > this.removalsWrittenUpTo ||
-        !state.retiredDraftIds.has(draftId),
+        !hostDeleteConfirmed(state, draftId),
     );
-    if (deliveries.length !== state.deliveries.length)
-      this.commit({ ...state, deliveries }, "prune");
+    const retirements = trimLandingDraftRetirements(
+      state.retirements,
+      this.options.clock.now(),
+      new Set(deliveries.map(({ draftId }) => draftId)),
+    );
+    if (
+      deliveries.length !== state.deliveries.length ||
+      retirements !== state.retirements
+    )
+      this.commit({ ...state, deliveries, retirements }, "prune");
   }
 
   private viewOf(state: LandingSendsState): LandingSendsView {
@@ -541,13 +571,15 @@ export class LandingSendStore {
       clearedStamps: Object.fromEntries(
         stamps.filter(([id]) => state.clearedStampIds.has(id)),
       ),
-      retiredDraftIds: [...state.retiredDraftIds],
+      retiredDraftIds: [...state.retirements.entries]
+        .filter(([, entry]) => entry.hostDeleteConfirmed)
+        .map(([id]) => id),
       deliveryRevision: state.deliveryRevision,
       deliveries: state.deliveries.map(
         ({ draftId, revision, deleteTarget }) => ({
           draftId,
           revision,
-          deleteTarget: state.retiredDraftIds.has(draftId)
+          deleteTarget: hostDeleteConfirmed(state, draftId)
             ? null
             : deleteTarget,
           final: this.final(revision),
@@ -592,7 +624,9 @@ export class LandingSendStore {
       });
       return false;
     }
+    const previous = this.status.kind === "ready" ? this.status.state : null;
     this.status = { kind: "ready", state: next };
+    if (next.retirements !== previous?.retirements) this.emitRetirementChange();
     return true;
   }
 
@@ -624,6 +658,10 @@ export class LandingSendStore {
     });
   }
 
+  private emitRetirementChange(): void {
+    for (const listener of [...this.retirementListeners]) listener();
+  }
+
   private emit(): void {
     for (const listener of [...this.changeListeners]) listener();
   }
@@ -639,6 +677,13 @@ function isMissing(error: unknown): boolean {
   return isRecord(error) && error.code === "ENOENT";
 }
 
+function hostDeleteConfirmed(
+  state: LandingSendsState,
+  draftId: string,
+): boolean {
+  return state.retirements.entries.get(draftId)?.hostDeleteConfirmed === true;
+}
+
 function fileText(state: LandingSendsState, generation: number): string {
   return `${JSON.stringify({
     formatVersion: FORMAT_VERSION,
@@ -648,7 +693,10 @@ function fileText(state: LandingSendsState, generation: number): string {
       deliveries: state.deliveries,
       deliveryRevision: state.deliveryRevision,
       clearedStampIds: [...state.clearedStampIds],
-      retiredDraftIds: [...state.retiredDraftIds],
+      retirements: {
+        sequence: state.retirements.sequence,
+        entries: Object.fromEntries(state.retirements.entries),
+      },
     },
   })}\n`;
 }
@@ -658,7 +706,11 @@ type ParsedFile =
   | { readonly kind: "newer" }
   | { readonly kind: "unreadable"; readonly reason: string };
 
-function parseFile(text: string | null, cutoff: number): ParsedFile {
+function parseFile(
+  text: string | null,
+  cutoff: number,
+  now: number,
+): ParsedFile {
   if (text === null) return { kind: "ok", state: EMPTY_STATE };
   let parsed: unknown;
   try {
@@ -671,7 +723,7 @@ function parseFile(text: string | null, cutoff: number): ParsedFile {
   if (parsed.formatVersion > FORMAT_VERSION) return { kind: "newer" };
   const body = parsed.body;
   if (
-    parsed.formatVersion !== FORMAT_VERSION ||
+    (parsed.formatVersion !== 1 && parsed.formatVersion !== FORMAT_VERSION) ||
     !isRecord(body) ||
     !isRecord(body.stamps) ||
     !Array.isArray(body.deliveries)
@@ -700,7 +752,19 @@ function parseFile(text: string | null, cutoff: number): ParsedFile {
     generation < cutoff
       ? new Set(stamps.keys())
       : parseIds(body.clearedStampIds);
-  const retiredDraftIds = parseIds(body.retiredDraftIds);
+  const retirements =
+    parsed.formatVersion === 1
+      ? migrateLandingDraftRetirements(
+          deliveries.map(({ draftId, sentAt }) => [draftId, sentAt ?? now]),
+          parseIds(body.retiredDraftIds),
+          now,
+        )
+      : readLandingDraftRetirements(body.retirements);
+  if (
+    retirements === null ||
+    deliveries.some(({ draftId }) => !retirements.entries.has(draftId))
+  )
+    return { kind: "unreadable", reason: "bad draft retirements" };
   return {
     kind: "ok",
     state: {
@@ -708,7 +772,7 @@ function parseFile(text: string | null, cutoff: number): ParsedFile {
       deliveries,
       deliveryRevision,
       clearedStampIds,
-      retiredDraftIds,
+      retirements,
     },
   };
 }
