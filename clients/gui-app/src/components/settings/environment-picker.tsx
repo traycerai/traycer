@@ -1,9 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import {
-  shownConfigurationHosts,
-  type ConfigurationHostList,
-} from "@traycer-clients/shared/environment/configuration-hosts";
+import type { ConfigurationHostAnswer } from "@traycer-clients/shared/environment/configuration-hosts";
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import type { EnvironmentInvitation } from "@traycer/protocol/host/environment/contracts";
 import { ChevronDown } from "lucide-react";
@@ -271,13 +268,13 @@ function LeftConfigurationUpkeep(props: {
         event.query.state.dataUpdateCount <= asked
       )
         return;
-      const answer = cache.get<ConfigurationHostList>(entryHash)?.state.data;
+      const answer = cache.get<ConfigurationHostAnswer>(entryHash)?.state.data;
       // The answer as this app may show it, with its computer as it is now.
       if (
         answer === undefined ||
-        shownConfigurationHosts(answer, readLocalHostIdSnapshot()).hosts.some(
-          (row) => row.hostId === hostId,
-        )
+        answer
+          .shown(readLocalHostIdSnapshot())
+          .hosts.some((row) => row.hostId === hostId)
       )
         return;
       // This answer judges this account's choice as it stands now.

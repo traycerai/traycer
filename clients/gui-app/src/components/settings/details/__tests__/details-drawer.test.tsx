@@ -45,6 +45,7 @@ import type { ReactNode } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentHistoryResponse } from "@traycer/protocol/host/environment/configuration-contracts";
+import { ConfigurationHostAnswer } from "@traycer-clients/shared/environment/configuration-hosts";
 import type {
   EnvironmentSecretRemovalV12,
   EnvironmentSecretsListResponseV12,
@@ -345,6 +346,26 @@ describe("the drawer's reader scopes", () => {
   });
 });
 
+function cachedHostRow(
+  hostId: string,
+  kind: "personal" | "sandbox",
+  hostLabel: string,
+): ConstructorParameters<typeof ConfigurationHostAnswer>[0][number] {
+  return {
+    hostId,
+    hostLabel,
+    hostPlatform: null,
+    enrolledByUserId: null,
+    kind,
+    boundAt: null,
+    reachable: true,
+    lastReportedAt: null,
+    hasLocalRow: null,
+    remoteAccess: null,
+    applied: [],
+  };
+}
+
 describe("the all-secrets drawer", () => {
   it("counts and lists only sandboxes using the cached host kinds", async () => {
     const harness = mountTeamPage(poolSource("admin"), {
@@ -376,12 +397,10 @@ describe("the all-secrets drawer", () => {
         }),
         "user-me",
       ],
-      {
-        hosts: [
-          { hostId: "computer-1", kind: "personal", hostLabel: "dev-box" },
-          { hostId: "sandbox-1", kind: "sandbox", hostLabel: "worker" },
-        ],
-      },
+      new ConfigurationHostAnswer([
+        cachedHostRow("computer-1", "personal", "dev-box"),
+        cachedHostRow("sandbox-1", "sandbox", "worker"),
+      ]),
     );
     openDrawer(harness, { kind: "secret", key: "" }, "Secrets");
 

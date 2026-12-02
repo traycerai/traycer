@@ -1,5 +1,6 @@
 import "@/components/settings/details/environment-details-providers";
 import {
+  beginEnvironmentCloudAnswers,
   beginEnvironmentCloudOperation,
   useEnvironmentCloud,
 } from "@/hooks/environment/use-environment-cloud";
@@ -69,6 +70,7 @@ function DetailsSession(props: {
     return provider(subject, {
       auth,
       environmentCloud: beginEnvironmentCloudOperation(environmentCloud),
+      environmentAnswers: beginEnvironmentCloudAnswers(environmentCloud),
       queryClient,
       ownHostId,
     });

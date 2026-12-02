@@ -6,15 +6,14 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import {
-  shownConfigurationHosts,
-  type ConfigurationHostList,
-  type ShownConfigurationHostList,
+import type {
+  ConfigurationHostAnswer,
+  ShownConfigurationHostList,
 } from "@traycer-clients/shared/environment/configuration-hosts";
 import type { EnvironmentHostRecordV11 } from "@traycer/protocol/host/environment/contracts";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import {
-  beginEnvironmentCloudOperation,
+  beginEnvironmentCloudAnswers,
   environmentCloudQueryKey,
   useEnvironmentCloud,
 } from "@/hooks/environment/use-environment-cloud";
@@ -103,16 +102,16 @@ export function useEnvironmentHostLists(
     },
     [ids],
   );
-  // The cache keeps authn's whole answer; each read applies the shared
-  // reading with this app's computer as it is now.
+  // The cache keeps authn's whole answer, read through its `shown` with this
+  // app's computer as it is now.
   const select = useCallback(
-    (list: ConfigurationHostList) => shownConfigurationHosts(list, ownHostId),
+    (answer: ConfigurationHostAnswer) => answer.shown(ownHostId),
     [ownHostId],
   );
   return useQueries({
     queries: ids.map((environmentId) =>
       queryOptions<
-        ConfigurationHostList,
+        ConfigurationHostAnswer,
         HostRpcError,
         ShownConfigurationHostList
         // `cloud` is the sign-in of the viewer the key already names; adding
@@ -126,7 +125,7 @@ export function useEnvironmentHostLists(
           [],
         ),
         queryFn: () =>
-          beginEnvironmentCloudOperation(cloud)(METHOD, { environmentId }),
+          beginEnvironmentCloudAnswers(cloud).hostList(environmentId),
         select,
         enabled:
           enabled && cloud !== null && viewerUserId.length > 0 && authorized,

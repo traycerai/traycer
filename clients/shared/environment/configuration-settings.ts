@@ -16,8 +16,6 @@ import {
   type EnvironmentConfigurationPolicyPutRequest,
   type EnvironmentConfigurationRevisionResponse,
   type EnvironmentConfigurationWriteResponse,
-  type EnvironmentHistoryRequest,
-  type EnvironmentHistoryResponse,
   type EnvironmentPlansListResponse,
   type EnvironmentPlansUnlinkResponse,
 } from "@traycer/protocol/host/environment/configuration-contracts";
@@ -622,30 +620,6 @@ export async function putConfigurationPolicy(
       { body: request.body, policyVersion: request.policyVersion },
     ),
   );
-}
-
-export async function readConfigurationHistory(
-  cloud: EnvironmentCloud,
-  request: EnvironmentHistoryRequest,
-): Promise<EnvironmentHistoryResponse> {
-  const query = new URLSearchParams();
-  if (request.subject !== null) {
-    query.set("subject", `${request.subject.kind}:${request.subject.key}`);
-  }
-  const history = parseSettings(
-    await sendSettings(
-      cloud,
-      "GET",
-      `${environmentPath(request.environmentId)}/history${query.size === 0 ? "" : `?${query.toString()}`}`,
-      null,
-    ),
-    environmentHistoryResponseSchema,
-  );
-  // The contract is newest first; authn lists oldest first. `toSorted` is stable.
-  return {
-    ...history,
-    entries: history.entries.toSorted((a, b) => b.at - a.at),
-  };
 }
 
 function planStatus(

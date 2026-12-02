@@ -15,16 +15,11 @@ import {
   listConfigurationPlans,
   putConfigurationItem,
   putConfigurationPolicy,
-  readConfigurationHistory,
   readConfigurationItems,
   readConfigurationRevision,
   setConfigurationMcpServerEnabled,
   unlinkConfigurationPlan,
 } from "@traycer-clients/shared/environment/configuration-settings";
-import {
-  listConfigurationHosts,
-  type ConfigurationHostList,
-} from "@traycer-clients/shared/environment/configuration-hosts";
 import {
   inviteConfigurationMember,
   readConfigurationSeats,
@@ -61,8 +56,6 @@ export type EnvironmentCloudMethod =
   | "environment.configuration.mcpServers.delete"
   | "environment.configuration.mcpServers.setEnabled"
   | "environment.configuration.policy.put"
-  | "environment.history"
-  | "environment.host.list"
   | "environment.members.seats"
   | "environment.members.invite"
   | "environment.members.setRole"
@@ -80,15 +73,9 @@ export type EnvironmentCloudMethod =
   | "environment.secrets.rotation"
   | "environment.secrets.consent";
 
-/**
- * Authn's value writes answer no host-side pending-upload arm. Its host list
- * keeps every host with its Remote access, for the reader to apply
- * `shownConfigurationHosts`.
- */
+/** Authn's value writes answer no host-side pending-upload arm. */
 export type EnvironmentCloudResponse<Method extends EnvironmentCloudMethod> =
-  // First, so a host row reads as the list's own, `remoteAccess` included.
-  (Method extends "environment.host.list" ? ConfigurationHostList : unknown) &
-    ResponseOfMethod<HostRpcRegistry, Method> &
+  ResponseOfMethod<HostRpcRegistry, Method> &
     (Method extends "environment.secrets.create"
       ? AuthnSecretsCreateResponse
       : unknown) &
@@ -124,11 +111,6 @@ const CALLS: {
   "environment.configuration.mcpServers.setEnabled":
     setConfigurationMcpServerEnabled,
   "environment.configuration.policy.put": putConfigurationPolicy,
-  // Both answers keep every host's Remote access: each reader applies
-  // `namedHere` with this app's computer as it is when it reads.
-  "environment.history": readConfigurationHistory,
-  "environment.host.list": (cloud, request) =>
-    listConfigurationHosts(cloud, request.environmentId),
   "environment.members.seats": (cloud, request) =>
     readConfigurationSeats(cloud, request.environmentId),
   "environment.members.invite": inviteConfigurationMember,
