@@ -6,7 +6,9 @@ import {
 } from "@/lib/focus/primary-focus-coordinator";
 import { resetTerminalFocusRegistryForTests } from "@/lib/terminals/terminal-focus-registry";
 import { markBrowserGuestTile } from "@/lib/browser-view/guest/persistent-browser-guest-host";
+import { registerComposerFocus } from "@/lib/composer/composer-focus-registry";
 import { restoreLandingSurfaceFocus } from "../landing-surface-focus-restore";
+import { createForwardingGuestCatcher } from "./presented-browser-guest-catcher";
 
 const DRAFT_ID = "draft-a";
 const GUEST_REGISTRATION_ID = "landing-browser-guest";
@@ -41,6 +43,20 @@ function mountBrowserGuestPage(
   wrapper.appendChild(webview);
   document.body.appendChild(wrapper);
   return webview;
+}
+
+function mountBrowserGuestCatcher(surface: HTMLElement): {
+  readonly catcher: HTMLDivElement;
+  readonly webview: HTMLElement;
+} {
+  const webview = mountBrowserGuestPage(surface, "presented");
+  const wrapper = webview.parentElement;
+  if (!(wrapper instanceof HTMLElement)) {
+    throw new Error("expected presented browser guest wrapper");
+  }
+  const catcher = createForwardingGuestCatcher(webview);
+  wrapper.appendChild(catcher);
+  return { catcher, webview };
 }
 
 beforeEach(() => {
@@ -79,6 +95,31 @@ describe("restoreLandingSurfaceFocus", () => {
     restoreLandingSurfaceFocus(DRAFT_ID, surface, webview);
 
     expect(document.activeElement).toBe(document.body);
+  });
+
+  it("restores through a presented guest catcher to its browser page", () => {
+    const { surface } = mountSurface();
+    const { catcher, webview } = mountBrowserGuestCatcher(surface);
+    const composer = document.createElement("button");
+    document.body.appendChild(composer);
+    const unregisterComposer = registerComposerFocus(
+      "landing-focus-test",
+      {
+        focus: () => composer.focus(),
+        containsActiveElement: (active) => active === composer,
+        isEligible: () => composer.isConnected,
+      },
+      true,
+      () => true,
+    );
+
+    try {
+      restoreLandingSurfaceFocus(DRAFT_ID, surface, catcher);
+
+      expect(document.activeElement).toBe(webview);
+    } finally {
+      unregisterComposer();
+    }
   });
 
   it("restores the previous element when the maximized panel's active row is a browser tab", () => {

@@ -12,6 +12,7 @@ import {
   noteHostDoorState,
   useHostDoorStateStore,
 } from "@/stores/host/host-door-state-store";
+import { createForwardingGuestCatcher } from "./presented-browser-guest-catcher";
 
 const landingFocusMocks = vi.hoisted(() => ({
   systemModalOpen: false,
@@ -122,6 +123,9 @@ function LandingGuestFocusHarness(): ReactNode {
     // Native guests send focus without focusin; keep jsdom's synthetic bubble out of the document.
     webview.addEventListener("focusin", (event) => event.stopPropagation());
     guestHost.appendChild(webview);
+    const catcher = createForwardingGuestCatcher(webview);
+    catcher.dataset.testid = "guest-key-catcher";
+    guestHost.appendChild(catcher);
 
     return () => {
       unmarkBrowserGuestTile(tile, GUEST_REGISTRATION_ID);
@@ -173,7 +177,7 @@ describe("LandingDraftSurface access-check notice", () => {
 });
 
 describe("LandingDraftSurface focus after Settings or History", () => {
-  it("returns focus to a presented browser page after the system modal closes", () => {
+  it("returns focus from the guest key catcher to its presented browser page after the system modal closes", () => {
     landingFocusMocks.shouldYieldAutoFocus = false;
     const view = render(<LandingGuestFocusHarness />);
     const surface = screen.getByTestId("landing-draft-surface");
@@ -182,8 +186,9 @@ describe("LandingDraftSurface focus after Settings or History", () => {
       throw new Error("expected landing guest webview");
     }
 
-    webview.focus();
-    expect(document.activeElement).toBe(webview);
+    const catcher = screen.getByTestId("guest-key-catcher");
+    HTMLElement.prototype.focus.call(catcher);
+    expect(document.activeElement).toBe(catcher);
 
     landingFocusMocks.systemModalOpen = true;
     view.rerender(<LandingGuestFocusHarness />);

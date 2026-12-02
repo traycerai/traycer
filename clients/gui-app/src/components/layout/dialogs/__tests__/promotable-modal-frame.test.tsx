@@ -26,12 +26,6 @@ describe("PromotableModalFrame", () => {
     vi.useRealTimers();
   });
 
-  async function waitForDismissableLayerListener(): Promise<void> {
-    await act(async () => {
-      await new Promise((resolve) => window.setTimeout(resolve, 0));
-    });
-  }
-
   function renderFrame(
     onOpenChange: (open: boolean) => void,
     headerActions: ReactNode,
@@ -94,8 +88,9 @@ describe("PromotableModalFrame", () => {
 
   it("still closes on Escape (Escape is deliberately NOT guarded)", async () => {
     const onOpenChange = vi.fn();
+    vi.useFakeTimers();
     renderFrame(onOpenChange, null);
-    await waitForDismissableLayerListener();
+    await settle();
 
     fireEvent.keyDown(document.body, { key: "Escape" });
 
@@ -149,9 +144,7 @@ describe("PromotableModalFrame", () => {
 
   async function settle(): Promise<void> {
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1);
-      // The return runs in a microtask after Radix's close step.
-      await Promise.resolve();
+      await vi.runAllTimersAsync();
     });
   }
 
