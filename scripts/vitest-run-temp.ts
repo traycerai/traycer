@@ -1,6 +1,6 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import path, { type PlatformPath } from "node:path";
+import path from "node:path";
 import process from "node:process";
 import type { Plugin } from "vitest/config";
 import type { TestProject, Vitest } from "vitest/node";
@@ -45,7 +45,7 @@ function caseSpellings(name: string): string[] {
 export function ownedTransformTemp(
   root: unknown,
   temp: string,
-  paths: PlatformPath,
+  paths: Pick<typeof path, "relative" | "resolve">,
 ): string | undefined {
   // A bare nanoid is a direct child. The platform's relative() also handles
   // Windows drive-letter and UNC spelling differences.
