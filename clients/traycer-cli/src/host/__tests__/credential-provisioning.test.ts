@@ -374,7 +374,7 @@ vi.mock("@traycer/protocol/config/credentials", async (importOriginal) =>
     await importOriginal<
       typeof import("@traycer/protocol/config/credentials")
     >(),
-    () => caseUserId,
+    () => storedCredentialsUserId,
   ),
 );
 
@@ -546,9 +546,11 @@ let clearIntervalSpy: MockInstance;
 
 // A person no earlier case used: the process-scope judge of a sign-in is kept per person.
 let caseUserId = "";
+let storedCredentialsUserId = "";
 
 beforeEach(() => {
   caseUserId = nextCasePerson().userId;
+  storedCredentialsUserId = caseUserId;
   mocks.callOrder = [];
   mocks.sessions = [];
   mocks.capturedOptions = null;
@@ -1366,7 +1368,23 @@ describe("provisionInstalledHostCredential", () => {
     expectCleanTeardown();
   });
 
-  it("accepts only the current claimant-invited active ack after a claim", async () => {
+  it.each([
+    {
+      description: "confirms the current claimant's invited active ack",
+      accountChanged: false,
+      expected: { kind: "active", minted: false },
+    },
+    {
+      description:
+        "rejects claim confirmation after the stored sign-in changes",
+      accountChanged: true,
+      expected: { kind: "unauthorized" },
+    },
+  ] satisfies Array<{
+    description: string;
+    accountChanged: boolean;
+    expected: HostCredentialProvisionOutcome;
+  }>)("$description", async ({ accountChanged, expected }) => {
     const hostId = "host-claim-ack-provenance";
     const releasedTeamProcess: HostPidMetadata = {
       ...localHostMetadata(),
@@ -1489,6 +1507,11 @@ describe("provisionInstalledHostCredential", () => {
             ),
           );
           const invited = processReleasedHosts.currentInstance(hostId);
+          if (lapIndex === 4 && accountChanged) {
+            // A second CLI process can replace the stored account while this
+            // claimant process and its owner-invited ACK are still current.
+            storedCredentialsUserId = nextCasePerson().userId;
+          }
           deliver(options, lapIndex === 3 ? "missing" : "active", invited);
           if (lapIndex === 4) sequenceDone.resolve();
         })().catch((error: unknown) => {
@@ -1528,10 +1551,7 @@ describe("provisionInstalledHostCredential", () => {
     expect(mocks.hostTokenMintMock).not.toHaveBeenCalled();
     expect(mocks.createMintFlowMock).not.toHaveBeenCalled();
     expect(mocks.sessions).toHaveLength(4);
-    expect(outcome).toEqual<HostCredentialProvisionOutcome>({
-      kind: "active",
-      minted: false,
-    });
+    expect(outcome).toEqual(expected);
     expectCleanTeardown();
   });
 

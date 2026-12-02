@@ -43,6 +43,7 @@ import { createCliHostCredentialMintFlow } from "../auth/host-credential-mint";
 import type { HostAuth } from "../internal/host-auth";
 import { errorFromUnknown, type ILogger } from "../logger";
 import type { Environment } from "../runner/environment";
+import { readCredentials } from "../store/credentials";
 import {
   isValidLocalHostWebsocketUrl,
   readHostPidMetadata,
@@ -702,9 +703,9 @@ export async function provisionInstalledHostCredential(
         await waitForInFlightRevalidation();
         return await settledOutcome(false);
       };
-    const isCurrentClaimEnrollment = async (
+    const confirmClaimEnrollment = async (
       invitedOwner: HostInstance | null,
-    ): Promise<boolean> => {
+    ): Promise<HostCredentialProvisionOutcome | null> => {
       const observed = claimProcess;
       if (
         afterClaim === undefined ||
@@ -713,17 +714,28 @@ export async function provisionInstalledHostCredential(
         !processReleasedHosts.isCurrent(invitedOwner) ||
         observed === null
       )
-        return false;
+        return null;
+      // A separate CLI can sign out or switch accounts while the ack is in
+      // flight. The live lease only knows which account this process admitted.
+      const stored = await readCredentials();
+      if (
+        stored === null ||
+        stored.user.id !== afterClaim.claimantUserId ||
+        stored.token.length === 0
+      )
+        return { kind: "unauthorized" };
       // The owner invite is tied to the /stream open. Check the process again
       // after its ack, including a restart the endpoint poll has not seen yet.
       const current = await readHostPidMetadata(options.environment);
-      return (
+      if (
         current !== null &&
         samePublishedHostProcess(observed, current) &&
         processReleasedHosts.isCurrent(invitedOwner) &&
         remaining() > 0 &&
         releasedSignOn.mayPresentSignIn()
-      );
+      )
+        return { kind: "active", minted: false };
+      return null;
     };
     let verifyBackoffMs = VERIFY_BACKOFF_INITIAL_MS;
     for (;;) {
@@ -765,11 +777,12 @@ export async function provisionInstalledHostCredential(
           if (afterClaim !== undefined) {
             hostAnswered = true;
             session.close();
-            if (
-              observation.state === "active" &&
-              (await isCurrentClaimEnrollment(observation.invitedOwner))
-            )
-              return { kind: "active", minted: false };
+            if (observation.state === "active") {
+              const confirmed = await confirmClaimEnrollment(
+                observation.invitedOwner,
+              );
+              if (confirmed !== null) return confirmed;
+            }
             break;
           }
           if (observation.state === "active") {
