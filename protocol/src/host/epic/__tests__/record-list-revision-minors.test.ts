@@ -4,17 +4,22 @@ import {
   epicListChatRecordsUpgradeV13ToV14,
   epicListChatRecordsUpgradeV14ToV15,
   epicListChatRecordsUpgradeV15ToV16,
+  epicListChatRecordsUpgradeV16ToV17,
   epicListChatRecordsV12,
   epicListChatRecordsV13,
   epicListChatRecordsV15,
   epicListChatRecordsV16,
+  epicListChatRecordsV17,
 } from "@traycer/protocol/host/epic/contracts";
 import {
   hostChatRecordsSubscribeServerFrameSchemaV13,
   hostChatRecordsSubscribeServerFrameSchemaV14,
   hostChatRecordsSubscribeServerFrameSchemaV15,
+  hostChatRecordsSubscribeServerFrameSchemaV16,
   hostChatRecordsSubscribeV13,
   hostChatRecordsSubscribeV14,
+  hostChatRecordsSubscribeV15,
+  hostChatRecordsSubscribeV16,
   listChatRecordsRequestV11Schema,
   listChatRecordsRequestV13Schema,
   listChatRecordsResponseV12Schema,
@@ -22,6 +27,7 @@ import {
   listChatRecordsResponseV14Schema,
   listChatRecordsResponseV15Schema,
   listChatRecordsResponseV16Schema,
+  listChatRecordsResponseV17Schema,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   epicListTuiAgentsUpgradeV12ToV13,
@@ -38,6 +44,10 @@ import {
   recordListEpochSchema,
   recordListRecencyPatchSchema,
 } from "@traycer/protocol/host/epic/record-list-revision";
+import {
+  hostRpcRegistry,
+  hostStreamRpcRegistry,
+} from "@traycer/protocol/host/registry";
 
 /**
  * Contract tests for the additive `@1.3` minors of `epic.listChatRecords`
@@ -777,5 +787,140 @@ describe("host.chatRecords.subscribe@1.5", () => {
         record: { ...upsert.record, starterUserId: "" },
       }).success,
     ).toBe(false);
+  });
+});
+
+describe("epic.listChatRecords@1.7 publicId", () => {
+  const V16_ROW = {
+    ...CHAT_ROW,
+    evicted: false,
+    starterUserId: "user-1",
+  };
+  const snapshotWith = (chats: readonly Record<string, unknown>[]) => ({
+    kind: "snapshot" as const,
+    listStamp: STAMP,
+    chats,
+    publicationRedirectRevision: null,
+  });
+
+  it("E1: a row carries publicId as a string or null, may omit it, and refuses an empty one", () => {
+    for (const publicId of ["agt-public-1", null]) {
+      const snapshot = snapshotWith([{ ...V16_ROW, publicId }]);
+      expect(listChatRecordsResponseV17Schema.parse(snapshot)).toEqual(
+        snapshot,
+      );
+    }
+    expect(
+      listChatRecordsResponseV17Schema.safeParse(snapshotWith([V16_ROW]))
+        .success,
+    ).toBe(true);
+    expect(
+      listChatRecordsResponseV17Schema.safeParse(
+        snapshotWith([{ ...V16_ROW, publicId: "" }]),
+      ).success,
+    ).toBe(false);
+  });
+
+  it("E2: a @1.7 snapshot reparsed under the @1.6 schema loses publicId", () => {
+    const parsed = listChatRecordsResponseV16Schema.parse(
+      snapshotWith([{ ...V16_ROW, publicId: "agt-public-1" }]),
+    );
+
+    if (parsed.kind !== "snapshot") throw new Error("expected a snapshot");
+    expect(parsed.chats).toEqual([V16_ROW]);
+    expect(Object.hasOwn(parsed.chats[0] ?? {}, "publicId")).toBe(false);
+  });
+
+  it("E3: the upgrade from @1.6 leaves both arms as they were, rows without a publicId key", () => {
+    const snapshot = {
+      kind: "snapshot" as const,
+      listStamp: STAMP,
+      chats: [V16_ROW],
+      publicationRedirectRevision: null,
+    };
+    const upgraded =
+      epicListChatRecordsUpgradeV16ToV17.upgradeResponse(snapshot);
+    expect(upgraded).toEqual(snapshot);
+    const reparsed = listChatRecordsResponseV17Schema.parse(upgraded);
+    if (reparsed.kind !== "snapshot") throw new Error("expected a snapshot");
+    expect(Object.hasOwn(reparsed.chats[0] ?? {}, "publicId")).toBe(false);
+
+    const unchanged = {
+      kind: "unchanged" as const,
+      listStamp: STAMP,
+      touched: [],
+      publicationRedirectRevision: null,
+    };
+    expect(
+      epicListChatRecordsUpgradeV16ToV17.upgradeResponse(unchanged),
+    ).toEqual(unchanged);
+  });
+
+  it("E4: the request is unchanged and the contract advances to @1.7 in the registry", () => {
+    const request = {
+      epicId: "epic-1",
+      hasDocReplica: true,
+      knownRevision: STAMP,
+    };
+    expect(epicListChatRecordsUpgradeV16ToV17.upgradeRequest(request)).toEqual(
+      request,
+    );
+    expect(epicListChatRecordsV16.schemaVersion).toEqual({
+      major: 1,
+      minor: 6,
+    });
+    expect(epicListChatRecordsV17.schemaVersion).toEqual({
+      major: 1,
+      minor: 7,
+    });
+    const line = hostRpcRegistry["epic.listChatRecords"][1];
+    expect(line.latestMinor).toBe(7);
+    expect(line.versions[7]?.contract).toBe(epicListChatRecordsV17);
+    expect(line.versions[7]?.upgradeFromPreviousVersion).toBe(
+      epicListChatRecordsUpgradeV16ToV17,
+    );
+  });
+});
+
+describe("host.chatRecords.subscribe@1.6 publicId", () => {
+  const upsert = {
+    kind: "upsert" as const,
+    hasBinaryPayload: false as const,
+    epicId: "epic-1",
+    chatId: CHAT_STREAM_ROW.chatId,
+    revision: CHAT_STREAM_ROW.revision,
+    listRevision: STAMP,
+    record: { ...CHAT_STREAM_ROW, publicId: "agt-public-1" },
+  };
+
+  it("E5: the @1.6 upsert carries publicId as a string or null and refuses an empty one", () => {
+    for (const publicId of ["agt-public-1", null]) {
+      const frame = hostChatRecordsSubscribeServerFrameSchemaV16.parse({
+        ...upsert,
+        record: { ...upsert.record, publicId },
+      });
+      if (frame.kind !== "upsert") throw new Error("expected upsert");
+      expect(frame.record.publicId).toBe(publicId);
+    }
+    expect(
+      hostChatRecordsSubscribeServerFrameSchemaV16.safeParse({
+        ...upsert,
+        record: { ...upsert.record, publicId: "" },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("E6: the frozen @1.5 set strips publicId and stays installed by identity at minor 5, with @1.6 at minor 6", () => {
+    const v15 = hostChatRecordsSubscribeServerFrameSchemaV15.parse(upsert);
+    if (v15.kind !== "upsert") throw new Error("expected upsert");
+    expect(Object.hasOwn(v15.record, "publicId")).toBe(false);
+
+    expect(hostChatRecordsSubscribeV15.serverFrameSchema).toBe(
+      hostChatRecordsSubscribeServerFrameSchemaV15,
+    );
+    const line = hostStreamRpcRegistry["host.chatRecords.subscribe"][1];
+    expect(line.latestMinor).toBe(6);
+    expect(line.versions[5]?.contract).toBe(hostChatRecordsSubscribeV15);
+    expect(line.versions[6]?.contract).toBe(hostChatRecordsSubscribeV16);
   });
 });

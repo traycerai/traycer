@@ -96,9 +96,7 @@ function agentAnswer(overrides: { readonly taskId: string }): ReferencedAgent {
     },
     ownerHostId: HOST_ID,
     publicId: PUBLIC_ID,
-    tenantKind: "chat",
     title: "Fix the build",
-    cloudConfirmed: true,
   };
 }
 
@@ -120,7 +118,7 @@ function answerWith(agent: ReferencedAgent | "unchecked" | "pending"): void {
       );
     }
     return Promise.resolve({
-      result: { match: "exact-public", agent },
+      result: { match: "agent", agent },
     });
   });
 }
@@ -282,6 +280,11 @@ describe("a route that names an agent by its public id", () => {
       askedText: PUBLIC_ID,
     });
     expect(mocks.request).toHaveBeenCalledTimes(1);
+    expect(mocks.request).toHaveBeenCalledWith(
+      "agent.resolveReference",
+      { taskId: TASK_ID, text: PUBLIC_ID },
+      expect.anything(),
+    );
   });
 
   it("opens an agent the task lists, whose tile is already open, as it is: no expectation is filed", async () => {

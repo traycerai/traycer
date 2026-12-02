@@ -18,9 +18,8 @@ export const AGENT_NOT_CHECKED_NOTICE = "Couldn't check this agent";
 /**
  * Whether two answers name the same agent at the same address. Identity
  * (task, owner, chat) and host are always compared. The public id only when
- * both carry one, letter for letter on the stored spelling: a chip drawn
- * confirmed and clicked with the cloud away comes back not confirmed with no
- * public id, and that is not a difference. The title never counts.
+ * both carry one, letter for letter on the stored spelling. The title never
+ * counts.
  */
 export function sameAgentAddress(
   shown: ReferencedAgent,
@@ -31,7 +30,6 @@ export function sameAgentAddress(
     shown.identity.chatId === now.identity.chatId &&
     shown.identity.ownerUserId === now.identity.ownerUserId &&
     shown.ownerHostId === now.ownerHostId &&
-    shown.tenantKind === now.tenantKind &&
     (shown.publicId === null ||
       now.publicId === null ||
       shown.publicId === now.publicId)
@@ -98,9 +96,9 @@ export type AgentOpenVerdict =
       readonly kind: "open-elsewhere";
       readonly agent: ReferencedAgent;
       /**
-       * The public id the cloud proved, which the destination asks about. Never
-       * the typed text: that may have named the agent by an id only this
-       * computer's lookup resolves, which elsewhere can be someone else's.
+       * The agent's public id, which the destination asks about. Never the
+       * typed text: that may have named the agent by a storage id, which
+       * elsewhere can be someone else's.
        */
       readonly publicId: string;
     }
@@ -110,14 +108,12 @@ export type AgentOpenVerdict =
 /**
  * Whether a chat agent the method answered may be opened by address, and how.
  * Shared by the chip's click and by the task a click navigated to, which asks
- * again on arrival. A terminal agent never reaches here: it opens as it always
- * did.
+ * again on arrival.
  *
- * - A not-confirmed answer opens only when the open task's own list holds the
- *   same agent at the whole address (task, owner, chat id, host). Internal ids
- *   are copied between tasks, so chat id and host alone are not enough. Any
- *   other not-confirmed answer is not checked, and so is a confirmed answer
- *   without a public id.
+ * - An answer without a public id opens only when the open task's own list
+ *   holds the same agent at the whole address (task, owner, chat id, host).
+ *   Internal ids are copied between tasks, so chat id and host alone are not
+ *   enough. Any other answer without a public id is not checked.
  * - The collision rule: tiles and sessions are keyed by the bare chat id, so a
  *   record of the open task with that id under another owner or host, or of
  *   another kind, refuses (not identified).
@@ -134,8 +130,8 @@ export function decideAgentOpen(input: {
   const { agent, openTask } = input;
   if (openTask === null || openTask.epicId !== agent.identity.taskId) {
     // Asked again where it opens, against that task's list. An agent with no
-    // proved public id cannot be asked there.
-    return agent.cloudConfirmed && agent.publicId !== null
+    // public id cannot be asked there.
+    return agent.publicId !== null
       ? { kind: "open-elsewhere", agent, publicId: agent.publicId }
       : { kind: "not-checked" };
   }
@@ -150,13 +146,9 @@ function decideOpenHere(
 ): AgentOpenVerdict {
   const listed = listedAgentMatch(here.listedFor(agent.identity.chatId), agent);
   if (listed === "collides") return { kind: "not-identified" };
-  if (!agent.cloudConfirmed && listed !== "same") {
-    return { kind: "not-checked" };
-  }
-  // Owner-only is the app's guarantee, not the host's: only a not-confirmed
-  // answer listed at the whole address opens without a public id. A confirmed
-  // answer that carries none cannot be stated whole.
-  if (agent.cloudConfirmed && agent.publicId === null) {
+  // Owner-only is the app's guarantee, not the host's: only an answer listed
+  // at the whole address opens without a public id.
+  if (agent.publicId === null && listed !== "same") {
     return { kind: "not-checked" };
   }
   if (
@@ -173,9 +165,7 @@ function decideOpenHere(
     agent,
     expected: {
       ownerUserId: agent.identity.ownerUserId,
-      // The exempt open states the owner only: with the cloud away the serving
-      // host could not confirm a public id.
-      publicId: agent.cloudConfirmed ? agent.publicId : null,
+      publicId: agent.publicId,
     },
   };
 }
@@ -194,7 +184,7 @@ export function decideLocatedAgentClick(input: {
 }): AgentOpenVerdict {
   if (input.now === null) return { kind: "not-checked" };
   const answer = input.now.result;
-  if (answer.match !== "exact-public") return { kind: "not-identified" };
+  if (answer.match !== "agent") return { kind: "not-identified" };
   if (!sameAgentAddress(input.shown, answer.agent)) {
     return { kind: "not-identified" };
   }

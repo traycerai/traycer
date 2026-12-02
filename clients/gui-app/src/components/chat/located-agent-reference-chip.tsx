@@ -27,7 +27,6 @@ import {
 import { fromTracyTranscript } from "@/lib/tab-navigation/intents";
 import { titleOrUntitled } from "@/markdown/components/agent-chip-label";
 import { TraycerReferenceChip } from "@/markdown/components/traycer-reference-chip";
-import { useTraycerReferenceOpenHandler } from "@/markdown/components/use-traycer-reference-open";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
@@ -41,13 +40,13 @@ import {
 /**
  * A complete id that named no agent of the open task, no held thread and no
  * task: the agent whose public id it is, in whichever task the viewer can read
- * (`agent.resolveReference`, `exact-public`), drawn as the chip a
+ * (`agent.resolveReference`, anchored on the open task), drawn as the chip a
  * `<traycer-chat>` tag draws. Anything else (a `none` answer, a computer
  * without the method, the read pending or failed) draws `fallback`.
  *
  * A chat opens by address: the click asks again, and the tile it opens tells
- * the serving host which chat it expects (`decideLocatedAgentClick`). A
- * terminal agent opens as a `<traycer-chat>` tag does.
+ * the serving host which chat it expects (`decideLocatedAgentClick`). Outside
+ * an open task nothing is asked.
  */
 export function LocatedAgentReferenceChip(props: {
   readonly publicId: string;
@@ -55,59 +54,36 @@ export function LocatedAgentReferenceChip(props: {
   readonly hostClient: HostClient<HostRpcRegistry>;
   readonly fallback: ReactNode;
 }): ReactNode {
+  const taskId = useMaybeOpenEpicHandle()?.epicId ?? null;
   const lookup = useAgentReferenceQuery({
     client: props.hostClient,
+    taskId,
     text: props.publicId,
   });
   const result = lookup.data?.result;
-  if (result === undefined || result.match !== "exact-public") {
+  if (taskId === null || result === undefined || result.match !== "agent") {
     return props.fallback;
   }
   const { agent } = result;
-  const label = titleOrUntitled(agent.title);
-  if (agent.tenantKind === "tui-agent") {
-    return <TerminalAgentButton agent={agent} label={label} />;
-  }
   return (
     <ChatAgentButton
       agent={agent}
+      askedTaskId={taskId}
       askedText={props.publicId}
       hostClient={props.hostClient}
-      label={label}
+      label={titleOrUntitled(agent.title)}
     />
-  );
-}
-
-function TerminalAgentButton(props: {
-  readonly agent: ReferencedAgent;
-  readonly label: string;
-}): ReactNode {
-  const { onOpen, sameEpicNodeRef } = useTraycerReferenceOpenHandler({
-    epicId: props.agent.identity.taskId,
-    nodeId: props.agent.identity.chatId,
-    requiresNode: true,
-  });
-  return (
-    <TraycerReferenceChip
-      icon={<MessageSquare className="size-3.5" aria-hidden />}
-      title={props.label}
-      refKind="chat"
-      onOpen={onOpen}
-      sameEpicNodeRef={sameEpicNodeRef}
-      epicId={props.agent.identity.taskId}
-    >
-      {props.label}
-    </TraycerReferenceChip>
   );
 }
 
 function ChatAgentButton(props: {
   readonly agent: ReferencedAgent;
+  readonly askedTaskId: string;
   readonly askedText: string;
   readonly hostClient: HostClient<HostRpcRegistry>;
   readonly label: string;
 }): ReactNode {
-  const { agent, askedText, hostClient, label } = props;
+  const { agent, askedTaskId, askedText, hostClient, label } = props;
   const handle = useMaybeOpenEpicHandle();
   const canvasHostId = useCanvasHostId();
   const { openTile } = useEpicTileNavigation();
@@ -124,7 +100,7 @@ function ChatAgentButton(props: {
       if (asking.current) return;
       asking.current = true;
       const modifiers = modifiersFromMouseEvent(event);
-      void reaskAgentReference(hostClient, askedText)
+      void reaskAgentReference(hostClient, askedTaskId, askedText)
         .then((reask) => {
           if (reask.kind === "fault") {
             toastFromHostError(reask.error, AGENT_NOT_CHECKED_NOTICE);
@@ -234,6 +210,7 @@ function ChatAgentButton(props: {
     },
     [
       agent,
+      askedTaskId,
       askedText,
       hostClient,
       label,

@@ -29,9 +29,7 @@ function agent(overrides: Partial<ReferencedAgent>): ReferencedAgent {
     identity: { taskId: TASK, chatId: "chat-1", ownerUserId: "owner-1" },
     ownerHostId: HOST,
     publicId: "agt-public-1",
-    tenantKind: "chat",
     title: "Fix the build",
-    cloudConfirmed: true,
     ...overrides,
   };
 }
@@ -71,16 +69,10 @@ describe("sameAgentAddress", () => {
     expect(sameAgentAddress(agent({}), agent({ publicId: null }))).toBe(true);
     expect(sameAgentAddress(agent({ publicId: null }), agent({}))).toBe(true);
   });
-
-  it("is a difference in the kind of agent", () => {
-    expect(
-      sameAgentAddress(agent({}), agent({ tenantKind: "tui-agent" })),
-    ).toBe(false);
-  });
 });
 
 describe("decideAgentOpen in another task", () => {
-  it("opens elsewhere only for a confirmed answer that carries its public id", () => {
+  it("opens elsewhere only for an answer that carries its public id", () => {
     const elsewhere: OpenTaskView = {
       epicId: "another-task",
       listedFor: () => ({ kind: "absent" }),
@@ -103,7 +95,7 @@ describe("decideAgentOpen in another task", () => {
     ).toEqual({ kind: "not-checked" });
     expect(
       decideAgentOpen({
-        agent: agent({ cloudConfirmed: false }),
+        agent: agent({ publicId: null }),
         openTask: null,
         servingChatSubscribeVersion: null,
       }),
@@ -112,7 +104,7 @@ describe("decideAgentOpen in another task", () => {
 });
 
 describe("decideAgentOpen for an agent of the open task", () => {
-  it("names the public id the cloud proved when it opens elsewhere, never anything else", () => {
+  it("names the stored public id when it opens elsewhere, never anything else", () => {
     const verdict = decideAgentOpen({
       agent: agent({ publicId: "Agt-Stored-Spelling" }),
       openTask: null,
@@ -125,16 +117,27 @@ describe("decideAgentOpen for an agent of the open task", () => {
     });
   });
 
-  it("is not checked for a confirmed answer that carries no public id, listed or not", () => {
-    for (const listed of [{ kind: "absent" } as const, LISTED_SAME]) {
-      expect(
-        decideAgentOpen({
-          agent: agent({ publicId: null }),
-          openTask: openTask(listed, false),
-          servingChatSubscribeVersion: null,
-        }),
-      ).toEqual({ kind: "not-checked" });
-    }
+  it("is not checked for an answer without a public id that the task does not list", () => {
+    expect(
+      decideAgentOpen({
+        agent: agent({ publicId: null }),
+        openTask: openTask({ kind: "absent" }, false),
+        servingChatSubscribeVersion: null,
+      }),
+    ).toEqual({ kind: "not-checked" });
+  });
+
+  it("opens an answer without a public id that the task lists at the whole address, stating the owner alone", () => {
+    expect(
+      decideAgentOpen({
+        agent: agent({ publicId: null }),
+        openTask: openTask(LISTED_SAME, false),
+        servingChatSubscribeVersion: null,
+      }),
+    ).toMatchObject({
+      kind: "open-here",
+      expected: { ownerUserId: "owner-1", publicId: null },
+    });
   });
 
   it("opens an agent the task lists with its tile already open as it is, stating no expectation", () => {
@@ -147,7 +150,7 @@ describe("decideAgentOpen for an agent of the open task", () => {
     ).toMatchObject({ kind: "open-here", expected: null });
   });
 
-  it("states the owner and the proved public id when the listed agent's tile is not open", () => {
+  it("states the owner and the public id when the listed agent's tile is not open", () => {
     expect(
       decideAgentOpen({
         agent: agent({}),
@@ -213,7 +216,7 @@ describe("decideLocatedAgentClick", () => {
     ).toEqual({ kind: "not-identified" });
   });
 
-  it("opens here with the owner alone for an unconfirmed agent the task lists at the whole address", () => {
+  it("opens here with the owner alone for an answer without a public id that the task lists at the whole address", () => {
     const listed = openTask(LISTED_SAME, false);
 
     expect(
@@ -221,8 +224,8 @@ describe("decideLocatedAgentClick", () => {
         shown: agent({}),
         now: {
           result: {
-            match: "exact-public",
-            agent: agent({ publicId: null, cloudConfirmed: false }),
+            match: "agent",
+            agent: agent({ publicId: null }),
           },
         },
         openTask: listed,

@@ -662,6 +662,52 @@ export type ListChatRecordsResponseV16 = z.infer<
 >;
 
 /**
+ * The chat's public id as the host knows it, so the app can match typed text
+ * against its own list without asking. Filled only on a row the viewer may
+ * see, from the host's confirmed binding for its own row or the authenticated
+ * list for a held copy; never the storage id echoed back (compared with letter
+ * case folded), never a sender's, and null on a document-projection row. A
+ * change to it moves the viewer's list stamp for that task, so an `unchanged`
+ * answer never hides one.
+ *
+ * Null: a host on this minor that knows no public id for the row. Absent: a
+ * host before it. The upgrade path leaves it absent rather than stating null
+ * for a peer that never said so.
+ */
+const chatRecordPublicIdSchema = lazySchema(() =>
+  z.string().min(1).nullable().optional(),
+);
+
+/** The `@1.7` row: the `@1.5` row plus `publicId`. */
+export const chatRecordSummaryV17Schema = lazySchema(() =>
+  chatRecordSummaryV15Schema.extend({
+    publicId: chatRecordPublicIdSchema,
+  }),
+);
+export type ChatRecordSummaryV17 = z.infer<typeof chatRecordSummaryV17Schema>;
+
+/** The `@1.6` response with `@1.7` rows on the `snapshot` arm. */
+export const listChatRecordsResponseV17Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("snapshot"),
+      listStamp: recordListStampSchema.nullable(),
+      chats: z.array(chatRecordSummaryV17Schema),
+      publicationRedirectRevision: z.string().nullable(),
+    }),
+    z.object({
+      kind: z.literal("unchanged"),
+      listStamp: recordListStampSchema,
+      touched: z.array(recordListRecencyPatchSchema),
+      publicationRedirectRevision: z.string().nullable(),
+    }),
+  ]),
+);
+export type ListChatRecordsResponseV17 = z.infer<
+  typeof listChatRecordsResponseV17Schema
+>;
+
+/**
  * The `host.chatRecords.subscribe@1.3` chat row: the FROZEN base row plus the
  * publication head - and deliberately NOT {@link chatRecordSummaryV12Schema}.
  *
@@ -703,6 +749,16 @@ export const chatRecordSummaryStreamV15Schema = lazySchema(() =>
 );
 export type ChatRecordSummaryStreamV15 = z.infer<
   typeof chatRecordSummaryStreamV15Schema
+>;
+
+/** The `@1.5` stream row plus `publicId`, as on the `@1.7` list row. */
+export const chatRecordSummaryStreamV16Schema = lazySchema(() =>
+  chatRecordSummaryStreamV15Schema.extend({
+    publicId: chatRecordPublicIdSchema,
+  }),
+);
+export type ChatRecordSummaryStreamV16 = z.infer<
+  typeof chatRecordSummaryStreamV16Schema
 >;
 
 /**
@@ -1519,6 +1575,56 @@ export type HostChatRecordsSubscribeServerFrameV15 = z.infer<
   typeof hostChatRecordsSubscribeServerFrameSchemaV15
 >;
 
+// `host.chatRecords.subscribe@1.6`: every arm restated beside `@1.5`, for `@1.4`'s reason.
+export const hostChatRecordsSubscribeServerFrameSchemaV16 = lazySchema(() =>
+  z
+    .discriminatedUnion("kind", [
+      z.object({
+        kind: z.literal("upsert"),
+        ...textFrameFields,
+        epicId: z.string().min(1),
+        chatId: z.string().min(1),
+        revision: z.number().int().nonnegative(),
+        listRevision: recordListRevisionSchema,
+        record: chatRecordSummaryStreamV16Schema,
+      }),
+      z.object({
+        kind: z.literal("remove"),
+        ...textFrameFields,
+        epicId: z.string().min(1),
+        chatId: z.string().min(1),
+        listRevision: recordListRevisionSchema,
+        reason: chatRecordRemovalReasonSchema,
+      }),
+      z.object({
+        kind: z.literal("pong"),
+        ...textFrameFields,
+      }),
+      z.object({
+        kind: z.literal("tuiUpsert"),
+        ...textFrameFields,
+        epicId: z.string().min(1),
+        tuiAgentId: z.string().min(1),
+        revision: z.number().int().nonnegative(),
+        listRevision: recordListRevisionSchema,
+        record: tuiAgentRecordSummaryV13Schema,
+      }),
+      z.object({
+        kind: z.literal("tuiRemove"),
+        ...textFrameFields,
+        epicId: z.string().min(1),
+        tuiAgentId: z.string().min(1),
+        listRevision: recordListRevisionSchema,
+        reason: chatRecordRemovalReasonSchema,
+      }),
+    ])
+    .superRefine(refineChatUpsertEnvelope)
+    .superRefine(refineTuiUpsertEnvelope),
+);
+export type HostChatRecordsSubscribeServerFrameV16 = z.infer<
+  typeof hostChatRecordsSubscribeServerFrameSchemaV16
+>;
+
 export const hostChatRecordsSubscribeClientFrameSchemaV10 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({
@@ -1581,6 +1687,14 @@ export const hostChatRecordsSubscribeV15 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 5 } as const,
   openRequestSchema: hostChatRecordsSubscribeOpenRequestSchemaV10,
   serverFrameSchema: hostChatRecordsSubscribeServerFrameSchemaV15,
+  clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
+});
+
+export const hostChatRecordsSubscribeV16 = defineStreamRpcContract({
+  method: "host.chatRecords.subscribe",
+  schemaVersion: { major: 1, minor: 6 } as const,
+  openRequestSchema: hostChatRecordsSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: hostChatRecordsSubscribeServerFrameSchemaV16,
   clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
 });
 

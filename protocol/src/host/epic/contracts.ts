@@ -222,6 +222,7 @@ import {
   listChatRecordsResponseV14Schema,
   listChatRecordsResponseV15Schema,
   listChatRecordsResponseV16Schema,
+  listChatRecordsResponseV17Schema,
   getChatRunSettingsRequestSchema,
   getChatRunSettingsResponseSchema,
   getChatRunSettingsResponseSchemaV10,
@@ -2194,6 +2195,27 @@ export const epicListChatRecordsUpgradeV15ToV16 = defineUpgradePath<
     ...response,
     publicationRedirectRevision: null,
   }),
+});
+
+// `@1.7` says on each row the chat's public id when the host knows it. Request
+// unchanged from `@1.3`; the row gains one optional key, which an older peer's
+// schema strips.
+export const epicListChatRecordsV17 = defineRpcContract({
+  method: "epic.listChatRecords",
+  schemaVersion: { major: 1, minor: 7 } as const,
+  requestSchema: listChatRecordsRequestV13Schema,
+  responseSchema: listChatRecordsResponseV17Schema,
+});
+
+/** A `@1.6` host's rows carry no `publicId`, and absent is the honest answer for it. */
+export const epicListChatRecordsUpgradeV16ToV17 = defineUpgradePath<
+  typeof epicListChatRecordsV16,
+  typeof epicListChatRecordsV17
+>({
+  from: epicListChatRecordsV16.schemaVersion,
+  to: epicListChatRecordsV17.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 // Brings an evicted chat's records back onto its host before a message is

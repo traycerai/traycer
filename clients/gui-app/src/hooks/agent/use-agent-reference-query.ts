@@ -23,8 +23,9 @@ import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 const METHOD = "agent.resolveReference";
 
 /**
- * The agent a complete public id names, in whichever task holds it, asked in
- * `exact-public` mode of the computer the surface is on.
+ * The agent a complete id names, asked of the computer the surface is on and
+ * anchored on the surface's task. With no task (`taskId` null) nothing is
+ * asked.
  *
  * The method is optional, so a computer that has not advertised it is never
  * asked, and a reader keeps whatever it already drew. The answer is the
@@ -34,19 +35,20 @@ const METHOD = "agent.resolveReference";
  */
 export function useAgentReferenceQuery(args: {
   readonly client: HostClient<HostRpcRegistry>;
+  readonly taskId: string | null;
   readonly text: string;
 }): UseQueryResult<
   ResponseOfMethod<HostRpcRegistry, "agent.resolveReference">,
   HostRpcError
 > {
-  const { client, text } = args;
+  const { client, taskId, text } = args;
   const hostId = useReactiveHostReadiness(client).hostId;
   const supported = useHostMethodSupport(hostId, METHOD) === true;
   const viewerUserId = useCloudChatViewerId();
   const cloudAuthorized = useCloudChatHasCloudAuthorization();
   const params = useMemo(
-    () => ({ text, mode: "exact-public" as const }),
-    [text],
+    () => ({ taskId: taskId ?? "", text }),
+    [taskId, text],
   );
   return useHostQuery<HostRpcRegistry, "agent.resolveReference">({
     cacheKeyIdentity: [viewerUserId],
@@ -55,7 +57,11 @@ export function useAgentReferenceQuery(args: {
     params,
     preflight: cloudVerdictPreflight(METHOD),
     options: {
-      enabled: supported && cloudAuthorized && viewerUserId.length > 0,
+      enabled:
+        taskId !== null &&
+        supported &&
+        cloudAuthorized &&
+        viewerUserId.length > 0,
       refetchOnWindowFocus: false,
       // A refusal is the answer; only a transport failure can recover.
       retry: (_failureCount, error) => isTransientHostRpcFailure(error),
@@ -88,8 +94,8 @@ export function useReconfirmedAddressOwner(args: {
   const cloudAuthorized = useCloudChatHasCloudAuthorization();
   const askedText = entry?.askedText ?? null;
   const params = useMemo(
-    () => ({ text: askedText ?? "", mode: "exact-public" as const }),
-    [askedText],
+    () => ({ taskId: address.epicId, text: askedText ?? "" }),
+    [address.epicId, askedText],
   );
   const reask = useHostQuery<HostRpcRegistry, "agent.resolveReference">({
     cacheKeyIdentity: [viewerUserId, entry?.token ?? null],
@@ -120,11 +126,10 @@ function ownerIfSameAddress(
 ): string | null {
   if (entry === null || response === undefined) return null;
   const result = response.result;
-  if (result.match !== "exact-public") return null;
+  if (result.match !== "agent") return null;
   const { agent } = result;
   const { expected } = entry;
   const sameAddress =
-    agent.tenantKind === "chat" &&
     agent.identity.taskId === address.epicId &&
     agent.identity.chatId === address.chatId &&
     agent.identity.ownerUserId === expected.ownerUserId &&
@@ -157,6 +162,7 @@ export type AgentReferenceReask =
  */
 export async function reaskAgentReference(
   client: HostClient<HostRpcRegistry>,
+  taskId: string,
   text: string,
 ): Promise<AgentReferenceReask> {
   try {
@@ -165,10 +171,7 @@ export async function reaskAgentReference(
     return { kind: "unchecked" };
   }
   try {
-    const response = await client.request(METHOD, {
-      text,
-      mode: "exact-public",
-    });
+    const response = await client.request(METHOD, { taskId, text });
     return { kind: "answered", response };
   } catch (error) {
     if (!(error instanceof HostRpcError)) return { kind: "unchecked" };

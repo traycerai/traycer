@@ -836,6 +836,52 @@ describe("ChatRecordsStreamClient", () => {
     });
   });
 
+  describe("the @1.6 chat row - the public id", () => {
+    function upsertWithPublicId(
+      publicId: string | null,
+    ): Parameters<ServerFrameHandler>[0] {
+      return {
+        kind: "upsert",
+        hasBinaryPayload: false,
+        epicId: "epic-1",
+        chatId: "chat-a",
+        revision: 7,
+        listRevision: listRevision({ revision: 12 }),
+        record: {
+          ...rowStreamV13({ chatId: "chat-a", revision: 7 }),
+          publicId,
+        },
+      };
+    }
+
+    it.each(["agt-public-1", null])(
+      "delivers `publicId` %j on a chat upsert at @1.6",
+      (publicId) => {
+        const h = harness();
+        h.session.negotiatedSchemaVersion = { major: 1, minor: 6 };
+        h.session.emitFrame(upsertWithPublicId(publicId));
+
+        expect(h.deltas).toHaveLength(1);
+        const delta = h.deltas[0];
+        if (delta.kind !== "upsert") throw new Error("expected upsert");
+        expect(delta.record.publicId).toBe(publicId);
+        h.client.close();
+      },
+    );
+
+    it("strips `publicId` at @1.5 - the older schema has no field for it", () => {
+      const h = harness();
+      h.session.negotiatedSchemaVersion = { major: 1, minor: 5 };
+      h.session.emitFrame(upsertWithPublicId("agt-public-1"));
+
+      expect(h.deltas).toHaveLength(1);
+      const delta = h.deltas[0];
+      if (delta.kind !== "upsert") throw new Error("expected upsert");
+      expect(delta.record).not.toHaveProperty("publicId");
+      h.client.close();
+    });
+  });
+
   it("reports connection status and closes its session idempotently", () => {
     const h = harness();
     const reason: StreamCloseReason = { kind: "caller" };

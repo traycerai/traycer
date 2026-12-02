@@ -180,9 +180,7 @@ function agentAnswer(taskId: string): ReferencedAgent {
     identity: { taskId, chatId: CHAT_ID, ownerUserId: OWNER_KEY },
     ownerHostId: HOST_ID,
     publicId: PUBLIC_ID,
-    tenantKind: "chat",
     title: "Fix the build",
-    cloudConfirmed: true,
   };
 }
 
@@ -194,14 +192,14 @@ function holdAnswer(agent: ReferencedAgent): () => void {
   });
   hostMocks.request.mockImplementation(async () => {
     await held;
-    return { result: { match: "exact-public", agent } };
+    return { result: { match: "agent", agent } };
   });
   return release;
 }
 
 function answerNow(agent: ReferencedAgent): void {
   hostMocks.request.mockImplementation(() =>
-    Promise.resolve({ result: { match: "exact-public", agent } }),
+    Promise.resolve({ result: { match: "agent", agent } }),
   );
 }
 
@@ -366,6 +364,11 @@ describe("a route that names an agent by its public id", () => {
       expect(openTiles().map((tile) => tile.id)).toEqual([CHAT_ID]);
     });
     expect(hostMocks.request).toHaveBeenCalledTimes(1);
+    expect(hostMocks.request).toHaveBeenCalledWith(
+      "agent.resolveReference",
+      { taskId: EPIC_ID, text: PUBLIC_ID },
+      expect.anything(),
+    );
   });
 
   it("opens and navigates to nothing when the active tab already is the agent at that address", async () => {

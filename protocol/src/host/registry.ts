@@ -982,6 +982,7 @@ import {
   epicListChatRecordsUpgradeV13ToV14,
   epicListChatRecordsUpgradeV14ToV15,
   epicListChatRecordsUpgradeV15ToV16,
+  epicListChatRecordsUpgradeV16ToV17,
   epicListChatRecordsV10,
   epicListChatRecordsV11,
   epicListChatRecordsV12,
@@ -989,6 +990,7 @@ import {
   epicListChatRecordsV14,
   epicListChatRecordsV15,
   epicListChatRecordsV16,
+  epicListChatRecordsV17,
   epicGetChatRunSettingsDowngradeV20ToV10,
   epicGetChatRunSettingsDowngradeV30ToV10,
   epicGetChatRunSettingsDowngradeV30ToV20,
@@ -1513,6 +1515,7 @@ import {
   hostChatRecordsSubscribeV13,
   hostChatRecordsSubscribeV14,
   hostChatRecordsSubscribeV15,
+  hostChatRecordsSubscribeV16,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   editorOpenPathsUpgradeV10ToV11,
@@ -11417,9 +11420,12 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // added key; a @1.4 peer's rows upgrade unchanged.
   // @1.6 carries the session host's publication redirect revision on both
   // answer arms; a @1.5 peer's answers upgrade with `null`.
+  // @1.7 says on each row the chat's public id when the host knows it
+  // (`publicId`), an optional added key; a @1.6 peer's rows upgrade with it
+  // absent, which the app keeps distinct from `null`.
   "epic.listChatRecords": {
     1: {
-      latestMinor: 6,
+      latestMinor: 7,
       versions: {
         0: {
           contract: epicListChatRecordsV10,
@@ -11504,6 +11510,11 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicListChatRecordsV16,
           upgradeFromPreviousVersion: epicListChatRecordsUpgradeV15ToV16,
           // Both existing arms gain a key that older schemas strip.
+        },
+        7: {
+          contract: epicListChatRecordsV17,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV16ToV17,
+          // No `responseGrowthProjectionGated`: zod strips the optional `publicId` for a 1.6 peer.
         },
       },
       downgradePathsFromLatest: {},
@@ -17095,7 +17106,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   },
   "host.chatRecords.subscribe": {
     1: {
-      latestMinor: 5,
+      latestMinor: 6,
       versions: {
         0: {
           contract: hostChatRecordsSubscribeV10,
@@ -17114,6 +17125,9 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
         },
         5: {
           contract: hostChatRecordsSubscribeV15,
+        },
+        6: {
+          contract: hostChatRecordsSubscribeV16,
         },
       },
     },

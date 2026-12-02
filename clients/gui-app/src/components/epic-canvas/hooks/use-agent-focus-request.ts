@@ -245,8 +245,8 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     viewerUserId.length > 0 &&
     sessionHostId !== null;
   const params = useMemo(
-    () => ({ text: publicId, mode: "exact-public" as const }),
-    [publicId],
+    () => ({ taskId: epicId, text: publicId }),
+    [epicId, publicId],
   );
   const answer = useHostQuery<HostRpcRegistry, typeof METHOD>({
     cacheKeyIdentity: [viewerUserId, "focus-request", focusedAt ?? null],
@@ -262,7 +262,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     },
   });
   const result = answer.data?.result;
-  const agent = result?.match === "exact-public" ? result.agent : null;
+  const agent = result?.match === "agent" ? result.agent : null;
   const answeredChatId = agent?.identity.chatId ?? null;
   const listed = useStore(
     handle.store,
@@ -307,14 +307,6 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       name: titleOrUntitled(agent.title),
       hostId: agent.ownerHostId,
     };
-    // A terminal agent opens as it always did, unpinned.
-    if (agent.tenantKind === "tui-agent") {
-      return {
-        kind: "open",
-        target: { ...target, type: "terminal-agent" },
-        expected: null,
-      };
-    }
     const decided = decideAgentOpen({
       agent,
       openTask: {

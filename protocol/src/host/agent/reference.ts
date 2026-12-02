@@ -5,20 +5,23 @@ import { cloudChatIdentitySchema } from "@traycer/protocol/host/epic/cloud-chat"
 
 /**
  * `agent.resolveReference`: which agent a piece of text names for the caller,
- * answered by the computer the asking surface is on, by the same lookup its
- * agent tools use (today's lookup first, then the cloud), so an answer that
- * is not `none` is the agent a tool given the same text reaches.
+ * answered by the computer the asking surface is on with the selection its
+ * agent tools make for the same text in the same task.
  *
- * `@1.0` has one mode, `exact-public`: the text is taken whole, never as a
- * prefix. It does not mean public-only, since today's lookup runs first.
- * Letter case is ignored, as the tools ignore it. It is never widened: a later
- * mode is its own negotiated schema.
+ * Selection stops at the first step that selects or refuses: a whole public id
+ * (letter case ignored), a whole storage id (exact), then one prefix pass over
+ * both together (a storage prefix is matched case-sensitively). Two different
+ * agents on one step select neither. Only when all three miss does a canonical
+ * UUID (8-4-4-4-12 hex, either case) go to the cloud's global locate, and the
+ * host authorises the destination it names before answering; no other text
+ * reaches the network. `taskId` anchors the lookup: it does not name the
+ * agent's task.
  */
 export const resolveAgentReferenceRequestSchema = lazySchema(() =>
   z.object({
+    taskId: z.string().min(1),
     /** The text as written, within the public id column's length. */
     text: z.string().min(1).max(36),
-    mode: z.literal("exact-public"),
   }),
 );
 export type ResolveAgentReferenceRequest = z.infer<
@@ -26,47 +29,41 @@ export type ResolveAgentReferenceRequest = z.infer<
 >;
 
 /**
- * The agent an `exact-public` answer names, with its full address.
+ * The agent an `agent` answer names, with its full address.
  *
  * - `identity` is the cloud-chat triple, so a published-copy read takes it as
  *   it is. `ownerUserId` is the owner key exactly as the row holds it, an
  *   environment's key included. It is an account identifier: a client keeps it
  *   in memory and never puts it in a URL, a log, a notice or anything it
- *   persists. For a terminal agent `chatId` holds the terminal agent's id,
- *   which is never passed to a cloud-chat read.
- * - `publicId` is the id as stored, proved by the cloud's public-mode read.
- *   It is null on every answer that is not cloud-confirmed: an unclaimed row's
- *   echoed storage id and a learned candidate are never carried as a public id.
- * - `cloudConfirmed` is false only for a hit on this host's own lookup that
- *   the cloud could not confirm (unreachable, a miss, or no public id yet). A
- *   client opens such an answer only when its own list holds the same agent at
- *   the same address.
+ *   persists.
+ * - `publicId` is the agent's public id as stored, when the host knows it or
+ *   the global locate returned it. Null when the text selected a storage id
+ *   and no public id is known: the host does not look one up.
  */
 export const referencedAgentSchema = lazySchema(() =>
   z.object({
     identity: cloudChatIdentitySchema,
     ownerHostId: z.string().min(1),
     publicId: z.string().min(1).nullable(),
-    tenantKind: z.enum(["chat", "tui-agent"]),
     title: z.string().nullable(),
-    cloudConfirmed: z.boolean(),
   }),
 );
 export type ReferencedAgent = z.infer<typeof referencedAgentSchema>;
 
 /**
- * `none` covers every other answer alike: no claim, no access, an answer for
- * another agent, a prefix, a row that is not an agent the app can open, and a
- * row whose storage id another row the caller can see also holds. Being unable
- * to check (the cloud unreachable for an answer that needs it, a timeout, an
- * unreadable answer) is the RPC error `AGENT_REFERENCE_UNCHECKED`, never
- * `none`; a refused credential is `UNAUTHORIZED`.
+ * `none` covers every answer that selects no agent the caller may open: a
+ * miss, two different agents on one step, a terminal agent, and a refusal at
+ * the selected address. A candidate the caller could never see is ignored
+ * rather than counted against a match. Being unable to check (the evidence or
+ * the cloud unavailable, a global locate that could not answer) is the RPC
+ * error `AGENT_REFERENCE_UNCHECKED`, never `none`; a refused credential is
+ * `UNAUTHORIZED`.
  */
 export const resolveAgentReferenceResponseSchema = lazySchema(() =>
   z.object({
     result: z.discriminatedUnion("match", [
       z.object({
-        match: z.literal("exact-public"),
+        match: z.literal("agent"),
         agent: referencedAgentSchema,
       }),
       z.object({ match: z.literal("none") }),

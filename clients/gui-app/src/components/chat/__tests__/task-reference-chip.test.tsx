@@ -1281,9 +1281,7 @@ describe("a bare agent public id in a message", () => {
     readonly ownerUserId: string;
     readonly ownerHostId: string;
     readonly publicId: string | null;
-    readonly tenantKind: "chat" | "tui-agent";
     readonly title: string | null;
-    readonly cloudConfirmed: boolean;
   }
 
   /** The one place `agent.resolveReference`'s answer is spelled. */
@@ -1294,9 +1292,7 @@ describe("a bare agent public id in a message", () => {
       ownerUserId: OWNER_KEY,
       ownerHostId: HOST_ID,
       publicId: STORED_PUBLIC_ID,
-      tenantKind: "chat",
       title: "Fix the build",
-      cloudConfirmed: true,
       ...overrides,
     };
     return {
@@ -1307,9 +1303,7 @@ describe("a bare agent public id in a message", () => {
       },
       ownerHostId: fields.ownerHostId,
       publicId: fields.publicId,
-      tenantKind: fields.tenantKind,
       title: fields.title,
-      cloudConfirmed: fields.cloudConfirmed,
     };
   }
 
@@ -1341,9 +1335,7 @@ describe("a bare agent public id in a message", () => {
         }
         return Promise.resolve({
           result:
-            now === "none"
-              ? { match: "none" }
-              : { match: "exact-public", agent: now },
+            now === "none" ? { match: "none" } : { match: "agent", agent: now },
         });
       }
       return Promise.reject(new Error(`unexpected method: ${method}`));
@@ -1363,6 +1355,14 @@ describe("a bare agent public id in a message", () => {
       .filter(([method]) => method === "agent.resolveReference")
       .map(([, params]) => (params as { readonly text: string }).text);
     return [...new Set(asked)];
+  }
+
+  /** The params of the reference lookups, each once. */
+  function askedParams(): ReadonlyArray<unknown> {
+    const asked = mocks.request.mock.calls
+      .filter(([method]) => method === "agent.resolveReference")
+      .map(([, params]) => JSON.stringify(params));
+    return [...new Set(asked)].map((p): unknown => JSON.parse(p));
   }
 
   /** The task lookup has answered and the chip has drawn what it will draw. */
@@ -1393,20 +1393,78 @@ describe("a bare agent public id in a message", () => {
     __resetChatOpenExpectationsForTests();
   });
 
+  /** An open epic on the agent's task, listing `chats` and `tuiAgents` as given. */
+  function openEpicListing(listing: {
+    readonly chats: ReadonlyArray<ChatProjection>;
+    readonly tuiAgents: ReadonlyArray<TuiAgentProjection>;
+  }): OpenEpicStoreHandle {
+    const handle = openStoreForTest({
+      epicId: OPEN_TASK_ID,
+      userId: null,
+      factories: {
+        streamClientFactory: noopStreamClientFactory,
+        laneSelection: null,
+      },
+      writeCommand: null,
+    });
+    handleHostIds.set(handle, HOST_ID);
+    handle.store.setState({
+      chats: {
+        allIds: listing.chats.map((chat) => chat.id),
+        byId: Object.fromEntries(listing.chats.map((c) => [c.id, c])),
+      },
+      tuiAgents: {
+        allIds: listing.tuiAgents.map((agent) => agent.id),
+        byId: Object.fromEntries(listing.tuiAgents.map((a) => [a.id, a])),
+      },
+    });
+    return handle;
+  }
+
+  function renderMarkdownInEpic(
+    handle: OpenEpicStoreHandle,
+    markdown: string,
+  ): HTMLElement {
+    return render(
+      <EpicSessionContext value={handle}>
+        <TextSegment
+          findUnitId={null}
+          markdown={markdown}
+          isStreaming={false}
+          nextStepActions={null}
+        />
+      </EpicSessionContext>,
+      { wrapper: Providers },
+    ).container;
+  }
+
+  function renderInEpic(handle: OpenEpicStoreHandle): void {
+    renderMarkdownInEpic(handle, `Ask ${AGENT_ID} now.`);
+  }
+
+  /** The markdown in an open task that lists no agent. */
+  function renderAsked(markdown: string): HTMLElement {
+    return renderMarkdownInEpic(
+      openEpicListing({ chats: [], tuiAgents: [] }),
+      markdown,
+    );
+  }
+
   describe("drawn", () => {
-    it("is the located agent's chip when it names no task", async () => {
+    it("is the located agent's chip when it names no task, asked in the open task", async () => {
       answerReference(referencedAgent({}), {});
-      const container = renderMarkdown(`Ask ${AGENT_ID} now.`);
+      const container = renderAsked(`Ask ${AGENT_ID} now.`);
 
       await screen.findByRole("button", { name: "Fix the build" });
 
       expect(container.textContent).toBe("Ask Fix the build now.");
       expect(askedTexts()).toEqual([AGENT_ID]);
+      expect(askedParams()).toEqual([{ taskId: OPEN_TASK_ID, text: AGENT_ID }]);
     });
 
     it("shows no public id: its tooltip is its label and the page names none", async () => {
       answerReference(referencedAgent({}), {});
-      renderMarkdown(`Ask ${AGENT_ID} now.`);
+      renderAsked(`Ask ${AGENT_ID} now.`);
 
       const chip = await screen.findByRole("button", { name: "Fix the build" });
 
@@ -1419,7 +1477,7 @@ describe("a bare agent public id in a message", () => {
     it("stays as written, and the host is never asked, when the host has not advertised the method", async () => {
       recordNegotiatedHostMethods(HOST_ID, []);
       answerReference(referencedAgent({}), {});
-      const container = renderMarkdown(`Ask ${AGENT_ID} now.`);
+      const container = renderAsked(`Ask ${AGENT_ID} now.`);
 
       await settled();
 
@@ -1430,7 +1488,7 @@ describe("a bare agent public id in a message", () => {
 
     it("stays as written when no agent holds the id", async () => {
       answerReference("none", {});
-      const container = renderMarkdown(`Ask ${AGENT_ID} now.`);
+      const container = renderAsked(`Ask ${AGENT_ID} now.`);
 
       await waitFor(() => {
         expect(askedTexts()).toEqual([AGENT_ID]);
@@ -1446,7 +1504,7 @@ describe("a bare agent public id in a message", () => {
       ["a blank title", "  "],
     ])("is Untitled agent for a row with %s", async (_case, title) => {
       answerReference(referencedAgent({ title }), {});
-      renderMarkdown(`Ask ${AGENT_ID} now.`);
+      renderAsked(`Ask ${AGENT_ID} now.`);
 
       expect(
         await screen.findByRole("button", { name: "Untitled agent" }),
@@ -1455,7 +1513,7 @@ describe("a bare agent public id in a message", () => {
 
     it("stays the task's chip, and no lookup is sent, for an id that names a task", async () => {
       answerReference(referencedAgent({}), { [TASK_ID]: "Ship the release" });
-      renderMarkdown(`In flight: ${TASK_ID}.`);
+      renderAsked(`In flight: ${TASK_ID}.`);
 
       expect(
         await screen.findByRole("button", { name: "Ship the release" }),
@@ -1471,7 +1529,7 @@ describe("a bare agent public id in a message", () => {
         hostId: HOST_ID,
       });
       answerReference(referencedAgent({ publicId: THREAD_ID }), {});
-      const container = renderMarkdown(`Delivered to ${THREAD_ID}.`);
+      const container = renderAsked(`Delivered to ${THREAD_ID}.`);
 
       expect(
         container.querySelector(`[data-thread-reference="${THREAD_ID}"]`),
@@ -1482,7 +1540,7 @@ describe("a bare agent public id in a message", () => {
 
     it("sends no lookup while the task lookup is pending, and stays as written", async () => {
       mocks.request.mockImplementation(() => new Promise(() => undefined));
-      const container = renderMarkdown(`Ask ${AGENT_ID} now.`);
+      const container = renderAsked(`Ask ${AGENT_ID} now.`);
 
       await waitFor(() => {
         expect(lookedUpIds()).toContain(AGENT_ID);
@@ -1495,7 +1553,7 @@ describe("a bare agent public id in a message", () => {
     describe("in a code span", () => {
       it("is located and drawn as the agent's chip, with no task lookup", async () => {
         answerReference(referencedAgent({}), {});
-        renderMarkdown(`Run \`${AGENT_ID}\`.`);
+        renderAsked(`Run \`${AGENT_ID}\`.`);
 
         expect(
           await screen.findByRole("button", { name: "Fix the build" }),
@@ -1506,7 +1564,7 @@ describe("a bare agent public id in a message", () => {
 
       it("stays code when no agent holds the id", async () => {
         answerReference("none", {});
-        renderMarkdown(`Run \`${AGENT_ID}\`.`);
+        renderAsked(`Run \`${AGENT_ID}\`.`);
 
         await waitFor(() => {
           expect(askedTexts()).toEqual([AGENT_ID]);
@@ -1522,7 +1580,7 @@ describe("a bare agent public id in a message", () => {
   describe("clicked in another task", () => {
     it("asks again, and navigates with the public id as typed: no chat id and no owner on the request", async () => {
       answerReference(referencedAgent({}), {});
-      renderMarkdown(`Ask ${AGENT_ID} now.`);
+      renderAsked(`Ask ${AGENT_ID} now.`);
       const chip = await screen.findByRole("button", { name: "Fix the build" });
       const askedBeforeClick = resolveCalls();
 
@@ -1549,7 +1607,7 @@ describe("a bare agent public id in a message", () => {
     it("names the public id as the cloud stored it, never the text as typed", async () => {
       const stored = AGENT_ID.toUpperCase();
       answerReference(referencedAgent({ publicId: stored }), {});
-      renderMarkdown(`Ask ${AGENT_ID} now.`);
+      renderAsked(`Ask ${AGENT_ID} now.`);
       const chip = await screen.findByRole("button", { name: "Fix the build" });
 
       fireEvent.click(chip);
@@ -1566,7 +1624,7 @@ describe("a bare agent public id in a message", () => {
 
     it("opens nothing, and says the agent could not be identified, when the re-ask names another agent", async () => {
       answerReference(referencedAgent({}), {});
-      renderMarkdown(`Ask ${AGENT_ID} now.`);
+      renderAsked(`Ask ${AGENT_ID} now.`);
       const chip = await screen.findByRole("button", { name: "Fix the build" });
       reference.current = referencedAgent({ chatId: "another-chat" });
 
@@ -1624,48 +1682,6 @@ describe("a bare agent public id in a message", () => {
         agentMode: "regular",
         profileId: null,
       };
-    }
-
-    /** An open epic on the agent's task, listing `chats` and `tuiAgents` as given. */
-    function openEpicListing(listing: {
-      readonly chats: ReadonlyArray<ChatProjection>;
-      readonly tuiAgents: ReadonlyArray<TuiAgentProjection>;
-    }): OpenEpicStoreHandle {
-      const handle = openStoreForTest({
-        epicId: OPEN_TASK_ID,
-        userId: null,
-        factories: {
-          streamClientFactory: noopStreamClientFactory,
-          laneSelection: null,
-        },
-        writeCommand: null,
-      });
-      handleHostIds.set(handle, HOST_ID);
-      handle.store.setState({
-        chats: {
-          allIds: listing.chats.map((chat) => chat.id),
-          byId: Object.fromEntries(listing.chats.map((c) => [c.id, c])),
-        },
-        tuiAgents: {
-          allIds: listing.tuiAgents.map((agent) => agent.id),
-          byId: Object.fromEntries(listing.tuiAgents.map((a) => [a.id, a])),
-        },
-      });
-      return handle;
-    }
-
-    function renderInEpic(handle: OpenEpicStoreHandle): void {
-      render(
-        <EpicSessionContext value={handle}>
-          <TextSegment
-            findUnitId={null}
-            markdown={`Ask ${AGENT_ID} now.`}
-            isStreaming={false}
-            nextStepActions={null}
-          />
-        </EpicSessionContext>,
-        { wrapper: Providers },
-      );
     }
 
     const ADDRESS = {
@@ -1778,20 +1794,6 @@ describe("a bare agent public id in a message", () => {
       },
     );
 
-    it("says it could not check a confirmed answer that carries no public id, and opens nothing", async () => {
-      answerReference(
-        referencedAgent({ taskId: OPEN_TASK_ID, publicId: null }),
-        {},
-      );
-      renderInEpic(openEpicListing({ chats: [], tuiAgents: [] }));
-
-      await clickChip();
-
-      expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
-      expectNoticesNameNoOwner();
-      expect(mocks.openTile).not.toHaveBeenCalled();
-    });
-
     it("focuses an agent the task lists with its tile already open as it is: nothing is filed", async () => {
       useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
       useEpicCanvasStore
@@ -1850,14 +1852,13 @@ describe("a bare agent public id in a message", () => {
       useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     });
 
-    it("opens a not-confirmed answer for an agent the task lists at the same whole address, stating the owner alone", async () => {
+    it("opens an answer without a public id for an agent the task lists at the same whole address, stating the owner alone", async () => {
       answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
       renderInEpic(openEpicListing({ chats: [LISTED_CHAT], tuiAgents: [] }));
       const chip = await screen.findByRole("button", { name: "Fix the build" });
       reference.current = referencedAgent({
         taskId: OPEN_TASK_ID,
         publicId: null,
-        cloudConfirmed: false,
       });
 
       fireEvent.click(chip);
@@ -1870,14 +1871,13 @@ describe("a bare agent public id in a message", () => {
       });
     });
 
-    it("says it could not check a not-confirmed answer for an agent the task does not list", async () => {
+    it("says it could not check an answer without a public id for an agent the task does not list", async () => {
       answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
       renderInEpic(openEpicListing({ chats: [], tuiAgents: [] }));
       const chip = await screen.findByRole("button", { name: "Fix the build" });
       reference.current = referencedAgent({
         taskId: OPEN_TASK_ID,
         publicId: null,
-        cloudConfirmed: false,
       });
 
       fireEvent.click(chip);
@@ -1905,26 +1905,14 @@ describe("a bare agent public id in a message", () => {
     });
   });
 
-  it("opens a terminal agent's chip as a <traycer-chat> tag does, without asking again or stating an expectation", async () => {
-    answerReference(referencedAgent({ tenantKind: "tui-agent" }), {});
-    renderMarkdown(`Ask ${AGENT_ID} now.`);
-    const chip = await screen.findByRole("button", { name: "Fix the build" });
-    const askedBeforeClick = resolveCalls();
+  it("stays as written, and nothing is asked, outside an open task", async () => {
+    answerReference(referencedAgent({}), {});
+    const container = renderMarkdown(`Ask ${AGENT_ID} now.`);
 
-    fireEvent.click(chip);
+    await settled();
 
-    expect(mocks.navigateToTabIntent).toHaveBeenCalledTimes(1);
-    expect(mocks.navigateToTabIntent.mock.calls[0]?.[1]).toMatchObject({
-      epicId: OTHER_TASK_ID,
-      focus: { focusArtifactId: STORAGE_CHAT_ID },
-    });
-    expect(resolveCalls()).toBe(askedBeforeClick);
-    expect(
-      readChatOpenExpectation({
-        epicId: OTHER_TASK_ID,
-        chatId: STORAGE_CHAT_ID,
-        hostId: HOST_ID,
-      }),
-    ).toBeNull();
+    expect(askedTexts()).toEqual([]);
+    expect(container.textContent).toBe(`Ask ${AGENT_ID} now.`);
+    expect(screen.queryByRole("button")).toBeNull();
   });
 });
