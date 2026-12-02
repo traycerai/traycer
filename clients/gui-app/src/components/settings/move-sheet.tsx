@@ -1,4 +1,12 @@
-import { Fragment, useEffect, useState, type ReactNode } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useState,
+  type ReactNode,
+} from "react";
+import { isMoveNotAwaiting } from "@traycer-clients/shared/environment/environment-move-flow";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { ChevronRight } from "lucide-react";
 import {
   GUIDE_DIFFERS_NOTE,
@@ -34,7 +42,12 @@ import { dataHandlingNoticeText } from "@/components/settings/members/data-handl
 import { HowTraycerHandlesThis } from "@/components/settings/members/how-traycer-handles-this";
 import { moveRowLabel } from "@/components/settings/personal/personal-page-status";
 import { answeredThisOpening } from "@/components/settings/move/answered-this-opening";
-import { useMoveRerun } from "@/components/settings/move/use-move-rerun";
+import { useStatusReadFromNow } from "@/components/settings/move/use-status-read-from-now";
+import {
+  moveWentOn,
+  useMoveRerun,
+  type MoveRerun,
+} from "@/components/settings/move/use-move-rerun";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -212,7 +225,16 @@ function MoveSheetBody(props: {
   // Only this opening's answered read counts: the cache still holds the last
   // opening's plan or refusal while this one's read is out.
   const planAnswered = answeredThisOpening(plan);
-  const refusal = planRefusal(plan, planAnswered, rerun.stoppedAgain);
+  const { movedOn, refusal } = planRefusal(
+    plan,
+    planAnswered,
+    rerun,
+    notAwaiting,
+  );
+  const showProgress = useCallback(() => {
+    onClose();
+    openProgress(target);
+  }, [onClose, openProgress, target]);
   const retryPlan = (): void => {
     redialHostForRetry(target.hostId);
     if (rerun.stopped && refusal !== null) {
@@ -222,6 +244,8 @@ function MoveSheetBody(props: {
       });
       return;
     }
+    // An Accept answered with no move waiting: the plan read again decides.
+    setNotAwaiting(false);
     if (personalRead.data !== null) {
       void plan.refetch().catch(ignoreError);
       return;
@@ -271,6 +295,7 @@ function MoveSheetBody(props: {
         ) : null}
         <PlanRefusedLine
           refusal={refusal}
+          testId={undefined}
           pending={rerun.pending}
           onRetry={retryPlan}
         />
@@ -278,6 +303,7 @@ function MoveSheetBody(props: {
         <PlanLoading
           shown={
             supported === true &&
+            !movedOn &&
             shownPlan === null &&
             runningPersonal.state !== "failed" &&
             refusal === null
@@ -292,14 +318,15 @@ function MoveSheetBody(props: {
             {PLAN_CHANGED_TEXT}
           </p>
         ) : null}
-        {notAwaiting ? (
-          <p
-            role="status"
-            className="rounded-md border border-info/30 bg-info/10 px-3 py-2 text-ui-sm text-info-foreground"
-            data-testid="move-sheet-not-awaiting"
-          >
-            {notAwaitingLine(target.hostName)}
-          </p>
+        {movedOn ? (
+          <MovedOnState
+            client={client}
+            hostId={target.hostId}
+            hostName={target.hostName}
+            onMoveUnderWay={showProgress}
+            pending={rerun.pending}
+            onRetry={retryPlan}
+          />
         ) : null}
         {shownPlan === null ? null : (
           <MovePlanDetails
@@ -329,6 +356,39 @@ function MoveSheetBody(props: {
         />
       </DialogFooter>
     </>
+  );
+}
+
+/**
+ * What the computer's own status says once it has no move waiting for a word.
+ * A move under way or finished is the move's progress, exactly as after
+ * Accept; a stopped one is the sheet's own stopped line (`planRefusal`); a
+ * computer that moved nothing says so.
+ */
+function MovedOnState(props: {
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly hostId: string;
+  readonly hostName: string;
+  readonly onMoveUnderWay: () => void;
+  readonly pending: boolean;
+  readonly onRetry: () => void;
+}): ReactNode {
+  const { onMoveUnderWay } = props;
+  // Unread, the Accept or plan this sheet holds still moved nothing.
+  const { data, unread } = useStatusReadFromNow(props.client, props.hostId);
+  const underWay = data !== null && moveWentOn(data);
+  useEffect(() => {
+    if (underWay) onMoveUnderWay();
+  }, [underWay, onMoveUnderWay]);
+  if (!unread && (data === null || underWay)) return <PlanLoading shown />;
+  // Retry reads the plan again: the computer may yet wait for the person.
+  return (
+    <PlanRefusedLine
+      refusal={notAwaitingLine(props.hostName)}
+      testId="move-sheet-not-awaiting"
+      pending={props.pending}
+      onRetry={props.onRetry}
+    />
   );
 }
 
@@ -394,18 +454,30 @@ function planOnceReachKnown(read: {
     : null;
 }
 
-/** This opening's refused plan read, else the re-run's own refusal. */
+/**
+ * This opening's refused plan read, else the re-run's own refusal. A computer
+ * with no move waiting for a word (also after an Accept answered so) never
+ * shows that refusal: a stopped move is its stopped line with Retry, and
+ * anything else is `movedOn`, which its own status says.
+ */
 function planRefusal(
   plan: { readonly error: { readonly message: string } | null },
   answered: boolean,
-  stoppedAgain: string | null,
-): string | null {
-  return plan.error !== null && answered ? plan.error.message : stoppedAgain;
+  rerun: Pick<MoveRerun, "stoppedAgain" | "stoppedLine">,
+  acceptNotAwaiting: boolean,
+): { readonly movedOn: boolean; readonly refusal: string | null } {
+  const refused = answered ? plan.error : null;
+  const notAwaiting = acceptNotAwaiting || isMoveNotAwaiting(refused);
+  if (rerun.stoppedLine !== null && (notAwaiting || rerun.stoppedAgain !== null))
+    return { movedOn: false, refusal: rerun.stoppedLine };
+  if (notAwaiting) return { movedOn: true, refusal: null };
+  return { movedOn: false, refusal: refused?.message ?? rerun.stoppedAgain };
 }
 
 /** A refused plan's line and its Retry. */
 function PlanRefusedLine(props: {
   readonly refusal: string | null;
+  readonly testId: string | undefined;
   readonly pending: boolean;
   readonly onRetry: () => void;
 }): ReactNode {
@@ -413,6 +485,7 @@ function PlanRefusedLine(props: {
   return (
     <div
       role="status"
+      data-testid={props.testId}
       className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-ui-sm text-warning-foreground"
     >
       <span className="min-w-0">{props.refusal}</span>

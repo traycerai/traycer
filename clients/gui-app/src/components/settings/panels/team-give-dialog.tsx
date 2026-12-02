@@ -27,6 +27,7 @@ import {
   answerCount,
   answeredThisOpening,
 } from "@/components/settings/move/answered-this-opening";
+import { useStatusReadFromNow } from "@/components/settings/move/use-status-read-from-now";
 import { ClaimRunningWork } from "@/components/settings/team/claim-running-work";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -47,6 +48,7 @@ import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { ignoreError } from "@/lib/browser-view/ignore-error";
 import { authQueryKeys } from "@/lib/query-keys";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
+import { isMoveNotAwaiting } from "@traycer-clients/shared/environment/environment-move-flow";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 
 // Until `done`, the outcome is `environment.status@1.3`'s `move` on that read's own
@@ -82,6 +84,9 @@ export function TeamGiveDialog(props: {
   const start = useEnvironmentMoveStartMutation(props.client, null);
   const [attempt, setAttempt] = useState<GiveAttempt | null>(null);
   const [notFinished, setNotFinished] = useState(false);
+  // The computer said no move waits, yet its status shows none running: the
+  // refusal is all there is to show, with its Retry.
+  const [nothingRunning, setNothingRunning] = useState(false);
   const originAttempt = shownGiveAttempt(
     attempt,
     props.hostId,
@@ -138,7 +143,9 @@ export function TeamGiveDialog(props: {
             return;
           if (result.kind === "started") settle(result.outcome, press);
           else {
-            setNotFinished(true);
+            // Another give or move holding the computer is not this give
+            // failing: the plan read again says which.
+            if (result.kind !== "not_awaiting") setNotFinished(true);
             void plan.refetch().catch(ignoreError);
           }
         },
@@ -146,16 +153,24 @@ export function TeamGiveDialog(props: {
     );
   };
 
+  const startSent = start.isPending || originAttempt !== null;
+  const elsewhere = !nothingRunning && underWayElsewhere(plan, startSent);
   const giving =
     start.isPending ||
-    (originAttempt !== null && !given && !ended) ||
-    (originAttempt !== null && ownership.isFetching);
-  const startError = start.isError ? start.error.message : null;
-  const ownershipNotConfirmed =
-    originAttempt !== null && ownership.data === "not_confirmed";
+    elsewhere ||
+    ownGiveUnderWay(originAttempt, given || ended, ownership.isFetching);
+  // Nothing of this dialog's own can be cancelled while it gives.
+  const cancelHeld = giving && !elsewhere;
+  const startError = giveStartError(
+    originAttempt !== null && ownership.data === "not_confirmed",
+    start.isError ? start.error.message : null,
+  );
   // A refused read keeps the last plan in the cache; it is not confirmed again.
   // Nor is a plan or refusal cached before this opening's own read answered.
-  const { shownPlan, planError } = answeredPlanRead(plan);
+  const { shownPlan, planError } = answeredPlanRead(
+    plan,
+    startSent || elsewhere,
+  );
   const versionDiffers =
     shownPlan !== undefined &&
     shownPlan.disclosureVersion !== TEAM_TRANSFER_DISCLOSURE_VERSION;
@@ -163,7 +178,9 @@ export function TeamGiveDialog(props: {
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && !giving) props.onClose();
+        // Closing never cancels: a give under way goes on, and the Overview
+        // shows its receipt.
+        if (!open) props.onClose();
       }}
     >
       <DialogContent className="w-full sm:max-w-prose">
@@ -181,6 +198,14 @@ export function TeamGiveDialog(props: {
             <li key={line}>{line}</li>
           ))}
         </ul>
+        {elsewhere ? (
+          <MoveUnderWayWatch
+            client={props.client}
+            hostId={props.hostId}
+            onEnded={props.onClose}
+            onNothingRunning={() => setNothingRunning(true)}
+          />
+        ) : null}
         <ClaimRunningWork
           hostId={props.hostId}
           environmentId={props.currentEnvironmentId}
@@ -191,19 +216,18 @@ export function TeamGiveDialog(props: {
           versionDiffers={versionDiffers}
           planError={planError}
           onRetryPlan={() => {
+            setNothingRunning(false);
             redialHostForRetry(props.hostId);
             void plan.refetch().catch(ignoreError);
           }}
           notFinished={notFinished || ended}
-          startError={
-            ownershipNotConfirmed ? TEAM_TRANSFER_NOT_CONFIRMED : startError
-          }
+          startError={startError}
         />
         <div className="flex flex-wrap justify-end gap-2">
           <Button
             type="button"
             variant="outline"
-            disabled={giving}
+            disabled={cancelHeld}
             onClick={props.onClose}
           >
             Cancel
@@ -232,21 +256,92 @@ export function TeamGiveDialog(props: {
   );
 }
 
-/** The plan or refusal this opening's read answered; neither before it answers. */
-function answeredPlanRead<Plan>(plan: {
+/**
+ * Watches the computer's status, read again since the watch began, while a
+ * give or move this dialog did not start holds it. Once that is seen running
+ * and then not, the dialog closes: the card's own read shows where the
+ * computer went. A first answer with none running is `onNothingRunning`.
+ */
+function MoveUnderWayWatch(props: {
+  readonly client: HostClient<HostRpcRegistry>;
+  readonly hostId: string;
+  readonly onEnded: () => void;
+  readonly onNothingRunning: () => void;
+}): ReactNode {
+  const { onEnded, onNothingRunning } = props;
+  const { data } = useStatusReadFromNow(props.client, props.hostId);
+  const state = data?.move?.state ?? null;
+  const running = state === "running" || state === "retry";
+  const seenRunning = useRef(false);
+  useEffect(() => {
+    if (data === null) return;
+    if (running) {
+      seenRunning.current = true;
+      return;
+    }
+    if (seenRunning.current) onEnded();
+    else onNothingRunning();
+  }, [data, running, onEnded, onNothingRunning]);
+  return null;
+}
+
+/** This opening's give runs until it is given or ended, and its owner is read. */
+function ownGiveUnderWay(
+  attempt: GiveAttempt | null,
+  settled: boolean,
+  ownershipReading: boolean,
+): boolean {
+  return attempt !== null && (!settled || ownershipReading);
+}
+
+/** The start's failure, or that the team could not be confirmed as owner after it. */
+function giveStartError(
+  ownershipNotConfirmed: boolean,
+  startFailure: string | null,
+): string | null {
+  return ownershipNotConfirmed ? TEAM_TRANSFER_NOT_CONFIRMED : startFailure;
+}
+
+interface AnsweredRead<Plan> {
   readonly data: Plan | undefined;
   readonly error: { readonly message: string } | null;
   readonly isFetchedAfterMount: boolean;
   readonly isFetching: boolean;
-}): {
+}
+
+/**
+ * The computer is busy with a give or move this opening did not start, so its
+ * plan read answers that no move waits for a word. Which team that is for is
+ * not known here, so nothing is claimed about it.
+ */
+function underWayElsewhere<Plan>(
+  plan: AnsweredRead<Plan>,
+  startSent: boolean,
+): boolean {
+  return (
+    !startSent && answeredThisOpening(plan) && isMoveNotAwaiting(plan.error)
+  );
+}
+
+/**
+ * The plan or refusal this opening's read answered; neither before it answers.
+ * Once this opening has sent a start, or the computer is busy with another,
+ * the plan no longer speaks for the computer and its refusal is not shown.
+ */
+function answeredPlanRead<Plan>(
+  plan: AnsweredRead<Plan>,
+  refusalSuperseded: boolean,
+): {
   readonly shownPlan: Plan | undefined;
   readonly planError: string | null;
 } {
   if (!answeredThisOpening(plan))
     return { shownPlan: undefined, planError: null };
-  return plan.error === null
-    ? { shownPlan: plan.data, planError: null }
-    : { shownPlan: undefined, planError: plan.error.message };
+  if (plan.error === null) return { shownPlan: plan.data, planError: null };
+  return {
+    shownPlan: undefined,
+    planError: refusalSuperseded ? null : plan.error.message,
+  };
 }
 
 interface GivePress {

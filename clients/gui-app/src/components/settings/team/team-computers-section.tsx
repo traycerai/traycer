@@ -157,7 +157,8 @@ function TeamComputerClaimDialog(props: {
     <Dialog
       open={props.computer !== null}
       onOpenChange={(open) => {
-        if (!open && !props.pending) props.onClose();
+        // Closing never cancels a claim under way.
+        if (!open) props.onClose();
       }}
     >
       <DialogContent className="w-full sm:max-w-prose">
