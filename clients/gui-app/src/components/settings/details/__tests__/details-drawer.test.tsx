@@ -45,7 +45,10 @@ import type { ReactNode } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentHistoryResponse } from "@traycer/protocol/host/environment/configuration-contracts";
-import { ConfigurationHostAnswer } from "@traycer-clients/shared/environment/configuration-hosts";
+import {
+  ConfigurationHostAnswer,
+  type ConfigurationHostRecord,
+} from "@traycer-clients/shared/environment/configuration-hosts";
 import type {
   EnvironmentSecretRemovalV12,
   EnvironmentSecretsListResponseV12,
@@ -350,7 +353,7 @@ function cachedHostRow(
   hostId: string,
   kind: "personal" | "sandbox",
   hostLabel: string,
-): ConstructorParameters<typeof ConfigurationHostAnswer>[0][number] {
+): ConfigurationHostRecord {
   return {
     hostId,
     hostLabel,

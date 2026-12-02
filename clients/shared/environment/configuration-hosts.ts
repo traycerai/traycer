@@ -1,7 +1,10 @@
 // `environment.host.list` and `environment.history` answered by authn
 // directly: no host has to be asked. A computer with Remote access off is
-// named only in the app running on it, so each answer keeps every host and is
-// read only through its `shown`, with this app's computer as it is then.
+// listed only in the app running on it, so each answer keeps every host and
+// its host list and host states are read only through `shown`, with this app's
+// computer as it is then. The reading covers those lists only: a history
+// entry's actor label, which names whoever made a change (a computer
+// included), is passed on as authn sent it.
 import { z } from "zod";
 import type {
   EnvironmentHostItemApply,
@@ -11,6 +14,7 @@ import type {
 import {
   environmentHistoryResponseSchema,
   environmentHostRemoteAccessSchema,
+  type EnvironmentHistoryEntry,
   type EnvironmentHistoryRequest,
   type EnvironmentHistoryResponse,
   type EnvironmentHostRemoteAccess,
@@ -68,7 +72,7 @@ function namedHere(
 }
 
 /** A row of the environment's host list, with its Remote access as authn answered it. */
-type ConfigurationHostRecord = EnvironmentHostRecordV12 & {
+export type ConfigurationHostRecord = EnvironmentHostRecordV12 & {
   readonly remoteAccess: EnvironmentHostRemoteAccess | null;
 };
 
@@ -116,6 +120,14 @@ export class ConfigurationHistoryAnswer {
 
   constructor(history: EnvironmentHistoryResponse) {
     this.#history = history;
+  }
+
+  /**
+   * The history's events, newest first, for a reader that needs no host's
+   * state. Each actor label is as authn sent it, a computer's name included.
+   */
+  entries(): readonly EnvironmentHistoryEntry[] {
+    return this.#history.entries;
   }
 
   /** The history with `hostStates` cut to the hosts this app may name, judged by the answer's own `remoteAccess`. */
