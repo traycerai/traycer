@@ -113,9 +113,11 @@ import {
   type ProgressCapture,
 } from "./runtime/worker/capture-body-progress";
 import {
+  seedContainsShownBody,
   seedCoversOutgoingBody,
   proveAcknowledgedArchive,
   type AcknowledgedArchiveProof,
+  type ArtifactSeedRequirement,
 } from "./runtime/artifact-seed-coverage";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { hasDirectTaskTitleReservation } from "@/lib/registries/task-title-admission";
@@ -1420,6 +1422,8 @@ export interface OpenEpicStoreHandle {
   readonly retainMountedBody?: (
     artifactId: string,
   ) => { readonly target: BodyTarget; readonly release: () => void } | null;
+  /** Whether the body this window shows for the artifact owes work. */
+  readonly mountedBodyOwesWork?: (artifactId: string) => boolean;
   readonly isBodyWriterSealed?: (artifactId: string) => boolean;
   readonly sealBodyWriter?: (artifactId: string) => () => void;
   readonly pinBodyCarry?: (
@@ -2841,9 +2845,32 @@ export function createOpenEpicStore(
       });
     }
 
+    /**
+     * Whether the seed proves the held body: a receipt for it, or a body
+     * equal to it. A display that owes nothing is also released on a seed
+     * that holds everything it shows: such a seed is not older than the
+     * display by anything it shows, and the window loses nothing by showing
+     * it. A display with work waits for a receipt or for equality.
+     */
+    function seedReleasesHeldBody(
+      held: HeldArtifactBody,
+      requirement: ArtifactSeedRequirement,
+      seed: ArtifactBodyTakeoverSeed,
+      owedCuts: number,
+    ): boolean {
+      if (seedCoversOutgoingBody(requirement, seed.receipt, seed.update))
+        return true;
+      return (
+        owedCuts === 0 &&
+        held.source.mountedBodyOwesWork?.(artifactId) === false &&
+        seedContainsShownBody(requirement, seed.update)
+      );
+    }
+
     async function qualifyBodyProgressSeed(
       held: HeldArtifactBody | null,
       target: BodyTarget,
+      owedCuts: number,
       isCurrent: () => boolean,
     ): Promise<
       | {
@@ -2897,7 +2924,7 @@ export function createOpenEpicStore(
         ]);
         if (unreadableHeld !== null)
           return { kind: "unreadable", content: unreadableHeld };
-        if (!seedCoversOutgoingBody(requirement, seed.receipt, seed.update))
+        if (!seedReleasesHeldBody(held, requirement, seed, owedCuts))
           return { kind: "wait", for: "proof" };
       }
       if (!proveArchivedSources(archived, seed, archives))
@@ -3004,6 +3031,7 @@ export function createOpenEpicStore(
         const qualified = await qualifyBodyProgressSeed(
           held,
           target,
+          cuts.length,
           isCurrent,
         );
         if (qualified.kind !== "ready") return qualified;
@@ -4737,6 +4765,8 @@ export function createOpenEpicStore(
     mountedBodyIds: () => Array.from(viewedBodies.keys()),
     retainMountedBody: (artifactId) =>
       namedBodies.retainMountedBody(artifactId),
+    mountedBodyOwesWork: (artifactId) =>
+      namedBodies.mountedBodyOwesWork(artifactId),
     isBodyWriterSealed: (artifactId) => sealedBodyWriters.has(artifactId),
     sealBodyWriter,
     pinBodyCarry,

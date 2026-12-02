@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import {
   compareArtifactSeedCoverage,
   proveAcknowledgedArchive,
+  seedContainsShownBody,
   seedCoversOutgoingBody,
   type ArtifactSeedRequirement,
 } from "../artifact-seed-coverage";
@@ -333,5 +334,136 @@ describe("outgoing body seed coverage", () => {
         "cut-b": false,
       });
     });
+  });
+});
+
+describe("a seed containing the shown body", () => {
+  interface Block {
+    readonly type?: "paragraph" | "heading";
+    readonly text: string;
+    readonly anchor?: string;
+  }
+  // Each block is a paragraph (or a level-1 heading) of plain text; `anchor`
+  // puts a comment anchor on its first word.
+  function bodyDoc(blocks: readonly Block[], clientId: number): Y.Doc {
+    const doc = new Y.Doc();
+    doc.clientID = clientId;
+    const elements = blocks.map(({ type = "paragraph", text, anchor }) => {
+      const element = new Y.XmlElement(type);
+      if (type === "heading") element.setAttribute("level", "1");
+      const content = new Y.XmlText(text);
+      element.insert(0, [content]);
+      return { element, content, text, anchor };
+    });
+    doc.getXmlFragment(artifactBodyFragmentName("spec")).insert(
+      0,
+      elements.map(({ element }) => element),
+    );
+    for (const { content, text, anchor } of elements) {
+      if (anchor === undefined) continue;
+      const firstWord = text.indexOf(" ");
+      content.format(0, firstWord < 0 ? text.length : firstWord, {
+        threadAnchor: { threadId: anchor },
+      });
+    }
+    return doc;
+  }
+  function contains(shown: readonly Block[], seed: readonly Block[]): boolean {
+    const shownDoc = bodyDoc(shown, 701);
+    const seedDoc = bodyDoc(seed, 702);
+    try {
+      return seedContainsShownBody(
+        {
+          artifactId: "spec",
+          sourceDocGuid: "shown-guid",
+          receipt: null,
+          coveredUpdate: Y.encodeStateAsUpdate(shownDoc),
+        },
+        Y.encodeStateAsUpdate(seedDoc),
+      );
+    } finally {
+      shownDoc.destroy();
+      seedDoc.destroy();
+    }
+  }
+
+  it.each([
+    {
+      case: "a word typed at the end of the paragraph",
+      shown: [{ text: "published words vts1" }],
+      seed: [{ text: "published words vts1 vtr2" }],
+    },
+    {
+      case: "a word typed inside the paragraph",
+      shown: [{ text: "published vts1" }],
+      seed: [{ text: "published words vts1" }],
+    },
+    {
+      case: "a paragraph added",
+      shown: [{ text: "published words" }],
+      seed: [{ text: "published words" }, { text: "ts01" }],
+    },
+    {
+      case: "the paragraph split in two",
+      shown: [{ text: "published words" }],
+      seed: [{ text: "published" }, { text: " words" }],
+    },
+    {
+      case: "the same anchor kept",
+      shown: [{ text: "published words", anchor: "thread-1" }],
+      seed: [{ text: "published words vtr2", anchor: "thread-1" }],
+    },
+  ])("holds the shown body with $case", ({ shown, seed }) => {
+    expect(contains(shown, seed)).toBe(true);
+  });
+
+  it.each([
+    {
+      case: "a shown word missing",
+      shown: [{ text: "published words vts1" }],
+      seed: [{ text: "published words" }],
+    },
+    {
+      case: "the shown words reordered",
+      shown: [{ text: "vts1 vtr1" }],
+      seed: [{ text: "vtr1 vts1" }],
+    },
+    {
+      case: "the shown anchor missing",
+      shown: [{ text: "published words", anchor: "thread-1" }],
+      seed: [{ text: "published words" }],
+    },
+    {
+      case: "the shown text moved into a heading between two empty paragraphs",
+      shown: [{ text: "shown" }],
+      seed: [
+        { text: "" },
+        { type: "heading" as const, text: "shown" },
+        { text: "" },
+      ],
+    },
+    {
+      case: "two shown paragraphs joined into one",
+      shown: [{ text: "published" }, { text: "words" }],
+      seed: [{ text: "publishedwords" }],
+    },
+    {
+      case: "a shown paragraph turned into a heading",
+      shown: [{ text: "published words" }],
+      seed: [{ type: "heading" as const, text: "published words" }],
+    },
+  ])("does not hold the shown body with $case", ({ shown, seed }) => {
+    expect(contains(shown, seed)).toBe(false);
+  });
+
+  // The stated limit: containment cannot see a deletion. A seed that still
+  // holds a word the display had seen deleted holds everything shown.
+  it("passes a seed that still holds a word the display had seen deleted", () => {
+    expect(
+      contains(
+        [{ text: "published vts1" }],
+        [{ text: "published words vts1" }],
+      ),
+    ).toBe(true);
   });
 });

@@ -6,6 +6,7 @@ import {
   artifactSeedCoverageSchema,
   type ArtifactSeedCoverage,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import * as Y from "yjs";
 import { snapshotContainsSnapshot } from "./body-update-coverage";
 import type { AcknowledgedBodyCarry } from "./worker/named-body-obligations";
@@ -253,10 +254,134 @@ export function seedCoversOutgoingBody(
   if (verdict === "covered") return true;
   if (verdict === "insufficient")
     return coversConfirmedBasis(requirement, receipt);
-  if (requirement.coveredUpdate === null) return false;
+  return compareProofBodies(requirement, seedUpdate, (covered, seed) =>
+    covered.eq(seed),
+  );
+}
 
-  // Compare persisted nodes and marks across Yjs identities. Rendering as
-  // Markdown would discard information such as anchored comment ranges.
+/**
+ * Whether the seed holds everything the held body shows, in order, with the
+ * attributes and marks the host keeps: the shown body is the seed with
+ * nothing but insertions taken out. Each shown block is held by a seed block
+ * of the same type, attributes and marks whose content holds its content, or,
+ * for a text block, by a run of consecutive seed siblings of that same type
+ * and attributes (a split). Inside a text block, the seed may add text or
+ * inline nodes. Seed blocks between the ones that hold shown blocks are
+ * insertions. The seed is then not older than what is shown by any word,
+ * attribute or mark the display holds.
+ *
+ * It does not see a deletion: a seed that still holds a word the display had
+ * seen deleted also passes. Only a display that owes nothing may be released
+ * on it, so nothing the window typed is lost, and the window shows the host's
+ * body. It refuses what it cannot read as insertions, such as a join of two
+ * shown blocks or a split of a list item, so such a display stays held.
+ */
+export function seedContainsShownBody(
+  requirement: ArtifactSeedRequirement,
+  seedUpdate: Uint8Array,
+): boolean {
+  return compareProofBodies(requirement, seedUpdate, (shown, seed) =>
+    blocksContain(childrenOf(shown), childrenOf(seed)),
+  );
+}
+
+function childrenOf(node: ProseMirrorNode): ProseMirrorNode[] {
+  const children: ProseMirrorNode[] = [];
+  node.forEach((child) => {
+    children.push(child);
+  });
+  return children;
+}
+
+/** A node's type, attributes and marks: what must match for it to hold another. */
+function nodeHead(node: ProseMirrorNode): string {
+  const marks = node.marks.map((mark) => ({
+    type: mark.type.name,
+    attrs: mark.attrs,
+  }));
+  return `${node.type.name}${JSON.stringify(node.attrs)}${JSON.stringify(marks)}`;
+}
+
+/** A text block's content: each character with its marks, each inline node whole. */
+function inlineTokens(block: ProseMirrorNode): string[] {
+  const tokens: string[] = [];
+  block.forEach((inline) => {
+    if (!inline.isText) {
+      tokens.push(`(${nodeHead(inline)}${JSON.stringify(inline.textContent)}`);
+      return;
+    }
+    const marks = nodeHead(inline);
+    for (const character of inline.text ?? "")
+      tokens.push(`t${JSON.stringify(character)}${marks}`);
+  });
+  return tokens;
+}
+
+/** Whether the seed blocks hold the shown blocks, each in order. */
+function blocksContain(
+  shown: readonly ProseMirrorNode[],
+  seed: readonly ProseMirrorNode[],
+): boolean {
+  let next = 0;
+  for (const block of shown) {
+    const after = takeBlock(block, seed, next);
+    if (after === null) return false;
+    next = after;
+  }
+  return true;
+}
+
+/**
+ * The index after the first seed blocks, from `from` on, that hold `block`,
+ * or null. A text block is held by one seed block or by a run of consecutive
+ * siblings with its head; the run is as short as it can be.
+ */
+function takeBlock(
+  block: ProseMirrorNode,
+  seed: readonly ProseMirrorNode[],
+  from: number,
+): number | null {
+  const head = nodeHead(block);
+  let start = from;
+  while (start < seed.length) {
+    if (nodeHead(seed[start]) !== head) {
+      start += 1;
+      continue;
+    }
+    if (!block.isTextblock) {
+      if (blocksContain(childrenOf(block), childrenOf(seed[start])))
+        return start + 1;
+      start += 1;
+      continue;
+    }
+    const wanted = inlineTokens(block);
+    let matched = 0;
+    let end = start;
+    while (end < seed.length && nodeHead(seed[end]) === head) {
+      for (const token of inlineTokens(seed[end])) {
+        if (matched < wanted.length && token === wanted[matched]) matched += 1;
+      }
+      end += 1;
+      if (matched === wanted.length) return end;
+    }
+    // A later start in the same run of siblings sees a suffix of the same
+    // content, so it holds no more of the block.
+    start = end;
+  }
+  return null;
+}
+
+/**
+ * Decodes the held body and the seed with the proof schema and compares
+ * them. Compares persisted nodes and marks across Yjs identities. Rendering
+ * as Markdown would discard information such as anchored comment ranges.
+ */
+function compareProofBodies(
+  requirement: ArtifactSeedRequirement,
+  seedUpdate: Uint8Array,
+  compare: (covered: ProseMirrorNode, seed: ProseMirrorNode) => boolean,
+): boolean {
+  if (requirement.coveredUpdate === null) return false;
   const covered = new Y.Doc();
   const seed = new Y.Doc();
   try {
@@ -293,7 +418,7 @@ export function seedCoversOutgoingBody(
       seed.getXmlFragment(name),
       artifactProofSchema,
     );
-    return !decoding.repaired && coveredBody.eq(seedBody);
+    return !decoding.repaired && compare(coveredBody, seedBody);
   } catch {
     return false;
   } finally {

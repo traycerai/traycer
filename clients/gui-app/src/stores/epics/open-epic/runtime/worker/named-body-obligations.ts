@@ -494,6 +494,32 @@ export function createNamedBodyObligations(options: Options) {
     if (cut !== undefined) publishCut({ kind: "owed", cut });
   }
 
+  /**
+   * Whether the display in `room` holds work: owed and typed edits, a replay
+   * or transfer not yet observed, or words the host acknowledged that were
+   * typed into this display (its document and attachment). Acknowledged edits
+   * typed into an earlier display of the same artifact are not in this one;
+   * they are proved against the successor's seed on their own. Work the
+   * worker archived replays into the successor, not into this display.
+   */
+  function displayOwesWork(room: Room): boolean {
+    if (
+      room.edits.size > 0 ||
+      room.pending !== null ||
+      room.transferRevision !== null
+    )
+      return true;
+    const shown = room.displayed;
+    return (
+      shown !== null &&
+      (acknowledgedEdits.get(room.key) ?? []).some(
+        (edit) =>
+          edit.docGuid === shown.docGuid &&
+          edit.attachment === shown.attachment,
+      )
+    );
+  }
+
   function acknowledgeEdit(room: Room, edit: RendererEdit): void {
     const { basis, cut, sequence, source, update } = edit;
     if (basis === undefined || cut === undefined) return;
@@ -1140,21 +1166,22 @@ export function createNamedBodyObligations(options: Options) {
       if (room === undefined) return null;
       // A display that owes work keeps what it shows, even while its host is
       // gone: the acknowledged words and the words typed since live in it.
-      // Only work this display holds counts: owed and typed edits, a replay
-      // or transfer not yet observed, and acknowledged edits. Work the worker
-      // archived replays into the successor, not into this display.
-      const owesWork =
-        room.edits.size > 0 ||
-        room.pending !== null ||
-        room.transferRevision !== null ||
-        (acknowledgedEdits.get(room.key)?.length ?? 0) > 0;
       const target =
         (active && attached ? usableDisplay(room) : null) ??
-        (owesWork ? room.displayed : null);
+        (displayOwesWork(room) ? room.displayed : null);
       if (target === null) return null;
       // Takeover must retain the grant that produced the visible fragment.
       // Acquiring demand can instead start a different attachment.
       return { target, release: holdRoom(room, "immediate", undefined) };
+    },
+    /**
+     * Whether the body this window shows for `key` owes work, decided by
+     * {@link displayOwesWork}. A body with no room, or no display, owes
+     * nothing the window could lose by showing another body.
+     */
+    mountedBodyOwesWork(key: string): boolean {
+      const room = rooms.get(key);
+      return room !== undefined && displayOwesWork(room);
     },
     sendEdit,
     observeBodyCuts(

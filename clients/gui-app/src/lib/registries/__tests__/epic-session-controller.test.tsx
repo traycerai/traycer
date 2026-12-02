@@ -9600,6 +9600,9 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     return { rig, pool, computerHandle, computerLane, firstParagraph };
   }
 
+  // Typing before the seed with no receipt: nothing proves the seed
+  // descends from the shown body, but the seed holds every word the window
+  // shows, and the window owes nothing, so it shows the seed.
   it.each([
     { order: "after", typesFirst: false, receipt: false, seed: "no receipt" },
     {
@@ -9608,6 +9611,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       receipt: true,
       seed: "its base's receipt",
     },
+    { order: "before", typesFirst: true, receipt: false, seed: "no receipt" },
   ])(
     "a window that only shows the document ends synced with every word through a stop and a return, the other window typing $order its seed, which carries $seed",
     async ({ order, typesFirst, receipt }) => {
@@ -9639,30 +9643,223 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     },
   );
 
-  // A computer that sends no receipt with a doc another window wrote to
-  // first: nothing proves its seed descends from the shown body, so the
-  // window keeps that body, never an older copy, as it does today.
-  it("keeps the shown body when the return seed has another window's word and no receipt", async () => {
-    const { rig, pool, firstParagraph } =
-      await showDocumentThroughStopAndReturn(
-        "show-only-stop-return-before-bare",
-        true,
-        false,
-      );
-    for (let pass = 0; pass < 3; pass += 1) {
-      await act(async () => {
-        await rig.spy.workers.at(2)?.flush();
+  // The VM's second-return shape (T): two windows on one document, through
+  // two stops and two returns. The other window's words go into one
+  // paragraph. Before the second return it types a word that the pool
+  // publishes but this window has not received yet, so this window is one
+  // word behind the head when the computer starts. The computer's seed holds
+  // that word, and its receipt names no document this window showed. This
+  // window owes nothing, and the seed holds every word it shows, so it shows
+  // the seed.
+  it("a window that only shows the document ends synced at a second return when it is one word behind the head", async () => {
+    const name = "show-only-second-return-behind";
+    const rig = await openCleanMountedComputerBodyRig({
+      epicId: `epic-${name}`,
+      tabId: `tab-${name}`,
+      artifactId: `spec-${name}`,
+      sourceEpoch: `${name}-computer-epoch`,
+      sourceGuid: `${name}-computer-guid`,
+      sourceClientId: 981,
+      threadId: `${name}-thread`,
+    });
+    const fragmentOf = (doc: Y.Doc) =>
+      doc.getXmlFragment(artifactBodyFragmentName(rig.artifactId));
+    const words = ["published words"];
+    // Every host keeps the rig's comment anchor on "published".
+    const served = (clientId: number) => {
+      const doc = paragraphBodyDoc(rig.artifactId, words.join(" "), clientId);
+      firstArtifactParagraphText(fragmentOf(doc)).format(0, 9, {
+        threadAnchor: { threadId: `${name}-thread` },
       });
-    }
-    expect(
-      rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
-    ).toMatchObject({ source: pool.handle, artifactId: rig.artifactId });
-    const held = pool.handle.store
-      .getState()
-      .getArtifactFragment(rig.artifactId);
-    assertTestFixture(held, "expected the held body");
-    expect(artifactParagraphTexts(held)).toEqual([firstParagraph, "ts01"]);
-    expect(pool.firstLane.updates).toHaveLength(0);
+      onTestFinished(() => doc.destroy());
+      return doc;
+    };
+    const anchored = `<threadAnchor threadId="${name}-thread">published</threadAnchor> words`;
+    // The other window types a word into the paragraph on the serving host.
+    // `delivered` says whether this window's lane receives it.
+    const otherWindowTypes = async (
+      host: {
+        readonly lane: CapturedPoolBodyLane;
+        readonly epoch: string;
+        readonly guid: string;
+        readonly doc: Y.Doc;
+        readonly worker: InProcessEpicRuntimeWorker;
+      },
+      word: string,
+      delivered: boolean,
+    ) => {
+      const before = Y.encodeStateVector(host.doc);
+      const text = firstArtifactParagraphText(fragmentOf(host.doc));
+      text.insert(text.length, ` ${word}`);
+      words.push(word);
+      if (!delivered) return;
+      await act(async () => {
+        deliverArtifactDocUpdate(
+          host.lane,
+          host.epoch,
+          host.guid,
+          Y.encodeStateAsUpdate(host.doc, before),
+        );
+        await host.worker.flush();
+      });
+    };
+    let releaseTile = () => {};
+    // The serving host changes, the tile moves to the new handle, and the
+    // host serves its copy of the document.
+    const serveFrom = async ({
+      hostId,
+      sessionIndex,
+      epoch,
+      clientId,
+      previous,
+    }: {
+      readonly hostId: string;
+      readonly sessionIndex: number;
+      readonly epoch: string;
+      readonly clientId: number;
+      readonly previous: OpenEpicStoreHandle;
+    }) => {
+      setTestEffectiveHost(hostId, true);
+      await waitFor(() =>
+        expect(rig.spy.sessions).toHaveLength(sessionIndex + 1),
+      );
+      const session = rig.spy.sessions.at(sessionIndex);
+      assertPoolTaskLanes(session, "expected the next host's lanes");
+      act(() => {
+        session.status.onConnectionStatus("open", null, null, null);
+        session.state.onConnectionStatus("open", null, null, null);
+        session.status.onSnapshot(statusLaneSnapshot(epoch), true);
+        session.state.onSnapshot(
+          poolStateSnapshotWithArtifact({
+            authorityEpoch: epoch,
+            title: "Body carry race successor",
+            artifactId: rig.artifactId,
+            artifactKind: undefined,
+            includeParent: undefined,
+          }),
+        );
+      });
+      await waitFor(() => {
+        const current = rig.registry.peek(rig.epicId);
+        expect(current).not.toBeNull();
+        expect(current).not.toBe(previous);
+      });
+      const handle = rig.registry.peek(rig.epicId);
+      assertTestFixture(handle, "expected the next host's handle");
+      releaseTile();
+      const releaseLease = handle.store
+        .getState()
+        .acquireArtifactBodyLease(rig.artifactId);
+      const unmount = handle.observeMountedBody?.(rig.artifactId);
+      assertTestFixture(unmount, "expected the tile on the next host");
+      let mounted = true;
+      releaseTile = () => {
+        if (!mounted) return;
+        mounted = false;
+        unmount();
+        releaseLease();
+      };
+      onTestFinished(() => releaseTile());
+      const liveLane = () =>
+        session.bodyLanes.find(
+          (lane) =>
+            lane.artifactId === rig.artifactId &&
+            lane.authorityEpoch === epoch &&
+            !lane.closed,
+        );
+      await waitFor(() => expect(liveLane()).toBeDefined());
+      const lane = liveLane();
+      assertTestFixture(lane, "expected the next host's lane");
+      const worker = rig.spy.workers.at(sessionIndex);
+      assertTestFixture(worker, "expected the next host's worker");
+      const host = {
+        lane,
+        epoch,
+        guid: `${epoch}-guid`,
+        doc: served(clientId),
+        worker,
+      };
+      await act(async () => {
+        deliverArtifactDoc(host.lane, host.epoch, host.guid, host.doc);
+        await worker.flush();
+      });
+      return { handle, host };
+    };
+    const shownOn = (handle: OpenEpicStoreHandle) => {
+      const fragment = handle.store
+        .getState()
+        .getArtifactFragment(rig.artifactId);
+      assertTestFixture(fragment, "expected the shown body");
+      return artifactParagraphTexts(fragment);
+    };
+
+    // The first stop and return: the window follows the document.
+    const firstPool = await serveFrom({
+      hostId: POOL_HOST_ID,
+      sessionIndex: 1,
+      epoch: `${name}-pool-1`,
+      clientId: 982,
+      previous: rig.sourceHandle,
+    });
+    await otherWindowTypes(firstPool.host, "vts1", true);
+    const firstReturn = await serveFrom({
+      hostId: "host-a",
+      sessionIndex: 2,
+      epoch: `${name}-return-1`,
+      clientId: 983,
+      previous: firstPool.handle,
+    });
+    await otherWindowTypes(firstReturn.host, "vtr1", true);
+    await waitFor(() =>
+      expect(
+        rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+      ).toBeNull(),
+    );
+    expect(shownOn(firstReturn.handle)).toEqual([`${anchored} vts1 vtr1`]);
+
+    // The second stop. The other window types two words on the pool; the
+    // second reaches the head but not this window.
+    const secondPool = await serveFrom({
+      hostId: POOL_HOST_ID,
+      sessionIndex: 3,
+      epoch: `${name}-pool-2`,
+      clientId: 984,
+      previous: firstReturn.handle,
+    });
+    await otherWindowTypes(secondPool.host, "vts2", true);
+    await otherWindowTypes(secondPool.host, "vtr2", false);
+    await waitFor(() =>
+      expect(
+        rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+      ).toBeNull(),
+    );
+    expect(shownOn(secondPool.handle)).toEqual([`${anchored} vts1 vtr1 vts2`]);
+    expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
+
+    // The second return: the computer serves the head, with vtr2.
+    const secondReturn = await serveFrom({
+      hostId: "host-a",
+      sessionIndex: 4,
+      epoch: `${name}-return-2`,
+      clientId: 985,
+      previous: secondPool.handle,
+    });
+    for (let pass = 0; pass < 5; pass += 1)
+      await act(async () => {
+        await secondReturn.host.worker.flush();
+      });
+    await waitFor(() => {
+      expect(
+        rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+      ).toBeNull();
+      expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
+      expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(0);
+    });
+    expect(shownOn(secondReturn.handle)).toEqual([
+      `${anchored} vts1 vtr1 vts2 vtr2`,
+    ]);
+    for (const { host } of [firstPool, firstReturn, secondPool, secondReturn])
+      expect(host.lane.updates).toHaveLength(0);
   });
 
   // Two windows show one document on a pool, and both pools are replaced.
