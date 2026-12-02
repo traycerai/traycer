@@ -64,7 +64,17 @@ function stagingIapAssets() {
 }
 
 async function main() {
-  const assets = stagingIapAssets();
+  const stagingAssets = stagingIapAssets();
+  const assets =
+    process.platform === "win32"
+      ? {
+          ...stagingAssets,
+          "windows-boot-task-capability": path.join(
+            __dirname,
+            "windows-boot-task-capability.txt",
+          ),
+        }
+      : stagingAssets;
   rimraf(distDir);
   ensureDir(distDir);
 
@@ -165,7 +175,7 @@ async function main() {
       assets,
     });
   } finally {
-    if (assets !== null) fs.rmSync(blobFile, { force: true });
+    if (stagingAssets !== null) fs.rmSync(blobFile, { force: true });
   }
 
   const { platform, arch } = currentPlatformArch();

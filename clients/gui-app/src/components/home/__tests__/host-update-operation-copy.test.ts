@@ -9,6 +9,7 @@ import {
   UNKNOWN_FLEET_UPDATE_VIEW,
   type FleetUpdateView,
 } from "@/lib/host/fleet-update/fleet-update-view";
+import type { HostBusyBreakdownV2 } from "@traycer/protocol/host/status/index";
 
 // The retained-phase copy. `describeUpdateOperation` is the one place a
 // `lastKnownKind` becomes the "Last seen: …" sentence, and
@@ -259,17 +260,10 @@ describe("showsProgressBar", () => {
 });
 
 /**
- * The CLI-FLOOR substitution on a work park, observed on real hardware: an
- * rc-era CLI in the slot, the host sitting `Online · Idle`, and the card
- * reading "Update waits for 0 sessions to finish" while the host's reconciler
- * refused the resume every tick. Nothing was finishing because nothing was
- * running — the park was waiting for a CLI that could carry the release.
- *
- * This is the copy TABLE's half. Whether a given surface passes `true` is a
- * separate fact about that surface, pinned where it is decided:
- * `host-overview-operation-card.test.tsx` for the Overview (which reads the
- * region's own floor finding) and the banner's suites for the `false` it
- * always passes.
+ * The CLI-floor substitution belongs to a work park only. A zero or unknown
+ * session count stays unquantified; an unmet floor names its own remedy. The
+ * mounted Overview pins where this surface gets the floor finding, and the
+ * banner suites pin that it has no floor lane.
  */
 describe("describeUpdateOperation — a work park under an unmet CLI floor", () => {
   function parkView(blockingSessionCount: number | null): FleetUpdateView {
@@ -291,10 +285,9 @@ describe("describeUpdateOperation — a work park under an unmet CLI floor", () 
     expect(copy.primary).toBe(
       "Update waits for Traycer's command-line tools to be updated — see installation help",
     );
-    // The half that is the actual defect. A sentence naming the tools would
-    // pass the assertion above even if it still also claimed a session count,
-    // and "waits for 0 sessions" is the specific claim that sent people
-    // looking for work to finish that did not exist.
+    // The floor sentence must replace the count entirely. This assertion
+    // prevents a partial substitution that keeps a session claim alongside
+    // the remedy.
     expect(copy.primary).not.toContain("session");
     // The accessible label is built from the same sentence, so a screen reader
     // gets the substitution too rather than the one rendering that quietly
@@ -319,14 +312,14 @@ describe("describeUpdateOperation — a work park under an unmet CLI floor", () 
     );
   });
 
-  it("with the floor MET, the count sentence is untouched", () => {
+  it("with the floor MET, a zero or unknown session count stays unquantified", () => {
     expect(
       describeUpdateOperation({
         view: parkView(0),
         hostName: "host-a",
         cliFloorBlocked: false,
       }).primary,
-    ).toBe("Update waits for 0 sessions to finish");
+    ).toBe("Update waits for work to finish");
     expect(
       describeUpdateOperation({
         view: parkView(null),
@@ -376,6 +369,92 @@ describe("describeUpdateOperation — a work park under an unmet CLI floor", () 
       }).primary,
     ).toBe(
       "Last seen: Update waits for Traycer's command-line tools to be updated — see installation help",
+    );
+  });
+});
+
+describe("describeUpdateOperation — work the session total does not name", () => {
+  function breakdown(
+    overrides: Partial<HostBusyBreakdownV2>,
+  ): HostBusyBreakdownV2 {
+    return {
+      workingAgents: 0,
+      activeTerminalAgents: 0,
+      busyTerminals: 0,
+      shells: 0,
+      scheduledWakes: 0,
+      ...overrides,
+    };
+  }
+
+  function workPark(
+    blockingSessionCount: number | null,
+    blockingBreakdown: HostBusyBreakdownV2 | null,
+  ): FleetUpdateView {
+    return {
+      ...UNKNOWN_FLEET_UPDATE_VIEW,
+      kind: "waiting-for-work",
+      qualified: false,
+      targetVersion: "1.3.0",
+      blockingSessionCount,
+      blockingBreakdown,
+    };
+  }
+
+  function sentence(view: FleetUpdateView): string {
+    return describeUpdateOperation({
+      view,
+      hostName: "host-a",
+      cliFloorBlocked: false,
+    }).primary;
+  }
+
+  it("keeps a live shell unquantified when the session total is zero", () => {
+    expect(sentence(workPark(0, breakdown({ shells: 1 })))).toBe(
+      "Update waits for work to finish",
+    );
+  });
+
+  it("keeps one-off command work unquantified at zero sessions", () => {
+    // One-off commands and pending terminal creates produce the same
+    // all-zero activity breakdown even when they hold the update.
+    expect(sentence(workPark(0, breakdown({})))).toBe(
+      "Update waits for work to finish",
+    );
+  });
+
+  it("keeps the released positive count for a live plain terminal", () => {
+    expect(sentence(workPark(1, breakdown({ busyTerminals: 1 })))).toBe(
+      "Update waits for 1 session to finish",
+    );
+  });
+
+  it("keeps the released positive count when the host reports a working agent", () => {
+    expect(sentence(workPark(1, breakdown({ workingAgents: 1 })))).toBe(
+      "Update waits for 1 session to finish",
+    );
+  });
+
+  it("keeps the released positive count for provider background work alongside a TUI session", () => {
+    expect(
+      sentence(
+        workPark(2, breakdown({ workingAgents: 1, activeTerminalAgents: 1 })),
+      ),
+    ).toBe("Update waits for 2 sessions to finish");
+  });
+
+  it("retains the exact count for terminal-agent-only work and for hosts without a typed split", () => {
+    expect(sentence(workPark(1, breakdown({ activeTerminalAgents: 1 })))).toBe(
+      "Update waits for 1 session to finish",
+    );
+    expect(sentence(workPark(2, null))).toBe(
+      "Update waits for 2 sessions to finish",
+    );
+  });
+
+  it("keeps the released positive count even when the typed split is all zero", () => {
+    expect(sentence(workPark(1, breakdown({})))).toBe(
+      "Update waits for 1 session to finish",
     );
   });
 });

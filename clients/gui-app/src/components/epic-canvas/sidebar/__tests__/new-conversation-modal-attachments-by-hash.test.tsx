@@ -54,6 +54,16 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   return { useHostOptions: () => options };
 });
 vi.mock(
+  "@/hooks/sandboxes/use-task-sandbox-placement",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/sandboxes/use-task-sandbox-placement")
+    >()),
+    useTaskSandboxHost: () => null,
+  }),
+);
+
+vi.mock(
   "@/components/composer/use-sandbox-staging",
   async (importOriginal) => ({
     ...(await importOriginal<

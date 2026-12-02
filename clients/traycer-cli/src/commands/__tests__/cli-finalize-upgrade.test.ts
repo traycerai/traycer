@@ -1,7 +1,23 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { basename, dirname, join } from "node:path";
+import {
+  afterEach,
+  aroundEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 // `cli finalize-upgrade`'s command-level wiring (Host Update Layer
 // Redesign Tech Plan, "Windows CLI-finalize helper"): the swap +
@@ -11,26 +27,49 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // timeout it writes NO marker, deferring to the existing
 // `pendingUpgrade` for the next `host restart`.
 
-const mocks = vi.hoisted(() => ({
-  finalizeResult: { status: "no-pending" } as Record<string, unknown>,
-  controllerCalls: [] as string[],
-  serviceStartThrows: null as Error | null,
-  lockCalls: [] as Array<{ reason: string }>,
-  lockThrows: null as Error | null,
-  // Cross-mock ordering timeline for the Finding 6 orchestration test
-  // (ticket-2 review round 1) - a SHARED array all three boundary mocks
-  // below push into, so a single assertion can pin their relative order
-  // (lock span must fully enclose finalize+start) instead of only each
-  // mock's own call count.
-  callOrder: [] as string[],
-  // When set, the stub's start crosses the REAL service spawn edge, which is
-  // what publishes the adoption proof - so the proof's origin becomes
-  // observable in `publishedOrigins`. Off by default: every other case pins
-  // command-level wiring and never publishes.
-  crossSpawnEdge: false,
-  publishedOrigins: [] as string[],
-  credentialProvisionMock: vi.fn(),
-}));
+const commandTest = await vi.hoisted(async () => {
+  const { createCommandTestScope } = await import("./command-test-scope");
+  return createCommandTestScope();
+});
+
+const mocks = vi.hoisted(() =>
+  commandTest.fixture(() => ({
+    finalizeResult: { status: "no-pending" } as Record<string, unknown>,
+    controllerCalls: [] as string[],
+    serviceStartThrows: null as Error | null,
+    lockCalls: [] as Array<{ reason: string; waitMs: number }>,
+    lockThrows: null as Error | null,
+    // Cross-mock ordering timeline for the Finding 6 orchestration test
+    // (ticket-2 review round 1) - a SHARED array all three boundary mocks
+    // below push into, so a single assertion can pin their relative order
+    // (lock span must fully enclose finalize+start) instead of only each
+    // mock's own call count.
+    callOrder: [] as string[],
+    // When set, the stub's start crosses the REAL service spawn edge, which is
+    // what publishes the adoption proof - so the proof's origin becomes
+    // observable in `publishedOrigins`. Off by default: every other case pins
+    // command-level wiring and never publishes.
+    crossSpawnEdge: false,
+    publishedOrigins: [] as string[],
+    credentialProvisionMock: vi.fn(),
+    workerInput: null as string | null,
+    observeWorkerMutation: null as (() => Promise<void>) | null,
+  })),
+);
+
+vi.mock("node:readline", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:readline")>();
+  const { Readable } = await import("node:stream");
+  return {
+    ...actual,
+    createInterface: (options: import("node:readline").ReadLineOptions) =>
+      actual.createInterface(
+        mocks.workerInput === null
+          ? options
+          : { ...options, input: Readable.from([mocks.workerInput + "\n"]) },
+      ),
+  };
+});
 
 vi.mock("../../host/install-auth", async (importOriginal) => {
   const actual =
@@ -54,6 +93,7 @@ vi.mock("../cli-upgrade", () => ({
     // test.ts), but still marks WHEN it ran relative to the lock/service
     // markers below.
     mocks.callOrder.push("finalize-call");
+    await mocks.observeWorkerMutation?.();
     return mocks.finalizeResult;
   },
 }));
@@ -77,6 +117,12 @@ vi.mock("../../service", async (importOriginal) => {
       start: async () => {
         mocks.controllerCalls.push("start");
         mocks.callOrder.push("service-start");
+        if (mocks.serviceStartThrows !== null) throw mocks.serviceStartThrows;
+      },
+      startForWindowsRecovery: async () => {
+        mocks.controllerCalls.push("guarded-start");
+        mocks.callOrder.push("guarded-start");
+        await mocks.observeWorkerMutation?.();
         if (mocks.serviceStartThrows !== null) throw mocks.serviceStartThrows;
         if (mocks.crossSpawnEdge) {
           const { atServiceSpawnEdge } =
@@ -117,10 +163,10 @@ vi.mock("../../store/cli-lock", async (importOriginal) => {
   return {
     ...actual,
     withCliLock: async <T>(
-      opts: { reason: string },
+      opts: { reason: string; waitMs: number },
       fn: () => Promise<T>,
     ): Promise<T> => {
-      mocks.lockCalls.push({ reason: opts.reason });
+      mocks.lockCalls.push({ reason: opts.reason, waitMs: opts.waitMs });
       if (mocks.lockThrows !== null) throw mocks.lockThrows;
       mocks.callOrder.push("lock-enter");
       try {
@@ -136,7 +182,7 @@ import type { CommandContext } from "../../runner/runner";
 
 // `store/paths` binds its home root from `os.homedir()` at module load.
 // Keep the environment mutation below, but redirect `homedir()` too.
-const osHome = vi.hoisted(() => ({ current: "" }));
+const osHome = vi.hoisted(() => commandTest.fixture(() => ({ current: "" })));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
@@ -144,7 +190,6 @@ vi.mock("node:os", async (importOriginal) => {
 
 const ORIGINAL_HOME = process.env.HOME;
 const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
-let workHome: string;
 
 function fakeCtx(): CommandContext {
   return {
@@ -173,14 +218,16 @@ function fakeCtx(): CommandContext {
   };
 }
 
+aroundEach(commandTest.run);
+
 describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
-  beforeEach(() => {
-    workHome = mkdtempSync(
+  beforeEach(async () => {
+    osHome.current = mkdtempSync(
       join(tmpdir(), "traycer-cli-finalize-upgrade-test-"),
     );
-    osHome.current = workHome;
-    process.env.HOME = workHome;
-    process.env.USERPROFILE = workHome;
+
+    process.env.HOME = osHome.current;
+    process.env.USERPROFILE = osHome.current;
     // `store/paths` captures `homedir()` once at module load - drop the
     // module cache so each test's dynamic import sees its own tmp HOME.
     vi.resetModules();
@@ -189,13 +236,17 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
     mocks.serviceStartThrows = null;
     mocks.lockCalls = [];
     mocks.lockThrows = null;
+    mocks.workerInput = null;
+    mocks.observeWorkerMutation = null;
     mocks.callOrder = [];
     mocks.crossSpawnEdge = false;
     mocks.publishedOrigins = [];
     mocks.credentialProvisionMock.mockReset().mockResolvedValue(null);
+    await import("../cli-finalize-upgrade");
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     if (ORIGINAL_HOME === undefined) {
       delete process.env.HOME;
     } else {
@@ -206,12 +257,62 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
     } else {
       process.env.USERPROFILE = ORIGINAL_USERPROFILE;
     }
-    rmSync(workHome, { recursive: true, force: true });
+    rmSync(osHome.current, { recursive: true, force: true });
   });
 
   function markerPath(): string {
-    return join(workHome, ".traycer", "cli", "post-finalize.json");
+    const dir = join(osHome.current, ".traycer", "cli");
+    const receipt = existsSync(dir)
+      ? readdirSync(dir).find((name) =>
+          /^post-finalize\.[a-f0-9-]{36}\.json$/u.test(name),
+        )
+      : undefined;
+    return join(dir, receipt ?? "post-finalize.json");
   }
+
+  describe("receipt publication", () => {
+    let writePostFinalizeMarkerFile: typeof import("../../upgrade/finalize-helper").writePostFinalizeMarkerFile;
+    let path: string;
+
+    beforeEach(async () => {
+      // Load after the outer hook resets the module cache and isolates the
+      // home. Cold imports do not belong to the timed receipt race.
+      ({ writePostFinalizeMarkerFile } =
+        await import("../../upgrade/finalize-helper"));
+      const { newCliPostFinalizeReceiptPath } =
+        await import("../../store/paths");
+      path = newCliPostFinalizeReceiptPath("production");
+    });
+
+    it("publishes complete receipts exclusively if writers target the same attempt", async () => {
+      const first = {
+        status: "swapped",
+        attemptedAt: "2026-05-01T00:00:00.000Z",
+        livePath: "live.exe",
+        stagedBinaryPath: "staged.exe",
+        errorMessage: null,
+        serviceStartError: null,
+      } as const;
+      const second = {
+        ...first,
+        status: "swap-failed",
+        errorMessage: "the second attempt failed",
+      } as const;
+
+      const firstWrite = writePostFinalizeMarkerFile(path, first);
+      const secondWrite = writePostFinalizeMarkerFile(path, second);
+      const [one, two] = await Promise.allSettled([firstWrite, secondWrite]);
+
+      expect([one.status, two.status].sort()).toEqual([
+        "fulfilled",
+        "rejected",
+      ]);
+      expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(
+        one.status === "fulfilled" ? first : second,
+      );
+      expect(readdirSync(dirname(path))).toEqual([basename(path)]);
+    });
+  });
 
   it("on a finalised swap, starts the service and writes a 'swapped' marker", async () => {
     mocks.credentialProvisionMock.mockResolvedValue({
@@ -229,8 +330,10 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
       await import("../cli-finalize-upgrade");
     const result = await cliFinalizeUpgradeCommand(fakeCtx());
 
-    expect(mocks.lockCalls).toEqual([{ reason: "cli-finalize-upgrade" }]);
-    expect(mocks.controllerCalls).toEqual(["start"]);
+    expect(mocks.lockCalls.map(({ reason }) => reason)).toEqual([
+      "cli-finalize-upgrade",
+    ]);
+    expect(mocks.controllerCalls).toEqual(["guarded-start"]);
     expect(result.data).toEqual({
       credentialProvision: { kind: "active" },
       status: "swapped",
@@ -254,6 +357,30 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
       serviceStartError: null,
     });
   });
+
+  it.each(["path", "receipt"] as const)(
+    "rejects a lone Windows worker %s flag before any file or lock operation",
+    async (flag) => {
+      const { CLI_ERROR_CODES } = await import("../../runner/errors");
+      const { buildCliFinalizeUpgradeCommand } =
+        await import("../cli-finalize-upgrade");
+      const command = buildCliFinalizeUpgradeCommand(
+        flag === "path"
+          ? { expectedStagedPath: join(osHome.current, "staged.exe") }
+          : { windowsWorkerReceiptId: "c3349888-373c-47cd-ab5a-0b415dc54dbd" },
+      );
+
+      await expect(command(fakeCtx())).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+        exitCode: 1,
+        details: null,
+      });
+      expect(mocks.callOrder).toEqual([]);
+      expect(mocks.lockCalls).toEqual([]);
+      expect(mocks.controllerCalls).toEqual([]);
+      expect(existsSync(markerPath())).toBe(false);
+    },
+  );
 
   // Finding 6 (ticket-2 review round 1): no test in this repo executes the
   // Windows finalize-helper's full real path (parent-exit wait -> staged-
@@ -308,7 +435,7 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
       await import("../cli-finalize-upgrade");
     await cliFinalizeUpgradeCommand(fakeCtx());
 
-    expect(mocks.controllerCalls).toEqual(["start"]);
+    expect(mocks.controllerCalls).toEqual(["guarded-start"]);
     expect(mocks.publishedOrigins).toEqual(["maintenance"]);
   });
 
@@ -327,7 +454,7 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
     expect(mocks.callOrder).toEqual([
       "lock-enter",
       "finalize-call",
-      "service-start",
+      "guarded-start",
       "lock-exit",
       "credential-provision",
     ]);
@@ -358,6 +485,7 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
   it("on still-locked, writes a 'swap-failed' marker AND starts the service (Codex P1: the helper owns handing the host back on every path)", async () => {
     mocks.finalizeResult = {
       status: "still-locked",
+      handoff: null,
       stagedBinaryPath: "/opt/traycer/cli/traycer-1.5.0",
       livePath: "/opt/traycer/cli/traycer",
       errorMessage: "binary still held by another process",
@@ -367,7 +495,7 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
       await import("../cli-finalize-upgrade");
     const result = await cliFinalizeUpgradeCommand(fakeCtx());
 
-    expect(mocks.controllerCalls).toEqual(["start"]);
+    expect(mocks.controllerCalls).toEqual(["guarded-start"]);
     expect(result.data).toEqual({
       credentialProvision: null,
       status: "swap-failed",
@@ -404,7 +532,7 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
       await import("../cli-finalize-upgrade");
     const result = await cliFinalizeUpgradeCommand(fakeCtx());
 
-    expect(mocks.controllerCalls).toEqual(["start"]);
+    expect(mocks.controllerCalls).toEqual(["guarded-start"]);
     expect(result.data).toEqual({
       credentialProvision: null,
       status: "swap-failed",
@@ -434,7 +562,7 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
       await import("../cli-finalize-upgrade");
     const result = await cliFinalizeUpgradeCommand(fakeCtx());
 
-    expect(mocks.controllerCalls).toEqual(["start"]);
+    expect(mocks.controllerCalls).toEqual(["guarded-start"]);
     expect(result.data).toMatchObject({
       status: "manifest-update-failed",
       version: "1.5.0",
@@ -459,7 +587,7 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
         await import("../cli-finalize-upgrade");
       const result = await cliFinalizeUpgradeCommand(fakeCtx());
 
-      expect(mocks.controllerCalls).toEqual(["start"]);
+      expect(mocks.controllerCalls).toEqual(["guarded-start"]);
       expect(result.data).toEqual({
         credentialProvision: null,
         status: "no-pending",
@@ -481,7 +609,7 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
       await import("../cli-finalize-upgrade");
     const result = await cliFinalizeUpgradeCommand(fakeCtx());
 
-    expect(mocks.controllerCalls).toEqual(["start"]);
+    expect(mocks.controllerCalls).toEqual(["guarded-start"]);
     expect(result.data).toEqual({
       credentialProvision: null,
       status: "staged-binary-missing",
@@ -518,6 +646,7 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
         finalizeStatus === "still-locked"
           ? {
               status: "still-locked",
+              handoff: null,
               stagedBinaryPath: "/opt/traycer/cli/traycer-1.5.0",
               livePath: "/opt/traycer/cli/traycer",
               errorMessage: "binary still held by another process",
@@ -536,7 +665,7 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
         await import("../cli-finalize-upgrade");
       const result = await cliFinalizeUpgradeCommand(fakeCtx());
 
-      expect(mocks.controllerCalls).toEqual(["start"]);
+      expect(mocks.controllerCalls).toEqual(["guarded-start"]);
       expect(mocks.credentialProvisionMock).not.toHaveBeenCalled();
       expect(result.data).toMatchObject({ status: expectedOutcomeStatus });
 
@@ -562,7 +691,7 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
     },
   );
 
-  it("on a cli-lock timeout, writes no marker, never runs the swap, and does not throw", async () => {
+  it("reports a non-detached cli-lock timeout without a marker or a swap", async () => {
     // `cli-finalize-upgrade.ts` checks `err instanceof CliError` against
     // the CliError class from ITS OWN post-vi.resetModules() import
     // generation - a CliError built from a top-level (pre-reset) import
@@ -589,6 +718,163 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
     expect(mocks.credentialProvisionMock).not.toHaveBeenCalled();
     expect(existsSync(markerPath())).toBe(false);
   });
+
+  it.each(["granted", "refused"] as const)(
+    "uses one Windows recovery hold for the swap and Start (%s)",
+    async (lock) => {
+      const platform = Object.getOwnPropertyDescriptor(process, "platform");
+      if (platform === undefined)
+        throw new Error("missing platform descriptor");
+      Object.defineProperty(process, "platform", {
+        ...platform,
+        value: "win32",
+      });
+      try {
+        const { CLI_ERROR_CODES, cliError } =
+          await import("../../runner/errors");
+        const { writeHostInstallRecord } =
+          await import("../../manifest/host-install");
+        const { buildCliFinalizeUpgradeCommand } =
+          await import("../cli-finalize-upgrade");
+        const detached = buildCliFinalizeUpgradeCommand({
+          expectedStagedPath: join(osHome.current, "staged.exe"),
+          windowsWorkerReceiptId: "c3349888-373c-47cd-ab5a-0b415dc54dbd",
+        });
+        if (lock === "refused")
+          mocks.lockThrows = cliError({
+            code: CLI_ERROR_CODES.CLI_LOCK_BUSY,
+            message: `fixture lock held at ${osHome.current}`,
+            details: { lockPath: osHome.current },
+            exitCode: 75,
+          });
+        mocks.finalizeResult = {
+          status: "finalised",
+          previousVersion: "1.4.0",
+          version: "1.5.0",
+          binaryPath: join(osHome.current, "traycer.exe"),
+        };
+        await writeHostInstallRecord("production", {
+          version: "1.4.0",
+          runtimeVersion: null,
+          platform: "win32",
+          arch: "x64",
+          installId: "restoration-recovery-fixture",
+          installedAt: "2026-05-01T00:00:00Z",
+          source: {
+            kind: "local-file",
+            value: join(osHome.current, "host.exe"),
+          },
+          archiveSha256: null,
+          executableSha256: null,
+          signatureVerifiedAt: "2026-05-01T00:00:00Z",
+          signatureKeyId: "fixture-key",
+          sizeBytes: 10,
+          executablePath: join(osHome.current, "host.exe"),
+        });
+        const { uptime } = await import("node:os");
+        const incumbent = Buffer.from(
+          JSON.stringify({ supervisor: null, runtime: null }),
+        ).toString("base64url");
+        const now = Math.floor(uptime() * 1000);
+        const { writeStopIntent } = await import("../../host/stop-intent");
+        const intent = await writeStopIntent("production", "restart");
+        if (intent === null) throw new Error("Missing restart intent");
+        mocks.workerInput = `restart swap ${now + 90_000} ${now} ${incumbent} ${intent.requestedAt} ${intent.requestedByPid}`;
+        const { hostHomeDir } = await import("../../store/paths");
+        const { updateAttemptLockPath } =
+          await import("@traycer-clients/shared/host-update");
+        const { readLockHolder } =
+          await import("@traycer-clients/shared/host-lock/cross-process-lock");
+        const tokens: string[] = [];
+        mocks.observeWorkerMutation = async () => {
+          const lock = await readLockHolder(
+            updateAttemptLockPath(hostHomeDir("production")),
+          );
+          if (lock.kind !== "held" || lock.holder.token === null)
+            throw new Error("The restart mutation lost its update contender");
+          tokens.push(lock.holder.token);
+        };
+        const result = await detached(fakeCtx());
+
+        expect(mocks.lockCalls).toHaveLength(1);
+        expect(mocks.lockCalls[0]?.waitMs).toBeGreaterThan(30_000);
+        expect(mocks.callOrder).toEqual(
+          lock === "granted"
+            ? ["lock-enter", "finalize-call", "guarded-start", "lock-exit"]
+            : [],
+        );
+        if (lock === "granted") {
+          expect(tokens).toHaveLength(2);
+          expect(tokens[1]).toBe(tokens[0]);
+          expect(result.data).toMatchObject({ swapStatus: "swapped" });
+        } else {
+          expect(result).toEqual({
+            data: {
+              swapStatus: "deferred",
+              pendingStagedAtBase64: null,
+              serviceObservation: { status: "not-ready" },
+            },
+            human: "",
+            exitCode: 0,
+          });
+        }
+      } finally {
+        Object.defineProperty(process, "platform", platform);
+      }
+    },
+  );
+
+  it.each([
+    ["malformed JSON", "{"],
+    [
+      "a schema-invalid incumbent",
+      JSON.stringify({
+        supervisor: { pid: "not-a-pid", identity: null },
+        runtime: null,
+      }),
+    ],
+  ] as const)(
+    "refuses the real Windows worker command with unconfirmed admission for %s",
+    async (_description, incumbentJson) => {
+      const platform = Object.getOwnPropertyDescriptor(process, "platform");
+      if (platform === undefined)
+        throw new Error("missing platform descriptor");
+      Object.defineProperty(process, "platform", {
+        ...platform,
+        value: "win32",
+      });
+      try {
+        const { uptime } = await import("node:os");
+        const { WINDOWS_RESTORE_UNCONFIRMED } =
+          await import("../../service/windows-task-restoration");
+        const { buildCliFinalizeUpgradeCommand } =
+          await import("../cli-finalize-upgrade");
+        const workerReceiptId = "1a9a0e42-a9b1-4ee4-b4a2-6c1898dcbf73";
+        const incumbent = Buffer.from(incumbentJson).toString("base64url");
+        const now = Math.floor(uptime() * 1000);
+        mocks.workerInput = `restart swap ${now + 30_000} ${now} ${incumbent} 2026-11-29T00:00:00.000Z ${process.pid}`;
+        const command = buildCliFinalizeUpgradeCommand({
+          expectedStagedPath: join(osHome.current, "staged.exe"),
+          windowsWorkerReceiptId: workerReceiptId,
+        });
+
+        const rejection: unknown = await command(fakeCtx()).catch(
+          (cause: unknown) => cause,
+        );
+
+        expect(rejection).toMatchObject({
+          message: WINDOWS_RESTORE_UNCONFIRMED,
+        });
+        expect(mocks.lockCalls).toEqual([]);
+        expect(mocks.controllerCalls).toEqual([]);
+        expect(mocks.callOrder).toEqual([]);
+        expect(mocks.credentialProvisionMock).not.toHaveBeenCalled();
+        expect(existsSync(markerPath())).toBe(false);
+      } finally {
+        Object.defineProperty(process, "platform", platform);
+      }
+    },
+  );
 
   it("on an active host-update attempt (E_HOST_UPDATE_ATTEMPT_ACTIVE), writes no marker, never runs the swap, and does not throw", async () => {
     // Mirrors the cli-lock-timeout test above: the catch in

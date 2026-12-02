@@ -1,3 +1,4 @@
+import { sandboxCapacityFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { sandboxSupportReference } from "@traycer/protocol/host/sandbox-control";
@@ -635,7 +636,10 @@ function stillWaiting(failure: StagedSandboxFailure | null): boolean {
 function progressTitle(view: ProgressView, name: string): string {
   const { failure, resuming } = view;
   if (failure?.kind === "failed") {
-    return resuming ? couldntResumeLine(name) : couldntStartLine(name);
+    if (resuming) return couldntResumeLine(name);
+    return (
+      sandboxCapacityFailureMessage(failure.code) ?? couldntStartLine(name)
+    );
   }
   if (failure?.kind === "settings") {
     return view.sandboxAwake === false
