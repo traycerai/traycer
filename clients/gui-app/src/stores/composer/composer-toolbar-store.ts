@@ -131,6 +131,7 @@ export interface ComposerToolbarCatalog {
    * that moment, a reroute or a healed model included (`shownPickValues`).
    */
   readonly keepsUnavailablePick: boolean;
+  readonly defaultsSignedOutAccount?: boolean;
 }
 
 interface ComposerToolbarDerived {
@@ -1113,6 +1114,7 @@ function sameCatalog(
     a.modelsLoaded === b.modelsLoaded &&
     a.modelsFailed === b.modelsFailed &&
     a.tuiOnly === b.tuiOnly &&
+    a.defaultsSignedOutAccount === b.defaultsSignedOutAccount &&
     // A pick kept or swapped is a different presented selection: a stage
     // written, or a sandbox's row answering after its catalog, changes
     // nothing else.

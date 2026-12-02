@@ -70,6 +70,10 @@ interface ComposerHarnessMemoryStore {
   // WRITE — settings.model is always resolved (onSettingsChange guarantees
   // it). `hostId === null` (no resolved target host) drops the write.
   record: (hostId: string | null, settings: ChatRunSettings) => void;
+  recordModelSelection: (
+    hostId: string | null,
+    settings: ChatRunSettings,
+  ) => void;
   // WRITE — selection commits call this immediately, before model resolution.
   recordProfileSelection: (
     hostId: string | null,
@@ -397,6 +401,10 @@ export const useComposerHarnessMemoryStore =
           // profile switch is remembered even while its model catalog loads.
           const profileId = settings.profileId ?? null;
           get().recordProfileSelection(hostId, settings.harnessId, profileId);
+          get().recordModelSelection(hostId, settings);
+        },
+        recordModelSelection: (hostId, settings) => {
+          if (hostId === null) return;
           // Mirror the sibling run-settings store: an unresolved model is not a
           // real selection. Writing an empty model would make
           // `resolveHarnessSwitch` treat it as a record and suppress the lazy

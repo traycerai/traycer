@@ -296,6 +296,7 @@ export interface ChatLowerQueueState {
 export interface ChatLowerComposerState {
   readonly sessionSettingsSeed: ChatRunSettings | null;
   readonly fallbackSettingsSeed: ChatRunSettings | null;
+  readonly defaultsSignedOutAccount?: boolean;
   readonly nodeId: string;
   readonly isActive: boolean;
   readonly mentionRoots: ReadonlyArray<string>;
@@ -1046,6 +1047,7 @@ function LiveChatComposer(props: {
         model.queue.editingItem?.settings ?? model.composer.sessionSettingsSeed
       }
       fallbackSettingsSeed={model.composer.fallbackSettingsSeed}
+      defaultsSignedOutAccount={model.composer.defaultsSignedOutAccount}
       onSubmitMessage={model.composer.onSubmitMessage}
       onSideChat={model.composer.onSideChat}
       onSettingsChange={model.composer.onSettingsChange}

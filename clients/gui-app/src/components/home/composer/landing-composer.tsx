@@ -487,6 +487,7 @@ export function LandingComposer(props: LandingComposerProps) {
       ultracodeCarried,
       stagedSurfaceKey: composerSurfaceKey,
       sendsToRestingSandbox: false,
+      defaultsSignedOutAccount: true,
     },
   );
   // A stage's kept pick goes to this draft only, never to the host's

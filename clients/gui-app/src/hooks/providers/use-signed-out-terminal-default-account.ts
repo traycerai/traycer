@@ -21,8 +21,11 @@ export function useSignedOutTerminalDefaultAccount(
     toolbarStore,
     (state) => state.values.selection.harnessId,
   );
-  const rememberedProfileId = useComposerHarnessMemoryStore(
-    (state) => state.lastExplicitProfileByHarness[harnessId] ?? null,
+  const hostId = useStore(toolbarStore, (state) => state.catalog.hostId);
+  const rememberedProfileId = useComposerHarnessMemoryStore((state) =>
+    Object.hasOwn(state.lastExplicitProfileByHarness, harnessId)
+      ? (state.lastExplicitProfileByHarness[harnessId] ?? null)
+      : state.resolveLastProfile(hostId, harnessId),
   );
   const unchosenTerminal = useStore(
     toolbarStore,
@@ -35,6 +38,7 @@ export function useSignedOutTerminalDefaultAccount(
     subscribed: enabled,
   });
   const current =
+    enabled &&
     providersQuery.status === "success" &&
     !providersQuery.isStale &&
     providersQuery.fetchStatus === "idle";

@@ -1224,7 +1224,14 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       // (provider, model)'s remembered effort/tier, or the model's defaults).
       // Selecting a model keeps the picker open; it only closes on an outside
       // click / escape (handled by Popover's onOpenChange -> closeOnly).
-      commitSelection(store, row.harnessId, row.value, activePanelProfileId);
+      const state = store.getState();
+      const profileId =
+        state.catalog.defaultsSignedOutAccount &&
+        state.selection.harnessId !== row.harnessId &&
+        activePanelProfileId === null
+          ? undefined
+          : activePanelProfileId;
+      commitSelection(store, row.harnessId, row.value, profileId);
     },
     [
       activePanelProfileId,
