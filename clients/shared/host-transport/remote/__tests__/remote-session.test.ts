@@ -31,7 +31,10 @@ import {
   type FatalErrorDetails,
   type VersionedRpcRegistry,
 } from "@traycer/protocol/framework/index";
-import { CLIENT_CAPABILITY_FINAL_STOP } from "@traycer/protocol/framework/ws-protocol";
+import {
+  CLIENT_CAPABILITY_FINAL_STOP,
+  CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1,
+} from "@traycer/protocol/framework/ws-protocol";
 import {
   defineStreamRpcContract,
   defineVersionedStreamRpcRegistry,
@@ -11652,6 +11655,68 @@ describe("RemoteSession sandbox session grant", () => {
           grant: "session-grant-jws",
         });
         expect(relay.openBearers).not.toContain("user-bearer-secret");
+      } finally {
+        session.close();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+});
+
+describe("RemoteSession own-delete-verdict declaration", () => {
+  it.each([
+    {
+      label:
+        "lists the name on every OPEN, redials included, when the client takes it",
+      options: { takesOwnDeleteVerdict: true },
+      lists: true,
+    },
+    {
+      label: "lists only final-stop when the option is absent",
+      options: {},
+      lists: false,
+    },
+    {
+      label: "lists only final-stop when the option is false",
+      options: { takesOwnDeleteVerdict: false },
+      lists: false,
+    },
+  ])(
+    "$label",
+    async ({ options, lists }) => {
+      const relay = new FakeRelayHost();
+      const hostInstanceId = "00000000-0000-4000-8000-000000000124";
+      relay.openAckHostInstanceId = hostInstanceId;
+      const lease = new MutableBearerLease("valid-token", "user-1");
+      const session = new RemoteSession({
+        ...buildSessionOptions(relay, lease, null),
+        ...options,
+      });
+      try {
+        session.start();
+        await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
+
+        relay.stallOpens = true;
+        const redial = relay.waitForOpenCount(2);
+        await relay.sendSessionFatal({
+          code: HOST_STOPPING_FATAL_CODE,
+          reason: "The host is shutting down",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+          retryable: true,
+          finalStop: { hostInstanceId },
+        });
+        await redial;
+
+        for (const listed of relay.openCapabilities.slice(0, 2)) {
+          expect(listed).toContain(CLIENT_CAPABILITY_FINAL_STOP);
+          const ownDeleteVerdict = [CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1];
+          expect(listed).toEqual(
+            lists
+              ? expect.arrayContaining(ownDeleteVerdict)
+              : expect.not.arrayContaining(ownDeleteVerdict),
+          );
+        }
       } finally {
         session.close();
       }

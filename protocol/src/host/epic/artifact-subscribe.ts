@@ -268,38 +268,46 @@ const artifactSubscribeDocFrameSchemaV10 = lazySchema(() =>
   }),
 );
 
+/**
+ * An incremental update to the body identified by `docGuid`. A client that
+ * holds a different guid must DROP these rather than apply them: they describe
+ * a document it does not have.
+ */
+const artifactSubscribeDocUpdateFrameSchemaV10 = lazySchema(() =>
+  z.object({
+    kind: z.literal("docUpdate"),
+    ...epicLaneEpochFrameFields,
+    ...artifactSubscribeAddressFields,
+    docGuid: z.string().min(1),
+    hasBinaryPayload: z.literal(true),
+  }),
+);
+
+/**
+ * Coverage acknowledgement for updates the CLIENT pushed: the host's state
+ * vector after applying them.
+ *
+ * Text-only and separate from `docUpdate` because it carries no bytes - it
+ * answers "how much of what I sent have you got", which is what lets a client
+ * retire its unsynced watermark without waiting for its own edit to echo back
+ * through the room.
+ */
+const artifactSubscribeDocAckFrameSchemaV10 = lazySchema(() =>
+  z.object({
+    kind: z.literal("docAck"),
+    ...epicLaneEpochFrameFields,
+    ...artifactSubscribeAddressFields,
+    docGuid: z.string().min(1),
+    coverageStateVectorBase64: z.string(),
+    hasBinaryPayload: z.literal(false),
+  }),
+);
+
 export const artifactSubscribeServerFrameSchemaV10 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     artifactSubscribeDocFrameSchemaV10,
-    /**
-     * An incremental update to the body identified by `docGuid`. A client that
-     * holds a different guid must DROP these rather than apply them: they
-     * describe a document it does not have.
-     */
-    z.object({
-      kind: z.literal("docUpdate"),
-      ...epicLaneEpochFrameFields,
-      ...artifactSubscribeAddressFields,
-      docGuid: z.string().min(1),
-      hasBinaryPayload: z.literal(true),
-    }),
-    /**
-     * Coverage acknowledgement for updates the CLIENT pushed: the host's state
-     * vector after applying them.
-     *
-     * Text-only and separate from `docUpdate` because it carries no bytes -
-     * it answers "how much of what I sent have you got", which is what lets a
-     * client retire its unsynced watermark without waiting for its own edit to
-     * echo back through the room.
-     */
-    z.object({
-      kind: z.literal("docAck"),
-      ...epicLaneEpochFrameFields,
-      ...artifactSubscribeAddressFields,
-      docGuid: z.string().min(1),
-      coverageStateVectorBase64: z.string(),
-      hasBinaryPayload: z.literal(false),
-    }),
+    artifactSubscribeDocUpdateFrameSchemaV10,
+    artifactSubscribeDocAckFrameSchemaV10,
     /**
      * Awareness (carets, selections, presence) for this body.
      *
@@ -535,12 +543,16 @@ export const artifactSubscribeV13 = defineStreamRpcContract({
 
 export const ARTIFACT_SUBSCRIBE_SEED_COVERAGE_MINOR = 4;
 
+const artifactSubscribeDocFrameSchemaV14 = lazySchema(() =>
+  artifactSubscribeDocFrameSchemaV13.extend({
+    /** The selected revision's producer coverage, when it can be proved. */
+    seedCoverage: artifactSeedCoverageSchema.optional().catch(undefined),
+  }),
+);
+
 export const artifactSubscribeServerFrameSchemaV14 = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    artifactSubscribeDocFrameSchemaV13.extend({
-      /** The selected revision's producer coverage, when it can be proved. */
-      seedCoverage: artifactSeedCoverageSchema.optional().catch(undefined),
-    }),
+    artifactSubscribeDocFrameSchemaV14,
     ...artifactSubscribeServerFrameSchemaV13.options.filter(
       (
         option,
@@ -560,5 +572,106 @@ export const artifactSubscribeV14 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: ARTIFACT_SUBSCRIBE_SEED_COVERAGE_MINOR },
   openRequestSchema: artifactSubscribeOpenRequestSchemaV10,
   serverFrameSchema: artifactSubscribeServerFrameSchemaV14,
+  clientFrameSchema: artifactSubscribeClientFrameSchemaV10,
+});
+
+// ─── `artifact.subscribe@1.5` - additive: the published position ──────────
+//
+// A server's copy of a markdown body derives from a revision on the artifact's
+// chain. A revision lands only on the chain's current head and takes that
+// head's position plus one, so a copy derived from position `s` holds every
+// revision at or below `s`. `@1.5` lets a server say so: the position its
+// copy derives from, on the seed and again on a refresh when the copy
+// advances, and the position of the revision an acknowledged update landed
+// in. Each is optional. A server that cannot state one omits it, and a client
+// then proves the body as below `@1.5`.
+//
+// @1.0-@1.4 stay installed and FROZEN: a producer gates the field on the
+// negotiated minor, and an earlier minor's schema drops it.
+
+/**
+ * The minor at which `publishedSeq` exists on `doc`, `docUpdate` and `docAck`.
+ * A producer gates on it per subscription; a consumer on a lower minor never
+ * sees it.
+ */
+export const ARTIFACT_SUBSCRIBE_PUBLISHED_POSITION_MINOR = 5;
+
+/**
+ * A position on the artifact's revision chain. A malformed value reads as
+ * absent, never as a parse failure: the frame stays usable and the position
+ * unknown.
+ */
+const publishedSeqSchema = lazySchema(() =>
+  z
+    .number()
+    .int()
+    .positive()
+    .max(Number.MAX_SAFE_INTEGER)
+    .optional()
+    .catch(undefined),
+);
+
+const artifactSubscribeDocFrameSchemaV15 = lazySchema(() =>
+  artifactSubscribeDocFrameSchemaV14.extend({
+    /**
+     * The chain position the seeded copy derives from: the copy holds every
+     * revision at or below it. Absent when the server cannot state one.
+     */
+    publishedSeq: publishedSeqSchema,
+  }),
+);
+
+const artifactSubscribeDocUpdateFrameSchemaV15 = lazySchema(() =>
+  artifactSubscribeDocUpdateFrameSchemaV10.extend({
+    /**
+     * The chain position the server's copy derives from after this update,
+     * sent when the copy advances. Absent when the server cannot state one.
+     */
+    publishedSeq: publishedSeqSchema,
+  }),
+);
+
+const artifactSubscribeDocAckFrameSchemaV15 = lazySchema(() =>
+  artifactSubscribeDocAckFrameSchemaV10.extend({
+    /**
+     * The chain position of the revision the acknowledged updates landed in.
+     * Absent when the server cannot state one.
+     */
+    publishedSeq: publishedSeqSchema,
+  }),
+);
+
+export const artifactSubscribeServerFrameSchemaV15 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    artifactSubscribeDocFrameSchemaV15,
+    artifactSubscribeDocUpdateFrameSchemaV15,
+    artifactSubscribeDocAckFrameSchemaV15,
+    ...artifactSubscribeServerFrameSchemaV14.options.filter(
+      (
+        option,
+      ): option is Exclude<
+        typeof option,
+        | typeof artifactSubscribeDocFrameSchemaV14
+        | typeof artifactSubscribeDocUpdateFrameSchemaV10
+        | typeof artifactSubscribeDocAckFrameSchemaV10
+      > =>
+        option !== artifactSubscribeDocFrameSchemaV14 &&
+        option !== artifactSubscribeDocUpdateFrameSchemaV10 &&
+        option !== artifactSubscribeDocAckFrameSchemaV10,
+    ),
+  ]),
+);
+export type ArtifactSubscribeServerFrameV15 = z.infer<
+  typeof artifactSubscribeServerFrameSchemaV15
+>;
+
+export const artifactSubscribeV15 = defineStreamRpcContract({
+  method: "artifact.subscribe",
+  schemaVersion: {
+    major: 1,
+    minor: ARTIFACT_SUBSCRIBE_PUBLISHED_POSITION_MINOR,
+  },
+  openRequestSchema: artifactSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: artifactSubscribeServerFrameSchemaV15,
   clientFrameSchema: artifactSubscribeClientFrameSchemaV10,
 });
