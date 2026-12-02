@@ -1,4 +1,5 @@
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { extractExecStartTokens } from "@traycer-clients/shared/host-lifecycle";
 import {
   isServiceMutationAuthorityError,
@@ -1176,6 +1177,25 @@ function buildUnit(options: BuildUnitOptions): string {
   // journal as `sh[pid]`. The label id keys the lines to the exact
   // service instance (`journalctl --user -t ai.traycer.host`).
   const directives = SYSTEMD_UNIT_SERVICE_DIRECTIVES;
+  // The home that registers the unit is the home it runs. The user manager
+  // otherwise hands the service its own HOME, which a login session can
+  // replace (`systemctl --user import-environment`), and the host would then
+  // run whatever home that is. Written, never read back. `%` is a specifier
+  // introducer in every unit value; a newline would end the directive.
+  const home = homedir();
+  if (/[\n\r]/.test(home)) {
+    throw cliError({
+      code: CLI_ERROR_CODES.SERVICE_INSTALL_FAILED,
+      message:
+        "systemd unit: the home directory path contains a line break, which a unit file cannot carry; register the service from a home whose path has none",
+      details: { unit: `${options.label.id}.service` },
+      exitCode: 1,
+    });
+  }
+  const homeValue = home
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"')
+    .replace(/%/g, "%%");
   return `[Unit]
 Description=${options.label.displayName}
 After=default.target
@@ -1183,6 +1203,7 @@ ${condition}
 [Service]
 Type=${directives.Type}
 SyslogIdentifier=${options.label.id}
+Environment="HOME=${homeValue}"
 ExecStart=${execStart}
 # Keep an OOM-killed agent/tool process from causing systemd to stop the
 # entire host unit and every sibling workload in its cgroup.

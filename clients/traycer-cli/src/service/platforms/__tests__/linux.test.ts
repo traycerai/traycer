@@ -1297,6 +1297,7 @@ describe("systemd unit — [Service] directive pin", () => {
     expect(keys).toEqual([
       "Type",
       "SyslogIdentifier",
+      "Environment",
       "ExecStart",
       "OOMPolicy",
       "Restart",
@@ -1331,12 +1332,14 @@ describe("systemd unit — [Service] directive pin", () => {
   // reads the constant rather than carrying its own parallel copy that
   // happens to agree today. This one parses the REAL `buildSystemdUnit`
   // output's `[Service]` section (skipping blanks and `#` comments) and
-  // pins it directly against `SYSTEMD_UNIT_SERVICE_DIRECTIVES`: same keys,
-  // same order, and - for every directive whose pinned value is not `null`
-  // (the two per-install directives, `SyslogIdentifier`/`ExecStart`) - the
-  // exact emitted value. A drift between the emitter and the constant, in
-  // either the key order or a fixed value, reddens here even if both of the
-  // narrower pins above were each individually kept in sync by hand.
+  // pins the fixed directives directly against
+  // `SYSTEMD_UNIT_SERVICE_DIRECTIVES`: same order, and - for every directive
+  // whose pinned value is not `null` (the per-install directives,
+  // `SyslogIdentifier`/`ExecStart`) - the exact emitted value. The dynamic
+  // `Environment` entry is pinned by the emitter golden and install-flow
+  // assertions. A drift between the emitter and the constant, in either the
+  // key order or a fixed value, reddens here even if both of the narrower
+  // pins above were each individually kept in sync by hand.
   it("the emitted [Service] section parses back to exactly SYSTEMD_UNIT_SERVICE_DIRECTIVES, keys in order and every fixed value", () => {
     const unit = buildSystemdUnit({
       label: labelFor("ai.traycer.host.dev"),
@@ -1355,15 +1358,18 @@ describe("systemd unit — [Service] directive pin", () => {
         return [line.slice(0, eq), line.slice(eq + 1)] as const;
       });
 
-    expect(entries.map(([key]) => key)).toEqual(
-      Object.keys(SYSTEMD_UNIT_SERVICE_DIRECTIVES),
-    );
+    expect(entries.map(([key]) => key)).toEqual([
+      "Type",
+      "SyslogIdentifier",
+      "Environment",
+      ...Object.keys(SYSTEMD_UNIT_SERVICE_DIRECTIVES).slice(2),
+    ]);
     const pinned = new Map<string, string | null>(
       Object.entries(SYSTEMD_UNIT_SERVICE_DIRECTIVES),
     );
     for (const [key, value] of entries) {
       const fixed = pinned.get(key);
-      if (fixed !== null) {
+      if (fixed !== undefined && fixed !== null) {
         expect(value).toBe(fixed);
       }
     }
