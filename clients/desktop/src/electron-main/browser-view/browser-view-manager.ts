@@ -1071,7 +1071,9 @@ export class BrowserViewManager {
    * with the guest held drawing for the read. A `measureFrame` crops the copy
    * to where a frame shows. It is read immediately before the copy, once the
    * guest has drawn past the command, so the crop matches the copy; a frame
-   * that shows nowhere is refused without one.
+   * that shows nowhere, or that no exact rectangle places, is refused without
+   * one. Like the whole tab's, a frame's screenshot is what the person sees
+   * in that frame's box, so anything painted over the frame is in it.
    */
   private async captureElectronTabScreenshot(
     entry: BrowserViewEntry,
