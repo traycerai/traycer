@@ -50,6 +50,17 @@ export interface BrowserDebugLease {
   release(): void;
 }
 
+/**
+ * The reads a command about one frame gets, each checked against the frame's
+ * route before and after it runs.
+ */
+export interface FrameReads {
+  /** Where the frame shows in the tab; see `measureFrameInViewport`. */
+  readonly measure: () => Promise<ViewportRegion | null>;
+  /** See `settleFrameDocuments`. */
+  readonly settle: () => Promise<void>;
+}
+
 export class BrowserDebugSession {
   private readonly webContents: BrowserDebugWebContents;
   private readonly onDetached: (reason: string) => void;
@@ -349,17 +360,16 @@ export class BrowserDebugSession {
   /**
    * For a command the desktop answers without sending it, about the frame
    * `target` names: `answer` runs only once that frame resolves to a current
-   * route, and gets `measure`, which checks the route again before and after
-   * it reads. A frame that is gone, stale or under another parent at any of
-   * those points, or a read that fails, fails the command as {@link dispatch}
-   * would, whatever `answer` then returns.
+   * route, and gets {@link FrameReads}, which each check the route again
+   * before and after they read. A frame
+   * that is gone, stale or under another parent at any of those points, or a
+   * read that fails, fails the command as {@link dispatch} would, whatever
+   * `answer` then returns.
    */
   async answerForFrame(
     target: Extract<BrowserCdpTarget, { kind: "frame" }>,
     command: BrowserCdpCommand,
-    answer: (
-      measure: () => Promise<ViewportRegion | null>,
-    ) => Promise<BrowserCdpResult>,
+    answer: (frame: FrameReads) => Promise<BrowserCdpResult>,
   ): Promise<BrowserCdpResult> {
     if (!this.isReady()) {
       return cdpFailure(
@@ -388,13 +398,17 @@ export class BrowserDebugSession {
         failed(error);
       }
     };
-    const result = await answer(async () => {
+    const checked = async <T>(read: () => Promise<T>): Promise<T> => {
       requireRoute();
-      const region = await this.frameRoutes
-        .measureFrame(target.frameId, route)
-        .catch(failed);
+      const value = await read().catch(failed);
       requireRoute();
-      return region;
+      return value;
+    };
+    const result = await answer({
+      measure: () =>
+        checked(() => this.frameRoutes.measureFrame(target.frameId, route)),
+      settle: () =>
+        checked(() => this.frameRoutes.settleFrame(target.frameId, route)),
     });
     return failures.length === 0
       ? result

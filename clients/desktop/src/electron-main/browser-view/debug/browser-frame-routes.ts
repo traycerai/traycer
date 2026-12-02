@@ -14,6 +14,8 @@ import {
 } from "../guards";
 import {
   measureFrameInViewport,
+  settleFrameDocuments,
+  type FrameGeometryPort,
   type ViewportRegion,
 } from "./browser-frame-geometry";
 import { FileChooserInterception } from "./file-chooser-interception";
@@ -130,15 +132,28 @@ export class BrowserFrameRoutes {
     frameId: string,
     route: ResolvedTargetRoute,
   ): Promise<ViewportRegion | null> {
-    const { attachmentGeneration } = route;
+    return measureFrameInViewport(frameId, this.geometryPort(route));
+  }
+
+  /**
+   * Settles once every document a resolved frame is measured in has drawn
+   * past the call; see `settleFrameDocuments`.
+   */
+  settleFrame(frameId: string, route: ResolvedTargetRoute): Promise<void> {
+    return settleFrameDocuments(frameId, this.geometryPort(route));
+  }
+
+  private geometryPort({
+    attachmentGeneration,
+  }: ResolvedTargetRoute): FrameGeometryPort {
     const current = (id: string): FrameRoute =>
       this.requireCurrentFrameRoute(id, null, attachmentGeneration);
-    return measureFrameInViewport(frameId, {
+    return {
       parentOf: (id) => current(id).parentFrameId,
       resolve: (id) =>
         this.resolveRecordedFrameRoute(id, current(id), attachmentGeneration),
       send: this.port.send,
-    });
+    };
   }
 
   requireCurrentTargetRoute(

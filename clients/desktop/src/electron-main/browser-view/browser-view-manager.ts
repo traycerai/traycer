@@ -109,8 +109,10 @@ import { BrowserViewPopups } from "./manager/browser-view-popups";
 import { BrowserViewProvisioning } from "./manager/browser-view-provisioning";
 import { BrowserViewWindowAttachment } from "./manager/browser-view-window-attachment";
 import { BrowserViewDebugSessions } from "./manager/debug-session-for";
+import type { FrameReads } from "./debug/browser-debug-session";
 import {
   frameRectInImage,
+  sameRegion,
   type ViewportRegion,
 } from "./debug/browser-frame-geometry";
 import { BrowserViewViewport } from "./manager/browser-view-viewport";
@@ -1056,8 +1058,8 @@ export class BrowserViewManager {
     ) {
       // A frame's screenshot is the tab's copy cropped to where that frame
       // shows, taken only while the frame is still where the caller found it.
-      return debugSession.answerForFrame(input.target, command, (measure) =>
-        this.captureElectronTabScreenshot(entry, command, measure),
+      return debugSession.answerForFrame(input.target, command, (frame) =>
+        this.captureElectronTabScreenshot(entry, command, frame),
       );
     }
     return debugSession.dispatch(input.target, command);
@@ -1068,30 +1070,47 @@ export class BrowserViewManager {
    * only once the tab's frame reaches the screen, which never happens for a
    * tab no tile shows, one under the app's own UI, or one in a covered,
    * minimised or locked window. The guest's own surface is copied instead,
-   * with the guest held drawing for the read. A `measureFrame` crops the copy
-   * to where a frame shows. It is read immediately before the copy, once the
-   * guest has drawn past the command, so the crop matches the copy; a frame
-   * that shows nowhere, or that no exact rectangle places, is refused without
-   * one. Like the whole tab's, a frame's screenshot is what the person sees
-   * in that frame's box, so anything painted over the frame is in it.
+   * with the guest held drawing for the read. A `frame` crops the copy to
+   * where that frame shows. It is measured once the guest has drawn past the
+   * command, and every document it is measured in has drawn that measure
+   * before the copy; once they have all drawn past the copy, it is measured
+   * again, and a frame that moved in between is refused. A frame that shows
+   * nowhere, or that no exact rectangle places, is refused without a copy.
+   * Like the whole tab's, a frame's screenshot is what the person sees in
+   * that frame's box, so anything painted over the frame is in it.
    */
   private async captureElectronTabScreenshot(
     entry: BrowserViewEntry,
     command: CaptureScreenshotCommand,
-    measureFrame: (() => Promise<ViewportRegion | null>) | null,
+    frame: FrameReads | null,
   ): Promise<BrowserCdpResult> {
     const notVisible = new Error("The frame is not visible in the tab.");
+    const moved = new Error("The frame moved while the tab was captured.");
     const measured: { region: ViewportRegion | null } = { region: null };
     let image: BrowserViewCapturedImage | null;
     try {
-      image = await this.guestDrawing.readFrame(entry, async () => {
-        if (measureFrame === null) return;
-        measured.region = await measureFrame();
-        if (measured.region === null) throw notVisible;
-      });
+      image = await this.guestDrawing.readFrame(
+        entry,
+        frame === null
+          ? null
+          : {
+              beforeCopy: async () => {
+                measured.region = await frame.measure();
+                if (measured.region === null) throw notVisible;
+                await frame.settle();
+              },
+              afterCopy: async () => {
+                const before = measured.region;
+                await frame.settle();
+                const after = await frame.measure();
+                if (before === null || !sameRegion(before, after)) throw moved;
+              },
+            },
+      );
     } catch (error) {
-      if (error === notVisible) {
-        return screenshotFailure(command, notVisible.message);
+      if (error === notVisible || error === moved) {
+        const refusal = error === moved ? moved : notVisible;
+        return screenshotFailure(command, refusal.message);
       }
       return screenshotFailure(
         command,
