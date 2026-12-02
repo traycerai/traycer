@@ -102,6 +102,100 @@ function deferred<T>(): {
   return { promise, resolve, reject };
 }
 
+/**
+ * A tab port that models the guest per (host, session, tab) key the way the
+ * browser view manager keeps it: `ensureTab` re-binds the key's live guest,
+ * waits for a closing one and then births a fresh registration, and a release
+ * marks the guest closing at once and removes it later.
+ */
+function createGuestStatePort(): {
+  readonly port: BrowserSessionsTabPort;
+  readonly accepted: BrowserViewNativeTabCapability[];
+  readonly liveRegistrations: () => string[];
+} {
+  interface Guest {
+    readonly registrationId: string;
+    closing: Promise<void> | null;
+  }
+  const recorder = createTabRecorder();
+  const guests = new Map<string, Guest>();
+  const accepted: BrowserViewNativeTabCapability[] = [];
+  let births = 0;
+  const keyOf = (input: {
+    readonly hostId: string;
+    readonly sessionId: string;
+    readonly tabId: string;
+  }): string => `${input.hostId}/${input.sessionId}/${input.tabId}`;
+  const startClose = (key: string, guest: Guest): Promise<void> => {
+    guest.closing ??= Promise.resolve().then(() => {
+      if (guests.get(key) === guest) guests.delete(key);
+    });
+    return guest.closing;
+  };
+  const ensure = async (
+    input: Parameters<BrowserSessionsTabPort["ensureTab"]>[1],
+  ): Promise<BrowserViewNativeTabCapability> => {
+    const key = keyOf(input);
+    for (;;) {
+      const existing = guests.get(key);
+      if (existing === undefined) break;
+      if (existing.closing === null) {
+        return {
+          hostId: input.hostId,
+          sessionId: input.sessionId,
+          tabId: input.tabId,
+          registrationId: existing.registrationId,
+        };
+      }
+      await existing.closing;
+    }
+    births += 1;
+    const guest: Guest = { registrationId: `guest-${births}`, closing: null };
+    guests.set(key, guest);
+    return {
+      hostId: input.hostId,
+      sessionId: input.sessionId,
+      tabId: input.tabId,
+      registrationId: guest.registrationId,
+    };
+  };
+  return {
+    accepted,
+    liveRegistrations: () =>
+      [...guests.values()]
+        .filter((guest) => guest.closing === null)
+        .map((guest) => guest.registrationId),
+    port: {
+      ...recorder.port,
+      ensureTab: (_windowId, input) => ensure(input),
+      acceptTab: (input) => {
+        accepted.push(input);
+        return Promise.resolve();
+      },
+      releaseTab: async (input) => {
+        const key = keyOf(input);
+        const guest = guests.get(key);
+        if (guest?.registrationId !== input.registrationId) return false;
+        await startClose(key, guest);
+        return true;
+      },
+      releaseOrphanTab: async (_windowId, input) => {
+        const key = keyOf(input);
+        const guest = guests.get(key);
+        if (guest === undefined) return null;
+        if (
+          input.registrationId !== null &&
+          guest.registrationId !== input.registrationId
+        ) {
+          return null;
+        }
+        await startClose(key, guest);
+        return guest.registrationId;
+      },
+    },
+  };
+}
+
 const activeElectronTabs = new Set<ElectronTabs>();
 
 interface Harness {
@@ -1663,69 +1757,71 @@ describe("releasing a guest the stream holds no birth for", () => {
     expect(recorder.released).toEqual([]);
   });
 
-  it("closes the stale guest before a create for the same key provisions", async () => {
-    const recorder = createTabRecorder();
-    const order: string[] = [];
-    const port: BrowserSessionsTabPort = {
-      ...recorder.port,
-      releaseOrphanTab: (windowId, input) => {
-        order.push("releaseOrphanTab");
-        return recorder.port.releaseOrphanTab(windowId, input);
-      },
-      ensureTab: (windowId, input) => {
-        order.push("ensureTab");
-        return recorder.port.ensureTab(windowId, input);
-      },
-    };
-    const ordered = setup(port, () => "connection-1");
-    ordered.electronTabs.handleFrame(stale);
-    ordered.electronTabs.handleFrame(CREATE);
+  it("births a fresh guest for a create right behind a stale-guest release", async () => {
+    const guests = createGuestStatePort();
+    const stale1 = await guests.port.ensureTab("window-1", {
+      hostId: "host-1",
+      sessionId: "session-1",
+      tabId: "tab-1",
+      requestedUrl: "https://example.com/",
+      profile: "primary",
+      seedStorageState: null,
+      connectionId: "connection-0",
+    });
+    const { sent, electronTabs } = setup(guests.port, () => "connection-1");
+    electronTabs.handleFrame(stale);
+    electronTabs.handleFrame(CREATE);
     await vi.waitFor(() =>
       expect(
-        ordered.sent.some((frame) => frame.kind === "electronTabProvisioned"),
+        sent.some((frame) => frame.kind === "electronTabProvisioned"),
       ).toBe(true),
     );
-    ordered.electronTabs.handleFrame(acceptedFrame("registration-1"));
-    await vi.waitFor(() => expect(recorder.accepted).toHaveLength(1));
 
-    expect(order).toEqual(["releaseOrphanTab", "ensureTab"]);
-    expect(recorder.released).toEqual([]);
+    const provisioned = sent.filter(
+      (frame) => frame.kind === "electronTabProvisioned",
+    );
+    expect(provisioned).toHaveLength(1);
+    expect(provisioned[0]?.registrationId).not.toBe(stale1.registrationId);
+    expect(guests.liveRegistrations()).toEqual([
+      provisioned[0]?.registrationId,
+    ]);
   });
 
-  it("starts the close of a released accepted birth before a create for the key right behind it", async () => {
-    const recorder = createTabRecorder();
-    const order: string[] = [];
-    const port: BrowserSessionsTabPort = {
-      ...recorder.port,
-      releaseTab: (input) => {
-        order.push("releaseTab");
-        return recorder.port.releaseTab(input);
-      },
-      ensureTab: (windowId, input) => {
-        order.push("ensureTab");
-        return recorder.port.ensureTab(windowId, input);
-      },
-    };
-    const { sent, electronTabs } = setup(port, () => "connection-1");
+  it("births a fresh guest for a create right behind a released accepted birth", async () => {
+    const guests = createGuestStatePort();
+    const { sent, electronTabs } = setup(guests.port, () => "connection-1");
     electronTabs.handleFrame(CREATE);
-    await vi.waitFor(() => expect(recorder.ensured).toHaveLength(1));
-    electronTabs.handleFrame(acceptedFrame("registration-1"));
-    await vi.waitFor(() => expect(recorder.accepted).toHaveLength(1));
-    order.length = 0;
+    await vi.waitFor(() =>
+      expect(
+        sent.filter((frame) => frame.kind === "electronTabProvisioned"),
+      ).toHaveLength(1),
+    );
+    const first = sent.find((frame) => frame.kind === "electronTabProvisioned");
+    if (first === undefined) throw new Error("no first provisioned frame");
+    electronTabs.handleFrame(acceptedFrame(first.registrationId));
+    await vi.waitFor(() => expect(guests.accepted).toHaveLength(1));
 
-    electronTabs.handleFrame({ ...release, registrationId: "registration-1" });
+    electronTabs.handleFrame({
+      ...release,
+      registrationId: first.registrationId,
+    });
     electronTabs.handleFrame({
       ...CREATE,
       requestId: "request-2",
       reason: "restore",
     });
-
-    expect(order).toEqual(["releaseTab", "ensureTab"]);
     await vi.waitFor(() =>
       expect(
         sent.filter((frame) => frame.kind === "electronTabProvisioned"),
       ).toHaveLength(2),
     );
+
+    const second = sent
+      .filter((frame) => frame.kind === "electronTabProvisioned")
+      .at(1);
+    expect(second?.requestId).toBe("request-2");
+    expect(second?.registrationId).not.toBe(first.registrationId);
+    expect(guests.liveRegistrations()).toEqual([second?.registrationId]);
     expect(
       sent.filter((frame) => frame.kind === "electronTabCreateFailed"),
     ).toEqual([]);
