@@ -195,25 +195,39 @@ type DefaultAccountSources = {
     readonly profileId: string;
     readonly kind: ProviderProfileKind;
     readonly enabled?: boolean;
+    readonly aliases?: readonly string[];
     readonly auth: { readonly status: ProviderAuthStatus };
   }[];
 };
 
-/**
- * When the Terminal login shows signed out and the provider has exactly one
- * enabled, signed-in profile, that profile; else `null`.
- */
-export function soleSignedInProfileForSignedOutTerminal(
+function isUsableNamedAccount(
+  profile: DefaultAccountSources["profiles"][number],
+): boolean {
+  return (
+    profile.kind === "managed" &&
+    isProfileEnabled(profile) &&
+    profile.auth.status === "authenticated"
+  );
+}
+
+/** A new agent's automatic account, in the order of the target's profile list. */
+export function defaultProfileForSignedOutTerminal(
   provider: DefaultAccountSources,
+  rememberedProfileId: string | null,
 ): string | null {
   if (!isProviderAmbientSignedOut(provider)) return null;
-  const signedIn = provider.profiles.filter(
-    (profile) =>
-      profile.kind === "managed" &&
-      isProfileEnabled(profile) &&
-      profile.auth.status === "authenticated",
+  const usable = provider.profiles.filter(isUsableNamedAccount);
+  const remembered =
+    rememberedProfileId === null
+      ? []
+      : usable.filter(
+          (profile) =>
+            profile.profileId === rememberedProfileId ||
+            profile.aliases?.includes(rememberedProfileId) === true,
+        );
+  return (
+    (remembered.length === 1 ? remembered[0] : usable[0])?.profileId ?? null
   );
-  return signedIn.length === 1 ? signedIn[0].profileId : null;
 }
 
 /**
@@ -226,24 +240,17 @@ export function signedOutTerminalBesideSignedInProfile(
 ): boolean {
   return (
     isProviderAmbientSignedOut({ auth: { status: "unknown" }, profiles }) &&
-    profiles.some(
-      (profile) =>
-        profile.kind === "managed" &&
-        isProfileEnabled(profile) &&
-        profile.auth.status === "authenticated",
-    )
+    profiles.some(isUsableNamedAccount)
   );
 }
 
-/**
- * {@link soleSignedInProfileForSignedOutTerminal} read from a provider's
- * profile rows alone (a harness catalog row carries no `providers.list` state).
- */
+/** A provider rail click may commit an account only if the row is unambiguous. */
 export function soleSignedInProfileFromRows(
   profiles: DefaultAccountSources["profiles"],
 ): string | null {
-  return soleSignedInProfileForSignedOutTerminal({
-    auth: { status: "unknown" },
-    profiles,
-  });
+  if (!isProviderAmbientSignedOut({ auth: { status: "unknown" }, profiles })) {
+    return null;
+  }
+  const usable = profiles.filter(isUsableNamedAccount);
+  return usable.length === 1 ? usable[0].profileId : null;
 }

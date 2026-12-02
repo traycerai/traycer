@@ -132,7 +132,10 @@ export interface ChatQueueActionsResult {
     beforeQueueItemId: string | null,
   ) => void;
   readonly steerQueuedItemNow: (item: OpenChatQueuedPromptItem) => void;
-  readonly handleComposerSettingsChange: (settings: ChatRunSettings) => void;
+  readonly handleComposerSettingsChange: (
+    settings: ChatRunSettings,
+    settingsForHistory: ChatRunSettings,
+  ) => void;
   readonly steerRestart: {
     readonly open: boolean;
     readonly reasons: ReadonlyArray<ChatQueueSteerRestartReason>;
@@ -630,13 +633,13 @@ export function useChatQueueActions(
   );
 
   const handleComposerSettingsChange = useCallback(
-    (settings: ChatRunSettings): void => {
+    (settings: ChatRunSettings, settingsForHistory: ChatRunSettings): void => {
       const permissionModeChanged =
         settings.permissionMode !== currentComposerSettings.permissionMode;
       const profileChanged =
         settings.profileId !== currentComposerSettings.profileId &&
         settings.harnessId === currentComposerSettings.harnessId;
-      setEpicRunSettings(currentEpicId, settings, Date.now());
+      setEpicRunSettings(currentEpicId, settingsForHistory, Date.now());
       handle.store.getState().setCurrentComposerSettings(settings);
       // Durable sync: the host's per-chat settings must not lag the composer,
       // or a headless agent-to-agent turn runs on the previously sent profile.

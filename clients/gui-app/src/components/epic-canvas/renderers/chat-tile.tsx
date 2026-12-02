@@ -4790,10 +4790,39 @@ function useChatTileSessionViewModel(
     ],
   );
 
+  const [editedChatId, setEditedChatId] = useState<string | null>(null);
+  const defaultsSignedOutAccount =
+    !isCopy &&
+    state.snapshotLoaded &&
+    state.chat !== null &&
+    chatSettingsSeed === null &&
+    editedChatId !== node.id &&
+    state.transcriptWindow.rowCount === 0 &&
+    state.messages.length === 0 &&
+    pendingUserMessages.length === 0 &&
+    projectedQueue.items.length === 0;
+  const onComposerSettingsChange = useCallback(
+    (
+      settings: ChatRunSettings,
+      _accountChosen: boolean,
+      displayedProfileId: string | null,
+    ) => {
+      // End the draft default even before the host echoes the explicit edit.
+      if (defaultsSignedOutAccount) setEditedChatId(node.id);
+      const effectiveSettings =
+        settings.profileId === displayedProfileId
+          ? settings
+          : { ...settings, profileId: displayedProfileId };
+      handleComposerSettingsChange(effectiveSettings, settings);
+    },
+    [defaultsSignedOutAccount, handleComposerSettingsChange, node.id],
+  );
+
   const lowerComposer = useMemo(
     () => ({
       sessionSettingsSeed: state.currentComposerSettings ?? chatSettingsSeed,
       fallbackSettingsSeed: composerFallbackSettingsSeed,
+      defaultsSignedOutAccount,
       nodeId: node.id,
       isActive,
       mentionRoots: composerMentionRoots,
@@ -4803,7 +4832,7 @@ function useChatTileSessionViewModel(
       onSubmitMessage: submitMessage,
       onSideChat: startSideChatFromComposer,
       onClone: cloneChat,
-      onSettingsChange: handleComposerSettingsChange,
+      onSettingsChange: onComposerSettingsChange,
       workspaceControls,
       workspaceAvailability,
       onContinueOnTeamHosts: continueOnTeamHosts,
@@ -4816,6 +4845,7 @@ function useChatTileSessionViewModel(
       state.currentComposerSettings,
       chatSettingsSeed,
       composerFallbackSettingsSeed,
+      defaultsSignedOutAccount,
       node.id,
       isActive,
       composerMentionRoots,
@@ -4825,7 +4855,7 @@ function useChatTileSessionViewModel(
       submitMessage,
       startSideChatFromComposer,
       cloneChat,
-      handleComposerSettingsChange,
+      onComposerSettingsChange,
       workspaceControls,
       workspaceAvailability,
       continueOnTeamHosts,
