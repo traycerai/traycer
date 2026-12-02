@@ -97,6 +97,78 @@ describe("a press while the keyboard composes", () => {
     },
   );
 
+  // What the keyboard adds after a press the page never received was meant
+  // for the field that press would have chosen, so it reaches no field.
+  it.each(PRESS_PATHS)(
+    "drops what the keyboard composes between a lost %s press and the press that lands",
+    (pointerType) => {
+      const mounted = mountController(undefined);
+      const { controller, overlay, imeInput, sent } = mounted;
+      armViaGesture(mounted, 1);
+
+      compose(imeInput, "ab");
+      press(overlay, pointerType);
+      composeTo(imeInput, "abcd");
+      controller.notePresentedFrame(presentedAt(7));
+      press(overlay, pointerType);
+      composeTo(imeInput, "abcdef");
+      fireEvent.compositionEnd(imeInput, { data: "abcdef" });
+
+      // The first press names no surface, so the host refuses it.
+      expect(pageInput(sent)).toEqual([
+        "insertText ab",
+        "down",
+        "up",
+        "down",
+        "up",
+        "insertText ef",
+      ]);
+    },
+  );
+
+  // A navigation leaves an open composition to take control when it ends, for
+  // the text it drops. Text a press already sent asks for nothing more.
+  it.each([
+    { typedAfter: "", taken: [] },
+    { typedAfter: "er5", taken: ["wheel"] },
+  ])(
+    "ends a committed composition on the page the press opened, with '$typedAfter' typed there",
+    ({ typedAfter, taken }) => {
+      const mounted = mountController(undefined);
+      const { controller, overlay, imeInput, sent } = mounted;
+      armViaGesture(mounted, 1);
+      controller.noteNavState("https://first.test", false);
+      controller.notePresentedFrame(presentedAt(7));
+
+      compose(imeInput, "t7us");
+      press(overlay, "touch");
+      controller.noteNavState("https://second.test", false);
+      fireEvent.compositionEnd(imeInput, { data: `t7us${typedAfter}` });
+
+      expect(pageInput(sent)).toEqual([
+        "insertText t7us",
+        "down",
+        "up",
+        ...taken,
+      ]);
+    },
+  );
+
+  it("sends only the press when a navigation had already cancelled the composition", () => {
+    const mounted = mountController(undefined);
+    const { controller, overlay, imeInput, sent } = mounted;
+    armViaGesture(mounted, 1);
+    controller.noteNavState("https://first.test", false);
+
+    compose(imeInput, "t7user5");
+    controller.noteNavState("https://second.test", false);
+    controller.notePresentedFrame(presentedAt(7));
+    press(overlay, "touch");
+    fireEvent.compositionEnd(imeInput, { data: "t7user5" });
+
+    expect(pageInput(sent)).toEqual(["down", "up"]);
+  });
+
   it("commits a composition once across two presses", () => {
     const mounted = mountController(undefined);
     const { controller, overlay, imeInput, sent } = mounted;

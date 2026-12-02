@@ -628,7 +628,6 @@ export function createScreencastController(options: {
   let activeDialog: ScreencastDialog | null = null;
   let composing = false;
   /**
-  /**
    * What took the keyboard's composition target away, so that its text is not
    * sent when it commits: a page dialog, the toolbar, or a navigation of the
    * page, after which the commit still takes control (`claimControl`).
@@ -637,9 +636,10 @@ export function createScreencastController(options: {
    */
   let compositionVoidedBy: CompositionVoid | null = null;
   /**
-   * What presses already committed of the open composition, or `null` when
-   * none has. The keyboard keeps composing across a press, which lands
-   * outside its field, so only what it adds past this is still to be sent.
+   * What presses committed of the open composition, or `null` when none has;
+   * reset when a composition starts and read only while one is open. The
+   * keyboard keeps composing across a press, which lands outside its field,
+   * so only what it adds past this is still to be sent.
    */
   let compositionCommitted: string | null = null;
   let frameSize: ScreencastFrameSize | null = null;
@@ -2534,7 +2534,6 @@ export function createScreencastController(options: {
         event.currentTarget.value = "";
         if (!ownComposition) return;
         const added = addedToComposition(event.data);
-        compositionCommitted = null;
         if (added === "") return;
         if (compositionVoidedBy === null) commitText(added);
         else if (compositionVoidedBy === "navigated") claimControl();
