@@ -2915,12 +2915,18 @@ export function createOpenEpicStore(
 
     /**
      * Releases a held display that owes nothing onto the seed, as served.
-     * The outgoing writer is sealed first, so its editor takes no keystroke
-     * from here; one typed before the seal is owed work by now, and the
-     * display is then carried like any other edit instead. No capture runs:
-     * there is nothing to capture, and an incomplete capture must not keep a
-     * display held that owes nothing. If adopted, the seal stays with the
-     * retired writer.
+     * The outgoing writer is sealed only across the synchronous check and
+     * adoption, so no keystroke can land between them; one typed before the
+     * seal is owed work by now, and the display is then carried like any
+     * other edit instead. No capture runs: there is nothing to capture, and
+     * an incomplete capture must not keep a display held that owes nothing.
+     *
+     * The seal is lifted again after adoption. The editor still bound to the
+     * outgoing body until it rebinds stays typeable: a word typed there is an
+     * edit of the outgoing source, which stays a carry source, and the
+     * retirement scan's pin waits for that writer to leave before it reads the
+     * source (`pinBodyCarry`, `writersPending`), so the word is carried once
+     * instead of refused.
      */
     async function followHeldBody(
       {
@@ -2936,7 +2942,6 @@ export function createOpenEpicStore(
       signal: AbortSignal,
     ): Promise<BodyProgressResult> {
       const unseal = held.source.sealBodyWriter?.(artifactId);
-      const adoption = { adopted: false };
       try {
         if (!isFresh()) return { kind: "wait", for: "proof" };
         if (!heldDisplayOwesNothing(held, owedCuts))
@@ -2948,19 +2953,18 @@ export function createOpenEpicStore(
             held.ownsBinding() &&
             heldContext.getHeldBody() === held &&
             heldDisplayOwesNothing(held, owedCuts),
-          adopt: (publish) =>
-            heldContext.adoptHeldBody(held, () => {
-              adoption.adopted = true;
-              publish();
-            }),
+          adopt: (publish) => heldContext.adoptHeldBody(held, publish),
         });
         if (!placed) return { kind: "wait", for: "proof" };
         // The outgoing handle stays a carry source until the registry finds
         // nothing left in it; this asks for that scan, as a capture does.
         heldContext.retireCoveredSource(held.source);
-        return { kind: "wait", for: "coverage" };
+        // Nothing was placed, so no coverage will come. A word typed in the
+        // outgoing editor before it rebinds is a new cut on that carry source,
+        // and its capture wakes this destination to place it.
+        return { kind: "wait", for: "capture" };
       } finally {
-        if (!adoption.adopted) unseal?.();
+        unseal?.();
       }
     }
 
