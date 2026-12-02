@@ -189,6 +189,34 @@ describe("sign-in read re-asking", () => {
     expect(reads).toBe(1);
   });
 
+  it("keeps an in-flight read's mark across a manual success write", async () => {
+    const { move } = install();
+    const queryKey = ["auth", "manual-write-in-flight"] as const;
+    const firstRead = Promise.withResolvers<string>();
+    let reads = 0;
+    const observer = observe({
+      queryKey,
+      meta: signInReadMeta("viewer", null),
+      queryFn: () => {
+        reads += 1;
+        return reads === 1 ? firstRead.promise : Promise.resolve("recovered");
+      },
+    });
+
+    const oldAwaiter = observer.refetch();
+    await waitFor(() => expect(reads).toBe(1));
+    if (queryClient === null) throw new Error("query client not installed");
+    queryClient.setQueryData(queryKey, "manual value");
+    move("bearer");
+    firstRead.reject(new Error("refused under the old bearer"));
+    await oldAwaiter;
+
+    await waitFor(() =>
+      expect(observer.getCurrentResult().data).toBe("recovered"),
+    );
+    expect(reads).toBe(2);
+  });
+
   it("re-reads a failure answer selected by the query's failedAnswer predicate", async () => {
     const { move } = install();
     let reads = 0;

@@ -169,6 +169,8 @@ export function subscribeSignInReadsReask(args: {
       return;
     }
     if (action.type !== "error" && action.type !== "success") return;
+    // A write of the query's data is not the end of the read in flight.
+    if (action.type === "success" && action.manual === true) return;
     const mark = sentAt.get(query);
     sentAt.delete(query);
     const viewer = auth.currentAuthEra().identity;

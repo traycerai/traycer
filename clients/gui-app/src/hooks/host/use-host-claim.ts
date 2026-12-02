@@ -86,6 +86,22 @@ function aloneOnRead(query: object, reads: StateReads): boolean {
   return states !== undefined && states.size === 1 && states.has(reads);
 }
 
+/** Where the person's sign-in stood when each team's claim read was last sent. */
+const claimReadsSent = new WeakMap<AuthService, Map<string, SignInMark>>();
+
+function sentClaimReads(auth: AuthService): Map<string, SignInMark> {
+  let sent = claimReadsSent.get(auth);
+  if (sent === undefined) {
+    sent = new Map();
+    claimReadsSent.set(auth, sent);
+  }
+  return sent;
+}
+
+function claimReadKey(userId: string, environmentId: string): string {
+  return `${userId}\u0000${environmentId}`;
+}
+
 /** A read cancelled with the state that started it is reverted, so nothing it saw is kept. */
 function claimedComputersOptions(
   auth: AuthService | null,
@@ -108,6 +124,7 @@ function claimedComputersOptions(
         if (userId === null || auth.currentAuthEra().identity !== userId)
           return { kind: "unauthorized" };
         const mark = markSignIn(auth);
+        sentClaimReads(auth).set(claimReadKey(userId, environmentId), mark);
         let answer: ClaimedComputersResult;
         try {
           answer = await auth.listClaimedComputers(environmentId, signal);
@@ -209,15 +226,14 @@ function startTeamRead(target: TeamReadTarget, environmentId: string): void {
     return;
   reads.pending.add(environmentId);
   const isLive = (): boolean => isCurrentDoorState(target.state);
-  const mark = markSignIn(target.auth);
   void readTeamForState(target, environmentId).then(
     (answered) => {
-      if (answered) settleRead(target, environmentId, "finished", mark);
+      if (answered) settleRead(target, environmentId, "finished");
       else reads.pending.delete(environmentId);
     },
     (error: unknown) => {
       if (!(error instanceof CancelledError)) {
-        settleRead(target, environmentId, "failed", mark);
+        settleRead(target, environmentId, "failed");
         return;
       }
       reads.pending.delete(environmentId);
@@ -235,33 +251,36 @@ function rereadTeam(target: TeamReadTarget, environmentId: string): void {
   const { reads } = target;
   if (reads.pending.has(environmentId)) return;
   reads.pending.add(environmentId);
-  const mark = markSignIn(target.auth);
   void readTeamForState(target, environmentId).then(
     (answered) => {
-      if (answered) settleRead(target, environmentId, "finished", mark);
+      if (answered) settleRead(target, environmentId, "finished");
       else reads.pending.delete(environmentId);
     },
     (error: unknown) => {
       if (error instanceof CancelledError) reads.pending.delete(environmentId);
-      else settleRead(target, environmentId, "failed", mark);
+      else settleRead(target, environmentId, "failed");
     },
   );
 }
 
 /**
  * A move that came while the read was out finds it pending and leaves it, so
- * a failure the read ends in is read again here.
+ * a failure is read again here when the sign-in moved after its last send:
+ * the query function itself reads again for a move before it answers.
  */
 function settleRead(
   target: TeamReadTarget,
   environmentId: string,
   outcome: "finished" | "failed",
-  mark: SignInMark,
 ): void {
   settle(target.reads, outcome, environmentId);
+  const sent = sentClaimReads(target.auth).get(
+    claimReadKey(target.userId, environmentId),
+  );
   if (
+    sent !== undefined &&
     heldFailure(target, environmentId) &&
-    signInMovedSince(target.auth, mark, target.userId)
+    signInMovedSince(target.auth, sent, target.userId)
   )
     rereadTeam(target, environmentId);
 }

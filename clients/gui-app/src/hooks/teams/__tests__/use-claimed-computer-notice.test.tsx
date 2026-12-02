@@ -763,6 +763,48 @@ describe("useClaimedComputerNotice beside a claimed computer's cover", () => {
     expect(generations).toEqual([1, 2]);
   });
 
+  it("does not re-ask A2 after the claim query already retried under A2", async () => {
+    const oldAnswer = Promise.withResolvers<ClaimedComputersResult>();
+    const generations: number[] = [];
+    mocks.read.mockImplementation(() => {
+      const generation = mocks.auth.current.currentAuthEra().credentialGeneration;
+      generations.push(generation);
+      return generations.length === 1
+        ? oldAnswer.promise
+        : answer({ kind: "unauthorized" });
+    });
+    const queryClient = newQueryClient();
+    const state: HostDoorState = {
+      hostId: "host-1",
+      kind: "host-claimed",
+      detail: null,
+    };
+    noteHostDoorState(state);
+    const view = renderHook(() => useHostClaim("host-1", state), {
+      wrapper: (props: { readonly children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>
+          {props.children}
+        </QueryClientProvider>
+      ),
+    });
+    const queryKey = claimedEntryKey();
+
+    await waitFor(() => expect(generations).toEqual([1]));
+    act(() => mocks.auth.rotateBearer());
+    expect(generations).toEqual([1]);
+    await act(async () => {
+      oldAnswer.resolve({ kind: "unauthorized" });
+      await oldAnswer.promise;
+    });
+    await waitFor(() =>
+      expect(queryClient.getQueryState(queryKey)?.fetchStatus).toBe("idle"),
+    );
+
+    expect(queryClient.getQueryData(queryKey)).toEqual({ kind: "unauthorized" });
+    expect(generations).toEqual([1, 2]);
+    expect(view.result.current).toBeNull();
+  });
+
   it("does not re-read A's held claim after B signs in", async () => {
     const heldQueryClient = newQueryClient();
     mocks.read.mockImplementationOnce(() => answer({ kind: "unauthorized" }));

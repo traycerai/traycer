@@ -301,8 +301,13 @@ describe("former members on a team host", () => {
     );
 
     await harness.rotateBearer("token-a2");
+    expect(harness.personReadBearers).toEqual(["Bearer token-a"]);
+    expect(screen.queryByText("Former Member")).toBeNull();
+    await act(async () => {
+      firstResponse.resolve();
+      await firstResponse.promise;
+    });
     expect(await screen.findByText("Former Member")).toBeTruthy();
-    firstResponse.resolve();
     expect(harness.personReadBearers).toEqual([
       "Bearer token-a",
       "Bearer token-a2",

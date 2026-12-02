@@ -50,11 +50,9 @@ const EXEMPTIONS: ReadonlyMap<string, string> = new Map([
 ]);
 
 interface QueryLiteral {
-  readonly file: string;
   readonly queryKeyText: string;
   readonly queryFn: ts.Expression;
   readonly hasSignInReadMeta: boolean;
-  readonly source: ts.SourceFile;
 }
 
 function parseSource(file: string, sourceText: string): ts.SourceFile {
@@ -116,8 +114,7 @@ function functionDefinitions(
   return definitions;
 }
 
-function queryLiterals(file: string, sourceText: string): QueryLiteral[] {
-  const parsed = parseSource(file, sourceText);
+function queryLiterals(parsed: ts.SourceFile): QueryLiteral[] {
   const literals: QueryLiteral[] = [];
   const visit = (node: ts.Node): void => {
     if (ts.isObjectLiteralExpression(node)) {
@@ -138,14 +135,12 @@ function queryLiterals(file: string, sourceText: string): QueryLiteral[] {
             propertyName(property.name) === "meta",
         );
         literals.push({
-          file,
           queryKeyText: normalizeQueryKeyText(
             key?.initializer.getText(parsed) ?? "<missing queryKey>",
           ),
           queryFn: queryFn.initializer,
           hasSignInReadMeta:
             meta !== undefined && containsSignInReadMeta(meta.initializer),
-          source: parsed,
         });
       }
     }
@@ -240,8 +235,9 @@ function unmarkedReaders(): {
     const relative = path.relative(SRC_DIR, file).split(path.sep).join("/");
     if (relative === AUTH_SERVICE) return [];
     const sourceText = readFileSync(file, "utf8");
-    const definitions = functionDefinitions(parseSource(file, sourceText));
-    return queryLiterals(file, sourceText).flatMap((query) => {
+    const parsed = parseSource(file, sourceText);
+    const definitions = functionDefinitions(parsed);
+    return queryLiterals(parsed).flatMap((query) => {
       if (
         !reachesAuthServiceRead(query.queryFn, definitions, methods) ||
         query.hasSignInReadMeta
