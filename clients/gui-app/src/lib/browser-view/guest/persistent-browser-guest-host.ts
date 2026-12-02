@@ -30,6 +30,8 @@ import {
   HOSTED_TILE_INSTANCE_ID_ATTRIBUTE,
   HOSTED_TILE_PANE_ID_ATTRIBUTE,
   HOSTED_TILE_VIEW_TAB_ID_ATTRIBUTE,
+  HOSTED_TILE_VIEW_TAB_KIND_ATTRIBUTE,
+  type HostedTileViewTabKind,
 } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 
 const PERSISTENT_BROWSER_GUEST_HOST_TEST_ID = "persistent-browser-guest-host";
@@ -63,6 +65,7 @@ export interface BrowserGuestTilePlacement {
   readonly registrationId: string;
   readonly instanceId: string;
   readonly viewTabId: string;
+  readonly viewTabKind: HostedTileViewTabKind;
   readonly paneId: string;
   readonly presented: boolean;
   readonly viewport: {
@@ -1059,12 +1062,17 @@ function applyGuestPosture(
   wrapper.setAttribute(HOSTED_TILE_INSTANCE_ID_ATTRIBUTE, ownership.instanceId);
   wrapper.setAttribute(HOSTED_TILE_PANE_ID_ATTRIBUTE, ownership.paneId);
   wrapper.setAttribute(HOSTED_TILE_VIEW_TAB_ID_ATTRIBUTE, ownership.viewTabId);
+  wrapper.setAttribute(
+    HOSTED_TILE_VIEW_TAB_KIND_ATTRIBUTE,
+    ownership.viewTabKind,
+  );
 }
 
 function clearHostedTileOwnership(wrapper: HTMLElement): void {
   wrapper.removeAttribute(HOSTED_TILE_INSTANCE_ID_ATTRIBUTE);
   wrapper.removeAttribute(HOSTED_TILE_PANE_ID_ATTRIBUTE);
   wrapper.removeAttribute(HOSTED_TILE_VIEW_TAB_ID_ATTRIBUTE);
+  wrapper.removeAttribute(HOSTED_TILE_VIEW_TAB_KIND_ATTRIBUTE);
 }
 
 /**

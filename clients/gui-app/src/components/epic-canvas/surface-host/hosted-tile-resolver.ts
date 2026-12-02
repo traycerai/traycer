@@ -15,12 +15,15 @@
  *   `isTargetInsideHostedTile`).
  */
 import { cssEscape } from "@/lib/dom/css-escape";
+import type { TabRef } from "@/stores/tabs/types";
 import {
   HOSTED_TILE_INSTANCE_ID_ATTRIBUTE,
   HOSTED_TILE_PANE_ID_ATTRIBUTE,
   HOSTED_TILE_RECORD_SELECTOR,
   HOSTED_TILE_VIEW_TAB_ID_ATTRIBUTE,
+  HOSTED_TILE_VIEW_TAB_KIND_ATTRIBUTE,
   type HostedTileOwnership,
+  type HostedTileViewTabKind,
 } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 
 /**
@@ -56,6 +59,22 @@ export function resolveHostedTileOwnership(
     return null;
   }
   return { instanceId, paneId, viewTabId };
+}
+
+/**
+ * The top-level tab owning the hosted record `target` is inside, as the record
+ * names it: its view tab id together with that tab's kind. `null` outside a
+ * record, or on a record that does not name both.
+ */
+export function resolveHostedTileOwningTab(
+  target: Element,
+): (TabRef & { readonly kind: HostedTileViewTabKind }) | null {
+  const record = target.closest(HOSTED_TILE_RECORD_SELECTOR);
+  if (record === null) return null;
+  const id = record.getAttribute(HOSTED_TILE_VIEW_TAB_ID_ATTRIBUTE);
+  const kind = record.getAttribute(HOSTED_TILE_VIEW_TAB_KIND_ATTRIBUTE);
+  if (id === null || (kind !== "epic" && kind !== "draft")) return null;
+  return { kind, id };
 }
 
 /**

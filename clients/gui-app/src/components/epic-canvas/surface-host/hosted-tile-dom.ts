@@ -15,15 +15,28 @@
  * calls for - this module and `hosted-tile-resolver.ts`
  * are the infrastructure that wiring needs, not the wiring itself.
  */
+import type { TabRef } from "@/stores/tabs/types";
+
 export const HOSTED_TILE_INSTANCE_ID_ATTRIBUTE = "data-hosted-tile-instance-id";
 export const HOSTED_TILE_PANE_ID_ATTRIBUTE = "data-hosted-canvas-pane-id";
 export const HOSTED_TILE_VIEW_TAB_ID_ATTRIBUTE = "data-hosted-view-tab-id";
+/**
+ * The kind of the top-level tab the view tab id names. A canvas tile belongs
+ * to an epic tab and a Start Page tile to its draft tab; the two id spaces are
+ * not disjoint by construction, so the id alone does not name a tab.
+ */
+export const HOSTED_TILE_VIEW_TAB_KIND_ATTRIBUTE = "data-hosted-view-tab-kind";
+
+export type HostedTileViewTabKind = Extract<TabRef["kind"], "epic" | "draft">;
 
 export const HOSTED_TILE_RECORD_SELECTOR = `[${HOSTED_TILE_INSTANCE_ID_ATTRIBUTE}]`;
 
 export interface HostedTileOwnership {
   readonly instanceId: string;
   readonly paneId: string;
-  /** The owning top-level (`"epic"` kind) tab id. */
+  /**
+   * The owning top-level tab's id; `HOSTED_TILE_VIEW_TAB_KIND_ATTRIBUTE` names
+   * its kind.
+   */
   readonly viewTabId: string;
 }

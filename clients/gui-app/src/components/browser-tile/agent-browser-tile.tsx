@@ -33,6 +33,7 @@ import {
   browserTileHostOwnsClose,
   browserTileKey,
   browserTileScope,
+  browserTileViewTabKind,
   type BrowserTilePlacement,
 } from "./browser-tile-placement";
 import {
@@ -322,6 +323,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     registrationId,
     instanceId: props.node.instanceId,
     viewTabId: tileKey.viewTabId,
+    viewTabKind: browserTileViewTabKind(placement),
     paneId: tileKey.paneId,
     presented: surfaceReady,
     tileKey,

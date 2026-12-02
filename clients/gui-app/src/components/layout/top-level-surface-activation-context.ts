@@ -1,10 +1,19 @@
 import { createContext, use, type FocusEvent, type PointerEvent } from "react";
 import type { HeaderTab } from "@/stores/tabs/types";
+import type { PaneActivationOwnership } from "@/components/epic-canvas/pane-activation";
 
 export type TopLevelSurfaceActivator = (tab: HeaderTab) => void;
 
 export const TopLevelSurfaceActivationContext =
   createContext<TopLevelSurfaceActivator | null>(null);
+
+/**
+ * The activation of the mounted top-level surface around this point, `null`
+ * outside one. A subtree portaled INTO the surface from elsewhere in the React
+ * tree is not under the surface's capture handlers, so it applies these itself.
+ */
+export const TopLevelSurfaceOwnActivationContext =
+  createContext<PaneActivationOwnership | null>(null);
 
 export function useTopLevelSurfaceActivator(): TopLevelSurfaceActivator | null {
   return use(TopLevelSurfaceActivationContext);
