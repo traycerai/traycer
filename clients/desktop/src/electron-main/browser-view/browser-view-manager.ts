@@ -839,7 +839,7 @@ export class BrowserViewManager {
           return;
         case "pointer":
         case "wheel":
-          this.nativeCapture.observeDesktopInput(entry, report.kind);
+          this.entryFactory.observeUnmarkedInput(entry, report.kind);
           return;
       }
     }

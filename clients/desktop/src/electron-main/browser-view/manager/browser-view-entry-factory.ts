@@ -190,12 +190,8 @@ export class BrowserViewEntryFactory {
         },
         "input-event": (_event: Event, input: InputEvent): void => {
           this.agentFocus.handleGuestInput(entry, input);
-          // A tool on an open DevTools port or pipe can synthesize one
-          // unmarked.
           const trigger = personGesture(input);
-          if (trigger !== null && !this.isRemoteDebuggingOn()) {
-            this.observeDesktopInput(entry, trigger);
-          }
+          if (trigger !== null) this.observeUnmarkedInput(entry, trigger);
           const phase = scrollPhase(input.type);
           if (phase !== null) this.observeGuestScroll(entry, phase);
         },
@@ -527,7 +523,7 @@ export class BrowserViewEntryFactory {
    */
   handleHeldKey(entry: BrowserViewEntry, input: BrowserViewKeyInput): void {
     if (isBareModifierKey(input.key)) return;
-    if (!input.isAutoRepeat) this.observeDesktopInput(entry, "keyboard");
+    if (!input.isAutoRepeat) this.observeUnmarkedInput(entry, "keyboard");
     const reserved = this.chords.match(entry.surface?.windowId ?? null, input);
     if (reserved === null) {
       this.zoomForKey(entry, input);
@@ -535,6 +531,19 @@ export class BrowserViewEntryFactory {
     }
     if (reserved.command === null || input.isAutoRepeat) return;
     this.chords.dispatch(entry.surface, reserved);
+  }
+
+  /**
+   * Input with no debugger mark to tell who made it: a guest's unmarked wheel
+   * or touch, or what the app page took for a held guest. A tool on an open
+   * DevTools port or pipe can synthesize the first and drive the page that
+   * reports the second, so with one open it takes nothing over.
+   */
+  observeUnmarkedInput(
+    entry: BrowserViewEntry,
+    trigger: BrowserViewTakeoverTrigger,
+  ): void {
+    if (!this.isRemoteDebuggingOn()) this.observeDesktopInput(entry, trigger);
   }
 
   /** Zooms the guest for its zoom keys; false for any other key. */

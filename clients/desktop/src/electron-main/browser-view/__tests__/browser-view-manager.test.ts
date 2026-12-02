@@ -913,6 +913,8 @@ interface Harness {
   readonly pagePrompts: Array<
     BrowserViewPagePromptChange & { readonly windowId: string }
   >;
+  /** Whether the harness's run reads as having a DevTools port open. */
+  readonly setRemoteDebuggingOn: (on: boolean) => void;
   readonly guestInputHeld: Array<
     BrowserViewGuestInputHeld & { readonly windowId: string }
   >;
@@ -1013,6 +1015,7 @@ function createHarnessWithOptions(
   const interactedTiles: BrowserViewTileKey[] = [];
   const interactionWindowIds: string[] = [];
   const guestInputHeld: Harness["guestInputHeld"] = [];
+  let remoteDebuggingOn = false;
   const pagePrompts: Harness["pagePrompts"] = [];
   const heldDrawingWindowIds: string[] = [];
   const windowDrawingReleases: string[] = [];
@@ -1130,7 +1133,7 @@ function createHarnessWithOptions(
     releaseRendererGuest,
     getWindow: (windowId) => windows.get(windowId) ?? null,
     getFocusWindow: () => null,
-    isRemoteDebuggingOn: () => false,
+    isRemoteDebuggingOn: () => remoteDebuggingOn,
     isWindowShown: (windowId) => !hiddenWindowIds.has(windowId),
     isScreenLocked: () => false,
     isWindowHeldDrawing: () => false,
@@ -1345,6 +1348,9 @@ function createHarnessWithOptions(
     interactedTiles,
     interactionWindowIds,
     guestInputHeld,
+    setRemoteDebuggingOn: (on) => {
+      remoteDebuggingOn = on;
+    },
     pagePrompts,
     heldDrawingWindowIds,
     windowDrawingReleases,
@@ -2255,6 +2261,19 @@ describe("BrowserViewManager native tab lifecycle", () => {
       elapsed += 500;
     }
     expect(takeovers).toHaveLength(3);
+
+    harness.setRemoteDebuggingOn(true);
+    for (const report of reports) {
+      harness.manager.reportHeldGuestInput("window-1", report);
+      elapsed += 500;
+    }
+    expect(takeovers).toHaveLength(3);
+    harness.manager.reportHeldGuestInput("window-1", {
+      kind: "focused",
+      registrationId,
+    });
+    expect(isHeldGuestFocused(view)).toBe(true);
+    harness.setRemoteDebuggingOn(false);
 
     harness.manager.setNativeTabDialogOwner(
       capability,
