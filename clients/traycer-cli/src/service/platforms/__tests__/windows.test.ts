@@ -8390,19 +8390,25 @@ describe("Windows cooperative stop", () => {
 
   function expectTaskStateFingerprint(
     calls: readonly RecordedCall[],
-    xml: string,
+    xml: string | readonly string[],
     count: number,
   ): void {
-    const fingerprint = createHash("sha256").update(xml, "utf8").digest("hex");
+    const expected = typeof xml === "string" ? Array(count).fill(xml) : xml;
+    const fingerprints = expected.map((entry) =>
+      createHash("sha256").update(entry, "utf8").digest("hex"),
+    );
     const stateReads = calls.filter((call) =>
       isRegisteredTaskStateRead(call.command, call.args),
     );
     expect(stateReads).toHaveLength(count);
     expect(
-      stateReads.every((call) =>
-        (call.args[3] ?? "").includes(`if ($digest -ne '${fingerprint}')`),
-      ),
-    ).toBe(true);
+      stateReads.map((call) => {
+        const match = (call.args[3] ?? "").match(
+          /if \(\$digest -ne '([0-9a-f]+)'\)/,
+        );
+        return match?.[1] ?? null;
+      }),
+    ).toEqual(fingerprints);
   }
 
   const exactTaskInstanceEnumerator = [
@@ -8438,6 +8444,157 @@ describe("Windows cooperative stop", () => {
       queryTaskXml: async () => ({ kind: "xml", xml }),
     });
   }
+
+  it.each([
+    ["XML-disabled task (force false)", "xml-disabled", false],
+    ["demand-disabled task (force false)", "demand-disabled", false],
+    ["absent task (force false)", "absent", false],
+    ["XML-disabled task (force true)", "xml-disabled", true],
+    ["demand-disabled task (force true)", "demand-disabled", true],
+    ["absent task (force true)", "absent", true],
+  ] as const)(
+    "non-strict stopForRestart refuses a %s before any stop or stand-down",
+    async (_caseName, taskState, force) => {
+      const xml = ownedTaskXml(label);
+      const disabledXml = xml.replace(
+        "<Enabled>true</Enabled>",
+        "<Enabled>false</Enabled>",
+      );
+      setWindowsDefinitionDepsForTests({
+        ...ownedDefinitionDeps(label),
+        queryTaskXml: async () =>
+          taskState === "absent"
+            ? { kind: "absent" }
+            : {
+                kind: "xml",
+                xml: taskState === "xml-disabled" ? disabledXml : xml,
+              },
+      });
+      const calls: RecordedCall[] = [];
+      const runner: ProcessRunner = async (command, args) => {
+        calls.push({ command, args });
+        return isRegisteredTaskStateRead(command, args)
+          ? success(taskState === "demand-disabled" ? "demand-disabled" : "3")
+          : success("");
+      };
+      const controller = createWindowsController(runner, noTimingDeps);
+
+      await expect(controller.relaunchRegistration(label)).resolves.toEqual({
+        kind: "none",
+      });
+      await expect(
+        controller.stopForRestart(label, { force }),
+      ).rejects.toMatchObject({ code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED });
+
+      expect(mocks.requestCooperativeShutdownReporting).not.toHaveBeenCalled();
+      expect(calls.some((call) => call.command === "schtasks")).toBe(false);
+      expect(calls.some((call) => isScanCall(call.command, call.args))).toBe(
+        false,
+      );
+      expect(
+        calls.every((call) =>
+          isRegisteredTaskStateRead(call.command, call.args),
+        ),
+      ).toBe(true);
+    },
+  );
+
+  it("an unreadable start-state read proceeds with the non-strict stop", async () => {
+    setWindowsDefinitionDepsForTests(ownedDefinitionDeps(label));
+    const base = convergingTableRunner([]);
+    const runner: ProcessRunner = async (command, args, options) => {
+      if (isRegisteredTaskStateRead(command, args)) {
+        base.calls.push({ command, args });
+        throw new Error("temporary scheduler query failure");
+      }
+      return base.runner(command, args, options);
+    };
+    const controller = createWindowsController(runner, noTimingDeps);
+
+    await expect(
+      controller.stopForRestart(label, { force: false }),
+    ).resolves.toEqual({ forcedRecycle: false });
+
+    expect(
+      base.calls.filter((call) =>
+        isRegisteredTaskStateRead(call.command, call.args),
+      ),
+    ).toHaveLength(1);
+    expect(
+      base.calls.some(
+        (call) => call.command === "schtasks" && call.args[0] === "/End",
+      ),
+    ).toBe(true);
+  });
+
+  it("non-strict relaunchAfterRestart refuses a disabled task without /Run", async () => {
+    const xml = ownedTaskXml(label);
+    setWindowsDefinitionDepsForTests({
+      ...ownedDefinitionDeps(label),
+      queryTaskXml: async () => ({ kind: "xml", xml }),
+    });
+    const base = convergingTableRunner([]);
+    const runner: ProcessRunner = async (command, args, options) => {
+      if (isRegisteredTaskStateRead(command, args)) {
+        base.calls.push({ command, args });
+        return success("3");
+      }
+      return base.runner(command, args, options);
+    };
+    const controller = createWindowsController(runner, noTimingDeps);
+    const stopped = await controller.stopForRestart(label, { force: false });
+    const disabledXml = xml.replace(
+      "<Enabled>true</Enabled>",
+      "<Enabled>false</Enabled>",
+    );
+    setWindowsDefinitionDepsForTests({
+      ...ownedDefinitionDeps(label),
+      queryTaskXml: async () => ({ kind: "xml", xml: disabledXml }),
+    });
+
+    await expect(
+      controller.relaunchAfterRestart(label, stopped),
+    ).rejects.toMatchObject({ code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED });
+    expect(
+      base.calls.some(
+        (call) => call.command === "schtasks" && call.args[0] === "/Run",
+      ),
+    ).toBe(false);
+  });
+
+  it("strict stopForRestart refuses a disabled task before cooperative shutdown", async () => {
+    const xml = ownedTaskXml(label).replace(
+      "<Enabled>true</Enabled>",
+      "<Enabled>false</Enabled>",
+    );
+    setWindowsDefinitionDepsForTests({
+      ...ownedDefinitionDeps(label),
+      queryTaskXml: async () => ({ kind: "xml", xml }),
+    });
+    const calls: RecordedCall[] = [];
+    const runner: ProcessRunner = async (command, args) => {
+      calls.push({ command, args });
+      return isRegisteredTaskStateRead(command, args)
+        ? success("disabled")
+        : success("");
+    };
+    const controller = createWindowsController(runner, noTimingDeps);
+
+    await expect(
+      controller.stopForRestart(label, {
+        force: false,
+        shutdownMode: "require-cooperative",
+      }),
+    ).rejects.toBeDefined();
+
+    expect(mocks.requestStrictCooperativeShutdown).not.toHaveBeenCalled();
+    expect(mocks.requestCooperativeShutdownReporting).not.toHaveBeenCalled();
+    expect(
+      calls.some(
+        (call) => call.command === "schtasks" && call.args[0] === "/End",
+      ),
+    ).toBe(false);
+  });
 
   // A stopped host is not there to ask; the ordinary path only sweeps the
   // task and any survivors, and a stop with no metadata must stay idempotent.
@@ -9556,7 +9713,7 @@ describe("Windows cooperative stop", () => {
       const stateReads = calls.filter((call) =>
         isRegisteredTaskStateRead(call.command, call.args),
       );
-      expectTaskStateFingerprint(stateReads, xml, 2);
+      expectTaskStateFingerprint(stateReads, [xml, xml], 2);
       expect(
         calls.filter(
           (call) => call.command === "schtasks" && call.args[0] === "/Run",
@@ -9974,7 +10131,7 @@ describe("Windows cooperative stop", () => {
 
   it.each(BUSY_SITES)(
     "$name: a busy host refuses with E_HOST_BUSY before any OS mutation",
-    async ({ invoke }) => {
+    async ({ name, invoke }) => {
       mocks.requestCooperativeShutdownReporting.mockResolvedValue({
         kind: "busy",
       });
@@ -9983,13 +10140,19 @@ describe("Windows cooperative stop", () => {
       await expect(invoke(controller)).rejects.toMatchObject({
         code: CLI_ERROR_CODES.HOST_BUSY,
       });
-      // Only the guard's read-only scan ran: no /End, no kill - `some call is
-      // schtasks` would miss a kill script, which is a `powershell.exe` call
-      // too, so every recorded call must still be that same read.
+      // The restart half now reads whether its task can start before asking
+      // the host. All remaining runner calls are the guard's read-only scan.
       expect(calls.some((call) => call.command === "schtasks")).toBe(false);
-      expect(calls.every((call) => isScanCall(call.command, call.args))).toBe(
-        true,
-      );
+      expect(
+        calls.filter((call) =>
+          isRegisteredTaskStateRead(call.command, call.args),
+        ),
+      ).toHaveLength(name === "stopForRestart" ? 1 : 0);
+      expect(
+        calls
+          .filter((call) => !isRegisteredTaskStateRead(call.command, call.args))
+          .every((call) => isScanCall(call.command, call.args)),
+      ).toBe(true);
       expect(mocks.removeHostPidMetadata).not.toHaveBeenCalled();
     },
   );
@@ -10028,12 +10191,19 @@ describe("Windows cooperative stop", () => {
           : controller.stopForRestart(label, { force: false });
 
       await expect(attempt).rejects.toBe(lost);
-      // Same reading as the busy refusal above: only the guard's read-only
-      // scan ran - no /End, no kill.
+      // stopForRestart may first read whether the task can start; no /End or
+      // kill runs after mutation authority is lost during the host request.
       expect(calls.some((call) => call.command === "schtasks")).toBe(false);
-      expect(calls.every((call) => isScanCall(call.command, call.args))).toBe(
-        true,
-      );
+      expect(
+        calls.filter((call) =>
+          isRegisteredTaskStateRead(call.command, call.args),
+        ),
+      ).toHaveLength(operation === "restart" ? 1 : 0);
+      expect(
+        calls
+          .filter((call) => !isRegisteredTaskStateRead(call.command, call.args))
+          .every((call) => isScanCall(call.command, call.args)),
+      ).toBe(true);
       expect(mocks.removeHostPidMetadata).not.toHaveBeenCalled();
     },
   );
@@ -10083,7 +10253,7 @@ describe("Windows cooperative stop", () => {
 
       expect(mocks.requestCooperativeShutdownReporting).not.toHaveBeenCalled();
       expect(mocks.requestShutdownClaimReporting).not.toHaveBeenCalled();
-      expect(calls[0]).toMatchObject({
+      expect(calls[operation === "restart" ? 1 : 0]).toMatchObject({
         command: "schtasks",
         args: ["/End", "/TN", "\\Traycer\\Host-Staging"],
       });
@@ -10808,7 +10978,7 @@ describe("the cooperative-shutdown guard", () => {
 
   it.each(FORCED_SITES)(
     "$name with force never asks and never scans for the guard - the first call of all is /End",
-    async ({ invoke }) => {
+    async ({ name, invoke }) => {
       const { runner, calls } = convergingTableRunner([
         { processId: 100, parentProcessId: 1, slot: true },
       ]);
@@ -10818,7 +10988,12 @@ describe("the cooperative-shutdown guard", () => {
 
       expect(mocks.requestCooperativeShutdownReporting).not.toHaveBeenCalled();
       expect(mocks.requestShutdownClaimReporting).not.toHaveBeenCalled();
-      expect(calls[0]).toMatchObject({
+      expect(
+        calls.filter((call) =>
+          isRegisteredTaskStateRead(call.command, call.args),
+        ),
+      ).toHaveLength(name === "stopForRestart" ? 1 : 0);
+      expect(calls[name === "stopForRestart" ? 1 : 0]).toMatchObject({
         command: "schtasks",
         args: ["/End", "/TN", "\\Traycer\\Host-Staging"],
       });
@@ -11042,7 +11217,7 @@ describe("the cooperative-shutdown guard", () => {
 
   it.each(CLAIM_ONLY_SITES)(
     "$name stops on a busy held claim before /End or any kill",
-    async ({ invoke }) => {
+    async ({ name, invoke }) => {
       mocks.requestShutdownClaimReporting.mockResolvedValue({
         kind: "busy" as const,
       });
@@ -11055,9 +11230,16 @@ describe("the cooperative-shutdown guard", () => {
 
       expect(mocks.requestShutdownClaimReporting).toHaveBeenCalledTimes(1);
       expect(mocks.requestCooperativeShutdownReporting).not.toHaveBeenCalled();
-      expect(calls.every((call) => isScanCall(call.command, call.args))).toBe(
-        true,
-      );
+      expect(
+        calls.filter((call) =>
+          isRegisteredTaskStateRead(call.command, call.args),
+        ),
+      ).toHaveLength(name === "stopForRestart" ? 1 : 0);
+      expect(
+        calls
+          .filter((call) => !isRegisteredTaskStateRead(call.command, call.args))
+          .every((call) => isScanCall(call.command, call.args)),
+      ).toBe(true);
       expect(killedPids(calls)).toEqual([]);
       expect(mocks.removeHostPidMetadata).not.toHaveBeenCalled();
     },
@@ -11332,7 +11514,7 @@ describe("the cooperative-shutdown guard", () => {
 
   it.each(BUSY_REFUSAL_SITES)(
     "$name: a busy host refuses with E_HOST_BUSY before any OS mutation, with no /End, no kill, and no pid-metadata purge",
-    async ({ invoke }) => {
+    async ({ name, invoke }) => {
       mocks.requestCooperativeShutdownReporting.mockResolvedValue({
         kind: "busy",
       });
@@ -11345,15 +11527,20 @@ describe("the cooperative-shutdown guard", () => {
         invoke(controller, serviceLabelFor("staging")),
       ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_BUSY });
 
-      // Only the guard's read-only scan ran: no /End, no kill - `some call is
-      // schtasks` would miss a kill script, which is a `powershell.exe` call
-      // too, so every recorded call must still be that same read, and the
-      // slot-matched host (pid 100) must never have been killed. The busy
-      // refusal never reaches the pid-metadata purge either.
+      // stopForRestart may read the task start state before the guard scan;
+      // no /End or kill runs, and the slot-matched host (pid 100) stays live.
+      // The busy refusal never reaches the pid-metadata purge either.
       expect(calls.some((call) => call.command === "schtasks")).toBe(false);
-      expect(calls.every((call) => isScanCall(call.command, call.args))).toBe(
-        true,
-      );
+      expect(
+        calls.filter((call) =>
+          isRegisteredTaskStateRead(call.command, call.args),
+        ),
+      ).toHaveLength(name === "stopForRestart" ? 1 : 0);
+      expect(
+        calls
+          .filter((call) => !isRegisteredTaskStateRead(call.command, call.args))
+          .every((call) => isScanCall(call.command, call.args)),
+      ).toBe(true);
       expect(killedPids(calls)).toEqual([]);
       expect(mocks.removeHostPidMetadata).not.toHaveBeenCalled();
     },
