@@ -552,6 +552,12 @@ export class PerWindowState {
       });
     };
     delivered.onDeliveriesLoaded(reconcile);
+    // Windows a file unread at launch brings back are filtered as they come,
+    // and their removals count once that file is written.
+    this.store?.filterRecoveredWindows((snapshot) =>
+      this.withoutDelivered(snapshot),
+    );
+    this.store?.onRecovered(reconcile);
     reconcile();
   }
 
@@ -620,11 +626,14 @@ export class PerWindowState {
       }
     // Each write holds the whole file: once one that started after these
     // removals is on disk, every earlier removal is too, a failed one
-    // included. A failure advances nothing; a later removal covers it.
+    // included. A failure advances nothing; a later removal covers it. Nor
+    // does a write while the file could not be read: the copies in it are
+    // unknown until it is.
     if (Object.keys(changes).length > 0)
       await this.store?.setWindowSnapshots(changes, [], null);
     else await this.store?.flush();
-    source?.removalsWritten(revision);
+    if (this.store?.loadedAuthoritatively() !== false)
+      source?.removalsWritten(revision);
   }
 
   private withoutDelivered(snapshot: PerWindowSnapshot): PerWindowSnapshot {

@@ -817,6 +817,113 @@ describe("a landing Send on the desktop", () => {
     expect(main.draftIds("w2")).toEqual([]);
   });
 
+  it("keeps a delivery while the window file cannot be read, and takes its copy out of that file once it reads", async () => {
+    const host = new FakeHost();
+    const main = await startMain(null);
+    const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
+    await writeDraft(sender, DRAFT, "ship it");
+    await landed(main.disk.flush());
+    const windowFile = join(main.directory, "desktop-windows.json");
+    const beforeDelivery = await readFile(windowFile, "utf8");
+    const sent = await pressSend(sender, "epic-a", ALICE, DRAFT);
+    if (sent.kind !== "send") throw new Error(sent.reason);
+    await sent.send.settle("landed");
+    await landed(main.close());
+    mains.splice(mains.indexOf(main), 1);
+
+    // A crash left the window file as it was before the delivery, and the
+    // next launch cannot read it; a window that did not hold the draft opens.
+    await writeFile(windowFile, beforeDelivery);
+    await rename(windowFile, `${windowFile}.saved`);
+    await mkdir(windowFile);
+    const relaunched = await startMain(main.directory);
+    const other = await openWindow(relaunched, {
+      id: "w2",
+      userId: ALICE,
+      host,
+    });
+    other.drive();
+    await elapse(0);
+    expect(relaunched.view().deliveries).toHaveLength(1);
+
+    // The file reads again, and the next write takes the copy out of it.
+    await rmdir(windowFile);
+    await rename(`${windowFile}.saved`, windowFile);
+    await writeDraft(other, "draft-2", "another");
+    await landed(relaunched.disk.flush());
+    await elapse(0);
+    const saved: unknown = JSON.parse(await readFile(windowFile, "utf8"));
+    expect(saved).toMatchObject({ windows: { w1: { landingDrafts: [] } } });
+    await landed(relaunched.disk.flush());
+    await elapse(0);
+    expect(relaunched.view().deliveries).toEqual([]);
+  });
+
+  it("keeps a delivery while its retirement is kept only in memory, until storage holds it", async () => {
+    const host = new FakeHost();
+    const main = await startMain(null);
+    const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
+    await writeDraft(sender, DRAFT, "ship it");
+    const sent = await pressSend(sender, "epic-a", ALICE, DRAFT);
+    if (sent.kind !== "send") throw new Error(sent.reason);
+    // Main takes every copy as sent out: no window keeps one.
+    await sent.send.settle("landed");
+    const write = Storage.prototype.setItem.bind(globalThis.localStorage);
+    // Storage refuses retirement receipts only.
+    const refused = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation((key, value) => {
+        if (sender.retirement.isLandingDraftRetirementKey(key))
+          throw new DOMException("full", "QuotaExceededError");
+        write(key, value);
+      });
+
+    sender.drive();
+    await landed(main.disk.flush());
+    await elapse(0);
+    expect(sender.retirement.landingDraftIsRetired(DRAFT)).toBe(true);
+    expect(main.view().deliveries).toHaveLength(1);
+
+    refused.mockRestore();
+    await elapse(SETTLE_RETRY_MS);
+    await landed(main.disk.flush());
+    await elapse(0);
+    expect(
+      Object.keys(globalThis.localStorage).filter((key) =>
+        sender.retirement.isLandingDraftRetirementKey(key),
+      ),
+    ).toHaveLength(1);
+    expect(main.view().deliveries).toEqual([]);
+  });
+
+  it("keeps a landing the create confirmed before the deadline, through main's write retry, though a sibling reaches the deadline unable to look", async () => {
+    const host = new FakeHost();
+    const main = await startMain(null);
+    const origin = await openWindow(main, { id: "w1", userId: ALICE, host });
+    const sibling = await openWindow(main, { id: "w2", userId: ALICE, host });
+    await writeDraft(origin, DRAFT, "ship it");
+    const sent = await pressSend(origin, "epic-a", ALICE, DRAFT);
+    if (sent.kind !== "send") throw new Error(sent.reason);
+    sibling.drive();
+    await elapse(DEADLINE_MS - 1_000);
+
+    // The create's answer at +89 s; main does not save it the first time.
+    main.fs.failNext = "rename";
+    const confirmed = sent.send.settle("landed");
+    await elapse(0);
+    expect(main.stamps()[DRAFT]).toBeDefined();
+    host.reachable = false;
+    await elapse(SETTLE_RETRY_MS);
+
+    expect(await confirmed).toBe("settled");
+    expect(main.stamps()).toEqual({});
+    expect(main.draftIds("w1")).toEqual([]);
+    expect(main.view().deliveries.map(({ draftId }) => draftId)).toEqual([
+      DRAFT,
+    ]);
+    expect(toasts.error).not.toHaveBeenCalled();
+  });
+
   it("once delivered, takes its draft out of every window and main's copy of each, but keeps a copy edited since, after a relaunch too", async () => {
     const host = new FakeHost();
     host.epics.add("epic-a");

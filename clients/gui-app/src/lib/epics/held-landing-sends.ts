@@ -45,7 +45,7 @@ import {
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import {
-  landingDraftIsRetired,
+  landingDraftRetirementIsSaved,
   retireLandingDraft,
 } from "@/lib/drafts/landing-draft-retirement";
 
@@ -151,12 +151,14 @@ export function beginLandingSend(input: {
     send: {
       stamp,
       pastDeadline: () => Date.now() >= deadlineOf(stamp),
+      // Under the draft's lock, the one the deadline settles under: an
+      // outcome this window has is saved, retries and all, before the
+      // deadline can look.
       settle: async (outcome) => {
-        const settled = await settleLandingSendOnce(
-          input.draftId,
-          stamp,
-          outcome,
+        const settled = await withLock(
+          landingSendLock(input.draftId),
           null,
+          () => settleLandingSendOnce(input.draftId, stamp, outcome, null),
         );
         disarm();
         return settled === "settled" ? "settled" : "stale";
@@ -248,14 +250,30 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
   >();
   const driver = new AbortController();
   let acknowledged = 0;
+  let retryingUnsaved = false;
 
   // Each delivery main still keeps: retired here unless a window keeps an
   // edited copy, so a host that offers the draft back has it deleted; then
-  // acknowledged once main holds every write this window made before.
+  // acknowledged once storage holds the receipts and main holds every write
+  // this window made before.
   const followDeliveries = (view: LandingSendsView): void => {
-    for (const delivery of view.deliveries)
-      if (!delivery.kept && !landingDraftIsRetired(delivery.draftId))
-        retireLandingDraft(delivery.draftId, null);
+    let saved = true;
+    for (const delivery of view.deliveries) {
+      if (delivery.kept) continue;
+      retireLandingDraft(delivery.draftId, null);
+      saved = landingDraftRetirementIsSaved(delivery.draftId) && saved;
+    }
+    if (!saved) {
+      // Kept only in memory: main keeps the delivery until storage holds it.
+      if (!retryingUnsaved) {
+        retryingUnsaved = true;
+        void waitFor(SETTLE_RETRY_MS, driver.signal).then(() => {
+          retryingUnsaved = false;
+          reconcile();
+        });
+      }
+      return;
+    }
     const revision = view.deliveryRevision;
     if (revision <= acknowledged || landingsSettling > 0) return;
     acknowledged = revision;
@@ -328,7 +346,7 @@ async function settleAtDeadline(
   for (;;) {
     if (signal.aborted) return;
     const outcome = await withLock(
-      `traycer:landing-send:${draftId}`,
+      landingSendLock(draftId),
       signal,
       async () => {
         const live = readLandingSendStamps();
@@ -441,13 +459,17 @@ function webLocks(): LockManager | null {
   return navigatorWithLocks.locks ?? null;
 }
 
+function landingSendLock(draftId: string): string {
+  return `traycer:landing-send:${draftId}`;
+}
+
 /** Run `task` under `name`'s lock, or directly where there are no locks. */
 async function withLock<T>(
   name: string,
-  signal: AbortSignal,
+  signal: AbortSignal | null,
   task: () => Promise<T>,
 ): Promise<T> {
   const locks = webLocks();
   if (locks === null) return task();
-  return locks.request(name, { signal }, task);
+  return locks.request(name, signal === null ? {} : { signal }, task);
 }
