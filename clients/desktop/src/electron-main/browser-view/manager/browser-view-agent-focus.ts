@@ -29,6 +29,7 @@ import type { BrowserViewEntry, BrowserViewSend } from "./browser-view-entry";
 import type { BrowserViewEntryRegistry } from "./browser-view-entry-registry";
 import type { BrowserViewDebugSessions } from "./debug-session-for";
 import { heldKeyEvents } from "./held-key-events";
+import { noteAppKeyHolder } from "../../app/held-guest-focus";
 
 /**
  * The curated commands that inject input, and so can move keyboard focus.
@@ -2246,6 +2247,14 @@ export class BrowserViewAgentFocus {
         this.landedByPerson(state, "app");
       }
     };
+    const isHolding = (): boolean =>
+      state.heldKeys.length > 0 || this.isStray(state, "app");
+    // Whether `onAppKey` takes this key to send on later, for the page's
+    // other key listeners (`noteAppKeyHolder`).
+    const holdsKey = (input: Input): boolean =>
+      (input.type === "keyDown" || input.type === "keyUp") &&
+      !isFromDebugger(input) &&
+      isHolding();
     // Keys the person types after ones held for a hand-back wait behind
     // them, and so do keys that reach the app page while the guard has focus
     // there for the owner tile.
@@ -2255,7 +2264,7 @@ export class BrowserViewAgentFocus {
     ): void => {
       if (input.type !== "keyDown" && input.type !== "keyUp") return;
       if (isFromDebugger(input)) return;
-      if (state.heldKeys.length === 0 && !this.isStray(state, "app")) {
+      if (!isHolding()) {
         // Typed where focus is the person's or app code's: a take-back
         // answered after it leaves focus there.
         const owner = this.resolveOwner(state);
@@ -2277,6 +2286,7 @@ export class BrowserViewAgentFocus {
     app.on("before-mouse-event", onAppMouse);
     app.on("input-event", onAppInput);
     app.on("before-input-event", onAppKey);
+    noteAppKeyHolder(app, holdsKey);
     app.debugger.on("detach", onHostDetach);
     const state: WindowFocus = {
       windowId,
@@ -2306,6 +2316,7 @@ export class BrowserViewAgentFocus {
         window.off("focus", onFocus);
         window.off("blur", onBlur);
         window.off("closed", onClosed);
+        noteAppKeyHolder(app, null);
         if (app.isDestroyed()) return;
         app.off("before-mouse-event", onAppMouse);
         app.off("input-event", onAppInput);

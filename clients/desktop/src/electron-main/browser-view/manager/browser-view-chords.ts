@@ -3,6 +3,7 @@ import {
   normalizeCode,
   parseChordString,
   type ChordParts,
+  type ChordString,
 } from "@traycer-clients/shared/keybindings/chord-core";
 import type { BrowserViewReservedChord } from "@traycer-clients/shared/platform/browser-view";
 import { isTextHistoryShortcut } from "@traycer-clients/shared/keybindings/text-history-shortcut";
@@ -193,6 +194,26 @@ function chordsEqual(a: ChordParts, b: ChordParts): boolean {
     a.shift === b.shift &&
     a.alt === b.alt
   );
+}
+
+/**
+ * Whether a key is `chord` on `platform`, read as the native menu reads its
+ * accelerators: a Latin letter by the letter it types, whatever the layout
+ * (`windowsKeyCode` in `held-key-events.ts`), and any other key as the guest
+ * seam reads it.
+ */
+export function keyTypesChord(
+  input: BrowserViewKeyInput,
+  chord: ChordString,
+  platform: HostPlatform,
+): boolean {
+  const wanted = parseChordString(chord);
+  const pressed = chordFromKeyEvent(input, platform);
+  if (wanted === null || pressed === null) return false;
+  const typed = /^[a-z]$/i.test(input.key)
+    ? { ...pressed, key: input.key.toLowerCase() }
+    : pressed;
+  return chordsEqual(resolveChordForPlatform(wanted, platform), typed);
 }
 
 /** A registered policy row, resolved for this platform. */

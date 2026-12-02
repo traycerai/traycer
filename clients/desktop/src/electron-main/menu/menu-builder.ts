@@ -3,6 +3,7 @@ import {
   type BaseWindow,
   type MenuItemConstructorOptions,
 } from "electron";
+import type { ChordString } from "@traycer-clients/shared/keybindings/chord-core";
 import {
   desktopTopLevelMenuItemId,
   type MenuCommandId,
@@ -186,6 +187,38 @@ function rendererOwnedHistoryRole(
     : { role, registerAccelerator: false };
 }
 
+export interface ViewReloadItem {
+  readonly label: string;
+  readonly command: "view.reload" | "view.forceReload";
+  readonly accelerator: string;
+  /** `accelerator` as a chord, which the shared key matching reads. */
+  readonly chord: ChordString;
+  /** Whether the native menu claims the accelerator on this platform. */
+  readonly registerAccelerator: boolean;
+}
+
+/** The View menu's reload items. */
+export function viewReloadItems(
+  platform: NodeJS.Platform,
+): readonly ViewReloadItem[] {
+  return [
+    {
+      label: "Reload",
+      command: "view.reload",
+      accelerator: "CmdOrCtrl+R",
+      chord: "mod+r",
+      registerAccelerator: registerTerminalConflictingAccelerator(platform),
+    },
+    {
+      label: "Force Reload",
+      command: "view.forceReload",
+      accelerator: "Shift+CmdOrCtrl+R",
+      chord: "mod+shift+r",
+      registerAccelerator: true,
+    },
+  ];
+}
+
 function buildViewMenu(
   state: MenuState,
   actions: MenuBuildActions,
@@ -198,20 +231,15 @@ function buildViewMenu(
           { role: "togglefullscreen" } satisfies MenuItemConstructorOptions,
         ];
   const submenu: MenuItemConstructorOptions[] = [
-    {
-      label: "Reload",
-      accelerator: "CmdOrCtrl+R",
-      registerAccelerator: registerTerminalConflictingAccelerator(
-        state.platform,
-      ),
-      click: (_item, window) => actions.command("view.reload", window ?? null),
-    },
-    {
-      label: "Force Reload",
-      accelerator: "Shift+CmdOrCtrl+R",
-      click: (_item, window) =>
-        actions.command("view.forceReload", window ?? null),
-    },
+    ...viewReloadItems(state.platform).map(
+      (item): MenuItemConstructorOptions => ({
+        id: item.command,
+        label: item.label,
+        accelerator: item.accelerator,
+        registerAccelerator: item.registerAccelerator,
+        click: (_item, window) => actions.command(item.command, window ?? null),
+      }),
+    ),
     { type: "separator" },
     {
       label: "Actual Size",
