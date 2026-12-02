@@ -68,7 +68,7 @@ export type ConfigurationHostRecord = EnvironmentHostRecordV12 & {
 };
 
 export interface ConfigurationHostList {
-  readonly hosts: readonly ConfigurationHostRecord[];
+  readonly hosts: ConfigurationHostRecord[];
 }
 
 function reportedItemState(
@@ -161,8 +161,7 @@ export async function listConfigurationHosts(
  * (`namedHere`), `hiddenHostIds` the rest, which no reader may add back from
  * another source.
  */
-export interface ShownConfigurationHostList
-  extends EnvironmentHostListResponseV12 {
+export interface ShownConfigurationHostList extends EnvironmentHostListResponseV12 {
   readonly hiddenHostIds: readonly string[];
 }
 

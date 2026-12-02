@@ -86,8 +86,9 @@ export type EnvironmentCloudMethod =
  * `shownConfigurationHosts`.
  */
 export type EnvironmentCloudResponse<Method extends EnvironmentCloudMethod> =
-  ResponseOfMethod<HostRpcRegistry, Method> &
-    (Method extends "environment.host.list" ? ConfigurationHostList : unknown) &
+  // First, so a host row reads as the list's own, `remoteAccess` included.
+  (Method extends "environment.host.list" ? ConfigurationHostList : unknown) &
+    ResponseOfMethod<HostRpcRegistry, Method> &
     (Method extends "environment.secrets.create"
       ? AuthnSecretsCreateResponse
       : unknown) &
