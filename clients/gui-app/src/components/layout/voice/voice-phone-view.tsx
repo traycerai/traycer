@@ -13,6 +13,7 @@ import { cn } from "@/lib/utils";
 import { captionSpeaker } from "@/lib/voice/call";
 import { useTracySurfaceStore } from "@/stores/bots/tracy-surface-store";
 import {
+  ownsLastCall,
   useVoiceSessionStore,
   type CallTarget,
   type VoicePhase,
@@ -23,7 +24,7 @@ import {
 type CallViewState = "dial" | "call" | "ended";
 
 function callViewState(state: VoiceSessionState): CallViewState | null {
-  if (!state.phoneViewOpen) return null;
+  if (!state.phoneViewOpen || !ownsLastCall(state)) return null;
   if (state.phase !== "idle") return "call";
   if (state.dial !== null) return "dial";
   if (state.endReason !== null || state.refusal !== null) return "ended";
@@ -349,10 +350,11 @@ export function VoicePhoneBar(): ReactNode {
       talkHeld: s.talkHeld,
       pausedForDictation: s.pausedForDictation,
       driver: s.driver,
+      owned: ownsLastCall(s),
     })),
   );
   const setPhoneViewOpen = useVoiceSessionStore((s) => s.setPhoneViewOpen);
-  if (state.phoneViewOpen) return null;
+  if (state.phoneViewOpen || !state.owned) return null;
   if (state.phase === "idle") return <VoiceOutcomeLine surface="bar" />;
   const driver = state.driver;
   const botTitle = state.callTitle ?? "the bot";
