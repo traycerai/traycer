@@ -486,9 +486,10 @@ test("a page that grows as its preview leaves the transcript's top moves no scro
   expect(Math.abs(after - before)).toBeLessThan(1);
 });
 
+// The phone layout has no Expand: it cannot raise a surface over the task.
 for (const viewport of [
-  { width: 900, height: 700 },
-  { width: 390, height: 700 },
+  { width: 900, height: 700, expandButtons: 1 },
+  { width: 390, height: 700, expandButtons: 0 },
 ]) {
   test(`an inline preview's controls stay at the transcript's top until the preview ends, ${String(viewport.width)}px wide`, async ({
     page,
@@ -512,12 +513,16 @@ for (const viewport of [
     // and is on show with no pointer over the card.
     await scrollEdgeTo(page, preview, "top", 40);
     await expect(toolbar).toHaveCSS("opacity", "1");
+    await expect(toolbar.getByRole("button", { name: "Expand" })).toHaveCount(
+      viewport.expandButtons,
+    );
     expect((await boxOf(row)).bottom).toBeLessThanOrEqual(
       (await boxOf(frame)).top,
     );
 
     // Far down the page the row holds the transcript's top, over the frame,
-    // and its control takes the pointer there.
+    // and its control takes the pointer there. Open in panel is on the row at
+    // every width.
     await scrollEdgeTo(page, preview, "top", -viewport.height);
     const scrollportTop = (await boxOf(scroller)).top;
     expect((await boxOf(frame)).top).toBeLessThan(scrollportTop);
