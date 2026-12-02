@@ -379,6 +379,25 @@ export interface ArtifactBodyResidentLease {
  * action is the single sanctioned escape hatch (Tiptap collaboration binding
  * needs the live `Y.XmlFragment` reference).
  */
+/** How long a swap waits for the outgoing worker's pending chat creations. */
+export const PENDING_CHAT_CREATIONS_READ_TIMEOUT_MS = 1_000;
+
+/**
+ * An outgoing session's pending chat creations, as its worker answered a read
+ * that followed every command main had sent it.
+ *
+ * `creations` is opaque here: the successor's carry command narrows each one
+ * in its own worker. `isCurrent` is false once main has sent the outgoing
+ * session another chat-record input - a record, a removal, a creation begun or
+ * cleared - since the read, because the answer does not reflect it. A swap
+ * carries only a current read, so a removal that raced the read can never
+ * put a removed chat back.
+ */
+export interface PendingChatCreationsRead {
+  readonly creations: readonly unknown[];
+  readonly isCurrent: () => boolean;
+}
+
 export interface OpenEpicState {
   readonly epicId: string;
   /**
@@ -552,6 +571,8 @@ export interface OpenEpicState {
    * was revoked.
    */
   readonly chatRetractions: Readonly<Record<string, ChatRecordRemovalReason>>;
+  /** Projected - see `EpicRecordsProjection.holdsPendingChatCreations`. */
+  readonly holdsPendingChatCreations: boolean;
   readonly chats: ChatsSlice;
   /**
    * The Y.Doc's own terminal-agent entries - the projector's working state,
@@ -1000,6 +1021,19 @@ export interface OpenEpicState {
    * from the request the way a per-surface copy would.
    */
   beginPendingChatCreation: (pending: PendingChatCreation) => void;
+  /**
+   * Retains the creations a session this one replaced in place was still
+   * holding, with their original owner and `createdAt`, under the same gates
+   * as {@link OpenEpicState.beginPendingChatCreation}.
+   */
+  carryPendingChatCreations: (creations: readonly unknown[]) => void;
+  /**
+   * The creations this session's worker holds open, read so a swap can carry
+   * them - see {@link PendingChatCreationsRead}. `null` when the worker is gone
+   * or does not answer within {@link PENDING_CHAT_CREATIONS_READ_TIMEOUT_MS}:
+   * the swap then carries nothing.
+   */
+  readPendingChatCreations: () => Promise<PendingChatCreationsRead | null>;
   /**
    * Drops a retained creation because it will never produce a record - the
    * create call failed.
@@ -1693,6 +1727,11 @@ export function createOpenEpicStore(
    * worker that threw is a real fault, and swallowing it as "the session
    * closed" would turn a bug into a silent no-op.
    */
+  /**
+   * Chat-record inputs sent to this session's worker - see
+   * {@link PendingChatCreationsRead.isCurrent}.
+   */
+  let chatCreationInputSeq = 0;
   const callOrNullOnTeardown = async <T>(
     call: () => Promise<T>,
   ): Promise<T | null> => {
@@ -4167,6 +4206,7 @@ export function createOpenEpicStore(
             );
             if (starters !== get().chatRecordStarters)
               set({ chatRecordStarters: starters });
+            chatCreationInputSeq += 1;
             runtime.command({
               kind: "apply-chat-records",
               payload: { records, issuedAtSeq },
@@ -4239,6 +4279,7 @@ export function createOpenEpicStore(
             set({ tuiAgentRecordListFailed: true });
           },
           applyConfirmedChatMutation: (mutation) => {
+            chatCreationInputSeq += 1;
             runtime.command({
               kind: "apply-confirmed-chat-mutation",
               payload: { mutation },
@@ -4268,6 +4309,7 @@ export function createOpenEpicStore(
                 : dropChatRecordEntriesForChat(heldStarters, delta.chatId);
             if (starters !== heldStarters)
               set({ chatRecordStarters: starters });
+            chatCreationInputSeq += 1;
             runtime.command({
               kind: "apply-chat-record-delta",
               payload: { delta },
@@ -4299,18 +4341,50 @@ export function createOpenEpicStore(
             });
           },
           beginPendingChatCreation: (pending) => {
+            chatCreationInputSeq += 1;
             runtime.command({
               kind: "begin-pending-chat-creation",
               payload: { pending },
             });
           },
+          readPendingChatCreations: async () => {
+            const issuedAtSeq = chatCreationInputSeq;
+            const timer = { id: 0 };
+            const timedOut = new Promise<null>((resolve) => {
+              timer.id = window.setTimeout(() => {
+                resolve(null);
+              }, PENDING_CHAT_CREATIONS_READ_TIMEOUT_MS);
+            });
+            const answer = await Promise.race([
+              callOrNullOnTeardown(() =>
+                runtime.port.call("chat-creations/read", {}, NO_TRANSFER),
+              ),
+              timedOut,
+            ]).finally(() => {
+              window.clearTimeout(timer.id);
+            });
+            if (answer === null) return null;
+            return {
+              creations: answer.creations,
+              isCurrent: () => chatCreationInputSeq === issuedAtSeq,
+            };
+          },
+          carryPendingChatCreations: (creations) => {
+            chatCreationInputSeq += 1;
+            runtime.command({
+              kind: "carry-pending-chat-creations",
+              payload: { creations },
+            });
+          },
           clearPendingChatCreation: (chatId) => {
+            chatCreationInputSeq += 1;
             runtime.command({
               kind: "clear-pending-chat-creation",
               payload: { chatId },
             });
           },
           expirePendingChatCreationForCloudRow: (row) => {
+            chatCreationInputSeq += 1;
             runtime.command({
               kind: "expire-pending-chat-creation-for-cloud-row",
               payload: { chatId: row.chatId, ownerHostId: row.ownerHostId },

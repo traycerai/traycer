@@ -84,6 +84,8 @@ function createSource(
     markTuiAgentRecordListAuthoritative: () => {},
     markTuiAgentRecordListNotAuthoritative: () => {},
     beginPendingChatCreation: () => {},
+    carryPendingChatCreations: () => {},
+    readPendingChatCreations: () => [],
     clearPendingChatCreation: () => {},
     expirePendingChatCreationForCloudRow: () => {},
     republishRecordsForCurrentUser: () => {},
@@ -526,6 +528,40 @@ describe("commands.apply", () => {
     });
 
     expect(begun).toEqual([pending]);
+  });
+
+  it("carries each retained creation that narrows and drops the rest", () => {
+    const carried: unknown[] = [];
+    const ports = buildPorts(
+      createSource({
+        carryPendingChatCreations: (creations) => carried.push(...creations),
+      }),
+    );
+    const creation = {
+      pending: {
+        chatId: "chat-1",
+        hostId: "host-1",
+        parentChatId: null,
+        title: "",
+        ownerUserId: "user-1",
+      },
+      ownerUserId: "user-1",
+      createdAt: 42,
+    };
+
+    ports.commands.apply({
+      kind: "carry-pending-chat-creations",
+      payload: {
+        creations: [
+          creation,
+          { ...creation, createdAt: null },
+          { ...creation, ownerUserId: "user-2" },
+          { ...creation, pending: { chatId: "chat-2" } },
+        ],
+      },
+    });
+
+    expect(carried).toEqual([creation]);
   });
 
   it("routes each record-touch arm to its OWN plane, so a transposed pair cannot pass", () => {

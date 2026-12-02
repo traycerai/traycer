@@ -2,6 +2,7 @@ import type { ArtifactSeedRequirement } from "./runtime/artifact-seed-coverage";
 import type {
   OpenEpicState,
   OpenEpicStoreHandle,
+  PendingChatCreationsRead,
   PoolReplacementWriteSettlements,
 } from "@/stores/epics/open-epic/store";
 import type { PoolReplacementWriteEvidence } from "./runtime/epic-runtime-projection";
@@ -763,6 +764,24 @@ export interface ReplacedHandleDisposition extends RetainedHandleIdentity {
   readonly editsTransferredToReplacement: boolean;
   readonly heldBodies?: readonly HeldArtifactBody[];
   readonly poolRecovery?: true;
+  /** The outgoing session's pending chat creations, read before the swap. */
+  readonly pendingChatCreations?: PendingChatCreationsRead;
+}
+
+/**
+ * A created chat whose record has not arrived is held only by the outgoing
+ * session's chat table. The successor starts with none, so the row would
+ * vanish until the successor's own record stream serves it. Carried only from
+ * a read no later input has overtaken, so a removal the outgoing session took
+ * after the read cannot be undone by the carry.
+ */
+function carryPendingChatCreations(
+  read: PendingChatCreationsRead | undefined,
+  successor: OpenEpicStoreHandle,
+): void {
+  if (read === undefined || !read.isCurrent()) return;
+  if (read.creations.length === 0) return;
+  successor.store.getState().carryPendingChatCreations(read.creations);
 }
 
 /**
@@ -1804,6 +1823,10 @@ export class OpenEpicSessionRegistry {
         entry.session.poolRecoverySuccessor = null;
         return false;
       }
+      carryPendingChatCreations(
+        previousDisposition.pendingChatCreations,
+        nextHandle,
+      );
       if (heldBodies.length > 0) {
         const held =
           this.heldBodiesByEpic.get(epicId) ??

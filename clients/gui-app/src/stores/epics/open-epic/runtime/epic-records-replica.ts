@@ -78,6 +78,7 @@ import type { EpicDocRecordArms } from "../projection-helpers";
 import type {
   PendingChatCreation,
   PendingChatCreationCloudRow,
+  RetainedChatCreation,
 } from "../pending-chat-creations";
 import {
   applyPendingOverlayToArtifacts,
@@ -99,7 +100,10 @@ import {
   laneRawProjectionSources,
   type EpicLaneStateSlices,
 } from "./epic-lane-state-replica";
-import { createChatRecordTable } from "./chat-record-table";
+import {
+  createChatRecordTable,
+  type ChatRecordPublication,
+} from "./chat-record-table";
 import type { RetainedValueSize } from "@/stores/replica-memory/retained-value-size";
 import { createTuiAgentRecordTable } from "./tui-agent-record-table";
 import {
@@ -346,6 +350,13 @@ export interface EpicRecordsReplica extends Replica<
   applyTuiAgentRecordDelta(delta: TuiAgentRecordDelta): void;
   peekTuiAgentIngestSeq(): number;
   beginPendingChatCreation(pending: PendingChatCreation): void;
+  carryPendingChatCreations(creations: readonly RetainedChatCreation[]): void;
+  /**
+   * The creations the chat table holds open now, for a session swap. Read by
+   * a bridge call, so the answer follows every command this replica applied
+   * before it.
+   */
+  readPendingChatCreations(): readonly RetainedChatCreation[];
   clearPendingChatCreation(chatId: string): void;
   expirePendingChatCreationForCloudRow(row: PendingChatCreationCloudRow): void;
   republishRecordsForCurrentUser(): void;
@@ -529,6 +540,7 @@ export function createEpicRecordsReplica(
       tuiAgentSnapshotIncompleteSeq: tuiTable.snapshotIncompleteSeq(),
       chatDeltaIncompleteSeq: chatTable.deltaIncompleteSeq(),
       tuiAgentDeltaIncompleteSeq: tuiTable.deltaIncompleteSeq(),
+      holdsPendingChatCreations: chatTable.holdsPendingCreations(),
     });
   }
 
@@ -745,6 +757,7 @@ export function createEpicRecordsReplica(
     const ingestSeqBefore = table.ingestSeq();
     const incompleteSeqBefore = table.snapshotIncompleteSeq();
     const deltaIncompleteSeqBefore = table.deltaIncompleteSeq();
+    const holdsCreationsBefore = chatTable.holdsPendingCreations();
     const publication = apply();
     const sizeAfter = retainedRecordSize();
     if (
@@ -760,11 +773,30 @@ export function createEpicRecordsReplica(
     if (
       table.ingestSeq() === ingestSeqBefore &&
       table.snapshotIncompleteSeq() === incompleteSeqBefore &&
-      table.deltaIncompleteSeq() === deltaIncompleteSeqBefore
+      table.deltaIncompleteSeq() === deltaIncompleteSeqBefore &&
+      chatTable.holdsPendingCreations() === holdsCreationsBefore
     ) {
       return;
     }
     publish({});
+  }
+
+  /**
+   * Run one pending-creation change and publish what it produced. Whether any
+   * creation is held is projected by {@link publish} and can move while the
+   * change gate holds - a stand-in retained or dropped behind a served row
+   * changes no slice - so that move is published on its own.
+   */
+  function publishPendingCreationChange(
+    apply: () => ChatRecordPublication | null,
+  ): void {
+    const holdsCreationsBefore = chatTable.holdsPendingCreations();
+    const publication = apply();
+    if (publication !== null) {
+      publishRecordSlice({ chatRecords: publication.chatRecords });
+      return;
+    }
+    if (chatTable.holdsPendingCreations() !== holdsCreationsBefore) publish({});
   }
 
   function retainedRecordSize(): RetainedValueSize {
@@ -2045,23 +2077,32 @@ export function createEpicRecordsReplica(
 
     beginPendingChatCreation(pending): void {
       if (isDisposed()) return;
-      const publication = chatTable.beginPendingCreation(pending);
-      if (publication === null) return;
-      publishRecordSlice({ chatRecords: publication.chatRecords });
+      publishPendingCreationChange(() =>
+        chatTable.beginPendingCreation(pending),
+      );
+    },
+
+    readPendingChatCreations: () => chatTable.retainedCreations(),
+
+    carryPendingChatCreations(creations): void {
+      if (isDisposed()) return;
+      publishPendingCreationChange(() =>
+        chatTable.carryPendingCreations(creations),
+      );
     },
 
     clearPendingChatCreation(chatId): void {
       if (isDisposed()) return;
-      const publication = chatTable.clearPendingCreation(chatId);
-      if (publication === null) return;
-      publishRecordSlice({ chatRecords: publication.chatRecords });
+      publishPendingCreationChange(() =>
+        chatTable.clearPendingCreation(chatId),
+      );
     },
 
     expirePendingChatCreationForCloudRow(row): void {
       if (isDisposed()) return;
-      const publication = chatTable.expirePendingCreationForCloudRow(row);
-      if (publication === null) return;
-      publishRecordSlice({ chatRecords: publication.chatRecords });
+      publishPendingCreationChange(() =>
+        chatTable.expirePendingCreationForCloudRow(row),
+      );
     },
 
     republishRecordsForCurrentUser(): void {

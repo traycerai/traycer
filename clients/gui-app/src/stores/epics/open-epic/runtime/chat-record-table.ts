@@ -111,6 +111,19 @@ export interface ChatRecordTable {
   beginPendingCreation(
     pending: PendingChatCreation,
   ): ChatRecordPublication | null;
+  /**
+   * Retains creations another session of this epic was holding, as that
+   * session retained them: same owner, same `createdAt`. Each passes the same
+   * gates a begin does, so a chat this table has seen retracted or deleted is
+   * not carried back into view.
+   */
+  carryPendingCreations(
+    creations: readonly RetainedChatCreation[],
+  ): ChatRecordPublication | null;
+  /** The creations this table still holds open, read at a session swap. */
+  retainedCreations(): readonly RetainedChatCreation[];
+  /** Whether any creation is held open. */
+  holdsPendingCreations(): boolean;
   clearPendingCreation(chatId: string): ChatRecordPublication | null;
   /**
    * Retires the stand-in for a chat a PUBLISHED cloud row now serves, on the
@@ -218,6 +231,15 @@ export function createChatRecordTable(
     readonly originHostId: string;
     readonly chatId: string;
   }): string => sessionKeyOf([row.ownerUserId, row.originHostId, row.chatId]);
+  /**
+   * Confirmed deletions by `(originHostId, chatId)`, the scope a deletion
+   * sweeps stand-ins at: a stand-in is filed under the viewer who created it,
+   * the deletion under the row's authoritative owner, and a host mints its chat
+   * ids, so the pair names the one chat whoever either is filed under.
+   */
+  const confirmedDeletionsOnHost = new Set<string>();
+  const hostChatKey = (originHostId: string, chatId: string): string =>
+    sessionKeyOf([originHostId, chatId]);
 
   /**
    * Locally initiated creations with no record back yet, keyed like the record
@@ -446,6 +468,37 @@ export function createChatRecordTable(
     };
   }
 
+  /** Holds `retained` unless a gate refuses it or its key is already held. */
+  function retainCreation(retained: RetainedChatCreation): boolean {
+    const { pending, ownerUserId } = retained;
+    // A chat this session has already seen retracted cannot be created back
+    // into view - the same absorbing rule the record paths apply.
+    if (table.isRetracted(pending.chatId)) return false;
+    if (
+      confirmedDeletionsOnHost.has(hostChatKey(pending.hostId, pending.chatId))
+    )
+      return false;
+    // NOT gated on whether a served row for this chat is already held. It can
+    // be - the owning host pushes its record the moment it commits, so a
+    // delta can beat the create's own answer - and retaining anyway is
+    // deliberate: the union shadows the stand-in for as long as the real row
+    // is there, and a stale list answer that clear-and-replaces that row (one
+    // issued before the chat existed, landing after) would otherwise leave
+    // NEITHER, which is the exact disappearance this registry exists to
+    // prevent. The redundant entry costs one map slot and is retired by the
+    // next answer carrying the row - which since revision gating means the
+    // next SNAPSHOT. `applyTouches` deliberately does not call `onRowServed`
+    // (a patch is not an answer about the row's existence; the `unchanged`
+    // arm carries no rows at all), so a quiet tick retires nothing and a
+    // gated poll can leave the stand-in in place for a long time. Benign,
+    // and for the reason above: the union shadows it behind the real row for
+    // as long as that row is held, and `onRemoval` still drops it.
+    const key = recordKey(ownerUserId, pending.chatId);
+    if (pendingCreations.has(key)) return false;
+    pendingCreations.set(key, retained);
+    return true;
+  }
+
   return {
     retainedRowSize: () => table.retainedRowSize(),
     current: () => table.current(),
@@ -496,6 +549,9 @@ export function createChatRecordTable(
         return published(table.applyPointRead(mutation.record));
       }
       confirmedDeletions.add(identityKey(mutation));
+      confirmedDeletionsOnHost.add(
+        hostChatKey(mutation.originHostId, mutation.chatId),
+      );
       const key = recordKey(mutation.ownerUserId, mutation.chatId);
       // By `(chatId, host)` rather than by `key`: the removal is filed under the
       // row's owner, and a stand-in for an environment-owned chat is filed
@@ -568,9 +624,6 @@ export function createChatRecordTable(
     },
 
     beginPendingCreation(pending) {
-      // A chat this session has already seen retracted cannot be created back
-      // into view - the same absorbing rule the record paths apply.
-      if (table.isRetracted(pending.chatId)) return null;
       // No signed-in user means no identity to retain this under, and an
       // unattributed stand-in is worse than none: it could be retired by a
       // stranger's same-id row, or rendered to whoever signs in next. The chat
@@ -582,42 +635,30 @@ export function createChatRecordTable(
       // change while the create was in flight would otherwise file a chat
       // authorized as user A under user B - visible to B, and unretirable by
       // A's real record when it arrives under its actual owner.
-      const ownerUserId = pending.ownerUserId;
-      if (ownerUserId === null) return null;
+      if (pending.ownerUserId === null) return null;
       if (
-        confirmedDeletions.has(
-          identityKey({
-            ownerUserId,
-            originHostId: pending.hostId,
-            chatId: pending.chatId,
-          }),
-        )
-      )
+        !retainCreation({
+          pending,
+          ownerUserId: pending.ownerUserId,
+          createdAt: now(),
+        })
+      ) {
         return null;
-      // NOT gated on whether a served row for this chat is already held. It can
-      // be - the owning host pushes its record the moment it commits, so a
-      // delta can beat the create's own answer - and retaining anyway is
-      // deliberate: the union shadows the stand-in for as long as the real row
-      // is there, and a stale list answer that clear-and-replaces that row (one
-      // issued before the chat existed, landing after) would otherwise leave
-      // NEITHER, which is the exact disappearance this registry exists to
-      // prevent. The redundant entry costs one map slot and is retired by the
-      // next answer carrying the row - which since revision gating means the
-      // next SNAPSHOT. `applyTouches` deliberately does not call `onRowServed`
-      // (a patch is not an answer about the row's existence; the `unchanged`
-      // arm carries no rows at all), so a quiet tick retires nothing and a
-      // gated poll can leave the stand-in in place for a long time. Benign,
-      // and for the reason above: the union shadows it behind the real row for
-      // as long as that row is held, and `onRemoval` still drops it.
-      const key = recordKey(ownerUserId, pending.chatId);
-      if (pendingCreations.has(key)) return null;
-      pendingCreations.set(key, {
-        pending,
-        ownerUserId,
-        createdAt: now(),
-      });
+      }
       return published(table.republish());
     },
+
+    carryPendingCreations(creations) {
+      let retained = false;
+      for (const creation of creations) {
+        if (retainCreation(creation)) retained = true;
+      }
+      return retained ? published(table.republish()) : null;
+    },
+
+    retainedCreations: () => Array.from(pendingCreations.values()),
+
+    holdsPendingCreations: () => pendingCreations.size > 0,
 
     clearPendingCreation(chatId) {
       if (!dropPendingCreationsForChat(chatId)) return null;

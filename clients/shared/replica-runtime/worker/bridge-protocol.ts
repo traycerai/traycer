@@ -161,8 +161,12 @@ import type {
  * looks like one.
  *
  * Version 19 publishes exact renderer cut coverage on the private return leg.
+ *
+ * Version 20 adds `carry-pending-chat-creations` and `chat-creations/read`. A
+ * v19 worker throws on the unknown command, which is fatal for the runtime, and
+ * answers the call `unserved`.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 19;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 20;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -594,6 +598,8 @@ export interface RuntimeCommandMap {
    * narrows it.
    */
   "begin-pending-chat-creation": { readonly pending: unknown };
+  /** Creations an outgoing session retained, each as `{ pending, ownerUserId, createdAt }`. */
+  "carry-pending-chat-creations": { readonly creations: unknown };
   "clear-pending-chat-creation": { readonly chatId: string };
   "expire-pending-chat-creation-for-cloud-row": {
     readonly chatId: string;
@@ -657,6 +663,7 @@ const RUNTIME_COMMAND_COVERAGE: {
   "mark-tui-agent-records-authoritative": true,
   "mark-tui-agent-records-not-authoritative": true,
   "begin-pending-chat-creation": true,
+  "carry-pending-chat-creations": true,
   "clear-pending-chat-creation": true,
   "expire-pending-chat-creation-for-cloud-row": true,
   "republish-records-for-current-user": true,
@@ -963,6 +970,19 @@ export interface RuntimeWorkerCallMap {
     response: { readonly cancelled: boolean };
   };
 
+  /**
+   * The chat creations the worker holds open, for a session swap to carry.
+   *
+   * A CALL rather than the projected state, because the answer is ordered: it
+   * follows every command the worker applied before it, so a retirement or a
+   * retraction still on its way to main's projection is already reflected.
+   * `creations` crosses as `unknown` for the reason `pending` does on
+   * `begin-pending-chat-creation`; the carry command narrows each one.
+   */
+  "chat-creations/read": {
+    request: Record<string, never>;
+    response: { readonly creations: readonly unknown[] };
+  };
   /**
    * The root replica's encoded state, for a transfer into another session.
    *
@@ -1721,6 +1741,7 @@ const RUNTIME_WORKER_CALL_COVERAGE: {
   "mutation/apply": true,
   "command/enqueue": true,
   "command/adopt-replacement": true,
+  "chat-creations/read": true,
   "root/encode": true,
   "root/apply": true,
   "attachment/await": true,
@@ -1796,6 +1817,10 @@ const CALL_BUILDERS: {
   "command/enqueue": (request) => ({ kind: "command/enqueue", request }),
   "command/adopt-replacement": (request) => ({
     kind: "command/adopt-replacement",
+    request,
+  }),
+  "chat-creations/read": (request) => ({
+    kind: "chat-creations/read",
     request,
   }),
   "root/encode": (request) => ({ kind: "root/encode", request }),
@@ -1963,6 +1988,11 @@ export const CALL_RESPONSE_PARSERS: {
     return typeof value.cancelled === "boolean"
       ? { cancelled: value.cancelled }
       : null;
+  },
+  "chat-creations/read": (value) => {
+    if (!isRecord(value)) return null;
+    const creations: unknown = value.creations;
+    return Array.isArray(creations) ? { creations } : null;
   },
   "root/encode": (value) => {
     if (!isRecord(value)) return null;

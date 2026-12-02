@@ -74,6 +74,7 @@ import type { EpicArtifactRoomAvailability } from "../types";
 import type {
   PendingChatCreation,
   PendingChatCreationCloudRow,
+  RetainedChatCreation,
 } from "../pending-chat-creations";
 import type {
   EarlyMetaEpic,
@@ -383,6 +384,8 @@ export interface EpicReplicaRuntime {
    */
   reprojectForViewerChange(): void;
   beginPendingChatCreation(pending: PendingChatCreation): void;
+  carryPendingChatCreations(creations: readonly RetainedChatCreation[]): void;
+  readPendingChatCreations(): readonly RetainedChatCreation[];
   clearPendingChatCreation(chatId: string): void;
   expirePendingChatCreationForCloudRow(row: PendingChatCreationCloudRow): void;
 
@@ -2277,6 +2280,10 @@ export function createEpicReplicaRuntime(
     beginPendingChatCreation: (pending) => {
       records.beginPendingChatCreation(pending);
     },
+    carryPendingChatCreations: (creations) => {
+      records.carryPendingChatCreations(creations);
+    },
+    readPendingChatCreations: () => records.readPendingChatCreations(),
     clearPendingChatCreation: (chatId) => {
       records.clearPendingChatCreation(chatId);
     },
