@@ -11,6 +11,7 @@ import {
   renderHook,
   screen,
 } from "@testing-library/react";
+import { ConfigurationHostAnswer } from "@traycer-clients/shared/environment/configuration-hosts";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import type { ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -187,8 +188,9 @@ it("holds cached ready Personal membership until the unresolved pick resolves", 
       [],
     ),
   });
-  queryClient.setQueryData(membershipQuery.queryKey, {
-    hosts: [
+  queryClient.setQueryData(
+    membershipQuery.queryKey,
+    new ConfigurationHostAnswer([
       {
         hostId: "member",
         hostLabel: "Member",
@@ -200,9 +202,10 @@ it("holds cached ready Personal membership until the unresolved pick resolves", 
         lastReportedAt: 1,
         applied: [],
         hasLocalRow: false,
+        remoteAccess: null,
       },
-    ],
-  });
+    ]),
+  );
   const wrapper = ({ children }: { readonly children: ReactNode }) => (
     <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
   );

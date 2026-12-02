@@ -1486,10 +1486,22 @@ export type EnvironmentHistoryEntry = z.infer<
 >;
 
 /**
+ * A computer's Remote access switch. A computer with it off is named only in
+ * the app running on that computer.
+ */
+export const environmentHostRemoteAccessSchema = lazySchema(() =>
+  z.object({ enabled: z.boolean() }),
+);
+export type EnvironmentHostRemoteAccess = z.infer<
+  typeof environmentHostRemoteAccessSchema
+>;
+
+/**
  * How one host of the configuration stands on the subject: `state` an open
  * code with its `reason`, as of `at`, and when the host last reported. Both
  * times are null for a host that has not reported yet; neither is ever
- * filled in for it.
+ * filled in for it. `remoteAccess` is null for a sandbox, which has no
+ * switch, and absent from an older sign-in service.
  */
 export const environmentHistoryHostStateSchema = lazySchema(() =>
   z.object({
@@ -1499,6 +1511,7 @@ export const environmentHistoryHostStateSchema = lazySchema(() =>
     reason: z.string().min(1).max(64).nullable(),
     at: z.number().int().nonnegative().nullable(),
     lastReportedAt: z.number().int().nonnegative().nullable(),
+    remoteAccess: environmentHostRemoteAccessSchema.nullable().optional(),
   }),
 );
 export type EnvironmentHistoryHostState = z.infer<
