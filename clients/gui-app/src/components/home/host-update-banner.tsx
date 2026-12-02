@@ -1,4 +1,5 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
+import { useMutation } from "@tanstack/react-query";
 import { ArrowDownToLine, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -6,11 +7,13 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { HostUpdateBusyDialog } from "@/components/host/host-update-busy-dialog";
 import { cn } from "@/lib/utils";
 import { useRunnerHost } from "@/providers/use-runner-host";
+import { toastFromRunnerError } from "@/lib/runner-error-toast";
 import { useHostBinding } from "@/lib/host/runtime";
 import type {
   ActivateInstalledOk,
   ApplyStagedOk,
   BusyContinuation,
+  HostActivationDeferTarget,
   HostControllerStatus,
   HostUpdateDeferral,
   IHostManagement,
@@ -44,6 +47,7 @@ import {
   UNBOUND_LOCAL_UPDATE_OPERATION,
   type LocalHostUpdateOperation,
 } from "@/hooks/host/use-local-host-update-operation";
+import { matchesActivationPark } from "@/lib/host/fleet-update/canonical-status-observation";
 import {
   isQuietUpdateView,
   offersForceRestart,
@@ -136,11 +140,16 @@ interface HostUpdateBannerInnerProps {
 }
 
 type BannerIntent = "apply" | "activate";
+type BoundHostActivation = Extract<
+  HostActivationDeferTarget,
+  { readonly kind: "host" }
+>;
 
 interface BusyState {
   readonly intent: BannerIntent;
   readonly continuation: BusyContinuation;
   readonly message: string;
+  readonly handoff?: BoundHostActivation;
 }
 
 interface TerminalOutcomeState {
@@ -263,6 +272,10 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
   const handleActivateOutcome = (
     outcome: MutationOutcome<ActivateInstalledOk>,
   ): void => {
+    if (outcome.kind === "ok" && !outcome.value.activated) {
+      setBusy(null);
+      return;
+    }
     applyMutationOutcome("activate", outcome, {
       setBusy,
       setTerminalOutcome,
@@ -287,9 +300,28 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
     Analytics.getInstance().track(AnalyticsEvent.HostUpdateStarted, {
       source: "direct_ui",
     });
+    const target =
+      boundActivationForClick(handoff, busy, force) ?? manualActivationTarget;
     activateInstalledMutation.mutate(
-      { force, retryWhenIdle: false },
-      { onSuccess: handleActivateOutcome },
+      {
+        force,
+        retryWhenIdle: false,
+        ...(target === undefined ? {} : { handoff: target }),
+      },
+      {
+        onSuccess: (outcome) => {
+          if (target !== undefined && outcome.kind === "busy") {
+            setBusy({
+              intent: "activate",
+              continuation: outcome.continuation,
+              message: outcome.message,
+              handoff: target,
+            });
+            return;
+          }
+          handleActivateOutcome(outcome);
+        },
+      },
     );
   };
 
@@ -299,6 +331,27 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
   // activation debt outright, since applying the new bytes activates them.
   const { showUpdate, showDebt, hostDown, offeredVersion, installedVersion } =
     deriveOfferedVersion(status);
+  const {
+    handoff,
+    onDeferActivation,
+    deferringActivation,
+    withdrewDisplayedActivation,
+  } = useIdleActivationBanner({
+    foregroundUpdateLine,
+    management: props.management,
+    status,
+    localUpdate,
+    refresh: statusQuery.refetch,
+  });
+  const manualActivationTarget = manualActivationPark({
+    status,
+    view: localUpdate.view,
+    handoff,
+    withdrewDisplayedActivation,
+    foregroundUpdateLine,
+    showDebt,
+  });
+  const showBannerUpdate = handoff === null && showUpdate;
   const snoozed =
     terminalOutcome === null &&
     offeredVersion !== null &&
@@ -317,25 +370,25 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
   const dismissedAttemptIds = useHostUpdateBannerStore(
     (state) => state.landingDismissedAttemptIds,
   );
-  const showOperation =
-    operationSupersedesControllerStatus(
-      localUpdate.view,
-      showUpdate || showDebt,
-    ) && !isLandingDismissed(localUpdate.view, dismissedAttemptIds);
-  const shouldShow = useMemo(
-    () =>
-      showOperation ||
-      terminalOutcome !== null ||
-      ((showUpdate || showDebt) && offeredVersion !== null && !snoozed),
-    [
-      showOperation,
-      terminalOutcome,
-      showUpdate,
-      showDebt,
-      offeredVersion,
-      snoozed,
-    ],
-  );
+  const hasControllerOffer = showUpdate || showDebt;
+  const showOperation = shouldShowUpdateOperation({
+    handoff,
+    manualActivation: manualActivationTarget !== undefined,
+    withdrewDisplayedActivation,
+    view: localUpdate.view,
+    hasControllerOffer,
+    dismissedAttemptIds,
+  });
+  const shouldShow = shouldShowUpdateBanner({
+    handoff,
+    manualActivation: manualActivationTarget !== undefined,
+    withdrewDisplayedActivation,
+    showOperation,
+    terminalOutcome,
+    hasControllerOffer,
+    offeredVersion,
+    snoozed,
+  });
 
   const mutationLane = status?.mutation ?? null;
   const percent = deriveActivePercent(
@@ -354,6 +407,7 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
   // reconciler disables this banner's button too (the exclusive mutation
   // lane can only run one intent system-wide at a time).
   const isPending =
+    deferringActivation ||
     applyStagedMutation.isPending ||
     activateInstalledMutation.isPending ||
     mutationLane !== null;
@@ -372,6 +426,10 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
     // Naming a way forward that is nowhere on this screen is the dead end the
     // Overview card's own header warns about, so the banner keeps the count.
     cliFloorBlocked: false,
+    automaticActivation: matchesActivationPark(
+      localUpdate.automaticActivation ?? null,
+      localUpdate.view,
+    ),
   });
 
   // THE RENDERED BRANCH, AS A VALUE — computed once and read by the markup, the
@@ -391,17 +449,22 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
   // expression that decides which branch that is.
   const branch = resolveBannerBranch({
     showOperation,
-    hasTerminalOutcome: terminalOutcome !== null,
+    terminalOutcome,
+    handoff,
   });
   const showsFailure =
     branch === "operation"
       ? localUpdate.view.kind === "failed"
       : branch === "terminal-outcome";
   const updateDeferral = readyUpdateDeferral(showUpdate, status);
-  const bannerAriaLabel =
-    branch === "operation"
-      ? operationCopy.accessibleLabel
-      : deriveBannerAriaLabel(terminalOutcome, updateDeferral, offeredVersion);
+  const bannerAriaLabel = updateBannerAriaLabel({
+    automatic: handoff !== null,
+    branch,
+    operationCopy,
+    terminalOutcome,
+    updateDeferral,
+    offeredVersion,
+  });
   // Destructive styling tracks the FACT, from whichever source is speaking: a
   // terminal mutation outcome, or an attempt the host reports as failed.
   const bannerClassName = deriveBannerClassName(showsFailure, className);
@@ -453,7 +516,8 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
           copy={operationCopy}
           terminalOutcome={terminalOutcome}
           isPending={isPending}
-          showUpdate={showUpdate}
+          showUpdate={showBannerUpdate}
+          onDeferActivation={onDeferActivation}
           foregroundUpdateLine={foregroundUpdateLine}
           updateDeferral={updateDeferral}
           enableServicePending={enableServicePending}
@@ -530,7 +594,7 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
             setTerminalOutcome(null);
           }}
           onAction={() => {
-            if (showUpdate) {
+            if (showBannerUpdate) {
               runApply(false);
             } else {
               runActivate(false);
@@ -547,6 +611,15 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
       </output>
     </>
   );
+}
+
+function boundActivationForClick(
+  handoff: HostActivationDeferTarget | null,
+  busy: BusyState | null,
+  force: boolean,
+): BoundHostActivation | undefined {
+  if (force && busy?.handoff !== undefined) return busy.handoff;
+  return handoff?.kind === "host" ? handoff : undefined;
 }
 
 /**
@@ -603,12 +676,207 @@ function operationSupersedesControllerStatus(
 /** Which of the three bodies is on screen. See where it is computed. */
 type BannerBranch = "operation" | "terminal-outcome" | "update-or-debt";
 
+const AUTOMATIC_ACTIVATION_BANNER =
+  "Update installed. The host restarts when nothing is running.";
+
+function useIdleActivationBanner(input: {
+  readonly foregroundUpdateLine: string | null;
+  readonly management: IHostManagement;
+  readonly status: HostControllerStatus | undefined;
+  readonly localUpdate: LocalHostUpdateOperation;
+  readonly refresh: () => Promise<unknown>;
+}) {
+  const [withdrawnActivation, setWithdrawnActivation] =
+    useState<HostActivationDeferTarget | null>(null);
+  const { foregroundUpdateLine, status, localUpdate, refresh } = input;
+  const defer = input.management.deferIdleActivation;
+  const deferral = useMutation({
+    mutationFn: (target: HostActivationDeferTarget) =>
+      defer?.(target) ?? Promise.resolve(false),
+    onSuccess: (withdrawn, target) => {
+      if (withdrawn) setWithdrawnActivation(target);
+    },
+    onError: (error) =>
+      toastFromRunnerError(error, "Couldn't update this host."),
+    onSettled: async () => {
+      await Promise.allSettled([refresh(), localUpdate.refreshStatus?.()]);
+    },
+  });
+  const observed =
+    status !== undefined &&
+    ACTIVATION_DEBT_STATES.has(status.activation) &&
+    foregroundUpdateLine === null &&
+    defer !== undefined
+      ? activationDeferTarget(status, localUpdate)
+      : null;
+  const handoff = sameActivationDeferTarget(observed, withdrawnActivation)
+    ? null
+    : observed;
+  const position = localUpdate.view.attemptPosition;
+  const withdrewDisplayedActivation =
+    withdrawnActivation?.kind === "host" &&
+    localUpdate.view.kind === "waiting-to-activate" &&
+    localUpdate.view.attemptId === withdrawnActivation.attemptId &&
+    position !== null &&
+    position.generation === withdrawnActivation.generation &&
+    position.sequence === withdrawnActivation.sequence;
+
+  const onDeferActivation =
+    defer === undefined || handoff === null
+      ? null
+      : () => deferral.mutate(handoff);
+
+  return {
+    handoff,
+    onDeferActivation,
+    deferringActivation: deferral.isPending,
+    withdrewDisplayedActivation,
+  };
+}
+
+function shouldShowUpdateOperation(input: {
+  readonly handoff: HostActivationDeferTarget | null;
+  readonly manualActivation: boolean;
+  readonly withdrewDisplayedActivation: boolean;
+  readonly view: FleetUpdateView;
+  readonly hasControllerOffer: boolean;
+  readonly dismissedAttemptIds: ReadonlyArray<string>;
+}): boolean {
+  return (
+    input.handoff === null &&
+    !input.manualActivation &&
+    !input.withdrewDisplayedActivation &&
+    operationSupersedesControllerStatus(input.view, input.hasControllerOffer) &&
+    !isLandingDismissed(input.view, input.dismissedAttemptIds)
+  );
+}
+
+function shouldShowUpdateBanner(input: {
+  readonly handoff: HostActivationDeferTarget | null;
+  readonly manualActivation: boolean;
+  readonly withdrewDisplayedActivation: boolean;
+  readonly showOperation: boolean;
+  readonly terminalOutcome: TerminalOutcomeState | null;
+  readonly hasControllerOffer: boolean;
+  readonly offeredVersion: string | null;
+  readonly snoozed: boolean;
+}): boolean {
+  return (
+    input.handoff !== null ||
+    input.manualActivation ||
+    input.withdrewDisplayedActivation ||
+    input.showOperation ||
+    input.terminalOutcome !== null ||
+    (input.hasControllerOffer &&
+      input.offeredVersion !== null &&
+      !input.snoozed)
+  );
+}
+
+function updateBannerAriaLabel(input: {
+  readonly automatic: boolean;
+  readonly branch: BannerBranch;
+  readonly operationCopy: UpdateOperationCopy;
+  readonly terminalOutcome: TerminalOutcomeState | null;
+  readonly updateDeferral: HostUpdateDeferral | null;
+  readonly offeredVersion: string | null;
+}): string {
+  if (input.automatic) return AUTOMATIC_ACTIVATION_BANNER;
+  if (input.branch === "operation") return input.operationCopy.accessibleLabel;
+  return deriveBannerAriaLabel(
+    input.terminalOutcome,
+    input.updateDeferral,
+    input.offeredVersion,
+  );
+}
+
+function activationDeferTarget(
+  status: HostControllerStatus | undefined,
+  localUpdate: LocalHostUpdateOperation,
+): HostActivationDeferTarget | null {
+  const target = localActivationTarget(status);
+  const park = localUpdate.automaticActivation ?? null;
+  if (
+    target !== undefined &&
+    (status?.activationPollGeneration !== undefined ||
+      (park !== null &&
+        park.attemptId === target.attemptId &&
+        park.generation === target.generation &&
+        park.sequence === target.sequence))
+  ) {
+    return target;
+  }
+  const generation = status?.activationPollGeneration;
+  return generation === undefined ? null : { kind: "desktop", generation };
+}
+
+function manualActivationPark(input: {
+  readonly status: HostControllerStatus | undefined;
+  readonly view: FleetUpdateView;
+  readonly handoff: HostActivationDeferTarget | null;
+  readonly withdrewDisplayedActivation: boolean;
+  readonly foregroundUpdateLine: string | null;
+  readonly showDebt: boolean;
+}): BoundHostActivation | undefined {
+  // A park can survive the app closing while its host loses cooperative CLI
+  // support. The released Restart control can still take the exact park.
+  if (
+    input.handoff !== null ||
+    input.withdrewDisplayedActivation ||
+    input.foregroundUpdateLine !== null ||
+    !input.showDebt ||
+    input.view.kind !== "waiting-to-activate"
+  ) {
+    return undefined;
+  }
+  const target = localActivationTarget(input.status);
+  return matchesActivationPark(target ?? null, input.view) ? target : undefined;
+}
+
+function localActivationTarget(
+  status: HostControllerStatus | undefined,
+): BoundHostActivation | undefined {
+  const record = status?.localAttempt;
+  if (
+    record?.phase !== "waiting-to-activate" ||
+    record.activationInstallGeneration === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    kind: "host",
+    attemptId: record.attemptId,
+    generation: record.generation,
+    sequence: record.sequence,
+    installGeneration: record.activationInstallGeneration,
+  };
+}
+
+function sameActivationDeferTarget(
+  a: HostActivationDeferTarget | null,
+  b: HostActivationDeferTarget | null,
+): boolean {
+  if (a === null || b === null) return false;
+  if (a.kind === "desktop" && b.kind === "desktop")
+    return a.generation === b.generation;
+  return (
+    a.kind === "host" &&
+    b.kind === "host" &&
+    a.generation === b.generation &&
+    a.sequence === b.sequence &&
+    a.attemptId === b.attemptId &&
+    a.installGeneration === b.installGeneration
+  );
+}
+
 function resolveBannerBranch(input: {
   readonly showOperation: boolean;
-  readonly hasTerminalOutcome: boolean;
+  readonly terminalOutcome: TerminalOutcomeState | null;
+  readonly handoff: HostActivationDeferTarget | null;
 }): BannerBranch {
   if (input.showOperation) return "operation";
-  if (input.hasTerminalOutcome) return "terminal-outcome";
+  if (input.terminalOutcome !== null && input.handoff === null)
+    return "terminal-outcome";
   return "update-or-debt";
 }
 
@@ -619,6 +887,7 @@ interface BannerBodyProps {
   readonly terminalOutcome: TerminalOutcomeState | null;
   readonly isPending: boolean;
   readonly showUpdate: boolean;
+  readonly onDeferActivation: (() => void) | null;
   readonly foregroundUpdateLine: string | null;
   readonly updateDeferral: HostUpdateDeferral | null;
   readonly enableServicePending: boolean;
@@ -674,6 +943,7 @@ function BannerBody(props: BannerBodyProps) {
       return (
         <UpdateOrDebtContent
           showUpdate={props.showUpdate}
+          onDeferActivation={props.onDeferActivation}
           foregroundUpdateLine={props.foregroundUpdateLine}
           updateDeferral={props.updateDeferral}
           enableServicePending={props.enableServicePending}
@@ -1096,6 +1366,7 @@ function TerminalOutcomeContent(props: TerminalOutcomeContentProps) {
 
 interface UpdateOrDebtContentProps {
   readonly showUpdate: boolean;
+  readonly onDeferActivation: (() => void) | null;
   /**
    * A host started in a terminal is running: what the offer says instead, or
    * `null` (`hostForegroundUpdateLine`). The desktop cannot finish an update
@@ -1195,6 +1466,12 @@ function UpdateOrDebtContent(props: UpdateOrDebtContentProps) {
     );
   }
 
+  const debtLine =
+    props.onDeferActivation === null
+      ? "Update installed — restart host to finish."
+      : AUTOMATIC_ACTIVATION_BANNER;
+  const restartLabel =
+    props.onDeferActivation === null ? "Restart host" : "Restart now";
   return (
     <>
       <ArrowDownToLine className="size-3.5 shrink-0" aria-hidden />
@@ -1213,7 +1490,7 @@ function UpdateOrDebtContent(props: UpdateOrDebtContentProps) {
             .
           </>
         ) : (
-          "Update installed — restart host to finish."
+          debtLine
         )}
       </span>
       <Button
@@ -1241,9 +1518,21 @@ function UpdateOrDebtContent(props: UpdateOrDebtContentProps) {
             ) : null}
           </>
         ) : null}
-        {props.showUpdate ? "Update now" : "Restart host"}
+        {props.showUpdate ? "Update now" : restartLabel}
       </Button>
-      <SnoozeButton onSnooze={props.onSnooze} />
+      {props.onDeferActivation === null ? (
+        <SnoozeButton onSnooze={props.onSnooze} />
+      ) : (
+        <Button
+          type="button"
+          size="sm"
+          variant="info-ghost"
+          disabled={props.isPending}
+          onClick={props.onDeferActivation}
+        >
+          Defer
+        </Button>
+      )}
     </>
   );
 }

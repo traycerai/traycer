@@ -15,6 +15,7 @@ import {
   type ProcessStartIdentity,
 } from "@traycer/protocol/host/lifecycle";
 import type { Layer0UnavailableCause } from "@traycer/protocol/host/lifecycle/layer0-frame";
+import type { HostActivationDeferTarget } from "@traycer-clients/shared/platform/runner-host";
 import type { HostFsLayout } from "./host-paths";
 import { readPidMetadataState } from "./host-lifecycle";
 import {
@@ -54,6 +55,31 @@ export interface DesktopHostStagedRecord {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export function readHostActivationTarget(
+  raw: unknown,
+): Extract<HostActivationDeferTarget, { readonly kind: "host" }> | null {
+  if (
+    !isPlainObject(raw) ||
+    raw.kind !== "host" ||
+    typeof raw.attemptId !== "string" ||
+    typeof raw.installGeneration !== "string" ||
+    typeof raw.generation !== "number" ||
+    !Number.isSafeInteger(raw.generation) ||
+    raw.generation <= 0 ||
+    typeof raw.sequence !== "number" ||
+    !Number.isSafeInteger(raw.sequence) ||
+    raw.sequence <= 0
+  )
+    return null;
+  return {
+    kind: "host",
+    attemptId: raw.attemptId,
+    installGeneration: raw.installGeneration,
+    generation: raw.generation,
+    sequence: raw.sequence,
+  };
 }
 
 async function readJsonFile(path: string): Promise<unknown | null> {
@@ -344,13 +370,11 @@ export function deriveActivationState(
 }
 
 /**
- * The attested install-generation fingerprint for a record captured from
- * disk (the `activateInstalled` / pre-existing-record path, per the Tech
- * Plan's "stamp-runtime CAS": "when activating a pre-existing record...
- * the controller captures it from disk before the cycle"). A
- * controller-driven create-and-cycle command (apply/install/ensure) must
- * instead use the fingerprint carried on THAT command's own result, never
- * this disk-derived one - see `host-controller.ts`.
+ * The install-generation fingerprint for a pre-existing record read from
+ * disk. Desktop uses it to match a parked activation, request an idle
+ * restart, or bind runtime stamping to the install it observed. When an
+ * apply, install, or ensure creates the install being activated, use the
+ * generation returned by that command to bind the activation to its swap.
  */
 export function attestedInstallGenerationFromDisk(
   record: DesktopHostInstallRecord,

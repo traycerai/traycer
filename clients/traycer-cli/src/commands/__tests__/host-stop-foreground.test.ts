@@ -9,7 +9,15 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  aroundEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import type { CommandContext } from "../../runner/runner";
 
 // A plain or `--if-idle` `host stop` asks the
@@ -39,17 +47,24 @@ import type { CommandContext } from "../../runner/runner";
 // `~/.traycer/host` - exactly the incident `host-stop-lock.test.ts`'s header
 // warns about.
 
-const osHome = vi.hoisted(() => ({ current: "" }));
+const commandTest = await vi.hoisted(async () => {
+  const { createCommandTestScope } = await import("./command-test-scope");
+  return createCommandTestScope();
+});
+
+const osHome = vi.hoisted(() => commandTest.fixture(() => ({ current: "" })));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
 });
 
-const mocks = vi.hoisted(() => ({
-  controllerCalls: [] as string[],
-  findLiveIncumbentHostMock: vi.fn(),
-  assertIdleMock: vi.fn(),
-}));
+const mocks = vi.hoisted(() =>
+  commandTest.fixture(() => ({
+    controllerCalls: [] as string[],
+    findLiveIncumbentHostMock: vi.fn(),
+    assertIdleMock: vi.fn(),
+  })),
+);
 
 vi.mock("../../service", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../service")>();
@@ -104,7 +119,6 @@ import { CLI_ERROR_CODES, cliError } from "../../runner/errors";
 
 const ORIGINAL_HOME = process.env.HOME;
 const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
-let workHome: string;
 
 const LIVE_INCUMBENT_HOST = {
   pid: 55_555,
@@ -113,7 +127,7 @@ const LIVE_INCUMBENT_HOST = {
 };
 
 function hostRoot(): string {
-  return join(workHome, ".traycer", "host");
+  return join(osHome.current, ".traycer", "host");
 }
 
 function stopIntentPath(): string {
@@ -245,20 +259,25 @@ function fakeCtx(): CommandContext {
   };
 }
 
+aroundEach(commandTest.run);
+
 beforeEach(async () => {
-  workHome = mkdtempSync(join(tmpdir(), "traycer-host-stop-foreground-test-"));
-  osHome.current = workHome;
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
+  osHome.current = mkdtempSync(
+    join(tmpdir(), "traycer-host-stop-foreground-test-"),
+  );
+
+  process.env.HOME = osHome.current;
+  process.env.USERPROFILE = osHome.current;
   vi.resetModules();
   // Proves the redirect before any case can touch a host file.
   const { hostHomeDir } = await import("../../store/paths");
-  expect(hostHomeDir("production").startsWith(workHome)).toBe(true);
+  expect(hostHomeDir("production").startsWith(osHome.current)).toBe(true);
   mocks.controllerCalls = [];
   mocks.findLiveIncumbentHostMock.mockReset();
   mocks.findLiveIncumbentHostMock.mockResolvedValue(null);
   mocks.assertIdleMock.mockReset();
   mocks.assertIdleMock.mockResolvedValue(undefined);
+  await import("../host-stop");
 });
 
 afterEach(() => {
@@ -272,7 +291,7 @@ afterEach(() => {
   } else {
     process.env.USERPROFILE = ORIGINAL_USERPROFILE;
   }
-  rmSync(workHome, { recursive: true, force: true });
+  rmSync(osHome.current, { recursive: true, force: true });
 });
 
 describe("host stop - foreground-run refusal", () => {
