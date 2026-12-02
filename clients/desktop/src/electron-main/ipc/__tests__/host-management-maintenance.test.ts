@@ -738,42 +738,50 @@ describe("maintenanceDoctor IPC", () => {
   beforeEach(beginSandbox);
   afterEach(endSandbox);
 
-  it("scrubs the legacy Doctor path while retaining data and the repair command", async () => {
-    const path = "/Volumes/customer legal files/host-lifecycle.json";
-    const command = "traycer host lifecycle set background";
-    installFakeCli(
-      resolveWith({
+  it.each([
+    RunnerHostInvoke.traycerHostDoctor,
+    RunnerHostInvoke.traycerMaintenanceDoctor,
+  ])(
+    "preserves the lifecycle policy explanation and guidance on %s",
+    async (channel) => {
+      const path = "/Volumes/customer legal files/host-lifecycle.json";
+      const explanation =
+        "is unreadable, so the host runs in Background mode: it starts at login and keeps running after the app quits, whatever mode was chosen. Choose the mode again in Traycer's settings, or with 'traycer host lifecycle set <mode>'.";
+      const command = "traycer host lifecycle set background";
+      installFakeCli(
+        resolveWith({
+          issues: [
+            {
+              code: "HOST_LIFECYCLE_POLICY_UNREADABLE",
+              severity: "warning",
+              title: "Host lifecycle policy file cannot be read",
+              message: `${path} ${explanation}`,
+              details: { path, pid: 42, port: 8765 },
+              fixAction: null,
+              terminalCommand: command,
+            },
+          ],
+        }),
+      );
+      const mgmt = await import("../host-management-ipc");
+      mgmt.setActiveEnvironment("production");
+      const bridge = makeBridge();
+      mgmt.registerHostManagementIpc(bridge as never);
+      const handler = bridge.handlers.get(channel);
+      if (handler === undefined) throw new Error("expected Doctor handler");
+      await expect(handler(null, null)).resolves.toMatchObject({
         issues: [
           {
             code: "HOST_LIFECYCLE_POLICY_UNREADABLE",
-            severity: "warning",
-            title: `Unreadable policy at ${path}`,
-            message: `The policy at ${path} is unreadable`,
-            details: { path, pid: 42, port: 8765 },
+            title: "Host lifecycle policy file cannot be read",
+            message: `<path-1> ${explanation}`,
+            details: { path: "<path-1>", pid: 42, port: 8765 },
             terminalCommand: command,
           },
         ],
-      }),
-    );
-    const mgmt = await import("../host-management-ipc");
-    mgmt.setActiveEnvironment("production");
-    const bridge = makeBridge();
-    mgmt.registerHostManagementIpc(bridge as never);
-    const handler = bridge.handlers.get(RunnerHostInvoke.traycerHostDoctor);
-    if (handler === undefined)
-      throw new Error("expected legacy Doctor handler");
-    await expect(handler(null, null)).resolves.toMatchObject({
-      issues: [
-        {
-          code: "HOST_LIFECYCLE_POLICY_UNREADABLE",
-          title: "Unreadable policy at <path-1>",
-          message: "The policy at <path-1> is unreadable",
-          details: { path: "<path-1>", pid: 42, port: 8765 },
-          terminalCommand: command,
-        },
-      ],
-    });
-  });
+      });
+    },
+  );
 
   it("scrubs diagnostic paths on the strict Doctor route while preserving the command", async () => {
     installFakeCli(resolveWith(realShapedDoctorPayload()));

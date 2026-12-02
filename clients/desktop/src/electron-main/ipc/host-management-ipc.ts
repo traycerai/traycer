@@ -10,7 +10,7 @@ import {
 } from "@traycer/protocol/utils/text/support-scrub";
 import { randomUUID } from "node:crypto";
 import { readFile, stat, mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import { log } from "../app/logger";
 import {
@@ -490,10 +490,19 @@ function projectAvailableSnapshot(raw: unknown): HostAvailableSnapshot {
 }
 
 function projectDoctorIssue(issue: HostDoctorIssue): HostDoctorIssue {
+  const path = issue.details?.path;
+  // The CLI can put the path at the start of the diagnostic. Redact the
+  // known value before passing the explanation through the general scrubber.
+  const safeCopy = (copy: string): string =>
+    scrubSupportText(
+      typeof path === "string" && isAbsolute(path)
+        ? copy.replaceAll(path, "<path-1>")
+        : copy,
+    );
   return {
     ...issue,
-    title: scrubSupportText(issue.title),
-    message: scrubSupportText(issue.message),
+    title: safeCopy(issue.title),
+    message: safeCopy(issue.message),
     details: deepScrubSupportValue(issue.details),
   };
 }
