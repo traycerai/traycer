@@ -17,6 +17,7 @@ import {
 } from "./credentials";
 import { withCredentialsLock } from "./credentials-lock";
 import { recordCredentialsSignOut } from "./credentials-sign-out";
+import { readRegularFileBytesNoFollowSync } from "./host-update-attempt-fs";
 
 /**
  * Write-ahead log for credentials mutations (credentials-file token-store tech
@@ -92,14 +93,29 @@ export function digestCredentials(credentials: StoredCredentials): string {
   return sha256Hex(serializeCredentials(credentials));
 }
 
+// A released writer treats the epoch as a single integer. Its plus-one
+// interactive mutation stays in the same range unless it exhausts that range.
+const EPOCHS_PER_SIGN_OUT_GENERATION = 2 ** 24;
+
+export function credentialsSignOutGeneration(epoch: number): number {
+  return Math.floor(epoch / EPOCHS_PER_SIGN_OUT_GENERATION);
+}
+
 /**
- * Sign-out and interactive sign-in are tombstone transitions and take a fresh
- * epoch; rotate and profile updates preserve the session identity and its
- * epoch. The epoch is what a first-write migration continuation pins to detect
- * a sign-out landing under it (§2).
+ * A fresh epoch fences an older first-write continuation. Sign-out advances
+ * the range as well, so a subsequent sign-in preserves its invalidation.
  */
 function nextEpochFor(op: MutationKind, currentEpoch: number): number {
-  return op === "signOut" || op === "signIn" ? currentEpoch + 1 : currentEpoch;
+  let nextEpoch = currentEpoch;
+  if (op === "signOut") {
+    nextEpoch =
+      (credentialsSignOutGeneration(currentEpoch) + 1) *
+      EPOCHS_PER_SIGN_OUT_GENERATION;
+  } else if (op === "signIn") {
+    nextEpoch += 1;
+  }
+  if (!isEpoch(nextEpoch)) throw new RangeError("credentials epoch exhausted");
+  return nextEpoch;
 }
 
 /** The state to assume when the sidecar is absent (fresh machine / upgrade). */
@@ -131,6 +147,23 @@ export async function readSidecar(
   return state === null ? { kind: "malformed" } : { kind: "present", state };
 }
 
+/** Read the committed epoch without recovery. Missing and unreadable files
+ * are distinct, so the host can detect when the observed WAL is lost.
+ */
+export function readCommittedCredentialsEpoch(
+  metaPath: string,
+): number | null | undefined {
+  try {
+    const read = readRegularFileBytesNoFollowSync(metaPath);
+    if (read.kind === "absent") return undefined;
+    if (read.kind !== "bytes") return null;
+    const state = parseSidecar(read.bytes.toString("utf8"));
+    return state?.epoch ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export async function writeSidecarState(
   metaPath: string,
   state: SidecarState,
@@ -155,6 +188,7 @@ export async function commitMutation(args: {
   const { paths, op, target, currentState } = args;
   let floorCandidate: number;
   let targetDigest: string | null;
+  let nextEpoch: number;
   try {
     // Floor captured before any F mutation; digest of the intended bytes.
     floorCandidate = Math.max(
@@ -163,11 +197,11 @@ export async function commitMutation(args: {
     );
     targetDigest =
       target.kind === "write" ? digestCredentials(target.credentials) : null;
+    nextEpoch = nextEpochFor(op, currentState.epoch);
   } catch (err) {
     recordCredentialsCommitFailure(err);
     return { kind: "commit-failed", error: err };
   }
-  const nextEpoch = nextEpochFor(op, currentState.epoch);
   const pending: PendingRecord = {
     op,
     nextEpoch,
@@ -184,30 +218,25 @@ export async function commitMutation(args: {
         pending,
       });
       // 2. Apply: mutate F.
-      let mtimeMs: number | null;
-      if (target.kind === "write") {
-        mtimeMs = (
-          await writeCredentialsFile(
-            paths.credentialsPath,
-            target.credentials,
-            floorCandidate,
-          )
-        ).mtimeMs;
-      } else {
+      if (target.kind === "delete") {
         await deleteCredentialsFile(paths.credentialsPath);
-        await recordCredentialsSignOut(paths.credentialsPath);
-        mtimeMs = null;
+        const state = await finalizeSignOut(paths, nextEpoch, floorCandidate);
+        return { kind: "committed", state, mtimeMs: null };
       }
+      const { mtimeMs } = await writeCredentialsFile(
+        paths.credentialsPath,
+        target.credentials,
+        floorCandidate,
+      );
       // 3. Finalize: the committed state.
       const finalState: SidecarState = {
         epoch: nextEpoch,
         lastMutation: op,
-        mtimeFloorMs:
-          mtimeMs !== null ? Math.max(floorCandidate, mtimeMs) : floorCandidate,
+        mtimeFloorMs: Math.max(floorCandidate, mtimeMs),
         pending: null,
       };
       await writeSidecarState(paths.metaPath, finalState);
-      if (target.kind === "write") recordCredentialsSave();
+      recordCredentialsSave();
       return { kind: "committed", state: finalState, mtimeMs };
     } catch (err) {
       if (isDiskFullError(err)) {
@@ -244,7 +273,12 @@ export async function recoverPending(args: {
 
   if (pending.op === "signOut") {
     await deleteCredentialsFile(paths.credentialsPath);
-    return finalizeSignOut(paths, pending.nextEpoch, pending.floorCandidate);
+    // A sign-out prepared by a released writer still commits an invalidation.
+    return finalizeSignOut(
+      paths,
+      Math.max(pending.nextEpoch, nextEpochFor(pending.op, state.epoch)),
+      pending.floorCandidate,
+    );
   }
 
   const raw = await readFileRaw(paths.credentialsPath);
@@ -269,12 +303,12 @@ export async function recoverPending(args: {
 
   // A mismatching file over a committed sign-out is not a landed write.
   // Restore absence before any write. The existing tombstone also makes an
-  // absent-file retry publish the sign-out before it clears the pending write.
+  // absent-file retry retain the sign-out generation when clearing the pending write.
   if (state.lastMutation === "signOut") {
     await deleteCredentialsFile(paths.credentialsPath);
     return finalizeSignOut(
       paths,
-      state.epoch,
+      nextEpochFor("signOut", state.epoch),
       Math.max(state.mtimeFloorMs, pending.floorCandidate),
     );
   }
@@ -286,13 +320,14 @@ async function finalizeSignOut(
   epoch: number,
   mtimeFloorMs: number,
 ): Promise<SidecarState> {
-  await recordCredentialsSignOut(paths.credentialsPath);
-  return finalize(paths.metaPath, {
+  const state = await finalize(paths.metaPath, {
     epoch,
     lastMutation: "signOut",
     mtimeFloorMs,
     pending: null,
   });
+  await recordCredentialsSignOut(paths.credentialsPath);
+  return state;
 }
 
 /**
