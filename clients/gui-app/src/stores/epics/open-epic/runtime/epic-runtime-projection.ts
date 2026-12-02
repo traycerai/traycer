@@ -41,6 +41,7 @@ import type {
   ChatsSlice,
   CommentThreadsSlice,
   EpicProjectedSlices,
+  RecordStandIns,
   TerminalAgentsSlice,
 } from "../types";
 import type { EpicWriteCommandIntent } from "./epic-write-command";
@@ -51,6 +52,7 @@ import {
   EMPTY_CHATS_SLICE,
   EMPTY_COMMENT_THREADS_SLICE,
   EMPTY_PROJECTED_SLICES,
+  EMPTY_RECORD_STAND_INS,
   EMPTY_TERMINAL_AGENTS_SLICE,
 } from "../types";
 
@@ -203,6 +205,8 @@ export interface EpicRecordsProjection extends EpicProjectedSlices {
    * with nothing pending waits for nothing.
    */
   readonly holdsPendingChatCreations: boolean;
+  /** The rows the record slices show that are not records - see `RecordStandIns`. */
+  readonly recordStandIns: RecordStandIns;
   /** The host's registry-backed terminal-agent rows (`epic.listTuiAgents`). */
   readonly tuiAgentRecords: TerminalAgentsSlice;
   /** The terminal twin of {@link chatRetractions}. */
@@ -250,6 +254,7 @@ export const EMPTY_RECORDS_PROJECTION: EpicRecordsProjection = Object.freeze({
   tuiAgentSnapshotIncompleteSeq: 0,
   chatRetractions: EMPTY_CHAT_RETRACTIONS,
   holdsPendingChatCreations: false,
+  recordStandIns: EMPTY_RECORD_STAND_INS,
   tuiAgentRecords: EMPTY_TERMINAL_AGENTS_SLICE,
   // The same shared "nothing retracted" identity as the chats': one frozen
   // empty object serves both, so neither table's quiet state ever hands

@@ -89,6 +89,7 @@ import {
   type ArtifactsSlice,
   type ArtifactRoomsSlice,
   type ChatsSlice,
+  type RecordStandIns,
   type CommentThreadsSlice,
   type DeletedArtifactsSlice,
   type EpicArtifactRoomAvailability,
@@ -573,6 +574,8 @@ export interface OpenEpicState {
   readonly chatRetractions: Readonly<Record<string, ChatRecordRemovalReason>>;
   /** Projected - see `EpicRecordsProjection.holdsPendingChatCreations`. */
   readonly holdsPendingChatCreations: boolean;
+  /** Projected - see `EpicRecordsProjection.recordStandIns`. */
+  readonly recordStandIns: RecordStandIns;
   readonly chats: ChatsSlice;
   /**
    * The Y.Doc's own terminal-agent entries - the projector's working state,
@@ -1027,6 +1030,19 @@ export interface OpenEpicState {
    * as {@link OpenEpicState.beginPendingChatCreation}.
    */
   carryPendingChatCreations: (creations: readonly unknown[]) => void;
+  /**
+   * Shows the chat and terminal-agent rows a session this one replaced in place
+   * was showing, until this session's own first list answer for each plane, so
+   * the agents list is never empty across the swap. Real rows and pending
+   * creations win over them. A later carry replaces the earlier one.
+   * `standIns` is the replaced session's own, so its pending creations are not
+   * carried this way and its provisional rows keep their source host.
+   */
+  carryProvisionalRecords: (
+    chats: ChatsSlice,
+    tuiAgents: TerminalAgentsSlice,
+    standIns: RecordStandIns,
+  ) => void;
   /**
    * The creations this session's worker holds open, read so a swap can carry
    * them - see {@link PendingChatCreationsRead}. `null` when the worker is gone
@@ -4236,6 +4252,12 @@ export function createOpenEpicStore(
           setChatRecordListFailed: (failed) => {
             if (get().chatRecordListFailed === failed) return;
             set({ chatRecordListFailed: failed });
+            if (failed) {
+              runtime.command({
+                kind: "retire-provisional-records",
+                payload: { plane: "chats" },
+              });
+            }
           },
           recordChatPublicationRedirectRevision: (
             revision,
@@ -4262,8 +4284,19 @@ export function createOpenEpicStore(
               ...(snapshotChatIds === null
                 ? {}
                 : {
+                    // A provisional row is display, not a chat this session
+                    // answered for, so it never widens the coverage.
                     chatPublicationTargetCoverage: [
-                      ...new Set([...current.chats.allIds, ...snapshotChatIds]),
+                      ...new Set([
+                        ...current.chats.allIds.filter(
+                          (id) =>
+                            !Object.hasOwn(
+                              current.recordStandIns.provisionalChatSourceHosts,
+                              id,
+                            ),
+                        ),
+                        ...snapshotChatIds,
+                      ]),
                     ],
                   }),
             });
@@ -4277,6 +4310,10 @@ export function createOpenEpicStore(
           markTuiAgentRecordListFailed: () => {
             if (get().tuiAgentRecordListFailed) return;
             set({ tuiAgentRecordListFailed: true });
+            runtime.command({
+              kind: "retire-provisional-records",
+              payload: { plane: "tui-agents" },
+            });
           },
           applyConfirmedChatMutation: (mutation) => {
             chatCreationInputSeq += 1;
@@ -4368,6 +4405,12 @@ export function createOpenEpicStore(
               creations: answer.creations,
               isCurrent: () => chatCreationInputSeq === issuedAtSeq,
             };
+          },
+          carryProvisionalRecords: (chats, tuiAgents, standIns) => {
+            runtime.command({
+              kind: "carry-provisional-records",
+              payload: { chats, tuiAgents, standIns },
+            });
           },
           carryPendingChatCreations: (creations) => {
             chatCreationInputSeq += 1;

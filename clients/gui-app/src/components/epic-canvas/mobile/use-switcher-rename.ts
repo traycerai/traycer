@@ -1,4 +1,5 @@
 import { terminalAgentUsesDocRename } from "@/hooks/epic/use-terminal-agent-doc-rename";
+import { isProvisionalRecordRow } from "@/stores/epics/open-epic/record-stand-ins";
 import { readPoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
 import { useCallback } from "react";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -209,12 +210,13 @@ export function useSwitcherRename(
   // reject after the row has already been handed back to the switcher.
   return useCallback(
     (kind: SwitcherRowKind, nodeId: string, title: string): void => {
+      if (isProvisionalRecordRow(epicHandle.store.getState(), nodeId)) return;
       settleDetachedEpicMutation(
         commit(kind, nodeId, title),
         "mobile switcher",
         "rename commit",
       );
     },
-    [commit],
+    [commit, epicHandle],
   );
 }

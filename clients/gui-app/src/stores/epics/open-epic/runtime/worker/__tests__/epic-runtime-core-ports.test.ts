@@ -86,6 +86,8 @@ function createSource(
     beginPendingChatCreation: () => {},
     carryPendingChatCreations: () => {},
     readPendingChatCreations: () => [],
+    carryProvisionalRecords: () => {},
+    retireProvisionalRecords: () => {},
     clearPendingChatCreation: () => {},
     expirePendingChatCreationForCloudRow: () => {},
     republishRecordsForCurrentUser: () => {},

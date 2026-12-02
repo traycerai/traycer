@@ -8,6 +8,7 @@
  * extraction survive as declarations rather than as a second copy of the
  * algorithm: this plane waives the revision guard for doc-over-doc, and has no
  * pending-creation registry. Each is argued below, at the point that holds it.
+ * It does hold provisional rows across a session swap, as the chat table does.
  *
  * Keying is no longer one of them. This plane keyed rows by id alone until the
  * chat table's owner-collision fix showed the argument for it did not survive
@@ -17,7 +18,7 @@ import type { ChatRecordRemovalReason } from "@traycer/protocol/host/epic/chat-r
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
 import type { TuiAgentRecordSummaryV13 } from "@traycer/protocol/host/epic/tui-agent-records";
 import type { TuiAgentRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
-import type { TerminalAgentsSlice } from "../types";
+import type { TerminalAgentsSlice, TuiAgentProjection } from "../types";
 import { EMPTY_TERMINAL_AGENTS_SLICE } from "../types";
 import {
   isTerminalAgentVisibleToUser,
@@ -30,6 +31,9 @@ import {
   type RecordTable,
 } from "./record-table";
 import type { RetainedValueSize } from "@/stores/replica-memory/retained-value-size";
+import { createProvisionalRecordRows } from "./provisional-record-rows";
+
+const NO_PROVISIONAL_AGENTS: readonly string[] = Object.freeze([]);
 
 export interface TuiAgentRecordTableSources {
   readonly getCurrentUserId: () => string | null;
@@ -82,6 +86,19 @@ export interface TuiAgentRecordTable {
   applyDelta(delta: TuiAgentRecordDelta): TuiAgentRecordPublication | null;
   republishForCurrentUser(): TuiAgentRecordPublication | null;
   servesNodeToViewer(nodeId: string, currentUserId: string | null): boolean;
+  /**
+   * Holds the terminal agents a session this one replaced in place was
+   * showing, until this table's first list answer - see
+   * `provisional-record-rows.ts`. An agent this table has seen retracted is
+   * not held.
+   */
+  carryProvisionalRows(
+    agents: TerminalAgentsSlice,
+  ): TuiAgentRecordPublication | null;
+  /** Drops every provisional row: the list read failed. */
+  retireProvisionalRows(): TuiAgentRecordPublication | null;
+  /** The agents this table shows provisionally, which no write may act on. */
+  provisionalIds(): readonly string[];
 }
 
 /**
@@ -207,6 +224,9 @@ export function createTuiAgentRecordTable(
   sources: TuiAgentRecordTableSources,
 ): TuiAgentRecordTable {
   const { getCurrentUserId, onBeforePublish } = sources;
+  const provisional = createProvisionalRecordRows<TuiAgentProjection, null>();
+  let shownProvisionalIds: readonly string[] = NO_PROVISIONAL_AGENTS;
+  let publishedProvisionalIds = shownProvisionalIds;
 
   const table: RecordTable<TuiAgentRecordSummaryV13, TerminalAgentsSlice> =
     createRecordTable<TuiAgentRecordSummaryV13, TerminalAgentsSlice>(
@@ -276,8 +296,19 @@ export function createTuiAgentRecordTable(
            */
           withPatch: (row, patch) => ({ ...row, updatedAt: patch.updatedAt }),
         },
-        buildSlice: (visibleRows) => {
-          const next = tuiAgentRecordsSlice(visibleRows);
+        buildSlice: (visibleRows, currentUserId) => {
+          const { slice: next, shown } = provisional.union(
+            tuiAgentRecordsSlice(visibleRows),
+            currentUserId,
+          );
+          const ids = shown.map((entry) => entry.row.id);
+          const same =
+            ids.length === shownProvisionalIds.length &&
+            ids.every((id, i) => shownProvisionalIds[i] === id);
+          if (!same) {
+            shownProvisionalIds =
+              ids.length === 0 ? NO_PROVISIONAL_AGENTS : ids;
+          }
           return next.allIds.length === 0 ? EMPTY_TERMINAL_AGENTS_SLICE : next;
         },
         slicesEq: terminalAgentSlicesEq,
@@ -288,11 +319,15 @@ export function createTuiAgentRecordTable(
         // Provenance marks are captured at the one seam every terminal-agent
         // record write flows through, before the change gate can early-return.
         onBeforePublish,
-        // This plane holds no stand-ins, so a row landing retires nothing and a
-        // removal changes no state beyond the rows and the retraction itself.
-        onRowServed: () => {},
-        onUpsertAdmitted: () => {},
-        onRemoval: () => false,
+        // The only stand-ins this plane holds are provisional rows, and the
+        // agent's real row or its removal retires one.
+        onRowServed: (row) => {
+          provisional.drop(row.tuiAgentId);
+        },
+        onUpsertAdmitted: (row) => {
+          provisional.drop(row.tuiAgentId);
+        },
+        onRemoval: (tuiAgentId) => provisional.drop(tuiAgentId),
       },
     );
 
@@ -304,7 +339,14 @@ export function createTuiAgentRecordTable(
       > | null;
     } | null,
   ): TuiAgentRecordPublication | null {
-    if (publication === null) return null;
+    // Published on its own when only the provisional ids moved - see the chat
+    // table's `published`.
+    if (publication === null) {
+      if (shownProvisionalIds === publishedProvisionalIds) return null;
+      publishedProvisionalIds = shownProvisionalIds;
+      return { tuiAgentRecords: table.current(), tuiAgentRetractions: null };
+    }
+    publishedProvisionalIds = shownProvisionalIds;
     return {
       tuiAgentRecords: publication.slice,
       tuiAgentRetractions: publication.retractions,
@@ -318,8 +360,11 @@ export function createTuiAgentRecordTable(
     snapshotIncompleteSeq: () => table.snapshotIncompleteSeq(),
     deltaIncompleteSeq: () => table.deltaIncompleteSeq(),
 
-    applyRecords: (records, issuedAtSeq) =>
-      published(table.applySnapshot(records, issuedAtSeq)),
+    applyRecords: (records, issuedAtSeq) => {
+      // The answer the provisional rows stood in for.
+      provisional.retire();
+      return published(table.applySnapshot(records, issuedAtSeq));
+    },
 
     applyTouches: (patches) => published(table.applyTouches(patches)),
 
@@ -414,5 +459,24 @@ export function createTuiAgentRecordTable(
 
     servesNodeToViewer: (nodeId, currentUserId) =>
       table.servesNodeToViewer(nodeId, currentUserId),
+
+    carryProvisionalRows(agents) {
+      const viewerUserId = getCurrentUserId();
+      if (viewerUserId === null) return null;
+      const carried = provisional.carry(
+        agents.allIds.flatMap((id) =>
+          table.isRetracted(id) ? [] : [{ row: agents.byId[id], source: null }],
+        ),
+        viewerUserId,
+      );
+      return carried ? published(table.republish()) : null;
+    },
+
+    retireProvisionalRows() {
+      if (!provisional.retire()) return null;
+      return published(table.republish());
+    },
+
+    provisionalIds: () => shownProvisionalIds,
   };
 }

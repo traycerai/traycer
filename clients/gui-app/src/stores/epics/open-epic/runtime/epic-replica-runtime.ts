@@ -70,7 +70,13 @@ import type { HotDocBudgetSink } from "@/stores/replica-memory/hot-doc-budget";
 import type { EpicRuntimeAccountingPort } from "./epic-runtime-accounting-port";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import type { EpicDocRecordArms } from "../projection-helpers";
-import type { EpicArtifactRoomAvailability } from "../types";
+import type {
+  ChatsSlice,
+  EpicArtifactRoomAvailability,
+  RecordStandIns,
+  TerminalAgentsSlice,
+} from "../types";
+import type { ProvisionalRecordPlane } from "./provisional-record-rows";
 import type {
   PendingChatCreation,
   PendingChatCreationCloudRow,
@@ -386,6 +392,12 @@ export interface EpicReplicaRuntime {
   beginPendingChatCreation(pending: PendingChatCreation): void;
   carryPendingChatCreations(creations: readonly RetainedChatCreation[]): void;
   readPendingChatCreations(): readonly RetainedChatCreation[];
+  carryProvisionalRecords(
+    chats: ChatsSlice,
+    tuiAgents: TerminalAgentsSlice,
+    standIns: RecordStandIns,
+  ): void;
+  retireProvisionalRecords(plane: ProvisionalRecordPlane): void;
   clearPendingChatCreation(chatId: string): void;
   expirePendingChatCreationForCloudRow(row: PendingChatCreationCloudRow): void;
 
@@ -2284,6 +2296,12 @@ export function createEpicReplicaRuntime(
       records.carryPendingChatCreations(creations);
     },
     readPendingChatCreations: () => records.readPendingChatCreations(),
+    carryProvisionalRecords: (chats, tuiAgents, standIns) => {
+      records.carryProvisionalRecords(chats, tuiAgents, standIns);
+    },
+    retireProvisionalRecords: (plane) => {
+      records.retireProvisionalRecords(plane);
+    },
     clearPendingChatCreation: (chatId) => {
       records.clearPendingChatCreation(chatId);
     },

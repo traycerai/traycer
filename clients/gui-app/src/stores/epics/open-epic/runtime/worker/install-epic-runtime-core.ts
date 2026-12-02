@@ -207,6 +207,10 @@ export function epicRuntimeCorePortSourceOf(
     carryPendingChatCreations: (creations) =>
       runtime.carryPendingChatCreations(creations),
     readPendingChatCreations: () => runtime.readPendingChatCreations(),
+    carryProvisionalRecords: (chats, tuiAgents, standIns) =>
+      runtime.carryProvisionalRecords(chats, tuiAgents, standIns),
+    retireProvisionalRecords: (plane) =>
+      runtime.retireProvisionalRecords(plane),
     clearPendingChatCreation: (chatId) =>
       runtime.clearPendingChatCreation(chatId),
     expirePendingChatCreationForCloudRow: (row) =>

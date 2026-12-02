@@ -35,6 +35,15 @@ import type {
   PendingChatCreationCloudRow,
   RetainedChatCreation,
 } from "../../pending-chat-creations";
+import {
+  EMPTY_CHATS_SLICE,
+  EMPTY_RECORD_STAND_INS,
+  EMPTY_TERMINAL_AGENTS_SLICE,
+  type ChatsSlice,
+  type RecordStandIns,
+  type TerminalAgentsSlice,
+} from "../../types";
+import type { ProvisionalRecordPlane } from "../provisional-record-rows";
 import type {
   Admission,
   AttachmentId,
@@ -215,6 +224,12 @@ export interface EpicRuntimeCorePortSource {
   beginPendingChatCreation(pending: PendingChatCreation): void;
   carryPendingChatCreations(creations: readonly RetainedChatCreation[]): void;
   readPendingChatCreations(): readonly RetainedChatCreation[];
+  carryProvisionalRecords(
+    chats: ChatsSlice,
+    tuiAgents: TerminalAgentsSlice,
+    standIns: RecordStandIns,
+  ): void;
+  retireProvisionalRecords(plane: ProvisionalRecordPlane): void;
   clearPendingChatCreation(chatId: string): void;
   expirePendingChatCreationForCloudRow(row: PendingChatCreationCloudRow): void;
   republishRecordsForCurrentUser(): void;
@@ -277,6 +292,61 @@ function readRetainedChatCreations(value: unknown): RetainedChatCreation[] {
     creations.push({ pending, ownerUserId: pending.ownerUserId, createdAt });
   }
   return creations;
+}
+
+/**
+ * The narrowing for `carry-provisional-records`' slices: the envelope only,
+ * as for a projection patch. Main sends them from its own projected store.
+ */
+function hasSliceEnvelope(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const byId: unknown = Reflect.get(value, "byId");
+  const allIds: unknown = Reflect.get(value, "allIds");
+  return (
+    typeof byId === "object" &&
+    byId !== null &&
+    Array.isArray(allIds) &&
+    allIds.every((id) => typeof id === "string" && Object.hasOwn(byId, id))
+  );
+}
+
+function isChatsSlice(value: unknown): value is ChatsSlice {
+  return hasSliceEnvelope(value);
+}
+
+function isTerminalAgentsSlice(value: unknown): value is TerminalAgentsSlice {
+  return hasSliceEnvelope(value);
+}
+
+function isStringArray(value: unknown): value is readonly string[] {
+  return (
+    Array.isArray(value) && value.every((entry) => typeof entry === "string")
+  );
+}
+
+/**
+ * The narrowing for `carry-provisional-records`' stand-ins, whole: carrying a
+ * pending creation as a provisional row is what a wrong answer here would do,
+ * so a foreign payload carries nothing rather than everything.
+ */
+function readRecordStandIns(value: unknown): RecordStandIns | null {
+  if (typeof value !== "object" || value === null) return null;
+  const pendingChatIds: unknown = Reflect.get(value, "pendingChatIds");
+  const sourceHosts: unknown = Reflect.get(value, "provisionalChatSourceHosts");
+  const provisionalTuiAgentIds: unknown = Reflect.get(
+    value,
+    "provisionalTuiAgentIds",
+  );
+  if (!isStringArray(pendingChatIds) || !isStringArray(provisionalTuiAgentIds))
+    return null;
+  if (typeof sourceHosts !== "object" || sourceHosts === null) return null;
+  const provisionalChatSourceHosts: Record<string, string | null> = {};
+  for (const chatId of Object.keys(sourceHosts)) {
+    const hostId: unknown = Reflect.get(sourceHosts, chatId);
+    if (hostId !== null && typeof hostId !== "string") return null;
+    provisionalChatSourceHosts[chatId] = hostId;
+  }
+  return { pendingChatIds, provisionalChatSourceHosts, provisionalTuiAgentIds };
 }
 
 /**
@@ -1258,6 +1328,30 @@ function applyArgumentCommand(
       source.carryPendingChatCreations(
         readRetainedChatCreations(command.payload.creations),
       );
+      return;
+    case "carry-provisional-records": {
+      const standIns = readRecordStandIns(command.payload.standIns);
+      if (standIns === null) {
+        source.carryProvisionalRecords(
+          EMPTY_CHATS_SLICE,
+          EMPTY_TERMINAL_AGENTS_SLICE,
+          EMPTY_RECORD_STAND_INS,
+        );
+        return;
+      }
+      source.carryProvisionalRecords(
+        isChatsSlice(command.payload.chats)
+          ? command.payload.chats
+          : EMPTY_CHATS_SLICE,
+        isTerminalAgentsSlice(command.payload.tuiAgents)
+          ? command.payload.tuiAgents
+          : EMPTY_TERMINAL_AGENTS_SLICE,
+        standIns,
+      );
+      return;
+    }
+    case "retire-provisional-records":
+      source.retireProvisionalRecords(command.payload.plane);
       return;
     case "clear-pending-chat-creation":
       source.clearPendingChatCreation(command.payload.chatId);

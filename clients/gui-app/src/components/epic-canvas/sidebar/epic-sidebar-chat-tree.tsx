@@ -368,6 +368,7 @@ import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-regi
 import { chatActivityIndicator } from "@/components/epic-canvas/renderers/chat-tile-session-state";
 import type { IndicatorRunningKind } from "@/components/notifications/notification-indicator-icon";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import { isProvisionalRecordRow } from "@/stores/epics/open-epic/record-stand-ins";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
@@ -1735,12 +1736,16 @@ const ChatNode = memo(function ChatNode(props: ChatNodeProps) {
     hasChildren,
     expanded,
     onToggleExpanded,
-    canMutate,
+    canMutate: treeCanMutate,
     selectionMode,
     selectedIds,
     onToggleSelection,
   } = props;
   const node = useChatRowNode(nodeId);
+  // A row held from the session this one replaced: shown and openable, never
+  // written through until this session's own list answers for it.
+  const provisional = useEpicStore((s) => isProvisionalRecordRow(s, nodeId));
+  const canMutate = treeCanMutate && !provisional;
   const { openTile } = useEpicTileNavigation();
   // Non-null only where this tree is mounted on a surface that cannot express
   // the desktop open gestures - see `ChatTreeSurface`.
@@ -2007,6 +2012,7 @@ const ChatNode = memo(function ChatNode(props: ChatNodeProps) {
     // no-RPC-arm `else` retired the stamp and left the input open forever,
     // because the only `setIsRenaming(false)` lived in the success callback.
     setIsRenaming(false);
+    if (isProvisionalRecordRow(epicHandle.store.getState(), nodeId)) return;
     // DOC-RESIDENT terminal agents keep the direct doc write - see the same
     // branch in `use-rename-canvas-tab.ts`: `epic.renameTuiAgent` refuses a
     // row the serving host has no registry entry for (`E_AGENT_NOT_LOCAL`),
@@ -2145,6 +2151,7 @@ const ChatNode = memo(function ChatNode(props: ChatNodeProps) {
 
   const confirmDelete = () => {
     if (artifactType !== "chat" && artifactType !== "terminal-agent") return;
+    if (isProvisionalRecordRow(epicHandle.store.getState(), nodeId)) return;
     if (
       artifactType === "terminal-agent" &&
       readPoolComputerUnavailable(mutationHostId)
