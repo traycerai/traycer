@@ -8,6 +8,7 @@ import {
   RetryableTransportError,
   type IHostMessenger,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import { markUpdateRestartRefusedBeforeEntry } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { DEFAULT_TRANSPORT_RETRY_POLICY } from "@traycer-clients/shared/host-transport/retrying-messenger";
 import {
   HostRuntimeProvider,
@@ -68,7 +69,9 @@ function StartedRuntime(props: {
  * The provider, signed in and started. A door state noted any earlier is
  * dropped: startup writes the auth store while it still reads signed out.
  */
-async function startProvider(): Promise<HostRuntimeBinding<HostRpcRegistry>> {
+async function startProvider(
+  messengerFactory: () => IHostMessenger<HostRpcRegistry>,
+): Promise<HostRuntimeBinding<HostRpcRegistry>> {
   const runnerHost = new MockRunnerHost({
     signInUrl: "https://auth.traycer.invalid/sign-in",
     authnBaseUrl: "http://localhost:5005",
@@ -88,7 +91,7 @@ async function startProvider(): Promise<HostRuntimeBinding<HostRpcRegistry>> {
       <RunnerHostProvider runnerHost={runnerHost}>
         <HostRuntimeProvider
           registry={hostRpcRegistry}
-          messengerFactory={failingTransport}
+          messengerFactory={messengerFactory}
           invalidator={null}
           requestId={null}
           remoteFetcher={() =>
@@ -135,7 +138,7 @@ describe("the unary messenger HostRuntimeProvider composes", () => {
   });
 
   it("sends a call once to a computer nobody is signed in on", async () => {
-    const binding = await startProvider();
+    const binding = await startProvider(failingTransport);
     noteHostDoorState({
       hostId: HOST_ID,
       kind: "nobody-signed-in",
@@ -152,7 +155,7 @@ describe("the unary messenger HostRuntimeProvider composes", () => {
   it.each([null, "host-claimed"] as const)(
     "control: makes every attempt of the app's budget when the computer's door state is %s",
     async (kind) => {
-      const binding = await startProvider();
+      const binding = await startProvider(failingTransport);
       if (kind !== null)
         noteHostDoorState({ hostId: HOST_ID, kind, detail: null });
 
@@ -161,6 +164,54 @@ describe("the unary messenger HostRuntimeProvider composes", () => {
       expect(failure).toBeInstanceOf(RetryableTransportError);
       expect(hostDoorStateFor(HOST_ID)?.kind ?? null).toBe(kind);
       expect(sends.count).toBe(DEFAULT_TRANSPORT_RETRY_POLICY.maxRetries + 1);
+    },
+  );
+
+  it.each([
+    ["host.update.install", 1],
+    ["host.update.continue", 1],
+    ["host.update.activate", 1],
+    ["environment.status", DEFAULT_TRANSPORT_RETRY_POLICY.maxRetries + 1],
+  ] as const)(
+    "routes %s through its production retry policy",
+    async (method, attempts) => {
+      const refusal = markUpdateRestartRefusedBeforeEntry(
+        new RetryableTransportError({
+          code: "RPC_ERROR",
+          method,
+          message: "installing an update",
+          requestId: "provider-refusal",
+          fatalDetails: null,
+          replaySafetyFromKey: false,
+        }),
+      );
+      const calls: string[] = [];
+      const fail = (sentMethod: string): Promise<never> => {
+        if (sentMethod === method) calls.push(sentMethod);
+        return Promise.reject(refusal);
+      };
+      const binding = await startProvider(() => ({
+        request: fail,
+        requestWithResponseTimeout: fail,
+      }));
+      const requester = binding.hostClient.createRequesterForHostId(HOST_ID);
+      let pending: Promise<unknown>;
+      if (method === "host.update.install") {
+        pending = requester.request(method, {
+          version: "1.6.0",
+          force: false,
+          acceptStoreFormatLoss: false,
+        });
+      } else if (method === "environment.status") {
+        pending = requester.request(method, {});
+      } else {
+        pending = requester.request(method, {
+          attemptId: "attempt-1",
+          force: false,
+        });
+      }
+      await expect(pending).rejects.toBe(refusal);
+      expect(calls).toHaveLength(attempts);
     },
   );
 });

@@ -8034,9 +8034,9 @@ describe("RemoteSession restart tombstone forwarding (P1.4 / D5 / M1)", () => {
     TEST_BUDGET_MS,
   );
 
-  it(
-    "marks only the ready waiters that existed before restart-intent observers ran",
-    async () => {
+  it.each(["update", undefined] as const)(
+    "marks existing ready waiters only for update cause %s",
+    async (cause) => {
       const relay = new FakeRelayHost();
       relay.stallOpens = true;
       relay.decideOpen = () => ({
@@ -8050,7 +8050,7 @@ describe("RemoteSession restart tombstone forwarding (P1.4 / D5 / M1)", () => {
           restartIntent: {
             tombstoneId: "tombstone-update-waiters",
             expiresAt: null,
-            cause: "update",
+            cause,
           },
         },
       });
@@ -8115,7 +8115,9 @@ describe("RemoteSession restart tombstone forwarding (P1.4 / D5 / M1)", () => {
 
         expect(waitingError).toBeInstanceOf(RetryableTransportError);
         expect(observerError).toBeInstanceOf(RetryableTransportError);
-        expect(wasUpdateRestartRefusedBeforeEntry(waitingError)).toBe(true);
+        expect(wasUpdateRestartRefusedBeforeEntry(waitingError)).toBe(
+          cause === "update",
+        );
         expect(wasUpdateRestartRefusedBeforeEntry(observerError)).toBe(false);
         expect(relay.unaryRequests).toHaveLength(0);
         expect(recorder.callsNamed("reportRestartIntent")).toHaveLength(1);

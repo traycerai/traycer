@@ -5140,47 +5140,62 @@ describe("WsRpcClient update-restart refusal provenance", () => {
     },
   };
 
-  it("marks the exact typed OPEN refusal before sending a request", async () => {
-    const { factory, sockets } = makeFactory();
-    const client = new WsRpcClient<typeof testRegistry>({
-      clientIdentity: TEST_CLIENT_IDENTITY,
-      registry: testRegistry,
-      requestId: () => "req-update-open-refusal",
-      webSocketFactory: factory,
-      dialTimeoutMs: 1_000,
-      frameTimeoutMs: 1_000,
-      hostAttestationWindowMs: 0,
-      evidence: NO_TRANSPORT_EVIDENCE,
-    });
+  it.each(["update", undefined] as const)(
+    "marks the retryable OPEN refusal only for update cause %s",
+    async (cause) => {
+      const { factory, sockets } = makeFactory();
+      const client = new WsRpcClient<typeof testRegistry>({
+        clientIdentity: TEST_CLIENT_IDENTITY,
+        registry: testRegistry,
+        requestId: () => "req-update-open-refusal",
+        webSocketFactory: factory,
+        dialTimeoutMs: 1_000,
+        frameTimeoutMs: 1_000,
+        hostAttestationWindowMs: 0,
+        evidence: NO_TRANSPORT_EVIDENCE,
+      });
 
-    const pending = client.request(
-      "host.echo",
-      { message: "hi" },
-      {
-        idempotencyKey: null,
-        authority: authorityForToken("token-abc"),
-        replayMustBeKeyed: false,
-        requiredHostMethodVersion: null,
-      },
-    );
-    await flush();
-    const opened = sockets[0];
-    if (opened === undefined) throw new Error("expected the OPEN socket");
-    opened.socket.fireOpen();
-    await flush();
-    opened.socket.fireMessage(updateRestartFatal);
+      const pending = client.request(
+        "host.echo",
+        { message: "hi" },
+        {
+          idempotencyKey: null,
+          authority: authorityForToken("token-abc"),
+          replayMustBeKeyed: false,
+          requiredHostMethodVersion: null,
+        },
+      );
+      await flush();
+      const opened = sockets[0];
+      if (opened === undefined) throw new Error("expected the OPEN socket");
+      opened.socket.fireOpen();
+      await flush();
+      opened.socket.fireMessage({
+        kind: "fatalError",
+        details: {
+          ...updateRestartFatal.details,
+          restartIntent: {
+            tombstoneId: "restart-update-1",
+            expiresAt: null,
+            cause,
+          },
+        },
+      });
 
-    const error: unknown = await pending.then(
-      () => null,
-      (reason: unknown) => reason,
-    );
+      const error: unknown = await pending.then(
+        () => null,
+        (reason: unknown) => reason,
+      );
 
-    expect(error).toBeInstanceOf(RetryableTransportError);
-    expect(wasUpdateRestartRefusedBeforeEntry(error)).toBe(true);
-    expect(mayHaveReachedHost(error)).toBe(false);
-    expect(opened.sent).toHaveLength(1);
-    expect(opened.sent[0]?.kind).toBe("open");
-  });
+      expect(error).toBeInstanceOf(RetryableTransportError);
+      expect(wasUpdateRestartRefusedBeforeEntry(error)).toBe(
+        cause === "update",
+      );
+      expect(mayHaveReachedHost(error)).toBe(false);
+      expect(opened.sent).toHaveLength(1);
+      expect(opened.sent[0]?.kind).toBe("open");
+    },
+  );
 
   it("leaves a credential refusal unmarked even when it carries update intent", async () => {
     const { factory, sockets } = makeFactory();

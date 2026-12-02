@@ -135,6 +135,14 @@ class SettingsWsSocket implements WebSocketLike {
   fireMessage(frame: HostFrame): void {
     this.onmessage?.({ data: JSON.stringify(frame) });
   }
+
+  failDial(): void {
+    this.onclose?.({
+      code: 1006,
+      reason: "test dial refused",
+      wasClean: false,
+    });
+  }
 }
 
 function makeSettingsWebSocketFactory(): {
@@ -150,8 +158,9 @@ function makeSettingsWebSocketFactory(): {
       create(_url: string, _priority: DialPriority): WebSocketLike {
         const socket = new SettingsWsSocket();
         createdCount += 1;
-        sockets.push(socket);
-        socketWaiters.shift()?.(socket);
+        const waiting = socketWaiters.shift();
+        if (waiting === undefined) sockets.push(socket);
+        else waiting(socket);
         return socket;
       },
     },
@@ -235,29 +244,6 @@ function renderTransportUpdatesHook(
   );
 }
 
-function observeSettingsToast(message: string): Promise<void> {
-  return new Promise((resolve) => {
-    toastObservation.onToast = (observedMessage, options) => {
-      if (
-        observedMessage === message &&
-        options !== null &&
-        typeof options === "object" &&
-        Reflect.get(options, "id") === "host-transport-notice"
-      ) {
-        resolve();
-      }
-    };
-  });
-}
-
-function observeSettingsErrorToast(message: string): Promise<void> {
-  return new Promise((resolve) => {
-    toastObservation.onErrorToast = (observedMessage) => {
-      if (observedMessage === message) resolve();
-    };
-  });
-}
-
 function observeAnySettingsToast(): Promise<{
   readonly kind: "notice" | "error";
   readonly message: unknown;
@@ -269,6 +255,12 @@ function observeAnySettingsToast(): Promise<{
     toastObservation.onErrorToast = (message, options) =>
       resolve({ kind: "error", message, options });
   });
+}
+
+function failUnexpectedRetry(
+  nextSocket: () => Promise<SettingsWsSocket>,
+): void {
+  void nextSocket().then((socket) => socket.failDial());
 }
 
 function buildRestartRefusingRemoteSession(
@@ -4777,9 +4769,6 @@ describe("Settings picks refused by the update restart OPEN", () => {
     seedUpdateManifest(queryClient, hostId);
     const rendered = renderTransportUpdatesHook(requester, hostId, queryClient);
     vi.mocked(toast).mockClear();
-    const toastShown = observeSettingsToast(
-      "host-a is already installing an update.",
-    );
     const socketReady = dial.nextSocket();
 
     await act(async () => {
@@ -4792,15 +4781,108 @@ describe("Settings picks refused by the update restart OPEN", () => {
         kind: "fatalError",
         details: UPDATE_RESTART_DETAILS,
       });
-      await toastShown;
+      failUnexpectedRetry(dial.nextSocket);
     });
 
-    expectSettingsErrorToast("host-a is already installing an update.");
+    await waitFor(
+      () => expectSettingsErrorToast("host-a is already installing an update."),
+      { timeout: 3_000 },
+    );
     expect(retryPolicy.sleep).not.toHaveBeenCalled();
     expect(dial.createdCount()).toBe(1);
     const installSocket = await socketReady;
     expect(installSocket.sentFrames).toHaveLength(1);
     expect(installSocket.sentFrames[0]?.kind).toBe("open");
+  });
+
+  it("stops on its own refused OPEN after a written request gets a no-dispatch answer", async () => {
+    const hostId = "host-a";
+    const dial = makeSettingsWebSocketFactory();
+    const retryPolicy = settingsRetryPolicy();
+    const raw = new WsRpcClient<HostRpcRegistry>({
+      clientIdentity: TEST_CLIENT_IDENTITY,
+      registry: hostRpcRegistry,
+      requestId: () => "settings-written-then-refused",
+      webSocketFactory: dial.factory,
+      dialTimeoutMs: 1_000,
+      frameTimeoutMs: 1_000,
+      hostAttestationWindowMs: 0,
+      evidence: NO_TRANSPORT_EVIDENCE,
+    });
+    const messenger = createDoorAwareRetryingMessenger<HostRpcRegistry>(
+      raw,
+      { ...retryPolicy, maxRetries: 2 },
+      () => false,
+      new Set(["host.update.install"]),
+    );
+    const requester = buildTransportRequester(
+      plainHostEntry(hostId),
+      messenger,
+    );
+    const queryClient = newQueryClient();
+    seedUpdateManifest(queryClient, hostId);
+    const rendered = renderTransportUpdatesHook(requester, hostId, queryClient);
+    const firstDial = dial.nextSocket();
+    const unexpectedToast = observeAnySettingsToast().then((outcome) => ({
+      kind: "unexpected toast" as const,
+      message: outcome.message,
+    }));
+
+    await act(async () => {
+      rendered.result.current.picker.onInstall("1.6.0", false);
+      const first = await Promise.race([firstDial, unexpectedToast]);
+      if (!(first instanceof SettingsWsSocket)) {
+        expect(first).toBeInstanceOf(SettingsWsSocket);
+        return;
+      }
+      const firstOpening = first.nextSend();
+      first.fireOpen();
+      expect((await firstOpening).kind).toBe("open");
+      const written = first.nextSend();
+      const { manifest, optionalManifest } = splitConnectionManifest(
+        hostRpcRegistry,
+        RELEASED_FLOOR_METHOD_NAMES,
+        SERVES_EVERY_INSTALLED_MAJOR,
+      );
+      first.fireMessage({ kind: "openAck", manifest, optionalManifest });
+      expect(await Promise.race([written, unexpectedToast])).toMatchObject({
+        kind: "request",
+        method: "host.update.install",
+      });
+      const nextDial = dial.nextSocket();
+      first.fireMessage({
+        kind: "fatalError",
+        details: {
+          code: "RPC_REQUEST_TIMEOUT",
+          reason:
+            "Timed out waiting for 'request' frame after openAck (30000ms)",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+          retryable: true,
+        },
+      });
+      const retry = await Promise.race([nextDial, unexpectedToast]);
+      if (!(retry instanceof SettingsWsSocket)) {
+        expect(retry).toBeInstanceOf(SettingsWsSocket);
+        return;
+      }
+      const retryOpening = retry.nextSend();
+      retry.fireOpen();
+      expect((await retryOpening).kind).toBe("open");
+      retry.fireMessage({
+        kind: "fatalError",
+        details: UPDATE_RESTART_DETAILS,
+      });
+      failUnexpectedRetry(dial.nextSocket);
+      expect(retry.sentFrames.map((frame) => frame.kind)).toEqual(["open"]);
+    });
+
+    await waitFor(
+      () => expectSettingsErrorToast("host-a is already installing an update."),
+      { timeout: 3_000 },
+    );
+    expect(retryPolicy.sleep).toHaveBeenCalledOnce();
+    expect(dial.createdCount()).toBe(2);
   });
 
   it("shows the busy sentence for a remote Settings Install refused at session OPEN", async () => {
@@ -4832,17 +4914,17 @@ describe("Settings picks refused by the update restart OPEN", () => {
     seedUpdateManifest(queryClient, hostId);
     const rendered = renderTransportUpdatesHook(requester, hostId, queryClient);
     vi.mocked(toast).mockClear();
-    const toastShown = observeSettingsToast(
-      "host-a is already installing an update.",
-    );
 
     try {
-      await act(async () => {
+      act(() => {
         rendered.result.current.picker.onInstall("1.6.0", false);
-        await toastShown;
       });
 
-      expectSettingsErrorToast("host-a is already installing an update.");
+      await waitFor(
+        () =>
+          expectSettingsErrorToast("host-a is already installing an update."),
+        { timeout: 3_000 },
+      );
       expect(retryPolicy.sleep).not.toHaveBeenCalled();
       expect(relay.unaryRequests).toEqual([]);
       expect(relay.openGrants).toHaveLength(1);
@@ -4851,69 +4933,88 @@ describe("Settings picks refused by the update restart OPEN", () => {
     }
   });
 
-  it("keeps the host's ordinary restart error when the OPEN has no update cause", async () => {
-    const hostId = "host-a";
-    const dial = makeSettingsWebSocketFactory();
-    const retryPolicy = settingsRetryPolicy();
-    const raw = new WsRpcClient<HostRpcRegistry>({
-      clientIdentity: TEST_CLIENT_IDENTITY,
-      registry: hostRpcRegistry,
-      requestId: () => "settings-restart-without-cause",
-      webSocketFactory: dial.factory,
-      dialTimeoutMs: 1_000,
-      frameTimeoutMs: 1_000,
-      hostAttestationWindowMs: 0,
-      evidence: NO_TRANSPORT_EVIDENCE,
-    });
-    const messenger = createDoorAwareRetryingMessenger<HostRpcRegistry>(
-      raw,
-      retryPolicy,
-      () => false,
-      new Set([
-        "host.update.install",
-        "host.update.continue",
-        "host.update.activate",
-      ]),
-    );
-    const requester = buildTransportRequester(
-      plainHostEntry(hostId),
-      messenger,
-    );
-    const queryClient = newQueryClient();
-    seedUpdateManifest(queryClient, hostId);
-    const rendered = renderTransportUpdatesHook(requester, hostId, queryClient);
-    vi.mocked(toast).mockClear();
-    vi.mocked(toast.error).mockClear();
-    const fallbackShown = observeSettingsErrorToast(
-      "host is restarting for an update",
-    );
-    const socketReady = dial.nextSocket();
-
-    await act(async () => {
-      rendered.result.current.picker.onInstall("1.6.0", false);
-      const socket = await socketReady;
-      const openWritten = socket.nextSend();
-      socket.fireOpen();
-      expect((await openWritten).kind).toBe("open");
-      socket.fireMessage({
-        kind: "fatalError",
-        details: RESTART_WITHOUT_UPDATE_CAUSE_DETAILS,
+  it.each([
+    ["no update cause", RESTART_WITHOUT_UPDATE_CAUSE_DETAILS],
+    [
+      "a nonretryable update cause",
+      { ...UPDATE_RESTART_DETAILS, retryable: false },
+    ],
+  ] as const)(
+    "keeps a reportable OPEN with %s on the released path",
+    async (_description, details) => {
+      const hostId = "host-a";
+      const dial = makeSettingsWebSocketFactory();
+      const retryPolicy = settingsRetryPolicy();
+      const raw = new WsRpcClient<HostRpcRegistry>({
+        clientIdentity: TEST_CLIENT_IDENTITY,
+        registry: hostRpcRegistry,
+        requestId: () => "settings-restart-without-cause",
+        webSocketFactory: dial.factory,
+        dialTimeoutMs: 1_000,
+        frameTimeoutMs: 1_000,
+        hostAttestationWindowMs: 0,
+        evidence: NO_TRANSPORT_EVIDENCE,
       });
-      await fallbackShown;
-    });
+      const messenger = createDoorAwareRetryingMessenger<HostRpcRegistry>(
+        raw,
+        retryPolicy,
+        () => false,
+        new Set([
+          "host.update.install",
+          "host.update.continue",
+          "host.update.activate",
+        ]),
+      );
+      const requester = buildTransportRequester(
+        plainHostEntry(hostId),
+        messenger,
+      );
+      const queryClient = newQueryClient();
+      seedUpdateManifest(queryClient, hostId);
+      const rendered = renderTransportUpdatesHook(
+        requester,
+        hostId,
+        queryClient,
+      );
+      vi.mocked(toast).mockClear();
+      vi.mocked(toast.error).mockClear();
+      useAppLocalNotificationsStore.getState().activateIdentity("user-1");
+      useDesktopDialogStore.setState({ reportIssueAvailable: true });
+      const fallbackShown = observeAnySettingsToast();
+      const socketReady = dial.nextSocket();
 
-    expect(vi.mocked(toast)).not.toHaveBeenCalledWith(
-      "host-a is already installing an update.",
-      { id: "host-transport-notice" },
-    );
-    expect(vi.mocked(toast.error).mock.calls[0]?.[0]).toBe(
-      "host is restarting for an update",
-    );
-    expect(retryPolicy.sleep).not.toHaveBeenCalled();
-    const socket = await socketReady;
-    expect(socket.sentFrames).toHaveLength(1);
-    expect(socket.sentFrames[0]?.kind).toBe("open");
-  });
+      await act(async () => {
+        rendered.result.current.picker.onInstall("1.6.0", false);
+        const socket = await socketReady;
+        const openWritten = socket.nextSend();
+        socket.fireOpen();
+        expect((await openWritten).kind).toBe("open");
+        socket.fireMessage({
+          kind: "fatalError",
+          details,
+        });
+        await fallbackShown;
+      });
+
+      expect(vi.mocked(toast)).not.toHaveBeenCalledWith(
+        "host-a is already installing an update.",
+        { id: "host-transport-notice" },
+      );
+      expect(vi.mocked(toast.error).mock.calls[0]?.[0]).toBe(
+        "host is restarting for an update",
+      );
+      expect(vi.mocked(toast.error).mock.calls[0][1]?.cancel).toMatchObject({
+        label: "Report issue",
+      });
+      expect(useAppLocalNotificationsStore.getState().orderedIds).toHaveLength(
+        1,
+      );
+      expect(retryPolicy.sleep).not.toHaveBeenCalled();
+      const socket = await socketReady;
+      expect(socket.sentFrames).toHaveLength(1);
+      expect(socket.sentFrames[0]?.kind).toBe("open");
+    },
+  );
 
   it("keeps a sent typed restart FATAL reportable for Settings Install", async () => {
     const hostId = "host-a";
@@ -5056,9 +5157,6 @@ describe("Settings picks refused by the update restart OPEN", () => {
       expect(dispatch).not.toBeNull();
       if (dispatch === null) return;
       vi.mocked(toast).mockClear();
-      const toastShown = observeSettingsToast(
-        "host-a is already installing an update.",
-      );
       const socketReady = dial.nextSocket();
 
       await act(async () => {
@@ -5077,10 +5175,14 @@ describe("Settings picks refused by the update restart OPEN", () => {
           kind: "fatalError",
           details: UPDATE_RESTART_DETAILS,
         });
-        await toastShown;
+        failUnexpectedRetry(dial.nextSocket);
       });
 
-      expectSettingsErrorToast("host-a is already installing an update.");
+      await waitFor(
+        () =>
+          expectSettingsErrorToast("host-a is already installing an update."),
+        { timeout: 3_000 },
+      );
       expect(retryPolicy.sleep).not.toHaveBeenCalled();
       expect(dial.createdCount()).toBe(1);
       const socket = await socketReady;
