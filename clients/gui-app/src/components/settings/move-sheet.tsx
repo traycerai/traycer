@@ -264,6 +264,7 @@ function MoveSheetBody(props: {
     running: runningPersonal,
     plan: plan.data,
     refused: refusal !== null,
+    movedOn,
     readable: rerun.planReadable,
     answered: planAnswered,
   });
@@ -435,19 +436,22 @@ function MoveAcceptButton(props: {
 /**
  * The plan, once the host list has answered: its lines name where it reaches.
  * A refused read keeps the last plan in the cache, which is not the plan the
- * computer would move now; nor is one read for a consent wait that is over,
- * nor one cached before this opening's own read answered.
+ * computer would move now. A computer with no move waiting has no plan; nor
+ * is one read for a consent wait that is over, nor one cached before this
+ * opening's own read answered.
  */
 function planOnceReachKnown(read: {
   readonly running: HostsRunningConfiguration;
   readonly plan: MovePlan | undefined;
   readonly refused: boolean;
+  readonly movedOn: boolean;
   readonly readable: boolean;
   readonly answered: boolean;
 }): MovePlan | null {
   return read.running.state === "ready" &&
     read.plan !== undefined &&
     !read.refused &&
+    !read.movedOn &&
     read.readable &&
     read.answered
     ? read.plan
