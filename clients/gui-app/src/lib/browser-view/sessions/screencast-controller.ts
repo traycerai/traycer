@@ -40,6 +40,7 @@ import type { BrowserInputChannelLabel } from "@/lib/browser-view/tiles/webrtc-m
 import { wheelDeltaToPixels } from "@/lib/wheel-delta-to-pixels";
 import { isTextHistoryShortcut } from "@traycer-clients/shared/keybindings/text-history-shortcut";
 import { isMac } from "@/lib/keybindings/platform";
+import { endNativeComposition } from "@/lib/native-composition";
 
 const WHEEL_LINE_HEIGHT_PX = 16;
 
@@ -636,6 +637,7 @@ export function createScreencastController(options: {
   let openComposition: {
     readonly input: HTMLInputElement;
     readonly heldBefore: string;
+    nativeEndRequested: boolean;
   } | null = null;
   /** Which hidden input typing goes to: the one of the two that last took focus. */
   let spareInputHasKeys = false;
@@ -1354,8 +1356,8 @@ export function createScreencastController(options: {
   /**
    * Commit the added text before the press changes its target. Moving to a
    * different input lets Blink end the composition and restart Android's
-   * keyboard input. If the move leaves the composition open, keep focus with
-   * the composing input until the keyboard confirms it.
+   * keyboard input. If the move leaves the composition open, the iOS shell
+   * needs focus back on the composing input before it can confirm the text.
    */
   const commitCompositionForPress = (): void => {
     if (composing && compositionVoidedBy === null) {
@@ -1380,7 +1382,13 @@ export function createScreencastController(options: {
         : refs.imeInputRef;
     otherKeyInput.current?.focus();
     // `onCompositionEnd` clears it when the engine ended it during the move.
-    if (openComposition === composition) composition.input.focus();
+    if (openComposition !== composition) return;
+    composition.input.focus();
+    if (openComposition !== composition || composition.nativeEndRequested) {
+      return;
+    }
+    composition.nativeEndRequested = true;
+    endNativeComposition();
   };
 
   /** A press refused before it reached the page, in the order it was made. */
@@ -2588,6 +2596,7 @@ export function createScreencastController(options: {
         openComposition = {
           input: event.currentTarget,
           heldBefore: event.currentTarget.value,
+          nativeEndRequested: false,
         };
         compositionCommitted = null;
         compositionVoidedBy = null;
