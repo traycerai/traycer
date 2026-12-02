@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { Input, MouseInputEvent } from "electron";
+import type { Input, InputEvent, MouseInputEvent } from "electron";
 import { BrowserViewDrawHolds } from "../browser-view-draw-holds";
 import {
   BrowserViewAgentFocus,
@@ -19,6 +19,7 @@ import { NativeBrowserViewLifecycle } from "../native-browser-view-lifecycle";
 import { BrowserViewPopups } from "../browser-view-popups";
 import { BrowserViewDebugSessions } from "../debug-session-for";
 import { FakeWebContents } from "../../debug/__tests__/browser-debug-session-test-support";
+import { FROM_DEBUGGER, personKey } from "./input-event-fixtures";
 
 function identity(registrationId: string): BrowserViewNativeIdentity {
   const lifecycle = new NativeBrowserViewLifecycle();
@@ -42,6 +43,12 @@ function mouseDown(button: string): MouseInputEvent {
   const mouse: MouseInputEvent = { type: "mouseDown", x: 1, y: 2 };
   Reflect.set(mouse, "button", button);
   return mouse;
+}
+
+function guestInput(type: InputEvent["type"], modifiers: number): InputEvent {
+  const input: InputEvent = { type, modifiers: [] };
+  Reflect.set(input, "_modifiers", modifiers);
+  return input;
 }
 
 function deliver(contents: FakeWebContents, mouse: MouseInputEvent): number {
@@ -73,6 +80,7 @@ function createHarness(clock: HarnessClock, remoteDebugging: { on: boolean }) {
     entries,
     debugSessions,
     getWindow: () => null,
+    isRemoteDebuggingOn: () => remoteDebugging.on,
     send,
   });
   const observed: string[] = [];
@@ -118,6 +126,7 @@ function createHarness(clock: HarnessClock, remoteDebugging: { on: boolean }) {
     closeEntry: () => undefined,
     observeDesktopInput: (_entry, trigger) => observed.push(trigger),
     observeGuestScroll: () => observed.push("scroll"),
+    isRemoteDebuggingOn: () => remoteDebugging.on,
     observeNavigation: (_entry, event) => navigations.push(event),
     userActivation,
   });
@@ -161,6 +170,46 @@ describe("BrowserViewEntryFactory", () => {
     expect(observed).toEqual(["pointer"]);
   });
 
+  it("observes no press, wheel or touch as desktop input while the run has a DevTools port open, and still a key", () => {
+    const { contents, observed } = createHarness({ now: 0 }, { on: true });
+
+    deliver(contents, mouseDown("left"));
+    // `Input.synthesizeScrollGesture` there sends a wheel or a touch unmarked.
+    contents.emit("input-event", {}, guestInput("mouseWheel", 0));
+    contents.emit("input-event", {}, guestInput("touchStart", 0));
+    expect(observed).toEqual([]);
+
+    contents.emit(
+      "before-input-event",
+      { preventDefault: () => undefined },
+      personKey("a", "KeyA"),
+    );
+    expect(observed).toEqual(["keyboard"]);
+  });
+
+  it("observes a wheel the person made as desktop input, and none a debugger sent", () => {
+    const { contents, observed } = createHarness({ now: 0 }, { on: false });
+
+    contents.emit("input-event", {}, guestInput("mouseWheel", FROM_DEBUGGER));
+    contents.emit("input-event", {}, guestInput("gestureScrollBegin", 0));
+    expect(observed).toEqual(["scroll"]);
+
+    contents.emit("input-event", {}, guestInput("mouseWheel", 0));
+    expect(observed).toEqual(["scroll", "wheel"]);
+  });
+
+  it("observes a touch the person made as desktop input, and none a debugger sent", () => {
+    const { contents, observed } = createHarness({ now: 0 }, { on: false });
+
+    contents.emit("input-event", {}, guestInput("touchStart", FROM_DEBUGGER));
+    contents.emit("input-event", {}, guestInput("touchMove", FROM_DEBUGGER));
+    contents.emit("input-event", {}, guestInput("gestureScrollBegin", 0));
+    expect(observed).toEqual(["scroll"]);
+
+    contents.emit("input-event", {}, guestInput("touchStart", 0));
+    expect(observed).toEqual(["scroll", "pointer"]);
+  });
+
   it("does not observe a buttonless press as desktop input", () => {
     const { contents, observed } = createHarness({ now: 0 }, { on: false });
 
@@ -179,6 +228,7 @@ describe("BrowserViewEntryFactory", () => {
       entries,
       debugSessions,
       getWindow: () => null,
+      isRemoteDebuggingOn: () => false,
       send,
     });
     const annotations = new BrowserViewAnnotationHost({
@@ -214,6 +264,7 @@ describe("BrowserViewEntryFactory", () => {
       closeEntry: () => undefined,
       observeDesktopInput: () => undefined,
       observeGuestScroll: () => undefined,
+      isRemoteDebuggingOn: () => false,
       observeNavigation: () => undefined,
       userActivation: new BrowserViewUserActivation(
         () => 0,

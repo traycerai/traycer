@@ -11,7 +11,10 @@ import type {
 import { describeLogError, log } from "../../app/logger";
 import { dispatchCuratedCdp } from "@traycer/protocol/host/browser/cdp-dispatch";
 import { untilAborted } from "@traycer-clients/shared/auth/request-abort";
-import { BrowserFrameRoutes } from "./browser-frame-routes";
+import {
+  BrowserFrameRoutes,
+  type ResolvedTargetRoute,
+} from "./browser-frame-routes";
 import { FileChooserInterception } from "./file-chooser-interception";
 import { isRecord, recordValue } from "../guards";
 
@@ -338,16 +341,64 @@ export class BrowserDebugSession {
       }
       return result;
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      const code =
-        isRecord(error) && typeof error.code === "number" ? error.code : null;
+      return this.commandFailure(command, error);
+    }
+  }
+
+  /**
+   * For a command the desktop answers without sending it: `answer` runs only
+   * once `target` resolves to a current route, and calls `requireRoute` where
+   * {@link dispatch} would send, after its own waits. A frame that is gone,
+   * stale or under another parent at either point fails the command as
+   * `dispatch` would, whatever `answer` then returns.
+   */
+  async answerForTarget(
+    target: BrowserCdpTarget,
+    command: BrowserCdpCommand,
+    answer: (requireRoute: () => void) => Promise<BrowserCdpResult>,
+  ): Promise<BrowserCdpResult> {
+    if (!this.isReady()) {
       return cdpFailure(
         command,
-        this.isAttached() ? "cdp_error" : "not_attached",
-        message,
-        code,
+        "not_attached",
+        "Browser debugger is not ready.",
+        null,
       );
     }
+    let route: ResolvedTargetRoute;
+    try {
+      route = await this.frameRoutes.resolveTarget(target);
+      this.frameRoutes.requireCurrentTargetRoute(route, false);
+    } catch (error) {
+      return this.commandFailure(command, error);
+    }
+    const staleRoutes: unknown[] = [];
+    const result = await answer(() => {
+      try {
+        this.frameRoutes.requireCurrentTargetRoute(route, false);
+      } catch (error) {
+        staleRoutes.push(error);
+        throw error;
+      }
+    });
+    return staleRoutes.length === 0
+      ? result
+      : this.commandFailure(command, staleRoutes[0]);
+  }
+
+  private commandFailure(
+    command: BrowserCdpCommand,
+    error: unknown,
+  ): BrowserCdpResult {
+    const message = error instanceof Error ? error.message : String(error);
+    const code =
+      isRecord(error) && typeof error.code === "number" ? error.code : null;
+    return cdpFailure(
+      command,
+      this.isAttached() ? "cdp_error" : "not_attached",
+      message,
+      code,
+    );
   }
 
   /**

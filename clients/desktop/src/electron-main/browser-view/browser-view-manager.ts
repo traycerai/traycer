@@ -156,6 +156,8 @@ interface BrowserViewManagerOptions {
   readonly getWindow: (windowId: string) => BrowserViewWindow | null;
   /** The same window, as the agent focus guard reads and drives it. */
   readonly getFocusWindow: (windowId: string) => BrowserViewFocusWindow | null;
+  /** `isRemoteDebuggingOn` in `app/remote-debugging-port.ts`. */
+  readonly isRemoteDebuggingOn: () => boolean;
   /**
    * Whether a host window is actually in front of a person: open, not hidden
    * to the tray and not minimized. A tile in a window that is not shown keeps
@@ -198,8 +200,6 @@ interface BrowserViewManagerOptions {
   readonly registerPopupWebContents: (
     webContents: BrowserViewPopupWebContents,
   ) => void;
-  /** Whether a remote debugging port or pipe is on (see `BrowserViewUserActivation`). */
-  readonly isRemoteDebuggingOn: () => boolean;
   readonly onDownloadChange: (
     listener: (change: BrowserSessionDownloadChange) => void,
   ) => () => void;
@@ -386,6 +386,7 @@ export class BrowserViewManager {
       entries: this.entries,
       debugSessions: this.debugSessions,
       getWindow: options.getFocusWindow,
+      isRemoteDebuggingOn: options.isRemoteDebuggingOn,
       send: options.send,
     });
     this.annotations = new BrowserViewAnnotationHost({
@@ -496,6 +497,7 @@ export class BrowserViewManager {
       observeGuestScroll: (entry, phase) => {
         this.nativeCapture.observeGuestScroll(entry, phase);
       },
+      isRemoteDebuggingOn: options.isRemoteDebuggingOn,
       observeNavigation: (entry, event) => {
         this.nativeCapture.observeNavigation(entry, event);
       },
@@ -871,7 +873,7 @@ export class BrowserViewManager {
           return;
         case "pointer":
         case "wheel":
-          this.nativeCapture.observeDesktopInput(entry, report.kind);
+          this.entryFactory.observeUnmarkedInput(entry, report.kind);
           return;
       }
     }
@@ -971,8 +973,13 @@ export class BrowserViewManager {
         },
       };
     }
-    if (input.command.kind === "cdpCaptureScreenshot") {
-      return this.captureElectronTabScreenshot(entry, input.command);
+    const command = input.command;
+    // The root needs no route, so its screenshot attaches no debugger.
+    if (
+      command.kind === "cdpCaptureScreenshot" &&
+      input.target.kind === "root"
+    ) {
+      return this.captureElectronTabScreenshot(entry, command, () => undefined);
     }
     const debugSession = this.debugSessions.ensure(entry);
     // Read before the first wait: an input still waiting when the host resets
@@ -988,22 +995,17 @@ export class BrowserViewManager {
     if (this.findExactNativeEntry(input) !== entry) {
       return electronTabNotFound(input);
     }
-    if (isBrowserCdpInputCommand(input.command)) {
-      const command = input.command;
-      // Chromium reports this input's scrolls to the guest's listener as if
-      // the person made them; fenced, none is read as a desktop takeover.
+    if (isBrowserCdpInputCommand(command)) {
       const dispatch = (
         refusal: () => string | null,
       ): Promise<BrowserCdpResult> =>
-        this.nativeCapture.withInjectedInput(entry, () =>
-          this.agentFocus.dispatchInput(
-            entry,
-            debugSession,
-            input.target,
-            command,
-            issuedAt,
-            refusal,
-          ),
+        this.agentFocus.dispatchInput(
+          entry,
+          debugSession,
+          input.target,
+          command,
+          issuedAt,
+          refusal,
         );
       if (!waitsForGuestFrame(command)) return dispatch(input.refusal);
       // Input still unsent when its drawing ends would land on a parked guest
@@ -1016,7 +1018,17 @@ export class BrowserViewManager {
         ),
       );
     }
-    return debugSession.dispatch(input.target, input.command);
+    if (command.kind === "cdpCaptureScreenshot") {
+      // A frame's screenshot is the same copy of the tab, taken only while the
+      // frame is still where the caller found it.
+      return debugSession.answerForTarget(
+        input.target,
+        command,
+        (requireRoute) =>
+          this.captureElectronTabScreenshot(entry, command, requireRoute),
+      );
+    }
+    return debugSession.dispatch(input.target, command);
   }
 
   /**
@@ -1024,11 +1036,13 @@ export class BrowserViewManager {
    * only once the tab's frame reaches the screen, which never happens for a
    * tab no tile shows, one under the app's own UI, or one in a covered,
    * minimised or locked window. The guest's own surface is copied instead,
-   * with the guest held drawing for the read.
+   * with the guest held drawing for the read. `beforeCopy` runs immediately
+   * before the copy; a throw from it fails the screenshot.
    */
   private async captureElectronTabScreenshot(
     entry: BrowserViewEntry,
     command: Extract<BrowserCdpCommand, { kind: "cdpCaptureScreenshot" }>,
+    beforeCopy: () => void,
   ): Promise<BrowserCdpResult> {
     const failed = (message: string): BrowserCdpResult => ({
       kind: command.kind,
@@ -1037,7 +1051,7 @@ export class BrowserViewManager {
     });
     let image: BrowserViewCapturedImage | null;
     try {
-      image = await this.guestDrawing.readFrame(entry);
+      image = await this.guestDrawing.readFrame(entry, beforeCopy);
     } catch (error) {
       return failed(
         `The tab could not be captured: ${error instanceof Error ? error.message : "unknown error"}`,

@@ -361,6 +361,7 @@ export function registerBrowserViewIpc(
       toBrowserViewWindow(
         bridge.windowRegistry.getRecordById(windowId)?.window,
       ),
+    isRemoteDebuggingOn,
     getFocusWindow: (windowId) => {
       const window = bridge.windowRegistry.getRecordById(windowId)?.window;
       return isElectronBrowserWindow(window) ? window : null;
@@ -373,7 +374,6 @@ export function registerBrowserViewIpc(
     registerPopupWebContents: (webContents) => {
       registerBrowserViewWebContents(webContents);
     },
-    isRemoteDebuggingOn,
     onDownloadChange: onBrowserViewDownloadChange,
     onCertificateError: onBrowserViewCertificateError,
     onWindowChange: (listener) => {

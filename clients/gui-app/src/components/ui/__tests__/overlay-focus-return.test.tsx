@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import {
   act,
@@ -6,7 +6,6 @@ import {
   fireEvent,
   render,
   screen,
-  waitFor,
   within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -62,6 +61,39 @@ function closeDialog(method: "Escape" | "close button"): void {
   fireEvent.click(screen.getByRole("button", { name: "Close" }));
 }
 
+function PaneSurface({
+  surfaceRef,
+  focused,
+}: {
+  readonly surfaceRef: string;
+  readonly focused: boolean;
+}) {
+  return (
+    <div
+      data-surface-ref={surfaceRef}
+      data-visible="true"
+      data-focused={focused}
+    >
+      <div data-testid="tab-group" data-active="true" tabIndex={-1}>
+        <div data-testid="pane-tab-layer" data-selected="true" tabIndex={-1} />
+      </div>
+    </div>
+  );
+}
+
+function ActivePaneSurfaces() {
+  return (
+    <>
+      <PaneSurface surfaceRef="unfocused" focused={false} />
+      <PaneSurface surfaceRef="focused" focused />
+    </>
+  );
+}
+
+function UnfocusedPaneSurface() {
+  return <PaneSurface surfaceRef="unfocused" focused={false} />;
+}
+
 function TileOpenerDialog({
   removeLayerWithOpener,
   removePaneWithOpener,
@@ -90,36 +122,7 @@ function TileOpenerDialog({
           ) : null}
         </div>
       ) : null}
-      {includeActivePaneFallback ? (
-        <>
-          <div
-            data-surface-ref="unfocused"
-            data-visible="true"
-            data-focused="false"
-          >
-            <div data-testid="tab-group" data-active="true" tabIndex={-1}>
-              <div
-                data-testid="pane-tab-layer"
-                data-selected="true"
-                tabIndex={-1}
-              />
-            </div>
-          </div>
-          <div
-            data-surface-ref="focused"
-            data-visible="true"
-            data-focused="true"
-          >
-            <div data-testid="tab-group" data-active="true" tabIndex={-1}>
-              <div
-                data-testid="pane-tab-layer"
-                data-selected="true"
-                tabIndex={-1}
-              />
-            </div>
-          </div>
-        </>
-      ) : null}
+      {includeActivePaneFallback ? <ActivePaneSurfaces /> : null}
       <button type="button" onClick={() => setOpen(true)}>
         Open programmatically
       </button>
@@ -180,26 +183,74 @@ function ReopenableDialog({
   );
 }
 
+function HostedGuestDialog() {
+  const [open, setOpen] = useState(false);
+  const webviewRef = useRef<HTMLDivElement | null>(null);
+  const catcherRef = useRef<HTMLDivElement | null>(null);
+
+  useLayoutEffect(() => {
+    const webview = webviewRef.current;
+    const catcher = catcherRef.current;
+    if (webview === null || catcher === null) return;
+    webview.tabIndex = 0;
+    catcher.tabIndex = -1;
+    catcher.focus = (options: FocusOptions | undefined) =>
+      webview.focus(options);
+  }, []);
+
+  return (
+    <>
+      <div data-testid="tab-group" data-group-id="pane-1" tabIndex={-1}>
+        <div
+          data-testid="pane-tab-layer"
+          data-tab-instance-id="tile-1"
+          data-selected="true"
+          tabIndex={-1}
+        />
+      </div>
+      <div
+        data-browser-guest-registration="hosted-guest"
+        data-browser-guest-state="presented"
+        data-hosted-tile-instance-id="tile-1"
+        data-hosted-canvas-pane-id="pane-1"
+        data-hosted-view-tab-id="view-1"
+      >
+        <div data-testid="hosted-guest-webview" ref={webviewRef} />
+        <div data-testid="hosted-guest-catcher" ref={catcherRef} />
+      </div>
+      <button type="button" onClick={() => setOpen(true)}>
+        Open hosted dialog
+      </button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent>
+          <DialogTitle>Hosted dialog</DialogTitle>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
 /**
  * Closes with Escape and runs the close to its end on a fake clock: Radix's
  * restore runs in a `setTimeout(0)` and the focus return in a microtask after it.
  */
-async function closeAndSettle(): Promise<void> {
+async function closeAndSettle(
+  method: "Escape" | "close button",
+): Promise<void> {
   vi.useFakeTimers();
-  closeDialog("Escape");
+  closeDialog(method);
   await settleFocusStep();
 }
 
 async function settleFocusStep(): Promise<void> {
   await act(async () => {
-    await vi.advanceTimersByTimeAsync(1);
-    await Promise.resolve();
+    await vi.runAllTimersAsync();
   });
 }
 
 async function closeAfterRemovingOpener(): Promise<void> {
   fireEvent.click(screen.getByRole("button", { name: "Remove opener" }));
-  await closeAndSettle();
+  await closeAndSettle("Escape");
 }
 
 describe("overlay focus return", () => {
@@ -214,11 +265,8 @@ describe("overlay focus return", () => {
       );
       await screen.findByRole("dialog", { name: "Dialog title" });
 
-      closeDialog(method);
-
-      await waitFor(() => {
-        expect(document.activeElement).toBe(opener);
-      });
+      await closeAndSettle(method);
+      expect(document.activeElement).toBe(opener);
     },
   );
 
@@ -248,13 +296,10 @@ describe("overlay focus return", () => {
       screen.getByRole("button", { name: "Open programmatically" }),
     );
     await screen.findByRole("dialog", { name: "Dialog title" });
-    closeDialog("Escape");
-
-    await waitFor(() => {
-      expect(document.activeElement).toBe(
-        screen.getByRole("button", { name: "Dialog trigger" }),
-      );
-    });
+    await closeAndSettle("Escape");
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Dialog trigger" }),
+    );
   });
 
   it("honors a caller close-autofocus handler that prevents focus return", async () => {
@@ -267,16 +312,21 @@ describe("overlay focus return", () => {
       screen.getByRole("button", { name: "Open programmatically" }),
     );
     await screen.findByRole("dialog", { name: "Dialog title" });
-    await closeAndSettle();
+    await closeAndSettle("Escape");
 
     expect(onCloseAutoFocus).toHaveBeenCalledOnce();
     expect(document.activeElement).toBe(document.body);
   });
 
   it("leaves focus to a primary-focus request still waiting to place it", async () => {
-    render(<ProgrammaticDialog onCloseAutoFocus={undefined} />);
-    const opener = screen.getByRole("textbox", { name: "Page search" });
-    opener.focus();
+    render(
+      <TileOpenerDialog
+        removeLayerWithOpener={false}
+        removePaneWithOpener={false}
+        includeActivePaneFallback
+      />,
+    );
+    document.body.focus();
     fireEvent.click(
       screen.getByRole("button", { name: "Open programmatically" }),
     );
@@ -284,7 +334,7 @@ describe("overlay focus return", () => {
     // What the dialog's action asked for: a composer that has not mounted yet.
     requestPrimaryFocus({ kind: "composer", surfaceId: "new-channel" });
 
-    await closeAndSettle();
+    await closeAndSettle("Escape");
 
     expect(document.activeElement).toBe(document.body);
     expect(hasPrimaryFocusIntent(() => true)).toBe(true);
@@ -332,19 +382,16 @@ describe("overlay focus return", () => {
     );
     const palette = await screen.findByRole("dialog", { name: "Palette" });
     within(palette).getByRole("button", { name: "Report issue" }).focus();
+    vi.useFakeTimers();
     fireEvent.click(
       within(palette).getByRole("button", { name: "Report issue" }),
     );
-    const report = await screen.findByRole("dialog", { name: "Report" });
-    await waitFor(() => {
-      expect(report.contains(document.activeElement)).toBe(true);
-    });
+    const report = screen.getByRole("dialog", { name: "Report" });
+    await settleFocusStep();
+    expect(report.contains(document.activeElement)).toBe(true);
 
-    fireEvent.keyDown(report, { key: "Escape" });
-
-    await waitFor(() => {
-      expect(document.activeElement).toBe(opener);
-    });
+    await closeAndSettle("Escape");
+    expect(document.activeElement).toBe(opener);
   });
 
   it("does not restore focus when the closing dialog belongs to an unfocused pane", async () => {
@@ -361,7 +408,7 @@ describe("overlay focus return", () => {
     );
     await screen.findByRole("dialog", { name: "Dialog title" });
     paneFocused = false;
-    await closeAndSettle();
+    await closeAndSettle("Escape");
 
     expect(document.activeElement).toBe(document.body);
   });
@@ -398,7 +445,7 @@ describe("overlay focus return", () => {
     );
     await screen.findByRole("dialog", { name: "Dialog title" });
     fireEvent.click(screen.getByRole("button", { name: "Remove opener" }));
-    await closeAndSettle();
+    await closeAndSettle("Escape");
 
     expect(document.activeElement).toBe(document.body);
     expect(focus).not.toHaveBeenCalled();
@@ -422,13 +469,10 @@ describe("overlay focus return", () => {
     vi.useFakeTimers();
     fireEvent.click(screen.getByRole("button", { name: "Close and reopen" }));
     const reopenedDialog = screen.getByRole("dialog", { name: "Dialog title" });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1);
-      await Promise.resolve();
-    });
+    await settleFocusStep();
     expect(reopenedDialog.contains(document.activeElement)).toBe(true);
 
-    await closeAndSettle();
+    await closeAndSettle("Escape");
 
     expect(document.activeElement).toBe(opener);
   });
@@ -454,8 +498,7 @@ describe("overlay focus return", () => {
     await settleFocusStep();
     expect(onCloseAutoFocus).not.toHaveBeenCalled();
 
-    closeDialog("Escape");
-    await settleFocusStep();
+    await closeAndSettle("Escape");
 
     expect(onCloseAutoFocus).toHaveBeenCalledOnce();
   });
@@ -482,8 +525,7 @@ describe("overlay focus return", () => {
     expect(reopenedDialog.contains(document.activeElement)).toBe(true);
     expect(triggerFocus).not.toHaveBeenCalled();
 
-    closeDialog("Escape");
-    await settleFocusStep();
+    await closeAndSettle("Escape");
 
     expect(document.activeElement).toBe(trigger);
   });
@@ -553,6 +595,64 @@ describe("overlay focus return", () => {
     );
   });
 
+  it("falls back to the focused surface's selected layer when a trigger-less dialog opens on the body", async () => {
+    render(
+      <TileOpenerDialog
+        removeLayerWithOpener={false}
+        removePaneWithOpener={false}
+        includeActivePaneFallback
+      />,
+    );
+    document.body.focus();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open programmatically" }),
+    );
+    await screen.findByRole("dialog", { name: "Dialog title" });
+
+    await closeAndSettle("Escape");
+
+    expect(document.activeElement).toBe(
+      document.querySelector(
+        '[data-surface-ref="focused"] [data-testid="pane-tab-layer"][data-selected="true"]',
+      ),
+    );
+  });
+
+  it("keeps focus on the body when only an unfocused surface has an active pane", async () => {
+    render(
+      <>
+        <UnfocusedPaneSurface />
+        <ProgrammaticDialog onCloseAutoFocus={undefined} />
+      </>,
+    );
+    document.body.focus();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open programmatically" }),
+    );
+    await screen.findByRole("dialog", { name: "Dialog title" });
+
+    await closeAndSettle("Escape");
+
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("keeps focus on a hosted guest page when the catcher forwards focus to its sibling webview", async () => {
+    render(<HostedGuestDialog />);
+    const catcher = screen.getByTestId("hosted-guest-catcher");
+    const webview = screen.getByTestId("hosted-guest-webview");
+    const tileLayer = screen.getByTestId("pane-tab-layer");
+    HTMLElement.prototype.focus.call(catcher);
+    expect(document.activeElement).toBe(catcher);
+
+    fireEvent.click(screen.getByRole("button", { name: "Open hosted dialog" }));
+    await screen.findByRole("dialog", { name: "Hosted dialog" });
+
+    await closeAndSettle("Escape");
+
+    expect(document.activeElement).toBe(webview);
+    expect(document.activeElement).not.toBe(tileLayer);
+  });
+
   it.each([
     { parked: false, expectedTarget: "the hosted page" },
     {
@@ -605,7 +705,7 @@ describe("overlay focus return", () => {
     if (parked) {
       fireEvent.click(screen.getByRole("button", { name: "Park hosted page" }));
     }
-    await closeAndSettle();
+    await closeAndSettle("Escape");
 
     expect(document.activeElement).toBe(
       parked ? screen.getByTestId("pane-tab-layer") : hostedPage,
@@ -635,11 +735,40 @@ describe("overlay focus return", () => {
     opener.focus();
     fireEvent.click(screen.getByRole("button", { name: "Open sheet" }));
     await screen.findByRole("dialog", { name: "Sheet title" });
-    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    await closeAndSettle("Escape");
+    expect(document.activeElement).toBe(opener);
+  });
 
-    await waitFor(() => {
-      expect(document.activeElement).toBe(opener);
-    });
+  it("falls back to the focused surface's selected layer when a trigger-less sheet opens on the body", async () => {
+    function ProgrammaticSheet() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <ActivePaneSurfaces />
+          <button type="button" onClick={() => setOpen(true)}>
+            Open sheet
+          </button>
+          <Sheet open={open} onOpenChange={setOpen}>
+            <SheetContent>
+              <SheetTitle>Sheet title</SheetTitle>
+            </SheetContent>
+          </Sheet>
+        </>
+      );
+    }
+
+    render(<ProgrammaticSheet />);
+    document.body.focus();
+    fireEvent.click(screen.getByRole("button", { name: "Open sheet" }));
+    await screen.findByRole("dialog", { name: "Sheet title" });
+
+    await closeAndSettle("Escape");
+
+    expect(document.activeElement).toBe(
+      document.querySelector(
+        '[data-surface-ref="focused"] [data-testid="pane-tab-layer"][data-selected="true"]',
+      ),
+    );
   });
 
   it("returns focus after a trigger-less drawer closes", async () => {
@@ -667,10 +796,39 @@ describe("overlay focus return", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open drawer" }));
     await screen.findByRole("dialog", { name: "Drawer title" });
     screen.getByRole("textbox", { name: "Drawer search" }).focus();
-    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    await closeAndSettle("Escape");
+    expect(document.activeElement).toBe(opener);
+  });
 
-    await waitFor(() => {
-      expect(document.activeElement).toBe(opener);
-    });
+  it("falls back to the focused surface's selected layer when a trigger-less drawer opens on the body", async () => {
+    function ProgrammaticDrawer() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <ActivePaneSurfaces />
+          <button type="button" onClick={() => setOpen(true)}>
+            Open drawer
+          </button>
+          <Drawer open={open} onOpenChange={setOpen}>
+            <DrawerContent>
+              <DrawerTitle>Drawer title</DrawerTitle>
+            </DrawerContent>
+          </Drawer>
+        </>
+      );
+    }
+
+    render(<ProgrammaticDrawer />);
+    document.body.focus();
+    fireEvent.click(screen.getByRole("button", { name: "Open drawer" }));
+    await screen.findByRole("dialog", { name: "Drawer title" });
+
+    await closeAndSettle("Escape");
+
+    expect(document.activeElement).toBe(
+      document.querySelector(
+        '[data-surface-ref="focused"] [data-testid="pane-tab-layer"][data-selected="true"]',
+      ),
+    );
   });
 });

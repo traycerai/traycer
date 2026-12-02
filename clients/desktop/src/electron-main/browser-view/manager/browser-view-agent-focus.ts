@@ -98,6 +98,12 @@ interface BrowserViewAgentFocusOptions {
   readonly entries: BrowserViewEntryRegistry<BrowserViewEntry>;
   readonly debugSessions: BrowserViewDebugSessions;
   readonly getWindow: (windowId: string) => BrowserViewFocusWindow | null;
+  /**
+   * Whether this run opened a DevTools port or pipe. A tool there sends
+   * presses main never marks, and Electron reports a press with no sign of
+   * who sent it.
+   */
+  readonly isRemoteDebuggingOn: () => boolean;
   readonly send: BrowserViewSend;
 }
 
@@ -356,8 +362,11 @@ const PRESS: readonly ButtonlessMouseEvent[] = [
 /** Moves no focus: Chromium does that only for a press, a touch or a tap. */
 const RELEASE: readonly ButtonlessMouseEvent[] = ["mouseReleased"];
 /**
- * Chromium's mark on input a debugger sent. Electron passes it on keys
- * (`_modifiers`), not on mouse events.
+ * Chromium's `blink::WebInputEvent::kFromDebugger` (1 << 23, 8388608): its
+ * mark on input a DevTools client dispatched (`Input.dispatch*`; the
+ * `Input.synthesize*` gestures go unmarked). Electron passes it in
+ * `_modifiers` on keys and on `input-event`'s `mouseWheel` and touch events,
+ * not on a press, nor on the scroll gestures a wheel or touch starts.
  */
 const FROM_DEBUGGER = 1 << 23;
 /**
@@ -423,19 +432,7 @@ export class BrowserViewAgentFocus {
    * the commit, or until the page stops loading for one that fails before it.
    */
   private readonly committing = new WeakMap<NavigatingPage, Set<string>>();
-  /** Presses sent with no guard around them, until each is seen or answered. */
-  private readonly unguardedPresses = new WeakMap<
-    BrowserViewEntry,
-    Set<BrowserCdpInputCommand>
-  >();
-  /**
-   * Presses sent with no guard around them, until each is answered: one
-   * already taken for a press of the person's may still be delivered.
-   */
-  private readonly unguardedPressesSending = new WeakMap<
-    BrowserViewEntry,
-    number
-  >();
+  private readonly isRemoteDebuggingOn: () => boolean;
   /** Takes each window page's navigation listeners off it, by window. */
   private readonly appNavigation = new Map<string, () => void>();
   /**
@@ -449,6 +446,7 @@ export class BrowserViewAgentFocus {
     this.entries = options.entries;
     this.debugSessions = options.debugSessions;
     this.getWindow = options.getWindow;
+    this.isRemoteDebuggingOn = options.isRemoteDebuggingOn;
     this.send = options.send;
   }
 
@@ -474,15 +472,21 @@ export class BrowserViewAgentFocus {
     }
     const window = this.windowFocus(entry.identity.lifecycleWindowId);
     if (window === null || !this.ensureHost(window)) {
-      // A window whose page runs the guard never gets an unguarded input.
-      if (this.guards.has(entry.identity.lifecycleWindowId)) {
+      // A window whose page runs the guard never gets an unguarded input. A
+      // press needs the guard's marker to be read as injected: Electron
+      // reports it with no sign of who sent it, so one sent without it would
+      // read as the person's.
+      if (
+        this.guards.has(entry.identity.lifecycleWindowId) ||
+        inputKind(command) === "press"
+      ) {
         return notSent(command);
       }
       return session.dispatchAround(
         target,
         command,
         issuedAt,
-        (send) => this.sendUnguarded(entry, command, send),
+        (send) => send(),
         refusal,
       );
     }
@@ -507,30 +511,6 @@ export class BrowserViewAgentFocus {
       this.afterLastHandBack(window, () => {
         this.releaseIfIdle(window);
       });
-    }
-  }
-
-  private async sendUnguarded(
-    entry: BrowserViewEntry,
-    command: BrowserCdpInputCommand,
-    send: () => Promise<unknown>,
-  ): Promise<unknown> {
-    if (inputKind(command) !== "press") return send();
-    const presses = this.unguardedPresses.get(entry) ?? new Set();
-    this.unguardedPresses.set(entry, presses);
-    presses.add(command);
-    this.unguardedPressesSending.set(
-      entry,
-      (this.unguardedPressesSending.get(entry) ?? 0) + 1,
-    );
-    try {
-      return await send();
-    } finally {
-      presses.delete(command);
-      this.unguardedPressesSending.set(
-        entry,
-        (this.unguardedPressesSending.get(entry) ?? 1) - 1,
-      );
     }
   }
 
@@ -699,6 +679,9 @@ export class BrowserViewAgentFocus {
         registrationId: entry.identity.registrationId,
       });
     }
+    // The person's for focus even with a DevTools port open, where
+    // `takeInjectedPress` denies it a takeover: Chromium moves focus where it
+    // lands, and taking that back would send their typing elsewhere.
     this.takeForPerson(window, entry);
     return false;
   }
@@ -706,33 +689,33 @@ export class BrowserViewAgentFocus {
   /**
    * {@link takeInjectedPress}, and whether the press is the person's by an
    * exact reading of this one event. That holds only while the window runs
-   * the guard, where every press sent from here is marked, and no unmarked
-   * press sent before the guard is still unanswered on this guest. Anywhere
-   * else the press is not the person's for certain, whatever takeover makes
-   * of it. Asked once for each press, after `handleGuestMouse`.
+   * the guard, where every press sent from here is marked; anywhere else
+   * the press is not the person's for certain, whatever takeover makes of
+   * it. Asked once for each press, after `handleGuestMouse`.
    */
   takePress(entry: BrowserViewEntry): {
     readonly injected: boolean;
     readonly person: boolean;
   } {
-    const exact =
-      this.guards.get(entry.identity.lifecycleWindowId) === "running" &&
-      (this.unguardedPressesSending.get(entry) ?? 0) === 0;
+    const guarded =
+      this.guards.get(entry.identity.lifecycleWindowId) === "running";
     const injected = this.takeInjectedPress(entry);
-    return { injected, person: exact && !injected };
+    return { injected, person: guarded && !injected };
   }
 
   /**
-   * Whether the press a guest's `before-mouse-event` reports was injected,
-   * whoever sent it. Asked once for each press, after `handleGuestMouse`.
+   * Whether the press a guest's `before-mouse-event` reports may have been
+   * injected, whoever sent it. Asked once for each press, after
+   * `handleGuestMouse`. Main sends a press only behind the guard's marker,
+   * so with no DevTools port or pipe open any other press is the person's.
+   * With one open, a tool there can send a press with no marker, and no
+   * press is the person's.
    */
   takeInjectedPress(entry: BrowserViewEntry): boolean {
-    const window = this.windows.get(entry.identity.lifecycleWindowId);
-    if (window?.agentPressIn === entry) return true;
-    // Sent unmarked: the first press there is taken for it.
-    const presses = this.unguardedPresses.get(entry) ?? new Set();
-    const [press] = presses;
-    return press !== undefined && presses.delete(press);
+    if (this.isRemoteDebuggingOn()) return true;
+    return (
+      this.windows.get(entry.identity.lifecycleWindowId)?.agentPressIn === entry
+    );
   }
 
   /**
@@ -2538,8 +2521,8 @@ function isButtonlessPress(command: BrowserCdpInputCommand): boolean {
   );
 }
 
-/** A key CDP injected: Chromium marks it, and only keys, in `_modifiers`. */
-export function isFromDebugger(input: Input): boolean {
+/** A key, wheel or touch a DevTools client dispatched (`FROM_DEBUGGER`). */
+export function isFromDebugger(input: Input | InputEvent): boolean {
   const modifiers: unknown = Reflect.get(input, "_modifiers");
   return typeof modifiers === "number" && (modifiers & FROM_DEBUGGER) !== 0;
 }

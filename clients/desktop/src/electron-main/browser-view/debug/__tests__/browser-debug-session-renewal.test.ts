@@ -49,7 +49,7 @@ describe("BrowserDebugSession attachment renewal", () => {
     lease.release();
   });
 
-  it("drops an abandoned wheel callback before the next viewer input", async () => {
+  it("rejects an in-flight input command after attachment renewal", async () => {
     const { session, webContents } = createHarness();
     const lease = session.acquire();
     await lease.ready();

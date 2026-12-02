@@ -88,6 +88,8 @@ interface BrowserViewEntryFactoryOptions {
     entry: BrowserViewEntry,
     phase: BrowserViewGuestScrollPhase,
   ) => void;
+  /** `isRemoteDebuggingOn` in `app/remote-debugging-port.ts`. */
+  readonly isRemoteDebuggingOn: () => boolean;
   /** The guest's top frame changing documents, for its captures. */
   readonly observeNavigation: (
     entry: BrowserViewEntry,
@@ -135,6 +137,7 @@ export class BrowserViewEntryFactory {
     entry: BrowserViewEntry,
     phase: BrowserViewGuestScrollPhase,
   ) => void;
+  private readonly isRemoteDebuggingOn: () => boolean;
   private readonly observeNavigation: (
     entry: BrowserViewEntry,
     event: NativeCaptureNavigationEvent,
@@ -158,6 +161,7 @@ export class BrowserViewEntryFactory {
     this.observeDesktopInput = options.observeDesktopInput;
     this.observeGuestScroll = options.observeGuestScroll;
     this.observeNavigation = options.observeNavigation;
+    this.isRemoteDebuggingOn = options.isRemoteDebuggingOn;
     this.userActivation = options.userActivation;
   }
 
@@ -191,6 +195,8 @@ export class BrowserViewEntryFactory {
         },
         "input-event": (_event: Event, input: InputEvent): void => {
           this.agentFocus.handleGuestInput(entry, input);
+          const trigger = personGesture(input);
+          if (trigger !== null) this.observeUnmarkedInput(entry, trigger);
           const phase = scrollPhase(input.type);
           if (phase !== null) this.observeGuestScroll(entry, phase);
         },
@@ -529,7 +535,7 @@ export class BrowserViewEntryFactory {
    */
   handleHeldKey(entry: BrowserViewEntry, input: BrowserViewKeyInput): void {
     if (isBareModifierKey(input.key)) return;
-    if (!input.isAutoRepeat) this.observeDesktopInput(entry, "keyboard");
+    if (!input.isAutoRepeat) this.observeUnmarkedInput(entry, "keyboard");
     const reserved = this.chords.match(entry.surface?.windowId ?? null, input);
     if (reserved === null) {
       this.zoomForKey(entry, input);
@@ -537,6 +543,19 @@ export class BrowserViewEntryFactory {
     }
     if (reserved.command === null || input.isAutoRepeat) return;
     this.chords.dispatch(entry.surface, reserved);
+  }
+
+  /**
+   * Input with no debugger mark to tell who made it: a guest's unmarked wheel
+   * or touch, or what the app page took for a held guest. A tool on an open
+   * DevTools port or pipe can synthesize the first and drive the page that
+   * reports the second, so with one open it takes nothing over.
+   */
+  observeUnmarkedInput(
+    entry: BrowserViewEntry,
+    trigger: BrowserViewTakeoverTrigger,
+  ): void {
+    if (!this.isRemoteDebuggingOn()) this.observeDesktopInput(entry, trigger);
   }
 
   /** Zooms the guest for its zoom keys; false for any other key. */
@@ -590,7 +609,21 @@ const BROWSER_ZOOM_FACTORS: readonly number[] = [
   0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2,
 ];
 
-/** A pinch moves the guest's content as a scroll does, but begins no takeover. */
+/**
+ * The takeover an unmarked wheel or touch begins (`isFromDebugger`). A touch
+ * is a contact, as a press is.
+ */
+function personGesture(input: InputEvent): BrowserViewTakeoverTrigger | null {
+  const trigger =
+    input.type === "mouseWheel"
+      ? "wheel"
+      : input.type === "touchStart"
+        ? "pointer"
+        : null;
+  return trigger === null || isFromDebugger(input) ? null : trigger;
+}
+
+/** A pinch moves the guest's content as a scroll does. */
 function scrollPhase(
   type: InputEvent["type"],
 ): BrowserViewGuestScrollPhase | null {

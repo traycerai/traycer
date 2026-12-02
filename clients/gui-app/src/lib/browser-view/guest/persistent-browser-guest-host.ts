@@ -104,20 +104,15 @@ export function unmarkBrowserGuestTile(
 }
 
 /**
- * The tile a presented guest's `<webview>` is drawn over. The `<webview>`
- * lives in this window-level host, outside the DOM of the surface that shows
- * it, so this is how a surface finds a page it owns. Null for any other
+ * The tile a presented guest is drawn over, for focus on its `<webview>` or on
+ * the key catcher that stands in for the page while its input is held. Both
+ * live in this window-level host, outside the DOM of the surface that shows
+ * the guest, so this is how a surface finds a page it owns. Null for any other
  * element, and for a guest that is parked rather than shown.
  */
 export function browserGuestTileOf(element: Element): HTMLElement | null {
-  const registrationId = browserGuestRegistrationOf(element);
-  if (
-    registrationId === null ||
-    element.parentElement?.getAttribute(BROWSER_GUEST_STATE_ATTRIBUTE) !==
-      "presented"
-  ) {
-    return null;
-  }
+  const registrationId = presentedGuestOf(element);
+  if (registrationId === null) return null;
   return document.querySelector<HTMLElement>(
     `[${BROWSER_GUEST_TILE_ATTRIBUTE}="${cssEscape(registrationId)}"]`,
   );
@@ -1070,4 +1065,26 @@ function clearHostedTileOwnership(wrapper: HTMLElement): void {
   wrapper.removeAttribute(HOSTED_TILE_INSTANCE_ID_ATTRIBUTE);
   wrapper.removeAttribute(HOSTED_TILE_PANE_ID_ATTRIBUTE);
   wrapper.removeAttribute(HOSTED_TILE_VIEW_TAB_ID_ATTRIBUTE);
+}
+
+/**
+ * Whether focus on `a` and on `b` is focus in the same presented guest. A
+ * guest moves focus between its `<webview>` and its key catcher as its input
+ * is held and released, so focusing one can land on the other.
+ */
+export function sameBrowserGuest(a: Element, b: Element): boolean {
+  const registrationId = presentedGuestOf(a);
+  return registrationId !== null && presentedGuestOf(b) === registrationId;
+}
+
+/** The registration of the presented guest `element` is inside, if any. */
+function presentedGuestOf(element: Element): string | null {
+  const wrapper = element.closest(`[${BROWSER_GUEST_REGISTRATION_ATTRIBUTE}]`);
+  if (
+    wrapper === null ||
+    wrapper.getAttribute(BROWSER_GUEST_STATE_ATTRIBUTE) !== "presented"
+  ) {
+    return null;
+  }
+  return wrapper.getAttribute(BROWSER_GUEST_REGISTRATION_ATTRIBUTE);
 }

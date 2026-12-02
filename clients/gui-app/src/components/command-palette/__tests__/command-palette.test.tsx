@@ -87,6 +87,7 @@ describe("<CommandPalette />", () => {
   afterEach(() => {
     cleanup();
     resetStore();
+    vi.useRealTimers();
   });
 
   it("is closed by default and the list is not in the DOM", () => {
@@ -123,11 +124,13 @@ describe("<CommandPalette />", () => {
     });
     await screen.findByTestId("command-palette-list");
 
+    vi.useFakeTimers();
     fireEvent.keyDown(getCommandSearchInput(), { key: "Escape" });
 
-    await waitFor(() => {
-      expect(document.activeElement).toBe(pageSearch);
+    await act(async () => {
+      await vi.runAllTimersAsync();
     });
+    expect(document.activeElement).toBe(pageSearch);
   });
 
   it("shows a selected row for hover and arrow-key navigation", async () => {

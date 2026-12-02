@@ -36,17 +36,6 @@ function turnedOnOnThisMachine(): boolean {
 }
 
 /**
- * Whether this run serves CDP to anything outside the app: a port, from the
- * opt-in or given at launch, or a pipe to the process that launched it.
- */
-export function isRemoteDebuggingOn(): boolean {
-  return (
-    app.commandLine.hasSwitch(PORT_SWITCH) ||
-    app.commandLine.hasSwitch(PIPE_SWITCH)
-  );
-}
-
-/**
  * Must run pre-`whenReady`: Chromium reads the switch when it starts its
  * DevTools server, and a switch appended after ready opens nothing. Port 0
  * lets the system pick a free port, which Chromium binds to 127.0.0.1 and
@@ -65,6 +54,17 @@ export function applyRemoteDebuggingPortPreference(
   app.commandLine.appendSwitch(PORT_SWITCH, "0");
   log.info(
     "[debugging-port] requested a DevTools port; read it from DevToolsActivePort in the user-data folder",
+  );
+}
+
+/**
+ * Whether this run opened a DevTools port or pipe, by switch presence alone.
+ * Fixed for the run: Chromium reads the switches once, at start.
+ */
+export function isRemoteDebuggingOn(): boolean {
+  return (
+    app.commandLine.hasSwitch(PORT_SWITCH) ||
+    app.commandLine.hasSwitch(PIPE_SWITCH)
   );
 }
 
