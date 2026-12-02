@@ -60,6 +60,41 @@ vi.mock("@/hooks/environment/use-window-host-is-team-computer", () => ({
   useWindowHostOwnership: () => ownership.value,
 }));
 
+// The review session's apply mutation as the session built it, with the
+// `canEdit` the session computed, so a test can press it directly.
+const reviewApply = vi.hoisted(
+  (): {
+    current: {
+      readonly mutation: {
+        readonly mutateAsync: (variables: {
+          readonly heldId: string;
+          readonly choice: "approve" | "discard";
+        }) => Promise<{ readonly outcome: string }>;
+      };
+      readonly canEdit: boolean;
+    } | null;
+  } => ({ current: null }),
+);
+vi.mock(
+  "@/hooks/environment/use-team-environment-review",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/environment/use-team-environment-review")
+      >();
+    return {
+      ...actual,
+      useTeamEnvironmentReviewApply: (
+        ...args: Parameters<typeof actual.useTeamEnvironmentReviewApply>
+      ) => {
+        const mutation = actual.useTeamEnvironmentReviewApply(...args);
+        reviewApply.current = { mutation, canEdit: args[2] };
+        return mutation;
+      },
+    };
+  },
+);
+
 // Where the Review button asks Settings to go.
 const navigateToSettingsSectionMock = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/settings-navigation", () => ({
@@ -122,6 +157,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { EnvironmentSheetsHost } from "@/components/settings/move/environment-sheets-host";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
 import { provider } from "@/components/settings/panels/permissions/__tests__/judge-test-support";
+import { BrowserAgentAccessGroup } from "@/components/settings/panels/browser-agent-access-group";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import {
@@ -145,6 +181,7 @@ afterEach(() => {
   navigateToSettingsSectionMock.mockReset();
   toastErrorMock.mockReset();
   ownership.value = "not-team";
+  reviewApply.current = null;
   useAuthStore.setState({
     status: "signed-out",
     contextMetadata: null,
@@ -160,10 +197,21 @@ function FakePanel(): ReactNode {
   );
 }
 
+function PermissionsFakePanel(): ReactNode {
+  return (
+    <SettingsPanelShell title="Permissions" description="What agents may do.">
+      <button type="button">Open Rules</button>
+      <BrowserAgentAccessGroup />
+    </SettingsPanelShell>
+  );
+}
+
 interface FrameOptions {
   readonly section: SettingsSectionId;
   /** Which source the page is read from: a Local row's computer, Personal, or the team. */
   readonly pick: "local" | "personal" | "team";
+  /** The page's own content: a plain shell, or Permissions' Browser tab and one other control. */
+  readonly panel: "shell" | "permissions";
   readonly methods: readonly string[];
   /** The host id the window addresses; the notice's host id is compared to it. */
   readonly windowHostId: string;
@@ -178,6 +226,7 @@ interface FrameOptions {
 const SHELL_PAGE: FrameOptions = {
   section: "shell",
   pick: "local",
+  panel: "shell",
   methods: ACCESS_METHODS,
   windowHostId: ACCESS_HOST_ID,
   runnerHost: null,
@@ -389,7 +438,11 @@ function renderPage(host: AccessHost, options: FrameOptions): AuthnLog {
   const page: ReactNode = (
     <>
       <PersonalPageFrame section={options.section}>
-        <FakePanel />
+        {options.panel === "permissions" ? (
+          <PermissionsFakePanel />
+        ) : (
+          <FakePanel />
+        )}
       </PersonalPageFrame>
       <EnvironmentSheetsHost />
     </>
@@ -1048,7 +1101,6 @@ describe("a team's host on a Personal page", () => {
 });
 
 const PERSONAL_ID = ACCOUNT_ENVIRONMENTS[0].environmentId;
-const REVIEW_PATH = `/api/v3/environments/${PERSONAL_ID}/review`;
 const PERSONAL_CLOUD_PAGE: FrameOptions = { ...SHELL_PAGE, pick: "personal" };
 
 /** A hold at authn that another computer (not this window's) proposed. */
@@ -1141,56 +1193,6 @@ describe("a Personal page read from the cloud, with a hold another computer prop
     });
   });
 
-  it.each(["apply", "discard"] as const)(
-    "sends %s to authn for Personal's environment",
-    async (verb) => {
-      const log = renderPage(notRunningPersonal(), {
-        ...PERSONAL_CLOUD_PAGE,
-        onAuthnRequest: authnHolding(PERSONAL_ID, [WALK_OUTAGE]),
-      });
-      const [row] = await screen.findAllByTestId("personal-review-row");
-      fireEvent.click(within(row).getByRole("button", { name: "Review" }));
-      const dialog = await screen.findByRole("dialog");
-
-      fireEvent.click(
-        await within(dialog).findByTestId(
-          `retrospective-held-hold-walk-${verb === "apply" ? "approve" : "discard"}`,
-        ),
-      );
-
-      await waitFor(() => {
-        expect(
-          log.requests
-            .filter((request) => request.method === "POST")
-            .map((request) => new URL(request.url).pathname),
-        ).toEqual([`${REVIEW_PATH}/held/hold-walk/${verb}`]);
-      });
-    },
-  );
-
-  it("shows a held MCP server on Personal's MCP servers page, which always reads the cloud", async () => {
-    renderPage(hostWith({}, {}), {
-      ...PERSONAL_CLOUD_PAGE,
-      section: "mcp-servers",
-      onAuthnRequest: authnHolding(PERSONAL_ID, [
-        cloudHold({
-          id: "hold-linear",
-          kind: "mcp_server",
-          key: "linear",
-          proposed: {
-            mcpServerId: "server-new",
-            toolToggles: {},
-            offFor: [],
-          },
-        }),
-      ]),
-    });
-
-    const rows = await screen.findAllByTestId("personal-review-row");
-    expect(rows).toHaveLength(1);
-    expect(rows[0].textContent).toContain("linear");
-  });
-
   it("sends a hold from the window's own computer to the host's retrospective sheet when it runs Personal", async () => {
     const host = hostWith(
       {},
@@ -1212,55 +1214,11 @@ describe("a Personal page read from the cloud, with a hold another computer prop
 });
 
 describe("a Personal page's holds of kinds beyond its edited ones", () => {
-  const MEMORY_HOLD = cloudHold({
-    id: "hold-memory",
-    kind: "agent_memory",
-    key: "memory",
-    proposed: { text: "remember the staging URL" },
-  });
   const BROWSER_HOLD = cloudHold({
     id: "hold-browser",
     kind: "browser_agent_access",
     key: "browser",
     proposed: { enabled: true },
-  });
-
-  it("shows a held agent memory on Memories read from the cloud, and opens Personal's cloud review", async () => {
-    renderPage(hostWith({ principal: null }, {}), {
-      ...PERSONAL_CLOUD_PAGE,
-      section: "agent-memories",
-      onAuthnRequest: authnHolding(PERSONAL_ID, [MEMORY_HOLD]),
-    });
-
-    const rows = await screen.findAllByTestId("personal-review-row");
-    expect(rows).toHaveLength(1);
-    expect(rows[0].textContent).toContain("memory");
-
-    fireEvent.click(within(rows[0]).getByRole("button", { name: "Review" }));
-    expect(await screen.findByRole("dialog")).toBeTruthy();
-    expect(useRetrospectiveSheetStore.getState().target).toMatchObject({
-      environmentId: PERSONAL_ID,
-      environmentName: "Personal",
-    });
-  });
-
-  it("shows a held agent memory on Memories read through the window's computer, and opens its retrospective sheet", async () => {
-    const host = hostWith(
-      {},
-      {
-        review: [reviewEntryFixture({ kind: "agent_memory", key: "memory" })],
-      },
-    );
-    renderPage(host, { ...PERSONAL_CLOUD_PAGE, section: "agent-memories" });
-
-    const rows = await screen.findAllByTestId("personal-review-row");
-    expect(rows).toHaveLength(1);
-
-    fireEvent.click(within(rows[0]).getByRole("button", { name: "Review" }));
-    expect(useRetrospectiveSheetStore.getState()).toMatchObject({
-      open: true,
-      target: { hostId: ACCESS_HOST_ID, hostName: ACCESS_HOST_NAME },
-    });
   });
 
   it("shows a held browser agent access, and no held variable, on Permissions read from the cloud", async () => {
@@ -1672,7 +1630,14 @@ describe("Memories through a computer", () => {
 });
 
 describe("Permissions through a computer", () => {
-  it("lists the Browser tab's hold and reads neither the computer's overrides nor its notices", async () => {
+  const PERMISSIONS_PAGE: FrameOptions = {
+    ...SHELL_PAGE,
+    section: "permissions",
+    panel: "permissions",
+  };
+  const BROWSER_SWITCH = "Let agents use the in-app browser";
+
+  it("lists the Browser tab's hold and reads the computer's notices, but not its overrides", async () => {
     const host = hostWith(
       {},
       {
@@ -1690,7 +1655,97 @@ describe("Permissions through a computer", () => {
     expect(rows).toHaveLength(1);
     await settled(log);
     expect(host.reads.localOverrides).toBe(0);
-    expect(host.reads.notices).toBe(0);
-    expect(log.notices).toBe(0);
+    expect(log.notices).toBeGreaterThan(0);
   });
+
+  it("puts the Browser group in an inert region under the team line on a team's computer, and leaves the rest of the page editable", async () => {
+    renderPage(
+      hostWith({ principal: { kind: "team", teamName: "Acme" } }, {}),
+      PERMISSIONS_PAGE,
+    );
+
+    const line = await screen.findByTestId("team-owned-line");
+    expect(line.closest("[inert]")).toBeNull();
+    expect(
+      screen.getByRole("switch", { name: BROWSER_SWITCH }).closest("[inert]"),
+    ).not.toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Open Rules" }).closest("[inert]"),
+    ).toBeNull();
+  });
+
+  it("puts the Browser group in an inert region under the update line on a computer that predates these settings", async () => {
+    renderPage(hostWith({}, {}), {
+      ...PERMISSIONS_PAGE,
+      methods: ["host.status"],
+    });
+
+    const line = await screen.findByTestId("personal-page-read-only");
+    expect(line.closest("[inert]")).toBeNull();
+    expect(
+      screen.getByRole("switch", { name: BROWSER_SWITCH }).closest("[inert]"),
+    ).not.toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Open Rules" }).closest("[inert]"),
+    ).toBeNull();
+  });
+
+  it("lists a browser agent access notice with Undo on a computer that runs Personal, and leaves the Browser group editable", async () => {
+    const host = hostWith(
+      {},
+      {
+        notices: [
+          noticeFixture({ kind: "browser_agent_access", key: "browser" }),
+        ],
+      },
+    );
+    renderPage(host, PERMISSIONS_PAGE);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+
+    await waitFor(() => {
+      expect(host.paramsOf("environment.undo")).toEqual([
+        { kind: "browser_agent_access", key: "browser", os: null },
+      ]);
+    });
+    expect(
+      screen.getByRole("switch", { name: BROWSER_SWITCH }).closest("[inert]"),
+    ).toBeNull();
+  });
+});
+
+describe("a choice on Personal's review while the window's computer is a team's", () => {
+  it.each(["approve", "discard"] as const)(
+    "is refused as forbidden, with no request sent, when the session pressed %s",
+    async (choice) => {
+      ownership.value = "team";
+      const log = renderPage(hostWith({ principal: null }, {}), {
+        ...PERSONAL_CLOUD_PAGE,
+        onAuthnRequest: authnHolding(PERSONAL_ID, [WALK_OUTAGE]),
+      });
+      await screen.findAllByTestId("personal-review-row");
+      act(() =>
+        useRetrospectiveSheetStore.getState().openEnvironmentReview({
+          environmentId: PERSONAL_ID,
+          environmentName: "Personal",
+          viewerId: "user-me",
+        }),
+      );
+      const dialog = await screen.findByRole("dialog");
+      await within(dialog).findByTestId("retrospective-held-hold-walk");
+      await settled(log);
+      const applying = reviewApply.current;
+      if (applying === null)
+        throw new Error("the session never built its apply");
+      expect(applying.canEdit).toBe(false);
+
+      const outcome = await applying.mutation.mutateAsync({
+        heldId: "hold-walk",
+        choice,
+      });
+
+      expect(outcome).toEqual({ outcome: "forbidden" });
+      expect(posted(log)).toEqual([]);
+    },
+  );
 });

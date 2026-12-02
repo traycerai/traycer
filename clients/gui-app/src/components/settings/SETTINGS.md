@@ -1345,7 +1345,11 @@ values. A variable has no own value on a computer in an environment: every
 computer uses the environment's, so a variable notice offers no Keep and a
 Variables row shows only Pending. A team's host shows no
 notices: its Personal pages are read-only (`inert`) under the team line,
-like a host whose version predates these settings.
+like a host whose version predates these settings. That covers every page that
+saves an item kind through the computer, Memories included, and on Permissions
+the Browser tab alone (`PersonalReadOnlyRegion`): the rest of that page saves no
+item kind. Such a host would save the change to the environment it serves,
+which on a team's computer is the team's.
 
 **Two sections are both called "Diagnostics"**, one per group, and the group
 heading above each is what distinguishes them - the same way the rail already
