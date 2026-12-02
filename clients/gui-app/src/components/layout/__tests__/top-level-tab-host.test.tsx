@@ -1272,13 +1272,6 @@ describe("activateHostedTopLevelSurface (design-review F3: hosted pointer/focus 
       expected: [DRAFT_TAB],
     },
     {
-      name: "activates the epic side when its record names the epic",
-      viewTab: { kind: "epic", id: EPIC_TAB.id },
-      tabs: [DRAFT_TAB, EPIC_TAB],
-      focusedSide: "left",
-      expected: [EPIC_TAB],
-    },
-    {
       name: "does not re-activate a draft side that is already focused",
       viewTab: { kind: "draft", id: DRAFT_TAB.id },
       tabs: [DRAFT_TAB, EPIC_TAB],
@@ -1630,32 +1623,37 @@ describe("TopLevelTabHost hosted claims activate the draft side of a split", () 
     useLandingPanelStore.getState().resetForTests();
   });
 
+  // The draft surface restores its own focus when it becomes focused unless
+  // its focus intent yields; the page the person focused must keep it.
   it.each([
     { claim: "press", run: claimHostedTopLevelActivationPointerDown },
     { claim: "focus", run: claimHostedTopLevelActivationFocus },
   ])(
-    "a $claim in the draft's landing browser activates the draft side",
-    ({ run }) => {
+    "a $claim in the landing browser activates the draft side and its page keeps focus",
+    async ({ run }) => {
       seedSources([DRAFT_A, EPIC_A]);
       setSplit(DRAFT_A, EPIC_A, "right");
-      const activate = vi.fn<TopLevelSurfaceActivator>();
       render(
-        <TopLevelSurfaceActivationContext.Provider value={activate}>
-          <TopLevelTabHost />
-        </TopLevelSurfaceActivationContext.Provider>,
+        <PrimaryFocusCoordinatorProvider>
+          {activatingHost(DRAFT_A, EPIC_A)}
+        </PrimaryFocusCoordinatorProvider>,
       );
-      expect(surfaceRef(DRAFT_A).dataset.focused).toBe("false");
+      await screen.findByRole("button", { name: `Composer ${DRAFT_A.id}` });
       const owner = buildHostedRecord("landing-browser", "landing-panel", {
         kind: "draft",
         id: DRAFT_A.id,
       });
+      const page = document.createElement("input");
+      owner.append(page);
       document.body.append(owner);
       try {
-        run(owner, owner, false);
+        act(() => {
+          page.focus();
+          run(owner, page, false);
+        });
 
-        expect(activate.mock.calls.map(([tab]) => tabRefKey(tab))).toEqual([
-          tabRefKey(DRAFT_A),
-        ]);
+        expect(surfaceRef(DRAFT_A).dataset.focused).toBe("true");
+        expect(document.activeElement).toBe(page);
       } finally {
         owner.remove();
       }

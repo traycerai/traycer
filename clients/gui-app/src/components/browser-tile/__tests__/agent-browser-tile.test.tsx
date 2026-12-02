@@ -577,40 +577,52 @@ describe("ElectronTabSurface", () => {
     expect(wrapper.inert).toBe(false);
   });
 
-  // A Start Page tile's guest names its draft tab as owner, so a press in it
-  // activates that draft's side of a top-level split rather than an epic tab
-  // that happens to share the id.
-  it("names its Start Page's draft tab as the presented guest's owner under a landing placement", async () => {
-    mountGuestForTile();
-    renderWithQueryClient(
-      <ElectronTabSurface
-        node={NODE}
-        binding={createBinding(
-          vi.fn(() => Promise.resolve({ detach: () => Promise.resolve() })),
-        )}
-        placement={{ kind: "landing", landingPageId: "landing-1" }}
-        visible={state.visible}
-        pageSessionId={PAGE_SESSION_ID}
-        onRequestClose={state.closeCanvasTile}
-        persistViewportPreset={null}
-        onOpenLinkInNewTile={state.onOpenLinkInNewTile}
-        onRequestNewTab={null}
-        onConvertToPip={null}
-        onNativeTileFocused={null}
-      />,
-    );
+  // The presented guest names the top-level tab that owns it, which is what a
+  // press in it activates: the epic tab for a canvas tile, the draft tab for a
+  // Start Page tile, never an epic tab that happens to share the draft's id.
+  it.each([
+    { placement: PLACEMENT, expected: ["epic", "view-1"] },
+    {
+      placement: { kind: "landing", landingPageId: "landing-1" },
+      expected: ["draft", "landing-1"],
+    },
+  ] satisfies ReadonlyArray<{
+    readonly placement: BrowserTilePlacement;
+    readonly expected: ReadonlyArray<string>;
+  }>)(
+    "names its $placement.kind placement's owning tab on the presented guest",
+    async ({ placement, expected }) => {
+      mountGuestForTile();
+      renderWithQueryClient(
+        <ElectronTabSurface
+          node={NODE}
+          binding={createBinding(
+            vi.fn(() => Promise.resolve({ detach: () => Promise.resolve() })),
+          )}
+          placement={placement}
+          visible={state.visible}
+          pageSessionId={PAGE_SESSION_ID}
+          onRequestClose={state.closeCanvasTile}
+          persistViewportPreset={null}
+          onOpenLinkInNewTile={state.onOpenLinkInNewTile}
+          onRequestNewTab={null}
+          onConvertToPip={null}
+          onNativeTileFocused={null}
+        />,
+      );
 
-    await waitFor(() => {
-      expect(
-        queryTileGuestWrapper().getAttribute("data-browser-guest-state"),
-      ).toBe("presented");
-    });
-    const wrapper = queryTileGuestWrapper();
-    expect([
-      wrapper.getAttribute(HOSTED_TILE_VIEW_TAB_KIND_ATTRIBUTE),
-      wrapper.getAttribute(HOSTED_TILE_VIEW_TAB_ID_ATTRIBUTE),
-    ]).toEqual(["draft", "landing-1"]);
-  });
+      await waitFor(() => {
+        expect(
+          queryTileGuestWrapper().getAttribute("data-browser-guest-state"),
+        ).toBe("presented");
+      });
+      const wrapper = queryTileGuestWrapper();
+      expect([
+        wrapper.getAttribute(HOSTED_TILE_VIEW_TAB_KIND_ATTRIBUTE),
+        wrapper.getAttribute(HOSTED_TILE_VIEW_TAB_ID_ATTRIBUTE),
+      ]).toEqual(expected);
+    },
+  );
 
   it("shows the start page without attaching an opaque native surface", () => {
     const bindSurface = vi.fn();

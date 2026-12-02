@@ -12,6 +12,7 @@ import {
   type FocusEvent,
   type PointerEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { useDroppable } from "@dnd-kit/core";
 import { useNavigate } from "@tanstack/react-router";
@@ -63,8 +64,10 @@ import { DelayedRoutePendingScreen } from "@/components/loading/route-pending-sc
 import { PhaseMigrationControllerHost } from "@/components/epic-tabs/phase-migration-controller-host";
 import { PhaseMigrationSurface } from "@/components/epic-tabs/phase-migration-surface";
 import {
+  ownsPaneActivationFocus,
   PaneActivationFocusIntentContext,
   usePaneActivationOwnership,
+  type PaneActivationFocusIntent,
 } from "@/components/epic-canvas/pane-activation";
 import { TabSurfaceActivityProvider } from "./tab-surface-activity";
 import { SurfacePresentationBoundary } from "./surface-presentation-boundary";
@@ -108,6 +111,11 @@ export function TopLevelTabHost() {
     })),
   );
   const headerTabs = useHeaderTabs();
+  // Each mounted surface's focus intent, by tab ref key: a hosted claim marks
+  // the surface it activates, so that surface's own focus restore yields.
+  const surfaceFocusIntents = useRef(
+    new Map<string, PaneActivationFocusIntent>(),
+  );
   const homeTabEnabled = useRegionShown("homeTab");
   // Home holds the selection as `activeItemId === null`, so it is the one
   // surface whose visibility is not a question about `items`.
@@ -216,6 +224,7 @@ export function TopLevelTabHost() {
         <TopLevelSurfaceMount
           mount={homeMount}
           activateSurface={activateSurface}
+          surfaceFocusIntents={surfaceFocusIntents}
         />
       ) : null}
       {mounts.map((mount) => (
@@ -223,6 +232,7 @@ export function TopLevelTabHost() {
           key={tabRefKey(mount.tab)}
           mount={mount}
           activateSurface={activateSurface}
+          surfaceFocusIntents={surfaceFocusIntents}
         />
       ))}
       {STABLE_TILE_SURFACE_HOST_ENABLED ? (
@@ -230,6 +240,7 @@ export function TopLevelTabHost() {
           tabsByRefKey={tabsByRefKey}
           activeItem={activeItem}
           activateSurface={activateSurface}
+          surfaceFocusIntents={surfaceFocusIntents}
         />
       ) : null}
       {renderedActiveItem?.kind === "split" ? (
@@ -251,8 +262,12 @@ function HostedTileSurfaceHostMount(props: {
   readonly tabsByRefKey: ReadonlyMap<string, HeaderTab>;
   readonly activeItem: StripItem | null;
   readonly activateSurface: TopLevelSurfaceActivator | null;
+  readonly surfaceFocusIntents: RefObject<
+    Map<string, PaneActivationFocusIntent>
+  >;
 }): ReactNode {
-  const { activateSurface, activeItem, tabsByRefKey } = props;
+  const { activateSurface, activeItem, surfaceFocusIntents, tabsByRefKey } =
+    props;
   const pendingTabRef = useRef<HeaderTab | null>(null);
   const activatePendingTab = useCallback(() => {
     const tab = pendingTabRef.current;
@@ -282,6 +297,9 @@ function HostedTileSurfaceHostMount(props: {
             ? null
             : (tab) => {
                 pendingTabRef.current = tab;
+                surfaceFocusIntents.current
+                  .get(tabRefKey(tab))
+                  ?.mark(target, owner);
                 claimActivationFocus({
                   defaultPrevented: false,
                   scope: owner,
@@ -290,7 +308,13 @@ function HostedTileSurfaceHostMount(props: {
               },
       });
     },
-    [activeItem, activateSurface, claimActivationFocus, tabsByRefKey],
+    [
+      activeItem,
+      activateSurface,
+      claimActivationFocus,
+      surfaceFocusIntents,
+      tabsByRefKey,
+    ],
   );
   const claimPointerDownFromTarget = useCallback(
     (
@@ -306,6 +330,11 @@ function HostedTileSurfaceHostMount(props: {
             ? null
             : (tab) => {
                 pendingTabRef.current = tab;
+                if (ownsPaneActivationFocus(target)) {
+                  surfaceFocusIntents.current
+                    .get(tabRefKey(tab))
+                    ?.mark(target, owner);
+                }
                 claimActivationPointerDown({
                   defaultPrevented: false,
                   scope: owner,
@@ -314,7 +343,13 @@ function HostedTileSurfaceHostMount(props: {
               },
       });
     },
-    [activeItem, activateSurface, claimActivationPointerDown, tabsByRefKey],
+    [
+      activeItem,
+      activateSurface,
+      claimActivationPointerDown,
+      surfaceFocusIntents,
+      tabsByRefKey,
+    ],
   );
   const claimFocus = useCallback(
     (event: FocusEvent<HTMLDivElement>): void => {
@@ -368,8 +403,11 @@ interface MountedTopLevelSurface {
 function TopLevelSurfaceMount(props: {
   readonly mount: MountedTopLevelSurface;
   readonly activateSurface: TopLevelSurfaceActivator | null;
+  readonly surfaceFocusIntents: RefObject<
+    Map<string, PaneActivationFocusIntent>
+  >;
 }): ReactNode {
-  const { mount, activateSurface } = props;
+  const { mount, activateSurface, surfaceFocusIntents } = props;
   const activate = useCallback(() => {
     activateSurface?.(mount.tab);
   }, [activateSurface, mount.tab]);
@@ -377,18 +415,25 @@ function TopLevelSurfaceMount(props: {
     active: mount.activity.focused,
     activate,
   });
+  const surfaceKey = tabRefKey(mount.tab);
+  const { focusIntent } = paneActivation;
+  useLayoutEffect(() => {
+    const intents = surfaceFocusIntents.current;
+    intents.set(surfaceKey, focusIntent);
+    return () => {
+      if (intents.get(surfaceKey) === focusIntent) intents.delete(surfaceKey);
+    };
+  }, [focusIntent, surfaceFocusIntents, surfaceKey]);
 
   return (
-    <PaneActivationFocusIntentContext.Provider
-      value={paneActivation.focusIntent}
-    >
+    <PaneActivationFocusIntentContext.Provider value={focusIntent}>
       <div
         aria-hidden={!mount.activity.visible}
         className={surfaceClassName(mount.placement)}
         data-focused={mount.activity.focused ? "true" : "false"}
         data-shell-sheet={mount.tab.kind === "epic" ? undefined : "route"}
         data-surface-kind={mount.tab.kind}
-        data-surface-ref={tabRefKey(mount.tab)}
+        data-surface-ref={surfaceKey}
         data-testid={`top-level-surface-${mount.tab.kind}-${mount.tab.id}`}
         data-visible={mount.activity.visible ? "true" : "false"}
         onFocusCapture={paneActivation.onFocusCapture}

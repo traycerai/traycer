@@ -1717,7 +1717,7 @@ describe("persistent browser guest host", () => {
         registrationId: REGISTRATION_A,
         instanceId: INSTANCE_A,
         viewTabId: "view-1",
-        viewTabKind: "epic",
+        viewTabKind: "draft",
         paneId: "pane-1",
         presented: false,
         viewport: null,
