@@ -227,18 +227,18 @@ export function noticeText(notice: EnvironmentNotice): string {
   return `${itemLabel(notice)} from ${from.hostLabel ?? "another host"} now applies everywhere.`;
 }
 
-/**
- * The value the "Keep" action writes on this host, as a local override, or
- * `null` where it is not offered. Offered only for a provider's variable (a
- * variable uses the environment's value on every computer), only while undo
- * still is, and only on the host the change came from (the window's host).
- */
 /** The only own value a computer in an environment keeps: a provider's variable. */
 export type KeptProviderVariable = Extract<
   LocalOverrideTarget,
   { readonly kind: "env_override" }
 >;
 
+/**
+ * The value the "Keep" action writes on this host, as a local override, or
+ * `null` where it is not offered. Offered only for a provider's variable (a
+ * variable uses the environment's value on every computer), only while undo
+ * still is, and only on the host the change came from (the window's host).
+ */
 export function keepLocalTarget(
   notice: EnvironmentNotice,
   windowHostId: string | null,
