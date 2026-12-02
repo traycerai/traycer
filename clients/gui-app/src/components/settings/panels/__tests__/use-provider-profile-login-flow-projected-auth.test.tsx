@@ -342,7 +342,7 @@ describe("useProviderProfileLoginFlow - Kimi ambient reconnect over a projected 
     expect(awaitLoginImpl).toHaveBeenCalledTimes(1);
     // A signed-in attempt is not released as an ended one.
     const variables = awaitLoginImpl.mock.calls.at(-1)?.[0];
-    expect(variables?.signal?.aborted).toBe(false);
+    expect(variables?.signal.aborted).toBe(false);
   });
 
   it("does not read the RAW `configured` completion as signed in: the GUI adds no lift of its own", async () => {
@@ -361,7 +361,7 @@ describe("useProviderProfileLoginFlow - Kimi ambient reconnect over a projected 
     // Settled as an attempt that ended without a sign-in: the ambient flow
     // releases it, which aborts the long-poll's signal.
     await waitFor(() => {
-      expect(awaitLoginImpl.mock.calls.at(-1)?.[0].signal?.aborted).toBe(true);
+      expect(awaitLoginImpl.mock.calls.at(-1)?.[0].signal.aborted).toBe(true);
     });
     expect(succeededEvents()).toHaveLength(0);
     expect(flowState()).toBe("start");
