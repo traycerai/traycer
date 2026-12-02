@@ -112,7 +112,10 @@ import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store"
  */
 import { appLogger } from "@/lib/logger";
 import { reserveEpicSessionBodyCarry } from "./epic-session-body-carry";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type {
+  OpenEpicStoreHandle,
+  PendingChatCreationsRead,
+} from "@/stores/epics/open-epic/store";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { subscribeAnyHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
@@ -1641,6 +1644,9 @@ function createEpicSessionController(): EpicSessionController {
           requestReconcile(entry.epicId);
         } else if (
           state.poolTaskStatus === "failed" &&
+          // A session that lost the task is closed by the access coordinator.
+          !state.accessLost &&
+          state.epicDeleted === null &&
           entry.presentation.targetHostId === session.hostId &&
           entry.presentation.kind === "ready"
         ) {
@@ -1680,8 +1686,9 @@ function createEpicSessionController(): EpicSessionController {
   ): () => OpenEpicStoreHandle {
     const { epicId } = entry;
     const { targetHostId, userId } = inputs;
-    return () =>
-      createEpicSessionHandle({
+    return () => {
+      let built: OpenEpicStoreHandle | null = null;
+      built = createEpicSessionHandle({
         epicId,
         // The host THIS handle is constructed against, passed as the
         // handle's own host so its requester keeps meaning that host after
@@ -1714,6 +1721,9 @@ function createEpicSessionController(): EpicSessionController {
         // factory has already marked the handle so the next acquisition pass
         // retires it rather than re-presenting the corpse as `ready`.
         onRuntimeFatal: () => {
+          // A session that has ended no longer speaks for the tab: the
+          // registry can retain a replaced one as a buffer, worker and all.
+          if (built?.store.getState().writeSessionEnded === true) return;
           present(entry, {
             kind: "failed",
             targetHostId,
@@ -1721,6 +1731,8 @@ function createEpicSessionController(): EpicSessionController {
           });
         },
       });
+      return built;
+    };
   }
 
   /**
@@ -2119,13 +2131,37 @@ function createEpicSessionController(): EpicSessionController {
       }
       if (!candidateReady()) return;
       settled = true;
-      if (current !== null && shouldTransferRoot(current)) {
-        void transferLegacyRoot(current.handle).then((transferred) => {
-          completeReplacement(current, transferred);
-        });
-      } else {
-        completeReplacement(current, false);
+      const transfer =
+        current !== null && shouldTransferRoot(current)
+          ? transferLegacyRoot(current.handle)
+          : null;
+      const creations =
+        current !== null &&
+        current.handle.store.getState().holdsPendingChatCreations
+          ? readPendingChatCreations(current.handle)
+          : null;
+      if (transfer === null && creations === null) {
+        completeReplacement(current, false, null);
+        return;
       }
+      void Promise.all([
+        transfer ?? Promise.resolve(false),
+        creations ?? Promise.resolve(null),
+      ]).then(([transferred, read]) => {
+        // The candidate's updates were not looked at while the outgoing
+        // session was read, and the pool watcher only sees transitions after
+        // install, so a pool candidate's readiness is decided again here.
+        if (
+          !run.cancelled &&
+          entries.get(epicId) === entry &&
+          targetHostId === POOL_HOST_ID
+        ) {
+          settled = false;
+          if (!candidateReady()) return;
+          settled = true;
+        }
+        completeReplacement(current, transferred, read);
+      });
     };
 
     function mountedWinner(): OpenEpicStoreHandle | null {
@@ -2143,10 +2179,11 @@ function createEpicSessionController(): EpicSessionController {
     function candidateReady(): boolean {
       const state = nextHandle.store.getState();
       if (targetHostId !== POOL_HOST_ID) return state.snapshotLoaded;
-      if (state.accessLost || state.epicDeleted !== null) {
-        failPending(false);
-        return false;
-      }
+      // A session that proves the task gone is installed, first open or
+      // replacement, so the mounted session carries the verdict and the access
+      // coordinator closes the tab. Presenting it "failed" offered a Retry
+      // that meets the same verdict.
+      if (state.accessLost || state.epicDeleted !== null) return true;
       if (
         state.poolTaskStatus === "failed" ||
         isEpicSessionHandleDead(nextHandle)
@@ -2194,9 +2231,26 @@ function createEpicSessionController(): EpicSessionController {
       }
     }
 
+    /**
+     * The outgoing session's pending chat creations, read from its worker so
+     * the successor can carry them. Asked for only while the outgoing session
+     * projects that it holds one, so a swap with nothing pending waits for
+     * nothing. A read that fails carries nothing: a lost row, never a ghost.
+     */
+    async function readPendingChatCreations(
+      outgoing: OpenEpicStoreHandle,
+    ): Promise<PendingChatCreationsRead | null> {
+      try {
+        return await outgoing.store.getState().readPendingChatCreations();
+      } catch {
+        return null;
+      }
+    }
+
     function completeReplacement(
       outgoing: MountedSessionState | null,
       editsTransferredToReplacement: boolean,
+      pendingChatCreations: PendingChatCreationsRead | null,
     ): void {
       const hostId = targetHostId;
       if (run.cancelled || entries.get(epicId) !== entry) {
@@ -2217,7 +2271,13 @@ function createEpicSessionController(): EpicSessionController {
         });
         return;
       }
-      if (!installCandidate(outgoing, editsTransferredToReplacement)) {
+      if (
+        !installCandidate(
+          outgoing,
+          editsTransferredToReplacement,
+          pendingChatCreations,
+        )
+      ) {
         const winner = registry.peek(epicId);
         if (winner !== null && winner !== outgoing?.handle) {
           adoptWinner(winner);
@@ -2275,6 +2335,7 @@ function createEpicSessionController(): EpicSessionController {
     function installCandidate(
       outgoing: MountedSessionState | null,
       editsTransferredToReplacement: boolean,
+      pendingChatCreations: PendingChatCreationsRead | null,
     ): boolean {
       const carry = reserveEpicSessionBodyCarry(
         registry,
@@ -2302,6 +2363,7 @@ function createEpicSessionController(): EpicSessionController {
           ...(carry?.keepsOutgoing ? { keepsBodyCarrySource: true } : {}),
           ...(carry === null ? {} : { heldBodies: carry.heldBodies }),
           ...(poolRecovery ? { poolRecovery: true } : {}),
+          ...(pendingChatCreations === null ? {} : { pendingChatCreations }),
         },
       );
       if (installed) carry?.start();

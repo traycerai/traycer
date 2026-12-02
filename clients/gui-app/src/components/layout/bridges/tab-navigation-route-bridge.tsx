@@ -1,5 +1,10 @@
 import { useEffect, useRef } from "react";
 import { useRouter } from "@tanstack/react-router";
+import {
+  routersWithRetiredIdentity,
+  routersWithoutAuthAdmission,
+  runWhenRouterSettled,
+} from "@/lib/router-settled";
 import { tabNavigationController } from "@/lib/tab-navigation";
 import { isStartupNavigationIntent } from "@/lib/host/startup-navigation-intent";
 import { declareTracyPlaceLanding } from "@/lib/bots/tracy-place-traversal";
@@ -112,24 +117,25 @@ export function TabNavigationRouteBridge(): null {
 
   useEffect(() => {
     if (!hydrationReady) return;
-    // SPEND the launch's restored route unconditionally, then decide whether to
-    // apply it. It is a one-shot for THIS launch, and leaving it pending when
-    // the user's intent wins is not inert: only `WindowsBridgeProvider`'s
-    // cleanup clears it, and that provider outlives auth changes, while THIS
-    // bridge is unmounted and remounted by `RootComponent` on sign-out/sign-in.
-    // A later mount - by which point the current location no longer carries the
-    // marker - would then spend the stale token and replace whatever the user
-    // was looking at with an epic from the previous session.
-    const pendingRestoredRoute = consumeDesktopRestoredRoute();
-    // Read the marker off the CURRENT location as well as the observed commit,
-    // so this does not depend on the subscription having been live when the
-    // commit landed. The marker rides in history state, so a press taken in the
-    // gap between first paint and this bridge's passive effects is honoured.
-    const startupIntent =
-      startupIntentBeforeHydrationRef.current ||
-      isStartupNavigationIntent(router.state.location.state);
-    const restoredRoute = startupIntent ? null : pendingRestoredRoute;
-    if (restoredRoute !== null) {
+    // Wait to spend the route until this admitted bridge can replay it. A
+    // transient sign-out can unmount the bridge while the router is pending.
+    // A permanent departure vetoes it through the router's identity latch
+    // even if the next account mounts the bridge before hydration finishes.
+    const cancelReplay = runWhenRouterSettled(router, () => {
+      if (routersWithoutAuthAdmission.has(router)) return;
+      const pendingRestoredRoute = consumeDesktopRestoredRoute();
+      // Read the marker off the CURRENT location as well as the observed
+      // commit, so this does not depend on the subscription having been live
+      // when the commit landed. The marker rides in history state, so a press
+      // taken in the gap between first paint and this replay is honoured.
+      const startupIntent =
+        startupIntentBeforeHydrationRef.current ||
+        isStartupNavigationIntent(router.state.location.state);
+      const restoredRoute =
+        startupIntent || routersWithRetiredIdentity.has(router)
+          ? null
+          : pendingRestoredRoute;
+      if (restoredRoute === null) return;
       // Replace the current persisted entry before the first startup
       // synchronization. The subscription deliberately ignores this one
       // bookkeeping replacement, so the restored entry is queued as startup
@@ -161,14 +167,21 @@ export function TabNavigationRouteBridge(): null {
       // The restored entry says where the Tracy surface was: it is read as a
       // landing, not as an entry the app wrote for where the surface is now.
       declareTracyPlaceLanding(router.history.location);
-    }
-    // Subscribe before synchronizing so no committed entry can fall into the
-    // setup window. This bridge remains mounted outside HostReadyGate.
-    tabNavigationController.synchronizeInitialLocation();
-    updateDesktopTabsActiveRoute(
-      `${router.state.location.pathname}${router.state.location.searchStr}`,
-    );
-    tabNavigationController.setHydrationReady(true, router.navigate);
+    });
+    const cancelSynchronization = runWhenRouterSettled(router, () => {
+      if (routersWithoutAuthAdmission.has(router)) return;
+      // Subscribe before synchronizing so no committed entry can fall into the
+      // setup window. This bridge remains mounted outside HostReadyGate.
+      tabNavigationController.synchronizeInitialLocation();
+      updateDesktopTabsActiveRoute(
+        `${router.state.location.pathname}${router.state.location.searchStr}`,
+      );
+      tabNavigationController.setHydrationReady(true, router.navigate);
+    });
+    return () => {
+      cancelReplay();
+      cancelSynchronization();
+    };
   }, [hydrationReady, router]);
 
   return null;

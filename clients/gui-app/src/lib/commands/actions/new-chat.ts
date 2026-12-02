@@ -24,6 +24,7 @@ import { v4 as uuidv4 } from "uuid";
 import { displayTitle } from "@/lib/display-title";
 import type { CreateChatMutationInput } from "@/hooks/epic/use-epic-chat-mutations";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { subscribeToRegisteredEpics } from "@/lib/registries/subscribe-to-registered-epics";
 import { reportableWarningToast } from "@/lib/reportable-error-toast";
 import { appLogger } from "@/lib/logger";
 import { createReportIssueContext } from "@/lib/report-issue-context";
@@ -234,8 +235,8 @@ function openCreatedChatWhenProjectedInternal(
   ) {
     return noop;
   }
-  const handle = getOpenEpicRegistry().get(intent.epicId);
-  if (handle === null) return noop;
+  const registry = getOpenEpicRegistry();
+  if (registry.get(intent.epicId) === null) return noop;
 
   let cancelled = false;
   let timeoutId: number | null = null;
@@ -248,16 +249,22 @@ function openCreatedChatWhenProjectedInternal(
       timeoutId = null;
     }
   };
-  const unsubscribe = handle.store.subscribe(() => {
-    if (cancelled) return;
-    if (
-      openProjectedChat(intent, navigateNestedFocus, mobileTarget) ===
-      "not_projected"
-    ) {
-      return;
-    }
-    cleanup();
-  });
+  // The session that replaces this one in place can be the one the chat
+  // record reaches.
+  const unsubscribe = subscribeToRegisteredEpics(
+    registry,
+    [intent.epicId],
+    () => {
+      if (cancelled) return;
+      if (
+        openProjectedChat(intent, navigateNestedFocus, mobileTarget) ===
+        "not_projected"
+      ) {
+        return;
+      }
+      cleanup();
+    },
+  );
   timeoutId = window.setTimeout(() => {
     if (cancelled) return;
     cleanup();

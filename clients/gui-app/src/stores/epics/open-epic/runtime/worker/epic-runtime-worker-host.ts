@@ -179,6 +179,8 @@ export interface EpicRuntimeWorkerCore {
   ): Promise<Uint8Array | null>;
   /** Stop a wait. `false` when the id was never pending or has settled. */
   cancelAttachmentAwait(awaitId: number): boolean;
+  /** The chat creations held open now, for a session swap to carry. */
+  readPendingChatCreations(): readonly unknown[];
   /** The root replica's encoded state, for a transfer into another session. */
   encodeRootState(): Promise<Uint8Array>;
   /** Take a root state in. `applied` is a data-loss guard, never optimistic. */
@@ -536,6 +538,11 @@ export function startEpicRuntimeWorkerHost(
       const cancelled =
         core === null ? false : core.cancelAttachmentAwait(request.awaitId);
       return Promise.resolve({ value: { cancelled }, transfer: NO_TRANSFER });
+    },
+    "chat-creations/read": () => {
+      // None without a core: the swap then carries nothing.
+      const creations = core === null ? [] : core.readPendingChatCreations();
+      return Promise.resolve({ value: { creations }, transfer: NO_TRANSFER });
     },
     "root/encode": async () => {
       // Empty bytes without a core, and the caller's `applied` guard is what

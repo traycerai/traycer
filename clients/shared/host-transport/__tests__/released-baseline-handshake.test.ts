@@ -7,7 +7,9 @@ import {
   hostRpcRegistry,
   hostStreamRpcRegistry,
 } from "@traycer/protocol/host/index";
+import { AGENT_CREATE_TARGET_HOST_REQUIRED_HOST_VERSION } from "@traycer/protocol/host/registry";
 import { hostStatusV10 } from "@traycer/protocol/host/status/contracts";
+import { AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION } from "@traycer/protocol/host/registry";
 import { releasedMethodNames } from "@traycer/protocol/host/__tests__/__fixtures__/released-method-names";
 import {
   defineFallbackMethodDegrade,
@@ -37,7 +39,11 @@ import type {
   WebSocketOpenEvent,
 } from "../ws-factory";
 import { WsRpcClient } from "../ws-rpc-client";
-import { HostRpcError, type HostRequestAuthority } from "../host-messenger";
+import {
+  HostMethodVersionUnsatisfiedError,
+  HostRpcError,
+  type HostRequestAuthority,
+} from "../host-messenger";
 import type {
   IStreamWebSocketFactory,
   StreamWebSocketLike,
@@ -372,6 +378,66 @@ describe("host-v1.1.7 permission-mode downgrade protection", () => {
     expect(stub.sentFrames.map((frame) => frame.kind)).toEqual(["open"]);
   });
 
+  it("rejects agent.create@3.3 targetHost before sending to a host at 3.2", async () => {
+    const { client, sockets, authority } = createReleasedPeerClient(
+      "token-create-target-host-floor",
+      "req-create-target-host-floor",
+    );
+
+    const pending = client.request(
+      "agent.create",
+      {
+        senderAgentId: "agent-parent",
+        epicId: "epic-1",
+        name: null,
+        surface: null,
+        harnessId: null,
+        model: null,
+        agentMode: "regular",
+        reasoningEffort: null,
+        fastMode: null,
+        permissionMode: "full_access",
+        routing: null,
+        workspace: null,
+        profileSelection: { kind: "ambient" },
+        serviceTier: null,
+        targetHost: "Build box",
+        targetDefaultProfile: true,
+      },
+      {
+        idempotencyKey: null,
+        authority,
+        replayMustBeKeyed: false,
+        requiredHostMethodVersion:
+          AGENT_CREATE_TARGET_HOST_REQUIRED_HOST_VERSION,
+      },
+    );
+    await flush();
+    const stub = sockets[0];
+    stub.fireOpen();
+    await flush();
+    const open = stub.sentFrames[0];
+    if (open.kind !== "open") throw new Error("expected open frame");
+    stub.fireMessage({
+      kind: "openAck",
+      manifest: {
+        ...open.manifest,
+        "agent.create": { major: 3, minor: 2 },
+      },
+      optionalManifest: open.optionalManifest,
+    });
+
+    await expect(pending).rejects.toSatisfy((error: unknown) => {
+      return (
+        error instanceof HostMethodVersionUnsatisfiedError &&
+        error.code === "DOWNGRADE_UNSUPPORTED" &&
+        error.negotiated?.major === 3 &&
+        error.negotiated.minor === 2
+      );
+    });
+    expect(stub.sentFrames.map((frame) => frame.kind)).toEqual(["open"]);
+  });
+
   it("rejects agent.configure@2.0 before sending to released agent.configure@1.0", async () => {
     const { client, sockets, authority } = createReleasedPeerClient(
       "token-v1.1.7-configure",
@@ -420,6 +486,49 @@ describe("host-v1.1.7 permission-mode downgrade protection", () => {
         error.code === "DOWNGRADE_UNSUPPORTED" &&
         error.message.includes("Upgrade the host")
       );
+    });
+    expect(stub.sentFrames.map((frame) => frame.kind)).toEqual(["open"]);
+  });
+});
+
+describe("placed harness model lookup", () => {
+  it.each([
+    { targetHost: "Build box" },
+    { defaultModelFor: { workingDirectory: null } },
+  ])("refuses %j before sending to a host at 2.2", async (query) => {
+    const { client, sockets, authority } = createReleasedPeerClient(
+      "token-placed-models-floor",
+      "request-placed-models-floor",
+    );
+    const pending = client.request(
+      "agent.listHarnessModels",
+      { harnessId: "codex", epicId: null, senderAgentId: null, ...query },
+      {
+        idempotencyKey: null,
+        authority,
+        replayMustBeKeyed: false,
+        requiredHostMethodVersion:
+          AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION,
+      },
+    );
+    await flush();
+    const stub = sockets[0];
+    stub.fireOpen();
+    await flush();
+    const open = stub.sentFrames[0];
+    if (open.kind !== "open") throw new Error("expected open frame");
+    stub.fireMessage({
+      kind: "openAck",
+      manifest: {
+        ...open.manifest,
+        "agent.listHarnessModels": { major: 2, minor: 2 },
+      },
+      optionalManifest: open.optionalManifest,
+    });
+    await expect(pending).rejects.toMatchObject({
+      name: "HostMethodVersionUnsatisfiedError",
+      code: "DOWNGRADE_UNSUPPORTED",
+      negotiated: { major: 2, minor: 2 },
     });
     expect(stub.sentFrames.map((frame) => frame.kind)).toEqual(["open"]);
   });

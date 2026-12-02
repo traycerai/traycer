@@ -87,7 +87,7 @@ const SITES: readonly Site[] = [
   },
   {
     name: "push-token-fetcher postPushTokens (remove)",
-    run: () => removeDevicePushTokenViaHttp(AUTHN, "token", "apns"),
+    run: () => removeDevicePushTokenViaHttp(AUTHN, "token", "apns", null),
   },
   {
     name: "remote-fetcher fetchRegisteredHostsViaHttp",

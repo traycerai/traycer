@@ -1,5 +1,5 @@
 import type { Environment } from "../runner/environment";
-import { writeFile } from "node:fs/promises";
+import { stat, writeFile } from "node:fs/promises";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import { cliLockPath, ensureCliInstallHomeDir } from "./paths";
 import {
@@ -153,6 +153,21 @@ export async function withCliScopedFileLock<T>(
   );
 }
 
+const RELEASE_MARKER_POLL_MS = 20;
+const RELEASE_MARKER_MAX_WAIT_MS = 30_000;
+
+async function waitForReleaseMarker(path: string): Promise<void> {
+  const deadline = Date.now() + RELEASE_MARKER_MAX_WAIT_MS;
+  while (Date.now() < deadline) {
+    const exists = await stat(path)
+      .then(() => true)
+      .catch(() => false);
+    if (exists) return;
+    await new Promise((resolve) => setTimeout(resolve, RELEASE_MARKER_POLL_MS));
+  }
+  throw new Error(`timed out waiting for the lock release marker ${path}`);
+}
+
 export async function withCliLock<T>(
   opts: AcquireCliLockOptions,
   fn: (handle: CliLockHandle) => Promise<T>,
@@ -169,10 +184,15 @@ export async function withCliLock<T>(
     async (handle) => {
       // Test-only process boundary: the desktop lock integration test needs
       // to distinguish a spawned CLI from one which has actually acquired
-      // this shared lock. Production never sets this variable.
+      // this shared lock, and to keep it held until that test has seen
+      // Desktop waiting on it. Production never sets these variables.
       const acquiredMarker = process.env.TRAYCER_CLI_LOCK_ACQUIRED_MARKER;
       if (acquiredMarker !== undefined) {
         await writeFile(acquiredMarker, "");
+      }
+      const releaseMarker = process.env.TRAYCER_CLI_LOCK_RELEASE_MARKER;
+      if (releaseMarker !== undefined) {
+        await waitForReleaseMarker(releaseMarker);
       }
       return fn(handle);
     },

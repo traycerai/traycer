@@ -67,8 +67,8 @@ function readySupport(): DesktopSupportBridge {
         logs: [],
         user: {
           status: "signed-in",
-          userName: "Pranshu Gupta",
-          email: "pranshu@traycer.ai",
+          userName: "Avery Morgan",
+          email: "avery.morgan@example.test",
         },
         links: [],
       }),
@@ -109,7 +109,7 @@ describe("<AboutDetailsDialog />", () => {
     expect(writeText).toHaveBeenCalledWith(
       [
         "App version: 1.1.8",
-        "Signed In: Pranshu Gupta <pranshu@traycer.ai>",
+        "Signed In: Avery Morgan <avery.morgan@example.test>",
         "Support: support@traycer.ai",
         "Platform: darwin arm64",
         "Electron: 42.7.1",

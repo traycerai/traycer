@@ -29,8 +29,8 @@ const HOST_REFERENCE = {
 } as const;
 
 /**
- * That element inside a paragraph next to text. The editor schema has no node
- * for it.
+ * That element inside a paragraph next to text. The editor declares it from
+ * the host contract and shows it as the reference's text.
  */
 function referenceBody(clientId: number): Y.Doc {
   const doc = new Y.Doc();
@@ -82,7 +82,9 @@ describe("replay reads a body holding a host reference", () => {
     const markdown = readMarkdownBodyProof(doc, BODY);
     const replay = readArtifactBodyReplayProof(doc, ARTIFACT_ID);
 
-    expect(markdown?.body.textContent).toBe("See  for details.");
+    expect(markdown?.body.textContent).toBe(
+      "See execution:epic-1/exec-1 for details.",
+    );
     expect(markdown?.body.firstChild?.child(1).type.name).toBe("mention");
     expect(markdown?.body.firstChild?.child(1).attrs).toMatchObject(
       HOST_REFERENCE,
@@ -127,7 +129,7 @@ describe("replay reads a body holding a host reference", () => {
     );
     expect(recipient.getXmlFragment(BODY).length).toBe(2);
     expect(readMarkdownBodyProof(recipient, BODY)?.body.textContent).toBe(
-      "See  for details.authored word",
+      "See execution:epic-1/exec-1 for details.authored word",
     );
     expect(() => {
       assertOwedBodyCandidateCanInstall(ARTIFACT_ID, fresh);

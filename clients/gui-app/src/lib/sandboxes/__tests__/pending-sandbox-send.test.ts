@@ -23,6 +23,7 @@ import {
   resumePendingSandboxMessageReturn,
   returnPendingSandboxMessage,
   returnPendingSandboxSend,
+  returnPendingSandboxSendToDraft,
   returnPendingSandboxSendToSandbox,
 } from "@/lib/sandboxes/pending-sandbox-send";
 import { takeReturnedSandboxRestored } from "@/lib/sandboxes/returned-sandbox";
@@ -665,6 +666,74 @@ describe("returnPendingSandboxSend", () => {
     return id;
   }
 
+  it("puts a setup task stopped in the background in Drafts with its origin and opener target", async () => {
+    const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
+    Object.defineProperty(navigator, "locks", {
+      configurable: true,
+      value: {
+        request: (
+          _name: string,
+          _options: LockOptions,
+          callback: () => Promise<void>,
+        ) => callback(),
+      },
+    });
+    let release: (() => void) | null = null;
+    try {
+      signInAsPendingSendOwner();
+      useStagedSandboxStore.getState().stage(SURFACE, NEW_TARGET);
+      const setupOrigin = {
+        hostId: "setup-host",
+        epicId: "setup-offer",
+        environmentId: "environment-1",
+        repository: { owner: "acme", repo: "api" },
+      } as const;
+      const setupStage = { opened: NEW_TARGET, picked: null } as const;
+      const id = handPendingSandboxSend({
+        fromSurfaceKey: SURFACE,
+        epicId: "setup-offer",
+        request: { kind: "chat", parentId: null, placement: null },
+        content: MESSAGE_CONTENT,
+        sandboxSetupOrigin: setupOrigin,
+        sandboxSetupStage: setupStage,
+        text: "fix the login bug",
+        settings: PICKED_SETTINGS,
+        epicConfirmed: true,
+        now: 5_000,
+      });
+      if (id === null) throw new Error("expected the setup send to be handed");
+      useStagedSandboxStore.getState().report(pendingSendSurfaceKey(id), {
+        createdSandboxId: "sandbox-created-for-setup",
+        createdHostId: "setup-host",
+      });
+      const owner = holdPendingSandboxSendOwnership(id);
+      release = owner.release;
+      expect(await owner.ready).toBe(true);
+
+      const returned = returnPendingSandboxSendToDraft(id);
+
+      if (returned.kind !== "landing-draft")
+        throw new Error("expected the stopped setup task to return to Drafts");
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.find((draft) => draft.id === returned.draftId),
+      ).toMatchObject({
+        closed: true,
+        returnedSandbox: null,
+        sandboxSetupOrigin: setupOrigin,
+        sandboxSetupStage: setupStage,
+      });
+    } finally {
+      release?.();
+      if (originalLocks === undefined) {
+        Reflect.deleteProperty(navigator, "locks");
+      } else {
+        Object.defineProperty(navigator, "locks", originalLocks);
+      }
+    }
+  });
+
   function contentWith(text: string) {
     return {
       type: "doc" as const,
@@ -751,6 +820,46 @@ describe("returnPendingSandboxSend", () => {
         Object.defineProperty(navigator, "locks", originalLocks);
       }
     }
+  });
+
+  it("returns an unconfirmed setup send with its origin and opener target", () => {
+    signInAsPendingSendOwner();
+    const sandboxSetupOrigin = {
+      hostId: "setup-host",
+      epicId: "setup-offer",
+      environmentId: "environment-1",
+      repository: { owner: "acme", repo: "api" },
+    } as const;
+    const sandboxSetupStage = { opened: NEW_TARGET, picked: null } as const;
+    useStagedSandboxStore.getState().stage(SURFACE, NEW_TARGET);
+    const id = handPendingSandboxSend({
+      fromSurfaceKey: SURFACE,
+      epicId: sandboxSetupOrigin.epicId,
+      request: { kind: "chat", parentId: null, placement: null },
+      content: MESSAGE_CONTENT,
+      sandboxSetupOrigin,
+      sandboxSetupStage,
+      text: "Set up this environment.",
+      settings: PICKED_SETTINGS,
+      epicConfirmed: false,
+      now: 5_000,
+    });
+    if (id === null) throw new Error("expected the setup send to be handed");
+
+    const returned = returnPendingSandboxSend(id);
+
+    if (returned.kind !== "landing-draft")
+      throw new Error("expected an unconfirmed setup send to create a draft");
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === returned.draftId),
+    ).toMatchObject({
+      closed: true,
+      returnedSandbox: null,
+      sandboxSetupOrigin,
+      sandboxSetupStage,
+    });
   });
 
   it("keeps an unconfirmed send that this no-lock window did not hand", () => {

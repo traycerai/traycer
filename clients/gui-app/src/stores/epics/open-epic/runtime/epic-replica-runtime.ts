@@ -75,6 +75,7 @@ import type { EpicArtifactRoomAvailability } from "../types";
 import type {
   PendingChatCreation,
   PendingChatCreationCloudRow,
+  RetainedChatCreation,
 } from "../pending-chat-creations";
 import type {
   EarlyMetaEpic,
@@ -384,6 +385,8 @@ export interface EpicReplicaRuntime {
    */
   reprojectForViewerChange(): void;
   beginPendingChatCreation(pending: PendingChatCreation): void;
+  carryPendingChatCreations(creations: readonly RetainedChatCreation[]): void;
+  readPendingChatCreations(): readonly RetainedChatCreation[];
   clearPendingChatCreation(chatId: string): void;
   expirePendingChatCreationForCloudRow(row: PendingChatCreationCloudRow): void;
 
@@ -1478,10 +1481,20 @@ export function createEpicReplicaRuntime(
                 event.kind === "transport-status" &&
                 event.status === "closed" &&
                 event.reason?.kind === "fatalError" &&
-                event.reason.details.retryable !== true &&
-                (event.ownsControlCycle ||
-                  event.reason.details.code !== "EPIC_ACCESS_DENIED")
+                event.reason.details.retryable !== true
               ) {
+                if (event.reason.details.code === "EPIC_ACCESS_DENIED") {
+                  if (!event.ownsControlCycle) return;
+                  // The control lane's denial proves the viewer lost the task
+                  // even before a status snapshot: a retry, or a session
+                  // replacing a mounted one, can be refused before its first.
+                  if (!control.sink.read().accessLost)
+                    applyControlEvent({
+                      kind: "permission-changed",
+                      role: null,
+                    });
+                  if (poolTaskReady) return;
+                }
                 fencePoolTask("failed");
               }
             });
@@ -2268,6 +2281,10 @@ export function createEpicReplicaRuntime(
     beginPendingChatCreation: (pending) => {
       records.beginPendingChatCreation(pending);
     },
+    carryPendingChatCreations: (creations) => {
+      records.carryPendingChatCreations(creations);
+    },
+    readPendingChatCreations: () => records.readPendingChatCreations(),
     clearPendingChatCreation: (chatId) => {
       records.clearPendingChatCreation(chatId);
     },

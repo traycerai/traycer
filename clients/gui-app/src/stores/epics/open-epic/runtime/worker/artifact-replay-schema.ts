@@ -21,7 +21,8 @@ import { artifactDocumentBundle } from "@/editor-core/artifact-document-bundle";
  *
  * So the replay schema is the editor schema plus everything the host contract
  * lists that the editor schema lacks:
- * - nodes the host writes and the editor has no node for, such as `mention`;
+ * - nodes the host writes and the editor has no node for (none today: the
+ *   editor declares the host's `mention` from the contract);
  * - host attributes on nodes and marks the editor declares without them.
  *
  * An added attribute takes the host's default from the contract. The host

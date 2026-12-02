@@ -96,6 +96,7 @@ import {
   getEpicSessionHandleHostId,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
+import { subscribeToRegisteredEpics } from "@/lib/registries/subscribe-to-registered-epics";
 import {
   pendingTitleVisibleAutoPurge,
   useEpicCanvasStore,
@@ -1897,45 +1898,6 @@ function decodeAgentSessionCounts(
     counts.set(epicId, { running, sleeping });
   }
   return counts;
-}
-
-/**
- * Subscribes to the registry and to every currently-registered epic among
- * `epicIds`, re-reconciling as sessions come and go. Shared by the cross-epic
- * readers here, which differ only in what they read out of the stores they are
- * watching.
- */
-function subscribeToRegisteredEpics(
-  registry: OpenEpicSessionRegistry,
-  epicIds: readonly string[],
-  listener: () => void,
-): () => void {
-  const unsubscribeByHandle = new Map<object, () => void>();
-  const reconcileHandleSubscriptions = () => {
-    const currentHandles = new Set<object>();
-    for (const epicId of epicIds) {
-      const handle = registry.peek(epicId);
-      if (handle === null || currentHandles.has(handle)) continue;
-      currentHandles.add(handle);
-      if (!unsubscribeByHandle.has(handle)) {
-        unsubscribeByHandle.set(handle, handle.store.subscribe(listener));
-      }
-    }
-    for (const [handle, unsubscribe] of unsubscribeByHandle) {
-      if (currentHandles.has(handle)) continue;
-      unsubscribe();
-      unsubscribeByHandle.delete(handle);
-    }
-  };
-  reconcileHandleSubscriptions();
-  const unsubscribeRegistry = registry.subscribe(() => {
-    reconcileHandleSubscriptions();
-    listener();
-  });
-  return () => {
-    unsubscribeRegistry();
-    for (const unsubscribe of unsubscribeByHandle.values()) unsubscribe();
-  };
 }
 
 /**

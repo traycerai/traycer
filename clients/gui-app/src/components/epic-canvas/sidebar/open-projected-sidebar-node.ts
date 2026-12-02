@@ -7,6 +7,8 @@
  */
 import { v4 as uuidv4 } from "uuid";
 import { displayTitle } from "@/lib/display-title";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { subscribeToRegisteredEpics } from "@/lib/registries/subscribe-to-registered-epics";
 import {
   isOpenableEpicNodeKind,
   makeOpenableNodeRef,
@@ -68,9 +70,13 @@ export function openProjectedSidebarNodeInTabWhenAvailable(
   };
   // Returned to the caller: a silent cancel (no `onUnavailable`).
   const cancel = () => teardown(false);
+  // A session that replaces the caller's in place can be the one the node's
+  // record reaches, so the wait reads whichever is mounted for the epic.
+  const registry = getOpenEpicRegistry();
+  const epicId = args.epicHandle.epicId;
   const openIfProjected = () => {
     const node = resolveProjectedSidebarNode(
-      args.epicHandle.store.getState(),
+      (registry.peek(epicId) ?? args.epicHandle).store.getState(),
       args.nodeId,
       args.fallbackHostId,
     );
@@ -89,12 +95,22 @@ export function openProjectedSidebarNodeInTabWhenAvailable(
     return () => undefined;
   }
 
-  unsubscribe = args.epicHandle.store.subscribe(() => {
+  const wake = () => {
     if (cancelled) return;
     if (!openIfProjected()) return;
     // Opened: tear down without firing `onUnavailable` (the node was found).
     teardown(false);
-  });
+  };
+  const unsubscribeCaller = args.epicHandle.store.subscribe(wake);
+  const unsubscribeMounted = subscribeToRegisteredEpics(
+    registry,
+    [epicId],
+    wake,
+  );
+  unsubscribe = () => {
+    unsubscribeCaller();
+    unsubscribeMounted();
+  };
   // The genuine give-up: fire `onUnavailable` so the caller can fall back.
   timeoutId = window.setTimeout(
     () => teardown(true),

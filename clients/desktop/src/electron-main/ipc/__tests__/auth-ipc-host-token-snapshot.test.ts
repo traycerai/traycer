@@ -156,23 +156,35 @@ function registerForWindow(
   signedInUserId: string | null,
   target: IpcManagedWindow,
 ): void {
-  registerAuthIpc(
-    new RunnerIpcBridge({
-      host: new IdleHost(),
-      hostController: new FakeHostController(),
-      authnBaseUrl: "http://localhost:5005",
-      authRedirectUri: null,
-      tray: null,
-      zoomController: undefined,
-      hostTokens: tokens,
-      authTokenStore: new FakeAuthTokenStore(async () =>
-        signedInUserId === null
-          ? null
-          : buildStoredCredentials(signedInUserId, "sign-in-token"),
-      ),
-      window: target,
-    }),
+  registerWithStore(
+    tokens,
+    new FakeAuthTokenStore(async () =>
+      signedInUserId === null
+        ? null
+        : buildStoredCredentials(signedInUserId, "sign-in-token"),
+    ),
+    target,
   );
+}
+
+function registerWithStore(
+  tokens: HostTokenSource,
+  authTokenStore: FakeAuthTokenStore,
+  target: IpcManagedWindow,
+): RunnerIpcBridge {
+  const bridge = new RunnerIpcBridge({
+    host: new IdleHost(),
+    hostController: new FakeHostController(),
+    authnBaseUrl: "http://localhost:5005",
+    authRedirectUri: null,
+    tray: null,
+    zoomController: undefined,
+    hostTokens: tokens,
+    authTokenStore,
+    window: target,
+  });
+  registerAuthIpc(bridge);
+  return bridge;
 }
 
 function snapshot(): unknown {
@@ -191,6 +203,67 @@ afterEach(() => {
 });
 
 describe("the hostTokensSnapshot handler", () => {
+  it("keeps the returning account's token when a stale renderer also reports its departure", async () => {
+    const userId = "user-a";
+    const hostId = "host-1";
+    const memory = createMemoryHostTokenPersistence();
+    const startupSweep = Promise.withResolvers<void>();
+    const tokens = createHostTokenSource({
+      persistence: {
+        ...memory,
+        updateForCurrentUser: (change) => {
+          const updated = memory.update((table) => change(table, userId));
+          void updated.then(() => startupSweep.resolve());
+          return updated;
+        },
+      },
+      mint: () => Promise.resolve({ kind: "no-sign-in" }),
+      signIn: null,
+      now: () => 0,
+    });
+    await tokens.adopt(
+      userId,
+      hostId,
+      TOKEN_A1,
+      tokens.era(userId),
+      () => true,
+    );
+    const authTokenStore = new FakeAuthTokenStore(async () =>
+      buildStoredCredentials(userId, "new-sign-in"),
+    );
+    const bridge = registerWithStore(tokens, authTokenStore, window);
+    try {
+      await startupSweep.promise;
+      const fresh = { ...TOKEN_A1, token: "fresh-token" };
+      await memory.update(
+        () => new Map([[userId, new Map([[hostId, fresh]])]]),
+      );
+      const watcherSettled = new Promise<void>((resolve) => {
+        const stop = tokens.subscribe((change) => {
+          if (change.hostId === hostId) {
+            stop();
+            resolve();
+          }
+        });
+      });
+      authTokenStore.emit({ present: false, userId: null, revision: 1 });
+      await watcherSettled;
+      const afterWatcher = await snapshot();
+      expect(afterWatcher).toEqual({
+        userId,
+        era: 1,
+        tokens: [{ hostId, token: fresh }],
+      });
+
+      await expect(
+        invokeHandler(RunnerHostInvoke.hostTokensForgetUser)(RENDERER, userId),
+      ).resolves.toEqual({ era: 1 });
+      await expect(snapshot()).resolves.toEqual(afterWatcher);
+    } finally {
+      bridge.dispose();
+    }
+  });
+
   it("answers the tokens main holds for the person signed in there, and no one else's", async () => {
     const tokens = await heldTokens();
     registerFor(tokens, "user-a");

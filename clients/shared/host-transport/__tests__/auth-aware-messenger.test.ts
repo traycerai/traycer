@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import { createAuthAwareMessenger } from "../auth-aware-messenger";
 import {
   createRetryingMessenger,
+  earlierRefusalOf,
+  finalRefusalOf,
   RetryEpisodeOutcomeUnknownError,
 } from "../retrying-messenger";
 import {
@@ -558,6 +560,98 @@ describe("createAuthAwareMessenger dispatch provenance", () => {
 
     expect(await replayRequirementsFor(true)).toEqual([false, false, true]);
     expect(await replayRequirementsFor(false)).toEqual([false, false, false]);
+  });
+});
+
+describe("messenger refusal precedence", () => {
+  it("retains the first credential refusal across a transport resend, but not across a definitive answer", async () => {
+    const firstRefusal = sessionFatalError(false);
+    const timeout = new HostTransportFailureError({
+      code: "RPC_ERROR",
+      message: "frame timeout",
+      requestId: "req-timeout",
+      method: METHOD,
+      fatalDetails: null,
+    });
+    const policy = {
+      maxRetries: 0,
+      initialDelayMs: 0,
+      maxDelayMs: 0,
+      sleep: () => Promise.resolve(),
+      random: () => 0,
+    };
+
+    const failureAfter = async (
+      second: HostRpcError,
+      refusal: HostRpcError,
+    ): Promise<unknown> => {
+      const lease = new MutableBearerLease("stale", "u1");
+      const inner: IHostMessenger<Registry> = {
+        request: vi
+          .fn()
+          .mockRejectedValueOnce(refusal)
+          .mockRejectedValueOnce(second),
+        requestWithResponseTimeout: uncalledLongPoll(),
+      };
+      const composed = createRetryingMessenger(
+        createAuthAwareMessenger(
+          inner,
+          authRevalidator(rotateTo(lease)),
+          "always",
+        ),
+        policy,
+      );
+      return composed
+        .request(METHOD, PARAMS, requestOptions(authorityFor(lease)))
+        .then(
+          () => null,
+          (reason: unknown) => reason,
+        );
+    };
+
+    const timedOut = await failureAfter(timeout, firstRefusal);
+    expect(earlierRefusalOf(timedOut)).toBe(firstRefusal);
+    expect(finalRefusalOf(timedOut)).toBe(timedOut);
+
+    const retryLease = new MutableBearerLease("stale", "u1");
+    const retryable = preSendRetryable();
+    const outerTimeout = new HostTransportFailureError({
+      code: "RPC_ERROR",
+      message: "outer retry timed out",
+      requestId: "req-outer-timeout",
+      method: METHOD,
+      fatalDetails: null,
+    });
+    const outerInner: IHostMessenger<Registry> = {
+      request: vi
+        .fn()
+        .mockRejectedValueOnce(firstRefusal)
+        .mockRejectedValueOnce(retryable)
+        .mockRejectedValueOnce(outerTimeout),
+      requestWithResponseTimeout: uncalledLongPoll(),
+    };
+    const outerComposed = createRetryingMessenger(
+      createAuthAwareMessenger(
+        outerInner,
+        authRevalidator(rotateTo(retryLease)),
+        "always",
+      ),
+      { ...policy, maxRetries: 1 },
+    );
+    const afterOuterRetry = await outerComposed
+      .request(METHOD, PARAMS, requestOptions(authorityFor(retryLease)))
+      .then(
+        () => null,
+        (reason: unknown) => reason,
+      );
+    expect(outerInner.request).toHaveBeenCalledTimes(3);
+    expect(earlierRefusalOf(afterOuterRetry)).toBe(firstRefusal);
+    expect(finalRefusalOf(afterOuterRetry)).toBe(afterOuterRetry);
+
+    const laterAnswer = rpcError();
+    const answered = await failureAfter(laterAnswer, sessionFatalError(false));
+    expect(earlierRefusalOf(answered)).toBeNull();
+    expect(answered).toBe(laterAnswer);
   });
 });
 

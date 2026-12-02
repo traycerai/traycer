@@ -381,6 +381,7 @@ function usePanelTaskTitleRename(
           );
         },
         source: "Epic panel header",
+        handle,
       });
     },
     [epicId, handle, localHome, queryClient],

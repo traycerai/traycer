@@ -320,6 +320,7 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
             );
           },
           source: "Epic tabs",
+          handle,
         });
         return;
       }

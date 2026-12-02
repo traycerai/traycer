@@ -295,6 +295,37 @@ for (const platform of ["win32", "linux"] as const) {
       expect(fixture.executeItem).toHaveBeenCalledWith(18, "file.updated");
     });
 
+    it("does not run an item from the old projection while the refresh after a menu change is pending", async () => {
+      const fixture = buildHost(platform);
+      const user = userEvent.setup();
+      renderMenuBar(fixture.host);
+      const menu = await openMenu(user, "File");
+      await waitFor(() => {
+        expect(fixture.getSnapshot).toHaveBeenCalledTimes(2);
+      });
+
+      let release: (snapshot: MenuSnapshot) => void = () => undefined;
+      fixture.getSnapshot.mockImplementationOnce(
+        () =>
+          new Promise<MenuSnapshot>((resolve) => {
+            release = resolve;
+          }),
+      );
+      act(() => {
+        fixture.emitMenuChange();
+      });
+      await waitFor(() => {
+        expect(fixture.getSnapshot).toHaveBeenCalledTimes(3);
+      });
+
+      await user.click(
+        within(menu).getByRole("menuitem", { name: "New File" }),
+      );
+
+      expect(fixture.executeItem).not.toHaveBeenCalled();
+      release(createSnapshot(18, { id: "file.new", label: "New File" }));
+    });
+
     it("starts a session from an Alt mnemonic", async () => {
       const fixture = buildHost(platform);
       renderMenuBar(fixture.host);

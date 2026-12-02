@@ -105,7 +105,8 @@ import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { olderHostUpdateVariant } from "@/lib/host/window-narration";
 
-// The detail carries a different minimum from the floor so a passing assertion cannot be copied from the prop.
+// The floor is mocked above, and the detail carries yet another minimum, so a
+// request that still named either could not pass as the newest.
 
 const HOST_ID = "host-remote";
 const TEST_FLOOR = "2.0.0";
@@ -118,7 +119,7 @@ const OLDER_HOST: SelectionIncompatibility = {
 };
 
 const AUTHN = "http://localhost:5005";
-const FLOOR_PATCH_BODY = JSON.stringify({ desiredVersion: TEST_FLOOR });
+const LATEST_PATCH_BODY = JSON.stringify({ desiredVersion: "latest" });
 
 type PatchAnswer = "ok" | "invalid" | "network-error" | "not-found";
 
@@ -182,7 +183,7 @@ function installPolicyFetch(): void {
           JSON.stringify({
             host_id: HOST_ID,
             update_policy: "manual",
-            desired_version: TEST_FLOOR,
+            desired_version: "latest",
           }),
           {
             status: 200,
@@ -363,11 +364,11 @@ function updateButton(): HTMLButtonElement {
   return button;
 }
 
-function expectFloorPatch(): void {
+function expectLatestPatch(): void {
   expect(patchCalls).toEqual([
     {
       url: `${AUTHN}/api/v3/hosts/${HOST_ID}`,
-      body: FLOOR_PATCH_BODY,
+      body: LATEST_PATCH_BODY,
     },
   ]);
 }
@@ -433,7 +434,7 @@ describe("useOlderHostUpdate remote write", () => {
     },
   );
 
-  it("patches the test floor from a shell with no host management, and does not dial", async () => {
+  it("asks a remote host for its newest version from a shell with no host management, and does not dial", async () => {
     await renderSignedIn(
       {
         localHostId: null,
@@ -448,11 +449,11 @@ describe("useOlderHostUpdate remote write", () => {
     await waitFor(() => {
       expect(patchCalls).toHaveLength(1);
     });
-    expectFloorPatch();
+    expectLatestPatch();
     expectNoDial();
   });
 
-  it("patches the test floor on desktop when the host is not this machine", async () => {
+  it("asks a remote host for its newest version on desktop when the host is not this machine", async () => {
     const applyCalls: Array<readonly [string, boolean]> = [];
     const applyStaged: IHostManagement["applyStaged"] = (trigger, force) => {
       applyCalls.push([trigger, force]);
@@ -479,7 +480,7 @@ describe("useOlderHostUpdate remote write", () => {
     await waitFor(() => {
       expect(patchCalls).toHaveLength(1);
     });
-    expectFloorPatch();
+    expectLatestPatch();
     expect(applyCalls).toEqual([]);
     expectNoDial();
   });
@@ -541,7 +542,7 @@ describe("useOlderHostUpdate remote write", () => {
         );
       });
       expect(screen.queryByTestId("host-ensure-failure-message")).toBeNull();
-      expectFloorPatch();
+      expectLatestPatch();
       expectNoDial();
     },
   );
@@ -589,7 +590,7 @@ describe("useOlderHostUpdate remote write", () => {
     await waitFor(() => {
       expect(patchCalls).toHaveLength(1);
     });
-    expectFloorPatch();
+    expectLatestPatch();
     await waitFor(() => {
       expect(updateButton().disabled).toBe(false);
     });
@@ -627,7 +628,7 @@ describe("useOlderHostUpdate remote write", () => {
     await waitFor(() => {
       expect(patchCalls).toHaveLength(1);
     });
-    expectFloorPatch();
+    expectLatestPatch();
     expectNoDial();
   });
 

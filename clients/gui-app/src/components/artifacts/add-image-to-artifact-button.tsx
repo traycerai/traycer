@@ -21,15 +21,83 @@ import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import {
   ArtifactBodyUnavailableError,
   holdArtifactBody,
+  type ArtifactBodyHold,
 } from "@/lib/epic-replica-reads";
 import { useEpicArtifactRecords, useOpenEpicId } from "@/lib/epic-selectors";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { cn } from "@/lib/utils";
 import { epicMutationKeys } from "@/lib/query-keys";
 
 export type AddToArtifactImageSource =
   | { readonly kind: "client"; readonly url: string }
   | { readonly kind: "remote"; readonly url: string };
+
+/** An append to a held body: the hold to release, and the append's undo. */
+interface AppendedToBody {
+  readonly hold: ArtifactBodyHold;
+  readonly rollback: () => void;
+}
+
+/**
+ * Holds `artifactId`'s body on the task's session as mounted when the hold
+ * completes, and runs `append` on that body in the same continuation as the
+ * last check, so no replacement can land between them. The session can be
+ * replaced in place while the image uploads or while its body is held, and an
+ * image appended to a retired session's body never reaches its successor. The
+ * session has to be on the computer that prepared the image, `handle`'s.
+ *
+ * A hold that a replacement overtook is released and taken again on the
+ * successor, and so is one the retired session refused while it was torn
+ * down. The returned hold is the caller's to release.
+ */
+async function appendToMountedSessionBody(
+  handle: OpenEpicStoreHandle,
+  artifactId: string,
+  append: (fragment: Y.XmlFragment) => () => void,
+): Promise<AppendedToBody> {
+  const registry = getOpenEpicRegistry();
+  let session = registry.peek(handle.epicId) ?? handle;
+  for (;;) {
+    if (session.hostId !== handle.hostId) {
+      throw new Error(
+        "The task moved while the image was uploading. Add it again.",
+      );
+    }
+    let body: ArtifactBodyHold;
+    try {
+      body = await holdArtifactBody(
+        session,
+        artifactId,
+        // An interactive edit on a body the user is looking at - exactly the
+        // case the cooldown is a good bet for.
+        "linger",
+      );
+    } catch (cause: unknown) {
+      const mounted = registry.peek(handle.epicId) ?? session;
+      if (mounted !== session) {
+        session = mounted;
+        continue;
+      }
+      if (cause instanceof ArtifactBodyUnavailableError) {
+        throw new Error("This artifact is not available for editing.");
+      }
+      throw cause;
+    }
+    const mounted = registry.peek(handle.epicId) ?? session;
+    if (mounted === session) {
+      try {
+        return { hold: body, rollback: append(body.fragment) };
+      } catch (error: unknown) {
+        body.release();
+        throw error;
+      }
+    }
+    body.release();
+    session = mounted;
+  }
+}
 
 export function AddImageToArtifactButton(props: {
   readonly source: AddToArtifactImageSource;
@@ -60,31 +128,19 @@ export function AddImageToArtifactButton(props: {
                 operations.prepareBytes,
               );
         operationId = prepared.operationId;
-        // Materializing the body is awaited: today the hold resolves at once,
-        // and once the cold tier lives in the runtime worker it resolves when
-        // that room's bytes have come back across the bridge. The `await` is
-        // here now so the mutation's control flow is already the one it will
-        // have then - the image is prepared before the body is held either
-        // way, and the abort path below already covers a failure after that.
-        const body = await holdArtifactBody(
+        const appended = await appendToMountedSessionBody(
           handle,
           artifactId,
-          // An interactive edit on a body the user is looking at - exactly the
-          // case the cooldown is a good bet for.
-          "linger",
-        ).catch((cause: unknown) => {
-          if (cause instanceof ArtifactBodyUnavailableError) {
-            throw new Error("This artifact is not available for editing.");
-          }
-          throw cause;
-        });
+          (fragment) =>
+            appendArtifactImage(fragment, {
+              src: prepared.src,
+              alt: props.alt,
+              attachmentHash: prepared.attachmentHash,
+              mediaType: prepared.mediaType,
+            }),
+        );
+        rollback = appended.rollback;
         try {
-          rollback = appendArtifactImage(body.fragment, {
-            src: prepared.src,
-            alt: props.alt,
-            attachmentHash: prepared.attachmentHash,
-            mediaType: prepared.mediaType,
-          });
           await commitArtifactImageWithRetry(
             operations.commit,
             artifactId,
@@ -92,7 +148,7 @@ export function AddImageToArtifactButton(props: {
           );
           operationId = null;
         } finally {
-          body.release();
+          appended.hold.release();
         }
       } catch (reason) {
         rollback?.();

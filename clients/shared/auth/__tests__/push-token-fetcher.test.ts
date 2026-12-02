@@ -84,7 +84,9 @@ describe("push-token fetcher", () => {
       "fetch",
       vi.fn<typeof fetch>(async () => new Response("{}", { status: 401 })),
     );
-    expect(await removeDevicePushTokenViaHttp(AUTHN, "jwt", "tok")).toEqual({
+    expect(
+      await removeDevicePushTokenViaHttp(AUTHN, "jwt", "tok", null),
+    ).toEqual({
       kind: "unauthorized",
     });
 
@@ -92,7 +94,9 @@ describe("push-token fetcher", () => {
       "fetch",
       vi.fn<typeof fetch>(async () => new Response("{}", { status: 400 })),
     );
-    expect(await removeDevicePushTokenViaHttp(AUTHN, "jwt", "tok")).toEqual({
+    expect(
+      await removeDevicePushTokenViaHttp(AUTHN, "jwt", "tok", null),
+    ).toEqual({
       kind: "rejected",
     });
   });
@@ -103,7 +107,7 @@ describe("push-token fetcher", () => {
       vi.fn<typeof fetch>(async () => new Response("{}", { status: 200 })),
     );
 
-    await removeDevicePushTokenViaHttp(AUTHN, "jwt", "tok");
+    await removeDevicePushTokenViaHttp(AUTHN, "jwt", "tok", null);
 
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -153,7 +157,7 @@ describe("push-token fetcher on a WebView without AbortSignal.timeout or AbortSi
   it("aborts a remove that never answers the same way", async () => {
     const fetchMock = stubHangingFetch();
 
-    const pending = removeDevicePushTokenViaHttp(AUTHN, "jwt-abc", "tok");
+    const pending = removeDevicePushTokenViaHttp(AUTHN, "jwt-abc", "tok", null);
     const signal = signalOfLastFetch(fetchMock);
 
     await vi.advanceTimersByTimeAsync(10_000);
