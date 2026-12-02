@@ -28,7 +28,7 @@ interface FakeRouter {
 }
 
 function makeFakeRouter(status: "pending" | "idle"): FakeRouter {
-  const state: { status: "pending" | "idle" } = { status };
+  const state = { status, resolvedLocation: {} };
   const listeners = new Set<() => void>();
   const invalidate = vi.fn<() => Promise<void>>(() => Promise.resolve());
   const router: AuthInvalidationRouter = {

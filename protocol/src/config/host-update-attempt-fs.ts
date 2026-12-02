@@ -193,6 +193,24 @@ function notRegular(kind: ObservedPathKind): NotRegular {
   return { kind: "not-regular", cause: "attempt-record-swapped-at-open" };
 }
 
+// The open failed ENOENT and `after` is the pathname's kind now. A link or a
+// special file there is refused. A regular file is absent - not there yet, for
+// the next read to open - when `priorStats` is null: then the open was the
+// first look, and with the descriptor flags a link at the path fails ELOOP, not
+// ENOENT, so the open saw no entry and one has since been put in place. On the
+// fallback the earlier lstat saw a file the open then missed, so the path
+// changed around the open and stays refused.
+function missingAtOpen(
+  after: ObservedPathKind,
+  priorStats: Stats | null,
+): { readonly kind: "absent" } | NotRegular {
+  if (after.kind === "absent") return after;
+  if (after.kind === "regular-file" && priorStats === null) {
+    return { kind: "absent" };
+  }
+  return notRegular(after);
+}
+
 // Validate the OPENED descriptor, not the path - it is the one the bytes will
 // actually come from. `null` admits it. `after` is the fallback's second
 // pathname observation; the POSIX descriptor path takes none.
@@ -240,11 +258,9 @@ async function openNoFollow(path: string): Promise<NoFollowOpen<FileHandle>> {
     if (code === "ENOENT") {
       // `open` can see ENOENT after an attacker swaps a present pathname for
       // a dangling link. Re-classify the canonical pathname before calling
-      // this absence: only a second positive absence is safe to project as
-      // missing. A visible replacement is unreadable evidence, never a
-      // licence to continue as if no file existed.
-      const after = await lstatKind(path);
-      return after.kind === "absent" ? after : notRegular(after);
+      // this absence: a visible link or special file is unreadable evidence,
+      // never a licence to continue as if no file existed.
+      return missingAtOpen(await lstatKind(path), priorStats);
     }
     // `O_NOFOLLOW` reports a symlink as ELOOP on Linux and macOS; some
     // platforms use EMLINK. Either way the path IS a link and must not be
@@ -301,8 +317,7 @@ function openNoFollowSync(path: string): NoFollowOpen<number> {
   } catch (err) {
     const code = errorCode(err);
     if (code === "ENOENT") {
-      const after = lstatKindSync(path);
-      return after.kind === "absent" ? after : notRegular(after);
+      return missingAtOpen(lstatKindSync(path), priorStats);
     }
     if (code === "ELOOP" || code === "EMLINK") {
       return { kind: "not-regular", cause: "attempt-record-is-symlink" };
