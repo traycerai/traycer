@@ -63,21 +63,34 @@ function guestFocusedFrame(
 }
 
 /**
- * The frame above `frame` whose page's check covers it too: one of its own
- * origin, which reaches into it. Opaque origins all read "null", so none
- * is taken for another's.
+ * The frame above `frame` whose page's check may cover it too: one whose
+ * origin reads the same, which reaches into it. Every opaque origin reads
+ * "null", so of two that do, the parent may reach the frame or may not.
  */
-function coveringParent(frame: WebFrameMain): WebFrameMain | null {
+function sameOriginParent(frame: WebFrameMain): WebFrameMain | null {
   const parent = frame.parent;
-  return parent !== null &&
-    frame.origin !== "null" &&
-    parent.origin === frame.origin
-    ? parent
-    : null;
+  return parent !== null && parent.origin === frame.origin ? parent : null;
 }
 
-/** Run in a page's own world: whether a check covers its document. */
-const DOCUMENT_COVERED = `Reflect.has(document, Symbol.for(${JSON.stringify(GUEST_PAGE_COVERED_MARK)}))`;
+/**
+ * Run in a page's own world: whether a check covers the document focus is
+ * in, reached down through the frames holding it.
+ */
+const FOCUSED_DOCUMENT_COVERED = `(() => {
+  let page = document;
+  for (;;) {
+    const holder = page.activeElement;
+    const inner =
+      holder !== null &&
+      (holder.localName === "iframe" || holder.localName === "frame")
+        ? holder.contentDocument
+        : null;
+    if (inner === null) {
+      return Reflect.has(page, Symbol.for(${JSON.stringify(GUEST_PAGE_COVERED_MARK)}));
+    }
+    page = inner;
+  }
+})()`;
 
 function runReloadItem(item: ViewReloadItem, window: BrowserWindow): void {
   Menu.getApplicationMenu()
@@ -89,11 +102,14 @@ function runReloadItem(item: ViewReloadItem, window: BrowserWindow): void {
  * A key-down going to `guest`'s page, in the window `tileWindow(guest)`
  * holds it in as a tile's guest. A reload key is answered for by its frame's
  * report (`runGuestPageKeyReport`), or, for the person's own key where no
- * check hears it, here: it runs its View reload item. That is when the
- * highest frame covering the focused one may not run script, which is
- * Chromium's own answer (a frame below one that may not runs none either),
- * or when no check covers that frame's document, which no page script can
- * reach either.
+ * check hears it, here: it runs its View reload item. The probe goes to the
+ * highest frame above the focused one whose page reaches it for certain:
+ * through parents of one origin that is not opaque. No check hears the key
+ * when that frame may not run script, which is Chromium's own answer (a
+ * frame below one that may not runs none either), or when no check covers
+ * the focused document, which no page script can reach either. A frame of
+ * an opaque origin whose parent's also reads "null" may be covered by it,
+ * so a refusal there reloads nothing.
  */
 export function noteGuestReloadKey<Guest extends object>(
   input: BrowserViewKeyInput,
@@ -112,15 +128,20 @@ export function noteGuestReloadKey<Guest extends object>(
   const window = tileWindow(guest);
   const focused = window === null ? null : guestFocusedFrame(window, guest);
   if (window === null || focused === null) return;
+  const opaque = focused.origin === "null";
   let highest = focused;
-  for (let up = coveringParent(highest); up !== null; up = coveringParent(up)) {
-    highest = up;
+  if (!opaque) {
+    for (let up = sameOriginParent(focused); up !== null;) {
+      highest = up;
+      up = sameOriginParent(up);
+    }
   }
+  const mayBeCovered = opaque && sameOriginParent(focused) !== null;
   // Honouring the page's script settings: a frame whose document may not
   // run script refuses it.
   void highest
-    .executeJavaScript(DOCUMENT_COVERED)
-    .catch(() => false)
+    .executeJavaScript(FOCUSED_DOCUMENT_COVERED)
+    .catch(() => mayBeCovered)
     .then((covered) => {
       if (covered === true) return;
       // A frame that went away refuses too, and is no one's to reload.
@@ -161,7 +182,7 @@ export function runGuestPageKeyReport<Sender extends object>(
   let owner = guestFocusedFrame(window, sender);
   while (owner !== frame) {
     if (owner === null) return;
-    owner = coveringParent(owner);
+    owner = sameOriginParent(owner);
   }
   runReloadItem(item, window);
 }

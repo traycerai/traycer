@@ -1,6 +1,14 @@
 import { EventEmitter } from "node:events";
 import type { BrowserWindow, Input } from "electron";
-import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
+import {
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type Mock,
+  type MockInstance,
+} from "vitest";
 import { RunnerHostEvent } from "../../../ipc-contracts/ipc-channels";
 import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
 import type { DesktopPublishedHostSnapshot } from "../../../ipc-contracts/host-types";
@@ -207,6 +215,7 @@ import { installPageKeyCheck } from "../../../electron-preload/guest-page-keys";
 import { JSDOM } from "jsdom";
 import type { BrowserViewGuestHeldKey } from "@traycer-clients/shared/platform/browser-view";
 import { implForWrapper } from "jsdom/lib/generated/idl/utils.js";
+import * as JsdomEvent from "jsdom/lib/generated/idl/Event.js";
 import * as JsdomKeyboardEvent from "jsdom/lib/generated/idl/KeyboardEvent.js";
 import { fireAnEvent } from "jsdom/lib/jsdom/living/helpers/events.js";
 import { isFromDebugger } from "../../browser-view/manager/browser-view-agent-focus";
@@ -914,8 +923,9 @@ const PAGE_ORIGIN = "https://page.example";
 /**
  * The page's iframe: of its origin with the preload's check, an `about:blank`
  * one with none, one of another origin with its own, one sandboxed without
- * scripts, of an opaque origin or of the page's own, or an `about:blank` one
- * of its own opaque origin, which only a sandboxed page's frame is. A
+ * scripts, of an opaque origin or of the page's own, an `about:blank` one
+ * of its own opaque origin, which only a sandboxed page's frame is, or a
+ * scripted one of an opaque origin (a `data:` page) with its own. A
  * sandboxed one runs the preload too, and Chromium runs none of that check's
  * listeners.
  */
@@ -925,7 +935,8 @@ type IframeKind =
   | "cross-origin"
   | "sandboxed"
   | "sandboxed-same-origin"
-  | "opaque-about-blank";
+  | "opaque-about-blank"
+  | "opaque";
 
 const IFRAMES: Readonly<
   Record<
@@ -951,6 +962,7 @@ const IFRAMES: Readonly<
     runsCheck: false,
   },
   "opaque-about-blank": { origin: "null", runsScript: true, runsCheck: false },
+  opaque: { origin: "null", runsScript: true, runsCheck: true },
 };
 
 interface GuestPage {
@@ -966,6 +978,8 @@ interface GuestPage {
   readonly reports: readonly GuestPageKeyReport[];
   readonly focusIframe: () => void;
   readonly reopenDocument: () => HTMLElement;
+  /** `reopenDocument` writing `markup`; the reopened document. */
+  readonly reopenWith: (markup: string) => Document;
 }
 
 /**
@@ -977,8 +991,8 @@ interface GuestPage {
  * in `reports`, and `tileWindow` finds the window holding the guest.
  * `focusIframe` moves the window's focus into the iframe.
  * `reopenDocument` runs the page's `document.open()`, which in Chromium also
- * erases every listener on the page's window; jsdom keeps them, so this
- * erases the check's itself. It returns the reopened page's field.
+ * erases every listener on the page's window and document; jsdom keeps them,
+ * so this erases the check's itself. It returns the reopened page's field.
  */
 async function guestPage(
   platform: NodeJS.Platform,
@@ -1037,21 +1051,16 @@ async function guestPage(
   };
   mainSideOf.set(page, mainSide);
   mainSideOf.set(iframe, mainSide);
-  const fieldOf = (document: Document): HTMLElement => {
-    const field = document.getElementById("field");
-    if (field === null) throw new Error("expected a field");
-    return field;
-  };
-  const reopenDocument = (): HTMLElement => {
-    listening.mock.calls.forEach(([type, listener, options], call) => {
-      if (listening.mock.contexts[call] !== page || listener === null) return;
-      page.removeEventListener(type, listener, options);
-    });
+  const reopenWith = (markup: string): Document => {
+    dropListeners(listening, page);
+    dropListeners(listening, page.document);
     page.document.open();
-    page.document.write(`<input id="field">`);
+    page.document.write(markup);
     page.document.close();
-    return fieldOf(page.document);
+    return page.document;
   };
+  const reopenDocument = (): HTMLElement =>
+    fieldOf(reopenWith(`<input id="field">`));
   return {
     window,
     guest,
@@ -1064,10 +1073,39 @@ async function guestPage(
     reports,
     focusIframe: () => {
       focusGuestFrame(window, guest, iframeFrame);
+      fieldOf(iframe.document).focus();
     },
     reopenDocument,
+    reopenWith,
   };
 }
+
+function fieldOf(document: Document): HTMLElement {
+  const field = document.getElementById("field");
+  if (field === null) throw new Error("expected a field");
+  return field;
+}
+
+/**
+ * Removes every listener `listening` saw added to `target`, as Chromium does
+ * on `document.open()`, which jsdom leaves.
+ */
+function dropListeners(
+  listening: MockInstance<EventTarget["addEventListener"]>,
+  target: EventTarget,
+): void {
+  listening.mock.calls.forEach(([type, listener, options], call) => {
+    if (listening.mock.contexts[call] === target && listener !== null) {
+      target.removeEventListener(type, listener, options);
+    }
+  });
+}
+
+/** A page that takes a reload key, and one that leaves it to the browser. */
+const PAGE_ANSWERS = [
+  { page: "takes it", prevents: true, reloads: 0 },
+  { page: "leaves it to the browser", prevents: false, reloads: 1 },
+];
 
 /** Who sends a key-down into a page. */
 type KeySender = "person" | "agent" | "page";
@@ -1124,9 +1162,7 @@ function windowOf(target: HTMLElement): Window {
 
 /** Settles once `target`'s page has run the tasks queued by now. */
 async function pageTasksRun(target: HTMLElement): Promise<void> {
-  const page = target.ownerDocument.defaultView;
-  if (page === null) throw new Error("expected a page window");
-  await new Promise((resolve) => page.setTimeout(resolve, 0));
+  await new Promise((resolve) => windowOf(target).setTimeout(resolve, 0));
 }
 
 /** `pressInPage`, settled once the preload's check has run. */
@@ -1797,10 +1833,7 @@ describe("MenuController", () => {
     controller.dispose();
   });
 
-  it.each([
-    { page: "takes it", prevents: true, reloads: 0 },
-    { page: "leaves it to the browser", prevents: false, reloads: 1 },
-  ])(
+  it.each(PAGE_ANSWERS)(
     "for a Ctrl+R in a same-origin iframe that runs no check of its own, whose page $page, reloads $reloads times",
     async ({ prevents, reloads }) => {
       const { guest, iframeField, focusIframe, controller } = await guestPage(
@@ -1838,10 +1871,7 @@ describe("MenuController", () => {
     controller.dispose();
   });
 
-  it.each([
-    { page: "takes it", prevents: true, reloads: 0 },
-    { page: "leaves it to the browser", prevents: false, reloads: 1 },
-  ])(
+  it.each(PAGE_ANSWERS)(
     "for a Ctrl+R in a same-origin iframe that may run no script, whose page $page, reloads $reloads times",
     async ({ prevents, reloads }) => {
       const {
@@ -1885,6 +1915,173 @@ describe("MenuController", () => {
     expect(guest.reload).toHaveBeenCalledOnce();
     controller.dispose();
   });
+
+  /**
+   * A focused guest page holding a frame of an opaque origin (a `data:`
+   * page) with the preload's check, and in that frame the focused one, also
+   * reading "null": a scripted `about:blank` one it writes, which it reaches,
+   * or one apart from it that may run no script, which it does not.
+   */
+  async function opaqueHostPage(focused: "written" | "apart"): Promise<{
+    readonly guest: FakeGuestContents;
+    readonly field: HTMLElement;
+    readonly controller: MenuController;
+  }> {
+    const { window, guest, iframeFrame, iframeField, controller } =
+      await guestPage("linux", "opaque");
+    const host = windowOf(iframeField);
+    let inner: { readonly document: Document };
+    if (focused === "written") {
+      const element = host.document.createElement("iframe");
+      const loaded = new Promise((resolve) => {
+        element.addEventListener("load", resolve, { once: true });
+      });
+      host.document.body.append(element);
+      if (element.contentWindow === null) throw new Error("expected a frame");
+      inner = element.contentWindow;
+      await loaded;
+    } else {
+      inner = new JSDOM("", { runScripts: "outside-only" }).window;
+    }
+    inner.document.body.innerHTML = `<input id="field">`;
+    const mainSide = mainSideOf.get(host);
+    if (mainSide === undefined) throw new Error("expected main's side");
+    mainSideOf.set(inner, mainSide);
+    focusGuestFrame(
+      window,
+      guest,
+      fakeFrame(iframeFrame, "null", focused === "written" ? inner : null),
+    );
+    const field = fieldOf(inner.document);
+    field.focus();
+    return { guest, field, controller };
+  }
+
+  it.each(PAGE_ANSWERS)(
+    "for a Ctrl+R in an about:blank frame an opaque-origin page writes, whose page $page, reloads $reloads times",
+    async ({ prevents, reloads }) => {
+      const { guest, field, controller } = await opaqueHostPage("written");
+      // The host page's own script, reaching into the frame it wrote.
+      field.addEventListener("keydown", (event) => {
+        if (prevents) event.preventDefault();
+      });
+
+      await typeInPage(field, pageCtrlR, "person");
+
+      expect(guest.reload).toHaveBeenCalledTimes(reloads);
+      controller.dispose();
+    },
+  );
+
+  it("reloads nothing for the person's Ctrl+R in a frame that may run no script, under an opaque-origin frame that may reach it", async () => {
+    const { guest, field, controller } = await opaqueHostPage("apart");
+
+    await typeInPage(field, pageCtrlR, "person");
+
+    expect(guest.reload).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("covers each document a frame loads, though the frame keeps its window", async () => {
+    const { window, guest, controller } = heldGuestWindows("linux");
+    noteHeldGuestFocus(guest, false);
+    const tileWindow = (sender: object): BrowserWindow | null =>
+      sender === guest ? (window as never) : null;
+    const page = new JSDOM(`<input id="field">`, {
+      runScripts: "outside-only",
+    }).window;
+    const mainFrame = fakeFrame(null, PAGE_ORIGIN, page);
+    const element = page.document.createElement("iframe");
+    // Chromium's frame keeps one window for each document it loads; jsdom
+    // makes a window per document. The realm's own accessors answer as
+    // Chromium's do, for the check to take as it installs.
+    const frameWindow = new page.EventTarget();
+    const first = page.document.implementation.createHTMLDocument();
+    const second = page.document.implementation.createHTMLDocument();
+    let loaded = first;
+    Object.defineProperty(frameWindow, "document", { get: () => loaded });
+    const contentDocument = Object.getOwnPropertyDescriptor(
+      page.HTMLIFrameElement.prototype,
+      "contentDocument",
+    )?.get;
+    Object.defineProperty(page.HTMLIFrameElement.prototype, "contentDocument", {
+      configurable: true,
+      get(this: HTMLIFrameElement) {
+        return this === element ? loaded : contentDocument?.call(this);
+      },
+    });
+    const defaultView = Object.getOwnPropertyDescriptor(
+      page.Document.prototype,
+      "defaultView",
+    )?.get;
+    Object.defineProperty(page.Document.prototype, "defaultView", {
+      configurable: true,
+      get(this: Document) {
+        return this === first || this === second
+          ? frameWindow
+          : defaultView?.call(this);
+      },
+    });
+    const listening = vi.spyOn(page.EventTarget.prototype, "addEventListener");
+    const reports: GuestPageKeyReport[] = [];
+    giveFrameKeyCheck(page, (report) => {
+      reports.push(report);
+      runGuestPageKeyReport(report, guest, mainFrame, "linux", tileWindow);
+    });
+    page.document.body.append(element);
+    // The frame loads its second document: Chromium's new window behind the
+    // same object holds none of the first document's listeners.
+    dropListeners(listening, frameWindow);
+    loaded = second;
+    const frameElement = implForWrapper(element);
+    if (frameElement === null) throw new Error("expected a jsdom node");
+    fireAnEvent("load", frameElement, JsdomEvent, {});
+    focusGuestFrame(window, guest, fakeFrame(mainFrame, PAGE_ORIGIN, null));
+    noteGuestReloadKey(heldCtrlR, true, "linux", guest, tileWindow);
+    const target = implForWrapper(frameWindow);
+    if (target === null) throw new Error("expected a jsdom target");
+
+    fireAnEvent("keydown", target, JsdomKeyboardEvent, {
+      ...pageCtrlR,
+      cancelable: true,
+    });
+    await pageTasksRun(page.document.body);
+
+    expect(reports).toHaveLength(1);
+    expect(guest.reload).toHaveBeenCalledOnce();
+    controller.dispose();
+  });
+
+  it.each(PAGE_ANSWERS)(
+    "for a Ctrl+R in a frame a page writes into its reopened document, whose page $page, reloads $reloads times",
+    async ({ prevents, reloads }) => {
+      const { window, guest, mainFrame, tileWindow, reopenWith, controller } =
+        await focusedGuestPage("linux");
+
+      // The frame loads as it is written, while the reopened document's
+      // listeners are gone; its records reach the check before any key.
+      const reopened = reopenWith(`<iframe></iframe>`);
+      const frame = reopened.querySelector("iframe")?.contentWindow;
+      if (frame === null || frame === undefined)
+        throw new Error("expected a frame");
+      frame.document.body.innerHTML = `<input id="field">`;
+      const field = fieldOf(frame.document);
+      field.addEventListener("keydown", (event) => {
+        if (prevents) event.preventDefault();
+      });
+      mainSideOf.set(frame, (input, byPerson) => {
+        noteGuestReloadKey(input, byPerson, "linux", guest, tileWindow);
+      });
+      focusGuestFrame(window, guest, fakeFrame(mainFrame, PAGE_ORIGIN, frame));
+      field.focus();
+      await pageTasksRun(field);
+
+      await typeInPage(field, pageCtrlR, "person");
+
+      expect(guest.reload).toHaveBeenCalledTimes(reloads);
+      controller.dispose();
+    },
+  );
 
   it("adds nothing a page can see for a load it fires at its own document", async () => {
     const { field, controller } = await focusedGuestPage("linux");

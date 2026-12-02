@@ -12,14 +12,16 @@ import type { GuestPageKeyReport } from "../ipc-contracts/guest-page-channels";
  * window listener from running, and both are covered:
  * - A page's `document.open()` erases every listener on its window. The
  *   listener is added again when the document's children are replaced,
- *   before the person's next key.
+ *   before the person's next key, and the frames written into it by then
+ *   are covered too.
  * - A page listener ahead of it calls `stopImmediatePropagation`, which
  *   only one added after a reopen can be. That call checks the key itself.
  * A same-origin frame inside the page may hear nothing of its own: an
  * `about:blank` one runs no preload, and one sandboxed without scripts runs
  * it but may run none of its listeners. This one covers every such frame as
- * it loads, before a key can reach it, and each key is reported once. The
- * document it runs in carries `Symbol.for(coveredMark)`, for main to read.
+ * it loads, before a key can reach it, and each key is reported once. Every
+ * document a check covers carries `Symbol.for(coveredMark)`, for main to
+ * read.
  * The page's answer is read in a later task: for a key the browser
  * dispatches, microtasks run after each listener, so a microtask would read
  * it before the page's own listeners have run.
@@ -46,6 +48,7 @@ export function installPageKeyCheck(
   );
   // Marks a key one of the checks, in any frame, has reported.
   const reported = Symbol.for("traycer.guestPageKeyCheck");
+  const covers = Symbol.for(coveredMark);
   // A frame keeps its window for every document it loads.
   const covered = new WeakSet<Document>();
   const isCovered = WeakSet.prototype.has.bind(covered);
@@ -64,6 +67,9 @@ export function installPageKeyCheck(
     frame: accessor(HTMLFrameElement.prototype, "contentDocument"),
   };
   const localName = accessor(Element.prototype, "localName");
+  const select = Document.prototype.querySelectorAll;
+  const countOf = accessor(NodeList.prototype, "length");
+  const itemOf = NodeList.prototype.item;
   const isWindow = (value: unknown): value is Window =>
     typeof value === "object" && value !== null;
   const windowOf = accessor(Document.prototype, "defaultView");
@@ -79,6 +85,24 @@ export function installPageKeyCheck(
     alt: accessor(KeyboardEvent.prototype, "altKey"),
     isAutoRepeat: accessor(KeyboardEvent.prototype, "repeat"),
   };
+  /** Covers the frame `element` holds, when its document is reachable. */
+  const coverFrame = (element: unknown): void => {
+    const name = localName(element);
+    if (name !== "iframe" && name !== "frame") return;
+    const document = frameDocument[name](element);
+    if (document === null) return;
+    const inner = windowOf(document);
+    if (isWindow(inner)) check(inner);
+  };
+  /** Covers every frame `document` holds now. */
+  const coverFramesIn = (document: Document): void => {
+    const frames: unknown = apply(select, document, ["iframe, frame"]);
+    const count = countOf(frames);
+    if (typeof count !== "number") return;
+    for (let index = 0; index < count; index += 1) {
+      coverFrame(apply(itemOf, frames, [index]));
+    }
+  };
   /** Checks the keys typed in `page`, this frame's or one of its origin. */
   const check = (page: Window): void => {
     if (isCovered(page.document)) return;
@@ -87,6 +111,7 @@ export function installPageKeyCheck(
       apply(createEvent, page.document, ["Event"]),
     );
     cover(page.document);
+    Reflect.defineProperty(page.document, covers, { value: true });
     // `isTrusted` is the event's own, and no page can redefine it; a
     // trusted key-down is always a `KeyboardEvent`.
     const onKey = (event: Event): void => {
@@ -120,16 +145,10 @@ export function installPageKeyCheck(
     const onLoad = (event: Event): void => {
       // A page may fire its own `load` at anything; the browser's reaches
       // here only from an element.
-      if (!event.isTrusted) return;
-      const element = read.target(event);
-      const name = localName(element);
-      if (name !== "iframe" && name !== "frame") return;
-      const document = frameDocument[name](element);
-      if (document === null) return;
-      const inner = windowOf(document);
-      if (isWindow(inner)) check(inner);
+      if (event.isTrusted) coverFrame(read.target(event));
     };
-    // Adding them again while they are still there changes nothing.
+    // Adding them again while they are still there changes nothing. A frame
+    // written into a reopened document loaded while they were gone.
     const listen = (): void => {
       apply(addEventListener, page, ["keydown", onKey, { capture: true }]);
       apply(addEventListener, page.document, [
@@ -137,8 +156,10 @@ export function installPageKeyCheck(
         onLoad,
         { capture: true },
       ]);
+      coverFramesIn(page.document);
     };
     listen();
+    // After `document.open()`, before any key.
     new MutationObserver(listen).observe(page.document, { childList: true });
     Reflect.set(
       eventPrototype,
@@ -149,6 +170,5 @@ export function installPageKeyCheck(
       },
     );
   };
-  Reflect.defineProperty(document, Symbol.for(coveredMark), { value: true });
   check(window);
 }

@@ -5,6 +5,10 @@ declare module "jsdom/lib/generated/idl/utils.js" {
   export function implForWrapper(wrapper: object): object | null;
 }
 
+declare module "jsdom/lib/generated/idl/Event.js" {
+  export function createImpl(...args: readonly unknown[]): object;
+}
+
 declare module "jsdom/lib/generated/idl/KeyboardEvent.js" {
   export function createImpl(...args: readonly unknown[]): object;
 }
@@ -15,6 +19,6 @@ declare module "jsdom/lib/jsdom/living/helpers/events.js" {
     type: string,
     target: object,
     eventInterface: object,
-    attributes: KeyboardEventInit,
+    attributes: KeyboardEventInit | EventInit,
   ): boolean;
 }
