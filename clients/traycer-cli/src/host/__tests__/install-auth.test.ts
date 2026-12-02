@@ -752,13 +752,11 @@ describe("install auth helpers", () => {
   it("mints with the inline sign-in after the same person's stored token changes", async () => {
     const inlineToken = "inline-token-A";
     const storedToken = "stored-token-B";
-    mocks.resolveHostAuthMock
-      .mockResolvedValueOnce(null)
-      .mockResolvedValue({
-        token: storedToken,
-        authnBaseUrl: "https://authn.test",
-        userId: "member-1",
-      });
+    mocks.resolveHostAuthMock.mockResolvedValueOnce(null).mockResolvedValue({
+      token: storedToken,
+      authnBaseUrl: "https://authn.test",
+      userId: "member-1",
+    });
 
     const result = await withInlineSignIn(inlineToken, "member-1", () =>
       beginAttendedTeamInstall(fakeCtx(), "acme"),
@@ -776,13 +774,11 @@ describe("install auth helpers", () => {
   });
 
   it("does not mint when another person's stored sign-in read the team list after inline sign-in", async () => {
-    mocks.resolveHostAuthMock
-      .mockResolvedValueOnce(null)
-      .mockResolvedValue({
-        token: "other-person-token",
-        authnBaseUrl: "https://authn.test",
-        userId: "member-2",
-      });
+    mocks.resolveHostAuthMock.mockResolvedValueOnce(null).mockResolvedValue({
+      token: "other-person-token",
+      authnBaseUrl: "https://authn.test",
+      userId: "member-2",
+    });
     mocks.validateIdentityMock.mockResolvedValue({
       kind: "valid",
       user: signInUser({
@@ -825,41 +821,42 @@ describe("install auth helpers", () => {
       expectedCode: CLI_ERROR_CODES.FORBIDDEN,
       advice: false,
     },
-  ])("keys refusal advice on the sent token when $label", async ({
-    storedToken,
-    expectedCode,
-    advice,
-  }) => {
-    const inlineToken = "inline-token-A";
-    mocks.resolveHostAuthMock
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce({
-        token: inlineToken,
-        authnBaseUrl: "https://authn.test",
-        userId: "member-1",
-      })
-      .mockResolvedValue({
-        token: storedToken,
-        authnBaseUrl: "https://authn.test",
-        userId: "member-1",
+  ])(
+    "keys refusal advice on the sent token when $label",
+    async ({ storedToken, expectedCode, advice }) => {
+      const inlineToken = "inline-token-A";
+      mocks.resolveHostAuthMock
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({
+          token: inlineToken,
+          authnBaseUrl: "https://authn.test",
+          userId: "member-1",
+        })
+        .mockResolvedValue({
+          token: storedToken,
+          authnBaseUrl: "https://authn.test",
+          userId: "member-1",
+        });
+      mocks.mintTeamInstallTokenMock.mockResolvedValue({
+        kind: "unauthorized",
       });
-    mocks.mintTeamInstallTokenMock.mockResolvedValue({ kind: "unauthorized" });
 
-    const ended = await withInlineSignIn(inlineToken, "member-1", () =>
-      beginAttendedTeamInstall(fakeCtx(), "acme").then(
-        () => null,
-        (caught: unknown) => caught,
-      ),
-    );
+      const ended = await withInlineSignIn(inlineToken, "member-1", () =>
+        beginAttendedTeamInstall(fakeCtx(), "acme").then(
+          () => null,
+          (caught: unknown) => caught,
+        ),
+      );
 
-    expect(ended).toMatchObject({ code: expectedCode });
-    expect(String((ended as Error).message).includes("traycer login")).toBe(
-      advice,
-    );
-    expect(mocks.mintTeamInstallTokenMock.mock.calls).toEqual([
-      [expect.any(String), inlineToken, "environment-acme"],
-    ]);
-  });
+      expect(ended).toMatchObject({ code: expectedCode });
+      expect(String((ended as Error).message).includes("traycer login")).toBe(
+        advice,
+      );
+      expect(mocks.mintTeamInstallTokenMock.mock.calls).toEqual([
+        [expect.any(String), inlineToken, "environment-acme"],
+      ]);
+    },
+  );
 
   // F6: a refusal of the sign-in sent is asked once more with the stored
   // sign-in as authn takes it; sign-in advice only when authn refuses that one.
