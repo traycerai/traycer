@@ -102,4 +102,14 @@ export function useStageTaskSandboxDefault(
       store.stage(surfaceKey, target);
     }
   }, [host, surfaceKey]);
+  useLayoutEffect(
+    () => () => {
+      const stage = readStagedSandbox(surfaceKey);
+      if (stage?.phase === "staged" && stage.target === applied.current) {
+        useStagedSandboxStore.getState().clear(surfaceKey);
+      }
+      applied.current = null;
+    },
+    [surfaceKey],
+  );
 }

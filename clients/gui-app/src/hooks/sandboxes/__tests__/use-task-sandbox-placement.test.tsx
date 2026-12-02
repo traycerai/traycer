@@ -97,6 +97,18 @@ describe("the task's sandbox placement", () => {
     });
   });
 
+  it("drops an unused default when the picker closes before the sandbox wakes", () => {
+    const { unmount } = renderHook(() =>
+      useStageTaskSandboxDefault(SURFACE, STOPPED),
+    );
+    expect(readStagedSandbox(SURFACE)?.target).toMatchObject({
+      hostId: HOST,
+      verb: "start",
+    });
+    unmount();
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+  });
+
   it("keeps an explicit choice when the task default becomes unavailable", () => {
     const explicit: StagedSandboxTarget = {
       kind: "existing",
