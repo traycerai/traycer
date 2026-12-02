@@ -21,9 +21,13 @@ import {
 // `Set`, `WeakMap` or `WeakSet` declared as a variable or a class property,
 // set on a class in a constructor, or held in an object literal, whose key is
 // a string (or not named) and whose name, value type or written keys mark it
-// as an answer. A key held in a variable is read at each value the variable
-// was declared, destructured or assigned with, and a key held in a parameter
-// at each argument a call in the same file passes. The baseline is keyed by
+// as an answer; one built with entries in place and never written after is a
+// constant table, which counts only when a key reads a host id. A key held in
+// a variable or a `this` field is read at each value it was declared,
+// destructured or assigned with, and a key held in a parameter at each
+// argument a call or `new` in the same file passes. A parameter or field that
+// another file can reach also keeps its own name, so an owner key passed to it
+// here does not make the store owner-keyed. The baseline is keyed by
 // `path::identifier`, never a line.
 // An answer store that is owner-keyed is not listed: it passes by its key, and
 // listing it here would hide a regression to a string key.
@@ -789,6 +793,47 @@ describe("host-id-keyed stores of host and mint answers", () => {
       ).toEqual(["kept", "parked"]);
     });
 
+    it("finds a store whose key a function another file can reach passes, though each call here passes an owner key", () => {
+      expect(
+        scan(`
+          const flights = new Map<string, Promise<HostTokenMintOutcome>>();
+          export function remember(key: string) { flights.set(key, p); }
+          function ask(owner: HostInstance) { remember(ownerKey(owner)); }
+          export class Cache {
+            private readonly cached = new Map<string, Promise<HostTokenMintOutcome>>();
+            remember(key: string) { this.cached.set(key, p); }
+            ask(owner: HostInstance) { this.remember(ownerKey(owner)); }
+          }
+          const handed = new Map<string, Promise<HostTokenMintOutcome>>();
+          function hand(key: string) { handed.set(key, p); }
+          function give(owner: HostInstance) { hand(ownerKey(owner)); }
+          export const api = { hand };
+        `).sort(),
+      ).toEqual(["cached", "flights", "handed"]);
+    });
+
+    it("finds a store whose key is a class field, a constructor parameter or an entry it is built with, and a seeded table written after", () => {
+      expect(
+        scan(`
+          class A {
+            private readonly key: string;
+            private readonly fielded = new Map<string, number>();
+            constructor(hostId: string) { this.key = keyOf("u", hostId); }
+            put() { this.fielded.set(this.key, 1); }
+          }
+          const built = new Map<string, number>();
+          class B { constructor(id: string) { built.set(id, 1); } }
+          function makeB(row: Row) { return new B(row.hostId); }
+          function seed(hostId: string) {
+            const seeded = new Map<string, number>([[hostId, 1]]);
+            return seeded;
+          }
+          const tabled = new Map<string, HostTokenMintOutcome>([["local", x]]);
+          function put(id: string) { tabled.set(id, y); }
+        `).sort(),
+      ).toEqual(["built", "fielded", "seeded", "tabled"]);
+    });
+
     it("passes an owner key held in a variable or a helper's parameter, and a key of the same name in another function", () => {
       expect(
         scan(`
@@ -870,7 +915,7 @@ describe("host-id-keyed stores of host and mint answers", () => {
       ).toEqual(["flights"]);
     });
 
-    it("passes a constant table and a copy, which start from an argument", () => {
+    it("passes a constant table whose entries read no host id and that is never written after, and a copy", () => {
       expect(
         scan(`
           const REFUSAL_CODES = new Set(["a", "b"]);
