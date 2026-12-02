@@ -19,9 +19,44 @@ type OpenStreamHandle = {
     | null;
 };
 
+type NativePipFrameCallback = (
+  frame: BrowserScreencastServerFrame,
+  jpegBytes: Uint8Array | null,
+) => void;
+
 const openStream = vi.hoisted((): OpenStreamHandle => ({
   onFrame: null,
 }));
+
+const nativePip = vi.hoisted(() => {
+  const state: {
+    binding: {
+      readonly hostId: string;
+      readonly sessionId: string;
+      readonly tabId: string;
+      readonly registrationId: string;
+    } | null;
+    onFrame: NativePipFrameCallback | null;
+  } = {
+    binding: null,
+    onFrame: null,
+  };
+  return {
+    state,
+    bridge: {
+      onPipCaptureFrame: (listener: NativePipFrameCallback) => {
+        state.onFrame = listener;
+        return {
+          dispose: () => {
+            state.onFrame = null;
+          },
+        };
+      },
+      startPipCapture: () => Promise.resolve(),
+      stopPipCapture: () => Promise.resolve(),
+    },
+  };
+});
 
 vi.mock("@/lib/browser-view/pip/pip-headless-stream", () => ({
   PIP_HEADLESS_MAX_WIDTH: 480,
@@ -42,13 +77,13 @@ vi.mock("@/lib/browser-view/pip/pip-headless-stream", () => ({
   },
 }));
 
-// No Electron bridge and no native binding: PiP takes its headless transport.
+// Without a native binding, PiP takes its headless transport.
 vi.mock("@/providers/use-runner-host", () => ({
-  useRunnerHostOrNull: () => null,
+  useRunnerHostOrNull: () => ({ browserView: nativePip.bridge }),
 }));
 
 vi.mock("@/lib/browser-view/sessions/electron-tab-directory", () => ({
-  useElectronTabBindingOnHost: () => null,
+  useElectronTabBindingOnHost: () => nativePip.state.binding,
 }));
 
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
@@ -167,6 +202,8 @@ function PipMetaProbe(props: { readonly snapshot: PipSnapshot }) {
 afterEach(() => {
   cleanup();
   openStream.onFrame = null;
+  nativePip.state.binding = null;
+  nativePip.state.onFrame = null;
   pipStore.setState({ snapshotByEpicId: {} });
 });
 
@@ -248,5 +285,39 @@ describe("usePipOwnedFrame meta", () => {
     emitPipFrame({ kind: "stalled", hasBinaryPayload: false });
 
     expect(getPipSnapshot("epic-1").streamHealth).toBe("live");
+  });
+
+  it("marks native PiP stale when the Desktop capture bridge reports stalled", () => {
+    const target = pipTarget("selection-native");
+    nativePip.state.binding = {
+      hostId: target.hostId,
+      sessionId: target.sessionId,
+      tabId: target.tabId,
+      registrationId: "registration-1",
+    };
+    pipStore.setState({
+      snapshotByEpicId: {
+        "epic-1": {
+          ...HIDDEN_PIP_SNAPSHOT,
+          target,
+          streamHealth: "stale",
+        },
+      },
+    });
+    render(<PipMetaProbe snapshot={{ ...HIDDEN_PIP_SNAPSHOT, target }} />);
+    expect(getPipSnapshot("epic-1").streamHealth).toBe("stale");
+
+    act(() => {
+      nativePip.state.onFrame?.(PIP_JPEG_FRAME, new Uint8Array([1, 2, 3]));
+    });
+    expect(getPipSnapshot("epic-1").streamHealth).toBe("live");
+
+    act(() => {
+      nativePip.state.onFrame?.(
+        { kind: "stalled", hasBinaryPayload: false },
+        null,
+      );
+    });
+    expect(getPipSnapshot("epic-1").streamHealth).toBe("stale");
   });
 });
