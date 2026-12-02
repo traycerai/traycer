@@ -13,7 +13,7 @@ import {
 import { undeliveredSendRecordKey } from "@traycer-clients/shared/undelivered-sends-operations";
 import { DraftImageStore } from "../../draft-images/draft-image-store";
 import { buildPerWindowStateBridge } from "../../../electron-preload/per-window-state-bridge";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DesktopStateStore } from "../../windows/desktop-state-store";
@@ -43,6 +43,7 @@ import {
   nodeDesktopStateFs,
   systemDesktopStateClock,
 } from "../../desktop-state/desktop-state-service";
+import { FakeClock } from "../../desktop-state/__tests__/desktop-state-test-support";
 import { DESKTOP_STATE_ROUTES } from "../../desktop-state/desktop-state-routes";
 import { parseLandingDrafts } from "../../../ipc-contracts/window-state-parsers";
 import { initialRouteForRestoredWindow } from "../../startup/window-initial-route";
@@ -510,12 +511,13 @@ async function registerDraftWindows(
   const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
   const snapshots = new DesktopStateStore({ filePath, logger });
   await snapshots.load();
+  const indexClock = new FakeClock(Date.now());
   const preferences = new DesktopStateService({
     directory: join(directory, "preferences"),
     routes: DESKTOP_STATE_ROUTES,
     logger,
     fs: nodeDesktopStateFs,
-    clock: systemDesktopStateClock,
+    clock: followImportIndex ? indexClock : systemDesktopStateClock,
   });
   if (followImportIndex) {
     await preferences.load();
@@ -542,6 +544,7 @@ async function registerDraftWindows(
     bridge,
     snapshots,
     preferences,
+    indexClock,
     accounts,
     registry,
     source,
@@ -690,9 +693,62 @@ type FullDurableDraftWindows = AwaitedDraftWindows & {
   readonly preferences: DesktopStateService;
 };
 
-async function releaseImportIndex(
-  preferences: DesktopStateService,
-): Promise<void> {
+async function installQuitTestImages(
+  directory: string,
+  windows: FullDurableDraftWindows & {
+    readonly bridge: { installDraftImages(store: DraftImageStore): void };
+  },
+): Promise<DraftImageStore> {
+  const store = new DraftImageStore({
+    directory: join(directory, "draft-images"),
+    logger: { info: vi.fn(), warn: vi.fn() },
+    ledger: windows.preferences,
+    clock: systemDesktopStateClock,
+  });
+  await store.load();
+  windows.bridge.installDraftImages(store);
+  return store;
+}
+
+async function saveQuitTestDraft(id: string, text: string, buffered: boolean) {
+  const bytes = new TextEncoder().encode(text);
+  const hash = createHash("sha256").update(bytes).digest("hex");
+  const draft = {
+    ...buildDraft(id),
+    content: {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text }] },
+        { type: "imageAttachment", attrs: { hash } },
+      ],
+    },
+  };
+  expect(
+    await draftWindowInvoke(
+      RunnerHostInvoke.draftImagesPut,
+      101,
+      hash,
+      bytes,
+      0,
+    ),
+  ).toEqual({ kind: buffered ? "buffered" : "stored" });
+  expect(
+    await draftWindowInvoke(RunnerHostInvoke.perWindowStateUpdate, 101, {
+      landingDraftEdits: [{ kind: "create", draft, clearRevision: 0 }],
+      activeLandingDraftId: id,
+      activeRoute: "/draft/" + id,
+    }),
+  ).toHaveProperty("revision");
+  return { draft, hash, bytes };
+}
+
+async function releaseImportIndex({
+  preferences,
+  indexClock,
+}: {
+  readonly preferences: DesktopStateService;
+  readonly indexClock: FakeClock;
+}): Promise<void> {
   windowRenameFault.unreadablePath = "";
   if (preferences.unreadIndexRevision() === null) return;
   const recovered = Promise.withResolvers<void>();
@@ -700,6 +756,7 @@ async function releaseImportIndex(
     if (kind === "ledger-ready") recovered.resolve();
   });
   try {
+    indexClock.advance(1_000);
     await recovered.promise;
   } finally {
     stop();
@@ -1172,7 +1229,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         const targetHandoff = saveInitialChatOverIpc(1001, stamp.epicId);
 
         if (index === "unreadable") {
-          await releaseImportIndex(windows.preferences);
+          await releaseImportIndex(windows);
           await windows.snapshots.flush();
           expect(
             syncFromWindow(RunnerHostSync.undeliveredSends, 1001, {
@@ -1209,7 +1266,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         ).toMatchObject({ kind: "settled" });
         expect(store.retiredState(draft.id)).toBe("retired");
       } finally {
-        await releaseImportIndex(windows.preferences);
+        await releaseImportIndex(windows);
         store.dispose();
         handoffs.dispose();
         await images.clearCompleted();
@@ -1265,7 +1322,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
       ];
       expect(ownershipNotices).toEqual(expectedNotices);
 
-      await releaseImportIndex(windows.preferences);
+      await releaseImportIndex(windows);
       await windows.snapshots.flush();
       const reopened = new DesktopStateStore({
         filePath: join(directory, "desktop-windows.json"),
@@ -1281,7 +1338,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
       expect(reopened.getWindowSnapshots()).not.toHaveProperty("created-1");
       expect(ownershipNotices).toEqual(expectedNotices);
     } finally {
-      await releaseImportIndex(windows.preferences);
+      await releaseImportIndex(windows);
       store.dispose();
       await closeDraftWindows(windows);
       await rm(directory, { recursive: true, force: true });
@@ -1987,6 +2044,146 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
       landingDrafts: [{ ...draftA, ownershipEpoch: expect.any(String) }],
     });
     bridge.dispose();
+  });
+});
+
+describe("quit while the import index is unreadable", () => {
+  it.each([
+    "readable on relaunch",
+    "held on relaunch",
+    "after an earlier Clear",
+  ] as const)(
+    "keeps the draft and image when the index is %s",
+    async (restart) => {
+      const directory = await mkdtemp(join(tmpdir(), "traycer-index-quit-"));
+      const indexPath = join(directory, "preferences", "import.json");
+      try {
+        if (restart === "after an earlier Clear") {
+          const before = await registerDurableDraftWindows(directory);
+          await before.preferences.load();
+          const oldImages = await installQuitTestImages(directory, before);
+          try {
+            await saveQuitTestDraft("old-draft", "Bytes before Clear", false);
+          } finally {
+            oldImages.dispose();
+          }
+          // The cutoff landed before either the window or image cleanup.
+          await before.preferences.clear({ requestId: "earlier-clear" });
+          await closeDraftWindows(before);
+        }
+
+        windowRenameFault.unreadablePath = indexPath;
+        const first = await registerDraftWindows(directory, true);
+        const sends = installLandingStore(directory, first);
+        const images = await installQuitTestImages(directory, first);
+        const id = allocateDraftId(101);
+        const text = "Typed and pasted while the index was unreadable";
+        const { draft, hash, bytes } = await saveQuitTestDraft(id, text, true);
+        sends.dispose();
+        images.dispose();
+        // The actual shell quit barrier flushes this store even if the index
+        // is still unreadable. No recovery is allowed before the relaunch.
+        await closeDraftWindows(first);
+
+        if (restart !== "held on relaunch")
+          windowRenameFault.unreadablePath = "";
+        const relaunched = await registerDraftWindows(directory, true);
+        const relaunchedSends = installLandingStore(directory, relaunched);
+        const relaunchedImages = await installQuitTestImages(
+          directory,
+          relaunched,
+        );
+        try {
+          if (restart === "held on relaunch") {
+            expect(
+              await draftWindowInvoke(RunnerHostInvoke.perWindowStateGet, 101),
+            ).toMatchObject({ landingDrafts: [], pendingLandingDraftId: id });
+            await releaseImportIndex(relaunched);
+          }
+          expect(
+            initialRouteForRestoredWindow(
+              relaunched.perWindowState,
+              "window-a",
+            ),
+          ).toBe("/draft/" + id);
+          expect(
+            await draftWindowInvoke(RunnerHostInvoke.perWindowStateGet, 101),
+          ).toMatchObject({ landingDrafts: [{ id, content: draft.content }] });
+          expect(
+            await draftWindowInvoke(RunnerHostInvoke.draftImagesList, 101),
+          ).toMatchObject({ images: [{ hash, size: bytes.byteLength }] });
+          expect([
+            ...(await readFile(join(directory, "draft-images", hash))),
+          ]).toEqual([...bytes]);
+        } finally {
+          await releaseImportIndex(relaunched);
+          await relaunchedImages.clearCompleted();
+          relaunchedImages.dispose();
+          relaunchedSends.dispose();
+          await closeDraftWindows(relaunched);
+        }
+      } finally {
+        windowRenameFault.unreadablePath = "";
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("drops pending rows and images after a Clear that could not reach their files", async () => {
+    const directory = await mkdtemp(
+      join(tmpdir(), "traycer-index-quit-clear-"),
+    );
+    const preferencesDirectory = join(directory, "preferences");
+    windowRenameFault.unreadablePath = join(
+      preferencesDirectory,
+      "import.json",
+    );
+    try {
+      const first = await registerDraftWindows(directory, true);
+      const sends = installLandingStore(directory, first);
+      const images = await installQuitTestImages(directory, first);
+      await saveQuitTestDraft(allocateDraftId(101), "Clear this draft", true);
+      sends.dispose();
+      images.dispose();
+      await closeDraftWindows(first);
+
+      // This launch can read the index and its markers. It stops after the
+      // Clear commit, before the separate window and image stores clean up.
+      windowRenameFault.unreadablePath = "";
+      const clearing = new DesktopStateService({
+        directory: preferencesDirectory,
+        routes: DESKTOP_STATE_ROUTES,
+        logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+        fs: nodeDesktopStateFs,
+        clock: systemDesktopStateClock,
+      });
+      await clearing.load();
+      await clearing.clear({ requestId: "clear-after-pending-write" });
+      await clearing.flush();
+
+      const relaunched = await registerDraftWindows(directory, true);
+      const relaunchedImages = await installQuitTestImages(
+        directory,
+        relaunched,
+      );
+      try {
+        expect(
+          await draftWindowInvoke(RunnerHostInvoke.perWindowStateGet, 101),
+        ).toMatchObject({ landingDrafts: [] });
+        expect(
+          await draftWindowInvoke(RunnerHostInvoke.draftImagesList, 101),
+        ).toMatchObject({ images: [] });
+        expect(await readdir(join(directory, "draft-images"))).toEqual([
+          "cleared.json",
+        ]);
+      } finally {
+        relaunchedImages.dispose();
+        await closeDraftWindows(relaunched);
+      }
+    } finally {
+      windowRenameFault.unreadablePath = "";
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 });
 
