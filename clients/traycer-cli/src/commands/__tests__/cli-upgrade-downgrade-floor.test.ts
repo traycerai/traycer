@@ -48,6 +48,11 @@ const mocks = vi.hoisted(() => ({
   renameLockedDest: null as string | null,
 }));
 
+const readCliBinaryVersion = vi.hoisted(() =>
+  vi.fn<() => Promise<string | null>>(),
+);
+vi.mock("../../store/cli-binary-version", () => ({ readCliBinaryVersion }));
+
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
@@ -216,6 +221,7 @@ async function runUpgrade(args: {
 
 describe("buildCliUpgradeCommand downgrade floor", () => {
   beforeEach(() => {
+    readCliBinaryVersion.mockResolvedValue(null);
     workHome = mkdtempSync(join(tmpdir(), "traycer-cli-upgrade-floor-test-"));
     osHome.current = workHome;
     process.env.HOME = workHome;
@@ -252,6 +258,7 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
   // 1.5.1 while reporting `replaced`.
   it("leaves an installed prerelease alone when the feed publishes an older stable, without downloading anything", async () => {
     writeManifest("1.5.2-rc.1");
+    readCliBinaryVersion.mockResolvedValue("unknown");
     await setFeedVersion("1.5.1");
 
     const result = await runUpgrade({
@@ -474,8 +481,9 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
     expect(result.human).toContain("upgraded cli 1.5.2-rc.1 → 1.5.2");
   });
 
-  it("keeps the already-current reading when the feed matches the installed version", async () => {
-    writeManifest("1.5.1");
+  it("reports already current when the binary matches the feed despite an older manifest", async () => {
+    writeManifest("1.4.0");
+    readCliBinaryVersion.mockResolvedValue("1.5.1");
     await setFeedVersion("1.5.1");
 
     const result = await runUpgrade({
@@ -491,6 +499,7 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
     });
     expect(mocks.downloadCalls).toEqual([]);
     expect(readFileSync(liveBinaryPath, "utf8")).toBe(LIVE_BYTES);
+    expect(readManifest().version).toBe("1.5.1");
   });
 
   // An installed version the comparator cannot parse - what `cli re-anchor

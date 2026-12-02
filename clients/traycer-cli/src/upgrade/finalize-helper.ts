@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { spawn, type SpawnOptions } from "node:child_process";
 import { powershellSingleQuoted } from "@traycer-clients/shared/platform/powershell-quote";
 import { clearPendingUpgrade, readCliManifest } from "../manifest/cli-manifest";
+import { readCliBinaryVersion } from "../store/cli-binary-version";
 import type { Environment } from "../runner/environment";
 import { isErrnoException } from "../runner/errors";
 import {
@@ -1275,10 +1276,16 @@ export async function reconcilePostFinalizeMarker(opts: {
   }
 
   if (parsed.status === "swapped") {
-    // The helper completed the swap; promote the manifest's
-    // pendingUpgrade.version to the top-level fields and clear
-    // pendingUpgrade. Helper has already moved the staged binary
-    // onto the live path on disk, so binaryPath stays the same.
+    // A correlated marker proves the swap ran. The live path can have
+    // changed since then, so decline a contradictory version declaration.
+    const installedVersion = await readCliBinaryVersion(manifest.binaryPath);
+    if (installedVersion !== null && installedVersion !== pending.version) {
+      return {
+        status: "marker-invalid",
+        errorMessage:
+          "The installed CLI does not declare the version recorded for the completed swap.",
+      };
+    }
     const previousVersion = manifest.version;
     await clearPendingUpgrade(opts.environment, {
       version: pending.version,

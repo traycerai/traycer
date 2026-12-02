@@ -29,6 +29,14 @@ const osHome = vi.hoisted(() => ({ current: "" }));
 const fsMocks = vi.hoisted(() => ({
   failManifestRenameTarget: null as string | null,
 }));
+vi.mock("../../store/cli-binary-version", () => ({
+  readCliBinaryVersion: async (binaryPath: string) => {
+    if (!existsSync(binaryPath)) return null;
+    const contents = readFileSync(binaryPath, "utf8");
+    return /^staged-(?:new-)?bytes-(1\.5\.[01])$/.exec(contents)?.[1] ?? null;
+  },
+}));
+
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };

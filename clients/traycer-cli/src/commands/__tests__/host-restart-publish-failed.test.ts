@@ -34,6 +34,13 @@ const mocks = vi.hoisted(() => ({
   corruptContent: "corrupted-bytes-not-matching-anything",
 }));
 
+vi.mock("../../store/cli-binary-version", () => ({
+  readCliBinaryVersion: async (binaryPath: string) =>
+    readFileSync(binaryPath, "utf8") === "staged-new-bytes-1.5.0"
+      ? "1.5.0"
+      : null,
+}));
+
 vi.mock("../../service", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../service")>();
   return {
