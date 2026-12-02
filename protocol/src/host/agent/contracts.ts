@@ -11,6 +11,7 @@ import {
   createAgentRequestSchemaV30,
   createAgentRequestSchemaV31,
   createAgentRequestSchemaV32,
+  createAgentRequestSchemaV33,
   createAgentResponseSchema,
   agentSelectionGuideRequestSchema,
   agentSelectionGuideResponseSchema,
@@ -111,6 +112,23 @@ export const agentCreateV32 = defineRpcContract({
   schemaVersion: { major: 3, minor: 2 } as const,
   requestSchema: createAgentRequestSchemaV32,
   responseSchema: createAgentResponseSchema,
+});
+
+export const agentCreateV33 = defineRpcContract({
+  method: "agent.create",
+  schemaVersion: { major: 3, minor: 3 } as const,
+  requestSchema: createAgentRequestSchemaV33,
+  responseSchema: createAgentResponseSchema,
+});
+
+export const agentCreateUpgradeV32ToV33 = defineUpgradePath<
+  typeof agentCreateV32,
+  typeof agentCreateV33
+>({
+  from: agentCreateV32.schemaVersion,
+  to: agentCreateV33.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export const agentCreateUpgradeV31ToV32 = defineUpgradePath<
@@ -239,11 +257,11 @@ export const agentCreateUpgradeV30ToV31 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
-export const agentCreateDowngradeV32ToV20 = defineDowngradePath<
-  typeof agentCreateV32,
+export const agentCreateDowngradeV33ToV20 = defineDowngradePath<
+  typeof agentCreateV33,
   typeof agentCreateV20
 >({
-  from: { major: 3, minor: 2 },
+  from: agentCreateV33.schemaVersion,
   to: { major: 2, minor: 0 },
   downgradeRequest: () => ({
     ok: false,
@@ -256,11 +274,11 @@ export const agentCreateDowngradeV32ToV20 = defineDowngradePath<
   downgradeResponse: (response) => ({ ok: true, value: response }),
 });
 
-export const agentCreateDowngradeV32ToV10 = defineDowngradePath<
-  typeof agentCreateV32,
+export const agentCreateDowngradeV33ToV10 = defineDowngradePath<
+  typeof agentCreateV33,
   typeof agentCreateV10
 >({
-  from: { major: 3, minor: 2 },
+  from: agentCreateV33.schemaVersion,
   to: { major: 1, minor: 0 },
   downgradeRequest: () => ({
     ok: false,

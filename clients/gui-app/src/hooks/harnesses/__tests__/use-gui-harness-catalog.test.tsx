@@ -944,7 +944,11 @@ describe("…ForClient catalog hooks are scoped to the client argument, not the 
     HostRpcRegistry,
     "providers.list"
   > {
-    return { providers: [] as ProviderCliState[], native: null, shownCopy: null };
+    return {
+      providers: [] as ProviderCliState[],
+      native: null,
+      shownCopy: null,
+    };
   }
 
   // A provider row carrying a value nothing else in the test produces, so

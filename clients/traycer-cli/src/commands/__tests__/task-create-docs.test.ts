@@ -53,3 +53,19 @@ describe("cli/commands.mdx: traycer task create", () => {
     expect(readOnly?.[1]).toContain("`task create`");
   });
 });
+
+describe("cli/commands.mdx: traycer agent create", () => {
+  it("documents the registered host option under Create Options", () => {
+    const program = buildProgramWithAgentRoles(true);
+    const agent = program.commands.find((child) => child.name() === "agent");
+    const create = agent?.commands.find((child) => child.name() === "create");
+    const host = create?.options.find((option) => option.long === "--host");
+    if (host === undefined)
+      throw new Error("agent create --host is not registered");
+
+    const options = /### Create Options\n([\s\S]*?)(?=\n### )/.exec(
+      COMMANDS_MDX,
+    );
+    expect(options?.[1]).toContain(`| \`${host.flags}\` |`);
+  });
+});

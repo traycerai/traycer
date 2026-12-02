@@ -1,22 +1,25 @@
 import { useMemo } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   HostRpcError,
   type RequestOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
-import { TUI_HARNESS_ID_TO_PROVIDER_ID } from "@traycer/protocol/host/provider-schemas";
+import {
+  type ProviderProfile,
+  TUI_HARNESS_ID_TO_PROVIDER_ID,
+} from "@traycer/protocol/host/provider-schemas";
 import { profileUsesRecord } from "@/components/providers/provider-profile-model";
 import { useAuthService, type HostRpcRegistry } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
-import { toastFromHostError } from "@/lib/host-error-toast";
+import { expectedHostOf } from "@/lib/host/expected-host";
+import {
+  HOST_UNSUPPORTED_MESSAGE,
+  toastFromHostError,
+} from "@/lib/host-error-toast";
 import { providersMutationKeys } from "@/lib/query-keys";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
-import {
-  useCachedProviderProfilesReader,
-  useCachedProvidersList,
-} from "./use-cached-providers-list";
-import { useProfileRecordEnvironmentId } from "./use-profile-record-environment-id";
+import { useCachedProviderProfilesReader } from "./use-cached-providers-list";
 import { useProvidersSetProfileEnabledForClient } from "./use-providers-set-profile-enabled-mutation";
 
 type SetEnabledRequest = RequestOfMethod<
@@ -28,9 +31,14 @@ type SetEnabledRequest = RequestOfMethod<
 export function useAccountProfileSetEnabledForClient(
   client: HostClient<HostRpcRegistry> | null,
   providerId: string,
+  source: {
+    readonly profiles: readonly ProviderProfile[];
+    readonly environmentId: string | undefined;
+  },
 ): { readonly mutate: (variables: SetEnabledRequest) => void } {
   const local = useProvidersSetProfileEnabledForClient(client, providerId);
   const auth = useAuthService();
+  const queryClient = useQueryClient();
   const hostId = useRequesterHostId(client);
   const pinnedClient = useMemo(
     () =>
@@ -39,19 +47,17 @@ export function useAccountProfileSetEnabledForClient(
         : resolveNamedHostClient({ hostClient: client }, hostId),
     [client, hostId],
   );
-  const list = useCachedProvidersList(client);
-  const profiles = list?.providers.find(
-    (provider) => provider.providerId === providerId,
-  )?.profiles;
-  const hasRecord =
-    profiles?.some((profile) => profileUsesRecord(profile)) === true;
-  const environmentId = useProfileRecordEnvironmentId(client, hasRecord);
   const reader = useCachedProviderProfilesReader(pinnedClient, providerId);
-  const record = useMutation<void, HostRpcError, SetEnabledRequest>({
+  const record = useMutation<
+    void,
+    HostRpcError,
+    SetEnabledRequest & { readonly environmentId: string | undefined }
+  >({
     mutationKey: providersMutationKeys.setProfileEnabled(hostId, providerId),
     retry: false,
     mutationFn: async (variables) => {
-      if (environmentId === null) throw enablementError("RPC_ERROR");
+      if (variables.environmentId === undefined)
+        throw enablementError("E_HOST_UNSUPPORTED");
       const context = pinnedClient?.getRequestContext();
       if (
         context === null ||
@@ -66,7 +72,10 @@ export function useAccountProfileSetEnabledForClient(
           (entry) => entry[1] === variables.providerId,
         )?.[0] ?? variables.providerId;
       const result = await auth.setProfileRecordEnabled(
-        environmentId,
+        {
+          environmentId: variables.environmentId,
+          expectedHost: expectedHostOf(pinnedClient, hostId, queryClient),
+        },
         harnessId,
         { profileId: variables.profileId, enabled: variables.enabled },
         context.abortSignal,
@@ -87,24 +96,27 @@ export function useAccountProfileSetEnabledForClient(
   });
   return {
     mutate: (variables) => {
-      const profile = profiles?.find(
+      const profile = source.profiles.find(
         (row) => row.profileId === variables.profileId,
       );
       if (profile !== undefined && profileUsesRecord(profile))
-        record.mutate(variables);
+        record.mutate({ ...variables, environmentId: source.environmentId });
       else local.mutate(variables);
     },
   };
 }
 
 function enablementError(
-  code: "RPC_ERROR" | "FORBIDDEN" | "binding-changed",
+  code: "RPC_ERROR" | "FORBIDDEN" | "binding-changed" | "E_HOST_UNSUPPORTED",
 ): HostRpcError {
   return new HostRpcError({
     code,
     method: "providers.setProfileEnabled",
     requestId: "profile-availability",
-    message: "Profile availability update failed",
+    message:
+      code === "E_HOST_UNSUPPORTED"
+        ? HOST_UNSUPPORTED_MESSAGE
+        : "Profile availability update failed",
     fatalDetails: null,
   });
 }

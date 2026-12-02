@@ -82,6 +82,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     class: "NOT-AN-ANSWER",
     reason: "The person's preferred host, a selection, not a host answer",
   },
+  "shared/host-selection/selection-authority-engine.ts::absentParks": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "This reporter's live relay parks, identified by connection id. Park end, fleet removal, ownership or direct-route change, and attachment retirement (including sign-out) clear them before another registration can inherit them.",
+  },
   "shared/host-selection/selection-evidence-kernel.ts::sleptSessionFailures": {
     class: "NOT-AN-ANSWER",
     reason:

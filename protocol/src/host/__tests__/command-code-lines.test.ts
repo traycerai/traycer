@@ -712,10 +712,10 @@ describe("parse-or-refuse bridges", () => {
           1,
           {
             ...providersFallbackPolicyGetResponseSchema.parse({
-            policy: policyWithCandidate(representable ? "claude" : NEW_ID),
-            storedPolicyUnreadable: false,
-            inFlightCount: 0,
-            source: "own",
+              policy: policyWithCandidate(representable ? "claude" : NEW_ID),
+              storedPolicyUnreadable: false,
+              inFlightCount: 0,
+              source: "own",
             }),
             shownCopy: null,
           },

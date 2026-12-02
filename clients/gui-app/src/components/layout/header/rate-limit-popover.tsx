@@ -1350,6 +1350,10 @@ function RateLimitDetailPane({
         "unknown"
       }
       profiles={configuredProviderProfiles(providers, tab)}
+      profileRecordsEnvironmentId={
+        providers.find((provider) => provider.providerId === tab)
+          ?.profileRecordsEnvironmentId
+      }
       fetchEligibility={providerFetchEligibility(providers, tab)}
       variant="popover-detail"
       onReady={null}
@@ -1611,6 +1615,11 @@ function RateLimitOverview({
                   )?.authStatus ?? "unknown"
                 }
                 profiles={configuredProviderProfiles(providers, tab.providerId)}
+                profileRecordsEnvironmentId={
+                  providers.find(
+                    (provider) => provider.providerId === tab.providerId,
+                  )?.profileRecordsEnvironmentId
+                }
                 fetchEligibility={providerFetchEligibility(
                   providers,
                   tab.providerId,
@@ -1881,6 +1890,7 @@ function RateLimitProviderBlock(props: {
   readonly providerId: ProviderId;
   readonly usageReportingConfirmed: boolean;
   readonly authStatus: ProviderAuthStatus;
+  readonly profileRecordsEnvironmentId: string | undefined;
   readonly profiles: ReadonlyArray<ProviderProfile>;
   readonly fetchEligibility: RateLimitFetchEligibility;
   readonly variant: PopoverBlockVariant;
@@ -1968,6 +1978,7 @@ function MappedRateLimitProviderBlock({
   providerId,
   authStatus,
   profiles,
+  profileRecordsEnvironmentId,
   fetchEligibility,
   variant,
   onReady,
@@ -1978,6 +1989,7 @@ function MappedRateLimitProviderBlock({
 }: {
   readonly providerId: RateLimitProviderId;
   readonly authStatus: ProviderAuthStatus;
+  readonly profileRecordsEnvironmentId: string | undefined;
   readonly profiles: ReadonlyArray<ProviderProfile>;
   readonly fetchEligibility: RateLimitFetchEligibility;
   readonly variant: PopoverBlockVariant;
@@ -1992,6 +2004,7 @@ function MappedRateLimitProviderBlock({
       <ProfileRateLimitProviderBlock
         providerId={providerId}
         profiles={profiles}
+        profileRecordsEnvironmentId={profileRecordsEnvironmentId}
         fetchEligibility={fetchEligibility}
         variant={variant}
         onReady={onReady}
@@ -2149,6 +2162,7 @@ function SingleProfileRateLimitProviderBlock({
 function ProfileRateLimitProviderBlock({
   providerId,
   profiles,
+  profileRecordsEnvironmentId,
   fetchEligibility,
   variant,
   onReady,
@@ -2158,6 +2172,7 @@ function ProfileRateLimitProviderBlock({
   manageProvider,
 }: {
   readonly providerId: RateLimitProviderId;
+  readonly profileRecordsEnvironmentId: string | undefined;
   readonly profiles: ReadonlyArray<ProviderProfile>;
   readonly fetchEligibility: RateLimitFetchEligibility;
   readonly variant: PopoverBlockVariant;
@@ -2177,6 +2192,7 @@ function ProfileRateLimitProviderBlock({
   const setProfileEnabled = useAccountProfileSetEnabledForClient(
     client,
     providerId,
+    { profiles, environmentId: profileRecordsEnvironmentId },
   );
   const profileEnablementPending = useProviderProfileEnablementPending(
     client,

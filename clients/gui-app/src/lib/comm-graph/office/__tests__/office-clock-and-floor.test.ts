@@ -46,8 +46,8 @@ describe("officeClockAngles", () => {
 
 describe("officeFloorName", () => {
   it("prefers the host's own display name", () => {
-    const names = new Map([["host-a", "Pranshu's MacBook"]]);
-    expect(officeFloorName("host-a", names)).toBe("Pranshu's MacBook");
+    const names = new Map([["host-a", "Avery's MacBook"]]);
+    expect(officeFloorName("host-a", names)).toBe("Avery's MacBook");
   });
 
   it("falls back to a SHORT id when the directory has not answered", () => {

@@ -1376,12 +1376,15 @@ export class TabNavigationController {
       // navigation envelope being built here, so the open must not issue a
       // route write of its own.
       return openTileWithNavigation(
-        tileIntent(
-          preparation.node,
-          { tabId },
-          preparation.gesture,
-          "direct_ui",
-        ),
+        {
+          ...tileIntent(
+            preparation.node,
+            { tabId },
+            preparation.gesture,
+            "direct_ui",
+          ),
+          landsOnCanvas: preparation.landsOnCanvas === true,
+        },
         commitWithoutNavigation,
         // Tab activation is a gesture; the envelope being built here owns the
         // route write, so this claim reaches no commit of its own.

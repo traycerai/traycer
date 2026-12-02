@@ -1,0 +1,1300 @@
+package com.traycer.app;
+
+import android.content.Context;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.Iterator;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.logging.Level;
+import java.util.logging.Logger;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+/**
+ * The phone's authority for what authn is told about its push binding, and in
+ * which order (traycerai/traycer-internal#10895; see src/push-binding.ts).
+ *
+ * State lives in one file in noBackupFilesDir, so a restored phone never
+ * reuses another installation's id or sequence. The P-256 key is created in
+ * the Android Keystore and never leaves it. A bearer kept for a sign-out
+ * cleanup is stored encrypted under a Keystore AES-GCM key and used for that
+ * one remove alone (PushBindingAndroid holds the file, key and job code).
+ *
+ * Every change is made on a detached copy of the committed state, which
+ * replaces the committed state only once it is saved: a failed save leaves
+ * the store exactly as the file is, so a retry redoes the whole change.
+ *
+ * Native delivers what must survive the WebView being frozen or the process
+ * dying: the journaled sign-out removes, and the active account's switch set
+ * when the app is stopped with an edit authn has not acknowledged. Both go
+ * through PushBindingJobService, one job id per kind; a request that gets no
+ * definitive answer gets at most eight charged sends between lifecycle resets
+ * (MAX_ATTEMPTS has the one exception), with the OS's backoff (from 30
+ * seconds, doubling). An Android force-stop can still cancel a handed-off send
+ * (owner ruling D1). No network call runs under the store's lock, and
+ * everything else does.
+ *
+ * A run the OS stops starts no request after that (Run); it looks one last
+ * time right before a request starts. Runs of one job may still overlap, by
+ * the one request a stopped or replaced run had on the wire, and nothing
+ * depends on which run sends.
+ * Each request is the same signed stamp however often it goes, and authn
+ * applies it once (push-binding-registry.ts, traycerai/traycer-internal#10895):
+ * the repeat of a remove waits behind the first (lockInstallationWriter) and
+ * is a replay, or superseded once a newer incarnation opened
+ * (removeInTransaction); all a repeat may still do is the authenticated
+ * copy's legacy cleanup, which claims its address once
+ * (deleteUnclaimedLegacyRow). The repeat of a preference write is a replay,
+ * superseded or closed (preferencesInTransaction). An answer settles only what
+ * its own request id, or incarnation and prefSeq, still names here. Each send
+ * is charged on its own, once its request is ready and right before it goes.
+ * The eight count charged sends: one whose charge cannot be saved goes anyway,
+ * uncharged, so a store that cannot be written does not stop a sign-out.
+ */
+final class PushBindingStore {
+
+    static final int REMOVE_JOB_ID = 0x7052_6001;
+    static final int PREFS_JOB_ID = 0x7052_6002;
+
+    /** What a job's request is for: a journaled remove's requestId, or an edit's incarnation and prefSeq. */
+    private static final String REMOVE_KEY = "remove:";
+    private static final String PREFS_KEY = "prefs:";
+
+    private static final Logger LOG = Logger.getLogger("PushBindingStore");
+    private static final int MAX_PENDING_REGISTERS = 32;
+    /**
+     * The sends a request gets; once spent, no job sends it until a lifecycle
+     * reset. A remove whose last one had its kept bearer rejected gets one
+     * more, for the signature alone (settle).
+     */
+    private static final int MAX_ATTEMPTS = 8;
+    /**
+     * authn's 2xx outcomes that settle a write for good (BindingOutcome in
+     * push-binding-registry.ts, traycerai/traycer-internal#10895). "not-yet"
+     * and "not-enrolled" are decided on their own; "forbidden" and "conflict"
+     * are answered 403 and 409 (push-binding-answer.ts).
+     */
+    private static final List<String> DEFINITIVE_OUTCOMES = Arrays.asList(
+        "applied",
+        "replay",
+        "superseded",
+        "closed"
+    );
+    /**
+     * The non-2xx statuses authn itself answers on these routes, and so
+     * decides: an invalid stamp (400), a forbidden one (403), a revision
+     * conflict (409), a body too large or of the wrong type (413, 415). Any
+     * other status (a redirect, 404, 421, a 401 to a copy without a bearer)
+     * came from something between, and the request goes again.
+     */
+    private static final List<Integer> DECIDED_STATUSES = Arrays.asList(400, 403, 409, 413, 415);
+    /** For connecting, and again for each read; a request has no limit in total. */
+    private static final int TIMEOUT_MS = 10_000;
+
+    private static PushBindingStore instance;
+
+    static synchronized PushBindingStore get(Context context) {
+        if (instance == null) {
+            Context app = context.getApplicationContext();
+            instance = new PushBindingStore(
+                new PushBindingAndroid.FileDisk(new File(app.getNoBackupFilesDir(), "push-binding.json")),
+                new PushBindingAndroid.KeystoreKeys(),
+                new PushBindingAndroid.SchedulerJobs(app),
+                PushBindingStore::perform
+            );
+        }
+        return instance;
+    }
+
+    /** The state file: read whole, written whole and atomically. */
+    interface Disk {
+        /** The file's bytes, or null when there is no file. */
+        byte[] read() throws IOException;
+
+        /** Returns only once the bytes are durably the file's content. */
+        void write(byte[] bytes) throws IOException;
+    }
+
+    /** The installation key and the cleanup bearer's sealing key. */
+    interface Keys {
+        /** The installation's SPKI, standard base64 with no line wraps; creates the key on first use. */
+        String publicKey(String installationId) throws BindingException;
+
+        /** An ECDSA P-256 SHA-256 signature (DER) over `bytes`. */
+        byte[] sign(String installationId, byte[] bytes) throws BindingException;
+
+        String seal(String value) throws BindingException;
+
+        /**
+         * The sealed value; UnusableSecretException when it can never be
+         * opened, any other BindingException when it may open later.
+         */
+        String open(String sealed) throws BindingException;
+    }
+
+    /**
+     * Hands a job to the OS scheduler, replacing the kind's earlier one. A
+     * refusal is logged, never thrown, and leaves the earlier job as it was.
+     * It uses nothing up: what the job was for is still in the store, so the
+     * next edge that finds it due asks again.
+     */
+    interface Jobs {
+        void schedule(int jobId, Snapshot snapshot);
+    }
+
+    /** Posts one request; the response status (0 when no answer came), answer[0] the parsed 2xx body. */
+    interface Transport {
+        int post(String url, String bearer, String body, JSONObject[] answer);
+    }
+
+    /** The exact edit a preference job is for: the incarnation and the edit's prefSeq. */
+    static final class Snapshot {
+
+        final long incarnation;
+        final long prefSeq;
+
+        Snapshot(long incarnation, long prefSeq) {
+            this.incarnation = incarnation;
+            this.prefSeq = prefSeq;
+        }
+    }
+
+    /** A plugin call's refusal, with the message the web layer sees. */
+    static class BindingException extends Exception {
+
+        BindingException(String message) {
+            super(message);
+        }
+    }
+
+    /** A kept secret that can never be opened (its key is gone, or it is corrupt). */
+    static final class UnusableSecretException extends BindingException {
+
+        UnusableSecretException(String message) {
+            super(message);
+        }
+    }
+
+    /** authn's answer to a stamped write (the v: 1 body), or null for anything else. */
+    static final class Answer {
+
+        final String outcome;
+        final String closedReason;
+        final long incarnation;
+        final long prefRevision;
+
+        private Answer(String outcome, String closedReason, long incarnation, long prefRevision) {
+            this.outcome = outcome;
+            this.closedReason = closedReason;
+            this.incarnation = incarnation;
+            this.prefRevision = prefRevision;
+        }
+
+        static Answer of(JSONObject object) {
+            if (object == null) return null;
+            if (object.has("v") && object.optInt("v", 0) != 1) return null;
+            String outcome = object.optString("outcome", null);
+            if (outcome == null || !object.has("incarnation") || !object.has("prefRevision")) return null;
+            String closedReason = object.isNull("closedReason") ? null : object.optString("closedReason", null);
+            return new Answer(outcome, closedReason, object.optLong("incarnation"), object.optLong("prefRevision"));
+        }
+    }
+
+    private enum Verdict {
+        DONE,
+        RETRY,
+        KEEP,
+    }
+
+    private static final class PendingRegister {
+
+        final String requestId;
+        final String origin;
+        final long incarnation;
+        final String userId;
+        final long prefSeq;
+
+        PendingRegister(String requestId, String origin, long incarnation, String userId, long prefSeq) {
+            this.requestId = requestId;
+            this.origin = origin;
+            this.incarnation = incarnation;
+            this.userId = userId;
+            this.prefSeq = prefSeq;
+        }
+    }
+
+    /** One run of a job in this process, from its start to its end. In memory only. */
+    static final class Run {
+
+        private final String id;
+        private volatile boolean stopped;
+
+        private Run(String id) {
+            this.id = id;
+        }
+    }
+
+    /** One request a job sends; `bearerHeld` when its kept bearer could not be opened yet. */
+    private static final class Outgoing {
+
+        final String url;
+        final String bearer;
+        final String body;
+        final boolean bearerHeld;
+
+        Outgoing(String url, String bearer, String body, boolean bearerHeld) {
+            this.url = url;
+            this.bearer = bearer;
+            this.body = body;
+            this.bearerHeld = bearerHeld;
+        }
+    }
+
+    private final Disk disk;
+    private final Keys keys;
+    private final Jobs jobs;
+    private final Transport transport;
+    /** The state as last saved, or null before the first read. */
+    private String committed;
+    private String bootId;
+    /** The newest credential commit applied in this boot; 0 until its first, the startup read. */
+    private long lastCommitSeq;
+    private final ArrayDeque<PendingRegister> pendingRegisters = new ArrayDeque<>();
+    /** The authn that answered 404 on the preference route this launch. */
+    private String prefsStoppedOrigin;
+    /** True from the app's stop until it resumes. */
+    private boolean away;
+    /** The unacknowledged edit found at boot, if any: what it was, not whether it was handed off. */
+    private Snapshot bootEdit;
+    /**
+     * The runs in progress, by the id of the schedule they run. Kept outside
+     * the store's lock: the OS's calls arrive on the main thread.
+     */
+    private final ConcurrentHashMap<String, Run> runs = new ConcurrentHashMap<>();
+
+    PushBindingStore(Disk disk, Keys keys, Jobs jobs, Transport transport) {
+        this.disk = disk;
+        this.keys = keys;
+        this.jobs = jobs;
+        this.transport = transport;
+    }
+
+    // ---------------------------------------------------------------- calls
+
+    synchronized String boot(String origin, String platform, String environment) throws BindingException {
+        if (origin.length() > 256) throw new BindingException("origin is invalid");
+        try {
+            URI.create(origin).toURL();
+        } catch (IllegalArgumentException | IOException error) {
+            throw new BindingException("origin is invalid");
+        }
+        JSONObject s = state();
+        put(s, "origin", origin);
+        put(s, "platform", platform);
+        put(s, "environment", environment);
+        resetAttempts(s);
+        save(s);
+        keys.publicKey(s.optString("installationId"));
+        bootId = UUID.randomUUID().toString();
+        lastCommitSeq = 0;
+        // A new boot starts its commits from the credential store again, so a
+        // failure an earlier boot left is superseded by them.
+        pendingTransition = null;
+        // Removes journaled by an earlier process go now. An unacknowledged
+        // edit waits for the startup transition to confirm its login.
+        JSONObject[] due = prefsDue(s);
+        bootEdit = due == null ? null : prefsSnapshot(due[0], due[1]);
+        if (removes(s).length() > 0) jobs.schedule(REMOVE_JOB_ID, null);
+        return bootId;
+    }
+
+    synchronized void stageCleanup(String userId, String familyId, String bearer) throws BindingException {
+        JSONObject s = state();
+        JSONObject active = s.optJSONObject("active");
+        if (active == null || !userId.equals(active.optString("userId")) || !familyId.equals(active.optString("familyId"))) {
+            return;
+        }
+        JSONObject staged = new JSONObject();
+        put(staged, "userId", userId);
+        put(staged, "familyId", familyId);
+        put(staged, "bearer", keys.seal(bearer));
+        // The authn this bearer is presented to: it goes only on a remove for
+        // that issuer.
+        put(staged, "origin", s.optString("origin"));
+        // The provider address this login held, fixed now: a callback before
+        // the close may move the current one.
+        String token = s.optString("token", null);
+        put(staged, "cleanupToken", token == null ? JSONObject.NULL : token);
+        put(s, "staged", staged);
+        save(s);
+    }
+
+    /**
+     * The committed credential state, in commit order: {active incarnation or
+     * null} when applied, or null when the commit is stale (another process's,
+     * or older than one already applied).
+     */
+    synchronized Long[] transition(String bootId, long commitSeq, boolean present, String userId, String familyId)
+        throws BindingException {
+        Long[] result;
+        try {
+            result = applyTransition(bootId, commitSeq, present, userId, familyId);
+            if (pendingTransition != null && pendingTransition.commitSeq <= lastCommitSeq) pendingTransition = null;
+        } catch (BindingException error) {
+            // Only the newest unrecorded commit is kept: an older retry that
+            // fails again never replaces a newer failure.
+            if (
+                bootId.equals(this.bootId) &&
+                commitSeq > lastCommitSeq &&
+                (pendingTransition == null || commitSeq > pendingTransition.commitSeq)
+            ) {
+                pendingTransition = new PendingTransition(bootId, commitSeq, present, userId, familyId);
+            }
+            throw error;
+        }
+        if (result != null) afterTransition();
+        return result;
+    }
+
+    /**
+     * After an applied credential commit, which confirms the login an edit
+     * saved before this launch was for: that exact edit goes on the preference
+     * route (it mints no row) without waiting for a register. In the
+     * foreground a commit (a token refresh, say) starts nothing for an edit
+     * made since, which the web layer's debounced register carries. While
+     * away the stop edge already ran, so whatever edit is due gets a job: a
+     * now-recorded change may have held it back. Nothing is used up here, so
+     * a commit after a refused job asks again.
+     */
+    private void afterTransition() {
+        try {
+            JSONObject[] due = prefsDue(state());
+            if (due == null) return;
+            Snapshot snapshot = prefsSnapshot(due[0], due[1]);
+            boolean foundAtBoot =
+                bootEdit != null &&
+                bootEdit.incarnation == snapshot.incarnation &&
+                bootEdit.prefSeq == snapshot.prefSeq;
+            if (foundAtBoot || away) jobs.schedule(PREFS_JOB_ID, snapshot);
+        } catch (BindingException error) {
+            LOG.log(Level.WARNING, "push binding edit not handed off", error);
+        }
+    }
+
+    /**
+     * A committed credential state native could not record (a store or
+     * signing failure). Native retries it itself when the app is stopped and
+     * resumed, so a sign-out still journals its remove while the WebView is
+     * not running; a newer commit supersedes it.
+     */
+    private static final class PendingTransition {
+
+        final String bootId;
+        final long commitSeq;
+        final boolean present;
+        final String userId;
+        final String familyId;
+
+        PendingTransition(String bootId, long commitSeq, boolean present, String userId, String familyId) {
+            this.bootId = bootId;
+            this.commitSeq = commitSeq;
+            this.present = present;
+            this.userId = userId;
+            this.familyId = familyId;
+        }
+    }
+
+    private PendingTransition pendingTransition;
+
+    /** Called holding this. */
+    private void retryPendingTransition() {
+        PendingTransition pending = pendingTransition;
+        if (pending == null) return;
+        try {
+            transition(pending.bootId, pending.commitSeq, pending.present, pending.userId, pending.familyId);
+        } catch (BindingException error) {
+            LOG.log(Level.WARNING, "push binding credential change still not recorded", error);
+        }
+    }
+
+    private Long[] applyTransition(String bootId, long commitSeq, boolean present, String userId, String familyId)
+        throws BindingException {
+        if (this.bootId == null || !this.bootId.equals(bootId) || commitSeq < lastCommitSeq || commitSeq <= 0) {
+            return null;
+        }
+        JSONObject s = state();
+        // The same commit again (the web layer retrying one native already
+        // recorded on its own): applied, with the incarnation it left.
+        if (commitSeq == lastCommitSeq) {
+            JSONObject current = s.optJSONObject("active");
+            return new Long[] { current == null ? null : current.optLong("incarnation") };
+        }
+        JSONObject active = s.optJSONObject("active");
+        JSONObject opening = null;
+        if (present) {
+            if (userId == null || userId.isEmpty() || familyId == null || familyId.isEmpty()) {
+                throw new BindingException("a present credential needs userId and familyId");
+            }
+            // The same login at the same endpoint keeps its incarnation. At
+            // another endpoint it is a new binding: the old incarnation closes
+            // at its own issuer and a fresh one opens here.
+            if (
+                atEndpoint(s, active) &&
+                userId.equals(active.optString("userId")) &&
+                familyId.equals(active.optString("familyId"))
+            ) {
+                lastCommitSeq = commitSeq;
+                return new Long[] { active.optLong("incarnation") };
+            }
+            opening = new JSONObject();
+            put(opening, "incarnation", s.optLong("incarnations") + 1);
+            put(opening, "userId", userId);
+            put(opening, "familyId", familyId);
+            // The endpoint is part of the binding: every register, preference
+            // write and remove of this incarnation is for it. For a login kept
+            // from before native existed, that is the authn the shell is
+            // configured for, which the shell itself already presents the
+            // credential to (credentials carry no issuer).
+            put(opening, "origin", s.optString("origin"));
+        }
+        boolean journaled = false;
+        if (active != null) {
+            close(active, s);
+            journaled = true;
+        }
+        if (opening != null) put(s, "incarnations", opening.optLong("incarnation"));
+        put(s, "active", opening == null ? JSONObject.NULL : opening);
+        save(s);
+        lastCommitSeq = commitSeq;
+        if (journaled) jobs.schedule(REMOVE_JOB_ID, null);
+        return new Long[] { opening == null ? null : opening.optLong("incarnation") };
+    }
+
+    synchronized long providerToken(String token) throws BindingException {
+        JSONObject s = state();
+        if (!token.equals(s.optString("token", null))) {
+            put(s, "token", token);
+            put(s, "tokenGeneration", s.optLong("tokenGeneration") + 1);
+            save(s);
+        }
+        return s.optLong("tokenGeneration");
+    }
+
+    synchronized JSONArray mutedSet(String userId) throws BindingException {
+        JSONObject prefs = users(state()).optJSONObject(userId);
+        return prefs == null ? null : prefs.optJSONArray("set");
+    }
+
+    synchronized void importMutedSet(String userId, JSONArray set) throws BindingException {
+        JSONObject s = state();
+        if (users(s).has(userId)) return;
+        long seq = nextSeq(s);
+        put(users(s), userId, prefs(set, seq, false));
+        save(s);
+    }
+
+    synchronized void edit(long incarnation, String userId, JSONArray set) throws BindingException {
+        JSONObject s = state();
+        JSONObject active = s.optJSONObject("active");
+        if (active == null || active.optLong("incarnation") != incarnation || !userId.equals(active.optString("userId"))) {
+            throw new BindingException("the edit is for an incarnation that is no longer active");
+        }
+        long seq = nextSeq(s);
+        put(users(s), active.optString("userId"), prefs(set, seq, true));
+        s.remove("prefs");
+        put(s, "prefsAttempts", 0);
+        save(s);
+        // Saved after the stop edge: the edge already ran, so this edit gets
+        // its own job.
+        JSONObject[] due = newPrefsDue(s);
+        if (away && due != null) jobs.schedule(PREFS_JOB_ID, prefsSnapshot(due[0], due[1]));
+    }
+
+    synchronized JSONObject stampRegister(long incarnation, long generation) throws BindingException {
+        JSONObject s = state();
+        JSONObject active = s.optJSONObject("active");
+        String token = s.optString("token", null);
+        if (
+            pendingTransition != null ||
+            !atEndpoint(s, active) ||
+            active.optLong("incarnation") != incarnation ||
+            s.optLong("tokenGeneration") != generation ||
+            token == null
+        ) {
+            return null;
+        }
+        String userId = active.optString("userId");
+        JSONObject prefs = users(s).optJSONObject(userId);
+        JSONArray set = prefs == null ? new JSONArray() : prefs.optJSONArray("set");
+        long prefSeq = prefs == null ? 0 : prefs.optLong("prefSeq");
+        long revision = nextSeq(s);
+        put(active, "mayHaveRegistered", true);
+        JSONObject fields = new JSONObject();
+        put(fields, "kind", "register");
+        put(fields, "incarnation", incarnation);
+        put(fields, "revision", revision);
+        put(fields, "userId", userId);
+        put(fields, "familyId", active.optString("familyId"));
+        put(fields, "token", token);
+        put(fields, "platform", s.optString("platform", "android"));
+        put(fields, "environment", s.optString("environment", "production"));
+        put(fields, "prefRevision", prefSeq);
+        put(fields, "mutedSeverities", set);
+        String[] signed = sign(fields, s);
+        save(s);
+        String requestId = UUID.randomUUID().toString();
+        pendingRegisters.add(new PendingRegister(requestId, active.optString("origin"), incarnation, userId, prefSeq));
+        while (pendingRegisters.size() > MAX_PENDING_REGISTERS) pendingRegisters.removeFirst();
+        JSONObject request = new JSONObject();
+        put(request, "requestId", requestId);
+        put(request, "token", token);
+        put(request, "mutedSeverities", set);
+        put(request, "binding", envelope(signed[0], signed[1], s, true));
+        return request;
+    }
+
+    /**
+     * authn's answer to a register this store stamped (the web layer sends only
+     * registers; native sends every remove and preference write itself).
+     * {reopen, incarnation}: whether the active login opened a fresh
+     * incarnation, and the active one.
+     */
+    synchronized Object[] ack(String requestId, int status, Answer answer) throws BindingException {
+        PendingRegister pending = null;
+        for (Iterator<PendingRegister> it = pendingRegisters.iterator(); it.hasNext();) {
+            PendingRegister candidate = it.next();
+            if (candidate.requestId.equals(requestId)) {
+                pending = candidate;
+                it.remove();
+                break;
+            }
+        }
+        boolean reopen = pending != null && ackRegister(pending, status, answer);
+        JSONObject active = state().optJSONObject("active");
+        return new Object[] { reopen, active == null ? null : active.optLong("incarnation") };
+    }
+
+    // ------------------------------------------------------------ lifecycle
+
+    /** The app was stopped: hand what must still reach authn to the job scheduler. */
+    synchronized void appStopped() {
+        away = true;
+        retryPendingTransition();
+        try {
+            JSONObject s = state();
+            if (removes(s).length() > 0) jobs.schedule(REMOVE_JOB_ID, null);
+            JSONObject[] due = newPrefsDue(s);
+            if (due != null) jobs.schedule(PREFS_JOB_ID, prefsSnapshot(due[0], due[1]));
+        } catch (BindingException error) {
+            LOG.log(Level.WARNING, "push binding state unavailable at stop", error);
+        }
+    }
+
+    /** The app is in the foreground again: a fresh stay away earns fresh attempts. */
+    synchronized void appResumed() {
+        away = false;
+        retryPendingTransition();
+        try {
+            JSONObject s = state();
+            resetAttempts(s);
+            save(s);
+        } catch (BindingException error) {
+            LOG.log(Level.WARNING, "push binding state unavailable at resume", error);
+        }
+    }
+
+    // ----------------------------------------------------------------- jobs
+
+    /**
+     * The OS started a run of the schedule `id` names. A rerun of the same
+     * schedule carries the same id and is its own run.
+     */
+    Run startRun(String id) {
+        Run run = new Run(id);
+        runs.put(id, run);
+        return run;
+    }
+
+    /** The OS stopped the run of the schedule `id` names; nothing if it has ended. */
+    void stopRun(String id) {
+        Run run = runs.get(id);
+        if (run != null) run.stopped = true;
+    }
+
+    /**
+     * Sends what job `jobId` covers now, one request at a time, and settles
+     * each answer, until none is left or `run` is stopped. True when the OS
+     * should run this same job again after its own backoff: something this
+     * run did not settle is due and has sends left (a remove journaled
+     * meanwhile, whose own job the OS may have refused, among them), or the
+     * state could not be read. The OS holds that rerun through the process's
+     * death, and ignores it from a run it stopped or replaced, so a run
+     * stopped by mistake is simply run again.
+     */
+    boolean runJob(int jobId, Snapshot snapshot, Run run) {
+        List<String> settled = new ArrayList<>();
+        try {
+            for (String key : dueKeys(jobId, snapshot)) {
+                if (sendOne(key, snapshot, run)) settled.add(key);
+            }
+            List<String> left = dueKeys(jobId, snapshot);
+            left.removeAll(settled);
+            return !left.isEmpty();
+        } catch (BindingException error) {
+            // Unreadable now says nothing of what is left to send.
+            LOG.log(Level.WARNING, "push binding job could not read its state", error);
+            return true;
+        } finally {
+            runs.remove(run.id, run);
+        }
+    }
+
+    /** The requests job `jobId` covers that still have sends left. */
+    private synchronized List<String> dueKeys(int jobId, Snapshot snapshot) throws BindingException {
+        JSONObject s = state();
+        List<String> keys = new ArrayList<>();
+        if (s.isNull("origin")) return keys;
+        if (jobId == REMOVE_JOB_ID) {
+            JSONArray removes = removes(s);
+            for (int i = 0; i < removes.length(); i++) {
+                keys.add(REMOVE_KEY + removes.optJSONObject(i).optString("requestId"));
+            }
+        } else if (snapshot != null) {
+            keys.add(PREFS_KEY + snapshot.incarnation + ":" + snapshot.prefSeq);
+        }
+        for (Iterator<String> it = keys.iterator(); it.hasNext();) {
+            if (!sendable(s, it.next(), snapshot)) it.remove();
+        }
+        return keys;
+    }
+
+    /** Whether `key` is still this job's to send and has sends left. */
+    private boolean sendable(JSONObject s, String key, Snapshot snapshot) {
+        if (key.startsWith(REMOVE_KEY)) {
+            JSONObject remove = removeOf(s, key);
+            return remove != null && remove.optInt("attempts") < MAX_ATTEMPTS;
+        }
+        return snapshotDue(s, snapshot) && s.optInt("prefsAttempts") < MAX_ATTEMPTS;
+    }
+
+    /**
+     * Prepares, charges, sends and settles `key`, if it is still this job's to
+     * send and the OS has not stopped the run. False when it is not settled,
+     * so a rerun may send it again.
+     */
+    private boolean sendOne(String key, Snapshot snapshot, Run run) {
+        Outgoing request;
+        boolean charged;
+        synchronized (this) {
+            try {
+                // Settled, spent, acknowledged or held back since this run began.
+                if (run.stopped || !sendable(state(), key, snapshot)) return false;
+                request = prepare(key);
+                if (run.stopped) return false;
+                charged = charge(key);
+            } catch (BindingException error) {
+                // It could not be prepared now (a key or store failure):
+                // nothing is sent, so nothing is charged.
+                LOG.log(Level.WARNING, "push binding job could not prepare a request", error);
+                return false;
+            }
+        }
+        // Where the request starts: a stop read here keeps the charge and sends
+        // nothing, and a later one finds the request on the wire.
+        if (run.stopped) return false;
+        JSONObject[] body = new JSONObject[1];
+        int status = transport.post(request.url, request.bearer, request.body, body);
+        synchronized (this) {
+            try {
+                Verdict verdict = settle(key, status, Answer.of(body[0]), request.bearer != null);
+                return verdict != Verdict.RETRY && charged && !request.bearerHeld;
+            } catch (BindingException error) {
+                // Not recorded: the committed state still holds the request,
+                // and it goes again after the backoff.
+                LOG.log(Level.WARNING, "push binding answer not recorded", error);
+                return false;
+            }
+        }
+    }
+
+    /**
+     * Spends one of `key`'s sends, saved before it goes. False when that save
+     * failed: it is sent anyway, uncharged, and the OS runs the job again. A
+     * process that dies, or a run that is stopped, before the send spends it
+     * without one; the request itself stays until it is settled, and a
+     * lifecycle reset sends it again even when that was the last.
+     */
+    private boolean charge(String key) throws BindingException {
+        JSONObject s = state();
+        if (key.startsWith(REMOVE_KEY)) {
+            JSONObject remove = removeOf(s, key);
+            put(remove, "attempts", remove.optInt("attempts") + 1);
+        } else {
+            put(s, "prefsAttempts", s.optInt("prefsAttempts") + 1);
+        }
+        try {
+            save(s);
+            return true;
+        } catch (BindingException error) {
+            LOG.log(Level.WARNING, "push binding send not charged", error);
+            return false;
+        }
+    }
+
+    private static Snapshot prefsSnapshot(JSONObject active, JSONObject prefs) {
+        return new Snapshot(active.optLong("incarnation"), prefs.optLong("prefSeq"));
+    }
+
+    /**
+     * True while the edit `snapshot` names is still the active account's
+     * unacknowledged one. A later edit gets its own job; a job never sends an
+     * edit made after the moment that scheduled it.
+     */
+    private boolean snapshotDue(JSONObject s, Snapshot snapshot) {
+        JSONObject[] due = prefsDue(s);
+        return (
+            due != null &&
+            snapshot != null &&
+            due[0].optLong("incarnation") == snapshot.incarnation &&
+            due[1].optLong("prefSeq") == snapshot.prefSeq
+        );
+    }
+
+    /** The request `key` names, ready to send. */
+    private Outgoing prepare(String key) throws BindingException {
+        JSONObject s = state();
+        String origin = s.optString("origin");
+        JSONObject body = new JSONObject();
+        if (!key.startsWith(REMOVE_KEY)) {
+            JSONObject[] due = prefsDue(s);
+            JSONObject cached = prefsStamp(due[0], due[1], s);
+            put(body, "binding", envelope(cached.optString("stamp"), cached.optString("signature"), s, false));
+            return new Outgoing(url(origin, "api/v3/user/push-tokens/preferences"), null, body.toString(), false);
+        }
+        JSONObject remove = removeOf(s, key);
+        // Each remove goes to the authn that issued its login (signed into its
+        // stamp). A row journaled before rows carried it goes to the current
+        // one, without its bearer.
+        String issuer = remove.optString("origin", null);
+        String bearer = null;
+        boolean bearerHeld = false;
+        if (issuer != null && remove.has("bearer")) {
+            try {
+                bearer = keys.open(remove.optString("bearer"));
+            } catch (UnusableSecretException error) {
+                // It can never be opened: the signature alone goes on.
+                remove.remove("bearer");
+                save(s);
+            } catch (BindingException error) {
+                // The key may recover: the signature alone goes now, and the
+                // authenticated copy after the backoff.
+                bearerHeld = true;
+            }
+        }
+        put(body, "token", remove.isNull("cleanupToken") ? "" : remove.optString("cleanupToken"));
+        put(body, "binding", envelope(remove.optString("stamp"), remove.optString("signature"), s, true));
+        String target = issuer == null ? origin : issuer;
+        return new Outgoing(url(target, "api/v3/user/push-tokens/remove"), bearer, body.toString(), bearerHeld);
+    }
+
+    /** The Transport the app uses: HttpURLConnection, no redirects followed. */
+    private static int perform(String url, String bearer, String requestBody, JSONObject[] body) {
+        HttpURLConnection connection = null;
+        try {
+            connection = (HttpURLConnection) new URL(url).openConnection();
+            // Redirects are answers, not detours, as for the web layer's redirect: "manual".
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(TIMEOUT_MS);
+            connection.setReadTimeout(TIMEOUT_MS);
+            connection.setRequestMethod("POST");
+            if (bearer != null) connection.setRequestProperty("Authorization", "Bearer " + bearer);
+            connection.setRequestProperty("Accept", "application/json");
+            connection.setRequestProperty("Content-Type", "application/json");
+            byte[] bytes = requestBody.getBytes(StandardCharsets.UTF_8);
+            connection.setDoOutput(true);
+            connection.setFixedLengthStreamingMode(bytes.length);
+            try (OutputStream out = connection.getOutputStream()) {
+                out.write(bytes);
+            }
+            int status = connection.getResponseCode();
+            if (status >= 200 && status < 300) {
+                try (InputStream in = connection.getInputStream()) {
+                    body[0] = new JSONObject(readAll(in));
+                } catch (IOException | JSONException error) {
+                    body[0] = null;
+                }
+            }
+            return status;
+        } catch (IOException | RuntimeException error) {
+            return 0;
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
+    private static String readAll(InputStream in) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buffer = new byte[4096];
+        int read;
+        while ((read = in.read(buffer)) != -1) {
+            out.write(buffer, 0, read);
+            if (out.size() > 65_536) throw new IOException("answer too large");
+        }
+        return out.toString("UTF-8");
+    }
+
+    private static String url(String origin, String path) {
+        return origin.endsWith("/") ? origin + path : origin + "/" + path;
+    }
+
+    // -------------------------------------------------------------- answers
+
+    private boolean ackRegister(PendingRegister pending, int status, Answer answer) throws BindingException {
+        if (status < 200 || status >= 300 || answer == null) return false;
+        JSONObject s = state();
+        if ("applied".equals(answer.outcome) || "replay".equals(answer.outcome)) {
+            // authn now holds this incarnation's register: the installation's
+            // one row is this incarnation's, so no older incarnation at this
+            // issuer has rows left, and an older register that lands late is
+            // superseded. Their closes are settled, except a kept bearer's
+            // cleanup of a pre-migration row.
+            boolean settled = answer.incarnation == pending.incarnation && settleSubsumed(s, pending);
+            // The edit is acknowledged only for the incarnation still active:
+            // a late answer from an endpoint the login has left says nothing
+            // of what the new binding holds.
+            JSONObject active = s.optJSONObject("active");
+            JSONObject prefs = users(s).optJSONObject(pending.userId);
+            if (
+                answer.incarnation == pending.incarnation &&
+                active != null &&
+                active.optLong("incarnation") == pending.incarnation &&
+                answer.prefRevision >= pending.prefSeq &&
+                prefs != null &&
+                prefs.optLong("prefSeq") == pending.prefSeq &&
+                prefs.optBoolean("dirty")
+            ) {
+                put(prefs, "dirty", false);
+                // The cached stamp may be another account's pending edit.
+                JSONObject cached = s.optJSONObject("prefs");
+                if (
+                    cached != null &&
+                    cached.optLong("incarnation") == pending.incarnation &&
+                    cached.optLong("prefSeq") == pending.prefSeq
+                ) {
+                    s.remove("prefs");
+                }
+                save(s);
+            } else if (settled) {
+                save(s);
+            }
+            return false;
+        }
+        if ("closed".equals(answer.outcome) && "legacy".equals(answer.closedReason)) {
+            // A downgraded build's unstamped remove closed this login's
+            // binding; the same login opens a fresh incarnation.
+            JSONObject active = s.optJSONObject("active");
+            if (
+                active != null &&
+                active.optLong("incarnation") == pending.incarnation &&
+                pending.userId.equals(active.optString("userId"))
+            ) {
+                long next = s.optLong("incarnations") + 1;
+                put(s, "incarnations", next);
+                put(active, "incarnation", next);
+                s.remove("prefs");
+                save(s);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** What one answer to `key` settles. Called holding this. */
+    private Verdict settle(String key, int status, Answer answer, boolean sentWithBearer) throws BindingException {
+        JSONObject s = state();
+        boolean transientFailure = status == 0 || status == 408 || status == 429 || status >= 500;
+        if (key.startsWith(REMOVE_KEY)) {
+            int index = removeIndex(s, key);
+            if (index < 0) return Verdict.DONE;
+            JSONArray removes = removes(s);
+            JSONObject remove = removes.optJSONObject(index);
+            boolean hasBearer = remove.has("bearer");
+            Verdict verdict;
+            if (transientFailure) {
+                verdict = Verdict.RETRY;
+            } else if (status == 403 || (sentWithBearer && status == 401)) {
+                if (sentWithBearer) {
+                    // The kept bearer no longer verifies: the signature alone
+                    // goes on, with one more send if this was the last. The
+                    // bearer is dropped in the same save, so once per remove.
+                    if (hasBearer && remove.optInt("attempts") >= MAX_ATTEMPTS) {
+                        put(remove, "attempts", MAX_ATTEMPTS - 1);
+                    }
+                    remove.remove("bearer");
+                    verdict = Verdict.RETRY;
+                } else {
+                    verdict = hasBearer ? Verdict.KEEP : Verdict.DONE;
+                }
+            } else if (status >= 200 && status < 300) {
+                String outcome = answer == null ? null : answer.outcome;
+                if ("not-yet".equals(outcome)) {
+                    verdict = Verdict.RETRY;
+                } else if ("not-enrolled".equals(outcome)) {
+                    if (remove.optBoolean("mayHaveRegistered")) {
+                        // A register of this incarnation may still be on the
+                        // wire: the remove is kept and replayed, so a late
+                        // register that lands is closed.
+                        verdict = Verdict.RETRY;
+                    } else if (!hasBearer) {
+                        // Never stamped a register: only an authenticated
+                        // copy can clean up, and without a bearer the row
+                        // lingers (owner ruling D6).
+                        verdict = Verdict.DONE;
+                    } else if (sentWithBearer) {
+                        verdict = Verdict.RETRY;
+                    } else {
+                        verdict = Verdict.KEEP;
+                    }
+                } else if (DEFINITIVE_OUTCOMES.contains(outcome)) {
+                    verdict = Verdict.DONE;
+                } else {
+                    // No answer the phone can read (a body cut off, say):
+                    // authn may not have closed the binding.
+                    verdict = Verdict.RETRY;
+                }
+            } else {
+                verdict = DECIDED_STATUSES.contains(status) ? Verdict.DONE : Verdict.RETRY;
+            }
+            // The binding may be closed, but only an authenticated answer
+            // settles the legacy cleanup the kept bearer is for.
+            if (verdict == Verdict.DONE && hasBearer && !sentWithBearer) verdict = Verdict.KEEP;
+            if (verdict == Verdict.DONE) removes.remove(index);
+            save(s);
+            return verdict;
+        }
+        String[] parts = key.split(":");
+        if (parts.length != 3) return Verdict.DONE;
+        long incarnation;
+        long prefSeq;
+        try {
+            incarnation = Long.parseLong(parts[1]);
+            prefSeq = Long.parseLong(parts[2]);
+        } catch (NumberFormatException error) {
+            return Verdict.DONE;
+        }
+        if (transientFailure) return Verdict.RETRY;
+        if (status == 404) {
+            // An authn without the preference route: the edit stays dirty for
+            // the next register. Only that authn is skipped: the edit went to
+            // its incarnation's own endpoint.
+            JSONObject active = s.optJSONObject("active");
+            if (active != null && active.optLong("incarnation") == incarnation) {
+                prefsStoppedOrigin = active.optString("origin", null);
+            }
+            return Verdict.DONE;
+        }
+        if (status < 200 || status >= 300) return DECIDED_STATUSES.contains(status) ? Verdict.DONE : Verdict.RETRY;
+        String outcome = answer == null ? null : answer.outcome;
+        if ("applied".equals(outcome) || "replay".equals(outcome)) {
+            JSONObject active = s.optJSONObject("active");
+            if (active != null && active.optLong("incarnation") == incarnation) {
+                JSONObject prefs = users(s).optJSONObject(active.optString("userId"));
+                if (prefs != null && prefs.optLong("prefSeq") == prefSeq) {
+                    put(prefs, "dirty", false);
+                    s.remove("prefs");
+                    save(s);
+                }
+            }
+            return Verdict.DONE;
+        }
+        // Anything else says nothing final: an incarnation authn has not seen
+        // yet, or no answer the phone can read.
+        return DEFINITIVE_OUTCOMES.contains(outcome) ? Verdict.DONE : Verdict.RETRY;
+    }
+
+    // --------------------------------------------------------------- stamps
+
+    /**
+     * Closes `active`: journals its signed remove, with the staged bearer when
+     * it belongs to this login, in the same state write as the close.
+     */
+    private void close(JSONObject active, JSONObject s) throws BindingException {
+        // The login's issuer: its bearer goes nowhere else. Without one (an
+        // older record) the remove goes bearerless to the current authn.
+        String issuer = active.optString("origin", null);
+        JSONObject staged = s.optJSONObject("staged");
+        if (
+            staged != null &&
+            !(issuer != null &&
+                issuer.equals(staged.optString("origin", null)) &&
+                active.optString("userId").equals(staged.optString("userId")) &&
+                active.optString("familyId").equals(staged.optString("familyId")))
+        ) {
+            staged = null;
+        }
+        String token = s.optString("token", null);
+        if (staged != null && staged.has("cleanupToken") && !staged.isNull("cleanupToken")) {
+            token = staged.optString("cleanupToken");
+        }
+        long revision = nextSeq(s);
+        JSONObject fields = new JSONObject();
+        put(fields, "kind", "remove");
+        put(fields, "incarnation", active.optLong("incarnation"));
+        put(fields, "revision", revision);
+        put(fields, "userId", active.optString("userId"));
+        put(fields, "familyId", active.optString("familyId"));
+        put(fields, "cleanupToken", token == null ? JSONObject.NULL : token);
+        String[] signed = sign(fields, s, issuer);
+        JSONObject remove = new JSONObject();
+        put(remove, "requestId", UUID.randomUUID().toString());
+        if (issuer != null) put(remove, "origin", issuer);
+        put(remove, "incarnation", active.optLong("incarnation"));
+        put(remove, "revision", revision);
+        put(remove, "cleanupToken", token == null ? JSONObject.NULL : token);
+        put(remove, "stamp", signed[0]);
+        put(remove, "signature", signed[1]);
+        put(remove, "attempts", 0);
+        // Whether a register of this incarnation may be on its way to authn:
+        // then a not-enrolled answer is not final (it may still land).
+        put(remove, "mayHaveRegistered", active.optBoolean("mayHaveRegistered"));
+        if (staged != null && staged.has("bearer")) put(remove, "bearer", staged.optString("bearer"));
+        s.remove("staged");
+        // Every close stays until a definitive answer, or until a newer
+        // register applied at its issuer (see ackRegister); none is evicted.
+        removes(s).put(remove);
+        s.remove("prefs");
+    }
+
+    private JSONObject prefsStamp(JSONObject active, JSONObject prefs, JSONObject s) throws BindingException {
+        JSONObject cached = s.optJSONObject("prefs");
+        long incarnation = active.optLong("incarnation");
+        long prefSeq = prefs.optLong("prefSeq");
+        if (cached != null && cached.optLong("incarnation") == incarnation && cached.optLong("prefSeq") == prefSeq) {
+            return cached;
+        }
+        JSONObject fields = new JSONObject();
+        put(fields, "kind", "preferences");
+        put(fields, "incarnation", incarnation);
+        put(fields, "prefRevision", prefSeq);
+        put(fields, "mutedSeverities", prefs.optJSONArray("set"));
+        String[] signed = sign(fields, s);
+        cached = new JSONObject();
+        put(cached, "incarnation", incarnation);
+        put(cached, "prefSeq", prefSeq);
+        put(cached, "stamp", signed[0]);
+        put(cached, "signature", signed[1]);
+        put(s, "prefs", cached);
+        save(s);
+        return cached;
+    }
+
+    /** {stamp, signature}, both base64url, for the current authn. */
+    private String[] sign(JSONObject fields, JSONObject s) throws BindingException {
+        return sign(fields, s, null);
+    }
+
+    /** {stamp, signature}, both base64url, for authn `issuer` (null: the current one). */
+    private String[] sign(JSONObject fields, JSONObject s, String issuer) throws BindingException {
+        String origin = issuer != null ? issuer : s.optString("origin", null);
+        if (origin == null) throw new BindingException("the push binding is not booted");
+        put(fields, "v", 1);
+        put(fields, "origin", origin);
+        put(fields, "installationId", s.optString("installationId"));
+        byte[] bytes = fields.toString().getBytes(StandardCharsets.UTF_8);
+        byte[] signature = keys.sign(s.optString("installationId"), bytes);
+        return new String[] { base64url(bytes), base64url(signature) };
+    }
+
+    private JSONObject envelope(String stamp, String signature, JSONObject s, boolean withKey) throws BindingException {
+        JSONObject envelope = new JSONObject();
+        put(envelope, "stamp", stamp);
+        put(envelope, "signature", signature);
+        put(envelope, "publicKey", withKey ? keys.publicKey(s.optString("installationId")) : JSONObject.NULL);
+        return envelope;
+    }
+
+    private static String base64url(byte[] bytes) {
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+
+    // ---------------------------------------------------------------- state
+
+    /** Whether `active` is a login bound at the endpoint this process booted for. */
+    private static boolean atEndpoint(JSONObject s, JSONObject active) {
+        return active != null && active.optString("origin", "").equals(s.optString("origin", null));
+    }
+
+    /**
+     * Drops the closes `pending`'s applied register made moot: older
+     * incarnations at its issuer, without a kept bearer. True if any went.
+     *
+     * The journal's rule, from authn's push-binding-registry.ts
+     * (traycerai/traycer-internal#10895): a remove deletes only its own
+     * incarnation's rows (removeInTransaction, ownIncarnationRows, :536-542
+     * and :612-619), and one for an incarnation authn never saw open only
+     * tombstones, leaving older rows (:586-609). So a newer close never
+     * covers an older one, and none may be evicted. An applied register, in
+     * contrast, makes its token row the installation's one row and deletes
+     * every other address the installation held (registerInTransaction,
+     * :405-439), and an older register that lands later is superseded (:342).
+     * So a close settles on a definitive answer to its own remove, or once a
+     * newer incarnation's register applied at the same issuer.
+     */
+    private static boolean settleSubsumed(JSONObject s, PendingRegister pending) {
+        JSONArray removes = removes(s);
+        JSONArray kept = new JSONArray();
+        for (int i = 0; i < removes.length(); i++) {
+            JSONObject remove = removes.optJSONObject(i);
+            boolean moot =
+                pending.origin.equals(remove.optString("origin", null)) &&
+                remove.optLong("incarnation") < pending.incarnation &&
+                !remove.has("bearer");
+            if (!moot) kept.put(remove);
+        }
+        if (kept.length() == removes.length()) return false;
+        put(s, "removes", kept);
+        return true;
+    }
+
+    private JSONObject[] prefsDue(JSONObject s) {
+        // A credential change native has not recorded yet may close this
+        // login: no edit goes for it until that change is recorded.
+        if (pendingTransition != null) return null;
+        JSONObject active = s.optJSONObject("active");
+        if (!atEndpoint(s, active) || active.optString("origin").equals(prefsStoppedOrigin)) return null;
+        JSONObject prefs = users(s).optJSONObject(active.optString("userId"));
+        if (prefs == null || !prefs.optBoolean("dirty")) return null;
+        return new JSONObject[] { active, prefs };
+    }
+
+    /**
+     * prefsDue for new preference work at the edges: none until this boot's
+     * startup commit confirmed the persisted login. Work already handed to
+     * the OS (a job and its retries) goes by prefsDue alone.
+     */
+    private JSONObject[] newPrefsDue(JSONObject s) {
+        return lastCommitSeq > 0 ? prefsDue(s) : null;
+    }
+
+    private static JSONObject prefs(JSONArray set, long prefSeq, boolean dirty) {
+        JSONObject prefs = new JSONObject();
+        put(prefs, "set", set);
+        put(prefs, "prefSeq", prefSeq);
+        put(prefs, "dirty", dirty);
+        return prefs;
+    }
+
+    private static long nextSeq(JSONObject s) {
+        long seq = s.optLong("seq") + 1;
+        put(s, "seq", seq);
+        return seq;
+    }
+
+    private static void resetAttempts(JSONObject s) {
+        put(s, "prefsAttempts", 0);
+        JSONArray removes = removes(s);
+        for (int i = 0; i < removes.length(); i++) put(removes.optJSONObject(i), "attempts", 0);
+    }
+
+    private static JSONObject users(JSONObject s) {
+        JSONObject users = s.optJSONObject("users");
+        if (users == null) {
+            users = new JSONObject();
+            put(s, "users", users);
+        }
+        return users;
+    }
+
+    private static JSONArray removes(JSONObject s) {
+        JSONArray removes = s.optJSONArray("removes");
+        if (removes == null) {
+            removes = new JSONArray();
+            put(s, "removes", removes);
+        }
+        return removes;
+    }
+
+    /** Where the journaled remove `key` names is in removes(s), or -1. */
+    private static int removeIndex(JSONObject s, String key) {
+        String requestId = key.substring(REMOVE_KEY.length());
+        JSONArray removes = removes(s);
+        for (int i = 0; i < removes.length(); i++) {
+            if (requestId.equals(removes.optJSONObject(i).optString("requestId"))) return i;
+        }
+        return -1;
+    }
+
+    private static JSONObject removeOf(JSONObject s, String key) {
+        int index = removeIndex(s, key);
+        return index < 0 ? null : removes(s).optJSONObject(index);
+    }
+
+    private static void put(JSONObject object, String key, Object value) {
+        try {
+            object.put(key, value);
+        } catch (JSONException error) {
+            throw new IllegalArgumentException(error);
+        }
+    }
+
+    /** A detached copy of the committed state: changes to it reach the store only through save. */
+    private JSONObject state() throws BindingException {
+        if (committed == null) {
+            byte[] bytes;
+            try {
+                bytes = disk.read();
+            } catch (IOException error) {
+                // The file may still be there: a later call reads it again.
+                throw new BindingException("reading the push binding failed");
+            }
+            JSONObject read = null;
+            if (bytes != null) {
+                try {
+                    read = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
+                    if (!read.has("installationId")) read = null;
+                } catch (JSONException error) {
+                    read = null;
+                }
+            }
+            if (read != null) {
+                committed = read.toString();
+            } else {
+                // No file, or one that can never be parsed: a new installation
+                // with its own id and key.
+                JSONObject fresh = new JSONObject();
+                put(fresh, "installationId", UUID.randomUUID().toString());
+                save(fresh);
+            }
+        }
+        try {
+            return new JSONObject(committed);
+        } catch (JSONException error) {
+            throw new BindingException("the push binding state is unreadable");
+        }
+    }
+
+    /** Writes `s`; only a write that succeeded becomes the committed state. */
+    private void save(JSONObject s) throws BindingException {
+        String text = s.toString();
+        try {
+            disk.write(text.getBytes(StandardCharsets.UTF_8));
+        } catch (IOException error) {
+            throw new BindingException("saving the push binding failed");
+        }
+        committed = text;
+    }
+}

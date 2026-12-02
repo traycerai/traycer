@@ -10,6 +10,8 @@ import type { HostScopeOption } from "@/components/settings/host-scope/host-scop
 import {
   hostScopeNeedsUpdate,
   isHostScopeUsable,
+  unreachableNoticeTitle,
+  vanishedNoticeTitle,
 } from "@/components/settings/host-scope/host-scope-status";
 import { HOST_UPDATE_REQUIRED_DETAIL } from "@/components/settings/host-scope/host-health";
 import { HostUpdateRequiredAction } from "@/components/settings/host-scope/host-update-required-action";
@@ -23,7 +25,6 @@ import { cn } from "@/lib/utils";
 import { isHostTransportFailure } from "@/lib/host-error-toast";
 import { TeamViewingHostReadContext } from "@/components/settings/host-scope/team-viewing-host-read-context";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { hostLabelAtSentenceStart } from "@/hooks/agent/use-host-reachability";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 // A host name inside this notice is the whole label of the action. The button
@@ -100,7 +101,7 @@ export function HostScopeGate(props: {
     return (
       <HostScopeNotice
         tone="warn"
-        title={`${hostLabelAtSentenceStart(scope.hostLabel)} is no longer registered`}
+        title={vanishedNoticeTitle(scope.hostLabel)}
         detail="It was removed from your account, or signed out. Nothing here can act on it."
         action={
           scope.readOnly ? null : (
@@ -342,11 +343,6 @@ export function UnreachableNotice(props: {
       testId="host-scope-unreachable"
     />
   );
-}
-
-/** The away notice's title, also the status line of a row that read nothing. */
-function unreachableNoticeTitle(host: HostScopeOption): string {
-  return `Can't reach ${host.name} from here`;
 }
 
 type HostReadFailureForm = "notice" | "line";

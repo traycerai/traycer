@@ -140,7 +140,7 @@ export function createTeamEnvironmentCloudHandlers(
     method: Method,
     params: RequestOfMethod<HostRpcRegistry, Method>,
   ): Promise<
-    MockFixtureResponse<Method, ResponseOfMethod<HostRpcRegistry, Method>>
+    | MockFixtureResponse<Method, ResponseOfMethod<HostRpcRegistry, Method>>
     | undefined
   > {
     calls.push({ method, params });

@@ -1,5 +1,10 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  QueryClient,
+  QueryClientProvider,
+  hashKey,
+} from "@tanstack/react-query";
+import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -822,20 +827,38 @@ describe("<HostOverviewSettingsCard />", () => {
     expect(calls.outcomes).toEqual([]);
   });
 
-  it("shows the unfinished give line when a fresh status has no attempt", async () => {
+  it("shows the unfinished give line once a status read after the start has no attempt, in the start's own millisecond too", async () => {
     const calls = giveCalls();
-    await openAdminGiveDialog(
+    const queryClient = await openAdminGiveDialog(
       giveHandlers(calls, () => environmentStatusFixture({ move: null }), 0),
       true,
     );
+    const statusHash = hashKey(
+      hostQueryKeys.method(GIVE_HOST_ID, "environment.status", {}),
+    );
+    const answeredAfterStart = new Promise<void>((resolve) => {
+      const stop = queryClient.getQueryCache().subscribe((event) => {
+        if (
+          event.type === "updated" &&
+          event.action.type === "success" &&
+          event.query.queryHash === statusHash &&
+          calls.starts.length > 0
+        ) {
+          stop();
+          resolve();
+        }
+      });
+    });
+    vi.spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 10, 1));
 
     fireEvent.click(
       screen.getByRole("button", { name: "Confirm at this computer" }),
     );
+    await act(() => answeredAfterStart);
 
-    expect(
-      (await screen.findByTestId("team-give-not-finished")).textContent,
-    ).toBe("Giving this computer to Admin team was not finished.");
+    expect(screen.getByTestId("team-give-not-finished").textContent).toBe(
+      "Giving this computer to Admin team was not finished.",
+    );
     expect(calls.outcomes).toEqual([]);
   });
 

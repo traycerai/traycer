@@ -19,6 +19,8 @@ import type {
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
 import type { ReturnedSandbox } from "@/lib/sandboxes/returned-sandbox";
 import type { SandboxSetupFixFile } from "@/lib/sandboxes/sandbox-setup-fix-file";
+import type { SandboxSetupDraftStage } from "@/lib/sandboxes/sandbox-setup-draft-stage";
+import type { SandboxSetupDraftOrigin } from "@/stores/home/landing-draft-store";
 import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budget";
 import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
 import {
@@ -130,6 +132,12 @@ export interface PendingSandboxSend {
   readonly request: PendingSandboxSendRequest;
   readonly content: JsonContent;
   readonly sandboxSetupFixFile?: SandboxSetupFixFile;
+  /**
+   * The setup draft's offer and sandbox, carried to the draft a given-back
+   * message returns to, so it is still a setup draft there.
+   */
+  readonly sandboxSetupOrigin?: SandboxSetupDraftOrigin;
+  readonly sandboxSetupStage?: SandboxSetupDraftStage;
   /** The message as plain text, for the pending bubble and the fallback name. */
   readonly text: string;
   readonly settings: ChatRunSettings;

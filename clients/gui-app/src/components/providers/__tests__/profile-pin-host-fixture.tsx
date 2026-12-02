@@ -17,12 +17,12 @@ import type { RemovedProviderProfile } from "@/components/providers/provider-pro
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
-import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 
 export interface ProfileListAnswer {
   providers: ProviderCliState[];
   native: null;
   removedProfiles: RemovedProviderProfile[];
+  readonly profileRecordsEnvironmentId?: string;
 }
 
 type AnswerProfileNameRequest = RequestOfMethod<
@@ -46,7 +46,6 @@ export interface ProfileListHost {
   readonly answerNameCalls: AnswerProfileNameRequest[];
   readonly setEnabledCalls: SetEnabledRequest[];
   readonly rpcCalls: MockHostMessenger<HostRpcRegistry>["calls"];
-  readonly exposeEnvironmentBinding: () => void;
   readonly setOffersSignIns: (value: boolean | undefined) => void;
   readonly Wrapper: (props: { readonly children: ReactNode }) => ReactNode;
 }
@@ -70,9 +69,7 @@ export function createProfileListHost(input: {
     ) => {
       listCalls.push(params);
       return {
-        providers: input.answer.providers,
-        native: null,
-        removedProfiles: input.answer.removedProfiles,
+        ...input.answer,
         ...(offersSignIns === undefined ? {} : { offersSignIns }),
       };
     },
@@ -145,29 +142,6 @@ export function createProfileListHost(input: {
     requestId: () => "req-1",
     handlers,
   });
-  function exposeEnvironmentBinding(): void {
-    messenger.setHandlers({
-      ...handlers,
-      "environment.status": () =>
-        environmentStatusFixture({
-          principal: { kind: "team", teamName: "Test team" },
-        }),
-      "environment.host.read": () => ({
-        hostId: mockLocalHostEntry.hostId,
-        environment: {
-          environmentId: "environment-profile-fixture",
-          ownerKind: "organization",
-          ownerId: "team-profile-fixture",
-          roomId: "room-profile-fixture",
-          label: "Test team",
-        },
-        explicit: true,
-        enrolledByUserId: "user-profile-fixture",
-        canUnbind: false,
-        sharingGeneration: null,
-      }),
-    });
-  }
   function setOffersSignIns(value: boolean | undefined): void {
     offersSignIns = value;
   }
@@ -199,7 +173,6 @@ export function createProfileListHost(input: {
     answerNameCalls,
     setEnabledCalls,
     rpcCalls: messenger.calls,
-    exposeEnvironmentBinding,
     setOffersSignIns,
     Wrapper,
   };

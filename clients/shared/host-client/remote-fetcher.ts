@@ -13,6 +13,7 @@ import type { AuthEra } from "../auth/request-context-provider";
 import { applyHostKeyPins } from "./host-key-pin";
 import { isSandboxFrozenInEffect } from "./sandbox-control";
 import type { HostDirectoryEntry } from "./host-directory";
+import type { HostFleetRoute } from "../host-selection/selection-authority-contract";
 
 /**
  * Remote-host discovery for Remote Host Support S1 (Architecture §7, §9).
@@ -225,6 +226,33 @@ export function isRemoteHostDirectoryEntry(
   return (
     entry.kind === "remote" && "remoteStatus" in entry && "publicKey" in entry
   );
+}
+
+/**
+ * A registry row's {@link HostFleetRoute}. `offline` splits by the same rule
+ * the dial gate applies ({@link isConfirmedTransportRefusal} with no
+ * session): past the relay fuse window it is refused, inside it a recovery
+ * dial.
+ */
+export function relayFleetRoute(
+  connectivity: HostStatusDTO["connectivity"],
+  withinRelayFuseGrace: boolean,
+): HostFleetRoute {
+  switch (connectivity) {
+    case "connectable":
+      return "relay";
+    case "unknown":
+    case "local-only":
+      return "relay-unconfirmed";
+    case "offline":
+      return withinRelayFuseGrace ? "relay-recovery" : "relay-refused";
+  }
+}
+
+/** {@link relayFleetRoute} for a directory entry; a non-registry entry is `direct`. */
+export function directoryFleetRoute(entry: HostDirectoryEntry): HostFleetRoute {
+  if (!isRemoteHostDirectoryEntry(entry)) return "direct";
+  return relayFleetRoute(entry.remoteStatus.connectivity, entry.relayFuseGrace);
 }
 
 /** Whether a directory entry carries actual sandbox lifecycle facts. */
@@ -577,11 +605,18 @@ export type RemoteHostFetcher = (
  *  - `failed`     — transport/timeout/non-ok/parse failure; the directory
  *                   must retain its last-known `remoteEntries` instead of
  *                   wiping them and unbinding an active remote selection.
+ *  - `not-asked`  — the fetcher sent nothing: the credential the refresh was
+ *                   issued for may not be spent yet (its verdict is still
+ *                   being projected) or is no longer the live one. Not an
+ *                   answer about the hosts and not a failure to read them,
+ *                   so the directory changes nothing; the edge that ends the
+ *                   wait (the verdict, the newer era) refreshes on its own.
  */
 export type RemoteHostFetchOutcome =
   | { readonly kind: "hosts"; readonly entries: readonly HostDirectoryEntry[] }
   | { readonly kind: "signed-out" }
-  | { readonly kind: "failed" };
+  | { readonly kind: "failed" }
+  | { readonly kind: "not-asked" };
 
 export const fetchRemoteHosts: RemoteHostFetcher = async () => {
   return { kind: "hosts", entries: [] };

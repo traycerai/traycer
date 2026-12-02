@@ -154,7 +154,13 @@ function listBody(offers: Offers): ListResponse {
     shownCopy: null,
   };
   if (offers === "absent") return body;
-  return { ...body, offersSignIns: offers };
+  return {
+    ...body,
+    offersSignIns: offers,
+    ...(offers
+      ? { profileRecordsEnvironmentId: SIGN_IN_REQUEST_FIXTURE.environmentId }
+      : {}),
+  };
 }
 
 function startedBody(): StartResponse {
@@ -180,6 +186,9 @@ function nothingChanged(
     refusal: null,
     installation: null,
     profileOutcome: outcome,
+    ...(outcome?.kind === "signed-in" || outcome?.kind === "already-signed-in"
+      ? { profileOutcomeEnvironmentId: SIGN_IN_REQUEST_FIXTURE.environmentId }
+      : {}),
   };
 }
 
@@ -216,12 +225,9 @@ function signedInAwait(
     profiles: [row],
   };
   return {
+    ...nothingChanged(outcome),
     state,
     existingProfileId: PROFILE_ID,
-    codeRejected: false,
-    refusal: null,
-    installation: null,
-    profileOutcome: outcome,
   };
 }
 
@@ -281,9 +287,9 @@ function renderReauth(input: {
     });
   } else {
     recordNegotiatedHostManifest(HOST_ID, {
-      "providers.list": { major: 10, minor: 12 },
+      "providers.list": { major: 10, minor: 14 },
       "providers.startLogin": { major: 1, minor: 5 },
-      "providers.awaitLogin": { major: 2, minor: 5 },
+      "providers.awaitLogin": { major: 2, minor: 6 },
       "providers.cancelLogin": { major: 1, minor: 2 },
     });
   }

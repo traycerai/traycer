@@ -1,10 +1,16 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import type { ConfigurationHostAnswer } from "@traycer-clients/shared/environment/configuration-hosts";
+import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import type { EnvironmentInvitation } from "@traycer/protocol/host/environment/contracts";
 import { ChevronDown } from "lucide-react";
+import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
 import {
+  isEnvironmentComputer,
   isStaleLocalPick,
   LOCAL_BADGE_TOOLTIP,
   personalSubtitle,
+  teamOwnsHost,
   type EnvironmentPickerModel,
   type LocalPickerRow,
 } from "@/components/settings/environment/environment-picker-model";
@@ -13,7 +19,10 @@ import {
   type HostNameCollision,
   type HostsRunningConfiguration,
 } from "@/components/settings/environment/hosts-running-configuration-model";
-import { useHostsRunningPersonal } from "@/components/settings/environment/use-hosts-running-configuration";
+import {
+  useHostsRunningConfigurationRead,
+  useHostsRunningPersonal,
+} from "@/components/settings/environment/use-hosts-running-configuration";
 import { EnvironmentPickerRow } from "@/components/settings/environment/environment-picker-row";
 import {
   useInvitedTeamName,
@@ -23,9 +32,15 @@ import { TeamRows } from "@/components/settings/environment/team-rows";
 import { useEnvironmentStatusModel } from "@/components/settings/environment/use-environment-status-model";
 import {
   useHostScopeFor,
+  usePersonalHostScope,
   WINDOW_HOST_SELECTION,
   type HostScope,
 } from "@/components/settings/host-scope/use-host-scope";
+import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import {
+  hostListedOffline,
+  unreachableNoticeTitle,
+} from "@/components/settings/host-scope/host-scope-status";
 import { InviteAcceptDialog } from "@/components/settings/members/invite-accept-dialog";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
@@ -41,12 +56,21 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
+  configurationOf,
   environmentPickValue,
+  leavesWithConfiguration,
   PERSONAL_PICK,
+  type ConfigurationPick,
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
-import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import {
+  useEnvironmentPick,
+  useSettingsEnvironmentPickStore,
+} from "@/stores/settings/settings-environment-pick-store";
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
 import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
 import {
@@ -64,7 +88,10 @@ import {
  * can be another computer's Local row: a pick never changes to a different
  * computer by itself.
  */
-function useEnvironmentPickerModel(scope: HostScope): EnvironmentPickerModel {
+function useEnvironmentPickerModel(scope: HostScope): {
+  readonly picker: EnvironmentPickerModel;
+  readonly statuses: ReadonlyMap<string, EnvironmentStatusResponseV11 | null>;
+} {
   const model = useEnvironmentStatusModel(scope);
   const pick = useSettingsEnvironmentPickStore((state) => state.pick);
   const setPickUnprompted = useSettingsEnvironmentPickStore(
@@ -74,17 +101,61 @@ function useEnvironmentPickerModel(scope: HostScope): EnvironmentPickerModel {
     (state) => state.setDefaultPick,
   );
   const statuses = model.statuses;
-  const stale = isStaleLocalPick(pick, model.picker, statuses);
+  const staleHostId =
+    pick?.kind === "local" && isStaleLocalPick(pick, model.picker, statuses)
+      ? pick.hostId
+      : null;
   const { defaultPick } = model.picker;
   // Syncs host-reported state into the window's pick: the store is read by
   // pages that do not mount this hook.
   useEffect(() => {
     setDefaultPick(defaultPick, scope.activeHostId);
   }, [defaultPick, setDefaultPick, scope.activeHostId]);
+  // Only the pick this render found stale: a newer pick is left alone.
   useEffect(() => {
-    if (stale) setPickUnprompted(PERSONAL_PICK);
-  }, [stale, setPickUnprompted]);
-  return model.picker;
+    if (staleHostId === null) return;
+    const current = useSettingsEnvironmentPickStore.getState().pick;
+    if (current?.kind === "local" && current.hostId === staleHostId) {
+      setPickUnprompted(PERSONAL_PICK);
+    }
+  }, [staleHostId, setPickUnprompted]);
+  return model;
+}
+
+/**
+ * A computer that is away and has not answered since the app opened, so its
+ * own status is unknown, still has a row the person can pick: it says the
+ * computer cannot be reached, offers no move, and its pages show it away.
+ * Only while Personal's host list has answered without it (its settings have
+ * not moved), and never for a team's computer.
+ */
+function awayPickerRows(input: {
+  readonly hosts: readonly HostScopeOption[];
+  readonly statuses: ReadonlyMap<string, EnvironmentStatusResponseV11 | null>;
+  readonly localRows: readonly LocalPickerRow[];
+  readonly running: HostsRunningConfiguration;
+}): readonly LocalPickerRow[] {
+  if (input.running.state !== "ready") return [];
+  const runningIds = new Set(input.running.hosts.map((host) => host.hostId));
+  return input.hosts
+    .filter(
+      (host) =>
+        isEnvironmentComputer(host) &&
+        !teamOwnsHost(host) &&
+        (!host.connectable || hostListedOffline(host)) &&
+        (input.statuses.get(host.hostId) ?? null) === null &&
+        !runningIds.has(host.hostId) &&
+        !input.localRows.some((row) => row.hostId === host.hostId),
+    )
+    .map((host) => ({
+      kind: "local",
+      hostId: host.hostId,
+      name: host.name,
+      subtitle: unreachableNoticeTitle(host),
+      verb: null,
+      needsUpdate: false,
+      defaultsToLocal: false,
+    }));
 }
 
 /**
@@ -93,10 +164,133 @@ function useEnvironmentPickerModel(scope: HostScope): EnvironmentPickerModel {
  * replaces the rail's list. Without it a Local pick whose computer has since
  * moved, or turned out to be a team's, would keep its page offering the move.
  * Mounted with every Settings page (`SettingsPanelForSection`); with the
- * dropdown on screen too, both write the same answer.
+ * dropdown on screen too, both write the same answer. A Local pick whose
+ * computer the account's host lists, both read, no longer name is Personal on
+ * the same page, and a computer chosen inside a configuration that they no
+ * longer name is dropped, so the configuration opens with none chosen. This
+ * holds for a pick or a computer restored after a reload too. On a team, a
+ * computer chosen inside it is dropped too once the team's own list answers
+ * without it, so the page shows the team (`leavesWithConfiguration`). An
+ * offline computer, or a list that failed, keeps both.
  */
 export function EnvironmentPickUpkeep(): ReactNode {
   useEnvironmentPickerModel(useHostScopeFor(WINDOW_HOST_SELECTION));
+  const removedHostId = usePersonalHostScope().vanishedHostId;
+  useEffect(() => {
+    if (removedHostId === null) return;
+    const { pick, setPickUnprompted } =
+      useSettingsEnvironmentPickStore.getState();
+    if (pick?.kind === "local" && pick.hostId === removedHostId) {
+      setPickUnprompted(PERSONAL_PICK);
+    }
+  }, [removedHostId]);
+  const { hosts, listsResolved, listsFailed } = useHostOptions();
+  const chosen = useSettingsHostScopeStore((state) => state.hostByEnvironment);
+  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
+  const pick = useEnvironmentPick();
+  const pickEnvironment = environmentPickValue(pick);
+  const pickHostId = chosen[pickEnvironment]?.hostId ?? null;
+  useEffect(() => {
+    if (!listsResolved || listsFailed) return;
+    const listed = new Set(hosts.map((host) => host.hostId));
+    const removed = Object.entries(chosen).filter(
+      ([, host]) => host !== undefined && !listed.has(host.hostId),
+    );
+    if (removed.length === 0) return;
+    // These lists judge this account's choices, as they stood when rendered:
+    // a choice made since, or another account's, is not theirs to drop.
+    if ((useAuthStore.getState().contextMetadata?.userId ?? null) !== userId) {
+      return;
+    }
+    useSettingsHostScopeStore.setState((state) => {
+      const hostByEnvironment = { ...state.hostByEnvironment };
+      for (const [environment, host] of removed) {
+        if (hostByEnvironment[environment]?.hostId === host?.hostId) {
+          delete hostByEnvironment[environment];
+        }
+      }
+      return { hostByEnvironment };
+    });
+  }, [hosts, listsResolved, listsFailed, chosen, userId]);
+  const configuration = configurationOf(pick);
+  return configuration !== null &&
+    leavesWithConfiguration(configuration) &&
+    pickHostId !== null ? (
+    <LeftConfigurationUpkeep
+      key={JSON.stringify([pickEnvironment, pickHostId])}
+      configuration={configuration}
+      environment={pickEnvironment}
+      hostId={pickHostId}
+    />
+  ) : null;
+}
+
+/**
+ * Drops the computer chosen inside `configuration` (`hostId`, kept under
+ * `environment`) on one input only: the content of a successful answer of the
+ * configuration's own list, given after this asked, that does not list it.
+ * Mounted only while such a computer is chosen, so nothing is read otherwise.
+ *
+ * The answer is recognised as `useGoneConfiguration` recognises one: a
+ * read's success (never a write into the cache) of the one query entry the
+ * page reads, after a sample taken with
+ * the read under way cancelled, so a reply carrying a list from before the
+ * computer rejoined cannot count, and no timestamp, which an ask and a cached
+ * answer can share within a millisecond. It is judged from that success's own
+ * list, never from what the page derives: a failure, a refusal that withholds
+ * the list, or a cached answer leaves the choice as it is.
+ */
+function LeftConfigurationUpkeep(props: {
+  readonly configuration: ConfigurationPick;
+  readonly environment: string;
+  readonly hostId: string;
+}): ReactNode {
+  const { environment, hostId } = props;
+  const read = useHostsRunningConfigurationRead(props.configuration, true);
+  const { retry } = read.membership;
+  const entryHash = read.listEntryHash;
+  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    if (entryHash === null) return;
+    const cache = queryClient.getQueryCache();
+    // Cancelled and sampled in one step: nothing is in flight at the sample,
+    // so a later success can only come from the read asked below.
+    void cache.get(entryHash)?.cancel({ revert: true });
+    const asked = cache.get(entryHash)?.state.dataUpdateCount ?? 0;
+    const watching = cache.subscribe((event) => {
+      if (
+        event.query.queryHash !== entryHash ||
+        event.type !== "updated" ||
+        event.action.type !== "success" ||
+        // A write into the cache (`setQueryData`) is no answer of the list.
+        event.action.manual === true ||
+        event.query.state.dataUpdateCount <= asked
+      )
+        return;
+      const answer = cache.get<ConfigurationHostAnswer>(entryHash)?.state.data;
+      // The answer as this app may show it, with its computer as it is now.
+      if (
+        answer === undefined ||
+        answer
+          .shown(readLocalHostIdSnapshot())
+          .hosts.some((row) => row.hostId === hostId)
+      )
+        return;
+      // This answer judges this account's choice as it stands now.
+      if ((useAuthStore.getState().contextMetadata?.userId ?? null) !== userId)
+        return;
+      useSettingsHostScopeStore.setState((state) => {
+        if (state.hostByEnvironment[environment]?.hostId !== hostId)
+          return state;
+        const hostByEnvironment = { ...state.hostByEnvironment };
+        delete hostByEnvironment[environment];
+        return { hostByEnvironment };
+      });
+    });
+    retry();
+    return watching;
+  }, [entryHash, queryClient, retry, userId, environment, hostId]);
   return null;
 }
 
@@ -109,8 +303,20 @@ export function EnvironmentPickUpkeep(): ReactNode {
 export function EnvironmentPicker(props: {
   readonly scope: HostScope;
 }): ReactNode {
-  const model = useEnvironmentPickerModel(props.scope);
+  const status = useEnvironmentPickerModel(props.scope);
   const running = useHostsRunningPersonal(true);
+  const model: EnvironmentPickerModel = {
+    ...status.picker,
+    localRows: [
+      ...status.picker.localRows,
+      ...awayPickerRows({
+        hosts: props.scope.hosts,
+        statuses: status.statuses,
+        localRows: status.picker.localRows,
+        running,
+      }),
+    ],
+  };
   const openAddHost = useAddHostDialogStore((state) => state.openDialog);
   const pick = useSettingsEnvironmentPickStore(
     (state) => state.pick ?? model.defaultPick,
@@ -213,10 +419,7 @@ export function EnvironmentPicker(props: {
       <InviteAcceptDialog
         invitation={reviewing}
         onClose={() => setReviewing(null)}
-        onAccepted={(environmentId) => {
-          setReviewing(null);
-          setPick({ kind: "team", environmentId });
-        }}
+        onAccepted={() => setReviewing(null)}
       />
     </>
   );

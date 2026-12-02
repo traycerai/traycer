@@ -3,7 +3,10 @@ import {
   type RemoteHostFetcher,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
-import type { AuthService } from "@/lib/auth/auth-service";
+import {
+  SupersededAuthEraError,
+  type AuthService,
+} from "@/lib/auth/auth-service";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
 
 /**
@@ -41,10 +44,18 @@ import { HostDirectoryService } from "@/lib/host/host-directory-service";
  *    waiting on the next poll. It is `failed` - the retain-last-known path -
  *    and a REAL sign-out still clears: sign-out commits a new era (identity
  *    `null`, generation bumped) before announcing, so an in-flight fetch for
- *    the old era throws `SupersededAuthEraError` (also `failed`) and the
+ *    the old era throws `SupersededAuthEraError` (`not-asked`, below) and the
  *    transition-driven refresh under the new era performs the clear.
  *
- * A thrown network error - or a refused era - becomes `failed` so
+ * A read that never went out is `not-asked`, never `failed`: a refused era
+ * (`SupersededAuthEraError`), or a read issued while a verdict is being
+ * projected for its era (`AuthService.isProjectingVerdictFor`). Both keep the
+ * last-known rows, and neither concludes discovery: the edge that ends the
+ * wait refreshes again. Counting the second as a failure is what showed
+ * "Couldn't load your hosts" on every fresh sign-in while the real reads were
+ * still in flight.
+ *
+ * A thrown network error becomes `failed` so
  * `HostDirectoryService.refresh()` retains the last-known remote entries
  * instead of wiping the merged directory and unbinding an active remote
  * selection.
@@ -56,26 +67,29 @@ export function buildDefaultRemoteFetcher(
   runnerHost: IRunnerHost,
 ): RemoteHostFetcher {
   return async (era) => {
+    // Read in the same synchronous run as the bearer gate it explains:
+    // `fetchRegisteredHosts` refuses (or sends) before its first await, so the
+    // projection cannot end between this read and that refusal.
+    const awaitingVerdict = auth.isProjectingVerdictFor(era);
     try {
       const response = await auth.fetchRegisteredHosts(era);
       if (response === null) {
         // See the mapping contract above: only a refresh issued for a
         // signed-out era may read `null` as the authoritative clear. For an era
         // that names an identity, `null` is never evidence the account has no
-        // hosts, so it takes the transient retain-last-known path.
+        // hosts.
         //
-        // TWO causes reach it now, and neither is a clear. The registry may
-        // have 401-ed a bearer that is still current; or the session may be
+        // THREE causes reach it, and none is a clear. The registry may have
+        // 401-ed a bearer that is still current (`failed`). The session may be
         // `unverified`, in which case `AuthService.cloudBearer()` refused to
-        // send at all. The second issues no request, so retrying it costs a
-        // local call and nothing on the wire, and the directory heals by itself
-        // the moment a verdict lands. Do NOT "simplify" this to `signed-out` for
-        // the unverified case: that would wipe a user's remote host list because
-        // their laptop woke up on a dead network, which is the exact tear-down
-        // this guard exists to stop.
-        return era.identity === null
-          ? { kind: "signed-out" }
-          : { kind: "failed" };
+        // send because the check came back without a verdict (`failed`: the
+        // honest "could not load"). Do NOT "simplify" that one to `signed-out`:
+        // it would wipe a user's remote host list because their laptop woke up
+        // on a dead network, which is the exact tear-down this guard exists to
+        // stop. Or the verdict is being projected for this very era, and the
+        // edge that ends the projection asks again (`not-asked`).
+        if (era.identity === null) return { kind: "signed-out" };
+        return awaitingVerdict ? { kind: "not-asked" } : { kind: "failed" };
       }
       return {
         kind: "hosts",
@@ -83,8 +97,10 @@ export function buildDefaultRemoteFetcher(
           hostListItemToDirectoryEntry(item, runnerHost.relayBaseUrl),
         ),
       };
-    } catch {
-      return { kind: "failed" };
+    } catch (error) {
+      return error instanceof SupersededAuthEraError
+        ? { kind: "not-asked" }
+        : { kind: "failed" };
     }
   };
 }

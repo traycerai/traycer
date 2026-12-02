@@ -642,7 +642,7 @@ export async function writeCliConfig(next: CliConfig): Promise<void> {
 }
 
 /** What an {@link updateCliConfig} merge produces: `next: null` writes nothing. */
-interface CliConfigUpdate<T> {
+export interface CliConfigUpdate<T> {
   readonly next: CliConfig | null;
   readonly result: T;
 }
@@ -667,7 +667,7 @@ function cliConfigLockPath(): string {
  * function of the document read under the lock, so the lock is never held
  * across a caller's own awaited work.
  */
-async function updateCliConfig<T>(
+export async function updateCliConfig<T>(
   apply: (current: CliConfig) => CliConfigUpdate<T>,
 ): Promise<T> {
   return runCliConfigUpdate(async () => apply(await readCliConfig()));

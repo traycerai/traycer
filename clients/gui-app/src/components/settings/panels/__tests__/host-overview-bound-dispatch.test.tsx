@@ -23,6 +23,8 @@ vi.mock("@/components/settings/host-scope/use-scoped-stream-binding", () => ({
 // A marker carrying the host its scope names, so the Overview case below can
 // see the section mounted for the picker's host.
 vi.mock("@/components/settings/panels/host-overview-settings-card", () => ({
+  HostOverviewOpening: (props: { readonly children: ReactNode }) =>
+    props.children,
   HostOverviewSettingsCardSlot: (props: { readonly hostId: string | null }) => (
     <div data-testid="host-settings-source" data-host-id={props.hostId ?? ""} />
   ),
@@ -73,7 +75,7 @@ vi.mock("sonner", () => ({
   },
 }));
 
-import type { ReactElement } from "react";
+import type { ReactElement, ReactNode } from "react";
 import {
   act,
   cleanup,

@@ -192,6 +192,10 @@ function hostTokenOf(value: unknown): HostToken {
  */
 function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
   const tokens = bridge.hostTokens;
+  const readSignedInUser = async (): Promise<string | null> =>
+    (await bridge.authTokenStore.get())?.user.id ?? null;
+  let confirmedChanges = 0;
+  let confirmSignedInUser: (userId: string | null) => void = () => undefined;
   // A window may ask before its refreshed sign-in reaches main: the ask then waits for
   // main's next sign-in change, one per person, a newer one answering the older
   // `already-current`. One from before a sign-out answers `superseded` and never mints.
@@ -371,7 +375,16 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
     RunnerHostInvoke.hostTokensForgetUser,
     async (_event, userId: unknown): Promise<HostTokenEraReply> => {
       assertString(userId, "hostTokensForgetUser.userId");
-      await tokens.forgetUser(userId);
+      if (tokens.hasAuthoritativeUserRead === true) {
+        // A renderer can observe the same departure as main, or report it
+        // after the account has returned. Only main's confirmed transition
+        // advances the era. Discard any read overtaken by its watcher.
+        const startedAt = confirmedChanges;
+        const current = await readSignedInUser();
+        if (confirmedChanges === startedAt) confirmSignedInUser(current);
+      } else {
+        await tokens.forgetUser(userId);
+      }
       return { era: tokens.era(userId) };
     },
   );
@@ -408,12 +421,16 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
   bridge.disposeFns.push(
     forgetHostTokensOnSignOut(
       {
-        current: async () =>
-          (await bridge.authTokenStore.get())?.user.id ?? null,
-        onChange: (listener) =>
-          bridge.authTokenStore.subscribe((change) => {
-            listener(change.present ? change.userId : null);
-          }),
+        current: readSignedInUser,
+        onChange: (listener) => {
+          confirmSignedInUser = (userId) => {
+            confirmedChanges += 1;
+            listener(userId);
+          };
+          return bridge.authTokenStore.subscribe((change) => {
+            confirmSignedInUser(change.present ? change.userId : null);
+          });
+        },
       },
       tokens,
     ),
@@ -1088,6 +1105,11 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
         typeof request.key !== "string"
       )
         return { kind: "failed" };
+      // An older renderer names no computer, which authn answers as before.
+      const expectedHostId =
+        "expectedHostId" in request ? request.expectedHostId : null;
+      if (expectedHostId !== null && typeof expectedHostId !== "string")
+        return { kind: "failed" };
       return replaceEnvironmentApiKeyViaHttp(
         bridge.options.authnBaseUrl,
         bearerToken,
@@ -1096,6 +1118,7 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
           profileId: request.profileId,
           harnessId: request.harnessId,
           key: request.key,
+          expectedHostId,
         },
       );
     },

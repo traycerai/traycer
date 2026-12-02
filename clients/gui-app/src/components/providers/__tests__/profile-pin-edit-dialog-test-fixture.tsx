@@ -45,17 +45,20 @@ export function managedProfileForTest(input: {
   readonly label: string;
   readonly otherNames: readonly string[];
 }): ProviderProfile {
-  return pinProfile({
-    profileId: input.profileId,
-    label: input.label,
-    kind: "managed",
-    enabled: true,
-    authStatus: "authenticated",
-    aliases: [],
-    personNotice: null,
-    terminalOnThisComputer: false,
-    otherNames: input.otherNames,
-  });
+  return {
+    ...pinProfile({
+      profileId: input.profileId,
+      label: input.label,
+      kind: "managed",
+      enabled: true,
+      authStatus: "authenticated",
+      aliases: [],
+      personNotice: null,
+      terminalOnThisComputer: false,
+      otherNames: input.otherNames,
+    }),
+    environmentProfileId: input.profileId,
+  };
 }
 
 export function mountProfileEditDialog(input: {
@@ -71,7 +74,13 @@ export function mountProfileEditDialog(input: {
     hostId: string,
   ) => void;
 }): ProfileListHost {
-  const answer = profileListAnswer(input.profiles);
+  const recordRow = profileUsesRecord(input.profile);
+  const answer = {
+    ...profileListAnswer(input.profiles),
+    profileRecordsEnvironmentId: recordRow
+      ? "environment-profile-fixture"
+      : undefined,
+  };
   const host = createProfileListHost({
     answer,
     answerProfileName: input.answerProfileName,
@@ -79,16 +88,10 @@ export function mountProfileEditDialog(input: {
   });
   host.setOffersSignIns(input.offersSignIns);
   input.bindHost(host.client, host.hostId);
-  const recordRow = profileUsesRecord(input.profile);
-  if (recordRow) host.exposeEnvironmentBinding();
-  const methods = [
-    ...input.methods,
-    ...(recordRow ? ["environment.status", "environment.host.read"] : []),
-  ];
   recordNegotiatedHostManifest(
     host.hostId,
     Object.fromEntries(
-      methods.map((method) => [method, methodVersion(method)]),
+      input.methods.map((method) => [method, methodVersion(method)]),
     ),
   );
   const state = answer.providers[0];
@@ -103,6 +106,7 @@ export function mountProfileEditDialog(input: {
         {recordRow ? <RecordEnvironmentIdReadout client={host.client} /> : null}
         <ProfileEditDialog
           state={state}
+          profileRecordsEnvironmentId={answer.profileRecordsEnvironmentId}
           profile={input.profile}
           profiles={input.profiles}
           canOauth={false}
@@ -127,9 +131,7 @@ function methodVersion(method: string): {
   readonly major: number;
   readonly minor: number;
 } {
-  if (method === "environment.status") return { major: 1, minor: 2 };
-  if (method === "environment.host.read") return { major: 1, minor: 1 };
-  if (method === "providers.list") return { major: 10, minor: 13 };
+  if (method === "providers.list") return { major: 10, minor: 14 };
   if (method === "providers.setEnabled") return { major: 2, minor: 1 };
   return { major: 1, minor: 0 };
 }

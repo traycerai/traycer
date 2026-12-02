@@ -56,9 +56,10 @@ describe("setProfileRecordEnabledViaHttp", () => {
       PROFILE_ID,
       false,
       null,
+      null,
     );
 
-    expect(result).toEqual({ kind: "ok" });
+    expect(result).toEqual({ kind: "ok", enabled: null });
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
       "https://authn.example.test/api/v3/environments/environment-1/items?kind=managed_profile",
@@ -83,6 +84,57 @@ describe("setProfileRecordEnabledViaHttp", () => {
     expect(new Headers(writeInit.headers).get("Authorization")).toBe(
       "Bearer session-token",
     );
+  });
+
+  it("re-reads the item and writes the current revision after host placement refusal", async () => {
+    const hostId = "host-1";
+    const host = {
+      hostId,
+      readEnvironmentId: async () => ENVIRONMENT_ID,
+    };
+    const currentItem = { ...managedProfile, revision: 18 };
+    const fetchMock = fetchMockFor(
+      response(200, JSON.stringify({ items: [managedProfile] })),
+      response(
+        409,
+        JSON.stringify({
+          statusCode: 409,
+          error: "placement changed",
+          code: "host_not_bound",
+        }),
+      ),
+      response(200, JSON.stringify({ items: [currentItem] })),
+      response(204, ""),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await setProfileRecordEnabledViaHttp(
+      AUTHN,
+      "session-token",
+      ENVIRONMENT_ID,
+      HARNESS_ID,
+      PROFILE_ID,
+      false,
+      host,
+      null,
+    );
+
+    expect(result).toEqual({ kind: "ok", enabled: null });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    const firstWrite = fetchMock.mock.calls[1]?.[1];
+    const retriedWrite = fetchMock.mock.calls[3]?.[1];
+    if (firstWrite === undefined || retriedWrite === undefined)
+      throw new Error("both writes must send a request init");
+    expect(
+      new Headers(firstWrite.headers).get("x-traycer-expected-host-id"),
+    ).toBe(hostId);
+    expect(
+      new Headers(retriedWrite.headers).get("x-traycer-expected-host-id"),
+    ).toBe(hostId);
+    expect(JSON.parse(String(firstWrite.body))).toMatchObject({ revision: 17 });
+    expect(JSON.parse(String(retriedWrite.body))).toMatchObject({
+      revision: 18,
+    });
   });
 
   it.each([
@@ -110,6 +162,7 @@ describe("setProfileRecordEnabledViaHttp", () => {
         PROFILE_ID,
         false,
         null,
+        null,
       );
 
       expect(result).toEqual({ kind: expected });
@@ -130,6 +183,7 @@ describe("setProfileRecordEnabledViaHttp", () => {
       HARNESS_ID,
       PROFILE_ID,
       false,
+      null,
       null,
     );
 
@@ -156,13 +210,14 @@ describe("setProfileRecordEnabledViaHttp", () => {
       PROFILE_ID,
       false,
       null,
+      null,
     );
 
     expect(result).toEqual({ kind: "failed" });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("validates only the matched item's object value and adds enabled", async () => {
+  it("adds enabled to the matched item and returns the state authn confirms", async () => {
     const profileWithoutEnabled = {
       kind: "managed_profile",
       key: ITEM_KEY,
@@ -181,7 +236,9 @@ describe("setProfileRecordEnabledViaHttp", () => {
         200,
         JSON.stringify({ items: [unrelatedScalarItem, profileWithoutEnabled] }),
       ),
-      response(204, ""),
+      Response.json({
+        item: { value: { ...profileWithoutEnabled.value, enabled: true } },
+      }),
     );
     vi.stubGlobal("fetch", fetchMock);
 
@@ -193,9 +250,10 @@ describe("setProfileRecordEnabledViaHttp", () => {
       PROFILE_ID,
       false,
       null,
+      null,
     );
 
-    expect(result).toEqual({ kind: "ok" });
+    expect(result).toEqual({ kind: "ok", enabled: true });
     expect(fetchMock).toHaveBeenCalledTimes(2);
     const [, writeInit] = fetchMock.mock.calls[1] as [URL, RequestInit];
     expect(JSON.parse(String(writeInit.body))).toEqual({
@@ -224,6 +282,7 @@ describe("setProfileRecordEnabledViaHttp", () => {
       PROFILE_ID,
       false,
       null,
+      null,
     );
     expect(malformed).toEqual({ kind: "failed" });
     expect(malformedFetch).toHaveBeenCalledTimes(1);
@@ -239,6 +298,7 @@ describe("setProfileRecordEnabledViaHttp", () => {
       HARNESS_ID,
       PROFILE_ID,
       false,
+      null,
       null,
     );
     expect(rejected).toEqual({ kind: "failed" });
@@ -269,6 +329,7 @@ describe("setProfileRecordEnabledViaHttp", () => {
       HARNESS_ID,
       PROFILE_ID,
       false,
+      null,
       caller.signal,
     );
     caller.abort();

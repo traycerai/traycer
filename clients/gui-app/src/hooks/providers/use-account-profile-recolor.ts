@@ -1,15 +1,16 @@
 import { useMemo } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import { profileUsesRecord } from "@/components/providers/provider-profile-model";
 import { useAuthService, type HostRpcRegistry } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import { expectedHostOf } from "@/lib/host/expected-host";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
 import { providersMutationKeys } from "@/lib/query-keys";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useCachedProviderProfilesReader } from "./use-cached-providers-list";
-import { useProfileRecordEnvironmentId } from "./use-profile-record-environment-id";
+import { HOST_UNSUPPORTED_MESSAGE } from "@/lib/host-error-toast";
 import {
   useRecolorProviderProfileForClient,
   type RecolorProviderProfileRequest,
@@ -20,9 +21,11 @@ export function useAccountProfileRecolorForClient(
   client: HostClient<HostRpcRegistry> | null,
   providerId: RecolorProviderProfileRequest["providerId"],
   profile: ProviderProfile,
+  environmentId: string | undefined,
 ) {
   const local = useRecolorProviderProfileForClient(client);
   const auth = useAuthService();
+  const queryClient = useQueryClient();
   const hostId = useRequesterHostId(client);
   const pinnedClient = useMemo(
     () =>
@@ -32,15 +35,15 @@ export function useAccountProfileRecolorForClient(
     [client, hostId],
   );
   const usesRecord = profileUsesRecord(profile);
-  const environmentId = useProfileRecordEnvironmentId(client, usesRecord);
   const reader = useCachedProviderProfilesReader(pinnedClient, providerId);
   const record = useMutation<void, Error, RecolorProviderProfileRequest>({
     mutationKey: providersMutationKeys.recolorProfile(),
     retry: false,
     mutationFn: async (variables) => {
+      if (environmentId === undefined)
+        throw new Error(HOST_UNSUPPORTED_MESSAGE);
       const context = pinnedClient?.getRequestContext();
       if (
-        environmentId === null ||
         context === null ||
         context === undefined ||
         context.abortSignal.aborted
@@ -48,7 +51,10 @@ export function useAccountProfileRecolorForClient(
         throw new Error("Couldn't recolor profile.");
       }
       const result = await auth.setProfileRecordColor(
-        environmentId,
+        {
+          environmentId,
+          expectedHost: expectedHostOf(pinnedClient, hostId, queryClient),
+        },
         providerIdToGuiHarnessId(variables.providerId),
         { profileId: variables.profileId, color: variables.accentColor },
         context.abortSignal,

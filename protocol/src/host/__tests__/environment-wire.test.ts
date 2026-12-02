@@ -112,6 +112,9 @@ const ENVIRONMENT_METHODS_WITH_MINOR_1_1: ReadonlySet<string> = new Set([
   "environment.secrets.consent",
   "environment.status",
   "environment.review",
+  "environment.proposals",
+  "environment.setup.get",
+  "environment.agentDefinitions.list",
 ]);
 
 const JWT_SHAPED_GRANT =

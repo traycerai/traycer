@@ -30,6 +30,7 @@ import {
 const startRegistry = hostRpcRegistry["providers.startLogin"];
 const awaitRegistry = hostRpcRegistry["providers.awaitLogin"];
 const startV15 = { major: 1, minor: 5 } as const;
+const startV16 = { major: 1, minor: 6 } as const;
 const awaitV24 = { major: 2, minor: 4 } as const;
 const awaitV25 = { major: 2, minor: 5 } as const;
 const awaitV10 = { major: 1, minor: 0 } as const;
@@ -847,6 +848,19 @@ const awaitResponseV10DownCases = [
 }>;
 
 describe("provider login targets and outcomes", () => {
+  it("advertises start 1.6 and upgrades older ordinary starts unchanged", () => {
+    expect(startRegistry[1].latestMinor).toBe(6);
+    const ordinary = providersStartLoginRequestSchemaV15.parse({
+      providerId: "codex",
+      profileId: "listed-profile",
+      createProfile: null,
+      holderId: null,
+    });
+    expect(
+      upgradeRequestToVersion(startRegistry, startV15, startV16, ordinary),
+    ).toEqual(ordinary);
+  });
+
   it("validates detached target, refusal, outcome, and default cases", () => {
     const ordinaryRequest = {
       providerId: "codex",
@@ -1101,6 +1115,30 @@ describe("provider login targets and outcomes", () => {
         providersAwaitLoginResponseSchema.parse(testCase.input),
       ),
     ).toEqual(testCase.expected);
+  });
+
+  it("carries the profile outcome environment on 2.6 and leaves it absent on 2.5", () => {
+    const current = { major: 2, minor: 6 };
+    const outcome = { kind: "signed-in", profileId: "destination-profile" };
+    const body = {
+      state: null,
+      profileOutcome: outcome,
+      profileOutcomeEnvironmentId: signInRequestFixture.environmentId,
+    };
+    const line = awaitRegistry[2].versions;
+    expect(line[6].contract.responseSchema.parse(body)).toMatchObject(body);
+    const older = line[5].contract.responseSchema.parse(body);
+    expect(older).not.toHaveProperty("profileOutcomeEnvironmentId");
+    const upgraded = decodeResponsePayload<ProvidersAwaitLoginResponse>(
+      awaitRegistry,
+      current,
+      awaitV25,
+      older,
+      "response-fixture",
+      "providers.awaitLogin",
+    );
+    expect(upgraded.profileOutcome).toEqual(outcome);
+    expect(upgraded).not.toHaveProperty("profileOutcomeEnvironmentId");
   });
 
   it("parses a valid providers.awaitLogin@2.5 sign-in request unchanged", () => {

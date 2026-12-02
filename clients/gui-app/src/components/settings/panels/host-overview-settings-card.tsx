@@ -21,6 +21,8 @@ import {
 } from "@/components/ui/dialog";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import {
+  createContext,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -36,6 +38,7 @@ import {
   isStaleLocalPick,
   localPickerRow,
 } from "@/components/settings/environment/environment-picker-model";
+import { localRowCohort } from "@/components/settings/environment/local-row-cohort";
 import { MoveProgressLine } from "@/components/settings/move/move-progress-line";
 import { StopSharingSession } from "@/components/settings/move/stop-sharing-session";
 import {
@@ -98,6 +101,8 @@ export interface OwnershipReceipt {
  */
 export interface RailFollowOwner {
   readonly hostId: string;
+  /** This app's own computer, whose id alone a re-enrolment replaces. */
+  readonly isLocalMachine: boolean;
   readonly act: number;
 }
 
@@ -135,7 +140,12 @@ export function HostOverviewSettingsCard(props: {
           status: props.status,
           version: statusVersion,
         });
-  useMatchEnvironmentRail(props.hostId, railPick, props.railFollowRef);
+  useMatchEnvironmentRail(
+    props.hostId,
+    props.isLocalMachine,
+    railPick,
+    props.railFollowRef,
+  );
   if (model.kind === "loading" || props.status === null) {
     return (
       <>
@@ -191,7 +201,9 @@ export function HostOverviewSettingsCard(props: {
           control={
             <FixedSettingsSource
               value={
-                model.progress.kind === "moving" ? "Personal" : props.hostName
+                movingRunsPersonal(model.progress, props.status)
+                  ? "Personal"
+                  : props.hostName
               }
             />
           }
@@ -597,16 +609,25 @@ function railFollowKey(pick: EnvironmentPick): string {
 /**
  * The follow's owner for this host, counting the Overview's opening as an act
  * when this host's Overview has none yet: the Overview has just opened. A
- * host id that goes null and comes back as the same host is the same opening.
+ * host id that goes null and comes back as the same host is the same opening,
+ * and so is this computer's id replaced by a re-enrolment while its Overview
+ * stays open: only this computer's id is ever replaced.
  */
 function railFollowOwner(
   railFollowRef: RefObject<RailFollowOwner | null>,
   hostId: string,
+  isLocalMachine: boolean,
 ): RailFollowOwner {
   const held = railFollowRef.current;
   if (held !== null && held.hostId === hostId) return held;
+  if (held !== null && held.isLocalMachine && isLocalMachine) {
+    const replaced = { ...held, hostId };
+    railFollowRef.current = replaced;
+    return replaced;
+  }
   const opened = {
     hostId,
+    isLocalMachine,
     act: useSettingsEnvironmentPickStore.getState().startFollow(),
   };
   railFollowRef.current = opened;
@@ -622,6 +643,7 @@ function railFollowOwner(
  */
 function useMatchEnvironmentRail(
   hostId: string,
+  isLocalMachine: boolean,
   pick: EnvironmentPick | null,
   railFollowRef: RefObject<RailFollowOwner | null>,
 ): void {
@@ -635,13 +657,21 @@ function useMatchEnvironmentRail(
   const currentKey = railFollowKey(current);
   const held = useRef<string | null>(null);
   useEffect(() => {
-    const owner = railFollowOwner(railFollowRef, hostId);
+    const owner = railFollowOwner(railFollowRef, hostId, isLocalMachine);
     if (pick === null || nextKey === null) return;
     if (held.current === nextKey) return;
     held.current = nextKey;
     if (nextKey === currentKey) return;
     followPick(owner.act, pick);
-  }, [hostId, pick, nextKey, currentKey, followPick, railFollowRef]);
+  }, [
+    hostId,
+    isLocalMachine,
+    pick,
+    nextKey,
+    currentKey,
+    followPick,
+    railFollowRef,
+  ]);
 }
 
 /**
@@ -669,6 +699,18 @@ function selectableLocalPick(
   return stale ? null : pick;
 }
 
+/**
+ * A running move shows Personal as the source only once no plane is the
+ * computer's own any more: until then its own settings are the ones in use,
+ * and its Local row is the only place they can be reached.
+ */
+function movingRunsPersonal(
+  progress: Extract<HostSettingsRowModel, { kind: "progress" }>["progress"],
+  status: EnvironmentStatusResponseV11,
+): boolean {
+  return progress.kind === "moving" && localRowCohort(status).kind === "none";
+}
+
 function settingsRailPick(input: {
   readonly model: Exclude<HostSettingsRowModel, { kind: "loading" }>;
   readonly hostId: string;
@@ -681,7 +723,7 @@ function settingsRailPick(input: {
     return { kind: "team", environmentId: model.environmentId };
   }
   if (model.kind === "progress") {
-    return model.progress.kind === "moving"
+    return movingRunsPersonal(model.progress, status)
       ? PERSONAL_PICK
       : selectableLocalPick(hostId, hostName, status, version);
   }
@@ -744,13 +786,13 @@ export function HostOverviewSettingsCardSlot(props: {
   // Settings shows from its account row while it still places it: that
   // opening is the entry's own, and counting it would refuse the entry's
   // environment follow.
-  const railFollowRef = useRef<RailFollowOwner | null>(null);
+  const railFollowRef = useOverviewOpening();
   const { hostId } = props;
-  const { shownFromRow } = props;
+  const { shownFromRow, isLocalMachine } = props;
   useEffect(() => {
     if (hostId !== null && !shownFromRow)
-      railFollowOwner(railFollowRef, hostId);
-  }, [hostId, shownFromRow]);
+      railFollowOwner(railFollowRef, hostId, isLocalMachine);
+  }, [hostId, shownFromRow, isLocalMachine, railFollowRef]);
   if (hidden) return null;
   return (
     <HostOverviewSettingsCard
@@ -773,5 +815,31 @@ function TransferReceipt(props: { readonly value: string | null }): ReactNode {
     <p role="status" className="text-ui-sm">
       {props.value}
     </p>
+  );
+}
+
+const HostOverviewOpeningContext =
+  createContext<RefObject<RailFollowOwner | null> | null>(null);
+
+/** The opening held above the page's remount, or this card's own outside one. */
+function useOverviewOpening(): RefObject<RailFollowOwner | null> {
+  const own = useRef<RailFollowOwner | null>(null);
+  return useContext(HostOverviewOpeningContext) ?? own;
+}
+
+/**
+ * Holds the Overview's opening above the page's per-host remount
+ * (`HostSettingsPanel` keys the page by host), so the card under a new key
+ * still meets the opening: a re-enrolment's new id keeps it, and a gap with
+ * no host does not start a new one.
+ */
+export function HostOverviewOpening(props: {
+  readonly children: ReactNode;
+}): ReactNode {
+  const opening = useRef<RailFollowOwner | null>(null);
+  return (
+    <HostOverviewOpeningContext value={opening}>
+      {props.children}
+    </HostOverviewOpeningContext>
   );
 }

@@ -195,7 +195,7 @@ describe("SelectionEvidenceKernel - session evidence", () => {
 });
 
 describe("SelectionEvidenceKernel - dial evidence shapes", () => {
-  it("each reportDial* produces the exact contract shape; confirmed-refusal only comes from reportDialRefusal", async () => {
+  it("each reportDial* produces the exact contract shape; confirmed-refusal only comes from reportDialRefusal and reportDialHostAbsent", async () => {
     const client = new FakeAuthorityClient();
     client.attachImpl = () => Promise.resolve(okAttach(0));
     const kernel = new SelectionEvidenceKernel({
@@ -210,6 +210,7 @@ describe("SelectionEvidenceKernel - dial evidence shapes", () => {
     kernel.reportDialTimeout("H", "a2", "local-ws");
     kernel.reportDialIndeterminate("H", "a3", "local-ws");
     kernel.reportDialRefusal("H", "a4", "local-ws");
+    kernel.reportDialHostAbsent("H", "a5", "park-1", "remote-relay");
 
     expect(client.reportEvidenceCalls).toEqual([
       {
@@ -217,6 +218,7 @@ describe("SelectionEvidenceKernel - dial evidence shapes", () => {
         hostId: "H",
         attemptId: "a1",
         outcome: "success",
+        absentParkId: null,
         transportKind: "local-ws",
         at: 42,
       },
@@ -225,6 +227,7 @@ describe("SelectionEvidenceKernel - dial evidence shapes", () => {
         hostId: "H",
         attemptId: "a2",
         outcome: "timeout",
+        absentParkId: null,
         transportKind: "local-ws",
         at: 42,
       },
@@ -233,6 +236,7 @@ describe("SelectionEvidenceKernel - dial evidence shapes", () => {
         hostId: "H",
         attemptId: "a3",
         outcome: "indeterminate",
+        absentParkId: null,
         transportKind: "local-ws",
         at: 42,
       },
@@ -241,7 +245,52 @@ describe("SelectionEvidenceKernel - dial evidence shapes", () => {
         hostId: "H",
         attemptId: "a4",
         outcome: "confirmed-refusal",
+        absentParkId: null,
         transportKind: "local-ws",
+        at: 42,
+      },
+      {
+        kind: "dial",
+        hostId: "H",
+        attemptId: "a5",
+        outcome: "confirmed-refusal",
+        absentParkId: "park-1",
+        transportKind: "remote-relay",
+        at: 42,
+      },
+    ]);
+  });
+});
+
+describe("SelectionEvidenceKernel - host absence ended", () => {
+  it("sends the exact host-absence-ended shape, awake or asleep", async () => {
+    const client = new FakeAuthorityClient();
+    client.attachImpl = () => Promise.resolve(okAttach(0));
+    const kernel = new SelectionEvidenceKernel({
+      client,
+      now: () => 42,
+      log: silentAuthorityLog,
+    });
+    await kernel.start();
+    client.reportEvidenceCalls.length = 0;
+
+    kernel.reportHostAbsenceEnded("H", "park-1", "remote-relay");
+    kernel.noteSuspended();
+    kernel.reportHostAbsenceEnded("G", "park-2", "remote-relay");
+
+    expect(client.reportEvidenceCalls).toEqual([
+      {
+        kind: "host-absence-ended",
+        hostId: "H",
+        parkId: "park-1",
+        transportKind: "remote-relay",
+        at: 42,
+      },
+      {
+        kind: "host-absence-ended",
+        hostId: "G",
+        parkId: "park-2",
+        transportKind: "remote-relay",
         at: 42,
       },
     ]);
@@ -287,12 +336,14 @@ describe("SelectionEvidenceKernel - the window's sleep is not host evidence", ()
     kernel.sessionLost("H", "s1", "remote-relay");
     kernel.reportDialRefusal("H", "s1-lost", "remote-relay");
     kernel.reportDialTimeout("H", "a2", "remote-relay");
+    kernel.reportDialHostAbsent("H", "a3", "park-1", "remote-relay");
     expect(client.reportEvidenceCalls).toEqual([
       {
         kind: "dial",
         hostId: "H",
         attemptId: "s1-lost",
         outcome: "indeterminate",
+        absentParkId: null,
         transportKind: "remote-relay",
         at: 100,
       },
@@ -301,6 +352,16 @@ describe("SelectionEvidenceKernel - the window's sleep is not host evidence", ()
         hostId: "H",
         attemptId: "a2",
         outcome: "indeterminate",
+        absentParkId: null,
+        transportKind: "remote-relay",
+        at: 100,
+      },
+      {
+        kind: "dial",
+        hostId: "H",
+        attemptId: "a3",
+        outcome: "indeterminate",
+        absentParkId: null,
         transportKind: "remote-relay",
         at: 100,
       },
@@ -308,7 +369,7 @@ describe("SelectionEvidenceKernel - the window's sleep is not host evidence", ()
 
     clock.now = 200;
     kernel.noteResumed();
-    expect(client.reportEvidenceCalls.slice(2)).toEqual([
+    expect(client.reportEvidenceCalls.slice(3)).toEqual([
       {
         kind: "session",
         hostId: "H",
@@ -415,6 +476,7 @@ describe("SelectionEvidenceKernel - the window's sleep is not host evidence", ()
         hostId: "G",
         attemptId: "a1",
         outcome: "timeout",
+        absentParkId: null,
         transportKind: "remote-relay",
         at: 200,
       },

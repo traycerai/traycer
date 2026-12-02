@@ -1,8 +1,15 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   ProviderCliState,
   ProviderProfile,
+  ProvidersStartLoginResponseV15,
 } from "@traycer/protocol/host/provider-schemas";
 import { DEFAULT_PROVIDER_NATIVE_CAPABILITIES } from "@traycer/protocol/host/provider-native-schemas";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -14,9 +21,20 @@ import { TooltipProvider } from "@/components/ui/tooltip";
  */
 
 const mocks = vi.hoisted(() => ({
-  startLoginAsync: vi.fn(),
-  awaitLoginMutate: vi.fn(),
+  startLoginAsync:
+    vi.fn<
+      (
+        variables: unknown,
+      ) => Promise<ProvidersStartLoginResponseV15> | undefined
+    >(),
+  awaitLoginMutate:
+    vi.fn<
+      (data: {
+        readonly request: { readonly profileId: string | null };
+      }) => void
+    >(),
   cancelLoginMutate: vi.fn(),
+  startMinor: 5,
   /** What `useHostCredentialRefusal` answers; `null` is a host that takes sign-ins. */
   credentialRefusal: null as string | null,
 }));
@@ -24,14 +42,18 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/hooks/host/use-host-credential-refusal", () => ({
   useHostCredentialRefusal: () => mocks.credentialRefusal,
 }));
+vi.mock("@/hooks/host/use-host-supports-method", () => ({
+  readHostMethodSchemaVersion: () => ({ major: 1, minor: mocks.startMinor }),
+}));
 vi.mock("@/hooks/providers/use-providers-login-ownership", () => ({
   useProvidersLoginOwnership: () => false,
 }));
 vi.mock("@/hooks/providers/use-providers-start-login-mutation", () => ({
   useProvidersStartLogin: () => ({
     mutateAsync: (variables: unknown) => {
-      mocks.startLoginAsync(variables);
-      return new Promise<never>(() => undefined);
+      return (
+        mocks.startLoginAsync(variables) ?? new Promise<never>(() => undefined)
+      );
     },
     isPending: false,
     error: null,
@@ -133,13 +155,14 @@ function codexState(profile: ProviderProfile): ProviderCliState {
   };
 }
 
-function renderPanel(onCancel: () => void) {
+function renderPanel(onCancel: () => void, environmentId: string | undefined) {
   const profile = managedProfile();
   return render(
     <TooltipProvider>
       <ProviderProfileReauthPanel
         state={codexState(profile)}
         profile={profile}
+        recordEnvironmentId={environmentId}
         isLocalHost
         onSameAccountReconnected={null}
         onCancel={onCancel}
@@ -153,14 +176,16 @@ function renderPanel(onCancel: () => void) {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  mocks.startLoginAsync.mockReset();
   mocks.credentialRefusal = null;
+  mocks.startMinor = 5;
 });
 
 describe("<ProviderProfileReauthPanel /> on a host that takes no credentials", () => {
   it("starts no sign-in on mount, shows the refusal and a Back button that cancels", () => {
     mocks.credentialRefusal = REFUSAL;
     const onCancel = vi.fn();
-    renderPanel(onCancel);
+    renderPanel(onCancel, undefined);
 
     expect(mocks.startLoginAsync).not.toHaveBeenCalled();
     expect(screen.getByTestId("credential-refusal").textContent).toBe(REFUSAL);
@@ -172,10 +197,51 @@ describe("<ProviderProfileReauthPanel /> on a host that takes no credentials", (
   });
 
   it("control: on a host that takes sign-ins the panel starts the sign-in on mount and shows no refusal", () => {
-    renderPanel(vi.fn());
+    renderPanel(vi.fn(), undefined);
 
     expect(mocks.startLoginAsync).toHaveBeenCalledTimes(1);
     expect(screen.queryByTestId("credential-refusal")).toBeNull();
     expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
+  });
+});
+
+it.each([
+  { minor: 5, target: null },
+  {
+    minor: 6,
+    target: {
+      kind: "environment",
+      environmentId: "listed-environment",
+      profileId: "profile-managed",
+    },
+  },
+])(
+  "starts a listed reauth on a host with start 1.$minor",
+  ({ minor, target }) => {
+    mocks.startMinor = minor;
+    renderPanel(vi.fn(), "listed-environment");
+    expect(mocks.startLoginAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ profileId: "profile-managed", target }),
+    );
+  },
+);
+
+it("awaits the login handle returned for a witnessed listed start", async () => {
+  mocks.startMinor = 6;
+  mocks.startLoginAsync.mockResolvedValueOnce({
+    started: true,
+    url: "https://synthetic.test/login",
+    profileId: "local-sign-in-handle",
+    userCode: null,
+    failure: null,
+    pending: null,
+    pack: null,
+    targetRefusal: null,
+  });
+  renderPanel(vi.fn(), "listed-environment");
+  await waitFor(() => {
+    expect(mocks.awaitLoginMutate.mock.calls[0]?.[0].request.profileId).toBe(
+      "local-sign-in-handle",
+    );
   });
 });

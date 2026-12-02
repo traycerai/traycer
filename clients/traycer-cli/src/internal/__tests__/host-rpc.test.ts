@@ -1708,6 +1708,61 @@ describe("callHostRpc", () => {
     });
   });
 
+  it.each([
+    [
+      "E_HOST_UNREACHABLE",
+      CLI_ERROR_CODES.HOST_UNREACHABLE,
+      "The target was never reached.",
+    ],
+    [
+      "E_HOST_REQUEST_OUTCOME_UNKNOWN",
+      CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
+      "The request may have reached the target.",
+    ],
+    [
+      "principal_mismatch",
+      CLI_ERROR_CODES.FORBIDDEN,
+      "The target host belongs to a different principal.",
+    ],
+    [
+      "SANDBOX_FROZEN",
+      CLI_ERROR_CODES.SANDBOX_FROZEN,
+      "This sandbox is paused because credits ran out.",
+    ],
+    [
+      "SANDBOX_CREDIT_SHORT",
+      CLI_ERROR_CODES.SANDBOX_CREDIT_SHORT,
+      "The team's allowance does not cover a wake.",
+    ],
+    [
+      "SANDBOX_WAKE_FAILED",
+      CLI_ERROR_CODES.SANDBOX_WAKE_FAILED,
+      "The sandbox could not be woken.",
+    ],
+  ] as const)(
+    "preserves routed create refusal %s as the matching CLI error",
+    async (wireCode, cliCode, message) => {
+      await expect(
+        toAgentCliError(
+          Promise.reject(
+            new HostRpcError({
+              code: wireCode,
+              message,
+              requestId: "r-create-route",
+              method: "agent.create",
+              fatalDetails: null,
+            }),
+          ),
+        ),
+      ).rejects.toMatchObject({
+        code: cliCode,
+        message,
+        details: null,
+        exitCode: 1,
+      });
+    },
+  );
+
   // An abort answers the question on its own flag rather than by its class:
   // stopping the wait does not recall a request the host may already be
   // running, while an abort before any send leaves nothing behind.

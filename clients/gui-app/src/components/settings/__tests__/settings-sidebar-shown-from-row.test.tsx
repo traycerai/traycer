@@ -53,6 +53,8 @@ const harness = vi.hoisted(() => ({
   hostIds: [] as string[],
   activeHostId: "host-a" as string | null,
   personalMembershipHostIds: ["host-x"],
+  /** How the picked configuration's member read stands. */
+  membershipState: "ready" as "ready" | "loading" | "failed",
   clients: {} as Record<string, HostClient<HostRpcRegistry>>,
   currentClient: null as HostClient<HostRpcRegistry> | null,
   spine: null as HostClient<HostRpcRegistry> | null,
@@ -201,6 +203,7 @@ vi.mock(
       hosts: [],
       state: "ready" as const,
       thisComputerUnread: false,
+      readFailed: false,
       collisions: [],
       retry: () => undefined,
     }),
@@ -209,8 +212,9 @@ vi.mock(
         hostId,
         name: hostId === "host-x" ? "Host X" : "Host A",
       })),
-      state: "ready" as const,
+      state: harness.membershipState,
       thisComputerUnread: false,
+      readFailed: harness.membershipState === "failed",
       collisions: [],
       retry: () => undefined,
     }),
@@ -655,6 +659,7 @@ function resetState(): void {
   harness.hostIds = ["host-a", "host-x"];
   harness.activeHostId = "host-a";
   harness.personalMembershipHostIds = ["host-x"];
+  harness.membershipState = "ready";
   harness.clients = {};
   harness.currentClient = null;
   harness.spine = null;
@@ -1864,4 +1869,43 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
       ),
     ).toBeNull();
   });
+});
+
+describe("<HostSettingsPanel /> on a Personal pick that names no computer", () => {
+  const NO_HOSTS_NOTICE =
+    "No hosts yetInstall the Traycer host on a computer and sign in — it appears here on its own.";
+
+  it("offers no removal while the account lists a computer Personal does not name", async () => {
+    // Another computer with Remote access off is not named here, and the
+    // listed computer A is not in Personal: the account is not empty.
+    harness.hostIds = ["host-a"];
+    harness.personalMembershipHostIds = [];
+    const management = makeInstalledManagement();
+    harness.management = management;
+    harness.showPanel = true;
+    renderPage(newQueryClient());
+
+    expect((await screen.findByTestId("host-scope-empty")).textContent).toBe(
+      NO_HOSTS_NOTICE,
+    );
+    expect(management.installedRecord).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("settings-remove-traycer")).toBeNull();
+  });
+
+  it.each(["loading", "failed"] as const)(
+    "offers removal to an empty account while the configuration's member read is %s",
+    async (membershipState) => {
+      harness.hostIds = [];
+      harness.activeHostId = null;
+      harness.personalMembershipHostIds = [];
+      harness.membershipState = membershipState;
+      harness.management = makeInstalledManagement();
+      harness.showPanel = true;
+      renderPage(newQueryClient());
+
+      expect(
+        await screen.findByTestId("settings-remove-traycer"),
+      ).not.toBeNull();
+    },
+  );
 });

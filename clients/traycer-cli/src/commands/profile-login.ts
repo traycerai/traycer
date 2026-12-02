@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import {
+  PROVIDERS_LISTED_SIGN_IN_START_MINOR,
   PROVIDERS_AWAIT_LOGIN_RESPONSE_BUDGET_MS,
+  listedProviderSignInTarget,
   providerLoginProfileOutcomeSchema,
   type ProviderCliState,
   type ProviderId,
@@ -13,6 +15,7 @@ import type {
   RequestOfMethod,
   ResponseOfMethod,
 } from "../../../shared/host-transport/host-messenger";
+import { HostMethodVersionUnsatisfiedError } from "../../../shared/host-transport/host-messenger";
 import {
   recordSignInRequestOnce,
   recordSignInRequestViaHttp,
@@ -220,6 +223,13 @@ const START_LOGIN_DISPATCH: HostRpcDispatch = {
   reauthenticate: "always",
   idempotencyKey: null,
 };
+const LISTED_START_LOGIN_DISPATCH: HostRpcDispatch = {
+  ...START_LOGIN_DISPATCH,
+  requiredHostMethodVersion: {
+    method: "providers.startLogin",
+    version: { major: 1, minor: PROVIDERS_LISTED_SIGN_IN_START_MINOR },
+  },
+};
 const CANCEL_LOGIN_DISPATCH: HostRpcDispatch = {
   responseTimeoutMs: null,
   requiredHostMethodVersion: {
@@ -323,6 +333,9 @@ export function buildProfileLoginCommand(
       loginTarget,
       state,
       list.offersSignIns === true,
+      !switching && row?.aliases !== undefined
+        ? (list.profileRecordsEnvironmentId ?? null)
+        : null,
     );
   };
 }
@@ -429,6 +442,7 @@ async function runLogin(
   target: ResolvedTarget,
   state: ProviderListState,
   offersSignIns: boolean,
+  recordEnvironmentId: string | null,
 ): Promise<CommandResult> {
   const holderId = io.newHolderId();
   const abort = new AbortController();
@@ -464,7 +478,14 @@ async function runLogin(
       {
         providerId,
         holderId,
-        target: null,
+        target:
+          recordEnvironmentId === null || target.profileId === null
+            ? null
+            : {
+                kind: "environment",
+                environmentId: recordEnvironmentId,
+                profileId: target.profileId,
+              },
         profileId: target.profileId,
         createProfile:
           target.create === null
@@ -480,8 +501,10 @@ async function runLogin(
       // thrown ask names it too. The host finds this command's login by its
       // holder id; naming the profile keeps the release right for a host
       // that keys the cancel by profile.
-      (received) => {
+      (received, witnessed) => {
         if (target.create !== null) heldProfileId = received.profileId;
+        else if (witnessed && received.profileId !== null)
+          heldProfileId = received.profileId;
       },
     );
     const holdsLogin = answer.started || answer.pending === "starting";
@@ -552,7 +575,12 @@ async function runLogin(
       if (profileResult !== null) return profileResult;
       return resultOf(
         providerId,
-        await outcomeOf(providerId, target, heldProfileId, result),
+        await outcomeOf(
+          providerId,
+          target,
+          target.profileId ?? heldProfileId,
+          result,
+        ),
       );
     } finally {
       stopKeepalive();
@@ -586,21 +614,43 @@ async function startUntilSettled(
   io: ProfileLoginIo,
   request: StartLoginRequest,
   signal: AbortSignal,
-  onAnswer: (answer: StartLoginAnswer) => void,
+  onAnswer: (answer: StartLoginAnswer, witnessed: boolean) => void,
 ): Promise<StartLoginAnswer> {
   let stillStarting = 0;
   let packRetried = false;
+  let params = request;
+  let witnessed = listedProviderSignInTarget(params) !== null;
+  let receivedAnswer = false;
   for (;;) {
     const answer = await toAgentCliError(
       callHostRpcWithDispatch(
         "providers.startLogin",
-        request,
+        params,
         // The host can hold this call for most of its response budget, so
         // Ctrl+C aborts it instead of waiting for the answer.
-        { ...START_LOGIN_DISPATCH, signal },
-      ),
+        {
+          ...(witnessed ? LISTED_START_LOGIN_DISPATCH : START_LOGIN_DISPATCH),
+          signal,
+        },
+      ).catch((error: unknown) => {
+        if (
+          !witnessed ||
+          receivedAnswer ||
+          !(error instanceof HostMethodVersionUnsatisfiedError)
+        )
+          throw error;
+        // The connection refused the method floor before dispatch. An
+        // uncertain retry ending is a different error and cannot fall back.
+        witnessed = false;
+        params = { ...params, target: null };
+        return callHostRpcWithDispatch("providers.startLogin", params, {
+          ...START_LOGIN_DISPATCH,
+          signal,
+        });
+      }),
     );
-    onAnswer(answer);
+    receivedAnswer = true;
+    onAnswer(answer, witnessed);
     if (
       answer.pending === null &&
       !answer.started &&

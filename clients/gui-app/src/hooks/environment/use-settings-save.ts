@@ -403,8 +403,9 @@ function serviceBase(
   };
   const rowsOf = (kind: string, key: string): readonly AuthnItemRow[] =>
     (
-      atOpening<readonly AuthnItemRow[]>(saveItemsQuery(scope, kind).queryKey) ??
-      []
+      atOpening<readonly AuthnItemRow[]>(
+        saveItemsQuery(scope, kind).queryKey,
+      ) ?? []
     ).filter((row) => row.key === key);
   const host = atOpening<SettingsSaveHost | null>(
     saveHostQuery(scope, hostId).queryKey,

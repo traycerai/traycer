@@ -9,6 +9,7 @@ import {
   type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
+import { HOST_UNSUPPORTED_MESSAGE } from "@/lib/host-error-toast";
 import type {
   AwaitLoginAnswer,
   AwaitLoginVariables,
@@ -130,6 +131,7 @@ export type ProviderProfileLoginFlowState =
       readonly kind: "identity";
       readonly profileId: string;
       readonly recordProfileId: string | null;
+      readonly recordEnvironmentId?: string;
       readonly profile: ProviderProfile;
       readonly profiles: readonly ProviderProfile[];
       readonly existingProfileId: string | null;
@@ -161,11 +163,13 @@ export type ProviderProfileLoginFlowState =
 interface ListedOutcome {
   readonly kind: "signed-in" | "already-signed-in";
   readonly profileId: string;
+  readonly outcomeEnvironmentId: string;
 }
 
 type ProfileOutcomeResolution =
   | {
       readonly kind: "signed-in";
+      readonly recordEnvironmentId: string;
       readonly profile: ProviderProfile;
       readonly profiles: readonly ProviderProfile[];
     }
@@ -176,7 +180,8 @@ type ProfileOutcomeResolution =
       readonly kind: "not-changed";
       readonly reason: "account-mismatch" | "account-unproven";
     }
-  | { readonly kind: "failed" };
+  | { readonly kind: "failed" }
+  | { readonly kind: "missing-outcome-environment" };
 
 const NOTHING_CHANGED: ProfileOutcomeResolution = { kind: "failed" };
 
@@ -194,19 +199,33 @@ function resolveListedOutcome(
   echoedProfiles: () => readonly ProviderProfile[],
   listedProfiles: () => CachedProviderProfilesRead,
 ): ProfileOutcomeResolution {
+  const { outcomeEnvironmentId } = pending;
   const named = (
     profile: ProviderProfile,
     profiles: readonly ProviderProfile[],
   ): ProfileOutcomeResolution =>
     pending.kind === "signed-in"
-      ? { kind: "signed-in", profile, profiles }
+      ? {
+          kind: "signed-in",
+          profile,
+          profiles,
+          recordEnvironmentId: outcomeEnvironmentId,
+        }
       : { kind: "already-signed-in", profile };
   const echoes = echoedProfiles();
   const echoed = profileRowIn(echoes, pending.profileId);
   if (echoed !== null) return named(echoed, echoes);
   const read = listedProfiles();
   const listed = profileRowIn(read.profiles, pending.profileId);
-  if (listed !== null) return named(listed, read.profiles);
+  if (read.profileRecordsEnvironmentId === outcomeEnvironmentId) {
+    if (listed !== null) return named(listed, read.profiles);
+  } else if (
+    read.profileRecordsEnvironmentId !== undefined ||
+    listed !== null
+  ) {
+    // A row id is scoped to its environment, even when it also appears in a different list.
+    return { kind: "list-unread", pending };
+  }
   if (read.readFailed) return { kind: "list-unread", pending };
   // A duplicate names a record that already holds the account, so it is listed.
   return pending.kind === "signed-in"
@@ -230,21 +249,25 @@ function resolveProfileOutcome(
   outcome: SettledProfileOutcome | null,
   mode: ProviderProfileLoginFlowMode,
   echoedProfiles: () => readonly ProviderProfile[],
-  listedProfiles: () => CachedProviderProfilesRead,
+  source: {
+    readonly listedProfiles: () => CachedProviderProfilesRead;
+    readonly outcomeEnvironmentId: string | undefined;
+  },
 ): ProfileOutcomeResolution | null {
   if (outcome === null) return null;
   switch (outcome.kind) {
     case "signed-in":
-      return resolveListedOutcome(
-        { kind: "signed-in", profileId: outcome.profileId },
-        echoedProfiles,
-        listedProfiles,
-      );
     case "already-signed-in":
+      if (source.outcomeEnvironmentId === undefined)
+        return { kind: "missing-outcome-environment" };
       return resolveListedOutcome(
-        { kind: "already-signed-in", profileId: outcome.profileId },
+        {
+          kind: outcome.kind,
+          profileId: outcome.profileId,
+          outcomeEnvironmentId: source.outcomeEnvironmentId,
+        },
         echoedProfiles,
-        listedProfiles,
+        source.listedProfiles,
       );
     case "account-mismatch":
     case "account-unproven":
@@ -517,6 +540,7 @@ interface UseProviderProfileLoginFlowInput {
    *  branch). Create mode has no profile yet, so it awaits whatever id
    *  `startLogin` mints. */
   readonly existingProfileId: string | null;
+  readonly listedEnvironmentId?: string | null;
   /** Source of the `codePaste` capability gate - see
    *  `ProviderProfileLoginFlowCodePaste.enabled`. */
   readonly loginCapability: ProviderLoginCapability | null;
@@ -639,6 +663,7 @@ export function useProviderDestinationLoginFlow(
     mode,
     providerId,
     existingProfileId,
+    listedEnvironmentId,
     loginCapability,
     startLogin,
     awaitLogin,
@@ -735,6 +760,7 @@ export function useProviderDestinationLoginFlow(
   // copy of `result` in scope.
   const successPayloadRef = useRef<{
     readonly recordProfileId: string | null;
+    readonly recordEnvironmentId?: string;
     readonly profile: ProviderProfile;
     readonly profiles: readonly ProviderProfile[];
     readonly existingProfileId: string | null;
@@ -1066,6 +1092,7 @@ export function useProviderDestinationLoginFlow(
           kind: "identity",
           profileId: payload.profile.profileId,
           recordProfileId: payload.recordProfileId,
+          recordEnvironmentId: payload.recordEnvironmentId,
           profile: payload.profile,
           profiles: payload.profiles,
           existingProfileId: payload.existingProfileId,
@@ -1106,6 +1133,7 @@ export function useProviderDestinationLoginFlow(
         awaitOutcomeRef.current = "authenticated";
         successPayloadRef.current = {
           recordProfileId: outcome.profile.profileId,
+          recordEnvironmentId: outcome.recordEnvironmentId,
           profile: outcome.profile,
           profiles: outcome.profiles,
           existingProfileId: null,
@@ -1123,6 +1151,15 @@ export function useProviderDestinationLoginFlow(
         fail(failureMessages.notFinished, "authentication", null, false);
         return;
       }
+      if (outcome.kind === "missing-outcome-environment") {
+        setState({
+          kind: "failed",
+          message: HOST_UNSUPPORTED_MESSAGE,
+          refusal: null,
+        });
+        onFailed(HOST_UNSUPPORTED_MESSAGE, true);
+        return;
+      }
       if (outcome.kind === "list-unread") {
         listedOutcomeRef.current = outcome.pending;
         setState({ kind: "list-unread" });
@@ -1135,7 +1172,7 @@ export function useProviderDestinationLoginFlow(
       );
       setState(outcome);
     },
-    [fail, failureMessages, mode, providerId, settleAttempt],
+    [fail, failureMessages, mode, onFailed, providerId, settleAttempt],
   );
 
   const beginLogin = useCallback(
@@ -1202,11 +1239,21 @@ export function useProviderDestinationLoginFlow(
       // still coming up, and the same question asked again attaches to that
       // work. `startProviderLoginUntilSettled` keeps asking; what arrives
       // here is the answer that ended it.
+      const witnessedTarget =
+        listedEnvironmentId === undefined ||
+        listedEnvironmentId === null ||
+        existingProfileId === null
+          ? null
+          : {
+              kind: "environment" as const,
+              environmentId: listedEnvironmentId,
+              profileId: existingProfileId,
+            };
       void startProviderLoginUntilSettled({
         request: {
           providerId,
           holderId,
-          target,
+          target: target ?? witnessedTarget,
           profileId: target === null ? existingProfileId : null,
           createProfile:
             mode === "create" && target?.kind !== "leave-to-local"
@@ -1227,7 +1274,7 @@ export function useProviderDestinationLoginFlow(
                 mode,
                 existingProfileId,
                 answer.profileId,
-                target,
+                target ?? witnessedTarget,
               ),
             };
             attemptProfileRef.current = liveLoginRef.current.profileId;
@@ -1245,13 +1292,12 @@ export function useProviderDestinationLoginFlow(
           // A newer attempt asks the same question and attaches to the same
           // login, so whatever this answer holds is that attempt's now.
           if (attemptIdRef.current !== thisAttemptId) return;
-          // Untargeted reauth keeps its existing handle. A destination's
-          // scratch sign-in is addressed by the handle the start returns.
+          // Address a validated destination by the handle the host opened.
           const nextProfileId = loginHandle(
             mode,
             existingProfileId,
             data.profileId,
-            target,
+            target ?? witnessedTarget,
           );
           attemptProfileRef.current = nextProfileId;
           // Ahead of the unmount check: a Cancel pressed while the pack was
@@ -1371,7 +1417,10 @@ export function useProviderDestinationLoginFlow(
                       (result.state?.profiles ?? []).map((profile) =>
                         providerProfileSchema.parse(profile),
                       ),
-                    profileOutcomes.listedProfiles,
+                    {
+                      listedProfiles: profileOutcomes.listedProfiles,
+                      outcomeEnvironmentId: result.profileOutcomeEnvironmentId,
+                    },
                   );
             if (outcome !== null) {
               settleProfileOutcome(thisAttemptId, outcome);
@@ -1555,6 +1604,7 @@ export function useProviderDestinationLoginFlow(
       clearRepollTimer,
       ensurePack,
       existingProfileId,
+      listedEnvironmentId,
       fail,
       failureMessages,
       loginCapability,

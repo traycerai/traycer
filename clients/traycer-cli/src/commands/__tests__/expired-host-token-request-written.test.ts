@@ -139,6 +139,9 @@ async function runTaskCreate(): Promise<Ended> {
     permissionMode: null,
     profile: "ambient",
     idempotencyKey: KEY,
+    host: null,
+    sandbox: false,
+    team: null,
   });
   try {
     return { done: await command(world.ctx) };

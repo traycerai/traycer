@@ -508,18 +508,14 @@ describe("SettingsSaveCoordinatorProvider", () => {
     const address = { kind: "variable", key: "API_URL", os: "linux" } as const;
     service.writeLive(address, VARIABLE_VALUE);
     const beforeDelete = service.live(address);
-    if (beforeDelete === null) throw new Error("The initial item was not written");
+    if (beforeDelete === null)
+      throw new Error("The initial item was not written");
     service.deleteLive(address);
 
     const { probe, proposalId } = await saveWhileServiceDown(
       service,
       true,
-      proposedReceiptWith(
-        "receipt-placeholder",
-        7,
-        beforeDelete.revision,
-        {},
-      ),
+      proposedReceiptWith("receipt-placeholder", 7, beforeDelete.revision, {}),
     );
     const hold = proposeHold(service, ownProposal(proposalId, undefined));
     service.reachable = true;
@@ -549,7 +545,11 @@ describe("SettingsSaveCoordinatorProvider", () => {
   it("forgets setup saves when the receipt OS differs from the stated OS", async () => {
     const service = serviceDown();
     const probe = coordinatorProbe();
-    const harness = bindingHarness(true, signedInServiceCloud(service), EMPTY_PROPOSALS);
+    const harness = bindingHarness(
+      true,
+      signedInServiceCloud(service),
+      EMPTY_PROPOSALS,
+    );
     render(tree(harness.binding, probe));
     await memoryOf(ACCOUNT_A);
     const value = { text: "make install" };
@@ -1018,9 +1018,7 @@ describe("SettingsSaveCoordinatorProvider", () => {
       signedInServiceCloud(service),
       EMPTY_PROPOSALS,
     );
-    const saving = render(
-      tree(savingHarness.binding, probe),
-    );
+    const saving = render(tree(savingHarness.binding, probe));
     await memoryOf(ACCOUNT_A);
     const saved = await probe.held().beginUnread(
       VARIABLE_PUT,
@@ -1054,9 +1052,7 @@ describe("SettingsSaveCoordinatorProvider", () => {
       signedInServiceCloud(service),
       proposedReceipt(saved.ticket.id),
     );
-    render(
-      tree(reopenedHarness.binding, reopened),
-    );
+    render(tree(reopenedHarness.binding, reopened));
     await memoryOf(ACCOUNT_A);
     service.reachable = true;
     await reopened.held().reconcile(HOST_ID);

@@ -66,6 +66,12 @@ vi.mock(
   },
 );
 
+vi.mock("@/components/settings/host-scope/use-host-options", async () => {
+  const { hostOptionsFixture } =
+    await import("@/components/settings/host-scope/host-scope-fixture");
+  const options = hostOptionsFixture({});
+  return { useHostOptions: () => options };
+});
 function renderPage(
   section: "mcp-servers" | "skills" | "sandboxes" | "storage",
   status: EnvironmentStatusResponseV13,
@@ -249,7 +255,7 @@ describe("LocalMovePageOr", () => {
     async (_label, status) => {
       pickerModelMock.statuses = new Map([[HOST_ID, status]]);
       pickerModelMock.current = environmentPickerModel({
-        hosts: [{ hostId: HOST_ID, name: "Old laptop" }],
+        hosts: [{ hostId: HOST_ID, name: "Old laptop", teamOwned: false }],
         statuses: new Map([[HOST_ID, status]]),
         versions: new Map([[HOST_ID, { major: 1, minor: 1 }]]),
         windowHostId: null,

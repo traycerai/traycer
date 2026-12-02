@@ -1,0 +1,985 @@
+/**
+ * `traycer task create --host` / `--sandbox`: exact id, ambiguous name, no
+ * silent fallback, team billing, named-sandbox result, unkeyed distinct
+ * creates, keyed replay, create-key retry, and terminal-key rotation.
+ * Placement and sandbox cloud calls are faked; no live IAP or control plane.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createEpicRequestSchemaV13 } from "@traycer/protocol/host/epic/unary-schemas";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import { AUTHENTICATED_USER_FIXTURE_ID } from "../../../../shared/test-fixtures/authenticated-user";
+import { buildTaskCreateCommand } from "../task-create";
+import { resolveHostAuth } from "../../internal/host-auth";
+import {
+  callHostRpcAtResolvedEndpoint,
+  resolveEndpoint,
+} from "../../internal/host-rpc";
+import {
+  localTaskPlacement,
+  openTaskPlacement,
+  readTaskCloud,
+  readTaskHosts,
+  type TaskPlacement,
+} from "../../internal/task-placement";
+import {
+  createTaskSandbox,
+  planTaskSandbox,
+  readyTaskSandbox,
+  TaskSandboxCreatedRefusal,
+  TaskSandboxNeedsFreshKeyError,
+} from "../../internal/task-sandbox";
+import { HostTransportFailureError } from "../../../../shared/host-transport/host-messenger";
+import { CLI_ERROR_CODES, CliError, cliError } from "../../runner/errors";
+import type { CommandContext } from "../../runner/runner";
+import { noopLogger } from "../../logger";
+import {
+  readTaskCreateKey,
+  TASK_CREATE_KEY_TTL_MS,
+  taskCreateKeyRecordPath,
+  writeTaskCreateKey,
+  type TaskSandboxPlan,
+} from "../../store/task-create-keys";
+import {
+  hostRow,
+  SANDBOX_SELECTION,
+  TASK_CLOUD_EMAIL,
+  taskCloud,
+} from "../../internal/__tests__/task-cloud-test-support";
+
+const keysDir = vi.hoisted(() => ({ current: "" }));
+
+vi.mock("node:os", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:os")>();
+  return {
+    ...actual,
+    homedir: () => keysDir.current || actual.homedir(),
+  };
+});
+
+vi.mock("../../store/paths", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../store/paths")>();
+  return { ...actual, cliTaskCreateKeysDir: () => keysDir.current };
+});
+
+vi.mock("../../internal/host-auth", () => ({ resolveHostAuth: vi.fn() }));
+
+vi.mock("../../internal/host-rpc", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../internal/host-rpc")>();
+  return {
+    ...actual,
+    resolveEndpoint: vi.fn(),
+    callHostRpcAtResolvedEndpoint: vi.fn(),
+  };
+});
+
+vi.mock("../../internal/task-placement", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../internal/task-placement")>();
+  return {
+    ...actual,
+    readTaskCloud: vi.fn(),
+    readTaskHosts: vi.fn(),
+    openTaskPlacement: vi.fn(),
+  };
+});
+
+vi.mock("../../internal/task-sandbox", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../internal/task-sandbox")>();
+  return {
+    ...actual,
+    planTaskSandbox: vi.fn(),
+    createTaskSandbox: vi.fn(),
+    readyTaskSandbox: vi.fn(),
+  };
+});
+
+const authMock = vi.mocked(resolveHostAuth);
+const endpointMock = vi.mocked(resolveEndpoint);
+const rpcMock = vi.mocked(callHostRpcAtResolvedEndpoint);
+const cloudMock = vi.mocked(readTaskCloud);
+const hostsMock = vi.mocked(readTaskHosts);
+const openMock = vi.mocked(openTaskPlacement);
+const planMock = vi.mocked(planTaskSandbox);
+const createSandboxMock = vi.mocked(createTaskSandbox);
+const readyMock = vi.mocked(readyTaskSandbox);
+
+const AUTH = {
+  token: "tok",
+  authnBaseUrl: "https://authn.test",
+  userId: AUTHENTICATED_USER_FIXTURE_ID,
+};
+
+const CREATED = { roomInfo: null, task: null, initialTurnStarted: false };
+
+const PLAN: TaskSandboxPlan = {
+  name: "sandbox-plan",
+  quote: "Linux, 2 vCPU, 4 GB memory, 20 GB disk · 0.08 credits/hour",
+  environmentId: null,
+  teamId: null,
+  shape: {
+    os: "linux",
+    cpus: 2,
+    memoryMb: 4096,
+    diskMb: 20480,
+    region: "us-east",
+    idleMinutes: 30,
+    destroyAfterRestingMinutes: 10_080,
+  },
+};
+
+const TEAM_PLAN: TaskSandboxPlan = {
+  ...PLAN,
+  teamId: "team-acme",
+  environmentId: "env-acme",
+};
+
+interface Flags {
+  readonly title: string | null;
+  readonly message: string;
+  readonly workspaces: readonly string[];
+  readonly repos: readonly string[];
+  readonly harness: string | null;
+  readonly model: string | null;
+  readonly reasoningEffort: string | null;
+  readonly permissionMode: string | null;
+  readonly profile: string | null;
+  readonly idempotencyKey: string | null;
+  readonly host: string | null;
+  readonly sandbox: boolean;
+  readonly team: string | null;
+}
+
+const FLAGS: Flags = {
+  title: null,
+  message: "Summarise last night's failures",
+  workspaces: [],
+  repos: [],
+  harness: SANDBOX_SELECTION.harnessId,
+  model: SANDBOX_SELECTION.model,
+  reasoningEffort: null,
+  permissionMode: null,
+  profile: null,
+  idempotencyKey: null,
+  host: null,
+  sandbox: false,
+  team: null,
+};
+
+function ctx(): CommandContext {
+  return {
+    runtime: {
+      json: false,
+      quiet: false,
+      noProgress: false,
+      noBootstrap: false,
+      nonInteractive: false,
+      environment: "production",
+      logger: noopLogger,
+    },
+    output: {
+      progress: vi.fn(),
+      human: vi.fn(),
+      humanRequired: vi.fn(),
+      emitResult: vi.fn(),
+      emitError: vi.fn(),
+    },
+    progress: vi.fn(),
+  };
+}
+
+function run(overrides: Partial<Flags>) {
+  return buildTaskCreateCommand({ ...FLAGS, ...overrides })(ctx());
+}
+
+async function rejection(promise: Promise<unknown>): Promise<CliError> {
+  const error = await promise.then(
+    () => null,
+    (cause: unknown) => cause,
+  );
+  if (!(error instanceof CliError)) {
+    throw new Error(`expected a CliError, got ${String(error)}`);
+  }
+  return error;
+}
+
+function placementFor(fields: {
+  readonly hostId: string;
+  readonly teamId: string | null;
+  readonly createdBy: string;
+}): TaskPlacement {
+  return localTaskPlacement(
+    { hostId: fields.hostId, websocketUrl: "ws://127.0.0.1:9/rpc" },
+    AUTH,
+    fields.teamId,
+    fields.createdBy,
+  );
+}
+
+function epicCreateCalls() {
+  return rpcMock.mock.calls.filter((entry) => entry[0] === "epic.create");
+}
+
+function sentCreate(index: number) {
+  const call = epicCreateCalls()[index];
+  if (call === undefined) {
+    throw new Error(`no epic.create call at index ${index}`);
+  }
+  return createEpicRequestSchemaV13.parse(call[1]);
+}
+
+function failEpicCreate(): void {
+  rpcMock.mockImplementation((method) => {
+    if (method === "providers.list") {
+      return Promise.resolve({ providers: [] });
+    }
+    return Promise.reject(
+      new HostTransportFailureError({
+        code: "RPC_ERROR",
+        message: "connection closed",
+        requestId: "req-1",
+        method: "epic.create",
+        fatalDetails: null,
+      }),
+    );
+  });
+}
+
+function restoreEpicCreate(): void {
+  rpcMock.mockImplementation((method) => {
+    if (method === "providers.list") {
+      return Promise.resolve({ providers: [] });
+    }
+    return Promise.resolve(CREATED);
+  });
+}
+
+function acceptedSandbox(): SandboxSummary {
+  return {
+    id: "sbx_1",
+    hostId: "host-sbx-1",
+    kind: "agent",
+    provider: "firecracker",
+    region: "us-east",
+    os: "linux",
+    cpus: 2,
+    memoryMb: 4096,
+    diskMb: 20480,
+    displayName: "build-box",
+    state: "awake",
+    frozen: false,
+    failureCode: null,
+    idleMinutes: null,
+    burst: false,
+    createdByHostId: null,
+    createdByAgentId: null,
+    createdAt: 1_791_000_000_000,
+    lastTransitionAt: 1_791_000_010_000,
+    lastActivityAt: null,
+    destroyedAt: null,
+    frozenAt: null,
+    guestConfigured: null,
+    guestConfigFailureReason: null,
+    phase: null,
+    routes: null,
+    priceMcPerHour: { awakeMc: 120, suspendedMc: 4, stoppedMc: 2 },
+    environmentId: null,
+    createdBy: null,
+    wakePayer: null,
+    keptBy: null,
+    restingSince: null,
+    destroyAfterRestingMinutes: null,
+    destroyAt: null,
+    createdByTaskId: null,
+    createdByAgentName: null,
+    createdByTaskTitle: null,
+    keptAt: null,
+    operation: null,
+    regionLabel: null,
+    withdrawalEndsAt: null,
+  };
+}
+
+beforeEach(async () => {
+  keysDir.current = await mkdtemp(join(tmpdir(), "task-create-placement-"));
+  authMock.mockResolvedValue(AUTH);
+  cloudMock.mockResolvedValue(taskCloud(TASK_CLOUD_EMAIL));
+  endpointMock.mockRejectedValue(new Error("local endpoint unused"));
+  restoreEpicCreate();
+  planMock.mockResolvedValue(PLAN);
+  createSandboxMock.mockResolvedValue(acceptedSandbox());
+  readyMock.mockResolvedValue(
+    hostRow("host-sbx-1", "sandbox-plan", {
+      kind: "sandbox",
+      sandboxState: "awake",
+    }),
+  );
+});
+
+afterEach(async () => {
+  vi.clearAllMocks();
+  await rm(keysDir.current, { recursive: true, force: true });
+});
+
+describe("task create --host", () => {
+  it("places on the exact host id when another row shares the name", async () => {
+    const chosen = hostRow("host-a", "box", {});
+    const twin = hostRow("host-b", "box", {});
+    hostsMock.mockResolvedValue([chosen, twin]);
+    const placement = placementFor({
+      hostId: "host-a",
+      teamId: null,
+      createdBy: TASK_CLOUD_EMAIL,
+    });
+    openMock.mockResolvedValue(placement);
+
+    const result = await run({ host: "host-a" });
+    expect(openMock).toHaveBeenCalledWith(expect.anything(), chosen);
+    expect(endpointMock).not.toHaveBeenCalled();
+    expect(sentCreate(0).epic.createdBy).toBe(TASK_CLOUD_EMAIL);
+    expect(result.data).toMatchObject({
+      alreadyCreated: false,
+    });
+    expect(result.data).not.toHaveProperty("sandboxName");
+  });
+
+  it("refuses an ambiguous name and lists the matching ids", async () => {
+    hostsMock.mockResolvedValue([
+      hostRow("host-a", "box", {}),
+      hostRow("host-b", "box", {}),
+    ]);
+    const error = await rejection(run({ host: "box" }));
+    expect(error.code).toBe(CLI_ERROR_CODES.INVALID_ARGUMENT);
+    expect(error.message).toContain('"host-a"');
+    expect(error.message).toContain('"host-b"');
+    expect(openMock).not.toHaveBeenCalled();
+    expect(endpointMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses an unknown name instead of falling back to this computer", async () => {
+    hostsMock.mockResolvedValue([hostRow("host-a", "box", {})]);
+    const error = await rejection(run({ host: "missing" }));
+    expect(error.code).toBe(CLI_ERROR_CODES.NOT_FOUND);
+    expect(openMock).not.toHaveBeenCalled();
+    expect(endpointMock).not.toHaveBeenCalled();
+  });
+
+  it("includes sandboxName when the named computer is a sandbox with a display name", async () => {
+    const named = hostRow("host-sbx-1", "build-box", {
+      kind: "sandbox",
+      sandboxState: "awake",
+    });
+    hostsMock.mockResolvedValue([named]);
+    const ready = hostRow("host-sbx-1", "build-box", {
+      kind: "sandbox",
+      sandboxState: "awake",
+    });
+    readyMock.mockResolvedValue(ready);
+    const placement = placementFor({
+      hostId: "host-sbx-1",
+      teamId: null,
+      createdBy: TASK_CLOUD_EMAIL,
+    });
+    openMock.mockResolvedValue(placement);
+
+    const result = await run({ host: "build-box" });
+    expect(readyMock).toHaveBeenCalledWith(
+      expect.anything(),
+      "host-sbx-1",
+      null,
+      expect.objectContaining(SANDBOX_SELECTION),
+    );
+    expect(openMock).toHaveBeenCalledWith(expect.anything(), ready);
+    expect(result.data).toMatchObject({
+      alreadyCreated: false,
+      sandboxName: "build-box",
+    });
+    expect(result.human).toContain("build-box");
+  });
+
+  it("replays a named keyed result offline with the same selector", async () => {
+    const named = hostRow("host-sbx-1", "build-box", {
+      kind: "sandbox",
+      sandboxState: "awake",
+    });
+    hostsMock.mockResolvedValue([named]);
+    readyMock.mockResolvedValue(named);
+    openMock.mockResolvedValue(
+      placementFor({
+        hostId: "host-sbx-1",
+        teamId: null,
+        createdBy: TASK_CLOUD_EMAIL,
+      }),
+    );
+    await run({ host: "build-box", idempotencyKey: "named-1" });
+    const created = sentCreate(0);
+    hostsMock.mockRejectedValue(new Error("directory offline"));
+    cloudMock.mockRejectedValue(new Error("directory offline"));
+    openMock.mockRejectedValue(new Error("placement unused"));
+    const second = await run({
+      host: "build-box",
+      idempotencyKey: "named-1",
+    });
+    expect(openMock).toHaveBeenCalledTimes(1);
+    expect(second.data).toMatchObject({
+      taskId: created.epic.id,
+      alreadyCreated: true,
+      sandboxName: "build-box",
+    });
+  });
+
+  it("refuses a named keyed replay aimed at a different destination", async () => {
+    const named = hostRow("host-sbx-1", "build-box", {
+      kind: "sandbox",
+      sandboxState: "awake",
+    });
+    hostsMock.mockResolvedValue([named]);
+    readyMock.mockResolvedValue(named);
+    openMock.mockResolvedValue(
+      placementFor({
+        hostId: "host-sbx-1",
+        teamId: null,
+        createdBy: TASK_CLOUD_EMAIL,
+      }),
+    );
+    await run({ host: "build-box", idempotencyKey: "named-2" });
+    const error = await rejection(
+      run({ host: "other-box", idempotencyKey: "named-2" }),
+    );
+    expect(error.code).toBe(CLI_ERROR_CODES.INVALID_ARGUMENT);
+    expect(error.message).toContain("different destination");
+    expect(sentCreate(0).epic.id).toBeDefined();
+    expect(
+      rpcMock.mock.calls.filter((entry) => entry[0] === "epic.create"),
+    ).toHaveLength(1);
+  });
+});
+
+describe("task create keyed local replay", () => {
+  it("returns the original endpoint error on a legacy keyed replay when the local host is gone", async () => {
+    endpointMock.mockResolvedValue({
+      hostId: "host-1",
+      websocketUrl: "ws://127.0.0.1:9/rpc",
+    });
+    await run({
+      host: null,
+      sandbox: false,
+      idempotencyKey: "local-1",
+    });
+    expect(
+      rpcMock.mock.calls.filter((entry) => entry[0] === "epic.create"),
+    ).toHaveLength(1);
+    const stopped = new CliError({
+      code: CLI_ERROR_CODES.HOST_NOT_RUNNING,
+      message: "traycer: host not running",
+      details: null,
+      exitCode: 1,
+    });
+    endpointMock.mockRejectedValue(stopped);
+    const error = await rejection(
+      run({
+        host: null,
+        sandbox: false,
+        idempotencyKey: "local-1",
+      }),
+    );
+    expect(error).toBe(stopped);
+    expect(
+      rpcMock.mock.calls.filter((entry) => entry[0] === "epic.create"),
+    ).toHaveLength(1);
+  });
+});
+
+describe("task create --sandbox", () => {
+  it("bills the named team and passes the command's harness selection", async () => {
+    planMock.mockResolvedValue(TEAM_PLAN);
+    const placement = placementFor({
+      hostId: "host-sbx-1",
+      teamId: "team-acme",
+      createdBy: TASK_CLOUD_EMAIL,
+    });
+    openMock.mockResolvedValue(placement);
+
+    await run({ sandbox: true, team: "acme" });
+    expect(planMock).toHaveBeenCalledWith(
+      expect.anything(),
+      "acme",
+      expect.objectContaining(SANDBOX_SELECTION),
+    );
+    expect(readyMock).toHaveBeenCalledWith(
+      expect.anything(),
+      "host-sbx-1",
+      acceptedSandbox(),
+      expect.objectContaining(SANDBOX_SELECTION),
+    );
+    const request = sentCreate(0);
+    expect(request.epic.createdBy).toBe(TASK_CLOUD_EMAIL);
+    expect(request.owner).toEqual({ kind: "team", teamId: "team-acme" });
+    expect(request.chat?.initialMessage?.accountContext).toEqual({
+      type: "TEAM",
+      teamId: "team-acme",
+    });
+  });
+
+  it("keeps the persisted plan and Task id so a lost create can be retried", async () => {
+    createSandboxMock.mockRejectedValueOnce(
+      cliError({
+        code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
+        message:
+          "traycer: couldn't confirm the sandbox was created. Run the same command to check again.",
+        details: null,
+        exitCode: 1,
+      }),
+    );
+    const error = await rejection(
+      run({ sandbox: true, idempotencyKey: "retry-1" }),
+    );
+    expect(error.code).toBe(CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN);
+    expect(openMock).not.toHaveBeenCalled();
+
+    const recordPath = taskCreateKeyRecordPath(
+      keysDir.current,
+      AUTH.userId,
+      "retry-1",
+    );
+    const first = await readTaskCreateKey(recordPath, Date.now());
+    expect(first.kind).toBe("sandbox");
+    if (first.kind !== "sandbox") throw new Error("expected sandbox record");
+    expect(first.record.hostId).toBeNull();
+    expect(first.record.plan).toEqual(PLAN);
+    expect(createSandboxMock.mock.calls[0][2]).toBe(first.record.taskId);
+
+    createSandboxMock.mockResolvedValue(acceptedSandbox());
+    openMock.mockResolvedValue(
+      placementFor({
+        hostId: "host-sbx-1",
+        teamId: null,
+        createdBy: TASK_CLOUD_EMAIL,
+      }),
+    );
+    const result = await run({ sandbox: true, idempotencyKey: "retry-1" });
+    expect(planMock).toHaveBeenCalledTimes(1);
+    expect(createSandboxMock).toHaveBeenCalledTimes(2);
+    expect(createSandboxMock.mock.calls[1][2]).toBe(first.record.taskId);
+    expect(result.data).toMatchObject({
+      taskId: first.record.taskId,
+      agentId: first.record.agentId,
+      alreadyCreated: false,
+      sandboxName: PLAN.name,
+    });
+  });
+
+  it("starts a distinct sandbox for two identical unkeyed --sandbox successes", async () => {
+    openMock.mockResolvedValue(
+      placementFor({
+        hostId: "host-sbx-1",
+        teamId: null,
+        createdBy: TASK_CLOUD_EMAIL,
+      }),
+    );
+    const first = await run({ sandbox: true });
+    const second = await run({ sandbox: true });
+    expect(createSandboxMock).toHaveBeenCalledTimes(2);
+    const firstKey = createSandboxMock.mock.calls[0][2];
+    const secondKey = createSandboxMock.mock.calls[1][2];
+    expect(firstKey).not.toBe(secondKey);
+    expect(first.data).toMatchObject({
+      taskId: firstKey,
+      alreadyCreated: false,
+    });
+    expect(second.data).toMatchObject({
+      taskId: secondKey,
+      alreadyCreated: false,
+    });
+    expect(sentCreate(0).epic.id).toBe(firstKey);
+    expect(sentCreate(1).epic.id).toBe(secondKey);
+  });
+
+  it("replays an explicit keyed sandbox success without a second create", async () => {
+    openMock.mockResolvedValue(
+      placementFor({
+        hostId: "host-sbx-1",
+        teamId: null,
+        createdBy: TASK_CLOUD_EMAIL,
+      }),
+    );
+    await run({
+      sandbox: true,
+      idempotencyKey: "replay-1",
+    });
+    expect(createSandboxMock).toHaveBeenCalledTimes(1);
+    const firstKey = createSandboxMock.mock.calls[0][2];
+    const created = sentCreate(0);
+    const chat = created.chat;
+    if (chat === undefined || chat === null) {
+      throw new Error("expected chat seed");
+    }
+    const second = await run({
+      sandbox: true,
+      idempotencyKey: "replay-1",
+    });
+    expect(createSandboxMock).toHaveBeenCalledTimes(1);
+    expect(readyMock).toHaveBeenCalledTimes(1);
+    expect(created.epic.id).toBe(firstKey);
+    expect(second.data).toMatchObject({
+      taskId: firstKey,
+      agentId: chat.chatId,
+      alreadyCreated: true,
+      sandboxName: PLAN.name,
+    });
+  });
+
+  it("mints a fresh cloud key after TaskSandboxNeedsFreshKeyError", async () => {
+    createSandboxMock.mockRejectedValueOnce(
+      new TaskSandboxNeedsFreshKeyError(
+        "couldn't create the sandbox (insufficient_credit).",
+      ),
+    );
+    const error = await rejection(
+      run({ sandbox: true, idempotencyKey: "fresh-1" }),
+    );
+    expect(error).toBeInstanceOf(TaskSandboxNeedsFreshKeyError);
+    const spentKey = createSandboxMock.mock.calls[0][2];
+    const recordPath = taskCreateKeyRecordPath(
+      keysDir.current,
+      AUTH.userId,
+      "fresh-1",
+    );
+    expect(await readTaskCreateKey(recordPath, Date.now())).toEqual({
+      kind: "absent",
+    });
+
+    openMock.mockResolvedValue(
+      placementFor({
+        hostId: "host-sbx-1",
+        teamId: null,
+        createdBy: TASK_CLOUD_EMAIL,
+      }),
+    );
+    const result = await run({ sandbox: true, idempotencyKey: "fresh-1" });
+    expect(createSandboxMock).toHaveBeenCalledTimes(2);
+    const nextKey = createSandboxMock.mock.calls[1][2];
+    expect(nextKey).not.toBe(spentKey);
+    expect(result.data).toMatchObject({
+      taskId: nextKey,
+      alreadyCreated: false,
+    });
+  });
+
+  it("keeps the sandbox record when provisioning hits its deadline", async () => {
+    readyMock.mockRejectedValueOnce(
+      cliError({
+        code: CLI_ERROR_CODES.HOST_BUSY,
+        message:
+          "traycer: the sandbox didn't become ready in time. Run the same command to check again.",
+        details: null,
+        exitCode: 1,
+      }),
+    );
+    const error = await rejection(
+      run({ sandbox: true, idempotencyKey: "ready-1" }),
+    );
+    expect(error).not.toBeInstanceOf(TaskSandboxNeedsFreshKeyError);
+    expect(error.code).toBe(CLI_ERROR_CODES.HOST_BUSY);
+    expect(error.message).toContain("Run the same command");
+    expect(createSandboxMock).toHaveBeenCalledTimes(1);
+    const recordPath = taskCreateKeyRecordPath(
+      keysDir.current,
+      AUTH.userId,
+      "ready-1",
+    );
+    const kept = await readTaskCreateKey(recordPath, Date.now());
+    expect(kept.kind).toBe("sandbox");
+    if (kept.kind !== "sandbox") throw new Error("expected sandbox record");
+    expect(kept.record.hostId).toBe("host-sbx-1");
+    expect(kept.record.taskId).toBe(createSandboxMock.mock.calls[0][2]);
+  });
+
+  it("keeps the sandbox record when a list read cannot place the sandbox", async () => {
+    readyMock.mockRejectedValueOnce(
+      cliError({
+        code: CLI_ERROR_CODES.HOST_UNREACHABLE,
+        message: "traycer: couldn't reach the requested computer.",
+        details: null,
+        exitCode: 1,
+      }),
+    );
+    const error = await rejection(
+      run({ sandbox: true, idempotencyKey: "list-1" }),
+    );
+    expect(error).not.toBeInstanceOf(TaskSandboxNeedsFreshKeyError);
+    expect(error.code).toBe(CLI_ERROR_CODES.HOST_UNREACHABLE);
+    const recordPath = taskCreateKeyRecordPath(
+      keysDir.current,
+      AUTH.userId,
+      "list-1",
+    );
+    const kept = await readTaskCreateKey(recordPath, Date.now());
+    expect(kept.kind).toBe("sandbox");
+    if (kept.kind !== "sandbox") throw new Error("expected sandbox record");
+    expect(kept.record.hostId).toBe("host-sbx-1");
+  });
+
+  it("resumes a transition-conflict purchase without a second create POST", async () => {
+    createSandboxMock.mockRejectedValueOnce(
+      new TaskSandboxCreatedRefusal(
+        "couldn't create the sandbox (sandbox_transition_conflict).",
+        "host-sbx-1",
+      ),
+    );
+    const error = await rejection(
+      run({ sandbox: true, idempotencyKey: "conflict-1" }),
+    );
+    expect(error).toBeInstanceOf(TaskSandboxCreatedRefusal);
+    const recordPath = taskCreateKeyRecordPath(
+      keysDir.current,
+      AUTH.userId,
+      "conflict-1",
+    );
+    const first = await readTaskCreateKey(recordPath, Date.now());
+    expect(first.kind).toBe("sandbox");
+    if (first.kind !== "sandbox") throw new Error("expected sandbox record");
+    expect(first.record.hostId).toBe("host-sbx-1");
+
+    openMock.mockResolvedValue(
+      placementFor({
+        hostId: "host-sbx-1",
+        teamId: null,
+        createdBy: TASK_CLOUD_EMAIL,
+      }),
+    );
+    const result = await run({ sandbox: true, idempotencyKey: "conflict-1" });
+    expect(createSandboxMock).toHaveBeenCalledTimes(1);
+    expect(readyMock).toHaveBeenCalledWith(
+      expect.anything(),
+      "host-sbx-1",
+      null,
+      expect.objectContaining(SANDBOX_SELECTION),
+    );
+    expect(result.data).toMatchObject({
+      taskId: first.record.taskId,
+      alreadyCreated: false,
+      sandboxName: PLAN.name,
+    });
+  });
+
+  it("keeps a purchased sandbox record past the create-key TTL", async () => {
+    createSandboxMock.mockRejectedValueOnce(
+      cliError({
+        code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
+        message:
+          "traycer: couldn't confirm the sandbox was created. Run the same command to check again.",
+        details: null,
+        exitCode: 1,
+      }),
+    );
+    await rejection(run({ sandbox: true, idempotencyKey: "ttl-1" }));
+    const recordPath = taskCreateKeyRecordPath(
+      keysDir.current,
+      AUTH.userId,
+      "ttl-1",
+    );
+    const first = await readTaskCreateKey(recordPath, Date.now());
+    expect(first.kind).toBe("sandbox");
+    if (first.kind !== "sandbox") throw new Error("expected sandbox record");
+    await writeTaskCreateKey(recordPath, {
+      ...first.record,
+      hostId: "host-sbx-1",
+      writtenAt: Date.now() - TASK_CREATE_KEY_TTL_MS - 1,
+    });
+    openMock.mockResolvedValue(
+      placementFor({
+        hostId: "host-sbx-1",
+        teamId: null,
+        createdBy: TASK_CLOUD_EMAIL,
+      }),
+    );
+    const result = await run({ sandbox: true, idempotencyKey: "ttl-1" });
+    expect(createSandboxMock).toHaveBeenCalledTimes(1);
+    expect(readyMock).toHaveBeenCalledWith(
+      expect.anything(),
+      "host-sbx-1",
+      null,
+      expect.objectContaining(SANDBOX_SELECTION),
+    );
+    expect(result.data).toMatchObject({
+      taskId: first.record.taskId,
+      alreadyCreated: false,
+      sandboxName: PLAN.name,
+    });
+  });
+
+  it.each([
+    {
+      label: "an explicit ambient profile",
+      change: { profile: "ambient" },
+      key: "fp-profile",
+    },
+    {
+      label: "an explicit full_access permission mode",
+      change: { permissionMode: "full_access" },
+      key: "fp-permission",
+    },
+    {
+      label: "an explicit empty title",
+      change: { title: "" },
+      key: "fp-title",
+    },
+  ] satisfies readonly {
+    readonly label: string;
+    readonly change: Partial<Flags>;
+    readonly key: string;
+  }[])(
+    "refuses a keyed sandbox replay that changes $label, without a second purchase",
+    async ({ change, key }) => {
+      openMock.mockResolvedValue(
+        placementFor({
+          hostId: "host-sbx-1",
+          teamId: null,
+          createdBy: TASK_CLOUD_EMAIL,
+        }),
+      );
+      await run({ sandbox: true, idempotencyKey: key });
+      const error = await rejection(
+        run({ sandbox: true, idempotencyKey: key, ...change }),
+      );
+      expect(error.code).toBe(CLI_ERROR_CODES.INVALID_ARGUMENT);
+      expect(error.message).toContain("different options");
+      expect(createSandboxMock).toHaveBeenCalledTimes(1);
+      expect(epicCreateCalls()).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    {
+      label: "an explicit --idempotency-key",
+      idempotencyKey: "lost-1",
+    },
+    {
+      label: "no explicit key",
+      idempotencyKey: null,
+    },
+  ] satisfies readonly {
+    readonly label: string;
+    readonly idempotencyKey: string | null;
+  }[])(
+    "keeps a structured sandbox-purchase intent after a lost create with $label, and the same --sandbox retry refuses without buying",
+    async ({ idempotencyKey }) => {
+      openMock.mockResolvedValue(
+        placementFor({
+          hostId: "host-sbx-1",
+          teamId: null,
+          createdBy: TASK_CLOUD_EMAIL,
+        }),
+      );
+      failEpicCreate();
+      const error = await rejection(run({ sandbox: true, idempotencyKey }));
+      expect(error.code).toBe(CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN);
+      expect(error.message).toContain("Check your Task list");
+      expect(error.message).toContain("`--host host-sbx-1`");
+      expect(error.message).toContain("fresh `--idempotency-key`");
+      const files = (await readdir(keysDir.current)).filter((name) =>
+        name.endsWith(".json"),
+      );
+      expect(files).toHaveLength(1);
+      const recordPath = join(keysDir.current, files[0]);
+      const first = await readTaskCreateKey(recordPath, Date.now());
+      expect(first.kind).toBe("intent");
+      if (first.kind !== "intent") throw new Error("expected intent record");
+      expect(first.record.fingerprintVersion).toBe(2);
+      expect(first.record.sandboxPurchase).toEqual({
+        hostId: "host-sbx-1",
+        plan: PLAN,
+      });
+      expect(createSandboxMock).toHaveBeenCalledTimes(1);
+      expect(epicCreateCalls()).toHaveLength(1);
+
+      await writeTaskCreateKey(recordPath, {
+        ...first.record,
+        writtenAt: Date.now() - TASK_CREATE_KEY_TTL_MS - 1,
+      });
+      const retry = await rejection(run({ sandbox: true, idempotencyKey }));
+      expect(retry.code).toBe(CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN);
+      expect(retry.message).toContain("`--host host-sbx-1`");
+      expect(retry.message).toContain("fresh `--idempotency-key`");
+      expect(createSandboxMock).toHaveBeenCalledTimes(1);
+      expect(epicCreateCalls()).toHaveLength(1);
+      expect(planMock).toHaveBeenCalledTimes(1);
+      expect(cloudMock).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("recovers the purchased sandbox with --host and a fresh key, leaving the structured intent", async () => {
+    openMock.mockResolvedValue(
+      placementFor({
+        hostId: "host-sbx-1",
+        teamId: null,
+        createdBy: TASK_CLOUD_EMAIL,
+      }),
+    );
+    failEpicCreate();
+    await rejection(run({ sandbox: true, idempotencyKey: "lost-2" }));
+    const originalPath = taskCreateKeyRecordPath(
+      keysDir.current,
+      AUTH.userId,
+      "lost-2",
+    );
+    const named = hostRow("host-sbx-1", PLAN.name, {
+      kind: "sandbox",
+      sandboxState: "awake",
+    });
+    hostsMock.mockResolvedValue([named]);
+    readyMock.mockResolvedValue(named);
+    restoreEpicCreate();
+    const recovered = await run({
+      host: "host-sbx-1",
+      idempotencyKey: "fresh-1",
+    });
+    expect(createSandboxMock).toHaveBeenCalledTimes(1);
+    expect(epicCreateCalls()).toHaveLength(2);
+    expect(recovered.data).toMatchObject({
+      taskId: sentCreate(1).epic.id,
+      alreadyCreated: false,
+      sandboxName: PLAN.name,
+    });
+    const kept = await readTaskCreateKey(originalPath, Date.now());
+    expect(kept.kind).toBe("intent");
+    if (kept.kind !== "intent") throw new Error("expected intent record");
+    expect(kept.record.sandboxPurchase).toEqual({
+      hostId: "host-sbx-1",
+      plan: PLAN,
+    });
+  });
+
+  it("refuses a legacy sandbox-purchase intent without buying again", async () => {
+    const recordPath = taskCreateKeyRecordPath(
+      keysDir.current,
+      AUTH.userId,
+      "legacy-true",
+    );
+    await writeTaskCreateKey(recordPath, {
+      state: "intent",
+      sandboxPurchase: true,
+      taskId: "task-legacy",
+      agentId: "chat-legacy",
+      fingerprint: "unused",
+      writtenAt: Date.now(),
+    });
+    const error = await rejection(
+      run({ sandbox: true, idempotencyKey: "legacy-true" }),
+    );
+    expect(error.code).toBe(CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN);
+    expect(error.message).toContain("task-legacy");
+    expect(error.message).toContain(
+      "`--host` followed by the sandbox ID from your sandbox list",
+    );
+    expect(createSandboxMock).not.toHaveBeenCalled();
+    expect(planMock).not.toHaveBeenCalled();
+    expect(cloudMock).not.toHaveBeenCalled();
+    expect(epicCreateCalls()).toHaveLength(0);
+  });
+});

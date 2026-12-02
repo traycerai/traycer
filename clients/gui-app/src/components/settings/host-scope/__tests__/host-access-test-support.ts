@@ -91,6 +91,7 @@ export interface AccessHostReads {
   status: number;
   notices: number;
   review: number;
+  localOverrides: number;
 }
 
 export interface AccessHost {
@@ -157,6 +158,7 @@ function buildAccessHostCore(
     status: 0,
     notices: 0,
     review: 0,
+    localOverrides: 0,
   };
   const { client } = buildEnvironmentClient({
     hostId,
@@ -192,7 +194,10 @@ function buildAccessHostCore(
           evidence: { version: null, at: null },
         };
       },
-      "environment.localOverrides": () => ({ overrides: [...state.overrides] }),
+      "environment.localOverrides": () => {
+        reads.localOverrides += 1;
+        return { overrides: [...state.overrides] };
+      },
       "providers.list": () => ({
         providers: [...state.providers],
         native: null,

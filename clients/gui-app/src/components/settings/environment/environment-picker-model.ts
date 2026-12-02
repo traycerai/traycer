@@ -39,6 +39,22 @@ export interface EnvironmentPickerHost {
   readonly name: string;
 }
 
+/** A computer the dropdown reads, with what the account's host row says of its owner. */
+export interface EnvironmentPickerComputer extends EnvironmentPickerHost {
+  /**
+   * A team owns it (`teamOwnsHost`): it has no settings of its own to show
+   * or move, whatever its status reads before it first serves the team.
+   */
+  readonly teamOwned: boolean;
+}
+
+/** The account's host row names a team as the owner: a team machine. */
+export function teamOwnsHost(
+  host: Pick<HostScopeOption, "kind" | "item">,
+): boolean {
+  return host.kind === "machine" || host.item?.owner?.kind === "team";
+}
+
 export interface EnvironmentPickerModel {
   readonly localRows: readonly LocalPickerRow[];
   /** What the window opens on when the person has picked nothing. */
@@ -190,7 +206,7 @@ export function personalSubtitle(names: readonly string[]): string {
 }
 
 export function environmentPickerModel(input: {
-  readonly hosts: readonly EnvironmentPickerHost[];
+  readonly hosts: readonly EnvironmentPickerComputer[];
   readonly statuses: ReadonlyMap<string, EnvironmentStatusResponseV11 | null>;
   readonly versions: ReadonlyMap<string, NegotiatedMethodVersion>;
   /** This window's own host, whose Local row is the default pick. */
@@ -198,6 +214,7 @@ export function environmentPickerModel(input: {
 }): EnvironmentPickerModel {
   const localRows: LocalPickerRow[] = [];
   for (const host of input.hosts) {
+    if (host.teamOwned) continue;
     const row = localPickerRow(
       host,
       input.statuses.get(host.hostId) ?? null,

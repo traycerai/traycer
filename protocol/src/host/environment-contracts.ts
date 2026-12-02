@@ -83,7 +83,6 @@ const environmentSetupAttemptsUpgradeV11ToV12 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
-
 const environmentAgentDefinitionsListV10 = defineRpcContract({
   method: "environment.agentDefinitions.list",
   schemaVersion: { major: 1, minor: 0 } as const,
@@ -97,7 +96,9 @@ const environmentAgentDefinitionsListV11 = defineRpcContract({
   schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: schemas.environmentAgentDefinitionsListRequestSchema,
   responseSchema: lazySchema(() =>
-    withSettingsShownCopy(schemas.environmentAgentDefinitionsListResponseSchema),
+    withSettingsShownCopy(
+      schemas.environmentAgentDefinitionsListResponseSchema,
+    ),
   ),
 });
 
@@ -110,7 +111,6 @@ const environmentAgentDefinitionsListUpgradeV10ToV11 = defineUpgradePath<
   upgradeRequest: (request) => request,
   upgradeResponse: withNoShownCopy,
 });
-
 
 const environmentSetupGetV10 = defineRpcContract({
   method: "environment.setup.get",
@@ -943,7 +943,8 @@ export const ENVIRONMENT_RPC_METHODS = {
         },
         1: {
           contract: environmentAgentDefinitionsListV11,
-          upgradeFromPreviousVersion: environmentAgentDefinitionsListUpgradeV10ToV11,
+          upgradeFromPreviousVersion:
+            environmentAgentDefinitionsListUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},

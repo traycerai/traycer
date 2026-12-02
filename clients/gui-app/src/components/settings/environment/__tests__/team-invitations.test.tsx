@@ -27,6 +27,7 @@ import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { negotiateMethods } from "./mcp-skills-test-support";
 import {
   mountTeamPage,
@@ -58,6 +59,7 @@ afterEach(() => {
   cleanup();
   resetTeamPageHarness();
   useSelectionAuthorityStore.getState().reset();
+  useSettingsEnvironmentPickStore.setState({ pick: null, acts: 0 });
   resetNegotiatedManifests();
   vi.restoreAllMocks();
   viewerUserId.current = "user-me";
@@ -65,6 +67,9 @@ afterEach(() => {
 
 const V10 = { major: 1, minor: 0 } as const;
 const V11 = { major: 1, minor: 1 } as const;
+
+/** The pick Accept makes once the person has joined Beta. */
+const BETA_PICK = { kind: "team", environmentId: "env-beta" } as const;
 
 const INVITATION: EnvironmentInvitation = {
   environmentId: "env-beta",
@@ -212,9 +217,7 @@ function renderRows(
     });
 }
 
-function InvitationFlow(props: {
-  readonly onAccepted: (environmentId: string) => void;
-}): ReactNode {
+function InvitationFlow(props: { readonly onAccepted: () => void }): ReactNode {
   const [invitation, setInvitation] = useState<EnvironmentInvitation | null>(
     null,
   );
@@ -275,7 +278,8 @@ async function assertExplicitHttpInvitationFlow(
 
   await userEvent.click(screen.getByTestId("invite-accept"));
   await waitFor(() => {
-    expect(onAccepted).toHaveBeenCalledExactlyOnceWith("env-beta");
+    expect(onAccepted).toHaveBeenCalledOnce();
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(BETA_PICK);
   });
   const posts = calls.filter((call) => call.method === "POST");
   expect(posts).toHaveLength(1);
@@ -583,7 +587,7 @@ describe("the invited rows of the Environment dropdown", () => {
 describe("InviteAcceptDialog", () => {
   function renderDialog(
     outcome: "accepted" | "not_found",
-    onAccepted: (environmentId: string) => void,
+    onAccepted: () => void,
   ) {
     const accept = vi.fn(() => Promise.resolve({ outcome }));
     const harness = mountTeamPage(poolSource("editor"), {});
@@ -616,7 +620,10 @@ describe("InviteAcceptDialog", () => {
     await userEvent.click(screen.getByTestId("invite-accept"));
 
     await waitFor(() => {
-      expect(onAccepted).toHaveBeenCalledExactlyOnceWith("env-beta");
+      expect(onAccepted).toHaveBeenCalledOnce();
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+        BETA_PICK,
+      );
     });
     expect(accept).toHaveBeenCalledExactlyOnceWith("env-beta");
   });
@@ -669,7 +676,10 @@ describe("InviteAcceptDialog", () => {
       await userEvent.click(screen.getByTestId("invite-accept"));
 
       await waitFor(() => {
-        expect(onAccepted).toHaveBeenCalledExactlyOnceWith("env-beta");
+        expect(onAccepted).toHaveBeenCalledOnce();
+        expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+          BETA_PICK,
+        );
       });
       expect(reread).toHaveBeenCalledOnce();
       expect(order).toEqual(["reread", "onAccepted"]);
@@ -718,7 +728,10 @@ describe("InviteAcceptDialog", () => {
     await userEvent.click(screen.getByTestId("invite-accept"));
 
     await waitFor(() => {
-      expect(onAccepted).toHaveBeenCalledExactlyOnceWith("env-beta");
+      expect(onAccepted).toHaveBeenCalledOnce();
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+        BETA_PICK,
+      );
     });
     expect(accept).toHaveBeenCalledExactlyOnceWith("env-beta");
   });

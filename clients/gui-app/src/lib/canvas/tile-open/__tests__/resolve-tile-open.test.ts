@@ -559,6 +559,21 @@ describe("pip", () => {
     ).toEqual({ kind: "pip", tabId: TAB_ID });
   });
 
+  it("places a browser tile on the canvas when the caller requires it", () => {
+    const plan = resolve({
+      intent: {
+        ...BASE_INTENT,
+        node: BROWSER_A,
+        landsOnCanvas: true,
+      },
+      settings: PIP_SETTINGS,
+      canvas: SINGLE_PANE_CANVAS,
+      singleTileViewport: false,
+    });
+
+    expect(plan.kind).toBe("split");
+  });
+
   it("never floats a non-browser tile under the same settings", () => {
     const plan = resolve({
       intent: { ...BASE_INTENT, node: CHAT_B },

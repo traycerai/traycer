@@ -13,7 +13,7 @@ import { ProfileEditDialogPresentation } from "@/components/settings/panels/prof
 import { ProfileOtherNamesControl } from "@/components/settings/panels/provider-profile-other-names";
 import { Button } from "@/components/ui/button";
 import { ProfilePersonActionConfirmation } from "@/components/settings/panels/profile-person-action-confirmation";
-import { profilePersonActionLabel } from "@/components/settings/panels/profile-person-action-copy";
+import { profilePersonActionLabel } from "@traycer-clients/shared/providers/profile-person-action-copy";
 import { useTeamProfileActions } from "@/hooks/environment/team/use-team-profile-actions";
 import { useTeamProfileColor } from "@/hooks/environment/team/use-team-profile-color";
 import { useConfigurationSource } from "./configuration-source";

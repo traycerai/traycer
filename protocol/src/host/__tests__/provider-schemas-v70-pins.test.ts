@@ -203,9 +203,17 @@ describe("the v7-era schemas are distinct objects from the canonical live ones",
     const v91 = majorNine.versions[1].contract;
     const v92 = majorNine.versions[majorNine.latestMinor].contract;
     const head = majorTen.versions[majorTen.latestMinor].contract;
+    const stateLine = majorTen.versions[14].contract;
 
-    // The head names live, whichever minor the head happens to be.
-    expect(head.responseSchema).toBe(providersListResponseSchema);
+    // The head names live, whichever minor the head happens to be: 10.15 adds
+    // only the shown copy to the 10.14 response, which names live.
+    expect(stateLine.responseSchema).toBe(providersListResponseSchema);
+    expect(
+      head.responseSchema.parse({ providers: [], native: null, shownCopy: 3 }),
+    ).toEqual({
+      ...providersListResponseSchema.parse({ providers: [], native: null }),
+      shownCopy: 3,
+    });
     // ...and nothing below it does, on any major. 9.1 is listed explicitly
     // because it is the line this guard was written too late for: it held the
     // head row while pointing at live, two login-capability markers were added
@@ -470,7 +478,7 @@ describe("v7.0 is behaviour-preserving for what it already serializes", () => {
     const canonical = providerCliStateSchema.parse(
       fullyPopulatedProviderState("huggingface"),
     );
-    const viaLive = latestProvidersListResponse({
+    const viaLive = providersListResponseSchema.parse({
       providers: [canonical],
       native: NATIVE_RESULT_SAMPLE,
     });
@@ -594,7 +602,6 @@ describe("downgrade bridges v7.0 -> v6.0..v1.0 still work through the real regis
       const canonical = providersListRequestSchemaV70.parse({
         forceAuthRefresh: true,
         native: null,
-        shownCopy: null,
       });
       const downgraded = downgradeRequestAcrossMajors(
         hostRpcRegistry["providers.list"],

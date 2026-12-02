@@ -1977,7 +1977,11 @@ describe("no downgrade hop fails a whole response over one unsupported provider"
         hostRpcRegistry["providers.list"],
         10,
         targetMajor,
-        { providers: [newestProvider, claudeState], native: null, shownCopy: null },
+        {
+          providers: [newestProvider, claudeState],
+          native: null,
+          shownCopy: null,
+        },
       );
       // `ok`, not a thrown error. This is the whole assertion.
       expect(downgraded.ok).toBe(true);

@@ -45,7 +45,7 @@ import {
   priceClause,
   stageBalanceMc,
   stagePrice,
-  stageProviderFor,
+  stageProviderForShape,
   stageSmallestShape,
   type StagePrice,
 } from "@/lib/sandboxes/sandbox-stage-model";
@@ -585,7 +585,7 @@ export function useSetupLineFacts(
     const price = stagePrice(catalogue, shape);
     const smallest = stageSmallestShape(catalogue, shape);
     const region =
-      stageProviderFor(catalogue, shape.os)?.regions.find(
+      stageProviderForShape(catalogue, shape)?.regions.find(
         (candidate) => candidate.id === shape.region,
       ) ?? null;
     return {

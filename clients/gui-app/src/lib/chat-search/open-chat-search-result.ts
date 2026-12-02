@@ -13,22 +13,23 @@ export interface ChatSearchResultTarget {
 }
 
 /**
- * Opens a search result on the chat tile bound to the host that answered it,
- * and parks a `message` jump for that tile.
+ * Opens a search result through the chat-notification route. A bot chat's
+ * result takes that route's bot branch and opens no chat tile.
  *
- * This is the route a chat notification with a message anchor already takes,
- * reused rather than restated: it focuses an open tile of that chat on that
- * host, reopens a closed one, or opens the task, and parks the jump in
+ * For an Epic chat this is the route a chat notification with a message
+ * anchor already takes, reused rather than restated: it focuses an open tile
+ * of that chat on the host that answered the search, or opens one bound to
+ * that host, and, when the result has a message id, parks a `message` jump in
  * `useChatTranscriptJumpStore` keyed by `(hostId, chatId)`. The chat tile
  * consumes it, and when the row is cold - an assistant record, whose rows are
  * turn-keyed - asks the host where it is through `useChatLocateRow` with the
  * same `message` locator, then centers the row.
  *
- * The dialog searches the effective host, so the two ids normally agree -
- * which is the condition under which the route parks a jump for a tile it has
- * to open fresh (a hostless epic intent resolves through the effective host).
- * They are passed separately so a selection move between the search and the
- * click opens the task without parking a jump another host's tile could take.
+ * `target.hostId` is the host that answered the search and
+ * `context.effectiveHostId` the host the window addresses; a caller may pass
+ * different ones. When they differ, an Epic chat still opens on
+ * `target.hostId`, and the jump's key names that host, so another host's tile
+ * of the same chat id never takes it.
  */
 export function openChatSearchResult(
   navigate: NotificationNavigate,

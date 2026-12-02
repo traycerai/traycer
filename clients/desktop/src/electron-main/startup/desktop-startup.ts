@@ -850,6 +850,9 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
       environment: config.environment,
       lockWaitMs: HOST_TOKENS_LOCK_WAIT_MS,
       lockPollIntervalMs: HOST_TOKENS_LOCK_POLL_MS,
+      // A file change can commit before its debounced watcher notification.
+      readCurrentUserId: async () =>
+        (await authTokenStore.get())?.user.id ?? null,
     }),
     mint: (hostId, signInToken, signal) =>
       mintHostTokenViaHttp(config.authnBaseUrl, hostId, signInToken, signal),

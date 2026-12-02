@@ -16,11 +16,21 @@ const REMOTE_TEAM_HOST_ID = "remote-team-host";
 const SANDBOX_HOST_ID = "team-sandbox-host";
 
 function localTeamHost(): HostFleetEntry {
-  return { hostId: LOCAL_HOST_ID, kind: "local", teamOwned: true };
+  return {
+    hostId: LOCAL_HOST_ID,
+    kind: "local",
+    teamOwned: true,
+    route: "direct",
+  };
 }
 
 function remoteTeamHost(): HostFleetEntry {
-  return { hostId: REMOTE_TEAM_HOST_ID, kind: "remote", teamOwned: true };
+  return {
+    hostId: REMOTE_TEAM_HOST_ID,
+    kind: "remote",
+    teamOwned: true,
+    route: "relay",
+  };
 }
 
 function attachReporter(engine: SelectionAuthorityEngineImpl): string {
@@ -106,6 +116,7 @@ describe("SelectionAuthorityEngine local team host selection", () => {
       hostId: SANDBOX_HOST_ID,
       kind: "sandbox",
       teamOwned: true,
+      route: "relay",
     };
     const authority = createTestAuthority({
       initialFleet: {

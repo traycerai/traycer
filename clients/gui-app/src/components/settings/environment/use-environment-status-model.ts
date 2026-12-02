@@ -3,6 +3,7 @@ import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/enviro
 import {
   environmentPickerModel,
   isEnvironmentComputer,
+  teamOwnsHost,
   type EnvironmentPickerModel,
 } from "@/components/settings/environment/environment-picker-model";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
@@ -21,6 +22,15 @@ export function useEnvironmentStatusModel(scope: HostScope): {
     () => scope.hosts.filter(isEnvironmentComputer),
     [scope.hosts],
   );
+  const computers = useMemo(
+    () =>
+      hosts.map((host) => ({
+        hostId: host.hostId,
+        name: host.name,
+        teamOwned: teamOwnsHost(host),
+      })),
+    [hosts],
+  );
   const hostIds = useMemo(() => hosts.map((host) => host.hostId), [hosts]);
   const statuses = useRegisteredHostEnvironmentStatuses(hosts);
   const versions = useHostNegotiatedMethodVersions(
@@ -38,12 +48,12 @@ export function useEnvironmentStatusModel(scope: HostScope): {
   const picker = useMemo(
     () =>
       environmentPickerModel({
-        hosts,
+        hosts: computers,
         statuses,
         versions,
         windowHostId,
       }),
-    [hosts, statuses, versions, windowHostId],
+    [computers, statuses, versions, windowHostId],
   );
   return { picker, statuses };
 }

@@ -4,7 +4,13 @@ import {
   landingDraftOwnSurfaceKey,
   landingDraftSurfaceKey,
 } from "@/stores/host/surface-host-selection-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 
+/**
+ * The staging surface a landing draft composes under: its own key while it
+ * holds a stage there or is a setup draft (`sandboxSetupStage`), else the
+ * window's, or a named draft's own.
+ */
 export function useLandingDraftSandboxSurfaceKey(
   draftId: string | null,
   namedHostId: string | null,
@@ -14,7 +20,13 @@ export function useLandingDraftSandboxSurfaceKey(
   const hasOwnStage = useStagedSandboxStore(
     (state) => ownKey !== null && state.bySurface[ownKey] !== undefined,
   );
-  return ownKey !== null && hasOwnStage
+  const setupDraft = useLandingDraftStore(
+    (state) =>
+      draftId !== null &&
+      state.drafts.find((draft) => draft.id === draftId)?.sandboxSetupStage !==
+        undefined,
+  );
+  return ownKey !== null && (hasOwnStage || setupDraft)
     ? ownKey
     : landingDraftSurfaceKey(windowKey, draftId, namedHostId);
 }

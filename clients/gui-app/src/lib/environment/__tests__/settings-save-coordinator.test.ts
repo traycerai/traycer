@@ -220,7 +220,11 @@ describe("settings save edit fence", () => {
       schedule: noFollowUp,
     });
 
-    const older = coordinator.begin(mapping({ enabled: false }), context, () => undefined);
+    const older = coordinator.begin(
+      mapping({ enabled: false }),
+      context,
+      () => undefined,
+    );
     expect(digestSpy).toHaveBeenCalledTimes(1);
     const newer = await coordinator.begin(
       mapping({ enabled: true }),
@@ -559,7 +563,11 @@ describe("settings save edit fence", () => {
     useSettingsSaveMemoryStore.persist.setOptions({ name });
     window.localStorage.setItem(
       name,
-      JSON.stringify({ state: { records: {} }, version: 1, recordStorage: true }),
+      JSON.stringify({
+        state: { records: {} },
+        version: 1,
+        recordStorage: true,
+      }),
     );
     window.localStorage.setItem(
       recordMapStorageKey(name, id),

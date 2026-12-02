@@ -1,5 +1,6 @@
 import {
   hostListItemToDirectoryEntry,
+  directoryFleetRoute,
   isRemoteHostDirectoryEntry,
   type HostListFetchResult,
   type RemoteHostFetcher,
@@ -160,6 +161,7 @@ export function fleetRowsOf(
           isRemoteHostDirectoryEntry(entry) &&
           entry.sandbox !== null &&
           entry.sandbox.ownerTeamId !== null,
+        route: directoryFleetRoute(entry),
       }))
     : null;
 }
