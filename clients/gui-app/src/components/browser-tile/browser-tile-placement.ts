@@ -1,4 +1,5 @@
 import type { HostResourceScope } from "@traycer/protocol/host/resource-scope";
+import type { HostedTileViewTabKind } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 import type {
   BrowserViewTileKey,
   BrowserViewViewportPresetId,
@@ -52,6 +53,13 @@ function browserTileCoordinates(placement: BrowserTilePlacement): {
     return { viewTabId: placement.viewTabId, paneId: placement.paneId };
   }
   return { viewTabId: placement.landingPageId, paneId: "landing-panel" };
+}
+
+/** The kind of top-level tab the placement's view tab id names. */
+export function browserTileViewTabKind(
+  placement: BrowserTilePlacement,
+): HostedTileViewTabKind {
+  return placement.kind === "canvas" ? "epic" : "draft";
 }
 
 /**

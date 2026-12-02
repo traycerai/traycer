@@ -304,6 +304,7 @@ function placement(
     registrationId: config.registrationId,
     instanceId: config.instanceId,
     viewTabId: tabId,
+    viewTabKind: "epic",
     paneId: config.paneId,
     presented,
     viewport: null,

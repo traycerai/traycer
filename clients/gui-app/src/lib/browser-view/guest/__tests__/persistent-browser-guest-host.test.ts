@@ -5,6 +5,7 @@ import {
   HOSTED_TILE_INSTANCE_ID_ATTRIBUTE,
   HOSTED_TILE_PANE_ID_ATTRIBUTE,
   HOSTED_TILE_VIEW_TAB_ID_ATTRIBUTE,
+  HOSTED_TILE_VIEW_TAB_KIND_ATTRIBUTE,
 } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 import type {
   BrowserGuestActivate,
@@ -356,6 +357,7 @@ describe("a guest whose input is held", () => {
       registrationId: REGISTRATION_A,
       instanceId: INSTANCE_A,
       viewTabId: "view-1",
+      viewTabKind: "epic",
       paneId: "pane-1",
       presented: true,
       viewport: null,
@@ -936,6 +938,7 @@ describe("the outer sheet clipper anchors to the owning view tab", () => {
       registrationId: REGISTRATION_A,
       instanceId: INSTANCE_A,
       viewTabId: "view-1",
+      viewTabKind: "epic",
       paneId: "pane-1",
       presented: true,
       viewport: null,
@@ -944,6 +947,7 @@ describe("the outer sheet clipper anchors to the owning view tab", () => {
       registrationId: REGISTRATION_B,
       instanceId: "tile-2",
       viewTabId: "view-2",
+      viewTabKind: "epic",
       paneId: "pane-1",
       presented: true,
       viewport: null,
@@ -971,6 +975,7 @@ describe("the outer sheet clipper anchors to the owning view tab", () => {
       registrationId: REGISTRATION_A,
       instanceId: INSTANCE_A,
       viewTabId: "view-1",
+      viewTabKind: "epic",
       paneId: "pane-1",
       presented: true,
       viewport: null,
@@ -984,6 +989,7 @@ describe("the outer sheet clipper anchors to the owning view tab", () => {
       registrationId: REGISTRATION_A,
       instanceId: INSTANCE_A,
       viewTabId: "view-2",
+      viewTabKind: "epic",
       paneId: "pane-1",
       presented: true,
       viewport: null,
@@ -1011,6 +1017,7 @@ describe("persistent browser guest host", () => {
         registrationId: REGISTRATION_A,
         instanceId: INSTANCE_A,
         viewTabId: "view-1",
+        viewTabKind: "epic",
         paneId: "pane-1",
         presented: true,
         viewport: {
@@ -1036,6 +1043,7 @@ describe("persistent browser guest host", () => {
         registrationId: REGISTRATION_A,
         instanceId: INSTANCE_A,
         viewTabId: "view-1",
+        viewTabKind: "epic",
         paneId: "pane-1",
         presented: true,
         viewport: {
@@ -1075,6 +1083,7 @@ describe("persistent browser guest host", () => {
         registrationId: REGISTRATION_A,
         instanceId: INSTANCE_A,
         viewTabId: "view-1",
+        viewTabKind: "epic",
         paneId: "pane-1",
         presented: true,
         viewport: {
@@ -1108,6 +1117,7 @@ describe("persistent browser guest host", () => {
         registrationId: REGISTRATION_A,
         instanceId: INSTANCE_A,
         viewTabId: "view-1",
+        viewTabKind: "epic",
         paneId: "pane-1",
         presented: true,
         viewport: {
@@ -1132,6 +1142,7 @@ describe("persistent browser guest host", () => {
         registrationId: REGISTRATION_A,
         instanceId: INSTANCE_A,
         viewTabId: "view-1",
+        viewTabKind: "epic",
         paneId: "pane-1",
         presented: true,
         viewport: {
@@ -1259,6 +1270,7 @@ describe("persistent browser guest host", () => {
         registrationId: REGISTRATION_A,
         instanceId: INSTANCE_A,
         viewTabId: "view-1",
+        viewTabKind: "epic",
         paneId: "pane-1",
         presented: true,
         viewport: {
@@ -1287,6 +1299,7 @@ describe("persistent browser guest host", () => {
         registrationId: REGISTRATION_A,
         instanceId: INSTANCE_A,
         viewTabId: "view-1",
+        viewTabKind: "epic",
         paneId: "pane-1",
         presented: true,
         viewport: {
@@ -1312,6 +1325,7 @@ describe("persistent browser guest host", () => {
         registrationId: REGISTRATION_A,
         instanceId: INSTANCE_A,
         viewTabId: "view-1",
+        viewTabKind: "epic",
         paneId: "pane-1",
         presented: true,
         viewport: {
@@ -1338,6 +1352,7 @@ describe("persistent browser guest host", () => {
         registrationId: REGISTRATION_A,
         instanceId: INSTANCE_A,
         viewTabId: "view-1",
+        viewTabKind: "epic",
         paneId: "pane-1",
         presented: true,
         viewport: {
@@ -1375,6 +1390,7 @@ describe("persistent browser guest host", () => {
         registrationId: REGISTRATION_A,
         instanceId: INSTANCE_A,
         viewTabId: "view-1",
+        viewTabKind: "epic",
         paneId: "pane-1",
         presented: true,
         viewport: {
@@ -1415,6 +1431,7 @@ describe("persistent browser guest host", () => {
         registrationId: REGISTRATION_A,
         instanceId: INSTANCE_A,
         viewTabId: "view-1",
+        viewTabKind: "epic",
         paneId: "pane-1",
         presented: true,
         viewport: null,
@@ -1440,6 +1457,7 @@ describe("persistent browser guest host", () => {
         registrationId: REGISTRATION_A,
         instanceId: INSTANCE_A,
         viewTabId: "view-1",
+        viewTabKind: "epic",
         paneId: "pane-2",
         presented: true,
         viewport: null,
@@ -1471,6 +1489,7 @@ describe("persistent browser guest host", () => {
         registrationId: REGISTRATION_A,
         instanceId: INSTANCE_A,
         viewTabId: "view-1",
+        viewTabKind: "epic",
         paneId: "pane-2",
         presented: false,
         viewport: null,
@@ -1497,6 +1516,7 @@ describe("persistent browser guest host", () => {
         registrationId: REGISTRATION_A,
         instanceId: INSTANCE_A,
         viewTabId: "view-1",
+        viewTabKind: "epic",
         paneId: "pane-1",
         presented: true,
         viewport: null,
@@ -1513,6 +1533,7 @@ describe("persistent browser guest host", () => {
         registrationId: REGISTRATION_A,
         instanceId: INSTANCE_A,
         viewTabId: "view-1",
+        viewTabKind: "epic",
         paneId: "pane-1",
         presented: true,
         viewport: null,
@@ -1574,6 +1595,7 @@ describe("persistent browser guest host", () => {
         registrationId: REGISTRATION_A,
         instanceId: INSTANCE_A,
         viewTabId: "view-1",
+        viewTabKind: "epic",
         paneId: "pane-1",
         presented: true,
         viewport: null,
@@ -1602,6 +1624,7 @@ describe("persistent browser guest host", () => {
         registrationId: REGISTRATION_A,
         instanceId: INSTANCE_A,
         viewTabId: "view-1",
+        viewTabKind: "epic",
         paneId: "pane-1",
         presented: true,
         viewport: null,
@@ -1660,6 +1683,7 @@ describe("persistent browser guest host", () => {
         registrationId: REGISTRATION_A,
         instanceId: INSTANCE_A,
         viewTabId: "view-1",
+        viewTabKind: "draft",
         paneId: "pane-1",
         presented: true,
         viewport: null,
@@ -1685,11 +1709,15 @@ describe("persistent browser guest host", () => {
       expect(wrapper.getAttribute(HOSTED_TILE_VIEW_TAB_ID_ATTRIBUTE)).toBe(
         "view-1",
       );
+      expect(wrapper.getAttribute(HOSTED_TILE_VIEW_TAB_KIND_ATTRIBUTE)).toBe(
+        "draft",
+      );
 
       setOwnedPlacement(owner, {
         registrationId: REGISTRATION_A,
         instanceId: INSTANCE_A,
         viewTabId: "view-1",
+        viewTabKind: "epic",
         paneId: "pane-1",
         presented: false,
         viewport: null,
@@ -1703,6 +1731,9 @@ describe("persistent browser guest host", () => {
       expect(wrapper.inert).toBe(true);
       expect(wrapper.getAttribute("aria-hidden")).toBe("true");
       expect(wrapper.hasAttribute(HOSTED_TILE_INSTANCE_ID_ATTRIBUTE)).toBe(
+        false,
+      );
+      expect(wrapper.hasAttribute(HOSTED_TILE_VIEW_TAB_KIND_ATTRIBUTE)).toBe(
         false,
       );
 
@@ -1739,6 +1770,7 @@ describe("persistent browser guest host", () => {
         registrationId: REGISTRATION_A,
         instanceId: INSTANCE_A,
         viewTabId: "view-1",
+        viewTabKind: "epic",
         paneId: "pane-1",
         presented: true,
         viewport: null,
@@ -1786,6 +1818,7 @@ describe("persistent browser guest host", () => {
         registrationId: REGISTRATION_A,
         instanceId: INSTANCE_A,
         viewTabId: "view-1",
+        viewTabKind: "epic",
         paneId: "pane-1",
         presented: true,
         viewport: null,
@@ -1804,6 +1837,7 @@ describe("persistent browser guest host", () => {
         registrationId: REGISTRATION_A,
         instanceId: INSTANCE_A,
         viewTabId: "view-1",
+        viewTabKind: "epic",
         paneId: "pane-1",
         presented: false,
         viewport: null,
@@ -1824,6 +1858,7 @@ describe("persistent browser guest host", () => {
         registrationId: REGISTRATION_A,
         instanceId: INSTANCE_A,
         viewTabId: "view-1",
+        viewTabKind: "epic",
         paneId: "pane-1",
         presented: true,
         viewport: null,
@@ -1840,6 +1875,7 @@ describe("persistent browser guest host", () => {
         registrationId: REGISTRATION_A,
         instanceId: INSTANCE_A,
         viewTabId: "view-1",
+        viewTabKind: "epic",
         paneId: "pane-1",
         presented: false,
         viewport: null,
@@ -1857,6 +1893,7 @@ describe("persistent browser guest host", () => {
         registrationId: REGISTRATION_A,
         instanceId: INSTANCE_A,
         viewTabId: "view-1",
+        viewTabKind: "epic",
         paneId: "pane-1",
         presented,
         viewport: null,
@@ -2182,6 +2219,7 @@ describe("persistent browser guest host", () => {
         registrationId: REGISTRATION_A,
         instanceId: INSTANCE_A,
         viewTabId: "view-1",
+        viewTabKind: "epic",
         paneId: "pane-1",
         presented: false,
         viewport: null,
@@ -2195,6 +2233,7 @@ describe("persistent browser guest host", () => {
         registrationId: REGISTRATION_A,
         instanceId: INSTANCE_A,
         viewTabId: "view-1",
+        viewTabKind: "epic",
         paneId: "pane-1",
         presented: true,
         viewport: null,
@@ -2230,6 +2269,7 @@ describe("persistent browser guest host", () => {
         registrationId: REGISTRATION_A,
         instanceId: INSTANCE_A,
         viewTabId: "view-1",
+        viewTabKind: "epic",
         paneId: "pane-1",
         presented: true,
         viewport: null,

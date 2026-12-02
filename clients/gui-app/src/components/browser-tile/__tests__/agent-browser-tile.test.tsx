@@ -23,6 +23,10 @@ import { getDefaultBindings } from "@/lib/keybindings/actions";
 import { isMac } from "@/lib/keybindings/platform";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import type { BrowserTilePlacement } from "@/components/browser-tile/browser-tile-placement";
+import {
+  HOSTED_TILE_VIEW_TAB_ID_ATTRIBUTE,
+  HOSTED_TILE_VIEW_TAB_KIND_ATTRIBUTE,
+} from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 import { startPagePrompts } from "@/lib/browser-view/guest/page-prompts";
 import {
   browserGuestOverlay,
@@ -571,6 +575,41 @@ describe("ElectronTabSurface", () => {
     expect(wrapper.getAttribute("data-browser-guest-state")).toBe("presented");
     expect(wrapper.style.pointerEvents).toBe("auto");
     expect(wrapper.inert).toBe(false);
+  });
+
+  // A Start Page tile's guest names its draft tab as owner, so a press in it
+  // activates that draft's side of a top-level split rather than an epic tab
+  // that happens to share the id.
+  it("names its Start Page's draft tab as the presented guest's owner under a landing placement", async () => {
+    mountGuestForTile();
+    renderWithQueryClient(
+      <ElectronTabSurface
+        node={NODE}
+        binding={createBinding(
+          vi.fn(() => Promise.resolve({ detach: () => Promise.resolve() })),
+        )}
+        placement={{ kind: "landing", landingPageId: "landing-1" }}
+        visible={state.visible}
+        pageSessionId={PAGE_SESSION_ID}
+        onRequestClose={state.closeCanvasTile}
+        persistViewportPreset={null}
+        onOpenLinkInNewTile={state.onOpenLinkInNewTile}
+        onRequestNewTab={null}
+        onConvertToPip={null}
+        onNativeTileFocused={null}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        queryTileGuestWrapper().getAttribute("data-browser-guest-state"),
+      ).toBe("presented");
+    });
+    const wrapper = queryTileGuestWrapper();
+    expect([
+      wrapper.getAttribute(HOSTED_TILE_VIEW_TAB_KIND_ATTRIBUTE),
+      wrapper.getAttribute(HOSTED_TILE_VIEW_TAB_ID_ATTRIBUTE),
+    ]).toEqual(["draft", "landing-1"]);
   });
 
   it("shows the start page without attaching an opaque native surface", () => {

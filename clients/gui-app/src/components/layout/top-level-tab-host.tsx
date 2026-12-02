@@ -69,6 +69,7 @@ import {
 import { TabSurfaceActivityProvider } from "./tab-surface-activity";
 import { SurfacePresentationBoundary } from "./surface-presentation-boundary";
 import {
+  TopLevelSurfaceOwnActivationContext,
   type TopLevelSurfaceActivator,
   useTopLevelSurfaceActivator,
 } from "./top-level-surface-activation-context";
@@ -401,41 +402,45 @@ function TopLevelSurfaceMount(props: {
               : browserGuestCssSheetAnchorName(mount.tab.id),
         }}
       >
-        <TabSurfaceActivityProvider activity={mount.activity}>
-          <SurfacePresentationBoundary
-            visible={mount.activity.visible}
-            focused={mount.activity.focused}
-          >
-            {mount.tab.kind === "home" ||
-            mount.tab.kind === "draft" ||
-            mount.tab.kind === "settings" ? (
-              <SoundtrackPlaybackControls placement="surface" />
-            ) : null}
-            {/* A retained hidden tab must start its loading delay only when
+        <TopLevelSurfaceOwnActivationContext.Provider value={paneActivation}>
+          <TabSurfaceActivityProvider activity={mount.activity}>
+            <SurfacePresentationBoundary
+              visible={mount.activity.visible}
+              focused={mount.activity.focused}
+            >
+              {mount.tab.kind === "home" ||
+              mount.tab.kind === "draft" ||
+              mount.tab.kind === "settings" ? (
+                <SoundtrackPlaybackControls placement="surface" />
+              ) : null}
+              {/* A retained hidden tab must start its loading delay only when
                 the user actually opens it. */}
-            {mount.tab.kind === "tracy" ? (
-              // The tab's one group of playback controls is held out here,
-              // so it is there while the surface's code is still loading.
-              <TracyPlaybackScope>
+              {mount.tab.kind === "tracy" ? (
+                // The tab's one group of playback controls is held out here,
+                // so it is there while the surface's code is still loading.
+                <TracyPlaybackScope>
+                  <Suspense
+                    fallback={
+                      mount.activity.visible ? <TracySurfacePending /> : null
+                    }
+                  >
+                    <TabSurface tab={mount.tab} />
+                  </Suspense>
+                </TracyPlaybackScope>
+              ) : (
                 <Suspense
                   fallback={
-                    mount.activity.visible ? <TracySurfacePending /> : null
+                    mount.activity.visible ? (
+                      <DelayedRoutePendingScreen />
+                    ) : null
                   }
                 >
                   <TabSurface tab={mount.tab} />
                 </Suspense>
-              </TracyPlaybackScope>
-            ) : (
-              <Suspense
-                fallback={
-                  mount.activity.visible ? <DelayedRoutePendingScreen /> : null
-                }
-              >
-                <TabSurface tab={mount.tab} />
-              </Suspense>
-            )}
-          </SurfacePresentationBoundary>
-        </TabSurfaceActivityProvider>
+              )}
+            </SurfacePresentationBoundary>
+          </TabSurfaceActivityProvider>
+        </TopLevelSurfaceOwnActivationContext.Provider>
       </div>
     </PaneActivationFocusIntentContext.Provider>
   );

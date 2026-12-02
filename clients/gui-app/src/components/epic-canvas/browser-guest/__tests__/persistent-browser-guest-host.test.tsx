@@ -59,6 +59,7 @@ function TileProbe(props: { readonly viewTabId: string }) {
     viewport: null,
     instanceId: "tile-1",
     viewTabId: props.viewTabId,
+    viewTabKind: "epic",
     paneId: "pane-1",
     presented: true,
     tileKey: null,

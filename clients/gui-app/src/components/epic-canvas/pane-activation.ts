@@ -452,12 +452,22 @@ export function usePaneActivationOwnership(input: {
     };
   }, [clearDeferredGesture]);
 
-  return {
-    claimFocus,
-    claimPointerDown,
-    focusIntent,
-    onFocusCapture,
-    onPointerCancelCapture: clearDeferredGesture,
-    onPointerDownCapture,
-  };
+  return useMemo(
+    () => ({
+      claimFocus,
+      claimPointerDown,
+      focusIntent,
+      onFocusCapture,
+      onPointerCancelCapture: clearDeferredGesture,
+      onPointerDownCapture,
+    }),
+    [
+      claimFocus,
+      claimPointerDown,
+      clearDeferredGesture,
+      focusIntent,
+      onFocusCapture,
+      onPointerDownCapture,
+    ],
+  );
 }
