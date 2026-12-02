@@ -63,21 +63,25 @@ export function bindDesktopAccountRetirement(
     records.landing.accountRetirementEvidenceChanged();
     records.liveWindows()?.accountRetirementEvidenceChanged();
   });
-  const stop = service.onAccountRetirementCleanup(async (hash, fence) => {
-    const results = await Promise.allSettled([
-      Promise.resolve().then(() =>
-        records.undelivered.retireAccount(hash, fence),
-      ),
-      Promise.resolve().then(() => records.landing.retireAccount(hash, fence)),
-      Promise.resolve().then(
-        () =>
-          records.liveWindows()?.retireAccount(hash) ??
-          records.windows.retireAccount(hash),
-      ),
-    ]);
-    for (const result of results)
-      if (result.status === "rejected") throw result.reason;
-  });
+  const stop = service.onAccountRetirementCleanup(
+    async (hash, fence, stagedSends) => {
+      const results = await Promise.allSettled([
+        Promise.resolve().then(() =>
+          records.undelivered.retireAccount(hash, fence, stagedSends),
+        ),
+        Promise.resolve().then(() =>
+          records.landing.retireAccount(hash, fence),
+        ),
+        Promise.resolve().then(
+          () =>
+            records.liveWindows()?.retireAccount(hash) ??
+            records.windows.retireAccount(hash),
+        ),
+      ]);
+      for (const result of results)
+        if (result.status === "rejected") throw result.reason;
+    },
+  );
   const change = (projection: VerifiedDesktopAuthSessionSnapshot): void => {
     if (ready()) resume(projection);
     else sessionChangedWhileHeld = true;

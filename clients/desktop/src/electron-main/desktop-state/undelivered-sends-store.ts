@@ -40,8 +40,10 @@ import {
 
 import {
   accountSendKeys,
+  addSurvivingSendParents,
   failedHandoffExpiresAt,
   normalizeLegacySendHeaders,
+  orphanedSendKeys,
   sendEntryOwnedBy,
   undeliveredSendAccountHashes,
 } from "./undelivered-send-retirement";
@@ -486,7 +488,7 @@ export class UndeliveredSendsStore {
     const replayed = this.replayJournals(base, fence, files);
     if (replayed === null) return;
     this.state = replayed;
-    if (!this.removeRetiredEntries(fence)) return;
+    if (!this.removeRetiredEntries(fence, undefined)) return;
     this.scheduleFailedHandoffExpiry();
     // A replayed tombstone may mask a record of the file no window saw: it
     // stays until every window has listed again, which the notice below asks.
@@ -517,14 +519,18 @@ export class UndeliveredSendsStore {
   }
 
   /** Use the same keys for a live sign-out and for its receipt after restart. */
-  retireAccount(hash: string, fence: UndeliveredSendsClearFence): void {
+  retireAccount(
+    hash: string,
+    fence: UndeliveredSendsClearFence,
+    stagedSends: Map<string, string>,
+  ): void {
     this.retiredAccounts.add(hash);
     this.archiveHeldCopies();
     if (this.state.kind !== "ready") this.loadWithFence(fence);
-    if (this.state.kind !== "ready" || !this.removeRetiredEntries(fence))
+    if (this.state.kind !== "ready")
       throw new Error("undelivered send retirement is held");
     this.unlinkIfPresent(this.tmpPath);
-    this.retireQuarantinedSends(hash);
+    this.retireSendCopies(hash, fence, stagedSends, this.state.entries);
     if (
       !this.syncFolder() ||
       this.owedRemovals.size > 0 ||
@@ -564,11 +570,18 @@ export class UndeliveredSendsStore {
     }
   }
 
-  private retireQuarantinedSends(hash: string): void {
+  private retireSendCopies(
+    hash: string,
+    fence: UndeliveredSendsClearFence,
+    stagedSends: Map<string, string>,
+    active: ReadonlyMap<string, string>,
+  ): void {
     const accounts = new Set([hash]);
-    const survivors = new Map(
-      this.state.kind === "ready" ? this.state.entries : [],
-    );
+    const live = new Map(active);
+    normalizeLegacySendHeaders(live);
+    const parents = new Set<string>();
+    addSurvivingSendParents(parents, live, this.retiredAccounts);
+    addSurvivingSendParents(parents, stagedSends, this.retiredAccounts);
     const copies = new Map<string, QuarantinedSends>();
     for (const name of this.sendDirectoryFiles()) {
       const path = join(this.options.directory, name);
@@ -580,21 +593,18 @@ export class UndeliveredSendsStore {
       const archive = this.readQuarantinedFile(name);
       if (archive === null) continue;
       normalizeLegacySendHeaders(archive.entries);
-      for (const key of accountSendKeys(
-        archive.entries,
-        accounts,
-        "keep",
-        undefined,
-      ))
-        archive.entries.delete(key);
-      for (const [key, value] of archive.entries) {
-        if (!survivors.has(key)) survivors.set(key, value);
-      }
+      addSurvivingSendParents(parents, archive.entries, this.retiredAccounts);
       copies.set(path, archive);
     }
+    // A pick's parent can be in a different copy. Read every source before
+    // deciding whether any copy's ownerless stages can be removed.
+    if (!this.removeRetiredEntries(fence, parents))
+      throw new Error("undelivered send retirement is held");
+    for (const key of orphanedSendKeys(stagedSends, parents))
+      stagedSends.delete(key);
     for (const [path, { entries, text }] of copies) {
-      for (const key of accountSendKeys(entries, accounts, "remove", survivors))
-        entries.delete(key);
+      for (const key of accountSendKeys(entries, accounts)) entries.delete(key);
+      for (const key of orphanedSendKeys(entries, parents)) entries.delete(key);
       const next: ReadyState = {
         kind: "ready",
         entries,
@@ -626,7 +636,10 @@ export class UndeliveredSendsStore {
     this.retiredAccounts.delete(hash);
   }
 
-  private removeRetiredEntries(fence: UndeliveredSendsClearFence): boolean {
+  private removeRetiredEntries(
+    fence: UndeliveredSendsClearFence,
+    survivingParents: ReadonlySet<string> | undefined,
+  ): boolean {
     if (this.state.kind !== "ready") return false;
     const current = this.state;
     // A restarted renderer has no live tombstones, but the saved file may
@@ -640,19 +653,15 @@ export class UndeliveredSendsStore {
         ? []
         : normalizeLegacySendHeaders(entries);
     if (this.retiredAccounts.size > 0) normalizeLegacySendHeaders(saved);
-    const keys = accountSendKeys(
-      saved,
-      this.retiredAccounts,
-      "remove",
-      undefined,
-    );
-    for (const key of accountSendKeys(
-      entries,
-      this.retiredAccounts,
-      "remove",
-      undefined,
-    ))
+    const keys = accountSendKeys(saved, this.retiredAccounts);
+    for (const key of accountSendKeys(entries, this.retiredAccounts))
       keys.add(key);
+    if (survivingParents !== undefined) {
+      for (const key of orphanedSendKeys(saved, survivingParents))
+        keys.add(key);
+      for (const key of orphanedSendKeys(entries, survivingParents))
+        keys.add(key);
+    }
     const now = this.options.clock.now();
     for (const [key, value] of current.entries) {
       const expires = failedHandoffExpiresAt(key, value);
@@ -703,7 +712,10 @@ export class UndeliveredSendsStore {
       () => {
         this.expiry = null;
         const liveFence = this.options.ledger.clearFence();
-        if (liveFence !== null && this.removeRetiredEntries(liveFence))
+        if (
+          liveFence !== null &&
+          this.removeRetiredEntries(liveFence, undefined)
+        )
           this.scheduleFailedHandoffExpiry();
       },
     );
@@ -714,11 +726,11 @@ export class UndeliveredSendsStore {
   ): ReadonlyMap<string, string> {
     const entries = new Map(Object.entries(offered));
     normalizeLegacySendHeaders(entries);
+    // Scoped retirement already checked ownerless stages against all
+    // copies. Its evidence can be outside this replay batch.
     for (const key of accountSendKeys(
       entries,
       this.legacyRetiredAccounts(entries),
-      "remove",
-      undefined,
     ))
       entries.delete(key);
     return entries;
@@ -1185,12 +1197,7 @@ export class UndeliveredSendsStore {
       );
     }
     if (this.retiredAccounts.size > 0) normalizeLegacySendHeaders(entries);
-    for (const key of accountSendKeys(
-      entries,
-      this.retiredAccounts,
-      "remove",
-      undefined,
-    ))
+    for (const key of accountSendKeys(entries, this.retiredAccounts))
       entries.delete(key);
     const next: ReadyState = {
       kind: "ready",

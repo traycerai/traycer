@@ -132,47 +132,56 @@ export function undeliveredSendAccountHashes(
 export function accountSendKeys(
   entries: ReadonlyMap<string, string>,
   hashes: ReadonlySet<string>,
-  orphanedStages: "keep" | "remove",
-  otherEntries: ReadonlyMap<string, string> | undefined,
 ): Set<string> {
   const keys = new Set<string>();
   if (hashes.size === 0) return keys;
   for (const [key, value] of entries) {
-    const owned = sendAccountHashes(key, value).some((hash) =>
-      hashes.has(hash),
-    );
-    const stageId = decodedRecordId(key, STAGED_PREFIX);
-    if (
-      orphanedStages === "remove" &&
-      stageId?.startsWith(PENDING_STAGE) &&
-      typeof readSendEntry(value)?.userId !== "string"
-    ) {
-      // Older writers could crash after moving the stage but before naming
-      // its account in the send. Keep stages with a surviving parent.
-      const parent = undeliveredSendRecordKey(
-        PENDING,
-        stageId.slice(PENDING_STAGE.length),
-      );
-      const parentValue = otherEntries?.get(parent) ?? entries.get(parent);
-      const parentRecord = readSendEntry(parentValue ?? "null");
-      if (
-        parentRecord === null ||
-        (otherEntries !== undefined &&
-          (typeof parentRecord.userId !== "string" ||
-            hashes.has(credentialAccountHash(parentRecord.userId))))
-      ) {
-        keys.add(key);
-        keys.add(undeliveredSendRecordKey(STAGED, RETRY + stageId));
-      }
-    }
-    if (!owned) continue;
-    keys.add(key);
+    if (sendAccountHashes(key, value).some((hash) => hashes.has(hash)))
+      keys.add(key);
+  }
+  return keys;
+}
+
+export function addSurvivingSendParents(
+  parents: Set<string>,
+  entries: ReadonlyMap<string, string>,
+  retiring: ReadonlySet<string>,
+): void {
+  for (const [key, value] of entries) {
     const id = decodedRecordId(key, PENDING_PREFIX);
     if (id === null || id.startsWith(RETRY)) continue;
-    const pendingStageId = PENDING_STAGE + id;
-    keys.add(undeliveredSendRecordKey(PENDING, RETRY + id));
-    keys.add(undeliveredSendRecordKey(STAGED, pendingStageId));
-    keys.add(undeliveredSendRecordKey(STAGED, RETRY + pendingStageId));
+    const owner = readSendEntry(value)?.userId;
+    if (
+      typeof owner === "string" &&
+      !retiring.has(credentialAccountHash(owner))
+    )
+      parents.add(id);
+  }
+}
+
+/** Early writers could save the pick before naming its owner on the stage. */
+export function orphanedSendKeys(
+  entries: ReadonlyMap<string, string>,
+  survivingParents: ReadonlySet<string>,
+): Set<string> {
+  const keys = new Set<string>();
+  for (const [key, value] of entries) {
+    const stageId = decodedRecordId(key, STAGED_PREFIX);
+    const pendingId = decodedRecordId(key, PENDING_PREFIX);
+    const surface = stageId?.startsWith(RETRY)
+      ? stageId.slice(RETRY.length)
+      : stageId;
+    const parent = surface?.startsWith(PENDING_STAGE)
+      ? surface.slice(PENDING_STAGE.length)
+      : pendingId?.startsWith(RETRY)
+        ? pendingId.slice(RETRY.length)
+        : null;
+    if (
+      parent !== null &&
+      !survivingParents.has(parent) &&
+      sendAccountHashes(key, value).length === 0
+    )
+      keys.add(key);
   }
   return keys;
 }

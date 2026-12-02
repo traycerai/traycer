@@ -1,6 +1,8 @@
 import {
   accountSendKeys,
+  addSurvivingSendParents,
   normalizeLegacySendHeaders,
+  orphanedSendKeys,
   undeliveredSendAccountHashes,
 } from "./undelivered-send-retirement";
 import { randomUUID } from "node:crypto";
@@ -466,6 +468,11 @@ export type LegacyStage =
   | { readonly kind: "unread" }
   | { readonly kind: "undecodable" };
 
+interface StagedLegacySends {
+  readonly entries: Readonly<Record<string, string>>;
+  readonly generation: number;
+}
+
 /** A family whose mark is committed and whose stage is not yet proven gone. */
 interface LegacyPending {
   readonly stage: LegacyStage;
@@ -522,6 +529,7 @@ export type AccountPreferenceFence =
 type AccountRetirementCleanup = (
   hash: string,
   fence: UndeliveredSendsClearFence,
+  stagedSends: Map<string, string>,
 ) => Promise<void> | void;
 
 interface ScopedDelete {
@@ -2027,10 +2035,16 @@ export class DesktopStateService {
       cutoff: cutoffs.clearCutoff,
     };
     try {
-      await this.retireStagedLegacySends(hash);
+      const pending = await this.readStagedLegacySendsForRetirement();
+      const stagedSends = new Map(Object.entries(pending?.entries ?? {}));
+      normalizeLegacySendHeaders(stagedSends);
+      for (const key of accountSendKeys(stagedSends, new Set([hash])))
+        stagedSends.delete(key);
       await this.removeAccountFileCopies(hash);
       for (const cleanup of this.accountRetirementCleanups)
-        await cleanup(hash, fence);
+        await cleanup(hash, fence, stagedSends);
+      if (pending !== null)
+        await this.saveRetiredLegacySends(pending, stagedSends);
       return true;
     } catch (error) {
       this.noteOutcome(this.ledger, IMPORT_FILE_NAME, {
@@ -3076,10 +3090,8 @@ export class DesktopStateService {
     // What is staged is what a replay reads: the batch as its stage holds it.
     const body = stagedBatchBody(
       family === "sends"
-        ? withoutRetiredLegacySends(
-            admitted,
-            (entries) => this.legacySendAccountsToRetire(entries),
-            "remove",
+        ? withoutRetiredLegacySends(admitted, (entries) =>
+            this.legacySendAccountsToRetire(entries),
           )
         : admitted,
     );
@@ -3195,7 +3207,7 @@ export class DesktopStateService {
     }
   }
 
-  private async retireStagedLegacySends(hash: string): Promise<void> {
+  private async readStagedLegacySendsForRetirement(): Promise<StagedLegacySends | null> {
     if (!this.legacyStagesRead || this.ledger.syncOwed !== null)
       throw new Error("the sends import decision is unproven");
     const stem = legacyStem("sends");
@@ -3203,12 +3215,12 @@ export class DesktopStateService {
     if (held === undefined) {
       if (!this.ledger.cutoffs.legacyMarks.has("sends"))
         await this.unlinkRevokedSendsStage(stem);
-      return;
+      return null;
     }
     const pending = await this.readPendingStage("sends", held);
     if (pending === "gone") {
       this.settleLegacy("sends");
-      return;
+      return null;
     }
     if (pending === null || pending.stage.kind === "unread")
       throw new Error("the legacy sends stage is not read");
@@ -3217,16 +3229,27 @@ export class DesktopStateService {
       if (!(await this.unmarkLegacy("sends")))
         throw new Error("could not prove the legacy sends stage was unmarked");
       await this.unlinkRevokedSendsStage(stem);
-      return;
+      return null;
     }
-    const batch = withoutRetiredLegacySends(
-      pending.stage.batch,
-      () => new Set([hash]),
-      "keep",
-    );
-    if (batch === pending.stage.batch) return;
+    return {
+      entries: legacyBatchSchemas.sends.parse(pending.stage.batch).entries,
+      generation: pending.generation,
+    };
+  }
+
+  private async saveRetiredLegacySends(
+    pending: StagedLegacySends,
+    entries: ReadonlyMap<string, string>,
+  ): Promise<void> {
+    const previous = Object.entries(pending.entries);
+    if (
+      entries.size === previous.length &&
+      previous.every(([key, value]) => entries.get(key) === value)
+    )
+      return;
+    const batch = { entries: Object.fromEntries(entries) };
     const outcome = await this.writeStemFile(
-      stem,
+      legacyStem("sends"),
       envelopeText(stagedBatchBody(batch), false, null, pending.generation),
     );
     if (outcome.kind !== "committed")
@@ -3234,7 +3257,7 @@ export class DesktopStateService {
         cause: outcome.error,
       });
     this.legacyPending.set("sends", {
-      ...pending,
+      generation: pending.generation,
       stage: { kind: "read", batch },
     });
   }
@@ -5513,27 +5536,27 @@ function envelopeGeneration(envelope: DesktopStateRecordValue): number {
   return 0;
 }
 
-/** A stage's body: the batch as text, so its depth is the batch's own. */
 function withoutRetiredLegacySends(
   batch: JsonValue,
   retire: (entries: ReadonlyMap<string, string>) => ReadonlySet<string>,
-  orphanedStages: "keep" | "remove",
 ): JsonValue {
   const entries = new Map(
     Object.entries(legacyBatchSchemas.sends.parse(batch).entries),
   );
   const headers = normalizeLegacySendHeaders(entries);
-  const removed = accountSendKeys(
-    entries,
-    retire(entries),
-    orphanedStages,
-    undefined,
-  );
+  const accounts = retire(entries);
+  const removed = accountSendKeys(entries, accounts);
+  if (accounts.size > 0) {
+    const parents = new Set<string>();
+    addSurvivingSendParents(parents, entries, accounts);
+    for (const key of orphanedSendKeys(entries, parents)) removed.add(key);
+  }
   if (headers.length === 0 && removed.size === 0) return batch;
   for (const key of removed) entries.delete(key);
   return { entries: Object.fromEntries(entries) };
 }
 
+/** A stage's body holds the batch as text, so its depth is the batch's own. */
 function stagedBatchBody(batch: JsonValue): DesktopStateRecordValue {
   return { batch: JSON.stringify(batch) };
 }

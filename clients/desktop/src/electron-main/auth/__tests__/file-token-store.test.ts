@@ -573,16 +573,78 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     }
   });
 
-  it("retires outgoing text in a legacy sends stage awaiting replay", async () => {
+  it("keeps a sibling archived stage whose known parent awaits legacy replay", async () => {
     const auth = makeStore();
     const token = "before-sign-out";
-    const options = { seedPicks: false, sharedRecords: true } as const;
+    const archive = join(
+      homeDir,
+      "desktop-state",
+      "undelivered-sends.unreadable-1.json",
+    );
+    let archiveUnreadable = false;
+    const options = {
+      seedPicks: false,
+      sharedRecords: true,
+      sharedFs: {
+        ...nodeUndeliveredSendsFs,
+        readFile(path: string) {
+          if (path === archive && archiveUnreadable)
+            throw Object.assign(new Error("cannot read recovery archive"), {
+              code: "EIO",
+            });
+          return nodeUndeliveredSendsFs.readFile(path);
+        },
+      },
+    } as const;
     await auth.signIn({ token, refreshToken: "fixture-refresh" }, IDENTITY);
     const app = await registerAccountRetirement(auth, token, options);
     try {
       if (app.shared === null) throw new Error("missing shared stores");
       const { undelivered } = app.shared;
-      const [initial] = UNDELIVERED_SEND_STORE_NAMES;
+      const [initial, stagedName, pendingName] = UNDELIVERED_SEND_STORE_NAMES;
+      const siblingStage = undeliveredSendRecordKey(
+        stagedName,
+        "pending-send:incoming",
+      );
+      const siblingParent = undeliveredSendRecordKey(pendingName, "incoming");
+      const archivedParent = undeliveredSendRecordKey(pendingName, "older");
+      const stagedSiblingPick = undeliveredSendRecordKey(
+        stagedName,
+        "pending-send:older",
+      );
+      const siblingParentValue = JSON.stringify({
+        userId: "other-account",
+        content: "sibling pending parent",
+      });
+      const stagedSiblingValue = JSON.stringify({
+        target: { kind: "existing", hostId: "sibling-pick-awaiting-replay" },
+      });
+      const orphanedStagedPick = undeliveredSendRecordKey(
+        stagedName,
+        "pending-send:outgoing-without-parent",
+      );
+      writeFileSync(
+        archive,
+        JSON.stringify({
+          formatVersion: 1,
+          generation: 0,
+          imported: true,
+          body: {
+            entries: {
+              [archivedParent]: JSON.stringify({
+                userId: "other-account",
+                content: "older sibling parent",
+              }),
+              [siblingStage]: JSON.stringify({
+                target: {
+                  kind: "existing",
+                  hostId: "recoverable-sibling-pick",
+                },
+              }),
+            },
+          },
+        }),
+      );
       const old = undeliveredSendRecordKey(
         initial,
         IDENTITY.id + "\u001flegacy",
@@ -609,7 +671,20 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           family: "sends",
           scan: {
             kind: "complete",
-            batch: { entries: { [old]: outgoing, [healthy]: keep } },
+            batch: {
+              entries: {
+                [old]: outgoing,
+                [healthy]: keep,
+                [siblingParent]: siblingParentValue,
+                [stagedSiblingPick]: stagedSiblingValue,
+                [orphanedStagedPick]: JSON.stringify({
+                  target: {
+                    kind: "existing",
+                    hostId: "outgoing-orphaned-staged-pick",
+                  },
+                }),
+              },
+            },
           },
         }),
       ).toEqual({ kind: "unsettled" });
@@ -618,22 +693,56 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         "desktop-state",
         "legacy-sends.staged.json",
       );
-      expect(readFileSync(pending, "utf8")).toContain("outgoing staged text");
+      const beforeSignOut = readFileSync(pending, "utf8");
+      expect(beforeSignOut).toContain("outgoing staged text");
+      archiveUnreadable = true;
 
       await expect(
         app.invoke(RunnerHostInvoke.authTokenStoreDeleteIfAccount, IDENTITY.id),
       ).resolves.toMatchObject({ kind: "deleted" });
       await app.state.flush();
+      expect(app.state.sharedAccountRecordsReady()).toBe(false);
+      expect(readFileSync(pending, "utf8")).toBe(beforeSignOut);
+      expect(readFileSync(archive, "utf8")).toContain(
+        "recoverable-sibling-pick",
+      );
+
+      archiveUnreadable = false;
+      await app.state.observeAccountRetirements(
+        await auth.readAccountRetirements(),
+      );
+      expect(app.state.sharedAccountRecordsReady()).toBe(true);
 
       const staged = readFileSync(pending, "utf8");
       expect(staged).not.toContain("outgoing staged text");
       expect(staged).toContain("healthy staged text");
+      expect({
+        parent: staged.includes("sibling pending parent"),
+        pick: readFileSync(archive, "utf8").includes(
+          "recoverable-sibling-pick",
+        ),
+        orphan: staged.includes("outgoing-orphaned-staged-pick"),
+      }).toEqual({ parent: true, pick: true, orphan: false });
+      expect(staged).toContain("sibling-pick-awaiting-replay");
       apply.mockRestore();
       await app.state.recoverLegacy();
       const writer = { windowId: "w1", liveWindowIds: ["w1"] };
       expect(
         undelivered.call({ kind: "list", name: initial }, writer).response,
       ).toMatchObject({ kind: "list", entries: { [healthy]: keep } });
+      expect(
+        undelivered.call({ kind: "get", key: siblingParent }, writer).response,
+      ).toMatchObject({ kind: "value", value: siblingParentValue });
+      expect(
+        undelivered.call({ kind: "get", key: stagedSiblingPick }, writer)
+          .response,
+      ).toMatchObject({ kind: "value", value: stagedSiblingValue });
+      expect(
+        undelivered.call({ kind: "get", key: siblingStage }, writer).response,
+      ).toMatchObject({ kind: "value", value: null });
+      expect(readFileSync(archive, "utf8")).toContain(
+        "recoverable-sibling-pick",
+      );
     } finally {
       await app.dispose();
     }
