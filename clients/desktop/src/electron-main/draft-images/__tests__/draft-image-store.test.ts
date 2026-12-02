@@ -298,6 +298,54 @@ describe("DraftImageStore", () => {
     }
   });
 
+  it("keeps collection held until it restores a stranded set-aside", async () => {
+    const store = await openStore(noRoots);
+    const orphan = image("cannot put it back");
+    const asideName = `${orphan.hash}.collecting`;
+    const aside = join(directory, asideName);
+    await store.put(orphan.hash, orphan.bytes, 0);
+    logger.warn.mockClear();
+    logger.info.mockClear();
+    storeFs.refuseCollectionUnlinkFor = aside;
+    storeFs.holdRename = (from) =>
+      from === aside
+        ? Promise.reject(
+            Object.assign(new Error(`restore denied at ${from}`), {
+              code: "EACCES",
+            }),
+          )
+        : null;
+    try {
+      for (let attempt = 0; attempt <= 10; attempt += 1) {
+        expect(await store.collect(rootsNothing)).toEqual({
+          kind: "collected",
+          hashes: [],
+        });
+      }
+      expect(await readdir(directory)).toContain(asideName);
+      const error = { code: "EACCES", name: "Error" };
+      expect(logger.warn.mock.calls).toEqual([
+        ["[draft-images] could not finish collection", { error }],
+        ["[draft-images] collection fault still held", { retries: 10, error }],
+      ]);
+      expect(logger.info).not.toHaveBeenCalled();
+
+      storeFs.holdRename = null;
+      expect(await store.collect(rootsNothing)).toEqual({
+        kind: "collected",
+        hashes: [],
+      });
+      const read = await store.get(orphan.hash);
+      expect(Array.from(read.bytes ?? [])).toEqual(Array.from(orphan.bytes));
+      expect(await readdir(directory)).not.toContain(asideName);
+      expect(logger.info.mock.calls).toEqual([
+        ["[draft-images] collection recovered", null],
+      ]);
+    } finally {
+      store.dispose();
+    }
+  });
+
   it("retries collection sync even after the last hash was removed", async () => {
     const store = await openStore(noRoots);
     const orphan = image("unlink succeeded before failed sync");

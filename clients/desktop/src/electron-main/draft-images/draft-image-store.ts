@@ -213,6 +213,7 @@ export class DraftImageStore {
   private rootFailures = 0;
   private collectionFailures = 0;
   private collectionSyncOwed = false;
+  private readonly collectionRestores = new Set<string>();
   private readonly stopLedger: () => void;
 
   constructor(options: DraftImageStoreOptions) {
@@ -433,11 +434,10 @@ export class DraftImageStore {
       for (const { hash } of await this.listFolder()) {
         if (!persisted.has(hash)) candidates.add(hash);
       }
-      if (candidates.size === 0)
-        return await this.mutex.run(() => this.finishCollection([], null));
       collecting.candidates = candidates;
-      const answer = await poll(candidates);
-      if (answer === null) return { kind: "held", reason: "poll incomplete" };
+      const answer = candidates.size === 0 ? null : await poll(candidates);
+      if (candidates.size > 0 && answer === null)
+        return { kind: "held", reason: "poll incomplete" };
       return await this.mutex.run<DraftImageCollectOutcome>(async () => {
         if (
           clears !== this.clears ||
@@ -446,7 +446,14 @@ export class DraftImageStore {
         ) {
           return { kind: "held", reason: "cleared" };
         }
-        return this.decide(collecting, candidates, answer);
+        let failure: { error: unknown } | null = null;
+        for (const hash of this.collectionRestores) {
+          const fault = await this.restore(hash);
+          failure ??= fault;
+        }
+        return answer === null
+          ? this.finishCollection([], failure)
+          : this.decide(collecting, candidates, answer, failure);
       });
     } finally {
       this.collecting = null;
@@ -457,18 +464,20 @@ export class DraftImageStore {
     collecting: Collecting,
     candidates: ReadonlySet<string>,
     answer: DraftImagePollAnswer,
+    restoreFailure: { error: unknown } | null,
   ): Promise<DraftImageCollectOutcome> {
     const persisted = this.persistedRoots();
     if (persisted === null) return { kind: "held", reason: "roots unreadable" };
     const collected: string[] = [];
-    let failure: { error: unknown } | null = null;
+    let failure = restoreFailure;
     for (const hash of candidates) {
       // A document that was not asked may list what is still here: keep it all.
       if (!answer.current()) break;
       if (
         answer.rooted.has(hash) ||
         persisted.has(hash) ||
-        collecting.touched.has(hash)
+        collecting.touched.has(hash) ||
+        this.collectionRestores.has(hash)
       ) {
         continue;
       }
@@ -485,7 +494,7 @@ export class DraftImageStore {
       // during it may root it, so it is kept, and nothing more is decided.
       const current = answer.current();
       if (collecting.touched.has(hash) || !current) {
-        const fault = await this.restore(aside, path);
+        const fault = await this.restore(hash);
         failure ??= fault;
         if (!current) break;
         continue;
@@ -494,7 +503,7 @@ export class DraftImageStore {
         await unlink(aside);
         collected.push(hash);
       } catch (error) {
-        const restoreFault = await this.restore(aside, path);
+        const restoreFault = await this.restore(hash);
         failure ??= restoreFault ?? { error };
       }
     }
@@ -657,6 +666,8 @@ export class DraftImageStore {
     await syncDirectory(this.directory);
     if (failure !== null) throw failure.error;
     await this.saveCutoff(fence.cutoff);
+    this.collectionRestores.clear();
+    this.collectionSyncOwed = false;
   }
 
   private async saveCutoff(cutoff: number): Promise<void> {
@@ -680,18 +691,14 @@ export class DraftImageStore {
       if (!name.endsWith(COLLECTING_SUFFIX)) continue;
       const hash = name.slice(0, -COLLECTING_SUFFIX.length);
       if (!HASH_PATTERN.test(hash)) continue;
-      // A put after the set-aside wrote the same bytes again.
-      if (await this.exists(this.pathOf(hash))) {
-        await unlink(path).catch(() => undefined);
-        continue;
-      }
-      const fault = await this.restore(path, this.pathOf(hash));
+      const fault = await this.restore(hash);
       if (fault !== null)
         this.logger.warn("[draft-images] could not restore a set-aside image", {
           error: loggableError(fault.error),
         });
     }
     await syncDirectory(this.directory);
+    this.collectionSyncOwed = false;
     this.savedCutoff = await this.readSavedCutoff();
     this.loaded = true;
   }
@@ -743,17 +750,22 @@ export class DraftImageStore {
     await syncDirectory(this.directory);
   }
 
-  private async restore(
-    aside: string,
-    path: string,
-  ): Promise<{ error: unknown } | null> {
+  private async restore(hash: string): Promise<{ error: unknown } | null> {
+    const path = this.pathOf(hash);
+    const aside = `${path}${COLLECTING_SUFFIX}`;
     try {
-      await rename(aside, path);
-      return null;
+      // A put may already have replaced the set-aside with the same bytes.
+      if (await this.exists(path)) await unlink(aside);
+      else await rename(aside, path);
+      this.collectionSyncOwed = true;
     } catch (error) {
-      // `load` puts it back at the next start.
-      return { error };
+      if (errorCode(error) !== "ENOENT") {
+        this.collectionRestores.add(hash);
+        return { error };
+      }
     }
+    this.collectionRestores.delete(hash);
+    return null;
   }
 
   private persistedRoots(): Set<string> | null {
