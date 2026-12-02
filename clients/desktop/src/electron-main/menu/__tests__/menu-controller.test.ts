@@ -1086,6 +1086,54 @@ function fieldOf(document: Document): HTMLElement {
   return field;
 }
 
+/** A frame appended to `parent` of `document`, once it loads. */
+async function appendFrame(
+  document: Document,
+  parent: ParentNode,
+): Promise<Window> {
+  const element = document.createElement("iframe");
+  const loaded = new Promise((resolve) => {
+    element.addEventListener("load", resolve, { once: true });
+  });
+  parent.append(element);
+  const frame = element.contentWindow;
+  if (frame === null) throw new Error("expected a frame");
+  await loaded;
+  return frame;
+}
+
+/** A window as a page of another origin reads it. */
+interface OtherOriginWindow {
+  parent: object;
+}
+
+/**
+ * A window of another origin holding `frames`: a page reads its frames and
+ * its parent, and never its document. It is its own parent until given one.
+ */
+function otherOriginWindow(frames: readonly object[]): OtherOriginWindow {
+  const window: OtherOriginWindow = Object.defineProperty(
+    {
+      ...Object.fromEntries(frames.entries()),
+      parent: {},
+      length: frames.length,
+    },
+    "document",
+    {
+      get(): never {
+        throw new DOMException("Blocked a frame", "SecurityError");
+      },
+    },
+  );
+  window.parent = window;
+  return window;
+}
+
+/** Puts `frame`'s window below `parent`, as its page reads its parent. */
+function placeBelow(frame: object, parent: object): void {
+  Object.defineProperty(frame, "parent", { value: parent });
+}
+
 /**
  * Removes every listener `listening` saw added to `target`, as Chromium does
  * on `document.open()`, which jsdom leaves.
@@ -1920,9 +1968,17 @@ describe("MenuController", () => {
    * A focused guest page holding a frame of an opaque origin (a `data:`
    * page) with the preload's check, and in that frame the focused one, also
    * reading "null": a scripted `about:blank` one it writes, which it reaches,
-   * or one apart from it that may run no script, which it does not.
+   * in its document or in a shadow root its parser attaches, or one apart
+   * from it, which it does not, that may run script or may not. Chromium
+   * gives each frame inside a sandboxed page an opaque origin of its own.
    */
-  async function opaqueHostPage(focused: "written" | "apart"): Promise<{
+  async function opaqueHostPage(
+    focused:
+      | "written"
+      | "written-in-parsed-root"
+      | "apart"
+      | "apart-scriptless",
+  ): Promise<{
     readonly guest: FakeGuestContents;
     readonly field: HTMLElement;
     readonly controller: MenuController;
@@ -1932,16 +1988,24 @@ describe("MenuController", () => {
     const host = windowOf(iframeField);
     let inner: { readonly document: Document };
     if (focused === "written") {
-      const element = host.document.createElement("iframe");
-      const loaded = new Promise((resolve) => {
-        element.addEventListener("load", resolve, { once: true });
-      });
-      host.document.body.append(element);
-      if (element.contentWindow === null) throw new Error("expected a frame");
-      inner = element.contentWindow;
-      await loaded;
+      inner = await appendFrame(host.document, host.document.body);
+    } else if (focused === "written-in-parsed-root") {
+      // A declarative shadow root: the parser attaches it, not the page's
+      // `attachShadow`; jsdom parses none, and another realm's attaches it.
+      const holder = host.document.createElement("div");
+      host.document.body.append(holder);
+      const { attachShadow } = new JSDOM("").window.Element.prototype;
+      inner = await appendFrame(
+        host.document,
+        attachShadow.call(holder, { mode: "open" }),
+      );
     } else {
-      inner = new JSDOM("", { runScripts: "outside-only" }).window;
+      const apart = new JSDOM("", { runScripts: "outside-only" }).window;
+      // To the frame, its host and the page above are of other origins.
+      const sandboxedHost = otherOriginWindow([apart]);
+      placeBelow(sandboxedHost, otherOriginWindow([sandboxedHost]));
+      placeBelow(apart, sandboxedHost);
+      inner = apart;
     }
     inner.document.body.innerHTML = `<input id="field">`;
     const mainSide = mainSideOf.get(host);
@@ -1950,7 +2014,11 @@ describe("MenuController", () => {
     focusGuestFrame(
       window,
       guest,
-      fakeFrame(iframeFrame, "null", focused === "written" ? inner : null),
+      fakeFrame(
+        iframeFrame,
+        "null",
+        focused === "apart-scriptless" ? null : inner,
+      ),
     );
     const field = fieldOf(inner.document);
     field.focus();
@@ -1974,7 +2042,85 @@ describe("MenuController", () => {
   );
 
   it("reloads nothing for the person's Ctrl+R in a frame that may run no script, under an opaque-origin frame that may reach it", async () => {
+    const { guest, field, controller } =
+      await opaqueHostPage("apart-scriptless");
+
+    await typeInPage(field, pageCtrlR, "person");
+
+    expect(guest.reload).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("reloads nothing for the person's Ctrl+R in a frame no check covers, which an opaque-origin page reaches", async () => {
+    const { guest, field, controller } = await opaqueHostPage(
+      "written-in-parsed-root",
+    );
+
+    await typeInPage(field, pageCtrlR, "person");
+
+    expect(guest.reload).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("reloads a page for the person's Ctrl+R in a frame no check covers, inside an opaque-origin frame that cannot reach it", async () => {
     const { guest, field, controller } = await opaqueHostPage("apart");
+
+    await typeInPage(field, pageCtrlR, "person");
+
+    expect(guest.reload).toHaveBeenCalledOnce();
+    controller.dispose();
+  });
+
+  it("reloads nothing for the person's Ctrl+R in a frame no check covers, which a page of its origin in a frame beside it reaches", async () => {
+    const { window, guest, mainFrame, tileWindow, controller } =
+      await focusedGuestPage("linux");
+    // Both frames are of one origin, inside a page of another.
+    const frame = new JSDOM(`<input id="field">`, {
+      runScripts: "outside-only",
+    }).window;
+    const beside = new JSDOM("").window;
+    const top = otherOriginWindow([beside, frame]);
+    placeBelow(beside, top);
+    placeBelow(frame, top);
+    mainSideOf.set(frame, (input, byPerson) => {
+      noteGuestReloadKey(input, byPerson, "linux", guest, tileWindow);
+    });
+    const topFrame = fakeFrame(null, "https://other.example", null);
+    focusGuestFrame(window, guest, fakeFrame(topFrame, PAGE_ORIGIN, frame));
+    const field = fieldOf(frame.document);
+    field.focus();
+
+    await typeInPage(field, pageCtrlR, "person");
+
+    expect(guest.reload).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("reloads nothing for the person's Ctrl+R in a frame no check covers, which a page of its origin reaches past a frame of another origin", async () => {
+    const {
+      window,
+      guest,
+      mainFrame,
+      field: pageField,
+      controller,
+    } = await focusedGuestPage("linux");
+    const page = windowOf(pageField);
+    // The page navigated the frame of another origin's own frame to
+    // `about:blank`, of the page's origin; nothing loads in the page's
+    // document, so no check covers it.
+    const frame = new JSDOM(`<input id="field">`, {
+      runScripts: "outside-only",
+    }).window;
+    const between = otherOriginWindow([frame]);
+    placeBelow(between, page);
+    placeBelow(frame, between);
+    const mainSide = mainSideOf.get(page);
+    if (mainSide === undefined) throw new Error("expected main's side");
+    mainSideOf.set(frame, mainSide);
+    const betweenFrame = fakeFrame(mainFrame, "https://other.example", null);
+    focusGuestFrame(window, guest, fakeFrame(betweenFrame, PAGE_ORIGIN, frame));
+    const field = fieldOf(frame.document);
+    field.focus();
 
     await typeInPage(field, pageCtrlR, "person");
 
@@ -2075,6 +2221,42 @@ describe("MenuController", () => {
       focusGuestFrame(window, guest, fakeFrame(mainFrame, PAGE_ORIGIN, frame));
       field.focus();
       await pageTasksRun(field);
+
+      await typeInPage(field, pageCtrlR, "person");
+
+      expect(guest.reload).toHaveBeenCalledTimes(reloads);
+      controller.dispose();
+    },
+  );
+
+  it.each(PAGE_ANSWERS)(
+    "for a Ctrl+R in a frame inside a closed shadow root, whose page $page, reloads $reloads times",
+    async ({ prevents, reloads }) => {
+      const {
+        window,
+        guest,
+        mainFrame,
+        field: pageField,
+        controller,
+      } = await focusedGuestPage("linux");
+      const page = windowOf(pageField);
+      // The page's own script: a web component holding the frame.
+      const holder = page.document.createElement("div");
+      page.document.body.append(holder);
+      const frame = await appendFrame(
+        page.document,
+        holder.attachShadow({ mode: "closed" }),
+      );
+      frame.document.body.innerHTML = `<input id="field">`;
+      const field = fieldOf(frame.document);
+      field.addEventListener("keydown", (event) => {
+        if (prevents) event.preventDefault();
+      });
+      const mainSide = mainSideOf.get(page);
+      if (mainSide === undefined) throw new Error("expected main's side");
+      mainSideOf.set(frame, mainSide);
+      focusGuestFrame(window, guest, fakeFrame(mainFrame, PAGE_ORIGIN, frame));
+      field.focus();
 
       await typeInPage(field, pageCtrlR, "person");
 

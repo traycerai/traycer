@@ -73,23 +73,35 @@ function sameOriginParent(frame: WebFrameMain): WebFrameMain | null {
 }
 
 /**
- * Run in a page's own world: whether a check covers the document focus is
- * in, reached down through the frames holding it.
+ * Run in a page's own world: whether a check covers its document, or a page
+ * in another of the tab's frames reaches it, whose script may take a key
+ * there that no check hears. A frame reads another's document exactly when
+ * that one reads its own; any frame reads every frame's parent and frames.
  */
-const FOCUSED_DOCUMENT_COVERED = `(() => {
-  let page = document;
-  for (;;) {
-    const holder = page.activeElement;
-    const inner =
-      holder !== null &&
-      (holder.localName === "iframe" || holder.localName === "frame")
-        ? holder.contentDocument
-        : null;
-    if (inner === null) {
-      return Reflect.has(page, Symbol.for(${JSON.stringify(GUEST_PAGE_COVERED_MARK)}));
-    }
-    page = inner;
+const KEY_MAY_BE_HEARD = `(() => {
+  if (Reflect.has(document, Symbol.for(${JSON.stringify(GUEST_PAGE_COVERED_MARK)}))) {
+    return true;
   }
+  const reaches = (other) => {
+    try {
+      // A document of another origin throws on the read.
+      void other.document;
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  let top = window;
+  while (top.parent !== top) top = top.parent;
+  const frames = [top];
+  for (let index = 0; index < frames.length; index += 1) {
+    const frame = frames[index];
+    if (frame !== window && reaches(frame)) return true;
+    for (let child = 0; child < frame.length; child += 1) {
+      frames.push(frame[child]);
+    }
+  }
+  return false;
 })()`;
 
 function runReloadItem(item: ViewReloadItem, window: BrowserWindow): void {
@@ -103,13 +115,14 @@ function runReloadItem(item: ViewReloadItem, window: BrowserWindow): void {
  * holds it in as a tile's guest. A reload key is answered for by its frame's
  * report (`runGuestPageKeyReport`), or, for the person's own key where no
  * check hears it, here: it runs its View reload item. The probe goes to the
- * highest frame above the focused one whose page reaches it for certain:
- * through parents of one origin that is not opaque. No check hears the key
- * when that frame may not run script, which is Chromium's own answer (a
- * frame below one that may not runs none either), or when no check covers
- * the focused document, which no page script can reach either. A frame of
- * an opaque origin whose parent's also reads "null" may be covered by it,
- * so a refusal there reloads nothing.
+ * highest frame above the focused one through parents of one origin that is
+ * not opaque, whose page reaches each frame of that origin below it; a frame
+ * of an opaque origin is probed itself. No check hears the key when that
+ * frame may not run script, which is Chromium's own answer (a frame below
+ * one that may not runs none either), or when no check covers its document
+ * and no page in another frame reaches it. A frame of an opaque origin whose
+ * parent's also reads "null" may be covered by it, so a refusal there
+ * reloads nothing.
  */
 export function noteGuestReloadKey<Guest extends object>(
   input: BrowserViewKeyInput,
@@ -136,14 +149,14 @@ export function noteGuestReloadKey<Guest extends object>(
       up = sameOriginParent(up);
     }
   }
-  const mayBeCovered = opaque && sameOriginParent(focused) !== null;
+  const mayBeHeard = opaque && sameOriginParent(focused) !== null;
   // Honouring the page's script settings: a frame whose document may not
   // run script refuses it.
   void highest
-    .executeJavaScript(FOCUSED_DOCUMENT_COVERED)
-    .catch(() => mayBeCovered)
-    .then((covered) => {
-      if (covered === true) return;
+    .executeJavaScript(KEY_MAY_BE_HEARD)
+    .catch(() => mayBeHeard)
+    .then((heard) => {
+      if (heard === true) return;
       // A frame that went away refuses too, and is no one's to reload.
       if (window.isDestroyed() || highest.detached) return;
       if (guestFocusedFrame(window, guest) !== focused) return;

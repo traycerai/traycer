@@ -19,9 +19,9 @@ import type { GuestPageKeyReport } from "../ipc-contracts/guest-page-channels";
  * A same-origin frame inside the page may hear nothing of its own: an
  * `about:blank` one runs no preload, and one sandboxed without scripts runs
  * it but may run none of its listeners. This one covers every such frame as
- * it loads, before a key can reach it, and each key is reported once. Every
- * document a check covers carries `Symbol.for(coveredMark)`, for main to
- * read.
+ * it loads, before a key can reach it, in the page's document or in a shadow
+ * root the page attaches, and each key is reported once. Every document a
+ * check covers carries `Symbol.for(coveredMark)`, for main to read.
  * The page's answer is read in a later task: for a key the browser
  * dispatches, microtasks run after each listener, so a microtask would read
  * it before the page's own listeners have run.
@@ -41,6 +41,7 @@ export function installPageKeyCheck(
   const addEventListener = EventTarget.prototype.addEventListener;
   const stopImmediately = Event.prototype.stopImmediatePropagation;
   const createEvent = Document.prototype.createEvent;
+  const createElementNS = Document.prototype.createElementNS;
   const prototypeOf = Object.getPrototypeOf;
   const later = window.setTimeout.bind(window);
   const isModifier = Set.prototype.has.bind(
@@ -58,7 +59,16 @@ export function installPageKeyCheck(
     name: string,
   ): ((of: unknown) => unknown) => {
     const get = Object.getOwnPropertyDescriptor(target, name)?.get;
-    return (of) => (get === undefined ? undefined : apply(get, of, []));
+    // Read from anything else, it answers undefined: a throw here would
+    // reach the page's own error listeners.
+    return (of) => {
+      if (get === undefined) return undefined;
+      try {
+        return apply(get, of, []);
+      } catch {
+        return undefined;
+      }
+    };
   };
   // A frame element's document, null for one of another origin, which runs
   // its own check where it may run script.
@@ -110,6 +120,10 @@ export function installPageKeyCheck(
     const eventPrototype: object = prototypeOf(
       apply(createEvent, page.document, ["Event"]),
     );
+    // An element of no namespace is an `Element`, of the page's realm.
+    const elementPrototype: object = prototypeOf(
+      apply(createElementNS, page.document, [null, "element"]),
+    );
     cover(page.document);
     Reflect.defineProperty(page.document, covers, { value: true });
     // `isTrusted` is the event's own, and no page can redefine it; a
@@ -147,20 +161,32 @@ export function installPageKeyCheck(
       // here only from an element.
       if (event.isTrusted) coverFrame(read.target(event));
     };
+    const listenForLoads = (target: unknown): void => {
+      apply(addEventListener, target, ["load", onLoad, { capture: true }]);
+    };
     // Adding them again while they are still there changes nothing. A frame
     // written into a reopened document loaded while they were gone.
     const listen = (): void => {
       apply(addEventListener, page, ["keydown", onKey, { capture: true }]);
-      apply(addEventListener, page.document, [
-        "load",
-        onLoad,
-        { capture: true },
-      ]);
+      listenForLoads(page.document);
       coverFramesIn(page.document);
     };
     listen();
     // After `document.open()`, before any key.
     new MutationObserver(listen).observe(page.document, { childList: true });
+    // A frame's `load` stays inside the shadow root holding it.
+    const attach: unknown = Reflect.get(elementPrototype, "attachShadow");
+    if (typeof attach === "function") {
+      Reflect.set(
+        elementPrototype,
+        "attachShadow",
+        function attachShadow(this: unknown, init: unknown): unknown {
+          const root: unknown = apply(attach, this, [init]);
+          listenForLoads(root);
+          return root;
+        },
+      );
+    }
     Reflect.set(
       eventPrototype,
       "stopImmediatePropagation",
