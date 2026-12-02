@@ -10,6 +10,7 @@ import {
 import { DESKTOP_STATE_ROUTES } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-routes";
 import {
   nodeUndeliveredSendsFs,
+  UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
   UndeliveredSendsStore,
   type UndeliveredSendsFs,
 } from "../../../../../desktop/src/electron-main/desktop-state/undelivered-sends-store";
@@ -97,9 +98,22 @@ export class UndeliveredSendsTestMain implements UndeliveredSendsIpcBridge {
   }
 
   /** A process start on `directory`, or on a new folder. */
-  static async start(
+  static start(
     directory: string | null,
     fs: UndeliveredSendsFs,
+  ): Promise<UndeliveredSendsTestMain> {
+    return UndeliveredSendsTestMain.startKeeping(
+      directory,
+      fs,
+      UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
+    );
+  }
+
+  /** A process start whose store keeps `staleTombstonesKept` for stale windows. */
+  static async startKeeping(
+    directory: string | null,
+    fs: UndeliveredSendsFs,
+    staleTombstonesKept: number,
   ): Promise<UndeliveredSendsTestMain> {
     const folder =
       directory ?? (await mkdtemp(join(tmpdir(), "traycer-sends-test-")));
@@ -118,6 +132,7 @@ export class UndeliveredSendsTestMain implements UndeliveredSendsIpcBridge {
       clock,
       logger: quietLogger,
       ledger: service,
+      staleTombstonesKept,
     });
     store.load();
     return new UndeliveredSendsTestMain(folder, service, store, clock);
@@ -188,6 +203,11 @@ export class UndeliveredSendsTestMain implements UndeliveredSendsIpcBridge {
     };
   }
 
+  /** The window closes: main no longer counts its renderer. */
+  closeWindow(windowId: string): void {
+    this.windows.delete(windowId);
+  }
+
   /** Hold `windowId`'s change notices until `deliver`. */
   hold(windowId: string): void {
     const window = this.windows.get(windowId);
@@ -205,7 +225,10 @@ export class UndeliveredSendsTestMain implements UndeliveredSendsIpcBridge {
 
   /** What main has for `key` right now. */
   read(key: string): string | null {
-    const answer = this.store.call({ kind: "get", key }).response;
+    const answer = this.store.call(
+      { kind: "get", key },
+      { windowId: null, liveWindowIds: [...this.windows.keys()] },
+    ).response;
     if (answer.kind !== "value") throw new Error(`answered ${answer.kind}`);
     return answer.value;
   }

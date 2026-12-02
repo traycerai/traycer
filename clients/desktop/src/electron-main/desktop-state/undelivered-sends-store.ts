@@ -14,12 +14,15 @@ import {
 import { dirname, join } from "node:path";
 import {
   applyUndeliveredSendWrites,
+  NO_WRITER_JUDGE,
   undeliveredSendImageHashes,
   undeliveredSendRecordPrefix,
   undeliveredSendStoreOf,
   UNDELIVERED_SEND_STORE_NAMES,
   UNDELIVERED_SEND_TOMBSTONE,
   type UndeliveredSendStoreName,
+  type UndeliveredSendWrite,
+  type UndeliveredSendWriteJudge,
   type UndeliveredSendsRequest,
   type UndeliveredSendsResponse,
 } from "@traycer-clients/shared/undelivered-sends-operations";
@@ -54,6 +57,13 @@ export const UNDELIVERED_SENDS_CLEARED_BY_STORE: ReadonlySet<string> = new Set([
 const HELD_JOURNAL_PREFIX = "undelivered-sends.held-";
 /** The record envelope `DesktopStateService` writes, so its clear keeps a current file. */
 const FORMAT_VERSION = 1;
+/**
+ * Tombstones of a store kept for open windows that have not listed since
+ * they were written. Past this the oldest go, and each window that held one
+ * back gets a floor: a put of its that expects a record absent is refused
+ * until it lists the store again.
+ */
+export const UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT = 64;
 const RETRY_BASE_MS = 1_000;
 const RETRY_MAX_MS = 30_000;
 
@@ -187,10 +197,30 @@ type LiveRead =
   | { readonly kind: "text"; readonly text: string | null }
   | { readonly kind: "error"; readonly error: unknown };
 
+/** The window asking, and every window still open. */
+export interface UndeliveredSendsCaller {
+  /** `null` for a sender that is no window: it holds no observation. */
+  readonly windowId: string | null;
+  readonly liveWindowIds: readonly string[];
+}
+
+/** A tombstone in the ready map: when it was written, and by whom. */
+interface TombstoneMark {
+  /** The `seq` of the commit that wrote it. */
+  readonly seq: number;
+  /**
+   * The window that tombstoned a record it had read. Its record map forgets
+   * the record at that write, as a list after it would.
+   */
+  readonly writer: string | null;
+}
+
 export interface UndeliveredSendsAnswer {
   readonly response: UndeliveredSendsResponse;
   /** Keys this call changed, for the other windows to reload. */
   readonly changedKeys: readonly string[];
+  /** Keys the delivered cap evicted, for the writer itself to reload. */
+  readonly evictedKeys: readonly string[];
 }
 
 /**
@@ -248,6 +278,39 @@ export class UndeliveredSendsStore {
   private readonly owedProof = new Set<string>();
   private cleanup: DesktopStateTimer | null = null;
   private cleanupAttempt = 0;
+  /** Commits of the ready map this launch; a list and a tombstone carry it. */
+  private seq = 0;
+  /**
+   * Each open window's last list of each store, by `seq`: what its record
+   * map's `observed` was read from.
+   */
+  private readonly observations = new Map<
+    string,
+    Map<UndeliveredSendStoreName, number>
+  >();
+  /**
+   * Every tombstone in the ready map. A tombstone refuses a put that expects
+   * its record absent. A window sends one only for a record its `observed`
+   * lacks, which an observation older than the tombstone can; one listed
+   * after it reads the record as gone, as a window after a relaunch does. So
+   * a tombstone goes with the next commit once no open window holds an
+   * observation of its store older than it. A window that never lists again
+   * holds back at most `staleTombstonesKept`; its floor answers for the
+   * rest.
+   */
+  private readonly tombstones = new Map<string, TombstoneMark>();
+  /**
+   * Per open window and store, the newest `seq` of deletion evidence gone
+   * while that window's last list was older: a tombstone it held back and
+   * the tail took, a whole store another window removed, or a journal's
+   * replay. Below it, the window may hold a record nothing fences any more,
+   * so a put of its expecting none is refused; it loads again and decides
+   * afresh. One number per window and store, whatever the history.
+   */
+  private readonly floors = new Map<
+    string,
+    Map<UndeliveredSendStoreName, number>
+  >();
 
   constructor(
     private readonly options: {
@@ -256,6 +319,8 @@ export class UndeliveredSendsStore {
       readonly clock: DesktopStateClock;
       readonly logger: DesktopStateLogger;
       readonly ledger: UndeliveredSendsLedger;
+      /** `UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT`. */
+      readonly staleTombstonesKept: number;
     },
   ) {
     this.path = join(options.directory, UNDELIVERED_SENDS_FILE_NAME);
@@ -284,6 +349,7 @@ export class UndeliveredSendsStore {
       return;
     }
     const wasServing = this.state.kind === "ready";
+    const wasJournaling = this.state.kind === "journaling";
     const read = this.readLive();
     if (read.kind === "error") {
       this.hold("could not read the file", true, read.error);
@@ -320,6 +386,20 @@ export class UndeliveredSendsStore {
     const replayed = this.replayJournals(base, fence);
     if (replayed === null) return;
     this.state = replayed;
+    // A replayed tombstone may mask a record of the file no window saw: it
+    // stays until every window has listed again, which the notice below asks.
+    this.tombstones.clear();
+    this.markUnmarkedTombstones();
+    if (wasJournaling) {
+      // A journal's removal left no tombstone, and every window's list was of
+      // the journal's view: none may put a record it expects absent until it
+      // lists the replayed store.
+      this.seq += 1;
+      for (const windowId of this.observations.keys()) {
+        for (const name of UNDELIVERED_SEND_STORE_NAMES)
+          this.raiseFloor(windowId, name, this.seq);
+      }
+    }
     // A clear's rewrite that never landed: the cleared bytes still leave.
     if (replayed === base && parsed.kind === "ok" && parsed.cleared)
       this.rewriteCleared(fence.generation);
@@ -357,14 +437,18 @@ export class UndeliveredSendsStore {
     return undeliveredSendImageHashes(this.state.entries);
   }
 
-  call(request: UndeliveredSendsRequest): UndeliveredSendsAnswer {
+  call(
+    request: UndeliveredSendsRequest,
+    caller: UndeliveredSendsCaller,
+  ): UndeliveredSendsAnswer {
+    this.forgetClosedWindows(caller.liveWindowIds);
     if (
       (this.state.kind === "held" || this.state.kind === "journaling") &&
       this.state.retry
     )
       this.load();
     if (this.state.kind === "journaling")
-      return this.callJournaling(this.state, request);
+      return this.callJournaling(this.state, request, caller.windowId);
     const fence = this.options.ledger.clearFence();
     const ready = this.state;
     if (fence === null || ready.kind !== "ready") {
@@ -372,6 +456,7 @@ export class UndeliveredSendsStore {
     }
     switch (request.kind) {
       case "list": {
+        this.observe(caller.windowId, request.name);
         const prefix = undeliveredSendRecordPrefix(request.name);
         const entries: Record<string, string> = {};
         for (const [key, value] of ready.entries) {
@@ -381,6 +466,7 @@ export class UndeliveredSendsStore {
         return {
           response: { kind: "list", revision: fence.revision, entries },
           changedKeys: [],
+          evictedKeys: [],
         };
       }
       case "get":
@@ -391,10 +477,15 @@ export class UndeliveredSendsStore {
             value: ready.entries.get(request.key) ?? null,
           },
           changedKeys: [],
+          evictedKeys: [],
         };
       case "import": {
         if (ready.imported)
-          return { response: { kind: "imported" }, changedKeys: [] };
+          return {
+            response: { kind: "imported" },
+            changedKeys: [],
+            evictedKeys: [],
+          };
         const entries = new Map(ready.entries);
         const changed: string[] = [];
         for (const [key, value] of Object.entries(request.entries)) {
@@ -408,8 +499,14 @@ export class UndeliveredSendsStore {
           fence,
         );
         if (committed !== null) return unavailable(committed);
+        // Local Storage's own record maps carry tombstones too.
+        this.markUnmarkedTombstones();
         this.retireImport();
-        return { response: { kind: "imported" }, changedKeys: changed };
+        return {
+          response: { kind: "imported" },
+          changedKeys: changed,
+          evictedKeys: [],
+        };
       }
       case "write": {
         // Synchronous from decision to write in the renderer, so a write
@@ -418,11 +515,14 @@ export class UndeliveredSendsStore {
           return {
             response: { kind: "fenced", revision: fence.revision },
             changedKeys: [],
+            evictedKeys: [],
           };
         }
+        this.observeWriter(caller.windowId, request.writes);
         const applied = applyUndeliveredSendWrites(
           ready.entries,
           request.writes,
+          this.judge(caller.windowId),
         );
         const written = {
           response: {
@@ -431,13 +531,45 @@ export class UndeliveredSendsStore {
             outcomes: applied.outcomes,
           },
           changedKeys: applied.changedKeys,
+          evictedKeys: applied.evictedKeys,
         } as const;
         if (applied.changedKeys.length === 0) return written;
+        const reclaimed = this.reclaimableTombstones(
+          new Set(applied.changedKeys),
+        );
+        const entries = new Map(applied.entries);
+        for (const { key } of reclaimed) entries.delete(key);
         const committed = this.commit(
-          { kind: "ready", entries: applied.entries, imported: ready.imported },
+          { kind: "ready", entries, imported: ready.imported },
           fence,
         );
-        return committed === null ? written : unavailable(committed);
+        if (committed !== null) return unavailable(committed);
+        this.seq += 1;
+        for (const { key, heldBy } of reclaimed) {
+          const mark = this.tombstones.get(key);
+          const name = undeliveredSendStoreOf(key);
+          this.tombstones.delete(key);
+          if (mark === undefined || name === null) continue;
+          for (const windowId of heldBy)
+            this.raiseFloor(windowId, name, mark.seq);
+        }
+        for (const write of request.writes) {
+          if (write.kind !== "remove-store") continue;
+          // Its deletions leave no tombstone: every other window's list is
+          // older than them.
+          for (const windowId of this.observations.keys()) {
+            if (windowId !== caller.windowId)
+              this.raiseFloor(windowId, write.name, this.seq);
+          }
+        }
+        this.markWritten(
+          request.writes,
+          applied.outcomes,
+          applied.changedKeys,
+          entries,
+          caller.windowId,
+        );
+        return written;
       }
     }
   }
@@ -449,12 +581,14 @@ export class UndeliveredSendsStore {
   private callJournaling(
     held: Extract<StoreState, { kind: "journaling" }>,
     request: UndeliveredSendsRequest,
+    windowId: string | null,
   ): UndeliveredSendsAnswer {
     if (!this.settleUndecidedJournal())
       return undecided("an earlier held change is not settled yet");
     const revision = this.options.ledger.liveClearRevision();
     switch (request.kind) {
       case "list": {
+        this.observe(windowId, request.name);
         const prefix = undeliveredSendRecordPrefix(request.name);
         const entries: Record<string, string> = {};
         for (const [key, value] of held.entries) {
@@ -464,6 +598,7 @@ export class UndeliveredSendsStore {
         return {
           response: { kind: "list", revision, entries },
           changedKeys: [],
+          evictedKeys: [],
         };
       }
       case "get":
@@ -474,10 +609,15 @@ export class UndeliveredSendsStore {
             value: held.entries.get(request.key) ?? null,
           },
           changedKeys: [],
+          evictedKeys: [],
         };
       case "import": {
         if (held.journal.imported !== null)
-          return { response: { kind: "imported" }, changedKeys: [] };
+          return {
+            response: { kind: "imported" },
+            changedKeys: [],
+            evictedKeys: [],
+          };
         // Not served: whether the file already took an import is unknown
         // until the ledger reads, and copies of an import must not come back.
         const offered: Record<string, string> = {};
@@ -490,19 +630,32 @@ export class UndeliveredSendsStore {
         const failure = this.writeJournal(held.journal, journal);
         if (failure !== null) return failure;
         this.state = { ...held, journal };
-        return { response: { kind: "imported" }, changedKeys: [] };
+        return {
+          response: { kind: "imported" },
+          changedKeys: [],
+          evictedKeys: [],
+        };
       }
       case "write": {
         if (request.clearRevision < revision) {
-          return { response: { kind: "fenced", revision }, changedKeys: [] };
+          return {
+            response: { kind: "fenced", revision },
+            changedKeys: [],
+            evictedKeys: [],
+          };
         }
+        // Never reclaimed here: a journal's tombstone masks a record of the
+        // unread file, and replay writes it over that file.
+        this.observeWriter(windowId, request.writes);
         const applied = applyUndeliveredSendWrites(
           held.entries,
           request.writes,
+          { ...this.judge(windowId), belowFloor: () => false },
         );
         const written = {
           response: { kind: "written", revision, outcomes: applied.outcomes },
           changedKeys: applied.changedKeys,
+          evictedKeys: applied.evictedKeys,
         } as const;
         const caps = new Map(held.journal.caps);
         for (const write of request.writes) {
@@ -522,6 +675,13 @@ export class UndeliveredSendsStore {
         const failure = this.writeJournal(held.journal, journal);
         if (failure !== null) return failure;
         this.state = { ...held, entries: applied.entries, journal };
+        this.markWritten(
+          request.writes,
+          applied.outcomes,
+          applied.changedKeys,
+          applied.entries,
+          windowId,
+        );
         return written;
       }
     }
@@ -629,6 +789,7 @@ export class UndeliveredSendsStore {
             name,
             keep,
           })),
+          NO_WRITER_JUDGE,
         ).entries,
       );
     }
@@ -931,6 +1092,8 @@ export class UndeliveredSendsStore {
         entries: parsed.entries,
         imported: parsed.imported,
       };
+      // A tombstone reclaimed in memory may be back with the older file.
+      this.markUnmarkedTombstones();
     }
     this.options.logger.warn(
       "[desktop-state] could not prove undelivered sends saved; rolled back",
@@ -962,9 +1125,178 @@ export class UndeliveredSendsStore {
     this.journalName = this.newJournalName();
     this.undecidedJournal = null;
     this.state = next;
+    this.tombstones.clear();
     this.settleRewrite();
     this.rewriteCleared(fence.generation);
     this.emitAll();
+  }
+
+  private observe(
+    windowId: string | null,
+    name: UndeliveredSendStoreName,
+  ): void {
+    if (windowId === null) return;
+    const lists = this.observations.get(windowId) ?? new Map();
+    lists.set(name, this.seq);
+    this.observations.set(windowId, lists);
+  }
+
+  /**
+   * A window that writes a store it never listed holds an observation of it
+   * as old as any: it holds back every tombstone of that store until it lists.
+   */
+  private observeWriter(
+    windowId: string | null,
+    writes: readonly UndeliveredSendWrite[],
+  ): void {
+    if (windowId === null) return;
+    const lists = this.observations.get(windowId) ?? new Map();
+    for (const write of writes) {
+      const name =
+        write.kind === "remove-store" || write.kind === "cap-delivered"
+          ? write.name
+          : undeliveredSendStoreOf(write.key);
+      if (name !== null && !lists.has(name)) lists.set(name, 0);
+    }
+    this.observations.set(windowId, lists);
+  }
+
+  /** A closed window's renderer is gone, and its observation with it. */
+  private forgetClosedWindows(liveWindowIds: readonly string[]): void {
+    for (const windowId of [...this.observations.keys()]) {
+      if (liveWindowIds.includes(windowId)) continue;
+      this.observations.delete(windowId);
+      this.floors.delete(windowId);
+    }
+  }
+
+  /**
+   * The tombstones to drop with the next commit, outside `changed`: every one
+   * no open window observed before, and past the newest
+   * `staleTombstonesKept` of a store the oldest of the rest, each with the
+   * windows that held it back.
+   */
+  private reclaimableTombstones(
+    changed: ReadonlySet<string>,
+  ): readonly { readonly key: string; readonly heldBy: readonly string[] }[] {
+    const reclaimed: { key: string; heldBy: readonly string[] }[] = [];
+    const held = new Map<
+      UndeliveredSendStoreName,
+      { key: string; seq: number; heldBy: readonly string[] }[]
+    >();
+    for (const [key, mark] of this.tombstones) {
+      const name = undeliveredSendStoreOf(key);
+      if (changed.has(key) || name === null) continue;
+      const heldBy = this.observedBefore(name, mark);
+      if (heldBy.length === 0) {
+        reclaimed.push({ key, heldBy });
+        continue;
+      }
+      const kept = held.get(name) ?? [];
+      kept.push({ key, seq: mark.seq, heldBy });
+      held.set(name, kept);
+    }
+    const limit = this.options.staleTombstonesKept;
+    for (const kept of held.values()) {
+      if (kept.length <= limit) continue;
+      kept.sort((left, right) => left.seq - right.seq);
+      reclaimed.push(...kept.slice(0, kept.length - limit));
+    }
+    return reclaimed;
+  }
+
+  /** The open windows whose last list of `name` is older than the tombstone. */
+  private observedBefore(
+    name: UndeliveredSendStoreName,
+    mark: TombstoneMark,
+  ): readonly string[] {
+    const windows: string[] = [];
+    for (const [windowId, lists] of this.observations) {
+      if (windowId === mark.writer) continue;
+      const listed = lists.get(name);
+      if (listed !== undefined && listed < mark.seq) windows.push(windowId);
+    }
+    return windows;
+  }
+
+  private raiseFloor(
+    windowId: string,
+    name: UndeliveredSendStoreName,
+    seq: number,
+  ): void {
+    const floors = this.floors.get(windowId) ?? new Map();
+    floors.set(name, Math.max(floors.get(name) ?? 0, seq));
+    this.floors.set(windowId, floors);
+  }
+
+  private judge(windowId: string | null): UndeliveredSendWriteJudge {
+    return {
+      belowFloor: (key) => this.belowFloor(windowId, key),
+      removedByWriter: (key) =>
+        windowId !== null && this.tombstones.get(key)?.writer === windowId,
+    };
+  }
+
+  /** The window's last list of the key's store is older than its floor. */
+  private belowFloor(windowId: string | null, key: string): boolean {
+    const name = undeliveredSendStoreOf(key);
+    if (windowId === null || name === null) return false;
+    const floor = this.floors.get(windowId)?.get(name);
+    if (floor === undefined) return false;
+    return (this.observations.get(windowId)?.get(name) ?? 0) < floor;
+  }
+
+  /** Mark the tombstones a committed write left at the current `seq`. */
+  private markWritten(
+    writes: readonly UndeliveredSendWrite[],
+    outcomes: readonly string[],
+    changedKeys: readonly string[],
+    entries: ReadonlyMap<string, string>,
+    windowId: string | null,
+  ): void {
+    const forgotten = new Set<string>();
+    for (const [index, write] of writes.entries()) {
+      if (
+        write.kind === "put" &&
+        write.value === UNDELIVERED_SEND_TOMBSTONE &&
+        write.expected !== null &&
+        outcomes[index] === "written"
+      )
+        forgotten.add(write.key);
+    }
+    for (const key of changedKeys) {
+      if (entries.get(key) === UNDELIVERED_SEND_TOMBSTONE) {
+        this.tombstones.set(key, {
+          seq: this.seq,
+          writer: forgotten.has(key) ? windowId : null,
+        });
+      } else {
+        this.tombstones.delete(key);
+      }
+    }
+  }
+
+  /**
+   * Mark, as written now by no window, every tombstone of the ready map that
+   * has no mark: one a replay, an import or a rollback brought in.
+   */
+  private markUnmarkedTombstones(): void {
+    if (this.state.kind !== "ready") return;
+    const { entries } = this.state;
+    for (const key of [...this.tombstones.keys()]) {
+      if (entries.get(key) !== UNDELIVERED_SEND_TOMBSTONE)
+        this.tombstones.delete(key);
+    }
+    let stamped = false;
+    for (const [key, value] of entries) {
+      if (value !== UNDELIVERED_SEND_TOMBSTONE || this.tombstones.has(key))
+        continue;
+      if (!stamped) {
+        this.seq += 1;
+        stamped = true;
+      }
+      this.tombstones.set(key, { seq: this.seq, writer: null });
+    }
   }
 
   private retireImport(): void {
@@ -1282,11 +1614,19 @@ function withoutTombstones(
 }
 
 function unavailable(reason: string): UndeliveredSendsAnswer {
-  return { response: { kind: "unavailable", reason }, changedKeys: [] };
+  return {
+    response: { kind: "unavailable", reason },
+    changedKeys: [],
+    evictedKeys: [],
+  };
 }
 
 function undecided(reason: string): UndeliveredSendsAnswer {
-  return { response: { kind: "undecided", reason }, changedKeys: [] };
+  return {
+    response: { kind: "undecided", reason },
+    changedKeys: [],
+    evictedKeys: [],
+  };
 }
 
 function withBackup(name: string): readonly string[] {

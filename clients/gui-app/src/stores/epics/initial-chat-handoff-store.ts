@@ -13,7 +13,10 @@ import { createDesktopRecordMapStorage } from "@/lib/persist/desktop-record-map-
 import { installDesktopUndeliveredSendsFollow } from "@/lib/persist/cross-window-rehydrate";
 import {
   desktopUndeliveredSends,
+  markMintedUndeliveredSend,
   readUndeliveredSend,
+  readUndeliveredSendAt,
+  takeStaleUndeliveredSendRefusal,
   requireUndeliveredSendsLoaded,
 } from "@/lib/persist/undelivered-sends-port";
 import { recordMapStorageKey } from "@/lib/persist/keys";
@@ -424,21 +427,81 @@ export function initialChatHandoffKey(scope: InitialChatHandoffScope): string {
  * refuse the write (another window changed that record) without an error,
  * so the record is read back. The web and the phone keep Local Storage's
  * behaviour: a failed write throws, as it always has.
+ *
+ * One attempt. A person's first-message gesture registers through
+ * `registerFirstMessageHandoff` instead.
  */
 export function registerInitialChatHandoff(
   input: RegisterInitialChatHandoffInput,
 ): boolean {
-  const store = useInitialChatHandoffStore.getState();
+  if (!desktopUndeliveredSends()) {
+    useInitialChatHandoffStore.getState().register(input);
+    return true;
+  }
+  return registerOnDesktop(input);
+}
+
+/**
+ * `registerInitialChatHandoff` for a person sending a first message. When
+ * main refuses it only because this window's list of the handoffs is older
+ * than its floor, the window lists them again and decides once more, still
+ * expecting no handoff for the epic: one another window saved meanwhile is
+ * kept, and this gesture is refused. Not when a clear came between: the
+ * gesture began in the lifetime it ended.
+ */
+export function registerFirstMessageHandoff(
+  input: RegisterInitialChatHandoffInput,
+): boolean {
+  if (!desktopUndeliveredSends()) return registerInitialChatHandoff(input);
+  const name = persistKey(STORE_KEYS.initialChatHandoff);
+  const key = initialChatHandoffKey(input);
+  const recordKey = recordMapStorageKey(name, key);
+  let lifetime: number;
   try {
-    store.register(input);
-  } catch (error) {
-    if (!desktopUndeliveredSends()) throw error;
+    lifetime = readUndeliveredSendAt(name).revision;
+  } catch {
+    return false;
+  }
+  takeStaleUndeliveredSendRefusal(recordKey);
+  if (registerOnDesktop(input)) return true;
+  if (!takeStaleUndeliveredSendRefusal(recordKey)) return false;
+  try {
+    // A synchronous storage hydrates in this call, listing the handoffs.
+    void useInitialChatHandoffStore.persist.rehydrate();
+    if (readUndeliveredSendAt(name).revision !== lifetime) return false;
+    if (Object.hasOwn(useInitialChatHandoffStore.getState().handoffs, key))
+      return false;
+  } catch {
+    return false;
+  }
+  return registerOnDesktop(input);
+}
+
+function registerOnDesktop(input: RegisterInitialChatHandoffInput): boolean {
+  try {
+    useInitialChatHandoffStore.getState().register(input);
+  } catch {
     forgetUnsavedHandoff(input);
     return false;
   }
-  if (!desktopUndeliveredSends() || handoffSaved(input)) return true;
+  if (handoffSaved(input)) return true;
   forgetUnsavedHandoff(input);
   return false;
+}
+
+/**
+ * The handoff of an epic this gesture minted: its key is new, so a window
+ * that has not listed the handoffs lately may still create it.
+ */
+export function markMintedInitialChatHandoff(
+  scope: Pick<InitialChatHandoffScope, "userId" | "epicId">,
+): void {
+  markMintedUndeliveredSend(
+    recordMapStorageKey(
+      persistKey(STORE_KEYS.initialChatHandoff),
+      initialChatHandoffKey({ ...scope, hostId: null }),
+    ),
+  );
 }
 
 function handoffSaved(input: RegisterInitialChatHandoffInput): boolean {

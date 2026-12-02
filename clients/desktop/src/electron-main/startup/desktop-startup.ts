@@ -161,6 +161,7 @@ import {
 import { DESKTOP_STATE_ROUTES } from "../desktop-state/desktop-state-routes";
 import {
   nodeUndeliveredSendsFs,
+  UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
   UndeliveredSendsStore,
 } from "../desktop-state/undelivered-sends-store";
 import { LandingSendStore } from "../desktop-state/landing-send-store";
@@ -760,6 +761,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     clock: systemDesktopStateClock,
     logger: log,
     ledger: desktopStateService,
+    staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
   });
   undeliveredSends.load();
   const landingSends = new LandingSendStore({

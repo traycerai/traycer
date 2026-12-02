@@ -61,6 +61,16 @@ export const undeliveredSendWriteSchema = z.discriminatedUnion("kind", [
     value: valueSchema,
     expected: valueSchema.nullable(),
   }),
+  /**
+   * A record under a key the writer minted in this gesture, from a fresh id:
+   * no older record can share it, so it needs no observation of the store.
+   * Refused when the key holds anything, a tombstone included.
+   */
+  z.strictObject({
+    kind: z.literal("create"),
+    key: keySchema,
+    value: valueSchema.refine((value) => value !== UNDELIVERED_SEND_TOMBSTONE),
+  }),
   /** A retry mailbox, written only while the request it names still holds. */
   z.strictObject({
     kind: z.literal("put-retry"),
@@ -112,6 +122,12 @@ export type UndeliveredSendWriteOutcome =
   | "written"
   | "unchanged"
   | "conflict"
+  /**
+   * A put expecting its record absent, from a window whose list of the store
+   * is older than its floor: nothing on record contradicts it, but that list
+   * cannot vouch for it either.
+   */
+  | "stale"
   | "refused";
 
 export type UndeliveredSendsResponse =
@@ -142,23 +158,87 @@ export type UndeliveredSendsResponse =
    */
   | { readonly kind: "undecided"; readonly reason: string };
 
+/** What main knows of the writing window that the entries do not hold. */
+export interface UndeliveredSendWriteJudge {
+  /** The writer's last list of the key's store predates its floor. */
+  readonly belowFloor: (key: string) => boolean;
+  /** The key's tombstone is one the writer left over a record it had read. */
+  readonly removedByWriter: (key: string) => boolean;
+}
+
+/** For writes no window sends: a replay's caps. */
+export const NO_WRITER_JUDGE: UndeliveredSendWriteJudge = {
+  belowFloor: () => false,
+  removedByWriter: () => false,
+};
+
 export interface UndeliveredSendsApplied {
   readonly entries: ReadonlyMap<string, string>;
   readonly outcomes: readonly UndeliveredSendWriteOutcome[];
   readonly changedKeys: readonly string[];
+  /**
+   * Keys the delivered cap tombstoned and that stay so, any the batch put
+   * itself included: the writer's own view of them is out of date.
+   */
+  readonly evictedKeys: readonly string[];
+}
+
+/**
+ * A put's `expected` against the live record. A window that listed a
+ * record's tombstone expects it, and main may since have reclaimed it; the
+ * window that removed the record expects nothing there.
+ */
+function putMatches(
+  current: string | null,
+  write: Extract<UndeliveredSendWrite, { kind: "put" }>,
+  judge: UndeliveredSendWriteJudge,
+): boolean {
+  if (current === write.expected) return true;
+  if (write.expected === UNDELIVERED_SEND_TOMBSTONE) return current === null;
+  return (
+    write.expected === null &&
+    current === UNDELIVERED_SEND_TOMBSTONE &&
+    judge.removedByWriter(write.key)
+  );
+}
+
+/**
+ * A put that does not match, from a window whose list predates its floor,
+ * expecting nothing where a tombstone stands: listing again, it would see
+ * the tombstone.
+ */
+function refusedPut(
+  current: string | null,
+  write: Extract<UndeliveredSendWrite, { kind: "put" }>,
+  judge: UndeliveredSendWriteJudge,
+): UndeliveredSendWriteOutcome {
+  return write.expected === null &&
+    current === UNDELIVERED_SEND_TOMBSTONE &&
+    judge.belowFloor(write.key)
+    ? "stale"
+    : "conflict";
 }
 
 /**
  * Apply `writes` in order to `entries`, each judged on the live entries the
  * earlier ones left. Pure: main runs it on a copy and keeps the result only
  * once it is on disk.
+ *
+ * A put expecting a tombstone takes the record's place once main has
+ * reclaimed that tombstone, and one expecting nothing takes the place of a
+ * tombstone `judge.removedByWriter` says the writer left itself. A put from
+ * a window whose list predates its floor (`judge.belowFloor`) is refused as
+ * `stale` where it expects nothing and finds nothing or a tombstone: main's
+ * answer for a window that must list again before it decides.
  */
 export function applyUndeliveredSendWrites(
   entries: ReadonlyMap<string, string>,
   writes: readonly UndeliveredSendWrite[],
+  judge: UndeliveredSendWriteJudge,
 ): UndeliveredSendsApplied {
   const next = new Map(entries);
   const changed = new Set<string>();
+  const evicted = new Set<string>();
   const set = (key: string, value: string): UndeliveredSendWriteOutcome => {
     if (next.get(key) === value) return "unchanged";
     next.set(key, value);
@@ -170,7 +250,15 @@ export function applyUndeliveredSendWrites(
       case "put": {
         const current = next.get(write.key) ?? null;
         if (current === write.value) return "unchanged";
-        if (current !== write.expected) return "conflict";
+        if (!putMatches(current, write, judge))
+          return refusedPut(current, write, judge);
+        if (current === null && judge.belowFloor(write.key)) return "stale";
+        return set(write.key, write.value);
+      }
+      case "create": {
+        const current = next.get(write.key) ?? null;
+        if (current === write.value) return "unchanged";
+        if (current !== null) return "conflict";
         return set(write.key, write.value);
       }
       case "put-retry": {
@@ -200,10 +288,17 @@ export function applyUndeliveredSendWrites(
         return removed ? "written" : "unchanged";
       }
       case "cap-delivered":
-        return capDelivered(next, write.name, write.keep, changed);
+        return capDelivered(next, write.name, write.keep, changed, evicted);
     }
   });
-  return { entries: next, outcomes, changedKeys: [...changed] };
+  return {
+    entries: next,
+    outcomes,
+    changedKeys: [...changed],
+    evictedKeys: [...evicted].filter(
+      (key) => next.get(key) === UNDELIVERED_SEND_TOMBSTONE,
+    ),
+  };
 }
 
 /**
@@ -216,6 +311,7 @@ function capDelivered(
   name: string,
   keep: number,
   changed: Set<string>,
+  evicted: Set<string>,
 ): UndeliveredSendWriteOutcome {
   const prefix = undeliveredSendRecordPrefix(name);
   const delivered: { readonly id: string; readonly createdAt: number }[] = [];
@@ -243,6 +339,7 @@ function capDelivered(
         continue;
       entries.set(key, UNDELIVERED_SEND_TOMBSTONE);
       changed.add(key);
+      evicted.add(key);
     }
   }
   return "written";
