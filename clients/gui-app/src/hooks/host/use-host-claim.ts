@@ -113,7 +113,9 @@ function claimedComputersOptions(
         return { kind: "unauthorized" };
       const mark = markSignIn(auth);
       const answer = await auth.listClaimedComputers(environmentId, signal);
-      return signInSwitchedSince(auth, mark) ? { kind: "unauthorized" } : answer;
+      return signInSwitchedSince(auth, mark)
+        ? { kind: "unauthorized" }
+        : answer;
     },
   });
 }
