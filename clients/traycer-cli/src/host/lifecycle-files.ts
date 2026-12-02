@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { link, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
+import { readRegularFileNoFollowProvingAbsence } from "@traycer/protocol/config/host-update-attempt-fs";
 import {
   readRegularFileNoFollow,
   type RegularFileNoFollowRead,
@@ -404,15 +405,35 @@ export interface InheritedRunOwnership {
  *   a power loss or a Windows session end leaves it behind too, and that run
  *   is over - a later start must not inherit its Linked `stop`;
  * - it records a start identity;
- * - `supervisor.json` is `absent`. Any record there refuses, whichever pid it
- *   names, and so do `invalid` and `unreadable`: this is the one decision
- *   that does not read them as absent, because each is a shape the owed exit
- *   never leaves. The successor calls this before it publishes its own
- *   `supervisor.json`, so a record found here is never the reader's own;
  * - the supervisor the run state names is provably gone by pid + that
  *   identity (`dead`, or its pid now runs something else). A live or
  *   unverifiable predecessor is not a predecessor: a second supervisor may
- *   still be running, and its run is its own.
+ *   still be running, and its run is its own;
+ * - `supervisor.json` is proven absent, read last. Any record there refuses,
+ *   whichever pid it names, and so do `invalid` and `unreadable`, and so does
+ *   one that appears during the read itself: this is the one decision that
+ *   does not read them as absent, because each is a shape the owed exit never
+ *   leaves. The successor calls this before it publishes its own
+ *   `supervisor.json`, so a record found here is never the reader's own.
+ *
+ * The owed run state is claimed first, by renaming it to a private name - the
+ * one-winner step `markSupervisorRunOwed` uses - so of two successors that
+ * start together exactly one can inherit; the other finds nothing owed. Every
+ * check reads the claim, and `supervisor.json` is read after all of them, so a
+ * supervisor that published at any point before that read refuses. A refusal,
+ * or a throw anywhere in between, puts the claim back while the name is still
+ * vacant, so a refused run stays owed and a newer run state is never replaced.
+ *
+ * Not closed here: a supervisor that publishes after that last read and before
+ * this one publishes its own starts beside a run already taken. That is the
+ * open two-supervisor window: simultaneous starts are not serialized, and the
+ * single-instance lock that would close it is tracked separately
+ * (`commands/host-start.ts`, the incumbent probe's "NOT covered" note). This
+ * does not widen it.
+ *
+ * A claim that cannot be put back - a failed restore, or a process killed
+ * while holding it - stays under its private name, and the next successor
+ * finds nothing owed: an unowned run, as below.
  *
  * Never throws; every failure is `null`, which degrades to an unowned run -
  * the behaviour before this existed. An unowned run is adopted again by the
@@ -421,8 +442,35 @@ export interface InheritedRunOwnership {
 export async function readInheritableRunOwnership(
   environment: Environment,
 ): Promise<InheritedRunOwnership | null> {
+  const path = supervisorRunStatePath(environment);
+  const claimed = claimPath(path, "inherit");
+  try {
+    await rename(path, claimed);
+  } catch {
+    // Nothing owed, or another successor claimed it first.
+    return null;
+  }
+  let inherited: InheritedRunOwnership | null;
+  try {
+    inherited = await inheritClaimedRunState(environment, claimed);
+  } catch {
+    inherited = null;
+  }
+  if (inherited === null) {
+    await restoreWhileVacant(claimed, path);
+  } else {
+    await rm(claimed, { force: true }).catch(() => undefined);
+  }
+  return inherited;
+}
+
+/** The conditions of {@link readInheritableRunOwnership}, on its claim. */
+async function inheritClaimedRunState(
+  environment: Environment,
+  claimed: string,
+): Promise<InheritedRunOwnership | null> {
   const read = await readLifecycleRecord(
-    supervisorRunStatePath(environment),
+    claimed,
     parseOwedSupervisorRunStateText,
   );
   if (read.kind !== "valid") return null;
@@ -430,20 +478,42 @@ export async function readInheritableRunOwnership(
   if (!predecessor.adopted || predecessor.supervisorStartIdentity === null) {
     return null;
   }
-  if ((await readSupervisorRecord(environment)).kind !== "absent") {
-    return null;
-  }
-  try {
-    const verdict = await verifyProcessIdentityAsync({
-      pid: predecessor.supervisorPid,
-      startedAtMs: null,
-      startIdentity: predecessor.supervisorStartIdentity,
-    });
-    if (verdict !== "dead" && verdict !== "alive-different") return null;
-  } catch {
-    return null;
-  }
+  const verdict = await verifyProcessIdentityAsync({
+    pid: predecessor.supervisorPid,
+    startedAtMs: null,
+    startIdentity: predecessor.supervisorStartIdentity,
+  });
+  if (verdict !== "dead" && verdict !== "alive-different") return null;
+  const supervisor = await readRegularFileNoFollowProvingAbsence(
+    supervisorRecordPath(hostHomeDir(environment)),
+  );
+  if (supervisor.kind !== "absent") return null;
   return { adopted: true, lastPresence: predecessor.lastPresence };
+}
+
+/** The suffixes of the private names records are claimed under. */
+type ClaimSuffix = "inherit" | "owed" | "release";
+
+function claimPath(path: string, suffix: ClaimSuffix): string {
+  return `${path}.${process.pid}.${randomUUID()}.${suffix}`;
+}
+
+/**
+ * Put a privately claimed record back at `path` only while that name is
+ * vacant: `link` fails with EEXIST when it is taken, so a record written in
+ * between wins, and the claim is removed. Any other failure keeps the claim
+ * under its private name rather than deleting the only copy of the record.
+ */
+async function restoreWhileVacant(
+  claimed: string,
+  path: string,
+): Promise<void> {
+  try {
+    await link(claimed, path);
+  } catch (cause) {
+    if (!isExistingFile(cause)) return;
+  }
+  await rm(claimed, { force: true }).catch(() => undefined);
 }
 
 /**
@@ -485,7 +555,7 @@ export async function markSupervisorRunOwed(
   supervisorPid: number,
 ): Promise<void> {
   const path = supervisorRunStatePath(environment);
-  const claimed = `${path}.${process.pid}.${randomUUID()}.owed`;
+  const claimed = claimPath(path, "owed");
   try {
     await rename(path, claimed);
   } catch {
@@ -505,12 +575,7 @@ export async function markSupervisorRunOwed(
   } catch {
     // Left as it was: restored below unmarked.
   }
-  try {
-    await link(claimed, path);
-  } catch {
-    // The canonical name was taken in between: that newer record wins.
-  }
-  await rm(claimed, { force: true }).catch(() => undefined);
+  await restoreWhileVacant(claimed, path);
 }
 
 // ---- the supervisor's own records -------------------------------------------
@@ -636,7 +701,7 @@ async function removeIfOwned(
   path: string,
   owned: (text: string) => boolean,
 ): Promise<OwnedRecordRemoval> {
-  const claimed = `${path}.${process.pid}.${randomUUID()}.release`;
+  const claimed = claimPath(path, "release");
   try {
     await rename(path, claimed);
   } catch (cause) {
@@ -649,15 +714,14 @@ async function removeIfOwned(
     await rm(claimed, { force: true }).catch(() => undefined);
     return "cleared";
   }
-  try {
-    await link(claimed, path);
-  } catch {
-    // The canonical name was taken in between: that newer record wins.
-  }
-  await rm(claimed, { force: true }).catch(() => undefined);
+  await restoreWhileVacant(claimed, path);
   return "cleared";
 }
 
 function isMissingFile(cause: unknown): boolean {
   return cause instanceof Error && "code" in cause && cause.code === "ENOENT";
+}
+
+function isExistingFile(cause: unknown): boolean {
+  return cause instanceof Error && "code" in cause && cause.code === "EEXIST";
 }
