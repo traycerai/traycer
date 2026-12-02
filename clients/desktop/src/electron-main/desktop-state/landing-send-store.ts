@@ -260,6 +260,10 @@ export class LandingSendStore {
     this.prune();
   }
 
+  deliveriesRead(): boolean {
+    return this.status.kind === "ready";
+  }
+
   /** The content fingerprints of `draftId` a confirmed landing delivered. */
   deliveredFingerprints(draftId: string): ReadonlySet<string> {
     if (this.status.kind !== "ready") return NO_FINGERPRINTS;

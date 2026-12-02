@@ -520,11 +520,14 @@ describe("the saved identity", () => {
   it("issues no fence while a Clear's rename is unproven, and saves a validation fenced after the proof", async () => {
     const main = await boot(signedIn(ACCOUNT_A, "token-a1"));
     main.faults.failSync = true;
-    await main.service.clear({ requestId: "clear" });
+    // The Clear replies only at its proof: its turn is drained, not awaited.
+    const clearing = main.service.clear({ requestId: "clear" });
+    await main.service.flush();
 
     expect(main.authority.identityFence()).toBeNull();
     main.faults.failSync = false;
     await main.service.flush();
+    await clearing;
     await main.save(main.fence(), "token-a1", "after-proof");
     expect(await main.readAs("token-a1")).toBe("after-proof");
   });

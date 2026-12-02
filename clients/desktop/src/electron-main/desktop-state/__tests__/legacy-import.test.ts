@@ -1,4 +1,12 @@
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -14,7 +22,13 @@ import {
   type PerWindowStateChange,
 } from "../../windows/per-window-state";
 import { DESKTOP_STATE_ROUTES } from "../desktop-state-routes";
+import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import { stashLegacyApplier } from "../legacy-appliers";
+import {
+  LANDING_SENDS_FILE_NAME,
+  LandingSendStore,
+} from "../landing-send-store";
+import { nodeUndeliveredSendsFs } from "../undelivered-sends-store";
 import {
   DesktopStateService,
   nodeDesktopStateFs,
@@ -474,32 +488,76 @@ describe("the legacy import's destinations and cutoffs", () => {
     expect(composerDrafts(service)).toBeNull();
   });
 
-  it("takes in no stash row main has a delivery of, and tells no window of it", async () => {
+  it("takes in no stash row until main has read its deliveries, then none it delivered", async () => {
     const { service, perWindow } = await launchWithWindows();
-    perWindow.bindDeliveredLandingDrafts({
-      deliveredFingerprints: () => new Set<string>(),
-      retiringDraft: (draftId) => draftId === "stash-sent",
-      deliveryRevision: () => 0,
-      removalsWritten: () => undefined,
-      onDeliveriesLoaded: () => () => undefined,
+    // An earlier send delivered "stash-sent" as the stash holds it.
+    await writeFile(
+      join(directory, LANDING_SENDS_FILE_NAME),
+      `${JSON.stringify({
+        formatVersion: 1,
+        generation: 0,
+        body: {
+          stamps: {},
+          deliveries: [
+            {
+              draftId: "stash-sent",
+              epicId: "epic-1",
+              fingerprint: landingDraftContentFingerprint({ type: "doc" }),
+              revision: 1,
+            },
+          ],
+          deliveryRevision: 1,
+          retiring: {},
+        },
+      })}\n`,
+    );
+    let deliveriesUnread = true;
+    const deliveries = new LandingSendStore({
+      directory,
+      fs: {
+        ...nodeUndeliveredSendsFs,
+        readFile: (path) => {
+          if (deliveriesUnread && basename(path) === LANDING_SENDS_FILE_NAME)
+            throw Object.assign(new Error("EIO"), { code: "EIO" });
+          return nodeUndeliveredSendsFs.readFile(path);
+        },
+      },
+      clock,
+      logger: new RecordingLogger(),
+      ledger: service,
     });
+    deliveries.load();
+    // As startup binds it, before any stash is applied.
+    perWindow.bindDeliveredLandingDrafts(deliveries);
     const changes: PerWindowStateChange[] = [];
     perWindow.on("change", (change) => changes.push(change));
-
-    expect(
-      await service.importLegacy(
-        stash([
-          landingRow("stash-kept", { type: "doc" }),
-          landingRow("stash-sent", { type: "doc" }),
-        ]),
-      ),
-    ).toEqual({ kind: "done" });
-    expect(await savedStashIds()).toEqual(["stash-kept"]);
-    expect(
+    const restored = (): unknown[] =>
       changes
         .filter(({ origin }) => origin === "landing-restore")
-        .map(({ snapshot }) => snapshot.landingDraftsRestored),
-    ).toEqual([["stash-kept"]]);
+        .map(({ snapshot }) => snapshot.landingDraftsRestored);
+    try {
+      expect(
+        await service.importLegacy(
+          stash([
+            landingRow("stash-kept", { type: "doc" }),
+            landingRow("stash-sent", { type: "doc" }),
+          ]),
+        ),
+      ).toEqual({ kind: "unsettled" });
+      expect(perWindow.get("w1").landingDrafts).toEqual([]);
+      expect(restored()).toEqual([]);
+      expect(await readdir(directory)).toContain("legacy-stash.staged.json");
+
+      deliveriesUnread = false;
+      await passTime(service);
+      expect(await savedStashIds()).toEqual(["stash-kept"]);
+      expect(restored()).toEqual([["stash-kept"]]);
+      expect(await service.importLegacy(status("stash"))).toEqual({
+        kind: "done",
+      });
+    } finally {
+      deliveries.dispose();
+    }
   });
 
   it("tells the window of stash rows another write saved after the apply's own write failed", async () => {

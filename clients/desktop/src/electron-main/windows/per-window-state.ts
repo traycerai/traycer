@@ -35,6 +35,8 @@ export interface PerWindowStateChange {
 
 /** The landing drafts a confirmed Send delivered, by content as sent. */
 export interface DeliveredLandingDrafts {
+  /** The deliveries are read: an empty answer below means none, not unknown. */
+  deliveriesRead(): boolean;
   deliveredFingerprints(draftId: string): ReadonlySet<string>;
   /** Main decided to retire `draftId`: no copy of it is admitted. */
   retiringDraft(draftId: string): boolean;
@@ -380,6 +382,11 @@ export class PerWindowState {
       throw new Error("the window file has not been read");
     }
     // A row main has a delivery of is never served, as with any other write.
+    // Until the deliveries are read, a sent row cannot be told apart, so the
+    // stage stays and is applied again.
+    if (this.delivered !== null && !this.delivered.deliveriesRead()) {
+      throw new Error("the landing deliveries are not read");
+    }
     const restorable = this.withoutDeliveredDrafts(rows);
     if (store?.getDurableLegacyStash() === generation) {
       // Another write saved it after this apply's own write failed, before
