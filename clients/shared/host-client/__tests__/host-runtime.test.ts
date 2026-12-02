@@ -42,6 +42,7 @@ import { retireAllRemoteSessions } from "../../host-transport/remote/active-remo
 import { NO_TRANSPORT_EVIDENCE } from "../../host-selection/transport-evidence";
 import { TEST_CLIENT_IDENTITY } from "../../test-fixtures/client-identity";
 import { unsignedJwt } from "../../test-fixtures/unsigned-jwt";
+import type { HostRequestOptions } from "../../host-transport/host-messenger";
 
 const pingV10 = defineRpcContract({
   method: "host.ping",
@@ -904,23 +905,49 @@ describe("HostRuntime host-token renewal across a sign-in rotation", () => {
       );
       expect(mints).toEqual([incomingSignIn]);
       const renewed = tokens.current(USER_ID, RELAY_HOST_ID)?.token ?? "";
-      expect(relayPeer.credentialUpdates).toEqual([{ bearer: renewed }]);
       expect(readAccessTokenExpiryMs(renewed)).toBeGreaterThan(
         Date.now() + 50 * 60_000,
       );
+      // The host took the renewed token over the one the session opened on.
+      expect(relayPeer.credentialUpdates).toEqual([{ bearer: renewed }]);
+      expect(relayPeer.heldCredential).toBe(renewed);
 
       // Past the outgoing sign-in's end, and short of the renewed token's
-      // own due time, the host keeps serving the session on the credential
-      // it was last handed, closing it only once that credential ends: the
-      // session stays up on the one connection, and nothing more is minted
-      // or pushed.
+      // own due time, the host ends the session once the credential it holds
+      // ends, and serves each request only on one still held: every request
+      // is answered on the renewed token, on the one connection, and nothing
+      // more is minted or pushed.
+      const lease = provider.current()?.credentials;
+      if (lease === undefined) throw new Error("signed out");
+      const options: HostRequestOptions = {
+        idempotencyKey: null,
+        authority: {
+          endpoint: {
+            hostId: RELAY_HOST_ID,
+            websocketUrl: "wss://relay.test/attach",
+          },
+          bearer: lease,
+          abortSignal: new AbortController().signal,
+        },
+        replayMustBeKeyed: false,
+        requiredHostMethodVersion: null,
+      };
+      const binding = { binding: null, missingWorktreePaths: [] };
+      relayPeer.answerUnary = (method) =>
+        method === "worktree.getBinding" ? binding : undefined;
       const pastOutgoingEnd = outgoingEnd * 1000 + 5 * 60_000;
       while (Date.now() < pastOutgoingEnd) {
         await vi.advanceTimersByTimeAsync(60_000);
-        const presented = String(relayPeer.credentialUpdates.at(-1)?.bearer);
-        expect(readAccessTokenExpiryMs(presented)).toBeGreaterThan(Date.now());
-        await relayPeer.sendSignOfLife();
+        await expect(
+          remote.messenger.request(
+            "worktree.getBinding",
+            { epicId: "epic-1", ownerId: USER_ID, ownerKind: "chat" },
+            options,
+          ),
+        ).resolves.toEqual(binding);
       }
+      expect(relayPeer.servedOn.length).toBeGreaterThan(5);
+      expect(new Set(relayPeer.servedOn)).toEqual(new Set([renewed]));
       expect(remote.session.isReady()).toBe(true);
       expect(mints).toEqual([incomingSignIn]);
       expect(relayPeer.credentialUpdates).toHaveLength(1);

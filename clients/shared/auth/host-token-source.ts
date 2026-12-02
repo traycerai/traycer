@@ -159,6 +159,24 @@ export function hostTokenSupersedes(
   return false;
 }
 
+/**
+ * Whether a mint with the sign-in ending at `signInEndsAt` (`null`: unknown)
+ * can buy a token outliving `held` by `byMs`. Authn caps a host-only token at
+ * the sign-in's end, so one ending with it is outlived only by the next
+ * sign-in. Both ends are authn's `exp` claims, so neither clock's skew moves
+ * the answer; a held token with no readable `exp` is read by its end as
+ * received.
+ */
+export function signInOutlivesHostToken(
+  signInEndsAt: number | null,
+  held: HostToken,
+  byMs: number,
+): boolean {
+  if (signInEndsAt === null) return true;
+  const heldEnd = readAccessTokenExpiryMs(held.token) ?? held.expiresAtMs;
+  return signInEndsAt - heldEnd >= byMs;
+}
+
 // An observed process's own flight key: the pair's flight key and that process.
 function ownerKey(flightKey: string, observed: string): string {
   return `${flightKey}\u0000${observed}`;

@@ -22,6 +22,7 @@ import {
 import {
   createHostTokenSource,
   hostSignInKey,
+  signInOutlivesHostToken,
   type HostTokenAsk,
   type HostTokenSource,
   type HostTokenMintOutcome,
@@ -1564,8 +1565,25 @@ function createPersonTokens(
         const renewal = async (): Promise<number | null> => {
           if (!dueForRenewal(hostId)) return heldTokenEnd(hostId);
           const renewer = quietly();
-          const minted = await renewer.mintFresh(hostId, null);
-          if (minted.kind === "ok" && dueForRenewal(hostId)) {
+          // A mint with a sign-in that does not outlive the held token by the
+          // lead buys one due at once: the sign-in is refreshed first, and the
+          // host minted once, never with the sign-in being replaced. A
+          // sign-in whose end is unknown is found out by the mint.
+          const held = source.current(userId, hostId);
+          const signInEnding =
+            held !== null &&
+            !signInOutlivesHostToken(
+              stored.signInEndsAt(userId),
+              held,
+              HOST_TOKEN_RENEWAL_LEAD_MS,
+            );
+          const minted = signInEnding
+            ? null
+            : await renewer.mintFresh(hostId, null);
+          if (
+            minted === null ||
+            (minted.kind === "ok" && dueForRenewal(hostId))
+          ) {
             const rotation = await refreshSignIn(handle);
             if (rotation === "rotated" || rotation === "adopted")
               await renewer.mintFresh(hostId, null);

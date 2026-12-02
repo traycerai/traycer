@@ -30,7 +30,14 @@ import {
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
+  RunnerHostSync,
 } from "../../../ipc-contracts/ipc-channels";
+import { startHostTokenRenewals } from "@traycer-clients/shared/auth/host-token-renewals";
+import {
+  DEFAULT_REFRESH_LEAD_MS,
+  DEFAULT_REFRESH_MIN_DELAY_MS,
+} from "@traycer-clients/shared/auth/token-refresh-scheduler";
+import { unsignedJwt } from "@traycer-clients/shared/test-fixtures/unsigned-jwt";
 import { registerAuthIpc } from "../auth-ipc";
 import {
   RunnerIpcBridge,
@@ -64,6 +71,13 @@ type InvokeHandler = (
 ) => unknown | Promise<unknown>;
 
 const handlers = vi.hoisted(() => new Map<string, InvokeHandler>());
+const syncListeners = vi.hoisted(
+  () =>
+    new Map<
+      string,
+      (event: { returnValue: unknown }, ...args: unknown[]) => void
+    >(),
+);
 
 vi.mock("electron", () => ({
   app: { getVersion: (): string => "1.0.0", getPath: (): string => "/tmp" },
@@ -71,7 +85,12 @@ vi.mock("electron", () => ({
     handle: (channel: string, handler: InvokeHandler): void => {
       handlers.set(channel, handler);
     },
-    on: vi.fn(),
+    on: (
+      channel: string,
+      listener: (event: { returnValue: unknown }, ...args: unknown[]) => void,
+    ): void => {
+      syncListeners.set(channel, listener);
+    },
     removeHandler: vi.fn(),
     removeListener: vi.fn(),
   },
@@ -195,10 +214,12 @@ function snapshot(): unknown {
 
 beforeEach(() => {
   handlers.clear();
+  syncListeners.clear();
 });
 
 afterEach(() => {
   handlers.clear();
+  syncListeners.clear();
   processReleasedHosts.forgetAll();
 });
 
@@ -512,6 +533,18 @@ describe("the hostTokensAdopt handler", () => {
   });
 });
 
+/** What main's registered sync handler answers the trusted window. */
+function readSync(channel: string, ...args: unknown[]): unknown {
+  const listener = syncListeners.get(channel);
+  if (listener === undefined) throw new Error(`${channel} not registered`);
+  const event: typeof RENDERER & { returnValue: unknown } = {
+    ...RENDERER,
+    returnValue: null,
+  };
+  listener(event, ...args);
+  return event.returnValue;
+}
+
 function invokeHandler(channel: string): InvokeHandler {
   const handler = handlers.get(channel);
   if (handler === undefined) throw new Error(`${channel} not registered`);
@@ -537,7 +570,10 @@ function windowOverMain(main: HostTokenSource): HostTokenSource {
   const bridge: HostTokensBridgeSurface = {
     era: (userId) => main.era(userId),
     signIn: (userId) => main.signInKey(userId),
-    signInEndsAt: (userId) => main.signInEndsAt(userId),
+    signInEndsAt: (userId) => {
+      const endsAt = readSync(RunnerHostSync.hostTokensSignInEndsAt, userId);
+      return typeof endsAt === "number" ? endsAt : null;
+    },
     obtain: async (userId, hostId, fresh, expectedEra, owner) => {
       const reply: unknown = await invokeHandler(
         RunnerHostInvoke.hostTokensObtain,
@@ -587,6 +623,76 @@ function issuedAt(label: string, issuedAtSeconds: number): HostToken {
   ).toString("base64url");
   return { token: `header.${payload}.signature`, expiresAtMs: 9_000_000_000 };
 }
+
+describe("a window's renewal of a held token, over main's sign-in", () => {
+  it("mints nothing while the sign-in main holds ends with the token, and mints once with the sign-in that replaces it", async () => {
+    const hostId = "host-window-renewal";
+    // Authn capped the held token at the sign-in's end: both fall due now.
+    const endSeconds = Math.floor(
+      (Date.now() + DEFAULT_REFRESH_LEAD_MS) / 1000,
+    );
+    const outgoing = unsignedJwt({ exp: endSeconds });
+    const incoming = unsignedJwt({ exp: endSeconds + 4 * 3_600 });
+    let signIn = outgoing;
+    const sentWith: string[] = [];
+    const main = createHostTokenSource({
+      persistence: createMemoryHostTokenPersistence(),
+      mint: (_hostId, signInToken) => {
+        sentWith.push(signInToken);
+        return Promise.resolve({
+          kind: "ok",
+          token: {
+            token: unsignedJwt({ iat: endSeconds, exp: endSeconds + 3_600 }),
+            expiresAtMs: Date.now() + 3_600_000,
+          },
+        });
+      },
+      signIn: (userId) => (userId === "user-a" ? signIn : null),
+      now: () => Date.now(),
+    });
+    registerFor(main, "user-a");
+    const window = windowOverMain(main);
+    await window.whenLoaded();
+    await main.adopt(
+      "user-a",
+      hostId,
+      {
+        token: unsignedJwt({ iat: endSeconds - 3_000, exp: endSeconds }),
+        expiresAtMs: endSeconds * 1000,
+      },
+      main.era("user-a"),
+      () => true,
+    );
+    expect(window.current("user-a", hostId)).not.toBeNull();
+    const authListeners = new Set<() => void>();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const stop = startHostTokenRenewals({
+      tokens: window,
+      userId: () => "user-a",
+      localHostId: () => hostId,
+      onAuthChanged: (listener) => {
+        authListeners.add(listener);
+        return () => authListeners.delete(listener);
+      },
+      onLocalHostChanged: () => () => undefined,
+      onSystemResumed: () => () => undefined,
+    });
+
+    try {
+      // A refresh that has not landed, however long it fails.
+      await vi.advanceTimersByTimeAsync(5 * DEFAULT_REFRESH_MIN_DELAY_MS);
+      expect(sentWith).toEqual([]);
+
+      signIn = incoming;
+      for (const listener of authListeners) listener();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sentWith).toEqual([incoming]);
+    } finally {
+      stop();
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe("a window's copy of what main wrote", () => {
   const OLDER = issuedAt("older", 1_000);

@@ -12,7 +12,9 @@
  * nothing here touches a connection.
  *
  * The due time is the wall-clock `exp` minus the lead, read afresh on every
- * change, so an unrelated change never pushes it back. A host is tried again
+ * change, so an unrelated change never pushes back a host the sign-in
+ * outlives; one held back for the sign-in is due a floor after each look,
+ * until the sign-in moves. A host is tried again
  * no sooner than `DEFAULT_REFRESH_MIN_DELAY_MS` after its own last attempt,
  * counted by a timer (elapsed time), so a wall clock set back does not
  * stretch it, and for as long as the token's end has not moved, whatever
@@ -24,7 +26,10 @@ import {
   liveRemoteSessionHostIds,
   subscribeRemoteSessionReadiness,
 } from "../host-transport/remote/active-remote-sessions";
-import type { HostTokenSource } from "./host-token-source";
+import {
+  signInOutlivesHostToken,
+  type HostTokenSource,
+} from "./host-token-source";
 import {
   DEFAULT_REFRESH_LEAD_MS,
   DEFAULT_REFRESH_MIN_DELAY_MS,
@@ -59,11 +64,10 @@ export function startHostTokenRenewals(deps: HostTokenRenewalDeps): () => void {
   const keyOf = (userId: string, hostId: string): string =>
     `${userId}\u0000${hostId}`;
   // Each open host with a live held token that is not cooling down, and its
-  // due time. Authn caps a host-only token at the sign-in's end, so a held
-  // token ending within the retry floor of the sign-in cannot be outlived by
-  // a mint with that sign-in: the rotation's renewal mints the host once
-  // with the next one. Such a host due meanwhile is looked at again a floor
-  // later; no attempt is made, so nothing cools.
+  // due time. A held token the sign-in does not outlive
+  // ({@link signInOutlivesHostToken}) is renewed by the rotation's renewal,
+  // once, with the next sign-in: due meanwhile, it is looked at again a floor
+  // later, and no attempt is made, so nothing cools.
   const renewableAt = (userId: string, now: number): Map<string, number> => {
     const hostIds = [...liveRemoteSessionHostIds(userId)];
     const localHostId = deps.localHostId();
@@ -80,12 +84,13 @@ export function startHostTokenRenewals(deps: HostTokenRenewalDeps): () => void {
       )
         continue;
       const due = held.expiresAtMs - DEFAULT_REFRESH_LEAD_MS;
-      const outlivedBySignIn =
-        signInEndsAt === null ||
-        signInEndsAt - held.expiresAtMs >= DEFAULT_REFRESH_MIN_DELAY_MS;
       at.set(
         hostId,
-        outlivedBySignIn
+        signInOutlivesHostToken(
+          signInEndsAt,
+          held,
+          DEFAULT_REFRESH_MIN_DELAY_MS,
+        )
           ? due
           : Math.max(due, now + DEFAULT_REFRESH_MIN_DELAY_MS),
       );

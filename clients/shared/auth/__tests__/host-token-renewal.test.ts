@@ -1248,7 +1248,7 @@ describe("two adopted tokens for one pair, the earlier-issued one's write landin
   });
 });
 
-describe("two tokens for one pair issued in the same second", () => {
+describe("two tokens for one pair, in the order the host keeps them by", () => {
   const HOST_ID = "computer-same-second";
 
   function hostTokenWith(claims: Record<string, unknown>): HostToken {
@@ -1271,7 +1271,28 @@ describe("two tokens for one pair issued in the same second", () => {
     return source.current(USER_ID, HOST_ID);
   }
 
-  it("keeps the one that ends later, whichever is written last", async () => {
+  it("keeps the higher token version though the other was issued later", async () => {
+    const versioned = hostTokenWith({
+      tokenVersion: 2,
+      iat: 1_000,
+      exp: 4_600,
+    });
+    const later = hostTokenWith({ tokenVersion: 1, iat: 2_000, exp: 5_600 });
+
+    await expect(heldAfter(versioned, later)).resolves.toEqual(versioned);
+    await expect(heldAfter(later, versioned)).resolves.toEqual(versioned);
+  });
+
+  it("keeps the held one of two equal on every claim it is ordered by", async () => {
+    const claims = { tokenVersion: 1, iat: 1_000, exp: 4_600 };
+    const first = hostTokenWith({ ...claims, jti: "first" });
+    const second = hostTokenWith({ ...claims, jti: "second" });
+
+    await expect(heldAfter(first, second)).resolves.toEqual(first);
+    await expect(heldAfter(second, first)).resolves.toEqual(second);
+  });
+
+  it("keeps the one that ends later of two issued in the same second, whichever is written last", async () => {
     const long = hostTokenWith({ tokenVersion: 1, iat: 1_000, exp: 4_600 });
     const short = hostTokenWith({ tokenVersion: 1, iat: 1_000, exp: 1_600 });
 
@@ -1279,7 +1300,7 @@ describe("two tokens for one pair issued in the same second", () => {
     await expect(heldAfter(short, long)).resolves.toEqual(long);
   });
 
-  it("keeps the higher team access revision though it ends earlier", async () => {
+  it("keeps the higher team access revision of two issued in the same second, though it ends earlier", async () => {
     const revised = hostTokenWith({
       tokenVersion: 1,
       iat: 1_000,

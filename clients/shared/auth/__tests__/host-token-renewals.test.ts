@@ -170,52 +170,59 @@ describe("host token renewal timing", () => {
     }
   });
 
-  it("mints nothing with a sign-in whose own refresh is due, and mints once with the sign-in that replaces it", async () => {
-    const signInEnding = (endMs: number): string =>
-      unsignedJwt({ exp: endMs / 1000 });
-    // Authn caps the held token at the sign-in's end: both fall due now.
-    const outgoing = signInEnding(NOW + DEFAULT_REFRESH_LEAD_MS);
-    const incoming = signInEnding(NOW + 4 * 3_600_000);
-    let signIn = outgoing;
-    const sentWith: string[] = [];
-    const tokens = createHostTokenSource({
-      persistence: createMemoryHostTokenPersistence(),
-      mint: (_hostId, signInToken) => {
-        sentWith.push(signInToken);
-        return Promise.resolve({
-          kind: "ok",
-          token: { token: "renewed", expiresAtMs: Date.now() + 3_600_000 },
-        });
-      },
-      signIn: (userId) => (userId === USER_ID ? signIn : null),
-      now: () => Date.now(),
-    });
-    await holdToken(
-      tokens,
-      LOCAL_HOST_ID,
-      NOW + DEFAULT_REFRESH_LEAD_MS,
-      undefined,
-    );
-    const runtime = renewalDeps(tokens, () => LOCAL_HOST_ID);
-    const stop = startHostTokenRenewals(runtime.deps);
+  it.each([
+    { clock: "agrees with authn's", receivedShortMs: 0 },
+    { clock: "runs 2 min behind authn's", receivedShortMs: 120_000 },
+  ])(
+    "mints nothing with a sign-in whose own refresh is due, and mints once with the sign-in that replaces it, when this clock $clock",
+    async ({ receivedShortMs }) => {
+      const signInEnding = (endMs: number): string =>
+        unsignedJwt({ exp: endMs / 1000 });
+      // Authn caps the held token at the sign-in's end: both fall due now.
+      const outgoing = signInEnding(NOW + DEFAULT_REFRESH_LEAD_MS);
+      const incoming = signInEnding(NOW + 4 * 3_600_000);
+      let signIn = outgoing;
+      const sentWith: string[] = [];
+      const tokens = createHostTokenSource({
+        persistence: createMemoryHostTokenPersistence(),
+        mint: (_hostId, signInToken) => {
+          sentWith.push(signInToken);
+          return Promise.resolve({
+            kind: "ok",
+            token: { token: "renewed", expiresAtMs: Date.now() + 3_600_000 },
+          });
+        },
+        signIn: (userId) => (userId === USER_ID ? signIn : null),
+        now: () => Date.now(),
+      });
+      // Its end as received is read on this clock; its `exp` claim is authn's.
+      await holdToken(
+        tokens,
+        LOCAL_HOST_ID,
+        NOW + DEFAULT_REFRESH_LEAD_MS - receivedShortMs,
+        signInEnding(NOW + DEFAULT_REFRESH_LEAD_MS),
+      );
+      const runtime = renewalDeps(tokens, () => LOCAL_HOST_ID);
+      const stop = startHostTokenRenewals(runtime.deps);
 
-    try {
-      // A refresh that has not landed, however long it fails.
-      await vi.advanceTimersByTimeAsync(5 * DEFAULT_REFRESH_MIN_DELAY_MS);
-      expect(sentWith).toEqual([]);
+      try {
+        // A refresh that has not landed, however long it fails.
+        await vi.advanceTimersByTimeAsync(5 * DEFAULT_REFRESH_MIN_DELAY_MS);
+        expect(sentWith).toEqual([]);
 
-      signIn = incoming;
-      runtime.notifyAuthChanged();
-      await vi.advanceTimersByTimeAsync(1);
-      expect(sentWith).toEqual([incoming]);
-      expect(tokens.current(USER_ID, LOCAL_HOST_ID)?.token).toBe("renewed");
+        signIn = incoming;
+        runtime.notifyAuthChanged();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(sentWith).toEqual([incoming]);
+        expect(tokens.current(USER_ID, LOCAL_HOST_ID)?.token).toBe("renewed");
 
-      await vi.advanceTimersByTimeAsync(30 * 60_000);
-      expect(sentWith).toEqual([incoming]);
-    } finally {
-      stop();
-    }
-  });
+        await vi.advanceTimersByTimeAsync(30 * 60_000);
+        expect(sentWith).toEqual([incoming]);
+      } finally {
+        stop();
+      }
+    },
+  );
 
   it("renews a token the sign-in outlives at its own due time, with that sign-in", async () => {
     const signIn = unsignedJwt({ exp: (NOW + 4 * 3_600_000) / 1000 });
