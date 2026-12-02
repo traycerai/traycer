@@ -224,11 +224,6 @@ export class FakeWebContents
     },
   };
   readonly navigationHistory = undefined;
-  /** Each `setIgnoreMenuShortcuts` value, in order. */
-  readonly menuShortcutsIgnored: boolean[] = [];
-  setIgnoreMenuShortcuts(ignore: boolean): void {
-    this.menuShortcutsIgnored.push(ignore);
-  }
   readonly qualities: number[] = [];
   captureCount = 0;
   readonly captureRequests: Array<{

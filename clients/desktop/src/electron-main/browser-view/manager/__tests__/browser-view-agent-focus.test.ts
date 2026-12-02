@@ -20,6 +20,7 @@ import { BrowserViewEntryRegistry } from "../browser-view-entry-registry";
 import { NativeBrowserViewLifecycle } from "../native-browser-view-lifecycle";
 import { debuggerKey, FROM_DEBUGGER, personKey } from "./input-event-fixtures";
 import { holdsAppKey } from "../../../app/held-guest-focus";
+import { takePersonsKey } from "../tool-keys";
 
 const WINDOW_ID = "window-1";
 const TARGET: BrowserCdpTarget = { kind: "root" };
@@ -1651,17 +1652,7 @@ describe("BrowserViewAgentFocus", () => {
     await pending;
   });
 
-  it("notes a key a DevTools client sent the app page as an agent's, and the person's own as theirs", async () => {
-    const h = new FocusHarness();
-    await h.dispatch(PRESS);
-
-    expect(h.emitAppKey(debuggerKey("r", "KeyR"))).toBe(false);
-    expect(h.emitAppKey(personKey("s", "KeyS"))).toBe(false);
-
-    expect(h.window.menuShortcutsIgnored).toEqual([true, false]);
-  });
-
-  it("notes a held key of the person's it sends on to the app page as theirs", async () => {
+  it("takes each held key of the person's it sends on to the app page as theirs, once", async () => {
     const h = new FocusHarness();
     h.holdDeliveries = true;
     h.holdMouseAnswers = true;
@@ -1676,20 +1667,21 @@ describe("BrowserViewAgentFocus", () => {
     if (answer === undefined) throw new Error("expected the harness's answer");
     // Chromium hands a dispatched key-down to the page's
     // `before-input-event` before it answers.
+    const taken: boolean[] = [];
     sendCommand.mockImplementation((method, params, sessionId) => {
       if (method === "Input.dispatchKeyEvent" && params.type === "rawKeyDown") {
-        h.emitAppKey(debuggerKey(String(params.key), String(params.code)));
+        const key = debuggerKey(String(params.key), String(params.code));
+        taken.push(
+          takePersonsKey(h.window, key),
+          takePersonsKey(h.window, key),
+        );
       }
       return answer(method, params, sessionId);
     });
 
-    const beforeSendOn = h.window.menuShortcutsIgnored.length;
     h.flush();
 
-    expect(h.window.menuShortcutsIgnored.slice(beforeSendOn)).toEqual([
-      false,
-      false,
-    ]);
+    expect(taken).toEqual([true, false, true, false]);
     h.releaseMouseAnswers();
     await pending;
   });
@@ -2953,7 +2945,7 @@ describe("BrowserViewAgentFocus", () => {
     if (answer === undefined) throw new Error("expected the harness's answer");
     sendCommand.mockImplementation((method, params, sessionId) => {
       if (method === "Input.dispatchKeyEvent" && params.type !== "char") {
-        during.push(h.focus.takePersonsKey(h.ownerContents, probe));
+        during.push(takePersonsKey(h.ownerContents, probe));
       }
       return answer(method, params, sessionId);
     });
@@ -2973,7 +2965,7 @@ describe("BrowserViewAgentFocus", () => {
     const { h, during } = await personsKeyWhileSending(arrivingCtrlR);
 
     expect(during).toEqual([true]);
-    expect(h.focus.takePersonsKey(h.ownerContents, arrivingCtrlR)).toBe(false);
+    expect(takePersonsKey(h.ownerContents, arrivingCtrlR)).toBe(false);
   });
 
   it("vouches only for the held key it sends on, and for none once its dispatch is answered untaken", async () => {
@@ -2984,7 +2976,7 @@ describe("BrowserViewAgentFocus", () => {
     );
 
     expect(during).toEqual([false]);
-    expect(h.focus.takePersonsKey(h.ownerContents, arrivingCtrlR)).toBe(false);
+    expect(takePersonsKey(h.ownerContents, arrivingCtrlR)).toBe(false);
   });
 
   it("lets a key through on the app page before a take-back starts, and the answer leaves the old tile", async () => {

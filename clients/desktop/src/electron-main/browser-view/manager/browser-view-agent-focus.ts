@@ -29,6 +29,11 @@ import type { BrowserViewEntry, BrowserViewSend } from "./browser-view-entry";
 import type { BrowserViewEntryRegistry } from "./browser-view-entry-registry";
 import type { BrowserViewDebugSessions } from "./debug-session-for";
 import { heldKeyEvents } from "./held-key-events";
+import {
+  isFromDebugger,
+  sendingPersonsKeyOn,
+  type ToolKeyDebugger,
+} from "./tool-keys";
 import { noteAppKeyHolder } from "../../app/held-guest-focus";
 
 /**
@@ -78,8 +83,6 @@ export interface BrowserViewFocusHostWebContents {
   /** The frame holding the window's keyboard focus, in this page or a tile. */
   readonly focusedFrame: BrowserViewFocusedFrame | null;
   isDestroyed(): boolean;
-  /** Whether a key the page leaves runs the window's menu items: Electron's. */
-  setIgnoreMenuShortcuts(ignore: boolean): void;
   on: NodeJS.EventEmitter["on"];
   off: NodeJS.EventEmitter["off"];
 }
@@ -365,14 +368,6 @@ const PRESS: readonly ButtonlessMouseEvent[] = [
 /** Moves no focus: Chromium does that only for a press, a touch or a tap. */
 const RELEASE: readonly ButtonlessMouseEvent[] = ["mouseReleased"];
 /**
- * Chromium's `blink::WebInputEvent::kFromDebugger` (1 << 23, 8388608): its
- * mark on input a DevTools client dispatched (`Input.dispatch*`; the
- * `Input.synthesize*` gestures go unmarked). Electron passes it in
- * `_modifiers` on keys and on `input-event`'s `mouseWheel` and touch events,
- * not on a press, nor on the scroll gestures a wheel or touch starts.
- */
-const FROM_DEBUGGER = 1 << 23;
-/**
  * A page that runs the guard answers a `begin` at once, so this bounds only a
  * page whose main thread is stalled; its input is abandoned.
  */
@@ -417,12 +412,6 @@ export class BrowserViewAgentFocus {
   ) => BrowserViewFocusWindow | null;
   private readonly send: BrowserViewSend;
   private readonly windows = new Map<string, WindowFocus>();
-  /**
-   * Each tile page's keys of the person's that `sendHeldKeys` is sending on,
-   * from just before each goes until its dispatch is answered: Chromium
-   * hands it to the page's `before-input-event` in between.
-   */
-  private readonly sendingOn = new WeakMap<object, Input[]>();
   private readonly tabs = new Map<BrowserViewEntry, TabFocus>();
   /**
    * Windows whose page said it runs the guard. `replaced`: that page was
@@ -766,28 +755,35 @@ export class BrowserViewAgentFocus {
     this.landedByPerson(window, entry);
   }
 
-  /**
-   * Whether `input`, a key that reached `contents`'s `before-input-event`,
-   * is the person's own: unmarked, or one of theirs this guard is sending on
-   * there, which this takes. Any other marked key is a DevTools client's, an
-   * agent's.
-   */
-  takePersonsKey(contents: object, input: Input): boolean {
-    if (!isFromDebugger(input)) return true;
-    const sending = this.sendingOn.get(contents);
-    if (sending === undefined) return false;
-    const at = sending.findIndex(
-      (key) =>
-        key.key === input.key &&
-        key.code === input.code &&
-        key.control === input.control &&
-        key.meta === input.meta &&
-        key.shift === input.shift &&
-        key.alt === input.alt,
-    );
-    if (at === -1) return false;
-    sending.splice(at, 1);
-    return true;
+  /** The tab's debugger, attached by the time it returns, or null. */
+  openTabDebugger(entry: BrowserViewEntry): ToolKeyDebugger | null {
+    if (entry.closePromise !== null || entry.webContents.isDestroyed()) {
+      return null;
+    }
+    let lease: BrowserDebugLease;
+    try {
+      lease = this.debugSessions.ensure(entry).acquireBare();
+    } catch {
+      // A tile being closed.
+      return null;
+    }
+    // A bare lease attaches before `ready` returns (`holdOwner`).
+    void lease.ready().catch(() => undefined);
+    if (!entry.webContents.debugger.isAttached()) {
+      lease.release();
+      return null;
+    }
+    return {
+      sendCommand: (method, commandParams) =>
+        entry.webContents.debugger.sendCommand(
+          method,
+          commandParams,
+          undefined,
+        ),
+      release: () => {
+        lease.release();
+      },
+    };
   }
 
   /**
@@ -2145,29 +2141,17 @@ export class BrowserViewAgentFocus {
     // The frame Chromium sends them to.
     const into = liveFrameKey(page.focusedFrame);
     if (into === null) return;
-    const sentOn = this.sendingOnTo(page);
     for (const key of sending) {
       if (key.frame !== into) continue;
       // Before it goes: Chromium may hand it to the page while it is sent.
-      const vouched = key.input.type === "keyDown" ? sentOn : null;
-      vouched?.push(key.input);
+      const sent = sendingPersonsKeyOn(page, key.input);
       const answered = heldKeyEvents(key.input).map((params) =>
         atDebugger
           .sendCommand("Input.dispatchKeyEvent", params, undefined)
           .catch(() => undefined),
       );
-      if (vouched === null) continue;
-      void Promise.all(answered).then(() => {
-        const left = vouched.indexOf(key.input);
-        if (left !== -1) vouched.splice(left, 1);
-      });
+      void Promise.all(answered).then(sent);
     }
-  }
-
-  private sendingOnTo(contents: object): Input[] {
-    const sending = this.sendingOn.get(contents) ?? [];
-    this.sendingOn.set(contents, sending);
-    return sending;
   }
 
   /**
@@ -2309,10 +2293,6 @@ export class BrowserViewAgentFocus {
       input: Input,
     ): void => {
       if (input.type !== "keyDown" && input.type !== "keyUp") return;
-      // An agent's key runs no menu item.
-      if (input.type === "keyDown") {
-        app.setIgnoreMenuShortcuts(!this.takePersonsKey(app, input));
-      }
       if (isFromDebugger(input)) return;
       if (!isHolding()) {
         // Typed where focus is the person's or app code's: a take-back
@@ -2580,12 +2560,6 @@ function isButtonlessPress(command: BrowserCdpInputCommand): boolean {
     command.type === "mousePressed" &&
     (command.button === null || command.button === "none")
   );
-}
-
-/** A key, wheel or touch a DevTools client dispatched (`FROM_DEBUGGER`). */
-export function isFromDebugger(input: Input | InputEvent): boolean {
-  const modifiers: unknown = Reflect.get(input, "_modifiers");
-  return typeof modifiers === "number" && (modifiers & FROM_DEBUGGER) !== 0;
 }
 
 function noop(): void {}

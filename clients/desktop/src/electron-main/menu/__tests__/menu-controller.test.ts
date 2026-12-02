@@ -172,9 +172,14 @@ import {
   noteAppKeyHolder,
   noteHeldGuestFocus,
 } from "../../app/held-guest-focus";
-import { isFromDebugger } from "../../browser-view/manager/browser-view-agent-focus";
+import {
+  isFromDebugger,
+  sendingPersonsKeyOn,
+} from "../../browser-view/manager/tool-keys";
+import { FakeDebugger } from "../../browser-view/debug/__tests__/browser-debug-session-test-support";
 import {
   debuggerKey,
+  keyDropped,
   personKey,
 } from "../../browser-view/manager/__tests__/input-event-fixtures";
 
@@ -516,6 +521,7 @@ class FakeAppContents {
   destroyed = false;
   devToolsFocused = false;
   focusedFrame: object | null = null;
+  readonly debugger = new FakeDebugger();
   readonly toggleDevTools = vi.fn<() => void>();
   readonly reload = vi.fn<() => void>();
   readonly reloadIgnoringCache = vi.fn<() => void>();
@@ -791,13 +797,7 @@ function pressOnAppPage(
   code: string,
   modifiers: readonly Modifier[],
 ): boolean {
-  const preventDefault = vi.fn();
-  window.webContents.emit(
-    "before-input-event",
-    { preventDefault },
-    keyDown(key, code, modifiers),
-  );
-  return preventDefault.mock.calls.length > 0;
+  return keyDropped(window.webContents, keyDown(key, code, modifiers));
 }
 
 /** The person's key-down, as Electron's `before-input-event` gives it. */
@@ -1194,11 +1194,9 @@ describe("MenuController", () => {
     // held for a hand-back, and sent on through the debugger.
     noteAppKeyHolder(window.webContents, (input) => !isFromDebugger(input));
     const sentOn = (input: Input): void => {
-      window.webContents.emit(
-        "before-input-event",
-        { preventDefault: () => undefined },
-        input,
-      );
+      const sent = sendingPersonsKeyOn(window.webContents, input);
+      keyDropped(window.webContents, input);
+      sent();
     };
 
     expect(pressOnAppPage(window, "a", "KeyA", [])).toBe(false);
@@ -1251,6 +1249,58 @@ describe("MenuController", () => {
 
     expect(guest.reload).not.toHaveBeenCalled();
     expect(window.webContents.reload).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it.each(["linux", "darwin"] as const)(
+    "on %s, sends a DevTools client's key to the app page on through its debugger, inside its event, with no native key code, unless it is the person's held key main is sending on",
+    (platform) => {
+      const { window, controller } = heldGuestWindows(platform);
+      const page = window.webContents;
+      const ctrlShiftR = {
+        ...debuggerKey("R", "KeyR"),
+        control: true,
+        shift: true,
+      };
+
+      expect(keyDropped(page, ctrlShiftR)).toBe(true);
+      expect(keyDropped(page, { ...ctrlShiftR, type: "keyUp" })).toBe(true);
+      expect(keyDropped(page, debuggerKey("h", "KeyH"))).toBe(true);
+      expect(
+        page.debugger.commands.map(({ method, params }) => [
+          method,
+          params.type,
+          params.key,
+          params.modifiers,
+          params.nativeVirtualKeyCode,
+        ]),
+      ).toEqual([
+        ["Input.dispatchKeyEvent", "rawKeyDown", "R", 10, undefined],
+        ["Input.dispatchKeyEvent", "keyUp", "R", 10, undefined],
+        ["Input.dispatchKeyEvent", "rawKeyDown", "h", 0, undefined],
+      ]);
+      expect(page.debugger.isAttached()).toBe(false);
+
+      const sent = sendingPersonsKeyOn(page, ctrlShiftR);
+      expect(keyDropped(page, ctrlShiftR)).toBe(false);
+      expect(page.debugger.commands).toHaveLength(3);
+
+      sent();
+      controller.dispose();
+    },
+  );
+
+  it("drops a DevTools client's key to the app page when its debugger cannot attach", () => {
+    const { window, controller } = heldGuestWindows("linux");
+    vi.spyOn(window.webContents.debugger, "attach").mockImplementation(() => {
+      throw new Error("Another debugger is already attached");
+    });
+
+    expect(keyDropped(window.webContents, debuggerKey("F11", "F11"))).toBe(
+      true,
+    );
+    expect(window.webContents.debugger.commands).toEqual([]);
+
     controller.dispose();
   });
 

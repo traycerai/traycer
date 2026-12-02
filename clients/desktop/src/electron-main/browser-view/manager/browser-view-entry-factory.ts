@@ -17,9 +17,9 @@ import type { BrowserSessionProfile } from "../browser-session";
 import {
   type BrowserViewAgentFocus,
   isButtonless,
-  isFromDebugger,
   READY_TO_COMMIT_EVENT,
 } from "./browser-view-agent-focus";
+import { dropToolKey, isFromDebugger } from "./tool-keys";
 import type { BrowserViewAnnotationHost } from "./browser-view-annotation-host";
 import {
   isBareModifierKey,
@@ -502,6 +502,13 @@ export class BrowserViewEntryFactory {
       event.preventDefault();
       return;
     }
+    if (
+      dropToolKey(entry.webContents, event, input, () =>
+        this.agentFocus.openTabDebugger(entry),
+      )
+    ) {
+      return;
+    }
     if (input.type !== "keyDown") return;
     if (!isFromDebugger(input)) {
       if (!input.isAutoRepeat) this.observeDesktopInput(entry, "keyboard");
@@ -528,11 +535,6 @@ export class BrowserViewEntryFactory {
       event.preventDefault();
       return;
     }
-    // The person's own, or one a DevTools client sent (an agent's), which
-    // runs no menu item.
-    entry.webContents.setIgnoreMenuShortcuts(
-      !this.agentFocus.takePersonsKey(entry.webContents, input),
-    );
   }
 
   /**

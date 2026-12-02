@@ -71,6 +71,7 @@ import type {
 import {
   debuggerKey,
   FROM_DEBUGGER,
+  keyDropped,
   personKey,
 } from "../manager/__tests__/input-event-fixtures";
 
@@ -442,11 +443,6 @@ class FakeDebugger implements BrowserViewDebugger {
 }
 
 class FakeWebContents extends EventEmitter implements BrowserViewWebContents {
-  /** Each `setIgnoreMenuShortcuts` value, in order. */
-  readonly menuShortcutsIgnored: boolean[] = [];
-  setIgnoreMenuShortcuts(ignore: boolean): void {
-    this.menuShortcutsIgnored.push(ignore);
-  }
   readonly lifecycle: string[] = [];
   private readonly lifecycleWaiters: Array<() => void> = [];
   readonly focusedFrame = null;
@@ -9168,21 +9164,6 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     autoRepeat: null,
     commands: null,
   };
-  /** Runs `pageKeys` as Chromium sends a dispatched key-down: before it answers. */
-  const onDispatchedKeyDown = (
-    view: FakeWebContents,
-    pageKeys: () => void,
-  ): void => {
-    const sendCommand = view.debugger.sendCommand.bind(view.debugger);
-    vi.spyOn(view.debugger, "sendCommand").mockImplementation(
-      (method, params, sessionId) => {
-        if (method === "Input.dispatchKeyEvent" && params.type === "keyDown") {
-          pageKeys();
-        }
-        return sendCommand(method, params, sessionId);
-      },
-    );
-  };
 
   it.each<{
     readonly kind: string;
@@ -9209,17 +9190,9 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     expect(harness.heldDrawingWindowIds).toEqual([]);
   });
 
-  it("sends an agent's Ctrl+R to its page as the agent sent it, and lets it through", async () => {
+  it("sends an agent's Ctrl+R to its page as the agent sent it, with no native key code", async () => {
     const harness = createHarness();
     const { capability, view } = await attach(harness);
-    const prevented = vi.fn();
-    onDispatchedKeyDown(view, () => {
-      view.emit(
-        "before-input-event",
-        { preventDefault: prevented },
-        { ...debuggerKey("r", "KeyR"), control: true },
-      );
-    });
 
     await expect(
       harness.manager.dispatchElectronTabCdp(
@@ -9250,35 +9223,84 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
         }),
       }),
     );
-    expect(prevented).not.toHaveBeenCalled();
+    expect(view.debugger.commands).not.toContainEqual(
+      expect.objectContaining({
+        params: expect.objectContaining({
+          nativeVirtualKeyCode: expect.anything(),
+        }),
+      }),
+    );
   });
 
-  it("leaves the person's key to the menu while an agent's key command is out", async () => {
+  it("sends a DevTools client's key to its tab on through the tab's debugger, inside its event, with no native key code", async () => {
+    const harness = createHarness();
+    const { view } = await attach(harness);
+    const before = view.debugger.commands.length;
+    const ctrlR = { ...debuggerKey("r", "KeyR"), control: true };
+
+    expect(keyDropped(view, ctrlR)).toBe(true);
+    expect(keyDropped(view, { ...ctrlR, type: "keyUp" })).toBe(true);
+    expect(keyDropped(view, debuggerKey("h", "KeyH"))).toBe(true);
+    expect(
+      view.debugger.commands
+        .slice(before)
+        .map(({ method, params }) => [
+          method,
+          params.type,
+          params.key,
+          params.modifiers,
+          params.nativeVirtualKeyCode,
+        ]),
+    ).toEqual([
+      ["Input.dispatchKeyEvent", "rawKeyDown", "r", 2, undefined],
+      ["Input.dispatchKeyEvent", "keyUp", "r", 2, undefined],
+      ["Input.dispatchKeyEvent", "rawKeyDown", "h", 0, undefined],
+    ]);
+  });
+
+  it("drops a DevTools client's key to its tab when the tab's debugger cannot attach", async () => {
+    const harness = createHarness();
+    const { view } = await attach(harness);
+    vi.spyOn(view.debugger, "attach").mockImplementation(() => {
+      throw new Error("Another debugger is already attached");
+    });
+    view.debugger.detach();
+    const before = view.debugger.commands.length;
+
+    expect(
+      keyDropped(view, { ...debuggerKey("r", "KeyR"), control: true }),
+    ).toBe(true);
+    expect(
+      view.debugger.commands
+        .slice(before)
+        .filter(({ method }) => method === "Input.dispatchKeyEvent"),
+    ).toEqual([]);
+  });
+
+  it("passes the person's key on to the page while an agent's key command is out", async () => {
     const harness = createHarness();
     const { capability, view } = await attach(harness);
-    // The agent's key carries no native key code, so Chromium hands it to no
-    // `before-input-event` nor the menu; the person's reaches the page meanwhile.
-    onDispatchedKeyDown(view, () => {
-      view.emit(
-        "before-input-event",
-        { preventDefault: vi.fn() },
-        { ...personKey("r", "KeyR"), control: true },
-      );
-    });
+    const persons = { preventDefault: vi.fn() };
+    const sendCommand = view.debugger.sendCommand.bind(view.debugger);
+    vi.spyOn(view.debugger, "sendCommand").mockImplementation(
+      (method, params, sessionId) => {
+        // The agent's key carries no native key code, so Chromium hands it
+        // to no `before-input-event`; the person's reaches the page meanwhile.
+        if (method === "Input.dispatchKeyEvent" && params.type === "keyDown") {
+          view.emit("before-input-event", persons, {
+            ...personKey("r", "KeyR"),
+            control: true,
+          });
+        }
+        return sendCommand(method, params, sessionId);
+      },
+    );
 
     await harness.manager.dispatchElectronTabCdp(
       screenshotDispatch(capability, agentKeyA),
     );
 
-    expect(view.debugger.commands).toContainEqual(
-      expect.objectContaining({
-        method: "Input.dispatchKeyEvent",
-        params: expect.not.objectContaining({
-          nativeVirtualKeyCode: expect.anything(),
-        }),
-      }),
-    );
-    expect(view.menuShortcutsIgnored).toEqual([false]);
+    expect(persons.preventDefault).not.toHaveBeenCalled();
   });
 
   it("releases drawing holds when frame-aligned input reaches its deadline", async () => {
