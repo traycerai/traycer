@@ -39,6 +39,7 @@ import {
 import { useHostsRunningConfiguration } from "@/components/settings/environment/use-hosts-running-configuration";
 import { useSettingsHostEntry } from "@/components/settings/host-scope/use-settings-host-entry";
 import {
+  configurationOf,
   environmentPickValue,
   leavesWithConfiguration,
   type EnvironmentPick,
@@ -214,7 +215,7 @@ export function useHostScope(): SettingsHostScope {
     );
     return options.hosts.filter((host) => memberIds.has(host.hostId));
   }, [ready, pick, membership.hosts, options.hosts]);
-  const shown = shownSelection({
+  const held = heldForConfirmation({
     selection,
     pick,
     membershipReady: ready,
@@ -226,15 +227,19 @@ export function useHostScope(): SettingsHostScope {
     membership.retry();
     entry.retry();
   };
-  const mainOptions = settingsMainOptions({
-    options,
-    members,
-    pendingHostId,
-    ready,
-    membershipState,
-    entryFailed: entry.failed,
-    retryLists,
-  });
+  const mainOptions = heldOptions(
+    settingsMainOptions({
+      options,
+      members,
+      pendingHostId,
+      ready,
+      membershipState,
+      entryFailed: entry.failed,
+      retryLists,
+    }),
+    held,
+    membership.readFailed,
+  );
   const waited = findHostOption(
     options.hosts,
     settingsWaitedHostId({
@@ -242,7 +247,7 @@ export function useHostScope(): SettingsHostScope {
       entryUndecided: entry.undecided,
       defaultResolved: entry.defaultResolved,
       pendingHostId,
-      pinned: shown !== null,
+      pinned: selection !== null,
       environmentPicked,
       pick,
       activeHostId: options.activeHostId,
@@ -300,7 +305,8 @@ export function useHostScope(): SettingsHostScope {
   );
   const scope = useHostScopeWithOptions(
     {
-      scopedHostId: fromRow?.hostId ?? (shown ?? hosts.at(0))?.hostId ?? null,
+      scopedHostId:
+        fromRow?.hostId ?? (selection ?? hosts.at(0))?.hostId ?? null,
       setScopedHostId,
       defaultsToFirstHost: true,
       offlineReadsAway: false,
@@ -316,8 +322,8 @@ export function useHostScope(): SettingsHostScope {
     ),
     activeHost: findHostOption(options.hosts, options.activeHostId),
     vanishedSelection:
-      scope.vanishedHostId !== null && shown !== null
-        ? { name: shown.name, forget: () => chooseHost(pick, null) }
+      scope.vanishedHostId !== null && selection !== null
+        ? { name: selection.name, forget: () => chooseHost(pick, null) }
         : null,
     shownFromRow: fromRow !== null,
   };
@@ -326,33 +332,52 @@ export function useHostScope(): SettingsHostScope {
 const NO_HOSTS: readonly HostScopeOption[] = [];
 
 /**
- * The chosen computer the scope shows. On a team, one its list or the
- * account's lists no longer name is shown as none chosen, never "no longer
- * here": the page shows the team while `EnvironmentPickUpkeep` confirms the
- * removal before it drops the choice, which shows again if a fresh answer
- * names it.
+ * Whether the chosen computer waits to be confirmed gone: on a configuration
+ * it leaves with (a team), its list or the account's lists no longer name it.
+ * Until `EnvironmentPickUpkeep` drops the choice on a fresh answer, or a fresh
+ * answer names it again, the page holds rather than show another computer in
+ * its place or say "<name> is no longer here."
  */
-function shownSelection(input: {
+function heldForConfirmation(input: {
   readonly selection: SettingsHostSelection | null;
   readonly pick: EnvironmentPick;
   readonly membershipReady: boolean;
   readonly memberIds: readonly string[];
   readonly options: HostOptions;
-}): SettingsHostSelection | null {
+}): boolean {
   const { selection, options } = input;
+  const configuration = configurationOf(input.pick);
   if (
     selection === null ||
-    !leavesWithConfiguration(input.pick) ||
+    configuration === null ||
+    !leavesWithConfiguration(configuration) ||
     !input.membershipReady
   )
-    return selection;
+    return false;
   const leftAccount =
     options.listsResolved &&
     !options.listsFailed &&
     findHostOption(options.hosts, selection.hostId) === null;
-  return input.memberIds.includes(selection.hostId) && !leftAccount
-    ? selection
-    : null;
+  return !input.memberIds.includes(selection.hostId) || leftAccount;
+}
+
+/**
+ * Main's lists while the choice is held: no computer to show, waiting on the
+ * list's answer, or the list's failure with its Retry once a read fails.
+ */
+function heldOptions(
+  main: HostOptions,
+  held: boolean,
+  readFailed: boolean,
+): HostOptions {
+  if (!held) return main;
+  return {
+    ...main,
+    hosts: NO_HOSTS,
+    listsResolved: false,
+    listsFailed: main.listsFailed || readFailed,
+    isLoading: !readFailed,
+  };
 }
 
 /** Main's lists: the members, and a wait while a named entry is pending. */

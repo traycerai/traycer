@@ -63,10 +63,15 @@ export type ConfigurationPick = Extract<
  * A team's page so stays on the team. Personal keeps "<name> is no longer
  * here." with its Forget.
  */
-export function leavesWithConfiguration(
-  pick: EnvironmentPick,
-): pick is ConfigurationPick {
+export function leavesWithConfiguration(pick: ConfigurationPick): boolean {
   return pick.kind === "team";
+}
+
+/** The pick as a configuration, or `null` for a Local row or no pick yet. */
+export function configurationOf(
+  pick: EnvironmentPick,
+): ConfigurationPick | null {
+  return pick.kind === "personal" || pick.kind === "team" ? pick : null;
 }
 
 export const UNRESOLVED_PICK: EnvironmentPick = { kind: "unresolved" };

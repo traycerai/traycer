@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import type { EnvironmentInvitation } from "@traycer/protocol/host/environment/contracts";
 import { ChevronDown } from "lucide-react";
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
@@ -53,6 +54,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
+  configurationOf,
   environmentPickValue,
   leavesWithConfiguration,
   PERSONAL_PICK,
@@ -208,10 +210,13 @@ export function EnvironmentPickUpkeep(): ReactNode {
       return { hostByEnvironment };
     });
   }, [hosts, listsResolved, listsFailed, chosen, userId]);
-  return leavesWithConfiguration(pick) && pickHostId !== null ? (
+  const configuration = configurationOf(pick);
+  return configuration !== null &&
+    leavesWithConfiguration(configuration) &&
+    pickHostId !== null ? (
     <LeftConfigurationUpkeep
       key={JSON.stringify([pickEnvironment, pickHostId])}
-      configuration={pick}
+      configuration={configuration}
       environment={pickEnvironment}
       hostId={pickHostId}
     />
@@ -220,11 +225,17 @@ export function EnvironmentPickUpkeep(): ReactNode {
 
 /**
  * Drops the computer chosen inside `configuration` (`hostId`, kept under
- * `environment`) once the configuration's own list has answered without it.
- * Only an answer read after this began counts: a cached one may predate the
- * computer coming back, so the list is read again at once. A list still
- * reading, or one whose last read failed, keeps the choice. Mounted only while
- * such a computer is chosen, so nothing is read otherwise.
+ * `environment`) once the configuration's own list, asked again here, has
+ * answered without it. Mounted only while such a computer is chosen, so
+ * nothing is read otherwise.
+ *
+ * Only an answer to that question counts, recognised as
+ * `useGoneConfiguration` recognises one: not a timestamp, which an ask and
+ * a cached answer can share within a millisecond, but a success of the one
+ * query entry the page reads, after a sample taken with nothing in flight.
+ * The read under way is cancelled first, so a reply carrying a list from
+ * before the computer rejoined cannot count. A failed read is no answer:
+ * the choice stays, and the page says the list could not be read.
  */
 function LeftConfigurationUpkeep(props: {
   readonly configuration: ConfigurationPick;
@@ -234,17 +245,29 @@ function LeftConfigurationUpkeep(props: {
   const { environment, hostId } = props;
   const read = useHostsRunningConfigurationRead(props.configuration, true);
   const { retry } = read.membership;
-  const { settledAt } = read;
+  const entryHash = read.listEntryHash;
   const member = read.membership.hosts.some((host) => host.hostId === hostId);
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
-  const since = useRef<number | null>(null);
+  const queryClient = useQueryClient();
+  const [answeredEntry, setAnsweredEntry] = useState<string | null>(null);
   useEffect(() => {
-    since.current = Date.now();
+    if (entryHash === null) return;
+    const cache = queryClient.getQueryCache();
+    // Cancelled and sampled in one step: nothing is in flight at the sample,
+    // so a later success can only come from the read asked below.
+    void cache.get(entryHash)?.cancel({ revert: true });
+    const asked = cache.get(entryHash)?.state.dataUpdateCount ?? 0;
+    const watching = cache.subscribe((event) => {
+      if (event.query.queryHash !== entryHash) return;
+      if (event.query.state.dataUpdateCount > asked)
+        setAnsweredEntry(entryHash);
+    });
     retry();
-  }, [retry]);
+    return watching;
+  }, [entryHash, queryClient, retry]);
+  const answered = entryHash !== null && answeredEntry === entryHash;
   useEffect(() => {
-    if (member || settledAt === null || since.current === null) return;
-    if (settledAt < since.current) return;
+    if (!answered || member) return;
     // This answer judges this account's choice as it stands now.
     if ((useAuthStore.getState().contextMetadata?.userId ?? null) !== userId) {
       return;
@@ -255,7 +278,7 @@ function LeftConfigurationUpkeep(props: {
       delete hostByEnvironment[environment];
       return { hostByEnvironment };
     });
-  }, [member, settledAt, userId, environment, hostId]);
+  }, [answered, member, userId, environment, hostId]);
   return null;
 }
 

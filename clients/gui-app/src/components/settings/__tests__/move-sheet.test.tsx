@@ -214,6 +214,7 @@ function mountReaching(
     })),
     state: "ready",
     thisComputerUnread: false,
+    readFailed: false,
     collisions: [],
     retry: runningPersonalMock.retry,
   });
@@ -578,6 +579,7 @@ describe("<MoveSheet />", () => {
         hosts: [],
         state: "loading",
         thisComputerUnread: false,
+        readFailed: false,
         collisions: [],
         retry: () => undefined,
       },
@@ -597,6 +599,7 @@ describe("<MoveSheet />", () => {
         hosts: [],
         state: "failed",
         thisComputerUnread: false,
+        readFailed: false,
         collisions: [],
         retry,
       },

@@ -1,7 +1,12 @@
 import { useCallback } from "react";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
-import { useEnvironmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
+import { useQueryClient } from "@tanstack/react-query";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import {
+  environmentCloudQueryKey,
+  useEnvironmentCloudQuery,
+} from "@/hooks/environment/use-environment-cloud";
 import { localPickerRow } from "@/components/settings/environment/environment-picker-model";
 import {
   hostsRunningConfiguration,
@@ -53,18 +58,18 @@ export function useHostsRunningConfiguration(
   return useHostsRunningConfigurationRead(target, enabled).membership;
 }
 
-/** A configuration's members, with when its host list's answer settled. */
+/** A configuration's members, with the host list read they come from. */
 export interface HostsRunningConfigurationRead {
   readonly membership: HostsRunningConfiguration;
   /**
-   * When the host list last answered, while no read of it is under way and
-   * the last one did not fail; `null` otherwise. A reader that must not act
-   * on a cached answer compares it with when it began to read.
+   * The host list's query entry (its `queryHash`), or `null` while no
+   * environment is known to read. A reader that must act only on an answer
+   * given after it asked watches this entry's successes.
    */
-  readonly settledAt: number | null;
+  readonly listEntryHash: string | null;
 }
 
-/** {@link useHostsRunningConfiguration}, with when its answer settled. */
+/** {@link useHostsRunningConfiguration}, with the read behind it. */
 export function useHostsRunningConfigurationRead(
   target:
     | { readonly kind: "personal" }
@@ -75,6 +80,8 @@ export function useHostsRunningConfigurationRead(
   const personal = usePersonalEnvironment(personalTarget);
   const environmentId =
     target.kind === "team" ? target.environmentId : personal.environmentId;
+  const viewerId = useCloudChatViewerId();
+  const queryClient = useQueryClient();
   const list = useEnvironmentCloudQuery({
     method: "environment.host.list",
     params: { environmentId: environmentId ?? "" },
@@ -139,9 +146,22 @@ export function useHostsRunningConfigurationRead(
       thisComputerUnread: unreadHostIds.size > 0,
       collisions: model.collisions,
       state,
+      readFailed: list.isError && !list.isFetching,
       retry,
     },
-    settledAt: list.isSuccess && !list.isFetching ? list.dataUpdatedAt : null,
+    // Hashed by the client, as the cache files it: the app replaces
+    // TanStack's `queryKeyHashFn`.
+    listEntryHash:
+      environmentId === null
+        ? null
+        : queryClient.defaultQueryOptions({
+            queryKey: environmentCloudQueryKey(
+              "environment.host.list",
+              { environmentId },
+              viewerId,
+              [],
+            ),
+          }).queryHash,
   };
 }
 

@@ -1736,16 +1736,33 @@ describe("A computer chosen inside a configuration that stops running it: Host p
     expect(screen.queryByTestId("host-scope-vanished")).toBeNull();
   }
 
-  /** Every appearance of a "no longer here" notice, in the DOM, from now on. */
-  function watchNotices(): () => readonly string[] {
-    const appearances: string[] = [];
+  /**
+   * From now on, every appearance in the DOM of a "no longer here" notice and
+   * every computer name the Overview's identity card renders.
+   */
+  function watchPage(): {
+    readonly notices: () => readonly string[];
+    readonly hostNames: () => readonly string[];
+  } {
+    const notices: string[] = [];
+    const hostNames: string[] = [];
+    const noteName = (node: Node): void => {
+      const element = node instanceof Element ? node : node.parentElement;
+      if (element === null) return;
+      const row =
+        element.closest('[data-testid="host-identity-name-row"]') ??
+        element.querySelector('[data-testid="host-identity-name-row"]');
+      const name = row?.querySelector("h2")?.textContent ?? null;
+      if (name !== null && name !== "") hostNames.push(name);
+    };
     const note = (node: Node): void => {
       const text = node.textContent ?? "";
       const named =
         node instanceof Element &&
         (node.matches('[data-testid="host-scope-vanished"]') ||
           node.querySelector('[data-testid="host-scope-vanished"]') !== null);
-      if (named || text.includes("is no longer here.")) appearances.push(text);
+      if (named || text.includes("is no longer here.")) notices.push(text);
+      noteName(node);
     };
     const observer = new MutationObserver((records) => {
       for (const record of records) {
@@ -1759,12 +1776,21 @@ describe("A computer chosen inside a configuration that stops running it: Host p
       characterData: true,
     });
     noticeObservers.push(observer);
-    return () => {
+    const drain = (): void => {
       observer.takeRecords().forEach((record) => {
         if (record.type === "characterData") note(record.target);
         record.addedNodes.forEach(note);
       });
-      return appearances;
+    };
+    return {
+      notices: () => {
+        drain();
+        return notices;
+      },
+      hostNames: () => {
+        drain();
+        return hostNames;
+      },
     };
   }
 
@@ -1789,6 +1815,7 @@ describe("A computer chosen inside a configuration that stops running it: Host p
     answerMembers(AWAY_HOST_ID, OTHER_HOST_ID);
     setAccountComputers({ awayListed: true, awayConnectivity: "connectable" });
     const { view, tree } = await renderLiveOnTeamShowingAway();
+    const page = watchPage();
 
     // The team still names it: only the account's lists decide here.
     setAccountComputers({ awayListed: false, awayConnectivity: "offline" });
@@ -1800,6 +1827,10 @@ describe("A computer chosen inside a configuration that stops running it: Host p
       expect(savedHost()).toBeNull();
     });
     expectTeamPicked();
+    // Held until the team's answer confirmed the removal: no notice, and no
+    // computer but D once the choice is dropped.
+    expect(page.notices()).toEqual([]);
+    expect(page.hostNames()).toEqual([OTHER_HOST_NAME]);
   });
 
   it("does the same when a reload restored the computer that left the account", async () => {
@@ -1842,6 +1873,7 @@ describe("A computer chosen inside a configuration that stops running it: Host p
     answerMembers(AWAY_HOST_ID, OTHER_HOST_ID);
     setAccountComputers({ awayListed: true, awayConnectivity: "connectable" });
     const { harness } = await renderLiveOnTeamShowingAway();
+    const page = watchPage();
 
     answerMembers(OTHER_HOST_ID);
     await act(() =>
@@ -1856,6 +1888,8 @@ describe("A computer chosen inside a configuration that stops running it: Host p
       expect(savedHost()).toBeNull();
     });
     expectTeamPicked();
+    expect(page.notices()).toEqual([]);
+    expect(page.hostNames()).toEqual([OTHER_HOST_NAME]);
   });
 
   it("keeps a restored computer, in the store and in the saved record, until the team's answer leaves it out", async () => {
@@ -1959,7 +1993,12 @@ describe("A computer chosen inside a configuration that stops running it: Host p
     expect(savedHost()).toEqual(SAVED_CHOICE);
   });
 
-  it("keeps the choice when a cached answer without the computer predates it rejoining the team", async () => {
+  /**
+   * The team's list caches an answer without G while the person is on
+   * Personal, with the clock frozen: that answer and the page's next mount
+   * share one timestamp. Returns with Personal picked.
+   */
+  async function cacheTeamAnswerWithoutAway() {
     vi.useFakeTimers({ toFake: ["Date"] });
     recordRegionManifests();
     answerMembers(AWAY_HOST_ID, OTHER_HOST_ID);
@@ -1979,7 +2018,6 @@ describe("A computer chosen inside a configuration that stops running it: Host p
     view.rerender(seededTree());
     await showsHost(AWAY_HOST_NAME);
 
-    // The person goes to Personal; the team's list caches an answer without G.
     useSettingsEnvironmentPickStore.getState().setPick(PERSONAL_PICK);
     answerMembers(OTHER_HOST_ID);
     await act(() =>
@@ -1993,67 +2031,70 @@ describe("A computer chosen inside a configuration that stops running it: Host p
       );
     });
     expect(chosenInside()[TEAM_KEY]).toEqual(CHOICE);
+    return harness;
+  }
 
-    // G rejoins the team, and the person picks the team again.
-    vi.setSystemTime(Date.now() + 5 * SECONDS);
-    answerMembers(AWAY_HOST_ID, OTHER_HOST_ID);
-    const readsBefore = harness
+  function teamListReads(harness: TeamPageHarness): number {
+    return harness
       .paramsOf("environment.host.list")
       .filter((params) => JSON.stringify(params).includes(TEAM_ID)).length;
+  }
+
+  it("keeps the choice, and shows no stand-in, when a cached answer without the computer shares the page's timestamp and the team then names it again", async () => {
+    const harness = await cacheTeamAnswerWithoutAway();
+    const page = watchPage();
+    const release = holdTeamAnswer();
+
+    // G rejoins the team, and the person picks the team again.
+    answerMembers(AWAY_HOST_ID, OTHER_HOST_ID);
+    const readsBefore = teamListReads(harness);
     useSettingsEnvironmentPickStore.getState().setPick(TEAM_PICK);
+    await waitFor(() => {
+      expect(teamListReads(harness)).toBeGreaterThan(readsBefore);
+    });
+
+    // The cached answer is not the team's answer: the page holds, on no
+    // computer, and the choice stays.
+    expect(shownHostName()).toBeNull();
+    expectTeamPicked();
+    expect(chosenInside()[TEAM_KEY]).toEqual(CHOICE);
+    expect(savedHost()).toEqual(SAVED_CHOICE);
+
+    release();
 
     await showsHost(AWAY_HOST_NAME);
-    await waitFor(() => {
-      expect(
-        harness
-          .paramsOf("environment.host.list")
-          .filter((params) => JSON.stringify(params).includes(TEAM_ID)).length,
-      ).toBeGreaterThan(readsBefore);
-    });
     expect(screen.getByTestId("team-members-seed").textContent).toBe(
       `ready:${AWAY_HOST_ID},${OTHER_HOST_ID}`,
     );
     expectTeamPicked();
     expect(chosenInside()[TEAM_KEY]).toEqual(CHOICE);
     expect(savedHost()).toEqual(SAVED_CHOICE);
+    expect(page.hostNames()).not.toContain(OTHER_HOST_NAME);
   });
 
-  it("never renders a no-longer-here notice on the team when the team stops running the computer", async () => {
-    recordRegionManifests();
+  it("keeps the choice, shows the lists-failed notice and no stand-in when the fresh read fails, and shows the computer again when Retry's answer names it", async () => {
+    const harness = await cacheTeamAnswerWithoutAway();
+    const page = watchPage();
+    listAnswer.failure = new Error("The cloud did not answer.");
+
+    useSettingsEnvironmentPickStore.getState().setPick(TEAM_PICK);
+    await screen.findByTestId("host-scope-lists-failed");
+    expectTeamPicked();
+    expect(shownHostName()).toBeNull();
+    expect(chosenInside()[TEAM_KEY]).toEqual(CHOICE);
+    expect(savedHost()).toEqual(SAVED_CHOICE);
+
+    listAnswer.failure = null;
     answerMembers(AWAY_HOST_ID, OTHER_HOST_ID);
-    setAccountComputers({ awayListed: true, awayConnectivity: "connectable" });
-    const { harness } = await renderLiveOnTeamShowingAway();
-    const appearances = watchNotices();
+    const readsBefore = teamListReads(harness);
+    fireEvent.click(screen.getByTestId("host-scope-retry-lists"));
 
-    answerMembers(OTHER_HOST_ID);
-    await act(() =>
-      invalidateEnvironmentReads(harness.queryClient, [
-        "environment.host.list",
-      ]),
-    );
-    await showsHost(OTHER_HOST_NAME);
-    await waitFor(() => {
-      expect(chosenInside()[TEAM_KEY]).toBeUndefined();
-    });
-
-    expect(appearances()).toEqual([]);
-  });
-
-  it("never renders a no-longer-here notice on the team when the computer leaves the account", async () => {
-    recordRegionManifests();
-    answerMembers(AWAY_HOST_ID, OTHER_HOST_ID);
-    setAccountComputers({ awayListed: true, awayConnectivity: "connectable" });
-    const { view, tree } = await renderLiveOnTeamShowingAway();
-    const appearances = watchNotices();
-
-    setAccountComputers({ awayListed: false, awayConnectivity: "offline" });
-    view.rerender(tree());
-    await showsHost(OTHER_HOST_NAME);
-    await waitFor(() => {
-      expect(chosenInside()[TEAM_KEY]).toBeUndefined();
-    });
-
-    expect(appearances()).toEqual([]);
+    await showsHost(AWAY_HOST_NAME);
+    expect(teamListReads(harness)).toBeGreaterThan(readsBefore);
+    expect(screen.queryByTestId("host-scope-lists-failed")).toBeNull();
+    expect(chosenInside()[TEAM_KEY]).toEqual(CHOICE);
+    expect(savedHost()).toEqual(SAVED_CHOICE);
+    expect(page.hostNames()).not.toContain(OTHER_HOST_NAME);
   });
 
   it("reads no configuration's computers from a page without the Environment picker when no team computer is chosen", async () => {
