@@ -42,6 +42,22 @@ const shell = vi.hoisted(() => ({
   installing: false,
   relocationMoves: 0,
   quitStayedOpen: 0,
+  // Native dialogs: answered at once with `dialogResponse`, or held open until
+  // the test settles them when `dialogDeferred` is on.
+  dialogResponse: 0,
+  dialogDeferred: false,
+  dialogCalls: [] as unknown[],
+  pendingDialogs: [] as Array<{
+    readonly resolve: (value: { response: number }) => void;
+  }>,
+  // The host's quit policy and whether a local host is running.
+  quitMode: "none",
+  hostRunning: false,
+  // Windows that own embedded browser guests, and the capture that tears them
+  // down (held open while `captureHeld` is set).
+  nativeTabWindows: new Set<string>(),
+  captureStarted: 0,
+  captureHeld: null as Promise<void> | null,
   // Electron's `app.quit()`: `before-quit` runs, and the app is gone unless a
   // listener called `preventDefault()`.
   quit: (): void => {
@@ -84,7 +100,15 @@ vi.mock("electron", () => ({
   },
   dialog: {
     showErrorBox: () => undefined,
-    showMessageBox: () => Promise.resolve({ response: 0 }),
+    showMessageBox: (...args: unknown[]) => {
+      shell.dialogCalls.push(args.at(-1));
+      if (!shell.dialogDeferred) {
+        return Promise.resolve({ response: shell.dialogResponse });
+      }
+      return new Promise<{ response: number }>((resolve) => {
+        shell.pendingDialogs.push({ resolve });
+      });
+    },
   },
   nativeImage: { createFromBuffer: () => ({ isEmpty: () => true }) },
   ipcMain: {
@@ -168,8 +192,8 @@ vi.mock("../../host/host-lifecycle", async () => {
       disableLocalHostTracking(): void {}
       notifyProvisioningActivity(): void {}
       noteEndpointAnswered(): void {}
-      reloadSnapshotFromDisk(): Promise<null> {
-        return Promise.resolve(null);
+      reloadSnapshotFromDisk(): Promise<object | null> {
+        return Promise.resolve(shell.hostRunning ? {} : null);
       }
     },
   };
@@ -234,7 +258,7 @@ vi.mock("../../host/host-lifecycle-transitions", () => ({
       return Promise.resolve(null);
     }
     readQuitPolicy(): Promise<{ mode: string; rev: number }> {
-      return Promise.resolve({ mode: "none", rev: 1 });
+      return Promise.resolve({ mode: shell.quitMode, rev: 1 });
     }
     writeQuitVerdict(): Promise<string> {
       return Promise.resolve("written");
@@ -447,8 +471,12 @@ vi.mock("@traycer-clients/shared/auth/host-token-file", async () => {
 vi.mock("../../ipc/browser-view-ipc", () => ({
   registerBrowserViewIpc: () => ({
     manager: {
-      hasNativeTabsForWindow: () => false,
-      closeNativeSessionsForWindow: () => Promise.resolve(),
+      hasNativeTabsForWindow: (windowId: string) =>
+        shell.nativeTabWindows.has(windowId),
+      closeNativeSessionsForWindow: () => {
+        shell.captureStarted += 1;
+        return shell.captureHeld ?? Promise.resolve();
+      },
     },
     sessions: null,
     preparation: null,
@@ -584,9 +612,19 @@ beforeEach(() => {
   shell.quitStayedOpen = 0;
   shell.installing = false;
   shell.relocationMoves = 0;
+  shell.dialogResponse = 0;
+  shell.dialogDeferred = false;
+  shell.dialogCalls.length = 0;
+  shell.pendingDialogs.length = 0;
+  shell.quitMode = "none";
+  shell.hostRunning = false;
+  shell.nativeTabWindows.clear();
+  shell.captureStarted = 0;
+  shell.captureHeld = null;
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.clearAllMocks();
   if (originalPlatform !== undefined) {
     Object.defineProperty(process, "platform", originalPlatform);
@@ -862,5 +900,99 @@ describe("a relaunch", () => {
     expect(await quitOutcome()).toBe("app quit");
     expect(a.quitQuestions).toHaveLength(0);
     expect(b.quitQuestions).toHaveLength(0);
+  });
+});
+
+describe("a renderer that acknowledges the close question and then wedges", () => {
+  it("does not leave the close stuck: a repeat close still reaches the person, and the window is never closed silently", async () => {
+    const { a } = await bootTwoWindows([UNSYNCABLE_WORDS], []);
+    a.answer = "hold";
+    // A native question, if main falls back to one, is answered "Keep open".
+    shell.dialogResponse = 1;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    a.window.close();
+    await vi.waitFor(
+      () => {
+        expect(a.heldCount).toBe(1);
+      },
+      { timeout: 3_000 },
+    );
+    // The renderer is alive but never answers. Give main five minutes.
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    const askedBefore = a.quitQuestions.length + shell.dialogCalls.length;
+
+    a.window.close();
+
+    await vi.waitFor(
+      () => {
+        expect(
+          a.quitQuestions.length + shell.dialogCalls.length,
+        ).toBeGreaterThan(askedBefore);
+      },
+      { timeout: 3_000 },
+    );
+    expect(a.window.isDestroyed()).toBe(false);
+  });
+});
+
+describe("words that appear after the last unsynced check", () => {
+  it("a quit is not decided on a stale answer when a window acquires words while the host question is open", async () => {
+    const { a, b } = await bootTwoWindows([], []);
+    b.answer = "userCancelled";
+    shell.quitMode = "ask";
+    shell.hostRunning = true;
+    shell.dialogDeferred = true;
+
+    shell.quit();
+    // Both windows were clean, so the gate passed, and the host question (main
+    // asks it natively here: no window listens for the modal) is now open.
+    await vi.waitFor(
+      () => {
+        expect(shell.pendingDialogs).toHaveLength(1);
+      },
+      { timeout: 3_000 },
+    );
+    await b.push([WORDS]);
+    // The person approves the host question: keep the host running and quit.
+    shell.pendingDialogs[0].resolve({ response: 0 });
+
+    await vi.waitFor(
+      () => {
+        expect(
+          b.quitQuestions.length + shell.quitCompleted + shell.quitStayedOpen,
+        ).toBeGreaterThan(0);
+      },
+      { timeout: 3_000 },
+    );
+    expect(shell.quitCompleted).toBe(0);
+    expect(a.quitQuestions).toHaveLength(0);
+  });
+
+  it("a window that acquires words during its final browser capture is asked, or stays open, before it is destroyed", async () => {
+    const { b } = await bootTwoWindows([], []);
+    b.answer = "userCancelled";
+    shell.nativeTabWindows.add(b.window.windowId);
+    const capture = Promise.withResolvers<void>();
+    shell.captureHeld = capture.promise;
+
+    b.window.close();
+    // The close check found nothing unconfirmed, and the capture is running.
+    await vi.waitFor(
+      () => {
+        expect(shell.captureStarted).toBe(1);
+      },
+      { timeout: 3_000 },
+    );
+    await b.push([WORDS]);
+    capture.resolve();
+
+    await vi.waitFor(
+      () => {
+        expect(b.quitQuestions.length > 0 || b.window.isDestroyed()).toBe(true);
+      },
+      { timeout: 3_000 },
+    );
+    expect(b.window.isDestroyed()).toBe(false);
   });
 });

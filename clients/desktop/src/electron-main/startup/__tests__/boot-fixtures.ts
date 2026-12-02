@@ -194,6 +194,11 @@ export class FakeRenderer {
     });
   }
 
+  /** Quit questions this window acknowledged and has not been answered. */
+  get heldCount(): number {
+    return this.held.length;
+  }
+
   holdsWords(): boolean {
     return this.rows.some((row) => row.isDirty);
   }
