@@ -173,6 +173,18 @@ describe("BrowserViewEntryFactory", () => {
     expect(observed).toEqual(["scroll", "wheel"]);
   });
 
+  it("observes a touch the person made as desktop input, and none a debugger sent", () => {
+    const { contents, observed } = createHarness(false);
+
+    contents.emit("input-event", {}, guestInput("touchStart", FROM_DEBUGGER));
+    contents.emit("input-event", {}, guestInput("touchMove", FROM_DEBUGGER));
+    contents.emit("input-event", {}, guestInput("gestureScrollBegin", 0));
+    expect(observed).toEqual(["scroll"]);
+
+    contents.emit("input-event", {}, guestInput("touchStart", 0));
+    expect(observed).toEqual(["scroll", "pointer"]);
+  });
+
   it("does not observe a buttonless press as desktop input", () => {
     const { contents, observed } = createHarness(false);
 

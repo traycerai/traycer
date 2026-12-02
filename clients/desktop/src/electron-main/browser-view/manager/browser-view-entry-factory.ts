@@ -186,11 +186,8 @@ export class BrowserViewEntryFactory {
         },
         "input-event": (_event: Event, input: InputEvent): void => {
           this.agentFocus.handleGuestInput(entry, input);
-          // The wheel, not the scroll it starts: only the wheel carries the
-          // debugger's mark.
-          if (input.type === "mouseWheel" && !isFromDebugger(input)) {
-            this.observeDesktopInput(entry, "wheel");
-          }
+          const trigger = personGesture(input);
+          if (trigger !== null) this.observeDesktopInput(entry, trigger);
           const phase = scrollPhase(input.type);
           if (phase !== null) this.observeGuestScroll(entry, phase);
         },
@@ -582,6 +579,23 @@ export function steppedEntryZoom(
 const BROWSER_ZOOM_FACTORS: readonly number[] = [
   0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2,
 ];
+
+/**
+ * The takeover a wheel or a touch the person made begins, decided on that
+ * event: Chromium marks one a DevTools client dispatched, and not the scroll
+ * gesture either starts. A touch is a contact, as a press is.
+ */
+function personGesture(input: InputEvent): BrowserViewTakeoverTrigger | null {
+  if (isFromDebugger(input)) return null;
+  switch (input.type) {
+    case "mouseWheel":
+      return "wheel";
+    case "touchStart":
+      return "pointer";
+    default:
+      return null;
+  }
+}
 
 /** A pinch moves the guest's content as a scroll does. */
 function scrollPhase(

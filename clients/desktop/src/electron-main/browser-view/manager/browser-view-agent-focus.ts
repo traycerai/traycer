@@ -363,9 +363,10 @@ const PRESS: readonly ButtonlessMouseEvent[] = [
 const RELEASE: readonly ButtonlessMouseEvent[] = ["mouseReleased"];
 /**
  * Chromium's `blink::WebInputEvent::kFromDebugger` (1 << 23, 8388608): its
- * mark on input any DevTools client sent. Electron passes it in `_modifiers`
- * on keys and on `input-event`'s `mouseWheel`, not on a press, nor on the
- * scroll gestures a wheel starts.
+ * mark on input a DevTools client dispatched (`Input.dispatch*`; the
+ * `Input.synthesize*` gestures go unmarked). Electron passes it in
+ * `_modifiers` on keys and on `input-event`'s `mouseWheel` and touch events,
+ * not on a press, nor on the scroll gestures a wheel or touch starts.
  */
 const FROM_DEBUGGER = 1 << 23;
 /**
@@ -2500,7 +2501,7 @@ function isButtonlessPress(command: BrowserCdpInputCommand): boolean {
   );
 }
 
-/** A key or wheel a DevTools client injected (`FROM_DEBUGGER`). */
+/** A key, wheel or touch a DevTools client dispatched (`FROM_DEBUGGER`). */
 export function isFromDebugger(input: Input | InputEvent): boolean {
   const modifiers: unknown = Reflect.get(input, "_modifiers");
   return typeof modifiers === "number" && (modifiers & FROM_DEBUGGER) !== 0;
