@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 const SRC_DIR = path.resolve(
@@ -10,6 +11,8 @@ const SRC_DIR = path.resolve(
   "..",
 );
 const APP_ROOT = path.resolve(SRC_DIR, "..");
+const AUTH_SERVICE = "lib/auth/auth-service.ts";
+const AUTH_SERVICE_PATH = path.join(SRC_DIR, AUTH_SERVICE);
 const PRODUCTION_SOURCE_PATHS = Object.keys(
   import.meta.glob([
     "/src/**/*.{ts,tsx}",
@@ -19,98 +22,251 @@ const PRODUCTION_SOURCE_PATHS = Object.keys(
   ]),
 );
 
-const AUTHN_READS = [
-  "fetchAuthenticatedUser",
-  "fetchRegisteredHosts",
-  "fetchUserSessions",
-  "mintLinkLoginCode",
-  "readHostOwnership",
-  "listTeamComputers",
-  "listClaimedComputers",
-  "listEnvironmentInvitations",
-  "readEnvironmentPerson",
-  "getSandboxGrants",
-  "getTeamEnvironment",
-  "getEnvironmentProviders",
-  "readProfileRecords",
-  "fetchLinkLoginStatus",
-  "listCreditOffers",
-  "getTeamChatAutoArchive",
-] as const;
+const LOCAL_AUTH_STATE_METHODS = new Set([
+  "currentAuthEra",
+  "getCredentialGeneration",
+  "getCurrentSessionSnapshot",
+  "getLastError",
+  "getRequestContextProvider",
+]);
 
-const AUTH_BOUNDARY_IMPLEMENTATION = "lib/auth/auth-service.ts";
+const EXEMPTIONS: ReadonlyMap<string, string> = new Map([
+  [
+    "hooks/host/use-host-claim.ts\nauthQueryKeys.claimedComputers(auth, userId, environmentId)",
+    "Each disabled door-state observer repeats its failed read after checking the live sign-in.",
+  ],
+  [
+    "components/settings/panels/team-give-dialog.tsx\nauthQueryKeys.hostOwnershipAfterMove( attempt?.press.runtime.auth ?? null, attempt?.press.userId ?? null, attempt?.press.hostId ?? null, attempt?.attemptId ?? null, )",
+    "The disabled readback repeats a failed ownership answer inside its own sign-in check.",
+  ],
+  [
+    "hooks/teams/use-claimed-computer-notice.ts\nauthQueryKeys.claimedComputers(auth, userId, environmentId)",
+    "The notice is refreshed with the registered-host list and does not hold a failed answer.",
+  ],
+  [
+    "hooks/auth/use-user-sessions-query.ts\nauthQueryKeys.userSessions(auth, userId)",
+    "The 30-second poll owns repair; fetchUserSessions rotates the bearer itself and must not restart its query.",
+  ],
+]);
 
-const ALLOWLIST: Readonly<Record<string, string>> = {
-  "hooks/host/use-host-claim.ts":
-    "The disabled claim observers are read by each door state, whose query function repeats a failed answer after its own sign-in-era check.",
-  "components/settings/panels/team-give-dialog.tsx":
-    "The disabled readback repeats a failed ownership answer inside useGiveOwnership after its own sign-in-era check.",
-  "lib/sandboxes/staged-sandbox-run.ts":
-    "The staged run's account read is retried by the staged-run state machine after sign-in recovery.",
-  "hooks/teams/use-claimed-computer-notice.ts":
-    "The notice read is polled and refreshed when the registered-host list changes; it does not hold a failed answer.",
-  "lib/host/auth-bound-host-directory.ts":
-    "The host directory has its own auth-driven registry refresh and is not a TanStack query.",
-};
-
-function withoutComments(source: string): string {
-  return source
-    .replace(/\/\*[\s\S]*?\*\//gu, "")
-    .replace(/(^|\s)\/\/.*$/gmu, "$1");
+interface QueryLiteral {
+  readonly file: string;
+  readonly queryKeyText: string;
+  readonly queryFn: ts.Expression;
+  readonly hasSignInReadMeta: boolean;
+  readonly source: ts.SourceFile;
 }
 
-function isSignInReadSource(source: string): boolean {
-  const code = withoutComments(source);
-  const directRead = AUTHN_READS.some((method) =>
-    new RegExp(`\\.\\s*${method}\\s*\\(`, "u").test(code),
+function parseSource(file: string, sourceText: string): ts.SourceFile {
+  return ts.createSourceFile(
+    file,
+    sourceText,
+    ts.ScriptTarget.Latest,
+    true,
+    file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
   );
-  const environmentCloudQuery =
-    /\bqueryFn\s*:/u.test(code) &&
-    /\b(?:useEnvironmentCloud|environmentCloud)\s*\(/u.test(code);
-  return directRead || environmentCloudQuery;
 }
 
-function unmarkedReaders(files: ReadonlyArray<string>): string[] {
-  return files.flatMap((file) => {
-    const source = readFileSync(file, "utf8");
-    if (!isSignInReadSource(source)) return [];
+function authServiceMethods(): ReadonlySet<string> {
+  const source = readFileSync(AUTH_SERVICE_PATH, "utf8");
+  const parsed = parseSource(AUTH_SERVICE_PATH, source);
+  const methods = new Set<string>();
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isClassDeclaration(node) &&
+      node.name?.text === "AuthService"
+    ) {
+      for (const member of node.members) {
+        if (
+          (ts.isMethodDeclaration(member) ||
+            ts.isGetAccessorDeclaration(member)) &&
+          (ts.isIdentifier(member.name) || ts.isStringLiteral(member.name)) &&
+          !LOCAL_AUTH_STATE_METHODS.has(member.name.text)
+        )
+          methods.add(member.name.text);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(parsed);
+  return methods;
+}
+
+function functionDefinitions(
+  source: ts.SourceFile,
+): ReadonlyMap<string, ReadonlyArray<ts.FunctionLikeDeclaration>> {
+  const definitions = new Map<string, ts.FunctionLikeDeclaration[]>();
+  const add = (name: string, fn: ts.FunctionLikeDeclaration): void => {
+    const existing = definitions.get(name) ?? [];
+    existing.push(fn);
+    definitions.set(name, existing);
+  };
+  const visit = (node: ts.Node): void => {
+    if (ts.isFunctionDeclaration(node) && node.name !== undefined)
+      add(node.name.text, node);
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
+      const initializer = node.initializer;
+      if (
+        initializer !== undefined &&
+        (ts.isArrowFunction(initializer) ||
+          ts.isFunctionExpression(initializer))
+      )
+        add(node.name.text, initializer);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return definitions;
+}
+
+function queryLiterals(file: string, sourceText: string): QueryLiteral[] {
+  const parsed = parseSource(file, sourceText);
+  const literals: QueryLiteral[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isObjectLiteralExpression(node)) {
+      const queryFn = node.properties.find(
+        (property): property is ts.PropertyAssignment =>
+          ts.isPropertyAssignment(property) &&
+          propertyName(property.name) === "queryFn",
+      );
+      if (queryFn !== undefined) {
+        const key = node.properties.find(
+          (property): property is ts.PropertyAssignment =>
+            ts.isPropertyAssignment(property) &&
+            propertyName(property.name) === "queryKey",
+        );
+        const meta = node.properties.find(
+          (property): property is ts.PropertyAssignment =>
+            ts.isPropertyAssignment(property) &&
+            propertyName(property.name) === "meta",
+        );
+        literals.push({
+          file,
+          queryKeyText: normalizeQueryKeyText(
+            key?.initializer.getText(parsed) ?? "<missing queryKey>",
+          ),
+          queryFn: queryFn.initializer,
+          hasSignInReadMeta:
+            meta !== undefined && containsSignInReadMeta(meta.initializer),
+          source: parsed,
+        });
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(parsed);
+  return literals;
+}
+
+function normalizeQueryKeyText(text: string): string {
+  return text.replace(/\s+/gu, " ").trim();
+}
+
+function propertyName(name: ts.PropertyName): string | null {
+  return ts.isIdentifier(name) || ts.isStringLiteral(name)
+    ? name.text
+    : null;
+}
+
+function containsSignInReadMeta(node: ts.Node): boolean {
+  if (
+    ts.isCallExpression(node) &&
+    ts.isIdentifier(node.expression) &&
+    node.expression.text === "signInReadMeta"
+  )
+    return true;
+  return node.getChildren().some(containsSignInReadMeta);
+}
+
+function reachesAuthServiceRead(
+  queryFn: ts.Expression,
+  definitions: ReadonlyMap<string, ReadonlyArray<ts.FunctionLikeDeclaration>>,
+  serviceMethods: ReadonlySet<string>,
+): boolean {
+  const visitedFunctions = new Set<ts.FunctionLikeDeclaration>();
+  let found = false;
+  const scanFunction = (fn: ts.FunctionLikeDeclaration): void => {
+    if (visitedFunctions.has(fn) || fn.body === undefined) return;
+    visitedFunctions.add(fn);
+    scan(fn.body);
+  };
+  const followIdentifier = (name: string): void => {
+    for (const definition of definitions.get(name) ?? [])
+      scanFunction(definition);
+  };
+  const followCallable = (expression: ts.Expression): void => {
+    if (ts.isArrowFunction(expression) || ts.isFunctionExpression(expression))
+      scanFunction(expression);
+    else if (ts.isIdentifier(expression)) followIdentifier(expression.text);
+  };
+  const scanCall = (node: ts.CallExpression): void => {
+    if (
+      ts.isPropertyAccessExpression(node.expression) &&
+      serviceMethods.has(node.expression.name.text)
+    ) {
+      found = true;
+      return;
+    }
+    if (ts.isIdentifier(node.expression))
+      followIdentifier(node.expression.text);
+    for (const argument of node.arguments) followCallable(argument);
+  };
+  const scan = (node: ts.Node): void => {
+    if (found) return;
+    if (ts.isReturnStatement(node) && node.expression !== undefined) {
+      followCallable(node.expression);
+    }
+    if (ts.isCallExpression(node)) scanCall(node);
+    if (
+      ts.isArrowFunction(node) ||
+      ts.isFunctionExpression(node) ||
+      ts.isFunctionDeclaration(node)
+    ) {
+      if (node !== queryFn) return;
+    }
+    ts.forEachChild(node, scan);
+  };
+
+  if (ts.isArrowFunction(queryFn) || ts.isFunctionExpression(queryFn))
+    scanFunction(queryFn);
+  else if (ts.isIdentifier(queryFn)) followIdentifier(queryFn.text);
+  else scan(queryFn);
+  return found;
+}
+
+function unmarkedReaders(): {
+  readonly unmarked: string[];
+  readonly exempted: ReadonlySet<string>;
+} {
+  const methods = authServiceMethods();
+  const exempted = new Set<string>();
+  const unmarked = PRODUCTION_SOURCE_PATHS.flatMap((key) => {
+    const file = path.join(APP_ROOT, key);
     const relative = path.relative(SRC_DIR, file).split(path.sep).join("/");
-    if (source.includes("signInReadMeta") || relative in ALLOWLIST) return [];
-    return [relative];
+    if (relative === AUTH_SERVICE) return [];
+    const sourceText = readFileSync(file, "utf8");
+    const definitions = functionDefinitions(parseSource(file, sourceText));
+    return queryLiterals(file, sourceText).flatMap((query) => {
+      if (
+        !reachesAuthServiceRead(query.queryFn, definitions, methods) ||
+        query.hasSignInReadMeta
+      )
+        return [];
+      const exemptionKey = `${relative}\n${query.queryKeyText}`;
+      if (!EXEMPTIONS.has(exemptionKey)) return [exemptionKey];
+      exempted.add(exemptionKey);
+      return [];
+    });
   });
+  return { unmarked, exempted };
 }
 
 describe("sign-in reads in production queries", () => {
-  const files = PRODUCTION_SOURCE_PATHS.map((key) => path.join(APP_ROOT, key));
-
-  it("scans the sign-in query hooks, details drawer, and both special read paths", () => {
-    const scanned = files.map((file) =>
-      path.relative(SRC_DIR, file).split(path.sep).join("/"),
+  it("marks each query that reaches an AuthService read or explains its own recovery", () => {
+    const { unmarked, exempted } = unmarkedReaders();
+    expect(unmarked).toEqual([]);
+    expect([...EXEMPTIONS.keys()].filter((key) => !exempted.has(key))).toEqual(
+      [],
     );
-    expect(scanned).toContain("hooks/auth/use-auth-user-query.ts");
-    expect(scanned).toContain(
-      "components/settings/details/settings-details-button.tsx",
-    );
-    expect(scanned).toContain("hooks/host/use-host-claim.ts");
-    expect(scanned).toContain(AUTH_BOUNDARY_IMPLEMENTATION);
-  });
-
-  it("has a reason for each reader the query re-asker does not own", () => {
-    for (const [relative, reason] of Object.entries(ALLOWLIST)) {
-      const source = readFileSync(path.join(SRC_DIR, relative), "utf8");
-      expect(reason.trim().length, relative).toBeGreaterThan(0);
-      expect(source.length, relative).toBeGreaterThan(0);
-      if (relative !== "lib/sandboxes/staged-sandbox-run.ts") {
-        expect(isSignInReadSource(source), relative).toBe(true);
-      }
-    }
-  });
-
-  it("does not leave a sign-in reader outside the marked queries and explicit recovery paths", () => {
-    const included = files.filter((file) => {
-      const relative = path.relative(SRC_DIR, file).split(path.sep).join("/");
-      return relative !== AUTH_BOUNDARY_IMPLEMENTATION;
-    });
-    expect(unmarkedReaders(included)).toEqual([]);
   });
 });

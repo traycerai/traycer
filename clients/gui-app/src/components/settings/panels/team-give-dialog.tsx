@@ -34,8 +34,10 @@ import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { ignoreError } from "@/lib/browser-view/ignore-error";
 import {
+  markSignIn,
   signInMovedSince,
   subscribeSignInMoved,
+  type SignInMark,
 } from "@/lib/auth/sign-in-moves";
 import { authQueryKeys } from "@/lib/query-keys";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
@@ -286,6 +288,8 @@ function capturedGiveOwnershipReader(
       if (!press.operation.onOriginSignIn()) return "sign_in_changed";
       const era = auth.currentAuthEra();
       if (era.identity !== press.userId) return "sign_in_changed";
+      const mark = markSignIn(auth);
+      lastReadAt.set(attempt, mark);
       try {
         const result = await auth.readHostOwnership(press.hostId, era);
         if (!press.operation.onOriginSignIn()) return "sign_in_changed";
@@ -298,10 +302,13 @@ function capturedGiveOwnershipReader(
       } catch {
         if (!press.operation.onOriginSignIn()) return "sign_in_changed";
       }
-      if (!signInMovedSince(auth, era, press.userId)) return "not_confirmed";
+      if (!signInMovedSince(auth, mark, press.userId)) return "not_confirmed";
     }
   };
 }
+
+/** Where the sign-in stood when each attempt's readback was last sent. */
+const lastReadAt = new WeakMap<GiveAttempt, SignInMark>();
 
 function useGiveOwnership(
   attempt: GiveAttempt | null,
@@ -336,13 +343,24 @@ function useGiveOwnership(
   // moved is held with nothing to ask again: it is asked under the new one.
   const auth = attempt?.press.runtime.auth ?? null;
   const notConfirmed = ownership.data === "not_confirmed";
-  const { refetch } = ownership;
+  const { refetch, dataUpdatedAt } = ownership;
   useEffect(() => {
     if (auth === null || attempt === null || !notConfirmed) return;
-    return subscribeSignInMoved(auth, () => {
-      if (attempt.press.operation.onOriginSignIn()) void refetch();
-    });
-  }, [attempt, auth, notConfirmed, refetch]);
+    const askAgain = (): void => {
+      if (attempt.press.operation.onOriginSignIn())
+        void refetch({ cancelRefetch: false });
+    };
+    const unsubscribe = subscribeSignInMoved(auth, askAgain);
+    // Run again with each answer: a move while its read was out, after the
+    // read last looked, is not heard by a subscription made after it.
+    const sent = lastReadAt.get(attempt);
+    if (
+      sent !== undefined &&
+      signInMovedSince(auth, sent, attempt.press.userId)
+    )
+      askAgain();
+    return unsubscribe;
+  }, [attempt, auth, dataUpdatedAt, notConfirmed, refetch]);
   const givenOnce = useRef(false);
   useEffect(() => {
     if (

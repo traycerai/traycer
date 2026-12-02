@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/dialog";
 import { useSandboxSetupIdentity } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
 import type { AuthService } from "@/lib/auth/auth-service";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { cn } from "@/lib/utils";
 import { SandboxSetupError, SetupCode } from "./sandbox-setup-cards";
 import { SandboxSetupWorking } from "./sandbox-setup-version-card";
@@ -92,6 +93,7 @@ function SandboxSetupLog({
       buildId,
       traversal,
     ],
+    meta: signInReadMeta(userId, null),
     initialPageParam: lastPage,
     queryFn: async ({ pageParam }) => {
       const page = await readPage(pageParam);

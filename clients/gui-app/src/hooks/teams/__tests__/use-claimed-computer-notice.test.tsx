@@ -79,9 +79,17 @@ const mocks = vi.hoisted(() => {
     setIdentity: (identity: string) => {
       era = { ...era, identity };
     },
+    switchIdentity: (identity: string) => {
+      const previous = era;
+      era = { identity, credentialGeneration: 1 };
+      for (const listener of [...changes]) listener(previous, era);
+    },
     rotateBearer: () => {
       era = { ...era, credentialGeneration: era.credentialGeneration + 1 };
       for (const listener of [...bearerRotations]) listener();
+    },
+    verifySession: () => {
+      for (const listener of [...sessionVerifications]) listener(era);
     },
     resetSignals: () => {
       changes.clear();
@@ -278,6 +286,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  useHostDoorStateStore.setState({ byHost: new Map() });
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
 });
 
@@ -753,6 +762,140 @@ describe("useClaimedComputerNotice beside a claimed computer's cover", () => {
       }),
     );
     expect(generations).toEqual([1, 2]);
+  });
+
+  it("does not re-read A's held claim after B signs in", async () => {
+    const heldQueryClient = newQueryClient();
+    mocks.read.mockImplementationOnce(() => answer({ kind: "unauthorized" }));
+    const heldState: HostDoorState = {
+      hostId: "host-1",
+      kind: "host-claimed",
+      detail: null,
+    };
+    noteHostDoorState(heldState);
+    const held = renderHook(() => useHostClaim("host-1", heldState), {
+      wrapper: (props: { readonly children: ReactNode }) => (
+        <QueryClientProvider client={heldQueryClient}>
+          {props.children}
+        </QueryClientProvider>
+      ),
+    });
+    const heldKey = authQueryKeys.claimedComputers(
+      mocks.auth.current,
+      "user-a",
+      "env-a",
+    );
+    await waitFor(() =>
+      expect(heldQueryClient.getQueryData(heldKey)).toEqual({
+        kind: "unauthorized",
+      }),
+    );
+    act(() => mocks.auth.switchIdentity("user-b"));
+    expect(mocks.read).toHaveBeenCalledTimes(1);
+    held.unmount();
+    heldQueryClient.clear();
+  });
+
+  it("does not dispatch a delayed A cover read with B's sign-in or cache B's answer under A", async () => {
+    const oldRead = Promise.withResolvers<ClaimedComputersResult>();
+    const readIdentities: string[] = [];
+    mocks.read.mockImplementation(() => {
+      readIdentities.push(mocks.auth.current.currentAuthEra().identity);
+      return oldRead.promise;
+    });
+    const queryClient = newQueryClient();
+    const firstState: HostDoorState = {
+      hostId: "host-1",
+      kind: "host-claimed",
+      detail: null,
+    };
+    noteHostDoorState(firstState);
+    const wrapper = (props: { readonly children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>
+        {props.children}
+      </QueryClientProvider>
+    );
+    const first = renderHook(() => useHostClaim("host-1", firstState), {
+      wrapper,
+    });
+    await waitFor(() => expect(mocks.read).toHaveBeenCalledTimes(1));
+
+    const nextState: HostDoorState = {
+      ...firstState,
+      detail: { code: "HOST_CLAIMED_AGAIN", doorReason: "host_claimed" },
+    };
+    noteHostDoorState(nextState);
+    const delayed = renderHook(() => useHostClaim("host-1", nextState), {
+      wrapper,
+    });
+    act(() => mocks.auth.switchIdentity("user-b"));
+    await act(async () => {
+      oldRead.resolve({ kind: "ok", claims: [LATER_CLAIM] });
+      await oldRead.promise;
+    });
+
+    const key = authQueryKeys.claimedComputers(
+      mocks.auth.current,
+      "user-a",
+      "env-a",
+    );
+    await waitFor(() => expect(readIdentities).toEqual(["user-a"]));
+    expect(queryClient.getQueryData(key)).not.toEqual({
+      kind: "ok",
+      claims: [LATER_CLAIM],
+    });
+    first.unmount();
+    delayed.unmount();
+  });
+
+  it("re-reads an unverified claim after session verification lands during the rotated read", async () => {
+    const verificationAtRead: number[] = [];
+    const heldRecoveryRead = Promise.withResolvers<ClaimedComputersResult>();
+    let verified = 0;
+    mocks.read.mockImplementation(() => {
+      verificationAtRead.push(verified);
+      if (verificationAtRead.length === 1)
+        return answer({ kind: "unauthorized" });
+      if (verificationAtRead.length === 2) return heldRecoveryRead.promise;
+      return answer({ kind: "ok", claims: [CLAIM] });
+    });
+    useAuthStore.setState({ status: "unverified" });
+    const queryClient = newQueryClient();
+    const state: HostDoorState = {
+      hostId: "host-1",
+      kind: "host-claimed",
+      detail: null,
+    };
+    noteHostDoorState(state);
+    const view = renderHook(() => useHostClaim("host-1", state), {
+      wrapper: (props: { readonly children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>
+          {props.children}
+        </QueryClientProvider>
+      ),
+    });
+    await waitFor(() => expect(mocks.read).toHaveBeenCalledTimes(1));
+    expect(view.result.current).toBeNull();
+
+    act(() => mocks.auth.rotateBearer());
+    await waitFor(() => expect(mocks.read).toHaveBeenCalledTimes(2));
+    act(() => {
+      verified += 1;
+      mocks.auth.verifySession();
+      useAuthStore.setState({ status: "signed-in" });
+    });
+    await act(async () => {
+      heldRecoveryRead.resolve({ kind: "unauthorized" });
+      await heldRecoveryRead.promise;
+    });
+
+    await waitFor(() =>
+      expect(view.result.current).toEqual({
+        claimantName: "Ada",
+        teamName: "Acme",
+      }),
+    );
+    expect(verificationAtRead).toEqual([0, 0, 1]);
   });
 
   it("keeps the settled claimant on the cover while another team's rotated read is out", async () => {

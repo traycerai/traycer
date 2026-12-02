@@ -539,7 +539,6 @@ beforeEach(() => {
   });
   mocks.auth.getRequestContextProvider.mockReset();
   mocks.auth.getRequestContextProvider.mockReturnValue(credentialSignals);
-  bearerRotationListeners.clear();
   mocks.auth.readHostOwnership.mockReset();
   mocks.auth.readHostOwnership.mockResolvedValue(ownershipResult(PERSON_OWNER));
   mocks.auth.releaseTeamComputer.mockReset();
@@ -996,6 +995,61 @@ describe("HostEnvironmentSection", () => {
       { identity: "user-me", credentialGeneration: 1 },
       { identity: "user-me", credentialGeneration: 1 },
       { identity: "user-me", credentialGeneration: 2 },
+      { identity: "user-me", credentialGeneration: 2 },
+    ]);
+    expect(screen.getByRole("status").textContent).toContain(
+      "Mac mini now belongs to Acme.",
+    );
+  });
+
+  it("re-asks a readback when rotation lands after its answer but before the hold effect", async () => {
+    const calls = giveCalls();
+    const events: string[] = [];
+    let readbackFetches = 0;
+    const readbackEras: AuthEra[] = [];
+    mocks.auth.readHostOwnership.mockImplementation((_hostId, era) => {
+      if (readbackFetches === 0)
+        return Promise.resolve(ownershipResult(PERSON_OWNER));
+      readbackEras.push(era);
+      return Promise.resolve(
+        readbackEras.length === 1
+          ? { kind: "network-error" }
+          : ownershipResult(TEAM_OWNER),
+      );
+    });
+    const queryClient = await openGiveDialog(calls, events);
+    installGiveAcceptanceTransport(() => true, events);
+    let moved = false;
+    const readbackHash = hashAppQueryKey(giveReadbackKey());
+    const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+      if (
+        event.type !== "updated" ||
+        event.query.queryHash !== readbackHash
+      )
+        return;
+      if (event.action.type === "fetch") readbackFetches += 1;
+      if (
+        event.action.type === "success" &&
+        event.query.state.data === "not_confirmed" &&
+        !moved
+      ) {
+        moved = true;
+        rotateOwnershipBearer(2);
+      }
+    });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Confirm at this computer" }),
+    );
+    await waitFor(() =>
+      expect(queryClient.getQueryData(giveReadbackKey())).toBe("confirmed"),
+    );
+    unsubscribe();
+
+    expect(moved).toBe(true);
+    expect(readbackFetches).toBe(2);
+    expect(readbackEras.slice(0, 2)).toEqual([
+      { identity: "user-me", credentialGeneration: 1 },
       { identity: "user-me", credentialGeneration: 2 },
     ]);
     expect(screen.getByRole("status").textContent).toContain(

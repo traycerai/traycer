@@ -5,7 +5,6 @@ import {
 } from "@tanstack/react-query";
 import type { ListUserSessionsResponse } from "@traycer/protocol/auth/devices-sessions";
 import type { AuthService } from "@/lib/auth/auth-service";
-import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useHostBinding } from "@/lib/host";
 import { authQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -25,7 +24,6 @@ function userSessionsQueryOptions(
   }
   return queryOptions<ListUserSessionsResponse | null>({
     queryKey: authQueryKeys.userSessions(auth, userId),
-    meta: signInReadMeta(userId, null),
     // The signal is forwarded rather than dropped because `fetchUserSessions`
     // can spend a single-use refresh rotation on its repair path. A revoke
     // invalidating this query, an unmount, or a focus refetch superseding the

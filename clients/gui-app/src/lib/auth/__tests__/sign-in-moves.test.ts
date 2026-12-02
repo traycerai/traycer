@@ -1,4 +1,5 @@
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import type { QueryFunctionContext } from "@tanstack/react-query";
 import type {
   AuthEra,
   RequestContextListener,
@@ -94,7 +95,9 @@ describe("sign-in read re-asking", () => {
 
   function observe<TData>(options: {
     readonly queryKey: readonly unknown[];
-    readonly queryFn: () => Promise<TData>;
+    readonly queryFn: (
+      context: QueryFunctionContext,
+    ) => Promise<TData>;
     readonly meta?: Record<string, unknown>;
   }): QueryObserver<TData> {
     if (queryClient === null) throw new Error("query client not installed");
@@ -129,31 +132,61 @@ describe("sign-in read re-asking", () => {
     },
   );
 
-  it("cancels one active read on a move and lets its original awaiter get the replacement answer", async () => {
+  it("leaves an in-flight read live and re-asks once if it fails after a move", async () => {
     const { move } = install();
     const firstRead = Promise.withResolvers<string>();
+    const signals: AbortSignal[] = [];
     let reads = 0;
     const observer = observe({
       queryKey: ["auth", "in-flight"],
       meta: signInReadMeta("viewer", null),
-      queryFn: () => {
+      queryFn: ({ signal }) => {
         reads += 1;
+        signals.push(signal);
         return reads === 1 ? firstRead.promise : Promise.resolve("new sign-in");
       },
     });
 
-    const oldAwaiter = observer.refetch();
+    const oldAwaiter = observer.refetch().catch(() => undefined);
     await waitFor(() => expect(reads).toBe(1));
     move("bearer");
-    await expect(oldAwaiter).resolves.toMatchObject({
-      status: "success",
-      data: "new sign-in",
+    expect(signals[0]?.aborted).toBe(false);
+    firstRead.reject(new Error("refused under the old sign-in"));
+    await oldAwaiter;
+    await waitFor(() => expect(observer.getCurrentResult().data).toBe("new sign-in"));
+    expect(signals[0]?.aborted).toBe(false);
+    expect(reads).toBe(2);
+  });
+
+  it("leaves an in-flight read live and does not re-ask if it succeeds after a move", async () => {
+    const { move } = install();
+    const firstRead = Promise.withResolvers<string>();
+    let signal: AbortSignal | null = null;
+    let reads = 0;
+    const observer = observe({
+      queryKey: ["auth", "in-flight-success"],
+      meta: signInReadMeta("viewer", null),
+      queryFn: ({ signal: readSignal }) => {
+        reads += 1;
+        signal = readSignal;
+        return firstRead.promise;
+      },
     });
-    expect(reads).toBe(2);
-    firstRead.resolve("old sign-in");
-    await Promise.resolve();
-    expect(reads).toBe(2);
-    expect(observer.getCurrentResult().data).toBe("new sign-in");
+
+    const awaiter = observer.refetch();
+    await waitFor(() => expect(reads).toBe(1));
+    move("verified");
+    expect(signal?.aborted).toBe(false);
+    firstRead.resolve("current sign-in");
+    await awaiter;
+    await waitFor(() =>
+      expect(observer.getCurrentResult()).toMatchObject({
+        status: "success",
+        data: "current sign-in",
+      }),
+    );
+    expect(signal?.aborted).toBe(false);
+    expect(reads).toBe(1);
   });
 
   it("re-reads a failure answer selected by the query's failedAnswer predicate", async () => {
