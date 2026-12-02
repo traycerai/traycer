@@ -6,7 +6,7 @@ import {
   readHostPidMetadataEvidence,
 } from "../host/pid-metadata";
 import { CLI_ERROR_CODES, cliError, type CliError } from "../runner/errors";
-import type { ServiceController, StopServiceOptions } from "./index";
+import type { StopServiceOptions } from "./index";
 import type { ServiceLabel } from "./label";
 import { forceStopHostProcessReporting } from "./platforms/desktop-agent-shutdown";
 
@@ -73,7 +73,7 @@ function canonical(probe: HomeProbe, path: string): string {
 export const SERVICE_RUNS_ANOTHER_HOME =
   "the Traycer host service on this computer runs another home.";
 
-function runsAnotherHome(verb: string, label: ServiceLabel): CliError {
+export function runsAnotherHome(verb: string, label: ServiceLabel): CliError {
   return cliError({
     code: CLI_ERROR_CODES.SERVICE_RUNS_ANOTHER_HOME,
     message: `${verb}: ${SERVICE_RUNS_ANOTHER_HOME}`,
@@ -83,87 +83,20 @@ function runsAnotherHome(verb: string, label: ServiceLabel): CliError {
 }
 
 /**
- * Outermost: the routes that write, remove, replace or launch through the
- * service, refused (or, for a removal, skipped) for a home the service does
- * not run before anything is written - no invocation record, no stop intent,
- * no registration.
- *
- * A launch (`start`, `restart`, the restart halves) would start or restart the
- * other home's host, and stopping this home's host for a restart that cannot
- * relaunch it would leave it down; so they are refused with the same sentence
- * as a registration. `retireCompetingRegistration` keeps
- * its never-throws contract and answers `not-applicable`: from this home there
- * is no registration of its own to repair.
- */
-export function withHomeBoundRegistration(
-  controller: ServiceController,
-  runsThisHome: () => boolean,
-): ServiceController {
-  return {
-    ...controller,
-    install: async (options) => {
-      if (!runsThisHome())
-        throw runsAnotherHome("service install", options.label);
-      return controller.install(options);
-    },
-    takeoverDesktopRegistration: async (label) => {
-      if (!runsThisHome()) {
-        throw runsAnotherHome("service install --takeover", label);
-      }
-      return controller.takeoverDesktopRegistration(label);
-    },
-    // Nothing to remove: the registration under the label is the other
-    // home's. Skipped here, before the stop intent and the record
-    // transaction, so a removal that touches nothing writes nothing either.
-    uninstall: async (options) => {
-      if (runsThisHome()) return controller.uninstall(options);
-    },
-    retireCompetingRegistration: async (label) => {
-      if (!runsThisHome()) return { kind: "not-applicable" };
-      return controller.retireCompetingRegistration(label);
-    },
-    start: async (label) => {
-      if (!runsThisHome()) throw runsAnotherHome("service start", label);
-      return controller.start(label);
-    },
-    restart: async (label) => {
-      if (!runsThisHome()) throw runsAnotherHome("service restart", label);
-      return controller.restart(label);
-    },
-    stopForRestart: async (label, options) => {
-      if (!runsThisHome()) throw runsAnotherHome("service restart", label);
-      return controller.stopForRestart(label, options);
-    },
-    relaunchAfterRestart: async (label, stop) => {
-      if (!runsThisHome()) throw runsAnotherHome("service restart", label);
-      return controller.relaunchAfterRestart(label, stop);
-    },
-  };
-}
-
-/**
- * Innermost, beneath the stop intent: a stop for a home the service does not
- * run never reaches the service manager.
- *
- * It keeps this home's own pid path: a forced stop signals the host this
- * home published, as the forced routes do once the unit is down, after the
- * stop intent its supervisor reads; a plain stop asks nothing of anyone and
- * reports what is published, so it says stopped only when no host of this
+ * A stop for a home the service does not run, which never reaches the service
+ * manager. It keeps this home's own pid path: a forced stop signals the host
+ * this home published, as the forced routes do once the unit is down, after
+ * the stop intent its supervisor reads; a plain stop asks nothing of anyone
+ * and reports what is published, so it says stopped only when no host of this
  * home runs.
  */
-export function withHomeBoundStop(
-  controller: ServiceController,
-  runsThisHome: () => boolean,
-): ServiceController {
-  return {
-    ...controller,
-    stop: async (label, options) => {
-      if (runsThisHome()) return controller.stop(label, options);
-      return options.force
-        ? forceStopThisHomesHost(label, options)
-        : confirmNoHostOfThisHome(label);
-    },
-  };
+export async function stopForAnotherHome(
+  label: ServiceLabel,
+  options: StopServiceOptions,
+): Promise<void> {
+  return options.force
+    ? forceStopThisHomesHost(label, options)
+    : confirmNoHostOfThisHome(label);
 }
 
 async function forceStopThisHomesHost(

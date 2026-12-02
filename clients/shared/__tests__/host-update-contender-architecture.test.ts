@@ -1923,6 +1923,56 @@ function facadeInternalVerifierViolations(
         }
         return false;
       })();
+      // The home binding (`withHomeBoundRegistration` / `withHomeBoundStop`)
+      // adds a refusal and otherwise hands each method, unchanged, to the
+      // controller it wraps, whose own edges verify authority. Accepted only
+      // in that shape: the call is `controller.<m>(...)` inside the property
+      // `<m>` of the decorator's returned object, behind a `runsThisHome()`
+      // check in the same property.
+      const homeBindingWrapper = (() => {
+        if (relativePath !== "src/service/index.ts") return false;
+        const call = actuator.node;
+        if (
+          !ts.isPropertyAccessExpression(call.expression) ||
+          !ts.isIdentifier(call.expression.expression) ||
+          call.expression.expression.text !== "controller"
+        )
+          return false;
+        const method = call.expression.name.text;
+        let current: ts.Node | undefined = call.parent;
+        let property: ts.PropertyAssignment | undefined;
+        while (current !== undefined) {
+          if (
+            property === undefined &&
+            ts.isPropertyAssignment(current) &&
+            ts.isIdentifier(current.name)
+          ) {
+            if (current.name.text !== method) return false;
+            property = current;
+          }
+          if (
+            property !== undefined &&
+            ts.isFunctionDeclaration(current) &&
+            (current.name?.text === "withHomeBoundRegistration" ||
+              current.name?.text === "withHomeBoundStop")
+          ) {
+            let guarded = false;
+            const walk = (child: ts.Node) => {
+              if (
+                ts.isCallExpression(child) &&
+                ts.isIdentifier(child.expression) &&
+                child.expression.text === "runsThisHome"
+              )
+                guarded = true;
+              ts.forEachChild(child, walk);
+            };
+            walk(property.initializer);
+            return guarded;
+          }
+          current = current.parent;
+        }
+        return false;
+      })();
       return !(
         verifier ||
         (actuator.registration && callbackHasLiveVerifier(actuator.node)) ||
@@ -1930,6 +1980,7 @@ function facadeInternalVerifierViolations(
         legacyCoreOwner ||
         legacyStopIntentWrapper ||
         legacyCliInvocationWrapper ||
+        homeBindingWrapper ||
         legacyCoreFacade
       );
     })

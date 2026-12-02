@@ -84,6 +84,17 @@ vi.mock("../../host/stop-intent", () => ({
   clearStopIntent: async () => undefined,
 }));
 
+// Every test file runs on a temp HOME (`vitest.setup.ts`). Here that home
+// stands for the account's own, the one its service manager runs.
+vi.mock("../home-binding", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../home-binding")>();
+  const os = await import("node:os");
+  return {
+    ...actual,
+    OS_HOME_PROBE: { ...actual.OS_HOME_PROBE, accountHome: () => os.homedir() },
+  };
+});
+
 vi.mock("../../host/incumbent-check", () => ({
   findLiveIncumbentHost: async () => null,
 }));

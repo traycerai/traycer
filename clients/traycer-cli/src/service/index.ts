@@ -19,9 +19,9 @@ import { createWindowsController, epochMicrosNow } from "./platforms/windows";
 import { assertNotInsideHostUnit } from "../host/cgroup-relocation";
 import {
   OS_HOME_PROBE,
+  runsAnotherHome,
   serviceManagerRunsThisHome,
-  withHomeBoundRegistration,
-  withHomeBoundStop,
+  stopForAnotherHome,
 } from "./home-binding";
 import { clearStopIntent, writeStopIntent } from "../host/stop-intent";
 import { findLiveIncumbentHost } from "../host/incumbent-check";
@@ -627,6 +627,82 @@ export function withStopIntent(
         await retireIntentIfHostSurvived(label.environment);
         throw error;
       }
+    },
+  };
+}
+
+/**
+ * Outermost: the routes that write, remove, replace or launch through the
+ * service, refused (or, for a removal, skipped) for a home the service does
+ * not run before anything is written - no invocation record, no stop intent,
+ * no registration.
+ *
+ * A launch (`start`, `restart`, the restart halves) would start or restart the
+ * other home's host, and stopping this home's host for a restart that cannot
+ * relaunch it would leave it down; so they are refused with the same sentence
+ * as a registration. `retireCompetingRegistration` keeps
+ * its never-throws contract and answers `not-applicable`: from this home there
+ * is no registration of its own to repair.
+ */
+function withHomeBoundRegistration(
+  controller: ServiceController,
+  runsThisHome: () => boolean,
+): ServiceController {
+  return {
+    ...controller,
+    install: async (options) => {
+      if (!runsThisHome())
+        throw runsAnotherHome("service install", options.label);
+      return controller.install(options);
+    },
+    takeoverDesktopRegistration: async (label) => {
+      if (!runsThisHome()) {
+        throw runsAnotherHome("service install --takeover", label);
+      }
+      return controller.takeoverDesktopRegistration(label);
+    },
+    // Nothing to remove: the registration under the label is the other
+    // home's. Skipped here, before the stop intent and the record
+    // transaction, so a removal that touches nothing writes nothing either.
+    uninstall: async (options) => {
+      if (runsThisHome()) return controller.uninstall(options);
+    },
+    retireCompetingRegistration: async (label) => {
+      if (!runsThisHome()) return { kind: "not-applicable" };
+      return controller.retireCompetingRegistration(label);
+    },
+    start: async (label) => {
+      if (!runsThisHome()) throw runsAnotherHome("service start", label);
+      return controller.start(label);
+    },
+    restart: async (label) => {
+      if (!runsThisHome()) throw runsAnotherHome("service restart", label);
+      return controller.restart(label);
+    },
+    stopForRestart: async (label, options) => {
+      if (!runsThisHome()) throw runsAnotherHome("service restart", label);
+      return controller.stopForRestart(label, options);
+    },
+    relaunchAfterRestart: async (label, stop) => {
+      if (!runsThisHome()) throw runsAnotherHome("service restart", label);
+      return controller.relaunchAfterRestart(label, stop);
+    },
+  };
+}
+
+/**
+ * Innermost, beneath the stop intent: a stop for a home the service does not
+ * run never reaches the service manager (`stopForAnotherHome`).
+ */
+function withHomeBoundStop(
+  controller: ServiceController,
+  runsThisHome: () => boolean,
+): ServiceController {
+  return {
+    ...controller,
+    stop: async (label, options) => {
+      if (runsThisHome()) return controller.stop(label, options);
+      return stopForAnotherHome(label, options);
     },
   };
 }
