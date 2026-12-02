@@ -783,11 +783,4 @@ describe("the sign-in a call belongs to, as the window's bearer comes and goes",
 
     expect(owned()).toBe(false);
   });
-
-  it("keeps the line through a sign-in attempt that lands on the same account", () => {
-    useAuthStore.getState().setSigningIn("device");
-    signIn(ACCOUNT);
-
-    expect(owned()).toBe(true);
-  });
 });

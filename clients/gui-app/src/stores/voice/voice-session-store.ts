@@ -582,23 +582,20 @@ function bearerAccountOf(state: AuthState): string | null {
  * against the sign-in already current.
  *
  * A call belongs to the sign-in it was placed under, and that sign-in ends
- * when this window loses its bearer or another account takes the window.
- * A `signed-out` projection drops the bearer, a credentials read fault's
- * unclassified one too. Account data holds through that projection, but a
- * call's line does not, as on main. Two states drop no held bearer:
- * `signing-in`, and a failed attempt's `signed-out`, which a window holding a
- * session never reaches because the attempt restores that session. The
- * projection after them decides. A same-account bearer replacement does not
+ * when this window's bearer goes, for whatever reason, or another account
+ * takes the window. The store holds no bearer, but its status tracks one:
+ * `AuthService` commits a null bearer only in `applySignedOut`, which then
+ * projects `signed-out` (sign-out, a credentials read fault, a failed
+ * attempt, the no-local-host verdict fallback), and in `dispose`, which ends
+ * the window's auth runtime and projects nothing. Every `signed-out` comes
+ * from that commit, whatever its cause. `signing-in` keeps the bearer, so the
+ * projection after it decides. A same-account bearer replacement does not
  * move the store and keeps the sign-in, so a rotation by another window or
  * the CLI leaves a live call running.
  */
 let heldAccount = bearerAccountOf(useAuthStore.getState());
 useAuthStore.subscribe((state) => {
-  if (
-    state.status === "signing-in" ||
-    (state.status === "signed-out" && state.signedOutCause === "attempt-failed")
-  )
-    return;
+  if (state.status === "signing-in") return;
   const next = bearerAccountOf(state);
   const ended = heldAccount !== null && next !== heldAccount;
   heldAccount = next;
