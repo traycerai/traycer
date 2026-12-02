@@ -1,3 +1,4 @@
+import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import type { LandingDraftTransfer } from "../windows/per-window-state";
 import { movedTabLayout } from "../windows/moved-tab-layout";
 import { dialog } from "electron";
@@ -267,7 +268,7 @@ async function openEpicInNewWindow(
               "[windows-ipc] destination move state persistence failed",
               {
                 windowId,
-                error,
+                error: loggableError(error),
               },
             );
           });
@@ -298,7 +299,7 @@ async function openEpicInNewWindow(
     .catch((error: unknown) => {
       log.warn("[windows-ipc] source move state persistence failed", {
         windowId: sourceWindowId,
-        error,
+        error: loggableError(error),
       });
     });
   bridge.windowRegistry.focusById(destinationWindowId);

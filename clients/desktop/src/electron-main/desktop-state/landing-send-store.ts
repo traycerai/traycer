@@ -15,6 +15,10 @@ import type {
   DesktopStateTimer,
 } from "./desktop-state-service";
 import {
+  DESKTOP_STATE_FAULT_LOG_EVERY,
+  loggableError,
+} from "@traycer-clients/shared/platform/desktop-state-fault";
+import {
   confirmLandingDraftHostDelete,
   EMPTY_LANDING_DRAFT_RETIREMENTS,
   migrateLandingDraftRetirements,
@@ -24,7 +28,6 @@ import {
   type LandingDraftRetiredState,
   type LandingDraftRetirements,
 } from "./landing-draft-retirements";
-import { loggableError } from "./loggable-error";
 import type { UndeliveredSendsFs } from "./undelivered-sends-store";
 
 export const LANDING_SENDS_FILE_NAME = "landing-sends.json";
@@ -40,8 +43,15 @@ export const LANDING_SENDS_CLEARED_BY_STORE: ReadonlySet<string> = new Set([
 const FORMAT_VERSION = 2;
 const RETRY_BASE_MS = 1_000;
 const RETRY_MAX_MS = 30_000;
-/** While held, one line in this many retries says so again. */
-const STILL_HELD_LOG_EVERY = 10;
+
+type LandingSendWrite =
+  | "stamp"
+  | "settle"
+  | "retire-draft"
+  | "resolve-delete-target"
+  | "confirm-delete"
+  | "prune"
+  | "clear";
 
 interface StoredStamp extends LandingSendStamp {
   readonly sendSequence: number;
@@ -79,6 +89,7 @@ type StoreStatus =
 /** What the store needs from `DesktopStateService`. */
 export interface LandingSendsLedger {
   clearFence(): {
+    readonly revision: number;
     readonly generation: number;
     readonly cutoff: number;
   } | null;
@@ -132,6 +143,7 @@ export class LandingSendStore {
   private retry: DesktopStateTimer | null = null;
   private retryAttempt = 0;
   private pendingDirectorySync = false;
+  private readonly writeFailures = new Map<LandingSendWrite, number>();
   /**
    * Each renderer's acknowledged delivery revision, by its window: main
    * holds every write it made before it heard of them.
@@ -364,18 +376,20 @@ export class LandingSendStore {
     request: Extract<LandingSendsRequest, { readonly kind: "retire-draft" }>,
     state: LandingSendsState,
   ): LandingSendsAnswer {
-    const { draftId, deleteTarget, hostDeleted } = request;
+    const { draftId, deleteTarget, hostDeleted, clearRevision } = request;
+    if (this.options.ledger.clearFence()?.revision !== clearRevision)
+      return unchanged({ kind: "stale", view: this.viewOf(state) });
     const alreadyRetired = state.retirements.entries.has(draftId);
-    let retirements = retireLandingDraftId(
-      state.retirements,
-      draftId,
-      this.options.clock.now(),
-    );
+    let retirements = retireLandingDraftId(state.retirements, draftId);
     if (
       hostDeleted &&
       !state.deliveries.some((delivery) => delivery.draftId === draftId)
     )
-      retirements = confirmLandingDraftHostDelete(retirements, draftId);
+      retirements = confirmLandingDraftHostDelete(
+        retirements,
+        draftId,
+        this.options.clock.now(),
+      );
     if (retirements === state.retirements)
       return unchanged({ kind: "draft-retired", view: this.viewOf(state) });
     const revision = state.deliveryRevision + (alreadyRetired ? 0 : 1);
@@ -433,7 +447,7 @@ export class LandingSendStore {
       return unchanged({ kind: "unavailable", reason: "not saved" });
     this.createWindows.set(request.draftId, windowId);
     return {
-      response: { kind: "stamped", view: this.viewOf(next) },
+      response: { kind: "stamped", view: this.viewOf(this.readyState()) },
       changed: true,
       delivered: null,
     };
@@ -480,11 +494,7 @@ export class LandingSendStore {
       clearedStampIds,
       deliveryRevision: revision,
       retirements: landed
-        ? retireLandingDraftId(
-            state.retirements,
-            request.draftId,
-            this.options.clock.now(),
-          )
+        ? retireLandingDraftId(state.retirements, request.draftId)
         : state.retirements,
       deliveries: landed
         ? [
@@ -510,7 +520,7 @@ export class LandingSendStore {
     return {
       response: {
         kind: cleared ? "stale" : "settled",
-        view: this.viewOf(next),
+        view: this.viewOf(this.readyState()),
       },
       changed: true,
       delivered: landed ? request.draftId : null,
@@ -554,7 +564,10 @@ export class LandingSendStore {
     if (!this.commit(next, "resolve-delete-target"))
       return unchanged({ kind: "unavailable", reason: "not saved" });
     return {
-      response: { kind: "delete-target-resolved", view: this.viewOf(next) },
+      response: {
+        kind: "delete-target-resolved",
+        view: this.viewOf(this.readyState()),
+      },
       changed: true,
       delivered: null,
     };
@@ -579,6 +592,7 @@ export class LandingSendStore {
       retirements: confirmLandingDraftHostDelete(
         state.retirements,
         request.draftId,
+        this.options.clock.now(),
       ),
     };
     if (!this.commit(next, "confirm-delete"))
@@ -610,16 +624,15 @@ export class LandingSendStore {
         revision > this.removalsWrittenUpTo ||
         !hostDeleteConfirmed(state, draftId),
     );
-    const retirements = trimLandingDraftRetirements(
-      state.retirements,
+    const next = boundRetirements(
+      { ...state, deliveries },
       this.options.clock.now(),
-      new Set(deliveries.map(({ draftId }) => draftId)),
     );
     if (
       deliveries.length !== state.deliveries.length ||
-      retirements !== state.retirements
+      next.retirements !== state.retirements
     )
-      this.commit({ ...state, deliveries, retirements }, "prune");
+      this.commit(next, "prune");
   }
 
   private viewOf(state: LandingSendsState): LandingSendsView {
@@ -654,10 +667,9 @@ export class LandingSendStore {
 
   /** Clear removes local drafts while their creates can still land. */
   private acceptClear(): void {
-    if (this.status.kind !== "ready") {
-      this.load();
-      return;
-    }
+    // A read retry can publish window rows synchronously. Let the Clear
+    // listeners discard their old snapshots before normal read recovery.
+    if (this.status.kind !== "ready") return;
     const { state } = this.status;
     const cleared = {
       ...state,
@@ -670,22 +682,48 @@ export class LandingSendStore {
   }
 
   /** Publish the new ledger only after rename and directory sync. */
-  private commit(next: LandingSendsState, what: string): boolean {
+  private commit(proposed: LandingSendsState, what: LandingSendWrite): boolean {
     const fence = this.options.ledger.clearFence();
     if (fence === null) return false;
+    const next =
+      what === "prune"
+        ? proposed
+        : boundRetirements(proposed, this.options.clock.now());
     try {
       this.options.fs.writeFile(this.tmpPath, fileText(next, fence.generation));
       this.options.fs.rename(this.tmpPath, this.path);
     } catch (error) {
-      this.options.logger.warn("[landing-sends] could not save", {
-        what,
-        error: loggableError(error),
-      });
+      const retries = this.writeFailures.get(what);
+      if (retries === undefined) {
+        this.options.logger.warn("[landing-sends] could not save", {
+          what,
+          error: loggableError(error),
+        });
+      } else if (retries % DESKTOP_STATE_FAULT_LOG_EVERY === 0) {
+        this.options.logger.warn("[landing-sends] still could not save", {
+          what,
+          retries,
+          error: loggableError(error),
+        });
+      }
+      this.writeFailures.set(what, (retries ?? 0) + 1);
       return false;
     }
     if (!this.syncDirectory()) return false;
+    if (this.writeFailures.delete(what))
+      this.options.logger.info("[landing-sends] saved again", { what });
     const previous = this.status.kind === "ready" ? this.status.state : null;
     this.status = { kind: "ready", state: next };
+    if (
+      next.retirements.hardCapActive &&
+      previous?.retirements.hardCapActive !== true
+    )
+      this.options.logger.warn(
+        "[landing-sends] retirement ledger hard cap reached",
+        {
+          code: "RETIREMENT_LEDGER_HARD_CAP",
+        },
+      );
     if (previous !== null && next.retirements !== previous.retirements)
       this.emitRetirementChange();
     return true;
@@ -715,9 +753,15 @@ export class LandingSendStore {
         error: loggableError(error),
       });
     this.status = { kind: "held", reason };
-    if (wasReady) this.emitRetirementChange();
+    if (wasReady) {
+      this.emitRetirementChange();
+      this.emit();
+    }
     if (this.retry !== null) return;
-    if (this.retryAttempt > 0 && this.retryAttempt % STILL_HELD_LOG_EVERY === 0)
+    if (
+      this.retryAttempt > 0 &&
+      this.retryAttempt % DESKTOP_STATE_FAULT_LOG_EVERY === 0
+    )
       this.options.logger.warn("[landing-sends] still not served", {
         reason,
         retries: this.retryAttempt,
@@ -752,11 +796,26 @@ function isMissing(error: unknown): boolean {
   return isRecord(error) && error.code === "ENOENT";
 }
 
+function boundRetirements(
+  state: LandingSendsState,
+  now: number,
+): LandingSendsState {
+  const retirements = trimLandingDraftRetirements(state.retirements, now);
+  if (retirements === state.retirements) return state;
+  return {
+    ...state,
+    retirements,
+    deliveries: state.deliveries.filter(({ draftId }) =>
+      retirements.entries.has(draftId),
+    ),
+  };
+}
+
 function hostDeleteConfirmed(
   state: LandingSendsState,
   draftId: string,
 ): boolean {
-  return state.retirements.entries.get(draftId)?.hostDeleteConfirmed === true;
+  return state.retirements.entries.get(draftId)?.hostDeleteConfirmedAt != null;
 }
 
 function fileText(state: LandingSendsState, generation: number): string {
@@ -771,6 +830,7 @@ function fileText(state: LandingSendsState, generation: number): string {
       clearedStampIds: [...state.clearedStampIds],
       retirements: {
         sequence: state.retirements.sequence,
+        hardCapActive: state.retirements.hardCapActive,
         entries: Object.fromEntries(state.retirements.entries),
       },
     },
@@ -831,7 +891,7 @@ function parseFile(
           parseIds(body.retiredDraftIds),
           now,
         )
-      : readLandingDraftRetirements(body.retirements);
+      : readLandingDraftRetirements(body.retirements, now);
   if (
     retirements === null ||
     deliveries.some(({ draftId }) => !retirements.entries.has(draftId))

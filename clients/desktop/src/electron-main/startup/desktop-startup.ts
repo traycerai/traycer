@@ -1,3 +1,4 @@
+import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { SandboxArtifactServer } from "../app/sandbox-artifact-server";
 import { createHostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
 import { createHostTokenFilePersistence } from "@traycer-clients/shared/auth/host-token-file";
@@ -753,7 +754,9 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   });
   // Until the store loads, every operation waits for it, retried.
   await draftImageStore.load().catch((error: unknown) => {
-    log.warn("[draft-images] could not load the store", { error });
+    log.warn("[draft-images] could not load the store", {
+      error: loggableError(error),
+    });
   });
   const undeliveredSends = new UndeliveredSendsStore({
     directory: join(app.getPath("userData"), DESKTOP_STATE_DIRECTORY_NAME),
@@ -912,6 +915,8 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
 
   const ownership = new EpicWindowOwnership(desktopStateStore);
   const perWindowState = new PerWindowState(desktopStateStore);
+  // Before any window reads its drafts: a delivered draft is never served.
+  perWindowState.bindDeliveredLandingDrafts(landingSends);
   // Every window's landing drafts and canvases, as main holds them and as the
   // file has them: never narrower than either.
   draftImageStore.registerPersistedImageRootSource(() => {
@@ -1129,7 +1134,6 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   );
   bridge.installDraftImages(draftImageStore);
   bridge.installUndeliveredSends(undeliveredSends);
-  perWindowState.bindDeliveredLandingDrafts(landingSends);
   bridge.installLandingSends(landingSends, perWindowState);
   bridge.disposeFns.push(() => {
     landingSends.dispose();
@@ -1748,10 +1752,14 @@ function wireAppLifecycle(state: BootState, services: LifecycleServices): void {
   const flushShellState = async (): Promise<void> => {
     await Promise.all([
       services.desktopStateStore.flush().catch((err) => {
-        log.warn("[desktop] per-window state flush failed", err);
+        log.warn("[desktop] per-window state flush failed", {
+          error: loggableError(err),
+        });
       }),
       services.windowGeometryPersistence.flushLatest().catch((err) => {
-        log.warn("[desktop] window-geometry flush failed", err);
+        log.warn("[desktop] window-geometry flush failed", {
+          error: loggableError(err),
+        });
       }),
     ]);
   };
@@ -1762,7 +1770,9 @@ function wireAppLifecycle(state: BootState, services: LifecycleServices): void {
     flushState: flushShellState,
     flushDesktopState: () =>
       services.desktopStateService.flush().catch((err) => {
-        log.error("[desktop] desktop state flush failed", err);
+        log.error("[desktop] desktop state flush failed", {
+          error: loggableError(err),
+        });
       }),
     flushTimeoutMs: QUIT_STATE_FLUSH_TIMEOUT_MS,
     schedule: (delayMs, callback) => {

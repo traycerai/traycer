@@ -1145,7 +1145,9 @@ describe("desktop state account ipc", () => {
           value: record("late-departing-pick"),
         },
       );
-      await expect(lateEdit).rejects.toThrow(/not bound under this admission/);
+      await expect(lateEdit).rejects.toMatchObject({
+        name: "DesktopStateAdmissionError",
+      });
 
       failCutoff = false;
       await service.flush();
@@ -1453,7 +1455,7 @@ describe("desktop state account ipc", () => {
             value: record("from-old-admission"),
           },
         ),
-      ).rejects.toThrow(/not bound/);
+      ).rejects.toMatchObject({ name: "DesktopStateAdmissionError" });
       expect(
         await writtenNames(harness.directory, RUN_FILE, ACCOUNT_A),
       ).toEqual([]);
@@ -1491,7 +1493,7 @@ describe("desktop state account ipc", () => {
             value: record("must-stay-cleared"),
           },
         ),
-      ).rejects.toThrow(/not bound under this admission/);
+      ).rejects.toMatchObject({ name: "DesktopStateAdmissionError" });
       expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBeNull();
 
       const { admissionId, clearRevision } = harness.accounts.current();
@@ -1580,7 +1582,7 @@ describe("desktop state account ipc", () => {
             id: { key: RUN_KEY, accountId: ACCOUNT_A },
           },
         ),
-      ).rejects.toThrow(/not bound/);
+      ).rejects.toMatchObject({ name: "DesktopStateAdmissionError" });
       await harness.fs.settled();
 
       expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBe(
@@ -1688,7 +1690,9 @@ describe("desktop state account ipc", () => {
         expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBe(
           "imported-while-held",
         );
-        await expect(writing).rejects.toThrow(/not bound/);
+        await expect(writing).rejects.toMatchObject({
+          name: "DesktopStateAdmissionError",
+        });
         expect(sentWindows(harness.bridge, ACCOUNT_A)).toEqual([]);
       } finally {
         held?.finish(null);
@@ -1819,7 +1823,7 @@ describe("desktop state account ipc", () => {
             id: { key: RUN_KEY, accountId: ACCOUNT_A },
           },
         ),
-      ).rejects.toThrow(/not bound/);
+      ).rejects.toMatchObject({ name: "DesktopStateAdmissionError" });
       await harness.fs.settled();
 
       expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBe(
@@ -1876,7 +1880,9 @@ describe("desktop state account ipc", () => {
       await harness.fs.settled();
 
       expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBe("kept");
-      await expect(writing).rejects.toThrow(/not bound/);
+      await expect(writing).rejects.toMatchObject({
+        name: "DesktopStateAdmissionError",
+      });
       expect(loadResult(await loading).kind).toBe("loaded");
     });
   });
@@ -1936,7 +1942,9 @@ describe("desktop state account ipc", () => {
       await harness.fs.settled();
 
       expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBe("kept");
-      await expect(writing).rejects.toThrow(/not bound/);
+      await expect(writing).rejects.toMatchObject({
+        name: "DesktopStateAdmissionError",
+      });
     });
   });
 

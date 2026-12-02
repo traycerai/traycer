@@ -1,3 +1,4 @@
+import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import {
   browserCanvasHydration,
   isBrowserCanvasHydrated,
@@ -357,10 +358,11 @@ function installDesktopWindowsBridge(
       // semantics) rather than leaving hydration permanently pending - a
       // route gated on `useWindowsBridgeHydrated()` (e.g. `/draft/new`) would
       // otherwise spin forever.
-      appLogger.error(
+      appLogger.errorWithFields(
         "[windows-bridge] per-window snapshot hydration failed",
-        {},
-        error,
+        {
+          error: loggableDesktopStateIpcError(error),
+        },
       );
       tabsCompatible = false;
       configureDesktopTabsAuthority(false);
@@ -414,7 +416,7 @@ async function verifyDesktopTabsCompatibility(
     };
   } catch (error) {
     appLogger.warn("[windows-bridge] desktop tab persistence unavailable", {
-      error: error instanceof Error ? error.message : "unknown error",
+      error: loggableDesktopStateIpcError(error),
     });
     return { supported: false, acknowledgedRevision: null };
   }

@@ -32,7 +32,10 @@ import type {
   DesktopStateLogger,
   DesktopStateTimer,
 } from "./desktop-state-service";
-import { loggableError } from "./loggable-error";
+import {
+  DESKTOP_STATE_FAULT_LOG_EVERY,
+  loggableError,
+} from "@traycer-clients/shared/platform/desktop-state-fault";
 
 export const UNDELIVERED_SENDS_FILE_NAME = "undelivered-sends.json";
 const TMP_FILE_NAME = `${UNDELIVERED_SENDS_FILE_NAME}.tmp`;
@@ -242,6 +245,8 @@ export class UndeliveredSendsStore {
   private text: string | null = null;
   private retry: DesktopStateTimer | null = null;
   private retryAttempt = 0;
+  private unreadableJournalReported = false;
+  private writeFailures = 0;
   /**
    * A clear's empty rewrite did not reach disk. The older file reads as
    * cleared meanwhile; the rewrite is retried so its bytes still leave.
@@ -405,6 +410,11 @@ export class UndeliveredSendsStore {
       this.rewriteCleared(fence.generation);
     cancelTimer(this.retry);
     this.retry = null;
+    if (this.retryAttempt > 0)
+      this.options.logger.info(
+        "[desktop-state] undelivered sends served again",
+        null,
+      );
     this.retryAttempt = 0;
     if (!wasServing) this.emitAll();
   }
@@ -416,7 +426,8 @@ export class UndeliveredSendsStore {
     this.cleanup = null;
     cancelTimer(this.retry);
     this.retry = null;
-    this.settleRewrite();
+    cancelTimer(this.rewrite);
+    this.rewrite = null;
   }
 
   onChange(listener: (keys: readonly string[]) => void): () => void {
@@ -862,6 +873,11 @@ export class UndeliveredSendsStore {
       failure = error;
     }
     if (failure === null) {
+      if (this.cleanupAttempt > 0)
+        this.options.logger.info(
+          "[desktop-state] replayed held sends removed",
+          null,
+        );
       this.cleanupAttempt = 0;
       return;
     }
@@ -869,6 +885,14 @@ export class UndeliveredSendsStore {
       this.options.logger.warn(
         "[desktop-state] could not prove the replayed held sends removed; will retry",
         { error: loggableError(failure) },
+      );
+    else if (this.cleanupAttempt % DESKTOP_STATE_FAULT_LOG_EVERY === 0)
+      this.options.logger.warn(
+        "[desktop-state] replayed held sends still not removed",
+        {
+          retries: this.cleanupAttempt,
+          error: loggableError(failure),
+        },
       );
     const delay = Math.min(
       RETRY_MAX_MS,
@@ -921,10 +945,13 @@ export class UndeliveredSendsStore {
     const journal = parseJournal(name, text);
     if (journal === null) {
       // Kept on disk, not replayed: its bytes may still be recovered by hand.
-      this.options.logger.warn(
-        "[desktop-state] held undelivered sends were unreadable and were kept",
-        { name },
-      );
+      if (!this.unreadableJournalReported) {
+        this.unreadableJournalReported = true;
+        this.options.logger.warn(
+          "[desktop-state] held undelivered sends were unreadable and were kept",
+          null,
+        );
+      }
       return { kind: "unreadable" };
     }
     return { kind: "journal", journal };
@@ -970,9 +997,9 @@ export class UndeliveredSendsStore {
       this.unlinkIfPresent(kept);
       if (existed) this.options.fs.link(path, kept);
     } catch (error) {
-      this.options.logger.warn(
+      this.noteWriteFailure(
         "[desktop-state] could not keep the held sends before a change; refused",
-        { error: loggableError(error) },
+        error,
       );
       return unavailable("the change could not be saved");
     }
@@ -982,11 +1009,12 @@ export class UndeliveredSendsStore {
       (outcome.kind === "uncertain" && this.syncFolder())
     ) {
       this.unlinkQuietly(kept);
+      this.noteWriteRecovery();
       return null;
     }
-    this.options.logger.warn(
+    this.noteWriteFailure(
       "[desktop-state] could not save a held undelivered send; refused",
-      { error: loggableError(outcome.error) },
+      outcome.error,
     );
     if (outcome.kind === "failed") {
       this.unlinkQuietly(kept);
@@ -995,11 +1023,7 @@ export class UndeliveredSendsStore {
     try {
       if (existed) this.options.fs.rename(kept, path);
       else this.unlinkIfPresent(path);
-    } catch (error) {
-      this.options.logger.warn(
-        "[desktop-state] could not put the held sends back; waiting to settle",
-        { error: loggableError(error) },
-      );
+    } catch {
       this.undecidedJournal = previous;
       return undecided("the change could be neither saved nor put back");
     }
@@ -1054,15 +1078,16 @@ export class UndeliveredSendsStore {
     const text = fileText(next, fence.generation, this.replayedJournals);
     const outcome = this.writeText(text);
     if (outcome.kind === "committed") {
+      this.noteWriteRecovery();
       this.state = next;
       this.text = text;
       this.settleRewrite();
       return null;
     }
     if (outcome.kind === "failed") {
-      this.options.logger.warn(
+      this.noteWriteFailure(
         "[desktop-state] could not save undelivered sends; refused",
-        { error: loggableError(outcome.error) },
+        outcome.error,
       );
       return "the change could not be saved";
     }
@@ -1075,9 +1100,9 @@ export class UndeliveredSendsStore {
     let liveText = live.kind === "text" ? live.text : previous;
     if (live.kind === "error" && rollback.kind === "failed") liveText = text;
     if (liveText === text) {
-      this.options.logger.warn(
+      this.noteWriteFailure(
         "[desktop-state] an undelivered send remains after rollback failed",
-        { error: loggableError(outcome.error) },
+        outcome.error,
       );
       this.state = next;
       this.text = text;
@@ -1095,11 +1120,35 @@ export class UndeliveredSendsStore {
       // A tombstone reclaimed in memory may be back with the older file.
       this.markUnmarkedTombstones();
     }
-    this.options.logger.warn(
+    this.noteWriteFailure(
       "[desktop-state] could not prove undelivered sends saved; rolled back",
-      { error: loggableError(outcome.error) },
+      outcome.error,
     );
     return "the change could not be proven saved";
+  }
+
+  private noteWriteFailure(message: string, error: unknown): void {
+    const retries = this.writeFailures;
+    this.writeFailures += 1;
+    if (retries === 0)
+      this.options.logger.warn(message, { error: loggableError(error) });
+    else if (retries % DESKTOP_STATE_FAULT_LOG_EVERY === 0)
+      this.options.logger.warn(
+        "[desktop-state] undelivered send writes still held",
+        {
+          retries,
+          error: loggableError(error),
+        },
+      );
+  }
+
+  private noteWriteRecovery(): void {
+    if (this.writeFailures === 0) return;
+    this.writeFailures = 0;
+    this.options.logger.info(
+      "[desktop-state] undelivered send writes available again",
+      null,
+    );
   }
 
   /**
@@ -1126,7 +1175,8 @@ export class UndeliveredSendsStore {
     this.undecidedJournal = null;
     this.state = next;
     this.tombstones.clear();
-    this.settleRewrite();
+    cancelTimer(this.rewrite);
+    this.rewrite = null;
     this.rewriteCleared(fence.generation);
     this.emitAll();
   }
@@ -1315,10 +1365,19 @@ export class UndeliveredSendsStore {
     }
     // Uncertain too: the cleared bytes could come back with the folder.
     if (outcome.kind === "uncertain") this.text = text;
-    this.options.logger.warn(
-      "[desktop-state] could not rewrite undelivered sends after a clear; the older file reads as cleared",
-      { error: loggableError(outcome.error) },
-    );
+    if (this.rewriteAttempt === 0)
+      this.options.logger.warn(
+        "[desktop-state] could not rewrite undelivered sends after a clear; the older file reads as cleared",
+        { error: loggableError(outcome.error) },
+      );
+    else if (this.rewriteAttempt % DESKTOP_STATE_FAULT_LOG_EVERY === 0)
+      this.options.logger.warn(
+        "[desktop-state] undelivered sends still not rewritten after a clear",
+        {
+          retries: this.rewriteAttempt,
+          error: loggableError(outcome.error),
+        },
+      );
     const delay = Math.min(
       RETRY_MAX_MS,
       RETRY_BASE_MS * 2 ** Math.min(this.rewriteAttempt, 5),
@@ -1335,6 +1394,11 @@ export class UndeliveredSendsStore {
   private settleRewrite(): void {
     cancelTimer(this.rewrite);
     this.rewrite = null;
+    if (this.rewriteAttempt > 0)
+      this.options.logger.info(
+        "[desktop-state] undelivered sends rewritten after a clear",
+        null,
+      );
     this.rewriteAttempt = 0;
   }
 
@@ -1412,11 +1476,22 @@ export class UndeliveredSendsStore {
       this.state.kind === "journaling"
         ? { ...this.state, retry }
         : { kind: "held", reason, retry };
-    this.options.logger.warn("[desktop-state] undelivered sends are held", {
-      reason,
-      error: loggableError(error),
-    });
-    if (!retry || this.retry !== null) return;
+    if (this.retry !== null) return;
+    if (this.retryAttempt === 0)
+      this.options.logger.warn("[desktop-state] undelivered sends are held", {
+        reason,
+        error: loggableError(error),
+      });
+    else if (this.retryAttempt % DESKTOP_STATE_FAULT_LOG_EVERY === 0)
+      this.options.logger.warn(
+        "[desktop-state] undelivered sends are still held",
+        {
+          reason,
+          retries: this.retryAttempt,
+          error: loggableError(error),
+        },
+      );
+    if (!retry) return;
     const delay = Math.min(
       RETRY_MAX_MS,
       RETRY_BASE_MS * 2 ** Math.min(this.retryAttempt, 5),

@@ -1,3 +1,7 @@
+import {
+  desktopStateFaultMessage,
+  loggableError,
+} from "@traycer-clients/shared/platform/desktop-state-fault";
 import { log } from "../app/logger";
 import {
   RunnerHostEvent,
@@ -21,7 +25,10 @@ async function answerUnwritten<T>(
     return await write;
   } catch (error) {
     if (error instanceof DesktopStateFileUnreadableError)
-      return { unwritten: true, reason: error.message };
+      return {
+        unwritten: true,
+        reason: desktopStateFaultMessage(loggableError(error)),
+      };
     throw error;
   }
 }

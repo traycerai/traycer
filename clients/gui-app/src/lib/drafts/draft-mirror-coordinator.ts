@@ -1142,7 +1142,7 @@ function readLocalOrdinaryDraft(draftId: string): LocalOrdinaryDraft | null {
     .getState()
     .drafts.find((draft) => draft.id === draftId);
   if (landing !== undefined) {
-    if (landing.namedHostId !== null || landingDraftIsRetired(draftId))
+    if (landing.namedHostId !== null || !landingDraftMayRestore(draftId))
       return null;
     const write = ordinaryComposerDraftWrite(
       landingComposerWrite(landing),

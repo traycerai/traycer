@@ -4,7 +4,7 @@ import {
   type LandingSendsResponse,
 } from "@traycer-clients/shared/landing-send-operations";
 import { log } from "../app/logger";
-import { loggableError } from "../desktop-state/loggable-error";
+import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import type {
   LandingDraftCopies,
   LandingSendStore,
@@ -75,8 +75,7 @@ export function registerLandingSendsIpc(
     },
   };
   const fanOutView = (): void => {
-    const view = store.view();
-    if (view !== null) bridge.fanOut(RunnerHostEvent.landingSendsChange, view);
+    bridge.fanOut(RunnerHostEvent.landingSendsChange, store.view());
   };
   store.attachWindows(() =>
     bridge.windowRegistry.records().map(({ windowId }) => windowId),
@@ -116,13 +115,11 @@ export function registerLandingSendsIpc(
       observeDocument(event.sender, windowId);
       const answer = store.call(request.data, windowId, copies);
       if (answer.delivered !== null) {
-        const draftId = answer.delivered;
         // The delivery is on disk: a copy this write misses is never served.
         windows
-          .removeDeliveredLandingDraft(draftId, windowId)
+          .removeDeliveredLandingDraft(answer.delivered, windowId)
           .catch((error: unknown) => {
             log.warn("[landing-sends] delivered draft not yet removed", {
-              draftId,
               error: loggableError(error),
             });
           });

@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { buildPerWindowStateBridge } from "../../../electron-preload/per-window-state-bridge";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DesktopStateStore } from "../../windows/desktop-state-store";
@@ -106,6 +107,7 @@ interface CapturingWindow extends IpcManagedWindow {
 
 const windowRenameFault = vi.hoisted(() => ({
   path: "",
+  unreadablePath: "",
   failNext: false,
   beforeFailure: null as (() => Promise<void>) | null,
   afterRetry: null as (() => void) | null,
@@ -118,12 +120,25 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     if (windowRenameFault.failNext) {
       windowRenameFault.failNext = false;
       await windowRenameFault.beforeFailure?.();
-      throw Object.assign(new Error("rollback rename failed"), { code: "EIO" });
+      throw Object.assign(new Error(`EIO: rollback rename failed at ${to}`), {
+        code: "EIO",
+      });
     }
     await actual.rename(from, to);
     windowRenameFault.afterRetry?.();
   };
-  const mocked = { ...actual, rename };
+  const readFile = async (
+    path: Parameters<typeof actual.readFile>[0],
+    options: Parameters<typeof actual.readFile>[1],
+  ) => {
+    if (path === windowRenameFault.unreadablePath)
+      throw Object.assign(
+        new Error(`EACCES: permission denied, open '${path}'`),
+        { code: "EACCES" },
+      );
+    return actual.readFile(path, options);
+  };
+  const mocked = { ...actual, rename, readFile };
   return { ...mocked, default: mocked };
 });
 
@@ -163,6 +178,10 @@ vi.mock("electron", () => ({
     start: vi.fn(() => 1),
     stop: vi.fn(),
     isStarted: vi.fn(() => true),
+  },
+  ipcRenderer: {
+    invoke: (channel: string, input: unknown): Promise<unknown> =>
+      draftWindowInvoke(channel, 101, input),
   },
   ipcMain: {
     handle: (channel: string, handler: InvokeHandler): void => {
@@ -774,8 +793,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
   it("answers a window's change while the state file cannot be read, without throwing", async () => {
     const directory = await mkdtemp(join(tmpdir(), "traycer-unreadable-"));
     const filePath = join(directory, "desktop-windows.json");
-    // A folder where the file belongs: every read of it fails.
-    await mkdir(filePath);
+    windowRenameFault.unreadablePath = filePath;
     const logger = { warn: vi.fn(), error: vi.fn() };
     const store = new DesktopStateStore({ filePath, logger });
     await store.load();
@@ -789,21 +807,24 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         RunnerHostInvoke.perWindowStateUpdate,
       );
       if (update === undefined) throw new Error("update handler missing");
-      for (const draftId of ["draft-a", "draft-b"]) {
-        await expect(
-          Promise.resolve(
-            update(sender(101), { landingDrafts: [buildDraft(draftId)] }),
-          ),
-        ).resolves.toMatchObject({ unwritten: true });
-      }
+      const reason =
+        "Desktop state fault: DesktopStateFileUnreadableError (EACCES)";
+      await expect(
+        Promise.resolve(
+          update(sender(101), { landingDrafts: [buildDraft("draft-a")] }),
+        ),
+      ).resolves.toEqual({ unwritten: true, reason });
+      const { update: write } = buildPerWindowStateBridge();
+      await expect(
+        write({ landingDrafts: [buildDraft("draft-b")] }),
+      ).rejects.toThrow(reason);
       // Kept for when the file reads.
       expect(perWindowState.get("window-a").landingDrafts).toMatchObject([
         { id: "draft-b" },
       ]);
     } finally {
       bridge.dispose();
-      // The store's retry would otherwise write into the folder after it goes.
-      await rm(filePath, { recursive: true, force: true });
+      windowRenameFault.unreadablePath = "";
       await store.flush();
       await rm(directory, { recursive: true, force: true });
     }
@@ -878,7 +899,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
     try {
       await expect(
         Promise.resolve(draftOpenHandler()(sender(101), original.id)),
-      ).rejects.toThrow("destination load failed after edit");
+      ).resolves.toEqual({ desktopStateFault: { code: null, name: "Error" } });
       await store.flush();
       const reopened = new DesktopStateStore({ filePath, logger });
       await reopened.load();
@@ -1074,7 +1095,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         101,
         draft.id,
       ),
-    ).rejects.toThrow("destination load failed");
+    ).resolves.toEqual({ desktopStateFault: { code: null, name: "Error" } });
     let unrelated: Promise<unknown> | undefined;
     try {
       await rollbackAccepted.promise;
@@ -1152,7 +1173,9 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
             101,
             draft.id,
           ),
-        ).rejects.toMatchObject({ code: "EIO" });
+        ).resolves.toEqual({
+          desktopStateFault: { code: "EIO", name: "Error" },
+        });
         await rollbackWriting.promise;
         original.registry.quitting = true;
         const addedWork =
@@ -1254,7 +1277,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
 
     await expect(
       Promise.resolve(draftOpenHandler()(sender(101), "draft-a")),
-    ).rejects.toThrow("load failed");
+    ).resolves.toEqual({ desktopStateFault: { code: null, name: "Error" } });
 
     // The destination was seeded during `beforeLoad` (before the create
     // promise rejected), so it must be explicitly unwound: cleared and
@@ -1337,7 +1360,9 @@ describe("landing drafts held while the import ledger cannot be read", () => {
           ),
       ).toEqual([["fresh", "held"]]);
       // Written before the ledger could say whether a clear came after it.
-      await expect(fresh).rejects.toThrow("not proven saved");
+      await expect(fresh).resolves.toEqual({
+        desktopStateFault: { code: null, name: "Error" },
+      });
       await store.flush();
       const reopened = new DesktopStateStore({ filePath, logger });
       await reopened.load();

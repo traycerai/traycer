@@ -535,6 +535,66 @@ describe("<WindowsBridgeProvider />", () => {
     expect(getTabSplitCompatibility().supported).toBe(false);
   });
 
+  it.each([
+    [
+      "safe IPC fault",
+      "Desktop state fault: DesktopStateFileUnreadableError (EACCES)",
+      { code: "EACCES", name: "DesktopStateFileUnreadableError" },
+    ],
+    [
+      "legacy IPC fault",
+      "the window state was not saved: EACCES: permission denied, open '/home/alice/.traycer/desktop-windows.json'",
+      { code: null, name: "Error" },
+    ],
+  ])(
+    "logs a failed capability probe with safe fault fields (%s)",
+    async (_kind, message, error) => {
+      const warn = vi
+        .spyOn(console, "warn")
+        .mockImplementation(() => undefined);
+      const { bridge } = createDesktopWindowsBridge();
+      const failingBridge: DesktopWindowsBridge = {
+        ...bridge,
+        perWindowState: {
+          ...bridge.perWindowState,
+          capabilities: () =>
+            Promise.resolve({
+              schemaVersion: 2,
+              features: ["tab-strip-layout-v2", "active-route-v1"],
+            }),
+          update: () => Promise.reject(new Error(message)),
+        },
+      };
+      try {
+        render(
+          <RunnerHostProvider
+            runnerHost={createRunnerHostWithWindows(failingBridge)}
+          >
+            <WindowsBridgeProvider>
+              <HydrationProbe />
+            </WindowsBridgeProvider>
+          </RunnerHostProvider>,
+        );
+        await waitFor(() => {
+          expect(screen.getByTestId("hydration-state").textContent).toBe(
+            "hydrated",
+          );
+        });
+        expect(warn).toHaveBeenCalledWith(
+          `[traycer-gui] ${JSON.stringify({
+            source: "gui-app",
+            level: "warn",
+            message: "[windows-bridge] desktop tab persistence unavailable",
+            fields: { error },
+          })}`,
+        );
+        expect(getTabSplitCompatibility().supported).toBe(false);
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
+
   it("restores the window's own Tracy surface before its layout and sweeps the records of windows the desktop no longer has", async () => {
     const surfaceKey = persistKey(STORE_KEYS.botTabs);
     const record = JSON.stringify({

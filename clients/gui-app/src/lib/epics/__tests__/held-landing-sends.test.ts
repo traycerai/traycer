@@ -1015,6 +1015,38 @@ describe("a landing Send on the desktop", () => {
     },
   );
 
+  it("does not publish a stale window restore when Clear overtakes ledger recovery", async () => {
+    const host = new FakeHost();
+    const main = await startMain(null);
+    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
+    await writeDraft(window, DRAFT, "saved before Clear");
+    const fault = vi.spyOn(main.fs, "readFile").mockImplementationOnce(() => {
+      throw Object.assign(new Error("read denied"), { code: "EIO" });
+    });
+    main.store.load();
+    fault.mockRestore();
+    expect(main.store.retirementReady()).toBe(false);
+    const restored: string[] = [];
+    const onSnapshot = (change: {
+      readonly snapshot: {
+        readonly landingDraftsRestored?: readonly string[] | undefined;
+      };
+    }): void => {
+      restored.push(...(change.snapshot.landingDraftsRestored ?? []));
+    };
+    main.windows.on("change", onSnapshot);
+    try {
+      await landed(main.service.clear({ requestId: "clear during recovery" }));
+      expect(restored).toEqual([]);
+      main.clock.advance(1_000);
+      expect(main.store.retirementReady()).toBe(true);
+      expect(main.windows.landingProjection("w1").landingDrafts).toEqual([]);
+      expect(restored).toEqual([]);
+    } finally {
+      main.windows.off("change", onSnapshot);
+    }
+  });
+
   it("withholds saved rows and projects a fresh draft while the ledger cannot be read", async () => {
     const host = new FakeHost();
     const first = await startMain(null);
@@ -1291,6 +1323,79 @@ describe("a landing Send on the desktop", () => {
     ).toEqual([doc("new unsent text")]);
   });
 
+  it("hides cached tabs and inventory during an uncertain delivery and shows only live rows on recovery", async () => {
+    const host = new FakeHost();
+    const main = await startMain(null);
+    const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
+    const sibling = await openWindow(main, { id: "w2", userId: ALICE, host });
+    const inventory = await import("@/lib/drafts/draft-inventory");
+    const healthyId = "healthy";
+    await writeDraft(sender, DRAFT, "ship it");
+    await writeDraft(sibling, DRAFT, "ship it");
+    await writeDraft(sibling, healthyId, "keep it");
+    const sent = await pressSend(sender, "epic-a", ALICE, DRAFT);
+    if (sent.kind !== "send" || sent.send.stamp === null)
+      throw new Error("not stamped");
+
+    const presented = (): { tabs: string[]; draftRows: string[] } => {
+      const landing = sibling.drafts.useLandingDraftStore.getState().drafts;
+      return {
+        tabs: landing
+          .filter(sibling.drafts.isOpenLandingDraft)
+          .map(({ id }) => id),
+        draftRows: inventory
+          .listDraftInventory({
+            landing,
+            scope: { surface: "landing", activeDraftId: null },
+            filter: "current",
+            composer: {},
+            newChat: {},
+            openChatDraftKeys: new Set(),
+            liveSessionHostIds: new Set(),
+          })
+          .map(({ id }) => id),
+      };
+    };
+    expect(presented().tabs).toEqual([DRAFT, healthyId]);
+    const observed: boolean[] = [];
+    const stop = sibling.port.useLandingSendStamps.subscribe(({ view }) => {
+      observed.push(view !== null);
+    });
+    try {
+      const fault = vi
+        .spyOn(main.fs, "syncDirectory")
+        .mockImplementation(() => {
+          throw Object.assign(new Error("directory sync failed"), {
+            code: "EIO",
+          });
+        });
+      try {
+        expect(
+          sender.port.settleLandingSend({
+            draftId: DRAFT,
+            stamp: sent.send.stamp,
+            outcome: "landed",
+          }),
+        ).toBe("unavailable");
+        expect(observed).toEqual([false]);
+        expect(presented()).toEqual({ tabs: [], draftRows: [] });
+        expect(textOf(sibling, healthyId)).toEqual(doc("keep it"));
+        expect(sibling.mirror.captureLocalOrdinaryDraft(healthyId)).toBeNull();
+      } finally {
+        fault.mockRestore();
+      }
+
+      main.clock.advance(1_000);
+      expect(observed).toEqual([false, true]);
+      expect(presented()).toEqual({
+        tabs: [healthyId],
+        draftRows: [healthyId],
+      });
+    } finally {
+      stop();
+    }
+  });
+
   it("filters a first snapshot serialized before the delivery", async () => {
     const host = new FakeHost();
     const main = await startMain(null);
@@ -1478,7 +1583,15 @@ describe("a landing Send on the desktop", () => {
     await elapse(0);
     expect(main.stamps()[DRAFT]).toBeDefined();
     host.reachable = false;
-    await elapse(SETTLE_RETRY_MS);
+    for (const delay of [5_000, 10_000, 20_000, 30_000, 30_000]) {
+      main.fs.failNext = "rename";
+      await elapse(delay - 1);
+      expect(main.fs.failNext).toBe("rename");
+      await elapse(1);
+      expect(main.fs.failNext).toBe(null);
+      expect(main.stamps()[DRAFT]).toBeDefined();
+    }
+    await elapse(30_000);
 
     expect(await confirmed).toBe("settled");
     expect(main.stamps()).toEqual({});
@@ -1592,6 +1705,7 @@ describe("a landing Send on the desktop", () => {
     });
     expect(shownDrafts(after)).toEqual([replacement]);
     expect(textOf(after, replacement)).toEqual(doc("an unsent edit"));
+    await landed(after.drafts.flushLandingDraftProjection());
   });
 
   it("serves no delivered draft from a window file written before the delivery", async () => {

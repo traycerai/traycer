@@ -1,3 +1,8 @@
+import type { DesktopStateInvokeFailure } from "../../ipc-contracts/desktop-state-fault";
+import {
+  DESKTOP_STATE_FAULT_LOG_EVERY,
+  loggableError,
+} from "@traycer-clients/shared/platform/desktop-state-fault";
 import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
 import type { CredentialRetirementHistory } from "@traycer/protocol/config/credentials-wal";
 import { SandboxArtifactServer } from "../app/sandbox-artifact-server";
@@ -25,6 +30,7 @@ import type { DesktopTrayController } from "../tray/tray";
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
+  RunnerHostSync,
 } from "../../ipc-contracts/ipc-channels";
 import type { ZoomPercent } from "../../ipc-contracts/zoom-types";
 import type { DesktopPublishedHostSnapshot } from "../../ipc-contracts/host-types";
@@ -1367,6 +1373,39 @@ export class RunnerIpcBridge {
       ...args: unknown[]
     ) => unknown | Promise<unknown>,
   ): void {
+    const desktopState =
+      channel.startsWith("runnerHost:draftImages:") ||
+      channel.startsWith("runnerHost:desktopState:") ||
+      channel.startsWith("runnerHost:windows:perWindowState:") ||
+      channel === RunnerHostInvoke.windowsRequestOpenDraftInNewWindow ||
+      channel === RunnerHostInvoke.authSessionReadAccountRetirements ||
+      channel === RunnerHostInvoke.authSessionAcknowledgeAccountRetirements;
+    let rejected = 0;
+    const logsFaults =
+      desktopState && channel !== RunnerHostInvoke.draftImagesClearCompleted;
+    const reject = (
+      err: unknown,
+      message: string,
+    ): DesktopStateInvokeFailure => {
+      if (desktopState) {
+        const error = loggableError(err);
+        // The image store logs its own clear retry streak.
+        if (logsFaults) {
+          if (rejected === 0) log.warn(message, { channel, error });
+          else if (rejected % DESKTOP_STATE_FAULT_LOG_EVERY === 0)
+            log.warn("[runner-ipc] invoke still failing", {
+              channel,
+              error,
+              retries: rejected,
+            });
+          rejected += 1;
+        }
+        // Electron logs rejected invokes before sending the reply.
+        return { desktopStateFault: error };
+      }
+      log.warn(message, { channel, error: describeLogError(err) });
+      throw err;
+    };
     ipcMain.handle(channel, (event, ...args) => {
       if (!this.isTrustedIpcSender(event)) {
         log.warn("[ipc] rejected untrusted sender", {
@@ -1376,21 +1415,18 @@ export class RunnerIpcBridge {
         throw new Error(`IPC sender not trusted for channel ${channel}`);
       }
       try {
-        return Promise.resolve(handler(event, ...args)).catch(
-          (err: unknown) => {
-            log.warn("[runner-ipc] invoke handler failed", {
-              channel,
-              error: describeLogError(err),
-            });
-            throw err;
+        return Promise.resolve(handler(event, ...args)).then(
+          (answer) => {
+            if (rejected > 0) {
+              rejected = 0;
+              log.info("[runner-ipc] invoke available again", { channel });
+            }
+            return answer;
           },
+          (err: unknown) => reject(err, "[runner-ipc] invoke handler failed"),
         );
       } catch (err) {
-        log.warn("[runner-ipc] invoke handler threw", {
-          channel,
-          error: describeLogError(err),
-        });
-        throw err;
+        return reject(err, "[runner-ipc] invoke handler threw");
       }
     });
   }
@@ -1431,7 +1467,14 @@ export class RunnerIpcBridge {
       try {
         event.returnValue = compute(event, ...args);
       } catch (err) {
-        log.warn("[runner-ipc] sync handler failed", { channel, err });
+        const desktopState =
+          channel === RunnerHostSync.landingSends ||
+          channel === RunnerHostSync.undeliveredSends ||
+          channel === RunnerHostSync.desktopStateNoticeFrom;
+        log.warn("[runner-ipc] sync handler failed", {
+          channel,
+          ...(desktopState ? { error: loggableError(err) } : { err }),
+        });
         event.returnValue = null;
       }
     };

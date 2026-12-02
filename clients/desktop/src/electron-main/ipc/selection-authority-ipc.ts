@@ -123,7 +123,7 @@ export function registerSelectionAuthorityIpc(bridge: RunnerIpcBridge): void {
       : null;
   const preferredStore = new DesktopPreferredHostStore(
     resolvePreferredHostFilePath(),
-    authorityLog,
+    log,
   );
   preferredStore.fenceByRetirement(preferredHostRetirementCutoff);
   const engine = new SelectionAuthorityEngineImpl({

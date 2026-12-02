@@ -1,4 +1,4 @@
-import { ipcRenderer } from "electron";
+import { invokeDesktopState } from "./desktop-state-invoke";
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
@@ -17,45 +17,39 @@ import { subscribe } from "./subscribe";
 export function buildDraftImagesBridge(): DraftImagesBridge {
   return {
     put: (hash, bytes, clearRevision) =>
-      ipcRenderer.invoke(
+      invokeDesktopState<DraftImageWriteOutcome>(
         RunnerHostInvoke.draftImagesPut,
         hash,
         bytes,
         clearRevision,
-      ) as Promise<DraftImageWriteOutcome>,
+      ),
     get: (hash) =>
-      ipcRenderer.invoke(
-        RunnerHostInvoke.draftImagesGet,
-        hash,
-      ) as Promise<DraftImageRead>,
+      invokeDesktopState<DraftImageRead>(RunnerHostInvoke.draftImagesGet, hash),
     list: () =>
-      ipcRenderer.invoke(
-        RunnerHostInvoke.draftImagesList,
-      ) as Promise<DraftImageList>,
+      invokeDesktopState<DraftImageList>(RunnerHostInvoke.draftImagesList),
     legacyImport: () =>
-      ipcRenderer.invoke(
+      invokeDesktopState<DraftImageLegacyImport>(
         RunnerHostInvoke.draftImagesLegacyImport,
-      ) as Promise<DraftImageLegacyImport>,
+      ),
     markImported: (partition, clearRevision) =>
-      ipcRenderer.invoke(
+      invokeDesktopState<DraftImageWriteOutcome>(
         RunnerHostInvoke.draftImagesMarkImported,
         partition,
         clearRevision,
-      ) as Promise<DraftImageWriteOutcome>,
+      ),
     clearCompleted: () =>
-      ipcRenderer.invoke(
-        RunnerHostInvoke.draftImagesClearCompleted,
-      ) as Promise<void>,
+      invokeDesktopState<void>(RunnerHostInvoke.draftImagesClearCompleted),
     collect: () =>
-      ipcRenderer.invoke(RunnerHostInvoke.draftImagesCollect) as Promise<void>,
+      invokeDesktopState<void>(RunnerHostInvoke.draftImagesCollect),
     onPrepare: (handler) =>
       subscribe<DraftImagePrepare>(RunnerHostEvent.draftImagesPrepare, handler),
     // Sent in the caller's tick: main must see it before anything the window
     // does afterwards.
     answer: (reply) => {
-      void ipcRenderer
-        .invoke(RunnerHostInvoke.draftImagesAnswer, reply)
-        .catch(() => undefined);
+      void invokeDesktopState<void>(
+        RunnerHostInvoke.draftImagesAnswer,
+        reply,
+      ).catch(() => undefined);
     },
     onSettled: (handler) =>
       subscribe<DraftImageSettled>(RunnerHostEvent.draftImagesSettled, handler),

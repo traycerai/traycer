@@ -1,4 +1,8 @@
-import { ipcRenderer } from "electron";
+import { invokeDesktopState } from "./desktop-state-invoke";
+import {
+  desktopStateFaultMessage,
+  parseDesktopStateFault,
+} from "../ipc-contracts/desktop-state-fault";
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
@@ -20,8 +24,13 @@ function rejectUnwritten(answer: unknown): unknown {
     "unwritten" in answer &&
     answer.unwritten === true
   ) {
-    const reason = "reason" in answer ? String(answer.reason) : "not written";
-    throw new Error(`the window state was not saved: ${reason}`);
+    const fault =
+      "reason" in answer && typeof answer.reason === "string"
+        ? parseDesktopStateFault(answer.reason)
+        : null;
+    throw new Error(
+      desktopStateFaultMessage(fault ?? { code: null, name: null }),
+    );
   }
   return answer;
 }
@@ -39,22 +48,19 @@ export interface PerWindowStateBridgeSurface {
 export function buildPerWindowStateBridge(): PerWindowStateBridgeSurface {
   return {
     get: () =>
-      ipcRenderer.invoke(
+      invokeDesktopState(
         RunnerHostInvoke.perWindowStateGet,
       ) as Promise<PerWindowSnapshot>,
     capabilities: () =>
-      ipcRenderer.invoke(
+      invokeDesktopState(
         RunnerHostInvoke.perWindowStateCapabilities,
       ) as Promise<PerWindowStateCapabilities>,
     update: (patch) =>
-      ipcRenderer
-        .invoke(RunnerHostInvoke.perWindowStateUpdate, patch)
-        .then(
-          rejectUnwritten,
-        ) as Promise<PerWindowStateUpdateAcknowledgement | void>,
+      invokeDesktopState(RunnerHostInvoke.perWindowStateUpdate, patch).then(
+        rejectUnwritten,
+      ) as Promise<PerWindowStateUpdateAcknowledgement | void>,
     clear: () =>
-      ipcRenderer
-        .invoke(RunnerHostInvoke.perWindowStateClear)
+      invokeDesktopState(RunnerHostInvoke.perWindowStateClear)
         .then(rejectUnwritten)
         .then(() => undefined),
     onChange: (handler) =>
