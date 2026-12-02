@@ -580,16 +580,18 @@ export class DesktopStateService {
   private revisionCounter = 0;
   private clearRevision = 0;
   /**
-   * A Clear main accepted whose ledger is not yet proven on disk. Until it
-   * is, `clearFence()` is `null`, no `cleared` change is sent, and the
-   * Clear's reply waits.
+   * A Clear whose ledger rename landed and whose sync is not yet proven.
+   * Nothing in memory takes it before `noteLedgerSynced`: cutoffs, retired
+   * keys, records and revisions stay as before it, so no reply, notice or
+   * snapshot can show it. Meanwhile `clearFence()` is `null` and the Clear's
+   * reply waits in `clearProofWaiters`.
    */
-  private clearProofOwed: {
-    readonly requestId: string;
-    readonly revision: number;
+  private unprovenClear: {
+    readonly keys: readonly string[];
+    readonly cutoffs: Cutoffs;
+    readonly accept: () => void;
   } | null = null;
-  private provenClearRevision = 0;
-  private readonly clearProofWaiters: Array<() => void> = [];
+  private readonly clearProofWaiters: Array<(revision: number) => void> = [];
   private lane: Promise<void> = Promise.resolve();
   private loaded: Promise<void> | null = null;
   private loadDone = false;
@@ -967,7 +969,8 @@ export class DesktopStateService {
     accountId: string,
   ): "pending" | "retired" | "eligible" {
     const cutoff = this.accountChoiceRetirementCutoff(accountId);
-    if (cutoff === null) return "pending";
+    // Only a retirement proven on disk may strip the window file's settings.
+    if (cutoff === null || this.ledger.syncOwed !== null) return "pending";
     return this.ledger.cutoffs.clearCutoff > 0 || cutoff > 0
       ? "retired"
       : "eligible";
@@ -1508,27 +1511,35 @@ export class DesktopStateService {
    * defaults for every record ("cleared"), and owe the deletion of every file
    * the folder lists now, set-aside and blocked ones included.
    *
-   * The ledger rename accepts the clear in main: writes from before it are
-   * refused from then on. The reply, and the `cleared` change every store
-   * and window acts on, wait until the ledger is proven on disk. Checked
-   * unlinks stay owed and retry independently of the reply.
+   * Main takes the Clear only once its ledger is proven on disk: before
+   * then no record, revision or cutoff changes, so nothing any window reads
+   * shows it, and the stores outside the routes hold (`clearFence()`). At
+   * proof the Clear draws its revision, resets every record, sends `cleared`
+   * and replies. Checked unlinks stay owed and retry independently of the
+   * reply.
    */
   async clear(
     request: DesktopStateClearRequest,
   ): Promise<DesktopStateClearDone> {
-    const done = await this.turn(() => this.clearInTurn(request));
-    // The reply is the Clear's proof: nothing acts on a Clear before it.
-    await this.clearProven(done.revision);
-    return done;
+    const proven = await this.turn(() => this.clearInTurn(request));
+    return { requestId: request.requestId, revision: await proven.revision };
   }
 
   private async clearInTurn(
     request: DesktopStateClearRequest,
-  ): Promise<DesktopStateClearDone> {
+  ): Promise<{ readonly revision: Promise<number> }> {
     this.requireLoaded();
-    const files = await this.listClearedFiles();
-    const recovered = this.ledger.blocked ? await this.readLedger() : null;
-    if (this.ledger.blocked && recovered === null) {
+    const unproven = this.unprovenClear;
+    const files = [
+      ...new Set([
+        ...(await this.listClearedFiles()),
+        ...(unproven?.cutoffs.clearFiles ?? []),
+      ]),
+    ];
+    // An unproven Clear's rename is what the ledger holds: it is built on.
+    const recovered =
+      this.ledger.blocked && unproven === null ? await this.readLedger() : null;
+    if (this.ledger.blocked && unproven === null && recovered === null) {
       throw new Error("desktop state cannot save retired keys; not cleared");
     }
     const keys = this.options.routes.map((route) =>
@@ -1540,7 +1551,8 @@ export class DesktopStateService {
     for (const deletion of this.scopedDeletes) {
       for (const unit of deletion.units) keys.push(unit.retireKey);
     }
-    const previous = recovered?.cutoffs ?? this.ledger.cutoffs;
+    const previous =
+      unproven?.cutoffs ?? recovered?.cutoffs ?? this.ledger.cutoffs;
     const generation = previous.clearGeneration + 1;
     const accountRetirements = new Map(previous.accountRetirements);
     const accountChoiceCutoffs = new Map(previous.accountChoiceCutoffs);
@@ -1556,9 +1568,10 @@ export class DesktopStateService {
       if (account.receipt !== undefined)
         accountRetirements.set(account.hash, account.receipt);
     }
-    let revision = 0;
-    const outcome = await this.commitCutoff(
-      [...keys, ...(recovered?.keys ?? [])],
+    // A sign-out queued after the rename is committed on top of the Clear.
+    const covered = [...this.scopedDeletes];
+    const outcome = await this.commitClear(
+      [...keys, ...(recovered?.keys ?? []), ...(unproven?.keys ?? [])],
       {
         clearGeneration: generation,
         clearCutoff: generation,
@@ -1570,10 +1583,14 @@ export class DesktopStateService {
         legacyMarks: this.retiredUndecided(previous.legacyMarks, generation),
       },
       () => {
-        revision = this.nextRevision();
         this.legacyPending.clear();
         cancelRetry(this.legacyWork);
-        this.acceptClear(request.requestId, revision, files);
+        this.acceptClear(
+          request.requestId,
+          this.nextRevision(),
+          files,
+          covered,
+        );
       },
     );
     if (outcome.kind === "failed") {
@@ -1584,41 +1601,26 @@ export class DesktopStateService {
         },
       );
     }
+    // An unproven Clear replies at its proof. A later Clear built on it is
+    // proven with it, and both reply with the later one's revision.
+    const revision =
+      this.unprovenClear === null
+        ? Promise.resolve(this.clearRevision)
+        : new Promise<number>((resolve) => {
+            this.clearProofWaiters.push(resolve);
+          });
     await this.finishClear();
-    // A clear that read a blocked ledger has made it known.
-    await this.judgeDeferredReceipts();
+    // A clear that read a blocked ledger has made it known, once proven.
+    if (this.unprovenClear === null) await this.judgeDeferredReceipts();
     if (this.scopedDeletes.length > 0) await this.flushLedger();
-    return { requestId: request.requestId, revision };
-  }
-
-  /** Resolves once the ledger holding the Clear at `revision` is proven on disk. */
-  private clearProven(revision: number): Promise<void> {
-    if (this.clearProofOwed === null || this.provenClearRevision >= revision) {
-      return Promise.resolve();
-    }
-    return new Promise((resolve) => {
-      this.clearProofWaiters.push(resolve);
-    });
-  }
-
-  /** The ledger is proven on disk: an accepted Clear is proven with it. */
-  private proveClear(): void {
-    const proven = this.clearProofOwed;
-    if (proven === null) return;
-    this.clearProofOwed = null;
-    this.provenClearRevision = proven.revision;
-    this.emit({
-      kind: "cleared",
-      requestId: proven.requestId,
-      revision: proven.revision,
-    });
-    for (const resolve of this.clearProofWaiters.splice(0)) resolve();
+    return { revision };
   }
 
   private acceptClear(
     requestId: string,
     revision: number,
     files: readonly string[],
+    covered: readonly ScopedDelete[],
   ): void {
     this.clearRevision = revision;
     this.ledger.blocked = false;
@@ -1634,10 +1636,13 @@ export class DesktopStateService {
       unit.checkUnlink = false;
     }
     this.clearWork.files = files;
-    // Sent once the ledger is proven on disk (`proveClear`), not before.
-    this.clearProofOwed = { requestId, revision };
-    for (const deletion of this.scopedDeletes.splice(0))
+    for (const deletion of covered) {
+      const queued = this.scopedDeletes.indexOf(deletion);
+      if (queued !== -1) this.scopedDeletes.splice(queued, 1);
       this.releaseAccountFence(deletion);
+    }
+    this.emit({ kind: "cleared", requestId, revision });
+    for (const resolve of this.clearProofWaiters.splice(0)) resolve(revision);
   }
 
   /** Renew account admissions as credential evidence changes what may be served. */
@@ -2203,24 +2208,23 @@ export class DesktopStateService {
 
   /**
    * The newest clear proven on disk this launch, readable while the ledger
-   * is held: the only clear revision a window is told. One accepted and not
-   * yet proven refuses writes from before it, and is told to no one.
+   * is held. One not yet proven has no revision yet.
    */
   publishedClearRevision(): number {
-    return this.provenClearRevision;
+    return this.clearRevision;
   }
 
-  /** An accepted Clear is not yet proven on disk: nothing may act under it. */
+  /** A Clear's rename landed and is not yet proven on disk: nothing may act. */
   clearAwaitingProof(): boolean {
-    return this.clearProofOwed !== null;
+    return this.unprovenClear !== null;
   }
 
   /**
    * The ledger's clear state for a store kept outside the routes: the live
    * clear revision, the generation a file is written under and the cutoff
    * below which a file is cleared. `null` until the ledger is read, while it
-   * is blocked, and while an accepted Clear is not yet proven on disk: no
-   * store acts on a Clear before its proof.
+   * is blocked, and while a Clear's rename is not yet proven on disk: a
+   * store writing before the proof would write under the Clear it misses.
    */
   clearFence(): {
     readonly revision: number;
@@ -2228,7 +2232,7 @@ export class DesktopStateService {
     readonly cutoff: number;
     readonly imagesFrom: number;
   } | null {
-    if (!this.loadDone || this.ledger.blocked || this.clearProofOwed !== null)
+    if (!this.loadDone || this.ledger.blocked || this.unprovenClear !== null)
       return null;
     return {
       revision: this.clearRevision,
@@ -2729,7 +2733,8 @@ export class DesktopStateService {
 
   /** Load the ledger before any record can be read, published, or cleaned up. */
   private async recoverLedger(phase: "startup" | "retry"): Promise<boolean> {
-    if (!this.ledger.blocked) return true;
+    // An unproven Clear's rename is what the ledger holds; its proof unblocks.
+    if (!this.ledger.blocked || this.unprovenClear !== null) return true;
     const read = await this.readLedger();
     if (read === null) {
       this.scheduleRetry(this.ledger, () => this.flushLedger());
@@ -3530,10 +3535,31 @@ export class DesktopStateService {
   }
 
   /** A cutoff and its legacy retirements are accepted at the same rename. */
-  private async commitCutoff(
+  private commitCutoff(
     keys: readonly string[],
     cutoffs: Cutoffs,
     accept: () => void,
+  ): Promise<WriteOutcome> {
+    return this.renameLedger(keys, cutoffs, () => {
+      this.takeCutoff(keys, cutoffs, accept);
+    });
+  }
+
+  /** A Clear's cutoff is accepted once its rename is proven on disk. */
+  private commitClear(
+    keys: readonly string[],
+    cutoffs: Cutoffs,
+    accept: () => void,
+  ): Promise<WriteOutcome> {
+    return this.renameLedger(keys, cutoffs, () => {
+      this.unprovenClear = { keys, cutoffs, accept };
+    });
+  }
+
+  private async renameLedger(
+    keys: readonly string[],
+    cutoffs: Cutoffs,
+    renamed: () => void,
   ): Promise<WriteOutcome> {
     if (!Number.isSafeInteger(cutoffs.clearGeneration)) {
       return {
@@ -3545,15 +3571,23 @@ export class DesktopStateService {
     const outcome = await this.writeLedger(written, cutoffs);
     this.noteOutcome(this.ledger, IMPORT_FILE_NAME, outcome, "retry");
     if (outcome.kind === "failed") return outcome;
-    this.ledger.cutoffs = cutoffs;
-    this.ledgerRead = true;
-    this.retireInMemory(keys);
     try {
-      accept();
+      renamed();
     } finally {
       this.noteLedgerRename(written, outcome);
     }
     return outcome;
+  }
+
+  private takeCutoff(
+    keys: readonly string[],
+    cutoffs: Cutoffs,
+    accept: () => void,
+  ): void {
+    this.ledger.cutoffs = cutoffs;
+    this.ledgerRead = true;
+    this.retireInMemory(keys);
+    accept();
   }
 
   private async writeLedger(
@@ -3599,7 +3633,11 @@ export class DesktopStateService {
 
   private noteLedgerSynced(keys: readonly string[]): void {
     cancelRetry(this.ledger);
-    this.proveClear();
+    const clear = this.unprovenClear;
+    if (clear !== null) {
+      this.unprovenClear = null;
+      this.takeCutoff(clear.keys, clear.cutoffs, clear.accept);
+    }
     const newlyRetired = keys.filter(
       (key) => !this.ledger.retiredOnDisk.has(key),
     );
@@ -3622,7 +3660,13 @@ export class DesktopStateService {
       }
       const keys = this.ledger.syncOwed;
       this.ledger.syncOwed = null;
+      const clearProven = this.unprovenClear !== null;
       this.noteLedgerSynced(keys);
+      // The Clear's own turn could not do its proven work before its proof.
+      if (clearProven) {
+        await this.finishClear();
+        await this.judgeDeferredReceipts();
+      }
     }
     if (!(await this.commitScopedDeletes())) {
       this.scheduleRetry(this.ledger, () => this.flushLedger());
@@ -4018,7 +4062,7 @@ export class DesktopStateService {
       records,
       localStorageKeys,
       retiredKeys,
-      clearRevision: this.provenClearRevision,
+      clearRevision: this.clearRevision,
       ledgerHeld: this.ledger.blocked,
     };
   }

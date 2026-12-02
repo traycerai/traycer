@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { DesktopStateStore } from "../../../../desktop/src/electron-main/windows/desktop-state-store";
 import { PerWindowState } from "../../../../desktop/src/electron-main/windows/per-window-state";
+import { nodeDesktopStateFs } from "../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
 import type { DesktopPerWindowLandingDraft } from "@/lib/windows/types";
 import { createDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
 import {
@@ -21,6 +22,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { landingComposerSettingsSeedForDraft } from "@/components/home/composer/landing-composer-settings-seed";
 import {
+  DesktopStateTestAuthSession,
   DesktopStateTestMain,
   freshAccountRecords,
 } from "@/lib/persist/__tests__/desktop-state-test-bridge";
@@ -760,6 +762,48 @@ describe("landing draft settings", () => {
       bindAccountPreferences(null);
       setLandingDraftDesktopProjectionBridge(null);
       projection.dispose();
+      await main.close();
+    }
+  });
+
+  it("keeps a pre-upgrade draft's pick while a Clear is not proven on disk", async () => {
+    let failSync = false;
+    const main = await DesktopStateTestMain.createWithSessionAndFs(
+      new DesktopStateTestAuthSession(),
+      {
+        ...nodeDesktopStateFs,
+        syncDirectory: (path) =>
+          failSync
+            ? Promise.reject(new Error("EIO"))
+            : nodeDesktopStateFs.syncDirectory(path),
+      },
+    );
+    const disk = new DesktopStateStore({
+      filePath: join(main.directory, "desktop-windows.json"),
+      logger: { warn: vi.fn(), error: vi.fn() },
+    });
+    await disk.load();
+    const windows = new PerWindowState(disk);
+    main.attachSavedLandingWindows(windows);
+    const draft = oldWindowDraft("unproven-clear-draft");
+    await windows.update("window-1", {
+      activeLandingDraftId: draft.id,
+      landingDrafts: [draft],
+    });
+    const eligibility = vi.spyOn(main.service, "legacyLandingEligibility");
+    const migration = main.bridge.landingMigration;
+    if (migration === null) throw new Error("no landing migration");
+    try {
+      // The Clear's ledger rename lands; its folder sync fails.
+      failSync = true;
+      void main.service.clear({ requestId: "unproven-clear" });
+      await main.service.flush();
+      // As main does once a window's account load answers.
+      migration.accountBound(ALICE, () => true);
+      await waitFor(() => expect(eligibility).toHaveBeenCalled());
+      await expect(eligibility.mock.results[0]?.value).resolves.toBe("pending");
+      expect(windows.get("window-1").landingDrafts[0].settings).toEqual(TERRA);
+    } finally {
       await main.close();
     }
   });

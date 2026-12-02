@@ -1862,7 +1862,57 @@ describe("DesktopStateService", () => {
     expect(await fileExists(join(dir, "layout.json"))).toBe(false);
   });
 
-  it("tells no window a Clear's revision until the Clear is proven on disk", async () => {
+  it("tells no window a Clear until the Clear is proven on disk", async () => {
+    const dir = requireDirectory();
+    const control = new FsControl();
+    const { service, clock } = start(dir, control);
+    await service.load();
+    await scanEmpty(service);
+    const value = themeRecord("before-unproven-clear");
+    await service.setItem({ requestId: "seed-unproven", id: layoutId, value });
+    await service.flush();
+    let failLedgerSync = false;
+    control.renameError = (_from, to) => {
+      if (basename(to) === "import.json") failLedgerSync = true;
+      return null;
+    };
+    control.syncDirectoryError = () => (failLedgerSync ? errno("EIO") : null);
+    const clearing = service.clear({ requestId: "unproven-clear" });
+    await service.flush();
+
+    // A window opening now reads only the clears proven on disk: its
+    // records, its revisions and the staging cutoff are from before this one.
+    const opened = await service.open({
+      requestId: "open-before-proof",
+      importReport: { kind: "failed" },
+    });
+    expect(opened.clearRevision).toBe(0);
+    expect(opened.records[LAYOUT_KEY]?.value).toEqual(value);
+    expect(service.publishedClearRevision()).toBe(0);
+    expect(service.stagingCutoffs()?.global).toBe(0);
+
+    failLedgerSync = false;
+    control.renameError = () => null;
+    control.syncDirectoryError = () => null;
+    for (let step = 0; step < 5; step += 1) {
+      clock.advance(60_000);
+      await service.flush();
+    }
+    const { revision } = await clearing;
+    // Newer than every revision served before the proof, so no window has
+    // seen it.
+    expect(revision).toBeGreaterThan(opened.revision);
+    const reopened = await service.open({
+      requestId: "open-after-proof",
+      importReport: { kind: "failed" },
+    });
+    expect(reopened.clearRevision).toBe(revision);
+    expect(reopened.records[LAYOUT_KEY]?.value ?? null).toBeNull();
+    expect(service.publishedClearRevision()).toBe(revision);
+    expect(service.stagingCutoffs()?.global).toBeGreaterThan(0);
+  });
+
+  it("commits a sign-out heard before a Clear's proof on top of the Clear", async () => {
     const dir = requireDirectory();
     const control = new FsControl();
     const { service, clock } = start(dir, control);
@@ -1874,16 +1924,15 @@ describe("DesktopStateService", () => {
       return null;
     };
     control.syncDirectoryError = () => (failLedgerSync ? errno("EIO") : null);
-    const clearing = service.clear({ requestId: "unproven-clear" });
+    const clearing = service.clear({ requestId: "clear-before-sign-out" });
     await service.flush();
-
-    // A window opening now is told only the clears proven on disk.
-    const opened = await service.open({
-      requestId: "open-before-proof",
-      importReport: { kind: "failed" },
+    const accountId = "account-a";
+    const retiring = service.retireAccount({
+      requestId: "sign-out-before-proof",
+      accountId,
+      retirementId: "receipt-a",
+      accepted: () => undefined,
     });
-    expect(opened.clearRevision).toBe(0);
-    expect(service.publishedClearRevision()).toBe(0);
 
     failLedgerSync = false;
     control.renameError = () => null;
@@ -1892,14 +1941,15 @@ describe("DesktopStateService", () => {
       clock.advance(60_000);
       await service.flush();
     }
-    const { revision } = await clearing;
-    expect(revision).toBeGreaterThan(0);
-    const reopened = await service.open({
-      requestId: "open-after-proof",
-      importReport: { kind: "failed" },
+    await clearing;
+    await retiring;
+    await service.flush();
+    const ledger: unknown = JSON.parse(
+      await readFile(join(dir, "import.json"), "utf8"),
+    );
+    expect(ledger).toMatchObject({
+      accountRetirements: { [accountHash(accountId)]: "receipt-a" },
     });
-    expect(reopened.clearRevision).toBe(revision);
-    expect(service.publishedClearRevision()).toBe(revision);
   });
 
   it.each(["rename", "sync"] as const)(

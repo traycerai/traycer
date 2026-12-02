@@ -1332,6 +1332,44 @@ describe("clearAllPersistedStores — preference files", () => {
     }
   });
 
+  it("shows a window opened under an unproven Clear the records before it, then the Clear at its proof", async () => {
+    await writeChoiceFile(directory, SETTINGS_KEY);
+    let failSync = false;
+    const fs: DesktopStateFs = {
+      ...nodeDesktopStateFs,
+      syncDirectory: (path) =>
+        failSync
+          ? Promise.reject(ioError("EIO"))
+          : nodeDesktopStateFs.syncDirectory(path),
+    };
+    const clock = new FakeClock(1_000);
+    const { service, gui } = await openWindow(directory, fs, clock);
+    const saved = gui.preferenceStorage.getItem(SETTINGS_KEY);
+    expect(saved).not.toBeNull();
+
+    // The Clear's ledger rename lands; its folder sync fails.
+    failSync = true;
+    const wiping = gui.clearAllPersistedStores({ hostClear: null });
+    await service.flush();
+    vi.resetModules();
+    const sibling = await import("@/lib/persist/preference-storage");
+    await sibling.openDesktopPreferences(connect(service));
+    expect(sibling.preferenceStorage.getItem(SETTINGS_KEY)).toBe(saved);
+    expect(sibling.appliedClearCount()).toBe(0);
+
+    failSync = false;
+    for (let step = 0; step < 5; step += 1) {
+      clock.advance(60_000);
+      await service.flush();
+    }
+    await wiping;
+    const proven = service.publishedClearRevision();
+    expect(proven).toBeGreaterThan(0);
+    expect(sibling.preferenceStorage.getItem(SETTINGS_KEY)).toBeNull();
+    expect(sibling.appliedClearCount()).toBe(1);
+    expect(sibling.appliedClearRevision()).toBe(proven);
+  });
+
   it("reaches main's clear while a landing draft written with the ledger unreadable is not proven saved", async () => {
     const fs = new RefusingFs("ledger");
     const { service, gui, bridge } = await openWindow(
