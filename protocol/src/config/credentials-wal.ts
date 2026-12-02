@@ -154,7 +154,7 @@ export function readCommittedCredentialsEpoch(
   metaPath: string,
 ): number | null | undefined {
   try {
-    const read = readRegularFileBytesNoFollowSync(metaPath);
+    const read = readRegularFileBytesNoFollowSync(metaPath, undefined);
     if (read.kind === "absent") return undefined;
     if (read.kind !== "bytes") return null;
     const state = parseSidecar(read.bytes.toString("utf8"));

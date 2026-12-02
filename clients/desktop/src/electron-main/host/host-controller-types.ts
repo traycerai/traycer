@@ -117,6 +117,7 @@ export interface LocalAttemptFacts {
   readonly attemptId: string;
   readonly generation: number;
   readonly sequence: number;
+  readonly activationInstallGeneration?: string;
   readonly targetVersion: string;
   readonly phase: HostUpdateAttemptPhase;
   // `HostUpdateAttemptContinuation` already includes `null`.
@@ -132,6 +133,7 @@ export interface LocalAttemptFacts {
 
 // Two independent lanes, per the Tech Plan's canonical status shape.
 export interface HostControllerStatus {
+  readonly activationPollGeneration?: number;
   /** Durable attempt facts for the host-down window (Ticket 07 §5.2.7). */
   readonly localAttempt: LocalAttemptFacts | null;
   readonly download: DownloadLaneStatus | null;
@@ -494,6 +496,15 @@ export interface ApplyStagedOk {
    */
   readonly applied: boolean;
 }
+
+// Generic launch recovery could bypass the update's activation authority
+// after a post-commit failure or when the apply did not report its outcome.
+export const LAUNCH_APPLY_RECOVERY_BLOCKED = Symbol(
+  "launch apply recovery blocked",
+);
+export type ApplyStagedOutcome = MutationOutcome<ApplyStagedOk> & {
+  readonly [LAUNCH_APPLY_RECOVERY_BLOCKED]?: true;
+};
 
 export interface ActivateInstalledOk {
   readonly activated: boolean;

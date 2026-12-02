@@ -103,7 +103,7 @@ describe("record readers when the open sees ENOENT", () => {
         step: () => renameSync(staged, path),
       };
 
-      const read = readRegularFileBytesNoFollowSync(path);
+      const read = readRegularFileBytesNoFollowSync(path, undefined);
 
       expect(openGap.sync).toBeNull();
       expect(read).toEqual({ kind: "absent" });
@@ -122,7 +122,7 @@ describe("record readers when the open sees ENOENT", () => {
         step: () => symlinkSync(target, path),
       };
 
-      const read = readRegularFileBytesNoFollowSync(path);
+      const read = readRegularFileBytesNoFollowSync(path, undefined);
 
       expect(openGap.sync).toBeNull();
       expect(read).toEqual({ kind: "not-regular" });

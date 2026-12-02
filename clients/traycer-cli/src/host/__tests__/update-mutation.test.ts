@@ -87,11 +87,7 @@ import {
 } from "../update-mutation";
 import type { ServiceDefinitionRefresh } from "../../service/service-definition";
 import { withCliUpdateExecutionSegment } from "../update-contender";
-import type {
-  InstallServiceOptions,
-  RestartStop,
-  ServiceController,
-} from "../../service";
+import type { InstallServiceOptions, ServiceController } from "../../service";
 import type {
   CommitHostInstallSourceOptions,
   StagedHostInstallSource,
@@ -118,6 +114,7 @@ const contenderOptions = {
 };
 
 const serviceOptions: InstallServiceOptions = {
+  windowsBootRunLevel: null,
   label: {
     id: "ai.traycer.host",
     displayName: "Traycer Host",
@@ -568,6 +565,7 @@ describe("CLI capability-consuming mutation facades", () => {
             contenderOptions,
             "desktop",
             {
+              freshWindowsSlot: false,
               environment: "production",
               staged: stagedSource,
               onProgress: () => undefined,
@@ -647,7 +645,7 @@ describe("CLI capability-consuming mutation facades", () => {
     const hostHomeDir = await freshHome();
     homeRef.current = hostHomeDir;
     const stopForRestart = vi
-      .fn<() => Promise<RestartStop>>()
+      .fn<ServiceController["stopForRestart"]>()
       .mockResolvedValue({ forcedRecycle: false });
     const onAuthorityVerified = vi.fn<() => void>();
     const forged = { hostHomeDir } as UpdateMutationCapability;
@@ -671,7 +669,7 @@ describe("CLI capability-consuming mutation facades", () => {
     homeRef.current = hostHomeDir;
     const order: string[] = [];
     const stopForRestart = vi
-      .fn<() => Promise<RestartStop>>()
+      .fn<ServiceController["stopForRestart"]>()
       .mockImplementation(async () => {
         order.push("actuator");
         throw new Error("stop failed");
@@ -707,6 +705,39 @@ describe("CLI capability-consuming mutation facades", () => {
     expect(order).toEqual(["boundary", "actuator"]);
     expect(onAuthorityVerified).toHaveBeenCalledTimes(1);
     expect(stopForRestart).toHaveBeenCalledTimes(1);
+  });
+
+  it("forwards strict cooperative shutdown mode to the stop actuator under the live capability", async () => {
+    const hostHomeDir = await freshHome();
+    homeRef.current = hostHomeDir;
+    const stopForRestart = vi
+      .fn<ServiceController["stopForRestart"]>()
+      .mockResolvedValue({ forcedRecycle: false });
+
+    const outcome = await withUpdateContender(
+      {
+        hostHomeDir,
+        reason: contenderOptions.reason,
+        waitMs: 0,
+        pollIntervalMs: 10,
+        admission: contenderOptions.admission,
+      },
+      (capability) =>
+        stopHostForRestartWithAttempt(
+          capability,
+          contenderOptions,
+          { stopForRestart },
+          serviceOptions.label,
+          { force: false, shutdownMode: "require-cooperative" },
+          null,
+        ),
+    );
+
+    expect(outcome.kind).toBe("ran");
+    expect(stopForRestart).toHaveBeenCalledWith(serviceOptions.label, {
+      force: false,
+      shutdownMode: "require-cooperative",
+    });
   });
 
   // `refreshHostServiceDefinitionWithAttempt`: the definition-only

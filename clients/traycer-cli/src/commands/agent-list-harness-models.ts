@@ -110,7 +110,7 @@ async function listPlacedHarnessModels(
       }),
     );
   }
-  const auth = await resolveHostAuth();
+  const auth = await resolveHostAuth("required");
   if (auth === null) throw signedOutCliError();
   const cloud = await readTaskCloud(auth);
   const selected = selectTaskHost(await readTaskHosts(cloud), host);
