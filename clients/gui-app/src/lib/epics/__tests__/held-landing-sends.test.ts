@@ -1,11 +1,13 @@
 /// <reference types="node" />
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rmdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { DraftDocument } from "@traycer/protocol/host";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
 import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test-main";
+import { EMPTY_LANDING_DRAFT_CONTENT } from "@/stores/home/landing-draft-content";
 import type { HeldLandingSendClient } from "@/lib/epics/held-landing-sends";
 
 const toasts = vi.hoisted(() => ({
@@ -193,6 +195,36 @@ async function openWindow(
           clientFor: () => window.host.client(messenger),
         }),
       );
+    },
+  };
+}
+
+/** A host's document for a landing draft it adopted. */
+function adoptedOffer(draftId: string, hostId: string): DraftDocument {
+  return {
+    draftId,
+    kind: "landing",
+    target: { epicId: null, chatId: null, blockId: null },
+    revision: 4,
+    lastTouchedAt: 1,
+    workspace: null,
+    supersedes: null,
+    ownerHostId: hostId,
+    origin: "replica",
+    adoption: { state: "adopted", hostId },
+    publication: {
+      status: "unpublished",
+      lastPublishedAt: null,
+      publishedRevision: null,
+      halted: null,
+    },
+    portable: {
+      content: EMPTY_LANDING_DRAFT_CONTENT,
+      selection: null,
+      runSettings: null,
+      composerMode: "chat",
+      blobHashes: [],
+      closed: false,
     },
   };
 }
@@ -460,6 +492,219 @@ describe("a landing Send on the desktop", () => {
     expect(main.draftIds("w1")).toEqual([DRAFT]);
   });
 
+  it("cancels the create when a sibling gives the send up before the sending window's own timer runs", async () => {
+    const host = new FakeHost();
+    const main = await startMain(null);
+    const origin = await openWindow(main, { id: "w1", userId: ALICE, host });
+    const sibling = await openWindow(main, { id: "w2", userId: ALICE, host });
+    await writeDraft(origin, DRAFT, "ship it");
+    const sent = await pressSend(origin, "epic-a", ALICE, DRAFT);
+    if (sent.kind !== "send" || sent.send.stamp === null)
+      throw new Error("not stamped");
+    const { stamp } = sent.send;
+    const create = origin.held.landingSendDeadlineSignal(stamp.epicId);
+    // A background window's timer has not run, though the deadline is due.
+    vi.setSystemTime(stamp.sentAt + DEADLINE_MS);
+
+    expect(
+      sibling.port.settleLandingSend({
+        draftId: DRAFT,
+        stamp,
+        outcome: "given-up",
+      }),
+    ).toBe("settled");
+    expect(create?.aborted).toBe(true);
+  });
+
+  it("leaves the create in flight when a Clear takes its stamp before the deadline", async () => {
+    const host = new FakeHost();
+    const main = await startMain(null);
+    const origin = await openWindow(main, { id: "w1", userId: ALICE, host });
+    await writeDraft(origin, DRAFT, "ship it");
+    await pressSend(origin, "epic-a", ALICE, DRAFT);
+    const create = origin.held.landingSendDeadlineSignal("epic-a");
+
+    await landed(main.service.clear({ requestId: "clear" }));
+    expect(main.stamps()).toEqual({});
+    await elapse(DEADLINE_MS);
+    expect(create?.aborted).toBe(false);
+  });
+
+  it("keeps a delivery until every live window acknowledged it, so a write from before it is refused after any number of later deliveries", async () => {
+    const host = new FakeHost();
+    const main = await startMain(null);
+    const sending = await openWindow(main, { id: "w1", userId: ALICE, host });
+    const suspended = await openWindow(main, {
+      id: "w2",
+      userId: ALICE,
+      host,
+    });
+    await writeDraft(sending, DRAFT, "ship it");
+    const row = main.windows.get("w1").landingDrafts.at(0);
+    if (row === undefined) throw new Error("no row");
+    main.hold("w2");
+    const sent = await pressSend(sending, "epic-a", ALICE, DRAFT);
+    if (sent.kind !== "send" || sent.send.stamp === null)
+      throw new Error("not stamped");
+    const { stamp } = sent.send;
+    expect(await sent.send.settle("landed")).toBe("settled");
+    // 300 more deliveries from another window.
+    const busy = main.openWindow("busy");
+    const later = Array.from({ length: 300 }, (_, index) => `later-${index}`);
+    await landed(
+      busy.updateWindowState({
+        landingDraftEdits: later.map((id) => ({
+          kind: "create" as const,
+          draft: { ...row, id },
+          clearRevision: 0,
+        })),
+      }),
+    );
+    for (const [index, draftId] of later.entries()) {
+      const next = { ...stamp, epicId: `later-epic-${index}` };
+      busy.landingSends.call({ kind: "stamp", draftId, stamp: next });
+      busy.landingSends.call({
+        kind: "settle",
+        draftId,
+        epicId: next.epicId,
+        sentAt: next.sentAt,
+        outcome: "landed",
+      });
+    }
+    sending.drive();
+    await landed(main.disk.flush());
+    await elapse(0);
+
+    // The suspended window's write from before the first delivery lands.
+    await landed(
+      main.windows.update("w2", {
+        landingDraftEdits: [{ kind: "create", draft: row, clearRevision: 0 }],
+      }),
+    );
+    expect(main.draftIds("w2")).toEqual([]);
+    expect(main.view().deliveries).toHaveLength(301);
+
+    // It wakes, hears of them, and acknowledges once main holds its writes.
+    main.deliver("w2");
+    suspended.drive();
+    await landed(main.disk.flush());
+    await elapse(0);
+    expect(main.view().deliveries).toEqual([]);
+  });
+
+  it("serves the sends again once a stamp file unreadable at launch reads, and takes a delivered copy out then", async () => {
+    const host = new FakeHost();
+    const main = await startMain(null);
+    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
+    await writeDraft(window, DRAFT, "ship it");
+    await landed(main.disk.flush());
+    const windowFile = join(main.directory, "desktop-windows.json");
+    const beforeDelivery = await readFile(windowFile, "utf8");
+    const sent = await pressSend(window, "epic-a", ALICE, DRAFT);
+    if (sent.kind !== "send") throw new Error(sent.reason);
+    await sent.send.settle("landed");
+    await landed(main.close());
+    mains.splice(mains.indexOf(main), 1);
+
+    // A crash left the window file as it was before the delivery, and the
+    // stamp file cannot be read at the next launch.
+    await writeFile(windowFile, beforeDelivery);
+    const stampFile = join(main.directory, "landing-sends.json");
+    await rename(stampFile, `${stampFile}.saved`);
+    await mkdir(stampFile);
+    const relaunched = await startMain(main.directory);
+    const preload = relaunched.openWindow("w1");
+    expect(preload.landingSends.call({ kind: "list" }).kind).toBe(
+      "unavailable",
+    );
+    await rmdir(stampFile);
+    await rename(`${stampFile}.saved`, stampFile);
+
+    expect(preload.landingSends.call({ kind: "list" }).kind).toBe("listed");
+    expect(relaunched.draftIds("w1")).toEqual([]);
+  });
+
+  it("reads a stamp file unreadable at launch again on its own, and tells the windows", async () => {
+    const main = await startMain(null);
+    await landed(main.service.clear({ requestId: "first write" }));
+    await landed(main.close());
+    mains.splice(mains.indexOf(main), 1);
+    const stampFile = join(main.directory, "landing-sends.json");
+    await rename(stampFile, `${stampFile}.saved`);
+    await mkdir(stampFile);
+    const relaunched = await startMain(main.directory);
+    const heard: unknown[] = [];
+    relaunched.openWindow("w1").landingSends.onChange((view) => {
+      heard.push(view);
+    });
+    await rmdir(stampFile);
+    await rename(`${stampFile}.saved`, stampFile);
+
+    relaunched.clock.advance(1_000);
+    expect(heard).toEqual([
+      { stamps: {}, deliveryRevision: 0, deliveries: [] },
+    ]);
+  });
+
+  it("retires a delivered draft no window keeps, after a relaunch too, so a host that offers it back is sent a delete and the row stays gone", async () => {
+    const host = new FakeHost();
+    const main = await startMain(null);
+    const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
+    await writeDraft(sender, DRAFT, "ship it");
+    // A closed window's copy, with no renderer to hear of the delivery.
+    const row = main.windows.get("w1").landingDrafts.at(0);
+    if (row === undefined) throw new Error("no row");
+    await landed(
+      main.windows.update("w3", {
+        landingDraftEdits: [{ kind: "create", draft: row, clearRevision: 0 }],
+      }),
+    );
+    const sent = await pressSend(sender, "epic-a", ALICE, DRAFT);
+    if (sent.kind !== "send") throw new Error(sent.reason);
+    await sent.send.settle("landed");
+    // The app quits before any window retired it.
+    globalThis.localStorage.clear();
+    await landed(main.close());
+    mains.splice(mains.indexOf(main), 1);
+
+    const relaunched = await startMain(main.directory);
+    expect(relaunched.view().deliveries).toHaveLength(1);
+    const after = await openWindow(relaunched, {
+      id: "w1",
+      userId: ALICE,
+      host,
+    });
+    expect(after.retirement.landingDraftIsRetired(DRAFT)).toBe(false);
+    // Another Send lands before this window has followed the deliveries.
+    await writeDraft(after, "draft-2", "and this");
+    const second = await pressSend(after, "epic-b", ALICE, "draft-2");
+    if (second.kind !== "send") throw new Error(second.reason);
+    await second.send.settle("landed");
+    await landed(relaunched.disk.flush());
+    await elapse(0);
+    expect(relaunched.view().deliveries.map(({ draftId }) => draftId)).toEqual([
+      DRAFT,
+      "draft-2",
+    ]);
+    after.drive();
+    await landed(relaunched.disk.flush());
+    await elapse(0);
+    expect(after.retirement.landingDraftIsRetired(DRAFT)).toBe(true);
+    expect(relaunched.view().deliveries).toEqual([]);
+
+    // The host that adopted the closed window's copy offers it back.
+    const mirror = await import("@/lib/drafts/draft-mirror-coordinator");
+    await mirror.applyIncomingDraftDocument(adoptedOffer(DRAFT, "host-a"));
+    expect(
+      after.drafts.useLandingDraftStore.getState().drafts.map(({ id }) => id),
+    ).not.toContain(DRAFT);
+    expect(
+      after.retirement
+        .pendingLandingDraftDeletesForHost("host-a")
+        .map(({ draftId }) => draftId),
+    ).toEqual([DRAFT]);
+  });
+
   it("once delivered, takes its draft out of every window and main's copy of each, but keeps a copy edited since, after a relaunch too", async () => {
     const host = new FakeHost();
     host.epics.add("epic-a");
@@ -508,7 +753,7 @@ describe("a landing Send on the desktop", () => {
     if (row === undefined) throw new Error("no row");
     const sent = await pressSend(window, "epic-a", ALICE, DRAFT);
     if (sent.kind !== "send") throw new Error(sent.reason);
-    sent.send.settle("landed");
+    await sent.send.settle("landed");
     await elapse(0);
     expect(main.draftIds("w1")).toEqual([]);
 
@@ -536,7 +781,7 @@ describe("a landing Send on the desktop", () => {
     const beforeDelivery = await readFile(windowFile, "utf8");
     const sent = await pressSend(window, "epic-a", ALICE, DRAFT);
     if (sent.kind !== "send") throw new Error(sent.reason);
-    sent.send.settle("landed");
+    await sent.send.settle("landed");
     await elapse(0);
     await landed(main.close());
     mains.splice(mains.indexOf(main), 1);
@@ -692,7 +937,7 @@ describe("a landing Send on the desktop", () => {
     if (first.kind !== "send") throw new Error(first.reason);
     const { stamp } = first.send;
     if (stamp === null) throw new Error("not stamped");
-    first.send.settle("given-up");
+    await first.send.settle("given-up");
     await elapse(0);
     await pressSend(window, "epic-b", ALICE, DRAFT);
 

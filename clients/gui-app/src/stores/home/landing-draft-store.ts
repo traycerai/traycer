@@ -648,7 +648,7 @@ function applyLandingDraftsRemoved(
 ): boolean {
   const removed = snapshot.landingDraftsRemoved;
   if (removed === undefined) return false;
-  if (hasAppliedDesktopProjection) removeDeliveredLandingDrafts(removed);
+  if (hasAppliedDesktopProjection) dropDeliveredLandingDrafts(removed);
   return true;
 }
 
@@ -657,7 +657,7 @@ function applyLandingDraftsRemoved(
  * it still holds the content sent, as a delete of the draft, so an adopted
  * draft's host row goes with it. A copy edited since stays.
  */
-function removeDeliveredLandingDrafts(
+export function dropDeliveredLandingDrafts(
   removed: NonNullable<DesktopPerWindowSnapshot["landingDraftsRemoved"]>,
 ): void {
   for (const { draftId, fingerprint } of removed) {

@@ -1,14 +1,15 @@
 import { dirname, join } from "node:path";
 import type {
   LandingSendStamp,
-  LandingSendStamps,
   LandingSendsRequest,
   LandingSendsResponse,
+  LandingSendsView,
 } from "@traycer-clients/shared/landing-send-operations";
 import { isRecord } from "../browser-view/guards";
 import type {
   DesktopStateClock,
   DesktopStateLogger,
+  DesktopStateTimer,
 } from "./desktop-state-service";
 import type { UndeliveredSendsFs } from "./undelivered-sends-store";
 
@@ -24,23 +25,21 @@ export const LANDING_SENDS_CLEARED_BY_STORE: ReadonlySet<string> = new Set([
 ]);
 /** The record envelope `DesktopStateService` writes. */
 const FORMAT_VERSION = 1;
-/**
- * Deliveries kept to fence a late write of a delivered draft. A window
- * writes its copy within moments; the oldest go first past this many.
- */
-const MAX_DELIVERIES = 256;
+const RETRY_BASE_MS = 1_000;
+const RETRY_MAX_MS = 30_000;
 
 /** A confirmed landing: copies still holding `fingerprint` are delivered. */
-interface LandingDelivery {
+interface StoredDelivery {
   readonly draftId: string;
-  readonly epicId: string;
   readonly fingerprint: string;
-  readonly deliveredAt: number;
+  /** The delivery revision it raised the store to. */
+  readonly revision: number;
 }
 
 interface LandingSendsState {
   readonly stamps: ReadonlyMap<string, LandingSendStamp>;
-  readonly deliveries: readonly LandingDelivery[];
+  readonly deliveries: readonly StoredDelivery[];
+  readonly deliveryRevision: number;
 }
 
 type StoreStatus =
@@ -58,15 +57,17 @@ export interface LandingSendsLedger {
   onChange(listener: (change: { readonly kind: string }) => void): () => void;
 }
 
-/** The content fingerprint of a window's copy of a draft in main; `null` without one. */
-export type LandingDraftCopyFingerprint = (
-  windowId: string,
-  draftId: string,
-) => string | null;
+/** What a call needs to know of main's copies of the landing drafts. */
+export interface LandingDraftCopies {
+  /** The content fingerprint of `windowId`'s copy; `null` without one. */
+  fingerprint(windowId: string, draftId: string): string | null;
+  /** Whether any window still holds a copy of `draftId`. */
+  kept(draftId: string): boolean;
+}
 
 export interface LandingSendsAnswer {
   readonly response: LandingSendsResponse;
-  /** The stamps changed: every window is told. */
+  /** The view changed: every window is told. */
   readonly changed: boolean;
   /** A landing this call confirmed: every copy still as sent goes. */
   readonly delivered: {
@@ -75,7 +76,11 @@ export interface LandingSendsAnswer {
   } | null;
 }
 
-const EMPTY_STATE: LandingSendsState = { stamps: new Map(), deliveries: [] };
+const EMPTY_STATE: LandingSendsState = {
+  stamps: new Map(),
+  deliveries: [],
+  deliveryRevision: 0,
+};
 
 /**
  * The landing drafts with a Send in flight, and the drafts a Send delivered.
@@ -85,15 +90,31 @@ const EMPTY_STATE: LandingSendsState = { stamps: new Map(), deliveries: [] };
  * stamps. A change is answered only once its file is renamed into place and
  * the folder is synced; memory takes it only then, so nothing is answered,
  * shown or filtered from a change the disk does not hold.
+ *
+ * A delivery is kept as long as a write from before it could still arrive:
+ * until main's window file no longer holds a copy as sent, and every window
+ * whose renderer was alive has acknowledged it after sending main all it
+ * had. A file this store cannot read is retried, never served as empty.
  */
 export class LandingSendStore {
   private readonly path: string;
   private readonly tmpPath: string;
   private status: StoreStatus = { kind: "unread" };
-  private readonly changeListeners = new Set<
-    (stamps: LandingSendStamps) => void
-  >();
+  private readonly changeListeners = new Set<() => void>();
+  private readonly loadListeners = new Set<() => void>();
   private readonly stopLedger: () => void;
+  private retry: DesktopStateTimer | null = null;
+  private retryAttempt = 0;
+  /** The delivery revision each renderer started from, by its window. */
+  private readonly baselines = new Map<string, number>();
+  /**
+   * Each renderer's acknowledged delivery revision, by its window: it has
+   * retired the deliveries no window keeps, and main holds its writes.
+   */
+  private readonly acks = new Map<string, number>();
+  /** Every delivery up to this revision is gone from the window file. */
+  private removalsWrittenUpTo = 0;
+  private liveWindows: (() => readonly string[]) | null = null;
 
   constructor(
     private readonly options: {
@@ -108,12 +129,12 @@ export class LandingSendStore {
     this.tmpPath = join(options.directory, TMP_FILE_NAME);
     this.stopLedger = options.ledger.onChange((change) => {
       if (change.kind === "cleared") this.acceptClear();
-      else if (change.kind === "ledger-ready" && this.status.kind === "unread")
+      else if (change.kind === "ledger-ready" && this.status.kind !== "ready")
         this.load();
     });
   }
 
-  /** Read the file. Called once the service has loaded, before any window exists. */
+  /** Read the file. Called once the service has loaded, and again until it reads. */
   load(): void {
     const fence = this.options.ledger.clearFence();
     if (fence === null) return;
@@ -151,24 +172,44 @@ export class LandingSendStore {
         reason: parsed.reason,
       });
     }
+    this.retry?.cancel();
+    this.retry = null;
+    this.retryAttempt = 0;
     this.status = {
       kind: "ready",
       state: parsed.kind === "ok" ? parsed.state : EMPTY_STATE,
     };
+    for (const listener of [...this.loadListeners]) listener();
     this.emit();
   }
 
   dispose(): void {
     this.stopLedger();
+    this.retry?.cancel();
+    this.retry = null;
     this.changeListeners.clear();
+    this.loadListeners.clear();
   }
 
-  /** Every window hears each change; the caller tells the writer itself. */
-  onChange(listener: (stamps: LandingSendStamps) => void): () => void {
+  /** A change not made by a window's call: a load or a clear. */
+  onChange(listener: () => void): () => void {
     this.changeListeners.add(listener);
     return () => {
       this.changeListeners.delete(listener);
     };
+  }
+
+  /** The deliveries became readable: a copy served meanwhile is judged again. */
+  onDeliveriesLoaded(listener: () => void): () => void {
+    this.loadListeners.add(listener);
+    return () => {
+      this.loadListeners.delete(listener);
+    };
+  }
+
+  /** The windows whose renderers can still write; until set, nothing is pruned. */
+  setLiveWindows(liveWindows: () => readonly string[]): void {
+    this.liveWindows = liveWindows;
   }
 
   /** The content fingerprints of `draftId` a confirmed landing delivered. */
@@ -182,11 +223,32 @@ export class LandingSendStore {
       : new Set(found.map(({ fingerprint }) => fingerprint));
   }
 
+  deliveryRevision(): number {
+    return this.status.kind === "ready"
+      ? this.status.state.deliveryRevision
+      : 0;
+  }
+
+  /** The window file no longer holds a delivered copy up to `revision`. */
+  removalsWritten(revision: number): void {
+    if (revision <= this.removalsWrittenUpTo) return;
+    this.removalsWrittenUpTo = revision;
+    this.prune();
+  }
+
+  /** What every window hears: the stamps, and the deliveries still kept. */
+  view(copies: LandingDraftCopies): LandingSendsView | null {
+    if (this.status.kind !== "ready") return null;
+    return viewOf(this.status.state, copies);
+  }
+
   call(
     request: LandingSendsRequest,
     windowId: string | null,
-    copyFingerprint: LandingDraftCopyFingerprint,
+    copies: LandingDraftCopies,
   ): LandingSendsAnswer {
+    // A file that could not be read is tried again on every call.
+    if (this.status.kind === "held") this.load();
     const status = this.status;
     if (status.kind !== "ready")
       return unchanged({
@@ -195,67 +257,130 @@ export class LandingSendStore {
           status.kind === "unread" ? "the ledger is unread" : status.reason,
       });
     const { state } = status;
-    const stamps = stampRecord(state);
     switch (request.kind) {
       case "list":
-        return unchanged({ kind: "listed", stamps });
-      case "stamp": {
-        if (state.stamps.has(request.draftId))
-          return unchanged({ kind: "sending", stamps });
-        if (
-          windowId === null ||
-          copyFingerprint(windowId, request.draftId) !==
-            request.stamp.fingerprint
-        )
-          return unchanged({ kind: "changed", stamps });
-        const next: LandingSendsState = {
-          ...state,
-          stamps: new Map([...state.stamps, [request.draftId, request.stamp]]),
-        };
-        if (!this.commit(next, "stamp"))
-          return unchanged({ kind: "unavailable", reason: "not saved" });
-        return {
-          response: { kind: "stamped", stamps: stampRecord(next) },
-          changed: true,
-          delivered: null,
-        };
-      }
-      case "settle": {
-        const stamp = state.stamps.get(request.draftId);
-        if (
-          stamp === undefined ||
-          stamp.epicId !== request.epicId ||
-          stamp.sentAt !== request.sentAt
-        )
-          return unchanged({ kind: "stale", stamps });
-        const rest = new Map(state.stamps);
-        rest.delete(request.draftId);
-        const landed = request.outcome === "landed";
-        const next: LandingSendsState = {
-          stamps: rest,
-          deliveries: landed
-            ? [
-                ...state.deliveries,
-                {
-                  draftId: request.draftId,
-                  epicId: stamp.epicId,
-                  fingerprint: stamp.fingerprint,
-                  deliveredAt: this.options.clock.now(),
-                },
-              ].slice(-MAX_DELIVERIES)
-            : state.deliveries,
-        };
-        if (!this.commit(next, "settle"))
-          return unchanged({ kind: "unavailable", reason: "not saved" });
-        return {
-          response: { kind: "settled", stamps: stampRecord(next) },
-          changed: true,
-          delivered: landed
-            ? { draftId: request.draftId, fingerprint: stamp.fingerprint }
-            : null,
-        };
-      }
+        // A renderer's first read: it holds nothing from before.
+        if (windowId !== null && !this.baselines.has(windowId))
+          this.baselines.set(windowId, state.deliveryRevision);
+        return unchanged({ kind: "listed", view: viewOf(state, copies) });
+      case "ack":
+        if (windowId !== null)
+          this.acks.set(
+            windowId,
+            Math.max(
+              this.acks.get(windowId) ?? 0,
+              Math.min(request.revision, state.deliveryRevision),
+            ),
+          );
+        this.prune();
+        return unchanged({
+          kind: "acknowledged",
+          view: viewOf(this.readyState(), copies),
+        });
+      case "stamp":
+        return this.stamp(request, windowId, copies, state);
+      case "settle":
+        return this.settle(request, copies, state);
     }
+  }
+
+  private stamp(
+    request: Extract<LandingSendsRequest, { readonly kind: "stamp" }>,
+    windowId: string | null,
+    copies: LandingDraftCopies,
+    state: LandingSendsState,
+  ): LandingSendsAnswer {
+    if (state.stamps.has(request.draftId))
+      return unchanged({ kind: "sending", view: viewOf(state, copies) });
+    if (
+      windowId === null ||
+      copies.fingerprint(windowId, request.draftId) !==
+        request.stamp.fingerprint
+    )
+      return unchanged({ kind: "changed", view: viewOf(state, copies) });
+    const next: LandingSendsState = {
+      ...state,
+      stamps: new Map([...state.stamps, [request.draftId, request.stamp]]),
+    };
+    if (!this.commit(next, "stamp"))
+      return unchanged({ kind: "unavailable", reason: "not saved" });
+    return {
+      response: { kind: "stamped", view: viewOf(next, copies) },
+      changed: true,
+      delivered: null,
+    };
+  }
+
+  private settle(
+    request: Extract<LandingSendsRequest, { readonly kind: "settle" }>,
+    copies: LandingDraftCopies,
+    state: LandingSendsState,
+  ): LandingSendsAnswer {
+    const stamp = state.stamps.get(request.draftId);
+    if (
+      stamp === undefined ||
+      stamp.epicId !== request.epicId ||
+      stamp.sentAt !== request.sentAt
+    )
+      return unchanged({ kind: "stale", view: viewOf(state, copies) });
+    const rest = new Map(state.stamps);
+    rest.delete(request.draftId);
+    const landed = request.outcome === "landed";
+    const revision = state.deliveryRevision + (landed ? 1 : 0);
+    const next: LandingSendsState = {
+      stamps: rest,
+      deliveryRevision: revision,
+      deliveries: landed
+        ? [
+            ...state.deliveries,
+            {
+              draftId: request.draftId,
+              fingerprint: stamp.fingerprint,
+              revision,
+            },
+          ]
+        : state.deliveries,
+    };
+    if (!this.commit(next, "settle"))
+      return unchanged({ kind: "unavailable", reason: "not saved" });
+    return {
+      response: { kind: "settled", view: viewOf(next, copies) },
+      changed: true,
+      delivered: landed
+        ? { draftId: request.draftId, fingerprint: stamp.fingerprint }
+        : null,
+    };
+  }
+
+  /**
+   * Drop the deliveries no write can still undo and nothing still needs:
+   * their copies are gone from the window file, every live renderer has
+   * acknowledged them or started after them, and a renderer of this process
+   * retired them, so a host that offers one back has it deleted.
+   */
+  private prune(): void {
+    if (this.status.kind !== "ready" || this.liveWindows === null) return;
+    let bound = Math.min(
+      this.removalsWrittenUpTo,
+      Math.max(0, ...this.acks.values()),
+    );
+    for (const windowId of this.liveWindows()) {
+      const acked = Math.max(
+        this.acks.get(windowId) ?? -1,
+        this.baselines.get(windowId) ?? -1,
+      );
+      if (acked >= 0) bound = Math.min(bound, acked);
+    }
+    const { state } = this.status;
+    const deliveries = state.deliveries.filter(
+      (delivery) => delivery.revision > bound,
+    );
+    if (deliveries.length === state.deliveries.length) return;
+    this.commit({ ...state, deliveries }, "prune");
+  }
+
+  private readyState(): LandingSendsState {
+    return this.status.kind === "ready" ? this.status.state : EMPTY_STATE;
   }
 
   /**
@@ -263,13 +388,16 @@ export class LandingSendStore {
    * goes. The older file reads as cleared even if this rewrite fails.
    */
   private acceptClear(): void {
-    if (this.status.kind === "held") this.status = { kind: "unread" };
-    if (this.status.kind === "unread") {
+    if (this.status.kind !== "ready") {
       this.load();
       return;
     }
-    this.commit(EMPTY_STATE, "clear");
-    this.status = { kind: "ready", state: EMPTY_STATE };
+    const cleared: LandingSendsState = {
+      ...EMPTY_STATE,
+      deliveryRevision: this.status.state.deliveryRevision,
+    };
+    this.commit(cleared, "clear");
+    this.status = { kind: "ready", state: cleared };
     this.emit();
   }
 
@@ -295,12 +423,20 @@ export class LandingSendStore {
   private hold(reason: string, error: unknown): void {
     this.status = { kind: "held", reason };
     this.options.logger.warn("[landing-sends] not served", { reason, error });
+    if (this.retry !== null) return;
+    const delay = Math.min(
+      RETRY_BASE_MS * 2 ** this.retryAttempt,
+      RETRY_MAX_MS,
+    );
+    this.retryAttempt += 1;
+    this.retry = this.options.clock.schedule(delay, () => {
+      this.retry = null;
+      if (this.status.kind === "held") this.load();
+    });
   }
 
   private emit(): void {
-    if (this.status.kind !== "ready") return;
-    const stamps = stampRecord(this.status.state);
-    for (const listener of [...this.changeListeners]) listener(stamps);
+    for (const listener of [...this.changeListeners]) listener();
   }
 }
 
@@ -310,8 +446,19 @@ function unchanged(response: LandingSendsResponse): LandingSendsAnswer {
   return { response, changed: false, delivered: null };
 }
 
-function stampRecord(state: LandingSendsState): LandingSendStamps {
-  return Object.fromEntries(state.stamps);
+function viewOf(
+  state: LandingSendsState,
+  copies: LandingDraftCopies,
+): LandingSendsView {
+  return {
+    stamps: Object.fromEntries(state.stamps),
+    deliveryRevision: state.deliveryRevision,
+    deliveries: state.deliveries.map(({ draftId, fingerprint }) => ({
+      draftId,
+      fingerprint,
+      kept: copies.kept(draftId),
+    })),
+  };
 }
 
 function isMissing(error: unknown): boolean {
@@ -325,6 +472,7 @@ function fileText(state: LandingSendsState, generation: number): string {
     body: {
       stamps: Object.fromEntries(state.stamps),
       deliveries: state.deliveries,
+      deliveryRevision: state.deliveryRevision,
     },
   })}\n`;
 }
@@ -358,8 +506,14 @@ function parseFile(text: string | null, cutoff: number): ParsedFile {
     Number.isSafeInteger(parsed.generation)
       ? parsed.generation
       : 0;
+  const deliveryRevision =
+    typeof body.deliveryRevision === "number" &&
+    Number.isSafeInteger(body.deliveryRevision)
+      ? body.deliveryRevision
+      : 0;
   // Written before an accepted clear: every draft it names is gone.
-  if (generation < cutoff) return { kind: "ok", state: EMPTY_STATE };
+  if (generation < cutoff)
+    return { kind: "ok", state: { ...EMPTY_STATE, deliveryRevision } };
   const stamps = new Map<string, LandingSendStamp>();
   for (const [draftId, value] of Object.entries(body.stamps)) {
     const stamp = parseStamp(value);
@@ -369,7 +523,7 @@ function parseFile(text: string | null, cutoff: number): ParsedFile {
     const delivery = parseDelivery(value);
     return delivery === null ? [] : [delivery];
   });
-  return { kind: "ok", state: { stamps, deliveries } };
+  return { kind: "ok", state: { stamps, deliveries, deliveryRevision } };
 }
 
 function parseStamp(value: unknown): LandingSendStamp | null {
@@ -391,19 +545,17 @@ function parseStamp(value: unknown): LandingSendStamp | null {
   };
 }
 
-function parseDelivery(value: unknown): LandingDelivery | null {
+function parseDelivery(value: unknown): StoredDelivery | null {
   if (
     !isRecord(value) ||
     typeof value.draftId !== "string" ||
-    typeof value.epicId !== "string" ||
     typeof value.fingerprint !== "string" ||
-    typeof value.deliveredAt !== "number"
+    typeof value.revision !== "number"
   )
     return null;
   return {
     draftId: value.draftId,
-    epicId: value.epicId,
     fingerprint: value.fingerprint,
-    deliveredAt: value.deliveredAt,
+    revision: value.revision,
   };
 }

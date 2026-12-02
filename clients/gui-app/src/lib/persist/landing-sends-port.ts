@@ -4,28 +4,30 @@ import type {
   LandingSendStamps,
   LandingSendsRequest,
   LandingSendsResponse,
+  LandingSendsView,
 } from "@traycer-clients/shared/landing-send-operations";
 
 /**
  * The desktop main process's landing sends
- * (`window.runnerHost.landingSends`): the drafts with a Send in flight. Every
- * call is synchronous, and a change is answered once it is on disk.
+ * (`window.runnerHost.landingSends`): the drafts with a Send in flight, and
+ * the deliveries main still keeps. Every call is synchronous, and a change
+ * is answered once it is on disk.
  */
 export interface LandingSendsBridge {
   call(request: LandingSendsRequest): LandingSendsResponse;
-  onChange(handler: (stamps: LandingSendStamps) => void): {
+  onChange(handler: (view: LandingSendsView) => void): {
     dispose(): void;
   };
 }
 
-interface LandingSendStampsState {
-  /** Main's stamps as this window last heard them; `null` until read. */
-  readonly stamps: LandingSendStamps | null;
+interface LandingSendsMirror {
+  /** Main's view as this window last heard it; `null` until read. */
+  readonly view: LandingSendsView | null;
 }
 
-/** This window's mirror of main's stamps. Only main writes a stamp. */
-export const useLandingSendStamps = create<LandingSendStampsState>()(() => ({
-  stamps: null,
+/** This window's mirror of main's view. Only main writes a stamp. */
+export const useLandingSendStamps = create<LandingSendsMirror>()(() => ({
+  view: null,
 }));
 
 let bridge: LandingSendsBridge | null = null;
@@ -36,8 +38,8 @@ let bridge: LandingSendsBridge | null = null;
  */
 export function installDesktopLandingSends(next: LandingSendsBridge): void {
   bridge = next;
-  next.onChange((stamps) => {
-    useLandingSendStamps.setState({ stamps });
+  next.onChange((view) => {
+    useLandingSendStamps.setState({ view });
   });
   readLandingSendStamps();
 }
@@ -54,23 +56,24 @@ function requireBridge(): LandingSendsBridge {
 
 function heard(response: LandingSendsResponse): void {
   if (response.kind !== "unavailable")
-    useLandingSendStamps.setState({ stamps: response.stamps });
+    useLandingSendStamps.setState({ view: response.view });
 }
 
 /** Main's stamps now; `null` when main cannot serve them. */
 export function readLandingSendStamps(): LandingSendStamps | null {
   const answer = requireBridge().call({ kind: "list" });
   heard(answer);
-  return answer.kind === "unavailable" ? null : answer.stamps;
+  return answer.kind === "unavailable" ? null : answer.view.stamps;
 }
 
 /** The Send in flight of `draftId`, as this window last heard. */
 export function selectLandingSendStamp(
-  state: LandingSendStampsState,
+  state: LandingSendsMirror,
   draftId: string,
 ): LandingSendStamp | null {
-  return state.stamps !== null && Object.hasOwn(state.stamps, draftId)
-    ? (state.stamps[draftId] ?? null)
+  const stamps = state.view?.stamps;
+  return stamps !== undefined && Object.hasOwn(stamps, draftId)
+    ? (stamps[draftId] ?? null)
     : null;
 }
 
@@ -116,4 +119,12 @@ export function settleLandingSend(input: {
   return answer.kind === "settled" || answer.kind === "stale"
     ? answer.kind
     : "unavailable";
+}
+
+/**
+ * This window heard every delivery up to `revision` and main holds every
+ * write it made before: main may forget what it no longer needs.
+ */
+export function acknowledgeLandingDeliveries(revision: number): void {
+  heard(requireBridge().call({ kind: "ack", revision }));
 }

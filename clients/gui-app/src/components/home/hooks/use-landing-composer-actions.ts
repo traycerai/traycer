@@ -866,7 +866,7 @@ export function useLandingComposerActions(
           createdAt: now,
         })
       ) {
-        landingSend.settle("given-up");
+        void landingSend.settle("given-up");
         reportMessageNotSaved();
         draftRuntimeRegistry.complete(attempt);
         return;
@@ -904,7 +904,7 @@ export function useLandingComposerActions(
       }
 
       if (!runtime.markCreateStarted(attempt)) {
-        landingSend.settle("given-up");
+        void landingSend.settle("given-up");
         draftRuntimeRegistry.complete(attempt);
         return;
       }
@@ -961,6 +961,29 @@ export function useLandingComposerActions(
         }
       };
 
+      // A landed send is placed only once main holds the landing: until then
+      // its draft stays, sending, and main is retried with the same outcome.
+      // A Clear or the deadline that took the send first leaves it be.
+      const landOnceSettled = (
+        place: (settlement: DraftSubmissionSettlement) => void,
+      ): void => {
+        if (landingSend.stamp === null) {
+          place(draftRuntimeRegistry.settlement(attempt));
+          draftRuntimeRegistry.complete(attempt);
+          return;
+        }
+        void landingSend.settle("landed").then((settled) => {
+          const current = draftRuntimeRegistry.settlement(attempt);
+          if (settled === "settled" && current.kind === "retired") {
+            discardRetiredLandingEpic({ epicId, chatId });
+            landingSend.dropAsSent();
+          } else if (settled === "settled") {
+            place(current);
+          }
+          draftRuntimeRegistry.complete(attempt);
+        });
+      };
+
       // The opt-in, on the four facts this surface has in hand. It travels with
       // the UI for the state it produces (the queued row, the setup card and
       // its Retry), which all ship in the same change - so no client ever asks
@@ -1013,19 +1036,18 @@ export function useLandingComposerActions(
         },
       })
         .then((response) => {
-          // The host answered, so the send is settled on every exit: once
-          // this window placed the epic, main deletes the draft's other
-          // copies; a refusal makes it an ordinary draft again.
-          const answered = (): void => {
-            landingSend.settle(
-              response.refusal === undefined ? "landed" : "given-up",
-            );
-            draftRuntimeRegistry.complete(attempt);
-          };
           const settlement = draftRuntimeRegistry.settlement(attempt);
+          if (settlement.kind === "retired" && response.refusal === undefined) {
+            landOnceSettled(() => {
+              discardRetiredLandingEpic({ epicId, chatId });
+              landingSend.dropAsSent();
+            });
+            return;
+          }
           if (settlement.kind === "retired") {
             discardRetiredLandingEpic({ epicId, chatId });
-            answered();
+            void landingSend.settle("given-up");
+            draftRuntimeRegistry.complete(attempt);
             return;
           }
           // A REFUSAL resolves this promise rather than rejecting it -
@@ -1052,7 +1074,8 @@ export function useLandingComposerActions(
               hostId: activeHostId,
               userId,
             });
-            answered();
+            void landingSend.settle("given-up");
+            draftRuntimeRegistry.complete(attempt);
             return;
           }
           // The server accepted the exact staged worktree intent. Failed
@@ -1077,8 +1100,7 @@ export function useLandingComposerActions(
                 chatId,
               );
           }
-          placeLandedEpic(settlement);
-          answered();
+          landOnceSettled(placeLandedEpic);
         })
         .catch((error: unknown) => {
           // A stamped send the host did not answer is not settled here: unless
@@ -1087,7 +1109,7 @@ export function useLandingComposerActions(
           // other kind gives it up now.
           const leftToDeadline =
             landingSend.stamp !== null && createLeftNoAnswer(error);
-          if (!leftToDeadline) landingSend.settle("given-up");
+          if (!leftToDeadline) void landingSend.settle("given-up");
           // A retired attempt takes the same exit as the success path above:
           // the id-scoped leftovers still have to go, but `markFailed` must
           // not - it would re-insert a handoff entry keyed to an identity the
@@ -1153,9 +1175,10 @@ export function useLandingComposerActions(
               // answer would have taken.
               const settled = draftRuntimeRegistry.settlement(attempt);
               if (settled.kind === "retired") {
-                discardRetiredLandingEpic({ epicId, chatId });
-                landingSend.settle("landed");
-                draftRuntimeRegistry.complete(attempt);
+                landOnceSettled(() => {
+                  discardRetiredLandingEpic({ epicId, chatId });
+                  landingSend.dropAsSent();
+                });
                 return;
               }
               clearConsumedLandingWorktreeIntent(workspaceContext);
@@ -1173,9 +1196,7 @@ export function useLandingComposerActions(
               // placed, so the tile mounts onto the seeded rows rather than
               // onto the hole.
               seedRecovery.run?.();
-              placeLandedEpic(settled);
-              landingSend.settle("landed");
-              draftRuntimeRegistry.complete(attempt);
+              landOnceSettled(placeLandedEpic);
             },
             () => {
               if (!leftToDeadline)

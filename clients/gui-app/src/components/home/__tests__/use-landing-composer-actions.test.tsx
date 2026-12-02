@@ -4834,16 +4834,13 @@ describe("useLandingComposerActions", () => {
       const lateLook = deferred<"exists">();
       pollMocks.pollEpicExistence.mockReturnValue(lateLook.promise);
       const asked: string[] = [];
+      const deadlineAnswer = deferred<unknown>();
       const deadlineLook = ((
         _method: string,
         params: { readonly taskIds: readonly string[] },
       ) => {
         asked.push(...params.taskIds);
-        return Promise.resolve({
-          tasks: Object.fromEntries(
-            params.taskIds.map((id) => [id, { status: "confirmed-absent" }]),
-          ),
-        });
+        return deadlineAnswer.promise;
       }) as HostRequester<HostRpcRegistry>["request"];
       const stop = startHeldLandingSends({
         clientFor: () => ({ request: deadlineLook }),
@@ -4888,13 +4885,20 @@ describe("useLandingComposerActions", () => {
       });
       expect(pollMocks.pollEpicExistence).toHaveBeenCalled();
       expect(asked).toHaveLength(1);
-      expect(desktop.stamps()).toEqual({});
 
-      // The composer's look comes back late, after the deadline gave it up.
+      // The composer's look comes back late, while the deadline's is out.
       await act(async () => {
         lateLook.resolve("exists");
         await vi.advanceTimersByTimeAsync(0);
       });
+      expect(desktop.stamps()["draft-late-look"]).toEqual(stamp);
+      await act(async () => {
+        deadlineAnswer.resolve({
+          tasks: { [stamp.epicId]: { status: "confirmed-absent" } },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(desktop.stamps()).toEqual({});
       expect(landingMocks.navigate).not.toHaveBeenCalled();
       expect(desktop.draftIds("w1")).toEqual(["draft-late-look"]);
       expect(
@@ -4984,6 +4988,65 @@ describe("useLandingComposerActions", () => {
       expect(desktop.draftIds("w1")).toEqual(["draft-unsaved"]);
       queryClient.clear();
     });
+
+    it("keeps the draft everywhere until main has saved the landing, then places it", async () => {
+      const desktop = await openDesktopWindow();
+      openDraftTab("draft-answered");
+      const reply = deferred<unknown>();
+      landingMocks.request.mockImplementation((method) =>
+        method === "epic.create" ? reply.promise : Promise.resolve({}),
+      );
+      await waitFor(() => {
+        expect(desktop.draftIds("w1")).toEqual(["draft-answered"]);
+      });
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const { result } = renderHook(
+        () => useLandingComposerActions(useTestPlacementTarget()),
+        { wrapper: queryClientWrapper(queryClient) },
+      );
+
+      submitDraft(result, "draft-answered");
+      await waitFor(() => {
+        expect(createCalls()).toHaveLength(1);
+      });
+      desktop.fs.failNext = "rename";
+      await act(async () => {
+        reply.resolve({ roomInfo: null, initialTurnStarted: true });
+        await reply.promise;
+      });
+      await waitFor(() => {
+        expect(desktop.fs.failNext).toBeNull();
+      });
+      expect(desktop.stamps()["draft-answered"]).toBeDefined();
+      expect(desktop.draftIds("w1")).toEqual(["draft-answered"]);
+      expect(
+        useLandingDraftStore.getState().drafts.map(({ id }) => id),
+      ).toEqual(["draft-answered"]);
+
+      // The settlement is retried, saved, and only then is the epic placed.
+      await waitFor(
+        () => {
+          expect(desktop.stamps()).toEqual({});
+        },
+        { timeout: 8_000 },
+      );
+      await waitFor(() => {
+        expect(useLandingDraftStore.getState().drafts).toEqual([]);
+      });
+      await waitFor(() => {
+        expect(desktop.draftIds("w1")).toEqual([]);
+      });
+      // In the draft's own tab: main's notice of the delivery went to the
+      // other windows, not to the one placing it.
+      expect(useTabsStore.getState().items[0]).toMatchObject({
+        kind: "tab",
+        ref: { kind: "epic" },
+      });
+      expect(landingMocks.navigate).toHaveBeenCalledTimes(1);
+      queryClient.clear();
+    }, 15_000);
 
     it("settles the stamp from the create's answer: landed, every other window's copy as sent goes", async () => {
       const desktop = await openDesktopWindow();

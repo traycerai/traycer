@@ -51,22 +51,51 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     sentAt: z.number().int().nonnegative(),
     outcome: z.enum(["landed", "given-up"]),
   }),
+  /**
+   * This window has heard of every delivery up to `revision`, and main holds
+   * every write it made before: deliveries it no longer needs can go.
+   */
+  z.strictObject({
+    kind: z.literal("ack"),
+    revision: z.number().int().nonnegative(),
+  }),
 ]);
 
 export type LandingSendsRequest = z.infer<typeof landingSendsRequestSchema>;
 
 export type LandingSendStamps = Readonly<Record<string, LandingSendStamp>>;
 
+/** A confirmed landing main still keeps evidence of. */
+export interface LandingDelivery {
+  readonly draftId: string;
+  readonly fingerprint: string;
+  /** Some window still holds a copy of the draft: an edited one. */
+  readonly kept: boolean;
+}
+
+/** What every window hears after each change. */
+export interface LandingSendsView {
+  readonly stamps: LandingSendStamps;
+  /** Rises with each delivery; a window acknowledges up to it. */
+  readonly deliveryRevision: number;
+  readonly deliveries: readonly LandingDelivery[];
+}
+
 export type LandingSendsResponse =
-  | { readonly kind: "listed"; readonly stamps: LandingSendStamps }
-  | { readonly kind: "stamped"; readonly stamps: LandingSendStamps }
-  /** The draft already has a Send in flight. */
-  | { readonly kind: "sending"; readonly stamps: LandingSendStamps }
-  /** The window's copy in main is not the content being sent. */
-  | { readonly kind: "changed"; readonly stamps: LandingSendStamps }
-  | { readonly kind: "settled"; readonly stamps: LandingSendStamps }
-  /** The stamp named is not the draft's: a Clear or another settlement took it. */
-  | { readonly kind: "stale"; readonly stamps: LandingSendStamps }
+  | {
+      readonly kind:
+        | "listed"
+        | "stamped"
+        /** The draft already has a Send in flight. */
+        | "sending"
+        /** The window's copy in main is not the content being sent. */
+        | "changed"
+        | "settled"
+        /** The stamp named is not the draft's: a Clear or another settlement took it. */
+        | "stale"
+        | "acknowledged";
+      readonly view: LandingSendsView;
+    }
   /** Nothing was saved; the same request may be sent again. */
   | { readonly kind: "unavailable"; readonly reason: string };
 

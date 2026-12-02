@@ -24,6 +24,7 @@ import {
 import type {
   LandingSendStamps,
   LandingSendsResponse,
+  LandingSendsView,
 } from "@traycer-clients/shared/landing-send-operations";
 import { ManualSendsClock } from "@/lib/persist/__tests__/undelivered-sends-test-main";
 import type { LandingSendsBridge } from "@/lib/persist/landing-sends-port";
@@ -83,7 +84,7 @@ export class FaultyLandingSendsFs implements UndeliveredSendsFs {
 
 interface TestWindow {
   readonly webContentsId: number;
-  readonly stampHandlers: Set<(stamps: LandingSendStamps) => void>;
+  readonly stampHandlers: Set<(view: LandingSendsView) => void>;
   readonly snapshotHandlers: Set<(snapshot: DesktopPerWindowSnapshot) => void>;
   /** While false, main's notices to this window wait in transit. */
   delivers: boolean;
@@ -107,6 +108,8 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
     | null = null;
   private readonly windowsById = new Map<string, TestWindow>();
   readonly windowRegistry = {
+    records: (): readonly { readonly windowId: string }[] =>
+      [...this.windowsById.keys()].map((windowId) => ({ windowId })),
     getRecordByWebContentsId: (
       webContentsId: number,
     ): { readonly windowId: string } | null => {
@@ -123,6 +126,8 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
   readonly windows: PerWindowState;
   readonly store: LandingSendStore;
   readonly fs: FaultyLandingSendsFs;
+  /** Main's clock: the stamp file's read retries run on it. */
+  readonly clock: ManualSendsClock;
 
   private constructor(parts: {
     readonly directory: string;
@@ -131,6 +136,7 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
     readonly windows: PerWindowState;
     readonly store: LandingSendStore;
     readonly fs: FaultyLandingSendsFs;
+    readonly clock: ManualSendsClock;
   }) {
     const { service, windows, store } = parts;
     this.directory = parts.directory;
@@ -139,6 +145,7 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
     this.windows = windows;
     this.store = store;
     this.fs = parts.fs;
+    this.clock = parts.clock;
     windows.bindDeliveredLandingDrafts(store);
     registerLandingSendsIpc(this, store, windows);
     const onChange = (change: PerWindowStateChange): void => {
@@ -194,6 +201,7 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
       windows: new PerWindowState(disk),
       store,
       fs,
+      clock,
     });
   }
 
@@ -213,7 +221,7 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
     for (const windowId of this.windowsById.keys()) {
       this.notify(windowId, (window) => {
         for (const handler of window.stampHandlers)
-          handler(payload as LandingSendStamps);
+          handler(payload as LandingSendsView);
       });
     }
   }
@@ -295,11 +303,19 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
     if (window !== undefined) window.loseNextReply = true;
   }
 
+  /** Main's view right now. */
+  view(): LandingSendsView {
+    const view = this.store.view({
+      fingerprint: () => null,
+      kept: (draftId) => this.windows.holdsLandingDraft(draftId),
+    });
+    if (view === null) throw new Error("main does not serve the landing sends");
+    return view;
+  }
+
   /** Main's stamps right now. */
   stamps(): LandingSendStamps {
-    const answer = this.store.call({ kind: "list" }, null, () => null).response;
-    if (answer.kind !== "listed") throw new Error(`answered ${answer.kind}`);
-    return answer.stamps;
+    return this.view().stamps;
   }
 
   /** The landing draft ids main holds for `windowId`. */

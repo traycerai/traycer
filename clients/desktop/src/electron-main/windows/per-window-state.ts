@@ -36,6 +36,17 @@ export interface PerWindowStateChange {
 /** The landing drafts a confirmed Send delivered, by content as sent. */
 export interface DeliveredLandingDrafts {
   deliveredFingerprints(draftId: string): ReadonlySet<string>;
+  deliveryRevision(): number;
+  /** The window file no longer holds a delivered copy up to `revision`. */
+  removalsWritten(revision: number): void;
+  /** The deliveries became readable: copies served meanwhile go now. */
+  onDeliveriesLoaded(listener: () => void): () => void;
+}
+
+/** A delivered draft, and its content as sent. */
+interface DeliveredCopy {
+  readonly draftId: string;
+  readonly fingerprint: string;
 }
 
 type PerWindowStateListener = (change: PerWindowStateChange) => void;
@@ -535,7 +546,13 @@ export class PerWindowState {
    */
   bindDeliveredLandingDrafts(delivered: DeliveredLandingDrafts): void {
     this.delivered = delivered;
-    void this.commitDelivered(null);
+    const reconcile = (): void => {
+      this.commitDelivered(null, null).catch(() => {
+        // Not yet written: the deliveries are kept until it is.
+      });
+    };
+    delivered.onDeliveriesLoaded(reconcile);
+    reconcile();
   }
 
   /**
@@ -545,37 +562,65 @@ export class PerWindowState {
    * already, so a copy this write fails to remove is still never served.
    */
   removeDeliveredLandingDraft(
-    draftId: string,
-    fingerprint: string,
+    delivered: DeliveredCopy,
+    writerWindowId: string | null,
   ): Promise<void> {
-    return this.commitDelivered({ draftId, fingerprint });
+    return this.commitDelivered(delivered, writerWindowId);
   }
 
-  /** Drop every window's delivered copies, and tell the windows of `removed`. */
+  /** Whether any window still holds a copy of `draftId`. */
+  holdsLandingDraft(draftId: string): boolean {
+    for (const snapshot of this.snapshots.values())
+      if (snapshot.landingDrafts.some((draft) => draft.id === draftId))
+        return true;
+    return false;
+  }
+
+  /**
+   * Drop every window's delivered copies. Every window but the one that
+   * settled the send is told before the write, its copy in main or not: one
+   * whose own copy is still as sent drops it; an edited one keeps it. The
+   * settling window drops its own once it placed the epic.
+   */
   private async commitDelivered(
-    removed: { readonly draftId: string; readonly fingerprint: string } | null,
+    delivered: DeliveredCopy | null,
+    writerWindowId: string | null,
   ): Promise<void> {
+    const source = this.delivered;
+    const revision = source?.deliveryRevision() ?? 0;
     const changes: Record<string, PerWindowSnapshot> = {};
+    const removed = new Map<string, DeliveredCopy>();
+    if (delivered !== null)
+      removed.set(`${delivered.draftId}\0${delivered.fingerprint}`, delivered);
     for (const [windowId, snapshot] of this.snapshots) {
       const kept = this.withoutDelivered(snapshot);
       if (kept === snapshot) continue;
       changes[windowId] = kept;
       this.snapshots.set(windowId, kept);
+      for (const draft of snapshot.landingDrafts) {
+        if (kept.landingDrafts.includes(draft)) continue;
+        const fingerprint = landingDraftContentFingerprint(draft.content);
+        removed.set(`${draft.id}\0${fingerprint}`, {
+          draftId: draft.id,
+          fingerprint,
+        });
+      }
     }
-    // Every window is told before the write, its copy in main or not: one
-    // whose own copy is still as sent drops it; an edited one keeps it.
-    if (removed !== null)
-      for (const windowId of this.snapshots.keys())
+    if (removed.size > 0)
+      for (const windowId of this.snapshots.keys()) {
+        if (windowId === writerWindowId) continue;
         this.events.emit("change", {
           windowId,
           snapshot: {
             ...this.landingProjection(windowId),
-            landingDraftsRemoved: [removed],
+            landingDraftsRemoved: [...removed.values()],
           },
           origin: "landing-delivered",
         });
+      }
     if (Object.keys(changes).length > 0)
       await this.store?.setWindowSnapshots(changes, [], null);
+    source?.removalsWritten(revision);
   }
 
   private withoutDelivered(snapshot: PerWindowSnapshot): PerWindowSnapshot {
