@@ -370,12 +370,23 @@ type PendingInput =
     }
   | { readonly kind: "click"; readonly press: PointerPress }
   | { readonly kind: "lostPress" }
-  | {
-      readonly kind: "text";
-      readonly text: string;
-      readonly castSequence: number | null;
-    }
+  | { readonly kind: "text"; readonly text: string; readonly stamp: TypedStamp }
   | { readonly kind: "nav"; readonly frame: ScreencastNavInput };
+
+/**
+ * What typed input names, taken when it is typed: held text or a held key can
+ * leave after the plane has changed. On JPEG it is the painted frame, or
+ * `null` with none painted, which the host refuses. On video it names
+ * nothing, as a live video key does; the host cannot tell a `null` from a
+ * JPEG viewer's.
+ */
+type TypedStamp = Pick<ScreencastKeyboardInput, "castSequence">;
+
+interface PendingKey {
+  readonly identity: string;
+  readonly down: ForwardedKeyDown;
+  readonly char: ScreencastKeyboardInput;
+}
 
 /**
  * The non-React half of a screencast tile: the arm/disarm epoch protocol, the
@@ -525,12 +536,18 @@ export function createScreencastController(options: {
    * page should see. Only its own keystroke in this field decides it: focus
    * leaving, a lost text target, a press, a paste or a nav drops it unsent, so
    * the page never holds a key it was not told was released.
+   *
+   * Written only through `setPendingKey`.
    */
-  let pendingKey: {
-    readonly identity: string;
-    readonly down: ForwardedKeyDown;
-    readonly char: ScreencastKeyboardInput;
-  } | null = null;
+  let pendingKey: PendingKey | null = null;
+  /**
+   * JPEG frames received while a key typed on video is still held, not yet
+   * acked. The host judges unstamped input as video only until this viewer's
+   * first JPEG ack, so the key has to reach it first, whenever its keystroke
+   * settles. Sending the key early instead could put a key on the page that
+   * its keystroke then turns into a composition.
+   */
+  const heldAcks: number[] = [];
   /** The page the host last reported, to tell a new page from a repeat. */
   let navUrl: string | null = null;
   let navLoading = false;
@@ -559,6 +576,29 @@ export function createScreencastController(options: {
 
   const presentedCastSequence = (): number | null =>
     captureMode === "jpeg" ? (presentedFrame?.sequence ?? null) : null;
+
+  const typedStamp = (): TypedStamp =>
+    captureMode === "video" ? {} : { castSequence: presentedCastSequence() };
+
+  /** Only a video stamp leaves `castSequence` out (see `TypedStamp`). */
+  const holdsAcks = (): boolean =>
+    captureMode === "jpeg" &&
+    pendingKey !== null &&
+    pendingKey.char.castSequence === undefined;
+
+  const sendAck = (sequence: number): void => {
+    sendFrame({ kind: "ack", hasBinaryPayload: false, sequence });
+  };
+
+  const releaseHeldAcks = (): void => {
+    if (heldAcks.length === 0 || holdsAcks()) return;
+    for (const sequence of heldAcks.splice(0)) sendAck(sequence);
+  };
+
+  const setPendingKey = (next: PendingKey | null): void => {
+    pendingKey = next;
+    releaseHeldAcks();
+  };
 
   /** An epoch can only address the decoded video that the viewer sees. */
   const correlationToken = (): number | null => {
@@ -646,7 +686,7 @@ export function createScreencastController(options: {
     if (activeArmEpoch === null) return;
     if (frame.kind === "pointer" && frame.type === "down") {
       textTargetLost = false;
-      pendingKey = null;
+      setPendingKey(null);
     }
     if (frame.kind === "insertText") engageControl();
     // One encoder, two sinks: the DataChannels carry the SAME wire frame the
@@ -788,7 +828,7 @@ export function createScreencastController(options: {
   };
 
   const invalidateTextTarget = (): void => {
-    pendingKey = null;
+    setPendingKey(null);
     if (composing) compositionVoided = true;
   };
 
@@ -811,7 +851,7 @@ export function createScreencastController(options: {
     }
     activeTouch = null;
     pendingInput = [];
-    pendingKey = null;
+    setPendingKey(null);
     forwardedKeyDowns.clear();
     claimedLocalCodes.clear();
     suppressPointerId = null;
@@ -993,11 +1033,7 @@ export function createScreencastController(options: {
         case "text":
           if (!textTargetLost) {
             beforeDiscrete();
-            sendInput({
-              kind: "insertText",
-              text: entry.text,
-              castSequence: entry.castSequence,
-            });
+            sendInput({ kind: "insertText", text: entry.text, ...entry.stamp });
           }
           break;
         case "nav":
@@ -1032,10 +1068,9 @@ export function createScreencastController(options: {
    * the transient input.
    */
   const commitText = (text: string): void => {
-    const castSequence = presentedCastSequence();
+    const stamp = typedStamp();
     if (activeArmEpoch !== null) {
-      if (!textTargetLost)
-        sendInput({ kind: "insertText", text, castSequence });
+      if (!textTargetLost) sendInput({ kind: "insertText", text, ...stamp });
       return;
     }
     armForGesture();
@@ -1050,15 +1085,20 @@ export function createScreencastController(options: {
     const kept = text.slice(0, Math.max(0, PENDING_TEXT_LIMIT - held));
     if (kept === "") return;
     const last = pendingInput.at(-1);
-    if (last?.kind === "text" && last.castSequence === castSequence) {
+    // A video stamp's `castSequence` is absent and a JPEG one's never is, so
+    // text typed on the two planes never merges.
+    if (
+      last?.kind === "text" &&
+      last.stamp.castSequence === stamp.castSequence
+    ) {
       pendingInput[pendingInput.length - 1] = {
         kind: "text",
         text: last.text + kept,
-        castSequence,
+        stamp,
       };
       return;
     }
-    pendingInput.push({ kind: "text", text: kept, castSequence });
+    pendingInput.push({ kind: "text", text: kept, stamp });
   };
 
   /** A press refused before it reached the page, in the order it was made. */
@@ -1070,7 +1110,7 @@ export function createScreencastController(options: {
       return;
     }
     textTargetLost = true;
-    pendingKey = null;
+    setPendingKey(null);
   };
 
   const requestNav = (frame: ScreencastNavInput): void => {
@@ -1568,19 +1608,17 @@ export function createScreencastController(options: {
 
   const flushPendingKey = (): void => {
     const key = pendingKey;
-    pendingKey = null;
     if (key === null) return;
     forwardKeyDown(key.identity, key.down);
     sendInput(key.char);
+    // Settled after its own frames, so the acks it held follow them.
+    setPendingKey(null);
   };
 
   const prepareKeyDown = (
     event: KeyReleaseEvent,
-    castSequence: number | null,
-  ): {
-    readonly identity: string;
-    readonly down: ForwardedKeyDown;
-  } => {
+    stamp: TypedStamp,
+  ): Omit<PendingKey, "char"> => {
     const code = screencastKeyCode(event);
     const identity = event.repeat
       ? heldKeyIdentity(code, event, false)
@@ -1595,7 +1633,7 @@ export function createScreencastController(options: {
       frame: {
         kind: "keyboard",
         type: "rawKeyDown",
-        castSequence,
+        ...stamp,
         code,
         ...screencastHistoryKey(event, isMac(), hostIsMac),
         autoRepeat: event.repeat,
@@ -1629,12 +1667,12 @@ export function createScreencastController(options: {
       event.preventDefault();
       return;
     }
-    const castSequence = presentedCastSequence();
+    const stamp = typedStamp();
     if (!MODIFIER_KEYS.has(key)) engageControl();
     // A key still held from the keystroke before typed nothing that this
     // input saw; it is sent before the next one.
     flushPendingKey();
-    const { identity, down } = prepareKeyDown(event, castSequence);
+    const { identity, down } = prepareKeyDown(event, stamp);
     const { code } = down.frame;
     if (key.length !== 1 || event.ctrlKey || event.metaKey) {
       event.preventDefault();
@@ -1642,19 +1680,19 @@ export function createScreencastController(options: {
       return;
     }
     // Not cancelled: whether it types or composes is told by what follows.
-    pendingKey = {
+    setPendingKey({
       identity,
       down,
       char: {
         kind: "keyboard",
         type: "char",
-        castSequence,
+        ...stamp,
         code,
         key,
         modifiers: inputModifiers(event),
         autoRepeat: event.repeat,
       },
-    };
+    });
   };
 
   /**
@@ -1740,6 +1778,8 @@ export function createScreencastController(options: {
     setCaptureMode: (mode) => {
       if (mode === captureMode) return;
       captureMode = mode;
+      // Back on video, a key typed there is judged as video again.
+      releaseHeldAcks();
       // The frame painted before the switch belongs to a cast that stopped or
       // has not restarted.
       retirePresentation();
@@ -1774,7 +1814,8 @@ export function createScreencastController(options: {
       else adoptPendingTransport();
     },
     noteFrameArrived: (sequence, metadata) => {
-      sendFrame({ kind: "ack", hasBinaryPayload: false, sequence });
+      if (holdsAcks()) heldAcks.push(sequence);
+      else sendAck(sequence);
       if (receivedView === null || !sameFrameView(receivedView, metadata)) {
         receivedRun += 1;
       }
@@ -1912,7 +1953,7 @@ export function createScreencastController(options: {
         event.target === refs.imeInputRef.current &&
         event.inputType === "insertCompositionText"
       ) {
-        pendingKey = null;
+        setPendingKey(null);
       }
     },
     noteNavState: (url, loading) => {
@@ -2010,7 +2051,7 @@ export function createScreencastController(options: {
         armForGesture();
       },
       onBlur: () => {
-        pendingKey = null;
+        setPendingKey(null);
         // The document can still identify physical keys by code after focus
         // leaves. An empty code cannot identify a glyph changed by Shift
         // outside the IME, so release it from the frame we actually sent.
@@ -2019,21 +2060,17 @@ export function createScreencastController(options: {
       onKeyDown: onImeKeyDown,
       onKeyUp: onImeKeyUp,
       onPaste: (event) => {
-        pendingKey = null;
+        setPendingKey(null);
         if (activeArmEpoch === null) return;
         if (!visible) return;
         const text = event.clipboardData.getData("text/plain");
         event.preventDefault();
         if (text === "" || textTargetLost || activeDialog !== null) return;
-        sendInput({
-          kind: "insertText",
-          text,
-          castSequence: presentedCastSequence(),
-        });
+        sendInput({ kind: "insertText", text, ...typedStamp() });
       },
       onCompositionStart: () => {
         // The key that started it is part of the composition, not a key.
-        pendingKey = null;
+        setPendingKey(null);
         composing = true;
         // An unarmed composition can outlive an ambiguous same-URL load.
         compositionVoided =
@@ -2064,7 +2101,7 @@ export function createScreencastController(options: {
         const native = event.nativeEvent;
         if (!(native instanceof InputEvent)) return;
         if (native.inputType === "insertCompositionText") {
-          pendingKey = null;
+          setPendingKey(null);
           return;
         }
         // A replacement (`insertReplacementText`) names text this input no
@@ -2078,7 +2115,7 @@ export function createScreencastController(options: {
           flushPendingKey();
           return;
         }
-        pendingKey = null;
+        setPendingKey(null);
         // A soft keyboard commits some text outside any composition: a space
         // or punctuation after a word, an emoji. Its keydown is `keyCode` 229
         // or `Unidentified`, so no key is held for it.

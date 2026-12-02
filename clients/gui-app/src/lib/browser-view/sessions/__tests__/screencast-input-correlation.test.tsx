@@ -5,11 +5,62 @@ import {
   armViaGesture,
   firePointerPress,
   mountController,
+  pageDialog,
   presentedAt,
   pointerFrames,
+  type MountedController,
 } from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
+import type { BrowserScreencastClientFrame } from "@traycer/protocol/host/browser/contracts";
+import type { ScreencastController } from "@/lib/browser-view/sessions/screencast-controller";
 
 const CLICK_POINT = { clientX: 200, clientY: 300 } as const;
+
+/** A received JPEG frame showing the page unscrolled at the frame's size. */
+const FRAME_METADATA = {
+  offsetTop: 0,
+  pageScaleFactor: 1,
+  deviceWidth: FRAME_SIZE.width,
+  deviceHeight: FRAME_SIZE.height,
+  scrollOffsetX: 0,
+  scrollOffsetY: 0,
+  timestamp: 8,
+} as const;
+
+function fireInput(
+  imeInput: HTMLInputElement,
+  inputType: string,
+  data: string,
+): void {
+  fireEvent(
+    imeInput,
+    new InputEvent("input", { bubbles: true, inputType, data }),
+  );
+}
+
+/** Typing and frame acks, in the order they went out. */
+function typingFrames(
+  sent: readonly BrowserScreencastClientFrame[],
+): BrowserScreencastClientFrame[] {
+  return sent.filter(
+    (frame) =>
+      frame.kind === "keyboard" ||
+      frame.kind === "insertText" ||
+      frame.kind === "ack",
+  );
+}
+
+/** A key typed on video, still held when the plane turns JPEG and a frame arrives. */
+function holdVideoKeyAcrossSwitch(mounted: MountedController): void {
+  mounted.controller.setCaptureMode("video");
+  armViaGesture(mounted, 1);
+  fireEvent.keyDown(mounted.imeInput, { key: "a", code: "KeyA" });
+  mounted.controller.setCaptureMode("jpeg");
+  mounted.controller.noteFrameArrived(1, FRAME_METADATA);
+}
+
+function typingLabel(frame: BrowserScreencastClientFrame): string {
+  return frame.kind === "keyboard" ? frame.type : frame.kind;
+}
 
 function clickUnarmed(overlay: HTMLElement): void {
   firePointerPress(overlay, CLICK_POINT);
@@ -83,15 +134,7 @@ describe("screencast input correlation", () => {
     controller.setVisible(true);
     controller.notePresentedFrame(presentedAt(7));
 
-    const run = controller.noteFrameArrived(8, {
-      offsetTop: 0,
-      pageScaleFactor: 1,
-      deviceWidth: FRAME_SIZE.width,
-      deviceHeight: FRAME_SIZE.height,
-      scrollOffsetX: 0,
-      scrollOffsetY: 0,
-      timestamp: 8,
-    });
+    const run = controller.noteFrameArrived(8, FRAME_METADATA);
     expect(sent).toContainEqual({
       kind: "ack",
       sequence: 8,
@@ -100,14 +143,7 @@ describe("screencast input correlation", () => {
 
     fireEvent.keyDown(imeInput, { key: "a", code: "KeyA" });
     controller.notePresentedFrame({ sequence: 8, run });
-    fireEvent(
-      imeInput,
-      new InputEvent("input", {
-        bubbles: true,
-        inputType: "insertText",
-        data: "a",
-      }),
-    );
+    fireInput(imeInput, "insertText", "a");
     fireEvent.keyUp(imeInput, { key: "a", code: "KeyA" });
     fireEvent.paste(imeInput, { clipboardData: { getData: () => "paste" } });
 
@@ -145,6 +181,200 @@ describe("screencast input correlation", () => {
       { text: "first", castSequence: 7 },
       { text: "second", castSequence: 8 },
     ]);
+  });
+
+  // The host reads an explicit `null` as a JPEG viewer with nothing painted and
+  // drops the input; a video viewer's input names no frame at all.
+  it("sends text held on video unstamped after the plane turns JPEG, apart from JPEG text", () => {
+    const { controller, imeInput, sent } = mountController(undefined);
+    controller.setCaptureMode("video");
+    fireEvent.compositionStart(imeInput);
+    fireEvent.compositionEnd(imeInput, { data: "video " });
+    controller.setCaptureMode("jpeg");
+    fireEvent.compositionStart(imeInput);
+    fireEvent.compositionEnd(imeInput, { data: "jpeg" });
+
+    controller.noteArmed(1);
+
+    const texts = sent.filter((frame) => frame.kind === "insertText");
+    expect(texts).toMatchObject([
+      { text: "video " },
+      { text: "jpeg", castSequence: null },
+    ]);
+    expect(texts[0]).not.toHaveProperty("castSequence");
+  });
+
+  it.each([
+    [
+      "a refused arm",
+      (controller: ScreencastController) => controller.clearLocalArm(false),
+    ],
+    [
+      "a navigation",
+      (controller: ScreencastController) =>
+        controller.noteNavState("https://second.test", false),
+    ],
+  ] as const)("drops text held on video after %s", (_cause, teardown) => {
+    const { controller, imeInput, sent } = mountController(undefined);
+    controller.noteNavState("https://first.test", false);
+    controller.setCaptureMode("video");
+    fireEvent.compositionStart(imeInput);
+    fireEvent.compositionEnd(imeInput, { data: "held" });
+    teardown(controller);
+    controller.setCaptureMode("jpeg");
+
+    controller.noteArmed(1);
+
+    expect(sent.filter((frame) => frame.kind === "insertText")).toEqual([]);
+  });
+
+  // The host judges unstamped input as video only until this viewer's first
+  // JPEG ack, so a key typed on video holds the acks until its keystroke ends,
+  // then goes out unstamped and once, ahead of them. Nothing stays held: a
+  // held ack stalls the cast.
+  it.each<
+    readonly [string, (mounted: MountedController) => void, readonly string[]]
+  >([
+    [
+      "its input",
+      ({ imeInput }) => fireInput(imeInput, "insertText", "a"),
+      ["rawKeyDown", "char", "ack"],
+    ],
+    [
+      "compositionstart",
+      ({ imeInput }) => fireEvent.compositionStart(imeInput),
+      ["ack"],
+    ],
+    [
+      "its release",
+      ({ imeInput }) => fireEvent.keyUp(imeInput, { key: "a", code: "KeyA" }),
+      ["rawKeyDown", "char", "ack", "keyUp"],
+    ],
+    [
+      "its first autorepeat",
+      ({ imeInput }) =>
+        fireEvent.keyDown(imeInput, { key: "a", code: "KeyA", repeat: true }),
+      ["rawKeyDown", "char", "ack"],
+    ],
+    [
+      "other committed text",
+      ({ imeInput }) => fireInput(imeInput, "insertText", "b"),
+      ["ack", "insertText"],
+    ],
+    [
+      "composition text",
+      ({ imeInput }) => fireInput(imeInput, "insertCompositionText", "k"),
+      ["ack"],
+    ],
+    [
+      "a beforeinput of composition text",
+      ({ controller, imeInput }) => {
+        imeInput.addEventListener("beforeinput", controller.handleBeforeInput);
+        fireEvent(
+          imeInput,
+          new InputEvent("beforeinput", {
+            bubbles: true,
+            inputType: "insertCompositionText",
+            data: "k",
+          }),
+        );
+      },
+      ["ack"],
+    ],
+    [
+      "a press",
+      ({ overlay }) => firePointerPress(overlay, CLICK_POINT),
+      ["ack"],
+    ],
+    [
+      "a page dialog",
+      ({ controller }) => controller.setActiveDialog(pageDialog(1)),
+      ["ack"],
+    ],
+    ["a disarm", ({ controller }) => controller.disarm(), ["ack"]],
+    [
+      "focus leaving",
+      ({ imeInput }) =>
+        fireEvent.blur(imeInput, { relatedTarget: document.body }),
+      ["ack"],
+    ],
+    [
+      "the tile hiding",
+      ({ controller }) => controller.detachLocalArm(),
+      ["ack"],
+    ],
+    [
+      "the stream's teardown",
+      ({ controller }) => controller.clearLocalArm(false),
+      ["ack"],
+    ],
+    [
+      "a navigation",
+      ({ controller }) => controller.noteNavState("https://second.test", false),
+      ["ack"],
+    ],
+    [
+      "a paste",
+      ({ imeInput }) =>
+        fireEvent.paste(imeInput, { clipboardData: { getData: () => "p" } }),
+      ["ack", "insertText"],
+    ],
+    [
+      "the plane returning to video",
+      ({ controller }) => controller.setCaptureMode("video"),
+      ["ack"],
+    ],
+  ])(
+    "releases the acks a key held on video holds when %s ends it",
+    (_end, end, released) => {
+      const mounted = mountController(undefined);
+      const { controller, sent } = mounted;
+      controller.setVisible(true);
+      holdVideoKeyAcrossSwitch(mounted);
+      expect(typingFrames(sent)).toEqual([]);
+
+      end(mounted);
+      controller.noteFrameArrived(2, FRAME_METADATA);
+
+      const typing = typingFrames(sent);
+      expect(typing.map(typingLabel)).toEqual([...released, "ack"]);
+      expect(typing.filter((frame) => frame.kind === "ack")).toMatchObject([
+        { sequence: 1 },
+        { sequence: 2 },
+      ]);
+      for (const frame of typing.filter(({ kind }) => kind === "keyboard"))
+        expect(frame).not.toHaveProperty("castSequence");
+    },
+  );
+
+  it("acks every JPEG frame on arrival while a key typed on JPEG is held", () => {
+    const mounted = mountController(undefined);
+    const { controller, imeInput, sent } = mounted;
+    armViaGesture(mounted, 1);
+
+    fireEvent.keyDown(imeInput, { key: "a", code: "KeyA" });
+    controller.noteFrameArrived(1, FRAME_METADATA);
+    fireInput(imeInput, "insertText", "a");
+
+    expect(typingFrames(sent)).toMatchObject([
+      { kind: "ack", sequence: 1 },
+      { type: "rawKeyDown", castSequence: null },
+      { type: "char", castSequence: null },
+    ]);
+  });
+
+  it("sends no key held on video that its keystroke turned into a composition", () => {
+    const mounted = mountController(undefined);
+    const { imeInput, sent } = mounted;
+    holdVideoKeyAcrossSwitch(mounted);
+
+    fireEvent.compositionStart(imeInput);
+    fireEvent.compositionEnd(imeInput, { data: "あ" });
+    fireEvent.keyUp(imeInput, { key: "a", code: "KeyA" });
+
+    const typing = typingFrames(sent);
+    expect(typing.map(typingLabel)).toEqual(["ack", "insertText"]);
+    expect(typing[1]).toMatchObject({ text: "あ" });
   });
 
   it.each([
@@ -483,13 +713,8 @@ describe("screencast input correlation", () => {
 
     clickUnarmed(overlay);
     const run = controller.noteFrameArrived(8, {
-      offsetTop: 0,
-      pageScaleFactor: 1,
-      deviceWidth: FRAME_SIZE.width,
-      deviceHeight: FRAME_SIZE.height,
-      scrollOffsetX: 0,
+      ...FRAME_METADATA,
       scrollOffsetY: 40,
-      timestamp: 8,
     });
     controller.notePresentedFrame({ sequence: 8, run });
     controller.noteArmed(1);
