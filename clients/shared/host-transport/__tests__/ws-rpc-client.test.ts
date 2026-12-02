@@ -1169,9 +1169,7 @@ describe("WsRpcClient", () => {
         expect((await openRecordedSocket(second)).open.token).toBe(
           NO_HOST_TOKEN_PROBE,
         );
-        await vi.advanceTimersByTimeAsync(
-          Math.max(0, t0 + 499 - Date.now()),
-        );
+        await vi.advanceTimersByTimeAsync(Math.max(0, t0 + 499 - Date.now()));
         expect(Date.now()).toBeLessThan(t0 + 500);
         second.socket.fireMessage(
           doorFatal("owner_sign_in", "sign-in invited", false),
