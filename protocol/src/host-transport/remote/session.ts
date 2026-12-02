@@ -5429,7 +5429,7 @@ export class RemoteSession<
   private rebuildForAttachedHost(generation: number): void {
     const lostAttempt = `${this.dialAttemptId(generation)}-lost`;
     const endedPark = this.takeReportedPark();
-    this.dropConnection("host-reattached", null, false);
+    this.dropConnection("host-reattached", null, false, null);
     this.syncReadinessLatch();
     this.reportEvidenceOutcome(lostAttempt, "indeterminate");
     this.endPark(endedPark);
