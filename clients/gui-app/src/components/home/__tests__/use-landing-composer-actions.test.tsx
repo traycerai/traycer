@@ -85,7 +85,10 @@ import {
   HostTransportFailureError,
   RetryableTransportError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
-import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
+import {
+  landingDraftContentFingerprint,
+  type LandingSendsView,
+} from "@traycer-clients/shared/landing-send-operations";
 import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test-main";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { recordMapStorageKey } from "@/lib/persist/keys";
@@ -5336,14 +5339,14 @@ describe("useLandingComposerActions", () => {
         { wrapper: queryClientWrapper(queryClient) },
       );
 
-      const finalized = deferred<void>();
+      const finalized = deferred<LandingSendsView["deliveries"]>();
       const watch = sibling.landingSends.onChange((view) => {
         if (
           view?.deliveries.some(
             ({ draftId, final }) => draftId === "draft-answered" && final,
           )
         )
-          finalized.resolve();
+          finalized.resolve(view.deliveries);
       });
       try {
         submitDraft(result, "draft-answered");
@@ -5371,7 +5374,11 @@ describe("useLandingComposerActions", () => {
           },
           { timeout: 8_000 },
         );
-        await act(() => finalized.promise);
+        await act(async () => {
+          expect(await finalized.promise).toMatchObject([
+            { draftId: "draft-answered", final: true },
+          ]);
+        });
         expect(desktop.draftIds("w2")).toHaveLength(1);
         expect(desktop.draftIds("w2")).not.toContain("draft-answered");
         expect(landingDraftIsRetired("draft-answered")).toBe(true);

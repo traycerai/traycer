@@ -144,32 +144,39 @@ describe("draft image writes across a Clear", () => {
     expect(store.hasLandingImageBytes(hash)).toBe(false);
   });
 
-  it("returns and publishes nothing main read under a clear this window has not heard yet", async () => {
-    const onAdmission = main.bridge.onAdmission.bind(main.bridge);
-    const parkedAdmissions: Array<() => void> = [];
-    const subscription = vi
-      .spyOn(main.bridge, "onAdmission")
-      .mockImplementation((handler) =>
-        onAdmission((admission) =>
-          parkedAdmissions.push(() => handler(admission)),
-        ),
-      );
+  it("drops the old read when the renewed admission applies the Clear ahead of its broadcast", async () => {
     const store = await openWindow(main.bridge);
-    subscription.mockRestore();
+    const preferences = await import("@/lib/persist/preference-storage");
+    const before = imageBytes("read under the old admission");
+    const beforeHash = await store.startImageWrite().put(before);
+    store.releaseSession(beforeHash);
+
+    const reply = Promise.withResolvers<void>();
+    images.heldGet = reply.promise;
     main.bridge.holdCleared = true;
-    await main.service.clear({ requestId: "sibling-clear" });
-    const after = imageBytes("pasted in a sibling after the clear");
-    const afterHash = await store.sha256Hex(after);
-    const fence = main.service.clearFence();
-    if (fence === null) throw new Error("the ledger is not read");
-    await images.store.put(afterHash, after, fence.revision);
+    try {
+      const gets = images.answered.gets;
+      const staleRead = store.getImageBytes(beforeHash);
+      await vi.waitUntil(() => images.answered.gets === gets + 1);
 
-    expect(await store.getImageBytes(afterHash)).toBeUndefined();
-    expect(store.hasLandingImageBytes(afterHash)).toBe(false);
+      const { revision } = await main.service.clear({
+        requestId: "sibling-clear",
+      });
+      expect(preferences.desktopWriteAdmission()?.clearRevision).toBe(revision);
+      expect(preferences.appliedClearRevision()).toBe(revision);
 
-    main.bridge.releaseCleared();
-    for (const deliver of parkedAdmissions) deliver();
-    expect(await store.getImageBytes(afterHash)).toEqual(after);
+      reply.resolve();
+      expect(await staleRead).toBeUndefined();
+      expect(store.hasLandingImageBytes(beforeHash)).toBe(false);
+
+      const after = imageBytes("pasted in a sibling after the clear");
+      const afterHash = await store.sha256Hex(after);
+      await images.store.put(afterHash, after, revision);
+      expect(await store.getImageBytes(afterHash)).toEqual(after);
+    } finally {
+      reply.resolve();
+      main.bridge.releaseCleared();
+    }
   });
 
   it("lets reads go at a clear and after it, though the import they wait on is held by another window's open partition", async () => {
