@@ -389,7 +389,8 @@ function skipInstalledRecord(): Promise<HostInstalledRecord | null> {
 /**
  * The one carve-out the whole-panel gate still owes: an install that completed
  * while sign-in did not. An EMPTY account (both lists answered, nothing
- * failed, no vanished pick) with installed local components has exactly one
+ * failed, no host in the account's registry, no vanished pick) with installed
+ * local components has exactly one
  * thing left to offer — removal over the CLI bridge, which needs no host row —
  * and `LocalRecoveryDangerZone`'s contract names this page as the only
  * uninstall surface. Everything else about recovery stays the window
@@ -398,15 +399,17 @@ function skipInstalledRecord(): Promise<HostInstalledRecord | null> {
  * bridge's install record is the gate, and only the empty-account state asks.
  */
 function useEmptyAccountLocalRecoveryZone(
-  scope: HostScope,
+  scope: SettingsHostScope,
   management: IHostManagement | null,
 ): ReactNode | null {
+  // The account's own lists decide: a configuration this app shows no
+  // computer of is no empty account, and its member read is not waited on.
   const emptyAccountLocalRecovery =
     scope.host === null &&
     scope.vanishedHostId === null &&
     scope.hosts.length === 0 &&
-    !scope.isLoading &&
-    !scope.listsFailed;
+    scope.accountListsAnswered &&
+    !scope.accountHasRegisteredHost;
   const installedRecord = useQuery(
     queryOptions<HostInstalledRecord | null>({
       queryKey:
