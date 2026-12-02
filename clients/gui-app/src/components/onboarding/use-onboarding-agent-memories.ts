@@ -61,7 +61,10 @@ interface SaveTarget {
 
 /** Whether the act can offer the choice at all on its host. */
 export type OnboardingMemoryAvailability =
-  "host-unavailable" | "checking" | "unsupported" | "ready";
+  | "host-unavailable"
+  | "checking"
+  | "unsupported"
+  | "ready";
 
 export interface OnboardingAgentMemories extends OnboardingMemoryView {
   readonly availability: OnboardingMemoryAvailability;
@@ -388,8 +391,10 @@ function memoryAvailability(input: {
 }): OnboardingMemoryAvailability {
   if (!input.hostUsable) return "host-unavailable";
   const { hostStatus } = input;
-  // Both, because they negotiate independently: a host that can read the
-  // setting but not write it would take a choice and save nothing.
+  // Both methods, because they negotiate independently: a host that can read
+  // the setting but not write it would take a choice and save nothing. And
+  // Settings' rule: no choice on a computer too old for these settings or
+  // running a team's.
   if (
     input.getSupported === false ||
     input.setSupported === false ||

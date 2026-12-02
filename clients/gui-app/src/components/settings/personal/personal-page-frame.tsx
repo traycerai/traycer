@@ -469,10 +469,6 @@ function PersonalPageReadOnlyLine(): ReactNode {
   );
 }
 
-/**
- * Read-only on a host whose version predates these settings, and on a team's
- * host, whose settings are the team's.
- */
 /** Why a Personal page or part is read-only here: the team line, or the update line. */
 function PersonalReadOnlyNote(props: {
   readonly state: PersonalHostState;
