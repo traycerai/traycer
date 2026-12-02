@@ -191,7 +191,9 @@ vi.mock("node:os", async (importOriginal) => {
 });
 vi.mock("@traycer/protocol/config/credentials", async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import("@traycer/protocol/config/credentials")>();
+    await importOriginal<
+      typeof import("@traycer/protocol/config/credentials")
+    >();
   return {
     ...actual,
     readCredentialsFile: async (path: string) => {
@@ -2651,7 +2653,9 @@ describe("a unary call whose token is answered when the credentials file cannot 
         await forgetCliHostTokens(world.userId);
 
         expect(await world.heldToken()).toBeNull();
-        expect(await readCredentialsFile(madeUpCredentialsPath())).toMatchObject({
+        expect(
+          await readCredentialsFile(madeUpCredentialsPath()),
+        ).toMatchObject({
           token: STORED_SIGN_IN,
           user: { id: world.userId },
         });
