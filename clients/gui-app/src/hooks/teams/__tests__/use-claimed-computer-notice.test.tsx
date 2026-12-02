@@ -767,7 +767,8 @@ describe("useClaimedComputerNotice beside a claimed computer's cover", () => {
     const oldAnswer = Promise.withResolvers<ClaimedComputersResult>();
     const generations: number[] = [];
     mocks.read.mockImplementation(() => {
-      const generation = mocks.auth.current.currentAuthEra().credentialGeneration;
+      const generation =
+        mocks.auth.current.currentAuthEra().credentialGeneration;
       generations.push(generation);
       return generations.length === 1
         ? oldAnswer.promise
@@ -800,7 +801,9 @@ describe("useClaimedComputerNotice beside a claimed computer's cover", () => {
       expect(queryClient.getQueryState(queryKey)?.fetchStatus).toBe("idle"),
     );
 
-    expect(queryClient.getQueryData(queryKey)).toEqual({ kind: "unauthorized" });
+    expect(queryClient.getQueryData(queryKey)).toEqual({
+      kind: "unauthorized",
+    });
     expect(generations).toEqual([1, 2]);
     expect(view.result.current).toBeNull();
   });

@@ -463,8 +463,7 @@ describe("TeamChatAutoArchiveRow", () => {
       if (readNumber === 2) return Promise.resolve({ kind: "unauthorized" });
       if (readNumber === 3)
         return new Promise((resolve) => {
-          firstRotatedRead.release = () =>
-            resolve({ kind: "unauthorized" });
+          firstRotatedRead.release = () => resolve({ kind: "unauthorized" });
         });
       return new Promise((resolve) => {
         secondRotatedRead.release = () =>
@@ -503,11 +502,7 @@ describe("TeamChatAutoArchiveRow", () => {
     await vi.waitFor(() =>
       expect(row.service.getCurrentSessionSnapshot().token).toBe("token-a3"),
     );
-    expect(row.readBearers()).toEqual([
-      "token-a",
-      "token-a",
-      "token-a2",
-    ]);
+    expect(row.readBearers()).toEqual(["token-a", "token-a", "token-a2"]);
     firstRotatedRead.release?.();
     await vi.waitFor(() =>
       expect(row.readBearers()).toEqual([
@@ -517,7 +512,9 @@ describe("TeamChatAutoArchiveRow", () => {
         "token-a3",
       ]),
     );
-    expect(row.readBearers().filter((bearer) => bearer === "token-a3")).toHaveLength(1);
+    expect(
+      row.readBearers().filter((bearer) => bearer === "token-a3"),
+    ).toHaveLength(1);
     secondRotatedRead.release?.();
 
     await waitFor(() => {

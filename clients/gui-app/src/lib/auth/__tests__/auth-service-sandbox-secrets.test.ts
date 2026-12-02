@@ -217,7 +217,6 @@ describe("AuthService cloud calls", () => {
 
       expect(getTeamEnvironment).not.toHaveBeenCalled();
     });
-
   });
 
   describe("signed in, environments", () => {
@@ -241,7 +240,6 @@ describe("AuthService cloud calls", () => {
           teamCall[1] === "team-1",
       ).toBe(true);
     });
-
   });
 
   describe("signed in", () => {
