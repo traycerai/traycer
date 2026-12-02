@@ -190,7 +190,7 @@ describe("Team skills upload", () => {
     },
     {
       answer: { outcome: "refused" as const, reason: "too_large" },
-      line: "Choose a skill smaller than 32 MB.",
+      line: "Couldn't add this skill.",
     },
     {
       answer: { outcome: "refused" as const, reason: "read_only" },

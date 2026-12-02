@@ -20,7 +20,6 @@ const WRITE_FAILED = "Couldn't add this skill.";
  * `SKILL.md`: nothing the person typed can fix one, so none is worded.
  */
 const ARCHIVE_REFUSALS: ReadonlySet<string> = new Set([
-  "too_large",
   "invalid_archive",
   "no_skill_md",
 ]);
