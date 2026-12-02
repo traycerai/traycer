@@ -51,7 +51,7 @@ import { flushStdio } from "./std-write";
 // the fatal exit may take up to this long instead of ~1s. Still far below the desktop
 // wrapper's 45s `CLI_JSON_TIMEOUT_MS`, so a wedged CLI answers its caller
 // rather than being killed by it.
-const DRAIN_WATCHDOG_MS = 15_000;
+export const DRAIN_WATCHDOG_MS = 15_000;
 
 // Same budget the previous inline `Sentry.flush(2000)` calls used.
 const SENTRY_CLOSE_TIMEOUT_MS = 2_000;

@@ -2,7 +2,9 @@ import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
   HOST_SANDBOX_STATES,
+  hostUpdatePolicySchema,
   type HostSandboxState,
+  type HostUpdatePolicy,
 } from "@traycer/protocol/host/host-status";
 
 /**
@@ -194,6 +196,13 @@ export interface SandboxSummary {
   readonly grows?: SandboxGrowth;
   readonly displayName: string;
   readonly state: HostSandboxState;
+  /**
+   * Whether an Automations pod is moving to the newest image: the Sandboxes
+   * views say `Updating` in place of `state`'s word
+   * (`sandboxRowStateWord`). Words only; what a verb may do still follows
+   * `state`. `false` from a server before the field.
+   */
+  readonly updating: boolean;
   readonly frozen: boolean;
   /** The vendor's or the lifecycle's code on a `failed` row, else `null`. */
   readonly failureCode: string | null;
@@ -502,6 +511,9 @@ export const sandboxSummarySchema: z.ZodType<SandboxSummary> = lazySchema(() =>
     grows: sandboxGrowthSchema.optional().catch(undefined),
     displayName: z.string(),
     state: z.enum(HOST_SANDBOX_STATES),
+    // Read as `false` when absent or unreadable: a server before the field
+    // still parses, and the row reads its state's word.
+    updating: z.boolean().default(false).catch(false),
     frozen: z.boolean(),
     failureCode: z.string().nullable(),
     rateLimit: z
@@ -1053,6 +1065,29 @@ export const sandboxPatchRequestSchema: z.ZodType<SandboxPatchRequest> =
       displayName: z.string().min(1).max(191).nullable(),
       idleMinutes: z.number().int().min(2).nullable(),
       destroyAfterRestingMinutes: z.number().int().nonnegative().nullable(),
+    }),
+  );
+
+/**
+ * `200` body of `PATCH /api/sandboxes/:id/update-policy`: the sandbox host's
+ * version policy as its registry row now holds it. The request is the body of
+ * authn's `PATCH /api/v3/hosts/:hostId`; the server admits whoever may stop or
+ * destroy the sandbox.
+ */
+export interface SandboxUpdatePolicyResponse {
+  readonly sandboxId: string;
+  readonly hostId: string;
+  readonly updatePolicy: HostUpdatePolicy;
+  readonly desiredVersion: string | null;
+}
+
+export const sandboxUpdatePolicyResponseSchema: z.ZodType<SandboxUpdatePolicyResponse> =
+  lazySchema(() =>
+    z.object({
+      sandboxId: z.string().min(1),
+      hostId: z.string().min(1),
+      updatePolicy: hostUpdatePolicySchema,
+      desiredVersion: z.string().nullable(),
     }),
   );
 

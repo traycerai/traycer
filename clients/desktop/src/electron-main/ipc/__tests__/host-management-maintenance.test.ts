@@ -278,6 +278,10 @@ interface HandlerBridge {
         version: string,
         force: boolean,
       ) => Promise<MutationOutcome<InstallVersionOk>>;
+      installVersionFromSettingsFallback: (
+        version: string,
+        force: boolean,
+      ) => Promise<MutationOutcome<InstallVersionOk>>;
       respawn: (
         intent: LocalHostMutationIntent,
         mode: HostRespawnMode,
@@ -326,6 +330,11 @@ function makeBridge(): HandlerBridge {
         lifecycleAdmissionBlock: null,
         getStatus: () => Promise.resolve({ updateReady: false }),
         installVersion: () =>
+          Promise.resolve({
+            kind: "ok" as const,
+            value: { installedVersion: "1.2.0", runningActivated: true },
+          }),
+        installVersionFromSettingsFallback: () =>
           Promise.resolve({
             kind: "ok" as const,
             value: { installedVersion: "1.2.0", runningActivated: true },
@@ -940,8 +949,8 @@ describe("maintenanceInstallVersion IPC", () => {
     return handler;
   }
 
-  it("returns lane-busy when the mutation lane is occupied, without calling installVersion", async () => {
-    const installVersion = vi.fn(() =>
+  it("returns lane-busy when the mutation lane is occupied, without dispatching a pin", async () => {
+    const installVersionFromSettingsFallback = vi.fn(() =>
       Promise.resolve({
         kind: "ok" as const,
         value: { installedVersion: "1.2.0", runningActivated: true },
@@ -956,7 +965,8 @@ describe("maintenanceInstallVersion IPC", () => {
         startedAt: "2026-08-12T00:00:00Z",
       },
     };
-    bridge.options.hostController.installVersion = installVersion;
+    bridge.options.hostController.installVersionFromSettingsFallback =
+      installVersionFromSettingsFallback;
     const handler = await registerInstallHandler(bridge);
 
     await expect(
@@ -968,7 +978,7 @@ describe("maintenanceInstallVersion IPC", () => {
       updateInFlight: true,
       message: expect.stringContaining("installing an update"),
     });
-    expect(installVersion).not.toHaveBeenCalled();
+    expect(installVersionFromSettingsFallback).not.toHaveBeenCalled();
   });
 
   it("classifies every version-moving lane as update work, and only those", async () => {
@@ -1096,16 +1106,25 @@ describe("maintenanceInstallVersion IPC", () => {
     }
   });
 
-  it("dispatches installVersion when nothing blocks admission", async () => {
+  it("dispatches the Settings fallback when nothing blocks admission", async () => {
     const installVersion = vi.fn((version: string, force: boolean) =>
       Promise.resolve({
         kind: "ok" as const,
         value: { installedVersion: version, runningActivated: true },
       }),
     );
+    const installVersionFromSettingsFallback = vi.fn(
+      (version: string, force: boolean) =>
+        Promise.resolve({
+          kind: "ok" as const,
+          value: { installedVersion: version, runningActivated: true },
+        }),
+    );
     const bridge = makeBridge();
     bridge.options.hostController.lifecycleAdmissionBlock = null;
     bridge.options.hostController.installVersion = installVersion;
+    bridge.options.hostController.installVersionFromSettingsFallback =
+      installVersionFromSettingsFallback;
     const handler = await registerInstallHandler(bridge);
 
     await expect(
@@ -1117,7 +1136,11 @@ describe("maintenanceInstallVersion IPC", () => {
         value: { installedVersion: "1.3.0", runningActivated: true },
       },
     });
-    expect(installVersion).toHaveBeenCalledWith("1.3.0", true);
+    expect(installVersionFromSettingsFallback).toHaveBeenCalledWith(
+      "1.3.0",
+      true,
+    );
+    expect(installVersion).not.toHaveBeenCalled();
     // Drain the post-install fire-and-forget registry re-probe before the
     // test ends - `bundledCliCalls` is shared across tests, so a probe left
     // in flight here would land in a later test's call log.
@@ -1191,31 +1214,34 @@ describe("maintenanceInstallVersion IPC", () => {
     await awaitRegistryCacheWrite();
   });
 
-  it("reads admission before submitting — occupying the lane inside installVersion still dispatches", async () => {
+  it("reads admission before submitting — occupying the lane inside the Settings fallback still dispatches", async () => {
     // Discriminator: if the handler checked the lane AFTER awaiting
-    // installVersion, occupying it inside the submit would flip the
+    // the controller method, occupying it inside the submit would flip the
     // answer to lane-busy. Reading first, with no await in between,
     // still dispatches.
     const bridge = makeBridge();
     const occupied: { current: MutationLaneStatus | null } = {
       current: null,
     };
-    const installVersion = vi.fn((version: string, _force: boolean) => {
-      occupied.current = {
-        kind: "install",
-        progress: null,
-        startedAt: "2026-08-12T00:00:00Z",
-      };
-      bridge.options.hostController.lifecycleAdmissionBlock =
-        occupied.current === null
-          ? null
-          : { kind: "mutation", lane: occupied.current };
-      return Promise.resolve({
-        kind: "ok" as const,
-        value: { installedVersion: version, runningActivated: true },
-      });
-    });
-    bridge.options.hostController.installVersion = installVersion;
+    const installVersionFromSettingsFallback = vi.fn(
+      (version: string, _force: boolean) => {
+        occupied.current = {
+          kind: "install",
+          progress: null,
+          startedAt: "2026-08-12T00:00:00Z",
+        };
+        bridge.options.hostController.lifecycleAdmissionBlock =
+          occupied.current === null
+            ? null
+            : { kind: "mutation", lane: occupied.current };
+        return Promise.resolve({
+          kind: "ok" as const,
+          value: { installedVersion: version, runningActivated: true },
+        });
+      },
+    );
+    bridge.options.hostController.installVersionFromSettingsFallback =
+      installVersionFromSettingsFallback;
     const handler = await registerInstallHandler(bridge);
 
     await expect(
@@ -1227,9 +1253,11 @@ describe("maintenanceInstallVersion IPC", () => {
         value: { installedVersion: "1.2.0", runningActivated: true },
       },
     });
-    expect(installVersion).toHaveBeenCalledTimes(1);
+    expect(installVersionFromSettingsFallback).toHaveBeenCalledTimes(1);
     if (occupied.current === null) {
-      throw new Error("expected installVersion to occupy the mutation lane");
+      throw new Error(
+        "expected the Settings fallback to occupy the mutation lane",
+      );
     }
     expect(occupied.current.kind).toBe("install");
     // Drain the post-install re-probe so it cannot land in a later test's
@@ -1415,7 +1443,7 @@ describe("maintenance identity + doctorRepairIfIdle IPC", () => {
   it("refuses a mismatched host on every maintenance write/read, without doing the work", async () => {
     writeEnrollment(LIVE_HOST_ID);
     const invoke = RunnerHostInvoke;
-    const installVersion = vi.fn(() =>
+    const installVersionFromSettingsFallback = vi.fn(() =>
       Promise.resolve({
         kind: "ok" as const,
         value: { installedVersion: "1.2.0", runningActivated: true },
@@ -1434,7 +1462,8 @@ describe("maintenance identity + doctorRepairIfIdle IPC", () => {
       Promise.resolve({ kind: "ok" as const, value: null }),
     );
     const bridge = makeBridge();
-    bridge.options.hostController.installVersion = installVersion;
+    bridge.options.hostController.installVersionFromSettingsFallback =
+      installVersionFromSettingsFallback;
     bridge.options.hostController.respawn = respawn;
     bridge.options.hostController.convergeReady = convergeReady;
     bridge.options.hostController.registerService = registerService;
@@ -1487,7 +1516,7 @@ describe("maintenance identity + doctorRepairIfIdle IPC", () => {
     });
 
     expect(bundledCliCalls).toEqual([]);
-    expect(installVersion).not.toHaveBeenCalled();
+    expect(installVersionFromSettingsFallback).not.toHaveBeenCalled();
     expect(respawn).not.toHaveBeenCalled();
     expect(convergeReady).not.toHaveBeenCalled();
     expect(registerService).not.toHaveBeenCalled();
@@ -1501,7 +1530,7 @@ describe("maintenance identity + doctorRepairIfIdle IPC", () => {
         value: { activated: true },
       }),
     );
-    const installVersion = vi.fn(() =>
+    const installVersionFromSettingsFallback = vi.fn(() =>
       Promise.resolve({
         kind: "ok" as const,
         value: { installedVersion: "1.2.0", runningActivated: true },
@@ -1509,7 +1538,8 @@ describe("maintenance identity + doctorRepairIfIdle IPC", () => {
     );
     const bridge = makeBridge();
     bridge.options.hostController.respawn = respawn;
-    bridge.options.hostController.installVersion = installVersion;
+    bridge.options.hostController.installVersionFromSettingsFallback =
+      installVersionFromSettingsFallback;
     const restart = await registerHandler(
       bridge,
       invoke.traycerHostRestartIfIdle,
@@ -1538,7 +1568,7 @@ describe("maintenance identity + doctorRepairIfIdle IPC", () => {
       },
     });
     expect(respawn).toHaveBeenCalledTimes(1);
-    expect(installVersion).toHaveBeenCalledTimes(1);
+    expect(installVersionFromSettingsFallback).toHaveBeenCalledTimes(1);
     // Drain the post-install re-probe so it cannot land in a later test's
     // shared `bundledCliCalls` log.
     await vi.waitFor(() => {
@@ -1547,14 +1577,14 @@ describe("maintenance identity + doctorRepairIfIdle IPC", () => {
     await awaitRegistryCacheWrite();
   });
 
-  it("refuses when the enrollment record exists but is unreadable, without calling installVersion", async () => {
+  it("refuses when the enrollment record exists but is unreadable, without dispatching a pin", async () => {
     // Discriminator: the old fence treated unusable enrollment as "no
     // change" and submitted. A pid file naming another host must not leak
     // through either — that would refuse with the *changed* message.
     writeMalformedEnrollment();
     writePid(OTHER_HOST_ID);
     const invoke = RunnerHostInvoke;
-    const installVersion = vi.fn(() =>
+    const installVersionFromSettingsFallback = vi.fn(() =>
       Promise.resolve({
         kind: "ok" as const,
         value: { installedVersion: "1.2.0", runningActivated: true },
@@ -1570,7 +1600,8 @@ describe("maintenance identity + doctorRepairIfIdle IPC", () => {
       Promise.resolve({ kind: "ok" as const, value: null }),
     );
     const bridge = makeBridge();
-    bridge.options.hostController.installVersion = installVersion;
+    bridge.options.hostController.installVersionFromSettingsFallback =
+      installVersionFromSettingsFallback;
     bridge.options.hostController.respawn = respawn;
     bridge.options.hostController.convergeReady = convergeReady;
     const install = await registerHandler(
@@ -1619,7 +1650,7 @@ describe("maintenance identity + doctorRepairIfIdle IPC", () => {
     await expect(installInfo(null, payload)).rejects.toThrow(
       HOST_UNVERIFIED_MESSAGE,
     );
-    expect(installVersion).not.toHaveBeenCalled();
+    expect(installVersionFromSettingsFallback).not.toHaveBeenCalled();
     expect(respawn).not.toHaveBeenCalled();
     expect(convergeReady).not.toHaveBeenCalled();
     expect(bundledCliCalls).toEqual([]);
@@ -1628,7 +1659,7 @@ describe("maintenance identity + doctorRepairIfIdle IPC", () => {
   it("refuses when enrollment is absent and pid.json names a different host", async () => {
     writePid(OTHER_HOST_ID);
     const invoke = RunnerHostInvoke;
-    const installVersion = vi.fn(() =>
+    const installVersionFromSettingsFallback = vi.fn(() =>
       Promise.resolve({
         kind: "ok" as const,
         value: { installedVersion: "1.2.0", runningActivated: true },
@@ -1641,7 +1672,8 @@ describe("maintenance identity + doctorRepairIfIdle IPC", () => {
       }),
     );
     const bridge = makeBridge();
-    bridge.options.hostController.installVersion = installVersion;
+    bridge.options.hostController.installVersionFromSettingsFallback =
+      installVersionFromSettingsFallback;
     bridge.options.hostController.respawn = respawn;
     const install = await registerHandler(
       bridge,
@@ -1665,7 +1697,7 @@ describe("maintenance identity + doctorRepairIfIdle IPC", () => {
       kind: "declined",
       message: HOST_CHANGED_MESSAGE,
     });
-    expect(installVersion).not.toHaveBeenCalled();
+    expect(installVersionFromSettingsFallback).not.toHaveBeenCalled();
     expect(respawn).not.toHaveBeenCalled();
   });
 
@@ -1674,7 +1706,7 @@ describe("maintenance identity + doctorRepairIfIdle IPC", () => {
       LOGIN_ITEM_REFRESH_MESSAGE,
     );
     const invoke = RunnerHostInvoke;
-    const installVersion = vi.fn(() =>
+    const installVersionFromSettingsFallback = vi.fn(() =>
       Promise.resolve({
         kind: "ok" as const,
         value: { installedVersion: "1.2.0", runningActivated: true },
@@ -1693,7 +1725,8 @@ describe("maintenance identity + doctorRepairIfIdle IPC", () => {
     bridge.options.hostController.lifecycleAdmissionBlock = {
       kind: "login-item-refresh",
     };
-    bridge.options.hostController.installVersion = installVersion;
+    bridge.options.hostController.installVersionFromSettingsFallback =
+      installVersionFromSettingsFallback;
     bridge.options.hostController.respawn = respawn;
     bridge.options.hostController.convergeReady = convergeReady;
     const install = await registerHandler(
@@ -1735,7 +1768,7 @@ describe("maintenance identity + doctorRepairIfIdle IPC", () => {
       kind: "lane-busy",
       message: LOGIN_ITEM_REFRESH_MESSAGE,
     });
-    expect(installVersion).not.toHaveBeenCalled();
+    expect(installVersionFromSettingsFallback).not.toHaveBeenCalled();
     expect(respawn).not.toHaveBeenCalled();
     expect(convergeReady).not.toHaveBeenCalled();
   });
