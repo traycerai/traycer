@@ -759,23 +759,32 @@ function SandboxSetupRepositories(props: {
       <ul className="divide-y">
         {[...rows.entries()]
           .sort(([a], [b]) => a.localeCompare(b))
-          .map(([key, { name, state, fixBuild }]) => (
-            <li
-              key={key}
-              className="flex flex-wrap items-center justify-between gap-2 py-2"
-            >
-              <span className="wrap-anywhere">{name}</span>
+          .map(([key, { name, state, fixBuild }]) => {
+            const badge = (
               <Badge variant={repositoryStatusVariants[state]}>{state}</Badge>
-              {fixBuild === null ? null : (
-                <FixSandboxSetup
-                  key={fixBuild.buildId}
-                  environmentId={props.environmentId}
-                  build={fixBuild}
-                  beforeFixOpen={props.beforeFixOpen}
-                />
-              )}
-            </li>
-          ))}
+            );
+            return (
+              <li
+                key={key}
+                className="flex flex-wrap items-center justify-between gap-2 py-2"
+              >
+                <span className="wrap-anywhere">{name}</span>
+                {fixBuild === null ? (
+                  badge
+                ) : (
+                  <div className="ms-auto flex flex-wrap items-center justify-end gap-2">
+                    {badge}
+                    <FixSandboxSetup
+                      key={fixBuild.buildId}
+                      environmentId={props.environmentId}
+                      build={fixBuild}
+                      beforeFixOpen={props.beforeFixOpen}
+                    />
+                  </div>
+                )}
+              </li>
+            );
+          })}
       </ul>
     </SettingsCard>
   );

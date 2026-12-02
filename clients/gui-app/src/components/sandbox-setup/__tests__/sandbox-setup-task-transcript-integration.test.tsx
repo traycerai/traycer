@@ -746,10 +746,25 @@ describe("sandbox setup build failure in Settings", () => {
 
     const repositories = await setupSettingsCard("Repositories");
     const repository = repositories.getByRole("listitem");
-    expect(within(repository).getByText("Build failed")).toBeTruthy();
-    expect(
-      within(repository).getByRole("button", { name: "Fix with an agent" }),
-    ).toBeTruthy();
+    const name = within(repository).getByText("acme/widget");
+    const badge = within(repository).getByText("Build failed");
+    const fixButton = within(repository).getByRole("button", {
+      name: "Fix with an agent",
+    });
+    const actions = badge.parentElement;
+    if (actions === null) throw new Error("Missing repository actions group");
+    expect(Array.from(repository.children)).toEqual([name, actions]);
+    expect(Array.from(actions.children)).toEqual([badge, fixButton]);
+    expect(Array.from(actions.classList)).toEqual(
+      expect.arrayContaining([
+        "ms-auto",
+        "flex",
+        "flex-wrap",
+        "items-center",
+        "justify-end",
+        "gap-2",
+      ]),
+    );
 
     const history = await setupSettingsCard("History");
     const rows = history.getAllByRole("listitem");
@@ -831,6 +846,10 @@ describe("sandbox setup build failure in Settings", () => {
       const repositories = await setupSettingsCard("Repositories");
       const repository = repositories.getByRole("listitem");
       expect(repository.textContent).toBe(`acme/widget${status}`);
+      expect(Array.from(repository.children)).toEqual([
+        within(repository).getByText("acme/widget"),
+        within(repository).getByText(status),
+      ]);
       expect(
         within(repository).queryByRole("button", { name: "Fix with an agent" }),
       ).toBeNull();
