@@ -14,7 +14,7 @@ import {
   useRegisteredEpicLiveAgentIds,
   useRegisteredEpicLiveAgents,
 } from "@/lib/epic-selectors";
-import { useEpicAgentActivity } from "@/stores/agent-activity-store";
+import { useEpicAgentActivityWithFleetCarry } from "@/stores/agent-activity-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import {
   needsYouItemChatId,
@@ -122,7 +122,7 @@ export function needsYouAgentKind(
  */
 export function useStripTaskAgents(epicId: string | null): StripTaskAgents {
   const liveAgentIds = useRegisteredEpicLiveAgentIds(epicId);
-  const tiers = agentActivityTiers(useEpicAgentActivity(epicId));
+  const tiers = agentActivityTiers(useEpicAgentActivityWithFleetCarry(epicId));
   const liveAgentIdList = useMemo(
     () => (liveAgentIds === null ? null : [...liveAgentIds]),
     [liveAgentIds],
