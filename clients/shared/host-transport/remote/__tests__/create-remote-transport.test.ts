@@ -1961,9 +1961,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
         await secondUpdateStarted.promise;
         await vi.waitFor(
           () =>
-            expect(relay.credentialUpdates).toEqual([
-              { bearer: shortToken },
-            ]),
+            expect(relay.credentialUpdates).toEqual([{ bearer: shortToken }]),
           WAIT,
         );
         await credentialUpdate;
@@ -2054,17 +2052,9 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
           credentialUpdateOf(newToken),
         );
         reauthRequest.answer(
-          relayGrantResponseForLifetime(
-            "reauth-pass",
-            newToken,
-            3_600,
-            3_600,
-          ),
+          relayGrantResponseForLifetime("reauth-pass", newToken, 3_600, 3_600),
         );
-        await Promise.all([
-          credentialUpdate,
-          reauthAdoptionSettled.promise,
-        ]);
+        await Promise.all([credentialUpdate, reauthAdoptionSettled.promise]);
         await settleNoise();
 
         expect(relay.credentialUpdates).toEqual([{ bearer: newToken }]);
