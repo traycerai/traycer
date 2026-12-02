@@ -1,6 +1,6 @@
 import { use, useEffect, useRef } from "react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
-import { QueryClientContext } from "@tanstack/react-query";
+import { matchMutation, QueryClientContext } from "@tanstack/react-query";
 import type { EpicDeletedAttribution } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import {
   recheckTaskContextAnswers,
@@ -23,6 +23,8 @@ import {
 } from "@/lib/epics/session-created-epics";
 import { liveEpicTitleFromHandle } from "@/lib/epic-selectors";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
+import { epicMutationKeys } from "@/lib/query-keys/epic-mutation-keys";
+import { readPendingDeleteEpicIds } from "@/hooks/epic/use-epic-batch-delete-mutation";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { LANDING_ROUTE, readActiveEpicIdFromPath } from "@/lib/routes";
 import {
@@ -339,6 +341,20 @@ export function EpicAccessCoordinator() {
           handled.delete(epicId);
           return;
         }
+        // This window's own delete closes the tab from its answer, with its
+        // own toast and navigation. A host that this app's transports told
+        // `CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1` also tells every window of
+        // the task, this one included, so acting here would close it twice. The
+        // delete settling re-evaluates, so a deletion it did not close (its
+        // answer lost) still closes here.
+        if (
+          reason.kind === "deleted" &&
+          queryClient !== undefined &&
+          readPendingDeleteEpicIds(queryClient).has(epicId)
+        ) {
+          handled.delete(epicId);
+          return;
+        }
         // Create-race grace: an `unavailable` (cloud NOT_FOUND) on an epic
         // this renderer created SECONDS AGO is far more likely the create
         // host's background cloud connect still in flight than a real
@@ -458,6 +474,22 @@ export function EpicAccessCoordinator() {
       if (next.openTabOrder === prev.openTabOrder) return;
       reconcile();
     });
+    const unsubscribeOwnDeletes =
+      queryClient === undefined
+        ? () => undefined
+        : queryClient.getMutationCache().subscribe((event) => {
+            if (
+              event.type !== "updated" ||
+              event.mutation.state.status === "pending" ||
+              !matchMutation(
+                { mutationKey: epicMutationKeys.batchDelete() },
+                event.mutation,
+              )
+            ) {
+              return;
+            }
+            for (const epicId of collectOpenEpicIds()) evaluate(epicId);
+          });
     const unsubscribeDeletedEpicNotifications =
       subscribeDeletedEpicNotifications((notification) => {
         const currentUserId =
@@ -472,6 +504,7 @@ export function EpicAccessCoordinator() {
       disposed = true;
       unsubscribeRegistry();
       unsubscribeCanvas();
+      unsubscribeOwnDeletes();
       unsubscribeDeletedEpicNotifications();
       for (const watched of watchedSessions.values()) watched.unsubscribe();
       watchedSessions.clear();
