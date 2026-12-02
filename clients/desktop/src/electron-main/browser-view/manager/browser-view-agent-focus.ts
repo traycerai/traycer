@@ -679,6 +679,9 @@ export class BrowserViewAgentFocus {
         registrationId: entry.identity.registrationId,
       });
     }
+    // The person's for focus even with a DevTools port open, where
+    // `takeInjectedPress` denies it a takeover: Chromium moves focus where it
+    // lands, and taking that back would send their typing elsewhere.
     this.takeForPerson(window, entry);
     return false;
   }

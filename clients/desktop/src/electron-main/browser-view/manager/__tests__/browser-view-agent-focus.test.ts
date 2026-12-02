@@ -1365,6 +1365,31 @@ describe("BrowserViewAgentFocus", () => {
     expect(h.personPressesAgentTile()).toBe(true);
   });
 
+  it("keeps focus where an unmarked press lands while a DevTools port is open, so the person's next key goes there", async () => {
+    const h = new FocusHarness();
+    h.isRemoteDebuggingOn = true;
+    h.holdMouseAnswers = true;
+    const pending = h.dispatch(POINTER_PRESS);
+    await vi.waitFor(() => expect(h.injected).toEqual([true]));
+
+    expect(h.focus.handleGuestMouse(h.entry, mouseDown("left"))).toBe(false);
+    h.focusTile("agent");
+    h.focus.handleGuestInput(h.entry, mouseDownInput("left"));
+
+    expect(h.signals).toContainEqual({
+      kind: "personPress",
+      registrationId: "agent",
+    });
+    expect(h.focus.redirectStrayKey(h.entry, personKey("a", "KeyA"))).toBe(
+      false,
+    );
+    h.releaseMouseAnswers();
+    await pending;
+    expect(h.focus.redirectStrayKey(h.entry, personKey("b", "KeyB"))).toBe(
+      false,
+    );
+  });
+
   it("treats a press after the hand-back as the person's and hands the next press back there", async () => {
     const h = new FocusHarness();
     await h.dispatch(PRESS);
