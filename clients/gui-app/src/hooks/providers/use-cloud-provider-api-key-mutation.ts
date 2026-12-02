@@ -56,7 +56,8 @@ async function executeCloudProviderKeyChange(
   if (!captured.onOriginSignIn()) throw abandonedKeyChange(false);
   try {
     const result = await client.changeProviderKeyRecord(
-      captured.environmentId,
+      // The page names its environment; no computer's placement chose it.
+      { environmentId: captured.environmentId, expectedHost: null },
       captured.providerId,
       captured.action === "set"
         ? { action: "set", apiKey }
