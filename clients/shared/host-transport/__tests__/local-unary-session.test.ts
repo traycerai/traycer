@@ -30,7 +30,6 @@ import {
   mayHaveReachedHost,
   wasUpdateRestartRefusedBeforeEntry,
 } from "@traycer/protocol/host-transport/remote/rpc-types";
-import * as restartEvidence from "@traycer/protocol/host-transport/remote/rpc-types";
 import { MutableBearerLease } from "@traycer-clients/shared/auth/bearer-source";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
@@ -2026,7 +2025,7 @@ describe("local unary session", () => {
     ["default constructor", null],
     ["unlisted method", new Set(["host.status"])],
   ] as const)(
-    "returns the recorded failure without writing after legacy OPEN_ACK on a %s",
+    "returns the recorded close without writing after legacy OPEN_ACK on a %s",
     async (_mode, stopMethods) => {
       const { factory, sockets } = makeFactory();
       const client = makeClient(factory, 0);
@@ -2036,37 +2035,32 @@ describe("local unary session", () => {
         () => false,
         stopMethods,
       );
-      const mark = vi.spyOn(
-        restartEvidence,
-        "markUpdateRestartRefusedBeforeEntry",
-      );
-      try {
-        const failure = captureRejection(
-          retrying.request(
-            "host.echo",
-            { message: "legacy" },
-            optionsFor(
-              new MutableBearerLease("token-a", USER_A),
-              new AbortController().signal,
-              null,
-              false,
-              null,
-            ),
+      const failure = captureRejection(
+        retrying.request(
+          "host.echo",
+          { message: "legacy" },
+          optionsFor(
+            new MutableBearerLease("token-a", USER_A),
+            new AbortController().signal,
+            null,
+            false,
+            null,
           ),
-        );
-        const connection = await openDiscoveringSocket(sockets);
-        connection.socket.fireMessage(legacyAck());
-        connection.socket.fireMessage(updateOpeningFatal("buffered"));
+        ),
+      );
+      const connection = await openDiscoveringSocket(sockets);
+      connection.socket.fireMessage(legacyAck());
+      connection.socket.fireClose(1006, "host stopped after ACK", false);
 
-        const error = await failure;
-        expect(error).toBeInstanceOf(RetryableTransportError);
-        expect(mark).toHaveBeenCalledOnce();
-        expect(error).toBe(mark.mock.calls[0]?.[0]);
-        expect(mayHaveReachedHost(error)).toBe(false);
-        expect(requestFrames(connection)).toEqual([]);
-      } finally {
-        mark.mockRestore();
-      }
+      const error = await failure;
+      expect(error).toBeInstanceOf(RetryableTransportError);
+      expect(error).toMatchObject({
+        message: expect.stringContaining("host stopped after ACK"),
+        fatalDetails: null,
+      });
+      expect(wasUpdateRestartRefusedBeforeEntry(error)).toBe(false);
+      expect(mayHaveReachedHost(error)).toBe(false);
+      expect(requestFrames(connection)).toEqual([]);
     },
   );
 
@@ -2098,7 +2092,7 @@ describe("local unary session", () => {
     expect(requestFrames(retry)).toEqual([]);
   });
 
-  it("returns the retry's own typed OPEN refusal because the buffered legacy fatal prevented the first write", async () => {
+  it("returns the retry's own typed OPEN refusal because the legacy socket closed before the first write", async () => {
     const { factory, sockets, nextSocket } = makeFactory();
     const retrying = createRetryingMessenger<typeof testRegistry>(
       makeClient(factory, 0),
@@ -2124,7 +2118,7 @@ describe("local unary session", () => {
     const first = await openDiscoveringSocket(sockets);
     const dialed = nextSocket();
     first.socket.fireMessage(legacyAck());
-    first.socket.fireMessage(updateOpeningFatal("buffered"));
+    first.socket.fireClose(1006, "host stopped after ACK", false);
     await dialed;
     const second = sockets[1];
     if (second === undefined) throw new Error("expected the retry socket");

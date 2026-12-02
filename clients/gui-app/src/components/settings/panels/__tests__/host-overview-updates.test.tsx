@@ -137,10 +137,14 @@ class SettingsWsSocket implements WebSocketLike {
   }
 
   failDial(): void {
+    this.fireClose(1006, "test dial refused", false);
+  }
+
+  fireClose(code: number, reason: string, wasClean: boolean): void {
     this.onclose?.({
-      code: 1006,
-      reason: "test dial refused",
-      wasClean: false,
+      code,
+      reason,
+      wasClean,
     });
   }
 }
@@ -344,6 +348,7 @@ import {
   splitConnectionManifest,
 } from "@traycer/protocol/framework/capability-manifest";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
+import { UNARY_CAPABILITY_PERSISTENT_SESSION } from "@traycer/protocol/framework/ws-protocol";
 import {
   hostRpcRegistry,
   hostStreamRpcRegistry,
@@ -5145,9 +5150,15 @@ describe("Settings picks refused by the update restart OPEN", () => {
 });
 
 describe("Settings update restart answers", () => {
-  it.each(["install", "continue", "activate"] as const)(
-    "shows one Info toast for a written %s answered already-updating",
-    async (action) => {
+  it.each([
+    ["install", "already-updating"],
+    ["continue", "already-updating"],
+    ["activate", "already-updating"],
+    ["install", "closed without a reply"],
+    ["install", "non-restart fatal"],
+  ] as const)(
+    "shows the released outcome for a written %s with %s",
+    async (action, outcome) => {
       const hostId = "host-a";
       const method = "host.update." + action;
       recordNegotiatedHostMethods(hostId, [
@@ -5224,32 +5235,75 @@ describe("Settings update restart answers", () => {
           kind: "openAck",
           manifest: hostManifest.manifest,
           optionalManifest: hostManifest.optionalManifest,
+          capabilities: [UNARY_CAPABILITY_PERSISTENT_SESSION],
         });
         const request = await requestWritten;
         if (request.kind !== "request")
           throw new Error("expected a written update");
         expect(request.method).toBe(method);
-        socket.fireMessage({
-          kind: "response",
-          requestId: request.requestId,
-          method: request.method,
-          schemaVersion: request.schemaVersion,
-          error: null,
-          result: {
-            outcome: "already-updating",
-            attemptId: "settings-attempt",
-          },
-        });
+        if (outcome === "closed without a reply") {
+          socket.fireClose(1006, "host stopped", false);
+        } else if (outcome === "non-restart fatal") {
+          socket.fireMessage({
+            kind: "fatalError",
+            details: {
+              code: "RPC_ERROR",
+              reason: "host could not finish the request",
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          });
+        } else {
+          socket.fireMessage({
+            kind: "response",
+            requestId: request.requestId,
+            method: request.method,
+            schemaVersion: request.schemaVersion,
+            error: null,
+            result: {
+              outcome: "already-updating",
+              attemptId: "settings-attempt",
+            },
+          });
+        }
       });
 
-      await waitFor(() => {
-        expect(vi.mocked(toast.info).mock.calls).toEqual([
-          ["host-a is already installing an update."],
-        ]);
-      });
-      expect(toast).not.toHaveBeenCalled();
-      expect(toast.error).not.toHaveBeenCalled();
-      expect(useAppLocalNotificationsStore.getState().orderedIds).toEqual([]);
+      if (outcome === "already-updating") {
+        await waitFor(() => {
+          expect(vi.mocked(toast.info).mock.calls).toEqual([
+            ["host-a is already installing an update."],
+          ]);
+        });
+        expect(toast).not.toHaveBeenCalled();
+      } else if (outcome === "closed without a reply") {
+        await waitFor(() => {
+          expect(vi.mocked(toast).mock.calls).toEqual([
+            [
+              "No reply came back from the Traycer host, so this may or may not have gone through.",
+              { id: "host-transport-notice-unknown", description: undefined },
+            ],
+          ]);
+        });
+        expect(toast.info).not.toHaveBeenCalled();
+      } else {
+        await waitFor(() => {
+          expect(vi.mocked(toast.error).mock.calls[0]?.[0]).toBe(
+            "host could not finish the request",
+          );
+        });
+        expect(vi.mocked(toast.error).mock.calls[0]?.[1]?.cancel).toMatchObject(
+          {
+            label: "Report issue",
+          },
+        );
+        expect(
+          useAppLocalNotificationsStore.getState().orderedIds,
+        ).toHaveLength(1);
+      }
+      if (outcome !== "non-restart fatal") {
+        expect(toast.error).not.toHaveBeenCalled();
+        expect(useAppLocalNotificationsStore.getState().orderedIds).toEqual([]);
+      }
       expect(retryPolicy.sleep).not.toHaveBeenCalled();
     },
   );

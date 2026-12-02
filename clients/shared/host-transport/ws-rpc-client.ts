@@ -1731,7 +1731,7 @@ export class WsRpcClient<
           const fatal = local.admissionFatalFrame;
           throw fatal === null
             ? closedBeforeAdopt(requestId, method)
-            : openingFatalError(fatal, requestId, method);
+            : hostFatalError(fatal, requestId, method, "beforeRequest");
         }
         this.sessionOwners.set(local, instance);
         if (
