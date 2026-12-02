@@ -253,9 +253,10 @@ function qosForStreamMethod(method: string): QosClassValue {
  * session and both peers resend what the other missed (see
  * {@link ResumeExchange}). Any other host discarded its Noise state, so the
  * frame is proof this session's responder is gone, whether or not the matching
- * detach was ever delivered here, and the session REBUILDS. A socket drop, a
- * `peer_gone`, a proven session silence and a failed resume all reach the same
- * full attach.
+ * detach was ever delivered here, and the session REBUILDS at once, on the
+ * backoff rung it already stands on: the host coming back is not a failure.
+ * A socket drop, a `peer_gone`, a proven session silence and a failed resume
+ * reach the same full attach, from the backoff ladder.
  *
  * The states of a session that negotiated resume, read off the connection:
  *   live:     `hostAttached`, no exchange.
@@ -4981,11 +4982,10 @@ export class RemoteSession<
     //
     // The probation timer especially: it is a claim about SUSTAINED HEALTH,
     // and a host that is absent is not healthy. Left armed it would fire mid
-    // detach, reset the ladder to rung 0, and hand the full reconnect that
-    // `onHostAttached` triggers the immediate rung - so a host whose uplink
-    // flaps on a period longer than the probation window gets redialled
-    // immediately every time, which is the exact behaviour the window exists
-    // to prevent.
+    // detach and reset the ladder to rung 0 - so a host whose uplink flaps on
+    // a period longer than the probation window would have every failure
+    // after its return redialled immediately, which is the exact behaviour the
+    // window exists to prevent.
     this.clearStableResetTimer();
     // The stall diagnostic reads "no restore evidence" as a fact about the
     // stream; with the host absent that silence is the HOST's, so the line
@@ -5388,23 +5388,46 @@ export class RemoteSession<
     //
     // So there is no "still attached, nothing to do" case, and no
     // `armStandingTimer()` here: the drop below clears that timer through
-    // `teardownConnection` and the redial's open-ack arms a fresh one.
-    // `handleConnectionLost` no-ops for a closed session, and a rebuild during
-    // `handshaking`/`opening` replaces that phase's 15s timeout - which lands
-    // as a REFUSAL today - with an immediate, honest re-attach.
-    //
-    // Reported `not-host-evidence`: the frame says the host is ATTACHED. The
-    // redial's own outcome is what speaks about the host - a handshake timeout
-    // is a refusal, a ready boundary clears the streak.
+    // `teardownConnection` and the redial's open-ack arms a fresh one. A
+    // rebuild during `handshaking`/`opening` replaces that phase's 15s
+    // timeout - which lands as a REFUSAL - with an immediate, honest re-attach.
     console.info(
       `[remote-session] remote session (host ${this.options.hostId}) rebuilding on relay host_attached ` +
         `(interrupted phase ${this.phase})`,
     );
-    this.handleConnectionLost(
-      generation,
-      "host-reattached",
-      "not-host-evidence",
-    );
+    this.rebuildForAttachedHost(generation);
+  }
+
+  /**
+   * The rebuild a `host_attached` asks for: the connection goes the way every
+   * loss does, and the next dial starts now, on the rung the session already
+   * stands on.
+   *
+   * Not the loss funnel, whose redial waits out the next backoff rung: nothing
+   * failed here. The frame is the relay saying the host's leg is there, so a
+   * wait could only delay the attach it announces, and a rung spent on it
+   * would charge the outage the frame ends to the next real failure. The dial
+   * this starts is an ordinary attach: if it fails, its failure arms the rung
+   * as any other.
+   *
+   * The same in every phase that reaches it. Whether the relay's "no host"
+   * answer to this dial's attach landed before the host came back (a park) or
+   * the host came back first (a handshake it interrupts) is a race on the
+   * relay, and the host is there either way.
+   *
+   * Reported `not-host-evidence`, as the funnel would: the frame says the host
+   * is ATTACHED, and the redial's own outcome is what speaks about the host -
+   * a handshake timeout is a refusal, a ready boundary clears the streak.
+   */
+  private rebuildForAttachedHost(generation: number): void {
+    const lostAttempt = `${this.dialAttemptId(generation)}-lost`;
+    const endedPark = this.takeReportedPark();
+    this.dropConnection("host-reattached", null, false);
+    this.syncReadinessLatch();
+    this.reportEvidenceOutcome(lostAttempt, "indeterminate");
+    this.endPark(endedPark);
+    // `beginConnect` returns at once for a session either report above closed.
+    this.beginConnectGuarded();
   }
 
   private onPeerGone(generation: number, reason: RelayKillReason): void {

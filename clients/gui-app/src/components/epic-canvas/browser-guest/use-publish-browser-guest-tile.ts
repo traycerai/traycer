@@ -1,5 +1,6 @@
 import { useLayoutEffect, useState, type RefObject } from "react";
 import type { BrowserViewTileKey } from "@traycer-clients/shared/platform/browser-view";
+import type { HostedTileViewTabKind } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 import {
   browserGuestCssAnchorName,
   browserGuestCssClipAnchorName,
@@ -27,6 +28,7 @@ export function usePublishBrowserGuestTile(input: {
   } | null;
   readonly instanceId: string;
   readonly viewTabId: string;
+  readonly viewTabKind: HostedTileViewTabKind;
   readonly paneId: string;
   readonly presented: boolean;
   readonly tileKey: BrowserViewTileKey | null;
@@ -39,6 +41,7 @@ export function usePublishBrowserGuestTile(input: {
     surfaceRef,
     stageRef,
     viewTabId,
+    viewTabKind,
     paneId,
     tileKey,
     viewport,
@@ -78,6 +81,7 @@ export function usePublishBrowserGuestTile(input: {
       registrationId,
       instanceId,
       viewTabId,
+      viewTabKind,
       paneId,
       presented,
       viewport:
@@ -94,6 +98,7 @@ export function usePublishBrowserGuestTile(input: {
     registrationId,
     surfaceRef,
     viewTabId,
+    viewTabKind,
     width,
     height,
     scale,

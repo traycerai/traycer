@@ -48,6 +48,7 @@ import {
 } from "@/components/layout/top-level-surface-activation-context";
 import {
   activateHostedTopLevelSurface,
+  claimHostedTopLevelActivationFocus,
   claimHostedTopLevelActivationPointerDown,
 } from "@/components/epic-canvas/surface-host/hosted-top-level-activation";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -64,6 +65,8 @@ import {
   HOSTED_TILE_INSTANCE_ID_ATTRIBUTE,
   HOSTED_TILE_PANE_ID_ATTRIBUTE,
   HOSTED_TILE_VIEW_TAB_ID_ATTRIBUTE,
+  HOSTED_TILE_VIEW_TAB_KIND_ATTRIBUTE,
+  type HostedTileViewTabKind,
 } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 import {
   pane,
@@ -1015,6 +1018,40 @@ describe("<TopLevelTabHost />", () => {
     });
   });
 
+  // The panel is portaled into the draft's anchor from the window-wide host,
+  // so its React parent is not the draft's surface: without the bridge a press
+  // or focus in it never reaches the draft surface's own activation.
+  it.each([
+    {
+      claim: "press",
+      fire: (element: Element) => fireEvent.pointerDown(element),
+    },
+    { claim: "focus", fire: (element: Element) => fireEvent.focus(element) },
+  ])(
+    "a $claim in the landing terminal panel activates the unfocused draft side of a split",
+    async ({ fire }) => {
+      seedSources([DRAFT_A, EPIC_A]);
+      setSplit(DRAFT_A, EPIC_A, "right");
+      const activate = vi.fn<TopLevelSurfaceActivator>();
+      render(
+        <TopLevelSurfaceActivationContext.Provider value={activate}>
+          <PrimaryFocusCoordinatorProvider>
+            <TopLevelTabHost />
+            <LandingTerminalHost />
+          </PrimaryFocusCoordinatorProvider>
+        </TopLevelSurfaceActivationContext.Provider>,
+      );
+      const terminal = await screen.findByTestId("landing-terminal-panel-body");
+      expect(surfaceRef(DRAFT_A).contains(terminal)).toBe(true);
+
+      fire(terminal);
+
+      expect(activate.mock.calls.map(([tab]) => tabRefKey(tab))).toEqual([
+        tabRefKey(DRAFT_A),
+      ]);
+    },
+  );
+
   it("mounts exactly one landing terminal panel for a draft/draft split", () => {
     seedSources([DRAFT_A, DRAFT_B]);
     setSplit(DRAFT_A, DRAFT_B, "right");
@@ -1153,20 +1190,119 @@ describe("TopLevelSurfaceMount: single-sheet route marker (D1/D2)", () => {
   });
 });
 
+type HostedViewTab = TabRef & { readonly kind: HostedTileViewTabKind };
+
+function buildHostedRecord(
+  instanceId: string,
+  paneId: string,
+  viewTab: HostedViewTab,
+): HTMLDivElement {
+  const record = document.createElement("div");
+  record.setAttribute(HOSTED_TILE_INSTANCE_ID_ATTRIBUTE, instanceId);
+  record.setAttribute(HOSTED_TILE_PANE_ID_ATTRIBUTE, paneId);
+  record.setAttribute(HOSTED_TILE_VIEW_TAB_ID_ATTRIBUTE, viewTab.id);
+  record.setAttribute(HOSTED_TILE_VIEW_TAB_KIND_ATTRIBUTE, viewTab.kind);
+  return record;
+}
+
 describe("activateHostedTopLevelSurface (design-review F3: hosted pointer/focus reaches its OWN owning top-level tab)", () => {
   afterEach(() => cleanup());
 
-  function buildHostedRecord(
-    instanceId: string,
-    paneId: string,
-    viewTabId: string,
-  ): HTMLDivElement {
-    const record = document.createElement("div");
-    record.setAttribute(HOSTED_TILE_INSTANCE_ID_ATTRIBUTE, instanceId);
-    record.setAttribute(HOSTED_TILE_PANE_ID_ATTRIBUTE, paneId);
-    record.setAttribute(HOSTED_TILE_VIEW_TAB_ID_ATTRIBUTE, viewTabId);
-    return record;
+  const EPIC_TAB: EpicHeaderTab = {
+    kind: "epic",
+    id: "epic-a",
+    epicId: "epic-a",
+    hostId: null,
+    route: "/epic/epic-a",
+    name: "Epic A",
+    icon: null,
+    canClose: true,
+    canDuplicate: true,
+    canOpenInNewWindow: true,
+    appearance: null,
+  };
+  const DRAFT_TAB: HeaderTab = {
+    kind: "draft",
+    id: "draft-a",
+    route: "/draft/draft-a",
+    name: "Start Page",
+    icon: null,
+    canDuplicate: true,
+    canOpenInNewWindow: true,
+  };
+
+  function splitOf(focusedSide: "left" | "right"): StripItem {
+    return {
+      kind: "split",
+      id: "pair",
+      left: { kind: "tab", ref: { kind: "draft", id: DRAFT_TAB.id } },
+      right: { kind: "tab", ref: { kind: "epic", id: EPIC_TAB.id } },
+      focusedSide,
+      routeBackingSide: focusedSide,
+      leftRatio: 0.5,
+    };
   }
+
+  function activationsFor(
+    viewTab: HostedViewTab,
+    tabs: ReadonlyArray<HeaderTab>,
+    activeItem: StripItem,
+  ): ReadonlyArray<HeaderTab> {
+    const record = buildHostedRecord("inst-browser", "landing-panel", viewTab);
+    document.body.appendChild(record);
+    const activate = vi.fn<(tab: HeaderTab) => void>();
+    try {
+      activateHostedTopLevelSurface(record, false, {
+        tabsByRefKey: new Map(tabs.map((tab) => [tabRefKey(tab), tab])),
+        activeItem,
+        activate,
+      });
+    } finally {
+      record.remove();
+    }
+    return activate.mock.calls.map(([tab]) => tab);
+  }
+
+  it.each([
+    {
+      name: "activates the draft side when its record names the draft",
+      viewTab: { kind: "draft", id: DRAFT_TAB.id },
+      tabs: [DRAFT_TAB, EPIC_TAB],
+      focusedSide: "right",
+      expected: [DRAFT_TAB],
+    },
+    {
+      name: "does not re-activate a draft side that is already focused",
+      viewTab: { kind: "draft", id: DRAFT_TAB.id },
+      tabs: [DRAFT_TAB, EPIC_TAB],
+      focusedSide: "left",
+      expected: [],
+    },
+    {
+      name: "activates nothing for a view tab id no open tab has",
+      viewTab: { kind: "draft", id: "unbound-landing-page" },
+      tabs: [DRAFT_TAB, EPIC_TAB],
+      focusedSide: "right",
+      expected: [],
+    },
+    {
+      name: "never activates an epic tab that shares the draft's id",
+      viewTab: { kind: "draft", id: "shared-id" },
+      tabs: [{ ...EPIC_TAB, id: "shared-id", epicId: "shared-id" }, DRAFT_TAB],
+      focusedSide: "left",
+      expected: [],
+    },
+  ] satisfies ReadonlyArray<{
+    readonly name: string;
+    readonly viewTab: HostedViewTab;
+    readonly tabs: ReadonlyArray<HeaderTab>;
+    readonly focusedSide: "left" | "right";
+    readonly expected: ReadonlyArray<HeaderTab>;
+  }>)("split of a draft beside an epic: $name", (row) => {
+    expect(
+      activationsFor(row.viewTab, row.tabs, splitOf(row.focusedSide)),
+    ).toEqual(row.expected);
+  });
 
   it("activates the hosted record's OWN owning epic tab, not a fixed one", () => {
     const tabA: EpicHeaderTab = {
@@ -1192,7 +1328,10 @@ describe("activateHostedTopLevelSurface (design-review F3: hosted pointer/focus 
       id: "tab:epic:epic-a",
       ref: { kind: "epic", id: "epic-a" },
     };
-    const record = buildHostedRecord("inst-chat-b", "p1", "epic-b");
+    const record = buildHostedRecord("inst-chat-b", "p1", {
+      kind: "epic",
+      id: "epic-b",
+    });
     document.body.appendChild(record);
     const activate = vi.fn();
 
@@ -1227,7 +1366,10 @@ describe("activateHostedTopLevelSurface (design-review F3: hosted pointer/focus 
       id: "tab:epic:epic-a",
       ref: { kind: "epic", id: "epic-a" },
     };
-    const record = buildHostedRecord("inst-chat-a", "p1", "epic-a");
+    const record = buildHostedRecord("inst-chat-a", "p1", {
+      kind: "epic",
+      id: "epic-a",
+    });
     document.body.appendChild(record);
     const activate = vi.fn();
 
@@ -1257,7 +1399,10 @@ describe("activateHostedTopLevelSurface (design-review F3: hosted pointer/focus 
     };
     const tabsByRefKey = new Map([[tabRefKey(tabA), tabA]]);
     const activeItem: StripItem | null = null;
-    const record = buildHostedRecord("inst-chat-a", "p1", "epic-a");
+    const record = buildHostedRecord("inst-chat-a", "p1", {
+      kind: "epic",
+      id: "epic-a",
+    });
     document.body.appendChild(record);
     const activate = vi.fn();
 
@@ -1435,6 +1580,7 @@ describe("TopLevelTabHost hosted-plane wiring (design-review F3: real pointerdow
     pageOwner.setAttribute(HOSTED_TILE_INSTANCE_ID_ATTRIBUTE, CHAT_INSTANCE_ID);
     pageOwner.setAttribute(HOSTED_TILE_PANE_ID_ATTRIBUTE, PANE_ID);
     pageOwner.setAttribute(HOSTED_TILE_VIEW_TAB_ID_ATTRIBUTE, EPIC_B.id);
+    pageOwner.setAttribute(HOSTED_TILE_VIEW_TAB_KIND_ATTRIBUTE, "epic");
     const field = document.createElement("input");
     document.body.append(pageOwner, field);
 
@@ -1449,6 +1595,118 @@ describe("TopLevelTabHost hosted-plane wiring (design-review F3: real pointerdow
       pageOwner.remove();
     }
   });
+});
+
+/**
+ * A Start Page's landing browser is a guest under `document.body`, outside
+ * every top-level surface, so its press and focus reach the draft side of a
+ * split only through the hosted claims `TopLevelTabHost` registers. The guest
+ * names its owner as the draft (`browserTileViewTabKind`), not as an epic.
+ */
+describe("TopLevelTabHost hosted claims activate the draft side of a split", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    useTabsStore.setState(useTabsStore.getInitialState(), true);
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
+    useLandingPanelStore.getState().resetForTests();
+    stableTileSurfaceHostTestState.enabled = true;
+  });
+
+  afterEach(() => {
+    cleanup();
+    resetPaneActivationFocusIntentsForTests();
+    stableTileSurfaceHostTestState.enabled = false;
+    useTabsStore.setState(useTabsStore.getInitialState(), true);
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
+    useLandingPanelStore.getState().resetForTests();
+  });
+
+  // A deferred press leaves its surface unmarked so the activation that
+  // completes after the click still gets the surface's primary autofocus; a
+  // focus landing mid-gesture must not mark the surface the hook left unmarked.
+  it("a deferred press on a hosted tile leaves the activated epic's primary autofocus in place", async () => {
+    seedSources([EPIC_A, EPIC_B]);
+    setSplit(EPIC_A, EPIC_B, "left");
+    render(
+      <PrimaryFocusCoordinatorProvider>
+        {activatingHost(EPIC_A, EPIC_B)}
+      </PrimaryFocusCoordinatorProvider>,
+    );
+    const primary = await screen.findByRole("textbox", {
+      name: "Primary epic-b",
+    });
+    vi.useFakeTimers();
+    const owner = buildHostedRecord("hosted-b", "p1", {
+      kind: "epic",
+      id: EPIC_B.id,
+    });
+    owner.tabIndex = -1;
+    const deferred = document.createElement("div");
+    deferred.setAttribute("data-pane-activation-defer", "true");
+    owner.append(deferred);
+    document.body.append(owner);
+    try {
+      act(() => {
+        deferred.dispatchEvent(
+          new PointerEvent("pointerdown", { bubbles: true, composed: true }),
+        );
+        claimHostedTopLevelActivationPointerDown(owner, deferred, false);
+        owner.focus();
+        claimHostedTopLevelActivationFocus(owner, owner, false);
+        deferred.dispatchEvent(
+          new MouseEvent("click", { bubbles: true, composed: true }),
+        );
+      });
+      act(() => {
+        vi.runOnlyPendingTimers();
+      });
+
+      expect(surfaceRef(EPIC_B).dataset.focused).toBe("true");
+      expect(document.activeElement).toBe(primary);
+    } finally {
+      owner.remove();
+      vi.useRealTimers();
+    }
+  });
+
+  // The draft surface restores its own focus when it becomes focused unless
+  // its focus intent yields; the page the person focused must keep it.
+  it.each([
+    { claim: "press", run: claimHostedTopLevelActivationPointerDown },
+    { claim: "focus", run: claimHostedTopLevelActivationFocus },
+  ])(
+    "a $claim in the landing browser activates the draft side and its page keeps focus",
+    async ({ run }) => {
+      seedSources([DRAFT_A, EPIC_A]);
+      setSplit(DRAFT_A, EPIC_A, "right");
+      render(
+        <PrimaryFocusCoordinatorProvider>
+          {activatingHost(DRAFT_A, EPIC_A)}
+        </PrimaryFocusCoordinatorProvider>,
+      );
+      await screen.findByRole("button", { name: `Composer ${DRAFT_A.id}` });
+      const owner = buildHostedRecord("landing-browser", "landing-panel", {
+        kind: "draft",
+        id: DRAFT_A.id,
+      });
+      const page = document.createElement("input");
+      owner.append(page);
+      document.body.append(owner);
+      try {
+        act(() => {
+          page.focus();
+          run(owner, page, false);
+        });
+
+        expect(surfaceRef(DRAFT_A).dataset.focused).toBe("true");
+        expect(document.activeElement).toBe(page);
+      } finally {
+        owner.remove();
+      }
+    },
+  );
 });
 
 /**

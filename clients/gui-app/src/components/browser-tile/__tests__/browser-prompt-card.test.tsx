@@ -51,6 +51,7 @@ describe("BrowserPromptCard", () => {
       registrationId: REGISTRATION,
       instanceId: "tile-a",
       viewTabId: "view-a",
+      viewTabKind: "epic",
       paneId: "pane-a",
       presented: true,
       viewport: null,

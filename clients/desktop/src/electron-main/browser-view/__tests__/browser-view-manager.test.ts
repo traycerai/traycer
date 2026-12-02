@@ -10,13 +10,17 @@ import {
   BROWSER_DIALOG_MESSAGE_MAX_CHARS,
   NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
 } from "@traycer/protocol/host/browser/contracts";
-import type { BrowserCdpCommand } from "@traycer/protocol/host/browser/cdp-contracts";
+import type {
+  BrowserCdpCommand,
+  BrowserCdpResult,
+} from "@traycer/protocol/host/browser/cdp-contracts";
 import type { MainConfirmation } from "../../app/confirm-destructive";
 import {
   BrowserViewDownloads,
   type BrowserDownloadItem,
 } from "../browser-download";
 import { BrowserViewManager } from "../browser-view-manager";
+import type { CssRect } from "../debug/browser-frame-geometry";
 import type { BrowserViewNativeDialogEvent } from "../manager/browser-view-native-capture";
 import { BrowserSessionsRegistry } from "../../browser-sessions/browser-sessions-owner";
 import { createRegistryHarness } from "../../browser-sessions/__tests__/browser-sessions-stream-fixture";
@@ -175,6 +179,9 @@ const TEST_ANNOTATION_THEME: BrowserAnnotationTheme = {
   warningForeground: "#000000",
   fontFamily: "Inter",
 };
+
+/** What a cropped copy encodes to; a whole copy encodes to `[1, 2, 3]`. */
+const CROPPED_BYTES = Buffer.from([7, 8, 9]);
 
 const BASE_TILE_KEY: BrowserViewTileKey = {
   viewTabId: "view-tab-1",
@@ -502,6 +509,8 @@ class FakeWebContents extends EventEmitter implements BrowserViewWebContents {
   failEncodes = false;
   readonly jpegCaptureQualities: number[] = [];
   pngCaptures = 0;
+  /** Each crop of a copy; the cropped image encodes to `CROPPED_BYTES`. */
+  readonly crops: BrowserViewCropRect[] = [];
   readonly captureOptions: BrowserViewCaptureOptions[] = [];
   readonly resetCopyOptions: BrowserViewCaptureOptions[] = [];
   operationTimeline: string[] = [];
@@ -640,7 +649,15 @@ class FakeWebContents extends EventEmitter implements BrowserViewWebContents {
       },
       toDataURL: () => `data:image/png;base64,${this.id}`,
       isEmpty: () => false,
-      crop: () => image,
+      crop: (rect) => {
+        this.crops.push(rect);
+        return {
+          ...image,
+          getSize: () => ({ width: rect.width, height: rect.height }),
+          toJPEG: () => CROPPED_BYTES,
+          toPNG: () => CROPPED_BYTES,
+        };
+      },
       toPNG: () => {
         this.pngCaptures += 1;
         return bytes;
@@ -919,8 +936,6 @@ interface Harness {
   readonly pagePrompts: Array<
     BrowserViewPagePromptChange & { readonly windowId: string }
   >;
-  /** Whether the harness's run reads as having a DevTools port open. */
-  readonly setRemoteDebuggingOn: (on: boolean) => void;
   readonly guestInputHeld: Array<
     BrowserViewGuestInputHeld & { readonly windowId: string }
   >;
@@ -962,6 +977,8 @@ type HarnessOptions = {
   readonly onRendererReset?: (windowId: string) => void;
   readonly hostPlatform?: "darwin" | "other";
   readonly requireLoadedTargetForPageCommands?: boolean;
+  /** Whether the run has a DevTools port or pipe open, from its start. */
+  readonly remoteDebuggingOn?: boolean;
   /** This desktop's local host id; tabs default to owner "host-1" (co-located). */
   readonly localHostId?: string | null;
 };
@@ -1022,7 +1039,7 @@ function createHarnessWithOptions(
   const interactionWindowIds: string[] = [];
   const notedKeys: Array<readonly [string, "person" | "agent"]> = [];
   const guestInputHeld: Harness["guestInputHeld"] = [];
-  let remoteDebuggingOn = false;
+  const remoteDebuggingOn = harnessOptions?.remoteDebuggingOn ?? false;
   const pagePrompts: Harness["pagePrompts"] = [];
   const heldDrawingWindowIds: string[] = [];
   const windowDrawingReleases: string[] = [];
@@ -1359,9 +1376,6 @@ function createHarnessWithOptions(
     interactionWindowIds,
     notedKeys,
     guestInputHeld,
-    setRemoteDebuggingOn: (on) => {
-      remoteDebuggingOn = on;
-    },
     pagePrompts,
     heldDrawingWindowIds,
     windowDrawingReleases,
@@ -1607,6 +1621,43 @@ const STALE_TYPING_DOCUMENT = {
   navigationGeneration: 2,
   viewGeneration: null,
 };
+
+/** A native tab whose confirm dialog a remote device has taken over. */
+async function openRemoteOwnedDialog(harness: Harness) {
+  const { capability, view } = await attachNativeTab(
+    harness,
+    "window-1",
+    BASE_KEY,
+    "https://example.com/",
+  );
+  const takeovers: unknown[] = [];
+  const dialogs: BrowserViewNativeDialogEvent[] = [];
+  harness.manager.onNativeTabTakeover((takeover) => takeovers.push(takeover));
+  harness.manager.onNativeTabDialog((event) => dialogs.push(event));
+  const source = harness.manager.createNativeCaptureSource(capability);
+  if (source === null) throw new Error("expected native capture source");
+  source.start(
+    { quality: 80, maxFramesPerSecond: 30, maxWidth: 800, maxHeight: 600 },
+    {
+      frame: () => undefined,
+      drawState: () => undefined,
+      failed: () => undefined,
+    },
+  );
+  view.emit(
+    "-run-dialog",
+    { dialogType: "confirm", messageText: "Continue?" },
+    () => undefined,
+  );
+  const opened = dialogs[0];
+  if (opened?.kind !== "opened") throw new Error("expected a dialog");
+  harness.manager.setNativeTabDialogOwner(
+    capability,
+    opened.dialog.dialogId,
+    "remote",
+  );
+  return { capability, view, takeovers, opened, source };
+}
 
 describe("BrowserViewManager native tab lifecycle", () => {
   it("reports a deliberate guest press as an interaction to its surface window", async () => {
@@ -2193,38 +2244,8 @@ describe("BrowserViewManager native tab lifecycle", () => {
       .spyOn(Date, "now")
       .mockImplementation(() => started + elapsed);
     const harness = createHarness();
-    const { capability, view } = await attachNativeTab(
-      harness,
-      "window-1",
-      BASE_KEY,
-      "https://example.com/",
-    );
-    const takeovers: unknown[] = [];
-    const dialogs: BrowserViewNativeDialogEvent[] = [];
-    harness.manager.onNativeTabTakeover((takeover) => takeovers.push(takeover));
-    harness.manager.onNativeTabDialog((event) => dialogs.push(event));
-    const source = harness.manager.createNativeCaptureSource(capability);
-    if (source === null) throw new Error("expected native capture source");
-    source.start(
-      { quality: 80, maxFramesPerSecond: 30, maxWidth: 800, maxHeight: 600 },
-      {
-        frame: () => undefined,
-        drawState: () => undefined,
-        failed: () => undefined,
-      },
-    );
-    view.emit(
-      "-run-dialog",
-      { dialogType: "confirm", messageText: "Continue?" },
-      () => undefined,
-    );
-    const opened = dialogs[0];
-    if (opened?.kind !== "opened") throw new Error("expected a dialog");
-    harness.manager.setNativeTabDialogOwner(
-      capability,
-      opened.dialog.dialogId,
-      "remote",
-    );
+    const { capability, view, takeovers, opened, source } =
+      await openRemoteOwnedDialog(harness);
     const { registrationId } = capability;
     expect(harness.guestInputHeld).toEqual([
       { windowId: "window-1", registrationId, held: true },
@@ -2273,19 +2294,6 @@ describe("BrowserViewManager native tab lifecycle", () => {
     }
     expect(takeovers).toHaveLength(3);
 
-    harness.setRemoteDebuggingOn(true);
-    for (const report of reports) {
-      harness.manager.reportHeldGuestInput("window-1", report);
-      elapsed += 500;
-    }
-    expect(takeovers).toHaveLength(3);
-    harness.manager.reportHeldGuestInput("window-1", {
-      kind: "focused",
-      registrationId,
-    });
-    expect(isHeldGuestFocused(view)).toBe(true);
-    harness.setRemoteDebuggingOn(false);
-
     harness.manager.setNativeTabDialogOwner(
       capability,
       opened.dialog.dialogId,
@@ -2299,6 +2307,32 @@ describe("BrowserViewManager native tab lifecycle", () => {
     expect(takeovers).toHaveLength(3);
     source.stop();
     clock.mockRestore();
+  });
+
+  it("reads no input on a held guest as a takeover while the run has a DevTools port open, and still follows its focus", async () => {
+    const harness = createHarnessWithOptions({ remoteDebuggingOn: true });
+    const { capability, view, takeovers, source } =
+      await openRemoteOwnedDialog(harness);
+    const { registrationId } = capability;
+
+    for (const kind of ["pointer", "wheel"] as const) {
+      harness.manager.reportHeldGuestInput("window-1", {
+        kind,
+        registrationId,
+      });
+    }
+    harness.manager.reportHeldGuestInput("window-1", {
+      kind: "key",
+      registrationId,
+      input: HELD_KEY,
+    });
+    expect(takeovers).toEqual([]);
+    harness.manager.reportHeldGuestInput("window-1", {
+      kind: "focused",
+      registrationId,
+    });
+    expect(isHeldGuestFocused(view)).toBe(true);
+    source.stop();
   });
 
   it("shows a page's prompt in its window until answered there, or closed", async () => {
@@ -3393,8 +3427,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
   );
 
   it("reports a tileChrome navigate unmarked while remote debugging is on", async () => {
-    const harness = createHarness();
-    harness.setRemoteDebuggingOn(true);
+    const harness = createHarnessWithOptions({ remoteDebuggingOn: true });
     const { capability, view } = await attachNativeTab(
       harness,
       "window-1",
@@ -7909,38 +7942,203 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     };
   }
 
+  const ROOT_TARGET = { kind: "root" } as const;
+
   const PNG_SCREENSHOT = {
     kind: "cdpCaptureScreenshot",
     format: "png",
     quality: null,
   } as const;
 
+  interface FrameFixture {
+    /** The root `FRAME-1`'s child frames. */
+    children: string[];
+    /** Frames that are their own target, attached as session `oopif:<id>`. */
+    outOfProcess: string[];
+    /** A frame's own child frames, from the tree of the session holding it. */
+    subframes: Record<string, string[]>;
+    /**
+     * Each frame owner's content box before any transform, as the session
+     * holding its parent frame reports it, in the parent frame's own CSS px:
+     * keyed `<session or "root">:<frame id>`. The owner has no border or
+     * padding.
+     */
+    ownerBoxes: Record<string, CssRect>;
+    /** An owner's CSS zoom, which the frame it holds is drawn at too. */
+    ownerZooms: Record<string, number>;
+    /** A `box-sizing: border-box` owner's padding on each side, as laid out. */
+    ownerPaddings: Record<string, number>;
+    /**
+     * A CSS transform on an owner in `ownerBoxes`, about the box's top-left
+     * corner, as `matrix(a, b, c, d, e, f)`.
+     */
+    ownerTransforms: Record<string, readonly number[]>;
+    /** When set, `DOM.getFrameOwner` rejects with it. */
+    ownerFailure: string | null;
+  }
+
+  const IDENTITY = [1, 0, 0, 1, 0, 0];
+
+  /** The box's quad as Chromium reports it: drawn, so transformed. */
+  function transformedQuad(
+    box: CssRect,
+    [a, b, c, d, e, f]: readonly number[],
+  ): number[] {
+    return [
+      [0, 0],
+      [box.width, 0],
+      [box.width, box.height],
+      [0, box.height],
+    ].flatMap(([u, v]) => [
+      box.x + a * u + c * v + e,
+      box.y + b * u + d * v + f,
+    ]);
+  }
+
   /**
-   * Answers the tab's frame tree as the root `FRAME-1` with `children` under
-   * it, read when the tree is asked for, and no out-of-process frame.
+   * Serves the tab's frames, read when a tree is asked for: the root
+   * `FRAME-1` with `children` under it. The viewport is 160x90 CSS px drawn
+   * at twice that, which is the fake's 320x180 copy.
    */
-  function serveFrameTree(view: FakeWebContents): { children: string[] } {
-    const frames = { children: ["FRAME-2"] };
+  function serveFrameTree(view: FakeWebContents): FrameFixture {
+    const frames: FrameFixture = {
+      children: ["FRAME-2"],
+      outOfProcess: [],
+      subframes: {},
+      ownerBoxes: {},
+      ownerZooms: {},
+      ownerPaddings: {},
+      ownerTransforms: {},
+      ownerFailure: null,
+    };
+    const owners: string[] = [];
+    const ownerAt = (
+      backendNodeId: number,
+    ): { key: string; box: CssRect } | null => {
+      const key = owners[backendNodeId - 1];
+      const box = key === undefined ? undefined : frames.ownerBoxes[key];
+      return key === undefined || box === undefined ? null : { key, box };
+    };
     const sendCommand = view.debugger.sendCommand.bind(view.debugger);
     vi.spyOn(view.debugger, "sendCommand").mockImplementation(
       (method, params, sessionId) => {
         const sent = sendCommand(method, params, sessionId);
-        if (method === "Target.getTargets") {
-          return Promise.resolve({ targetInfos: [] });
-        }
-        if (method !== "Page.getFrameTree") return sent;
-        return Promise.resolve({
-          frameTree: {
-            frame: { id: "FRAME-1", url: "https://example.com/" },
-            childFrames: frames.children.map((id) => ({
-              frame: {
-                id,
-                parentId: "FRAME-1",
-                url: `https://example.com/${id}`,
+        const session = sessionId ?? "root";
+        switch (method) {
+          case "Target.getTargets":
+            return Promise.resolve({
+              targetInfos: frames.outOfProcess.map((targetId) => ({
+                targetId,
+                type: "iframe",
+              })),
+            });
+          case "Target.attachToTarget":
+            return Promise.resolve({
+              sessionId: `oopif:${String(params.targetId)}`,
+            });
+          case "Page.getLayoutMetrics":
+            return Promise.resolve({
+              visualViewport: { clientWidth: 320, clientHeight: 180 },
+              cssVisualViewport: { clientWidth: 160, clientHeight: 90 },
+            });
+          case "DOM.getFrameOwner": {
+            if (frames.ownerFailure !== null) {
+              return Promise.reject(new Error(frames.ownerFailure));
+            }
+            owners.push(`${session}:${String(params.frameId)}`);
+            return Promise.resolve({ backendNodeId: owners.length });
+          }
+          case "DOM.getBoxModel": {
+            const owner = ownerAt(Number(params.backendNodeId));
+            if (owner === null) {
+              return Promise.reject(new Error("Could not compute box model."));
+            }
+            const transform = frames.ownerTransforms[owner.key] ?? IDENTITY;
+            const padding = frames.ownerPaddings[owner.key] ?? 0;
+            return Promise.resolve({
+              model: {
+                content: transformedQuad(owner.box, transform),
+                border: transformedQuad(
+                  {
+                    x: owner.box.x - padding,
+                    y: owner.box.y - padding,
+                    width: owner.box.width + 2 * padding,
+                    height: owner.box.height + 2 * padding,
+                  },
+                  transform,
+                ),
               },
-            })),
-          },
-        });
+            });
+          }
+          case "DOM.resolveNode":
+            return Promise.resolve({
+              object: { objectId: `node:${String(params.backendNodeId)}` },
+            });
+          case "Runtime.callFunctionOn": {
+            const owner = ownerAt(
+              Number(String(params.objectId).slice("node:".length)),
+            );
+            if (owner === null) {
+              return Promise.reject(new Error("Could not find node."));
+            }
+            // Runs the desktop's own read against the owner's computed style,
+            // in its own CSS px.
+            const zoom = frames.ownerZooms[owner.key] ?? 1;
+            const padding = frames.ownerPaddings[owner.key];
+            const grow = 2 * (padding ?? 0);
+            const style = {
+              boxSizing: padding === undefined ? "content-box" : "border-box",
+              getPropertyValue: (name: string): string => {
+                if (name === "width") {
+                  return `${String((owner.box.width + grow) / zoom)}px`;
+                }
+                if (name === "height") {
+                  return `${String((owner.box.height + grow) / zoom)}px`;
+                }
+                throw new Error(`Unexpected computed style read: ${name}`);
+              },
+            };
+            const read: unknown = new Function(
+              "getComputedStyle",
+              `return ${String(params.functionDeclaration)};`,
+            )(() => style);
+            if (typeof read !== "function") {
+              return Promise.reject(new Error("Not a function."));
+            }
+            return Promise.resolve({
+              result: {
+                value: Reflect.apply(read, { currentCSSZoom: zoom }, []),
+              },
+            });
+          }
+          case "Page.getFrameTree": {
+            const rootId =
+              sessionId === undefined
+                ? "FRAME-1"
+                : sessionId.slice("oopif:".length);
+            // An in-process frame's children are in its session's tree.
+            const childTree = (id: string, parentId: string): unknown => ({
+              frame: { id, parentId, url: `https://example.com/${id}` },
+              childFrames: frames.outOfProcess.includes(id)
+                ? []
+                : (frames.subframes[id] ?? []).map((child) =>
+                    childTree(child, id),
+                  ),
+            });
+            const children =
+              sessionId === undefined
+                ? frames.children
+                : (frames.subframes[rootId] ?? []);
+            return Promise.resolve({
+              frameTree: {
+                frame: { id: rootId, url: "https://example.com/" },
+                childFrames: children.map((id) => childTree(id, rootId)),
+              },
+            });
+          }
+          default:
+            return sent;
+        }
       },
     );
     return frames;
@@ -7949,11 +8147,13 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
   async function readFrameTree(
     harness: Harness,
     capability: BrowserViewNativeTabCapability,
+    target: BrowserViewElectronTabCdpDispatch["target"],
   ): Promise<void> {
     await expect(
-      harness.manager.dispatchElectronTabCdp(
-        screenshotDispatch(capability, { kind: "cdpGetFrameTree" }),
-      ),
+      harness.manager.dispatchElectronTabCdp({
+        ...screenshotDispatch(capability, { kind: "cdpGetFrameTree" }),
+        target,
+      }),
     ).resolves.toMatchObject({ ok: true });
   }
 
@@ -8013,6 +8213,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
   it("holds the guest drawn around a CDP screenshot", async () => {
     const harness = createHarness();
     const { capability, view } = await attach(harness);
+    const sentBefore = view.debugger.commands.length;
 
     const result = await harness.manager.dispatchElectronTabCdp(
       screenshotDispatch(capability, {
@@ -8035,9 +8236,10 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       "capturePage",
       "drawHoldReleased",
     ]);
-    expect(view.debugger.commands.map(({ method }) => method)).not.toContain(
-      "Page.captureScreenshot",
-    );
+    // A whole-tab screenshot of an undrawn tab sends its debugger nothing,
+    // and its copy is not cropped.
+    expect(view.debugger.commands.slice(sentBefore)).toEqual([]);
+    expect(view.crops).toEqual([]);
     expect(view.pngCaptures).toBe(1);
     // A copy that never gets a frame must not keep a hidden guest awake.
     expect(view.captureOptions).toEqual([{ stayHidden: true }]);
@@ -8055,11 +8257,360 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     expect(view.backgroundThrottlingStates).toEqual([false, true]);
   });
 
-  it("copies the tab for a CDP screenshot of a frame still in it", async () => {
+  /** Successful screenshot whose bytes are the cropped copy's. */
+  const CROPPED_SCREENSHOT = {
+    kind: "cdpCaptureScreenshot",
+    ok: true,
+    dataBase64: CROPPED_BYTES.toString("base64"),
+  } as const;
+
+  function sentMethods(view: FakeWebContents): string[] {
+    return view.debugger.commands.map(({ method }) => method);
+  }
+
+  it("answers a CDP screenshot of an in-process frame with the copy cropped to the frame", async () => {
     const harness = createHarness();
     const { capability, view } = await attach(harness);
-    serveFrameTree(view);
-    await readFrameTree(harness, capability);
+    const frames = serveFrameTree(view);
+    frames.ownerBoxes["root:FRAME-2"] = { x: 10, y: 20, width: 50, height: 30 };
+    await readFrameTree(harness, capability, ROOT_TARGET);
+
+    await expect(
+      harness.manager.dispatchElectronTabCdp(
+        frameScreenshotDispatch(capability, "FRAME-2", "FRAME-1"),
+      ),
+    ).resolves.toEqual(CROPPED_SCREENSHOT);
+    // The viewport is drawn at twice its CSS size.
+    expect(view.crops).toEqual([{ x: 20, y: 40, width: 100, height: 60 }]);
+    expect(sentMethods(view)).not.toContain("Page.captureScreenshot");
+  });
+
+  it("answers a CDP screenshot of an out-of-process frame with the copy cropped to the part the viewport shows", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attach(harness);
+    const frames = serveFrameTree(view);
+    frames.outOfProcess = ["FRAME-2"];
+    // Runs past the 160x90 viewport's right and bottom edges.
+    frames.ownerBoxes["root:FRAME-2"] = {
+      x: 100,
+      y: 50,
+      width: 80,
+      height: 60,
+    };
+    await readFrameTree(harness, capability, ROOT_TARGET);
+
+    await expect(
+      harness.manager.dispatchElectronTabCdp(
+        frameScreenshotDispatch(capability, "FRAME-2", "FRAME-1"),
+      ),
+    ).resolves.toEqual(CROPPED_SCREENSHOT);
+    expect(view.crops).toEqual([{ x: 200, y: 100, width: 120, height: 80 }]);
+    expect(sentMethods(view)).not.toContain("Page.captureScreenshot");
+  });
+
+  /**
+   * FRAME-3, at `box` in out-of-process FRAME-2's own coordinates, with
+   * FRAME-2's owner at (20, 10) and `size`, drawn at `zoom` and under
+   * `transform`.
+   */
+  async function screenshotInsideOutOfProcessFrame(
+    box: CssRect,
+    owner: {
+      size: { width: number; height: number };
+      zoom: number;
+      transform: readonly number[];
+      padding: number | null;
+    },
+  ): Promise<{ result: BrowserCdpResult; view: FakeWebContents }> {
+    const harness = createHarness();
+    const { capability, view } = await attach(harness);
+    const frames = serveFrameTree(view);
+    frames.outOfProcess = ["FRAME-2"];
+    frames.subframes["FRAME-2"] = ["FRAME-3"];
+    frames.ownerBoxes["root:FRAME-2"] = { x: 20, y: 10, ...owner.size };
+    frames.ownerZooms["root:FRAME-2"] = owner.zoom;
+    if (owner.padding !== null) {
+      frames.ownerPaddings["root:FRAME-2"] = owner.padding;
+    }
+    frames.ownerTransforms["root:FRAME-2"] = owner.transform;
+    frames.ownerBoxes["oopif:FRAME-2:FRAME-3"] = box;
+    await readFrameTree(harness, capability, ROOT_TARGET);
+    await readFrameTree(harness, capability, {
+      kind: "frame",
+      frameId: "FRAME-2",
+      parentFrameId: "FRAME-1",
+    });
+    const result = await harness.manager.dispatchElectronTabCdp(
+      frameScreenshotDispatch(capability, "FRAME-3", "FRAME-2"),
+    );
+    return { result, view };
+  }
+
+  const PLAIN_OWNER = {
+    size: { width: 100, height: 50 },
+    zoom: 1,
+    transform: IDENTITY,
+    padding: null,
+  };
+
+  it("crops a CDP screenshot of a frame inside an out-of-process frame to the part both show", async () => {
+    // Runs past FRAME-2's right and bottom edges.
+    const { result, view } = await screenshotInsideOutOfProcessFrame(
+      { x: 60, y: 30, width: 80, height: 40 },
+      PLAIN_OWNER,
+    );
+
+    expect(result).toEqual(CROPPED_SCREENSHOT);
+    // FRAME-3 shows at CSS (80, 40) to FRAME-2's edge at (120, 60).
+    expect(view.crops).toEqual([{ x: 160, y: 80, width: 80, height: 40 }]);
+  });
+
+  it("crops a CDP screenshot of a frame inside a zoomed out-of-process frame to exactly where it shows", async () => {
+    const { result, view } = await screenshotInsideOutOfProcessFrame(
+      { x: 10, y: 5, width: 30, height: 20 },
+      { ...PLAIN_OWNER, zoom: 2 },
+    );
+
+    expect(result).toEqual(CROPPED_SCREENSHOT);
+    // FRAME-2 draws its own px at twice their size, so FRAME-3 shows at CSS
+    // (40, 20) to FRAME-2's edge at (100, 60).
+    expect(view.crops).toEqual([{ x: 80, y: 40, width: 120, height: 80 }]);
+  });
+
+  it("crops a CDP screenshot of a frame inside a padded border-box out-of-process frame", async () => {
+    // Computed width and height size the border box, padding included.
+    const { result, view } = await screenshotInsideOutOfProcessFrame(
+      { x: 10, y: 5, width: 30, height: 20 },
+      { ...PLAIN_OWNER, padding: 3.984375 },
+    );
+
+    expect(result).toEqual(CROPPED_SCREENSHOT);
+    expect(view.crops).toEqual([{ x: 60, y: 30, width: 60, height: 40 }]);
+  });
+
+  const INEXACT_FRAME = {
+    kind: "cdpCaptureScreenshot",
+    ok: false,
+    error: {
+      kind: "cdp_error",
+      message: "The frame cannot be measured exactly in the tab.",
+      code: null,
+    },
+  } as const;
+
+  it.each([
+    {
+      name: "scaled",
+      transform: [2, 0, 0, 1.5, 0, 0],
+      expected: CROPPED_SCREENSHOT,
+      crops: [{ x: 80, y: 40, width: 200, height: 90 }],
+    },
+    // Still an upright rectangle, so its bounds are where it shows.
+    {
+      name: "turned a quarter",
+      transform: [0, 1, -1, 0, 0, 0],
+      expected: CROPPED_SCREENSHOT,
+      crops: [{ x: 20, y: 40, width: 60, height: 100 }],
+    },
+    ...[
+      {
+        name: "rotated",
+        transform: [
+          Math.cos(Math.PI / 6),
+          Math.sin(Math.PI / 6),
+          -Math.sin(Math.PI / 6),
+          Math.cos(Math.PI / 6),
+          0,
+          0,
+        ],
+      },
+      { name: "skewed", transform: [1, 0, Math.tan(Math.PI / 18), 1, 0, 0] },
+    ].map((turn) => ({ ...turn, expected: INEXACT_FRAME, crops: [] })),
+  ])(
+    "answers a CDP screenshot of a $name out-of-process frame only where a rectangle places it exactly",
+    async ({ transform, expected, crops }) => {
+      const harness = createHarness();
+      const { capability, view } = await attach(harness);
+      const frames = serveFrameTree(view);
+      frames.outOfProcess = ["FRAME-2"];
+      frames.ownerBoxes["root:FRAME-2"] = {
+        x: 40,
+        y: 20,
+        width: 50,
+        height: 30,
+      };
+      frames.ownerTransforms["root:FRAME-2"] = transform;
+      await readFrameTree(harness, capability, ROOT_TARGET);
+
+      await expect(
+        harness.manager.dispatchElectronTabCdp(
+          frameScreenshotDispatch(capability, "FRAME-2", "FRAME-1"),
+        ),
+      ).resolves.toEqual(expected);
+      expect(view.crops).toEqual(crops);
+      if (expected === INEXACT_FRAME) {
+        expect(view.lifecycle).not.toContain("capturePage");
+      }
+    },
+  );
+
+  it.each([
+    { ...PLAIN_OWNER, name: "scaled", transform: [2, 0, 0, 2, 0, 0] },
+    // Drawn under a px wider than laid out, which a whole-px size hides.
+    {
+      ...PLAIN_OWNER,
+      name: "scaled by under a px",
+      size: { width: 100.5, height: 50.5 },
+      transform: [1.004, 0, 0, 1.004, 0, 0],
+    },
+    {
+      ...PLAIN_OWNER,
+      name: "zoomed and scaled",
+      zoom: 2,
+      transform: [1.5, 0, 0, 1.5, 0, 0],
+    },
+    { ...PLAIN_OWNER, name: "mirrored", transform: [-1, 0, 0, 1, 100, 0] },
+    {
+      ...PLAIN_OWNER,
+      name: "turned a quarter",
+      transform: [0, 1, -1, 0, 50, 0],
+    },
+  ])(
+    "refuses a CDP screenshot of a frame inside a $name out-of-process frame, and copies nothing",
+    async (owner) => {
+      const { result, view } = await screenshotInsideOutOfProcessFrame(
+        { x: 10, y: 5, width: 30, height: 20 },
+        owner,
+      );
+
+      expect(result).toEqual(INEXACT_FRAME);
+      expect(view.lifecycle).not.toContain("capturePage");
+    },
+  );
+
+  it("crops a CDP screenshot of a frame inside a scaled in-process frame to exactly where it shows", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attach(harness);
+    const frames = serveFrameTree(view);
+    frames.subframes["FRAME-2"] = ["FRAME-3"];
+    const scale = [2, 0, 0, 2, 0, 0];
+    frames.ownerBoxes["root:FRAME-2"] = { x: 10, y: 20, width: 50, height: 30 };
+    frames.ownerTransforms["root:FRAME-2"] = scale;
+    // Chromium reports FRAME-3's owner, at (5, 5) and 20x10 in FRAME-2, as
+    // drawn under FRAME-2's scale, in the tab's own coordinates.
+    frames.ownerBoxes["root:FRAME-3"] = { x: 20, y: 30, width: 20, height: 10 };
+    frames.ownerTransforms["root:FRAME-3"] = scale;
+    await readFrameTree(harness, capability, ROOT_TARGET);
+
+    await expect(
+      harness.manager.dispatchElectronTabCdp(
+        frameScreenshotDispatch(capability, "FRAME-3", "FRAME-2"),
+      ),
+    ).resolves.toEqual(CROPPED_SCREENSHOT);
+    // FRAME-3 shows at CSS (20, 30) to (60, 50).
+    expect(view.crops).toEqual([{ x: 40, y: 60, width: 80, height: 40 }]);
+  });
+
+  it("refuses a CDP screenshot of an upright frame inside a rotated in-process frame, and copies nothing", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attach(harness);
+    const frames = serveFrameTree(view);
+    frames.subframes["FRAME-2"] = ["FRAME-3"];
+    frames.ownerBoxes["root:FRAME-2"] = { x: 40, y: 20, width: 50, height: 30 };
+    frames.ownerTransforms["root:FRAME-2"] = [0.8, 0.6, -0.6, 0.8, 0, 0];
+    frames.ownerBoxes["root:FRAME-3"] = { x: 45, y: 30, width: 10, height: 5 };
+    await readFrameTree(harness, capability, ROOT_TARGET);
+
+    await expect(
+      harness.manager.dispatchElectronTabCdp(
+        frameScreenshotDispatch(capability, "FRAME-3", "FRAME-2"),
+      ),
+    ).resolves.toEqual(INEXACT_FRAME);
+    expect(view.lifecycle).not.toContain("capturePage");
+  });
+
+  it.each([
+    {
+      name: "zoomed",
+      transform: IDENTITY,
+      // FRAME-3's owner at (5, 5) and 10x5 in FRAME-2 is drawn at (20, 30)
+      // and 20x10, which Chromium reports in FRAME-2's zoomed px.
+      reported: { x: 10, y: 15, width: 10, height: 5 },
+      crop: { x: 40, y: 60, width: 40, height: 20 },
+    },
+    {
+      name: "zoomed and scaled",
+      transform: [1.5, 0, 0, 1.5, 0, 0],
+      // Drawn at (25, 35) and 30x15, under the scale and the zoom.
+      reported: { x: 12.5, y: 17.5, width: 15, height: 7.5 },
+      crop: { x: 50, y: 70, width: 60, height: 30 },
+    },
+  ])(
+    "crops a CDP screenshot of a frame inside a $name in-process frame to exactly where it shows",
+    async ({ transform, reported, crop }) => {
+      const harness = createHarness();
+      const { capability, view } = await attach(harness);
+      const frames = serveFrameTree(view);
+      frames.subframes["FRAME-2"] = ["FRAME-3"];
+      frames.ownerBoxes["root:FRAME-2"] = {
+        x: 10,
+        y: 20,
+        width: 60,
+        height: 40,
+      };
+      frames.ownerZooms["root:FRAME-2"] = 2;
+      frames.ownerTransforms["root:FRAME-2"] = transform;
+      frames.ownerBoxes["root:FRAME-3"] = reported;
+      await readFrameTree(harness, capability, ROOT_TARGET);
+
+      await expect(
+        harness.manager.dispatchElectronTabCdp(
+          frameScreenshotDispatch(capability, "FRAME-3", "FRAME-2"),
+        ),
+      ).resolves.toEqual(CROPPED_SCREENSHOT);
+      expect(view.crops).toEqual([crop]);
+    },
+  );
+
+  it.each([
+    {
+      name: "scrolled out of view",
+      box: { x: 0, y: 200, width: 50, height: 30 },
+    },
+    // Chromium answers "Could not compute box model." for a `display: none` owner.
+    { name: "whose owner has no box", box: null },
+  ])(
+    "refuses a CDP screenshot of a frame $name, and copies nothing",
+    async ({ box }) => {
+      const harness = createHarness();
+      const { capability, view } = await attach(harness);
+      const frames = serveFrameTree(view);
+      if (box !== null) frames.ownerBoxes["root:FRAME-2"] = box;
+      await readFrameTree(harness, capability, ROOT_TARGET);
+
+      await expect(
+        harness.manager.dispatchElectronTabCdp(
+          frameScreenshotDispatch(capability, "FRAME-2", "FRAME-1"),
+        ),
+      ).resolves.toEqual({
+        kind: "cdpCaptureScreenshot",
+        ok: false,
+        error: {
+          kind: "cdp_error",
+          message: "The frame is not visible in the tab.",
+          code: null,
+        },
+      });
+      expect(view.lifecycle).not.toContain("capturePage");
+    },
+  );
+
+  it("fails a CDP screenshot whose frame could not be read, and copies nothing", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attach(harness);
+    const frames = serveFrameTree(view);
+    frames.ownerFailure = "Frame with the given id was not found.";
+    await readFrameTree(harness, capability, ROOT_TARGET);
 
     await expect(
       harness.manager.dispatchElectronTabCdp(
@@ -8067,13 +8618,56 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       ),
     ).resolves.toEqual({
       kind: "cdpCaptureScreenshot",
-      ok: true,
-      dataBase64: Buffer.from([1, 2, 3]).toString("base64"),
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message: "Frame with the given id was not found.",
+        code: null,
+      },
     });
-    expect(view.debugger.commands.map(({ method }) => method)).not.toContain(
-      "Page.captureScreenshot",
+    expect(view.lifecycle).not.toContain("capturePage");
+  });
+
+  it("crops a CDP screenshot of a frame to where it shows once the guest has drawn past the command", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attach(harness);
+    const frames = serveFrameTree(view);
+    frames.ownerBoxes["root:FRAME-2"] = { x: 10, y: 20, width: 50, height: 30 };
+    await readFrameTree(harness, capability, ROOT_TARGET);
+    view.deferFrameFences = true;
+
+    const dispatch = harness.manager.dispatchElectronTabCdp(
+      frameScreenshotDispatch(capability, "FRAME-2", "FRAME-1"),
     );
-    expect(view.pngCaptures).toBe(1);
+    await vi.waitFor(() => expect(view.lifecycle).toContain("frameFence"));
+    // The frames the fence waits on move the frame down.
+    frames.ownerBoxes["root:FRAME-2"] = { x: 10, y: 40, width: 50, height: 30 };
+    view.resolveNextFrameFence();
+
+    await expect(dispatch).resolves.toEqual(CROPPED_SCREENSHOT);
+    expect(view.crops).toEqual([{ x: 20, y: 80, width: 100, height: 60 }]);
+  });
+
+  it("crops a CDP screenshot of a frame at fractional device pixels to the nearest pixel edges", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attach(harness);
+    const frames = serveFrameTree(view);
+    frames.ownerBoxes["root:FRAME-2"] = {
+      x: 10.3,
+      y: 20.2,
+      width: 50,
+      height: 30,
+    };
+    await readFrameTree(harness, capability, ROOT_TARGET);
+
+    await expect(
+      harness.manager.dispatchElectronTabCdp(
+        frameScreenshotDispatch(capability, "FRAME-2", "FRAME-1"),
+      ),
+    ).resolves.toEqual(CROPPED_SCREENSHOT);
+    // Edges at device px 20.6, 40.4, 120.6 and 100.4: rounding outward would
+    // take a column and a row of the frame's border.
+    expect(view.crops).toEqual([{ x: 21, y: 40, width: 100, height: 60 }]);
   });
 
   it.each([
@@ -8095,10 +8689,10 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       const harness = createHarness();
       const { capability, view } = await attach(harness);
       const frames = serveFrameTree(view);
-      await readFrameTree(harness, capability);
+      await readFrameTree(harness, capability, ROOT_TARGET);
       if (parentFrameId === "FRAME-1") {
         frames.children = [];
-        await readFrameTree(harness, capability);
+        await readFrameTree(harness, capability, ROOT_TARGET);
       }
 
       await expect(
@@ -8120,7 +8714,8 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     const harness = createHarness();
     const { capability, view } = await attach(harness);
     const frames = serveFrameTree(view);
-    await readFrameTree(harness, capability);
+    frames.ownerBoxes["root:FRAME-2"] = { x: 10, y: 20, width: 50, height: 30 };
+    await readFrameTree(harness, capability, ROOT_TARGET);
     view.deferFrameFences = true;
 
     const dispatch = harness.manager.dispatchElectronTabCdp(
@@ -8128,7 +8723,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     );
     await vi.waitFor(() => expect(view.lifecycle).toContain("frameFence"));
     frames.children = [];
-    await readFrameTree(harness, capability);
+    await readFrameTree(harness, capability, ROOT_TARGET);
     view.resolveNextFrameFence();
 
     await expect(dispatch).resolves.toEqual({

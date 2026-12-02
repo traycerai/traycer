@@ -1,16 +1,13 @@
 import { fireEvent } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import type {
-  BrowserScreencastClientFrame,
-  BrowserScreencastServerFrame,
-} from "@traycer/protocol/host/browser/contracts";
+import type { BrowserScreencastClientFrame } from "@traycer/protocol/host/browser/contracts";
 import {
   armViaGesture,
   mountController,
+  pageDialog,
   pointerFrames,
 } from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
 import type { MountedController } from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
-import type { ScreencastDialog } from "@/lib/browser-view/sessions/screencast-controller";
 
 type KeyboardFrame = Extract<
   BrowserScreencastClientFrame,
@@ -23,21 +20,6 @@ function keyboardFrames(
   return frames.filter(
     (frame): frame is KeyboardFrame => frame.kind === "keyboard",
   );
-}
-
-function pageDialog(armEpoch: number): ScreencastDialog {
-  const frame: Extract<
-    BrowserScreencastServerFrame,
-    { readonly kind: "dialogOpened" }
-  > = {
-    kind: "dialogOpened",
-    hasBinaryPayload: false,
-    generation: 1,
-    type: "alert",
-    message: "Continue?",
-    defaultValue: "",
-  };
-  return { ...frame, armEpoch };
 }
 
 function forwardKey(
