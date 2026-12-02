@@ -106,6 +106,13 @@ import {
 } from "./chat-record-table";
 import type { RetainedValueSize } from "@/stores/replica-memory/retained-value-size";
 import { createTuiAgentRecordTable } from "./tui-agent-record-table";
+import type { ProvisionalRecordPlane } from "./provisional-record-rows";
+import {
+  EMPTY_RECORD_STAND_INS,
+  type ChatsSlice,
+  type RecordStandIns,
+  type TerminalAgentsSlice,
+} from "../types";
 import {
   createMetadataOverlayStore,
   type MetadataMutationSource,
@@ -357,6 +364,17 @@ export interface EpicRecordsReplica extends Replica<
    * before it.
    */
   readPendingChatCreations(): readonly RetainedChatCreation[];
+  /**
+   * Holds the rows a session this one replaced in place was showing, in both
+   * record tables, until each table's first list answer.
+   */
+  carryProvisionalRecords(
+    chats: ChatsSlice,
+    tuiAgents: TerminalAgentsSlice,
+    standIns: RecordStandIns,
+  ): void;
+  /** Drops one table's provisional rows: its list read failed. */
+  retireProvisionalRecords(plane: ProvisionalRecordPlane): void;
   clearPendingChatCreation(chatId: string): void;
   expirePendingChatCreationForCloudRow(row: PendingChatCreationCloudRow): void;
   republishRecordsForCurrentUser(): void;
@@ -522,6 +540,7 @@ export function createEpicRecordsReplica(
     waiter.onChange();
   };
 
+  let standIns: RecordStandIns = EMPTY_RECORD_STAND_INS;
   function publish(patch: Partial<EpicRecordsProjection>): void {
     sink.publish({
       ...sink.read(),
@@ -541,7 +560,26 @@ export function createEpicRecordsReplica(
       chatDeltaIncompleteSeq: chatTable.deltaIncompleteSeq(),
       tuiAgentDeltaIncompleteSeq: tuiTable.deltaIncompleteSeq(),
       holdsPendingChatCreations: chatTable.holdsPendingCreations(),
+      recordStandIns: currentStandIns(),
     });
+  }
+
+  /** By reference while neither table's stand-ins moved. */
+  function currentStandIns(): RecordStandIns {
+    const chat = chatTable.standIns();
+    const provisionalTuiAgentIds = tuiTable.provisionalIds();
+    if (
+      chat.pendingChatIds !== standIns.pendingChatIds ||
+      chat.provisionalChatSourceHosts !== standIns.provisionalChatSourceHosts ||
+      provisionalTuiAgentIds !== standIns.provisionalTuiAgentIds
+    ) {
+      standIns = {
+        pendingChatIds: chat.pendingChatIds,
+        provisionalChatSourceHosts: chat.provisionalChatSourceHosts,
+        provisionalTuiAgentIds,
+      };
+    }
+    return standIns;
   }
 
   /**
@@ -2085,6 +2123,36 @@ export function createEpicRecordsReplica(
     },
 
     readPendingChatCreations: () => chatTable.retainedCreations(),
+
+    carryProvisionalRecords(chats, tuiAgents, carriedStandIns): void {
+      if (isDisposed()) return;
+      const chatPublication = chatTable.carryProvisionalRows(
+        chats,
+        carriedStandIns,
+      );
+      if (chatPublication !== null) {
+        publishRecordSlice({ chatRecords: chatPublication.chatRecords });
+      }
+      const tuiPublication = tuiTable.carryProvisionalRows(tuiAgents);
+      if (tuiPublication !== null) {
+        publishRecordSlice({ tuiAgentRecords: tuiPublication.tuiAgentRecords });
+      }
+    },
+
+    retireProvisionalRecords(plane): void {
+      if (isDisposed()) return;
+      if (plane === "chats") {
+        const publication = chatTable.retireProvisionalRows();
+        if (publication !== null) {
+          publishRecordSlice({ chatRecords: publication.chatRecords });
+        }
+        return;
+      }
+      const publication = tuiTable.retireProvisionalRows();
+      if (publication !== null) {
+        publishRecordSlice({ tuiAgentRecords: publication.tuiAgentRecords });
+      }
+    },
 
     carryPendingChatCreations(creations): void {
       if (isDisposed()) return;

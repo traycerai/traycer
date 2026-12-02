@@ -56,6 +56,7 @@ import {
   EMPTY_CHATS_SLICE,
   EMPTY_COMMENT_THREADS_SLICE,
   EMPTY_PROJECTED_SLICES,
+  EMPTY_RECORD_STAND_INS,
 } from "@/stores/epics/open-epic/types";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import {
@@ -581,6 +582,7 @@ function createDirtyEpicHandle(
     tuiAgentRecordListFailed: false,
     chatRetractions: {},
     holdsPendingChatCreations: false,
+    recordStandIns: EMPTY_RECORD_STAND_INS,
     tuiAgentRecords: EMPTY_PROJECTED_SLICES.tuiAgents,
     tuiAgentRetractions: {},
     // Empty is this field's TRUE value on a legacy connection - the `@1` wire
@@ -699,6 +701,7 @@ function createDirtyEpicHandle(
     republishChatRecordsForCurrentUser: () => undefined,
     beginPendingChatCreation: () => undefined,
     carryPendingChatCreations: () => undefined,
+    carryProvisionalRecords: () => undefined,
     readPendingChatCreations: () => Promise.resolve(null),
     clearPendingChatCreation: () => undefined,
     expirePendingChatCreationForCloudRow: () => undefined,

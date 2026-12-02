@@ -1410,6 +1410,7 @@ function fakeEpicStoreState() {
     // this task's GUI hosts alongside `tuiAgents`' TUI ones.
     chatRecordHeads: {},
     chatRecordStarters: {},
+    recordStandIns: EMPTY_RECORD_STAND_INS,
     chats: {
       allIds: chatRecords.map((record) => record.id),
       byId: Object.fromEntries(
@@ -1564,6 +1565,7 @@ import {
   INDENT_PX,
 } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import { EMPTY_RECORD_STAND_INS } from "@/stores/epics/open-epic/types";
 
 const TAB_ID = "tab-1";
 const EPIC_ID = "epic-1";

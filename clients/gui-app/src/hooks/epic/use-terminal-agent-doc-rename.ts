@@ -2,6 +2,7 @@ import { useCallback, useSyncExternalStore } from "react";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { ownValue } from "@/lib/own-value";
+import { isProvisionalRecordRow } from "@/stores/epics/open-epic/record-stand-ins";
 
 export function terminalAgentUsesDocRename(
   state: OpenEpicState,
@@ -9,7 +10,10 @@ export function terminalAgentUsesDocRename(
   hostId: string | null,
 ): boolean {
   const agent = ownValue(state.tuiAgents.byId, id);
-  return agent === undefined || (agent.docResident && agent.hostId === hostId);
+  if (agent === undefined) return true;
+  // A provisional row's residency is the replaced session's, not this one's.
+  if (isProvisionalRecordRow(state, id)) return false;
+  return agent.docResident && agent.hostId === hostId;
 }
 
 export function useTerminalAgentDocRename(

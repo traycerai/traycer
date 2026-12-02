@@ -165,8 +165,11 @@ import type {
  * Version 20 adds `carry-pending-chat-creations` and `chat-creations/read`. A
  * v19 worker throws on the unknown command, which is fatal for the runtime, and
  * answers the call `unserved`.
+ *
+ * Version 21 adds `carry-provisional-records` and `retire-provisional-records`.
+ * A v20 worker throws on either, which is fatal for the runtime.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 20;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 21;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -600,6 +603,17 @@ export interface RuntimeCommandMap {
   "begin-pending-chat-creation": { readonly pending: unknown };
   /** Creations an outgoing session retained, each as `{ pending, ownerUserId, createdAt }`. */
   "carry-pending-chat-creations": { readonly creations: unknown };
+  /**
+   * The chat and terminal-agent slices an outgoing session was showing, and
+   * which of those rows were not records there.
+   */
+  "carry-provisional-records": {
+    readonly chats: unknown;
+    readonly tuiAgents: unknown;
+    readonly standIns: unknown;
+  };
+  /** That table's list read failed: its provisional rows stand in for nothing. */
+  "retire-provisional-records": { readonly plane: "chats" | "tui-agents" };
   "clear-pending-chat-creation": { readonly chatId: string };
   "expire-pending-chat-creation-for-cloud-row": {
     readonly chatId: string;
@@ -664,6 +678,8 @@ const RUNTIME_COMMAND_COVERAGE: {
   "mark-tui-agent-records-not-authoritative": true,
   "begin-pending-chat-creation": true,
   "carry-pending-chat-creations": true,
+  "carry-provisional-records": true,
+  "retire-provisional-records": true,
   "clear-pending-chat-creation": true,
   "expire-pending-chat-creation-for-cloud-row": true,
   "republish-records-for-current-user": true,

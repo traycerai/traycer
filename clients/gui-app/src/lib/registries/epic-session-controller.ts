@@ -2029,6 +2029,18 @@ function createEpicSessionController(): EpicSessionController {
       });
       return;
     }
+    if (current !== null) {
+      // Sent now, so the candidate's worker holds them before the swap; the
+      // registry refreshes them at the swap itself.
+      const shown = current.handle.store.getState();
+      nextHandle.store
+        .getState()
+        .carryProvisionalRecords(
+          shown.chats,
+          shown.tuiAgents,
+          shown.recordStandIns,
+        );
+    }
     const disposeRepointCandidate = (): void => {
       attributeEpicSessionTransportClose(nextHandle, "repoint");
       nextHandle.dispose();

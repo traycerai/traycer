@@ -13,6 +13,7 @@ import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { WorktreeBinding } from "@traycer/protocol/host/worktree-schemas";
 import type { TuiAgentProjection } from "@/stores/epics/open-epic/types";
+import type { TerminalCreatePayload } from "@/hooks/agent/use-terminal-tile-bootstrap";
 import type { RequestOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -28,6 +29,9 @@ type TerminalCreateRequest = RequestOfMethod<
 
 let mockBinding: WorktreeBinding | null = null;
 let mockBindingResolved = true;
+/** The `preparePayload` the tile handed the bootstrap on its last render. */
+let lastPreparePayload: (() => Promise<TerminalCreatePayload | null>) | null =
+  null;
 
 /** The subset of `TerminalAgentForkDialogProps` this file's tests read off a
  *  captured open call - not the real (unexported) prop type, since the mock
@@ -292,8 +296,10 @@ vi.mock("@/hooks/agent/use-terminal-tile-bootstrap", async (importOriginal) => {
     TerminalXtermHost: () => null,
     useTerminalTileBootstrap: (input: {
       readonly adoptOnly?: boolean | undefined;
+      readonly preparePayload: () => Promise<TerminalCreatePayload | null>;
     }) => {
       tileMocks.adoptOnly = input.adoptOnly;
+      lastPreparePayload = input.preparePayload;
       return {
         hostHasSession: tileMocks.hostHasSession,
         hostSessionSettled: tileMocks.hostHasSession,
@@ -325,6 +331,16 @@ vi.mock("../terminal-agent-fork-dialog", () => ({
 import { TuiAgentTile } from "../tui-agent-tile";
 import { mayRestartAfterWorkspaceBindingChange } from "../tui-agent-workspace-restart";
 import { TabHostProvider } from "../../tab-host-provider";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { tuiAgentListRow } from "@/lib/registries/test-support/record-list-rows";
+import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  EMPTY_CHATS_SLICE,
+  EMPTY_RECORD_STAND_INS,
+} from "@/stores/epics/open-epic/types";
+import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
 function withQueryClient(node: ReactNode): ReactNode {
   const queryClient = new QueryClient({
@@ -601,6 +617,140 @@ describe("<TuiAgentTile /> cross-host replica", () => {
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Local" })).toBeDefined();
     });
+  });
+});
+
+/**
+ * A terminal agent shown PROVISIONALLY: the row a session swapped out in place
+ * was showing, held by its successor until the successor's own list answers.
+ * Its computer and residency are the replaced session's, so the tile may
+ * attach to a PTY that is running but must create and change nothing - the
+ * case here is the one where that computer reports no PTY, which is exactly the
+ * state the ordinary path answers by preparing and creating.
+ */
+describe("<TuiAgentTile /> provisional row", () => {
+  beforeEach(() => {
+    tileMocks.origin = "registry";
+    tileMocks.hostHasSession = false;
+    tileMocks.adoptOnly = null;
+    tileMocks.showAgentsAction = true;
+    tileMocks.killCalls.length = 0;
+    tileMocks.prepareCalls.length = 0;
+    lastPreparePayload = null;
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: "user-a", userName: "user-a", email: "user-a@example.com" },
+        { userId: "user-a", username: "user-a" },
+        [],
+      );
+  });
+
+  afterEach(() => {
+    cleanup();
+    __getOpenEpicRegistryForTests().disposeAll();
+    tileMocks.showAgentsAction = false;
+    useAuthStore.getState().setSignedOut();
+  });
+
+  interface Swap {
+    readonly outgoing: OpenedStoreForTest;
+    readonly successor: OpenedStoreForTest;
+  }
+
+  /**
+   * An outgoing session serving agent-1, and a successor holding it as the
+   * outgoing session showed it.
+   */
+  async function swapHoldingAgentProvisionally(): Promise<Swap> {
+    const outgoing = newEmptyEpicSession("epic-outgoing", "test-host");
+    const successor = newEmptyEpicSession("epic-test", "test-host");
+    outgoing.store
+      .getState()
+      .applyTuiAgentRecords([tuiAgentListRow("agent-1", "Claude agent")], null);
+    await outgoing.flush();
+    const shown = outgoing.store.getState();
+    successor.store
+      .getState()
+      .carryProvisionalRecords(
+        EMPTY_CHATS_SLICE,
+        shown.tuiAgents,
+        EMPTY_RECORD_STAND_INS,
+      );
+    await successor.flush();
+    expect(
+      successor.store.getState().recordStandIns.provisionalTuiAgentIds,
+    ).toEqual(["agent-1"]);
+    return { outgoing, successor };
+  }
+
+  function inSession(handle: OpenedStoreForTest): ReactNode {
+    return (
+      <EpicSessionContext.Provider value={handle}>
+        {withQueryClient(tileElement())}
+      </EpicSessionContext.Provider>
+    );
+  }
+
+  it("creates and changes nothing until its own row arrives, then bootstraps", async () => {
+    const { successor } = await swapHoldingAgentProvisionally();
+    const view = render(inSession(successor));
+    const commitBinding = await screen.findByRole("button", {
+      name: "Commit workspace binding",
+    });
+
+    expect(tileMocks.adoptOnly).toBe(true);
+    expect(screen.queryByTestId("tui-agent-subagents-trigger")).toBeNull();
+    await expect(lastPreparePayload?.()).resolves.toBeNull();
+    expect(tileMocks.prepareCalls).toEqual([]);
+
+    // A rebind while no PTY is known defers its restart; a rebind while one is
+    // running restarts at once. Neither may kill a PTY on the replaced
+    // session's computer.
+    fireEvent.click(commitBinding);
+    tileMocks.hostHasSession = true;
+    await act(async () => {
+      view.rerender(inSession(successor));
+      await Promise.resolve();
+    });
+    fireEvent.click(commitBinding);
+    expect(tileMocks.killCalls).toEqual([]);
+
+    tileMocks.hostHasSession = false;
+    await act(async () => {
+      successor.store
+        .getState()
+        .applyTuiAgentRecords(
+          [tuiAgentListRow("agent-1", "Claude agent")],
+          null,
+        );
+      await successor.flush();
+    });
+
+    await waitFor(() => expect(tileMocks.adoptOnly).toBe(false));
+    expect(screen.getByTestId("tui-agent-subagents-trigger")).toBeDefined();
+    void lastPreparePayload?.();
+    await waitFor(() => expect(tileMocks.prepareCalls).toHaveLength(1));
+  });
+
+  it("drops a restart armed on the replaced session once the row it would fire on is provisional", async () => {
+    const { outgoing, successor } = await swapHoldingAgentProvisionally();
+    // The list is still settling, so the rebind's restart waits for it.
+    tileMocks.hostHasSession = null;
+    const view = render(inSession(outgoing));
+    expect(tileMocks.adoptOnly).toBe(false);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Commit workspace binding" }),
+    );
+    tileMocks.hostHasSession = true;
+    await act(async () => {
+      view.rerender(inSession(successor));
+      await Promise.resolve();
+    });
+
+    expect(tileMocks.adoptOnly).toBe(true);
+    expect(tileMocks.killCalls).toEqual([]);
   });
 });
 

@@ -189,7 +189,9 @@ describe("the bridge vocabulary and its version", () => {
     // 19 publishes exact renderer cut coverage on the body return leg.
     // 20 reads an outgoing session's pending chat creations and carries them
     // to its successor.
-    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(20);
+    // 21 carries the rows an outgoing session showed into its successor until
+    // the successor's first list answer.
+    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(21);
     expect(MAIN_TO_WORKER_EVENT_KINDS).toEqual([
       "bootstrap",
       "current-user",
