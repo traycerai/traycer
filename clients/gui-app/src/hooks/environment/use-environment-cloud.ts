@@ -45,9 +45,7 @@ import {
  */
 export const ENVIRONMENT_CLOUD_QUERY_SCOPE = "authn";
 
-export interface EnvironmentCloudQueryIdentity<
-  Method extends EnvironmentCloudMethod,
-> {
+interface EnvironmentCloudQueryIdentity<Method extends EnvironmentCloudMethod> {
   readonly queryKey: QueryKey;
   readonly meta: Record<string, unknown> & { readonly hostRpcMethod: Method };
 }

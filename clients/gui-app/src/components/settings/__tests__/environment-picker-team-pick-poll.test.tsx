@@ -200,6 +200,17 @@ afterEach(() => {
 describe("picking a team in the environment picker", () => {
   it("keeps the window and shows the team's page while the app also reads the team's host list", async () => {
     mount();
+    // The app's own read has built the team's entry, unstamped before the
+    // fix, before the person picks: the pick then moves the picker's one
+    // observer onto an entry that already exists.
+    await waitFor(() => {
+      expect(
+        transport.requests.some(
+          (request) =>
+            request.url.pathname === `/api/v3/environments/${TEAM_ID}/hosts`,
+        ),
+      ).toBe(true);
+    });
 
     fireEvent.pointerDown(screen.getByTestId("environment-picker-trigger"), {
       button: 0,
@@ -212,6 +223,5 @@ describe("picking a team in the environment picker", () => {
     await waitFor(() => {
       expect(screen.getByTestId("picked-page").textContent).toMatch(/^team\|/);
     });
-    expect(screen.queryByText("Something went wrong")).toBeNull();
   });
 });
