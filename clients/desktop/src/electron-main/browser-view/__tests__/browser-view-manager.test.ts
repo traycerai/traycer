@@ -7928,6 +7928,8 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     ownerBoxes: Record<string, CssRect>;
     /** An owner's CSS zoom, which the frame it holds is drawn at too. */
     ownerZooms: Record<string, number>;
+    /** A `box-sizing: border-box` owner's padding on each side, as laid out. */
+    ownerPaddings: Record<string, number>;
     /**
      * A CSS transform on an owner in `ownerBoxes`, about the box's top-left
      * corner, as `matrix(a, b, c, d, e, f)`.
@@ -7967,6 +7969,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       subframes: {},
       ownerBoxes: {},
       ownerZooms: {},
+      ownerPaddings: {},
       ownerTransforms: {},
       ownerFailure: null,
     };
@@ -8012,11 +8015,19 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
             if (owner === null) {
               return Promise.reject(new Error("Could not compute box model."));
             }
+            const transform = frames.ownerTransforms[owner.key] ?? IDENTITY;
+            const padding = frames.ownerPaddings[owner.key] ?? 0;
             return Promise.resolve({
               model: {
-                content: transformedQuad(
-                  owner.box,
-                  frames.ownerTransforms[owner.key] ?? IDENTITY,
+                content: transformedQuad(owner.box, transform),
+                border: transformedQuad(
+                  {
+                    x: owner.box.x - padding,
+                    y: owner.box.y - padding,
+                    width: owner.box.width + 2 * padding,
+                    height: owner.box.height + 2 * padding,
+                  },
+                  transform,
                 ),
               },
             });
@@ -8032,11 +8043,33 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
             if (owner === null) {
               return Promise.reject(new Error("Could not find node."));
             }
-            // The owner's zoom and its laid-out size in its own CSS px.
+            // Runs the desktop's own read against the owner's computed style,
+            // in its own CSS px.
             const zoom = frames.ownerZooms[owner.key] ?? 1;
+            const padding = frames.ownerPaddings[owner.key];
+            const grow = 2 * (padding ?? 0);
+            const style = {
+              boxSizing: padding === undefined ? "content-box" : "border-box",
+              getPropertyValue: (name: string): string => {
+                if (name === "width") {
+                  return `${String((owner.box.width + grow) / zoom)}px`;
+                }
+                if (name === "height") {
+                  return `${String((owner.box.height + grow) / zoom)}px`;
+                }
+                throw new Error(`Unexpected computed style read: ${name}`);
+              },
+            };
+            const read: unknown = new Function(
+              "getComputedStyle",
+              `return ${String(params.functionDeclaration)};`,
+            )(() => style);
+            if (typeof read !== "function") {
+              return Promise.reject(new Error("Not a function."));
+            }
             return Promise.resolve({
               result: {
-                value: [zoom, owner.box.width / zoom, owner.box.height / zoom],
+                value: Reflect.apply(read, { currentCSSZoom: zoom }, []),
               },
             });
           }
@@ -8248,6 +8281,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       size: { width: number; height: number };
       zoom: number;
       transform: readonly number[];
+      padding: number | null;
     },
   ): Promise<{ result: BrowserCdpResult; view: FakeWebContents }> {
     const harness = createHarness();
@@ -8257,6 +8291,9 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     frames.subframes["FRAME-2"] = ["FRAME-3"];
     frames.ownerBoxes["root:FRAME-2"] = { x: 20, y: 10, ...owner.size };
     frames.ownerZooms["root:FRAME-2"] = owner.zoom;
+    if (owner.padding !== null) {
+      frames.ownerPaddings["root:FRAME-2"] = owner.padding;
+    }
     frames.ownerTransforms["root:FRAME-2"] = owner.transform;
     frames.ownerBoxes["oopif:FRAME-2:FRAME-3"] = box;
     await readFrameTree(harness, capability, ROOT_TARGET);
@@ -8275,6 +8312,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     size: { width: 100, height: 50 },
     zoom: 1,
     transform: IDENTITY,
+    padding: null,
   };
 
   it("crops a CDP screenshot of a frame inside an out-of-process frame to the part both show", async () => {
@@ -8299,6 +8337,17 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     // FRAME-2 draws its own px at twice their size, so FRAME-3 shows at CSS
     // (40, 20) to FRAME-2's edge at (100, 60).
     expect(view.crops).toEqual([{ x: 80, y: 40, width: 120, height: 80 }]);
+  });
+
+  it("crops a CDP screenshot of a frame inside a padded border-box out-of-process frame", async () => {
+    // Computed width and height size the border box, padding included.
+    const { result, view } = await screenshotInsideOutOfProcessFrame(
+      { x: 10, y: 5, width: 30, height: 20 },
+      { ...PLAIN_OWNER, padding: 3.984375 },
+    );
+
+    expect(result).toEqual(CROPPED_SCREENSHOT);
+    expect(view.crops).toEqual([{ x: 60, y: 30, width: 60, height: 40 }]);
   });
 
   const INEXACT_FRAME = {
@@ -8422,6 +8471,24 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     ).resolves.toEqual(CROPPED_SCREENSHOT);
     // FRAME-3 shows at CSS (20, 30) to (60, 50).
     expect(view.crops).toEqual([{ x: 40, y: 60, width: 80, height: 40 }]);
+  });
+
+  it("refuses a CDP screenshot of an upright frame inside a rotated in-process frame, and copies nothing", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attach(harness);
+    const frames = serveFrameTree(view);
+    frames.subframes["FRAME-2"] = ["FRAME-3"];
+    frames.ownerBoxes["root:FRAME-2"] = { x: 40, y: 20, width: 50, height: 30 };
+    frames.ownerTransforms["root:FRAME-2"] = [0.8, 0.6, -0.6, 0.8, 0, 0];
+    frames.ownerBoxes["root:FRAME-3"] = { x: 45, y: 30, width: 10, height: 5 };
+    await readFrameTree(harness, capability, ROOT_TARGET);
+
+    await expect(
+      harness.manager.dispatchElectronTabCdp(
+        frameScreenshotDispatch(capability, "FRAME-3", "FRAME-2"),
+      ),
+    ).resolves.toEqual(INEXACT_FRAME);
+    expect(view.lifecycle).not.toContain("capturePage");
   });
 
   it.each([

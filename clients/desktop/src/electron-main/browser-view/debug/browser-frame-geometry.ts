@@ -31,26 +31,25 @@ const INEXACT_FRAME_MESSAGE =
 const WORLD_NAME = "traycer-frame-geometry";
 
 /**
- * Chromium lays boxes out in 1/64 CSS px, finer than computed style's
- * six-figure values can show for a box under 10,000 px.
+ * How far, in an owner's own CSS px, a drawn size may differ from its
+ * computed one and still be that size untransformed: one layout unit, above
+ * computed style's rounding to six significant figures (under 0.005 px for a
+ * box under 10,000 px), and far below a device pixel.
  */
-const LAYOUT_UNIT = 1 / 64;
+const COMPUTED_SIZE_ROUNDING = 1 / 64;
 
 /**
- * An owner's CSS zoom, relative to its own frame's, and its content box's
- * laid-out size in its own CSS px, before zoom or transform.
+ * An owner's CSS zoom, relative to its own frame's, the laid-out size in its
+ * own CSS px of the box its computed `width` and `height` describe, before
+ * zoom or transform, and whether that box is the border box.
  */
 const READ_LAID_OUT_BOX = `function () {
   const style = getComputedStyle(this);
-  const px = (name) => parseFloat(style.getPropertyValue(name));
-  const inset = (a, b) =>
-    style.boxSizing === "border-box"
-      ? px("padding-" + a) + px("padding-" + b) + px("border-" + a + "-width") + px("border-" + b + "-width")
-      : 0;
   return [
     this.currentCSSZoom,
-    px("width") - inset("left", "right"),
-    px("height") - inset("top", "bottom"),
+    parseFloat(style.getPropertyValue("width")),
+    parseFloat(style.getPropertyValue("height")),
+    style.boxSizing === "border-box",
   ];
 }`;
 
@@ -278,21 +277,25 @@ async function measureOwnerBox(
       throw error;
     });
   if (boxModel === null) return null;
-  const { rect, across, down } = uprightQuad(
-    requireRecord(
-      requireRecord(boxModel, "DOM.getBoxModel").model,
-      "DOM.getBoxModel.model",
-    ).content,
+  const model = requireRecord(
+    requireRecord(boxModel, "DOM.getBoxModel").model,
+    "DOM.getBoxModel.model",
   );
-  if (laidOut === null) return { rect, laidOut: null };
-  const [zoom, width, height] = await laidOut;
+  const content = uprightQuad(model.content, "DOM.getBoxModel.model.content");
+  if (laidOut === null) return { rect: content.rect, laidOut: null };
+  const [zoom, width, height, borderBox] = await laidOut;
+  // The box computed style sizes, compared whole: rebuilding the other from
+  // computed padding and borders would drift from how they are laid out.
+  const { across, down } = borderBox
+    ? uprightQuad(model.border, "DOM.getBoxModel.model.border")
+    : content;
   return {
-    rect,
+    rect: content.rect,
     laidOut: {
       zoom,
       untransformed:
-        Math.abs(across - zoom * width) <= LAYOUT_UNIT &&
-        Math.abs(down - zoom * height) <= LAYOUT_UNIT,
+        Math.abs(across / zoom - width) <= COMPUTED_SIZE_ROUNDING &&
+        Math.abs(down / zoom - height) <= COMPUTED_SIZE_ROUNDING,
     },
   };
 }
@@ -306,7 +309,7 @@ async function readLaidOutBox(
   backendNodeId: number,
   world: unknown,
   sessionId: string | undefined,
-): Promise<readonly [number, number, number]> {
+): Promise<readonly [number, number, number, boolean]> {
   const node = requireRecord(
     await port.send(
       "DOM.resolveNode",
@@ -338,13 +341,18 @@ async function readLaidOutBox(
     requireRecord(await reply, "Runtime.callFunctionOn").result,
     field,
   ).value;
-  if (!Array.isArray(value) || value.length !== 3) {
+  if (
+    !Array.isArray(value) ||
+    value.length !== 4 ||
+    typeof value[3] !== "boolean"
+  ) {
     throw invalidCdpResponse(field);
   }
   return [
     requirePositive(value[0], field),
     requireNumber(value[1], field),
     requireNumber(value[2], field),
+    value[3],
   ];
 }
 
@@ -358,18 +366,20 @@ function intersect(a: CssRect, b: CssRect): CssRect | null {
 }
 
 /**
- * A box model content quad that is still an upright rectangle as drawn: its
+ * A box model quad that is still an upright rectangle as drawn: its
  * points run from the box's own top-left, along its top edge, then down its
  * side. `across` and `down` are those two edges, negative where the box is
  * mirrored and zero where it is turned a quarter. Throws
  * {@link INEXACT_FRAME_MESSAGE} for a rotated or skewed quad.
  */
-function uprightQuad(value: unknown): {
+function uprightQuad(
+  value: unknown,
+  field: string,
+): {
   rect: CssRect;
   across: number;
   down: number;
 } {
-  const field = "DOM.getBoxModel.model.content";
   if (!Array.isArray(value) || value.length !== 8) {
     throw invalidCdpResponse(field);
   }
