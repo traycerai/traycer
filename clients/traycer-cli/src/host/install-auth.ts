@@ -1,4 +1,9 @@
 import {
+  currentCliAuthMode,
+  isManagedSignIn,
+  managedSignInRefusal,
+} from "../internal/managed-host-auth";
+import {
   TEAM_TRANSFER_DISCLOSURE,
   TEAM_TRANSFER_DISCLOSURE_VERSION,
 } from "@traycer/protocol/host/environment/team-transfer-disclosure";
@@ -100,6 +105,7 @@ import { probeHostHealth } from "../service/health-probe";
 // from one whose host will boot unprovisioned. The desktop's `result.data`
 // parsers are tolerant of added fields.
 export type HostInstallAuthPreflight =
+  | { readonly state: "managed"; readonly reason: null }
   | { readonly state: "signed-in"; readonly reason: null }
   | { readonly state: "signed-in-inline"; readonly reason: null }
   | {
@@ -122,7 +128,11 @@ export type HostInstallAuthPreflight =
   // host's own store, not the CLI credentials file).
   | {
       readonly state: "not-checked";
-      readonly reason: "bytes-only" | "nothing-to-start" | "team-install-token";
+      readonly reason:
+        | "bytes-only"
+        | "nothing-to-start"
+        | "team-install-token"
+        | "account-unconfirmed";
     };
 
 export const SIGN_IN_LATER_HINT =
@@ -144,7 +154,7 @@ export async function resolveHostAuthOrNull(
   stage: "preflight" | "provision",
 ): Promise<HostAuth | null> {
   try {
-    return await resolveHostAuth();
+    return await resolveHostAuth("optional");
   } catch (err) {
     const error = errorFromUnknown(err);
     ctx.runtime.logger.warn(
@@ -173,11 +183,19 @@ export async function runSignInPreflight(
     | boolean
     | {
         readonly requireSignIn: true;
-        readonly onInlineSignIn?: (token: string) => void;
+        readonly onInlineSignIn?: (signIn: InlineSignIn) => void;
       },
 ): Promise<HostInstallAuthPreflight> {
   if (policy === true) {
     return { state: "not-checked", reason: "bytes-only" };
+  }
+  if (typeof policy === "object") {
+    if (isManagedSignIn()) throw managedSignInRefusal();
+  } else {
+    const mode = currentCliAuthMode();
+    if (mode === "managed") return { state: "managed", reason: null };
+    if (mode === "unreadable")
+      return { state: "not-checked", reason: "account-unconfirmed" };
   }
   const auth = await resolveHostAuthOrNull(ctx, "preflight");
   if (auth !== null) {
@@ -223,7 +241,8 @@ export async function runSignInPreflight(
   );
   try {
     const login = await runDeviceAuthFlow(ctx);
-    if (typeof policy === "object") policy.onInlineSignIn?.(login.token);
+    if (typeof policy === "object")
+      policy.onInlineSignIn?.({ token: login.token, userId: login.user.id });
     const identity = login.user.email || login.user.name;
     ctx.output.humanRequired(
       identity ? `Signed in as ${identity}.` : "Signed in.",
@@ -263,7 +282,13 @@ export async function maybeProvisionCredential(
   // does not depend on the operator's auth state at all. Bytes-only lands
   // here too: its caller passes `"none"` because it deliberately skips the
   // whole service lifecycle.
-  if (postSwapAction === "none") {
+  if (
+    postSwapAction === "none" ||
+    authPreflight?.state === "managed" ||
+    (authPreflight?.state === "not-checked" &&
+      authPreflight.reason === "account-unconfirmed") ||
+    currentCliAuthMode() !== "interactive"
+  ) {
     return null;
   }
   const preflightSawSignIn =
@@ -441,23 +466,29 @@ export function formatCredentialProvisionNote(
   }
 }
 
+/** The sign-in a command made itself, and the person it signed in. */
+interface InlineSignIn {
+  readonly token: string;
+  readonly userId: string;
+}
+
 export interface TeamInstallAuthSession {
   readonly preflight: HostInstallAuthPreflight;
   /** Kept only in the command; never included in its result or logs. */
-  readonly inlineSignInToken: string | null;
+  readonly inlineSignIn: InlineSignIn | null;
 }
 
 async function runTeamInstallAuthPreflight(
   ctx: CommandContext,
 ): Promise<TeamInstallAuthSession> {
-  let inlineSignInToken: string | null = null;
+  let inlineSignIn: InlineSignIn | null = null;
   const preflight = await runSignInPreflight(ctx, {
     requireSignIn: true,
-    onInlineSignIn: (token) => {
-      inlineSignInToken = token;
+    onInlineSignIn: (signIn) => {
+      inlineSignIn = signIn;
     },
   });
-  return { preflight, inlineSignInToken };
+  return { preflight, inlineSignIn };
 }
 
 /** Failed setup retains the command-created sign-in until transfer is confirmed. */
@@ -465,7 +496,7 @@ export async function warnIfTeamInstallSignInRemains(
   ctx: CommandContext,
   session: TeamInstallAuthSession | null,
 ): Promise<void> {
-  if (session === null || session.inlineSignInToken === null) return;
+  if (session === null || session.inlineSignIn === null) return;
   let credentials: StoredCredentials | null;
   try {
     credentials = await readCredentialsFile(
@@ -481,7 +512,7 @@ export async function warnIfTeamInstallSignInRemains(
   // A refresh can supersede the token this command created. Exact-token
   // deletion must preserve a replacement, but its presence still needs the
   // manual sign-out warning.
-  if (credentials.token !== session.inlineSignInToken) {
+  if (credentials.token !== session.inlineSignIn.token) {
     ctx.output.humanRequired(
       "Your sign-in could still be on this computer. Run `traycer logout` to remove it.",
     );
@@ -549,7 +580,17 @@ async function attendedTeamInstallAfterSignIn(
     return { kind: "give", session };
   }
   const slug = target.label;
-  const auth = await resolveHostAuthOrNull(ctx, "preflight");
+  // After this command made a sign-in, that sign-in is the one sent; a stored
+  // one is read only when the command found it stored.
+  const inline = session.inlineSignIn;
+  const auth: HostAuth | null =
+    inline === null
+      ? await resolveHostAuthOrNull(ctx, "preflight")
+      : {
+          token: inline.token,
+          authnBaseUrl: config.authnBaseUrl,
+          userId: inline.userId,
+        };
   if (auth === null) throw signedOutCliError();
   // Minted for the environment the sign-in's own list resolved: the shared
   // client refuses an answer for any other, and that id is what is staged.
@@ -569,12 +610,12 @@ async function attendedTeamInstallAfterSignIn(
   // A sign-in this command found stored may be past its access token's end:
   // a refusal of it is asked once more with the stored sign-in as authn takes
   // it, and sign-in advice comes only from that judgment. After this command
-  // made a sign-in, the mint is asked once with what the store held when it
-  // was read above, checked against the person, and nothing is refreshed; a
-  // mint that refuses a sign-in authn has just taken is refused as any other
-  // refused mint is.
+  // made a sign-in, the mint is asked once with that sign-in, checked against
+  // the person whose teams were read, and nothing is refreshed; a mint that
+  // refuses a sign-in authn has just taken is refused as any other refused
+  // mint is.
   const minted =
-    session.inlineSignInToken === null
+    inline === null
       ? await askWithStoredSignIn(userId, auth, mint, {
           refusedAgain: unwordedMintRefusalCliError,
           notConfirmed: unwordedMintRefusalCliError,
@@ -712,7 +753,7 @@ export async function useInstalledHostTeam(
     ownershipUnconfirmedCliError,
   );
   const endpoint = await resolveEndpoint();
-  const auth = await resolveHostAuth();
+  const auth = await resolveHostAuth("required");
   if (auth === null) {
     throw cliError({
       code: CLI_ERROR_CODES.AUTH_NO_CREDENTIALS,
@@ -994,8 +1035,8 @@ export async function completeTeamInstall(
   progress: CommandContext["progress"],
 ): Promise<EnvironmentHostBinding> {
   const binding = await useInstalledHostTeam(team, progress);
-  if (session.inlineSignInToken !== null) {
-    const token = session.inlineSignInToken;
+  if (session.inlineSignIn !== null) {
+    const { token } = session.inlineSignIn;
     const outcome = await runWithCliStore((store) =>
       withCommitRetry(() => store.signOutIfToken(token, null), null),
     );

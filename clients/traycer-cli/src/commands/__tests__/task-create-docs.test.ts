@@ -28,7 +28,9 @@ afterEach(() => {
 
 describe("cli/commands.mdx: traycer task create", () => {
   it("has a command row and names every option the command registers", () => {
-    expect(COMMANDS_MDX).toMatch(/^\| `traycer task create[^|]*` \|/m);
+    expect(COMMANDS_MDX).toMatch(
+      /^\| `traycer task create[^|]*\[--model <id>\]` \|/m,
+    );
 
     const program = buildProgramWithAgentRoles(true);
     const task = program.commands.find((child) => child.name() === "task");
@@ -51,6 +53,12 @@ describe("cli/commands.mdx: traycer task create", () => {
   it("lists task create among the commands a read-only agent is refused", () => {
     const readOnly = /### Read-Only Agents\n\n([^\n]+)/.exec(COMMANDS_MDX);
     expect(readOnly?.[1]).toContain("`task create`");
+  });
+
+  it("documents the host option for listing a harness's models", () => {
+    expect(COMMANDS_MDX).toContain(
+      "`traycer agent list-harness-models <harness> [--host <name-or-id>]`",
+    );
   });
 });
 

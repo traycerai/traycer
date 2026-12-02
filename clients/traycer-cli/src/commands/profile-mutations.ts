@@ -82,7 +82,7 @@ async function withRecordSignIn<Answer extends { readonly kind: string }>(
   listedAuth: HostAuth,
   send: (authnBaseUrl: string, token: string) => Promise<Answer>,
 ): Promise<Exclude<Answer, { readonly kind: "unauthorized" }>> {
-  const auth = await resolveHostAuth();
+  const auth = await resolveHostAuth("required");
   if (auth === null) throw signedOutCliError();
   if (
     auth.userId !== listedAuth.userId ||

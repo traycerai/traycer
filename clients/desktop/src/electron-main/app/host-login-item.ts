@@ -389,7 +389,11 @@ function readLoginItemStatus(serviceName: string): HostLoginItemStatus {
 }
 
 type LoginItemStatusEvidence =
-  | { readonly kind: "read"; readonly status: HostLoginItemStatus }
+  | {
+      readonly kind: "read";
+      readonly status: HostLoginItemStatus;
+      readonly explicit: boolean;
+    }
   | { readonly kind: "unreadable" };
 
 function readLoginItemStatusEvidence(
@@ -406,7 +410,8 @@ function readLoginItemStatusEvidence(
       type: "agentService",
       serviceName,
     });
-    return { kind: "read", status: normalizeStatus(settings.status) };
+    const status = normalizeStatus(settings.status);
+    return { kind: "read", status, explicit: settings.status === status };
   } catch (err) {
     log.warn("[host-login-item] getLoginItemSettings threw", err);
     return { kind: "unreadable" };
@@ -1247,7 +1252,7 @@ async function clearPendingLoginItemRevision(
  */
 export function unregisterHostLoginItem(): Promise<void> {
   return withHostLoginItemRegistrationLock(async () => {
-    await unregisterHostLoginItemUnserialized(undefined);
+    await unregisterHostLoginItemUnserialized(undefined, false);
   });
 }
 
@@ -1259,14 +1264,19 @@ export function unregisterHostLoginItem(): Promise<void> {
  */
 export async function unregisterHostLoginItemGuarded(
   revalidateBeforeBootout: () => Promise<boolean>,
+  confirmRegistrationAbsent: boolean,
 ): Promise<boolean> {
   return withHostLoginItemRegistrationLock(async () => {
-    return unregisterHostLoginItemUnserialized(revalidateBeforeBootout);
+    return unregisterHostLoginItemUnserialized(
+      revalidateBeforeBootout,
+      confirmRegistrationAbsent,
+    );
   });
 }
 
 async function unregisterHostLoginItemUnserialized(
   revalidateBeforeMutation: (() => Promise<boolean>) | undefined,
+  confirmRegistrationAbsent: boolean,
 ): Promise<boolean> {
   const priorRegistration = await snapshotLoginItemRegistration();
   if (!(await canBeginRegistrationRemoval(priorRegistration))) {
@@ -1317,7 +1327,6 @@ async function unregisterHostLoginItemUnserialized(
   // (or no API to clear it with) — that leg's work is already done. The
   // bootouts above and the manifest retirement below still run for it; the
   // clear is the ONLY step those statuses make meaningless.
-  let cleared = true;
   if (statusHasClearableRegistration(priorRegistration.primary)) {
     const clearedOutcome = await setLoginItemSettingsWithGuard(
       false,
@@ -1340,9 +1349,7 @@ async function unregisterHostLoginItemUnserialized(
       );
       return false;
     }
-    cleared = clearedOutcome;
   }
-  let clearedLegacy = true;
   if (statusHasClearableRegistration(priorRegistration.legacy)) {
     const clearedLegacyOutcome = await setLoginItemSettingsWithGuard(
       false,
@@ -1360,7 +1367,6 @@ async function unregisterHostLoginItemUnserialized(
       );
       return false;
     }
-    clearedLegacy = clearedLegacyOutcome;
   }
   // The raw `RunAtLoad` manifest, retired with the same proof register
   // demands. Booting out the jobs and clearing the SMAppService records does
@@ -1375,12 +1381,33 @@ async function unregisterHostLoginItemUnserialized(
     parkRegistrationAfterAuthorityLoss("legacy manifest retirement");
     return false;
   }
+  if (
+    confirmRegistrationAbsent &&
+    ((process.platform === "darwin" &&
+      (await readHostLaunchdJobs()) !== "neither-loaded") ||
+      !hostLoginItemRegistrationAbsent(HOST_SERVICE_NAME) ||
+      !hostLoginItemRegistrationAbsent(LEGACY_HOST_SERVICE_NAME))
+  ) {
+    log.warn(
+      "[host-login-item] could not confirm the host registration was removed",
+    );
+    return false;
+  }
   log.info("[host-login-item] SMAppService registration torn down", {
     serviceName: HOST_SERVICE_NAME,
-    cleared,
-    clearedLegacy,
   });
   return true;
+}
+
+function hostLoginItemRegistrationAbsent(serviceName: string): boolean {
+  const evidence = readLoginItemStatusEvidence(serviceName);
+  return (
+    evidence.kind === "read" &&
+    evidence.explicit &&
+    (evidence.status === "not-registered" ||
+      evidence.status === "not-found" ||
+      evidence.status === "not-supported")
+  );
 }
 
 async function setLoginItemSettingsWithGuard(

@@ -555,11 +555,8 @@ describe("task create: refusals that create nothing", () => {
     expect(rpcMock).not.toHaveBeenCalled();
   });
 
-  it("requires --harness and --model", async () => {
+  it("requires --harness", async () => {
     expect((await rejection(run({ harness: null }))).code).toBe(
-      CLI_ERROR_CODES.INVALID_ARGUMENT,
-    );
-    expect((await rejection(run({ model: null }))).code).toBe(
       CLI_ERROR_CODES.INVALID_ARGUMENT,
     );
     expect(rpcMock).not.toHaveBeenCalled();

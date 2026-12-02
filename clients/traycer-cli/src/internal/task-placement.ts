@@ -37,6 +37,8 @@ import { acquireCliSignIn } from "./cli-host-tokens";
 import type { HostAuth } from "./host-auth";
 import {
   callHostRpcAtResolvedEndpoint,
+  hostRpcToCliError,
+  isTransportFailureWithoutRefusal,
   resolveEndpoint,
   type HostRpcDispatch,
 } from "./host-rpc";
@@ -157,7 +159,10 @@ export function unreachableTaskHost() {
   });
 }
 
-type PlacementMethod = "providers.list" | "epic.create";
+type PlacementMethod =
+  | "providers.list"
+  | "epic.create"
+  | "agent.listHarnessModels";
 
 export interface TaskPlacement {
   readonly hostId: string;
@@ -170,6 +175,19 @@ export interface TaskPlacement {
     dispatch: HostRpcDispatch,
   ): Promise<ResponseOfMethod<HostRpcRegistry, Method>>;
   close(): void;
+}
+
+export async function requestPlacedModelCatalog(
+  target: TaskPlacement,
+  params: RequestOfMethod<HostRpcRegistry, "agent.listHarnessModels">,
+  dispatch: HostRpcDispatch,
+): Promise<ResponseOfMethod<HostRpcRegistry, "agent.listHarnessModels">> {
+  try {
+    return await target.request("agent.listHarnessModels", params, dispatch);
+  } catch (error) {
+    if (isTransportFailureWithoutRefusal(error)) throw unreachableTaskHost();
+    throw hostRpcToCliError(error);
+  }
 }
 
 export function localTaskPlacement(
