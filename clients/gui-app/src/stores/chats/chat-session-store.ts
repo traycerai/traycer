@@ -4,13 +4,17 @@ import {
   type AccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
 import {
+  desktopLandingSends,
+  desktopQueueEditProofTargets,
   observeDesktopChatDraftSends,
+  observeDesktopQueueEditDrafts,
   trackDesktopChatDraftSend,
   trackDesktopQueueEditDraft,
   settleDesktopQueueEditDraft,
   settleDesktopChatDraftSend,
   type DesktopDraftDelivery,
 } from "@/lib/persist/landing-sends-port";
+import type { QueueEditDraftProof } from "@traycer-clients/shared/landing-send-operations";
 import { profileBindingsEqual } from "@traycer/protocol/host/provider-profile-inheritance";
 import { SendTimings } from "@traycer/protocol/host/agent/gui/send-timing";
 import {
@@ -102,6 +106,8 @@ import {
   queueEditRecordForAction,
   queueEditRecordsInCustody,
   queueEditContentMatches,
+  queueEditDraftProof,
+  queueEditHostContentFingerprint,
   queueEditWorktreeIntent,
   answerQueueEditAwaitingConfirmation,
   withoutReturnedQueueEditsForRow,
@@ -3773,6 +3779,30 @@ export function createChatSessionStoreWithNotificationDependencies(
         sendTimings.mark(item.messageId, "queue_received");
     }
   };
+  const noteQueueEditContent = (
+    messages: readonly OpenMessage[],
+    queue: OpenChatQueueState | null,
+  ): void => {
+    if (!desktopLandingSends() || chatDraftScope === null) return;
+    if (messages.length === 0 && (queue === null || queue.items.length === 0))
+      return;
+    const wanted = desktopQueueEditProofTargets(chatDraftScope);
+    if (wanted?.size === 0) return;
+    const proofs: QueueEditDraftProof[] = [];
+    const record = (messageId: string, content: JsonContent): void => {
+      if (wanted !== null && !wanted.has(messageId)) return;
+      const fingerprint = queueEditHostContentFingerprint(content);
+      if (fingerprint !== null) proofs.push({ messageId, fingerprint });
+    };
+    for (const message of messages) {
+      if (message.role === "user")
+        record(message.messageId, message.message.content);
+    }
+    for (const item of queue?.items ?? []) {
+      if (item.kind === "prompt") record(item.messageId, item.message.content);
+    }
+    observeDesktopQueueEditDrafts(chatDraftScope, proofs);
+  };
   let unsubscribeSendTimings: (() => void) | null = null;
   const notificationUserId = options.userId;
   const memory = ensureProcessMemoryRuntime(options.environment);
@@ -4118,6 +4148,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     readonly content: JsonContent;
     /** Non-null only on a line that carries it; see `submitQueueEdit`. */
     readonly worktreeIntent: WorktreeIntent | null;
+    readonly queueEditProof?: QueueEditDraftProof | undefined;
     readonly draftDeliveries?: readonly DesktopDraftDelivery[] | undefined;
   }): string | null => {
     if (
@@ -4126,6 +4157,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         chatDraftScope,
         input.clientActionId,
         input.draftDeliveries,
+        input.queueEditProof,
       )
     )
       return null;
@@ -4987,6 +5019,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       // landed, and an edit nothing confirms hands its text back while its
       // record keeps watching, rather than vanishing with its action.
       //
+      noteQueueEditContent(frame.snapshot.chat.messages, frame.snapshot.queue);
       const queueEditSettlement = accountForQueueEdits({
         records: get().queueEditRecords,
         sweptActionIds: sweep.sweptActionIds,
@@ -6912,6 +6945,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       provenance: Pick<ChatSessionState, "transcriptHydrationSequence"> | null,
     ): void => {
       const records = hydratedRecords(window);
+      noteQueueEditContent(records.messages, null);
       set({
         transcriptWindow: window,
         messages: records.messages,
@@ -9585,6 +9619,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
         }
+        noteQueueEditContent([frame.message], null);
         sendTimings.mark(frame.message.messageId, "acceptance_received");
         settleDesktopChatDraftSend(
           chatDraftScope,
@@ -9678,6 +9713,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           return;
         }
         noteSendSnapshot([], frame.queue);
+        noteQueueEditContent([], frame.queue);
         set((state) => {
           const now = Date.now();
           const patch = reconcileQueueChange({
@@ -12049,6 +12085,14 @@ export function createChatSessionStoreWithNotificationDependencies(
           content: input.content,
           worktreeIntent,
           draftDeliveries: input.restore.draftDeliveries,
+          queueEditProof:
+            input.restore.draftDeliveries === undefined
+              ? undefined
+              : queueEditDraftProof(
+                  row.messageId,
+                  input.content,
+                  row.message.content,
+                ),
         });
         // Save-and-steer (decision 14): the steer carries the settings and the
         // host picks safe-point vs interrupt-restart. A plain save restamps

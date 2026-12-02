@@ -1,3 +1,5 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { isFieldRecord } from "./preference-field-edits";
 import { z } from "zod";
 
@@ -53,11 +55,22 @@ const chatScopeFields = {
   epicId: idSchema,
   chatId: idSchema,
 };
+const queueEditDraftProofSchema = z.strictObject({
+  messageId: idSchema,
+  fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+});
+export type QueueEditDraftProof = z.infer<typeof queueEditDraftProofSchema>;
+
+export function queueEditDraftFingerprint(canonicalContent: string): string {
+  return bytesToHex(sha256(utf8ToBytes(canonicalContent)));
+}
+
 export const chatDraftSendSchema = z.strictObject({
   ...chatScopeFields,
   /** The edit action ID when queueEdit is set, otherwise the new message ID. */
   messageId: idSchema,
   queueEdit: z.literal(true).optional(),
+  queueEditProof: queueEditDraftProofSchema.optional(),
   drafts: z.array(desktopDraftDeliverySchema).min(1),
 });
 export type ChatDraftSend = z.infer<typeof chatDraftSendSchema>;
@@ -92,6 +105,15 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     scope: z.strictObject(chatScopeFields),
     messageId: idSchema,
     queueEdit: z.literal(true).optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("queue-edit-proof-targets"),
+    scope: z.strictObject(chatScopeFields),
+  }),
+  z.strictObject({
+    kind: z.literal("observe-queue-edit-drafts"),
+    scope: z.strictObject(chatScopeFields),
+    proofs: z.array(queueEditDraftProofSchema),
   }),
   z.strictObject({
     kind: z.literal("save-successor-draft-owner"),
@@ -232,6 +254,10 @@ export type LandingSendsResponse =
     }
   | { readonly kind: "chat-draft-send-tracked" }
   | { readonly kind: "chat-draft-send-settled" }
+  | {
+      readonly kind: "queue-edit-proof-targets";
+      readonly messageIds: readonly string[];
+    }
   | { readonly kind: "successor-draft-owner-saved" }
   | {
       readonly kind: "draft-allocated";

@@ -12,6 +12,7 @@ import type {
   LandingSendsRequest,
   LandingSendsResponse,
   LandingSendsView,
+  QueueEditDraftProof,
 } from "@traycer-clients/shared/landing-send-operations";
 
 import {
@@ -313,29 +314,36 @@ export function trackDesktopChatDraftSend(
   messageId: string,
   drafts: readonly DesktopDraftDelivery[] | undefined,
 ): boolean {
-  return trackChatDraft(scope, messageId, drafts, undefined);
+  return trackChatDraft(scope, messageId, drafts, {});
 }
 
 export function trackDesktopQueueEditDraft(
   scope: ChatDraftSendScope | null,
   actionId: string,
   drafts: readonly DesktopDraftDelivery[] | undefined,
+  queueEditProof: QueueEditDraftProof | undefined,
 ): boolean {
-  return trackChatDraft(scope, actionId, drafts, true);
+  return trackChatDraft(scope, actionId, drafts, {
+    queueEdit: true,
+    queueEditProof,
+  });
 }
 
 function trackChatDraft(
   scope: ChatDraftSendScope | null,
   messageId: string,
   drafts: readonly DesktopDraftDelivery[] | undefined,
-  queueEdit: true | undefined,
+  evidence: {
+    readonly queueEdit?: true;
+    readonly queueEditProof?: QueueEditDraftProof | undefined;
+  },
 ): boolean {
   if (bridge === null || drafts === undefined || drafts.length === 0)
     return true;
   if (scope === null) return false;
   const answer = callLandingRetirement({
     kind: "track-chat-draft-send",
-    send: { ...scope, messageId, queueEdit, drafts: [...drafts] },
+    send: { ...scope, messageId, ...evidence, drafts: [...drafts] },
   });
   return answer.kind === "chat-draft-send-tracked";
 }
@@ -377,6 +385,29 @@ export function settleDesktopQueueEditDraft(
             queueEdit: true,
           },
     ),
+  );
+}
+
+/** A null answer holds proof until main can read its pending edits. */
+export function desktopQueueEditProofTargets(
+  scope: ChatDraftSendScope,
+): ReadonlySet<string> | null {
+  const answer = callLandingRetirement({
+    kind: "queue-edit-proof-targets",
+    scope,
+  });
+  return answer.kind === "queue-edit-proof-targets"
+    ? new Set(answer.messageIds)
+    : null;
+}
+
+export function observeDesktopQueueEditDrafts(
+  scope: ChatDraftSendScope,
+  proofs: QueueEditDraftProof[],
+): void {
+  if (proofs.length === 0) return;
+  heard(
+    callLandingRetirement({ kind: "observe-queue-edit-drafts", scope, proofs }),
   );
 }
 

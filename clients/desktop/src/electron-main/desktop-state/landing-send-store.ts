@@ -11,6 +11,7 @@ import type {
   ChatDraftSend,
   ChatDraftSendScope,
   MirroredDraftRetirement,
+  QueueEditDraftProof,
   LandingDraftDeleteTarget,
   LandingDraftRetirementSnapshot,
   LandingSendSettlement,
@@ -212,6 +213,13 @@ export class LandingSendStore {
       readonly scope: ChatDraftSendScope;
       readonly messageIds: Set<string>;
       readonly queueEdit: true | undefined;
+    }
+  >();
+  private readonly unverifiedQueueEdits = new Map<
+    string,
+    {
+      readonly scope: ChatDraftSendScope;
+      readonly proofs: Map<string, QueueEditDraftProof>;
     }
   >();
   private readonly unverifiedLandings = new Map<
@@ -583,6 +591,14 @@ export class LandingSendStore {
         windowId,
         request.queueEdit,
       );
+    if (request.kind === "queue-edit-proof-targets")
+      return this.queueEditProofTargets(request.scope);
+    if (request.kind === "observe-queue-edit-drafts")
+      return this.observeQueueEditDrafts(
+        request.scope,
+        request.proofs,
+        windowId,
+      );
     if (request.kind === "save-successor-draft-owner")
       return this.saveSuccessorDraftOwner(request);
     if (request.kind === "retire-draft")
@@ -681,26 +697,28 @@ export class LandingSendStore {
     );
     if (current !== undefined) {
       return unchanged(
-        JSON.stringify(
-          current.drafts.map(
-            ({
-              sentRevision: _sent,
-              sentClearGeneration: _generation,
-              settlementDraftId: _settlement,
-              settlementHostId: _owner,
-              ...draft
-            }) => draft,
-          ),
-        ) ===
+        JSON.stringify(current.queueEditProof) ===
+          JSON.stringify(send.queueEditProof) &&
           JSON.stringify(
-            send.drafts.map(
+            current.drafts.map(
               ({
                 sentRevision: _sent,
                 sentClearGeneration: _generation,
+                settlementDraftId: _settlement,
+                settlementHostId: _owner,
                 ...draft
               }) => draft,
             ),
-          )
+          ) ===
+            JSON.stringify(
+              send.drafts.map(
+                ({
+                  sentRevision: _sent,
+                  sentClearGeneration: _generation,
+                  ...draft
+                }) => draft,
+              ),
+            )
           ? { kind: "chat-draft-send-tracked" }
           : { kind: "unavailable", reason: "message already tracked" },
       );
@@ -767,9 +785,65 @@ export class LandingSendStore {
     this.unverifiedChatDeliveries.set(key, pending);
   }
 
+  private queueEditProofTargets(scope: ChatDraftSendScope): LandingSendsAnswer {
+    if (this.status.kind !== "ready" || this.indexHeld)
+      return unchanged({ kind: "unavailable", reason: "the ledger is unread" });
+    return unchanged({
+      kind: "queue-edit-proof-targets",
+      messageIds: this.status.state.chatSends.flatMap((send) =>
+        send.queueEdit === true &&
+        sameChatDraftScope(send, scope) &&
+        send.queueEditProof !== undefined
+          ? [send.queueEditProof.messageId]
+          : [],
+      ),
+    });
+  }
+
+  private observeQueueEditDrafts(
+    scope: ChatDraftSendScope,
+    proofs: Iterable<QueueEditDraftProof>,
+    windowId: string | null,
+  ): LandingSendsAnswer {
+    const key = JSON.stringify([
+      scope.accountId,
+      scope.hostId,
+      scope.epicId,
+      scope.chatId,
+    ]);
+    const known = this.status.kind === "ready" && !this.indexHeld;
+    const observed = known
+      ? new Map<string, QueueEditDraftProof>()
+      : (this.unverifiedQueueEdits.get(key)?.proofs ??
+        new Map<string, QueueEditDraftProof>());
+    for (const proof of proofs) observed.set(queueEditProofKey(proof), proof);
+    if (!known) {
+      this.unverifiedQueueEdits.set(key, { scope, proofs: observed });
+      return unchanged({ kind: "unavailable", reason: "the ledger is unread" });
+    }
+    const actions = this.readyState().chatSends.flatMap((send) =>
+      send.queueEdit === true &&
+      sameChatDraftScope(send, scope) &&
+      send.queueEditProof !== undefined &&
+      observed.has(queueEditProofKey(send.queueEditProof))
+        ? [send.messageId]
+        : [],
+    );
+    return this.confirmChatDraftSends(scope, new Set(actions), windowId, true);
+  }
+
   private replayChatDeliveries(): boolean {
     if (!this.retirementReady()) return false;
     let changed = false;
+    for (const [key, evidence] of [...this.unverifiedQueueEdits]) {
+      this.unverifiedQueueEdits.delete(key);
+      changed =
+        this.observeQueueEditDrafts(
+          evidence.scope,
+          evidence.proofs.values(),
+          null,
+        ).changed || changed;
+    }
     for (const [key, evidence] of [...this.unverifiedChatDeliveries]) {
       this.unverifiedChatDeliveries.delete(key);
       changed =
@@ -1926,6 +2000,10 @@ function withSuccessorOwners(
     return { ...send, drafts };
   });
   return changed ? updated : sends;
+}
+
+function queueEditProofKey(proof: QueueEditDraftProof): string {
+  return JSON.stringify([proof.messageId, proof.fingerprint]);
 }
 
 function sameChatDraftScope(

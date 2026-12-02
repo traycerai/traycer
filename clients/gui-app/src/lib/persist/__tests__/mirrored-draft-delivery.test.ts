@@ -1,4 +1,5 @@
-import type { OpenChatQueueState } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { ChatQueueState } from "@traycer/protocol/host/agent/gui/subscribe";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   type DraftsUpsertResponse,
@@ -1178,6 +1179,61 @@ it.each([
   },
 );
 
+function queueWithPrompt(content: JsonContent): ChatQueueState {
+  return {
+    status: "idle",
+    items: [
+      {
+        kind: "prompt",
+        queueItemId: "q1",
+        messageId: "queued-message",
+        message: {
+          kind: "user",
+          content,
+          browserAnnotations: [],
+        },
+        sender: { type: "user", userId: target.accountId },
+        settings: PICKED_SETTINGS,
+        accountContext: { type: "PERSONAL" },
+        sentFromHostId: null,
+        delivery: "next_turn",
+        status: "pending",
+        targetTurnId: null,
+        steerRequest: null,
+        fallbackReason: null,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ],
+  };
+}
+
+function submitTrackedQueueEdit(
+  renderer: Renderer,
+  queue: ChatQueueState,
+): string {
+  renderer.session
+    .callbacks()
+    .onQueueChanged({ ...base, kind: "queueChanged", queue });
+  const editId = renderer.session.handle.store.getState().submitQueueEdit({
+    queueItemId: "q1",
+    editSessionId: "edit-1",
+    content: editedContent,
+    restore: {
+      content: editedContent,
+      browserAnnotations: [],
+      ...renderer.mirror.captureComposerDraftDeliveries(address, target.hostId),
+    },
+    settings: PICKED_SETTINGS,
+    intent: "save",
+    steerRestartConfirmed: false,
+    steerInitiatorId: "tile-1",
+  });
+  if (editId === null)
+    throw new Error("expected the real queue edit to dispatch");
+  return editId;
+}
+
 it.each(["Clear with an unacknowledged upsert", "unread send ledger"])(
   "routes a confirmed queue edit to its successor owner after %s",
   async (fault) => {
@@ -1194,51 +1250,8 @@ it.each(["Clear with an unacknowledged upsert", "unread send ledger"])(
       .getState()
       .replaceDraft(address, editedContent, null);
     await main.flush();
-    const queue: OpenChatQueueState = {
-      status: "idle",
-      items: [
-        {
-          kind: "prompt",
-          queueItemId: "q1",
-          messageId: "queued-message",
-          message: {
-            kind: "user",
-            content: MESSAGE_CONTENT,
-            browserAnnotations: [],
-          },
-          sender: { type: "user", userId: target.accountId },
-          settings: PICKED_SETTINGS,
-          accountContext: { type: "PERSONAL" },
-          sentFromHostId: null,
-          delivery: "next_turn",
-          status: "pending",
-          targetTurnId: null,
-          steerRequest: null,
-          fallbackReason: null,
-          createdAt: 1,
-          updatedAt: 1,
-        },
-      ],
-    };
-    second.session
-      .callbacks()
-      .onQueueChanged({ ...base, kind: "queueChanged", queue });
-    const editId = second.session.handle.store.getState().submitQueueEdit({
-      queueItemId: "q1",
-      editSessionId: "edit-1",
-      content: editedContent,
-      restore: {
-        content: editedContent,
-        browserAnnotations: [],
-        ...second.mirror.captureComposerDraftDeliveries(address, target.hostId),
-      },
-      settings: PICKED_SETTINGS,
-      intent: "save",
-      steerRestartConfirmed: false,
-      steerInitiatorId: "tile-1",
-    });
-    if (editId === null)
-      throw new Error("expected the real queue edit to dispatch");
+    const queue = queueWithPrompt(MESSAGE_CONTENT);
+    const editId = submitTrackedQueueEdit(second, queue);
     second.session
       .callbacks()
       .onQueueChanged({ ...base, kind: "queueChanged", queue });
@@ -1309,5 +1322,121 @@ it.each(["Clear with an unacknowledged upsert", "unread send ledger"])(
         deleteTarget: { ...target, hostId: owner },
       },
     ]);
+  },
+);
+
+function reconnectWithQueue(renderer: Renderer, queue: ChatQueueState): void {
+  const callbacks = renderer.session.callbacks();
+  callbacks.onConnectionStatus("closed", null, null, null);
+  renderer.chat.emitLegacySnapshot(
+    {
+      ...callbacks,
+      onSnapshot(frame) {
+        callbacks.onSnapshot({
+          ...frame,
+          snapshot: { ...frame.snapshot, queue },
+        });
+      },
+    },
+    identity,
+    { pendingFallback: undefined, pendingReturn: undefined },
+  );
+}
+
+it.each([
+  "reconnect snapshot",
+  "replacement snapshot",
+  "accepted transcript message",
+  "late queue update with unread ledger",
+])(
+  "retires an accepted queue edit without its action acknowledgement using %s",
+  async (path) => {
+    const { main, ledger, renderer: sender } = await start();
+    sender.composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(address, editedContent, null);
+    const { draftId } = sender.composer.readComposerDraftSnapshot(address);
+    if (draftId === null) throw new Error("expected a draft");
+    await main.flush();
+    const original = queueWithPrompt(MESSAGE_CONTENT);
+    submitTrackedQueueEdit(sender, original);
+    sender.session
+      .callbacks()
+      .onQueueChanged({ ...base, kind: "queueChanged", queue: original });
+    expect(ledger.store.retiredState(draftId)).toBe("live");
+    sender.composer.detachComposerDraftAfterDispatch(address);
+
+    let observer = sender;
+    let active = ledger;
+    const edited = queueWithPrompt(editedContent);
+    if (path !== "reconnect snapshot") {
+      // Losing the renderer can leave main with the only copy of this association.
+      ledger.closeWindow("w1");
+      main.closeWindow("w1");
+      ({ active, observer } = await reopenSuccessorObserver(
+        main,
+        ledger,
+        false,
+      ));
+      reconnectWithQueue(observer, original);
+      expect(active.store.retiredState(draftId)).toBe("live");
+    }
+
+    if (path === "late queue update with unread ledger") {
+      const read = vi.spyOn(active.fs, "readFile").mockImplementation(() => {
+        throw new Error("temporarily unreadable landing sends");
+      });
+      try {
+        active.store.load();
+        observer.session
+          .callbacks()
+          .onQueueChanged({ ...base, kind: "queueChanged", queue: edited });
+        expect(active.store.retiredState(draftId)).toBe("unknown");
+      } finally {
+        read.mockRestore();
+      }
+      active.store.load();
+    } else if (path === "accepted transcript message") {
+      observer.session.callbacks().onMessageAccepted({
+        ...base,
+        kind: "messageAccepted",
+        message: {
+          role: "user",
+          messageId: "queued-message",
+          sender: { type: "user", userId: target.accountId },
+          message: {
+            kind: "user",
+            content: editedContent,
+            browserAnnotations: [],
+          },
+          timestamp: 2,
+          sessionAnchor: null,
+        },
+      });
+    } else {
+      reconnectWithQueue(observer, edited);
+    }
+
+    const state = observer.session.handle.store.getState();
+    const observed =
+      path === "accepted transcript message"
+        ? state.messages[0]
+        : state.queue.items[0];
+    expect(observed).toMatchObject({ message: { content: editedContent } });
+    expect(observer.session.handle.store.getState().queueEditRecords).toEqual(
+      {},
+    );
+    expect(
+      observer.session.handle.store.getState().failedSendRestoration,
+    ).toBeNull();
+    expect(active.store.retiredState(draftId)).toBe("retired");
+    expect(active.view().deliveries).toMatchObject([
+      { draftId, deleteTarget: target },
+    ]);
+    await main.flush();
+    const reopened = await openRenderer(main, active, "w3");
+    expect(
+      reopened.composer.readComposerDraftSnapshot(address).draftId,
+    ).toBeNull();
   },
 );
