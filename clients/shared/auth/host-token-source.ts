@@ -451,7 +451,10 @@ export function createHostTokenSource(deps: {
   readonly mint: HostTokenMint;
   readonly signIn: VerifiedSignIn | null;
   readonly now: () => number;
-  /** Read in the step that writes a token: `false` drops it as an era move. */
+  /**
+   * Read in the step that writes a token: `false` drops it as an era move; a
+   * throw fails the write, as a busy lock does.
+   */
   readonly mayStore?: (userId: string) => boolean;
 }): IdentifyingHostTokenSource {
   let signIn = deps.signIn;

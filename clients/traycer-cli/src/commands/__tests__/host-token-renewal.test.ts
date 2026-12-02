@@ -19,6 +19,7 @@ import { CLI_CLIENT_IDENTITY } from "../../cli-version";
 import { config } from "../../config";
 import {
   acquireCliSignIn,
+  forgetCliHostTokens,
   requireCliHostSession,
   type CliHostSession,
 } from "../../internal/cli-host-tokens";
@@ -170,6 +171,10 @@ const TIMEOUT = 20_000;
 const REFRESHED_SIGN_IN = "refreshed-sign-in";
 
 const home = vi.hoisted((): HomeRef => ({ path: null }));
+const credentialsReadFault = vi.hoisted(() => ({
+  path: null as string | null,
+  consumedBy: null as string | null,
+}));
 /** What the case saw of the production code's own calls. */
 const observed = vi.hoisted(() => ({
   /** Every renewal asked through a session's `tokens`: the stream's timer. */
@@ -183,6 +188,23 @@ const askedAuthn: string[] = [];
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return { ...actual, homedir: () => home.path ?? actual.homedir() };
+});
+vi.mock("@traycer/protocol/config/credentials", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@traycer/protocol/config/credentials")>();
+  return {
+    ...actual,
+    readCredentialsFile: async (path: string) => {
+      if (path === credentialsReadFault.path) {
+        credentialsReadFault.path = null;
+        credentialsReadFault.consumedBy = new Error().stack ?? null;
+        const error = new Error("credentials file is unreadable");
+        Object.assign(error, { code: "EACCES" });
+        throw error;
+      }
+      return actual.readCredentialsFile(path);
+    },
+  };
 });
 vi.mock("../../logger", async () =>
   (await import("./expired-host-token-seams")).loggerModule(),
@@ -247,6 +269,8 @@ vi.mock("../../../../shared/host-transport/whatwg-ws-factory", async () =>
 let opened: World | null = null;
 
 beforeEach(() => {
+  credentialsReadFault.path = null;
+  credentialsReadFault.consumedBy = null;
   observed.timerRenewals.length = 0;
   observed.sessions.length = 0;
   askedAuthn.length = 0;
@@ -2512,27 +2536,128 @@ describe("a unary call whose token is answered when the credentials file cannot 
   );
 
   it(
-    "known limit: an unreadable credentials file at the token's save saves nothing, sends no sign-in, and ends on the signed-out line",
+    "an unreadable credentials file at the token's save is unavailable, then a later call reads the sign-in and mints",
+    async () => {
+      const held = heldEndingIn(WITHIN_LEAD_MS);
+      const world = await useWorld(held);
+      takeTheClockWithLeft(held, WITHIN_LEAD_MS);
+      const unary = invitingDoor(world);
+      const call = (): Promise<unknown> =>
+        endingOf(callHostRpcAtEndpoint("bot.list", {}, seams.endpoint));
+
+      const first = await answeredAfter(world, call, async () => {
+        credentialsReadFault.path = madeUpCredentialsPath();
+      });
+
+      expect(await leftBehind(world, unary)).toEqual({
+        row: world.expiredHeld,
+        framesWithTheStoredSignIn: 0,
+        opens: ["held token"],
+      });
+      expect(first).toEqual({ answered: { bots: [], mainBotIds: null } });
+      expect(credentialsReadFault.consumedBy).toMatch(/beforeChange/);
+      expect([...loggedLines, ...world.output.lines].join("\n")).not.toContain(
+        signedOutCliError().message,
+      );
+      expect(await readCredentialsFile(madeUpCredentialsPath())).toMatchObject({
+        token: STORED_SIGN_IN,
+        user: { id: world.userId },
+      });
+
+      const secondHostId = "55555555-5555-4555-8555-999999999999";
+      seams.endpoint = {
+        hostId: secondHostId,
+        websocketUrl: seams.endpoint.websocketUrl,
+      };
+      world.mint.respond("ok");
+      const next = await whenDone("the next call's end", call());
+
+      expect(hostSaw(world, unary)).toEqual({
+        framesWithTheStoredSignIn: 0,
+        opens: ["held token", "minted token"],
+      });
+      expect(next).toEqual({ answered: { bots: [], mainBotIds: null } });
+      expect(world.mint.requests.at(-1)?.authorization).toBe(
+        `Bearer ${STORED_SIGN_IN}`,
+      );
+      expect(await heldTokenOf(world.userId, secondHostId)).toBe(
+        FRESH_HOST_TOKEN,
+      );
+      expect(await readCredentialsFile(madeUpCredentialsPath())).toMatchObject({
+        token: STORED_SIGN_IN,
+        user: { id: world.userId },
+      });
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "an unreadable credentials file at a token's save with no held token uses the stored sign-in, then a later call mints",
     async () => {
       const world = await useWorld("none");
       takeTheClock();
       const unary = invitingDoor(world);
       const call = (): Promise<unknown> =>
         endingOf(callHostRpcAtEndpoint("bot.list", {}, seams.endpoint));
-
-      const ending = await answeredAfter(world, call, async () => {
-        // A directory where the file was: a read fails, and not as missing.
-        const path = madeUpCredentialsPath();
-        await rm(path);
-        await mkdir(path);
-        await expect(readCredentialsFile(path)).rejects.toMatchObject({
-          code: "EISDIR",
-        });
+      const first = await answeredAfter(world, call, async () => {
+        credentialsReadFault.path = madeUpCredentialsPath();
       });
 
-      expect(await leftBehind(world, unary)).toEqual(NOTHING_STORED_OR_SENT);
-      expect(askedAuthn).toEqual(ONLY_THE_DROPPED_SAVES_MINT);
-      expect(ending).toEqual(SIGNED_OUT_ENDING);
+      expect(first).toEqual({ answered: { bots: [], mainBotIds: null } });
+      expect(credentialsReadFault.consumedBy).toMatch(/beforeChange/);
+      expect(await leftBehind(world, unary)).toEqual({
+        row: null,
+        framesWithTheStoredSignIn: 1,
+        opens: ["no-token probe", "stored sign-in"],
+      });
+      expect([...loggedLines, ...world.output.lines].join("\n")).not.toContain(
+        signedOutCliError().message,
+      );
+      expect(await readCredentialsFile(madeUpCredentialsPath())).toMatchObject({
+        token: STORED_SIGN_IN,
+        user: { id: world.userId },
+      });
+
+      world.mint.respond("ok");
+      const next = await whenDone("the next call's end", call());
+
+      expect(await leftBehind(world, unary)).toEqual({
+        row: FRESH_HOST_TOKEN,
+        framesWithTheStoredSignIn: 1,
+        opens: ["no-token probe", "stored sign-in", "minted token"],
+      });
+      expect(next).toEqual({ answered: { bots: [], mainBotIds: null } });
+      expect(world.mint.requests.at(-1)?.authorization).toBe(
+        `Bearer ${STORED_SIGN_IN}`,
+      );
+      expect(await readCredentialsFile(madeUpCredentialsPath())).toMatchObject({
+        token: STORED_SIGN_IN,
+        user: { id: world.userId },
+      });
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "forgets a live person's host tokens while the credentials file is unreadable",
+    async () => {
+      const world = await useWorld(heldEndingIn(WITHIN_LEAD_MS));
+      const auth = await resolveHostAuth("required");
+      if (auth === null) throw new Error("the case is not signed in");
+      const handle = await acquireCliSignIn(auth, null);
+      try {
+        credentialsReadFault.path = madeUpCredentialsPath();
+
+        await forgetCliHostTokens(world.userId);
+
+        expect(await world.heldToken()).toBeNull();
+        expect(await readCredentialsFile(madeUpCredentialsPath())).toMatchObject({
+          token: STORED_SIGN_IN,
+          user: { id: world.userId },
+        });
+      } finally {
+        handle.dispose();
+      }
     },
     TIMEOUT,
   );
