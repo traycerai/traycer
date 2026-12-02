@@ -1804,6 +1804,13 @@ export class OpenEpicSessionRegistry {
         entry.session.poolRecoverySuccessor = null;
         return false;
       }
+      // A created chat whose record has not arrived is held only by the
+      // outgoing session's chat table. The successor starts with none, so the
+      // row would vanish until the successor's own record stream serves it.
+      const carried = previousHandle.store.getState().pendingChatCreations;
+      if (carried.length > 0) {
+        nextHandle.store.getState().carryPendingChatCreations(carried);
+      }
       if (heldBodies.length > 0) {
         const held =
           this.heldBodiesByEpic.get(epicId) ??

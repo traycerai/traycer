@@ -161,8 +161,11 @@ import type {
  * looks like one.
  *
  * Version 19 publishes exact renderer cut coverage on the private return leg.
+ *
+ * Version 20 adds `carry-pending-chat-creations`. A v19 worker throws on the
+ * unknown command, which is fatal for the runtime.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 19;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 20;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -594,6 +597,8 @@ export interface RuntimeCommandMap {
    * narrows it.
    */
   "begin-pending-chat-creation": { readonly pending: unknown };
+  /** Creations an outgoing session retained, each as `{ pending, ownerUserId, createdAt }`. */
+  "carry-pending-chat-creations": { readonly creations: unknown };
   "clear-pending-chat-creation": { readonly chatId: string };
   "expire-pending-chat-creation-for-cloud-row": {
     readonly chatId: string;
@@ -657,6 +662,7 @@ const RUNTIME_COMMAND_COVERAGE: {
   "mark-tui-agent-records-authoritative": true,
   "mark-tui-agent-records-not-authoritative": true,
   "begin-pending-chat-creation": true,
+  "carry-pending-chat-creations": true,
   "clear-pending-chat-creation": true,
   "expire-pending-chat-creation-for-cloud-row": true,
   "republish-records-for-current-user": true,

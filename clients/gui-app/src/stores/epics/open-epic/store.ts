@@ -99,6 +99,7 @@ import {
 import type {
   PendingChatCreation,
   PendingChatCreationCloudRow,
+  RetainedChatCreation,
 } from "./pending-chat-creations";
 import type {
   BodyProgressDestination,
@@ -552,6 +553,8 @@ export interface OpenEpicState {
    * was revoked.
    */
   readonly chatRetractions: Readonly<Record<string, ChatRecordRemovalReason>>;
+  /** Projected retained creations - see `EpicRecordsProjection`. */
+  readonly pendingChatCreations: readonly RetainedChatCreation[];
   readonly chats: ChatsSlice;
   /**
    * The Y.Doc's own terminal-agent entries - the projector's working state,
@@ -1000,6 +1003,14 @@ export interface OpenEpicState {
    * from the request the way a per-surface copy would.
    */
   beginPendingChatCreation: (pending: PendingChatCreation) => void;
+  /**
+   * Retains the creations a session this one replaced in place was still
+   * holding, with their original owner and `createdAt`, under the same gates
+   * as {@link OpenEpicState.beginPendingChatCreation}.
+   */
+  carryPendingChatCreations: (
+    creations: readonly RetainedChatCreation[],
+  ) => void;
   /**
    * Drops a retained creation because it will never produce a record - the
    * create call failed.
@@ -4302,6 +4313,12 @@ export function createOpenEpicStore(
             runtime.command({
               kind: "begin-pending-chat-creation",
               payload: { pending },
+            });
+          },
+          carryPendingChatCreations: (creations) => {
+            runtime.command({
+              kind: "carry-pending-chat-creations",
+              payload: { creations },
             });
           },
           clearPendingChatCreation: (chatId) => {

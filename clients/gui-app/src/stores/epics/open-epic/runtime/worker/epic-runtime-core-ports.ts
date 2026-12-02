@@ -33,6 +33,7 @@ import type { ArtifactRoomColdState } from "../artifact-room-tier";
 import type {
   PendingChatCreation,
   PendingChatCreationCloudRow,
+  RetainedChatCreation,
 } from "../../pending-chat-creations";
 import type {
   Admission,
@@ -212,6 +213,7 @@ export interface EpicRuntimeCorePortSource {
   markTuiAgentRecordListAuthoritative(): void;
   markTuiAgentRecordListNotAuthoritative(): void;
   beginPendingChatCreation(pending: PendingChatCreation): void;
+  carryPendingChatCreations(creations: readonly RetainedChatCreation[]): void;
   clearPendingChatCreation(chatId: string): void;
   expirePendingChatCreationForCloudRow(row: PendingChatCreationCloudRow): void;
   republishRecordsForCurrentUser(): void;
@@ -252,6 +254,28 @@ function readPendingChatCreation(value: unknown): PendingChatCreation | null {
   // payload rather than an absent one.
   if (ownerUserId !== null && typeof ownerUserId !== "string") return null;
   return { chatId, hostId, parentChatId, title, ownerUserId };
+}
+
+/**
+ * The narrowing for `carry-pending-chat-creations`' payload, one creation at
+ * a time: a creation that does not narrow is dropped and the rest are carried.
+ * A carried creation was retained under an owner, so a `null` owner is foreign.
+ */
+function readRetainedChatCreations(value: unknown): RetainedChatCreation[] {
+  if (!Array.isArray(value)) return [];
+  const entries: readonly unknown[] = value;
+  const creations: RetainedChatCreation[] = [];
+  for (const entry of entries) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const pending = readPendingChatCreation(Reflect.get(entry, "pending"));
+    const ownerUserId: unknown = Reflect.get(entry, "ownerUserId");
+    const createdAt: unknown = Reflect.get(entry, "createdAt");
+    if (pending === null || pending.ownerUserId === null) continue;
+    if (ownerUserId !== pending.ownerUserId) continue;
+    if (typeof createdAt !== "number") continue;
+    creations.push({ pending, ownerUserId: pending.ownerUserId, createdAt });
+  }
+  return creations;
 }
 
 /**
@@ -1226,6 +1250,11 @@ function applyArgumentCommand(
       if (pending !== null) source.beginPendingChatCreation(pending);
       return;
     }
+    case "carry-pending-chat-creations":
+      source.carryPendingChatCreations(
+        readRetainedChatCreations(command.payload.creations),
+      );
+      return;
     case "clear-pending-chat-creation":
       source.clearPendingChatCreation(command.payload.chatId);
       return;

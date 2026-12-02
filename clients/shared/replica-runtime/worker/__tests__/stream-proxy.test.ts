@@ -187,7 +187,8 @@ describe("the bridge vocabulary and its version", () => {
     // 17 sends a pinned body cut and settles carried edits on the target.
     // 18 carries artifact-scoped seed requirements and body completeness.
     // 19 publishes exact renderer cut coverage on the body return leg.
-    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(19);
+    // 20 carries an outgoing session's pending chat creations to its successor.
+    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(20);
     expect(MAIN_TO_WORKER_EVENT_KINDS).toEqual([
       "bootstrap",
       "current-user",

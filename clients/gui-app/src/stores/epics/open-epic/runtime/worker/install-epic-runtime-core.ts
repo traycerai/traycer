@@ -204,6 +204,8 @@ export function epicRuntimeCorePortSourceOf(
       runtime.markTuiAgentRecordListNotAuthoritative(),
     beginPendingChatCreation: (pending) =>
       runtime.beginPendingChatCreation(pending),
+    carryPendingChatCreations: (creations) =>
+      runtime.carryPendingChatCreations(creations),
     clearPendingChatCreation: (chatId) =>
       runtime.clearPendingChatCreation(chatId),
     expirePendingChatCreationForCloudRow: (row) =>
