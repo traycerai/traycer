@@ -31,10 +31,11 @@ const INEXACT_FRAME_MESSAGE =
 const WORLD_NAME = "traycer-frame-geometry";
 
 /**
- * How far, in an owner's own CSS px, a drawn size may differ from its
- * computed one and still be that size untransformed: one layout unit, above
- * computed style's rounding to six significant figures (under 0.005 px for a
- * box under 10,000 px), and far below a device pixel.
+ * How far a drawn size may differ from its computed one and still be that
+ * size untransformed: 1/64 of the owner's own CSS px. That covers computed
+ * style's rounding of a size to six significant figures, under 0.005 px for a
+ * box under 10,000 px. It is not Chromium's layout unit, which is 1/64 of a
+ * device px.
  */
 const COMPUTED_SIZE_ROUNDING = 1 / 64;
 
