@@ -106,7 +106,9 @@ async function mountWithQueuedSave(): Promise<MountedRow> {
     const authorization = init?.headers?.["Authorization"] ?? "";
     if (url === VALIDATION_URL)
       return Promise.resolve(
-        profileResponse(authorization === "Bearer token-b" ? "user-b" : "user-a"),
+        profileResponse(
+          authorization === "Bearer token-b" ? "user-b" : "user-a",
+        ),
       );
     if (url === TEAM_URL && init?.method === "PUT") {
       puts.push(authorization);
