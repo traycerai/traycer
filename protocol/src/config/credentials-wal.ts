@@ -366,15 +366,24 @@ export async function recoverPending(args: {
   if (pending.op === "signOut") {
     await deleteCredentialsFile(paths.credentialsPath);
     // A sign-out prepared by a released writer still commits an invalidation.
+    const epoch = Math.max(
+      pending.nextEpoch,
+      nextEpochFor(pending.op, state.epoch),
+    );
     return finalizeSignOut(paths, {
-      epoch: Math.max(pending.nextEpoch, nextEpochFor(pending.op, state.epoch)),
+      epoch,
       lastMutation: "signOut",
       mtimeFloorMs: pending.floorCandidate,
       pending: null,
       ...(pending.undoTokenDigest === undefined
         ? {}
         : { undoTokenDigest: pending.undoTokenDigest }),
-      ...retirementHistory(state, pending.accountRetirement),
+      ...retirementHistory(
+        state,
+        pending.accountRetirement === undefined
+          ? undefined
+          : { ...pending.accountRetirement, epoch },
+      ),
     });
   }
 
@@ -404,15 +413,20 @@ export async function recoverPending(args: {
   // absent-file retry retain the sign-out generation when clearing the pending write.
   if (state.lastMutation === "signOut") {
     await deleteCredentialsFile(paths.credentialsPath);
-    // The committed sign-out's receipts and watermark stay as they are: the
-    // write that never landed added none. A released writer's sign-out left
-    // its epoch inside the range; this one advances it. A current writer's
-    // already did, and one sign-out is one advance.
+    // A released writer's sign-out left its epoch inside the range; this one
+    // advances it. A current writer's already did, and one sign-out is one
+    // advance. The write that never landed added no receipt, and the
+    // sign-out's own receipt moves with its epoch so it stays the current one.
+    const active = currentAccountRetirement(state);
+    const epoch = signedOutRangeEpoch(state.epoch);
     return finalizeSignOut(paths, {
       ...state,
-      epoch: signedOutRangeEpoch(state.epoch),
+      epoch,
       mtimeFloorMs: Math.max(state.mtimeFloorMs, pending.floorCandidate),
       pending: null,
+      ...(active === undefined
+        ? {}
+        : retirementHistory(state, { ...active, epoch })),
     });
   }
   return finalize(paths.metaPath, { ...state, pending: null });

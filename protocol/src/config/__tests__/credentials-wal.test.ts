@@ -21,6 +21,7 @@ import {
 import {
   commitMutation,
   credentialAccountHash,
+  currentAccountRetirement,
   defaultSidecarState,
   digestCredentials,
   hasTombstone,
@@ -268,7 +269,10 @@ describe("credentials WAL", () => {
       kind: "present",
       state: {
         pending: null,
-        accountRetirements: [...oldReceipts.slice(1), receipt],
+        accountRetirements: [
+          ...oldReceipts.slice(1),
+          { ...receipt, epoch: SIGN_OUT_RANGE },
+        ],
       },
     });
   });
@@ -722,55 +726,65 @@ describe("credentials WAL", () => {
       expect(readFileSync(markerPath, "utf8")).not.toBe(previousMarker);
     });
 
-    it("completes a prepared sign-out with one marker advance and its receipt once", async () => {
-      await recordCredentialsSignOut(paths.credentialsPath);
-      const markerPath = credentialsSignOutGenerationPath(
-        paths.credentialsPath,
-      );
-      const previousMarker = readFileSync(markerPath, "utf8");
-      const earlier = {
-        accountHash: credentialAccountHash("u0"),
-        id: "00000000-0000-4000-8000-000000000001",
-        epoch: 1,
-      };
-      // A current writer prepares its sign-out at the next range.
-      const receipt = {
-        accountHash: credentialAccountHash(CREDS.user.id),
-        id: "00000000-0000-4000-8000-000000000002",
-        epoch: SIGN_OUT_RANGE,
-      };
-      await writeCredentialsFile(paths.credentialsPath, CREDS, 0);
-      const recovered = await recoverPending({
-        paths,
-        state: {
-          epoch: 2,
-          lastMutation: "signIn",
-          mtimeFloorMs: 0,
-          accountRetirements: [earlier],
-          retirementsEvictedThrough: 0,
-          pending: {
-            op: "signOut",
-            nextEpoch: receipt.epoch,
-            targetDigest: null,
-            floorCandidate: 0,
-            accountRetirement: receipt,
+    // A current writer prepares its sign-out at the next range; a released
+    // writer prepared it one epoch on, and recovery carries its receipt into
+    // the range so the sign-out still names its account.
+    it.each([
+      ["a current writer's", SIGN_OUT_RANGE],
+      ["a released writer's", 3],
+    ])(
+      "completes %s prepared sign-out with one marker advance and its receipt once, still the current one",
+      async (_writer, preparedEpoch) => {
+        await recordCredentialsSignOut(paths.credentialsPath);
+        const markerPath = credentialsSignOutGenerationPath(
+          paths.credentialsPath,
+        );
+        const previousMarker = readFileSync(markerPath, "utf8");
+        const earlier = {
+          accountHash: credentialAccountHash("u0"),
+          id: "00000000-0000-4000-8000-000000000001",
+          epoch: 1,
+        };
+        const receipt = {
+          accountHash: credentialAccountHash(CREDS.user.id),
+          id: "00000000-0000-4000-8000-000000000002",
+          epoch: preparedEpoch,
+        };
+        await writeCredentialsFile(paths.credentialsPath, CREDS, 0);
+        const recovered = await recoverPending({
+          paths,
+          state: {
+            epoch: 2,
+            lastMutation: "signIn",
+            mtimeFloorMs: 0,
+            accountRetirements: [earlier],
+            retirementsEvictedThrough: 0,
+            pending: {
+              op: "signOut",
+              nextEpoch: preparedEpoch,
+              targetDigest: null,
+              floorCandidate: 0,
+              accountRetirement: receipt,
+            },
           },
-        },
-      });
+        });
 
-      expect(recovered).toEqual({
-        epoch: SIGN_OUT_RANGE,
-        lastMutation: "signOut",
-        mtimeFloorMs: 0,
-        pending: null,
-        accountRetirements: [earlier, receipt],
-      });
-      expect(readFileSync(markerPath, "utf8")).not.toBe(previousMarker);
-      expect(await readSidecar(paths.metaPath)).toEqual({
-        kind: "present",
-        state: recovered,
-      });
-    });
+        const active = { ...receipt, epoch: SIGN_OUT_RANGE };
+        expect(recovered).toEqual({
+          epoch: SIGN_OUT_RANGE,
+          lastMutation: "signOut",
+          mtimeFloorMs: 0,
+          pending: null,
+          accountRetirements: [earlier, active],
+        });
+        expect(currentAccountRetirement(recovered)).toEqual(active);
+        expect(readFileSync(markerPath, "utf8")).not.toBe(previousMarker);
+        expect(await readSidecar(paths.metaPath)).toEqual({
+          kind: "present",
+          state: recovered,
+        });
+      },
+    );
 
     // One sign-out is one receipt and one range advance: a current writer's
     // sign-out already began its range, and a released writer's did not.
@@ -780,13 +794,16 @@ describe("credentials WAL", () => {
     ])(
       "keeps %s committed sign-out's receipts, watermark and undo digest, with one range advance, when it rolls back a write that never landed",
       async (_writer, signedOutEpoch, recoveredEpoch) => {
-        const receipts = [
-          {
-            accountHash: credentialAccountHash(CREDS.user.id),
-            id: "00000000-0000-4000-8000-000000000003",
-            epoch: signedOutEpoch,
-          },
-        ];
+        const earlier = {
+          accountHash: credentialAccountHash("u0"),
+          id: "00000000-0000-4000-8000-000000000005",
+          epoch: 2,
+        };
+        const signedOut = {
+          accountHash: credentialAccountHash(CREDS.user.id),
+          id: "00000000-0000-4000-8000-000000000003",
+          epoch: signedOutEpoch,
+        };
         await writeCredentialsFile(
           paths.credentialsPath,
           { ...CREDS, token: "stray" },
@@ -799,8 +816,8 @@ describe("credentials WAL", () => {
             lastMutation: "signOut",
             mtimeFloorMs: 0,
             undoTokenDigest: "a".repeat(64),
-            accountRetirements: receipts,
-            retirementsEvictedThrough: 4,
+            accountRetirements: [earlier, signedOut],
+            retirementsEvictedThrough: 1,
             pending: {
               op: "signIn",
               nextEpoch: signedOutEpoch + 1,
@@ -810,14 +827,16 @@ describe("credentials WAL", () => {
           },
         });
 
+        const active = { ...signedOut, epoch: recoveredEpoch };
         expect(recovered).toMatchObject({
           epoch: recoveredEpoch,
           lastMutation: "signOut",
           pending: null,
           undoTokenDigest: "a".repeat(64),
-          accountRetirements: receipts,
-          retirementsEvictedThrough: 4,
+          accountRetirements: [earlier, active],
+          retirementsEvictedThrough: 1,
         });
+        expect(currentAccountRetirement(recovered)).toEqual(active);
         expect(await readCredentialsFile(paths.credentialsPath)).toBeNull();
       },
     );
