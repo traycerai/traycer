@@ -676,7 +676,7 @@ describe("AuthService cloudAuthorized verdict propagation on in-place transition
     expect(useAuthStore.getState().status).toBe("unverified");
 
     expect(service.voiceCallStanding(authority)).toBe("suspended");
-    expect(notifications).toBeGreaterThanOrEqual(1);
+    expect(notifications).toBe(2);
     const afterDemotion = notifications;
 
     service.applyExternalSession(
@@ -685,7 +685,7 @@ describe("AuthService cloudAuthorized verdict propagation on in-place transition
 
     expect(useAuthStore.getState().status).toBe("signed-in");
     expect(service.voiceCallStanding(authority)).toBe("live");
-    expect(notifications).toBeGreaterThan(afterDemotion);
+    expect(notifications - afterDemotion).toBe(2);
     subscription.dispose();
   });
 

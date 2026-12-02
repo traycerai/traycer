@@ -99,7 +99,6 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import { restoreDefaultAudioSession } from "@/lib/audio-session";
 import { useTracySurfaceStore } from "@/stores/bots/tracy-surface-store";
 import {
-  bringSignInCurrent,
   ownsLastCall,
   useVoiceSessionStore,
   type CallFocus,
@@ -217,6 +216,17 @@ function refusalFor(failure: AttemptFailure | null): VoiceRefusal {
 /** The account signed in now; `null` signed out. */
 function signedInAccount(): string | null {
   return useAuthStore.getState().contextMetadata?.userId ?? null;
+}
+
+/**
+ * Why a call that lost its sign-in ends: the switch's own end when another
+ * account now holds the window, else a session change.
+ */
+function signInLossReason(callAccount: string | null): VoiceEndReason {
+  const account = signedInAccount();
+  return account !== null && account !== callAccount
+    ? "account"
+    : "session-changed";
 }
 
 /**
@@ -903,30 +913,22 @@ export function CallController(): ReactNode {
   }, [end]);
 
   // Every change of the call's sign-in standing, acted on in the notification
-  // itself. The voice store's sign-in is brought current first, whichever
-  // auth-store listener ran first, so a switch or sign-out that moves it has
-  // already ended the call through the ownership subscription below, once.
-  // A call whose sign-in is still found retired ends at once, with or without
-  // words waiting: as the switch's own end when another account now holds the
-  // window, else as a session change. Otherwise the pump runs, so words held
-  // while the sign-in was suspended go once it is live. Subscribed for the
-  // controller's life, so no change can be missed.
+  // itself. A switch or sign-out that moves the voice store's sign-in has
+  // already ended the call through the ownership subscription below, since
+  // the store's own listener runs first. A call, dialling or live, whose
+  // sign-in is still found retired ends at once, with or without words
+  // waiting. Otherwise the pump runs, so words held while the sign-in was
+  // suspended go once it is live. Subscribed for the controller's life, so no
+  // change can be missed.
   useEffect(() => {
     const subscription = auth.onVoiceCallStandingChange(() => {
-      bringSignInCurrent();
       const authority = callAuthorityRef.current;
       if (
         authority !== null &&
-        !firstOpeningRef.current &&
         useVoiceSessionStore.getState().phase !== "idle" &&
         auth.voiceCallStanding(authority) === "retired"
       ) {
-        const account = signedInAccount();
-        endRef.current(
-          account !== null && account !== callAccountRef.current
-            ? "account"
-            : "session-changed",
-        );
+        endRef.current(signInLossReason(callAccountRef.current));
         return;
       }
       pumpRef.current();
@@ -1705,12 +1707,7 @@ export function CallController(): ReactNode {
         ) {
           return;
         }
-        const account = signedInAccount();
-        endRef.current(
-          account !== null && account !== callAccountRef.current
-            ? "account"
-            : "session-changed",
-        );
+        endRef.current(signInLossReason(callAccountRef.current));
       }),
     [],
   );

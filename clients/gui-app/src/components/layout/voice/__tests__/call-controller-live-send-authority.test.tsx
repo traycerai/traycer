@@ -676,6 +676,20 @@ function externalSessionForUser(
   };
 }
 
+/**
+ * Runs `retire`, then reads the call's end at once, inside the same act and
+ * before any await: the standing notification ends the call in the
+ * notification itself.
+ */
+function expectEndedAtOnce(retire: () => void, reason: string): void {
+  act(() => {
+    retire();
+    const state = useVoiceSessionStore.getState();
+    expect(state.phase).toBe("idle");
+    expect(state.endReason).toBe(reason);
+  });
+}
+
 /** The outcome line, mounted as the composer draws it. */
 function renderOutcomeLine(): void {
   render(
@@ -773,7 +787,7 @@ describe("a live call's words and its sign-in session", () => {
     await say("Hold the build");
     expect(fake.dispatched).toEqual([]);
 
-    startSignOutThatFails();
+    expectEndedAtOnce(() => startSignOutThatFails(), "session-changed");
     await settle();
 
     expect(fake.dispatched).toEqual([]);
@@ -798,10 +812,13 @@ describe("a live call's words and its sign-in session", () => {
     suspend();
     await say("Hold the build");
 
-    const signOut = startSignOutThatFails();
+    const signOuts: Array<{ readonly fail: () => void }> = [];
+    expectEndedAtOnce(() => {
+      signOuts.push(startSignOutThatFails());
+    }, "session-changed");
     await settle();
     expect(ended()).toBe("session-changed");
-    signOut.fail();
+    signOuts.forEach((signOut) => signOut.fail());
     await Promise.allSettled(pendingSignOuts);
 
     expect(fake.dispatched).toEqual([]);
@@ -812,7 +829,7 @@ describe("a live call's words and its sign-in session", () => {
     suspend();
     await say("Hold the build");
 
-    service.dispose();
+    expectEndedAtOnce(() => service.dispose(), "session-changed");
     await settle();
 
     expect(fake.dispatched).toEqual([]);
@@ -906,7 +923,7 @@ describe("a call whose sign-in is retired with nothing waiting to be sent", () =
     await dial();
     renderOutcomeLine();
 
-    startSignOutThatFails();
+    expectEndedAtOnce(() => startSignOutThatFails(), "session-changed");
     await settle();
 
     expect(ended()).toBe("session-changed");
@@ -919,7 +936,7 @@ describe("a call whose sign-in is retired with nothing waiting to be sent", () =
     await dial();
     renderOutcomeLine();
 
-    service.dispose();
+    expectEndedAtOnce(() => service.dispose(), "session-changed");
     await settle();
 
     expect(ended()).toBe("session-changed");
@@ -955,6 +972,41 @@ describe("a call whose sign-in is retired with nothing waiting to be sent", () =
     expect(ended()).toBe("account");
     expect(fake.dispatched).toEqual([]);
   });
+});
+
+describe("a call that is still dialling when its sign-in is retired", () => {
+  it.each([
+    {
+      how: "a sign-out starts and its delete fails",
+      retire: () => startSignOutThatFails(),
+    },
+    { how: "the auth service is disposed", retire: () => service.dispose() },
+  ])(
+    "refuses the dial as session-changed at once when $how, sending nothing and minting no more",
+    async ({ retire }) => {
+      const answer = deferred<VoiceSessionMintFetchResult>();
+      const mintOnHost = vi.spyOn(host, "mintVoiceSession");
+      mintOnHost.mockImplementationOnce(() => answer.promise);
+      act(() => driverOf().start(CHANNEL_CALL));
+      await settle();
+      expect(mintOnHost).toHaveBeenCalledTimes(1);
+      expect(useVoiceSessionStore.getState().phase).toBe("connecting");
+
+      act(() => {
+        retire();
+        const state = useVoiceSessionStore.getState();
+        expect(state.phase).toBe("idle");
+        expect(state.refusal).toBe("session-changed");
+      });
+      answer.resolve(okMint("vs-late"));
+      await settle();
+
+      expect(useVoiceSessionStore.getState().refusal).toBe("session-changed");
+      expect(useVoiceSessionStore.getState().phase).toBe("idle");
+      expect(fake.dispatched).toEqual([]);
+      expect(mintOnHost).toHaveBeenCalledTimes(1);
+    },
+  );
 });
 
 describe("a switch of account with a call live", () => {
@@ -994,8 +1046,8 @@ describe("a switch of account with a call live", () => {
   );
 });
 
-describe("the sign-in marker's two listeners", () => {
-  it("ends the call and claims its line for the sign-in it ended under, never one that moved in during the teardown", async () => {
+describe("the sign-in an account end is made under", () => {
+  it("claims the line for the sign-in the end captured, never a later one that is retired while the end is written", async () => {
     await dial();
     let retired = false;
     const unsubscribe = useVoiceSessionStore.subscribe((state, previous) => {
@@ -1022,82 +1074,6 @@ describe("the sign-in marker's two listeners", () => {
     expect(useVoiceSessionStore.getState().phase).toBe("idle");
     expect(ownsLastCall(useVoiceSessionStore.getState())).toBe(false);
   });
-
-  it.each([
-    { order: "the voice store's listener first", probeFirst: false },
-    { order: "another auth-store listener first", probeFirst: true },
-  ])(
-    "shows the account line exactly once, with $order, through a real controller and auth service",
-    async ({ probeFirst }) => {
-      cleanup();
-      vi.resetModules();
-      const authStoreModule = await import("@/stores/auth/auth-store");
-      let bringCurrent: (() => void) | null = null;
-      if (probeFirst) {
-        authStoreModule.useAuthStore.subscribe(() => bringCurrent?.());
-      }
-      const voiceStoreModule =
-        await import("@/stores/voice/voice-session-store");
-      bringCurrent = voiceStoreModule.bringSignInCurrent;
-      const { AuthService: FreshAuthService } =
-        await import("@/lib/auth/auth-service");
-      const { CallController: FreshController } =
-        await import("../call-controller");
-      const { VoiceOutcomeLine: FreshLine } =
-        await import("../voice-ended-line");
-      const freshHost = new MockRunnerHost({
-        signInUrl:
-          "https://auth.traycer.ai/sign-in?redirect_uri=traycer%3A%2F%2Fauth",
-        authnBaseUrl: "http://localhost:5005",
-        localHost: null,
-        hosts: [],
-        workspaceFolderPickerPaths: undefined,
-        hasLocalHost: undefined,
-        traycerCli: undefined,
-      });
-      const fresh = new FreshAuthService({ runnerHost: freshHost });
-      vi.spyOn(freshHost, "mintVoiceSession").mockImplementation(() =>
-        Promise.resolve(okMint("vs1")),
-      );
-      vi.spyOn(freshHost, "getVoiceAvailability").mockImplementation(() =>
-        Promise.resolve({ kind: "ok", available: true, voiceSelection: null }),
-      );
-      vi.spyOn(freshHost, "endVoiceSession").mockImplementation(() =>
-        Promise.resolve({ kind: "ok", closedAt: 1 }),
-      );
-      fake.auth.current = fresh;
-      await freshHost.tokenStore.signIn(
-        { token: "user-1-token", refreshToken: "user-1-refresh" },
-        { id: "user-1", email: "user-1@example.com", name: "user-1 display" },
-      );
-      await fresh.start();
-      const client = new QueryClient();
-      render(
-        <QueryClientProvider client={client}>
-          <FreshController />
-          <FreshLine surface="composer" />
-        </QueryClientProvider>,
-      );
-      const freshVoice = voiceStoreModule.useVoiceSessionStore;
-      act(() => freshVoice.getState().driver?.start(CHANNEL_CALL));
-      await settle();
-      expect(freshVoice.getState().phase).toBe("live");
-
-      act(() =>
-        fresh.applyExternalSession(
-          externalSessionForUser("user-2", "user-2-token"),
-        ),
-      );
-      await settle();
-
-      expect(freshVoice.getState().endReason).toBe("account");
-      expect(voiceStoreModule.ownsLastCall(freshVoice.getState())).toBe(true);
-      expect(drawnLines()).toEqual([ACCOUNT_COPY]);
-      expect(fake.track.stop).toHaveBeenCalledTimes(1);
-      cleanup();
-      fresh.dispose();
-    },
-  );
 });
 
 describe("a refused send's warning", () => {
@@ -1219,7 +1195,8 @@ describe("a call under the real shell admission", () => {
     expect(useAuthStore.getState().status).toBe("signing-in");
     const state = useVoiceSessionStore.getState();
     expect(state.phase).toBe("idle");
-    expect(state.endReason === null || state.endReason === "ended").toBe(true);
+    // The shell's unmount ends the call as the person's own end: no reason.
+    expect(state.endReason).toBeNull();
     expect(engine().close).toHaveBeenCalled();
     expect(fake.dispatched).toEqual([]);
     expect(mintOnHost.mock.calls.length).toBe(mintsBefore);

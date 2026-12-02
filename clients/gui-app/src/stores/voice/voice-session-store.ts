@@ -574,23 +574,26 @@ function identityOf(state: AuthState): AuthIdentity {
   };
 }
 
+/**
+ * One listener for the window, installed at import: the sign-in moves at the
+ * auth-store write itself, with nothing mounted, so a confirmed sign-out or a
+ * switch of account is never missed and the shell's unmount, the call
+ * controller's own switch handling and a late answer to a dial are all judged
+ * against the sign-in already current.
+ *
+ * It is subscribed at import and never unsubscribed. The call controller
+ * imports this module and subscribes its own auth-store listener (through
+ * the auth service) only when it mounts, so in every notification the
+ * sign-in has moved before the controller looks. A new identity generation
+ * in the auth service writes no auth store and moves nothing here.
+ */
 let compareAgainst = classifyAuthIdentity(
   null,
   identityOf(useAuthStore.getState()),
   useAuthStore.getState().signedOutCause,
   true,
 ).compareNextAgainst;
-
-/**
- * Moves the sign-in to match the auth store as it is now: once for a
- * confirmed sign-out or a switch of account, and not at all for a state
- * already taken in. So the listener below and any other auth-store listener
- * that calls it first (the call controller's, through the auth service) move
- * it exactly once per transition, in either order. It reads the auth store
- * and writes only the voice store.
- */
-export function bringSignInCurrent(): void {
-  const state = useAuthStore.getState();
+useAuthStore.subscribe((state) => {
   const { transition, compareNextAgainst } = classifyAuthIdentity(
     compareAgainst,
     identityOf(state),
@@ -601,16 +604,7 @@ export function bringSignInCurrent(): void {
   if (transition?.kind === "signedOut" || transition?.kind === "userSwitched") {
     useVoiceSessionStore.getState().retireSignIn();
   }
-}
-
-/**
- * One listener for the window, installed at import: the sign-in moves at the
- * auth-store write itself, with nothing mounted, so a confirmed sign-out or a
- * switch of account is never missed and the shell's unmount, the call
- * controller's own switch handling and a late answer to a dial are all judged
- * against the sign-in already current.
- */
-useAuthStore.subscribe(() => bringSignInCurrent());
+});
 
 /**
  * What the call's toggle (the shortcut on a bot's message box)
