@@ -283,6 +283,84 @@ describe("BrowserSessionsStreamClient", () => {
 });
 
 describe("BrowserScreencastStreamClient", () => {
+  it.each([0, 1, 2])(
+    "projects typed input to the negotiated screencast 2.%s contract",
+    (minor) => {
+      const { factory, sockets } = makeFactory();
+      const stream = new BrowserScreencastStreamClient({
+        wsStreamClient: makeClient(factory),
+        scope: { kind: "independent" },
+        sessionId: "browser-session-1",
+        tabId: "browser-tab-1",
+        maxWidth: 1280,
+        maxHeight: 720,
+        quality: 80,
+        format: "jpeg",
+        role: "tile",
+        handoffToken: null,
+        callbacks: {
+          onServerFrame: () => undefined,
+          onConnectionStatus: () => undefined,
+        },
+      });
+      const socket = sockets[0];
+      socket.fireOpen();
+      const manifest = buildStreamManifest(
+        hostStreamRpcRegistry,
+        SERVES_EVERY_INSTALLED_MAJOR,
+      );
+      socket.fireText({
+        kind: "openAck",
+        manifest: {
+          ...manifest,
+          "browser.screencast": { ...manifest["browser.screencast"], minor },
+        },
+      });
+      expect(parseSent(socket.textSent[1]).schemaVersion).toMatchObject({
+        major: 2,
+        minor,
+      });
+
+      const text = {
+        kind: "insertText",
+        hasBinaryPayload: false,
+        armEpoch: 1,
+        seq: 0,
+        text: "word",
+      } as const;
+      const keyDown = {
+        kind: "keyboard",
+        hasBinaryPayload: false,
+        armEpoch: 1,
+        seq: 1,
+        type: "rawKeyDown",
+        code: "Enter",
+        key: "Enter",
+        modifiers: 0,
+        autoRepeat: false,
+      } as const;
+      stream.sendClientFrame({ ...text, castSequence: 7 });
+      stream.sendClientFrame({ ...keyDown, castSequence: null });
+
+      const sent = socket.textSent.slice(2).map(parseSent);
+      expect(sent).toEqual(
+        minor >= 2
+          ? [
+              { ...text, castSequence: 7 },
+              { ...keyDown, castSequence: null },
+            ]
+          : [text, keyDown],
+      );
+      const legacy =
+        hostStreamRpcRegistry["browser.screencast"][2].versions[1].contract
+          .clientFrameSchema;
+      expect(legacy.safeParse({ ...text, castSequence: 7 }).success).toBe(
+        false,
+      );
+      stream.close();
+    },
+  );
+
   it("pairs a frame envelope with its binary payload and leaves acking to the consumer", () => {
     const { factory, sockets } = makeFactory();
     const client = makeClient(factory);
@@ -808,7 +886,7 @@ describe("BrowserScreencastStreamClient against a @1-only host (epic scope)", ()
   });
 });
 
-describe("browser.sessions / browser.screencast: the `independent` scope uses @2.1", () => {
+describe("browser.sessions / browser.screencast with independent scope", () => {
   it("sends the strict scope request to a @1-only host and surfaces its frozen-schema refusal", () => {
     const { factory, sockets } = makeFactory();
     const client = makeClient(factory);

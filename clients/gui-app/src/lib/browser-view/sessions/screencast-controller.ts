@@ -8,11 +8,12 @@ import type {
   PointerEvent as ReactPointerEvent,
   RefObject,
 } from "react";
-import type {
-  BrowserScreencastCaptureMode,
-  BrowserScreencastClientFrame,
-  BrowserScreencastMetadata,
-  BrowserScreencastServerFrame,
+import {
+  projectBrowserScreencastClientFrameToV21,
+  type BrowserScreencastCaptureMode,
+  type BrowserScreencastClientFrame,
+  type BrowserScreencastMetadata,
+  type BrowserScreencastServerFrame,
 } from "@traycer/protocol/host/browser/contracts";
 import { appLogger } from "@/lib/logger";
 import { isWindowFocusRestore } from "@/lib/browser-view/tiles/window-focus-restore";
@@ -369,7 +370,11 @@ type PendingInput =
     }
   | { readonly kind: "click"; readonly press: PointerPress }
   | { readonly kind: "lostPress" }
-  | { readonly kind: "text"; readonly text: string }
+  | {
+      readonly kind: "text";
+      readonly text: string;
+      readonly castSequence: number | null;
+    }
   | { readonly kind: "nav"; readonly frame: ScreencastNavInput };
 
 /**
@@ -552,12 +557,15 @@ export function createScreencastController(options: {
     (readVideoPainting() ? refs.videoRef.current : null) ??
     refs.imageRef.current;
 
+  const presentedCastSequence = (): number | null =>
+    captureMode === "jpeg" ? (presentedFrame?.sequence ?? null) : null;
+
   /** An epoch can only address the decoded video that the viewer sees. */
   const correlationToken = (): number | null => {
     if (captureMode === "video") {
       return readVideoPainting() ? viewportEpoch : null;
     }
-    return presentedFrame?.sequence ?? null;
+    return presentedCastSequence();
   };
 
   const currentSurface = (): PressSurface => ({
@@ -650,6 +658,12 @@ export function createScreencastController(options: {
       seq: inputSequence,
     };
     inputSequence += 1;
+    // The video channel has no JPEG document to correlate, and older video
+    // peers parse these same frames without negotiated JPEG input fields.
+    const onWire =
+      captureMode === "video"
+        ? projectBrowserScreencastClientFrameToV21(wire)
+        : wire;
     const transport = inputTransport;
     const preferred =
       transport === null || captureMode !== "video" ? null : channel;
@@ -664,7 +678,7 @@ export function createScreencastController(options: {
     if (
       label !== null &&
       transport !== null &&
-      transport(label, JSON.stringify(wire))
+      transport(label, JSON.stringify(onWire))
     ) {
       if (preferred === "input-reliable") {
         // The host acks only what arrives on the mux, so the same frame goes
@@ -674,7 +688,7 @@ export function createScreencastController(options: {
         // copy earns is what says this frame has been consumed.
         unconsumedReliableSeq = wire.seq;
         lastMuxInputSeq = wire.seq;
-        sendFrame(wire);
+        sendFrame(onWire);
       }
       return;
     }
@@ -686,7 +700,7 @@ export function createScreencastController(options: {
     // ack does.
     if (transport !== null) inputTransport = null;
     lastMuxInputSeq = wire.seq;
-    sendFrame(wire);
+    sendFrame(onWire);
   };
 
   /**
@@ -979,7 +993,11 @@ export function createScreencastController(options: {
         case "text":
           if (!textTargetLost) {
             beforeDiscrete();
-            sendInput({ kind: "insertText", text: entry.text });
+            sendInput({
+              kind: "insertText",
+              text: entry.text,
+              castSequence: entry.castSequence,
+            });
           }
           break;
         case "nav":
@@ -1014,11 +1032,17 @@ export function createScreencastController(options: {
    * the transient input.
    */
   const commitText = (text: string): void => {
+    const castSequence = presentedCastSequence();
     if (activeArmEpoch !== null) {
-      if (!textTargetLost) sendInput({ kind: "insertText", text });
+      if (!textTargetLost)
+        sendInput({ kind: "insertText", text, castSequence });
       return;
     }
     armForGesture();
+    // A same-URL reload can report loading both before and after committing
+    // the new document. Holding text now risks replaying it across that
+    // boundary on a peer that cannot check the presented frame.
+    if (navLoading) return;
     let held = 0;
     for (const entry of pendingInput) {
       if (entry.kind === "text") held += entry.text.length;
@@ -1026,14 +1050,15 @@ export function createScreencastController(options: {
     const kept = text.slice(0, Math.max(0, PENDING_TEXT_LIMIT - held));
     if (kept === "") return;
     const last = pendingInput.at(-1);
-    if (last?.kind === "text") {
+    if (last?.kind === "text" && last.castSequence === castSequence) {
       pendingInput[pendingInput.length - 1] = {
         kind: "text",
         text: last.text + kept,
+        castSequence,
       };
       return;
     }
-    pendingInput.push({ kind: "text", text: kept });
+    pendingInput.push({ kind: "text", text: kept, castSequence });
   };
 
   /** A press refused before it reached the page, in the order it was made. */
@@ -1062,7 +1087,14 @@ export function createScreencastController(options: {
     for (const [identity, { frame }] of forwardedKeyDowns) {
       if (codeLessOnly && frame.code !== "") continue;
       forwardedKeyDowns.delete(identity);
-      sendInput({ ...frame, type: "keyUp", autoRepeat: false });
+      sendInput({
+        kind: "keyboard",
+        type: "keyUp",
+        code: frame.code,
+        key: frame.key,
+        modifiers: frame.modifiers,
+        autoRepeat: false,
+      });
     }
   };
 
@@ -1544,6 +1576,7 @@ export function createScreencastController(options: {
 
   const prepareKeyDown = (
     event: KeyReleaseEvent,
+    castSequence: number | null,
   ): {
     readonly identity: string;
     readonly down: ForwardedKeyDown;
@@ -1562,6 +1595,7 @@ export function createScreencastController(options: {
       frame: {
         kind: "keyboard",
         type: "rawKeyDown",
+        castSequence,
         code,
         ...screencastHistoryKey(event, isMac(), hostIsMac),
         autoRepeat: event.repeat,
@@ -1595,11 +1629,12 @@ export function createScreencastController(options: {
       event.preventDefault();
       return;
     }
+    const castSequence = presentedCastSequence();
     if (!MODIFIER_KEYS.has(key)) engageControl();
     // A key still held from the keystroke before typed nothing that this
     // input saw; it is sent before the next one.
     flushPendingKey();
-    const { identity, down } = prepareKeyDown(event);
+    const { identity, down } = prepareKeyDown(event, castSequence);
     const { code } = down.frame;
     if (key.length !== 1 || event.ctrlKey || event.metaKey) {
       event.preventDefault();
@@ -1613,6 +1648,7 @@ export function createScreencastController(options: {
       char: {
         kind: "keyboard",
         type: "char",
+        castSequence,
         code,
         key,
         modifiers: inputModifiers(event),
@@ -1882,7 +1918,11 @@ export function createScreencastController(options: {
     noteNavState: (url, loading) => {
       // A redirect or navigation takes the target away from held keys and
       // composition alike. A repeated report leaves their target alone.
-      if (url !== navUrl || (loading && !navLoading)) invalidateTextTarget();
+      if (url !== navUrl || (loading && !navLoading)) {
+        invalidateTextTarget();
+        // Text already committed while arming still belongs to the old page.
+        pendingInput = pendingInput.filter((entry) => entry.kind !== "text");
+      }
       navUrl = url;
       navLoading = loading;
     },
@@ -1985,13 +2025,19 @@ export function createScreencastController(options: {
         const text = event.clipboardData.getData("text/plain");
         event.preventDefault();
         if (text === "" || textTargetLost || activeDialog !== null) return;
-        sendInput({ kind: "insertText", text });
+        sendInput({
+          kind: "insertText",
+          text,
+          castSequence: presentedCastSequence(),
+        });
       },
       onCompositionStart: () => {
         // The key that started it is part of the composition, not a key.
         pendingKey = null;
         composing = true;
-        compositionVoided = activeDialog !== null;
+        // An unarmed composition can outlive an ambiguous same-URL load.
+        compositionVoided =
+          activeDialog !== null || (activeArmEpoch === null && navLoading);
         listeners.onComposingChange(true);
         // Composing is typing into the tab: ask for control now, so the grant
         // is usually back before the text is committed.
