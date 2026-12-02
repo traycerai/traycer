@@ -179,6 +179,7 @@ vi.mock("../../service", async (importOriginal) => {
         hostStartAdoptionLabel: async (label) => label.id,
         stopForRestart: async () => ({ forcedRecycle: false }),
         relaunchAfterRestart: async () => undefined,
+        relaunchRegistration: async () => ({ kind: "registered" as const }),
         takeoverDesktopRegistration: async () => {
           throw new Error("Unexpected desktop registration takeover");
         },

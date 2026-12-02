@@ -8390,19 +8390,25 @@ describe("Windows cooperative stop", () => {
 
   function expectTaskStateFingerprint(
     calls: readonly RecordedCall[],
-    xml: string,
+    xml: string | readonly string[],
     count: number,
   ): void {
-    const fingerprint = createHash("sha256").update(xml, "utf8").digest("hex");
+    const expected = typeof xml === "string" ? Array(count).fill(xml) : xml;
+    const fingerprints = expected.map((entry) =>
+      createHash("sha256").update(entry, "utf8").digest("hex"),
+    );
     const stateReads = calls.filter((call) =>
       isRegisteredTaskStateRead(call.command, call.args),
     );
     expect(stateReads).toHaveLength(count);
     expect(
-      stateReads.every((call) =>
-        (call.args[3] ?? "").includes(`if ($digest -ne '${fingerprint}')`),
-      ),
-    ).toBe(true);
+      stateReads.map((call) => {
+        const match = (call.args[3] ?? "").match(
+          /if \(\$digest -ne '([0-9a-f]+)'\)/,
+        );
+        return match?.[1] ?? null;
+      }),
+    ).toEqual(fingerprints);
   }
 
   const exactTaskInstanceEnumerator = [
@@ -9489,6 +9495,12 @@ describe("Windows cooperative stop", () => {
         "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>",
         "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n    <DisallowStartIfOnBatteries>true</DisallowStartIfOnBatteries>",
       );
+      const releasedXml =
+        releasedDefinition === "changed-ignore-new"
+          ? changedXml
+          : releasedDefinition === "disabled"
+            ? xml.replace("<Enabled>true</Enabled>", "<Enabled>false</Enabled>")
+            : xml;
       setWindowsDefinitionDepsForTests({
         ...ownedDefinitionDeps(label),
         queryTaskXml: async () => {
@@ -9552,11 +9564,23 @@ describe("Windows cooperative stop", () => {
         controller.relaunchAfterRestart(label, stopped),
       );
 
-      expect(queryCount).toBe(3);
+      expect(queryCount).toBe(
+        releasedDefinition === "absent" || releasedDefinition === "unreadable"
+          ? 3
+          : 4,
+      );
       const stateReads = calls.filter((call) =>
         isRegisteredTaskStateRead(call.command, call.args),
       );
-      expectTaskStateFingerprint(stateReads, xml, 2);
+      expectTaskStateFingerprint(
+        stateReads,
+        releasedDefinition === "absent" || releasedDefinition === "unreadable"
+          ? [xml]
+          : [xml, releasedXml],
+        releasedDefinition === "absent" || releasedDefinition === "unreadable"
+          ? 1
+          : 2,
+      );
       expect(
         calls.filter(
           (call) => call.command === "schtasks" && call.args[0] === "/Run",
@@ -9620,7 +9644,7 @@ describe("Windows cooperative stop", () => {
       code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
       message: `schtasks /Run failed for ${windowsTaskName(label)} (scheduler-refused).`,
     });
-    expect(queryCount).toBe(3);
+    expect(queryCount).toBe(4);
     expectOnlyTaskStateReads(calls, 2);
     expect(
       calls.some(

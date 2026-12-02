@@ -126,6 +126,7 @@ import {
   type WindowsTaskCreateStager,
   type WindowsTaskOwnership,
   type WindowsTaskOwnershipDeps,
+  type WindowsTaskRunGate,
   type WindowsTaskVerbGate,
 } from "./windows-task-gate";
 import { taskDefinitionWithoutComments } from "./windows-task-definition";
@@ -143,6 +144,7 @@ import {
 import { cliInstallHomeDir, hostHomeDir } from "../../store/paths";
 import type {
   InstallServiceOptions,
+  RelaunchRegistration,
   RestartStop,
   ServiceController,
   ServiceStatus,
@@ -311,6 +313,10 @@ export function createWindowsController(
             : { windowsRestartBaseline: restartBaseline }),
         };
       }
+      // The relaunch asks this before it acts; asked here, before anything is
+      // stopped, a host nothing would start again is never taken down. The
+      // strict branch above already refuses any task but the caller's.
+      await refuseWhenNoTaskToRun(label);
       await stopService(label, run, deps, createRunner, {
         force: options.force,
         standDown: { intent: "restart", operation: "restart" },
@@ -318,8 +324,9 @@ export function createWindowsController(
       });
       return { forcedRecycle: false };
     },
-    relaunchAfterRestart: (label, stopped) =>
-      runTaskAndVerifyStart(
+    relaunchAfterRestart: async (label, stopped) => {
+      await refuseWhenNoTaskToRun(label);
+      return runTaskAndVerifyStart(
         label,
         run,
         relaunchRefusedReport(label),
@@ -328,6 +335,11 @@ export function createWindowsController(
         null,
         stopped,
         "after-stop",
+      );
+    },
+    relaunchRegistration: async (label) =>
+      registrationOfRunGate(
+        await gateWindowsTaskRun(label, taskOwnershipDeps(label)),
       ),
     // SMAppService is macOS-only, so there is no second registration path
     // that could compete with the Scheduled Task here.
@@ -987,6 +999,28 @@ function launcherRestoreFailed(
 // launcher tree as a failure is an OS semantic nothing here can pin down (see
 // the launcher's own note on exit 75), so the scheduler may bring the host
 // back within a minute through ordinary admission.
+/**
+ * What `/Run` can start: the task the run gate permits, when one is there. An
+ * absent task is permitted by the gate and then fails at `/Run`.
+ */
+function registrationOfRunGate(gate: WindowsTaskRunGate): RelaunchRegistration {
+  return gate.kind === "permitted" && gate.task.kind !== "absent"
+    ? { kind: "registered" }
+    : { kind: "none" };
+}
+
+async function refuseWhenNoTaskToRun(label: ServiceLabel): Promise<void> {
+  const gate = await gateWindowsTaskRun(label, taskOwnershipDeps(label));
+  if (registrationOfRunGate(gate).kind === "registered") return;
+  if (gate.kind === "not-owned") throw gate.error;
+  throw cliError({
+    code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+    message: `Cannot restart the host: the Scheduled Task '${windowsTaskName(label)}' is not registered, so nothing would start the host again. Run 'traycer host service install' to register it.`,
+    details: { task: windowsTaskName(label) },
+    exitCode: 1,
+  });
+}
+
 function relaunchRefusedReport(label: ServiceLabel): RefusedSpawnEdgeReport {
   const taskName = windowsTaskName(label);
   return {

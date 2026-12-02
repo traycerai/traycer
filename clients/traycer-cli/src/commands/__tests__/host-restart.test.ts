@@ -195,6 +195,7 @@ vi.mock("../../service", async (importOriginal) => {
           listenUrl: null,
           pid: null,
         }),
+        relaunchRegistration: async () => ({ kind: "registered" as const }),
         stop: async () => {
           mocks.controllerCalls.push("stop");
         },
@@ -561,6 +562,182 @@ describe("buildHostRestartCommand", () => {
       "lock released",
     ]);
   });
+
+  it("macOS: a CLI label still loaded after its plist is gone is stopped and kickstarted through the real controller", async () => {
+    const { createMacosController } =
+      await import("../../service/platforms/macos");
+    const { serviceLabelFor } = await import("../../service/label");
+    const label = serviceLabelFor("production");
+    const calls: string[] = [];
+    const controller = createMacosController(async (_command, args) => {
+      calls.push(args.join(" "));
+      if (args[0] === "print" && args[1]?.endsWith(".agent") === true) {
+        return { stdout: "", stderr: "not loaded", exitCode: 113 };
+      }
+      if (args[0] === "print") {
+        return {
+          stdout: `gui/501/${label.id} = {\n\ttype = LaunchAgent\n\tstate = running\n}\n`,
+          stderr: "",
+          exitCode: 0,
+        };
+      }
+      return { stdout: "", stderr: "", exitCode: 0 };
+    });
+    mocks.realController = controller;
+    await expect(controller.status(label)).resolves.toMatchObject({
+      state: "not-installed",
+    });
+    const { buildHostRestartCommand } = await import("../host-restart");
+
+    await buildHostRestartCommand({
+      ifIdle: false,
+      force: false,
+      deferIfParked: false,
+      expectedHost: null,
+      lifecycleOrigin: "terminal",
+    })(fakeCtx());
+
+    expect(calls.some((call) => call.startsWith("kill "))).toBe(true);
+    expect(
+      calls.some(
+        (call) => call.startsWith("kickstart ") && call.endsWith(label.id),
+      ),
+    ).toBe(true);
+    expect(
+      calls.some(
+        (call) =>
+          call.startsWith("kickstart ") && call.endsWith(`${label.id}.agent`),
+      ),
+    ).toBe(false);
+  });
+
+  it.each([false, true])(
+    "macOS: restart refuses before stop and leaves the published host untouched when neither label is loaded (%s)",
+    async (plistPresent) => {
+      const { createMacosController } =
+        await import("../../service/platforms/macos");
+      const { serviceLabelFor, serviceManifestPath } =
+        await import("../../service/label");
+      const { hostPidMetadataPath } = await import("../../store/paths");
+      const { readProcessStartIdentity } =
+        await import("../../store/process-identity");
+      const label = serviceLabelFor("production");
+      const child = spawn(
+        process.execPath,
+        ["-e", "setInterval(() => undefined, 1000);"],
+        { stdio: "ignore" },
+      );
+      await new Promise<void>((resolve, reject) => {
+        child.once("spawn", resolve);
+        child.once("error", reject);
+      });
+      if (child.pid === undefined)
+        throw new Error("fixture host did not spawn");
+      const identity = readProcessStartIdentity(child.pid);
+      if (identity === null)
+        throw new Error("fixture host has no start identity");
+      const pidPath = hostPidMetadataPath("production");
+      mkdirSync(dirname(pidPath), { recursive: true });
+      const pidRecord = JSON.stringify({
+        pid: child.pid,
+        hostId: "fixture-host",
+        version: "2.0.0",
+        websocketUrl: "ws://127.0.0.1:54999/rpc",
+        startedAt: "2026-01-01T00:00:00.000Z",
+        processStartIdentity: identity,
+      });
+      writeFileSync(pidPath, pidRecord, "utf8");
+      if (plistPresent) {
+        const path = serviceManifestPath(label);
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, '<?xml version="1.0"?><plist/>', "utf8");
+      }
+      const calls: string[] = [];
+      const controller = createMacosController(async (_command, args) => {
+        calls.push(args.join(" "));
+        return {
+          stdout: "",
+          stderr: "Could not find specified service",
+          exitCode: 113,
+        };
+      });
+      mocks.realController = controller;
+      try {
+        await expect(controller.status(label)).resolves.toMatchObject({
+          state: plistPresent ? "running" : "not-installed",
+        });
+        const { buildHostRestartCommand } = await import("../host-restart");
+        const restart = buildHostRestartCommand({
+          ifIdle: false,
+          force: false,
+          deferIfParked: false,
+          expectedHost: null,
+          lifecycleOrigin: "terminal",
+        });
+
+        await expect(restart(fakeCtx())).rejects.toMatchObject({
+          code: "E_SERVICE_CONTROL_FAILED",
+          message: expect.stringContaining(
+            "no job loaded under either host label",
+          ),
+        });
+
+        expect(calls.every((call) => call.startsWith("print "))).toBe(true);
+        expect(child.exitCode).toBeNull();
+        expect(
+          await (await import("node:fs/promises")).readFile(pidPath, "utf8"),
+        ).toBe(pidRecord);
+        expect(mocks.controllerCalls).toEqual([]);
+      } finally {
+        child.kill();
+        rmSync(pidPath, { force: true });
+      }
+    },
+  );
+
+  it.each(["loaded", "not-found"] as const)(
+    "Linux: host restart follows systemd LoadState=%s after the unit file is gone",
+    async (loadState) => {
+      const { createLinuxController } =
+        await import("../../service/platforms/linux");
+      const calls: string[] = [];
+      mocks.realController = createLinuxController(async (_command, args) => {
+        calls.push(args.join(" "));
+        return {
+          stdout: args.includes("--property=LoadState") ? loadState : "",
+          stderr: "",
+          exitCode: 0,
+        };
+      });
+      const { buildHostRestartCommand } = await import("../host-restart");
+      const restart = buildHostRestartCommand({
+        ifIdle: false,
+        force: false,
+        deferIfParked: false,
+        expectedHost: null,
+        lifecycleOrigin: "terminal",
+      });
+
+      if (loadState === "loaded") {
+        await expect(restart(fakeCtx())).resolves.toMatchObject({
+          data: { restarted: true },
+        });
+        expect(calls).toContain("--user restart ai.traycer.host.service");
+      } else {
+        await expect(restart(fakeCtx())).rejects.toMatchObject({
+          code: "E_SERVICE_CONTROL_FAILED",
+          message: expect.stringContaining(
+            "no 'ai.traycer.host.service' unit loaded",
+          ),
+        });
+      }
+      if (loadState === "not-found") {
+        expect(calls.some((call) => /--user (kill|stop) /.test(call))).toBe(
+          false,
+        );
+      }
+    },
+  );
 
   it("records a restart that resumes after another fixture in its original case", async () => {
     const { buildHostRestartCommand } = await import("../host-restart");

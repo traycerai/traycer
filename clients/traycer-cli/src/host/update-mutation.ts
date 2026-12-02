@@ -639,7 +639,7 @@ export async function startHostServiceWithAttempt(
   origin: HostStartOrigin,
   controller: Pick<
     ServiceController,
-    "start" | "status" | "hostStartAdoptionLabel"
+    "start" | "relaunchRegistration" | "hostStartAdoptionLabel"
   > &
     Partial<Pick<WindowsServiceController, "startForWindowsRecovery">> & {
       readonly canRunWindowsRecovery?: () => boolean;
@@ -713,7 +713,7 @@ export async function startHostServiceWithAttempt(
  */
 async function startRetryingUnacknowledged(
   capability: UpdateMutationCapability,
-  controller: Pick<ServiceController, "status">,
+  controller: Pick<ServiceController, "relaunchRegistration">,
   label: ServiceLabel,
   startOnce: () => Promise<void>,
   shutdownMode: HostShutdownMode | undefined,
@@ -773,13 +773,14 @@ async function startRetryingUnacknowledged(
  */
 async function afterUnacknowledgedStart(
   capability: UpdateMutationCapability,
-  controller: Pick<ServiceController, "status">,
+  controller: Pick<ServiceController, "relaunchRegistration">,
   label: ServiceLabel,
   shutdownMode: HostShutdownMode | undefined,
 ): Promise<StartConfirmation> {
   try {
-    const { state } = await controller.status(label);
-    if (state === "not-installed") return { kind: "unknown" };
+    if ((await controller.relaunchRegistration(label)).kind === "none") {
+      return { kind: "unknown" };
+    }
     if ((await findLiveIncumbentHost(label.environment)) !== null) {
       return { kind: "running" };
     }
@@ -912,7 +913,7 @@ export async function relaunchHostAfterRestartWithAttempt(
   origin: HostStartOrigin,
   controller: Pick<
     ServiceController,
-    "relaunchAfterRestart" | "status" | "hostStartAdoptionLabel"
+    "relaunchAfterRestart" | "relaunchRegistration" | "hostStartAdoptionLabel"
   >,
   label: ServiceLabel,
   stopped: RestartStop,

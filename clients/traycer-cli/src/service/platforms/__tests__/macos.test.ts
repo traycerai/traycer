@@ -1863,7 +1863,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
           undefined,
           undefined,
         );
-        expect(calls.map((call) => call.args[0])).toEqual(["print"]);
+        expect(calls.map((call) => call.args[0])).toEqual(["print", "print"]);
         callsNoRawStopOrRecycle(calls);
         expect(calls.some((call) => call.args[0] === "bootout")).toBe(false);
         expect(calls.some((call) => call.args[0] === "kickstart")).toBe(false);
@@ -1892,10 +1892,12 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
         "print",
         "print",
         "print",
+        "print",
         "kickstart",
       ]);
       expect(calls.map((call) => call.args[1])).toEqual([
         `gui/${process.getuid?.() ?? 0}/${label.id}.agent`,
+        cliTarget,
         `gui/${process.getuid?.() ?? 0}/${label.id}.agent`,
         cliTarget,
         cliTarget,
@@ -3386,6 +3388,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
           cliOwned
             ? [
                 ["print", agentTarget],
+                ["print", cliTarget],
                 ["print", agentTarget],
                 ["print", cliTarget],
                 ["kickstart", cliTarget],

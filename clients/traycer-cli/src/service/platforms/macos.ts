@@ -105,6 +105,7 @@ import type {
   CompetingRegistrationRetirement,
   DesktopRegistrationTakeover,
   InstallServiceOptions,
+  RelaunchRegistration,
   RestartStop,
   ServiceController,
   ServiceStatus,
@@ -203,6 +204,7 @@ export function createMacosController(
       stopServiceForRestart(label, run, options),
     relaunchAfterRestart: (label, stop) =>
       relaunchServiceAfterRestart(label, stop, run),
+    relaunchRegistration: (label) => relaunchRegistration(label, run),
     retireCompetingRegistration: (label) =>
       retireCompetingRegistration(label, run),
     takeoverDesktopRegistration: (label) =>
@@ -838,14 +840,26 @@ export async function macosServiceIsStartable(
 // unanswerable probe must never block one. Called only once the Desktop agent
 // probe came back empty, so it costs a CLI-managed machine one more `launchctl
 // print` and asks about the agent label only when the CLI label is absent.
+async function relaunchRegistration(
+  label: ServiceLabel,
+  run: ProcessRunner,
+): Promise<RelaunchRegistration> {
+  if ((await probeLabelLoaded(label.id, run)) !== "absent") {
+    return { kind: "registered" };
+  }
+  return (await probeLabelLoaded(smAppServiceAgentLabelId(label), run)) ===
+    "absent"
+    ? { kind: "none" }
+    : { kind: "registered" };
+}
+
 async function refuseWhenNeitherLabelIsLoaded(
   label: ServiceLabel,
   operation: "start" | "restart",
   run: ProcessRunner,
 ): Promise<void> {
-  if ((await probeLabelLoaded(label.id, run)) !== "absent") return;
+  if ((await relaunchRegistration(label, run)).kind === "registered") return;
   const agentLabelId = smAppServiceAgentLabelId(label);
-  if ((await probeLabelLoaded(agentLabelId, run)) !== "absent") return;
   throw cliError({
     code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
     message: `Cannot ${operation} the host: launchd has no job loaded under either host label - neither '${agentLabelId}' (registered by the Traycer app) nor '${label.id}' (registered by 'traycer host service install') - so there is nothing to ${operation}. Quit and reopen the Traycer app, which registers its agent again, or run 'traycer host service install' to register the CLI's own.`,
@@ -3164,6 +3178,11 @@ async function stopServiceForRestart(
   options: StopServiceOptions,
 ): Promise<RestartStop> {
   const desktopAgent = await probeDesktopAgentOwnership(label, run);
+  // The relaunch asks this before it acts; asked here, before anything is
+  // stopped, a host nothing would start again is never taken down.
+  if (desktopAgent === null) {
+    await refuseWhenNeitherLabelIsLoaded(label, "restart", run);
+  }
   const { force } = options;
   if (!force && options.shutdownMode === "require-cooperative") {
     const stopped = await requireCooperativeShutdown(

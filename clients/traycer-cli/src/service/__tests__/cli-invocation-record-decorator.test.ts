@@ -113,6 +113,7 @@ function baseController(
     restart: unimplemented,
     stopForRestart: unimplemented,
     relaunchAfterRestart: unimplemented,
+    relaunchRegistration: unimplemented,
     hostStartAdoptionLabel: unimplemented,
     retireCompetingRegistration: unimplemented,
     takeoverDesktopRegistration: unimplemented,
