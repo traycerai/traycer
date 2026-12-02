@@ -663,7 +663,7 @@ for (const row of rows) {
           "Provider variable commit has no function",
         );
         return outerFunction(
-          { oldKey: "MODEL_LABEL", newKey: "MODEL_LABEL_NEXT" },
+          { oldKey: "MODEL_LABEL", newKey: "MODEL_LABEL_NEXT", replace: false },
           {
             client: harness.queryClient,
             meta: commit.options.meta,
@@ -709,6 +709,7 @@ for (const row of rows) {
       outerVariablesMatch: hasExactObjectKeys(commit.state.variables, [
         "oldKey",
         "newKey",
+        "replace",
       ]),
       expectedWriteCount: row.expectedWriteCalls,
       expectedDeleteCount: row.expectedDeleteCalls,

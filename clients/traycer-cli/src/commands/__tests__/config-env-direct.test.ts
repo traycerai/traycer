@@ -2693,7 +2693,12 @@ describe("config env writes a secret holds on this computer", () => {
       const result = await build(true)(makeCtx());
 
       expect(result.exitCode).toBe(0);
-      expect(h.callHostRpcAtResolvedEndpoint.mock.calls).toMatchObject([
+      expect(
+        h.callHostRpcAtResolvedEndpoint.mock.calls.map(([sent, params]) => [
+          sent,
+          params,
+        ]),
+      ).toMatchObject([
         [method, { key: "HELD_KEY", replace: false }],
         [method, { key: "HELD_KEY", replace: true }],
       ]);
