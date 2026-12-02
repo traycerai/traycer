@@ -1,6 +1,8 @@
+import { rmSync } from "node:fs";
 import {
+  afterAll,
   afterEach,
-  beforeAll,
+  aroundEach,
   beforeEach,
   describe,
   expect,
@@ -50,29 +52,41 @@ import type {
 // binds `homedir()` at module load and nothing here may risk the real
 // `~/.traycer`, even though almost everything this file touches is mocked
 // below.
-const osHome = vi.hoisted(() => ({ current: "" }));
+const commandTest = await vi.hoisted(async () => {
+  const { createCommandTestScope } = await import("./command-test-scope");
+  return createCommandTestScope();
+});
+
+const osHome = vi.hoisted(() => commandTest.fixture(() => ({ current: "" })));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   const { mkdtempSync } = await import("node:fs");
   const { join } = await import("node:path");
-  if (osHome.current === "") {
-    osHome.current = mkdtempSync(
-      join(actual.tmpdir(), "traycer-host-restart-progress-gaps-test-"),
-    );
-  }
-  return { ...actual, homedir: () => osHome.current };
+  return {
+    ...actual,
+    homedir: () => {
+      if (osHome.current === "") {
+        osHome.current = mkdtempSync(
+          join(actual.tmpdir(), "traycer-host-restart-progress-gaps-test-"),
+        );
+      }
+      return osHome.current;
+    },
+  };
 });
 
 // Sentry is a runner-level side effect, not this file's concern - stubbed the
 // way `runner-sentry-capture.test.ts` does, so importing the real runner
 // never reaches a network client.
-const sentryMocks = vi.hoisted(() => ({
-  captureException: vi.fn<(err: unknown) => void>(),
-  addBreadcrumb: vi.fn<(crumb: unknown) => void>(),
-  close: vi.fn<(timeout: number) => Promise<boolean>>(() =>
-    Promise.resolve(true),
-  ),
-}));
+const sentryMocks = vi.hoisted(() =>
+  commandTest.fixture(() => ({
+    captureException: vi.fn<(err: unknown) => void>(),
+    addBreadcrumb: vi.fn<(crumb: unknown) => void>(),
+    close: vi.fn<(timeout: number) => Promise<boolean>>(() =>
+      Promise.resolve(true),
+    ),
+  })),
+);
 vi.mock("@sentry/node", () => ({
   captureException: (err: unknown) => sentryMocks.captureException(err),
   addBreadcrumb: (crumb: unknown) => sentryMocks.addBreadcrumb(crumb),
@@ -81,7 +95,9 @@ vi.mock("@sentry/node", () => ({
 
 // Model the explicit no-stored-sign-in advisory without auth-store I/O in the
 // fake-clock budget. Keep the real command runner and restart waits active.
-const credentialProvision = vi.hoisted(() => ({ calls: 0 }));
+const credentialProvision = vi.hoisted(() =>
+  commandTest.fixture(() => ({ calls: 0 })),
+);
 vi.mock("../../host/install-auth", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../host/install-auth")>();
@@ -112,13 +128,15 @@ function sleep(ms: number): Promise<void> {
 // after the real imports resolve, and only ever READ later still - inside a
 // mocked controller method, called long after this whole file finished
 // loading.
-const durations = vi.hoisted(() => ({
-  stopLadderMs: 0,
-  relaunchEdgeMs: 64_750,
-  ackWaitMs: 50_000,
-  statusReadMs: 10_000,
-  refusedSupervisorWaitMs: 90_000,
-}));
+const durations = vi.hoisted(() =>
+  commandTest.fixture(() => ({
+    stopLadderMs: 0,
+    relaunchEdgeMs: 64_750,
+    ackWaitMs: 50_000,
+    statusReadMs: 10_000,
+    refusedSupervisorWaitMs: 90_000,
+  })),
+);
 
 // The named bound every gap is checked against: the Windows stop ladder for
 // ONE controller call - `WINDOWS_SCHTASKS_END_TIMEOUT_MS` (the `/End` wait)
@@ -164,9 +182,11 @@ const HOST_RPC_ATTEMPT_BOUND_MS = 225_600;
 // against a fake capability/lock/context; `requireCliUpdateMutationCapability`
 // always resolves; `readSupervisorRelaunchInstalledIdentity` returns a
 // harmless value.
-const recoveryAction = vi.hoisted(() => ({
-  current: "restart-current" as "restart-current" | "stop-only",
-}));
+const recoveryAction = vi.hoisted(() =>
+  commandTest.fixture(() => ({
+    current: "restart-current" as "restart-current" | "stop-only",
+  })),
+);
 vi.mock("../../host/update-contender", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../host/update-contender")>();
@@ -232,7 +252,9 @@ vi.mock("../../host/incumbent-check", async (importOriginal) => ({
 // record, and `waitForSupervisorRelaunch` times out once (sleeping its own
 // bound, 90s) then reports the supervisor gone on the second wait (also
 // 90s) - the two waits `MAX_SUPERVISOR_RELAUNCH_WAITS` (2) allows.
-const supervisorWaitCalls = vi.hoisted(() => ({ count: 0 }));
+const supervisorWaitCalls = vi.hoisted(() =>
+  commandTest.fixture(() => ({ count: 0 })),
+);
 vi.mock("../../host/service-supervisor-relaunch", async (importOriginal) => {
   const actual =
     await importOriginal<
@@ -258,10 +280,12 @@ vi.mock("../../host/service-supervisor-relaunch", async (importOriginal) => {
 // g4 (the cooperative-shutdown row) reads a live-looking record and reports
 // its process as NOT provably gone, so `requestCooperativeShutdownReporting`
 // (a REAL function in g4) proceeds to claim/commit.
-const pidMetadataConfig = vi.hoisted(() => ({
-  mode: "absent" as "absent" | "live",
-  liveRecord: null as HostPidMetadata | null,
-}));
+const pidMetadataConfig = vi.hoisted(() =>
+  commandTest.fixture(() => ({
+    mode: "absent" as "absent" | "live",
+    liveRecord: null as HostPidMetadata | null,
+  })),
+);
 vi.mock("../../host/pid-metadata", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../host/pid-metadata")>();
@@ -282,10 +306,12 @@ vi.mock("../../host/pid-metadata", async (importOriginal) => {
 // every 150ms - real, unmocked. g4 makes the pid look alive for
 // `cooperativeShutdown.pidAliveForMs` from the FIRST poll, then gone, so the
 // cooperative exit resolves late (`stopped`, not `hung`).
-const cooperativeShutdown = vi.hoisted(() => ({
-  pidAliveForMs: 32_000,
-  pidExitAtMs: null as number | null,
-}));
+const cooperativeShutdown = vi.hoisted(() =>
+  commandTest.fixture(() => ({
+    pidAliveForMs: 32_000,
+    pidExitAtMs: null as number | null,
+  })),
+);
 vi.mock("../../store/cli-lock", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../store/cli-lock")>();
   return {
@@ -365,8 +391,12 @@ vi.mock("../../internal/host-rpc", async (importOriginal) => {
 // `HOST_START_ADOPTION_ACK_WAIT_MS` - spawn-edge-bounds.ts). Whether the
 // FIRST call is acknowledged is per-test (`spawnEdgeConfig`): g1/g2 need it
 // unacknowledged/acknowledged respectively.
-const spawnEdgeCalls = vi.hoisted(() => ({ count: 0 }));
-const spawnEdgeConfig = vi.hoisted(() => ({ failFirstCall: true }));
+const spawnEdgeCalls = vi.hoisted(() =>
+  commandTest.fixture(() => ({ count: 0 })),
+);
+const spawnEdgeConfig = vi.hoisted(() =>
+  commandTest.fixture(() => ({ failFirstCall: true })),
+);
 vi.mock("../../service/spawn-edge", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../service/spawn-edge")>();
@@ -417,14 +447,18 @@ vi.mock("../../host/attested-install-runtime", async (importOriginal) => ({
 // ~383-414, "Windows restart... -> 114.75s"), and `status` a 10s read. g4's
 // `stopForRestart` instead calls the REAL cooperative-shutdown path and never
 // sleeps `stopLadderMs` at all.
-const controllerCalls = vi.hoisted(() => ({
-  stopForRestart: 0,
-  relaunchAfterRestart: 0,
-  status: 0,
-}));
-const stopForRestartMode = vi.hoisted(() => ({
-  kind: "sleep-stop-ladder" as "sleep-stop-ladder" | "cooperative-shutdown",
-}));
+const controllerCalls = vi.hoisted(() =>
+  commandTest.fixture(() => ({
+    stopForRestart: 0,
+    relaunchAfterRestart: 0,
+    status: 0,
+  })),
+);
+const stopForRestartMode = vi.hoisted(() =>
+  commandTest.fixture(() => ({
+    kind: "sleep-stop-ladder" as "sleep-stop-ladder" | "cooperative-shutdown",
+  })),
+);
 vi.mock("../../service", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../service")>();
   const controller: Pick<
@@ -477,7 +511,6 @@ vi.mock("../../service", async (importOriginal) => {
 let priorExitCode: number | string | null | undefined;
 let priorCi: string | undefined;
 let priorNonInteractive: string | undefined;
-const stdoutChunks: string[] = [];
 
 // Structural handle onto the stdout write spy's call count - narrower than
 // `vi.spyOn`'s own return type, so the assignment below is a plain widening,
@@ -485,20 +518,14 @@ const stdoutChunks: string[] = [];
 interface WriteCallCounter {
   readonly mock: { readonly calls: readonly unknown[][] };
 }
-let stdoutWriteSpy: WriteCallCounter;
+const stdout = commandTest.fixture(() => ({
+  chunks: [] as string[],
+  writeSpy: null as WriteCallCounter | null,
+}));
 
-// The first import of `host-restart` and the runner transforms their whole
-// module graph: seconds of real time on a cold worker, against a few tens of
-// milliseconds for each row's own run. It is paid here, once, and not inside
-// the budget of whichever row happens to run first. `vi.resetModules()` below
-// re-evaluates the modules for each test but keeps them transformed, so each
-// row's own import is then warm.
-beforeAll(async () => {
-  await import("../host-restart");
-  await import("../../runner/runner");
-});
+aroundEach(commandTest.run);
 
-beforeEach(() => {
+beforeEach(async () => {
   recoveryAction.current = "restart-current";
   credentialProvision.calls = 0;
   supervisorWaitCalls.count = 0;
@@ -522,15 +549,18 @@ beforeEach(() => {
   delete process.env.CI;
   delete process.env.TRAYCER_NONINTERACTIVE;
 
-  stdoutChunks.length = 0;
   sentryMocks.captureException.mockReset();
   sentryMocks.addBreadcrumb.mockReset();
   sentryMocks.close.mockReset().mockResolvedValue(true);
-  stdoutWriteSpy = vi.spyOn(process.stdout, "write").mockImplementation(((
+  // Reset exit arbitration and load the command graph before the timed case.
+  vi.resetModules();
+  await import("../host-restart");
+  await import("../../runner/runner");
+  stdout.writeSpy = vi.spyOn(process.stdout, "write").mockImplementation(((
     chunk: string | Uint8Array,
     callback: (() => void) | undefined,
   ) => {
-    stdoutChunks.push(typeof chunk === "string" ? chunk : chunk.toString());
+    stdout.chunks.push(typeof chunk === "string" ? chunk : chunk.toString());
     if (callback !== undefined) callback();
     return true;
   }) as never);
@@ -541,9 +571,6 @@ beforeEach(() => {
     if (callback !== undefined) callback();
     return true;
   }) as never);
-  // Module state (exit arbitration, the process-fatal flag) is reset by a
-  // fresh import per test.
-  vi.resetModules();
 });
 
 afterEach(() => {
@@ -555,6 +582,13 @@ afterEach(() => {
   if (priorNonInteractive === undefined)
     delete process.env.TRAYCER_NONINTERACTIVE;
   else process.env.TRAYCER_NONINTERACTIVE = priorNonInteractive;
+  if (osHome.current !== "")
+    rmSync(osHome.current, { recursive: true, force: true });
+});
+
+afterAll(() => {
+  if (osHome.current !== "")
+    rmSync(osHome.current, { recursive: true, force: true });
 });
 
 interface NdjsonLine {
@@ -564,7 +598,7 @@ interface NdjsonLine {
 
 function parseNdjsonLines(): NdjsonLine[] {
   const lines: NdjsonLine[] = [];
-  for (const raw of stdoutChunks.join("").split("\n")) {
+  for (const raw of stdout.chunks.join("").split("\n")) {
     if (raw.length === 0) continue;
     let parsed: unknown;
     try {
@@ -646,7 +680,9 @@ async function runUnderFakeTimers(args: {
     // Every write since the last check gets Date.now() at the moment we
     // observe it landed - close enough under a synchronous mock write that
     // never itself awaits.
-    const currentCallCount = stdoutWriteSpy.mock.calls.length;
+    const writeSpy = stdout.writeSpy;
+    if (writeSpy === null) throw new Error("Missing restart progress recorder");
+    const currentCallCount = writeSpy.mock.calls.length;
     if (currentCallCount > lastCapturedLineCount) {
       for (let i = lastCapturedLineCount; i < currentCallCount; i += 1) {
         timeline.push(Date.now());

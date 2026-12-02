@@ -81,6 +81,16 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
 // The picker stages nothing of its own here and the send is never intercepted:
 // the stage is put straight into the store, where the modal reads it.
 vi.mock(
+  "@/hooks/sandboxes/use-task-sandbox-placement",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/sandboxes/use-task-sandbox-placement")
+    >()),
+    useTaskSandboxHost: () => null,
+  }),
+);
+
+vi.mock(
   "@/components/composer/use-sandbox-staging",
   async (importOriginal) => ({
     ...(await importOriginal<

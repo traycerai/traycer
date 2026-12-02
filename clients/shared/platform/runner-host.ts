@@ -59,6 +59,7 @@ import type {
   SandboxListFetchResult,
   SandboxLifecycleVerbFetchResult,
   SandboxVerbFetchResult,
+  SandboxVersionPolicyFetchResult,
 } from "../host-client/sandbox-control";
 import type {
   VoiceAvailabilityFetchResult,
@@ -600,6 +601,16 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     sandboxId: string,
     request: SandboxPatchRequest,
   ): Promise<SandboxVerbFetchResult>;
+  /**
+   * `PATCH /api/sandboxes/:id/update-policy`: a team sandbox's version
+   * policy, decided by the rule its stop and destroy use. Run where
+   * `patchSandbox` runs. Never throws.
+   */
+  updateSandboxVersionPolicy(
+    bearerToken: string,
+    sandboxId: string,
+    input: UpdateHostVersionPolicyInput,
+  ): Promise<SandboxVersionPolicyFetchResult>;
   keepSandbox(
     bearerToken: string,
     sandboxId: string,
@@ -2802,6 +2813,16 @@ export type HostActivationState =
  */
 export type LocalAttemptLiveness = "live" | "interrupted" | "unknown";
 
+export type HostActivationDeferTarget =
+  | {
+      readonly kind: "host";
+      readonly attemptId: string;
+      readonly generation: number;
+      readonly sequence: number;
+      readonly installGeneration: string;
+    }
+  | { readonly kind: "desktop"; readonly generation: number };
+
 /**
  * The durable attempt record's facts, read from disk by desktop main.
  *
@@ -2828,6 +2849,7 @@ export interface LocalAttemptFacts {
   readonly attemptId: string;
   readonly generation: number;
   readonly sequence: number;
+  readonly activationInstallGeneration?: string;
   readonly targetVersion: string;
   readonly phase: HostUpdateAttemptPhase;
   // `HostUpdateAttemptContinuation` already includes `null`.
@@ -2874,6 +2896,7 @@ export interface LocalAttemptFacts {
 }
 
 export interface HostControllerStatus {
+  readonly activationPollGeneration?: number;
   /**
    * The durable attempt on THIS machine, or `null` when there is none or the
    * record could not be read.
@@ -3292,6 +3315,14 @@ export interface IHostManagement {
   // `busy` outcome here means "scheduled", not "refused". Ignored with
   // `force`, which supersedes a scheduled restart.
   readonly activateInstalled: (
+    force: boolean,
+    retryWhenIdle: boolean,
+  ) => Promise<MutationOutcome<ActivateInstalledOk>>;
+  readonly deferIdleActivation?: (
+    target: HostActivationDeferTarget,
+  ) => Promise<boolean>;
+  readonly activateIdleHandoff?: (
+    target: Extract<HostActivationDeferTarget, { readonly kind: "host" }>,
     force: boolean,
     retryWhenIdle: boolean,
   ) => Promise<MutationOutcome<ActivateInstalledOk>>;
