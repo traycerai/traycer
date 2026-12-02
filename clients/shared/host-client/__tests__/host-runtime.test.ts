@@ -6,6 +6,7 @@ import {
   defineVersionedRpcRegistry,
 } from "@traycer/protocol/framework/index";
 import type { HostTokenRenewal } from "../../auth/host-token-source";
+import * as activeRemoteSessions from "../../host-transport/remote/active-remote-sessions";
 import {
   DefaultRequestContextProvider,
   type AuthEra,
@@ -670,6 +671,53 @@ describe("HostRuntime host-token era lifecycle", () => {
       expect(hostTokenRenewals).toEqual([]);
     } finally {
       runtime.dispose();
+    }
+  });
+
+  it("reports only successful hosts from a mixed renewal", async () => {
+    const liveHostIds = vi
+      .spyOn(activeRemoteSessions, "liveRemoteSessionHostIds")
+      .mockImplementation((userId) =>
+        userId === "user-1" ? ["era-runtime-remote"] : [],
+      );
+    const { runtime, provider, runnerHost, hostTokenRenewals } = buildRuntime({
+      initialSignedIn: { userId: "user-1", bearer: "tok-1" },
+    });
+    const renewal = deferred<HostTokenRenewal>();
+    const renew = vi
+      .spyOn(runnerHost.hostTokens, "renew")
+      .mockReturnValue(renewal.promise);
+
+    try {
+      runtime.start();
+      runnerHost.setLocalHost({
+        hostId: "era-runtime-local",
+        websocketUrl: "ws://127.0.0.1:4917/rpc",
+        version: "0.0.0-mock",
+        pid: 123,
+        systemHostName: "era-runtime-local",
+        displayName: "era-runtime-local",
+        availability: "available",
+      });
+      provider.rotateCurrentBearer({ userId: "user-1", bearerToken: "tok-2" });
+      expect(renew).toHaveBeenCalledWith("user-1", [
+        "era-runtime-remote",
+        "era-runtime-local",
+      ]);
+
+      renewal.resolve({
+        kind: "renewed",
+        delayed: [],
+        supersededHosts: ["era-runtime-remote"],
+      });
+      await renewal.promise;
+
+      expect(hostTokenRenewals).toEqual([
+        { hostId: "era-runtime-local", delayed: false },
+      ]);
+    } finally {
+      runtime.dispose();
+      liveHostIds.mockRestore();
     }
   });
 

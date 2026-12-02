@@ -116,6 +116,7 @@ interface TableWrite {
   readonly era: number;
   readonly mayWrite: () => boolean;
   readonly replaces: string | null;
+  readonly authority: HostTokenMintAuthority | "adoption" | null;
 }
 
 // How a write ended: kept (`written`: false when the identical token was
@@ -178,8 +179,7 @@ function askerOf(ask: HostTokenAsk): MintAsker {
     : { kind: "known", observed, observedNow: ask.observedNow };
 }
 
-// A mint's write check: a renewal, and an owner not yet observed, are no
-// attempt for a known host process, so era and order are their only checks.
+// The process check applies only to a mint for an observed host process.
 function mayWriteFor(asker: MintAsker): () => boolean {
   if (asker.kind !== "known") return () => true;
   return () => asker.observedNow() === asker.observed;
@@ -257,9 +257,14 @@ export function createHostMintRecords(): HostMintRecords {
   };
 }
 
-// `delayed`: hosts whose mint could not reach authn; each keeps the token it holds.
 export type HostTokenRenewal =
-  | { readonly kind: "renewed"; readonly delayed: readonly string[] }
+  | {
+      readonly kind: "renewed";
+      /** Hosts whose mint could not reach authn. Each keeps its held token. */
+      readonly delayed: readonly string[];
+      /** Hosts whose individual mint lost authority in a mixed batch. */
+      readonly supersededHosts?: readonly string[];
+    }
   | { readonly kind: "already-current" }
   | { readonly kind: "no-sign-in" }
   | { readonly kind: "superseded" };
@@ -277,6 +282,10 @@ export interface OrderedMintAnswer {
   readonly order: number | null;
 }
 
+interface MintFlight extends OrderedMintAnswer {
+  readonly authority: HostTokenMintAuthority | null;
+}
+
 export type HostTokenMint = (
   hostId: string,
   signInToken: string,
@@ -288,6 +297,11 @@ export type VerifiedSignIn = (userId: string) => string | null;
 export interface HostTokenCredentialSnapshot {
   readonly currentEpoch: number | null;
   writtenEpoch(userId: string, hostId: string): number | null;
+  omitWriteStamp(): void;
+}
+
+export interface HostTokenMintAuthority {
+  readonly credentialEpoch: number | null;
 }
 
 export interface HostTokenPersistence {
@@ -296,6 +310,9 @@ export interface HostTokenPersistence {
   readonly credentialSnapshotOf?: (
     table: HostTokenTable,
   ) => HostTokenCredentialSnapshot | undefined;
+  readonly mintAuthorityFor?: (
+    signInToken: string,
+  ) => Promise<HostTokenMintAuthority | null>;
   /** Applies `change` to the latest persisted table and returns the result, atomically. */
   update(
     change: (table: HostTokenTable) => HostTokenTable,
@@ -496,16 +513,16 @@ export function createHostTokenSource(deps: {
   // started, which only such owners join; and each observed process's own,
   // under `ownerKey`. An observed owner never joins a mint started for an
   // owner not yet observed, nor the reverse.
-  const runningFlights = new Map<string, Promise<OrderedMintAnswer>[]>();
+  const runningFlights = new Map<string, Promise<MintFlight>[]>();
   const newestRunning = (
     flightKey: string,
-  ): Promise<OrderedMintAnswer> | undefined => {
+  ): Promise<MintFlight> | undefined => {
     const running = runningFlights.get(flightKey);
     return running?.[running.length - 1];
   };
-  const renewFlights = new Map<string, Promise<OrderedMintAnswer>>();
-  const unknownFlights = new Map<string, Promise<OrderedMintAnswer>>();
-  const observedFlights = new Map<string, Promise<OrderedMintAnswer>>();
+  const renewFlights = new Map<string, Promise<MintFlight>>();
+  const unknownFlights = new Map<string, Promise<MintFlight>>();
+  const observedFlights = new Map<string, Promise<MintFlight>>();
   // Each pair's minting sign-in (its key, never the token), so a refresh mints
   // once per host; and the sign-in the pair's latest mint was sent with, so a
   // late flight sent with an earlier one never moves it back. Process memory
@@ -579,10 +596,21 @@ export function createHostTokenSource(deps: {
     // fenced by re-checking forever, and the token is this person's for this
     // host id whichever process answers; R1 drops a retired owner's effects
     // at the caller.
-    table = await deps.persistence.update((latest) => {
+    const change = (latest: HostTokenTable): HostTokenTable => {
       if (eraOf(userId) !== write.era || deps.mayStore?.(userId) === false) {
         decided.result = { kind: "era-moved" };
         return latest;
+      }
+      const credentials = deps.persistence.credentialSnapshotOf?.(latest);
+      if (credentials !== undefined) {
+        if (write.authority === "adoption") credentials.omitWriteStamp();
+        else if (
+          write.authority === null ||
+          write.authority.credentialEpoch !== credentials.currentEpoch
+        ) {
+          decided.result = { kind: "era-moved" };
+          return latest;
+        }
       }
       if (!write.mayWrite()) {
         decided.result = { kind: "not-wanted" };
@@ -613,7 +641,8 @@ export function createHostTokenSource(deps: {
       forUser.set(hostId, token);
       next.set(userId, forUser);
       return next;
-    });
+    };
+    table = await deps.persistence.update(change);
     // Marked only once the file write has landed: a failed write marks
     // nothing. The token held now, written or later-issued, is this era's.
     const { result } = decided;
@@ -702,9 +731,7 @@ export function createHostTokenSource(deps: {
     // A refusal stands for the sign-in it was sent with; a token handed back
     // for the sign-in it was minted with. A purchase is read from this
     // asker's own write: kept and written, while its process check holds.
-    const answerFor = async (
-      flight: OrderedMintAnswer,
-    ): Promise<MintAnswer> => {
+    const answerFor = async (flight: MintFlight): Promise<MintAnswer> => {
       const { outcome, order } = flight;
       if (outcome.kind === "sign-in-rejected")
         return {
@@ -725,6 +752,7 @@ export function createHostTokenSource(deps: {
         era,
         mayWrite: mayWriteFor(asker),
         replaces,
+        authority: flight.authority,
       });
       if (written.kind === "kept")
         mintedToken.set(key, { token: outcome.token.token, signIn: mark });
@@ -774,15 +802,26 @@ export function createHostTokenSource(deps: {
     };
     if (running !== undefined)
       return { sentWith: mark, outcome: running.then(answerFor) };
-    const attempt = (async (): Promise<OrderedMintAnswer> => {
+    const attempt = (async (): Promise<MintFlight> => {
+      const mintAuthorityFor = deps.persistence.mintAuthorityFor;
+      const authority =
+        mintAuthorityFor === undefined
+          ? null
+          : await mintAuthorityFor(signInToken);
+      if (eraOf(userId) !== era)
+        return {
+          outcome: { kind: "superseded" },
+          order: null,
+          authority,
+        };
       // Drawn as this source sends, used only if the dependency draws none.
       const drawn = drawHostMintOrder();
       const answer = await deps.mint(hostId, signInToken, signal);
       const flight: OrderedMintAnswer =
         "kind" in answer ? { outcome: answer, order: drawn } : answer;
       return eraOf(userId) !== era
-        ? { ...flight, outcome: { kind: "superseded" } }
-        : flight;
+        ? { ...flight, authority, outcome: { kind: "superseded" } }
+        : { ...flight, authority };
     })();
     const starterAnswer = attempt.then(answerFor);
     // The flight stays joinable until its starter's own write has settled, so
@@ -965,8 +1004,7 @@ export function createHostTokenSource(deps: {
       );
       if (due.length === 0) return { kind: "already-current" };
       const outcomes = await Promise.all(
-        // A renewal is for a person and host id, not an attempt for a host
-        // process: era and order are its write's only checks.
+        // Renewal writes are scoped to the sign-in and host id.
         due.map(
           (hostId) =>
             mintOnce(userId, hostId, era, {
@@ -977,9 +1015,14 @@ export function createHostTokenSource(deps: {
             }).outcome,
         ),
       );
-      if (eraOf(userId) !== era) return { kind: "superseded" };
+      const supersededHosts = due.filter(
+        (_, index) => outcomes[index]?.identified.outcome.kind === "superseded",
+      );
+      if (eraOf(userId) !== era || supersededHosts.length === due.length)
+        return { kind: "superseded" };
       return {
         kind: "renewed",
+        ...(supersededHosts.length === 0 ? {} : { supersededHosts }),
         // Delayed only where authn could not be reached. A renewal never
         // meets `process-replaced`: that answer comes only from an owned
         // obtain, before any mint starts.
@@ -997,6 +1040,7 @@ export function createHostTokenSource(deps: {
         era,
         mayWrite: stillWanted,
         replaces: null,
+        authority: "adoption",
       });
       // Minted elsewhere: it stands for no sign-in this source knows.
       if (written.kind === "kept") mintedToken.delete(keyOf(userId, hostId));

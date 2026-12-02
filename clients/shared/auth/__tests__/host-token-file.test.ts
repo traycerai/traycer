@@ -2,13 +2,23 @@ import { existsSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, dirname } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { writeSidecarState } from "@traycer/protocol/config/credentials-wal";
+import {
+  deleteCredentialsFile,
+  readCredentialsFile,
+  writeCredentialsFile,
+  type StoredCredentials,
+} from "@traycer/protocol/config/credentials";
+import {
+  readSidecar,
+  writeSidecarState,
+} from "@traycer/protocol/config/credentials-wal";
 import { cliCredentialsPath } from "@traycer/protocol/config/paths";
 import { withCredentialsLock } from "@traycer/protocol/config/credentials-lock";
 import {
   createHostTokenSource,
   createMemoryHostTokenPersistence,
   type IdentifyingHostTokenSource,
+  type HostTokenMintAuthority,
   type HostTokenPersistence,
   type HostTokenMintOutcome,
 } from "../host-token-source";
@@ -140,6 +150,48 @@ async function writeCredentialsEpoch(
         mtimeFloorMs: 0,
         pending: null,
       }),
+  );
+  if (!result.acquired) throw new Error("credentials sidecar lock was busy");
+}
+
+async function commitCredentialFixture(
+  environment: string,
+  epoch: number,
+  lastMutation: "signIn" | "signOut" | "rotate",
+  credentials: StoredCredentials | null,
+): Promise<void> {
+  const credentialsPath = cliCredentialsPath(environment);
+  const metaPath = `${credentialsPath}.meta.json`;
+  const result = await withCredentialsLock(
+    {
+      lockPath: `${credentialsPath}.lock`,
+      reason: "host-tokens",
+      waitMs: 1_000,
+      pollIntervalMs: 25,
+      signal: null,
+    },
+    async () => {
+      const sidecar = await readSidecar(metaPath);
+      if (sidecar.kind === "malformed")
+        throw new Error("credentials sidecar fixture is malformed");
+      const mtimeFloorMs =
+        sidecar.kind === "present" ? sidecar.state.mtimeFloorMs : 0;
+      let nextFloorMs = mtimeFloorMs;
+      if (credentials === null) {
+        if (!(await deleteCredentialsFile(credentialsPath)))
+          throw new Error("credentials fixture was already absent");
+      } else {
+        nextFloorMs = (
+          await writeCredentialsFile(credentialsPath, credentials, mtimeFloorMs)
+        ).mtimeMs;
+      }
+      await writeSidecarState(metaPath, {
+        epoch,
+        lastMutation,
+        mtimeFloorMs: nextFloorMs,
+        pending: null,
+      });
+    },
   );
   if (!result.acquired) throw new Error("credentials sidecar lock was busy");
 }
@@ -1071,9 +1123,175 @@ describe("forgetHostTokensOnSignOut with a late initial read", () => {
     2_000,
   );
 
+  it("keeps a returning account's tokens when its sign-out notification arrives late", async () => {
+    const environment =
+      "host-token-file-returning-owner-legacy-late-notification";
+    const persistence = createHostTokenFilePersistence({
+      environment,
+      lockWaitMs: 1_000,
+      lockPollIntervalMs: 25,
+      readCurrentUserId: async () => USER_A,
+    });
+    const tokens = createHostTokenSource({
+      persistence,
+      mint: () => Promise.resolve({ kind: "no-sign-in" }),
+      signIn: null,
+      now: () => 0,
+    });
+    const { sweeps, retirements } = trackSignOutOperations(tokens);
+    const oldToken = { token: "old-a", expiresAtMs: 9_000 };
+    const initialEra = tokens.era(USER_A);
+    await tokens.adopt(USER_A, "computer-a", oldToken, initialEra, () => true);
+    await tokens.adopt(
+      USER_A,
+      "computer-old",
+      oldToken,
+      initialEra,
+      () => true,
+    );
+    const signedIn = deferredSignedInWatch();
+    const unsubscribe = forgetHostTokensOnSignOut(signedIn.watch, tokens);
+    onTestFinished(unsubscribe);
+    signedIn.settleCurrent(USER_A);
+    await signedIn.settled;
+    const startupSweep = sweeps[0];
+    if (startupSweep === undefined)
+      throw new Error("startup identity sweep did not start");
+    await startupSweep;
+
+    const freshToken = { token: "fresh-a", expiresAtMs: 10_000 };
+    const newTable = new Map([
+      [
+        USER_A,
+        new Map([
+          ["computer-a", freshToken],
+          ["computer-old", oldToken],
+        ]),
+      ],
+    ]);
+    await filePersistence(environment).update(() => newTable);
+    const priorEra = tokens.era(USER_A);
+    signedIn.emit(null);
+    expect(tokens.era(USER_A)).toBe(priorEra + 1);
+    const lateRetirement = retirements[0];
+    if (lateRetirement === undefined)
+      throw new Error("late sign-out did not retire A");
+    await lateRetirement;
+    const lateSweep = sweeps[1];
+    if (lateSweep === undefined)
+      throw new Error("late sign-out sweep did not start");
+    await lateSweep;
+
+    expect(await persistence.load()).toEqual(newTable);
+    expect(tokens.heldFor(USER_A)).toEqual(
+      new Map([["computer-a", freshToken]]),
+    );
+  }, 2_000);
+
+  it("keeps a returning account's tokens when the sweep takes the lock before the late sign-out's retirement", async () => {
+    const environment = "host-token-file-returning-owner-sweep-first";
+    const file = createHostTokenFilePersistence({
+      environment,
+      lockWaitMs: 1_000,
+      lockPollIntervalMs: 25,
+      readCurrentUserId: async () => USER_A,
+    });
+    const fileUpdateForCurrentUser = file.updateForCurrentUser;
+    if (fileUpdateForCurrentUser === undefined) {
+      throw new Error("the file persistence reads the current user");
+    }
+    let gating = false;
+    let gatedCalls = 0;
+    const sweepFinished = deferred<void>();
+    const finishedUpdates: string[] = [];
+    const persistence: HostTokenPersistence = {
+      load: () => file.load(),
+      update: (change) => file.update(change),
+      updateForCurrentUser: async (change) => {
+        if (!gating) return fileUpdateForCurrentUser(change);
+        gatedCalls += 1;
+        if (gatedCalls === 1) {
+          await sweepFinished.promise;
+          const table = await fileUpdateForCurrentUser(change);
+          finishedUpdates.push("retirement");
+          return table;
+        }
+        const table = await fileUpdateForCurrentUser(change);
+        finishedUpdates.push("sweep");
+        sweepFinished.resolve(undefined);
+        return table;
+      },
+    };
+    const tokens = createHostTokenSource({
+      persistence,
+      mint: () => Promise.resolve({ kind: "no-sign-in" }),
+      signIn: null,
+      now: () => 0,
+    });
+    const { sweeps, retirements } = trackSignOutOperations(tokens);
+    const oldToken = { token: "old-a", expiresAtMs: 9_000 };
+    const initialEra = tokens.era(USER_A);
+    await tokens.adopt(USER_A, "computer-a", oldToken, initialEra, () => true);
+    await tokens.adopt(
+      USER_A,
+      "computer-old",
+      oldToken,
+      initialEra,
+      () => true,
+    );
+    const signedIn = deferredSignedInWatch();
+    const unsubscribe = forgetHostTokensOnSignOut(signedIn.watch, tokens);
+    onTestFinished(unsubscribe);
+    signedIn.settleCurrent(USER_A);
+    await signedIn.settled;
+    const startupSweep = sweeps[0];
+    if (startupSweep === undefined)
+      throw new Error("startup identity sweep did not start");
+    await startupSweep;
+
+    const freshToken = { token: "fresh-a", expiresAtMs: 10_000 };
+    const newTable = new Map([
+      [
+        USER_A,
+        new Map([
+          ["computer-a", freshToken],
+          ["computer-old", oldToken],
+        ]),
+      ],
+    ]);
+    await filePersistence(environment).update(() => newTable);
+    let stopRetirement = (): void => undefined;
+    const retiredA = new Promise<void>((resolve) => {
+      stopRetirement = tokens.subscribe((change) => {
+        if (change.userId === USER_A && change.replaced === null) {
+          stopRetirement();
+          resolve();
+        }
+      });
+    });
+    onTestFinished(() => stopRetirement());
+    gating = true;
+    signedIn.emit(null);
+    const lateRetirement = retirements[0];
+    if (lateRetirement === undefined)
+      throw new Error("late sign-out did not retire A");
+    await lateRetirement;
+    const lateSweep = sweeps[1];
+    if (lateSweep === undefined)
+      throw new Error("late sign-out sweep did not start");
+    await lateSweep;
+    await retiredA;
+
+    expect(finishedUpdates).toEqual(["sweep", "retirement"]);
+    expect(await file.load()).toEqual(newTable);
+    expect(tokens.heldFor(USER_A)).toEqual(
+      new Map([["computer-a", freshToken]]),
+    );
+  }, 2_000);
+
   it("keeps a returning account's fresh token when a late initial read follows its return sweep", async () => {
     let currentUserId: string | null = USER_A;
-    const environment = "host-token-file-returning-owner";
+    const environment = "host-token-file-returning-owner-late-initial-read";
     const persistence = createHostTokenFilePersistence({
       environment,
       lockWaitMs: 1_000,
@@ -1143,6 +1361,274 @@ describe("forgetHostTokensOnSignOut with a late initial read", () => {
     expect(await persistence.load()).toEqual(newTable);
     expect(tokens.heldFor(USER_A)).toEqual(
       new Map([["computer-a", freshToken]]),
+    );
+  });
+
+  it.each([
+    {
+      description: "same-epoch credential rotation",
+      environment: "host-token-file-deferred-mint-rotation",
+      returnsBeforeMintAnswer: false,
+      keepsMint: true,
+      expectedRenewal: { kind: "renewed", delayed: [] },
+    },
+    {
+      description: "sign-out and same-account return",
+      environment: "host-token-file-deferred-mint-return",
+      returnsBeforeMintAnswer: true,
+      keepsMint: false,
+      expectedRenewal: { kind: "superseded" },
+    },
+  ])(
+    "checks a deferred ownerless mint against its authorization epoch after $description",
+    async ({
+      environment,
+      returnsBeforeMintAnswer,
+      keepsMint,
+      expectedRenewal,
+    }) => {
+      const credentialsPath = cliCredentialsPath(environment);
+      const initialCredentials: StoredCredentials = {
+        token: "sign-in-epoch-1",
+        refreshToken: "refresh-epoch-1",
+        savedAt: "2026-12-02T00:00:00.000Z",
+        user: {
+          id: USER_A,
+          email: "user-a@example.test",
+          name: "User A",
+        },
+      };
+      const returnedCredentials: StoredCredentials = {
+        ...initialCredentials,
+        token: "sign-in-after-request",
+        refreshToken: "refresh-after-request",
+      };
+      await commitCredentialFixture(
+        environment,
+        1,
+        "signIn",
+        initialCredentials,
+      );
+
+      const mintAnswer = deferred<HostTokenMintOutcome>();
+      const mintStarted = deferred<{
+        readonly hostId: string;
+        readonly signInToken: string;
+        readonly credentialToken: string | null;
+        readonly credentialEpoch: number | null;
+      }>();
+      let currentSignInToken = initialCredentials.token;
+      const persistence = createHostTokenFilePersistence({
+        environment,
+        lockWaitMs: 1_000,
+        lockPollIntervalMs: 25,
+        readCurrentUserId: async () =>
+          (await readCredentialsFile(credentialsPath))?.user.id ?? null,
+      });
+      const tokens = createHostTokenSource({
+        persistence,
+        mint: async (hostId, signInToken) => {
+          const credentials = await readCredentialsFile(credentialsPath);
+          const sidecar = await readSidecar(`${credentialsPath}.meta.json`);
+          mintStarted.resolve({
+            hostId,
+            signInToken,
+            credentialToken: credentials?.token ?? null,
+            credentialEpoch:
+              sidecar.kind === "present" ? sidecar.state.epoch : null,
+          });
+          return mintAnswer.promise;
+        },
+        signIn: (userId) => (userId === USER_A ? currentSignInToken : null),
+        now: () => 0,
+      });
+      await tokens.whenLoaded();
+      const { sweeps, retirements } = trackSignOutOperations(tokens);
+      const signedIn = deferredSignedInWatch();
+      const unsubscribe = forgetHostTokensOnSignOut(signedIn.watch, tokens);
+      onTestFinished(() => {
+        mintAnswer.resolve({ kind: "no-sign-in" });
+        unsubscribe();
+      });
+      signedIn.settleCurrent(USER_A);
+      await signedIn.settled;
+      const startupSweep = sweeps[0];
+      if (startupSweep === undefined)
+        throw new Error("startup identity sweep did not start");
+      await startupSweep;
+
+      const renewal = tokens.renew(USER_A, ["computer-a"]);
+      const authorization = await mintStarted.promise;
+      expect(authorization).toEqual({
+        hostId: "computer-a",
+        signInToken: initialCredentials.token,
+        credentialToken: initialCredentials.token,
+        credentialEpoch: 1,
+      });
+
+      if (returnsBeforeMintAnswer) {
+        await commitCredentialFixture(environment, 2, "signOut", null);
+        await commitCredentialFixture(
+          environment,
+          3,
+          "signIn",
+          returnedCredentials,
+        );
+      } else {
+        await commitCredentialFixture(
+          environment,
+          1,
+          "rotate",
+          returnedCredentials,
+        );
+      }
+      currentSignInToken = returnedCredentials.token;
+
+      const mintedToken = {
+        token: "minted-from-epoch-1",
+        expiresAtMs: 50_000,
+      };
+      mintAnswer.resolve({ kind: "ok", token: mintedToken });
+      const renewalOutcome = await renewal;
+      expect(renewalOutcome).toEqual(expectedRenewal);
+      const persistedBeforeNotification = await persistence.load();
+
+      if (returnsBeforeMintAnswer) {
+        signedIn.emit(null);
+        const retirement = retirements[0];
+        if (retirement === undefined)
+          throw new Error("sign-out retirement did not start");
+        await retirement;
+        const followupSweep = sweeps[1];
+        if (followupSweep === undefined)
+          throw new Error("sign-out follow-up sweep did not start");
+        await followupSweep;
+      }
+
+      const expectedTable = keepsMint
+        ? new Map([[USER_A, new Map([["computer-a", mintedToken]])]])
+        : new Map();
+      expect(persistedBeforeNotification).toEqual(expectedTable);
+      expect(await persistence.load()).toEqual(expectedTable);
+      expect(tokens.heldFor(USER_A)).toEqual(
+        keepsMint ? new Map([["computer-a", mintedToken]]) : new Map(),
+      );
+    },
+  );
+
+  it("keeps a mixed renewal when only the later host loses same-epoch mint authority", async () => {
+    const environment = "host-token-file-mixed-renewal-rotation";
+    const credentialsPath = cliCredentialsPath(environment);
+    const initialCredentials: StoredCredentials = {
+      token: "sign-in-before-rotation",
+      refreshToken: "refresh-before-rotation",
+      savedAt: "2026-12-02T00:00:00.000Z",
+      user: {
+        id: USER_A,
+        email: "user-a@example.test",
+        name: "User A",
+      },
+    };
+    const rotatedCredentials: StoredCredentials = {
+      ...initialCredentials,
+      token: "sign-in-after-rotation",
+      refreshToken: "refresh-after-rotation",
+    };
+    await commitCredentialFixture(environment, 1, "signIn", initialCredentials);
+
+    const firstMintStarted = deferred<void>();
+    const secondMintStarted = deferred<void>();
+    const firstMintAnswer = deferred<HostTokenMintOutcome>();
+    const secondMintAnswer = deferred<HostTokenMintOutcome>();
+    const secondAuthorityCaptureHeld = deferred<void>();
+    const releaseSecondAuthorityCapture = deferred<void>();
+    const firstAuthorityCaptured = deferred<HostTokenMintAuthority | null>();
+    const secondAuthorityCaptured = deferred<HostTokenMintAuthority | null>();
+    const filePersistence = createHostTokenFilePersistence({
+      environment,
+      lockWaitMs: 1_000,
+      lockPollIntervalMs: 25,
+      readCurrentUserId: async () =>
+        (await readCredentialsFile(credentialsPath))?.user.id ?? null,
+    });
+    const captureMintAuthority = filePersistence.mintAuthorityFor;
+    if (captureMintAuthority === undefined)
+      throw new Error("the file persistence captures mint authority");
+    let authorityCaptures = 0;
+    const persistence: HostTokenPersistence = {
+      ...filePersistence,
+      mintAuthorityFor: async (signInToken) => {
+        authorityCaptures += 1;
+        const capture = authorityCaptures;
+        if (capture === 2) {
+          secondAuthorityCaptureHeld.resolve(undefined);
+          await releaseSecondAuthorityCapture.promise;
+        }
+        const authority = await captureMintAuthority(signInToken);
+        if (capture === 1) firstAuthorityCaptured.resolve(authority);
+        if (capture === 2) secondAuthorityCaptured.resolve(authority);
+        return authority;
+      },
+    };
+    let currentSignInToken = initialCredentials.token;
+    const mintStartedHosts: string[] = [];
+    const tokens = createHostTokenSource({
+      persistence,
+      mint: (hostId, signInToken) => {
+        expect(signInToken).toBe(initialCredentials.token);
+        mintStartedHosts.push(hostId);
+        if (hostId === "computer-first") {
+          firstMintStarted.resolve(undefined);
+          return firstMintAnswer.promise;
+        }
+        if (hostId === "computer-second") {
+          secondMintStarted.resolve(undefined);
+          return secondMintAnswer.promise;
+        }
+        throw new Error(`unexpected host ${hostId}`);
+      },
+      signIn: (userId) => (userId === USER_A ? currentSignInToken : null),
+      now: () => 0,
+    });
+    await tokens.whenLoaded();
+
+    const renewal = tokens.renew(USER_A, ["computer-first", "computer-second"]);
+    const [firstAuthority] = await Promise.all([
+      firstAuthorityCaptured.promise,
+      secondAuthorityCaptureHeld.promise,
+      firstMintStarted.promise,
+    ]);
+    expect(firstAuthority).toEqual({ credentialEpoch: 1 });
+    expect(mintStartedHosts).toEqual(["computer-first"]);
+
+    await commitCredentialFixture(environment, 1, "rotate", rotatedCredentials);
+    currentSignInToken = rotatedCredentials.token;
+    releaseSecondAuthorityCapture.resolve(undefined);
+    await secondMintStarted.promise;
+    await expect(secondAuthorityCaptured.promise).resolves.toBeNull();
+
+    const firstToken = {
+      token: "first-host-token",
+      expiresAtMs: 50_000,
+    };
+    const secondToken = {
+      token: "second-host-token",
+      expiresAtMs: 50_000,
+    };
+    firstMintAnswer.resolve({ kind: "ok", token: firstToken });
+    secondMintAnswer.resolve({ kind: "ok", token: secondToken });
+
+    const renewalOutcome = await renewal;
+    expect(renewalOutcome).toEqual({
+      kind: "renewed",
+      delayed: [],
+      supersededHosts: ["computer-second"],
+    });
+    expect(await filePersistence.load()).toEqual(
+      new Map([[USER_A, new Map([["computer-first", firstToken]])]]),
+    );
+    expect(tokens.heldFor(USER_A)).toEqual(
+      new Map([["computer-first", firstToken]]),
     );
   });
 

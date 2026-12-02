@@ -6,12 +6,14 @@ import {
 } from "@traycer/protocol/config/credentials-fs";
 import { withCredentialsLock } from "@traycer/protocol/config/credentials-lock";
 import { readSidecar } from "@traycer/protocol/config/credentials-wal";
+import { readCredentialsFile } from "@traycer/protocol/config/credentials";
 import {
   cliCredentialsPath,
   type Environment,
 } from "@traycer/protocol/config/paths";
 import type {
   HostTokenCredentialSnapshot,
+  HostTokenMintAuthority,
   HostTokenPersistence,
 } from "./host-token-source";
 import {
@@ -121,6 +123,8 @@ export function createHostTokenFilePersistence(options: {
   const credentialsPath = cliCredentialsPath(options.environment);
   const lockPath = `${credentialsPath}.lock`;
   const readCurrentUserId = options.readCurrentUserId;
+  const tracksCredentials =
+    readCurrentUserId !== undefined || options.beforeChange !== undefined;
   const authorities = new WeakMap<
     HostTokenTable,
     HostTokenCredentialSnapshot
@@ -147,26 +151,36 @@ export function createHostTokenFilePersistence(options: {
       async () => {
         if (options.beforeChange !== undefined) await options.beforeChange();
         const latest = await readFileSnapshot(path);
+        const currentEpoch = tracksCredentials
+          ? await readCommittedEpoch()
+          : null;
+        let users = latest.users;
+        let stampWrites = true;
+        const snapshot: HostTokenCredentialSnapshot = {
+          currentEpoch,
+          writtenEpoch: (userId, hostId) =>
+            writtenEpochOf(users, userId, hostId),
+          omitWriteStamp: () => {
+            stampWrites = false;
+          },
+        };
+        if (tracksCredentials) authorities.set(latest.table, snapshot);
         const replacement = change(latest.table);
         const next =
           replacement instanceof Promise ? await replacement : replacement;
-        const writeNeeded = next !== latest.table;
-        const currentEpoch =
-          writeNeeded || readCurrentUserId !== undefined
-            ? await readCommittedEpoch()
-            : null;
-        let users = latest.users;
-        if (writeNeeded) {
-          const document = stampTokenWrites(next, latest, currentEpoch);
+        if (next !== latest.table) {
+          const writeEpoch = tracksCredentials
+            ? currentEpoch
+            : await readCommittedEpoch();
+          const document = stampTokenWrites(
+            next,
+            latest,
+            stampWrites ? writeEpoch : null,
+          );
           await writeJsonFileAtomic(path, document, 0o600);
           users = document.users;
         }
-        if (readCurrentUserId !== undefined)
-          authorities.set(next, {
-            currentEpoch,
-            writtenEpoch: (userId, hostId) =>
-              writtenEpochOf(users, userId, hostId),
-          });
+        if (tracksCredentials) authorities.set(next, snapshot);
         return next;
       },
     );
@@ -177,11 +191,26 @@ export function createHostTokenFilePersistence(options: {
   return {
     load: async () => (await readFileSnapshot(path)).table,
     update,
-    ...(readCurrentUserId === undefined
+    ...(!tracksCredentials
       ? {}
       : {
           credentialSnapshotOf: (table: HostTokenTable) =>
             authorities.get(table),
+          mintAuthorityFor: async (
+            signInToken: string,
+          ): Promise<HostTokenMintAuthority | null> => {
+            const credentialEpoch = await readCommittedEpoch();
+            if (credentialEpoch === null) return { credentialEpoch };
+            const credentials = await readCredentialsFile(credentialsPath);
+            return credentials?.token === signInToken &&
+              credentialEpoch === (await readCommittedEpoch())
+              ? { credentialEpoch }
+              : null;
+          },
+        }),
+    ...(readCurrentUserId === undefined
+      ? {}
+      : {
           updateForCurrentUser: (
             change: (
               table: HostTokenTable,

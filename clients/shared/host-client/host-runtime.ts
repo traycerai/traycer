@@ -328,7 +328,10 @@ export class HostRuntime<Registry extends VersionedRpcRegistry> {
         // next one.
         if (renewal.kind !== "renewed" || tokens.era(userId) !== era) return;
         for (const hostId of new Set(hostIds))
-          if (this.latestRenewal.get(keyOf(hostId)) === started)
+          if (
+            this.latestRenewal.get(keyOf(hostId)) === started &&
+            renewal.supersededHosts?.includes(hostId) !== true
+          )
             this.onHostTokenRenewal(hostId, renewal.delayed.includes(hostId));
       },
       () => undefined,
