@@ -1,3 +1,6 @@
+import type { Message } from "@traycer/protocol/persistence/epic/schemas";
+import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import type { ChatTranscriptDerived } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatQueueState } from "@traycer/protocol/host/agent/gui/subscribe";
 import { afterEach, expect, it, vi } from "vitest";
@@ -1440,3 +1443,155 @@ it.each([
     ).toBeNull();
   },
 );
+
+function windowedProofSnapshot(input: {
+  readonly rowCount: number;
+  readonly tailFromOrdinal: number;
+  readonly queue: ChatQueueState;
+  readonly tailMessages: readonly Message[];
+}): Parameters<ChatStreamCallbacks["onWindowedSnapshot"]>[0] {
+  const derived: ChatTranscriptDerived = {
+    latestAssistantUsage: null,
+    pinnedTodo: null,
+    pinnedTaskTodoItems: [],
+    latestForkableAssistantMessageId: null,
+    restorableSetupInterruption: null,
+    interviewAnswerability: [],
+    latestAssistantAuthFailureTurnKey: null,
+    setupCardWindows: [],
+  };
+  return {
+    kind: "snapshot",
+    hasBinaryPayload: false,
+    epicId: identity.epicId,
+    chatId: identity.chatId,
+    snapshot: {
+      chat: {
+        id: identity.chatId,
+        parentId: null,
+        userId: identity.userId,
+        hostId: identity.hostId,
+        title: "Viewport hydration",
+        createdAt: 1,
+        updatedAt: 1,
+        isTitleEditedByUser: false,
+        settings: null,
+        archivedAt: null,
+        lastDeliveredRolesDigest: null,
+        activeSessionChain: null,
+        claudePendingWakes: [],
+        pinnedUserProviderHandle: null,
+      },
+      access: { role: "owner", ownerUserId: identity.userId, canAct: true },
+      queue: input.queue,
+      runStatus: "idle",
+      activeTurn: null,
+      pendingApprovals: [],
+      pendingInterviews: [],
+      worktreeBinding: null,
+      missingWorktreePaths: [],
+      pendingFileEditApprovals: [],
+      accumulatedFileChangeCount: 0,
+      managedCommands: [],
+      heldUpdates: [],
+      portForwards: [],
+      transcriptEpoch: 1,
+      rowCount: input.rowCount,
+      indexRevision: null,
+      tail: {
+        fromOrdinal: input.tailFromOrdinal,
+        messages: [...input.tailMessages],
+        events: [],
+      },
+      derived,
+    },
+  };
+}
+
+async function startWindowedQueueEdit() {
+  const { main, ledger, renderer: sender } = await start();
+  sender.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, editedContent, null);
+  const { draftId } = sender.composer.readComposerDraftSnapshot(address);
+  if (draftId === null) throw new Error("expected the edit draft");
+  await main.flush();
+  submitTrackedQueueEdit(sender, queueWithPrompt(MESSAGE_CONTENT));
+  sender.composer.detachComposerDraftAfterDispatch(address);
+
+  const callbacks = sender.session.callbacks();
+  callbacks.onConnectionStatus("closed", null, null, null);
+  callbacks.onConnectionStatus("open", null, null, null);
+  return { main, ledger, sender, draftId, callbacks };
+}
+
+const unrelatedTailMessage: Message = {
+  role: "user",
+  messageId: "unrelated-later-message",
+  sender: { type: "user", userId: target.accountId },
+  message: { kind: "user", content: MESSAGE_CONTENT, browserAnnotations: [] },
+  timestamp: 3,
+  sessionAnchor: null,
+};
+
+it("retires a queue edit proved by a windowed snapshot before its transcript tail arrives", async () => {
+  const { main, ledger, sender, draftId, callbacks } =
+    await startWindowedQueueEdit();
+  callbacks.onWindowedSnapshot(
+    windowedProofSnapshot({
+      rowCount: 40,
+      tailFromOrdinal: 40,
+      tailMessages: [],
+      queue: queueWithPrompt(editedContent),
+    }),
+  );
+  expect(sender.session.handle.store.getState().transcriptWindow.rowCount).toBe(
+    40,
+  );
+
+  callbacks.onWindowedSnapshot(
+    windowedProofSnapshot({
+      rowCount: 41,
+      tailFromOrdinal: 40,
+      queue: { status: "idle", items: [] },
+      tailMessages: [unrelatedTailMessage],
+    }),
+  );
+  expect(sender.session.handle.store.getState().transcriptWindow.rowCount).toBe(
+    41,
+  );
+  await main.flush();
+  const reopened = await openRenderer(main, ledger, "w2");
+  expect(ledger.store.retiredState(draftId)).toBe("retired");
+  expect(
+    reopened.composer.readComposerDraftSnapshot(address).draftId,
+  ).toBeNull();
+});
+
+it("keeps a queue edit draft when only a rejected windowed snapshot shows the edit", async () => {
+  const { main, ledger, sender, draftId, callbacks } =
+    await startWindowedQueueEdit();
+  const original = windowedProofSnapshot({
+    rowCount: 1,
+    tailFromOrdinal: 0,
+    tailMessages: [unrelatedTailMessage],
+    queue: queueWithPrompt(MESSAGE_CONTENT),
+  });
+  callbacks.onWindowedSnapshot(original);
+  expect(sender.session.handle.store.getState().transcriptWindow.epoch).toBe(1);
+  callbacks.onWindowedSnapshot({
+    ...original,
+    snapshot: {
+      ...original.snapshot,
+      transcriptEpoch: 0,
+      indexRevision: 1,
+      queue: queueWithPrompt(editedContent),
+    },
+  });
+  expect(sender.session.handle.store.getState().transcriptWindow.epoch).toBe(1);
+  expect(ledger.store.retiredState(draftId)).toBe("live");
+  const reopened = await openRenderer(main, ledger, "w2");
+  expect(reopened.composer.readComposerDraftSnapshot(address).draftId).toBe(
+    draftId,
+  );
+});

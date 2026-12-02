@@ -5019,7 +5019,6 @@ export function createChatSessionStoreWithNotificationDependencies(
       // landed, and an edit nothing confirms hands its text back while its
       // record keeps watching, rather than vanishing with its action.
       //
-      noteQueueEditContent(frame.snapshot.chat.messages, frame.snapshot.queue);
       const queueEditSettlement = accountForQueueEdits({
         records: get().queueEditRecords,
         sweptActionIds: sweep.sweptActionIds,
@@ -7218,6 +7217,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     ): void => {
       if (!isTailHydrated(window)) {
         const records = hydratedRecords(window);
+        noteQueueEditContent(records.messages, null);
         // D215: the OUTCOME is seated immediately, alone among the four
         // fallback DTOs, and the asymmetry is deliberate.
         //
@@ -7275,8 +7275,10 @@ export function createChatSessionStoreWithNotificationDependencies(
       // The adapted snapshot's records ARE `hydratedRecords(window)`, so its
       // context has to ride the same apply. Left out, a snapshot would seat
       // rows against whatever context the previous hydration published.
+      const adapted = adaptWindowedSnapshot(frame, window, superseded);
+      noteQueueEditContent(adapted.snapshot.chat.messages, null);
       applyAuthoritativeSnapshot(
-        adaptWindowedSnapshot(frame, window, superseded),
+        adapted,
         {
           ...aux,
           transcriptRowContext: hydratedRowContext(window),
@@ -7298,6 +7300,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
         return;
       }
+      noteQueueEditContent(frame.snapshot.chat.messages, frame.snapshot.queue);
       if (!windowedLine) {
         // The legacy line's `messages` IS the transcript, so the scan is the
         // whole-transcript answer here and needs no host help.
@@ -8689,6 +8692,13 @@ export function createChatSessionStoreWithNotificationDependencies(
         // straggler), and every acceptance mints a new window - so identity IS
         // the acceptance fact, read before the evict below can obscure it.
         const snapshotAccepted = seated !== windowBeforeSnapshot;
+        // Queue evidence is complete on admission, even while the tail waits
+        // for hydration. A later snapshot can replace the deferred aux.
+        if (snapshotAccepted)
+          noteQueueEditContent(
+            frame.snapshot.tail.messages,
+            frame.snapshot.queue,
+          );
         const window = evictTranscriptWindowToBudget(
           seated,
           TRANSCRIPT_WINDOW_MAX_BYTES,
