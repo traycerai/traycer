@@ -39,24 +39,49 @@ export async function writeConfigViaRunningHost<
 }
 
 /**
- * The variables the running host has in force, or null where the shared file
- * is read instead (no host, Desktop, an agent session), only before any
- * request is sent.
+ * The variables the running host has in force, asked under `signIn`, or null
+ * when no host answers (`readFromRunningHost`).
  */
 export async function listEnvViaRunningHost(
-  signIn: HostAuth | null,
+  signIn: HostAuth,
 ): Promise<ResponseOfMethod<HostRpcRegistry, "config.env.list"> | null> {
-  return askRunningHost("config.env.list", {}, signIn);
+  return readFromRunningHost(() =>
+    askRunningHost("config.env.list", {}, signIn),
+  );
 }
 
 /**
- * The shell selection the running host has in force, or null where the
- * shared file is read instead, only before any request is sent.
+ * The shell selection the running host has in force, asked under `signIn`,
+ * or null when no host answers (`readFromRunningHost`).
  */
 export async function getShellViaRunningHost(
-  signIn: HostAuth | null,
+  signIn: HostAuth,
 ): Promise<ResponseOfMethod<HostRpcRegistry, "config.shell.get"> | null> {
-  return askRunningHost("config.shell.get", {}, signIn);
+  return readFromRunningHost(() =>
+    askRunningHost("config.shell.get", {}, signIn),
+  );
+}
+
+/**
+ * A read changes nothing, so a host that gave no answer, whether the
+ * connection failed before the request went out or the answer was lost, is
+ * no host, and null sends the reader to the shared file. Anything the host
+ * answered, a refusal included, is the command's error.
+ */
+async function readFromRunningHost<T>(
+  read: () => Promise<T | null>,
+): Promise<T | null> {
+  try {
+    return await read();
+  } catch (error) {
+    if (
+      error instanceof CliError &&
+      (error.code === CLI_ERROR_CODES.HOST_UNREACHABLE ||
+        error.code === CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN)
+    )
+      return null;
+    throw error;
+  }
 }
 
 async function askRunningHost<

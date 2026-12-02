@@ -24,6 +24,11 @@ import {
 import { z, type ZodType } from "zod";
 import { isAgentSession } from "../agent-worktree-create";
 import { config } from "../config";
+import {
+  isValidLocalHostWebsocketUrl,
+  publishedHostProcessGone,
+  readHostPidMetadataEvidence,
+} from "../host/pid-metadata";
 import { runByDesktop } from "../host/update-contender";
 import {
   CLI_ERROR_CODES,
@@ -53,7 +58,11 @@ import {
   storedCredentialRejectedCliError,
 } from "./host-door-words";
 import type { HostAuth } from "./host-auth";
-import { resolveEndpoint } from "./host-rpc";
+import {
+  callHostRpcAtResolvedEndpoint,
+  hostRpcToCliError,
+  PLAIN_DISPATCH,
+} from "./host-rpc";
 
 // The host already prints these when it refuses an environment write.
 const ENVIRONMENT_REFUSED_MESSAGE =
@@ -249,58 +258,88 @@ function parseAnswer<T>(
   return parsed.data;
 }
 
-/** The running host's id, or null when none is up; another error is the command's. */
-async function runningHostId(): Promise<string | null> {
-  try {
-    return (await resolveEndpoint()).hostId;
-  } catch (error) {
-    if (
-      error instanceof CliError &&
-      error.code === CLI_ERROR_CODES.HOST_NOT_RUNNING
-    )
-      return null;
-    throw error;
-  }
-}
-
 /**
  * This install's host id, or null when the computer was never enrolled. A
  * record that cannot be read or parsed saves nothing: writing the shared file
  * would hide whichever environment the computer is in.
  *
- * A dev host may run under an identity from the dev pool instead of its own
- * home's (`hostDevIdentityPoolRoot`). Which one exists only in that process,
- * but the host id it runs under is in its pid record, so the pooled record
- * naming that id is its enrollment. With no host running, nothing here names
- * the identity, and the computer reads as never enrolled, as before.
+ * A dev slot's host may run under an identity from the dev pool
+ * (`hostDevIdentityPoolRoot`) while the slot's own record is left from an
+ * earlier run, so on dev the host serving the slot decides: the record, own
+ * or pooled, that names it is the enrollment, and with none the computer
+ * reads as never enrolled. Only with no host serving does the slot's own
+ * record stand, as on an installed build.
  */
-async function enrolledHostId(): Promise<string | null> {
-  const own = await enrollmentRecordHostId(
-    hostEnrollmentRecordPath(config.environment),
-  );
-  if (own !== null || config.environment !== "dev") return own;
-  return pooledEnrolledHostId();
+async function enrolledHostId(signIn: SignIn): Promise<string | null> {
+  const own = hostEnrollmentRecordPath(config.environment);
+  if (config.environment !== "dev") return enrollmentRecordHostId(own);
+  const serving = await servingHostId(signIn);
+  if (serving === null) return enrollmentRecordHostId(own);
+  return enrollmentNaming(serving, [own, ...(await poolRecordPaths())]);
 }
 
-async function pooledEnrolledHostId(): Promise<string | null> {
-  const hostId = await runningHostId();
-  if (hostId === null) return null;
+/**
+ * The host serving this slot, or null when none is. A pid record is not
+ * proof: its pid can be a recycled one. The host at its address must answer
+ * an authenticated request under the host id the record names, or nothing
+ * must have accepted the connection (no host). A record that cannot be read,
+ * or an answer that is neither, saves nothing.
+ */
+async function servingHostId(signIn: SignIn): Promise<string | null> {
+  const evidence = await readHostPidMetadataEvidence(config.environment);
+  if (evidence.kind === "absent") return null;
+  if (evidence.kind === "unreadable") throw unreadablePlacement();
+  const { metadata } = evidence;
+  if (publishedHostProcessGone(metadata)) return null;
+  if (!isValidLocalHostWebsocketUrl(metadata.websocketUrl))
+    throw unreadablePlacement();
+  const endpoint = {
+    hostId: metadata.hostId,
+    websocketUrl: metadata.websocketUrl,
+  };
+  try {
+    await callHostRpcAtResolvedEndpoint(
+      "host.identity.get",
+      {},
+      endpoint,
+      pinnedHostAuth(signIn),
+      PLAIN_DISPATCH,
+    );
+  } catch (error) {
+    const failure = hostRpcToCliError(error);
+    if (
+      failure instanceof CliError &&
+      failure.code === CLI_ERROR_CODES.HOST_UNREACHABLE
+    )
+      return null;
+    throw unreadablePlacement();
+  }
+  return endpoint.hostId;
+}
+
+async function poolRecordPaths(): Promise<readonly string[]> {
   let identities: readonly string[];
   try {
     identities = await readdir(hostDevIdentityPoolRoot());
   } catch (error) {
-    if (isErrnoException(error) && error.code === "ENOENT") return null;
+    if (isErrnoException(error) && error.code === "ENOENT") return [];
     throw unreadablePlacement();
   }
-  // A record that names the running host is its enrollment, whatever else the
-  // pool holds. Failing that, one that cannot be read may be the host's own.
+  return identities.map(hostDevIdentityEnrollmentRecordPath);
+}
+
+/**
+ * `hostId` when a record at `paths` names it, else null. A record that
+ * cannot be read may be the one, so it refuses unless another names it.
+ */
+async function enrollmentNaming(
+  hostId: string,
+  paths: readonly string[],
+): Promise<string | null> {
   let unreadable: CliError | null = null;
-  for (const identity of identities) {
+  for (const path of paths) {
     try {
-      const enrolled = await enrollmentRecordHostId(
-        hostDevIdentityEnrollmentRecordPath(identity),
-      );
-      if (enrolled === hostId) return hostId;
+      if ((await enrollmentRecordHostId(path)) === hostId) return hostId;
     } catch (error) {
       if (!(error instanceof CliError)) throw error;
       unreadable = error;
@@ -331,8 +370,10 @@ async function enrollmentRecordHostId(path: string): Promise<string | null> {
 }
 
 /**
- * The enrollment record is there and cannot be read: nothing is saved, and a
- * read asks a running host instead (`readConfig`).
+ * This computer's placement could not be read: an enrollment or pid record
+ * that is there and cannot be read, a serving host that did not prove itself,
+ * or an authn answer that does not state the computer's environment. Nothing
+ * is saved, and a read asks a running host instead (`readConfig`).
  */
 const unreadablePlacements = new WeakSet<CliError>();
 
@@ -359,19 +400,20 @@ async function computerEnvironmentId(
     return sent;
   });
   // An answer that does not state this host's placement is not shown to be
-  // Local, and is no outage either: nothing is saved, here or by a host.
+  // Local, and is no outage either: nothing is saved, here or by a host, and
+  // a read asks a running host (`readConfig`).
   const list = hostListSchema.safeParse(answer.body);
-  if (!list.success) throw ownershipUnconfirmedCliError();
+  if (!list.success) throw unreadablePlacement();
   const placements = new Set<string | null>();
   for (const host of list.data.hosts) {
     if (host.hostId !== hostId) continue;
     const placement = hostPlacementSchema.safeParse(host);
-    if (!placement.success) throw ownershipUnconfirmedCliError();
+    if (!placement.success) throw unreadablePlacement();
     placements.add(placement.data.environmentId);
   }
   const [environmentId, ...others] = [...placements];
   if (environmentId === undefined || others.length > 0)
-    throw ownershipUnconfirmedCliError();
+    throw unreadablePlacement();
   return environmentId;
 }
 
@@ -406,7 +448,7 @@ async function commandSignIn(): Promise<SignIn | null> {
 async function environmentPlacement(
   signIn: SignIn,
 ): Promise<EnvironmentPlacement> {
-  const hostId = await enrolledHostId();
+  const hostId = await enrolledHostId(signIn);
   if (hostId === null) return LOCAL;
   const environmentId = await computerEnvironmentId(signIn.session, hostId);
   return environmentId === null
@@ -477,22 +519,22 @@ export async function saveConfig<T>(save: {
 
 /**
  * A read of what is in force. In an environment it is read at authn
- * (`inEnvironment`). Everywhere else, a running host answers (`viaHost`, null
- * when none does), else the shared file (`fromFile`): a host no longer copies
+ * (`inEnvironment`). With no sign-in held (also Desktop and an agent
+ * session) it is the shared file (`fromFile`), as no host can be asked.
+ * Otherwise a running host answers, under this command's sign-in (`viaHost`,
+ * null when no host answers), else the shared file: a host no longer copies
  * its environment's values into that file, so the file alone answers only
- * where no host does. That includes a placement this command cannot read: no
- * sign-in held, an enrollment record that cannot be read, authn unreachable.
- * With no host there, an unreadable record or unreachable authn stays the
- * command's error.
+ * where no host does. That includes a placement this command cannot read
+ * (`unreadablePlacement`) and authn unreachable; with no host answering
+ * there, that stays the command's error.
  */
 export async function readConfig<T>(read: {
   readonly inEnvironment: (target: EnvironmentTarget) => Promise<T>;
-  readonly viaHost: (signIn: HostAuth | null) => Promise<T | null>;
+  readonly viaHost: (signIn: HostAuth) => Promise<T | null>;
   readonly fromFile: () => Promise<T>;
 }): Promise<T> {
   const signIn = await commandSignIn();
-  if (signIn === null)
-    return (await read.viaHost(null)) ?? (await read.fromFile());
+  if (signIn === null) return read.fromFile();
   try {
     const placement = await environmentPlacement(signIn);
     if (placement.kind === "environment")

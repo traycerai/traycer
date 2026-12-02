@@ -1,6 +1,7 @@
 import { chmod, mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { writeCredentialsFile } from "@traycer/protocol/config/credentials";
 import { HostRpcError } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RetryEpisodeOutcomeUnknownError } from "../../../../shared/host-transport/retrying-messenger";
@@ -62,6 +63,8 @@ import {
   setEnvOverride,
   setShell,
 } from "../../store/config-store";
+import { config } from "../../config";
+import { cliCredentialsPath } from "../../store/paths";
 import { CLI_ERROR_CODES } from "../../runner/errors";
 import { PLAIN_DISPATCH } from "../../internal/host-rpc";
 import type { CommandContext, CommandResult } from "../../runner/runner";
@@ -565,6 +568,23 @@ describe("config write commands use the running host", () => {
     await setShell(shellPath, ["--file"]);
     await setEnvOverride("CONFIG_TEST", "file-value");
     h.resolveHostAuth.mockResolvedValue(HOST_AUTH);
+    // A read asks the host only under a sign-in the command holds.
+    const credentialsPath = cliCredentialsPath(config.environment);
+    await mkdir(dirname(credentialsPath), { recursive: true });
+    await writeCredentialsFile(
+      credentialsPath,
+      {
+        token: HOST_AUTH.token,
+        refreshToken: "test-refresh-token",
+        savedAt: "2026-01-01T00:00:00.000Z",
+        user: {
+          id: HOST_AUTH.userId,
+          email: "test@example.invalid",
+          name: "T",
+        },
+      },
+      0,
+    );
     const hostShell = {
       path: "/host/shell",
       args: ["--host"],
