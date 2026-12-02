@@ -358,6 +358,7 @@ function makeReleasedUnaryRig(input: {
   readonly row: ReleasedSignOnRow;
   readonly initialToken: HostToken | null;
   readonly outcomes: HostTokenMintOutcome[];
+  readonly hostAttestationWindowMs?: number;
   readonly runningHostMintFor?: (
     hostId: string,
   ) => Promise<OpenFrameBearerSource | null> | null;
@@ -366,6 +367,7 @@ function makeReleasedUnaryRig(input: {
   const hosts = createReleasedHostMemory();
   const tokens = trackHostTokenMints(mutable.access, hosts);
   const { factory, sockets } = makeFactory();
+  const callerLifetime = new AbortController();
   let requestNumber = 0;
   let doorRefusals = 0;
   const client = new WsRpcClient<typeof testRegistry>({
@@ -378,7 +380,7 @@ function makeReleasedUnaryRig(input: {
     webSocketFactory: factory,
     dialTimeoutMs: 1_000,
     frameTimeoutMs: 1_000,
-    hostAttestationWindowMs: 0,
+    hostAttestationWindowMs: input.hostAttestationWindowMs ?? 0,
     evidence: NO_TRANSPORT_EVIDENCE,
     hostBearerFor: hostTokenBearerFor(tokens, () => undefined),
     ...(input.runningHostMintFor === undefined
@@ -397,9 +399,12 @@ function makeReleasedUnaryRig(input: {
     forgetHeldRefusalFor: () =>
       tokens.forgetHeldRefused(RELEASED_TEST_USER, RELEASED_TEST_HOST),
   });
-  const authority = authorityForBearer(
-    new MutableBearerLease(RELEASED_TEST_SIGN_IN, RELEASED_TEST_USER),
-  );
+  const authority = {
+    ...authorityForBearer(
+      new MutableBearerLease(RELEASED_TEST_SIGN_IN, RELEASED_TEST_USER),
+    ),
+    abortSignal: callerLifetime.signal,
+  };
   return {
     client,
     sockets,
@@ -408,6 +413,7 @@ function makeReleasedUnaryRig(input: {
     doorRefusals: () => doorRefusals,
     mintAttempts: mutable.mintAttempts,
     setCurrent: mutable.setCurrent,
+    abortCaller: () => callerLifetime.abort(),
     start: async (responseTimeoutMs: number | undefined) => {
       const previousCount = sockets.length;
       const requestOptions = {
@@ -1268,6 +1274,131 @@ describe("WsRpcClient", () => {
       expect(rig.sockets).toHaveLength(3);
       expect(invited.sent.map(({ kind }) => kind)).toEqual(["open", "request"]);
     });
+
+    it.each([
+      { name: "success response", answer: "response" },
+      { name: "no-dispatch attestation", answer: "attestation" },
+      { name: "caller abort", answer: "caller-abort" },
+    ] as const)(
+      "keeps the one-shot request alive after registering deadline for $name",
+      async ({ answer }) => {
+        vi.useFakeTimers();
+        const responseTimeoutMs = 1_000;
+        const attestationWindowMs = 500;
+        const t0 = Date.now();
+        const rig = makeReleasedUnaryRig({
+          row: { owner: { kind: "user", id: RELEASED_TEST_USER } },
+          initialToken: null,
+          outcomes: [unavailable],
+          hostAttestationWindowMs: attestationWindowMs,
+        });
+        try {
+          const first = await rig.start(responseTimeoutMs);
+          const outcome = first.pending.then(
+            (result) => ({ kind: "resolved" as const, result }),
+            (error: unknown) => ({ kind: "rejected" as const, error }),
+          );
+          expect(first.open.token).toBe(NO_HOST_TOKEN_PROBE);
+          first.socket.fireMessage(
+            doorFatal(
+              "registering",
+              "This computer does not know its owner yet",
+              true,
+            ),
+          );
+
+          const retryProbe = await socketAfter(rig.sockets, 1);
+          expect((await openRecordedSocket(retryProbe)).open.token).toBe(
+            NO_HOST_TOKEN_PROBE,
+          );
+          retryProbe.socket.fireMessage(
+            doorFatal("owner_sign_in", "sign-in invited", false),
+          );
+
+          const invited = await socketAfter(rig.sockets, 2);
+          expect((await openRecordedSocket(invited)).open.token).toBe(
+            RELEASED_TEST_SIGN_IN,
+          );
+          const requestSent = invited.socket.nextSend();
+          invited.socket.fireMessage(
+            openAckWithOptionalHostEcho({ major: 1, minor: 0 }),
+          );
+          await requestSent;
+          expect(invited.sent.map(({ kind }) => kind)).toEqual([
+            "open",
+            "request",
+          ]);
+          expect(Date.now()).toBeLessThan(t0 + responseTimeoutMs);
+
+          if (answer === "caller-abort") {
+            rig.abortCaller();
+            const result = await outcome;
+            expect(result.kind).toBe("rejected");
+            if (result.kind !== "rejected") {
+              throw new Error("caller abort unexpectedly resolved the request");
+            }
+            expect(result.error).toBeInstanceOf(HostRequestAbortedError);
+            if (!(result.error instanceof HostRequestAbortedError)) {
+              throw new Error("caller abort did not preserve its abort error");
+            }
+            expect(result.error.mayHaveDispatched).toBe(true);
+            expect(invited.socket.closed).toEqual({
+              code: 1000,
+              reason: "authority-aborted",
+            });
+            expect(vi.getTimerCount()).toBe(0);
+            return;
+          }
+
+          await vi.advanceTimersByTimeAsync(
+            Math.max(0, t0 + responseTimeoutMs - 1 - Date.now()),
+          );
+          expect(Date.now()).toBeLessThan(t0 + responseTimeoutMs);
+          await vi.advanceTimersByTimeAsync(1);
+          expect(Date.now()).toBe(t0 + responseTimeoutMs);
+          expect(invited.socket.closed).toBeNull();
+
+          const requestFrame = expectRequestFrame(invited.sent[1] ?? "");
+          if (answer === "response") {
+            invited.socket.fireMessage({
+              kind: "response",
+              requestId: requestFrame.requestId,
+              method: requestFrame.method,
+              schemaVersion: requestFrame.schemaVersion,
+              result: { ready: true },
+              error: null,
+            });
+            await expect(outcome).resolves.toEqual({
+              kind: "resolved",
+              result: { ready: true },
+            });
+          } else {
+            invited.socket.fireMessage({
+              kind: "fatalError",
+              details: {
+                code: "RPC_REQUEST_TIMEOUT",
+                reason:
+                  "Timed out waiting for 'request' frame after openAck (30000ms)",
+                incompatibleMethods: null,
+                upgradeGuidance: null,
+                retryable: true,
+              },
+            });
+            const result = await outcome;
+            expect(result.kind).toBe("rejected");
+            if (result.kind !== "rejected") {
+              throw new Error("no-dispatch attestation unexpectedly resolved");
+            }
+            expect(result.error).toBeInstanceOf(RetryableTransportError);
+            expect(mayHaveReachedHost(result.error)).toBe(false);
+          }
+          expect(rig.sockets).toHaveLength(3);
+        } finally {
+          rig.abortCaller();
+          vi.useRealTimers();
+        }
+      },
+    );
 
     it("returns the existing no-token error when registering arrives after the unary deadline", async () => {
       vi.useFakeTimers();

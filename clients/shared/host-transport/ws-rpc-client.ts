@@ -470,7 +470,10 @@ export class WsRpcClient<
   /** Authorities carrying `NO_HOST_TOKEN_PROBE` in place of a host-only token that cannot be had. */
   private readonly probeAuthorities = new WeakSet<HostRequestAuthority>();
   private readonly registrationRefusals = new WeakSet<HostRpcError>();
-  private readonly registrationDeadlineSignals = new WeakSet<AbortSignal>();
+  private readonly registrationDeadlineSignals = new WeakMap<
+    AbortSignal,
+    { readonly caller: AbortSignal; expiredAfterSend: boolean }
+  >();
   private readonly releasedHosts: ReleasedHostMemory;
   private readonly surfacesNotProvisioned: boolean;
   private readonly heldTokenRefusedFor: WsRpcClientOptions<Registry>["heldTokenRefusedFor"];
@@ -585,7 +588,10 @@ export class WsRpcClient<
             options.authority.abortSignal,
             remaining,
           );
-          this.registrationDeadlineSignals.add(registration.abort.signal);
+          this.registrationDeadlineSignals.set(registration.abort.signal, {
+            caller: options.authority.abortSignal,
+            expiredAfterSend: false,
+          });
           return registration.abort.signal;
         },
       );
@@ -593,6 +599,8 @@ export class WsRpcClient<
       if (
         registration.abort?.signal.aborted === true &&
         !options.authority.abortSignal.aborted &&
+        !this.registrationDeadlineSignals.get(registration.abort.signal)
+          ?.expiredAfterSend &&
         !mayHaveReachedHost(cause)
       ) {
         throw noHostTokenError(this.requestIdProvider(), method);
@@ -1432,12 +1440,28 @@ export class WsRpcClient<
 
     let session: Session | null = null;
     let socket: WebSocketLike | null = null;
+    const registrationDeadline = this.registrationDeadlineSignals.get(
+      authority.abortSignal,
+    );
+    const callerSignal = registrationDeadline?.caller;
+    const onCallerAbort = (): void => {
+      session?.abort(null);
+    };
     const onAbort = (): void => {
-      session?.abort(
-        this.registrationDeadlineExpired(authority.abortSignal)
-          ? responseTimeoutMs
-          : null,
-      );
+      if (
+        !this.registrationDeadlineExpired(authority.abortSignal) ||
+        callerSignal?.aborted === true
+      ) {
+        onCallerAbort();
+        return;
+      }
+      // The composed signal has fired and cannot forward a later caller abort.
+      callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
+      if (
+        session?.abort(responseTimeoutMs) &&
+        registrationDeadline !== undefined
+      )
+        registrationDeadline.expiredAfterSend = true;
     };
     let adopted = false;
 
@@ -1978,6 +2002,7 @@ export class WsRpcClient<
       throw cause;
     } finally {
       authority.abortSignal.removeEventListener("abort", onAbort);
+      callerSignal?.removeEventListener("abort", onCallerAbort);
       if (session !== null && !adopted) {
         session.close(1000, "ok");
       } else if (socket !== null && session === null) {
@@ -2667,7 +2692,8 @@ interface Session {
    */
   next(timeoutMs: number): Promise<HostFrame>;
   send(frame: ClientFrame): void;
-  abort(responseTimeoutMs: number | null): void;
+  /** Returns true when deadline expiry was handled as a sent request's response timeout. */
+  abort(responseTimeoutMs: number | null): boolean;
   close(code: number, reason: string): void;
   /**
    * After `openAck` has been consumed, hand later frames to `handlers`
@@ -2971,6 +2997,22 @@ function openSession(options: SessionOptions): Session {
     };
   };
 
+  const responseTimedOut = (timeoutMs: number): void => {
+    if (failure !== null || ambiguousResponseTimeout !== null) return;
+    const timeout = transientFailure(
+      `WebSocket frame timed out after ${timeoutMs}ms`,
+    );
+    const grace = attestationGraceFor(timeoutMs);
+    if (grace === null || frameResolver === null) {
+      failAll(timeout);
+      return;
+    }
+    // Keep the wait alive for the host's attestation or this request's response.
+    clearTimeout(frameResolver.timer);
+    ambiguousResponseTimeout = timeout;
+    armAttestationLeg(grace);
+  };
+
   /**
    * The one place the attestation grace is allowed to end the call, and the
    * reason it is not simply `failWithAmbiguousTimeout`.
@@ -3250,26 +3292,7 @@ function openSession(options: SessionOptions): Session {
         return Promise.resolve(buffered);
       }
       return new Promise<HostFrame>((resolve, reject) => {
-        const timer = setTimeout(() => {
-          const ambiguous = transientFailure(
-            `WebSocket frame timed out after ${timeoutMs}ms`,
-          );
-          const grace = attestationGraceFor(timeoutMs);
-          if (grace === null || frameResolver === null) {
-            failAll(ambiguous);
-            return;
-          }
-          // The caller's deadline is up, but the host's post-`openAck` deadline
-          // may not be - and if this callback itself ran late, neither peer's
-          // timeline is where the numbers say it is. Closing here would discard
-          // the one frame that can tell us whether the request was ever
-          // dispatched, so hold the socket for the rest of the window plus its
-          // delivery tail instead. Nothing is decided here: the wait still fails
-          // with this same ambiguous, non-retryable timeout unless the host's
-          // no-dispatch fatal or this request's own response lands first.
-          ambiguousResponseTimeout = ambiguous;
-          armAttestationLeg(grace);
-        }, timeoutMs);
+        const timer = setTimeout(() => responseTimedOut(timeoutMs), timeoutMs);
         frameResolver = { resolve, reject, timer };
       });
     },
@@ -3285,22 +3308,22 @@ function openSession(options: SessionOptions): Session {
       socket.send(JSON.stringify(frame));
     },
 
-    abort(responseTimeoutMs: number | null): void {
+    abort(responseTimeoutMs: number | null): boolean {
+      if (requestSent && responseTimeoutMs !== null) {
+        responseTimedOut(responseTimeoutMs);
+        return true;
+      }
       failAll(
-        requestSent && responseTimeoutMs !== null
-          ? transientFailure(
-              `WebSocket frame timed out after ${responseTimeoutMs}ms`,
-            )
-          : new HostRequestAbortedError({
-              message:
-                "Host request authority was aborted while the WebSocket was open",
-              requestId,
-              method,
-              mayHaveDispatched: requestSent,
-            }),
+        new HostRequestAbortedError({
+          message:
+            "Host request authority was aborted while the WebSocket was open",
+          requestId,
+          method,
+          mayHaveDispatched: requestSent,
+        }),
       );
       if (closed) {
-        return;
+        return false;
       }
       closed = true;
       // Not left to `onclose`: a socket torn down this way may never deliver
@@ -3311,6 +3334,7 @@ function openSession(options: SessionOptions): Session {
       } catch (cause) {
         void cause;
       }
+      return false;
     },
 
     close(code: number, reason: string): void {
