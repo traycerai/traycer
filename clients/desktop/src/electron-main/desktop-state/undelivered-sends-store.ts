@@ -386,7 +386,7 @@ export class UndeliveredSendsStore {
   accountOwnerHashes(cutoff: number): ReadonlySet<string> | null {
     const live = this.readRecoverableLive(cutoff);
     if (live === null) return null;
-    const { text, parsed } = live;
+    const { parsed } = live;
     const hashes = new Set(undeliveredSendAccountHashes(parsed.entries));
     if (this.state.kind === "ready") {
       for (const hash of undeliveredSendAccountHashes(this.state.entries))
@@ -398,7 +398,11 @@ export class UndeliveredSendsStore {
     } catch {
       return null;
     }
-    if (this.quarantinedImportReceipt(text, names) === null) return null;
+    const quarantined = this.quarantinedImportReceipt(parsed.imported, names);
+    if (quarantined === null) return null;
+    // Retirement can rewrite the file from this ready snapshot after discovery.
+    if (quarantined && this.state.kind === "ready" && !this.state.imported)
+      this.state = { ...this.state, imported: true };
     for (const name of names) {
       if (
         !name.startsWith(HELD_JOURNAL_PREFIX) ||
@@ -449,7 +453,7 @@ export class UndeliveredSendsStore {
       this.keepJournaling("could not list the held sends", error);
       return;
     }
-    const quarantined = this.quarantinedImportReceipt(text, files);
+    const quarantined = this.quarantinedImportReceipt(parsed.imported, files);
     if (quarantined === null) return;
     this.text = text;
     this.replayedJournals = parsed.replayed;
@@ -1373,9 +1377,7 @@ export class UndeliveredSendsStore {
         entries: parsed.entries,
         imported:
           parsed.imported ||
-          (liveText === null &&
-            this.state.kind === "ready" &&
-            this.state.imported),
+          (this.state.kind === "ready" && this.state.imported),
         wipedBeforeImport: parsed.wipedBeforeImport,
       };
       // A tombstone reclaimed in memory may be back with the older file.
@@ -1728,15 +1730,15 @@ export class UndeliveredSendsStore {
   }
 
   /**
-   * Quarantine leaves no live import receipt to read. A proven set-aside file
-   * still rules out taking legacy copies again, even across restart.
+   * A proven quarantine closes legacy import even if a replacement live file
+   * carries an older decision.
    */
   private quarantinedImportReceipt(
-    text: string | null,
+    imported: boolean,
     files: readonly string[],
   ): boolean | null {
     if (
-      text !== null ||
+      imported ||
       !files.some(
         (name) =>
           name.startsWith(QUARANTINED_FILE_PREFIX) && name.endsWith(".json"),

@@ -1080,6 +1080,102 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       }
     }
 
+    it.each(["live", "after restart"] as const)(
+      "suppresses legacy sends %s when retirement replaces a quarantined live file",
+      async (when) => {
+        const options = { seedPicks: false, sharedRecords: true } as const;
+        const app = await registerAccountRetirement(makeStore(), null, options);
+        const [initial] = UNDELIVERED_SEND_STORE_NAMES;
+        const outgoing = undeliveredSendRecordKey(
+          initial,
+          IDENTITY.id + "\u001fprivate",
+        );
+        const legacy = undeliveredSendRecordKey(initial, "ownerless-legacy");
+        const writer = { windowId: "w1", liveWindowIds: ["w1"] };
+        const path = join(
+          homeDir,
+          "desktop-state",
+          UNDELIVERED_SENDS_FILE_NAME,
+        );
+        const verifyImport = async (
+          state: DesktopStateService,
+          sends: UndeliveredSendsStore | undefined,
+        ): Promise<void> => {
+          expect(
+            await state.importLegacy({
+              family: "sends",
+              scan: {
+                kind: "complete",
+                batch: {
+                  entries: {
+                    [legacy]: JSON.stringify({
+                      content: "old ownerless legacy text",
+                    }),
+                  },
+                },
+              },
+            }),
+          ).toEqual({ kind: "done" });
+          expect(
+            sends?.call({ kind: "get", key: legacy }, writer).response,
+          ).toMatchObject({ kind: "value", value: null });
+        };
+        let replacement: string;
+        try {
+          if (app.shared === null) throw new Error("missing shared stores");
+          expect(
+            app.shared.undelivered.call(
+              {
+                kind: "write",
+                clearRevision: 0,
+                writes: [
+                  {
+                    kind: "create",
+                    key: outgoing,
+                    value: JSON.stringify({
+                      userId: IDENTITY.id,
+                      content: "outgoing",
+                      status: "pending",
+                    }),
+                  },
+                ],
+              },
+              writer,
+            ).response.kind,
+          ).toBe("written");
+          writeFileSync(path, "{");
+          await app.state.observeAccountRetirements({
+            receipts: [],
+            evictedThrough: 5,
+          });
+          await app.state.flush();
+          expect(
+            app.shared.undelivered.call({ kind: "get", key: outgoing }, writer)
+              .response,
+          ).toMatchObject({ kind: "value", value: null });
+          replacement = readFileSync(path, "utf8");
+          if (when === "live")
+            await verifyImport(app.state, app.shared.undelivered);
+        } finally {
+          await app.dispose();
+        }
+
+        if (when === "after restart") {
+          const restarted = await registerAccountRetirement(
+            makeStore(),
+            null,
+            options,
+          );
+          try {
+            await verifyImport(restarted.state, restarted.shared?.undelivered);
+          } finally {
+            await restarted.dispose();
+          }
+        }
+        expect(JSON.parse(replacement)).toMatchObject({ imported: true });
+      },
+    );
+
     it.each(["retained", "evicted"] as const)(
       "recovers malformed shared sends with a %s sign-out receipt",
       async (receipt) => {
