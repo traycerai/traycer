@@ -511,14 +511,16 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       });
     }
 
+    /** `values` is the account's Local Storage bucket, as its scan reports it. */
     async function savedPick(
       state: DesktopStateService,
       accountId: string,
+      values: Readonly<Record<string, string>>,
     ): Promise<unknown> {
       const loaded = await state.loadAccount({
         requestId: `read-${accountId}`,
         accountId,
-        importReport: { kind: "complete", values: {} },
+        importReport: { kind: "complete", values },
         emailImport: null,
         admit: () => true,
         stillAdmitted: () => true,
@@ -591,7 +593,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         await store.readAccountRetirements(),
       );
       await restarted.flush();
-      expect(await savedPick(restarted, IDENTITY.id)).toBeNull();
+      expect(await savedPick(restarted, IDENTITY.id, {})).toBeNull();
     }, 60_000);
 
     it("serves none of an account's records when an older writer last rewrote the WAL", async () => {
@@ -630,7 +632,35 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         await store.readAccountRetirements(),
       );
       await restarted.flush();
-      expect(await savedPick(restarted, IDENTITY.id)).toBeNull();
+      expect(await savedPick(restarted, IDENTITY.id, {})).toBeNull();
+    }, 60_000);
+
+    it("imports none of an account's Local Storage once its unseen sign-out was dropped", async () => {
+      const store = makeStore();
+      await store.signIn(
+        { token: "a-token", refreshToken: "a-refresh" },
+        IDENTITY,
+      );
+      // A keeps its picks only in Local Storage; main holds no file for it.
+      await store.deleteIfAccount(IDENTITY.id);
+      await signOthersInAndOut(store, () => Promise.resolve());
+      await store.signIn(
+        { token: "a-token-again", refreshToken: "a-refresh" },
+        IDENTITY,
+      );
+
+      const restarted = openState(store);
+      await restarted.load();
+      await restarted.observeAccountRetirements(
+        await store.readAccountRetirements(),
+      );
+      await restarted.flush();
+      const bucket = { [key]: JSON.stringify(pick) };
+      expect(await savedPick(restarted, IDENTITY.id, bucket)).toBeNull();
+      await restarted.flush();
+      // Retired, A starts over: its old bucket is never imported.
+      expect(await savedPick(restarted, IDENTITY.id, bucket)).toBeNull();
+      expect(await savedPick(openState(store), IDENTITY.id, bucket)).toBeNull();
     }, 60_000);
 
     it("keeps an account's records when every dropped receipt was judged", async () => {
@@ -653,8 +683,8 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         (await store.readAccountRetirements()).evictedThrough,
       ).toBeGreaterThan(0);
 
-      expect(await savedPick(state, IDENTITY.id)).toEqual(pick);
-      expect(await savedPick(openState(store), IDENTITY.id)).toEqual(pick);
+      expect(await savedPick(state, IDENTITY.id, {})).toEqual(pick);
+      expect(await savedPick(openState(store), IDENTITY.id, {})).toEqual(pick);
     }, 60_000);
   });
 

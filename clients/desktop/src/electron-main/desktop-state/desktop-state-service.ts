@@ -388,6 +388,13 @@ interface Cutoffs {
    * dropped a sign-out this directory never saw.
    */
   readonly receiptsJudgedThrough: number;
+  /**
+   * After the WAL dropped a receipt no one judged: the accounts proven since,
+   * named by a kept receipt or retired after it. Any other account is
+   * retired before its records or its Local Storage buckets are served.
+   * `null` while no such drop is owed, and after a clear.
+   */
+  readonly accountsProven: ReadonlySet<string> | null;
 }
 
 interface JudgedReceipts {
@@ -436,6 +443,7 @@ const EMPTY_CUTOFFS: Cutoffs = {
   clearFiles: [],
   draftImagesFrom: 0,
   receiptsJudgedThrough: 0,
+  accountsProven: null,
 };
 
 type ReadResult =
@@ -1460,6 +1468,7 @@ export class DesktopStateService {
           clearFiles: files,
           draftImagesFrom: previous.draftImagesFrom,
           receiptsJudgedThrough: previous.receiptsJudgedThrough,
+          accountsProven: null,
         },
         () => {
           revision = this.nextRevision();
@@ -1771,6 +1780,8 @@ export class DesktopStateService {
     const named = new Set(
       history.receipts.map((receipt) => receipt.accountHash),
     );
+    // Written with the ledger's next write, before the judged mark.
+    this.ledger.cutoffs = { ...this.ledger.cutoffs, accountsProven: named };
     const hashes = new Set<string>();
     for (const unit of this.records.values()) {
       if (unit.route.scope !== "account") continue;
@@ -2058,6 +2069,10 @@ export class DesktopStateService {
           recordCutoffs,
           accountChoiceCutoffs,
           accountRetirements,
+          accountsProven:
+            previous.accountsProven === null || deletion.account === null
+              ? previous.accountsProven
+              : new Set([...previous.accountsProven, deletion.account.hash]),
         },
         () => {
           this.scopedDeletes.shift();
@@ -2616,17 +2631,27 @@ export class DesktopStateService {
     replayed: boolean,
   ): Promise<void> {
     const report = request.importReport;
-    const units = this.accountRecords(request.accountId);
-    if (
-      report.kind !== "complete" ||
-      (replayed && !request.stillAdmitted()) ||
-      this.accountFences.has(accountHash(request.accountId))
-    )
+    const hash = accountHash(request.accountId);
+    if ((replayed && !request.stillAdmitted()) || this.accountFences.has(hash))
       return;
     if (this.ledger.blocked || this.accountEvidenceUnavailable) {
-      this.heldAccountScans.push(request);
+      if (report.kind === "complete") this.heldAccountScans.push(request);
       return;
     }
+    const proven = this.ledger.cutoffs.accountsProven;
+    if (proven !== null && !proven.has(hash)) {
+      // Its sign-out may be one the WAL dropped unseen: nothing it held, on
+      // disk or in a Local Storage bucket, is served until it is retired.
+      await this.queueReceiptDeletes(
+        this.fenceNewReceipts([
+          { accountHash: hash, id: randomUUID(), epoch: 0 },
+        ]),
+      );
+      this.runTurn(() => this.flushLedger());
+      return;
+    }
+    if (report.kind !== "complete") return;
+    const units = this.accountRecords(request.accountId);
     const imported: RecordUnit[] = [];
     const declined: string[] = [];
     for (const unit of units) {
@@ -3093,6 +3118,10 @@ export class DesktopStateService {
           clearFiles: cutoffs.clearFiles,
           draftImagesFrom: cutoffs.draftImagesFrom,
           receiptsJudgedThrough: cutoffs.receiptsJudgedThrough,
+          accountsProven:
+            cutoffs.accountsProven === null
+              ? null
+              : [...cutoffs.accountsProven].toSorted(),
         },
         null,
         2,
@@ -4072,6 +4101,7 @@ function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
   const receipts = fields.accountRetirements;
   const imagesFrom = fields.draftImagesFrom;
   const judgedThrough = fields.receiptsJudgedThrough ?? 0;
+  const proven = fields.accountsProven ?? null;
   if (
     generation === undefined &&
     clear === undefined &&
@@ -4153,6 +4183,16 @@ function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
     judgedThrough < 0
   )
     return null;
+  let accountsProven: Set<string> | null = null;
+  if (proven !== null) {
+    if (!isJsonArray(proven)) return null;
+    accountsProven = new Set();
+    for (const hash of proven) {
+      if (typeof hash !== "string" || !ACCOUNT_HASH_PATTERN.test(hash))
+        return null;
+      accountsProven.add(hash);
+    }
+  }
   return {
     clearGeneration: generation,
     clearCutoff: clear,
@@ -4162,6 +4202,7 @@ function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
     clearFiles,
     draftImagesFrom,
     receiptsJudgedThrough: judgedThrough,
+    accountsProven,
   };
 }
 
