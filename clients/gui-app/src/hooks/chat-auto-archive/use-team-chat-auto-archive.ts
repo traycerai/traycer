@@ -6,6 +6,7 @@ import {
   type UseMutationResult,
   type UseQueryResult,
 } from "@tanstack/react-query";
+import { useEffect } from "react";
 import type {
   TeamChatAutoArchiveRecord,
   TeamChatAutoArchiveSetRequest,
@@ -33,16 +34,45 @@ export function useTeamChatAutoArchiveQuery(
       ? (state.contextMetadata?.userId ?? null)
       : null,
   );
+  const queryKey = authQueryKeys.teamChatAutoArchive(auth, userId, teamId ?? "");
+  const queryClient = useQueryClient();
+  // A failed read holds the switch disabled, and its row offers no retry: one
+  // that failed under a sign-in since refreshed, replaced or confirmed is read
+  // again under the new one.
+  useEffect(() => {
+    if (auth === null) return;
+    const key = authQueryKeys.teamChatAutoArchive(auth, userId, teamId ?? "");
+    const rereadIfFailed = (): void => {
+      if (queryClient.getQueryState(key)?.status !== "error") return;
+      void queryClient.refetchQueries({ queryKey: key, exact: true });
+    };
+    const provider = auth.getRequestContextProvider();
+    const subscriptions = [
+      provider.onChange(rereadIfFailed),
+      provider.onBearerRotated(rereadIfFailed),
+      provider.onSessionVerified(rereadIfFailed),
+    ];
+    return () => {
+      for (const unsubscribe of subscriptions) unsubscribe();
+    };
+  }, [auth, queryClient, teamId, userId]);
   return useQuery(
     queryOptions({
-      queryKey: authQueryKeys.teamChatAutoArchive(auth, userId, teamId ?? ""),
+      queryKey,
       queryFn: async () => {
         if (auth === null || teamId === null) throw new Error();
-        const era = auth.currentAuthEra();
-        if (era.identity !== userId) throw new Error();
-        const result = await auth.getTeamChatAutoArchive(teamId, era);
-        if (result.kind !== "ok") throw new Error();
-        return result.record;
+        // A read the sign-in moved under is asked again under the new one.
+        for (;;) {
+          const era = auth.currentAuthEra();
+          if (era.identity !== userId) throw new Error();
+          try {
+            const result = await auth.getTeamChatAutoArchive(teamId, era);
+            if (result.kind !== "ok") throw new Error();
+            return result.record;
+          } catch (error) {
+            if (!(error instanceof SupersededAuthEraError)) throw error;
+          }
+        }
       },
       enabled: auth !== null && userId !== null && teamId !== null,
     }),
