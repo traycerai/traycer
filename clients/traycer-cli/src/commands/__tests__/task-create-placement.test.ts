@@ -282,6 +282,7 @@ function acceptedSandbox(): SandboxSummary {
     displayName: "build-box",
     state: "awake",
     frozen: false,
+    updating: false,
     failureCode: null,
     idleMinutes: null,
     burst: false,

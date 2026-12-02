@@ -10,6 +10,7 @@ import {
 } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import {
   publishedHostProcessGone,
   readHostPidMetadata,
@@ -22,6 +23,11 @@ import {
 } from "../../host/published-process-exit";
 import { hostPidMetadataPath } from "../../store/paths";
 import { probeHostHealth } from "../health-probe";
+import { tryCooperativeServiceStop } from "./posix-cooperative-stop";
+import {
+  requireCooperativeShutdown,
+  updateShutdownDeferred,
+} from "./required-cooperative-stop";
 import { createCliLogger } from "../../logger";
 import {
   CLI_ERROR_CODES,
@@ -99,9 +105,11 @@ import type {
   CompetingRegistrationRetirement,
   DesktopRegistrationTakeover,
   InstallServiceOptions,
+  RelaunchRegistration,
   RestartStop,
   ServiceController,
   ServiceStatus,
+  StopServiceOptions,
   UninstallServiceOptions,
 } from "../index";
 import {
@@ -169,14 +177,23 @@ export function createMacosController(
     install: (options) => installService(options, run),
     uninstall: (options) => uninstallService(options, run),
     status: (label) => statusService(label, run),
-    stop: (label, options) =>
-      stopService(
+    stop: async (label, options) => {
+      if (!options.force && options.shutdownMode === "require-cooperative") {
+        await requireCooperativeShutdown(
+          label.environment,
+          "shutdown",
+          options,
+        );
+        return;
+      }
+      return stopService(
         label,
         run,
         options.force,
         "stop",
         options.onHostAddressed ?? null,
-      ),
+      );
+    },
     start: (label) => startService(label, run),
     restart: (label) => restartService(label, run),
     hostStartAdoptionLabel: async (label) => {
@@ -184,9 +201,10 @@ export function createMacosController(
       return desktopAgent?.agentLabelId ?? label.id;
     },
     stopForRestart: (label, options) =>
-      stopServiceForRestart(label, run, options.force),
+      stopServiceForRestart(label, run, options),
     relaunchAfterRestart: (label, stop) =>
       relaunchServiceAfterRestart(label, stop, run),
+    relaunchRegistration: (label) => relaunchRegistration(label, run),
     retireCompetingRegistration: (label) =>
       retireCompetingRegistration(label, run),
     takeoverDesktopRegistration: (label) =>
@@ -777,6 +795,37 @@ async function probeLabelLoaded(
   return probe.kind === "observed" ? "loaded" : probe.kind;
 }
 
+/** Read the registration selected by the macOS relaunch path. */
+export async function macosServiceIsStartable(
+  label: ServiceLabel,
+): Promise<boolean> {
+  const agent = await probeDesktopAgentOwnership(label, runCommand);
+  const labelId = agent?.agentLabelId ?? label.id;
+  if (
+    agent === null &&
+    (await probeLabelLoaded(labelId, runCommand)) !== "loaded"
+  ) {
+    return false;
+  }
+  const { exitCode, stdout } = await runCommand(
+    "launchctl",
+    ["print-disabled", guiDomain()],
+    {
+      env: undefined,
+      cwd: undefined,
+      timeoutMs: LAUNCHCTL_CALL_TIMEOUT_MS,
+      tolerateNonZeroExit: true,
+    },
+  );
+  if (exitCode !== 0 || !/^\s*disabled services\s*=\s*\{/mu.test(stdout)) {
+    return false;
+  }
+  const entry = stdout
+    .split("\n")
+    .find((line) => line.trimStart().startsWith(`"${labelId}"`));
+  return entry === undefined || /=>\s*(?:enabled|false)\s*$/u.test(entry);
+}
+
 // The CLI label is where a start or relaunch goes whenever no Desktop agent is
 // loaded, which is right only while that label HAS a job. With neither label
 // loaded - Desktop's agent booted out by hand, or a registration that was
@@ -786,19 +835,47 @@ async function probeLabelLoaded(
 // `ai.traycer.host` missing on a machine that only ever ran
 // `ai.traycer.host.agent` (in-app report rpt_d761e0b00e2c400482ece24821a20920).
 //
-// So a definite absence of BOTH refuses, naming both. Anything short of that
-// goes on exactly as before: this runs ahead of every CLI-managed start, and an
-// unanswerable probe must never block one. Called only once the Desktop agent
-// probe came back empty, so it costs a CLI-managed machine one more `launchctl
-// print` and asks about the agent label only when the CLI label is absent.
+// So the relaunch's target is chosen as the relaunch chooses it: Desktop's
+// agent when `probeDesktopAgentOwnership` positively finds its SMAppService
+// registration, otherwise the CLI label. Only a definite absence of that
+// target refuses; an unanswerable probe never blocks a start. A job loaded at
+// the agent label that is not Desktop's registration is not a target: the
+// relaunch kickstarts the CLI label then.
+async function relaunchRegistration(
+  label: ServiceLabel,
+  run: ProcessRunner,
+): Promise<RelaunchRegistration> {
+  if ((await probeDesktopAgentOwnership(label, run)) !== null) {
+    return { kind: "registered" };
+  }
+  return cliLabelRegistration(label, run);
+}
+
+/**
+ * The CLI label as the relaunch's target, once no Desktop agent owns it. A
+ * definitely absent CLI label is `none` unless the agent label's own state
+ * could not be read: then the target is uncertain, not absent.
+ */
+async function cliLabelRegistration(
+  label: ServiceLabel,
+  run: ProcessRunner,
+): Promise<RelaunchRegistration> {
+  if ((await probeLabelLoaded(label.id, run)) !== "absent") {
+    return { kind: "registered" };
+  }
+  return (await probeLabelLoaded(smAppServiceAgentLabelId(label), run)) ===
+    "indeterminate"
+    ? { kind: "registered" }
+    : { kind: "none" };
+}
+
 async function refuseWhenNeitherLabelIsLoaded(
   label: ServiceLabel,
   operation: "start" | "restart",
   run: ProcessRunner,
 ): Promise<void> {
-  if ((await probeLabelLoaded(label.id, run)) !== "absent") return;
+  if ((await cliLabelRegistration(label, run)).kind === "registered") return;
   const agentLabelId = smAppServiceAgentLabelId(label);
-  if ((await probeLabelLoaded(agentLabelId, run)) !== "absent") return;
   throw cliError({
     code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
     message: `Cannot ${operation} the host: launchd has no job loaded under either host label - neither '${agentLabelId}' (registered by the Traycer app) nor '${label.id}' (registered by 'traycer host service install') - so there is nothing to ${operation}. Quit and reopen the Traycer app, which registers its agent again, or run 'traycer host service install' to register the CLI's own.`,
@@ -1699,6 +1776,35 @@ async function launchdJobMayRespawn(
   return !lastExitWasClean(fields);
 }
 
+/** Only explicit absence or a settled clean exit establishes a parked stop. */
+export async function macosServiceTeardownSettled(
+  label: ServiceLabel,
+  operation: "stop" | "disable",
+  runner: ProcessRunner | null,
+): Promise<boolean> {
+  const run = runner ?? runCommand;
+  for (const target of [
+    `${guiDomain()}/${label.id}`,
+    `${guiDomain()}/${smAppServiceAgentLabelId(label)}`,
+  ]) {
+    const result = await printLaunchdTarget(target, run);
+    if (result.exitCode < 0) return false;
+    const proof = classifyLaunchctlPrintResult(result, null, null);
+    if (proof.kind === "absent") continue;
+    if (operation === "disable" || proof.kind !== "observed") return false;
+    const state = proof.runState.jobState;
+    const pid = proof.fields.get("pid");
+    if (
+      (pid !== undefined && pid !== "0") ||
+      state.kind !== "observed" ||
+      (state.value !== "waiting" && state.value !== "not running") ||
+      !lastExitWasClean(proof.fields)
+    )
+      return false;
+  }
+  return true;
+}
+
 /**
  * Whether `launchctl print`'s exit fields describe a CLEAN last exit.
  *
@@ -2168,10 +2274,11 @@ async function standDownDesktopManagedHost(
   // The stop half of a restart: this caller relaunches the job immediately
   // afterwards, so the host may publish its restart tombstone and spare every
   // attached client the death-then-recovery bounce.
-  const outcome = await requestCooperativeShutdown(
+  const outcome = await requestCooperativeShutdownReporting(
     label.environment,
     "restart",
     "restart",
+    null,
   );
   if (outcome.kind === "busy") {
     throw cliError({
@@ -2853,6 +2960,22 @@ async function stopService(
     await forceStopCliOwnedHost(label, operation, onHostAddressed);
     return;
   }
+  let reportOnFallback = onHostAddressed;
+  if (
+    await tryCooperativeServiceStop(label.environment, operation, () => {
+      reportOnFallback?.();
+      reportOnFallback = null;
+    })
+  )
+    return;
+  await stopRawServiceBySignal(label, run, reportOnFallback);
+}
+
+async function stopRawServiceBySignal(
+  label: ServiceLabel,
+  run: ProcessRunner,
+  onHostAddressed: (() => void) | null,
+): Promise<void> {
   // Snapshot the live host pid BEFORE signalling so we can confirm the
   // process truly exits. `host restart` does stop→start: if `start`'s
   // kickstart fires while the old process is still winding down, launchd
@@ -3068,9 +3191,28 @@ async function startService(
 async function stopServiceForRestart(
   label: ServiceLabel,
   run: ProcessRunner,
-  force: boolean,
+  options: StopServiceOptions,
 ): Promise<RestartStop> {
   const desktopAgent = await probeDesktopAgentOwnership(label, run);
+  // The relaunch asks this before it acts; asked here, before anything is
+  // stopped, a host nothing would start again is never taken down.
+  if (desktopAgent === null) {
+    await refuseWhenNeitherLabelIsLoaded(label, "restart", run);
+  }
+  const { force } = options;
+  if (!force && options.shutdownMode === "require-cooperative") {
+    const stopped = await requireCooperativeShutdown(
+      label.environment,
+      "restart",
+      options,
+    );
+    return {
+      forcedRecycle: false,
+      shutdownMode: options.shutdownMode,
+      ...(stopped === "stopped" ? { cooperativeExit: true } : {}),
+      ...(desktopAgent === null ? { macosRawCooperativeStop: true } : {}),
+    };
+  }
   if (desktopAgent !== null) {
     return await standDownDesktopManagedHost(label, desktopAgent, force);
   }
@@ -3099,8 +3241,45 @@ async function stopServiceForRestart(
   // kickstart, and `kickstart -k` is correct either way - it recycles a running
   // job and starts a stopped one. All it costs is the tail of a deliberate
   // stop's diagnostics, which describe a shutdown nobody is debugging.
-  await stopService(label, run, force, "restart", null);
+  if (force) {
+    await stopService(label, run, true, "restart", null);
+    return { forcedRecycle: true };
+  }
+  if (await tryCooperativeServiceStop(label.environment, "restart", null)) {
+    await waitForLaunchAgentToExit(label.id, run);
+    return { forcedRecycle: false, macosRawCooperativeStop: true };
+  }
+  const currentDesktopAgent = await probeDesktopAgentOwnership(label, run);
+  if (currentDesktopAgent !== null) {
+    await stopDesktopManagedHost(label, currentDesktopAgent, false, null);
+  } else {
+    await stopRawServiceBySignal(label, run, null);
+  }
   return { forcedRecycle: true };
+}
+
+async function waitForLaunchAgentToExit(
+  labelId: string,
+  run: ProcessRunner,
+): Promise<void> {
+  // The claim waits for the host child. A plain kickstart also needs the
+  // supervisor's job to have exited, or launchd can silently ignore it.
+  const target = `${guiDomain()}/${labelId}`;
+  const deadline = performance.now() + LAUNCHCTL_RECYCLE_TIMEOUT_MS;
+  for (;;) {
+    const remainingMs = Math.ceil(deadline - performance.now());
+    if (remainingMs <= 0) {
+      throw cliError({
+        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+        message:
+          "The host's background service did not finish stopping before the restart.",
+        details: { label: labelId },
+        exitCode: 1,
+      });
+    }
+    if (!(await launchdJobMayRespawn(target, run, remainingMs))) return;
+    await sleep(Math.min(BOOTOUT_JOB_POLL_MS, remainingMs));
+  }
 }
 
 async function relaunchServiceAfterRestart(
@@ -3115,6 +3294,28 @@ async function relaunchServiceAfterRestart(
   // probe also ran on the grant's clock: 10 + 10 + 40s, the whole old 60s
   // window.
   const desktopAgent = await probeDesktopAgentOwnership(label, run);
+  if (stop.shutdownMode === "require-cooperative") {
+    if (stop.macosRawCooperativeStop === true && desktopAgent !== null) {
+      throw updateShutdownDeferred();
+    }
+    const startLabelId = desktopAgent?.agentLabelId ?? label.id;
+    if (desktopAgent === null) {
+      await refuseWhenNeitherLabelIsLoaded(label, "restart", run);
+    }
+    // A loaded job may already be the successor. Plain kickstart can start
+    // an exited job but cannot recycle one that launchd already launched.
+    await kickstartJob(startLabelId, run);
+    return;
+  }
+  if (stop.macosRawCooperativeStop === true && desktopAgent !== null) {
+    throw cliError({
+      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+      message:
+        "The host's background service changed during the restart. Retry the command.",
+      details: { label: label.id, agentLabel: desktopAgent.agentLabelId },
+      exitCode: 1,
+    });
+  }
   if (desktopAgent !== null) {
     await kickstartDesktopAgent(desktopAgent, stop.forcedRecycle, run);
     return;
@@ -3137,6 +3338,15 @@ async function restartService(
     return;
   }
   await refuseWhenNeitherLabelIsLoaded(label, "restart", run);
+  if (await tryCooperativeServiceStop(label.environment, "restart", null)) {
+    await waitForLaunchAgentToExit(label.id, run);
+    await relaunchServiceAfterRestart(
+      label,
+      { forcedRecycle: false, macosRawCooperativeStop: true },
+      run,
+    );
+    return;
+  }
   await recycleJob(label.id, run);
 }
 

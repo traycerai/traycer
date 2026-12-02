@@ -95,6 +95,7 @@ function baseController(
     restart: unimplemented,
     stopForRestart: unimplemented,
     relaunchAfterRestart: unimplemented,
+    relaunchRegistration: unimplemented,
     hostStartAdoptionLabel: unimplemented,
     retireCompetingRegistration: unimplemented,
     takeoverDesktopRegistration: unimplemented,
@@ -406,6 +407,7 @@ describe("withStopIntent", () => {
       baseController({ install: async () => undefined }),
     );
     await installed.install({
+      windowsBootRunLevel: null,
       label,
       cli: { command: "traycer", args: [] },
       enableLinger: false,

@@ -156,7 +156,7 @@ interface FakeControllerCalls {
 function fakeController(): {
   readonly controller: Pick<
     ServiceController,
-    "start" | "status" | "hostStartAdoptionLabel"
+    "start" | "relaunchRegistration" | "hostStartAdoptionLabel"
   >;
   readonly calls: FakeControllerCalls;
 } {
@@ -178,8 +178,8 @@ function fakeController(): {
       },
       // Read only after a start whose proof no supervisor acknowledged, and
       // no start here reaches the spawn edge that would publish one.
-      status: async () => {
-        throw new Error("status is not read by these rows");
+      relaunchRegistration: async () => {
+        throw new Error("relaunchRegistration is not read by these rows");
       },
       hostStartAdoptionLabel: async () => {
         calls.hostStartAdoptionLabel += 1;
@@ -194,7 +194,7 @@ async function runFacade(
   hostHomeDir: string,
   controller: Pick<
     ServiceController,
-    "start" | "status" | "hostStartAdoptionLabel"
+    "start" | "relaunchRegistration" | "hostStartAdoptionLabel"
   >,
 ) {
   return withUpdateContender(
@@ -212,6 +212,7 @@ async function runFacade(
         "terminal",
         controller,
         label,
+        undefined,
       ),
   );
 }

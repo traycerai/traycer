@@ -225,6 +225,10 @@ function recordingBackend(): {
     relaunchAfterRestart: async () => {
       calls.push("relaunchAfterRestart");
     },
+    relaunchRegistration: async () => {
+      calls.push("relaunchRegistration");
+      return { kind: "registered" };
+    },
     takeoverDesktopRegistration: async () => {
       calls.push("takeoverDesktopRegistration");
       return { kind: "not-applicable" };
@@ -242,6 +246,7 @@ function installOptions(): InstallServiceOptions {
     label,
     cli: { command: process.execPath, args: [testCliScript] },
     enableLinger: false,
+    windowsBootRunLevel: null,
   };
 }
 

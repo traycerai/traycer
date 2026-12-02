@@ -13,6 +13,7 @@ import {
   decideLegacyMarkerConcurrency,
   isTerminalPhase,
   readUpdateAttemptRecord,
+  sameAttemptIdentity,
   type AttemptAdvance,
   type AttemptClaimRefresh,
   type AttemptCommitOutcome,
@@ -33,7 +34,9 @@ import {
 } from "@traycer-clients/shared/host-update";
 import { baseDispatchAckReason } from "@traycer/protocol/config/host-update-ack-reason";
 import { HOST_UPDATE_REFUSES_RPC_CODE } from "@traycer/protocol/config/host-update-attempt";
+import { isProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
 import { installHostDowngradeInSegment } from "../commands/host-update-downgrade";
+import { refuseDesktopDisruptionOfForegroundRun } from "./foreground-host-run";
 import type { ApplyHostOutcome } from "../installer/apply";
 import {
   downloadAndStageHostInSegment,
@@ -56,10 +59,24 @@ import type { RegistryClient } from "../registry";
 import type { Environment } from "../runner/environment";
 import { CLI_ERROR_CODES, CliError, cliError } from "../runner/errors";
 import type { ProgressInfo } from "../runner/output";
-import { createServiceController, serviceLabelFor } from "../service";
+import {
+  createServiceController,
+  serviceLabelFor,
+  type UpdateShutdownOptions,
+} from "../service";
+import { noteStopTargetProgress } from "../service/stop-target";
+import { supportsCooperativeStop } from "../service/cooperative-stop-capability";
 import { assertHostNotBusy } from "./busy-check";
 import { readHostPidMetadata } from "./pid-metadata";
-import { refuseUpdateOverUnstartableService } from "./update-service-unstartable";
+import {
+  refuseUpdateOverUnstartableService,
+  unstartableOriginServiceError,
+} from "./update-service-unstartable";
+import {
+  capturePublishedUpdateOrigin,
+  checkUpdateOrigin,
+  type UpdateResumeOrigin,
+} from "./update-origin-binding";
 import type { ServiceRegistrationWarning } from "../service/registration-owner";
 import { getPublishedProcessIdentityVerdict } from "../store/process-identity";
 import { hostHomeDir } from "../store/paths";
@@ -82,7 +99,12 @@ import {
   type HostUpdateProgress,
 } from "./update-progress-marker";
 import {
+  retireLocalActivationPark,
+  runDesktopInstallReplacingPark,
+  runDesktopStagedApply,
   runLocalAttemptExecutorSegment,
+  type DesktopStagedApply,
+  type RunHostInstallInAttempt,
   type AdvanceExecutorSegment,
   NO_UPDATE_EXECUTOR_FAULTS,
   type ExecutorClaimOutcome,
@@ -93,6 +115,8 @@ import {
   describeUpdateLockHolder,
   updateLockBusyMessage,
   withCliAttemptMutation,
+  withCliUpdateContender,
+  withCliUpdateExecutionSegment,
   type WithCliAttemptExecutorOptions,
   type WithCliUpdateContenderOptions,
 } from "./update-contender";
@@ -108,6 +132,63 @@ import {
 } from "./update-recovery-evidence";
 import { VERIFY_BUDGET_MS } from "./update-budget";
 import { currentInstallPlatform } from "../installer/install";
+
+export function runStagedHostApplyWithAttempt(
+  options: WithCliUpdateContenderOptions,
+  desktopStaged: DesktopStagedApply | null,
+  apply: (capability: UpdateMutationCapability) => Promise<ApplyHostOutcome>,
+): Promise<ApplyHostOutcome> {
+  return desktopStaged === null
+    ? withCliUpdateContender(options, apply)
+    : runDesktopStagedApply(options, desktopStaged, apply);
+}
+
+export async function deferDesktopActivation(
+  environment: Environment,
+  expected: HostUpdateAttemptIdentity,
+  installGeneration: string,
+): Promise<"cancelled" | "moved"> {
+  const outcome = await retireLocalActivationPark(
+    environment,
+    expected,
+    installGeneration,
+  );
+  return outcome?.kind === "committed" ? "cancelled" : "moved";
+}
+
+export async function runHostInstallWithAttempt<T>(
+  options: WithCliUpdateContenderOptions,
+  replaceDesktopPark: boolean,
+  run: RunHostInstallInAttempt<T>,
+): Promise<T> {
+  if (replaceDesktopPark) {
+    const observed = await readUpdateAttemptRecord(
+      options.hostHomeDir ?? hostHomeDir(options.environment),
+    );
+    if (observed.kind === "valid") {
+      const record = observed.value;
+      const installGeneration = record.claim?.installGeneration;
+      const continuation = record.continuation;
+      if (
+        record.execution === "parked" &&
+        installGeneration !== undefined &&
+        ((record.phase === "waiting-for-work" &&
+          continuation === "resume-apply") ||
+          (record.phase === "waiting-to-activate" &&
+            continuation === "activate"))
+      ) {
+        return runDesktopInstallReplacingPark(
+          options,
+          { record, continuation, installGeneration },
+          run,
+        );
+      }
+    }
+  }
+  return withCliUpdateExecutionSegment(options, (capability) =>
+    run(capability, options, null),
+  );
+}
 
 // `traycer host update`, on the schema-v2 attempt executor (Plan D1).
 //
@@ -140,6 +221,11 @@ import { currentInstallPlatform } from "../installer/install";
 
 /** The bound intents an argv option may carry (Plan D16). `install` is absent. */
 export type HostUpdateBoundIntent = "activate" | "continue";
+
+export interface HostUpdateOriginBindingArgs {
+  readonly pid: string | null;
+  readonly startIdentity: string | null;
+}
 
 // EVERY EXIT OF THIS FILE AND ITS SHELL, and what each stamps (Plan D7).
 // Fourteen in total; twelve are `runHostUpdate`'s. All of them funnel through
@@ -190,8 +276,14 @@ export interface HostUpdateRunArgs {
   readonly lockWaitMs: number | null;
   /** `null` stages the latest registry version; an explicit value is a pin. */
   readonly versionRequest: string | null;
+  readonly desktopActivation?: {
+    readonly installGeneration: string;
+    readonly hostCurrent: () => Promise<boolean>;
+    readonly onParked: (identity: HostUpdateAttemptIdentity) => void;
+  };
   readonly allowDowngrade: boolean;
   readonly force: boolean;
+  readonly requireCooperativeStop?: true;
   /**
    * `--accept-store-format-loss`: land the target even when a chat store on
    * this machine is stamped in a format it cannot read.
@@ -230,6 +322,7 @@ export interface HostUpdateRunArgs {
    */
   readonly expectGeneration: string | null;
   readonly expectSequence: string | null;
+  readonly originBindingArgs?: HostUpdateOriginBindingArgs;
   /** Test seam, as `DownloadAndStageHostOptions.registryClient`. */
   readonly registryClient: RegistryClient | null;
   /** `null` uses the production evidence-loop budget. */
@@ -400,9 +493,36 @@ export async function runHostUpdate(
   args: HostUpdateRunArgs,
   env: Readonly<Record<string, string | undefined>>,
 ): Promise<HostUpdateRunOutcome> {
+  // The host uses this guard if the CLI at its resolved path changed after
+  // the probe. Leave the attempt and its diagnostic exactly as they stood.
+  if (
+    args.requireCooperativeStop === true &&
+    !supportsCooperativeStop(process.platform)
+  ) {
+    throw cliError({
+      code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+      message: "cooperative-stop-unsupported",
+      details: null,
+      exitCode: 1,
+    });
+  }
   const { environment, logger } = args;
+  const originArgs = args.originBindingArgs;
+  const requestsOriginBinding =
+    originArgs !== undefined &&
+    (originArgs.pid !== null || originArgs.startIdentity !== null);
   const home = hostHomeDir(environment);
   const trigger = triggerFromEnvironment(env);
+  const capturesReleasedChannelOrigin =
+    args.intent === null && trigger !== "manual" && !requestsOriginBinding;
+  const preservesUnclaimedDiagnostic =
+    requestsOriginBinding || capturesReleasedChannelOrigin;
+  const isVersionPick =
+    args.intent === null &&
+    trigger === "manual" &&
+    args.versionRequest !== null &&
+    args.desktopActivation === undefined;
+  let contendedVersionPick = false;
   const attempt: RunAttemptFacts = {
     home,
     initiator: trigger,
@@ -419,11 +539,13 @@ export async function runHostUpdate(
   try {
     ack = installDispatchAckStamper(home, args.ackNonce);
   } catch (err) {
-    await writeHostUpdateLastAttempt(
-      home,
-      { ...attemptFields(attempt), outcome: "refused", ...errorFacts(err) },
-      logger,
-    );
+    if (args.desktopActivation === undefined && !preservesUnclaimedDiagnostic) {
+      await writeHostUpdateLastAttempt(
+        home,
+        { ...attemptFields(attempt), outcome: "refused", ...errorFacts(err) },
+        logger,
+      );
+    }
     throw err;
   }
 
@@ -465,8 +587,8 @@ export async function runHostUpdate(
   // mean for an exit that decides its reason from what the first one already
   // answered (exits 10→11 are precisely that sequence).
   const settlement = createDispatchSettlement(ack, logger);
-  // Every exit below passes through one of the two writes at the foot of this
-  // function, so the last-attempt record cannot miss an arm.
+  // The two settlements below record the public command's outcome and any
+  // activation the Desktop handoff actually performed or parked.
   try {
     // Inside the try, so exits 2 and 3 answer their dispatcher like every
     // other refusal. Nothing has been read or written at this point.
@@ -476,46 +598,133 @@ export async function runHostUpdate(
     // Parsed ONCE, here, beside the intent it qualifies: both are argv
     // authority, and both must be refused before anything is read or written.
     const expectedIdentity = parseBoundExpectedIdentity(args, intent);
+    const originBinding = parseOriginBinding(args, expectedIdentity, trigger);
+    const expectedPark = originBinding?.expected ?? null;
+    if (
+      args.requireCooperativeStop === true &&
+      (args.force ||
+        intent !== "activate" ||
+        expectedIdentity === null ||
+        args.versionRequest === null)
+    ) {
+      throw cliError({
+        code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+        message:
+          "host update: --require-cooperative-stop requires an unforced exact bound activation on a supported platform",
+        details: null,
+        exitCode: 1,
+      });
+    }
+
+    // Released dispatchers carry the trigger but have no origin argv.
+    // Capture once, before planning or waiting can expose a successor.
+    const origin = capturesReleasedChannelOrigin
+      ? await capturePublishedUpdateOrigin(environment)
+      : (originBinding?.origin ?? null);
+    if (capturesReleasedChannelOrigin && origin === null) {
+      await refuseUpdateOrigin(args, "origin-changed", settlement);
+    }
+
     // Ahead of the service read and the plan, which can take a slow machine
     // minutes: a person whose update cannot start hears why before any of it.
-    await waitOutUpdateLock(args);
-    // Every `host update` is an automatic path, whatever its trigger (the
-    // reconciler's detached run included): over a service this account could
-    // not start again - disabled by its owner, or another account's task under
-    // a host started through it - it parks here, after the argv checks and
-    // before the plan, the claim, a download or a stop, and the dispatcher's
-    // ack settles it as the refusal it is. Another account's task with no host
-    // of this account's running through it is not refused: the swap goes on,
-    // and this is the warning its verify leg ends on.
-    const preSwapWarning = await refuseUpdateOverUnstartableService(
-      environment,
-      logger,
-      "host update",
+    contendedVersionPick = (await waitOutUpdateLock(args)) && isVersionPick;
+    // The legacy service check updates deferred markers. An origin-guarded
+    // child proves eligibility in its first selector with a read-only check.
+    const preSwapWarning =
+      origin === null
+        ? await refuseUpdateOverUnstartableService(
+            environment,
+            logger,
+            "host update",
+          )
+        : null;
+    const pickBasis = isVersionPick
+      ? await readVersionPickBasis(home, environment)
+      : null;
+    let rebuiltVersionPick = false;
+    let plan = await resolvePlan(args, intent, selection).then(
+      (value): AdvisoryPlan => ({ kind: "resolved", value }),
+      (error: unknown): AdvisoryPlan => ({ kind: "failed", error }),
     );
-    const plan = await resolvePlan(args, intent, selection);
-    attempt.targetVersion = planTargetVersion(plan) ?? attempt.targetVersion;
-    // Again: the plan is not instant, and an update can start inside it.
-    await waitOutUpdateLock(args);
+    if (plan.kind === "resolved") {
+      attempt.targetVersion =
+        planTargetVersion(plan.value) ?? attempt.targetVersion;
+    } else if (origin === null) {
+      // An unrelated lock holder must not replace the registry error.
+      if (
+        pickBasis === null ||
+        (!contendedVersionPick &&
+          !(await versionPickBasisMoved(home, environment, pickBasis)))
+      ) {
+        throw plan.error;
+      }
+      contendedVersionPick = true;
+    }
+    // A continuation that needs a transfer can wait on the registry. Check
+    // its origin after that wait, and let ineligibility take priority over
+    // advisory plan failures caused by a moved or discarded park.
+    const waitedAfterPlan = await waitOutUpdateLock(args);
+    contendedVersionPick ||= isVersionPick && waitedAfterPlan;
     const segment = await runLocalAttemptExecutorSegment(
       {
         platform: currentInstallPlatform(),
         contender: executorContenderOptions(environment),
-        request: (current) =>
-          selectClaim({
+        request: async (current) => {
+          if (expectedPark !== null) {
+            await assertOriginBoundPark(
+              args.versionRequest,
+              expectedPark,
+              current,
+              settlement,
+            );
+          }
+          if (origin !== null) {
+            const eligibility = await checkUpdateOrigin(environment, origin);
+            if (eligibility !== "eligible") {
+              await refuseUpdateOrigin(args, eligibility, settlement);
+            }
+          }
+          if (
+            pickBasis !== null &&
+            !rebuiltVersionPick &&
+            (plan.kind === "failed" ||
+              (await versionPickPlanIsStale(
+                environment,
+                pickBasis,
+                plan.value,
+                current,
+              )))
+          ) {
+            // The old plan may describe bytes from before the lock winner's
+            // swap. Rebuild once while no other executor can change them.
+            rebuiltVersionPick = true;
+            contendedVersionPick = true;
+            selection.planActivationReading = null;
+            selection.lastSeenRunningVersion = null;
+            plan = {
+              kind: "resolved",
+              value: await resolvePlan(args, intent, selection),
+            };
+          }
+          if (plan.kind === "failed") throw plan.error;
+          return selectClaim({
             args,
             intent,
             expectedIdentity,
             trigger,
-            plan,
+            hasOriginBinding: originBinding !== null,
+            plan: plan.value,
             selection,
             current,
-          }),
+          });
+        },
         // This caller performs the activation itself, so a recovered
         // `activate` continuation is handed to `execute` rather than re-parked.
         recoveredActivation: "execute",
         // A dispatcher that named a target still wants it: an interrupted A
         // followed by a request for B completes A and then starts B.
         afterRecovery: "reselect",
+        recoveryConclusions: "any",
         nowIso: () => new Date().toISOString(),
         faults: NO_UPDATE_EXECUTOR_FAULTS,
       },
@@ -526,10 +735,18 @@ export async function runHostUpdate(
         attempt.targetVersion = claim.record.targetVersion;
         await settlement.claimed(claim);
       },
-      async (capability, claim, complete, advance) =>
-        runArm({
+      async (capability, claim, complete, advance) => {
+        if (plan.kind === "failed") throw plan.error;
+        return runArm({
           args,
-          plan,
+          shutdown:
+            args.force && args.requireCooperativeStop !== true
+              ? undefined
+              : {
+                  shutdownMode: "require-cooperative",
+                  ...(origin === null ? {} : { expectedShutdownHost: origin }),
+                },
+          plan: plan.value,
           selection,
           mirror,
           writerRef,
@@ -539,7 +756,8 @@ export async function runHostUpdate(
           complete,
           advance,
           preSwapWarning,
-        }),
+        });
+      },
     );
     // Ahead of the projection, which can throw over the attempt it concluded.
     concludeAttempt(attempt, segment);
@@ -549,24 +767,44 @@ export async function runHostUpdate(
       selection,
       segment,
     });
-    await recordReturnedAttempt(args, attempt, outcome);
+    if (
+      (!preservesUnclaimedDiagnostic && !contendedVersionPick) ||
+      attempt.claimedAttemptId !== null
+    ) {
+      await recordReturnedAttempt(args, attempt, outcome);
+    }
     return outcome;
   } catch (err) {
     await settlement.refused(refusedAckReason(err));
+    if (
+      (preservesUnclaimedDiagnostic ||
+        contendedVersionPick ||
+        (isVersionPick &&
+          err instanceof CliError &&
+          err.code === CLI_ERROR_CODES.CLI_LOCK_BUSY) ||
+        args.requireCooperativeStop === true) &&
+      attempt.claimedAttemptId === null
+    ) {
+      throw err;
+    }
     // A busy host parks by throwing, so the record is read here too.
     const phase = await claimedPhase(attempt);
+    if (
+      args.desktopActivation !== undefined &&
+      (err instanceof DesktopActivationHostChangedError ||
+        (phase !== "waiting-to-activate" && !mirror.disturbed))
+    ) {
+      throw err;
+    }
+    const outcome =
+      outcomeOfPhase(phase) ??
+      outcomeOfThrow(
+        err,
+        attempt.claimedAttemptId !== null && phase !== "superseded",
+      );
     await writeHostUpdateLastAttempt(
       home,
-      {
-        ...attemptFields(attempt),
-        outcome:
-          outcomeOfPhase(phase) ??
-          outcomeOfThrow(
-            err,
-            attempt.claimedAttemptId !== null && phase !== "superseded",
-          ),
-        ...errorFacts(err),
-      },
+      { ...attemptFields(attempt), outcome, ...errorFacts(err) },
       logger,
     );
     throw err;
@@ -593,12 +831,12 @@ export async function runHostUpdate(
  * its lock stays the acquisition's job. `indeterminate` is left to the
  * acquisition too, which has the arbitration to judge it.
  */
-async function waitOutUpdateLock(args: HostUpdateRunArgs): Promise<void> {
+async function waitOutUpdateLock(args: HostUpdateRunArgs): Promise<boolean> {
   const home = hostHomeDir(args.environment);
   const probe = (): Promise<AttemptHolderEvidence> =>
     probeAttemptHolder({ hostHomeDir: home, nowMs: Date.now(), cacheTtlMs: 0 });
   const first = await probe();
-  if (first.kind !== "holder-live") return;
+  if (first.kind !== "holder-live") return false;
   const budgetMs = args.lockWaitMs ?? CONTENDER_WAIT_MS;
   const notice = `${describeUpdateLockHolder(first.holder)}. Waiting up to ${String(Math.ceil(budgetMs / 1_000))} seconds for it to finish; you can also watch 'traycer host status'.`;
   args.logger.info("Host update found the update lock held", {
@@ -611,7 +849,7 @@ async function waitOutUpdateLock(args: HostUpdateRunArgs): Promise<void> {
   while (Date.now() < deadline) {
     await delay(Math.min(LOCK_WAIT_POLL_INTERVAL_MS, deadline - Date.now()));
     const current = await probe();
-    if (current.kind !== "holder-live") return;
+    if (current.kind !== "holder-live") return true;
     holder = current.holder;
   }
   throw cliError({
@@ -733,11 +971,24 @@ async function recordReturnedAttempt(
   attempt: RunAttemptFacts,
   outcome: HostUpdateRunOutcome,
 ): Promise<void> {
+  const returned = returnedOutcome(outcome, attempt.concluded);
+  // A handoff that did no work leaves the preceding apply's result. Likewise,
+  // a guarded idle taker must leave the result of the taker that won its park.
+  if (
+    (args.desktopActivation !== undefined ||
+      args.requireCooperativeStop === true) &&
+    (returned.outcome === "refused" ||
+      returned.outcome === "no-op" ||
+      (returned.outcome === "complete" &&
+        outcome.legacy.serviceLifecycle.postSwapAction === "none"))
+  ) {
+    return;
+  }
   await writeHostUpdateLastAttempt(
     attempt.home,
     {
       ...attemptFields(attempt),
-      ...returnedOutcome(outcome, attempt.concluded),
+      ...returned,
       targetVersion: attempt.targetVersion ?? outcome.legacy.version,
       message: attempt.concluded?.error?.message ?? null,
     },
@@ -969,13 +1220,96 @@ type RunPlan =
       readonly runningVersion: string | null;
     };
 
+type AdvisoryPlan =
+  | { readonly kind: "resolved"; readonly value: RunPlan }
+  | { readonly kind: "failed"; readonly error: unknown };
+
+interface VersionPickBasis {
+  /** Undefined means the attempt read could not establish whether a park exists. */
+  readonly park: HostUpdateAttemptIdentity | null | undefined;
+  readonly installGeneration: string | null;
+}
+
+async function readVersionPickBasis(
+  home: string,
+  environment: Environment,
+): Promise<VersionPickBasis> {
+  const [attempt, installed] = await Promise.all([
+    readUpdateAttemptRecord(home),
+    readHostInstallRecord(environment),
+  ]);
+  return {
+    park: parkContinuationIdentity(attempt),
+    installGeneration:
+      installed === null ? null : installGenerationOf(installed),
+  };
+}
+
+function parkContinuationIdentity(
+  attempt: HostUpdateAttemptRead,
+): HostUpdateAttemptIdentity | null | undefined {
+  if (attempt.kind !== "valid" && attempt.kind !== "absent") return undefined;
+  return attempt.kind === "valid" &&
+    attempt.value.execution !== "terminal" &&
+    (attempt.value.execution === "parked" ||
+      attempt.value.continuation !== null)
+    ? attemptIdentityOf(attempt.value)
+    : null;
+}
+
+function parkGenerationMoved(
+  left: VersionPickBasis["park"],
+  right: VersionPickBasis["park"],
+): boolean {
+  return (
+    left !== undefined &&
+    right !== undefined &&
+    (left?.attemptId !== right?.attemptId ||
+      left?.generation !== right?.generation)
+  );
+}
+
+async function versionPickBasisMoved(
+  home: string,
+  environment: Environment,
+  before: VersionPickBasis,
+): Promise<boolean> {
+  const after = await readVersionPickBasis(home, environment).catch(() => null);
+  return (
+    after !== null &&
+    (after.installGeneration !== before.installGeneration ||
+      parkGenerationMoved(after.park, before.park))
+  );
+}
+
+async function versionPickPlanIsStale(
+  environment: Environment,
+  basis: VersionPickBasis,
+  plan: RunPlan,
+  current: HostUpdateAttemptRead,
+): Promise<boolean> {
+  if (parkGenerationMoved(parkContinuationIdentity(current), basis.park)) {
+    return true;
+  }
+  const installed = await readHostInstallRecord(environment);
+  const liveGeneration =
+    installed === null ? null : installGenerationOf(installed);
+  const generation =
+    plan.kind === "activation-debt"
+      ? plan.identity.installGeneration
+      : plan.plan.kind === "not-installed"
+        ? null
+        : plan.plan.identity.installGeneration;
+  return liveGeneration !== generation;
+}
+
 async function resolvePlan(
   args: HostUpdateRunArgs,
   intent: "install" | HostUpdateBoundIntent,
   selection: SelectionFacts,
 ): Promise<RunPlan> {
   const { environment } = args;
-  if (intent === "activate") {
+  if (intent === "activate" || args.desktopActivation !== undefined) {
     // Local evidence only: no version to resolve, therefore no registry,
     // therefore no way for an unreachable registry to fail an activation.
     const plan = await resolveUpdatePlan({
@@ -1210,6 +1544,7 @@ interface SelectClaimInput {
   /** The dispatcher's observed position, parsed once; `null` when unsent. */
   readonly expectedIdentity: BoundExpectedIdentity | null;
   readonly trigger: HostUpdateTrigger;
+  readonly hasOriginBinding: boolean;
   readonly plan: RunPlan;
   readonly selection: SelectionFacts;
   readonly current: HostUpdateAttemptRead;
@@ -1219,6 +1554,12 @@ async function selectClaim(
   input: SelectClaimInput,
 ): Promise<ExecutorClaimSelection> {
   const { args, intent, current } = input;
+  if (
+    args.desktopActivation !== undefined &&
+    !(await args.desktopActivation.hostCurrent())
+  ) {
+    throw new DesktopActivationHostChangedError();
+  }
   if (current.kind !== "valid" && current.kind !== "absent") {
     // The executor's own decision surface refuses this too; saying so here
     // keeps the release reason inside the ACK's grammar.
@@ -1239,12 +1580,53 @@ async function selectClaim(
   if (intent === "continue")
     return selectBoundResume(input, record, "continue");
 
+  if (args.desktopActivation !== undefined && record !== null) {
+    if (
+      record.phase === "waiting-to-activate" &&
+      record.targetVersion === args.versionRequest &&
+      record.claim?.installGeneration ===
+        args.desktopActivation.installGeneration
+    ) {
+      const installed = await readHostInstallRecord(args.environment);
+      if (installed === null) throw hostNotInstalled(args.environment);
+      assertDesktopActivationGeneration(args, installed);
+      if (!(await args.desktopActivation.hostCurrent())) {
+        throw new DesktopActivationHostChangedError();
+      }
+      const identity = attemptIdentityOf(record);
+      args.desktopActivation.onParked(identity);
+      return {
+        kind: "release",
+        boundAttemptId: record.attemptId,
+        boundIdentity: identity,
+        reason: "activation-already-parked",
+      };
+    }
+    throw cliError({
+      code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+      message: "a host update attempt is in progress",
+      details: { environment: args.environment },
+      exitCode: 75,
+    });
+  }
+
   // ---- `install` -----------------------------------------------------------
   if (record !== null) {
     if (record.targetVersion === planTargetVersion(input.plan)) {
-      // A same-target park or interrupted attempt admits exactly one action, a
-      // resume. The identity re-validation under the lock is what refuses a
-      // moved install record, TERMINALLY - never a release (D19).
+      if (
+        record.execution === "parked" &&
+        input.trigger !== "manual" &&
+        !input.hasOriginBinding
+      ) {
+        // A channel tick can observe no park and still arrive after a park
+        // was published and teardown fenced it. The next exact tick may resume.
+        return {
+          kind: "release",
+          boundAttemptId: record.attemptId,
+          boundIdentity: attemptIdentityOf(record),
+          reason: "park-requires-bound-resume",
+        };
+      }
       return resumeSelection(input, record);
     }
     if (isNoOpPlan(input.plan)) {
@@ -1345,6 +1727,14 @@ async function selectDebtStart(
     installed.version,
   );
   if (mismatch !== null) throw mismatch;
+  assertDesktopActivationGeneration(args, installed);
+  if (args.desktopActivation !== undefined) {
+    await refuseDesktopDisruptionOfForegroundRun(
+      "host restart",
+      args.environment,
+      "desktop",
+    );
+  }
   selection.installedUnderLock = installed;
   const reading = await readActivationState(args.environment);
   if (reading.kind !== "debt" && reading.kind !== "no-live-host") {
@@ -1376,8 +1766,8 @@ async function selectDebtStart(
       // union admits the pair only in this shape (Codex #1773).
       initialPhase: "preparing",
       // Without it a busy host at the activation gate has no legal park:
-      // `waiting-to-activate` may be born only from `applying`, or re-parked
-      // from an `activate` segment (Plan D5).
+      // `waiting-to-activate` requires placed bytes or an existing
+      // activation segment that can re-park.
       initialContinuation: "activate",
       claim: {
         installedVersion: installed.version,
@@ -1432,6 +1822,96 @@ function resumeSelection(
 interface BoundExpectedIdentity {
   readonly generation: number;
   readonly sequence: number;
+}
+
+interface OriginBinding {
+  readonly origin: UpdateResumeOrigin;
+  readonly expected: HostUpdateAttemptIdentity | null;
+}
+
+function parseOriginBinding(
+  args: HostUpdateRunArgs,
+  expected: BoundExpectedIdentity | null,
+  trigger: HostUpdateTrigger,
+): OriginBinding | null {
+  const { pid, startIdentity } = args.originBindingArgs ?? {
+    pid: null,
+    startIdentity: null,
+  };
+  if (pid === null && startIdentity === null) return null;
+  const attemptId = args.expectAttempt;
+  const position =
+    expected !== null && attemptId !== null && attemptId.trim().length > 0
+      ? { attemptId, ...expected }
+      : null;
+  const allowed =
+    args.intent === null
+      ? trigger !== "manual" && args.versionRequest !== null
+      : !args.force && position !== null;
+  if (pid === null || !isProcessStartIdentity(startIdentity) || !allowed) {
+    throw cliError({
+      code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+      message:
+        "host update: --expect-origin-pid and --expect-origin-start-identity require a channel update with an explicit release or an unforced exact bound update",
+      details: null,
+      exitCode: 1,
+    });
+  }
+  return {
+    origin: {
+      pid: parseBoundIdentityComponent(args, "--expect-origin-pid", pid),
+      startIdentity,
+    },
+    expected: position,
+  };
+}
+
+async function assertOriginBoundPark(
+  versionRequest: string | null,
+  expected: HostUpdateAttemptIdentity,
+  current: HostUpdateAttemptRead,
+  settlement: DispatchSettlement,
+): Promise<void> {
+  if (
+    current.kind !== "valid" ||
+    current.value.execution !== "parked" ||
+    !sameAttemptIdentity(attemptIdentityOf(current.value), expected) ||
+    (versionRequest !== null && versionRequest !== current.value.targetVersion)
+  ) {
+    const reason = "refused-attempt-moved";
+    await settlement.refused(reason);
+    throw cliError({
+      code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+      message:
+        current.kind === "valid" && current.value.execution === "active"
+          ? "a host update attempt is in progress"
+          : "The pending host update changed before it could resume.",
+      details: { reason },
+      exitCode: 1,
+    });
+  }
+}
+
+async function refuseUpdateOrigin(
+  args: HostUpdateRunArgs,
+  eligibility: "origin-changed" | "service-unstartable",
+  settlement: DispatchSettlement,
+): Promise<never> {
+  if (eligibility === "service-unstartable") {
+    const reason = "refused-origin-service-unstartable";
+    await settlement.refused(reason);
+    throw unstartableOriginServiceError(reason);
+  }
+  // A channel origin can disappear in a normal restart. Let the watcher
+  // retry without latching an automatic-target refusal for this CLI slot.
+  const reason = "refused-origin-changed";
+  await settlement.refused(reason);
+  throw cliError({
+    code: CLI_ERROR_CODES.HOST_NOT_RUNNING,
+    message: "The host changed before the update could start.",
+    details: { reason },
+    exitCode: args.intent === null ? 75 : 1,
+  });
 }
 
 /**
@@ -1718,6 +2198,29 @@ function requestedVersion(args: HostUpdateRunArgs): string | null {
   return args.versionRequest;
 }
 
+export class DesktopActivationHostChangedError extends Error {
+  constructor() {
+    super("The running host changed during the activation handoff");
+  }
+}
+
+function assertDesktopActivationGeneration(
+  args: HostUpdateRunArgs,
+  installed: HostInstallRecord,
+): void {
+  if (
+    args.desktopActivation !== undefined &&
+    args.desktopActivation.installGeneration !== installGenerationOf(installed)
+  ) {
+    throw cliError({
+      code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
+      message: "host update: the installed host changed before activation",
+      details: { environment: args.environment },
+      exitCode: 1,
+    });
+  }
+}
+
 /**
  * The refusal a reading that NAMES a record owes an explicit request, or
  * `null` when the record is the request (or there is no request to hold it
@@ -1983,11 +2486,11 @@ class AttemptRecordWriter {
     await this.abortOnConcurrentLegacyUpdater(phase);
   }
 
-  park(
+  async park(
     phase: "waiting-for-work" | "waiting-to-activate",
     refresh: AttemptClaimRefresh | null,
-  ): Promise<void> {
-    return this.barrier({
+  ): Promise<HostUpdateAttemptIdentity> {
+    await this.barrier({
       phase,
       continuation: phase === "waiting-for-work" ? "resume-apply" : "activate",
       progress: null,
@@ -1996,6 +2499,7 @@ class AttemptRecordWriter {
       verification: null,
       nowIso: new Date().toISOString(),
     });
+    return this.held;
   }
 
   fail(error: {
@@ -2174,6 +2678,7 @@ function downloadTick(info: ProgressInfo): HostUpdateAttemptProgress {
 // ---------------------------------------------------------------------------
 
 interface RunArmInput {
+  readonly shutdown: UpdateShutdownOptions | undefined;
   readonly args: HostUpdateRunArgs;
   readonly plan: RunPlan;
   readonly selection: SelectionFacts;
@@ -2864,6 +3369,9 @@ async function applyArm(
           {
             environment: args.environment,
             force: args.force,
+            ...(input.shutdown === undefined
+              ? {}
+              : { shutdown: input.shutdown }),
             noService: false,
             // The apply arm can land older bytes too: a stage this executor did
             // not promote may be incomparable to the install, which reconcile's
@@ -2912,7 +3420,9 @@ async function applyArm(
           // in, so the staged version the park records - and the message
           // quotes - cannot have moved out from under that decision the way a
           // read after the lock released could.
-          throw await parkForWork(input, writer, err);
+          throw await (writer.phase === "restarting"
+            ? parkForActivation(input, writer, err, null)
+            : parkForWork(input, writer, err));
         }
         throw err;
       }
@@ -3321,6 +3831,7 @@ async function downgradeArm(
         environment: args.environment,
         version: target,
         force: args.force,
+        ...(input.shutdown === undefined ? {} : { shutdown: input.shutdown }),
         acceptStoreFormatLoss: storeFormatLossAccepted(input),
         onProgress: input.onProgress,
         // The coarse marker is record-driven here as on the apply arm, so
@@ -3351,7 +3862,9 @@ async function downgradeArm(
     );
   } catch (err) {
     if (err instanceof CliError && err.code === CLI_ERROR_CODES.HOST_BUSY) {
-      throw await parkForWork(input, writer, err);
+      throw await (writer.phase === "restarting"
+        ? parkForActivation(input, writer, err, null)
+        : parkForWork(input, writer, err));
     }
     throw err;
   }
@@ -3421,6 +3934,14 @@ async function activationArm(
       underLock.version,
     );
     if (mismatch !== null) throw mismatch;
+    assertDesktopActivationGeneration(args, underLock);
+    if (args.desktopActivation !== undefined) {
+      await refuseDesktopDisruptionOfForegroundRun(
+        "host restart",
+        args.environment,
+        "desktop",
+      );
+    }
     installed = underLock;
     selection.installedUnderLock = underLock;
     // ...and the RUNNING half of the same reading, under the same lock (cold
@@ -3468,29 +3989,53 @@ async function activationArm(
     ) {
       return;
     }
+    const controller = createServiceController();
+    const label = serviceLabelFor(args.environment);
+    // A live host on another version that no registration would start again:
+    // stopping it would leave it down. Asked with the relaunch's own question
+    // (`relaunchRegistration`), not `status`, which reads the registration
+    // file the service manager may still hold loaded without. Refused before
+    // the busy gate and before any stop - `--force` waives the gate, not this.
+    if (
+      readingUnderLock.kind === "debt" &&
+      (await controller.relaunchRegistration(label)).kind === "none"
+    ) {
+      throw cliError({
+        code: CLI_ERROR_CODES.HOST_UPDATE_RESTART_REQUIRED,
+        message: restartRequiredMessage(underLock.version),
+        details: { environment: args.environment, version: underLock.version },
+        exitCode: 1,
+      });
+    }
+    const requireCurrentDesktopHost = async (): Promise<void> => {
+      if (
+        args.desktopActivation !== undefined &&
+        !(await args.desktopActivation.hostCurrent())
+      ) {
+        throw new DesktopActivationHostChangedError();
+      }
+    };
     try {
-      // A host that is GONE has no live work to protect, so the gate is not
-      // asked on the `no-live-host` reading - the stop reports an absent
-      // host as a forced recycle and the relaunch repairs it. The reading is
-      // this arm's own, not the selector's.
+      // A missing publication gives the idle check nothing to query. The
+      // strict stop adapter still needs proof of the addressed process's exit
+      // before it can return a start-only result.
       if (!args.force && readingUnderLock.kind === "debt") {
         await assertHostNotBusy(args.environment);
       }
-      const controller = createServiceController();
-      const label = serviceLabelFor(args.environment);
       const stopped = await stopHostForRestartWithAttempt(
         input.capability,
         contenderOptions,
         controller,
         label,
-        { force: args.force },
-        // The disruption boundary, INSIDE the facade: it runs after the
-        // mutation-capability check and immediately before the actuator, so
-        // a refused capability arrives here undisturbed and a failure there
-        // restores a live writer's taken-over marker. Nothing marks the flag
-        // around this call (#1752 round 8).
-        () => input.mirror.markDisturbed(),
+        { force: args.force, ...input.shutdown },
+        args.desktopActivation === undefined
+          ? () => input.mirror.markDisturbed()
+          : async () => {
+              await requireCurrentDesktopHost();
+              input.mirror.markDisturbed();
+            },
       );
+      noteStopTargetProgress("stop-ran");
       // CARRY, not refresh - this arm places no bytes.
       //
       // The activation arm stops the host and relaunches it onto an install
@@ -3527,10 +4072,32 @@ async function activationArm(
       // The reading this arm ACTED on, not a re-read: the same lock span
       // decided there was no live host and relaunched one.
       selection.activationStartedStoppedHost =
-        readingUnderLock.kind === "no-live-host";
+        stopped.shutdownMode === "require-cooperative"
+          ? stopped.cooperativeExit !== true
+          : readingUnderLock.kind === "no-live-host";
     } catch (err) {
+      if (err instanceof DesktopActivationHostChangedError) {
+        await writer.supersede();
+        throw err;
+      }
       if (err instanceof CliError && err.code === CLI_ERROR_CODES.HOST_BUSY) {
-        throw await parkForActivation(input, writer, err);
+        let parked: CliError;
+        try {
+          parked = await parkForActivation(
+            input,
+            writer,
+            err,
+            args.desktopActivation === undefined
+              ? null
+              : requireCurrentDesktopHost,
+          );
+        } catch (changed) {
+          if (changed instanceof DesktopActivationHostChangedError) {
+            await writer.supersede();
+          }
+          throw changed;
+        }
+        throw parked;
       }
       throw err;
     }
@@ -3603,9 +4170,12 @@ async function parkForActivation(
   input: RunArmInput,
   writer: AttemptRecordWriter,
   busy: CliError,
+  confirmHost: (() => Promise<void>) | null,
 ): Promise<CliError> {
   const refresh = await readClaimRefresh(input.args.environment);
-  await writer.park("waiting-to-activate", refresh.refresh);
+  if (confirmHost !== null) await confirmHost();
+  const identity = await writer.park("waiting-to-activate", refresh.refresh);
+  input.args.desktopActivation?.onParked(identity);
   // A stage can be waiting BESIDE the debt: the bytes for a later version are
   // staged while this park owes the restart onto the one already installed.
   // Named the way the apply arm's park names its own (D6), and read from the

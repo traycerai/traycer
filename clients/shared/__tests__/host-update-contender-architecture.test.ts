@@ -106,6 +106,10 @@ const RAW_ACTUATOR_PATTERNS = [
 // this key is a verified-as-of-now binding, not a standing guarantee against
 // the verified source changing.)
 const PLATFORM_READ_ONLY_EXPORTS = new Set([
+  // systemctl show reads the loaded and enabled state of one user unit.
+  "linux/linuxServiceIsStartable",
+  // launchctl print and print-disabled read registration and enabled state.
+  "macos/macosServiceIsStartable",
   // windows-task-gate.ts: a pure `error instanceof CliError && error.code ===
   // ...` predicate - no task query, no spawn.
   "windows-task-gate/isServiceTaskNotOwnedError",

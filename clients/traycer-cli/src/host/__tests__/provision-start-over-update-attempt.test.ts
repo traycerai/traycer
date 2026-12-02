@@ -220,6 +220,7 @@ function startCapableController(): FakeControllerHandle {
           pid: null,
         };
       },
+      relaunchRegistration: async () => ({ kind: "registered" as const }),
       install: async () => {
         calls.install += 1;
       },

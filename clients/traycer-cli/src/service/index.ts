@@ -1,3 +1,4 @@
+import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
 import { platform as osPlatform } from "node:os";
 import { config } from "../config";
 import { createCliLogger } from "../logger";
@@ -9,13 +10,18 @@ import type { Environment } from "../runner/environment";
 import {
   createLinuxController,
   linuxServiceMayRespawn,
+  linuxSystemdManagerAbsent,
   linuxUserManagerUnreachable,
 } from "./platforms/linux";
 import {
   createMacosController,
   macosServiceMayRespawn,
 } from "./platforms/macos";
-import { createWindowsController, epochMicrosNow } from "./platforms/windows";
+import {
+  createWindowsController,
+  epochMicrosNow,
+  type WindowsServiceController,
+} from "./platforms/windows";
 import { assertNotInsideHostUnit } from "../host/cgroup-relocation";
 import {
   OS_HOME_PROBE,
@@ -23,10 +29,20 @@ import {
   serviceManagerRunsThisHome,
   stopForAnotherHome,
 } from "./home-binding";
-import { clearStopIntent, writeStopIntent } from "../host/stop-intent";
+import {
+  clearStopIntent,
+  isSameStopIntent,
+  readStopIntent,
+  stopIntentIdentity,
+  writeStopIntent,
+  type StopIntent,
+  type StopIntentIdentity,
+} from "../host/stop-intent";
 import { findLiveIncumbentHost } from "../host/incumbent-check";
+import type { SpawnEvidenceBaseline } from "../host/spawn-evidence";
 import type { ForegroundHostRun } from "../host/foreground-host-run";
 import { hostHomeDir } from "../store/paths";
+import { guardedHostStop } from "./guarded-host-stop";
 import {
   CLI_INVOCATION_TXN_POLL_MS,
   CLI_INVOCATION_TXN_WAIT_MS,
@@ -53,6 +69,10 @@ export type ServiceState =
   | "not-installed"
   | "externally-managed";
 
+export type RelaunchRegistration =
+  | { readonly kind: "registered" }
+  | { readonly kind: "none" };
+
 export interface ServiceStatus {
   readonly state: ServiceState;
   readonly version: string | null;
@@ -70,6 +90,10 @@ export interface InstallServiceOptions {
   // host survives logout. Silent failure (logged as a doctor issue
   // later) is acceptable per Flow 1.
   readonly enableLinger: boolean;
+  /** A Windows boot registration's run level. Null keeps the current mode. */
+  readonly windowsBootRunLevel: "LeastPrivilege" | "HighestAvailable" | null;
+  /** The host install already asked this Windows task to stop. */
+  readonly windowsStartAfterStop?: true;
 }
 
 export interface UninstallServiceOptions {
@@ -203,6 +227,12 @@ export type DesktopRegistrationTakeover =
 // Carried from `stopForRestart` to `relaunchAfterRestart` so the relaunch
 // knows whether the old process was actually asked to exit.
 export interface RestartStop {
+  readonly cooperativeExit?: true;
+  readonly windowsPredecessorTaskInstances?: readonly string[];
+  readonly windowsRestartBaseline?: SpawnEvidenceBaseline;
+  readonly shutdownMode?: HostShutdownMode;
+  readonly stopIntent?: StopIntentIdentity;
+  readonly macosRawCooperativeStop?: true;
   // True when the host could not be asked to stand down - its RPC endpoint
   // was unreachable, or it acknowledged the claim and then outlived its own
   // force-exit watchdog. The old process may still be running, so the
@@ -218,8 +248,21 @@ export interface RestartStop {
 // explicitly accepted losing running sessions and in-flight agent work, so
 // no busy gate runs. Explicit at every call site on purpose: which stops in
 // this codebase can destroy live work should be answerable by grep.
-export interface StopServiceOptions {
+export type HostShutdownMode = "require-cooperative";
+
+export type BeforeCooperativeCommit = () => Promise<
+  (() => Promise<void>) | undefined
+>;
+
+export interface UpdateShutdownOptions {
+  readonly shutdownMode?: HostShutdownMode;
+  readonly expectedShutdownHost?: RestartTargetHost;
+}
+
+export interface StopServiceOptions extends UpdateShutdownOptions {
   readonly force: boolean;
+  /** Announces a granted strict stop immediately before commit. */
+  readonly onBeforeCooperativeCommit?: BeforeCooperativeCommit;
   /**
    * Fired by the route, at most once, when ITS OWN pid read finds a live
    * published host it is about to address - before the signal, the claim or
@@ -273,6 +316,17 @@ export interface ServiceController {
     options: StopServiceOptions,
   ): Promise<RestartStop>;
   relaunchAfterRestart(label: ServiceLabel, stop: RestartStop): Promise<void>;
+  /**
+   * Whether the OS service manager holds a registration that would start this
+   * host again: the fact `relaunchAfterRestart` checks before it acts. A stop
+   * for a restart asks it before stopping anything, and every caller that
+   * decides before a stop whether a relaunch can follow asks it rather than
+   * `status`, so the decision and the relaunch cannot disagree. `status`
+   * reads the registration file on disk, which the manager may still hold
+   * loaded after the file is gone. A probe that cannot answer is
+   * `registered`, as the relaunch itself proceeds on it.
+   */
+  relaunchRegistration(label: ServiceLabel): Promise<RelaunchRegistration>;
   // Explicit-consent counterpart to `install`'s SMAppService refusal
   // (macOS): move host management from the Desktop app to the CLI. Stops
   // the Desktop-managed host cooperatively first (a busy denial throws
@@ -400,20 +454,46 @@ async function announceStop(
   // only thing telling it the death was asked for. Proceeding without it
   // means the kill lands, the supervisor reads a crash, and the host comes
   // back while `--force` reports success - the win32 failure mode, imported.
-  force: boolean,
-): Promise<void> {
+  mode: "ordinary" | "force" | "cooperative-restart",
+): Promise<StopIntent | null> {
   const persisted = await writeStopIntent(environment, reason);
-  if (persisted) return;
-  if (!force && osPlatform() !== "win32") return;
-  const why = force
-    ? "a forced stop kills only the host process, so that record is the only thing that stops the supervisor bringing it back"
-    : "on Windows that record is the only thing that stops the supervisor bringing the host back";
+  if (persisted) return persisted;
+  if (mode === "ordinary" && osPlatform() !== "win32") return null;
+  if (mode === "cooperative-restart") {
+    // The manager may start the successor before the grant is published.
+    // Its launcher needs this intent to find the update that owns the grant.
+    throw cliError({
+      code: CLI_ERROR_CODES.HOST_STOP_INTENT_UNWRITABLE,
+      message:
+        "Could not record the host restart request. Check that the Traycer host directory is writable, then try again.",
+      details: { environment, reason },
+      exitCode: 1,
+    });
+  }
+  const why =
+    mode === "force"
+      ? "a forced stop kills only the host process, so that record is the only thing that stops the supervisor bringing it back"
+      : "on Windows that record is the only thing that stops the supervisor bringing the host back";
   throw cliError({
     code: CLI_ERROR_CODES.HOST_STOP_INTENT_UNWRITABLE,
     message: `could not record the stop request, and ${why}. ${FAILED_STOP_CONSEQUENCE[reason]} Check that the Traycer host directory is writable, then try again.`,
     details: { environment, reason },
     exitCode: 1,
   });
+}
+
+function undoUncommittedStop(
+  environment: ServiceLabel["environment"],
+  intent: StopIntent | null,
+): (() => Promise<void>) | undefined {
+  if (intent === null) return undefined;
+  const identity = stopIntentIdentity(intent);
+  return async () => {
+    const current = await readStopIntent(environment);
+    if (current !== null && isSameStopIntent(current, identity)) {
+      await clearStopIntent(environment);
+    }
+  };
 }
 
 /**
@@ -583,19 +663,69 @@ export function withStopIntent(
     },
     stop: async (label, options) => {
       await assertNotInsideHostUnit();
-      await announceStop(label.environment, "stop", options.force);
+      if (!options.force && options.shutdownMode === "require-cooperative") {
+        return controller.stop(label, {
+          ...options,
+          onBeforeCooperativeCommit: async () =>
+            undoUncommittedStop(
+              label.environment,
+              await announceStop(label.environment, "stop", "ordinary"),
+            ),
+        });
+      }
+      const gate = guardedHostStop();
+      let announced = false;
+      const announce = async (): Promise<void> => {
+        await announceStop(
+          label.environment,
+          "stop",
+          options.force ? "force" : "ordinary",
+        );
+        announced = true;
+      };
+      if (gate !== undefined && !gate.authorized) {
+        // The stop intent can silence the supervisor. Publish it only after
+        // this claim's own connection proves it uses guarded dispatch.
+        gate.announce = announce;
+      } else {
+        await announce();
+      }
       try {
         return await controller.stop(label, options);
       } catch (error) {
-        await retireIntentIfHostSurvived(label.environment);
+        if (announced) await retireIntentIfHostSurvived(label.environment);
         throw error;
       }
     },
     stopForRestart: async (label, options) => {
       await assertNotInsideHostUnit();
-      await announceStop(label.environment, "restart", options.force);
+      if (!options.force && options.shutdownMode === "require-cooperative") {
+        let strictIntent: StopIntent | null = null;
+        const stopped = await controller.stopForRestart(label, {
+          ...options,
+          onBeforeCooperativeCommit: async () => {
+            strictIntent = await announceStop(
+              label.environment,
+              "restart",
+              "cooperative-restart",
+            );
+            return undoUncommittedStop(label.environment, strictIntent);
+          },
+        });
+        return strictIntent === null || osPlatform() !== "win32"
+          ? stopped
+          : { ...stopped, stopIntent: stopIntentIdentity(strictIntent) };
+      }
+      const intent = await announceStop(
+        label.environment,
+        "restart",
+        options.force ? "force" : "ordinary",
+      );
       try {
-        return await controller.stopForRestart(label, options);
+        const stopped = await controller.stopForRestart(label, options);
+        return intent === null || osPlatform() !== "win32"
+          ? stopped
+          : { ...stopped, stopIntent: stopIntentIdentity(intent) };
       } catch (error) {
         await retireIntentIfHostSurvived(label.environment);
         throw error;
@@ -610,7 +740,7 @@ export function withStopIntent(
       if (options.leaveForegroundRun !== null) {
         return controller.uninstall(options);
       }
-      await announceStop(options.label.environment, "uninstall", false);
+      await announceStop(options.label.environment, "uninstall", "ordinary");
       try {
         return await controller.uninstall(options);
       } catch (error) {
@@ -620,7 +750,7 @@ export function withStopIntent(
     },
     restart: async (label) => {
       await assertNotInsideHostUnit();
-      await announceStop(label.environment, "restart", false);
+      await announceStop(label.environment, "restart", "ordinary");
       try {
         return await controller.restart(label);
       } catch (error) {
@@ -643,6 +773,14 @@ export function withStopIntent(
  * as a registration. `retireCompetingRegistration` keeps
  * its never-throws contract and answers `not-applicable`: from this home there
  * is no registration of its own to repair.
+ *
+ * `relaunchRegistration` answers the backend's registration for this home
+ * too. Its callers ask it before a launch, or after a launch went through,
+ * and the launch is what this decorator refuses, so a second home's update,
+ * provision or restart ends in that refusal. Answering `none` would end it
+ * instead in the callers' own answers for a missing registration ("restart
+ * required", or a yielded provision), which tell this home to repair a
+ * registration that is not its own.
  */
 function withHomeBoundRegistration(
   controller: ServiceController,
@@ -742,7 +880,9 @@ export function withServiceHomeBinding(
  * decorator's uninstall re-runs it ahead of acquiring the transaction, so a
  * refusal neither publishes an intent nor invalidates the record.
  */
-export function createServiceController(): ServiceController {
+export function createServiceController():
+  | ServiceController
+  | WindowsServiceController {
   const platform = osPlatform();
   const runsThisHome = (): boolean => serviceManagerRunsThisHome(OS_HOME_PROBE);
   const logger = createCliLogger(config.environment);
@@ -766,10 +906,21 @@ export function createServiceController(): ServiceController {
     logger.debug("Service controller selected Windows backend", {
       environment: config.environment,
     });
-    return withServiceHomeBinding(
-      createWindowsController(null, { now: epochMicrosNow }),
-      runsThisHome,
-    );
+    const windows = createWindowsController(null, { now: epochMicrosNow });
+    // The two Windows-only routes write, run or start the same Scheduled
+    // Task, so a home the task does not run is refused before either touches
+    // it, as `withHomeBoundRegistration` refuses a restart or a start.
+    return {
+      ...withServiceHomeBinding(windows, runsThisHome),
+      prepareUnattendedHostSwap: async (label) => {
+        if (!runsThisHome()) throw runsAnotherHome("service restart", label);
+        return windows.prepareUnattendedHostSwap(label);
+      },
+      startForWindowsRecovery: async (label, canRun) => {
+        if (!runsThisHome()) throw runsAnotherHome("service start", label);
+        return windows.startForWindowsRecovery(label, canRun);
+      },
+    };
   }
   logger.error(
     "Service controller unsupported platform",
@@ -828,6 +979,10 @@ export async function serviceLabelMayRespawn(
   if (process.platform === "linux")
     return await linuxServiceMayRespawn(label, null, timeoutMs);
   return false;
+}
+
+export async function serviceManagerAbsent(): Promise<boolean> {
+  return process.platform === "linux" && (await linuxSystemdManagerAbsent());
 }
 
 /**

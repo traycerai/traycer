@@ -1,13 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
   claimShutdownRequestSchema,
+  claimShutdownRequestSchemaV11,
+  claimShutdownRequestSchemaV12,
   releaseShutdownRequestSchema,
   SHUTDOWN_CLAIM_MAX_TTL_MS,
 } from "../schemas";
 import {
   lifecycleClaimShutdownUpgradeV10ToV11,
+  lifecycleClaimShutdownUpgradeV11ToV12,
   lifecycleClaimShutdownV10,
   lifecycleClaimShutdownV11,
+  lifecycleClaimShutdownV12,
 } from "../contracts";
 import { hostRpcRegistry } from "../../registry";
 
@@ -55,15 +59,68 @@ describe("shutdown lifecycle contracts", () => {
       });
       expect(upgraded.intent).toBe("shutdown");
     });
+  });
 
-    it("registers lifecycle.claimShutdown's canonical version as {major:1, minor:1} with 1.0 still installed under its own contract", () => {
+  describe("claimShutdown@1.2 update restart cause", () => {
+    it("upgrades a @1.1 restart without inventing a cause", () => {
+      const upgraded = lifecycleClaimShutdownUpgradeV11ToV12.upgradeRequest({
+        transitionId: "transition-restart",
+        ttl: 30_000,
+        intent: "restart",
+      });
+
+      expect(upgraded).toEqual({
+        transitionId: "transition-restart",
+        ttl: 30_000,
+        intent: "restart",
+      });
+      expect("restartCause" in upgraded).toBe(false);
+    });
+
+    it("accepts only the typed update cause on restart and keeps older schemas cause-free", () => {
+      const request = {
+        transitionId: "transition-update",
+        ttl: 30_000,
+        intent: "restart",
+        restartCause: "update",
+      } as const;
+
+      expect(claimShutdownRequestSchemaV12.parse(request)).toEqual(request);
+      expect(
+        claimShutdownRequestSchemaV12.safeParse({
+          ...request,
+          restartCause: "maintenance",
+        }).success,
+      ).toBe(false);
+      expect(
+        claimShutdownRequestSchemaV12.safeParse({
+          ...request,
+          intent: "shutdown",
+        }).success,
+      ).toBe(false);
+      expect(
+        claimShutdownRequestSchemaV11.parse({
+          ...request,
+        }),
+      ).toEqual({
+        transitionId: "transition-update",
+        ttl: 30_000,
+        intent: "restart",
+      });
+    });
+
+    it("registers 1.2 as the canonical minor while retaining 1.0 and 1.1 upgrade paths", () => {
       const entry = hostRpcRegistry["lifecycle.claimShutdown"];
-      expect(entry[1].latestMinor).toBe(1);
+      expect(entry[1].latestMinor).toBe(2);
       expect(entry[1].versions[0]?.contract).toBe(lifecycleClaimShutdownV10);
       expect(entry[1].versions[0]?.upgradeFromPreviousVersion).toBeNull();
       expect(entry[1].versions[1]?.contract).toBe(lifecycleClaimShutdownV11);
       expect(entry[1].versions[1]?.upgradeFromPreviousVersion).toBe(
         lifecycleClaimShutdownUpgradeV10ToV11,
+      );
+      expect(entry[1].versions[2]?.contract).toBe(lifecycleClaimShutdownV12);
+      expect(entry[1].versions[2]?.upgradeFromPreviousVersion).toBe(
+        lifecycleClaimShutdownUpgradeV11ToV12,
       );
     });
   });
