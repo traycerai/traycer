@@ -415,7 +415,7 @@ export class HostRequestAbortedError extends HostTransportFailureError {
  */
 const reachedHostFailures = new WeakSet<HostRpcError>();
 
-/** A typed update refusal for this attempt, before any request write. */
+/** A typed update refusal proving that this attempt did not enter dispatch. */
 const updateRestartRefusalsBeforeEntry = new WeakSet<HostRpcError>();
 
 export function wasUpdateRestartRefusedBeforeEntry(error: unknown): boolean {
