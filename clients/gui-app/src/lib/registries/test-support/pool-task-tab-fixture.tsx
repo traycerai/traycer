@@ -1,3 +1,4 @@
+import type { ReactElement } from "react";
 import { act, render, waitFor } from "@testing-library/react";
 import { expect } from "vitest";
 import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
@@ -37,6 +38,20 @@ export function openPoolTab(identity: PoolTaskTabIdentity): {
   readonly controller: EpicSessionController;
   readonly spy: PoolTaskTransportSpy;
 } {
+  return mountPoolTab(identity, <EpicAccessCoordinator />);
+}
+
+/**
+ * {@link openPoolTab} with the tree the suite mounts: `ui` holds the access
+ * coordinator, inside whatever providers and siblings the case needs.
+ */
+export function mountPoolTab(
+  identity: PoolTaskTabIdentity,
+  ui: ReactElement,
+): {
+  readonly controller: EpicSessionController;
+  readonly spy: PoolTaskTransportSpy;
+} {
   const { epicId, tabId, tabName } = identity;
   const controller = getEpicSessionController();
   const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
@@ -51,7 +66,7 @@ export function openPoolTab(identity: PoolTaskTabIdentity): {
     stripOrder: [ref],
     systemTabs: { history: null, settings: null },
   });
-  render(<EpicAccessCoordinator />);
+  render(ui);
   controller.attachSurface(epicId, tabId);
   return { controller, spy };
 }

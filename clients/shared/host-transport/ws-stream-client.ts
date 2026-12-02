@@ -49,6 +49,7 @@ import {
 } from "@traycer-clients/shared/clock/server-time-offset-tracker";
 import {
   CLIENT_CAPABILITY_FINAL_STOP,
+  CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1,
   isFinalStopForHostInstance,
   type ConnectionManifest,
   type FatalErrorDetails,
@@ -300,6 +301,13 @@ export interface WsStreamClientOptions<
    * compile time to say so.
    */
   readonly clientIdentity: FirstPartyClientIdentity;
+  /**
+   * Whether every open lists {@link CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1}:
+   * `true` only for a client that closes a task it deletes from the delete's
+   * answer and ignores a deleted verdict while that delete is pending. Absent
+   * is not listed, as a released client never lists it.
+   */
+  readonly takesOwnDeleteVerdict?: boolean;
   /** CLI diagnostics use its log level; renderer clients retain console output. */
   readonly onClientClosed?: (message: string) => void;
 }
@@ -461,6 +469,8 @@ export class WsStreamClient<
    * and to every one of their redials.
    */
   private readonly clientIdentity: ClientHandshakeIdentity;
+  /** What every open of this client's lists, the same for each session and redial. */
+  private readonly openCapabilities: readonly string[];
   private readonly ownedSessions = new Set<StreamSession<Registry>>();
   private readonly detachAdmissionInvalidation: (() => void) | undefined;
   private readonly methodSupport = new Map<string, StreamMethodSupport>();
@@ -620,6 +630,13 @@ export class WsStreamClient<
       },
     );
     this.clientIdentity = toClientHandshakeIdentity(options.clientIdentity);
+    this.openCapabilities =
+      options.takesOwnDeleteVerdict === true
+        ? [
+            CLIENT_CAPABILITY_FINAL_STOP,
+            CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1,
+          ]
+        : [CLIENT_CAPABILITY_FINAL_STOP];
     this.instanceId = `stream-client-${nextStreamClientId}`;
     nextStreamClientId += 1;
   }
@@ -725,6 +742,7 @@ export class WsStreamClient<
       initialBackoffMs: this.options.initialBackoffMs,
       maxBackoffMs: this.options.maxBackoffMs,
       clientIdentity: this.clientIdentity,
+      capabilities: this.openCapabilities,
       onDispose: () => removeSession(),
       onManifest: (manifest, subscribedMethod, support, handshakeHostId) =>
         this.applyHostManifest(
@@ -1780,6 +1798,7 @@ interface StreamSessionOptions<Registry extends VersionedStreamRpcRegistry> {
    * once rather than per session and per redial.
    */
   readonly clientIdentity: ClientHandshakeIdentity;
+  readonly capabilities: readonly string[];
   readonly onDispose: () => void;
   readonly onManifest: (
     manifest: ConnectionManifest,
@@ -2876,7 +2895,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       kind: "open",
       token,
       manifest,
-      capabilities: [CLIENT_CAPABILITY_FINAL_STOP],
+      capabilities: [...this.config.capabilities],
       clientIdentity: this.config.clientIdentity,
       // READ AT DIAL TIME, per redial, not captured at construction: a session
       // that reconnects after a demotion must assert the verdict it holds NOW,

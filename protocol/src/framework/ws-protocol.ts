@@ -147,6 +147,17 @@ export const CLIENT_CAPABILITY_EPIC_WRITE_PATH_V1 = "epic.writePath/1";
 export const CLIENT_CAPABILITY_NOBODY_SIGNED_IN_V1 = "door.nobodySignedIn/1";
 
 /**
+ * Client-to-host capability: this client closes a task it deletes from the
+ * delete's own answer, and ignores a deleted verdict on that task's lanes
+ * while its delete is pending. A host tells the lanes of the deleting
+ * account that the account deleted the task only when every client on those
+ * lanes lists this name; a client that does not is never told, and closes the
+ * task only the ways it already did.
+ */
+export const CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1 =
+  "epic.ownDeleteVerdict/1";
+
+/**
  * The socket-level keepalive a session's client sends and the peer answers,
  * as TEXT frames beside the binary mux frames.
  *

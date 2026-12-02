@@ -86,6 +86,7 @@ import {
 } from "@traycer/protocol/framework/stream-ws-protocol";
 import {
   CLIENT_CAPABILITY_FINAL_STOP,
+  CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1,
   type FatalErrorDetails,
 } from "@traycer/protocol/framework/ws-protocol";
 
@@ -658,6 +659,70 @@ describe("WsStreamClient", () => {
       } finally {
         client.close("release draft stream test complete");
       }
+    },
+  );
+
+  it("names the own-delete verdict capability by its wire value", () => {
+    expect(CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1).toBe(
+      "epic.ownDeleteVerdict/1",
+    );
+  });
+
+  it.each([
+    {
+      label: "takesOwnDeleteVerdict: true",
+      takes: true,
+      lists: [
+        CLIENT_CAPABILITY_FINAL_STOP,
+        CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1,
+      ],
+    },
+    {
+      label: "takesOwnDeleteVerdict: false",
+      takes: false,
+      lists: [CLIENT_CAPABILITY_FINAL_STOP],
+    },
+    {
+      label: "no takesOwnDeleteVerdict option",
+      takes: undefined,
+      lists: [CLIENT_CAPABILITY_FINAL_STOP],
+    },
+  ])(
+    "lists $lists on every open, redials included, with $label",
+    async ({ takes, lists }) => {
+      const { factory, sockets } = makeFactory();
+      const ctx = makeRequestContext("token-abc");
+      const client = new WsStreamClient({
+        clientIdentity: TEST_CLIENT_IDENTITY,
+        registry: hostStreamRpcRegistry,
+        endpoint: () => mockLocalHostEntry,
+        hostId: mockLocalHostEntry.hostId,
+        bearer: () => ctx.credentials,
+        userId: ctx.identity.userId,
+        auth: null,
+        clock: null,
+        hostCredentialMint: null,
+        onHostCredentialState: null,
+        evidence: NO_TRANSPORT_EVIDENCE,
+        webSocketFactory: factory,
+        dialTimeoutMs: 1000,
+        openAckTimeoutMs: 1000,
+        pingIntervalMs: 25_000,
+        pongTimeoutMs: 50_000,
+        initialBackoffMs: 10,
+        maxBackoffMs: 1_000,
+        ...(takes === undefined ? {} : { takesOwnDeleteVerdict: takes }),
+      });
+      client.subscribe("epic.subscribe", { epicId: "epic-1" });
+
+      const first = await nthSocket(sockets, 0);
+      first.fireOpen();
+      expect(parseText(first.textSent[0]).capabilities).toEqual(lists);
+
+      first.fireClose(1006, "abnormal", false);
+      const second = await nthSocket(sockets, 1);
+      second.fireOpen();
+      expect(parseText(second.textSent[0]).capabilities).toEqual(lists);
     },
   );
 

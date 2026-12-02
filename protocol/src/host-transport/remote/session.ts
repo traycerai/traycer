@@ -1,6 +1,7 @@
 import {
   CLIENT_CAPABILITY_EPIC_WRITE_PATH_V1,
   CLIENT_CAPABILITY_NOBODY_SIGNED_IN_V1,
+  CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1,
   checkCompatibility,
   isRpcErrorCode,
   schemaVersionSchema,
@@ -489,6 +490,14 @@ interface SessionCommonOptions<
    * of its own.
    */
   readonly showsNobodySignedIn: boolean;
+  /**
+   * Whether every OPEN lists {@link CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1}:
+   * `true` only for a client that closes a task it deletes from the delete's
+   * answer and ignores a deleted verdict while that delete is pending. Absent
+   * is not listed, which a host serves as it serves a client that never heard
+   * of the name.
+   */
+  readonly takesOwnDeleteVerdict?: boolean;
   /**
    * Verdict on whether this machine's WALL CLOCK is trustworthy, from the
    * shared server-time offset tracker. The twin of
@@ -3606,6 +3615,9 @@ export class RemoteSession<
           : []),
         ...(this.options.showsNobodySignedIn
           ? [CLIENT_CAPABILITY_NOBODY_SIGNED_IN_V1]
+          : []),
+        ...(this.options.takesOwnDeleteVerdict === true
+          ? [CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1]
           : []),
       ],
       clientIdentity: this.clientIdentity,

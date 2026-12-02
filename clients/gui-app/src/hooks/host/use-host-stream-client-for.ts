@@ -402,8 +402,9 @@ export function buildHostStreamClient(params: {
         () => getHostBindingSnapshot()?.directory ?? null,
       ),
       door: appHostDoorObserver(params.target.hostId),
-      // The same as the runtime messenger: the first builder of this session sets it.
+      // The same as the runtime messenger: the first builder of this session sets both.
       showsNobodySignedIn: true,
+      takesOwnDeleteVerdict: true,
       onState: noteHostTokenRefusal,
       cloudAuthorized: params.cloudAuthorized,
       auth: params.auth,
@@ -523,6 +524,8 @@ export function buildHostStreamClient(params: {
     initialBackoffMs: DEFAULT_INITIAL_BACKOFF_MS,
     maxBackoffMs: DEFAULT_MAX_BACKOFF_MS,
     clientIdentity: getGuiClientIdentity(),
+    // Its task tabs close on their own delete's answer: see `EpicAccessCoordinator`.
+    takesOwnDeleteVerdict: true,
   });
   if (params.watchHostTokens) {
     const stopWatching = params.hostTokens.subscribe((change) => {
