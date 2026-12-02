@@ -116,8 +116,11 @@ export class LandingSendStore {
   private readonly acks = new Map<string, number>();
   /** Every delivery up to this revision is gone from the window file. */
   private removalsWrittenUpTo = 0;
-  /** Every final delivery up to this revision no window keeps is retired. */
-  private retiredUpTo = 0;
+  /**
+   * Each draft id a window stored a retirement for, at the latest delivery
+   * revision it was decided on.
+   */
+  private readonly retired = new Map<string, number>();
   private windows: {
     readonly live: () => readonly string[];
     readonly copies: LandingDraftCopies;
@@ -225,8 +228,11 @@ export class LandingSendStore {
     this.windows = { live, copies };
   }
 
-  /** A live window opened or closed: a delivery may now be final. */
-  liveWindowsChanged(): void {
+  /**
+   * A live window opened or closed, or a window's copies changed: a delivery
+   * may now be final, or no longer kept.
+   */
+  windowsChanged(): void {
     this.prune();
   }
 
@@ -293,9 +299,12 @@ export class LandingSendStore {
           view: this.viewOf(this.readyState(), copies),
         });
       case "retired":
-        this.retiredUpTo = Math.max(
-          this.retiredUpTo,
-          Math.min(request.revision, state.deliveryRevision),
+        this.retired.set(
+          request.draftId,
+          Math.max(
+            this.retired.get(request.draftId) ?? 0,
+            Math.min(request.revision, state.deliveryRevision),
+          ),
         );
         this.prune();
         return unchanged({
@@ -405,24 +414,26 @@ export class LandingSendStore {
 
   /**
    * Drop the deliveries no write can still undo and nothing still needs:
-   * their copies are gone from the window file, they are final, no window
-   * keeps an edited copy, and a window stored the retirement, so a host that
-   * offers the draft back has it deleted. While an edited copy is kept, the
+   * their copies are gone from the window file, they are final, and a
+   * window stored the retirement of their draft id at or after them, so a
+   * host that offers the draft back has it deleted. A window retires an id
+   * only once no window keeps an edited copy, so while one is kept the
    * delivery stays: the id lives on, and only its content as sent is fenced.
    */
   private prune(): void {
     if (this.status.kind !== "ready" || this.windows === null) return;
-    const { copies } = this.windows;
     const { state } = this.status;
     const deliveries = state.deliveries.filter(
       ({ draftId, revision }) =>
         revision > this.removalsWrittenUpTo ||
         !this.final(revision) ||
-        copies.kept(draftId) ||
-        revision > this.retiredUpTo,
+        revision > (this.retired.get(draftId) ?? 0),
     );
     if (deliveries.length === state.deliveries.length) return;
-    this.commit({ ...state, deliveries }, "prune");
+    if (!this.commit({ ...state, deliveries }, "prune")) return;
+    const remaining = new Set(deliveries.map(({ draftId }) => draftId));
+    for (const draftId of this.retired.keys())
+      if (!remaining.has(draftId)) this.retired.delete(draftId);
   }
 
   private viewOf(

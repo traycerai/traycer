@@ -60,11 +60,13 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     revision: z.number().int().nonnegative(),
   }),
   /**
-   * Storage holds a retirement receipt for every final delivery up to
-   * `revision` that no window keeps.
+   * Storage holds a retirement receipt for `draftId`, decided once its
+   * deliveries up to `revision`, its latest, were final and no window kept
+   * a copy.
    */
   z.strictObject({
     kind: z.literal("retired"),
+    draftId: z.string().min(1),
     revision: z.number().int().nonnegative(),
   }),
 ]);

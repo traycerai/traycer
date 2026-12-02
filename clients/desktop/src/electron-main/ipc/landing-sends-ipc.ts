@@ -17,7 +17,7 @@ import {
 /** Main's copy of every window's landing drafts. */
 export type LandingSendWindows = Pick<
   PerWindowState,
-  "get" | "removeDeliveredLandingDraft" | "holdsLandingDraft"
+  "get" | "removeDeliveredLandingDraft" | "holdsLandingDraft" | "on" | "off"
 >;
 
 export interface LandingSendsIpcBridge {
@@ -62,9 +62,17 @@ export function registerLandingSendsIpc(
     },
     kept: (draftId) => windows.holdsLandingDraft(draftId),
   };
+  // Which deliveries each window last heard as kept.
+  let keptHeard = "";
+  const keptOf = (): string =>
+    (store.view(copies)?.deliveries ?? [])
+      .map(({ revision, kept }) => `${revision}:${kept}`)
+      .join(",");
   const fanOutView = (): void => {
     const view = store.view(copies);
-    if (view !== null) bridge.fanOut(RunnerHostEvent.landingSendsChange, view);
+    if (view === null) return;
+    keptHeard = keptOf();
+    bridge.fanOut(RunnerHostEvent.landingSendsChange, view);
   };
   store.attachWindows(
     () => bridge.windowRegistry.records().map(({ windowId }) => windowId),
@@ -105,11 +113,18 @@ export function registerLandingSendsIpc(
   // A window that closes no longer holds a delivery open: the others hear it
   // final, and retire it.
   const windowsChanged = (): void => {
-    store.liveWindowsChanged();
+    store.windowsChanged();
     fanOutView();
   };
   bridge.windowRegistry.on("change", windowsChanged);
+  // A window that lets its edited copy of a delivered draft go leaves the
+  // delivery unkept: the others hear it, and retire it once final.
+  const copiesChanged = (): void => {
+    if (keptOf() !== keptHeard) windowsChanged();
+  };
+  windows.on("change", copiesChanged);
   bridge.disposeFns.push(() => {
     bridge.windowRegistry.off("change", windowsChanged);
+    windows.off("change", copiesChanged);
   });
 }

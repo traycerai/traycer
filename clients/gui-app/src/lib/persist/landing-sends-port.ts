@@ -130,9 +130,13 @@ export function acknowledgeLandingDeliveries(revision: number): void {
 }
 
 /**
- * Storage holds a retirement receipt for every final delivery up to
- * `revision` that no window keeps: main may forget them.
+ * Storage holds a retirement receipt for `draftId`, decided once its
+ * deliveries up to `revision`, its latest, were final and no window kept a
+ * copy: main may forget them.
  */
-export function reportLandingDeliveriesRetired(revision: number): void {
-  heard(requireBridge().call({ kind: "retired", revision }));
+export function reportLandingDraftRetired(
+  draftId: string,
+  revision: number,
+): void {
+  heard(requireBridge().call({ kind: "retired", draftId, revision }));
 }

@@ -1114,6 +1114,126 @@ describe("a landing Send on the desktop", () => {
     expect(after.retirement.landingDraftIsRetired(DRAFT)).toBe(false);
   });
 
+  it("keeps a sibling's edit on its way to main across a second Send of the same draft, and retires the id only once its latest delivery is final", async () => {
+    const host = new FakeHost();
+    const main = await startMain(null);
+    const w1 = await openWindow(main, { id: "w1", userId: ALICE, host });
+    const w2 = await openWindow(main, { id: "w2", userId: ALICE, host });
+    const open = main.openWindow.bind(main);
+    const editArrives = Promise.withResolvers<void>();
+    let holdEdits = false;
+    vi.spyOn(main, "openWindow").mockImplementation((id) => {
+      const preload = open(id);
+      if (id !== "w3") return preload;
+      return {
+        ...preload,
+        updateWindowState: async (patch) => {
+          if (
+            holdEdits &&
+            (patch.landingDraftEdits ?? []).some(({ kind }) => kind === "set")
+          )
+            await editArrives.promise;
+          return preload.updateWindowState(patch);
+        },
+      };
+    });
+    const w3 = await openWindow(main, { id: "w3", userId: ALICE, host });
+    await writeDraft(w1, DRAFT, "first version");
+    await writeDraft(w2, DRAFT, "second version");
+    await writeDraft(w3, DRAFT, "second version");
+    w1.drive();
+    w2.drive();
+    w3.drive();
+    const first = await pressSend(w1, "epic-a", ALICE, DRAFT);
+    if (first.kind !== "send") throw new Error(first.reason);
+    expect(await first.send.settle("landed")).toBe("settled");
+    first.send.dropAsSent();
+    await landed(main.disk.flush());
+    await elapse(0);
+    expect(main.view().deliveries).toMatchObject([{ final: true, kept: true }]);
+
+    main.hold("w3");
+    holdEdits = true;
+    const second = await pressSend(w2, "epic-b", ALICE, DRAFT);
+    if (second.kind !== "send") throw new Error(second.reason);
+    w3.drafts.useLandingDraftStore
+      .getState()
+      .setDraftContent(DRAFT, doc("third version"), null);
+    await elapse(0);
+    expect(main.windows.get("w3").landingDrafts).toMatchObject([
+      { id: DRAFT, content: doc("second version") },
+    ]);
+    expect(await second.send.settle("landed")).toBe("settled");
+    second.send.dropAsSent();
+    await landed(main.disk.flush());
+    await elapse(0);
+    const retiredBeforeThirdEditReachedMain =
+      w1.retirement.landingDraftIsRetired(DRAFT);
+    const receiptsBeforeEdit = main
+      .view()
+      .deliveries.map(({ revision }) => revision);
+    editArrives.resolve();
+    await landed(w3.drafts.flushLandingDraftProjection());
+    main.deliver("w3");
+    await landed(main.close());
+    mains.splice(mains.indexOf(main), 1);
+    const relaunched = await startMain(main.directory);
+    const reopened = await openWindow(relaunched, {
+      id: "w3",
+      userId: ALICE,
+      host,
+    });
+    expect({
+      retiredBeforeThirdEditReachedMain,
+      receiptsBeforeEdit,
+      main: relaunched.windows
+        .get("w3")
+        .landingDrafts.map(({ content }) => content),
+      reopened: textOf(reopened, DRAFT),
+    }).toEqual({
+      retiredBeforeThirdEditReachedMain: false,
+      receiptsBeforeEdit: [1, 2],
+      main: [doc("third version")],
+      reopened: doc("third version"),
+    });
+  });
+
+  it("retires and forgets a delivered draft no window keeps while another draft's delivery stays kept, never counting the kept one as retired", async () => {
+    const host = new FakeHost();
+    const main = await startMain(null);
+    const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
+    const sibling = await openWindow(main, { id: "w2", userId: ALICE, host });
+    await writeDraft(sender, DRAFT, "ship it");
+    await writeDraft(sibling, DRAFT, "ship it, and the docs");
+    await writeDraft(sender, "draft-2", "and this");
+    sender.drive();
+    sibling.drive();
+    const kept = await pressSend(sender, "epic-a", ALICE, DRAFT);
+    if (kept.kind !== "send") throw new Error(kept.reason);
+    expect(await kept.send.settle("landed")).toBe("settled");
+    kept.send.dropAsSent();
+    const gone = await pressSend(sender, "epic-b", ALICE, "draft-2");
+    if (gone.kind !== "send") throw new Error(gone.reason);
+    expect(await gone.send.settle("landed")).toBe("settled");
+    gone.send.dropAsSent();
+    await landed(main.disk.flush());
+    await elapse(0);
+
+    expect(sender.retirement.landingDraftIsRetired("draft-2")).toBe(true);
+    expect(sender.retirement.landingDraftIsRetired(DRAFT)).toBe(false);
+    expect(main.view().deliveries).toMatchObject([
+      { draftId: DRAFT, revision: 1, kept: true, final: true },
+    ]);
+
+    // The sibling's copy goes, so the kept delivery's id is retired only now.
+    sibling.drafts.useLandingDraftStore.getState().deleteDraft(DRAFT);
+    await landed(sibling.drafts.flushLandingDraftProjection());
+    await landed(main.disk.flush());
+    await elapse(0);
+    expect(sender.retirement.landingDraftIsRetired(DRAFT)).toBe(true);
+    expect(main.view().deliveries).toEqual([]);
+  });
+
   it("retires a delivery no window keeps once the only window that had not acknowledged it closes", async () => {
     const host = new FakeHost();
     const main = await startMain(null);
