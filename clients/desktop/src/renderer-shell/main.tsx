@@ -8,7 +8,10 @@ import {
   openDesktopPreferences,
 } from "@traycer-clients/gui-app/preferences";
 
-import { restoreRunnerHostErrors } from "./restore-runner-host-errors";
+import {
+  logUnhandledRunnerHostRejection,
+  restoreRunnerHostErrors,
+} from "./restore-runner-host-errors";
 import type { DesktopPreloadBridge } from "./desktop-runner-host";
 
 declare global {
@@ -18,6 +21,10 @@ declare global {
 }
 
 async function start(): Promise<void> {
+  window.addEventListener(
+    "unhandledrejection",
+    logUnhandledRunnerHostRejection,
+  );
   // A missing bridge is reported by the app's own bootstrap.
   const transport = window.runnerHostTransport;
   if (transport !== undefined) {

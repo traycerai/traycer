@@ -1,7 +1,18 @@
 import {
   readRunnerHostFailure,
   RunnerHostError,
+  runnerHostFaultMessage,
 } from "@traycer-clients/shared/platform/desktop-state-fault";
+
+export function logUnhandledRunnerHostRejection(
+  event: PromiseRejectionEvent,
+): void {
+  const failure = readRunnerHostFailure(event.reason);
+  if (failure === null) return;
+  // Chromium reports Error.message for unhandled rejections.
+  event.preventDefault();
+  console.error(runnerHostFaultMessage(failure.runnerHostFault));
+}
 
 /** Restore Error instances on the renderer side of Electron's context bridge. */
 export function restoreRunnerHostErrors<T extends object>(bridge: T): T {

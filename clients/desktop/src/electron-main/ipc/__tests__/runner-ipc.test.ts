@@ -2785,6 +2785,61 @@ describe("RunnerIpcBridge", () => {
     bridge.dispose();
   });
 
+  it.skipIf(process.platform === "win32")(
+    "keeps an environment override out of a real CLI failure reply",
+    async () => {
+      const { RunnerIpcBridge } = await import("../register-runner-ipc");
+      const discovery = await import("../../cli/cli-discovery");
+      const dir = await mkdtemp(join(tmpdir(), "traycer-env-command-"));
+      const command = join(dir, "traycer");
+      const value = "synthetic-private-override";
+      const discover = vi.spyOn(discovery, "discoverCli").mockResolvedValue({
+        kind: "bundled",
+        binaryPath: command,
+      });
+      const bridge = new RunnerIpcBridge({
+        host: new FakeHost(),
+        hostController: new FakeHostController(),
+        authnBaseUrl: "http://localhost:5005",
+        authRedirectUri: null,
+        tray: null,
+        zoomController: undefined,
+        authTokenStore: undefined,
+        window: buildWindow(),
+      });
+      try {
+        await writeFile(
+          command,
+          `#!/bin/sh\n[ "$7" = '${value}' ] || exit 24\nprintf 'Could not store: %s\\n' "$7" >&2\nexit 23\n`,
+          { mode: 0o700 },
+        );
+        bridge.install();
+        const handler = ipcMainState.handlers.get(
+          RunnerHostInvoke.traycerConfigEnvSet,
+        );
+        if (handler === undefined)
+          throw new Error("env override handler missing");
+        await expect(
+          handler(bareEvent(), { key: "FIXTURE_KEY", value }),
+        ).resolves.toEqual({
+          ...INVOKE_FAILURE,
+          displayMessage: "The Traycer CLI exited with status 23.",
+        });
+        await expect(
+          handler(bareEvent(), { key: "FIXTURE_KEY", value: `${value}\0` }),
+        ).resolves.toEqual({
+          runnerHostFault: { code: "ERR_INVALID_ARG_VALUE", name: "TypeError" },
+          displayMessage:
+            "The Traycer CLI could not complete the command (ERR_INVALID_ARG_VALUE).",
+        });
+      } finally {
+        discover.mockRestore();
+        bridge.dispose();
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("opens only files the native save dialog wrote, and surfaces OS open failures", async () => {
     const mod = await import("../register-runner-ipc");
     const electron = await import("electron");
