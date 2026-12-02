@@ -34,6 +34,7 @@ import {
   type ResponseOfMethod,
 } from "../host-messenger";
 import { MutableBearerLease } from "@traycer-clients/shared/auth/bearer-source";
+import type { OpenFrameBearerSource } from "@traycer-clients/shared/auth/bearer-source";
 import {
   createRequestContext,
   identityFromAuthenticatedUser,
@@ -357,6 +358,9 @@ function makeReleasedUnaryRig(input: {
   readonly row: ReleasedSignOnRow;
   readonly initialToken: HostToken | null;
   readonly outcomes: HostTokenMintOutcome[];
+  readonly runningHostMintFor?: (
+    hostId: string,
+  ) => Promise<OpenFrameBearerSource | null> | null;
 }) {
   const mutable = mutableTokenAccess(input.initialToken, input.outcomes);
   const hosts = createReleasedHostMemory();
@@ -377,6 +381,9 @@ function makeReleasedUnaryRig(input: {
     hostAttestationWindowMs: 0,
     evidence: NO_TRANSPORT_EVIDENCE,
     hostBearerFor: hostTokenBearerFor(tokens, () => undefined),
+    ...(input.runningHostMintFor === undefined
+      ? {}
+      : { runningHostMintFor: input.runningHostMintFor }),
     releasedSignOnFor: signInForLocalRow(() => input.row, null, tokens),
     releasedHosts: hosts,
     doorFor: () => ({
@@ -1107,6 +1114,88 @@ describe("WsRpcClient", () => {
       expect(
         rig.hosts.probeDeclined(RELEASED_TEST_USER, RELEASED_TEST_HOST),
       ).toBe(false);
+    });
+
+    it("keeps the original deadline through a slow mint after registering settles", async () => {
+      vi.useFakeTimers();
+      let resolveSlowMint: (
+        source: OpenFrameBearerSource | null,
+      ) => void = () => {
+        throw new Error("slow mint resolver was not initialized");
+      };
+      const slowMint = new Promise<OpenFrameBearerSource | null>((resolve) => {
+        resolveSlowMint = resolve;
+      });
+      let markRunningMintEntered: () => void = () => {
+        throw new Error("running mint entry was not initialized");
+      };
+      const runningMintEntered = new Promise<void>((resolve) => {
+        markRunningMintEntered = resolve;
+      });
+      const rig = makeReleasedUnaryRig({
+        row: { owner: { kind: "user", id: RELEASED_TEST_USER } },
+        initialToken: null,
+        outcomes: [unavailable],
+        runningHostMintFor: () => {
+          markRunningMintEntered();
+          return slowMint;
+        },
+      });
+      let settled = false;
+
+      try {
+        const t0 = Date.now();
+        const first = await rig.start(500);
+        expect(first.open.token).toBe(NO_HOST_TOKEN_PROBE);
+        const observedError = first.pending.then(
+          () => {
+            settled = true;
+            return null;
+          },
+          (error: unknown) => {
+            settled = true;
+            return error;
+          },
+        );
+
+        first.socket.fireMessage(
+          doorFatal(
+            "registering",
+            "This computer does not know its owner yet",
+            true,
+          ),
+        );
+        const second = await socketAfter(rig.sockets, 1);
+        expect((await openRecordedSocket(second)).open.token).toBe(
+          NO_HOST_TOKEN_PROBE,
+        );
+        await vi.advanceTimersByTimeAsync(
+          Math.max(0, t0 + 499 - Date.now()),
+        );
+        expect(Date.now()).toBeLessThan(t0 + 500);
+        second.socket.fireMessage(
+          doorFatal("owner_sign_in", "sign-in invited", false),
+        );
+        await runningMintEntered;
+        expect(settled).toBe(false);
+
+        await vi.advanceTimersByTimeAsync(Math.max(0, t0 + 500 - Date.now()));
+        expect(settled).toBe(true);
+        const error = await observedError;
+        expect(error).toBeInstanceOf(HostRpcError);
+        if (!(error instanceof HostRpcError))
+          throw new Error("the unary deadline did not return a host RPC error");
+        expect(error.message).toContain(
+          "No host-only token is held for this host",
+        );
+        expect(error.message).not.toContain("This computer does not know");
+        expect(rig.sockets).toHaveLength(2);
+        expect(second.sent.map(({ kind }) => kind)).toEqual(["open"]);
+        expect(rig.doorRefusals()).toBe(0);
+      } finally {
+        if (!settled) resolveSlowMint(null);
+        vi.useRealTimers();
+      }
     });
 
     it("returns the existing no-token error when registering arrives after the unary deadline", async () => {

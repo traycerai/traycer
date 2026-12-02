@@ -47,6 +47,7 @@ import {
 import { hostSignInKey } from "../auth/host-token-source";
 import {
   composeRequestAbort,
+  untilAborted as raceRequestAbort,
   type ComposedRequestAbort,
 } from "../auth/request-abort";
 import type { OpenFrameBearerSource } from "@traycer-clients/shared/auth/bearer-source";
@@ -567,9 +568,51 @@ export class WsRpcClient<
     responseTimeoutMs: number,
     options: HostRequestOptions,
   ): Promise<ResponseOfMethod<Registry, Method>> {
-    let challengeRetried = false;
     const registrationDeadline = Date.now() + responseTimeoutMs;
+    const registration: { abort: ComposedRequestAbort | null } = {
+      abort: null,
+    };
+    try {
+      return await this.requestThroughLocalDoor(
+        method,
+        params,
+        responseTimeoutMs,
+        options,
+        registrationDeadline,
+        (remaining) => {
+          registration.abort = composeRequestAbort(
+            options.authority.abortSignal,
+            remaining,
+          );
+          return registration.abort.signal;
+        },
+      );
+    } catch (cause) {
+      if (
+        registration.abort?.signal.aborted === true &&
+        !options.authority.abortSignal.aborted
+      ) {
+        const error = noHostTokenError(this.requestIdProvider(), method);
+        if (mayHaveReachedHost(cause)) markMayHaveReachedHost(error);
+        throw error;
+      }
+      throw cause;
+    } finally {
+      registration.abort?.clear();
+    }
+  }
+
+  private async requestThroughLocalDoor<Method extends keyof Registry & string>(
+    method: Method,
+    params: RequestOfMethod<Registry, Method>,
+    responseTimeoutMs: number,
+    initialOptions: HostRequestOptions,
+    registrationDeadline: number,
+    startRegistrationDeadline: (remaining: number) => AbortSignal,
+  ): Promise<ResponseOfMethod<Registry, Method>> {
+    let challengeRetried = false;
     let registrationRetries = 0;
+    let options = initialOptions;
     let grantReprobed = false;
     let heldRetried = false;
     // One call is one dial sequence, and it spends at most one sign-in refresh
@@ -580,7 +623,21 @@ export class WsRpcClient<
     let signInRefreshSpent = false;
     let signInReplanned = false;
     let replacedRedialed = false;
-    const hostBearerFor = this.hostBearerFor;
+    let hostBearerFor = this.hostBearerFor;
+    const waitForRecovery = <T>(work: Promise<T>): Promise<T> =>
+      registrationRetries === 0
+        ? work
+        : raceRequestAbort(work, options.authority.abortSignal).catch(
+            (cause: unknown) => {
+              if (options.authority.abortSignal.aborted)
+                throwIfAuthorityAborted(
+                  options.authority,
+                  this.requestIdProvider(),
+                  method,
+                );
+              throw cause;
+            },
+          );
     // Every claim this call makes follows an await (the token lookup, a
     // redial's plan, a refresh, a mint) that a release can land in while the
     // call holds no slot to arm. Each claim compares against the one before.
@@ -602,38 +659,23 @@ export class WsRpcClient<
       const releasedBeforeClaim =
         !probing && this.localReleases !== releasesSeen;
       if (!probing) releasesSeen = this.localReleases;
-      let registrationAbort: ComposedRequestAbort | null = null;
+      const responseWait =
+        registrationRetries === 0
+          ? responseTimeoutMs
+          : registrationDeadline - Date.now();
+      if (responseWait <= 0 && registrationRetries > 0)
+        throw noHostTokenError(this.requestIdProvider(), method);
       try {
-        let attemptOptions = hostOptions;
-        if (probing && registrationRetries > 0) {
-          const remaining = registrationDeadline - Date.now();
-          if (remaining <= 0)
-            throw noHostTokenError(this.requestIdProvider(), method);
-          registrationAbort = composeRequestAbort(
-            hostOptions.authority.abortSignal,
-            remaining,
-          );
-          const authority = {
-            ...hostOptions.authority,
-            abortSignal: registrationAbort.signal,
-          };
-          this.probeAuthorities.add(authority);
-          attemptOptions = { ...hostOptions, authority };
-        }
         return await this.requestWithResponseTimeoutInternal(
           method,
           params,
-          responseTimeoutMs,
-          attemptOptions,
+          responseWait,
+          hostOptions,
           releasedBeforeClaim,
         );
       } catch (cause) {
-        if (
-          registrationAbort?.signal.aborted === true &&
-          !options.authority.abortSignal.aborted &&
-          !mayHaveReachedHost(cause)
-        )
-          throw noHostTokenError(this.requestIdProvider(), method);
+        if (registrationRetries > 0 && options.authority.abortSignal.aborted)
+          throw cause;
         if (
           cause instanceof HostRpcError &&
           this.registrationRefusals.has(cause)
@@ -646,6 +688,21 @@ export class WsRpcClient<
             maxDelayMs,
           );
           if (remaining <= 0) throw noHostTokenError(cause.requestId, method);
+          if (registrationRetries === 0) {
+            // The same deadline now follows the probe through minting and dispatch.
+            const abortSignal = startRegistrationDeadline(remaining);
+            options = {
+              ...options,
+              authority: { ...options.authority, abortSignal },
+            };
+            const authority = { ...hostOptions.authority, abortSignal };
+            this.probeAuthorities.add(authority);
+            hostOptions = { ...hostOptions, authority };
+            const readBearer = hostBearerFor;
+            if (readBearer !== undefined)
+              hostBearerFor = (id, bearer, wait, signal) =>
+                waitForRecovery(readBearer(id, bearer, wait, signal));
+          }
           const signal = options.authority.abortSignal;
           let timer: TimerHandle | null = null;
           try {
@@ -726,23 +783,25 @@ export class WsRpcClient<
               ? "rejected"
               : adopted
                 ? "adopted"
-                : await recovery
-                    .revalidateForReconnect(
-                      owner,
-                      this.signInRefusalOf(cause),
-                      () => !options.authority.abortSignal.aborted,
-                    )
-                    .then((answer) =>
-                      // A replaced refusing process: the call fails with the
-                      // refusal, as with a refresh that did not reach authn. A
-                      // verdict on the sign-in fails it as a rejection does.
-                      answer === "process-replaced"
-                        ? ("network-error" as const)
-                        : typeof answer === "object"
-                          ? ("rejected" as const)
-                          : answer,
-                    )
-                    .catch(() => "network-error" as const);
+                : await waitForRecovery(
+                    recovery
+                      .revalidateForReconnect(
+                        owner,
+                        this.signInRefusalOf(cause),
+                        () => !options.authority.abortSignal.aborted,
+                      )
+                      .then((answer) =>
+                        // A replaced refusing process: the call fails with the
+                        // refusal, as with a refresh that did not reach authn. A
+                        // verdict on the sign-in fails it as a rejection does.
+                        answer === "process-replaced"
+                          ? ("network-error" as const)
+                          : typeof answer === "object"
+                            ? ("rejected" as const)
+                            : answer,
+                      )
+                      .catch(() => "network-error" as const),
+                  );
           throwIfAuthorityAborted(options.authority, cause.requestId, method);
           // A refusal of the person's sign-in never reaches the door; the
           // call fails with it.
@@ -821,23 +880,25 @@ export class WsRpcClient<
               ? "rejected"
               : adopted
                 ? "adopted"
-                : await recovery
-                    .revalidateForReconnect(
-                      owner,
-                      this.signInRefusalOf(cause),
-                      () => !options.authority.abortSignal.aborted,
-                    )
-                    .then((answer) =>
-                      // A replaced refusing process: the call fails with the
-                      // refusal, as with a refresh that did not reach authn. A
-                      // verdict on the sign-in fails it as a rejection does.
-                      answer === "process-replaced"
-                        ? ("network-error" as const)
-                        : typeof answer === "object"
-                          ? ("rejected" as const)
-                          : answer,
-                    )
-                    .catch(() => "network-error" as const);
+                : await waitForRecovery(
+                    recovery
+                      .revalidateForReconnect(
+                        owner,
+                        this.signInRefusalOf(cause),
+                        () => !options.authority.abortSignal.aborted,
+                      )
+                      .then((answer) =>
+                        // A replaced refusing process: the call fails with the
+                        // refusal, as with a refresh that did not reach authn. A
+                        // verdict on the sign-in fails it as a rejection does.
+                        answer === "process-replaced"
+                          ? ("network-error" as const)
+                          : typeof answer === "object"
+                            ? ("rejected" as const)
+                            : answer,
+                      )
+                      .catch(() => "network-error" as const),
+                  );
           throwIfAuthorityAborted(options.authority, cause.requestId, method);
           // A refusal of the person's sign-in never reaches the door; the
           // call fails with it.
@@ -959,8 +1020,6 @@ export class WsRpcClient<
           continue;
         }
         throw cause;
-      } finally {
-        registrationAbort?.clear();
       }
     }
   }
