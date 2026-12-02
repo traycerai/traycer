@@ -1,3 +1,4 @@
+import { type SandboxSetupBuildCalls } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import { fetchEnvironmentTransport } from "@traycer-clients/shared/environment/environment-cloud";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 import type { HostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
@@ -66,6 +67,7 @@ import type {
   TraycerUninstallResult,
   FreePortAndRestartInput,
   FreePortAndRestartResult,
+  IAppIconBadgeHost,
   IHostManagement,
   IHostTray,
   IFileDropHost,
@@ -173,6 +175,7 @@ import type {
   SandboxListFetchResult,
   TraycerModelsFetchResult,
   SandboxCostsFetchResult,
+  SandboxCostFetchResult,
   SandboxLifecycleVerbFetchResult,
   SandboxVerbFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
@@ -302,6 +305,10 @@ export interface DesktopPreloadBridge {
     bearerToken: string,
     hostId: string,
   ): Promise<DeregisterHostFetchResult>;
+  listSandboxSetupBuilds: SandboxSetupBuildCalls["listSandboxSetupBuilds"];
+  readSandboxSetupBuildLog: SandboxSetupBuildCalls["readSandboxSetupBuildLog"];
+  rebuildSandboxSetup: SandboxSetupBuildCalls["rebuildSandboxSetup"];
+  useSandboxSetupBuild: SandboxSetupBuildCalls["useSandboxSetupBuild"];
   listSandboxes(bearerToken: string): Promise<SandboxListFetchResult>;
   listEnvironments(bearerToken: string): Promise<EnvironmentDirectoryResult>;
   saveAutoPolicy(
@@ -313,6 +320,10 @@ export interface DesktopPreloadBridge {
     request: TaskEnvironmentAttachmentRequest,
   ): Promise<TaskEnvironmentAttachmentResult>;
   getSandboxCosts(bearerToken: string): Promise<SandboxCostsFetchResult>;
+  getSandboxCost(
+    bearerToken: string,
+    sandboxId: string,
+  ): Promise<SandboxCostFetchResult>;
   getSandboxCatalogue(
     bearerToken: string,
     context: SandboxCatalogueReadinessRequest | null,
@@ -713,7 +724,7 @@ export interface DesktopPlatformBridge {
     setVisibleOnAllWorkspaces(visible: boolean): Promise<void>;
   };
   app: {
-    setBadge(text: string): Promise<void>;
+    setAppBadgeCount(count: number): Promise<void>;
   };
   diagnostics: {
     getMetrics(): Promise<ProcessMetricsSnapshot>;
@@ -854,6 +865,8 @@ export interface DesktopServiceBridge {
 }
 
 export interface DesktopMenuBridge {
+  setWindowReloadDirty?(dirty: boolean): void;
+  setWindowReloadDialogAvailable?(available: boolean): void;
   getSnapshot(): Promise<DesktopMenuSnapshot>;
   onChange(handler: () => void): {
     dispose: () => void;
@@ -998,6 +1011,7 @@ export class DesktopRunnerHost implements IRunnerHost {
   readonly tokenStore: ITokenStore;
   readonly hostTokens: HostTokenSource;
   readonly notifications: INotificationHost;
+  readonly deliveredNotifications: null = null;
   readonly tray: ITrayState;
   readonly workspaceFolders: IWorkspaceFoldersHost;
   readonly fileDrops: IFileDropHost;
@@ -1026,6 +1040,8 @@ export class DesktopRunnerHost implements IRunnerHost {
   // No OS push on the desktop: notifications here are native `show` calls, not
   // an APNs/FCM permission the user can revoke from a settings app.
   readonly pushPermission: null = null;
+  // The Dock, taskbar and launcher show the header bell's number.
+  readonly appIconBadge: IAppIconBadgeHost;
   // No OS back request on the desktop: back is the header arrows, the mouse
   // buttons and the keybinding, all of which the GUI owns itself.
   readonly systemBack: null = null;
@@ -1059,6 +1075,11 @@ export class DesktopRunnerHost implements IRunnerHost {
     this.globalShortcuts = options.bridge.globalShortcuts;
     this.support = options.bridge.support;
     this.platform = options.bridge.platform;
+    const badgeApp = options.bridge.platform.app;
+    this.appIconBadge = {
+      countSource: "bell",
+      setCount: (count) => badgeApp.setAppBadgeCount(count),
+    };
     this.crashTelemetry = options.bridge.platform.crashTelemetry;
     this.power = options.bridge.power;
     this.browserView = options.bridge.browserView;
@@ -1399,6 +1420,39 @@ export class DesktopRunnerHost implements IRunnerHost {
     return this.bridge.deregisterHostFromAccount(bearerToken, hostId);
   }
 
+  listSandboxSetupBuilds: SandboxSetupBuildCalls["listSandboxSetupBuilds"] = (
+    bearer,
+    environmentId,
+  ) => this.bridge.listSandboxSetupBuilds(bearer, environmentId);
+
+  readSandboxSetupBuildLog: SandboxSetupBuildCalls["readSandboxSetupBuildLog"] =
+    (bearer, environmentId, buildId, before) =>
+      this.bridge.readSandboxSetupBuildLog(
+        bearer,
+        environmentId,
+        buildId,
+        before,
+      );
+
+  rebuildSandboxSetup: SandboxSetupBuildCalls["rebuildSandboxSetup"] = (
+    bearer,
+    environmentId,
+    approval,
+  ) => this.bridge.rebuildSandboxSetup(bearer, environmentId, approval);
+
+  useSandboxSetupBuild: SandboxSetupBuildCalls["useSandboxSetupBuild"] = (
+    bearer,
+    environmentId,
+    buildId,
+    turnOnCount,
+  ) =>
+    this.bridge.useSandboxSetupBuild(
+      bearer,
+      environmentId,
+      buildId,
+      turnOnCount,
+    );
+
   listSandboxes(bearerToken: string): Promise<SandboxListFetchResult> {
     return this.bridge.listSandboxes(bearerToken);
   }
@@ -1423,6 +1477,13 @@ export class DesktopRunnerHost implements IRunnerHost {
 
   getSandboxCosts(bearerToken: string): Promise<SandboxCostsFetchResult> {
     return this.bridge.getSandboxCosts(bearerToken);
+  }
+
+  getSandboxCost(
+    bearerToken: string,
+    sandboxId: string,
+  ): Promise<SandboxCostFetchResult> {
+    return this.bridge.getSandboxCost(bearerToken, sandboxId);
   }
 
   getSandboxCatalogue(

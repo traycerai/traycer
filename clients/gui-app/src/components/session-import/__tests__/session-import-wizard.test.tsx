@@ -119,7 +119,10 @@ const streamBinding = vi.hoisted((): StreamBindingHarness => ({
   client: { stream: "test" },
   hostId: "host-a",
 }));
-vi.mock("@/lib/host/stream-runtime-context", () => ({
+vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/host/stream-runtime-context")
+  >()),
   useWsStreamClient: () => streamBinding.client,
   useStreamHostId: () => streamBinding.hostId,
   useStreamRuntimeBinding: () => ({
@@ -354,6 +357,7 @@ function replaceStreamClient(
 
 const FATAL_CLOSE: StreamCloseReason = {
   kind: "fatalError",
+  signInVerdict: null,
   details: {
     code: "INTERNAL",
     reason: "The host stopped answering mid-scan.",

@@ -62,7 +62,10 @@ import {
   resolveSubmitDeliveryPolicy,
   type ChatComposerSubmitSource,
 } from "@/lib/chats/resolve-steer-submit";
-import { splitLeadingSideChatCommand } from "@/lib/chats/side-chat-command";
+import {
+  splitLeadingSideChatCommand,
+  type SideChatCommandName,
+} from "@/lib/chats/side-chat-command";
 import type { ComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import type {
   ComposerToolbarStore,
@@ -74,9 +77,12 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatComposerSubmitInput } from "./chat-composer";
 import type { ComposerPromptEditorHandle } from "./composer-prompt-editor";
 import { clearChatComposerDraft } from "./clear-chat-composer-draft";
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 
 interface UseChatComposerSubmitArgs {
   readonly taskId: string;
+  /** This composer's chat in its task: where its draft is kept. */
+  readonly draftAddress: ChatDraftAddress;
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
   readonly pickerStore: ComposerPickerStore;
   /**
@@ -180,6 +186,8 @@ interface UseChatComposerSubmitArgs {
 }
 
 export interface ChatComposerSideChatInput {
+  /** Which of the two names was typed; it picks the side chat's title prefix. */
+  readonly command: SideChatCommandName;
   /** The prompt with the command token stripped; may be empty (bare `/btw`). */
   readonly content: JsonContent;
   readonly settings: ChatRunSettings;
@@ -228,6 +236,7 @@ export function useChatComposerSubmit(
 ): ChatComposerSubmitResult {
   const {
     taskId,
+    draftAddress,
     editorRef,
     pickerStore,
     toolbarStore,
@@ -391,8 +400,8 @@ export function useChatComposerSubmit(
   // Shared by the send and the side-chat paths so a refused one leaves the
   // text in place on both.
   const clearAcceptedDraft = useCallback((): void => {
-    clearChatComposerDraft({ taskId, pickerStore, editorRef });
-  }, [editorRef, pickerStore, taskId]);
+    clearChatComposerDraft({ taskId, draftAddress, pickerStore, editorRef });
+  }, [draftAddress, editorRef, pickerStore, taskId]);
 
   const finalizeSend = useCallback(
     (input: ChatComposerSubmitInput): boolean => {
@@ -423,15 +432,16 @@ export function useChatComposerSubmit(
       // mirror can replace it meanwhile; `revision` moves on every real
       // change (see `DraftState.revision`), and a newer draft is not the
       // sent text, so it stays.
-      const sentRevision = readComposerDraftSnapshot(taskId).revision;
+      const sentRevision = readComposerDraftSnapshot(draftAddress).revision;
       void accepted.then((confirmed) => {
         if (!confirmed) return;
-        if (readComposerDraftSnapshot(taskId).revision !== sentRevision) return;
+        if (readComposerDraftSnapshot(draftAddress).revision !== sentRevision)
+          return;
         clearAcceptedDraft();
       });
       return true;
     },
-    [appendMessage, clearAcceptedDraft, onSubmitMessage, taskId],
+    [appendMessage, clearAcceptedDraft, draftAddress, onSubmitMessage, taskId],
   );
 
   // The conditions that block a live submit, shared verbatim between the live
@@ -521,7 +531,7 @@ export function useChatComposerSubmit(
         // editor finishes initializing from that same stale initial content.
         if (editor === null || !editor.isReady()) return null;
         if (annotationPrepFlight.current) return null;
-        const { annotationRecords } = readDraftSidecars(taskId);
+        const { annotationRecords } = readDraftSidecars(draftAddress);
         const editorContent = editor.getJSON();
         const contentText =
           extractPlainTextFromComposerJSONContent(editorContent);
@@ -603,7 +613,7 @@ export function useChatComposerSubmit(
         // therefore describes the records read back on this line, which is what
         // lets `appendImageAttachmentAtoms` pair each record with its crop.
         const { annotationRecords: liveAnnotationRecords } =
-          readDraftSidecars(taskId);
+          readDraftSidecars(draftAddress);
         const settings = buildChatRunSettings({
           selection: toolbar.selection,
           permission: toolbar.permission,
@@ -691,7 +701,13 @@ export function useChatComposerSubmit(
               );
               return;
             }
-            if (onSideChat({ content: sideChat.rest, settings })) {
+            if (
+              onSideChat({
+                command: sideChat.command,
+                content: sideChat.rest,
+                settings,
+              })
+            ) {
               clearAcceptedDraft();
             }
             return;
@@ -829,7 +845,7 @@ export function useChatComposerSubmit(
       // draft stands - and the user's next Enter goes through.
       const intent = {
         queueEditTargetId,
-        resetEpoch: readComposerDraftSnapshot(taskId).resetEpoch,
+        resetEpoch: readComposerDraftSnapshot(draftAddress).resetEpoch,
       };
       // The draft this submit is FOR, by its OTHER carrier. `resetEpoch` above
       // answers "is this still the same submit"; this answers "is this still the
@@ -842,7 +858,7 @@ export function useChatComposerSubmit(
       // attached or taken back during the read moves it, the same as a
       // keystroke, and neither needs a guard of its own.
       const generation = captureComposerSubmitGeneration(
-        () => readComposerDraftSnapshot(taskId).revision,
+        () => readComposerDraftSnapshot(draftAddress).revision,
       );
 
       if (annotationRecords.length === 0 && pendingImageHashes.length === 0) {
@@ -924,7 +940,7 @@ export function useChatComposerSubmit(
               // item's destination. The only plain abort here.
               if (
                 queueEditTargetIdRef.current !== intent.queueEditTargetId ||
-                readComposerDraftSnapshot(taskId).resetEpoch !==
+                readComposerDraftSnapshot(draftAddress).resetEpoch !==
                   intent.resetEpoch
               ) {
                 return;
@@ -1040,6 +1056,7 @@ export function useChatComposerSubmit(
       // returns. Listing them would rebuild the callback for values it no
       // longer reads.
       clearAcceptedDraft,
+      draftAddress,
       editorRef,
       finalizeSend,
       onSideChat,
@@ -1177,7 +1194,7 @@ export function useChatComposerSubmit(
       const staged = pendingConflict;
       const intent = {
         queueEditTargetId: queueEditTargetIdRef.current,
-        resetEpoch: readComposerDraftSnapshot(taskId).resetEpoch,
+        resetEpoch: readComposerDraftSnapshot(draftAddress).resetEpoch,
       };
       void reinlineRefusedSendContent({
         content: staged.content,
@@ -1198,7 +1215,8 @@ export function useChatComposerSubmit(
           // replaced, across this newly added wait.
           if (
             queueEditTargetIdRef.current !== intent.queueEditTargetId ||
-            readComposerDraftSnapshot(taskId).resetEpoch !== intent.resetEpoch
+            readComposerDraftSnapshot(draftAddress).resetEpoch !==
+              intent.resetEpoch
           ) {
             return;
           }
@@ -1236,6 +1254,7 @@ export function useChatComposerSubmit(
     }
     restartStagedConflict(pendingConflict);
   }, [
+    draftAddress,
     getDraftBlobBridgeSupported,
     noteRefusedSubmit,
     pendingConflict,
@@ -1303,8 +1322,10 @@ interface ComposerDraftSidecars {
  * The draft's non-document sidecar array, read live. Both the pre-flight read
  * and the post-async finalize go through here so they can never diverge.
  */
-function readDraftSidecars(taskId: string): ComposerDraftSidecars {
-  const draft = readComposerDraftSnapshot(taskId);
+function readDraftSidecars(
+  draftAddress: ChatDraftAddress,
+): ComposerDraftSidecars {
+  const draft = readComposerDraftSnapshot(draftAddress);
   return { annotationRecords: draft.browserAnnotations };
 }
 

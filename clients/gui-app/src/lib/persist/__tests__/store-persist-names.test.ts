@@ -74,7 +74,7 @@ const STORE_PERSIST_NAME_CASES: ReadonlyArray<
   [
     "useComposerDraftStore",
     useComposerDraftStore,
-    "traycer-gui-app:composer-drafts",
+    "traycer-gui-app:composer-drafts-by-task",
   ],
   [
     "useNewConversationModalStore",
@@ -83,7 +83,7 @@ const STORE_PERSIST_NAME_CASES: ReadonlyArray<
   ],
   // NOTE: useInterviewDraftStore is intentionally absent. It no longer uses the
   // zustand `persist` middleware (so it has no `.persist.getOptions().name`): it
-  // persists one localStorage key per (chatId, blockId) via `interviewDraftKey`
+  // persists one localStorage key per (task, chat, block) via `interviewDraftKey`
   // for cross-window isolation — the same reason the app-local display-receipt
   // store is not listed here.
   [

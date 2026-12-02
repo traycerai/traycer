@@ -132,6 +132,7 @@ vi.mock("@/hooks/terminal/use-terminal-rename-for-mutation", () => ({
 vi.mock("@/hooks/notifications/use-host-notification-indicators-query", () => ({
   useHostNotificationIndicators: () => ({
     data: { epics: {}, chats: {} },
+    copy: { kind: "released" as const },
     isPending: false,
     isFetching: false,
     error: null,
@@ -225,7 +226,10 @@ vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
   useSurfaceHostStreamBinding: () => null,
 }));
 
-vi.mock("@/lib/host/stream-runtime-context", () => ({
+vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/host/stream-runtime-context")
+  >()),
   useWsStreamClient: () => null,
   useStreamMethodSupport: () => null,
   useStreamMethodSchemaVersion: () => null,

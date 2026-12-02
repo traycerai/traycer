@@ -15,8 +15,8 @@ import {
 } from "@/stores/worktree/worktree-intent-staging-store";
 import { recordCancelledSandboxSend } from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
 import {
+  selectComposerDraft,
   useComposerDraftStore,
-  type DraftState,
 } from "@/stores/composer/composer-draft-store";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { v4 as uuidv4, v5 as uuidv5 } from "uuid";
@@ -40,6 +40,7 @@ import {
 import {
   readStagedSandbox,
   stagedCreateNeedsFreshKey,
+  stagedSandboxMoveInFlight,
   useStagedSandboxStore,
   type StagedSandbox,
   type StagedSandboxTarget,
@@ -196,6 +197,9 @@ export interface PendingSandboxSendInput {
   readonly epicId: string;
   readonly request: PendingSandboxSendRequest;
   readonly content: JsonContent;
+  readonly sandboxSetupFixFile?: PendingSandboxSend["sandboxSetupFixFile"];
+  readonly sandboxSetupOrigin?: PendingSandboxSend["sandboxSetupOrigin"];
+  readonly sandboxSetupStage?: PendingSandboxSend["sandboxSetupStage"];
   readonly text: string;
   /** The person's pick, captured as it stands: never re-resolved on the sandbox. */
   readonly settings: ChatRunSettings;
@@ -216,7 +220,12 @@ export function handPendingSandboxSend(
   input: PendingSandboxSendInput,
 ): string | null {
   const stage = readStagedSandbox(input.fromSurfaceKey);
-  if (stage === null || stage.phase === "handoff") return null;
+  if (
+    stage === null ||
+    stage.phase === "handoff" ||
+    stagedSandboxMoveInFlight(input.fromSurfaceKey)
+  )
+    return null;
   const id = uuidv4();
   const surfaceKey = pendingSendSurfaceKey(id);
   reservePendingSandboxSendOwnership(id);
@@ -238,6 +247,15 @@ export function handPendingSandboxSend(
     epicId: input.epicId,
     request: input.request,
     content: input.content,
+    ...(input.sandboxSetupFixFile === undefined
+      ? {}
+      : { sandboxSetupFixFile: input.sandboxSetupFixFile }),
+    ...(input.sandboxSetupOrigin === undefined
+      ? {}
+      : { sandboxSetupOrigin: input.sandboxSetupOrigin }),
+    ...(input.sandboxSetupStage === undefined
+      ? {}
+      : { sandboxSetupStage: input.sandboxSetupStage }),
     text: input.text,
     settings: input.settings,
     createdAt: input.now,
@@ -748,7 +766,10 @@ function boundMessageNeedsSavedDraft(
   chatId: string,
   saveInDrafts: boolean,
 ): boolean {
-  const current = useComposerDraftStore.getState().drafts[chatId];
+  const current = selectComposerDraft(useComposerDraftStore.getState().drafts, {
+    epicId: send.epicId,
+    chatId,
+  });
   return (
     send.ended === true ||
     send.returnRequested?.saveInDrafts === true ||
@@ -817,14 +838,14 @@ async function returnBoundMessage(
       reason === "Your message wasn't sent."
         ? send.content
         : appendPromptQualification(send.content, `Unsent — ${reason}`);
-    drafts.replaceDraft(request.chatId, qualified, null);
-    drafts.restoreBrowserAnnotations(
-      request.chatId,
-      request.browserAnnotations ?? [],
+    // The send's chat is in the send's task.
+    const address = { epicId: send.epicId, chatId: request.chatId };
+    drafts.replaceDraft(address, qualified, null);
+    drafts.restoreBrowserAnnotations(address, request.browserAnnotations ?? []);
+    const restored = selectComposerDraft(
+      useComposerDraftStore.getState().drafts,
+      address,
     );
-    const restoredDrafts: Readonly<Partial<Record<string, DraftState>>> =
-      useComposerDraftStore.getState().drafts;
-    const restored = restoredDrafts[request.chatId];
     if (restored === undefined) return { kind: "none" };
     returned = {
       kind: "chat",
@@ -872,6 +893,15 @@ function installReturnedLandingDraft(
     closed: true,
     returnedSandbox: destination,
     namedHostId: null,
+    ...(send.sandboxSetupFixFile === undefined
+      ? {}
+      : { sandboxSetupFixFile: send.sandboxSetupFixFile }),
+    ...(send.sandboxSetupOrigin === undefined
+      ? {}
+      : { sandboxSetupOrigin: send.sandboxSetupOrigin }),
+    ...(send.sandboxSetupStage === undefined
+      ? {}
+      : { sandboxSetupStage: send.sandboxSetupStage }),
     durability: "saved",
   });
 }
@@ -883,7 +913,11 @@ function restorePendingMessage(
   saveInDrafts: boolean,
   destination: ReturnedSandbox | null,
 ): ReturnedPendingSandboxSend {
-  if (send.ended === true || saveInDrafts)
+  if (
+    send.ended === true ||
+    saveInDrafts ||
+    send.sandboxSetupFixFile !== undefined
+  )
     return restoreSavedPendingMessage(send, destination);
   // Write the replacement before removing the image roots in the pending record.
   let returned: ReturnedPendingSandboxSend;

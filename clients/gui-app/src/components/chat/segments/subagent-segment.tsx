@@ -3,7 +3,9 @@ import {
   MessagesSquare,
   Workflow as WorkflowIcon,
 } from "lucide-react";
-import { useCallback, useMemo, type ReactNode } from "react";
+import { useCallback, useContext, useMemo, type ReactNode } from "react";
+import { ChatStickyOffsetContext } from "@/components/chat/chat-sticky-offset-context";
+import { useMeasuredElementHeight } from "@/hooks/ui/use-measured-element-height";
 import {
   Collapsible,
   CollapsibleContent,
@@ -319,7 +321,7 @@ function CompactSubagentSegment(props: CompactSubagentSegmentProps) {
       }
       tone="default"
       headerPosition="normal"
-      bodyOverflow="hidden"
+      bodyOverflow="clip"
       expandable
       headerFindUnitId={headerFindUnitId}
       bodyFindUnitId={null}
@@ -347,6 +349,9 @@ function PromotedSubagentSegment(
     durationMs,
     nested,
   } = props;
+  const stickyOffset = useContext(ChatStickyOffsetContext);
+  const { setElement: setHeaderElement, height: headerHeight } =
+    useMeasuredElementHeight();
   const collapsibleKey = useSubagentCollapsibleKey(id);
   const headerFindUnitId = chatFindSubagentHeaderUnitId(id);
   const bodyFindUnitId = chatFindSubagentBodyUnitId(id);
@@ -395,10 +400,13 @@ function PromotedSubagentSegment(
           only within its containing block - which is this row for the
           trigger, and the card for the row. */}
       <div
+        ref={open ? setHeaderElement : undefined}
+        data-legend-list-anchor-skip={open ? "" : undefined}
+        style={open ? { top: stickyOffset } : undefined}
         className={cn(
           "flex w-full items-stretch",
           open
-            ? "sticky top-0 z-20 rounded-t-md border-b border-border/35 bg-background shadow-sm"
+            ? "sticky z-20 rounded-t-md border-b border-border/35 bg-background shadow-sm"
             : null,
         )}
       >
@@ -418,23 +426,27 @@ function PromotedSubagentSegment(
         />
         {headerAction}
       </div>
-      <CollapsibleContent className="overflow-hidden">
-        <div
-          className={cn(
-            "px-3 py-2.5",
-            open ? null : "border-t border-border/35",
-          )}
+      <CollapsibleContent className="isolate overflow-clip">
+        <ChatStickyOffsetContext
+          value={stickyOffset + (open ? headerHeight : 0)}
         >
-          <SubagentDetails
-            renderId={id}
-            bodyFindUnitId={bodyFindUnitId}
-            displayTask={displayTask}
-            progressUpdates={dedupedProgress}
-            result={result}
-            isStreaming={isStreaming}
-            nested={nested}
-          />
-        </div>
+          <div
+            className={cn(
+              "px-3 py-2.5",
+              open ? null : "border-t border-border/35",
+            )}
+          >
+            <SubagentDetails
+              renderId={id}
+              bodyFindUnitId={bodyFindUnitId}
+              displayTask={displayTask}
+              progressUpdates={dedupedProgress}
+              result={result}
+              isStreaming={isStreaming}
+              nested={nested}
+            />
+          </div>
+        </ChatStickyOffsetContext>
       </CollapsibleContent>
       {imageGallery === null ? null : (
         <div className="px-3 py-2.5">{imageGallery}</div>
@@ -1003,7 +1015,7 @@ function WorkflowCardSegment(props: WorkflowCardSegmentProps) {
       body={body}
       tone="primary"
       headerPosition="normal"
-      bodyOverflow="hidden"
+      bodyOverflow="clip"
       expandable
       headerFindUnitId={headerFindUnitId}
       bodyFindUnitId={null}

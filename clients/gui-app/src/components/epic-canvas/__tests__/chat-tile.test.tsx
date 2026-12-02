@@ -2,7 +2,15 @@ import type { ComponentProps, ReactNode } from "react";
 import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import { stubImmediateImage } from "@/__tests__/immediate-avatar-image";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   act,
   cleanup,
@@ -29,6 +37,11 @@ import {
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { PersonMembersContext } from "@/hooks/identity/use-person-identity";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  installHostConnectionRegistrySource,
+  resetHostConnectionRegistryForTest,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
+import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import {
   BrowserSessionsContext,
   type BrowserSessionsState,
@@ -58,12 +71,14 @@ const workspaceSelectorTestState = vi.hoisted<{
   hostIds: string[];
   ownerIds: string[];
   inFlightWorktreeIntent: WorktreeIntent | null;
+  failedWorktreePaths: readonly string[];
   isOwnerActive: boolean | null;
   hasActiveTurn: boolean | null;
 }>(() => ({
   hostIds: [],
   ownerIds: [],
   inFlightWorktreeIntent: null,
+  failedWorktreePaths: [],
   isOwnerActive: null,
   hasActiveTurn: null,
 }));
@@ -131,6 +146,7 @@ vi.mock(
         readonly ownerId: string;
         readonly bindingResolved: boolean;
         readonly inFlightWorktreeIntent: WorktreeIntent | null;
+        readonly failedWorktreePaths: readonly string[];
         readonly isOwnerActive: boolean;
         readonly hasActiveTurn: boolean;
       };
@@ -139,6 +155,8 @@ vi.mock(
       workspaceSelectorTestState.ownerIds.push(props.surface.ownerId);
       workspaceSelectorTestState.inFlightWorktreeIntent =
         props.surface.inFlightWorktreeIntent;
+      workspaceSelectorTestState.failedWorktreePaths =
+        props.surface.failedWorktreePaths;
       workspaceSelectorTestState.isOwnerActive = props.surface.isOwnerActive;
       workspaceSelectorTestState.hasActiveTurn = props.surface.hasActiveTurn;
       if (!props.surface.bindingResolved) {
@@ -234,6 +252,13 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
     },
   };
 });
+vi.mock("@/hooks/sandbox-setup/use-sandbox-setup-subscription", () => ({
+  useSandboxSetupSubscription: (
+    _hostId: string,
+    _epicId: string,
+    _enabled: boolean,
+  ) => ({ lastEvent: null }),
+}));
 vi.mock("@/hooks/epic/use-task-sandbox-end", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/hooks/epic/use-task-sandbox-end")>();
@@ -499,7 +524,10 @@ vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
   useSurfaceHostStreamBinding: () => null,
 }));
 
-vi.mock("@/lib/host/stream-runtime-context", () => ({
+vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/host/stream-runtime-context")
+  >()),
   useWsStreamClient: () => null,
   // No stream client means nothing has been negotiated yet, which is what
   // `null` says - the tile's Shells menu reads this and stays quiet.
@@ -716,6 +744,7 @@ import {
   convertReplicaChat,
   createPublishedChatSessionHandle,
 } from "@/lib/chats/published-chat-session";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
 const EPIC_ID = "epic-chat-tile";
 const CHAT_ARTIFACT = {
@@ -725,6 +754,7 @@ const CHAT_ARTIFACT = {
   name: "Chat 1",
   hostId: HOST_ID,
 };
+const CHAT_ADDRESS = { epicId: EPIC_ID, chatId: CHAT_ARTIFACT.id };
 const RESTING_COPY_SANDBOX = {
   kind: "resting" as const,
   sandbox: sandboxSummaryFixture({
@@ -1120,6 +1150,17 @@ function chatStarterRecord(
     head: null,
     ...(starterUserId === null ? {} : { starterUserId }),
   };
+}
+
+function installHostDirectory(rows: ReadonlyArray<HostDirectoryEntry>): void {
+  const byId = new Map(rows.map((row) => [row.hostId, row]));
+  installHostConnectionRegistrySource({
+    directory: {
+      findById: (hostId) => byId.get(hostId) ?? null,
+      onDirectoryChanged: () => ({ dispose: () => undefined }),
+    },
+    leases: null,
+  });
 }
 
 function publishChatStarter(starterUserId: string | null): void {
@@ -2047,7 +2088,7 @@ describe("<ChatTile />", () => {
     });
     useComposerDraftStore.setState({
       drafts: {
-        [CHAT_ARTIFACT.id]: {
+        [chatDraftKey(CHAT_ADDRESS)]: {
           content: PENDING_DRAFT_CONTENT,
           selection: null,
           browserAnnotations: [],
@@ -2055,7 +2096,6 @@ describe("<ChatTile />", () => {
           revision: 0,
           draftId: null,
           hostRevision: 0,
-          targetEpicId: null,
           lastTouchedAt: 0,
           generation: 0,
           syncedGeneration: 0,
@@ -2074,6 +2114,7 @@ describe("<ChatTile />", () => {
     workspaceSelectorTestState.hostIds.length = 0;
     workspaceSelectorTestState.ownerIds.length = 0;
     workspaceSelectorTestState.inFlightWorktreeIntent = null;
+    workspaceSelectorTestState.failedWorktreePaths = [];
     workspaceSelectorTestState.isOwnerActive = null;
     workspaceSelectorTestState.hasActiveTurn = null;
     workspaceRpcTestState.methods.length = 0;
@@ -2760,56 +2801,34 @@ describe("<ChatTile />", () => {
     );
   });
 
-  it("shows Started by Priya with her picture from the team's directory", async () => {
-    teamDirectoryPeople.set("u-priya", {
-      displayName: "Priya",
-      avatarUrl: "https://images.example.test/priya.png",
-    });
-    renderChatTile();
-    await waitForChatTileLoaded();
-    publishChatStarter("u-priya");
+  it.each([
+    ["a personal computer's", { kind: "user", id: "owner-1" } as const],
+    [
+      "a team computer's",
+      { kind: "team", id: "team-1", name: "Team" } as const,
+    ],
+  ])(
+    "draws no Started by strip on %s chat, whoever started it",
+    async (_computer, owner) => {
+      installHostDirectory([{ ...remoteEntry(HOST_ID, null), owner }]);
+      onTestFinished(resetHostConnectionRegistryForTest);
+      teamDirectoryPeople.set("u-priya", {
+        displayName: "Priya",
+        avatarUrl: "https://images.example.test/priya.png",
+      });
+      renderChatTile();
+      await waitForChatTileLoaded();
 
-    const line = await screen.findByTestId(
-      `chat-started-by-${CHAT_ARTIFACT.id}`,
-    );
-    expect(
-      within(line).getByText("Started by Priya", { exact: true }),
-    ).toBeTruthy();
-    expect(
-      line
-        .querySelector('[data-testid="person-avatar"] img')
-        ?.getAttribute("src"),
-    ).toBe("https://images.example.test/priya.png");
-    expect(screen.queryByText("u-priya", { exact: true })).toBeNull();
-  });
+      for (const starter of ["u-priya", "u-gone", "system", null]) {
+        publishChatStarter(starter);
 
-  it("draws no Started by line when the starter is system", async () => {
-    renderChatTile();
-    await waitForChatTileLoaded();
-    publishChatStarter("system");
-
-    expect(
-      screen.queryByTestId(`chat-started-by-${CHAT_ARTIFACT.id}`),
-    ).toBeNull();
-  });
-
-  it("draws no Started by line when an older chat row omits the starter", async () => {
-    renderChatTile();
-    await waitForChatTileLoaded();
-    publishChatStarter(null);
-
-    expect(
-      screen.queryByTestId(`chat-started-by-${CHAT_ARTIFACT.id}`),
-    ).toBeNull();
-  });
-
-  it("uses the starter id when no directory names that person", async () => {
-    renderChatTile();
-    await waitForChatTileLoaded();
-    publishChatStarter("u-gone");
-
-    expect(await screen.findByText("Started by u-gone")).not.toBeNull();
-  });
+        expect(
+          screen.queryByTestId(`chat-started-by-${CHAT_ARTIFACT.id}`),
+        ).toBeNull();
+        expect(screen.queryByText(/Started by/u)).toBeNull();
+      }
+    },
+  );
 
   it("keeps a resting copy sendable without serving-host workspace access", async () => {
     useSettingsStore.setState({ defaultPermission: "full_access" });
@@ -5971,7 +5990,7 @@ describe("<ChatTile />", () => {
     act(() => {
       useComposerDraftStore
         .getState()
-        .replaceDraft(CHAT_ARTIFACT.id, newerDraft, null);
+        .replaceDraft(CHAT_ADDRESS, newerDraft, null);
     });
 
     act(() => {
@@ -6000,7 +6019,8 @@ describe("<ChatTile />", () => {
     // ...and the newer draft is untouched. The older prompt's own durability
     // is `stateFailedSendRestoration`'s job, asserted at the store level.
     expect(
-      useComposerDraftStore.getState().drafts[CHAT_ARTIFACT.id]?.content,
+      useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+        ?.content,
     ).toEqual(newerDraft);
   });
 
@@ -6039,7 +6059,7 @@ describe("<ChatTile />", () => {
     act(() => {
       useComposerDraftStore
         .getState()
-        .replaceDraft(CHAT_ARTIFACT.id, attachmentOnlyDraft, null);
+        .replaceDraft(CHAT_ADDRESS, attachmentOnlyDraft, null);
     });
 
     act(() => {
@@ -6066,7 +6086,8 @@ describe("<ChatTile />", () => {
 
     // The images survive - projecting to "" does not make them absent.
     expect(
-      useComposerDraftStore.getState().drafts[CHAT_ARTIFACT.id]?.content,
+      useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+        ?.content,
     ).toEqual(attachmentOnlyDraft);
   });
 
@@ -6081,7 +6102,7 @@ describe("<ChatTile />", () => {
       useComposerDraftStore
         .getState()
         .replaceDraft(
-          CHAT_ARTIFACT.id,
+          CHAT_ADDRESS,
           { type: "doc", content: [{ type: "paragraph" }] },
           null,
         );
@@ -6113,7 +6134,8 @@ describe("<ChatTile />", () => {
     });
 
     expect(
-      useComposerDraftStore.getState().drafts[CHAT_ARTIFACT.id]?.content,
+      useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+        ?.content,
     ).toMatchObject({
       type: "doc",
       content: [
@@ -7203,8 +7225,12 @@ describe("<ChatTile />", () => {
     expect(await screen.findByTestId("teardown-commit-dialog")).toBeTruthy();
     expect(chatHarness.sent).toHaveLength(0);
     expect(
-      useComposerDraftStore.getState().drafts[CHAT_ARTIFACT.id]?.content,
+      useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+        ?.content,
     ).toEqual(PENDING_DRAFT_CONTENT);
+    expect(screen.getByTestId("teardown-commit-immediate").textContent).toBe(
+      "Send and switch",
+    );
 
     fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
 
@@ -7219,7 +7245,8 @@ describe("<ChatTile />", () => {
     });
     await waitFor(() => {
       expect(
-        useComposerDraftStore.getState().drafts[CHAT_ARTIFACT.id]?.content,
+        useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+          ?.content,
       ).toEqual({ type: "doc", content: [{ type: "paragraph" }] });
     });
   });
@@ -7260,7 +7287,8 @@ describe("<ChatTile />", () => {
     );
     await waitFor(() => {
       expect(
-        useComposerDraftStore.getState().drafts[CHAT_ARTIFACT.id]?.content,
+        useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+          ?.content,
       ).toEqual({ type: "doc", content: [{ type: "paragraph" }] });
     });
   });
@@ -7279,7 +7307,8 @@ describe("<ChatTile />", () => {
     });
     expect(chatHarness.sent).toHaveLength(0);
     expect(
-      useComposerDraftStore.getState().drafts[CHAT_ARTIFACT.id]?.content,
+      useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+        ?.content,
     ).toEqual(PENDING_DRAFT_CONTENT);
   });
 
@@ -7420,24 +7449,23 @@ describe("<ChatTile />", () => {
       },
     );
 
+    const WITHDRAWN_STATE: ChatMessageDeliveryV142["state"] = {
+      phase: "withdrawn",
+      code: "WORKTREE_SETUP_FAILED",
+      reason: "The worktree could not be created.",
+      missingHashes: [],
+      restore: null,
+      restoreClaimed: false,
+    };
+
     it.each<[string, ChatMessageDeliveryV142["state"]]>([
       [
         "started",
         { phase: "started", turnId: "turn-1", assistantMessageId: "reply-1" },
       ],
-      [
-        "withdrawn",
-        {
-          phase: "withdrawn",
-          code: "WORKTREE_SETUP_FAILED",
-          reason: "The worktree could not be created.",
-          missingHashes: [],
-          restore: null,
-          restoreClaimed: false,
-        },
-      ],
+      ["withdrawn", WITHDRAWN_STATE],
     ])(
-      "holds through preparing, then gives way to the binding at %s though the intent is still set",
+      "shows the owed worktree through preparing, then marks it failed at %s",
       async (_label, terminalState) => {
         renderChatTile();
         await waitForChatTileLoaded();
@@ -7453,13 +7481,53 @@ describe("<ChatTile />", () => {
             entries,
           });
         });
+        expect(workspaceSelectorTestState.failedWorktreePaths).toEqual([]);
 
         emitDeliveryChanged(seededDelivery(terminalState, entries));
         await waitFor(() => {
-          expect(workspaceSelectorTestState.inFlightWorktreeIntent).toBeNull();
+          expect(workspaceSelectorTestState.failedWorktreePaths).toEqual([
+            PROJECT,
+          ]);
+        });
+        expect(workspaceSelectorTestState.inFlightWorktreeIntent).toEqual({
+          entries,
         });
       },
     );
+
+    it("drops a failed folder from the overlay and the failed list once the binding has its worktree", async () => {
+      renderChatTile();
+      await waitForChatTileLoaded();
+      const delivery = seededDelivery(WITHDRAWN_STATE, [
+        PROJECT_SEED,
+        SIBLING_SEED,
+      ]);
+      emitSeededSnapshot(delivery, testWorktreeBinding());
+      await waitFor(() => {
+        expect(workspaceSelectorTestState.failedWorktreePaths).toEqual([
+          PROJECT,
+          SIBLING,
+        ]);
+      });
+
+      emitSeededSnapshot(delivery, {
+        entries: testWorktreeBinding().entries.map((entry) => ({
+          ...entry,
+          mode: "worktree",
+          worktreePath: "/wt/polite-turtle",
+          branch: "polite-turtle",
+        })),
+      });
+
+      await waitFor(() => {
+        expect(workspaceSelectorTestState.failedWorktreePaths).toEqual([
+          SIBLING,
+        ]);
+      });
+      expect(workspaceSelectorTestState.inFlightWorktreeIntent).toEqual({
+        entries: [SIBLING_SEED],
+      });
+    });
 
     it("retires the overlay when the host nulls the intent during preparing", async () => {
       renderChatTile();
@@ -7551,6 +7619,58 @@ describe("<ChatTile />", () => {
         expect(workspaceSelectorTestState.inFlightWorktreeIntent).toEqual({
           entries: [PROJECT_SEED, SIBLING_SEED, ...dispatched],
         });
+      });
+    });
+
+    it("takes the folder a dispatched intent names off the failed list of a withdrawn seed", async () => {
+      stageChatWorktreeDraft("/wt/a");
+      renderChatTile();
+      await waitForChatTileLoaded();
+      act(() => {
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          access: "owner",
+          queueItems: [],
+          settings: SESSION_SETTINGS,
+          messages: [hostUserMessage(), nextStepsAssistantMessage()],
+          activeTurn: null,
+          managedCommands: [runningShellOnProject()],
+          messageDelivery: {
+            ...seededDelivery(WITHDRAWN_STATE, [PROJECT_SEED, SIBLING_SEED]),
+            // A withdrawn message is not part of the transcript; naming the
+            // visible user message would hide the next-step button.
+            messageId: "unrelated-message",
+          },
+        });
+      });
+
+      await waitFor(() => {
+        expect(workspaceSelectorTestState.failedWorktreePaths).toEqual([
+          PROJECT,
+          SIBLING,
+        ]);
+      });
+      fireEvent.click(
+        getButtonContainingText("/implementation-validation all"),
+      );
+      fireEvent.click(await screen.findByTestId("teardown-commit-immediate"));
+      await waitFor(() => {
+        expect(chatHarness.sent).toHaveLength(1);
+      });
+      const frame = chatHarness.sent[0];
+      if (frame.kind !== "send") throw new Error("expected send frame");
+      const dispatched = frame.worktreeIntent?.entries ?? [];
+      expect(dispatched).toHaveLength(1);
+
+      const dispatchedPaths = dispatched.map((entry) => entry.workspacePath);
+      const expectedFailed = [PROJECT, SIBLING].filter(
+        (path) => !dispatchedPaths.includes(path),
+      );
+      expect(expectedFailed).toHaveLength(1);
+      await waitFor(() => {
+        expect(workspaceSelectorTestState.failedWorktreePaths).toEqual(
+          expectedFailed,
+        );
       });
     });
   });
@@ -7880,6 +8000,7 @@ describe("<ChatTile />", () => {
         "closed",
         {
           kind: "fatalError",
+          signInVerdict: null,
           details: {
             code: "UNAUTHORIZED",
             reason: "CHAT_INVALID: gone",
@@ -8065,7 +8186,7 @@ describe("<ChatTile />", () => {
       act(() => {
         useComposerDraftStore
           .getState()
-          .replaceDraft(CHAT_ARTIFACT.id, EMPTY_DRAFT, null);
+          .replaceDraft(CHAT_ADDRESS, EMPTY_DRAFT, null);
       });
     }
 

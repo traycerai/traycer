@@ -2,11 +2,17 @@ import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import {
   SANDBOX_REFUSAL_CODE_FROZEN,
   SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
+  SANDBOX_REFUSAL_CODE_NOT_FOUND,
+  SANDBOX_REFUSAL_CODE_PROVIDER_UNAVAILABLE,
+  SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED,
+  SANDBOX_REFUSAL_CODE_PROVIDER_FAILED,
+  SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
   SANDBOX_REFUSAL_CODE_VERB_NOT_AVAILABLE,
   sandboxAutomationOpenResponseSchema,
   sandboxAutomationResponseSchema,
   sandboxCatalogueSchema,
   sandboxCreateAcceptedSchema,
+  sandboxCostSchema,
   sandboxLifecycleVerbResponseSchema,
   sandboxListResponseSchema,
   sandboxRefusalBodySchema,
@@ -16,6 +22,7 @@ import {
   type SandboxCatalogue,
   type SandboxCatalogueReadinessRequest,
   type SandboxCreditSource,
+  type SandboxCost,
   type SandboxCreateAccepted,
   type SandboxCreateRequest,
   type SandboxLifecycleVerb,
@@ -47,7 +54,7 @@ import { composeRequestAbort, untilAborted } from "../auth/request-abort";
  */
 
 /** Per-request budget of the reads. */
-const SANDBOX_CONTROL_FETCH_TIMEOUT_MS = 10_000;
+export const SANDBOX_CONTROL_FETCH_TIMEOUT_MS = 10_000;
 
 /**
  * A create waits for the provider's capacity, its boot and the boot-token
@@ -119,13 +126,28 @@ export type TraycerModelsFetchResult =
     }
   | SandboxControlFailure;
 
+export type SandboxCostsFailure = SandboxControlFailure & {
+  /** Earliest time another list request for this account may reach the network. */
+  readonly retryAtMs?: number;
+};
+
 export type SandboxCostsFetchResult =
   | { readonly kind: "ok"; readonly costs: UserSandboxCost }
+  | SandboxCostsFailure;
+
+export type SandboxCostFetchResult =
+  | { readonly kind: "ok"; readonly cost: SandboxCost }
   | SandboxControlFailure;
 
 export type SandboxCreateFetchResult =
   | { readonly kind: "ok"; readonly accepted: SandboxCreateAccepted }
-  | SandboxControlFailure;
+  | (SandboxControlFailure & {
+      /** A failed or interrupted create can still name the row it made. */
+      readonly createdSandbox?: {
+        readonly sandboxId: string;
+        readonly hostId: string;
+      };
+    });
 
 export type SandboxAutomationFetchResult =
   | { readonly kind: "ok"; readonly automation: SandboxAutomationResponse }
@@ -222,11 +244,18 @@ async function call(
   // `request-abort.ts`. Cleared once the body is read, which the timeout also
   // bounds.
   const abort = composeRequestAbort(null, init.timeoutMs);
+  // A request without a payload must not leave its content type to the
+  // platform: on the Android phone such a request is refused with 415 before
+  // the route runs.
+  const sent: CallInit =
+    init.body === null && init.method !== "GET" && init.method !== "HEAD"
+      ? { ...init, body: "{}" }
+      : init;
   try {
     return await callWithSignal(
       url,
-      init,
-      requestHeaders(init, bearerToken, proxyToken),
+      sent,
+      requestHeaders(sent, bearerToken, proxyToken),
       abort.signal,
     );
   } finally {
@@ -404,6 +433,7 @@ const traycerCatalogModelSchema = z.object({
   name: z.string().min(1).nullish(),
   description: z.string().nullish(),
   provider: z.string().min(1).nullish(),
+  vendor: z.string().min(1).nullish(),
   contextWindow: z.number().nullish(),
   maxOutputTokens: z.number().nullish(),
   supportsImages: z.boolean().nullish(),
@@ -416,9 +446,11 @@ const traycerCatalogModelSchema = z.object({
 type TraycerCatalogModel = z.infer<typeof traycerCatalogModelSchema>;
 
 /**
- * The catalog names its upstream by id alone. A group header never prefixes
- * its models' names (the picker strips it from them), so gemini's is its
- * vendor; an unknown id is title-cased.
+ * The catalog names its upstream by id alone. Gemini's group header is its
+ * vendor; an unknown id is title-cased. A row that carries its maker (`vendor`,
+ * display only) is grouped under that name instead; `provider` still alone
+ * decides routing. The picker shows these models' names whole, so a maker's
+ * name may prefix them.
  */
 const TRAYCER_PROVIDER_LABELS: Readonly<Record<string, string>> = {
   anthropic: "Anthropic",
@@ -428,6 +460,10 @@ const TRAYCER_PROVIDER_LABELS: Readonly<Record<string, string>> = {
   openrouter: "OpenRouter",
   gemini: "Google",
 };
+
+function traycerVendorGroupId(vendor: string): string {
+  return vendor.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+}
 
 function traycerProviderLabel(provider: string): string {
   return (
@@ -443,6 +479,7 @@ function traycerProviderLabel(provider: string): string {
 /** A catalog row as the Traycer harness lists it, under the same slug. */
 function traycerModelOption(model: TraycerCatalogModel): GuiAgentModelOption {
   const provider = model.provider ?? null;
+  const vendor = model.vendor ?? null;
   return {
     harnessId: "traycer",
     slug: `traycer:${model.id}`,
@@ -459,8 +496,9 @@ function traycerModelOption(model: TraycerCatalogModel): GuiAgentModelOption {
       ...(provider === null
         ? {}
         : {
-            openCodeProviderId: provider,
-            openCodeProviderLabel: traycerProviderLabel(provider),
+            openCodeProviderId:
+              vendor === null ? provider : traycerVendorGroupId(vendor),
+            openCodeProviderLabel: vendor ?? traycerProviderLabel(provider),
           }),
       ...(model.supportsImages === true
         ? { supportsImages: true, inputModalities: ["text", "image"] }
@@ -507,10 +545,7 @@ export async function fetchTraycerModelsViaHttp(
   return { kind: "ok", models };
 }
 
-/**
- * `GET /api/sandboxes/cost`: every listed sandbox's cost from the control
- * plane's ledger, and the user's awake burn.
- */
+/** `GET /api/sandboxes/cost`: the listed rows and the user's awake burn. */
 export async function fetchSandboxCostsViaHttp(
   serverBaseUrl: string,
   bearerToken: string,
@@ -532,6 +567,32 @@ export async function fetchSandboxCostsViaHttp(
     };
   }
   return { kind: "ok", costs: parsed.data };
+}
+
+/** The ledger timeline and History for the one sandbox whose Details is open. */
+export async function fetchSandboxCostViaHttp(
+  serverBaseUrl: string,
+  bearerToken: string,
+  proxyToken: string | null,
+  sandboxId: string,
+): Promise<SandboxCostFetchResult> {
+  if (!SANDBOX_ID_PATTERN.test(sandboxId)) return INVALID_SANDBOX_ID;
+  const raw = await call(
+    sandboxesUrl(serverBaseUrl, `/${sandboxId}/cost`),
+    { method: "GET", body: null, timeoutMs: SANDBOX_CONTROL_FETCH_TIMEOUT_MS },
+    bearerToken,
+    proxyToken,
+  );
+  if (raw.kind === "network-error") return raw;
+  if (!isSuccess(raw.status)) return failureOf(raw.status, raw.body);
+  const parsed = sandboxCostSchema.safeParse(raw.body);
+  if (!parsed.success) {
+    return {
+      kind: "network-error",
+      detail: "the sandbox cost did not match the contract",
+    };
+  }
+  return { kind: "ok", cost: parsed.data };
 }
 
 /** An Automations read from a server that serves no Automations route. */
@@ -589,8 +650,8 @@ export async function openSandboxAutomationViaHttp(
   bearerToken: string,
   proxyToken: string | null,
   /**
-   * A team's pod to open; `null` opens the caller's own Automations host with
-   * no body, as before.
+   * A team's pod to open; `null` opens the caller's own Automations host,
+   * naming no target.
    */
   target: SandboxAutomationOpenTarget | null,
 ): Promise<SandboxAutomationOpenFetchResult> {
@@ -626,6 +687,34 @@ export async function openSandboxAutomationViaHttp(
   };
 }
 
+/** These create replies follow replay and report a refusal or a failed row. */
+export function createAnswerNeedsFreshKey(
+  failure: SandboxControlFailure,
+): boolean {
+  if (failure.kind !== "refused") return false;
+  switch (failure.code) {
+    case SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT:
+      return failure.status === 402;
+    case SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED:
+      return failure.status === 400;
+    case SANDBOX_REFUSAL_CODE_PROVIDER_UNAVAILABLE:
+      return failure.status === 503;
+    case SANDBOX_REFUSAL_CODE_NOT_FOUND:
+      // These callers send a person's create with no creating host. The route's
+      // earlier sandbox_not_found requires an inaccessible creating sandbox.
+      return failure.status === 404;
+    case SANDBOX_REFUSAL_CODE_PROVIDER_FAILED:
+      return failure.status === 502;
+    default:
+      return false;
+  }
+}
+
+const createRefusalRowSchema = z.object({
+  sandboxId: z.string().regex(SANDBOX_ID_PATTERN),
+  hostId: z.string().min(1),
+});
+
 /** `POST /api/sandboxes`: `202` with the sandbox and host ids. */
 export async function createSandboxViaHttp(
   serverBaseUrl: string,
@@ -644,7 +733,26 @@ export async function createSandboxViaHttp(
     proxyToken,
   );
   if (raw.kind === "network-error") return raw;
-  if (!isSuccess(raw.status)) return failureOf(raw.status, raw.body);
+  if (!isSuccess(raw.status)) {
+    const failure = failureOf(raw.status, raw.body);
+    if (
+      failure.kind === "refused" &&
+      (failure.code === SANDBOX_REFUSAL_CODE_PROVIDER_FAILED ||
+        failure.code === SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT)
+    ) {
+      const row = createRefusalRowSchema.safeParse(raw.body);
+      if (row.success) {
+        return {
+          ...failure,
+          createdSandbox: {
+            sandboxId: row.data.sandboxId,
+            hostId: row.data.hostId,
+          },
+        };
+      }
+    }
+    return failure;
+  }
   const parsed = sandboxCreateAcceptedSchema.safeParse(raw.body);
   if (!parsed.success) {
     return {
@@ -756,7 +864,7 @@ export async function keepSandboxViaHttp(
  *
  * `gesture` is what the verb came from when it was not its own menu item
  * (Open terminal, Send, Open files), recorded on the operation it starts;
- * `null` sends no body.
+ * `null` names none.
  */
 export async function runSandboxVerbViaHttp(
   serverBaseUrl: string,
@@ -806,6 +914,12 @@ const SANDBOX_TERMINAL_STATES: ReadonlySet<HostSandboxState> = new Set([
   "failed",
 ]);
 
+export function isSandboxTerminalState(
+  state: HostSandboxState | null,
+): boolean {
+  return state !== null && SANDBOX_TERMINAL_STATES.has(state);
+}
+
 /**
  * Whether a row's stored out-of-credits flag is in effect. The registry and
  * the sandbox list keep a row's last `frozen` value after it is destroyed, so
@@ -817,7 +931,7 @@ export function isSandboxFrozenInEffect(
   state: HostSandboxState | null,
   frozen: boolean,
 ): boolean {
-  return frozen && (state === null || !SANDBOX_TERMINAL_STATES.has(state));
+  return frozen && !isSandboxTerminalState(state);
 }
 
 /** What the host list says about one sandbox right now. */
@@ -908,9 +1022,12 @@ function withinBudget<T>(
   });
 }
 
+export const SANDBOX_WAKE_TIMEOUT_DETAIL =
+  "the sandbox did not report awake in time";
+
 const WAKE_TIMED_OUT: SandboxWakeOutcome = {
   kind: "failed",
-  detail: "the sandbox did not report awake in time",
+  detail: SANDBOX_WAKE_TIMEOUT_DETAIL,
 };
 
 /**
@@ -918,7 +1035,7 @@ const WAKE_TIMED_OUT: SandboxWakeOutcome = {
  * (`IRunnerHost.sandboxControlUnavailableReason`). Staging's traycer-server,
  * which serves the sandbox control plane, is fronted by Google IAP, and a
  * call that carries the user's bearer alone is refused before it reaches the
- * server. Only the desktop's main process holds an IAP credential (see
+ * server. The staging desktop and CLI hold a packaged IAP credential (see
  * {@link call}); a WebView cannot send one.
  */
 export const SANDBOXES_UNAVAILABLE_IN_STAGING =

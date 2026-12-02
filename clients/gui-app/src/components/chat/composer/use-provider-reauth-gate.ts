@@ -20,10 +20,8 @@ import {
   isProviderAmbientSignedOut,
 } from "@/lib/providers/provider-ambient-auth";
 import {
-  profileCommitId,
   removedProfilesForProvider,
   resolveProfilePin,
-  type ProfilePinResolution,
 } from "@/components/providers/provider-profile-model";
 
 /**
@@ -36,7 +34,7 @@ import {
  *   persisted/memory/default non-null `profileId` must not silently reach the
  *   wire against a no-support host). Never silently falls back to ambient -
  *   blocks send and offers the confirm-first "Continue on Terminal account"
- *   affordance instead.
+ *   affordance instead, while the Terminal login is signed in.
  * - `profile_unauthenticated`: the profile still exists but its OWN auth
  *   probe is signed out (distinct from the provider-level probe above, which
  *   only reflects the ambient login and must not gate a healthy managed
@@ -55,17 +53,17 @@ export interface ProviderReauthGate {
   readonly reason: ProviderReauthReason | null;
   /** The matched profile's own label, when one was found (missing has none). */
   readonly profileLabel: string | null;
-  /** `profileId` names the record's row that blocks the Terminal login, so Sign in opens it. */
-  readonly terminalPinGatedByRecord: boolean;
 }
 
 /**
- * Never for the provider's own sign-out, nor for a Terminal chat a record's row
- * blocks, where continuing would change nothing.
+ * Only while the Terminal login is itself signed in: a signed-out Terminal
+ * account leaves "Sign in" alone, and the button returns once it is signed in.
  */
 export function continueOnTerminalOffered(gate: ProviderReauthGate): boolean {
   return (
-    gate.reason !== "provider_unauthenticated" && !gate.terminalPinGatedByRecord
+    gate.profileId !== null &&
+    gate.state !== null &&
+    isProviderAmbientAuthenticated(gate.state)
   );
 }
 
@@ -115,19 +113,8 @@ export function continueOnTerminalOffered(gate: ProviderReauthGate): boolean {
 // (exactly what painted the "This chat's Codex profile is no longer
 // available" flash on a tab switch / fresh chat).
 //
-// `profile_unauthenticated` is different: it only fires once `matchedProfile`
-// is non-null, i.e. the profile genuinely EXISTS on this host (prong 2's seed
-// validation - `useComposerToolbarStore`'s `client`/`seedIsAuthoritative` -
-// has already nulled out any non-existent fallback pin before it ever
-// reaches this gate, so a non-authoritative selection that still resolves to
-// a real row is a CONFIRMED-EXISTING profile, not a guess). A confirmed
-// profile whose own probe is definitively `unauthenticated` cannot flash
-// spuriously (a transient `unknown` never trips this) and will not self-
-// correct away (the fallback stays the seed until the user acts) - so
-// suppressing it here would silently un-block send on a signed-out profile:
-// the turn would dispatch, fail host-side mid-send, and only THEN show the
-// banner once the chat's own settings became authoritative. Always surface
-// it instead, authoritative or not.
+// A signed-out profile can still be selected in an existing chat. Its
+// banner offers sign-in while the host decides what to do with a send.
 //
 // `provider_unauthenticated` (the ambient/host-wide probe, keyed on
 // `profileId === null`, never a per-chat pin) is unaffected by
@@ -142,12 +129,6 @@ function deriveReauthReason(input: {
   readonly pinRemoved: boolean;
 }): ProviderReauthReason | null {
   if (!input.enabled) return null;
-  if (input.profileId === null && input.matchedProfile !== null) {
-    // The row's own state decides, never the Terminal login's probe.
-    return profileRowNeedsSignIn(input.matchedProfile)
-      ? "profile_unauthenticated"
-      : null;
-  }
   if (input.profileId === null) {
     // Ambient/terminal account: reconcile the provider-level probe with the
     // ambient profile row so a definitive logout on either source blocks send,
@@ -170,7 +151,7 @@ function deriveReauthReason(input: {
     : null;
 }
 
-/** "Waiting for Traycer" resolves by itself and never blocks a send. */
+/** "Not ready yet" resolves by itself and never blocks a send. */
 function profileRowNeedsSignIn(profile: ProviderProfile): boolean {
   return (
     profile.auth.status === "unauthenticated" ||
@@ -203,14 +184,14 @@ function resolveProviderReauthGate(input: {
   const settled = providers !== undefined;
   const state = providers?.find((p) => p.providerId === providerId) ?? null;
   const pin =
-    state === null
+    state === null || profileId === null
       ? null
       : resolveProfilePin(
           state.profiles,
           removedProfilesForProvider(list, state.providerId),
           profileId,
         );
-  const matchedProfile = gatedProfileRow(pin, profileId);
+  const matchedProfile = pin?.kind === "row" ? pin.profile : null;
   const reason = deriveReauthReason({
     enabled: input.enabled,
     authoritative: input.authoritative,
@@ -222,27 +203,12 @@ function resolveProviderReauthGate(input: {
   });
   return {
     providerId,
-    profileId:
-      profileId === null && matchedProfile !== null
-        ? profileCommitId(matchedProfile)
-        : profileId,
+    profileId,
     state,
     signedOut: reason !== null,
     reason,
     profileLabel: matchedProfile?.label ?? null,
-    terminalPinGatedByRecord:
-      profileId === null && matchedProfile !== null && reason !== null,
   };
-}
-
-/** `null` for a removed or unknown id, and for a Terminal login with its own row, which the provider probe reads. */
-function gatedProfileRow(
-  pin: ProfilePinResolution | null,
-  profileId: string | null,
-): ProviderProfile | null {
-  if (pin === null || pin.kind !== "row") return null;
-  if (profileId === null && pin.profile.kind === "ambient") return null;
-  return pin.profile;
 }
 
 /**
@@ -315,8 +281,7 @@ export function useProviderReauthGate(
   // phantom-fires, and deactivating the composer (`state` -> null) can't either.
   //
   // Scoped to `provider_unauthenticated` only (the ambient case this toast copy
-  // was written for) - the profile-specific reasons block send via the banner
-  // without this connection-level toast.
+  // was written for). Profile-specific reasons appear in the banner.
   const providerUnauthenticated = reason === "provider_unauthenticated";
   // Reconnect edge reads the same two-source ambient verdict the sign-out edge
   // now does (`isProviderAmbientAuthenticated`), not a bare provider-level

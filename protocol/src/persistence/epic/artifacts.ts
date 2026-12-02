@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { getRecordSchema } from "@traycer/protocol/framework/versioned-record";
-import { commonRecordRegistry } from "@traycer/protocol/common/registry";
+import {
+  commonRecordRegistry,
+  TicketStatusSchemaPreCancelled,
+} from "@traycer/protocol/common/registry";
 import { imageSha256HexSchema } from "./images";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
@@ -8,6 +11,7 @@ import {
   MARKDOWN_REVISION_HEAD_SCALARS_FIELD,
   MARKDOWN_REVISION_HEAD_SEQ_FIELD,
   markdownRevisionScalarsSchema,
+  markdownRevisionScalarsSchemaPreCancelled,
 } from "./markdown-revision";
 
 /**
@@ -129,6 +133,19 @@ const artifactRoomFields = {
   artifactRoomId: lazySchema(() => z.string()),
 } as const;
 
+function markdownArtifactHeadWith<Scalars extends z.ZodType>(scalars: Scalars) {
+  return z.object({
+    files: z.object({
+      [MARKDOWN_REVISION_HEAD_PATH]: z.object({
+        ...artifactObjectFields,
+        [MARKDOWN_REVISION_HEAD_SEQ_FIELD]: z.number().int().positive(),
+        [MARKDOWN_REVISION_HEAD_SCALARS_FIELD]: scalars,
+      }),
+    }),
+    capturedAt: z.number(),
+  });
+}
+
 /**
  * A markdown body stored as revision objects: the head names the current
  * revision envelope as its one file (`markdown-revision.ts`), the same shape
@@ -138,16 +155,7 @@ const artifactRoomFields = {
  * they are always the ones of the revision the generation names.
  */
 export const markdownArtifactHeadSchema = lazySchema(() =>
-  z.object({
-    files: z.object({
-      [MARKDOWN_REVISION_HEAD_PATH]: z.object({
-        ...artifactObjectFields,
-        [MARKDOWN_REVISION_HEAD_SEQ_FIELD]: z.number().int().positive(),
-        [MARKDOWN_REVISION_HEAD_SCALARS_FIELD]: markdownRevisionScalarsSchema,
-      }),
-    }),
-    capturedAt: z.number(),
-  }),
+  markdownArtifactHeadWith(markdownRevisionScalarsSchema),
 );
 export type MarkdownArtifactHead = z.infer<typeof markdownArtifactHeadSchema>;
 
@@ -229,6 +237,37 @@ export const reviewArtifactSchema = lazySchema(() =>
 );
 export type ReviewArtifact = z.infer<typeof reviewArtifactSchema>;
 
+/**
+ * The rows of epic 4.0 and of state minors through 1.6, which predate
+ * Cancelled. Every markdown row is pinned, not only a ticket's: a head carries
+ * its revision's scalars, and the scalars union names a status.
+ */
+const markdownHeadFieldsPreCancelled = {
+  head: lazySchema(() =>
+    z.optional(
+      markdownArtifactHeadWith(markdownRevisionScalarsSchemaPreCancelled),
+    ),
+  ),
+} as const;
+export const specArtifactSchemaPreCancelled = lazySchema(() =>
+  specArtifactSchema.extend(markdownHeadFieldsPreCancelled),
+);
+export const ticketArtifactSchemaPreCancelled = lazySchema(() =>
+  ticketArtifactSchema.extend({
+    ...markdownHeadFieldsPreCancelled,
+    status: TicketStatusSchemaPreCancelled,
+  }),
+);
+export const storyArtifactSchemaPreCancelled = lazySchema(() =>
+  storyArtifactSchema.extend({
+    ...markdownHeadFieldsPreCancelled,
+    status: TicketStatusSchemaPreCancelled,
+  }),
+);
+export const reviewArtifactSchemaPreCancelled = lazySchema(() =>
+  reviewArtifactSchema.extend(markdownHeadFieldsPreCancelled),
+);
+
 // Released entries have neither layout, relativePath, a markdown head nor
 // the born-object marker.
 export const specArtifactSchemaPreHtml = lazySchema(() =>
@@ -240,7 +279,7 @@ export const specArtifactSchemaPreHtml = lazySchema(() =>
   }),
 );
 export const ticketArtifactSchemaPreHtml = lazySchema(() =>
-  ticketArtifactSchema.omit({
+  ticketArtifactSchemaPreCancelled.omit({
     layout: true,
     relativePath: true,
     head: true,
@@ -248,7 +287,7 @@ export const ticketArtifactSchemaPreHtml = lazySchema(() =>
   }),
 );
 export const storyArtifactSchemaPreHtml = lazySchema(() =>
-  storyArtifactSchema.omit({
+  storyArtifactSchemaPreCancelled.omit({
     layout: true,
     relativePath: true,
     head: true,
@@ -323,6 +362,18 @@ export const epicArtifactSchema = lazySchema(() =>
   ]),
 );
 export type EpicArtifact = z.infer<typeof epicArtifactSchema>;
+
+export const epicArtifactSchemaPreCancelled = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    specArtifactSchemaPreCancelled,
+    ticketArtifactSchemaPreCancelled,
+    storyArtifactSchemaPreCancelled,
+    reviewArtifactSchemaPreCancelled,
+    htmlArtifactSchema,
+    canvasArtifactSchema,
+    fileArtifactSchema,
+  ]),
+);
 
 /**
  * Deterministic prefix for artifact body fragment names. Consumers that
@@ -470,20 +521,60 @@ export const deletedReviewArtifactSchema = lazySchema(() =>
 );
 export type DeletedReviewArtifact = z.infer<typeof deletedReviewArtifactSchema>;
 
+/**
+ * The tombstones of epic 4.0 and of state minors through 1.6. Every kind's
+ * tombstone has a status slot, so every kind's is pinned.
+ */
+const deletedStatusFieldPreCancelled = {
+  status: lazySchema(() => z.nullish(TicketStatusSchemaPreCancelled)),
+} as const;
+export const deletedSpecArtifactSchemaPreCancelled = lazySchema(() =>
+  deletedSpecArtifactSchema.extend(deletedStatusFieldPreCancelled),
+);
+export const deletedTicketArtifactSchemaPreCancelled = lazySchema(() =>
+  deletedTicketArtifactSchema.extend(deletedStatusFieldPreCancelled),
+);
+export const deletedStoryArtifactSchemaPreCancelled = lazySchema(() =>
+  deletedStoryArtifactSchema.extend(deletedStatusFieldPreCancelled),
+);
+export const deletedReviewArtifactSchemaPreCancelled = lazySchema(() =>
+  deletedReviewArtifactSchema.extend(deletedStatusFieldPreCancelled),
+);
+
 // Released tombstones carry no born-object marker.
 export const deletedEpicArtifactSchemaPreHtml = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    deletedSpecArtifactSchema.omit({ [MARKDOWN_BODY_FIELD]: true }),
-    deletedTicketArtifactSchema.omit({ [MARKDOWN_BODY_FIELD]: true }),
-    deletedStoryArtifactSchema.omit({ [MARKDOWN_BODY_FIELD]: true }),
-    deletedReviewArtifactSchema.omit({ [MARKDOWN_BODY_FIELD]: true }),
+    deletedSpecArtifactSchemaPreCancelled.omit({ [MARKDOWN_BODY_FIELD]: true }),
+    deletedTicketArtifactSchemaPreCancelled.omit({
+      [MARKDOWN_BODY_FIELD]: true,
+    }),
+    deletedStoryArtifactSchemaPreCancelled.omit({
+      [MARKDOWN_BODY_FIELD]: true,
+    }),
+    deletedReviewArtifactSchemaPreCancelled.omit({
+      [MARKDOWN_BODY_FIELD]: true,
+    }),
   ]),
 );
+/**
+ * A rich artifact's tombstone keeps where the entry sat (`layout`,
+ * `relativePath`) and its content pointer (`head` for HTML and canvas, `object`
+ * for a file), each object with its upload status as it stood at the delete.
+ * All optional: a tombstone written before these keys, or by a slim fallback,
+ * names no bytes, and its artifact cannot be brought back.
+ */
+const deletedRichArtifactPlacementFields = {
+  layout: lazySchema(() => z.enum(["folder", "file"]).optional()),
+  relativePath: lazySchema(() => artifactManifestPathSchema.optional()),
+} as const;
+
 export const deletedHtmlArtifactSchema = lazySchema(() =>
   z.object({
     kind: z.literal("html"),
     ...baseDeletedEpicArtifactFields,
     deletionUnderstood: z.boolean().default(false),
+    ...deletedRichArtifactPlacementFields,
+    head: artifactHeadSchema.optional(),
   }),
 );
 export type DeletedHtmlArtifact = z.infer<typeof deletedHtmlArtifactSchema>;
@@ -492,6 +583,8 @@ export const deletedCanvasArtifactSchema = lazySchema(() =>
     kind: z.literal("canvas"),
     ...baseDeletedEpicArtifactFields,
     deletionUnderstood: z.boolean().default(false),
+    ...deletedRichArtifactPlacementFields,
+    head: artifactHeadSchema.optional(),
   }),
 );
 export type DeletedCanvasArtifact = z.infer<typeof deletedCanvasArtifactSchema>;
@@ -500,9 +593,20 @@ export const deletedFileArtifactSchema = lazySchema(() =>
     kind: z.literal("file"),
     ...baseDeletedEpicArtifactFields,
     deletionUnderstood: z.boolean().default(false),
+    ...deletedRichArtifactPlacementFields,
+    object: artifactObjectRefSchema.optional(),
   }),
 );
 export type DeletedFileArtifact = z.infer<typeof deletedFileArtifactSchema>;
+export const deletedHtmlArtifactSchemaPreCancelled = lazySchema(() =>
+  deletedHtmlArtifactSchema.extend(deletedStatusFieldPreCancelled),
+);
+export const deletedCanvasArtifactSchemaPreCancelled = lazySchema(() =>
+  deletedCanvasArtifactSchema.extend(deletedStatusFieldPreCancelled),
+);
+export const deletedFileArtifactSchemaPreCancelled = lazySchema(() =>
+  deletedFileArtifactSchema.extend(deletedStatusFieldPreCancelled),
+);
 
 export const deletedEpicArtifactSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -516,6 +620,18 @@ export const deletedEpicArtifactSchema = lazySchema(() =>
   ]),
 );
 export type DeletedEpicArtifact = z.infer<typeof deletedEpicArtifactSchema>;
+
+export const deletedEpicArtifactSchemaPreCancelled = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    deletedSpecArtifactSchemaPreCancelled,
+    deletedTicketArtifactSchemaPreCancelled,
+    deletedStoryArtifactSchemaPreCancelled,
+    deletedReviewArtifactSchemaPreCancelled,
+    deletedHtmlArtifactSchemaPreCancelled,
+    deletedCanvasArtifactSchemaPreCancelled,
+    deletedFileArtifactSchemaPreCancelled,
+  ]),
+);
 
 /**
  * Builds the metadata tombstone written atomically with an artifact removal.
@@ -549,13 +665,44 @@ export function buildDeletedEpicArtifact(
         ? artifact.status
         : null,
   };
+  // The host's storage and subtree deletes pass the entry as stored, not
+  // parsed. A placement or pointer value that its own schema refuses is left
+  // out, never written as an undefined-valued key, so the tombstone parses and
+  // the delete succeeds; without a pointer the artifact cannot be restored.
+  const rich = () => {
+    const relativePath = artifactManifestPathSchema.safeParse(
+      artifact.relativePath,
+    );
+    return {
+      ...common,
+      // A legacy host can write a tombstone before its unsupported-kind
+      // delete throws. Only this constructor acknowledges a deletion that
+      // understood it.
+      deletionUnderstood: true,
+      ...(relativePath.success ? { relativePath: relativePath.data } : {}),
+    };
+  };
   switch (artifact.kind) {
     case "html":
-    case "canvas":
-    case "file":
-      // A legacy host can write a tombstone before its unsupported-kind delete
-      // throws. Only this constructor acknowledges a deletion that understood it.
-      return { ...common, kind: artifact.kind, deletionUnderstood: true };
+    case "canvas": {
+      const head = artifactHeadSchema.safeParse(artifact.head);
+      return {
+        ...rich(),
+        kind: artifact.kind,
+        // An entry stored without a layout reads as the schema's default.
+        layout: artifact.layout === "file" ? "file" : "folder",
+        ...(head.success ? { head: head.data } : {}),
+      };
+    }
+    case "file": {
+      const object = artifactObjectRefSchema.safeParse(artifact.object);
+      return {
+        ...rich(),
+        kind: artifact.kind,
+        layout: "file",
+        ...(object.success ? { object: object.data } : {}),
+      };
+    }
     case "spec":
     case "ticket":
     case "story":

@@ -1171,7 +1171,8 @@ coding agent can start." under the title. The Selection guide tab shows one
 caption, "The guide agents read when they pick a coding agent, model and effort
 for work they hand off.", and the editor heading "Agent selection guide". That
 caption is not repeated inside the editor. The room-backed and legacy editors
-share the heading and the full-height editor.
+share the heading and the full-height editor, which scrolls inside its own
+frame. The Definitions tab scrolls inside the panel.
 
 Secret rows name every address they are sent to: "Set · sent to api.stripe.com",
 or several addresses joined with commas, and the line wraps. Details holds
@@ -1222,7 +1223,7 @@ cleanup is pending, it publishes a revision-only delta to retry failed host work
 immediately; a completed cleanup publishes nothing. The delta also retries the
 environment's other failed items, just as any configuration change does. It
 never rewrites a declaration, so a replacement secret using the same name
-survives. The page's own `Details` sits beside its chip: its Now reads "Applied
+survives. The page's own `Details` sits in its header: its Now reads "Applied
 on 2 hosts" (or "Not applied on dev-box", "Applying on dev-box…"), counting and
 listing only the hosts the page's cached `environment.host.list` calls a
 sandbox; while that list is not loaded or its read failed, the drawer shows no
@@ -1306,8 +1307,8 @@ and shared notes have no review workflow. Mount, window focus and this app's
 own settlement refresh review; no new poll or proposal push is promised.
 
 **Personal ▸ Notices and "needs you"** (`personal/personal-page-notices.tsx`).
-Under a Personal page's status line, for the item
-kinds the page edits: each convergence notice from `environment.notices`
+In a Personal page's header, for the item kinds the
+page edits: each convergence notice from `environment.notices`
 ("LOG_LEVEL from dev-box now applies everywhere.", or "from the dashboard")
 with Undo (`environment.undo`, with the grant) while `undoAvailable`, and each
 "needs you" row from `environment.review` ("LOG_LEVEL is waiting for you:
@@ -1487,8 +1488,41 @@ the environment pick and its host selection. This never activates a host.
 Membership, discovery and Personal's computer lists use the unscoped
 `useHostScopeFor(WINDOW_HOST_SELECTION)` beneath that selection.
 
-`useHostScope()` (`host-scope/use-host-scope.ts`) is the single hook every
-panel under the picker reads; `usePersonalHostScope()` beside it is the same
+While the scope waits in a render, it may already know that the computer it
+waits on cannot be read. That computer is a pending entry's while the entry
+found no way to end it in that render (`useSettingsHostEntry`'s `undecided`), or
+the window's own when there is no pin, no environment pick and no default
+known in that render (`defaultResolved`). It
+cannot be read when it has a route and is too old for this app (by its
+version, or by an `older-host` door, which offers no retry), its door
+refuses for good, or its status read settled on a non-retryable error that is
+not a first `not_admitted`. If that computer has an account registry row, the
+scope is that row alone (`hostRowDemotion`, `shownFromRow`): `unreachable`, no
+client, listed once with the picked environment's members. The Overview shows
+its About and Danger zone; for this computer it is not "down" (`localDown`
+reads `shownFromRow`), so the header offers no Run doctor or Reinstall, and the
+environment section reads no owner. Its other bridge reads stay: the
+Command-line tools hint and its tab dot. The page can turn into this view
+without remounting (a named entry for the computer already placed), so what
+was open is withdrawn: the force-restart id is null on this view, which closes
+a bridge restart confirm and the force offer, and the Doctor sheet closes,
+with any repair confirm inside it. Every other dialog closes on `!usable` or
+fails closed on the null client. The wait itself is unchanged: when the entry places
+or abandons the computer, or the default resolves, the scope is the usual one
+again. A rail pick of another computer is the way out; re-picking the shown
+one does nothing, and returning to the active host only ends the named entry
+it was offered for (`abandonHostEntry`, fenced on `pendingAct`), never
+clearing another computer's pin. A computer with no route is left to the
+wait, as every offline computer is. While a computer is shown this way the
+rail reads no row's environment label or update badge, as during the wait: a
+new read there would re-read the computer whose read failed. The phone line
+drops its environment prefix.
+
+`useHostScope()` (`host-scope/use-host-scope.ts`) holds no state of its own:
+every input is a shared store, the query cache, the door store or the
+negotiated manifests, so the rail and every panel that calls it resolve the
+same host in the same render. It is the single hook every panel under the
+picker reads; `usePersonalHostScope()` beside it is the same
 host model over a fixed "follow the active host" selection, for the Personal
 and Account pages. Its status enum is the safety contract, because three
 of its states look identical if you only check `client !== null`:
@@ -1978,8 +2012,14 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   (`lib/notifications/notification-display.ts`, fed by
   `useNotificationNotifies`), and a kind that is off is settled there with its
   display receipt taken, so turning it on later never replays it. It never
-  touches the row: the bell still lists it and the unread count and tab
-  markers still count it. An app-local row reaches another window only
+  touches the row: the bell still lists it, unread, and the list's unread
+  count, Mark all read and the tab markers still count it. Only the marks
+  leave it out: a kind that is off lights neither the bell's dot nor its
+  number, nor the app icon's (`useCountedNotificationSeverities` behind
+  `useNotificationBellState`; the amber Needs-you count is zero while Needs
+  action is off). A host whose summary has no per-kind counts (`bySeverity`)
+  still adds its totals, every kind included. An app-local row reaches
+  another window only
   through the desktop's foreground relay, so a refused one is still sent,
   marked `inboxOnly`: main relays it to a focused window, raises no OS
   notification with none focused, and the receiving window merges the row
@@ -3255,15 +3295,10 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       released client decodes through one
       `.catch(DEFAULT_PROVIDER_NATIVE_CAPABILITIES)` over the WHOLE object - an
       id an older client cannot parse fails the enum and drops that entire
-      object, silently taking MCP/Plugins/Skills with it. So `general` displays
-      as **"CLI & Args"** and `usage` as **"Profiles & Limits"** while both ids
-      stay put. The old "General" named nothing about its contents, which is
-      what the rename fixes.
-      **`usage` reads "Profiles & Limits" on every provider**
-      (`PROVIDER_TAB_LABELS`), as the design names it, though managed profiles
-      exist for `claude-code`, `codex`, `grok` and `antigravity` only: on the
-      other providers the tab holds usage limits alone. The ID never varies;
-      this is presentation.
+      object, silently taking MCP/Plugins/Skills with it. `general` displays
+      as **"CLI & Args"**. `usage` displays as **"Profiles & Limits"**
+      (`PROVIDER_TAB_LABELS`). Antigravity uses the same `usage` ID with the
+      label **"Profiles"** because `isProviderUsageAllowed` excludes it.
     - **`account` is CLIENT-ONLY and deliberately not in the wire enum.** It is
       derived from `state.apiKey.supported` alone. The API key and the
       profile/limits surfaces answer different questions ("how does this
@@ -3410,6 +3445,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     `nativeMemoryUnenforceable`) that can only write `true`, which
     `providers.setNativeMemory` accepts at any version while refusing an
     unenforceable `false`. Choosing a supported executable is the other route.
+
     Deliberately NOT `providers.settingsFile.resetProvider`: that resets a
     malformed row and answers `readable` for a well-formed one, so it would
     leave a stored off exactly where it is. A change applies
@@ -3418,6 +3454,12 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     options signature, and Codex retires the session's app-server between
     turns so the next one relaunches with the new config. Holds a local echo
     of a flip until the host's read-back lands, like the switch above.
+
+  - **Chats started by agents** (Claude Code only). Use memories in chats
+    started by agents defaults off and applies when provider memories are on.
+    Use a shorter skill list defaults on and shows fewer skill descriptions
+    and turns off Slack and document skills. Both apply when the session
+    next starts. The controls are available on hosts that support them.
   - **Session name** (`claude-session-name-group.tsx`), Claude Code only: one
     "Name template" field (saved on blur/Enter) for the name the scoped host
     gives a Claude Code session it starts on the Terminal interface, passed as
@@ -6069,10 +6111,11 @@ use-team-chat-auto-archive.ts`). The same controls as the account
     through). It is keyed by the viewer, like the auto-archive row, so a
     pending save never outlives an account switch.
   - Neither item changes anything a host reports (`UNREPORTED_ITEM_KINDS`),
-    so the page carries no status chip, like Sandboxes. Search folds every
-    group and row into the Storage page entry (`contributesTo: "page"`): they
-    are gated on the host, which no search shell can decide, so none is an
-    anchored entry and none has a search fixture. The "When" rows share that
+    so neither counts toward a computer's settings card, like Sandboxes. Search
+    folds every group and row into the Storage page entry
+    (`contributesTo: "page"`): they are gated on the host, which no search
+    shell can decide, so none is an anchored entry and none has a search
+    fixture. The "When" rows share that
     one entry, whose page shows them all, and their keywords keep "idle",
     "archived" and "snapshots" apart.
 - `Keybindings` Keyboard shortcut customization.
@@ -6801,7 +6844,18 @@ set-state-in-effect` forbids the effect form, and an effect would also
        nothing when the account has no stamp). The auto-update half drops
        for a host the account does not know: the tail is then "Everything
        here needs a connection." It is the strip's ONLY unreachable wording,
-       so the update card is withheld under it.
+       so the update card is withheld under it. While Settings shows the host
+       from its account row after its read was refused or failed
+       (`useHostScope`'s `shownFromRow`), a "Try again" button sits beside it
+       and re-reads that host's `environment.status` (`offlineRetry`); a
+       successful read lets the entry place the host as usual. While that
+       read is in flight (`useHostStatusReading`, from the cache) the button
+       shows the inline spinner, label unchanged, and is marked busy
+       (`aria-busy`). It stays pressable on purpose, unlike the usual
+       disabled pending button: the read can wait up to 30 s for the host's
+       session to dial again, and a press is what ends that wait. A press
+       joins the read rather than starting a second one. The button stands alone
+       in the strip while a restart withholds the notice.
     2. **The update card** (`HostOverviewOperationCard`), the host's own
        report: progress with measured bytes, the restart phases, a wait on
        work, failure, success. Info while it runs, warning while it waits on
@@ -7802,20 +7856,14 @@ set-state-in-effect` forbids the effect form, and an effect would also
     wrong one. Its confirmation is written against what the route actually does:
     `POST /api/v3/hosts/:id/deregister` stamps `deregisteredAt` and clears the
     presence lease, does NOT revoke, and keeps the `hostId` - so nothing is
-    uninstalled and no data is deleted. What it does NOT do was got wrong here
-    once, in the reassuring direction: a running host does NOT re-enrol itself.
-    Its next heartbeat 404s and it reads that as `not-registered`, but
-    `reconcile()` then finds the on-box device credential still present and
-    still matching, takes `adoptActiveCredential()` and RETURNS - before either
-    enrollment source, and `registerHost()` is the only caller that clears
-    `deregisteredAt`. So it loops instead of recovering, and signing in again on
-    that machine does not help either, because the interactive login path sits
-    below that same early return. The dialog states both negatives explicitly,
-    and the test pins the refuted claim as ABSENT - a dialog that quietly
-    promises self-recovery is worse than one that says nothing, since it is the
-    reason someone would leave a host removed and expect it back. The
-    deregistered-host re-enrollment gap itself is a recorded product follow-up,
-    not a client-side fix. A successful removal returns Settings to the active
+    uninstalled and no data is deleted. The computer then stays out of the
+    account, even while it runs and holds its sign-in, until someone signs in
+    on that computer after the removal; that sign-in brings back the same id
+    with its name and settings. The sign-in service decides this, not the
+    client. The dialog says it won't rejoin on its own and that signing in
+    again on that computer adds it back, and the test pins self-recovery as
+    ABSENT - a dialog that promises self-recovery is the reason someone would
+    leave a host removed and expect it back. A successful removal returns Settings to the active
     host (`scope.returnToActive`): left pinned to the removed id, the page fell
     to the `vanished` notice ("<uuid> is no longer registered") as soon as the
     lists refreshed. `vanished` stays the answer for a host that disappears

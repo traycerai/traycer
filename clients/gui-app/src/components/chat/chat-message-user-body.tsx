@@ -89,6 +89,11 @@ import type {
   ChatMessageUserActions,
 } from "./chat-message";
 import { ChatMessageTimestamp } from "./chat-message-timestamp";
+import { useSentMessageSelection } from "./sent-message-selection";
+import {
+  createSentImageBytes,
+  SentImageBytesContext,
+} from "@/lib/composer/sent-image-bytes";
 import {
   ChatUserMessageContent,
   UserMessageBubble,
@@ -486,13 +491,18 @@ function UserMessageDisplayView({
   // keeps measuring the (now uncapped) content, so the toggle stays visible.
   const clamped = isOverflowing && !expanded;
   const findUnitId = chatFindMessageContentUnitId(message.id);
+  // From the content as displayed, so each image is named by the label its
+  // chip shows.
   const copyText = useMemo(
     () =>
-      message.structuredContent === null
+      displayContent === null
         ? message.content
-        : composerClipboardPlainText(message.structuredContent),
-    [message.content, message.structuredContent],
+        : composerClipboardPlainText(displayContent),
+    [displayContent, message.content],
   );
+  const resolveImageBytes = useSentImageBytesResolver();
+  const [imageBytes] = useState(createSentImageBytes);
+  useSentMessageSelection(contentRef, resolveImageBytes, imageBytes);
 
   return (
     <div
@@ -526,7 +536,9 @@ function UserMessageDisplayView({
               ],
             )}
           >
-            {body}
+            <SentImageBytesContext.Provider value={imageBytes}>
+              {body}
+            </SentImageBytesContext.Provider>
           </div>
           {isOverflowing ? (
             <ShowMoreToggle expanded={expanded} onToggle={toggleExpanded} />
@@ -979,10 +991,11 @@ function InlineUserMessageEditor({
     () => (
       <>
         <ChatComposerAttachmentsStrip
-          taskId={null}
+          draftAddress={null}
           content={editing.currentContent}
           editingQueueItemId={null}
           onCancelQueueEdit={null}
+          queueEditNote={null}
           onRemoveImage={removeImageAttachment}
         />
         {editor}
@@ -1207,6 +1220,41 @@ async function inlineCopiedImageBytes(
 }
 
 /**
+ * Resolves a sent message's image hash to its bytes, for a copy that has to
+ * carry them: the message's Copy button, and a selection copied out of the
+ * message. Chat-plane read with the reader's own bound: the bytes are not
+ * answerable synchronously, so a timeout keeps a missing hash from hanging the
+ * clipboard write, and a hash that does not resolve stays hash-only, which
+ * downstream paste validation drops.
+ */
+function useSentImageBytesResolver(): (
+  hash: string,
+) => Promise<Uint8Array | null> {
+  const readChatAttachmentBytes = useChatAttachmentByteReader();
+  // The tab's host, read through the context directly rather than
+  // `useTabHostId()`: a copy is not a tile-only affordance, and the right
+  // answer outside one is "no host to ask", not a thrown render.
+  const tabHostId = use(TabHostContext);
+  // Chat plane first, draft custody behind it. The chat reader answers for a
+  // SENT image; a hash the message carries that a composer is still holding -
+  // one copied out of a draft, or re-copied before its send settled - is in
+  // neither the chat plane nor the epic doc, and a bare hash pasted elsewhere
+  // resolves nowhere. Purely additive: this leg only runs where the chat
+  // reader already answered `null`.
+  return useCallback(
+    async (hash: string): Promise<Uint8Array | null> => {
+      const fromChat = await readChatAttachmentBytes(hash);
+      if (fromChat !== null) return fromChat;
+      return resolveDraftImageBytes(
+        hash,
+        draftImageByteTargetForHost(tabHostId),
+      );
+    },
+    [readChatAttachmentBytes, tabHostId],
+  );
+}
+
+/**
  * Copy behavior shared by the hover chip's copy button and the coarse-pointer
  * "…" menu's Copy item, so both entry points write the identical clipboard
  * payload (rich composer content with re-inlined image bytes when the message
@@ -1221,34 +1269,7 @@ function useUserMessageCopy(
     onSuccess: null,
     onError: handleCopyError,
   });
-  // Chat-plane read with the reader's own bound. This replaces a
-  // `hasAttachmentBytes` pre-check that existed purely to stop
-  // `readAttachmentBytes` from waiting indefinitely and hanging the clipboard
-  // write; the bytes are no longer answerable synchronously, so the same
-  // guarantee now comes from the timeout. A hash that does not resolve stays
-  // hash-only, exactly as before, and downstream paste validation drops it.
-  const readChatAttachmentBytes = useChatAttachmentByteReader();
-  // The tab's host, read through the context directly rather than
-  // `useTabHostId()`: a copy button is not a tile-only affordance, and the
-  // right answer outside one is "no host to ask", not a thrown render.
-  const tabHostId = use(TabHostContext);
-  // Chat plane first, draft custody behind it. The chat reader answers for a
-  // SENT image; a hash the message carries that a composer is still holding -
-  // one copied out of a draft, or re-copied before its send settled - is in
-  // neither the chat plane nor the epic doc, and a bare hash pasted elsewhere
-  // resolves nowhere. Purely additive: this leg only runs where the chat
-  // reader already answered `null`.
-  const resolveAttachmentBytes = useCallback(
-    async (hash: string): Promise<Uint8Array | null> => {
-      const fromChat = await readChatAttachmentBytes(hash);
-      if (fromChat !== null) return fromChat;
-      return resolveDraftImageBytes(
-        hash,
-        draftImageByteTargetForHost(tabHostId),
-      );
-    },
-    [readChatAttachmentBytes, tabHostId],
-  );
+  const resolveAttachmentBytes = useSentImageBytesResolver();
   const onCopy = useCallback(() => {
     if (structuredContent === null) {
       copy(text);
@@ -1266,9 +1287,10 @@ function useUserMessageCopy(
         content,
         plainText: text,
       });
-      // Image atoms serialize to no plain text, so a rich-write failure that
-      // silently degrades to plain text would drop every image while still
-      // resolving "copied". Surface that instead of a clean-looking success.
+      // Plain text names each image but cannot carry it, so a rich-write
+      // failure that silently degrades to plain text would drop every image
+      // while still resolving "copied". Surface that instead of a clean-looking
+      // success.
       if (!result.richContentWritten && containsImageAtoms(content)) {
         reportableErrorToast(
           "Images weren't copied",

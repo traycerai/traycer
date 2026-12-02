@@ -1,5 +1,7 @@
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
+import { v4 as uuidv4 } from "uuid";
 import type {
   OpenChatQueuedItem,
   OpenChatQueuedPromptItem,
@@ -15,6 +17,7 @@ import { decideSteerSettings } from "@/lib/chats/decide-steer-settings";
 import type { ChatActions } from "@/hooks/chats/use-chat-actions";
 import {
   EMPTY_COMPOSER_DRAFT,
+  selectComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import {
@@ -27,16 +30,32 @@ import {
 } from "@/lib/composer/composer-content-image-roots";
 import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
 import type { QueueEditFollowUpReplacement } from "@/stores/chats/queue-edit-custody";
+import { queuedPromptHasBegun } from "@/stores/chats/chat-effective-queue";
+import { sameJsonContent } from "@/stores/home/landing-draft-content";
+import { appendBelow } from "@/components/chat/quote/append-quote-to-draft";
+import { toast } from "sonner";
 import type { ChatTileUiAction } from "./chat-tile-session-state";
 
 const SETTINGS_RESTART_REASONS: ReadonlyArray<ChatQueueSteerRestartReason> = [
   "settings",
 ];
 
+// Shown once when a queued message leaves the queue under an open edit whose
+// text was changed, the changed text kept in the composer.
+const EDITED_ROW_STARTED_NOTICE =
+  "This message started before your edit was saved. Your changes are in the composer.";
+const EDITED_ROW_REMOVED_NOTICE =
+  "This message was removed before your edit was saved. Your changes are in the composer.";
+
 interface QueuedEditDraftSnapshot {
   readonly hadDraft: boolean;
   readonly content: JsonContent;
   readonly selection: { readonly from: number; readonly to: number } | null;
+  /** The row the edit last loaded and the content it put in the composer. */
+  readonly loaded: {
+    readonly messageId: string;
+    readonly content: JsonContent;
+  };
 }
 
 export interface ChatQueueActionsInput {
@@ -49,15 +68,16 @@ export interface ChatQueueActionsInput {
    * own ref, and a holder keyed by the chat id would have them share one entry
    * in a process-wide map - so one tile's cleanup releases the other's roots
    * while its restore still needs those bytes. Everything else here is keyed by
-   * `nodeId`, correctly: the draft row and the host-held hashes are the CHAT's.
+   * `nodeId`, correctly: the draft row (the chat in its task) and the host-held
+   * hashes are the CHAT's.
    */
   readonly tileInstanceId: string;
   readonly replaceDraftContent: (
-    nodeId: string,
+    address: ChatDraftAddress,
     content: JsonContent,
     selection: { readonly from: number; readonly to: number } | null,
   ) => void;
-  readonly clearDraftContent: (nodeId: string) => void;
+  readonly clearDraftContent: (address: ChatDraftAddress) => void;
   readonly currentComposerSettings: ChatRunSettings;
   /**
    * The same tuple after the tile's permission clamp - what may go ON THE WIRE.
@@ -94,6 +114,12 @@ export interface ChatQueueActionsInput {
    * back to the legacy persist-on-next-send behavior.
    */
   readonly persistChatRunSettings: (settings: ChatRunSettings) => void;
+  /**
+   * The row under an open edit has left the queue, begun or removed. Called
+   * before the edit ends, so the tile's folder dialog for that edit closes
+   * with its sentence before the composer's notice.
+   */
+  readonly onEditedRowLeftQueue: (queueItemId: string) => void;
 }
 
 export interface ChatQueueActionsResult {
@@ -143,7 +169,13 @@ export function useChatQueueActions(
     dispatchUi,
     setEpicRunSettings,
     persistChatRunSettings,
+    onEditedRowLeftQueue,
   } = input;
+  // The draft row is this chat's in this task.
+  const draftAddress = useMemo(
+    () => ({ epicId: currentEpicId, chatId: nodeId }),
+    [currentEpicId, nodeId],
+  );
 
   // Set when steering a queued prompt needs a turn-start-baked setting the
   // running turn can't absorb; drives the confirm dialog before anything is
@@ -284,7 +316,7 @@ export function useChatQueueActions(
     if (!snapshot.hadDraft) {
       // Nothing to transfer custody TO - the draft is being discarded - so the
       // clear and the release are simply ordered, not paired.
-      clearDraftContent(nodeId);
+      clearDraftContent(draftAddress);
       dropQueuedEditSnapshot();
       return;
     }
@@ -293,9 +325,15 @@ export function useChatQueueActions(
     // these hashes by the time the hold is released. There is never a moment
     // when no root names them. Releasing first would open exactly the window a
     // debounced reconcile runs in.
-    replaceDraftContent(nodeId, snapshot.content, snapshot.selection);
+    replaceDraftContent(draftAddress, snapshot.content, snapshot.selection);
     dropQueuedEditSnapshot();
-  }, [clearDraftContent, dropQueuedEditSnapshot, nodeId, replaceDraftContent]);
+  }, [
+    clearDraftContent,
+    draftAddress,
+    dropQueuedEditSnapshot,
+    nodeId,
+    replaceDraftContent,
+  ]);
 
   /**
    * A queued prompt's content comes from the HOST, so every image in it is
@@ -322,36 +360,99 @@ export function useChatQueueActions(
         const actionId = chatActions.queueCancel(item.queueItemId);
         if (actionId === null) return;
         inheritQueuedItemImageCustody(item.message.content);
-        replaceDraftContent(nodeId, item.message.content, null);
-        dispatchUi({ type: "setEditingQueueItemId", editingQueueItemId: null });
+        replaceDraftContent(draftAddress, item.message.content, null);
+        dispatchUi({ type: "endQueueEdit" });
         return;
       }
-      if (queuedEditRestoreDraftRef.current === null) {
-        const draft = useComposerDraftStore.getState().drafts[nodeId];
+      const loaded = {
+        messageId: item.messageId,
+        content: item.message.content,
+      };
+      const current = queuedEditRestoreDraftRef.current;
+      if (current === null) {
+        const draft = selectComposerDraft(
+          useComposerDraftStore.getState().drafts,
+          draftAddress,
+        );
         const snapshot = {
           hadDraft: draft !== undefined,
           content: draft?.content ?? EMPTY_COMPOSER_DRAFT.content,
           selection: draft?.selection ?? null,
+          loaded,
         };
         queuedEditRestoreDraftRef.current = snapshot;
         // Held from capture until restored or discarded. The row this content
         // came from is about to be overwritten by the queued prompt.
         holdComposerContentImageRoots(savedDraftHolderId, snapshot.content);
+      } else {
+        // Switching rows keeps the draft saved under the first edit.
+        queuedEditRestoreDraftRef.current = { ...current, loaded };
       }
       inheritQueuedItemImageCustody(item.message.content);
-      replaceDraftContent(nodeId, item.message.content, null);
+      replaceDraftContent(draftAddress, item.message.content, null);
       dispatchUi({
-        type: "setEditingQueueItemId",
-        editingQueueItemId: item.queueItemId,
+        type: "beginQueueEdit",
+        queueItemId: item.queueItemId,
+        // Minted here rather than in the reducer, so a double-invoked reducer
+        // cannot mint two.
+        sessionId: uuidv4(),
       });
     },
     [
       chatActions,
       dispatchUi,
+      draftAddress,
       inheritQueuedItemImageCustody,
-      nodeId,
       replaceDraftContent,
       savedDraftHolderId,
+    ],
+  );
+
+  /**
+   * The edited row has left the queue, so nothing can save this edit: it
+   * began, or another window removed it. Changed text is never dropped. It
+   * stays in the composer as an ordinary draft, above the draft saved under
+   * the edit, and one notice says so. Text the edit left as loaded restores
+   * the saved draft, as Cancel does, with no notice.
+   */
+  const settleEditOfDepartedRow = useCallback(
+    (queueItemId: string): void => {
+      const snapshot = queuedEditRestoreDraftRef.current;
+      if (snapshot === null) return;
+      onEditedRowLeftQueue(queueItemId);
+      const edited =
+        selectComposerDraft(
+          useComposerDraftStore.getState().drafts,
+          draftAddress,
+        )?.content ?? EMPTY_COMPOSER_DRAFT.content;
+      if (sameJsonContent(edited, snapshot.loaded.content)) {
+        restoreQueuedEditDraft();
+        return;
+      }
+      // The host-held claim stays: the kept text still names the queued
+      // prompt's images. The saved draft's own images change custody as on
+      // restore, written into the row before the hold is released.
+      if (snapshot.hadDraft) {
+        replaceDraftContent(
+          draftAddress,
+          appendBelow(edited, snapshot.content.content ?? []),
+          null,
+        );
+      }
+      dropQueuedEditSnapshot();
+      toast(
+        queuedPromptHasBegun(handle.store.getState(), snapshot.loaded.messageId)
+          ? EDITED_ROW_STARTED_NOTICE
+          : EDITED_ROW_REMOVED_NOTICE,
+      );
+    },
+    [
+      draftAddress,
+      dropQueuedEditSnapshot,
+      handle.store,
+      onEditedRowLeftQueue,
+      replaceDraftContent,
+      restoreQueuedEditDraft,
     ],
   );
 
@@ -366,14 +467,14 @@ export function useChatQueueActions(
       return;
     }
     if (activeEditingQueueItemId !== null) return;
-    restoreQueuedEditDraft();
-    dispatchUi({ type: "setEditingQueueItemId", editingQueueItemId: null });
+    settleEditOfDepartedRow(editingQueueItemId);
+    dispatchUi({ type: "endQueueEdit" });
   }, [
     activeEditingQueueItemId,
     dispatchUi,
     dropQueuedEditSnapshot,
     editingQueueItemId,
-    restoreQueuedEditDraft,
+    settleEditOfDepartedRow,
   ]);
 
   const cancelQueuedItem = useCallback(
@@ -382,7 +483,7 @@ export function useChatQueueActions(
       if (actionId === null) return;
       if (editingQueueItemId === item.queueItemId) {
         restoreQueuedEditDraft();
-        dispatchUi({ type: "setEditingQueueItemId", editingQueueItemId: null });
+        dispatchUi({ type: "endQueueEdit" });
       }
     },
     [chatActions, dispatchUi, editingQueueItemId, restoreQueuedEditDraft],
@@ -400,7 +501,7 @@ export function useChatQueueActions(
 
   const cancelQueueEditMode = useCallback((): void => {
     restoreQueuedEditDraft();
-    dispatchUi({ type: "setEditingQueueItemId", editingQueueItemId: null });
+    dispatchUi({ type: "endQueueEdit" });
   }, [dispatchUi, restoreQueuedEditDraft]);
 
   const reorderQueuedItem = useCallback(

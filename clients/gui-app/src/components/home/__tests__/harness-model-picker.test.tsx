@@ -1440,6 +1440,61 @@ describe("<HarnessModelPicker />", () => {
     expect(harness.store.getState().values.selection).toEqual(selection);
   });
 
+  it("opens imperatively on the sole signed-in saved account when Terminal is signed out", async () => {
+    const workModels = [
+      model({
+        harnessId: "claude",
+        slug: "claude-work-only",
+        label: "Claude Work only",
+      }),
+    ];
+    queryMock.providerStates = [
+      providerCliStateWithProfiles({
+        providerId: "claude-code",
+        profiles: claudeProfilesForDropdown().map((profile) =>
+          profile.kind === "ambient"
+            ? {
+                ...profile,
+                auth: { ...profile.auth, status: "unauthenticated" },
+              }
+            : profile,
+        ),
+      }),
+    ];
+    queryMock.selectedModelsByProfile.set("claude:work-profile", workModels);
+    const selection: HarnessModelSelection = {
+      harnessId: "codex",
+      modelSlug: "gpt-5.5",
+      profileId: null,
+    };
+    const openRef: RefObject<OpenForHarness | null> = { current: null };
+    const harness = renderPicker({ selection, openForHarnessRef: openRef });
+
+    act(() => openRef.current?.("claude", null));
+
+    expect(
+      await screen.findByRole("textbox", { name: "Search Claude models" }),
+    ).not.toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Claude profile: Work" }),
+    ).not.toBeNull();
+    expect(
+      screen
+        .getByRole("menuitem", { name: "Work" })
+        .getAttribute("aria-current"),
+    ).toBe("true");
+
+    fireEvent.click(
+      await screen.findByRole("option", { name: "Claude Work only" }),
+    );
+
+    expect(harness.store.getState().values.selection).toEqual({
+      harnessId: "claude",
+      modelSlug: "claude-work-only",
+      profileId: "work-profile",
+    });
+  });
+
   it("opens a sandbox refusal's Choose a model on what sandboxes offer: Traycer's cloud models, never this host's Claude or Codex", async () => {
     const traycer: HarnessOption = {
       ...CLAUDE_HARNESS,
@@ -3011,6 +3066,13 @@ describe("<HarnessModelPicker />", () => {
         ],
       }),
     ];
+    queryMock.selectedModelsByProfile.set("claude:work-profile", [
+      model({
+        harnessId: "claude",
+        slug: "claude-work-only",
+        label: "Claude Work only",
+      }),
+    ]);
     const { selections } = renderPicker(undefined);
 
     await openPicker();
@@ -3058,6 +3120,9 @@ describe("<HarnessModelPicker />", () => {
 
     expect(selections.at(-1)?.harnessId).toBe("claude");
     expect(selections.at(-1)?.profileId).toBe("work-profile");
+    expect(
+      await screen.findByRole("option", { name: "Claude Work only" }),
+    ).not.toBeNull();
 
     // The ambient row must commit `null` - the same value every other
     // run/session-level profileId (and the composer's memory keying) use for
@@ -3067,6 +3132,12 @@ describe("<HarnessModelPicker />", () => {
     );
     expect(selections.at(-1)?.harnessId).toBe("claude");
     expect(selections.at(-1)?.profileId).toBeNull();
+    expect(
+      await screen.findByRole("option", { name: "Claude Sonnet 4.6" }),
+    ).not.toBeNull();
+    expect(
+      screen.queryByRole("option", { name: "Claude Work only" }),
+    ).toBeNull();
   });
 
   it("keeps a degraded provider's profile paired with that provider when profile selection commits the browse", async () => {
@@ -4685,6 +4756,34 @@ describe("<HarnessModelPicker />", () => {
     expect(serviceTierChanges).toEqual(["fast"]);
   });
 
+  it("offers Fast mode when Codex Astra advertises priority as its default", async () => {
+    const astra = model({
+      slug: "gpt-6.2-astra",
+      label: "GPT-6.2 Astra",
+      supportedServiceTiers: [
+        { id: "priority", label: "Fast", description: null },
+      ],
+      defaultServiceTier: "priority",
+    });
+    queryMock.selectedModelsByHarness.set("codex", [astra]);
+    const { serviceTierChanges } = renderPicker({
+      selection: { harnessId: "codex", modelSlug: astra.slug, profileId: null },
+      storeModels: [astra],
+      withServiceTier: true,
+    });
+
+    await openPickerByTriggerName(/^GPT-6\.2 Astra/);
+
+    const fastButton = screen.getByRole("button", { name: "Fast mode" });
+    expect(fastButton.getAttribute("aria-pressed")).toBe("false");
+    expect(serviceTierChanges).toEqual([]);
+
+    fireEvent.click(fastButton);
+    expect(fastButton.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(fastButton);
+    expect(serviceTierChanges).toEqual(["priority", ""]);
+  });
+
   it("marks fast mode active in the picker footer", async () => {
     renderPicker({
       withServiceTier: true,
@@ -4992,7 +5091,7 @@ describe("<HarnessModelPicker />", () => {
 
     // The footer config is present (`withServiceTier: true`) - this is the
     // per-model conditional case, not a caller that disabled Fast outright:
-    // `nonDefaultServiceTiersForModel` has nothing to offer, so no Fast
+    // `selectableServiceTiersForModel` has nothing to offer, so no Fast
     // button renders at all.
     expect(screen.queryByRole("button", { name: "Fast mode" })).toBeNull();
 
@@ -6125,6 +6224,56 @@ describe("<HarnessModelPicker />", () => {
       expect(chipText(EXCLUDING.label)).not.toContain("Ultracode");
     });
 
+    it("keeps an existing Claude default until a named model is chosen", async () => {
+      const claudeDefault = model({
+        harnessId: "claude",
+        slug: "default",
+        label: "Default (Sonnet 4.6)",
+        metadata: { ultracodeOffered: false },
+      });
+      const models = [claudeDefault, OFFERING];
+      installClaudeCatalog(models);
+      recordMemory({
+        harnessId: "claude",
+        model: OFFERING.slug,
+        reasoningEffort: null,
+        serviceTier: null,
+      });
+      const harness = renderPickerWith(
+        {
+          selection: claudeSelection(claudeDefault.slug),
+          storeModels: models,
+        },
+        { withUltracode: true, ultracode: true, carried: true },
+      );
+      const search = await openPickerByTriggerName(/^Claude’s choice/);
+
+      expect(chipText("Claude’s choice")).toContain("Claude’s choice");
+      expect(screen.getByText("Not offered for Claude’s choice")).toBeDefined();
+      expect(screen.queryByRole("option", { name: /Default/ })).toBeNull();
+      expect(
+        screen.getByRole("option", { name: OFFERING.label, selected: false }),
+      ).toBeDefined();
+
+      fireEvent.click(screen.getByRole("tab", { name: "Claude" }));
+      fireEvent.change(search, { target: { value: "Sonnet" } });
+      expect(
+        screen
+          .getByRole("option", { name: "No Claude models match" })
+          .getAttribute("aria-disabled"),
+      ).toBe("true");
+      expect(harness.store.getState().values.selection).toEqual(
+        claudeSelection(claudeDefault.slug),
+      );
+
+      fireEvent.change(search, { target: { value: "" } });
+      fireEvent.click(screen.getByRole("option", { name: OFFERING.label }));
+      expect(harness.store.getState().values.selection).toEqual(
+        claudeSelection(OFFERING.slug),
+      );
+      expect(chipText(OFFERING.label)).toContain(OFFERING.label);
+    });
+
     it("a model with unknown metadata is disabled with the normal hint and keeps the request", async () => {
       const harness = await openClaudePicker(UNKNOWN, {
         withUltracode: true,
@@ -6194,17 +6343,28 @@ describe("<HarnessModelPicker />", () => {
     await openPicker();
 
     expect(
-      screen.getByRole("button", { name: "Codex profile: Desk" }),
+      screen.getByRole("button", { name: "GPT-5.5, Terminal account" }),
     ).toBeDefined();
     expect(screen.getByRole("menuitem", { name: "Desk" })).toBeDefined();
     expect(screen.queryByText("Not authenticated")).toBeNull();
   });
 
-  it("shows one 10.11 row's other name, Terminal line and person state in the account dropdown", async () => {
+  it("shows a named 10.11 row's Terminal badge and person state beside the ambient row", async () => {
     queryMock.providerStates = [
       providerCliStateWithProfiles({
         providerId: "claude-code",
         profiles: [
+          pinProfile({
+            profileId: "ambient",
+            label: "Terminal account",
+            kind: "ambient",
+            enabled: true,
+            authStatus: "authenticated",
+            aliases: [],
+            personNotice: null,
+            terminalOnThisComputer: true,
+            otherNames: [],
+          }),
           pinProfile({
             profileId: "desk-row",
             label: "Desk",
@@ -6219,9 +6379,14 @@ describe("<HarnessModelPicker />", () => {
         ],
       }),
     ];
-    renderPicker(undefined);
-    await openPicker();
-    fireEvent.click(screen.getByRole("tab", { name: "Claude" }));
+    renderPicker({
+      selection: {
+        harnessId: "claude",
+        modelSlug: "claude-sonnet-4-6",
+        profileId: "desk-row",
+      },
+    });
+    await openPickerByTriggerName(/^Claude Sonnet 4\.6/);
 
     expect(
       screen.getByRole("button", { name: "Claude profile: Desk" }),
@@ -6232,8 +6397,10 @@ describe("<HarnessModelPicker />", () => {
       }),
     ).toBeDefined();
     expect(screen.getByText("Home")).toBeDefined();
-    expect(screen.getByText("Terminal account")).toBeDefined();
     expect(screen.getByText("Needs a sign-in")).toBeDefined();
+    expect(
+      screen.getByRole("menuitem", { name: "Terminal account, Terminal" }),
+    ).toBeDefined();
     expect(screen.queryByTestId("terminal-account-first-mention")).toBeNull();
     expect(screen.queryByText("Not authenticated")).toBeNull();
   });

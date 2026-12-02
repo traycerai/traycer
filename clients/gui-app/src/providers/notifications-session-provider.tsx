@@ -118,8 +118,12 @@ import { occurrenceKeyForNotification } from "@/lib/notifications/notification-o
 import { NotificationConsumptionContext } from "@/components/notifications/notification-consumption-context";
 import { installNotificationChimeAudioWarmup } from "@/lib/notifications/notification-chime";
 import { usePoolTierStreamClient } from "@/hooks/host/use-pool-tier";
+import { OtherOriginCopyDeltaStreams } from "@/providers/other-origin-copy-delta-streams";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
-import { useViewReplicaPaint } from "@/lib/view-replica/view-replica-store";
+import {
+  useViewReplicaPaintWithGeneration,
+  type ViewReplicaPaint,
+} from "@/lib/view-replica/view-replica-store";
 import {
   notificationFeedReplicaAddress,
   notificationFeedReplicaService,
@@ -133,19 +137,59 @@ function cloudFeedHostId(servingHostId: string): string {
 }
 
 /**
- * The cloud lane a build with a server pool reads from the pool, as the
- * serving host's local feed hears of it: delivering once the pool feed's
- * snapshot has landed and while it stays connected. Without a pool the host
- * serves that lane itself and observes it, so nothing is reported. Read when
- * the stream opens: the tier plan settles before any surface renders.
+ * Whether the selected feed mode paints the cloud copy (cloud mode). The
+ * lanes report a copy version only then: a local-mode list never shows the
+ * copy, and a delta against it would replace that list's whole-origin rows.
  */
-function poolCloudLane(): HostNotificationsCloudLane | null {
-  return readProcessHostRpcTierPlan().pool === null ? null : POOL_CLOUD_LANE;
+let cloudCopyShown = false;
+const cloudCopyShownListeners = new Set<() => void>();
+
+function setCloudCopyShown(shown: boolean): void {
+  if (cloudCopyShown === shown) return;
+  cloudCopyShown = shown;
+  for (const listener of [...cloudCopyShownListeners]) listener();
+}
+
+function shownCloudCopyVersion(): number | null {
+  return cloudCopyShown
+    ? useCloudNotificationsStore.getState().copyVersion
+    : null;
+}
+
+function subscribeCloudLane(listener: () => void): () => void {
+  const unsubscribeStore = useCloudNotificationsStore.subscribe(listener);
+  cloudCopyShownListeners.add(listener);
+  return () => {
+    unsubscribeStore();
+    cloudCopyShownListeners.delete(listener);
+  };
+}
+
+/**
+ * The cloud lane as the serving host's local feed hears of it. A build with a
+ * server pool reads that lane from the pool, so it reports whether it
+ * delivers: once the pool feed's snapshot has landed and while it stays
+ * connected. Without a pool the host serves the lane itself and observes it,
+ * so `serving` is `null`, the host's own answer. Either way the shown copy's
+ * feed version goes with it (`shownCloudCopyVersion`). Read when the stream
+ * opens: the tier plan settles before any surface renders.
+ */
+function notificationCloudLane(): HostNotificationsCloudLane {
+  return readProcessHostRpcTierPlan().pool === null
+    ? HOST_OBSERVED_CLOUD_LANE
+    : POOL_CLOUD_LANE;
 }
 
 const POOL_CLOUD_LANE: HostNotificationsCloudLane = {
   serving: () => selectCloudLaneServing(useCloudNotificationsStore.getState()),
-  subscribe: (listener) => useCloudNotificationsStore.subscribe(listener),
+  copyVersion: shownCloudCopyVersion,
+  subscribe: subscribeCloudLane,
+};
+
+const HOST_OBSERVED_CLOUD_LANE: HostNotificationsCloudLane = {
+  serving: () => null,
+  copyVersion: shownCloudCopyVersion,
+  subscribe: subscribeCloudLane,
 };
 
 export interface NotificationsSessionProviderProps {
@@ -299,7 +343,7 @@ export function NotificationsSessionProvider(
   const replicaAccountId = useAuthStore(
     (state) => state.contextMetadata?.userId ?? null,
   );
-  const replicaFeed = useViewReplicaPaint(
+  const replicaFeed = useViewReplicaPaintWithGeneration(
     notificationFeedReplicaService,
     replicaAccountId === null || !admitsLocalPlane(replicaStatus)
       ? null
@@ -308,7 +352,7 @@ export function NotificationsSessionProvider(
           servingHostEntry?.hostId ?? null,
         ),
   );
-  const cachedCloudFeedVersion = replicaFeed?.cloudFeedVersion ?? null;
+  const cachedCloudFeedVersion = replicaFeed?.page.cloudFeedVersion ?? null;
   const negotiatedFeedMode = useNotificationFeedModeFor(
     servingStreamClient,
     cloudFeedStreamClient,
@@ -375,8 +419,9 @@ interface NotificationsSessionBodyProps extends NotificationsSessionProviderProp
   /** See `useNotificationFeedModeFor`'s `cloudFeedClient`. */
   readonly cloudFeedStreamClient: IHostStreamClient<HostStreamRpcRegistry> | null;
   readonly notificationFeedMode: NotificationFeedMode;
-  /** The replica tier's feed for this account, painted until a snapshot. */
-  readonly replicaFeed: NotificationFeedReplicaPage | null;
+  /** The replica tier's feed for this account, painted until a snapshot,
+   * with the feed version it was stored with. */
+  readonly replicaFeed: ViewReplicaPaint<NotificationFeedReplicaPage> | null;
 }
 
 function NotificationsSessionBody(
@@ -388,6 +433,10 @@ function NotificationsSessionBody(
   // Already HELD across a client rebuild's `unknown` beat by the shell, so it
   // is the same value the mode context publishes to every other consumer.
   const notificationFeedMode = props.notificationFeedMode;
+  useEffect(() => {
+    setCloudCopyShown(notificationFeedMode === "cloud");
+    return () => setCloudCopyShown(false);
+  }, [notificationFeedMode]);
   // Unary acknowledgements share the stream's serving-host binding (the local
   // host where one exists, the bound host on a shell without one). The
   // app-wide effective host can still be unresolved when this stream opens.
@@ -438,7 +487,13 @@ function NotificationsSessionBody(
   useEffect(() => {
     const store = useCloudNotificationsStore.getState();
     if (replicaFeed === null || userId === null) store.revokeReplicaSeed();
-    else store.seedFromReplica({ ...replicaFeed, accountId: userId });
+    else {
+      store.seedFromReplica({
+        ...replicaFeed.page,
+        accountId: userId,
+        sourceGeneration: replicaFeed.sourceGeneration,
+      });
+    }
   }, [replicaFeed, cloudSessionEpoch, userId]);
   const disposerRef = useRef<(() => void) | null>(null);
   const activityDisposerRef = useRef<(() => void) | null>(null);
@@ -665,6 +720,22 @@ function NotificationsSessionBody(
               semanticId: entry.id,
             }),
           ),
+        );
+        return;
+      }
+      // A copy delta replaces the host's rows whole, as a snapshot does.
+      if (frame.kind === "copyDelta") {
+        invalidateNotificationIndicators(
+          queryClient,
+          hostId,
+          servingHostClient,
+        );
+        recordCompletions(
+          frame.rows.map((entry) => ({
+            entry,
+            originHostId: hostId,
+            semanticId: entry.id,
+          })),
         );
         return;
       }
@@ -1015,13 +1086,15 @@ function NotificationsSessionBody(
     clearNotificationIndicatorCaches(queryClient);
   }, [queryClient]);
 
-  // Cloud rows are a relay-session snapshot, not a durable replica. A lost
-  // binding or replacement stream client starts a new ownership epoch and
-  // stays non-authoritative while the new relay connects and delivers its own
-  // snapshot.
-  const resetCloudRelayOwnership = useCallback((): void => {
-    resetCloudRelaySession();
-  }, [resetCloudRelaySession]);
+  // A lost binding or a replacement stream client for the same account starts
+  // a new relay session: a new ownership epoch, non-authoritative until its
+  // own snapshot lands. The rows on screen stay until that snapshot replaces
+  // them, so a reconnect neither blanks the list nor rebuilds it piece by
+  // piece.
+  const retainCloudRelayRows = useCallback((): void => {
+    useCloudNotificationsStore.getState().retainRowsForNewSession();
+    resetCloudEntityReadDriver();
+  }, []);
 
   /**
    * Reconcile the open lanes with the CLOUD VERDICT.
@@ -1415,7 +1488,8 @@ function NotificationsSessionBody(
             onPresenceChanged: (frame) =>
               onPresenceChanged(frame, streamHostId),
             onStreamOpened: onHostStreamOpened,
-            cloudLane: poolCloudLane(),
+            cloudLane: notificationCloudLane(),
+            role: { kind: "notificationHost", hostId: streamHostId },
           },
         );
       }
@@ -1530,34 +1604,36 @@ function NotificationsSessionBody(
     // case where both sides are non-null.
     if (servingHostId === null) {
       tearDown();
-      resetCloudRelayOwnership();
+      retainCloudRelayRows();
       markHostReplicaDisconnected();
       return;
     }
-    // Two independent ways the replica goes stale, and each needs its own ref
-    // because neither sees the other's case:
+    // A different host owns different notifications; the same host on a new
+    // transport owns the same ones. Each case needs its own ref because
+    // neither sees the other's:
     //
-    //  - CLIENT SWAP (both sides non-null): the serving host respawned at a
-    //    fresh endpoint, so it is a NEW host process with new notification
-    //    state - the old rows must not survive into it.
-    //  - HOST SWITCH ACROSS A DISCONNECT (A -> null -> B): the disconnect
-    //    already nulled `previousStreamClientRef`, so the client comparison
-    //    above sees nothing. `previousServingHostIdRef` is updated only on a
-    //    non-null host, so it still spans the gap. A -> null -> A stays a
-    //    reconnect (rows and cursors are preserved, the re-landed snapshot
-    //    refreshes them); A -> null -> B resets before B's stream opens, or
-    //    B's snapshot would land on A's stale rows for one render.
+    //  - HOST SWITCH (A -> B, directly or across a disconnect): the replica
+    //    resets before B's stream opens, or B's snapshot would land on A's
+    //    rows for one render. A disconnect nulls `previousStreamClientRef`,
+    //    so only `previousServingHostIdRef`, updated on a non-null host
+    //    alone, spans that gap.
+    //  - CLIENT SWAP on the same host (A -> A', directly or across a
+    //    disconnect): a respawn at a fresh endpoint, or a phone redialling
+    //    after its session was dropped in the background. The host's rows are
+    //    durable on that host and every lane's first snapshot replaces its
+    //    rows wholesale, so this is a reconnect: rows and cursors stay on
+    //    screen until those snapshots land.
     const priorServingHostId = previousServingHostIdRef.current;
     previousServingHostIdRef.current = servingHostId;
     const clientSwapped =
       priorStreamClient !== null && priorStreamClient !== servingStreamClient;
-    const hostSwitchedAcrossDisconnect =
-      priorServingHostId !== null && priorServingHostId !== servingHostId;
-    if (clientSwapped || hostSwitchedAcrossDisconnect) {
+    if (priorServingHostId !== null && priorServingHostId !== servingHostId) {
       tearDown();
-      // Across a switch the departed slice is the PRIOR host; a client swap
-      // keeps the same host id, so that slice is the one being replaced.
-      resetHostReplica(priorServingHostId ?? servingHostId);
+      resetHostReplica(priorServingHostId);
+    } else if (clientSwapped) {
+      tearDown();
+      markHostReplicaDisconnected();
+      retainCloudRelayRows();
     }
     // The mode this pass DECIDES on. A rebuilt stream client reports every
     // method's support as `unknown` until its handshake lands, so the raw
@@ -1609,8 +1685,8 @@ function NotificationsSessionBody(
     // A replaced stream client under the SAME host + user (the app-wide
     // liveness rebuild after the client was closed underneath the provider)
     // closes the old client's sessions, so both notification streams must
-    // rebind to the new client. The identity did not change, so the replica
-    // is kept - the re-landed snapshot merges into the same doc.
+    // rebind to the new client. The identity did not change, so every replica
+    // is kept until the re-landed snapshots replace it.
     // Evaluated twice on purpose, not hoisted: the second read must see the
     // effect of the `tearDown()` immediately below it.
     const openStreams = [
@@ -1628,7 +1704,7 @@ function NotificationsSessionBody(
           openedCloudFeedClientRef.current !== cloudFeedStreamClient))
     ) {
       tearDown();
-      resetCloudRelayOwnership();
+      retainCloudRelayRows();
     }
     if (!anyStreamOpen(openStreams)) {
       openForCurrentUser(settledFeedMode, isSignedIn);
@@ -1655,7 +1731,7 @@ function NotificationsSessionBody(
     settleCloudVerdictEdge,
     resetHostReplica,
     resetHostProjection,
-    resetCloudRelayOwnership,
+    retainCloudRelayRows,
     resetCloudRelaySession,
     markHostReplicaDisconnected,
     openForCurrentUser,
@@ -1682,6 +1758,16 @@ function NotificationsSessionBody(
 
   return (
     <NotificationConsumptionContext.Provider value={consumeFocusedEntity}>
+      {/* Every other reachable host's copy delta while the cloud lane does
+          not serve, under the account it opens as. */}
+      {notificationFeedMode === "cloud" &&
+      admitsLocalPlane(status) &&
+      userId !== null ? (
+        <OtherOriginCopyDeltaStreams
+          key={userId}
+          servingHostId={servingHostId}
+        />
+      ) : null}
       {props.children}
     </NotificationConsumptionContext.Provider>
   );

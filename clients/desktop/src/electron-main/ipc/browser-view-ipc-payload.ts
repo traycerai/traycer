@@ -18,6 +18,7 @@ import type {
   BrowserViewDetachSurface,
   BrowserViewDownloadCancel,
   BrowserViewElectronTabControl,
+  BrowserViewAgentFocusReport,
   BrowserViewGuestDrawHoldApplied,
   BrowserViewGuestViewportResult,
   BrowserViewFindRequest,
@@ -71,6 +72,7 @@ const electronTabControlActionSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("zoomOut") }),
   z.object({ kind: z.literal("resetZoom") }),
   z.object({ kind: z.literal("openDevTools") }),
+  z.object({ kind: z.literal("personFocusesPage") }),
 ]);
 
 const annotationStartSchema: z.ZodType<BrowserAnnotationStartInput> =
@@ -103,6 +105,48 @@ const guestDrawHoldAppliedSchema: z.ZodType<BrowserViewGuestDrawHoldApplied> = z
     applied: z.boolean(),
   })
   .strict();
+const agentFocusReportSchema: z.ZodType<BrowserViewAgentFocusReport> =
+  z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("guardStarted") }).strict(),
+    z.object({ kind: z.literal("guardStopped") }).strict(),
+    z
+      .object({
+        kind: z.literal("bracketHeld"),
+        bracketId: nonEmptyStringSchema,
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("bracketOpened"),
+        bracketId: nonEmptyStringSchema,
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("tileTookFocus"),
+        registrationId: nonEmptyStringSchema,
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("reclaimStarting"),
+        reclaimId: nonEmptyStringSchema,
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("reclaimed"),
+        reclaimId: nonEmptyStringSchema,
+        appFocused: z.boolean(),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("appFocused"),
+        reclaimId: nonEmptyStringSchema.nullable(),
+      })
+      .strict(),
+  ]);
 const findRequestSchema: z.ZodType<BrowserViewFindRequest> =
   tileKeySchema.extend({
     requestId: z.number(),
@@ -257,6 +301,7 @@ export const browserViewIpcPayload = {
   downloadCancel: downloadCancelSchema,
   electronTabControl: electronTabControlSchema,
   guestDrawHoldApplied: guestDrawHoldAppliedSchema,
+  agentFocusReport: agentFocusReportSchema,
   guestViewportResult: guestViewportResultSchema,
   findRequest: findRequestSchema,
   findStop: findStopSchema,

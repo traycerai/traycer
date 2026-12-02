@@ -35,6 +35,9 @@ import { landingLiveImageRootHashes } from "@/lib/composer/landing-image-budget"
 // "custody transfers to the row" assertion would fail for a reason that
 // has nothing to do with `use-chat-queue-actions.ts`.
 import "@/lib/drafts/draft-mirror-coordinator";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
 const NODE_ID = "chat-queue-1";
 const IMAGE_HASH = "a".repeat(64);
@@ -170,6 +173,7 @@ function baseInput(
     dispatchUi: () => undefined,
     setEpicRunSettings: () => undefined,
     persistChatRunSettings: () => undefined,
+    onEditedRowLeftQueue: () => undefined,
     ...overrides,
   };
 }
@@ -264,17 +268,17 @@ describe("the saved draft snapshot underneath a queue edit is a GC root", () => 
    * the chat tile does, so custody-transfer-on-restore is actually exercised
    * rather than swallowed by a no-op stub. */
   function realReplaceDraftContent(
-    nodeId: string,
+    address: ChatDraftAddress,
     content: JsonContent,
     selection: { readonly from: number; readonly to: number } | null,
   ): void {
-    useComposerDraftStore.getState().replaceDraft(nodeId, content, selection);
+    useComposerDraftStore.getState().replaceDraft(address, content, selection);
   }
 
   it("stays a live root WHILE the queue edit is open, even though the row now holds different content", () => {
     useComposerDraftStore
       .getState()
-      .replaceDraft(NODE_ID, savedDraftContent(), null);
+      .replaceDraft(epic1Chat(NODE_ID), savedDraftContent(), null);
 
     const item = queuedPromptItem(
       "next_turn",
@@ -298,7 +302,7 @@ describe("the saved draft snapshot underneath a queue edit is a GC root", () => 
   it("stays rooted after cancelQueueEditMode restores the row (custody transfers, never a gap)", () => {
     useComposerDraftStore
       .getState()
-      .replaceDraft(NODE_ID, savedDraftContent(), null);
+      .replaceDraft(epic1Chat(NODE_ID), savedDraftContent(), null);
     const item = queuedPromptItem("next_turn", {
       type: "doc",
       content: [{ type: "paragraph" }],
@@ -315,15 +319,16 @@ describe("the saved draft snapshot underneath a queue edit is a GC root", () => 
     // Now rooted via the RESTORED row itself (the mirror-coordinator source),
     // not the hold - but never unrooted in between.
     expect(landingLiveImageRootHashes().has(SAVED_HASH)).toBe(true);
-    expect(useComposerDraftStore.getState().drafts[NODE_ID]?.content).toEqual(
-      savedDraftContent(),
-    );
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(NODE_ID))]
+        ?.content,
+    ).toEqual(savedDraftContent());
   });
 
   it("releases the hold on unmount, so a tile closed mid-queue-edit does not pin the bytes forever", () => {
     useComposerDraftStore
       .getState()
-      .replaceDraft(NODE_ID, savedDraftContent(), null);
+      .replaceDraft(epic1Chat(NODE_ID), savedDraftContent(), null);
     const item = queuedPromptItem("next_turn", {
       type: "doc",
       content: [{ type: "paragraph" }],
@@ -378,11 +383,11 @@ describe("R1: a successful save (or a switch into same_turn) releases the saved-
   }
 
   function realReplaceDraftContent(
-    nodeId: string,
+    address: ChatDraftAddress,
     content: JsonContent,
     selection: { readonly from: number; readonly to: number } | null,
   ): void {
-    useComposerDraftStore.getState().replaceDraft(nodeId, content, selection);
+    useComposerDraftStore.getState().replaceDraft(address, content, selection);
   }
 
   function mountQueueActionsWithProps(
@@ -413,7 +418,7 @@ describe("R1: a successful save (or a switch into same_turn) releases the saved-
   it("a successful save (editingQueueItemId -> null) releases the root, not just the ref", () => {
     useComposerDraftStore
       .getState()
-      .replaceDraft(NODE_ID, savedDraftContent(), null);
+      .replaceDraft(epic1Chat(NODE_ID), savedDraftContent(), null);
     // Already mid-edit at mount, so the mount-time effect does not discard
     // anything yet.
     const { result, rerender } = mountQueueActionsWithProps({
@@ -439,7 +444,7 @@ describe("R1: a successful save (or a switch into same_turn) releases the saved-
   it("switching a normal queue edit into the same_turn branch releases the root once editing mode clears", () => {
     useComposerDraftStore
       .getState()
-      .replaceDraft(NODE_ID, savedDraftContent(), null);
+      .replaceDraft(epic1Chat(NODE_ID), savedDraftContent(), null);
     const { result, rerender } = mountQueueActionsWithProps({
       editingQueueItemId: "queue-1",
       activeEditingQueueItemId: null,
@@ -454,7 +459,7 @@ describe("R1: a successful save (or a switch into same_turn) releases the saved-
     expect(landingLiveImageRootHashes().has(SAVED_HASH)).toBe(true);
 
     // The same_turn branch never touches the saved-draft ref itself; it only
-    // requests `editingQueueItemId: null` via `dispatchUi`, which the discard
+    // ends the edit via `dispatchUi`, which the discard
     // effect is what actually has to act on.
     result.current.editQueuedItem(
       queuedPromptItem("same_turn", {

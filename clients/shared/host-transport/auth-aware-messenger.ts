@@ -7,7 +7,7 @@ import type { OpenFrameBearerSource } from "@traycer-clients/shared/auth/bearer-
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import { readDoorReason } from "@traycer/protocol/framework/door-reason";
 import { isCredentialRefusal } from "@traycer/protocol/host-transport/door-refusal";
-import { hostRefusalOf } from "./host-door-state";
+import { hostRefusalOf, isAdmittingAnswer } from "./host-door-state";
 import {
   HostRpcError,
   HostAuthoritySupersededError,
@@ -21,6 +21,7 @@ import {
 } from "./host-messenger";
 import {
   withEarlierAttemptDispatch,
+  withEarlierRefusal,
   withEpisodeDispatch,
 } from "./retrying-messenger";
 
@@ -63,6 +64,7 @@ async function reportRefusedAgain(
       authority.bearer,
       authority.endpoint.hostId,
       refusal,
+      authority.abortSignal,
     );
   } catch {
     // The retry's own refusal is what the caller is told.
@@ -132,8 +134,25 @@ export function createAuthAwareMessenger<Registry extends VersionedRpcRegistry>(
     method: string,
     call: () => Promise<Response>,
   ): Promise<Response> => {
+    // An answered call was admitted, so a later refusal of its token is news again:
+    // a result, or the host's own error that refuses no token.
+    const answered = async (): Promise<Response> => {
+      const admitted = readsHostRefusal(auth)
+        ? auth.admissionOf?.(authority.bearer, authority.endpoint.hostId)
+        : undefined;
+      let response: Response;
+      try {
+        response = await call();
+      } catch (cause) {
+        if (cause instanceof HostRpcError && isAdmittingAnswer(cause))
+          admitted?.();
+        throw cause;
+      }
+      admitted?.();
+      return response;
+    };
     try {
-      return await call();
+      return await answered();
     } catch (cause) {
       if (!(cause instanceof HostRpcError)) throw cause;
       const refusal = hostRefusalOf(cause);
@@ -170,11 +189,14 @@ export function createAuthAwareMessenger<Registry extends VersionedRpcRegistry>(
       const before = readBearer(authority.bearer);
       let outcome: RevalidateOutcome | "superseded";
       try {
+        // The call is the caller of any mint its recovery starts: once it is
+        // aborted, that mint reports nothing.
         outcome = readsHostRefusal(auth)
           ? await auth.revalidateRefusedBearer(
               authority.bearer,
               authority.endpoint.hostId,
               refusal,
+              authority.abortSignal,
             )
           : await auth.revalidateExpectedBearer(authority.bearer);
       } catch {
@@ -210,10 +232,13 @@ export function createAuthAwareMessenger<Registry extends VersionedRpcRegistry>(
         throw cause;
       }
       try {
-        return await call();
+        return await answered();
       } catch (retryCause) {
         await reportRefusedAgain(auth, authority, retryCause);
-        throw withEarlierAttemptDispatch(retryCause, method, sentEarlier);
+        throw withEarlierRefusal(
+          withEarlierAttemptDispatch(retryCause, method, sentEarlier),
+          cause,
+        );
       }
     }
   };

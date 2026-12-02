@@ -33,6 +33,18 @@ export const sandboxQueryKeys = {
     authService,
     userId,
   ],
+  cost: (
+    authService: object,
+    userId: string | null,
+    sandboxId: string,
+  ): readonly unknown[] => [
+    "auth",
+    "sandbox-cost",
+    authService,
+    userId,
+    sandboxId,
+  ],
+  costMissing: (): readonly unknown[] => ["auth", "sandbox-cost", "missing"],
   // Under `registeredHostsAll` like the list: the Automations row is a host
   // list row once it exists, so the same tick and the same invalidation
   // refresh it.
@@ -165,6 +177,11 @@ export const sandboxMutationKeys = {
     ["auth", "sandbox", "destroy", sandboxId] as const,
   // Per sandbox, like destroy: the card's suspend / resume / stop / start.
   verb: (sandboxId: string) => ["auth", "sandbox", "verb", sandboxId] as const,
+  // Per sandbox: a setup draft's release stopping the sandbox it made. Not
+  // under `verb`: the pending-send line counts every pending mutation under
+  // that prefix as its own Stop in flight.
+  releaseStop: (sandboxId: string) =>
+    ["auth", "sandbox", "release-stop", sandboxId] as const,
   // Per sandbox, like destroy: the rename and the idle and resting periods.
   patch: (sandboxId: string) =>
     ["auth", "sandbox", "patch", sandboxId] as const,

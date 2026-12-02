@@ -1,3 +1,4 @@
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import { pendingSandboxMessageOwnsAction } from "@/lib/sandboxes/pending-sandbox-send";
 import { useEffect, useMemo, useState } from "react";
 import { useStore } from "zustand";
@@ -6,6 +7,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   ChatSessionState,
   ChatSessionStoreHandle,
+  FailedSendRestorationState,
 } from "@/stores/chats/chat-session-store";
 import {
   selectInitialChatHandoff,
@@ -13,7 +15,10 @@ import {
   type InitialChatHandoff,
   type InitialChatHandoffScope,
 } from "@/stores/epics/initial-chat-handoff-store";
-import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import {
+  selectComposerDraft,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import {
   hashOnlyImageHashes,
@@ -64,13 +69,27 @@ export interface InitialChatHandoffDriverOptions {
    * the session as it was before any of that.
    */
   readonly getDraftBlobBridgeSupported: () => boolean;
+  /**
+   * Whether a queued message of this chat is being edited, in ANY pane. The
+   * composer draft is the chat's, and an edit's editor holds that message, not
+   * an ordinary draft, so a returned draft is never adopted while one is open -
+   * even while it is empty. A getter, asked at the moment of the decision: an
+   * edit opened in another pane changes nothing this hook subscribes to.
+   */
+  readonly isQueueEditOpen: () => boolean;
 }
 
 export function useInitialChatHandoffDriver(
   options: InitialChatHandoffDriverOptions,
 ): void {
-  const { handle, nodeId, scope, profileUserId, getDraftBlobBridgeSupported } =
-    options;
+  const {
+    handle,
+    nodeId,
+    scope,
+    profileUserId,
+    getDraftBlobBridgeSupported,
+    isQueueEditOpen,
+  } = options;
   const handoff = useInitialChatHandoffStore((state) =>
     selectInitialChatHandoff(state, scope),
   );
@@ -131,7 +150,10 @@ export function useInitialChatHandoffDriver(
       deliveryMessageId,
     });
     applyInitialChatHandoffStep({
+      builtFrom: failedSendRestoration,
+      draftAddress: { epicId: handle.epicId, chatId: nodeId },
       handoff,
+      isQueueEditOpen,
       nodeId,
       profileUserId,
       replaceDraftContent,
@@ -146,8 +168,10 @@ export function useInitialChatHandoffDriver(
     connectionStatus,
     deliveryMessageId,
     failedSendRestoration,
+    handle.epicId,
     handle.store,
     handoff,
+    isQueueEditOpen,
     messages,
     nodeId,
     profileUserId,
@@ -294,9 +318,18 @@ function useSeededSendContent(
 interface ApplyInitialChatHandoffStepInput {
   readonly handoff: InitialChatHandoff | null;
   readonly nodeId: string;
+  /** The chat in its task: where a restored prompt goes back into the draft. */
+  readonly draftAddress: ChatDraftAddress;
   readonly profileUserId: string | null;
+  /**
+   * The restoration this render saw, which the step was built from. Another
+   * pane's driver on the same chat can consume it earlier in the same commit.
+   */
+  readonly builtFrom: FailedSendRestorationState | null;
+  /** See {@link InitialChatHandoffDriverOptions.isQueueEditOpen}. */
+  readonly isQueueEditOpen: () => boolean;
   readonly replaceDraftContent: (
-    taskId: string,
+    address: ChatDraftAddress,
     content: InitialChatHandoff["content"],
     selection: null,
   ) => void;
@@ -326,8 +359,11 @@ interface ApplyInitialChatHandoffStepInput {
  * that fires on the transition, and a stale read would decide the question
  * with the wrong draft.
  */
-export function composerDraftIsEmpty(nodeId: string): boolean {
-  const draft = useComposerDraftStore.getState().drafts[nodeId];
+export function composerDraftIsEmpty(address: ChatDraftAddress): boolean {
+  const draft = selectComposerDraft(
+    useComposerDraftStore.getState().drafts,
+    address,
+  );
   if (draft === undefined) return true;
   return !contentIsSubmittable(draft.content);
 }
@@ -405,13 +441,24 @@ function applyInitialChatHandoffStep(
       // The newer draft wins the composer and the older prompt is STATED with
       // its text inlined. That keeps the founding invariant intact - restored
       // XOR stated, never neither - with the composer going to whichever text
-      // the user is actually looking at.
-      if (composerDraftIsEmpty(input.nodeId)) {
-        input.replaceDraftContent(input.nodeId, input.step.content, null);
+      // the user is actually looking at. An open queue edit, in any pane of
+      // this chat, is occupied too, whatever its editor holds: the text would
+      // land in that edit.
+      //
+      // Only for the restoration the store still holds. Another pane's driver
+      // on this chat may have consumed the one this step was built from
+      // earlier in the same commit; writing its text now would put a draft in
+      // the composer that the store has already stated or adopted elsewhere.
+      if (input.state.failedSendRestoration !== input.builtFrom) return;
+      if (
+        !input.isQueueEditOpen() &&
+        composerDraftIsEmpty(input.draftAddress)
+      ) {
+        input.replaceDraftContent(input.draftAddress, input.step.content, null);
         useComposerDraftStore
           .getState()
           .restoreBrowserAnnotations(
-            input.nodeId,
+            input.draftAddress,
             input.step.browserAnnotations,
           );
         input.state.ackFailedSendRestoration(input.step.clientActionId);

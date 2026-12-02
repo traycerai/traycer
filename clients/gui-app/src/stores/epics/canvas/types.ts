@@ -1,4 +1,5 @@
 import type { HtmlArtifactVersionSelection } from "@traycer/protocol/host/epic/html-artifact-versions";
+import type { FileArtifactVersion } from "@traycer/protocol/host/epic/file-artifact-versions";
 import type { PendingBrowserTabRequest } from "@/lib/browser-view/sessions/browser-sessions-coordinator";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import type { EpicNodeKind } from "@/lib/artifacts/node-display";
@@ -122,6 +123,8 @@ export type TerminalTitleSource = "default" | "manual";
 export interface EpicArtifactRef {
   /** A chosen immutable HTML bundle; absent means follow Latest. Per tab instance. */
   readonly htmlVersion?: HtmlArtifactVersionSelection;
+  /** A chosen earlier version of a file; absent means follow Latest. Per tab instance. */
+  readonly fileVersion?: FileArtifactVersion;
   readonly id: string;
   readonly instanceId: string;
   readonly type: RecordBackedEpicNodeKind;
@@ -873,8 +876,8 @@ export type {
 /**
  * Per-epic canvas snapshot over the N-ary split tree (see `tile-tree.ts`).
  *
- * - `root === null` means empty-shell: the canvas surface acts as a single
- *   drop zone seeding a root pane on first drop.
+ * - `root === null` means no layout: the rendered canvas seeds an empty root
+ *   pane for it.
  * - `activePaneId` is the globally-focused pane id; sidebar opens land
  *   here, the active tab inside it gets the top accent indicator.
  * - `tilesByInstanceId` holds every open tab's payload, keyed by the tab's

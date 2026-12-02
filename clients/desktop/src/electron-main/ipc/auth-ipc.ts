@@ -1,3 +1,8 @@
+import {
+  createSandboxSetupBuildCalls,
+  sandboxSetupApprovalSchema,
+} from "@traycer-clients/shared/platform/sandbox-setup-builds";
+import { readSandboxCostsForAccount } from "@traycer-clients/shared/host-client/sandbox-cost-list";
 import { readHostOwnershipViaHttp } from "@traycer-clients/shared/host-client/host-ownership";
 import type { HostToken } from "@traycer-clients/shared/auth/host-token-store";
 import type {
@@ -27,10 +32,14 @@ import {
   RunnerHostInvoke,
   RunnerHostSync,
 } from "../../ipc-contracts/ipc-channels";
-import type {
-  HostTokenEraReply,
-  HostTokenObtainReply,
-  HostTokenRenewReply,
+import {
+  NO_ISSUED_HOST_TOKEN_ERA,
+  type HostTokenAdoptReply,
+  type HostTokenEraReply,
+  type HostTokenObtainOwner,
+  type HostTokenObtainReply,
+  type HostTokenRenewReply,
+  type HostTokenSnapshotReply,
 } from "../../ipc-contracts/host-token-types";
 import {
   listUserSessionsViaHttp,
@@ -49,7 +58,7 @@ import {
   createSandboxViaHttp,
   destroySandboxViaHttp,
   fetchSandboxCatalogueViaHttp,
-  fetchSandboxCostsViaHttp,
+  fetchSandboxCostViaHttp,
   fetchTraycerModelsViaHttp,
   getSandboxAutomationViaHttp,
   keepSandboxViaHttp,
@@ -127,6 +136,7 @@ import {
   readSenderWebContentsId,
 } from "./ipc-parsers";
 import type { RunnerIpcBridge } from "./runner-ipc-bridge";
+import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { registerLocalAuthSessionRestore } from "./local-auth-session";
 
 const STEP_UP_EXPIRY_SKEW_MS = 5_000;
@@ -154,6 +164,18 @@ function hostIdsOf(value: unknown): readonly string[] {
   });
 }
 
+function ownerOf(value: unknown, context: string): HostTokenObtainOwner {
+  if (typeof value !== "object" || value === null)
+    throw new Error(`${context} requires an object argument`);
+  const observed: unknown = Reflect.get(value, "observed");
+  if (observed !== null) assertString(observed, `${context}.observed`);
+  return { observed };
+}
+
+function obtainOwnerOf(value: unknown): HostTokenObtainOwner | null {
+  return value === null ? null : ownerOf(value, "hostTokensObtain.owner");
+}
+
 function hostTokenOf(value: unknown): HostToken {
   if (typeof value !== "object" || value === null)
     throw new Error("hostTokensAdopt.token requires an object argument");
@@ -170,6 +192,10 @@ function hostTokenOf(value: unknown): HostToken {
  */
 function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
   const tokens = bridge.hostTokens;
+  const readSignedInUser = async (): Promise<string | null> =>
+    (await bridge.authTokenStore.get())?.user.id ?? null;
+  let confirmedChanges = 0;
+  let confirmSignedInUser: (userId: string | null) => void = () => undefined;
   // A window may ask before its refreshed sign-in reaches main: the ask then waits for
   // main's next sign-in change, one per person, a newer one answering the older
   // `already-current`. One from before a sign-out answers `superseded` and never mints.
@@ -211,6 +237,13 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
     assertString(userId, "hostTokensEra.userId");
     return tokens.era(userId);
   });
+  bridge.handleSync(
+    RunnerHostSync.hostTokensSignIn,
+    (_event, userId: unknown) => {
+      assertString(userId, "hostTokensSignIn.userId");
+      return tokens.signInKey(userId);
+    },
+  );
   bridge.handleInvoke(
     RunnerHostInvoke.hostTokensObtain,
     async (
@@ -219,16 +252,69 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
       hostId: unknown,
       fresh: unknown,
       expectedEra: unknown,
+      owner: unknown,
     ): Promise<HostTokenObtainReply> => {
       assertString(userId, "hostTokensObtain.userId");
       assertString(hostId, "hostTokensObtain.hostId");
       assertBoolean(fresh, "hostTokensObtain.fresh");
       assertNumber(expectedEra, "hostTokensObtain.expectedEra");
-      const outcome: HostTokenMintOutcome =
-        tokens.era(userId) === expectedEra
-          ? await tokens.obtain(userId, hostId, fresh, null)
-          : { kind: "superseded" };
-      return { outcome, era: tokens.era(userId) };
+      const asked = obtainOwnerOf(owner);
+      // This ask's own: nothing else records under it.
+      const mintOwner =
+        asked === null ? null : { hostId, observed: asked.observed };
+      let outcome: HostTokenMintOutcome;
+      try {
+        outcome =
+          tokens.era(userId) === expectedEra
+            ? await tokens.obtain(
+                userId,
+                hostId,
+                fresh,
+                mintOwner === null
+                  ? { signal: null, owner: null }
+                  : {
+                      signal: null,
+                      owner: mintOwner,
+                      // Main's own observation, read at the write.
+                      observedNow: () =>
+                        processReleasedHosts.currentInstance(hostId).observed,
+                    },
+              )
+            : { kind: "superseded" };
+      } catch (cause) {
+        // A mint main's source failed and recorded as unavailable (a token it
+        // could not save): the window is told what main recorded, so an
+        // earlier refusal stops standing there too. Any other throw rejects.
+        if (
+          mintOwner === null ||
+          tokens.lastFailureOf(userId, mintOwner) !== "unavailable"
+        )
+          throw cause;
+        return {
+          outcome: { kind: "unavailable", detail: "host token not saved" },
+          held: false,
+          recorded: true,
+          signIn: tokens.signInKey(userId),
+          era: tokens.era(userId),
+        };
+      }
+      // The window installs a token only if it is the one main holds now.
+      const held =
+        outcome.kind === "ok" &&
+        tokens.current(userId, hostId)?.token === outcome.token.token;
+      // A failure main's source did not keep, for a sign-in main no longer
+      // holds or an era it has left, is not the window's to record either.
+      const recorded =
+        mintOwner !== null &&
+        (outcome.kind === "ok" ||
+          tokens.lastFailureOf(userId, mintOwner) === outcome.kind);
+      return {
+        outcome,
+        held,
+        recorded,
+        signIn: tokens.signInKey(userId),
+        era: tokens.era(userId),
+      };
     },
   );
   bridge.handleInvoke(
@@ -262,41 +348,89 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
       hostId: unknown,
       token: unknown,
       expectedEra: unknown,
-    ): Promise<HostTokenEraReply> => {
+      owner: unknown,
+    ): Promise<HostTokenAdoptReply> => {
       assertString(userId, "hostTokensAdopt.userId");
       assertString(hostId, "hostTokensAdopt.hostId");
       assertNumber(expectedEra, "hostTokensAdopt.expectedEra");
-      await tokens.adopt(userId, hostId, hostTokenOf(token), expectedEra);
-      return { era: tokens.era(userId) };
+      const { observed } = ownerOf(owner, "hostTokensAdopt.owner");
+      // What main can know of the window's attempt: the host process it was
+      // for, compared with the one main observes now, in the step that writes.
+      // A host main never observes (reached only through the relay) reads
+      // `null` on both sides for life, so there only the era and the order
+      // apply. Whether the window retired the attempt for another reason main
+      // cannot see; the token is still this person's for this process and era.
+      const kept = await tokens.adopt(
+        userId,
+        hostId,
+        hostTokenOf(token),
+        expectedEra,
+        () =>
+          processReleasedHosts.currentInstance(hostId).observed === observed,
+      );
+      return { kept, era: tokens.era(userId) };
     },
   );
   bridge.handleInvoke(
     RunnerHostInvoke.hostTokensForgetUser,
     async (_event, userId: unknown): Promise<HostTokenEraReply> => {
       assertString(userId, "hostTokensForgetUser.userId");
-      await tokens.forgetUser(userId);
+      if (tokens.hasAuthoritativeUserRead === true) {
+        // A renderer can observe the same departure as main, or report it
+        // after the account has returned. Only main's confirmed transition
+        // advances the era. Discard any read overtaken by its watcher.
+        const startedAt = confirmedChanges;
+        const current = await readSignedInUser();
+        if (confirmedChanges === startedAt) confirmSignedInUser(current);
+      } else {
+        await tokens.forgetUser(userId);
+      }
       return { era: tokens.era(userId) };
     },
   );
+  // Only the person signed in here: a window may obtain nothing for anyone
+  // else. Tokens and era are read in one step, after the table is read.
+  bridge.handleInvoke(
+    RunnerHostInvoke.hostTokensSnapshot,
+    async (): Promise<HostTokenSnapshotReply> => {
+      await tokens.whenLoaded();
+      const userId = (await bridge.authTokenStore.get())?.user.id ?? null;
+      if (userId === null)
+        return { userId, era: NO_ISSUED_HOST_TOKEN_ERA, tokens: [] };
+      return {
+        userId,
+        era: tokens.era(userId),
+        tokens: Array.from(tokens.heldFor(userId), ([hostId, token]) => ({
+          hostId,
+          token,
+        })),
+      };
+    },
+  );
   bridge.disposeFns.push(
-    tokens.subscribe(({ userId, hostId }) => {
+    tokens.subscribe(({ userId, hostId, replaced }) => {
       bridge.fanOut(RunnerHostEvent.hostTokensChange, {
         userId,
         hostId,
         token: tokens.current(userId, hostId),
         era: tokens.era(userId),
+        replaced,
       });
     }),
   );
   bridge.disposeFns.push(
     forgetHostTokensOnSignOut(
       {
-        current: async () =>
-          (await bridge.authTokenStore.get())?.user.id ?? null,
-        onChange: (listener) =>
-          bridge.authTokenStore.subscribe((change) => {
-            listener(change.present ? change.userId : null);
-          }),
+        current: readSignedInUser,
+        onChange: (listener) => {
+          confirmSignedInUser = (userId) => {
+            confirmedChanges += 1;
+            listener(userId);
+          };
+          return bridge.authTokenStore.subscribe((change) => {
+            confirmSignedInUser(change.present ? change.userId : null);
+          });
+        },
       },
       tokens,
     ),
@@ -398,6 +532,83 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
     warn: (message) => log.warn(message),
   });
 
+  const sandboxSetupBuildCalls = createSandboxSetupBuildCalls(
+    config.serverBaseUrl,
+    iapProxyToken,
+    fetchEnvironmentTransport,
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.listSandboxSetupBuilds,
+    async (_event, bearer: unknown, environmentId: unknown) => {
+      assertString(bearer, "listSandboxSetupBuilds.bearer");
+      assertString(environmentId, "listSandboxSetupBuilds.environmentId");
+      return sandboxSetupBuildCalls.listSandboxSetupBuilds(
+        bearer,
+        environmentId,
+      );
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.readSandboxSetupBuildLog,
+    async (
+      _event,
+      bearer: unknown,
+      environmentId: unknown,
+      buildId: unknown,
+      before: unknown,
+    ) => {
+      assertString(bearer, "readSandboxSetupBuildLog.bearer");
+      assertString(environmentId, "readSandboxSetupBuildLog.environmentId");
+      assertString(buildId, "readSandboxSetupBuildLog.buildId");
+      if (before !== null)
+        assertString(before, "readSandboxSetupBuildLog.before");
+      return sandboxSetupBuildCalls.readSandboxSetupBuildLog(
+        bearer,
+        environmentId,
+        buildId,
+        before,
+      );
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.rebuildSandboxSetup,
+    async (_event, bearer: unknown, environmentId: unknown, input: unknown) => {
+      assertString(bearer, "rebuildSandboxSetup.bearer");
+      assertString(environmentId, "rebuildSandboxSetup.environmentId");
+      const approval = sandboxSetupApprovalSchema.parse(input);
+      return sandboxSetupBuildCalls.rebuildSandboxSetup(
+        bearer,
+        environmentId,
+        approval,
+      );
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.useSandboxSetupBuild,
+    async (
+      _event,
+      bearer: unknown,
+      environmentId: unknown,
+      buildId: unknown,
+      turnOnCount: unknown,
+    ) => {
+      assertString(bearer, "useSandboxSetupBuild.bearer");
+      assertString(environmentId, "useSandboxSetupBuild.environmentId");
+      assertString(buildId, "useSandboxSetupBuild.buildId");
+      assertNumber(turnOnCount, "useSandboxSetupBuild.turnOnCount");
+      return sandboxSetupBuildCalls.useSandboxSetupBuild(
+        bearer,
+        environmentId,
+        buildId,
+        turnOnCount,
+      );
+    },
+  );
+
   bridge.handleInvoke(
     RunnerHostInvoke.listSandboxes,
     async (_event, bearerToken: unknown) => {
@@ -456,10 +667,36 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
     RunnerHostInvoke.getSandboxCosts,
     async (_event, bearerToken: unknown) => {
       assertString(bearerToken, "getSandboxCosts.bearerToken");
-      return fetchSandboxCostsViaHttp(
+      const session = bridge.authSession.get();
+      if (
+        !session.verified ||
+        session.profile === null ||
+        session.token !== bearerToken
+      ) {
+        return { kind: "unauthorized" };
+      }
+      return readSandboxCostsForAccount(
+        config.serverBaseUrl,
+        await iapProxyToken(),
+        {
+          userId: session.profile.userId,
+          bearerToken,
+          isCurrent: () => bridge.authSession.get() === session,
+        },
+      );
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.getSandboxCost,
+    async (_event, bearerToken: unknown, sandboxId: unknown) => {
+      assertString(bearerToken, "getSandboxCost.bearerToken");
+      assertString(sandboxId, "getSandboxCost.sandboxId");
+      return fetchSandboxCostViaHttp(
         config.serverBaseUrl,
         bearerToken,
         await iapProxyToken(),
+        sandboxId,
       );
     },
   );

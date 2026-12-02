@@ -1,3 +1,4 @@
+import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
@@ -61,6 +62,7 @@ import {
   MAX_LOCAL_ADOPTED_LANDING_MIRRORS,
   useLandingDraftStore,
   emptyLandingDraftWorkspaceSnapshot,
+  type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
 import {
   recordClosedHeaderTab,
@@ -68,6 +70,10 @@ import {
 } from "@/lib/tab-recovery/history";
 import { EMPTY_LANDING_DRAFT_CONTENT } from "@/stores/home/landing-draft-content";
 import { tabSourceRefs } from "@/stores/tabs/source-refs";
+import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
+import { SETUP_ORIGIN } from "@/hooks/sandbox-setup/__tests__/sandbox-setup-origin-fixture";
+import { landingDraftOwnSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import {
   flattenLayoutRefs,
@@ -167,7 +173,7 @@ function controlledStream(): ControlledStream {
   };
   return {
     client: {
-      subscribe: () => {
+      subscribeAtVersion: () => {
         started.value = true;
         return session;
       },
@@ -190,6 +196,7 @@ describe("landing draft host-mirror bookkeeping", () => {
 
   afterEach(() => {
     useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    useStagedSandboxStore.setState({ bySurface: {} });
     useTabRecoveryHistory.setState({ entries: [], ready: true });
     resetLandingDraftRetirementsForTests();
     resetDraftMirrorCoordinatorForTests();
@@ -205,7 +212,7 @@ describe("landing draft host-mirror bookkeeping", () => {
 
     const session = acquireDraftMirrorSession({
       hostId,
-      client: {
+      client: withDraftTestRequestMethods({
         request: (method: string, params: unknown) => {
           if (method === "drafts.list") {
             return Promise.resolve({
@@ -227,7 +234,7 @@ describe("landing draft host-mirror bookkeeping", () => {
           }
           return Promise.reject(new Error(`unexpected ${method}`));
         },
-      } as never,
+      }) as never,
       streamClient: fakeDraftStreamClient(),
       timing: { debounceMs: 0, maxWaitMs: 0 },
     });
@@ -330,6 +337,107 @@ describe("landing draft host-mirror bookkeeping", () => {
       useLandingDraftStore.getState().drafts.find((d) => d.id === id)
         ?.namedHostId,
     ).toBe("host-a");
+  });
+
+  describe("a draft holding setup state keyed by its own id", () => {
+    /** A typed draft: dirty, so only the setup state decides its adoption. */
+    function typedDraft(
+      setup: Pick<
+        LandingDraftTab,
+        "sandboxSetupFixFile" | "sandboxSetupOrigin"
+      >,
+    ): string {
+      const id = useLandingDraftStore.getState().createDraft(null);
+      useLandingDraftStore.setState((state) => ({
+        drafts: state.drafts.map((draft) =>
+          draft.id === id ? { ...draft, ...setup } : draft,
+        ),
+      }));
+      useLandingDraftStore
+        .getState()
+        .setDraftContent(id, EMPTY_LANDING_DRAFT_CONTENT, { from: 1, to: 1 });
+      return id;
+    }
+
+    function stageOwnSandbox(id: string): void {
+      useStagedSandboxStore
+        .getState()
+        .stage(landingDraftOwnSurfaceKey(id), STAGED_NEW_TARGET);
+    }
+
+    it("is never offered to the mirror while it holds a fix file, an origin or an own-key stage", () => {
+      const ordinary = typedDraft({});
+      typedDraft({
+        sandboxSetupFixFile: {
+          environmentId: "env-1",
+          versionId: "version-1",
+          buildId: "build-1",
+          nodeId: "node-1",
+        },
+      });
+      typedDraft({ sandboxSetupOrigin: SETUP_ORIGIN });
+      stageOwnSandbox(typedDraft({}));
+      const cleared = typedDraft({});
+      stageOwnSandbox(cleared);
+      useStagedSandboxStore
+        .getState()
+        .clear(landingDraftOwnSurfaceKey(cleared));
+
+      expect(collectUnadoptedLandingDrafts().map((draft) => draft.id)).toEqual([
+        ordinary,
+        cleared,
+      ]);
+    });
+
+    it("adopts on the next sync once its own stage clears with no origin left", async () => {
+      const hostId = "host-setup-expiry";
+      const upserts: string[] = [];
+      bindLandingAdoptionHost(hostId);
+      const session = acquireDraftMirrorSession({
+        hostId,
+        client: withDraftTestRequestMethods({
+          request: (method: string, params: unknown) => {
+            if (method === "drafts.list") {
+              return Promise.resolve({
+                drafts: [],
+                tombstones: [],
+                snapshotSeq: 0,
+                scopeId: null,
+              });
+            }
+            if (method === "drafts.upsert") {
+              const write = (params as { readonly draft: DraftWrite }).draft;
+              upserts.push(write.draftId);
+              return Promise.resolve({
+                draft: {
+                  ...frozenLandingHostDocument(write.draftId, 1, null),
+                  ownerHostId: hostId,
+                  adoption: { state: "adopted", hostId },
+                },
+              });
+            }
+            return Promise.reject(new Error(`unexpected ${method}`));
+          },
+        }) as never,
+        streamClient: fakeDraftStreamClient(),
+        timing: { debounceMs: 0, maxWaitMs: 0 },
+      });
+      const id = typedDraft({});
+      stageOwnSandbox(id);
+
+      await adoptUnadoptedLandingDraftsForHost(hostId, null);
+      await session.flush([id]);
+      expect(upserts).toEqual([]);
+
+      useStagedSandboxStore.getState().clear(landingDraftOwnSurfaceKey(id));
+      await adoptUnadoptedLandingDraftsForHost(hostId, null);
+      await session.flush([id]);
+      expect(
+        useLandingDraftStore.getState().drafts.find((draft) => draft.id === id)
+          ?.adoption,
+      ).toEqual({ state: "adopted", hostId });
+      expect(upserts).toEqual([id]);
+    });
   });
 
   it("adopted drafts upsert to that host; dropLocalMirror does not host-delete", () => {
@@ -830,7 +938,7 @@ describe("landing draft host-mirror bookkeeping", () => {
     const deletes: string[] = [];
     acquireDraftMirrorSession({
       hostId: "host-a",
-      client: {
+      client: withDraftTestRequestMethods({
         request: (method: string, params: unknown) => {
           if (method === "drafts.list") {
             return Promise.resolve({
@@ -846,7 +954,7 @@ describe("landing draft host-mirror bookkeeping", () => {
           }
           return Promise.reject(new Error(`unexpected ${String(method)}`));
         },
-      } as never,
+      }) as never,
       streamClient: fakeDraftStreamClient(),
       timing: undefined,
     });
@@ -964,7 +1072,7 @@ describe("landing draft host-mirror bookkeeping", () => {
       releaseReadBlob = resolve;
     });
     let readBlobStarted = false;
-    const client = {
+    const client = withDraftTestRequestMethods({
       request: (method: string, params: unknown) => {
         if (method === "drafts.list") {
           return Promise.resolve({
@@ -983,7 +1091,7 @@ describe("landing draft host-mirror bookkeeping", () => {
           return Promise.resolve({ deleted: true });
         return Promise.reject(new Error(`unexpected ${method}`));
       },
-    };
+    });
     acquireDraftMirrorSession({
       hostId,
       client: client as never,
@@ -1076,7 +1184,7 @@ describe("landing draft host-mirror bookkeeping", () => {
       releaseRemote = () => resolve({ ok: false, reason: "missing" });
     });
     let remoteStarted = false;
-    const client = {
+    const client = withDraftTestRequestMethods({
       request: (method: string, _params: unknown) => {
         if (method === "drafts.list") {
           return Promise.resolve({
@@ -1092,7 +1200,7 @@ describe("landing draft host-mirror bookkeeping", () => {
         }
         return Promise.reject(new Error(`unexpected ${method}`));
       },
-    };
+    });
     acquireDraftMirrorSession({
       hostId,
       client: client as never,
@@ -1190,7 +1298,7 @@ describe("landing draft host-mirror bookkeeping", () => {
     };
     const x = gate();
     const y = gate();
-    const client = {
+    const client = withDraftTestRequestMethods({
       request: (method: string, params: unknown) => {
         if (method === "drafts.list") {
           return Promise.resolve({
@@ -1216,7 +1324,7 @@ describe("landing draft host-mirror bookkeeping", () => {
         }
         return Promise.reject(new Error(`unexpected ${method}`));
       },
-    };
+    });
     acquireDraftMirrorSession({
       hostId,
       client: client as never,
@@ -1312,6 +1420,7 @@ describe("landing draft host-mirror bookkeeping", () => {
     const hostId = "host-composer-order";
     const draftId = "draft-composer-order";
     const chatId = "chat-composer-order";
+    const address = { epicId: "epic-order", chatId };
     const stream = controlledStream();
     const slowHash = "ab".repeat(32);
 
@@ -1323,7 +1432,7 @@ describe("landing draft host-mirror bookkeeping", () => {
       openSlow = () => resolve({ ok: false, reason: "missing" });
     });
     let slowStarted = false;
-    const client = {
+    const client = withDraftTestRequestMethods({
       request: (method: string) => {
         if (method === "drafts.list") {
           return Promise.resolve({
@@ -1339,7 +1448,7 @@ describe("landing draft host-mirror bookkeeping", () => {
         }
         return Promise.reject(new Error(`unexpected ${method}`));
       },
-    };
+    });
     acquireDraftMirrorSession({
       hostId,
       client: client as never,
@@ -1394,13 +1503,13 @@ describe("landing draft host-mirror bookkeeping", () => {
     });
     // Revision 2 carries no image, so it installs immediately.
     await applyIncomingDraftDocument(composerDocument(2, "newer", []));
-    expect(readComposerDraftSnapshot(chatId).content).toEqual(typed("newer"));
+    expect(readComposerDraftSnapshot(address).content).toEqual(typed("newer"));
 
     // Now revision 1's read finishes. It must not land.
     openSlow?.();
     await applyingOld;
-    expect(readComposerDraftSnapshot(chatId).content).toEqual(typed("newer"));
-    expect(readComposerDraftSnapshot(chatId).hostRevision).toBe(2);
+    expect(readComposerDraftSnapshot(address).content).toEqual(typed("newer"));
+    expect(readComposerDraftSnapshot(address).hostRevision).toBe(2);
 
     // The new-conversation modal is the third store on this path and had the
     // same gap. Same schedule, same row.
@@ -1531,17 +1640,18 @@ describe("landing draft host-mirror bookkeeping", () => {
     // stale document straight through, on exactly the drafts users have.
     const hostId = "host-ack-owner";
     const chatId = "chat-ack-owner";
+    const address = { epicId: "epic-ack-owner", chatId };
     const typed = (text: string) => ({
       type: "doc" as const,
       content: [{ type: "paragraph", content: [{ type: "text", text }] }],
     });
-    useComposerDraftStore.getState().setSnapshot(chatId, typed("local"), null);
-    const draftId = readComposerDraftSnapshot(chatId).draftId;
+    useComposerDraftStore.getState().setSnapshot(address, typed("local"), null);
+    const draftId = readComposerDraftSnapshot(address).draftId;
     if (draftId === null) throw new Error("expected a minted draft id");
     // The ACK for the flush that published it. Nothing else touches the row,
     // so this is the only thing that has ever named a host.
     composerDraftRememberSynced(draftId, 3, Number.POSITIVE_INFINITY, hostId);
-    expect(readComposerDraftSnapshot(chatId).hostRevision).toBe(3);
+    expect(readComposerDraftSnapshot(address).hostRevision).toBe(3);
 
     await applyIncomingDraftDocument({
       draftId,
@@ -1570,8 +1680,8 @@ describe("landing draft host-mirror bookkeeping", () => {
       },
     });
 
-    expect(readComposerDraftSnapshot(chatId).content).toEqual(typed("local"));
-    expect(readComposerDraftSnapshot(chatId).hostRevision).toBe(3);
+    expect(readComposerDraftSnapshot(address).content).toEqual(typed("local"));
+    expect(readComposerDraftSnapshot(address).hostRevision).toBe(3);
   });
 
   it("does not let an older ACK lower the composer or new-chat frontier (DRIVE RED)", async () => {
@@ -1622,16 +1732,17 @@ describe("landing draft host-mirror bookkeeping", () => {
     });
 
     const chatId = "chat-late-ack";
+    const address = { epicId: "epic-late-ack", chatId };
     const draftId = "draft-late-ack";
     await applyIncomingDraftDocument(composerDoc(draftId, chatId, 3, "newest"));
-    expect(readComposerDraftSnapshot(chatId).hostRevision).toBe(3);
+    expect(readComposerDraftSnapshot(address).hostRevision).toBe(3);
     // The in-flight write's ACK finally lands, naming its own older commit.
     composerDraftRememberSynced(draftId, 1, Number.POSITIVE_INFINITY, hostId);
     await applyIncomingDraftDocument(
       composerDoc(draftId, chatId, 2, "remote older"),
     );
-    expect(readComposerDraftSnapshot(chatId).content).toEqual(typed("newest"));
-    expect(readComposerDraftSnapshot(chatId).hostRevision).toBe(3);
+    expect(readComposerDraftSnapshot(address).content).toEqual(typed("newest"));
+    expect(readComposerDraftSnapshot(address).hostRevision).toBe(3);
 
     // New-chat keeps its own copy of the same field, and the same ACK path
     // reaches it through the shared sink.
@@ -1777,7 +1888,7 @@ describe("landing draft host-mirror bookkeeping", () => {
       return promise;
     };
     const stream = controlledStream();
-    const client = {
+    const client = withDraftTestRequestMethods({
       request: (method: string, params: unknown) => {
         if (method === "drafts.list") {
           return Promise.resolve({
@@ -1792,7 +1903,7 @@ describe("landing draft host-mirror bookkeeping", () => {
         }
         return Promise.reject(new Error(`unexpected ${method}`));
       },
-    };
+    });
     acquireDraftMirrorSession({
       hostId,
       client: client as never,
@@ -1928,14 +2039,14 @@ describe("landing draft host-mirror bookkeeping", () => {
         pending.set(hash, { resolve });
         return promise;
       };
-      const client = {
+      const client = withDraftTestRequestMethods({
         request: (method: string, params: unknown) => {
           if (method === "drafts.readBlob") {
             return readBlob((params as { readonly sha256: string }).sha256);
           }
           return Promise.reject(new Error(`unexpected ${method}`));
         },
-      };
+      });
       acquireDraftMirrorSession({
         hostId,
         client: client as never,
@@ -2114,7 +2225,7 @@ describe("landing draft host-mirror bookkeeping", () => {
     const stream = controlledStream();
     acquireDraftMirrorSession({
       hostId,
-      client: {
+      client: withDraftTestRequestMethods({
         request: (method: string, params: unknown) => {
           if (method === "drafts.list") {
             return Promise.resolve({
@@ -2130,7 +2241,7 @@ describe("landing draft host-mirror bookkeeping", () => {
           }
           return Promise.reject(new Error(`unexpected ${method}`));
         },
-      } as never,
+      }) as never,
       streamClient: stream.client,
       timing: undefined,
     });
@@ -2277,7 +2388,7 @@ describe("landing draft host-mirror bookkeeping", () => {
 
     acquireDraftMirrorSession({
       hostId,
-      client: {
+      client: withDraftTestRequestMethods({
         request: (method: string, params: unknown) => {
           if (method === "drafts.list") {
             return Promise.resolve({
@@ -2293,7 +2404,7 @@ describe("landing draft host-mirror bookkeeping", () => {
           }
           return Promise.reject(new Error(`unexpected ${method}`));
         },
-      } as never,
+      }) as never,
       streamClient: fakeDraftStreamClient(),
       timing: undefined,
     });
@@ -2317,7 +2428,7 @@ describe("landing draft host-mirror bookkeeping", () => {
         const stream = controlledStream();
         acquireDraftMirrorSession({
           hostId,
-          client: {
+          client: withDraftTestRequestMethods({
             request: (method: string) => {
               if (method === "drafts.list") {
                 return Promise.resolve({
@@ -2329,7 +2440,7 @@ describe("landing draft host-mirror bookkeeping", () => {
               }
               return Promise.reject(new Error(`unexpected ${method}`));
             },
-          } as never,
+          }) as never,
           streamClient: stream.client,
           timing: undefined,
         });
@@ -2437,7 +2548,7 @@ describe("landing draft host-mirror bookkeeping", () => {
         const stream = controlledStream();
         acquireDraftMirrorSession({
           hostId,
-          client: {
+          client: withDraftTestRequestMethods({
             request: (method: string) => {
               if (method === "drafts.list") {
                 return Promise.resolve({
@@ -2449,7 +2560,7 @@ describe("landing draft host-mirror bookkeeping", () => {
               }
               return Promise.reject(new Error(`unexpected ${method}`));
             },
-          } as never,
+          }) as never,
           streamClient: stream.client,
           timing: undefined,
         });
@@ -2542,7 +2653,7 @@ describe("landing draft host-mirror bookkeeping", () => {
       const stream = controlledStream();
       acquireDraftMirrorSession({
         hostId,
-        client: {
+        client: withDraftTestRequestMethods({
           request: (method: string) =>
             method === "drafts.list"
               ? Promise.resolve({
@@ -2552,7 +2663,7 @@ describe("landing draft host-mirror bookkeeping", () => {
                   scopeId: null,
                 })
               : Promise.reject(new Error(`unexpected ${method}`)),
-        } as never,
+        }) as never,
         streamClient: stream.client,
         timing: undefined,
       });
@@ -2740,7 +2851,7 @@ describe("landing draft host-mirror bookkeeping", () => {
       const stream = controlledStream();
       acquireDraftMirrorSession({
         hostId,
-        client: {
+        client: withDraftTestRequestMethods({
           request: (method: string) => {
             if (method === "drafts.list") {
               return Promise.resolve({
@@ -2752,7 +2863,7 @@ describe("landing draft host-mirror bookkeeping", () => {
             }
             return Promise.reject(new Error(`unexpected ${method}`));
           },
-        } as never,
+        }) as never,
         streamClient: stream.client,
         timing: undefined,
       });
@@ -2853,7 +2964,7 @@ describe("landing draft host-mirror bookkeeping", () => {
       };
       acquireDraftMirrorSession({
         hostId: PLACEMENT,
-        client: {
+        client: withDraftTestRequestMethods({
           request: (method: string, params: unknown) => {
             if (method === "drafts.list") {
               return Promise.resolve({
@@ -2868,7 +2979,7 @@ describe("landing draft host-mirror bookkeeping", () => {
             }
             return Promise.reject(new Error(`unexpected ${String(method)}`));
           },
-        } as never,
+        }) as never,
         streamClient: fakeDraftStreamClient(),
         timing: { debounceMs: 0, maxWaitMs: 0 },
       });

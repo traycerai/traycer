@@ -139,6 +139,8 @@ export function WorkspaceFolderSummaryControl(props: {
   readonly onFirstTaskSetupComplete?: () => void;
   readonly items: ReadonlyArray<WorkspaceRunItem>;
   readonly readOnly: boolean;
+  /** One line telling the person why `readOnly` holds, shown with the folders. */
+  readonly readOnlyNote?: string;
   readonly bindingResolved: boolean;
   readonly addFolderPending: boolean;
   readonly addFolderDisabled: boolean;
@@ -153,6 +155,8 @@ export function WorkspaceFolderSummaryControl(props: {
   /** True while a captured Update/teardown run is in flight. */
   readonly discardDisabled: boolean;
   readonly onEditEnvironment: (workspacePath: string) => void;
+  /** Why repository settings are unavailable, or `null` while they are. */
+  readonly environmentDisabledReason: string | null;
   /**
    * Re-derives these folders from disk, or `null` on a surface with no host to
    * ask. The picker is the only place the Local branch label can be corrected:
@@ -183,9 +187,8 @@ export function WorkspaceFolderSummaryControl(props: {
   // `onKeyDown` therefore never fires. The profile dropdown can use a
   // content-level handler precisely because a Radix menu does take focus.
   //
-  // Unlike the owner hover card's `R`, this one DOES defer to text fields: the
-  // popover holds the new-worktree branch input, so an unguarded listener
-  // would swallow every "r" typed into a branch name.
+  // Defers to text fields: the popover holds the new-worktree branch input,
+  // so an unguarded listener would swallow every "r" typed into a branch name.
   //
   // `canRefresh` repeats the button's own disabled condition rather than
   // relying on it: a disabled button ignores clicks, but nothing stops this
@@ -199,16 +202,14 @@ export function WorkspaceFolderSummaryControl(props: {
   // longer on screen, refreshing the hidden pane and swallowing the keystroke
   // from the focused one. `useActivePaneEffect` is the canonical gate for
   // exactly this class of pane-local global ownership.
-  // Claimed through the shared owner, not bound at the window directly: the
-  // worktree owner hover card binds bare `R` too, and can be open in this same
-  // pane. Two raw window listeners would both fire - `preventDefault` stops the
-  // browser, not a sibling listener - so one `R` would refresh both surfaces,
-  // including the card, which deliberately does not defer to text fields.
+  // Claimed through the shared owner, not bound at the window directly: two
+  // raw window listeners for one letter would both fire - `preventDefault`
+  // stops the browser, not a sibling listener.
   //
   // The claim depends only on the popover being open and refreshable, never on
   // `triggerRefresh` - that identity moves every time `refreshing` toggles, and
-  // re-claiming on it would push this picker back above an owner card that
-  // opened after it just because a refresh finished. See `useBareKeyClaimer`.
+  // re-claiming on it would push this picker back above a surface that claimed
+  // the key after it just because a refresh finished. See `useBareKeyClaimer`.
   const claimRefreshKey = useBareKeyClaimer("r", (event) => {
     if (isEditableEventTarget(event.target)) return;
     event.preventDefault();
@@ -255,6 +256,7 @@ export function WorkspaceFolderSummaryControl(props: {
       <WorkspaceSummaryTrigger
         items={props.items}
         readOnly
+        readOnlyNote={props.readOnlyNote}
         bindingResolved={props.bindingResolved}
         draftPending={props.draftPending === true}
         className="max-w-full"
@@ -351,6 +353,7 @@ export function WorkspaceFolderSummaryControl(props: {
         discardDisabled={props.discardDisabled}
         draftPending={props.draftPending === true}
         onEditEnvironment={props.onEditEnvironment}
+        environmentDisabledReason={props.environmentDisabledReason}
         readOnly={false}
         bindingResolved={props.bindingResolved}
         recentWorkspaces={props.recentWorkspaces}

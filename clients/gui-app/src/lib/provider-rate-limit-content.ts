@@ -7,13 +7,10 @@ import type { ProviderRateLimitQueryState } from "@/components/settings/panels/p
 import {
   envelopeDegradedReason,
   resolveRetainedProviderRateLimits,
+  type AvailableProviderRateLimits,
+  type ProviderRateLimitSnapshot,
 } from "@/lib/rate-limits/rate-limit-envelope";
-
-/** The provider snapshot arms that actually carry usage detail. */
-type AvailableProviderRateLimits = Extract<
-  ProviderRateLimits,
-  { available: true }
->;
+import { ownValue } from "@/lib/own-value";
 
 /**
  * The loading/error/empty/data branch every rate-limit surface needs.
@@ -27,7 +24,7 @@ export type ProviderRateLimitViewState =
   | { readonly kind: "empty" }
   | {
       readonly kind: "data";
-      readonly data: ProviderRateLimits;
+      readonly data: ProviderRateLimitSnapshot;
       /**
        * True when `data` is a retained last-known-good reading shown after the
        * latest poll failed - a transient envelope reason
@@ -211,7 +208,7 @@ export function formatChatCredentialNotice(
     case "cloud-provider":
       return [
         text(
-          `Chats here run on ${CLOUD_PROVIDER_NAMES[credential.source] ?? credential.source}, so there are no plan limits to show.`,
+          `Chats here run on ${ownValue(CLOUD_PROVIDER_NAMES, credential.source) ?? credential.source}, so there are no plan limits to show.`,
         ),
       ];
   }
@@ -352,7 +349,7 @@ export function titleCaseFromToken(value: string): string {
  * A provider's plan/tier label, where one is fetched - the header popover
  * shows this as a chip next to the provider name, where the
  * provider reports one. Codex (`planType`), Claude Code (`subscriptionType`),
- * Grok (`subscriptionTier`) and Antigravity (`planName`) report a plan/tier;
+ * and Grok (`subscriptionTier`) report a plan/tier;
  * OpenRouter, Kilo Code,
  * Hugging Face and Cursor have no analogous field, so they always resolve to
  * `null` and render no chip.
@@ -375,10 +372,6 @@ export function resolveProviderPlanLabel(
       return data.subscriptionTier;
     case "opencode":
       return "Go";
-    // Antigravity's plan is the Cloud Code tier's display name ("Google AI
-    // Pro"), already display-ready, so it is shown verbatim.
-    case "antigravity":
-      return data.planName;
     // None of the credit providers report a tier - Hugging Face's billing-usage
     // endpoint carries no plan field either, and Cursor's current-period usage
     // reports the plan's SIZE (an included-credit allowance) but never its

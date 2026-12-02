@@ -53,6 +53,7 @@ import type {
   ToolCallManagedCommand,
   ToolCallMcpAppStamp,
   ToolCallFeedbackDraftStamp,
+  ToolCallSandboxSetupProposalStamp,
   ToolCallArtifactStamp,
   ToolInputDetail,
   WorkflowMeta,
@@ -214,6 +215,7 @@ export interface ToolSegment {
   // Feedback the call drafted for the reader to send or skip (null for every
   // other call). Routes the call to the draft's card.
   feedbackDraft: ToolCallFeedbackDraftStamp | null;
+  readonly sandboxSetupProposal?: ToolCallSandboxSetupProposalStamp;
 }
 
 // Recursive: a subagent's own children can themselves be nested subagent
@@ -857,7 +859,7 @@ export interface ChatMessage {
   /**
    * The message a row answers, by its message id: on a bot's row, the
    * member's post its direct reply answers (Tracy Bots, reply mode
-   * `direct`); on a member's row, the message they chose to reply to (T166).
+   * `direct`); on a member's row, the message they chose to reply to.
    * Absent on every other row.
    */
   repliesTo?: string;

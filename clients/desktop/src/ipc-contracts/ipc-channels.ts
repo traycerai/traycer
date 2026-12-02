@@ -49,6 +49,8 @@ export const RunnerHostInvoke = {
   hostTokensRenew: "runnerHost:auth:hostTokens:renew",
   hostTokensAdopt: "runnerHost:auth:hostTokens:adopt",
   hostTokensForgetUser: "runnerHost:auth:hostTokens:forgetUser",
+  // The signed-in person's held tokens, read once as a window's copy starts.
+  hostTokensSnapshot: "runnerHost:auth:hostTokens:snapshot",
   // Remote Host Support (§7): `GET /api/v3/hosts` with the user bearer. Run in
   // main for the same CORS reason as the token validators — authn-v3's CORS
   // allow-list is the web dashboard origin, not the app renderer.
@@ -92,6 +94,10 @@ export const RunnerHostInvoke = {
   // The sandbox control plane (traycer-server `/api/sandboxes`). Same CORS
   // reason as the registry calls above: traycer-server's allow-list is the web
   // dashboard origin, so the renderer cannot reach it directly.
+  listSandboxSetupBuilds: "runnerHost:sandboxes:setup:builds",
+  readSandboxSetupBuildLog: "runnerHost:sandboxes:setup:log",
+  rebuildSandboxSetup: "runnerHost:sandboxes:setup:rebuild",
+  useSandboxSetupBuild: "runnerHost:sandboxes:setup:use",
   listSandboxes: "runnerHost:sandboxes:list",
   // The environment directory (`/api/environments`), same reason.
   listEnvironments: "runnerHost:environments:list",
@@ -100,6 +106,7 @@ export const RunnerHostInvoke = {
   // A task's team-environment attachment (`/api/tasks/environment-attachment`), same reason.
   attachTaskEnvironment: "runnerHost:tasks:attachEnvironment",
   getSandboxCosts: "runnerHost:sandboxes:costs",
+  getSandboxCost: "runnerHost:sandboxes:cost",
   getSandboxCatalogue: "runnerHost:sandboxes:catalogue",
   // traycer-server's Traycer model catalog, for a sandbox's model picker.
   getTraycerModels: "runnerHost:traycer:models",
@@ -237,6 +244,8 @@ export const RunnerHostInvoke = {
   supportFreezeEvidence: "runnerHost:support:evidence:freeze",
   supportDiscardFrozenEvidence: "runnerHost:support:evidence:discard",
   supportReadFrozenLogTail: "runnerHost:support:evidence:log:tail",
+  supportFreezeOtherHostLogs:
+    "runnerHost:support:evidence:otherHostLogs:freeze",
   supportSaveDiagnosticBundle: "runnerHost:support:diagnosticBundle:save",
   // Per-install report ledger. Read-only surface for the dialog's
   // "Nth time on this install" strip; sightings write via freezeEvidence,
@@ -279,7 +288,7 @@ export const RunnerHostInvoke = {
   windowCaptureRegion: "runnerHost:window:captureRegion",
   windowFlashFrame: "runnerHost:window:flashFrame",
   windowSetProgressBar: "runnerHost:window:setProgressBar",
-  windowSetBadge: "runnerHost:app:setBadge",
+  appSetBadgeCount: "runnerHost:app:setBadgeCount",
   windowSetRepresentedFilename: "runnerHost:window:setRepresentedFilename",
   windowSetDocumentEdited: "runnerHost:window:setDocumentEdited",
   windowSetContentProtection: "runnerHost:window:setContentProtection",
@@ -462,6 +471,7 @@ export const RunnerHostInvoke = {
   browserViewGuestViewportResult: "runnerHost:browserView:guest:viewportResult",
   browserViewGuestDrawHoldApplied:
     "runnerHost:browserView:guest:drawHoldApplied",
+  browserViewAgentFocusReport: "runnerHost:browserView:agentFocus:report",
   browserViewSetReservedChords: "runnerHost:browserView:setReservedChords",
   browserViewFindInPage: "runnerHost:browserView:findInPage",
   browserViewStopFindInPage: "runnerHost:browserView:stopFindInPage",
@@ -622,6 +632,7 @@ export const RunnerHostEvent = {
     "runnerHost:event:browserView:guest:drawHoldRequested",
   browserViewGuestDrawHoldReleased:
     "runnerHost:event:browserView:guest:drawHoldReleased",
+  browserViewAgentFocusSignal: "runnerHost:event:browserView:agentFocus:signal",
   browserViewNativeTabStatusChange:
     "runnerHost:event:browserView:nativeTab:statusChange",
   browserViewFindChange: "runnerHost:event:browserView:findChange",
@@ -685,6 +696,10 @@ export const RunnerHostSync = {
   // A person's host-token era, held by main alone: the renderer reads it at
   // the moment work begins, so it never holds one main did not issue.
   hostTokensEra: "runnerHost:sync:hostTokensEra",
+  // A SHA-256 digest of the sign-in main holds for a person, or null when main
+  // holds none; never the token: a window keeps a refused mint's record only
+  // under the sign-in main holds.
+  hostTokensSignIn: "runnerHost:sync:hostTokensSignIn",
   // `"managed"` or `"none"`: whether this app instance runs the local-host
   // lanes, pinned at boot from the lifecycle policy (restart-to-apply).
   localHostCapability: "runnerHost:sync:localHostCapability",

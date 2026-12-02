@@ -122,6 +122,7 @@ function HandoffAndToasts(props: {
     // conservative answer for a mount that is only present to own the
     // restore/state decision these cases are about.
     getDraftBlobBridgeSupported: () => false,
+    isQueueEditOpen: () => false,
   });
   return createElement(ChatTileErrorNoticeToasts, { handle: props.handle });
 }
@@ -3642,7 +3643,7 @@ describe("epic-parking - fine-grained chat settlement states (pins 6-9)", () => 
     // The composer holds a NEWER draft, so the rejected prompt is stated,
     // not handed back.
     useComposerDraftStore.getState().replaceDraft(
-      CHAT_ID,
+      { epicId: EPIC, chatId: CHAT_ID },
       {
         type: "doc",
         content: [

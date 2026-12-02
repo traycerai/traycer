@@ -30,7 +30,10 @@ import { expectScrollableDialogLayout } from "@/components/ui/__tests__/dialog-s
  * host identities in place of a real `<HostRuntimeProvider>`.
  */
 
-vi.mock("@/lib/host/stream-runtime-context", () => ({
+vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/host/stream-runtime-context")
+  >()),
   useWsStreamClient: () => null,
   useStreamMethodSupport: () => "supported",
   useStreamMethodSchemaVersion: () => null,
@@ -290,6 +293,8 @@ function surfacesProps(
     queue: {
       editingItem: null,
       editingItemId: null,
+      editChangesWorkspace: false,
+      editFoldersBlocked: false,
       value: { status: "idle", items: [] },
       resumeRequested: false,
       keepPausedRequested: false,

@@ -41,6 +41,7 @@ import {
   composerEditorAt,
   typeIntoEditor,
 } from "./comment-submit-test-support";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
 // The popover and its Send to chat slot run for real. What is mocked lies
 // outside them: the chat roster, revealing a chat, the host's copy of the
@@ -293,12 +294,12 @@ describe("the comment draft box's Send to chat", () => {
     });
     expect(useAnchoredDraftStore.getState().byEpicId[EPIC_ID]).toBeUndefined();
     expect(onClosed).toHaveBeenCalledOnce();
-    expect(readComposerDraftSnapshot("chat-1").content.content).toEqual([
-      { type: "paragraph" },
-    ]);
+    expect(
+      readComposerDraftSnapshot(epic1Chat("chat-1")).content.content,
+    ).toEqual([{ type: "paragraph" }]);
   });
 
-  it("appends the typed text to the chosen chat's composer", async () => {
+  it("attaches the typed text to the element in the chosen chat", async () => {
     storeDraft({});
     renderPopover(SURFACE);
     typeIntoEditor(composerEditorAt(0), "make this bolder");
@@ -308,12 +309,10 @@ describe("the comment draft box's Send to chat", () => {
     await waitFor(() => {
       expect(reveal).toHaveBeenCalledWith("chat-1");
     });
-    expect(readComposerDraftSnapshot("chat-1").content.content).toEqual([
-      {
-        type: "paragraph",
-        content: [{ type: "text", text: "make this bolder" }],
-      },
-    ]);
+    expect(attach.mock.calls[0][0].record.comment).toBe("make this bolder");
+    expect(
+      readComposerDraftSnapshot(epic1Chat("chat-1")).content.content,
+    ).toEqual([{ type: "paragraph" }]);
   });
 
   it("keeps the draft and shows the failure when the attach fails", async () => {
@@ -330,9 +329,9 @@ describe("the comment draft box's Send to chat", () => {
     expect(useAnchoredDraftStore.getState().byEpicId[EPIC_ID]).toBeDefined();
     expect(reveal).not.toHaveBeenCalled();
     expect(onClosed).not.toHaveBeenCalled();
-    expect(readComposerDraftSnapshot("chat-1").content.content).toEqual([
-      { type: "paragraph" },
-    ]);
+    expect(
+      readComposerDraftSnapshot(epic1Chat("chat-1")).content.content,
+    ).toEqual([{ type: "paragraph" }]);
   });
 
   it("keeps a click in the real picker inside the box: no discard prompt, one send", async () => {
@@ -357,12 +356,10 @@ describe("the comment draft box's Send to chat", () => {
     });
     expect(confirm).not.toHaveBeenCalled();
     expect(attach).toHaveBeenCalledOnce();
-    expect(readComposerDraftSnapshot("chat-1").content.content).toEqual([
-      {
-        type: "paragraph",
-        content: [{ type: "text", text: "make this bolder" }],
-      },
-    ]);
+    expect(attach.mock.calls[0][0].record.comment).toBe("make this bolder");
+    expect(
+      readComposerDraftSnapshot(epic1Chat("chat-1")).content.content,
+    ).toEqual([{ type: "paragraph" }]);
     expect(useAnchoredDraftStore.getState().byEpicId[EPIC_ID]).toBeUndefined();
   });
 
@@ -404,16 +401,11 @@ describe("the draft box's New chat", () => {
     });
     expect(
       useNewConversationAnnotationStore.getState().byEpicId[EPIC_ID],
-    ).toHaveLength(1);
+    ).toMatchObject([{ comment: "make this bolder" }]);
     expect(
       useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID]
         ?.content?.content,
-    ).toEqual([
-      {
-        type: "paragraph",
-        content: [{ type: "text", text: "make this bolder" }],
-      },
-    ]);
+    ).toBeUndefined();
     expect(useNewConversationModalOpenStore.getState().request).toEqual({
       epicId: EPIC_ID,
       tabId: SCOPE.viewTabId,

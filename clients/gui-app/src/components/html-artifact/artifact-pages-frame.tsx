@@ -1,6 +1,8 @@
+import { ChatStickyOffsetContext } from "@/components/chat/chat-sticky-offset-context";
 import { useArtifactExpanded } from "@/components/artifacts/artifact-expanded-context";
 import { ArtifactExpandButton } from "@/components/artifacts/artifact-expand-button";
 import {
+  useContext,
   useEffect,
   useEffectEvent,
   useImperativeHandle,
@@ -11,7 +13,10 @@ import {
   type Ref,
 } from "react";
 import { ArrowLeft, House, Minus, MoreHorizontal, Plus } from "lucide-react";
-import { ActualSizeGlyph } from "@/components/epic-canvas/zoom-controls/zoom-controls";
+import {
+  ActualSizeGlyph,
+  ZoomLevelField,
+} from "@/components/epic-canvas/zoom-controls/zoom-controls";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useIsNarrowWindow } from "@/hooks/ui/use-narrow-window";
 import {
@@ -35,6 +40,7 @@ import {
 } from "@/lib/sandbox/artifact-serving";
 import type {
   SandboxBridgeHost,
+  SandboxHtmlScroll,
   SandboxHtmlView,
   SandboxSize,
   SandboxStatus,
@@ -58,7 +64,7 @@ const ESTIMATED_CONTROLS_BOTTOM_PX = { fine: 44, coarse: 62 } as const;
  * The space a filling page keeps above its content for the controls floating
  * over its top edge: their bottom edge, measured, so a row of controls that
  * wraps on a narrow tile still clears the page. A page in the chat keeps
- * none, since its controls only come up on hover.
+ * none, since its toolbar occupies its own row above the frame.
  */
 function useControlsInset(
   controls: HTMLDivElement | null,
@@ -112,14 +118,14 @@ function pageNavigationFor(
 }
 
 /**
- * The page's controls, floating over its top-right corner in the same shell
- * as a markdown artifact's version-history button.
+ * Inline controls stick within the preview; filling pages keep their
+ * controls over the top-right corner.
  */
 function ArtifactPageControls(props: {
   /** Hands over the chip's element, for measuring the room it takes. */
   readonly onElement: (element: HTMLDivElement | null) => void;
-  /** In the chat the page is a row among others, so its controls come up on hover like every other row's, and stay on touch. */
-  readonly revealOnHover: boolean;
+  /** Inline previews keep their controls in the transcript scrollport. */
+  readonly inline: boolean;
   readonly controlSize: "icon-touch" | "icon-sm";
   readonly pages: PageNavigationState | null;
   readonly onBack: () => void;
@@ -132,7 +138,7 @@ function ArtifactPageControls(props: {
 }) {
   const {
     onElement,
-    revealOnHover,
+    inline,
     controlSize,
     pages,
     onBack,
@@ -142,23 +148,25 @@ function ArtifactPageControls(props: {
     toolbarControls,
     menuItems,
   } = props;
+  const stickyOffset = useContext(ChatStickyOffsetContext);
   const anythingAfterPages =
     zoom !== null || toolbarControls !== undefined || menuItems !== undefined;
   return (
     <div
       ref={onElement}
-      // On a narrow window the chip sits in flow above the frame instead
-      // (`useControlsInset` keeps no room for it there).
-      className="pointer-events-none absolute top-2 right-2 z-30 flex max-w-[calc(100%-1rem)] items-start max-md:static max-md:max-w-full max-md:shrink-0 max-md:justify-end max-md:p-1"
+      data-legend-list-anchor-skip={inline ? "" : undefined}
+      style={inline ? { top: stickyOffset } : undefined}
+      className={cn(
+        "z-30 flex items-start",
+        inline
+          ? "sticky w-full shrink-0 justify-end border-b bg-canvas p-1"
+          : "pointer-events-none absolute top-2 right-2 max-w-[calc(100%-1rem)] max-md:static max-md:max-w-full max-md:shrink-0 max-md:justify-end max-md:p-1",
+      )}
     >
       <div
         role="toolbar"
         aria-label="HTML artifact controls"
-        className={cn(
-          "pointer-events-auto flex flex-wrap items-center justify-end gap-0.5 rounded-md border border-border/60 bg-canvas p-0.5 shadow-sm",
-          revealOnHover &&
-            "pointer-events-none opacity-0 transition-opacity group-focus-within/artifact-page:pointer-events-auto group-focus-within/artifact-page:opacity-100 group-hover/artifact-page:pointer-events-auto group-hover/artifact-page:opacity-100 motion-reduce:transition-none pointer-coarse:pointer-events-auto pointer-coarse:opacity-100",
-        )}
+        className="pointer-events-auto flex flex-wrap items-center justify-end gap-0.5 rounded-md border border-border/60 bg-canvas p-0.5 shadow-sm"
       >
         {pages === null ? null : (
           <>
@@ -411,10 +419,19 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
   }
   const { currentPath } = current;
 
+  // An edit to the artifact loads a fresh document, which opens where the
+  // reader was on the one it replaced. Moving to another page drops it, so
+  // that page, and this one when the reader comes back, open at the top as a
+  // link's target does.
+  const scrollRef = useRef<{
+    readonly path: string;
+    readonly scroll: SandboxHtmlScroll;
+  } | null>(null);
   const pageNavigation: SandboxPageNavigation = {
     path: currentPath,
     visit: current.visit,
     onNavigate: (path) => {
+      if (scrollRef.current?.path !== path) scrollRef.current = null;
       setProvenPage({ path });
       setHistory((previous) =>
         path === previous.currentPath
@@ -542,19 +559,23 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
     // row would stay zoom-disabled until something else happened to send a view.
     // `tellReadyPage` reads the live scale, so the reader keeps theirs.
   }, [provenPage, commentingHere, fills]);
+  const restoreScroll = useEffectEvent(() => {
+    const kept = scrollRef.current;
+    if (!ready || provenPage === null || kept?.path !== provenPage.path) return;
+    bridgeRef.current?.restoreHtmlScroll(kept.scroll);
+  });
+  // After the view above: the offsets were taken at the reader's zoom.
+  useEffect(() => {
+    restoreScroll();
+  }, [provenPage]);
   const pages = pageNavigationFor(source.manifest, current);
   const zoom = fills ? { ready, scale } : null;
   const pageInsetTop = useControlsInset(controlsElement, fills, coarsePointer);
   return (
-    <div
-      className={cn(
-        "group/artifact-page relative flex w-full flex-col",
-        fills && "h-full",
-      )}
-    >
+    <div className={cn("relative flex w-full flex-col", fills && "h-full")}>
       <ArtifactPageControls
         onElement={setControlsElement}
-        revealOnHover={!fills}
+        inline={!fills}
         controlSize={controlSize}
         pages={pages}
         onBack={goBack}
@@ -598,6 +619,10 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
             scaleRef.current = next;
             setScale(next);
           }}
+          onHtmlScroll={(scroll) => {
+            if (provenPage !== null)
+              scrollRef.current = { path: provenPage.path, scroll };
+          }}
           onTextSelection={(selection) => onTextSelection?.(selection)}
           onArtifactLink={openArtifactLink}
           pageNavigation={pageNavigation}
@@ -632,13 +657,7 @@ function pageStandIn(
   actions: { readonly goHome: () => void; readonly readAgain: () => void },
 ): ReactNode {
   if (history.unreachable) {
-    return (
-      <PageStandIn
-        sentence="Couldn't load this page from its host."
-        action="Retry"
-        onAct={actions.readAgain}
-      />
-    );
+    return <UnreachablePageStandIn onRetry={actions.readAgain} />;
   }
   if (history.missing) {
     return (
@@ -650,6 +669,19 @@ function pageStandIn(
     );
   }
   return null;
+}
+
+/** Stands in for a page whose bytes did not arrive, and offers the read again. */
+export function UnreachablePageStandIn(props: {
+  readonly onRetry: () => void;
+}) {
+  return (
+    <PageStandIn
+      sentence="Couldn't load this page from its host."
+      action="Retry"
+      onAct={props.onRetry}
+    />
+  );
 }
 
 /** A stand-in replaces the page and is announced where the page is read. */
@@ -697,13 +729,12 @@ function HtmlPageZoomControls(props: {
           <Minus className="size-3.5" />
         </Button>
       </TooltipWrapper>
-      <span
-        role="status"
-        aria-label="Zoom level"
-        className="min-w-9 text-center text-ui-xs tabular-nums"
-      >
-        {ready ? `${Math.round(scale * 100)}%` : "–"}
-      </span>
+      <ZoomLevelField
+        ready={ready}
+        scalePercent={ready ? Math.round(scale * 100) : null}
+        // The page's own viewer script holds it to 25-400%, as it does a pinch.
+        onZoomTo={(percent) => onScale(percent / 100)}
+      />
       <TooltipWrapper
         label="Zoom in"
         side="bottom"

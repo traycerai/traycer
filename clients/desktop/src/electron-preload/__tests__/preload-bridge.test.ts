@@ -14,7 +14,11 @@ import type {
 } from "../../ipc-contracts/window-types";
 import type { HostTokensBridgeSurface } from "../../ipc-contracts/host-token-types";
 import { createDesktopHostTokenSource } from "../../renderer-shell/desktop-host-tokens";
-import { hostTokenBearer } from "@traycer-clients/shared/auth/host-token-lease";
+import {
+  hostTokenBearer,
+  trackHostTokenMints,
+} from "@traycer-clients/shared/auth/host-token-lease";
+import { createReleasedHostMemory } from "@traycer-clients/shared/host-transport/released-sign-on";
 
 /**
  * Preload replay-safety tests. The preload module wires `ipcRenderer.on` and
@@ -27,6 +31,15 @@ import { hostTokenBearer } from "@traycer-clients/shared/auth/host-token-lease";
 type IpcHandler = (event: unknown, payload: unknown) => void;
 
 type InvokeFn = (channel: string, ...args: unknown[]) => Promise<unknown>;
+
+// Main's answer to a window's token snapshot while no one is signed in; every
+// other channel answers nothing.
+const answerNothingButEmptySnapshot: InvokeFn = (channel) =>
+  Promise.resolve(
+    channel === RunnerHostInvoke.hostTokensSnapshot
+      ? { userId: null, era: -1, tokens: [] }
+      : undefined,
+  );
 type SendSyncFn = (channel: string, ...args: unknown[]) => unknown;
 
 interface SyncCall {
@@ -47,7 +60,7 @@ interface FakeElectron {
 const fakeElectron: FakeElectron = {
   channels: new Map(),
   exposed: new Map(),
-  invokeFn: () => Promise.resolve(undefined),
+  invokeFn: answerNothingButEmptySnapshot,
   sendSyncFn: (channel: string) => {
     if (channel === RunnerHostSync.windowId) {
       return "preload-window";
@@ -67,7 +80,7 @@ const fakeElectron: FakeElectron = {
   reset(): void {
     fakeElectron.channels.clear();
     fakeElectron.exposed.clear();
-    fakeElectron.invokeFn = () => Promise.resolve(undefined);
+    fakeElectron.invokeFn = answerNothingButEmptySnapshot;
     fakeElectron.sendSyncFn = (channel: string) => {
       if (channel === RunnerHostSync.windowId) {
         return "preload-window";
@@ -210,9 +223,19 @@ interface PreloadBridge {
   menu: {
     readonly platform: "darwin" | "win32" | "linux";
     onCommand(handler: (payload: unknown) => void): { dispose: () => void };
+    onWindowReloadCommand(handler: (payload: unknown) => void): {
+      dispose: () => void;
+    };
     onChange(handler: () => void): { dispose: () => void };
     getSnapshot(): Promise<DesktopMenuSnapshot>;
     executeItem(revision: number, itemId: string): Promise<void>;
+    requestWindowReload(ignoreCache: boolean): Promise<void>;
+    setWindowReloadDirty(dirty: boolean): void;
+    setWindowReloadDialogAvailable(available: boolean): void;
+    respondToWindowReload(
+      requestId: string,
+      decision: "confirm" | "cancel" | "unavailable",
+    ): Promise<void>;
     openTopLevel(
       menuId: "file" | "edit" | "view" | "window" | "help",
       anchorX: number,
@@ -223,6 +246,7 @@ interface PreloadBridge {
     getSnapshot(): Promise<unknown>;
     revealLog(target: unknown): Promise<unknown>;
     tailLog(input: unknown): Promise<unknown>;
+    freezeOtherHostLogs(input: unknown): Promise<unknown>;
   };
   browserView: BrowserViewBridge;
   service: {
@@ -808,9 +832,13 @@ describe("preload new-capability wiring", () => {
     });
 
     const commands: unknown[] = [];
+    const reloadCommands: unknown[] = [];
     const changes: number[] = [];
     const subscription = bridge.menu.onCommand((payload) => {
       commands.push(payload);
+    });
+    const reloadSubscription = bridge.menu.onWindowReloadCommand((payload) => {
+      reloadCommands.push(payload);
     });
     const changeSubscription = bridge.menu.onChange(() => {
       changes.push(changes.length + 1);
@@ -820,6 +848,9 @@ describe("preload new-capability wiring", () => {
       menus: [],
     });
     await bridge.menu.executeItem(8, "file/0");
+    bridge.menu.setWindowReloadDirty(true);
+    bridge.menu.setWindowReloadDialogAvailable(true);
+    await bridge.menu.requestWindowReload(false);
     expect(invokeFn).toHaveBeenCalledWith(RunnerHostInvoke.menuGetSnapshot);
     expect(invokeFn).toHaveBeenCalledWith(
       RunnerHostInvoke.menuExecuteItem,
@@ -830,10 +861,35 @@ describe("preload new-capability wiring", () => {
       command: "app.openLogs",
       windowId: "preload-window",
     });
+    fakeElectron.emit(RunnerHostEvent.menuCommand, {
+      command: "view.forceReload",
+      windowId: "preload-window",
+      reloadRequestId: "healthy-request",
+    });
     fakeElectron.emit(RunnerHostEvent.menuChanged, undefined);
     expect(changes).toEqual([1]);
     changeSubscription.dispose();
     fakeElectron.emit(RunnerHostEvent.menuChanged, undefined);
+    expect(reloadCommands).toEqual([
+      {
+        command: "view.forceReload",
+        windowId: "preload-window",
+        reloadRequestId: "healthy-request",
+      },
+    ]);
+    await bridge.menu.respondToWindowReload("healthy-request", "confirm");
+    reloadSubscription.dispose();
+    bridge.menu.setWindowReloadDialogAvailable(false);
+    fakeElectron.emit(RunnerHostEvent.menuCommand, {
+      command: "view.reload",
+      windowId: "preload-window",
+      reloadRequestId: "missing-subscriber-request",
+    });
+    fakeElectron.emit(RunnerHostEvent.menuCommand, {
+      command: "view.cancelReload",
+      windowId: "preload-window",
+      reloadRequestId: "missing-subscriber-request",
+    });
     subscription.dispose();
     fakeElectron.emit(RunnerHostEvent.menuCommand, {
       command: "app.aboutDetails",
@@ -856,9 +912,43 @@ describe("preload new-capability wiring", () => {
       lines: ["ready"],
       truncated: false,
     });
-    expect(commands).toEqual([
-      { command: "app.openLogs", windowId: "preload-window" },
+    const otherHostLogs = {
+      draftId: 1,
+      reportId: "rpt_frozen",
+      logs: [{ hostId: "other-mac", version: "1.0.0", lines: ["ready"] }],
+    };
+    await bridge.support.freezeOtherHostLogs(otherHostLogs);
+    expect(commands).toContainEqual({
+      command: "app.openLogs",
+      windowId: "preload-window",
+    });
+    expect(
+      fakeElectron.syncCalls
+        .filter((call) => call.channel === RunnerHostInvoke.menuExecuteItem)
+        .map((call) => call.args),
+    ).toEqual([
+      [{ kind: "windowReloadDirty", dirty: true }],
+      [{ kind: "windowReloadDialogAvailable", available: true }],
+      [{ kind: "windowReloadDialogAvailable", available: false }],
     ]);
+    expect(invokeFn).toHaveBeenCalledWith(RunnerHostInvoke.menuExecuteItem, {
+      kind: "requestWindowReload",
+      ignoreCache: false,
+    });
+    expect(invokeFn).toHaveBeenCalledWith(RunnerHostInvoke.menuExecuteItem, {
+      kind: "windowReloadDecision",
+      requestId: "healthy-request",
+      decision: "confirm",
+    });
+    expect(invokeFn).toHaveBeenCalledWith(RunnerHostInvoke.menuExecuteItem, {
+      kind: "windowReloadDecision",
+      requestId: "missing-subscriber-request",
+      decision: "unavailable",
+    });
+    expect(invokeFn).not.toHaveBeenCalledWith(
+      RunnerHostInvoke.menuExecuteItem,
+      expect.objectContaining({ kind: "reloadWindow" }),
+    );
     expect(invokeFn).toHaveBeenCalledWith(RunnerHostInvoke.supportSnapshotGet);
     expect(invokeFn).toHaveBeenCalledWith(
       RunnerHostInvoke.supportRevealLog,
@@ -868,6 +958,10 @@ describe("preload new-capability wiring", () => {
       target: "host",
       tailLines: 100,
     });
+    expect(invokeFn).toHaveBeenCalledWith(
+      RunnerHostInvoke.supportFreezeOtherHostLogs,
+      otherHostLogs,
+    );
   });
 
   it("exposes desktop windows, ownership, per-window state, and auth-session bridge calls", async () => {
@@ -1549,7 +1643,7 @@ describe("preload host-token era reads", () => {
       getBearerToken: () => "sign-in-token",
     };
     const bearer = hostTokenBearer(
-      tokens,
+      trackHostTokenMints(tokens, createReleasedHostMemory()),
       () => signInLease,
       hostId,
       () => undefined,
@@ -1557,7 +1651,7 @@ describe("preload host-token era reads", () => {
 
     expect(knownEra).toBe(0);
     expect(tokens.current("user-a", hostId)?.token).toBe("host-token");
-    expect(bearer()).not.toBeNull();
+    expect(bearer(hostId, () => true)).not.toBeNull();
     expect(fakeElectron.syncCalls).toHaveLength(callsBeforeReads);
   });
 
@@ -1567,20 +1661,24 @@ describe("preload host-token era reads", () => {
       authnApiUrl: undefined,
       desktopDev: undefined,
       initialRouteArg: undefined,
-      invokeFn: (channel) => {
+      invokeFn: (channel, ...args) => {
         invoked.push(channel);
-        return Promise.resolve(undefined);
+        return answerNothingButEmptySnapshot(channel, ...args);
       },
       sendSyncFn: () => null,
     });
     const tokens = createDesktopHostTokenSource(bridge.hostTokens);
 
     await expect(
-      tokens.obtain("user-a", "computer-a", false, null),
+      tokens.obtain("user-a", "computer-a", false, {
+        signal: null,
+        owner: null,
+      }),
     ).resolves.toEqual({
       kind: "superseded",
     });
-    expect(invoked).toEqual([]);
+    // Only the snapshot a window's copy takes as it starts.
+    expect(invoked).toEqual([RunnerHostInvoke.hostTokensSnapshot]);
   });
 
   it.each([

@@ -1,0 +1,328 @@
+/**
+ * Host selection for `task create --host`: exact id, a unique name, an
+ * ambiguous name that lists ids, no silent fallback, and team billing on a
+ * local placement.
+ */
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  HostTransportFailureError,
+  RetryableTransportError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  earlierRefusalOf,
+  withEarlierRefusal,
+} from "@traycer-clients/shared/host-transport/retrying-messenger";
+import { markReleasedSignInRefusal } from "@traycer-clients/shared/host-transport/released-sign-on";
+import { fetchRegisteredHostsViaHttp } from "../../../../shared/host-client/remote-fetcher";
+import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
+import {
+  callHostRpcAtResolvedEndpoint,
+  PLAIN_DISPATCH,
+  resolveEndpoint,
+} from "../host-rpc";
+import {
+  localTaskPlacement,
+  openTaskPlacement,
+  readTaskHosts,
+  requestPlacedModelCatalog,
+  selectTaskHost,
+} from "../task-placement";
+import {
+  hostRow,
+  TASK_CLOUD_EMAIL,
+  taskCloud,
+} from "./task-cloud-test-support";
+
+vi.mock("../host-rpc", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../host-rpc")>();
+  return {
+    ...actual,
+    resolveEndpoint: vi.fn(),
+    callHostRpcAtResolvedEndpoint: vi.fn(),
+  };
+});
+
+vi.mock(
+  "../../../../shared/host-client/remote-fetcher",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("../../../../shared/host-client/remote-fetcher")
+      >();
+    return { ...actual, fetchRegisteredHostsViaHttp: vi.fn() };
+  },
+);
+
+const hostsMock = vi.mocked(fetchRegisteredHostsViaHttp);
+const endpointMock = vi.mocked(resolveEndpoint);
+const placedRpcMock = vi.mocked(callHostRpcAtResolvedEndpoint);
+const AUTH = {
+  token: "signed-in-token",
+  authnBaseUrl: "https://authn.test",
+  userId: "user-1",
+};
+const HOST_ENDPOINT = {
+  hostId: "host-target",
+  websocketUrl: "ws://127.0.0.1:9/rpc",
+};
+const MODEL_REQUEST = {
+  epicId: null,
+  senderAgentId: null,
+  harnessId: "codex",
+} as const;
+const REFUSAL_MESSAGE = "host refused the credential";
+const EARLIER_ATTEMPT_MAY_HAVE_RUN =
+  "An earlier attempt may have gone through. Check before repeating it.";
+
+function signInRefusal(): HostTransportFailureError {
+  const refusal = new HostTransportFailureError({
+    code: "UNAUTHORIZED",
+    message: REFUSAL_MESSAGE,
+    requestId: "request-sign-in-refusal",
+    method: "agent.listHarnessModels",
+    fatalDetails: {
+      code: "UNAUTHORIZED",
+      reason: REFUSAL_MESSAGE,
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+      doorReason: "token_expired",
+    },
+  });
+  markReleasedSignInRefusal(refusal);
+  return refusal;
+}
+
+function placedTarget() {
+  return localTaskPlacement(HOST_ENDPOINT, AUTH, null, TASK_CLOUD_EMAIL);
+}
+
+afterEach(() => {
+  vi.clearAllMocks();
+});
+
+async function rejection(run: () => unknown): Promise<CliError> {
+  try {
+    await run();
+  } catch (error) {
+    if (error instanceof CliError) return error;
+    throw error;
+  }
+  throw new Error("expected a CliError");
+}
+
+describe("selectTaskHost", () => {
+  const boxA = hostRow("host-a", "box", {});
+  const boxB = hostRow("host-b", "box", {});
+  const named = hostRow("host-c", "studio", {});
+  const offlineTwin = hostRow("host-offline", "studio", {
+    status: {
+      connectivity: "offline",
+      viewerReachability: "unknown",
+      clientCloud: "ok",
+      updateState: "current",
+      appVersion: "1.5.0",
+      lastSeenAt: "2026-01-01T00:00:00.000Z",
+    },
+  });
+  const rows = [boxA, boxB, named, offlineTwin];
+
+  it("matches an exact host id even when another row has the same name", () => {
+    expect(selectTaskHost(rows, "host-a")).toBe(boxA);
+  });
+
+  it("matches a unique display name", () => {
+    expect(selectTaskHost([boxA, named], "studio")).toBe(named);
+  });
+
+  it("refuses an ambiguous name and lists the matching ids", async () => {
+    const error = await rejection(() => selectTaskHost(rows, "box"));
+    expect(error.code).toBe(CLI_ERROR_CODES.INVALID_ARGUMENT);
+    expect(error.message).toContain("--host");
+    expect(error.message).toContain('"host-a"');
+    expect(error.message).toContain('"host-b"');
+    expect(error.details).toEqual({ hostIds: ["host-a", "host-b"] });
+  });
+
+  it("refuses an unknown name instead of falling back to another computer", async () => {
+    const error = await rejection(() => selectTaskHost(rows, "missing"));
+    expect(error.code).toBe(CLI_ERROR_CODES.NOT_FOUND);
+    expect(error.message).toContain("isn't in your computer list");
+  });
+
+  it("keeps an exact id that is offline rather than a connectable name twin", () => {
+    expect(selectTaskHost(rows, "host-offline")).toBe(offlineTwin);
+  });
+});
+
+describe("readTaskHosts", () => {
+  it("returns the directory when the fetch answers", async () => {
+    const rows = [hostRow("host-1", "one", {})];
+    hostsMock.mockResolvedValue({
+      kind: "ok",
+      response: { hosts: rows },
+    });
+    expect(await readTaskHosts(taskCloud(TASK_CLOUD_EMAIL))).toEqual(rows);
+    expect(hostsMock).toHaveBeenCalledWith("https://authn.test", "tok");
+  });
+
+  it("maps an unauthorized directory read to a sign-in error", async () => {
+    hostsMock.mockResolvedValue({ kind: "unauthorized" });
+    const error = await rejection(() =>
+      readTaskHosts(taskCloud(TASK_CLOUD_EMAIL)),
+    );
+    expect(error.code).toBe(CLI_ERROR_CODES.AUTH_REJECTED);
+  });
+
+  it("maps a network directory read to AUTH_NETWORK", async () => {
+    hostsMock.mockResolvedValue({ kind: "network-error" });
+    const error = await rejection(() =>
+      readTaskHosts(taskCloud(TASK_CLOUD_EMAIL)),
+    );
+    expect(error.code).toBe(CLI_ERROR_CODES.AUTH_NETWORK);
+  });
+});
+
+describe("requestPlacedModelCatalog", () => {
+  it("keeps the terminal sign-in refusal attached to a signed-in placement", async () => {
+    placedRpcMock.mockRejectedValueOnce(
+      new HostTransportFailureError({
+        code: "RPC_ERROR",
+        message: "Remote session is closed",
+        requestId: "request-closed-session",
+        method: "agent.listHarnessModels",
+        fatalDetails: {
+          code: "UNAUTHORIZED",
+          reason: REFUSAL_MESSAGE,
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+          doorReason: "not_provisioned",
+        },
+      }),
+    );
+
+    const error = await rejection(() =>
+      requestPlacedModelCatalog(placedTarget(), MODEL_REQUEST, PLAIN_DISPATCH),
+    );
+
+    expect(error.code).toBe(CLI_ERROR_CODES.AUTH_REJECTED);
+    expect(error.message).toBe(REFUSAL_MESSAGE);
+    expect(placedRpcMock).toHaveBeenCalledWith(
+      "agent.listHarnessModels",
+      MODEL_REQUEST,
+      HOST_ENDPOINT,
+      AUTH,
+      PLAIN_DISPATCH,
+    );
+  });
+
+  it("uses the earlier sign-in refusal and keeps the caution after a frame timeout", async () => {
+    const refusal = signInRefusal();
+    const timeout = new HostTransportFailureError({
+      code: "RPC_ERROR",
+      message: "WebSocket frame timed out after 15000ms",
+      requestId: "request-timeout",
+      method: "agent.listHarnessModels",
+      fatalDetails: null,
+    });
+    withEarlierRefusal(timeout, refusal);
+    expect(earlierRefusalOf(timeout)).toBe(refusal);
+    placedRpcMock.mockRejectedValueOnce(timeout);
+
+    const error = await rejection(() =>
+      requestPlacedModelCatalog(placedTarget(), MODEL_REQUEST, PLAIN_DISPATCH),
+    );
+
+    expect(error.code).toBe(CLI_ERROR_CODES.AUTH_REJECTED);
+    expect(error.message).toBe(
+      `${REFUSAL_MESSAGE} ${EARLIER_ATTEMPT_MAY_HAVE_RUN}`,
+    );
+  });
+
+  it("does not add the caution when an earlier sign-in refusal ends in a pre-dispatch retryable failure", async () => {
+    const refusal = signInRefusal();
+    const retryable = new RetryableTransportError({
+      code: "RPC_ERROR",
+      message: "dial failed before request dispatch",
+      requestId: "request-retryable",
+      method: "agent.listHarnessModels",
+      fatalDetails: null,
+      replaySafetyFromKey: false,
+    });
+    withEarlierRefusal(retryable, refusal);
+    expect(earlierRefusalOf(retryable)).toBe(refusal);
+    placedRpcMock.mockRejectedValueOnce(retryable);
+
+    const error = await rejection(() =>
+      requestPlacedModelCatalog(placedTarget(), MODEL_REQUEST, PLAIN_DISPATCH),
+    );
+
+    expect(error.code).toBe(CLI_ERROR_CODES.AUTH_REJECTED);
+    expect(error.message).toBe(REFUSAL_MESSAGE);
+  });
+
+  it("keeps a no-refusal pre-dispatch failure safely rerunnable", async () => {
+    placedRpcMock.mockRejectedValueOnce(
+      new RetryableTransportError({
+        code: "RPC_ERROR",
+        message: "dial failed before request dispatch",
+        requestId: "request-no-refusal",
+        method: "agent.listHarnessModels",
+        fatalDetails: null,
+        replaySafetyFromKey: false,
+      }),
+    );
+
+    const error = await rejection(() =>
+      requestPlacedModelCatalog(placedTarget(), MODEL_REQUEST, PLAIN_DISPATCH),
+    );
+
+    expect(error.code).toBe(CLI_ERROR_CODES.HOST_UNREACHABLE);
+    expect(error.message).toBe(
+      "traycer: couldn't reach the requested computer.",
+    );
+  });
+});
+
+describe("openTaskPlacement team billing", () => {
+  it("bills a team-owned local computer to that team when the person belongs", async () => {
+    const row = hostRow("host-1", "team-box", {
+      owner: { kind: "team", id: "team-acme", name: "Acme" },
+    });
+    endpointMock.mockResolvedValue({
+      hostId: "host-1",
+      websocketUrl: "ws://127.0.0.1:9/rpc",
+    });
+    const placement = await openTaskPlacement(taskCloud(TASK_CLOUD_EMAIL), row);
+    expect(placement.teamId).toBe("team-acme");
+    expect(placement.createdBy).toBe(TASK_CLOUD_EMAIL);
+    expect(placement.hostId).toBe("host-1");
+    expect(placement.sentFromHostId).toBe("host-1");
+    placement.close();
+  });
+
+  it("leaves team billing unset on a personal computer", async () => {
+    const cloud = taskCloud(TASK_CLOUD_EMAIL);
+    const row = hostRow("host-1", "my-box", {
+      owner: { kind: "user", id: cloud.user.user.id },
+    });
+    endpointMock.mockResolvedValue({
+      hostId: "host-1",
+      websocketUrl: "ws://127.0.0.1:9/rpc",
+    });
+    const placement = await openTaskPlacement(cloud, row);
+    expect(placement.teamId).toBeNull();
+    expect(placement.createdBy).toBe(TASK_CLOUD_EMAIL);
+    placement.close();
+  });
+
+  it("carries createdBy on a local placement", () => {
+    const placement = localTaskPlacement(
+      { hostId: "host-1", websocketUrl: "ws://127.0.0.1:9/rpc" },
+      { token: "tok", authnBaseUrl: "https://authn.test", userId: "user-1" },
+      null,
+      TASK_CLOUD_EMAIL,
+    );
+    expect(placement.createdBy).toBe(TASK_CLOUD_EMAIL);
+    expect(placement.teamId).toBeNull();
+  });
+});

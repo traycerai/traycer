@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import {
+  PROVIDERS_LISTED_SIGN_IN_START_MINOR,
   PROVIDERS_AWAIT_LOGIN_RESPONSE_BUDGET_MS,
+  listedProviderSignInTarget,
   providerLoginProfileOutcomeSchema,
   type ProviderCliState,
   type ProviderId,
@@ -13,6 +15,7 @@ import type {
   RequestOfMethod,
   ResponseOfMethod,
 } from "../../../shared/host-transport/host-messenger";
+import { HostMethodVersionUnsatisfiedError } from "../../../shared/host-transport/host-messenger";
 import {
   recordSignInRequestOnce,
   recordSignInRequestViaHttp,
@@ -20,6 +23,8 @@ import {
 } from "../../../shared/host-client/provider-sign-in-request";
 import { openInBrowser } from "../auth/login-flow";
 import { resolveHostAuth } from "../internal/host-auth";
+import { storedCredentialRejectedCliError } from "../internal/host-door-words";
+import { askWithStoredSignIn } from "../internal/sign-in-environments";
 import {
   callHostRpcWithDispatch,
   PLAIN_DISPATCH,
@@ -45,7 +50,7 @@ import {
   isProviderAmbientAuthenticated,
   isProviderAmbientSignedOut,
 } from "../../../shared/providers/provider-ambient-auth";
-import { CLI_ERROR_CODES, cliError, type CliError } from "../runner/errors";
+import { CLI_ERROR_CODES, cliError, CliError } from "../runner/errors";
 import type {
   CommandContext,
   CommandFn,
@@ -147,12 +152,33 @@ export const PROCESS_PROFILE_LOGIN_IO: ProfileLoginIo = {
     recordSignInRequest: async (request, signal) => {
       const auth = await resolveHostAuth();
       if (auth === null) return { kind: "unauthorized" };
-      return recordSignInRequestViaHttp(
-        auth.authnBaseUrl,
-        auth.token,
-        request,
-        signal,
-      );
+      // Asked again on the sign-in authn takes; only the listed codes map.
+      try {
+        return await askWithStoredSignIn(
+          auth.userId,
+          auth,
+          (token) =>
+            recordSignInRequestViaHttp(
+              auth.authnBaseUrl,
+              token,
+              request,
+              signal,
+            ),
+          {
+            refusedAgain: storedCredentialRejectedCliError,
+            notConfirmed: storedCredentialRejectedCliError,
+          },
+        );
+      } catch (error) {
+        switch (error instanceof CliError ? error.code : null) {
+          case CLI_ERROR_CODES.CLOUD_UNREACHABLE:
+            return { kind: "failed" };
+          case CLI_ERROR_CODES.AUTH_REJECTED:
+          case CLI_ERROR_CODES.AUTH_NO_CREDENTIALS:
+            return { kind: "unauthorized" };
+        }
+        throw error;
+      }
     },
   },
 };
@@ -196,6 +222,13 @@ const START_LOGIN_DISPATCH: HostRpcDispatch = {
   failFast: false,
   reauthenticate: "always",
   idempotencyKey: null,
+};
+const LISTED_START_LOGIN_DISPATCH: HostRpcDispatch = {
+  ...START_LOGIN_DISPATCH,
+  requiredHostMethodVersion: {
+    method: "providers.startLogin",
+    version: { major: 1, minor: PROVIDERS_LISTED_SIGN_IN_START_MINOR },
+  },
 };
 const CANCEL_LOGIN_DISPATCH: HostRpcDispatch = {
   responseTimeoutMs: null,
@@ -278,23 +311,19 @@ export function buildProfileLoginCommand(
             ...typed,
             profileId: isAmbientProfileId(row.profileId) ? null : row.profileId,
           };
-    const switchSource =
+    const sourceProfile =
       opts.target.kind === "switch"
         ? findProfileByIdOrAlias(
             state.profiles,
             parseProfileArgument(opts.target.profile),
           )
         : null;
-    const switching = list.offersSignIns === true && switchSource !== null;
+    const switching = list.offersSignIns === true && sourceProfile !== null;
     const loginTarget: ResolvedTarget = switching
       ? {
           create: { label: null },
           profileId: null,
           switchHint: null,
-          switchSource: {
-            profileId: switchSource.profileId,
-            label: switchSource.label,
-          },
         }
       : target;
     return await runLogin(
@@ -304,15 +333,14 @@ export function buildProfileLoginCommand(
       loginTarget,
       state,
       list.offersSignIns === true,
+      !switching && row?.aliases !== undefined
+        ? (list.profileRecordsEnvironmentId ?? null)
+        : null,
     );
   };
 }
 
 interface ResolvedTarget {
-  readonly switchSource: {
-    readonly profileId: string;
-    readonly label: string;
-  } | null;
   readonly switchHint: string | null;
   readonly create: { readonly label: string | null } | null;
   /** The existing row to sign in; null for a create and for ambient. */
@@ -330,7 +358,6 @@ function resolveTarget(
       },
       profileId: null,
       switchHint: null,
-      switchSource: null,
     };
   }
   const profileId = parseProfileArgument(target.profile);
@@ -338,7 +365,6 @@ function resolveTarget(
   // row sentinel the profile mutations take.
   return {
     create: null,
-    switchSource: null,
     switchHint: switchAccountHint(providerArgument, target.profile),
     profileId: isAmbientProfileId(profileId) ? null : profileId,
   };
@@ -416,6 +442,7 @@ async function runLogin(
   target: ResolvedTarget,
   state: ProviderListState,
   offersSignIns: boolean,
+  recordEnvironmentId: string | null,
 ): Promise<CommandResult> {
   const holderId = io.newHolderId();
   const abort = new AbortController();
@@ -451,7 +478,14 @@ async function runLogin(
       {
         providerId,
         holderId,
-        target: null,
+        target:
+          recordEnvironmentId === null || target.profileId === null
+            ? null
+            : {
+                kind: "environment",
+                environmentId: recordEnvironmentId,
+                profileId: target.profileId,
+              },
         profileId: target.profileId,
         createProfile:
           target.create === null
@@ -467,8 +501,10 @@ async function runLogin(
       // thrown ask names it too. The host finds this command's login by its
       // holder id; naming the profile keeps the release right for a host
       // that keys the cancel by profile.
-      (received) => {
+      (received, witnessed) => {
         if (target.create !== null) heldProfileId = received.profileId;
+        else if (witnessed && received.profileId !== null)
+          heldProfileId = received.profileId;
       },
     );
     const holdsLogin = answer.started || answer.pending === "starting";
@@ -539,7 +575,12 @@ async function runLogin(
       if (profileResult !== null) return profileResult;
       return resultOf(
         providerId,
-        await outcomeOf(providerId, target, heldProfileId, result),
+        await outcomeOf(
+          providerId,
+          target,
+          target.profileId ?? heldProfileId,
+          result,
+        ),
       );
     } finally {
       stopKeepalive();
@@ -573,21 +614,43 @@ async function startUntilSettled(
   io: ProfileLoginIo,
   request: StartLoginRequest,
   signal: AbortSignal,
-  onAnswer: (answer: StartLoginAnswer) => void,
+  onAnswer: (answer: StartLoginAnswer, witnessed: boolean) => void,
 ): Promise<StartLoginAnswer> {
   let stillStarting = 0;
   let packRetried = false;
+  let params = request;
+  let witnessed = listedProviderSignInTarget(params) !== null;
+  let receivedAnswer = false;
   for (;;) {
     const answer = await toAgentCliError(
       callHostRpcWithDispatch(
         "providers.startLogin",
-        request,
+        params,
         // The host can hold this call for most of its response budget, so
         // Ctrl+C aborts it instead of waiting for the answer.
-        { ...START_LOGIN_DISPATCH, signal },
-      ),
+        {
+          ...(witnessed ? LISTED_START_LOGIN_DISPATCH : START_LOGIN_DISPATCH),
+          signal,
+        },
+      ).catch((error: unknown) => {
+        if (
+          !witnessed ||
+          receivedAnswer ||
+          !(error instanceof HostMethodVersionUnsatisfiedError)
+        )
+          throw error;
+        // The connection refused the method floor before dispatch. An
+        // uncertain retry ending is a different error and cannot fall back.
+        witnessed = false;
+        params = { ...params, target: null };
+        return callHostRpcWithDispatch("providers.startLogin", params, {
+          ...START_LOGIN_DISPATCH,
+          signal,
+        });
+      }),
     );
-    onAnswer(answer);
+    receivedAnswer = true;
+    onAnswer(answer, witnessed);
     if (
       answer.pending === null &&
       !answer.started &&
@@ -852,7 +915,7 @@ function unusableProfileOutcomeResult(providerId: ProviderId): CommandResult {
 function waitingForProfileResult(providerId: ProviderId): CommandResult {
   return {
     data: { providerId, status: "waiting-for-profile" },
-    human: "Waiting for Traycer. Your sign-in is complete.",
+    human: "Your sign-in is complete. The profile is not ready to use yet.",
     exitCode: 0,
   };
 }
@@ -904,9 +967,6 @@ async function profileResultOf(
         );
       }
       const signInLine = `${outcome.kind === "signed-in" ? "Signed in" : "Already signed in"} as ${printable(profile.label)}`;
-      const switched =
-        target.switchSource !== null &&
-        outcome.profileId !== target.switchSource.profileId;
       return {
         data: {
           providerId,
@@ -914,9 +974,7 @@ async function profileResultOf(
           profile,
           created,
         },
-        human: switched
-          ? `${signInLine}\nNothing was moved from ${printable(target.switchSource.label)}.`
-          : signInLine,
+        human: signInLine,
         exitCode: 0,
       };
     }

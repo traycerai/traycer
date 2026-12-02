@@ -1,7 +1,14 @@
 import { useBrowserViewport } from "./use-browser-viewport";
 import { BrowserViewportToolbar } from "./browser-viewport-toolbar";
 import { BrowserViewportFrame } from "./browser-viewport-frame";
-import { useLayoutEffect, useMemo, useState, type ReactElement } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactElement,
+} from "react";
 import { AlertTriangle, Monitor, Pause, Radio, WifiOff } from "lucide-react";
 import type { HostResourceScope } from "@traycer/protocol/host/resource-scope";
 import {
@@ -225,9 +232,12 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
     ],
   );
 
+  // `navigationsEnded` when Enter on the start page asked for the keyboard.
+  const pageFocusOwedAtEndCountRef = useRef<number | null>(null);
   const chrome = useScreencastTileChrome({
     profile: sessionProfile,
     navState,
+    navigationsEnded: session.navigationsEnded,
     initialUrl: node.initialUrl,
     // A `viewer` subscription is refused every nav frame too (H07's
     // `viewer-passive` list is the whole client-frame set), so the toolbar
@@ -240,9 +250,10 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
         toast.warning(refusal, {
           description: CREDENTIALED_URL_REFUSAL_DESCRIPTION,
         });
-        return;
+        return false;
       }
       session.requestNav({ kind: "navigate", url });
+      return true;
     },
     onBack: () => {
       session.requestNav({ kind: "goBack" });
@@ -253,6 +264,17 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
     onReload: () => {
       session.requestNav({ kind: "reload" });
     },
+    // Focusing the stream's key input arms it, as a click into the page does.
+    // A viewer renders no such input, so this does nothing there.
+    focusPage: () => {
+      const keyInput = session.refs.imeInputRef.current;
+      if (keyInput === null) return;
+      if (keyInput.disabled) {
+        pageFocusOwedAtEndCountRef.current = session.navigationsEnded;
+        return;
+      }
+      keyInput.focus();
+    },
   });
 
   // Focus in the address field must also drop any page keys still forwarded to
@@ -262,12 +284,27 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
     viewport: viewport.controller,
     onAddressFocusChange: (focused: boolean) => {
       if (focused) session.releaseForwardedPageKeys();
+      // Leaving the bar is the person moving focus themselves, which cancels
+      // a hand-off that Enter on the start page still owes.
+      else pageFocusOwedAtEndCountRef.current = null;
       chrome.onAddressFocusChange(focused);
     },
   };
   // The start page is a launcher - pure navigation, which a viewer cannot do.
   const showStartPage =
     !readOnly && chrome.controller.url === DEFAULT_BROWSER_TILE_URL;
+  // Enter on the start page owes the page the keyboard: the key input is
+  // disabled there, and the stream briefly reports the start page again as a
+  // load begins. The debt is paid once the navigation it started ends on a
+  // page. It is dropped if that navigation ends back on the start page, or if
+  // the person leaves the bar first, so focus never moves under them.
+  const navigationsEnded = session.navigationsEnded;
+  useEffect(() => {
+    const owedAt = pageFocusOwedAtEndCountRef.current;
+    if (owedAt === null || owedAt === navigationsEnded) return;
+    pageFocusOwedAtEndCountRef.current = null;
+    if (!showStartPage) session.refs.imeInputRef.current?.focus();
+  }, [navigationsEnded, showStartPage, session.refs]);
   useBrowserAddressShortcut({
     enabled: visible && !readOnly && !chrome.controller.disabled,
     tileRef,

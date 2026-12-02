@@ -144,6 +144,17 @@ const activeHostIdRef = vi.hoisted(() => ({
   value: null as string | null,
 }));
 
+const redialRemoteSessionsFor = vi.hoisted(() => vi.fn());
+vi.mock(
+  "@traycer-clients/shared/host-transport/remote/active-remote-sessions",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@traycer-clients/shared/host-transport/remote/active-remote-sessions")
+    >()),
+    redialRemoteSessionsFor,
+  }),
+);
+
 const notificationFeedMode = vi.hoisted<{ value: "local" | "cloud" }>(() => ({
   value: "local",
 }));
@@ -740,6 +751,37 @@ function applyHostSnapshot(
   });
 }
 
+function hostWorkspaceRecovery(
+  id: string,
+  owner:
+    | { readonly ownerKind: "chat"; readonly chatId: string }
+    | { readonly ownerKind: "terminal-agent"; readonly agentId: string },
+): HostNotificationEntryV23 {
+  const chatId = owner.ownerKind === "chat" ? owner.chatId : null;
+  return {
+    id,
+    updatedAt: 10,
+    readAt: 10,
+    kind: "host.operation.finished",
+    sourceRef: id,
+    severity: "info",
+    outcome: "completed",
+    epicId: "epic-1",
+    chatId,
+    payload: {
+      kind: "workspace_recovery",
+      operation: "workspace.recovery",
+      title: "Missing folder removed",
+      message: "A folder that no longer exists was detached.",
+      ownerKind: owner.ownerKind,
+      ownerId: owner.ownerKind === "chat" ? owner.chatId : owner.agentId,
+      epicId: "epic-1",
+      chatId,
+      removed: [{ workspacePath: "/work/gone", runDirectory: "/work/run" }],
+    },
+  };
+}
+
 function notificationIds(rows: ReadonlyArray<HTMLElement>) {
   return rows.map((row) => row.dataset.notificationId);
 }
@@ -941,6 +983,7 @@ describe("NotificationsPopover", () => {
     useCloudNotificationsStore.getState().reset();
     notificationFeedMode.value = "local";
     readySessionHosts.value.clear();
+    redialRemoteSessionsFor.mockReset();
   });
 
   it("shows loading instead of caught up before the first cloud snapshot", async () => {
@@ -1020,6 +1063,72 @@ describe("NotificationsPopover", () => {
       screen.getByTestId("notifications-feed-status-spinner"),
     ).toBeDefined();
     expect(screen.queryByText("You're all caught up")).toBeNull();
+  });
+
+  it("shows reconnecting, not unavailable, over the rows a reconnect kept", async () => {
+    notificationFeedMode.value = "cloud";
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [cloudDone("entry-cloud", null)],
+      summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
+      version: 1,
+    });
+    useCloudNotificationsStore.getState().retainRowsForNewSession();
+    useCloudNotificationsStore.getState().setConnectionState("connecting");
+    const captured: TargetCapture = {
+      epicId: null,
+      tabId: null,
+      focusArtifactId: null,
+      focusThreadId: null,
+    };
+    const { router } = buildRouterWithCapture(captured, () => undefined);
+
+    renderRouter(router);
+
+    expect(await screen.findByTestId("notification-entry")).toBeDefined();
+    const status = screen.getByTestId("notifications-feed-status");
+    expect(status.textContent).toContain("Reconnecting to cloud notifications");
+    expect(status.textContent).not.toContain("unavailable");
+  });
+
+  it("shows loading, not reconnecting, while a new session connects over an empty list", async () => {
+    notificationFeedMode.value = "cloud";
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [],
+      summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+      version: 1,
+    });
+    useCloudNotificationsStore.getState().retainRowsForNewSession();
+    useCloudNotificationsStore.getState().setConnectionState("connecting");
+    const captured: TargetCapture = {
+      epicId: null,
+      tabId: null,
+      focusArtifactId: null,
+      focusThreadId: null,
+    };
+    const { router } = buildRouterWithCapture(captured, () => undefined);
+
+    renderRouter(router);
+
+    const status = await screen.findByTestId("notifications-feed-status");
+    expect(status.textContent).toContain("Loading notifications");
+  });
+
+  it("shows unavailable while the relay is reconnecting with nothing to show", async () => {
+    notificationFeedMode.value = "cloud";
+    useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+    const captured: TargetCapture = {
+      epicId: null,
+      tabId: null,
+      focusArtifactId: null,
+      focusThreadId: null,
+    };
+    const { router } = buildRouterWithCapture(captured, () => undefined);
+
+    renderRouter(router);
+
+    const status = await screen.findByTestId("notifications-feed-status");
+    expect(status.textContent).toContain("Cloud notifications unavailable");
+    expect(screen.queryByTestId("notification-entry")).toBeNull();
   });
 
   it("keeps the last cloud snapshot visible while showing reconnecting", async () => {
@@ -1472,6 +1581,45 @@ describe("NotificationsPopover", () => {
     });
   });
 
+  it("asks the notification host to redial when a failed page is retried", async () => {
+    bindHostClient();
+    useHostNotificationsStore.getState().applySnapshot({
+      attention: { entries: [], nextCursor: null },
+      recent: {
+        entries: [hostDone("entry-local", 100, null)],
+        nextCursor: {
+          kind: "chronological",
+          updatedAt: 100,
+          id: "entry-local",
+        },
+      },
+      summary: { unreadCount: 1, attentionCount: 0 },
+    });
+    hostRequestMock.mockImplementation((method: string) =>
+      method === "host.notifications.list"
+        ? Promise.reject(new Error("host unreachable"))
+        : defaultHostRequest(method),
+    );
+    const captured: TargetCapture = {
+      epicId: null,
+      tabId: null,
+      focusArtifactId: null,
+      focusThreadId: null,
+    };
+    const { router } = buildRouterWithCapture(captured, () => undefined);
+    renderRouter(router);
+
+    fireEvent.click(await screen.findByTestId("notifications-load-older"));
+    fireEvent.click(
+      await screen.findByTestId("notifications-load-older-retry"),
+    );
+
+    expect(redialRemoteSessionsFor).toHaveBeenCalledWith(
+      mockLocalHostEntry.hostId,
+      "user-retry",
+    );
+  });
+
   it("clears every lane the mixed feed renders, not just the cloud one", async () => {
     // The confirmation promises "every notification currently visible in this
     // feed". In mixed mode that feed is four lanes, so a cloud-only call left
@@ -1582,7 +1730,9 @@ describe("NotificationsPopover", () => {
       summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
       version: 7,
     });
-    applyHostSnapshot([hostDone("entry-local", 100, null)], {
+    // Newer than every cloud row (200), so the cloud copy cannot hold it and
+    // the host lane lists it.
+    applyHostSnapshot([hostDone("entry-local", 300, null)], {
       unreadCount: 1,
       attentionCount: 0,
     });
@@ -1599,7 +1749,43 @@ describe("NotificationsPopover", () => {
     fireEvent.click(await screen.findByTestId("notifications-clear-all"));
 
     expect(
-      screen.getByText(/except the cloud ones/, { exact: false }),
+      screen.getByText(
+        "This permanently clears every notification except the cloud ones, which stay in the list. Clear all again once the cloud feed is connected and has loaded to remove them.",
+      ),
+    ).toBeDefined();
+  });
+
+  it("says the cloud rows a reconnect kept survive Clear all until a snapshot arrives", async () => {
+    // Without a snapshot the cloud leg has no version to name and sends
+    // nothing, whatever the connection says, and nothing queues it for later.
+    notificationFeedMode.value = "cloud";
+    bindHostClient();
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [cloudDone("entry-cloud-kept", null)],
+      summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
+      version: 7,
+    });
+    useCloudNotificationsStore.getState().retainRowsForNewSession();
+    useCloudNotificationsStore.getState().setConnectionState("connected");
+    applyHostSnapshot([hostDone("entry-local", 100, null)], {
+      unreadCount: 1,
+      attentionCount: 0,
+    });
+    const captured: TargetCapture = {
+      epicId: null,
+      tabId: null,
+      focusArtifactId: null,
+      focusThreadId: null,
+    };
+    const { router } = buildRouterWithCapture(captured, () => undefined);
+    renderRouter(router);
+
+    fireEvent.click(await screen.findByTestId("notifications-clear-all"));
+
+    expect(
+      screen.getByText(
+        "This permanently clears every notification except the cloud ones, which stay in the list. Clear all again once the cloud feed is connected and has loaded to remove them.",
+      ),
     ).toBeDefined();
   });
 
@@ -1632,18 +1818,15 @@ describe("NotificationsPopover", () => {
   });
 
   it("names retained host rows that Clear all cannot reach", async () => {
-    notificationFeedMode.value = "cloud";
+    // A cloud lane that delivers hides the host's rows, so the host lists
+    // them here; the app-local row is what keeps Clear all live once the
+    // host is gone.
     bindHostClient();
-    useCloudNotificationsStore.getState().applySnapshot({
-      rows: [cloudDone("entry-cloud-connected", null)],
-      summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
-      version: 9,
-    });
-    useCloudNotificationsStore.getState().setConnectionState("connected");
     applyHostSnapshot([hostDone("entry-retained-host", 100, null)], {
       unreadCount: 1,
       attentionCount: 0,
     });
+    seedUnreadAppLocal("local-beside-retained");
     simulateHostDisconnect();
     const captured: TargetCapture = {
       epicId: null,
@@ -1657,11 +1840,47 @@ describe("NotificationsPopover", () => {
     fireEvent.click(await screen.findByTestId("notifications-clear-all"));
 
     expect(
-      screen.getByText(/retained from an unavailable host/, { exact: false }),
+      screen.getByText(
+        "This permanently clears every notification except notifications " +
+          "retained from an unavailable host. Those stay in the list.",
+      ),
     ).toBeDefined();
+  });
+
+  it("names both the cloud rows and the retained host rows Clear all cannot reach while neither lane serves", async () => {
+    notificationFeedMode.value = "cloud";
+    bindHostClient();
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [cloudDone("entry-cloud-stranded", null)],
+      summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
+      version: 9,
+    });
+    useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+    // Newer than every cloud row (200), so the host lane lists it.
+    applyHostSnapshot([hostDone("entry-retained-host", 300, null)], {
+      unreadCount: 1,
+      attentionCount: 0,
+    });
+    seedUnreadAppLocal("local-beside-retained");
+    simulateHostDisconnect();
+    const captured: TargetCapture = {
+      epicId: null,
+      tabId: null,
+      focusArtifactId: null,
+      focusThreadId: null,
+    };
+    const { router } = buildRouterWithCapture(captured, () => undefined);
+    renderRouter(router);
+
+    fireEvent.click(await screen.findByTestId("notifications-clear-all"));
+
     expect(
-      screen.queryByText(/except the cloud ones/, { exact: false }),
-    ).toBeNull();
+      screen.getByText(
+        "This permanently clears every notification except the cloud ones " +
+          "and notifications retained from an unavailable host. Those stay " +
+          "in the list.",
+      ),
+    ).toBeDefined();
   });
 
   it("uses the same clear-notifications action for the local host feed", async () => {
@@ -2101,59 +2320,76 @@ describe("NotificationsPopover", () => {
     expect(useNotificationsPopoverStore.getState().unreadOnly).toBe(false);
   });
 
-  it("inserts temporal separators only when the calendar group changes", async () => {
-    const now = Date.now();
-    const today = now - 60_000;
-    const yesterday = startOfLocalDay(now) - DAY_MS / 2;
-    const earlier = startOfLocalDay(now) - 3 * DAY_MS;
+  describe("temporal separators by calendar group", () => {
+    // Pinned to local noon: in the first minute of a real local day
+    // `now - 60_000` lands yesterday and the Today separator is dropped.
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date(2026, 9, 15, 12, 0, 0));
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
 
-    applyHostSnapshot(
-      [
-        hostDone("today", today, null),
-        hostDone("yesterday", yesterday, null),
-        hostDone("earlier", earlier, null),
-      ],
-      { unreadCount: 3, attentionCount: 0 },
-    );
+    it("inserts temporal separators only when the calendar group changes", async () => {
+      const now = Date.now();
+      const today = now - 60_000;
+      const yesterday = startOfLocalDay(now) - DAY_MS / 2;
+      const earlier = startOfLocalDay(now) - 3 * DAY_MS;
 
-    const captured: TargetCapture = {
-      epicId: null,
-      tabId: null,
-      focusArtifactId: null,
-      focusThreadId: null,
-    };
-    const { router } = buildRouterWithCapture(captured, () => undefined);
-    renderRouter(router);
+      applyHostSnapshot(
+        [
+          hostDone("today", today, null),
+          hostDone("yesterday", yesterday, null),
+          hostDone("earlier", earlier, null),
+        ],
+        { unreadCount: 3, attentionCount: 0 },
+      );
 
-    const separators = await screen.findAllByTestId(
-      "notification-temporal-separator",
-    );
-    expect(separators.map((node) => node.textContent)).toEqual([
-      "Today",
-      "Yesterday",
-      "Earlier",
-    ]);
+      const captured: TargetCapture = {
+        epicId: null,
+        tabId: null,
+        focusArtifactId: null,
+        focusThreadId: null,
+      };
+      const { router } = buildRouterWithCapture(captured, () => undefined);
+      renderRouter(router);
 
-    // Only one separator per group boundary - three groups → three labels.
-    expect(separators).toHaveLength(3);
+      // The list's first commit is drawn from the clock's earlier real-time
+      // sample, where every row is Earlier; Today exists once it re-samples.
+      await screen.findByText("Today", {
+        selector: '[data-testid="notification-temporal-separator"]',
+      });
+      const separators = screen.getAllByTestId(
+        "notification-temporal-separator",
+      );
+      expect(separators.map((node) => node.textContent)).toEqual([
+        "Today",
+        "Yesterday",
+        "Earlier",
+      ]);
 
-    // Desktop-pass subordination: micro/muted sentence case, not overline caps.
-    for (const separator of separators) {
-      expect(separator.className).toContain("text-micro");
-      expect(separator.className).toContain("sticky");
-      expect(separator.className).toContain("top-5");
-      expect(separator.className).toContain("bg-popover");
-      expect(separator.className).not.toContain("uppercase");
-      expect(separator.className).not.toContain("font-semibold");
-      expect(separator.className).not.toContain("text-overline");
-    }
-    const recentHeader = screen.getByText("Recent activity");
-    expect(recentHeader.className).toContain("text-overline");
-    expect(recentHeader.className).toContain("uppercase");
-    expect(recentHeader.className).toContain("font-semibold");
-    expect(recentHeader.className).toContain("sticky");
-    expect(recentHeader.className).toContain("top-0");
-    expect(recentHeader.className).toContain("bg-popover");
+      // Desktop-pass subordination: micro/muted sentence case, not overline caps.
+      for (const separator of separators) {
+        expect(separator.className.split(/\s+/)).toContain(
+          "text-muted-foreground/60",
+        );
+        expect(separator.className).toContain("text-micro");
+        expect(separator.className).toContain("sticky");
+        expect(separator.className).toContain("top-5");
+        expect(separator.className).toContain("bg-popover");
+        expect(separator.className).not.toContain("uppercase");
+        expect(separator.className).not.toContain("font-semibold");
+        expect(separator.className).not.toContain("text-overline");
+      }
+      const recentHeader = screen.getByText("Recent activity");
+      expect(recentHeader.className).toContain("text-overline");
+      expect(recentHeader.className).toContain("uppercase");
+      expect(recentHeader.className).toContain("font-semibold");
+      expect(recentHeader.className).toContain("sticky");
+      expect(recentHeader.className).toContain("top-0");
+      expect(recentHeader.className).toContain("bg-popover");
+    });
   });
 
   it("renders failed host outcomes and stalled rows as failure severity", async () => {
@@ -3066,6 +3302,80 @@ describe("NotificationsPopover", () => {
     expect(markAllReadButton().disabled).toBe(false);
   });
 
+  it("disables Mark all read when the host's only unread row is one the cloud-mode list leaves out", async () => {
+    notificationFeedMode.value = "cloud";
+    bindHostClient();
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [cloudDone("entry-cloud-read", 210)],
+      summary: { totalCount: 1, unreadCount: 0, attentionCount: 0 },
+      version: 9,
+    });
+    useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+    // Retention's leftover in the host's opening projection. The copy's
+    // version is reported, and the delta for it carries no host row, so the
+    // list does not show it.
+    applyHostSnapshot([hostDone("stale-host", 100, null)], {
+      unreadCount: 1,
+      attentionCount: 0,
+    });
+    useHostNotificationsStore.setState({ copyReport: 9 });
+    useHostNotificationsStore.getState().applyCopyDelta({
+      rows: [],
+      patches: [],
+      hiddenIds: [],
+      copyVersion: 9,
+    });
+    const captured: TargetCapture = {
+      epicId: null,
+      tabId: null,
+      focusArtifactId: null,
+      focusThreadId: null,
+    };
+    const { router } = buildRouterWithCapture(captured, () => undefined);
+    renderRouter(router);
+
+    await screen.findByTestId("notification-entry");
+    expect(
+      screen
+        .getAllByTestId("notification-entry")
+        .map((entry) => entry.dataset.notificationId),
+    ).toEqual(["cloud:entry-cloud-read"]);
+    expect(markAllReadButton().disabled).toBe(true);
+  });
+
+  it("enables Mark all read on a cloud reconnect when an older host's only unread rows lie past the loaded page", async () => {
+    notificationFeedMode.value = "cloud";
+    bindHostClient();
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [cloudDone("entry-cloud-read", 210)],
+      summary: { totalCount: 1, unreadCount: 0, attentionCount: 0 },
+      version: 9,
+    });
+    useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+    // A host below `@1.9` serves its complete projection, paged: the loaded
+    // row is read, and its summary counts 2 unread rows not loaded.
+    applyHostSnapshot([hostDone("loaded-read", 100, 90)], {
+      unreadCount: 2,
+      attentionCount: 0,
+    });
+    const captured: TargetCapture = {
+      epicId: null,
+      tabId: null,
+      focusArtifactId: null,
+      focusThreadId: null,
+    };
+    const { router } = buildRouterWithCapture(captured, () => undefined);
+    renderRouter(router);
+
+    await screen.findAllByTestId("notification-entry");
+    expect(
+      screen
+        .getAllByTestId("notification-entry")
+        .map((entry) => entry.dataset.notificationRead),
+    ).toEqual(["true", "true"]);
+    expect(markAllReadButton().disabled).toBe(false);
+  });
+
   it("Mark all read during disconnect skips host mutations, marks local rows, and raises no error toasts", async () => {
     applyHostSnapshot([hostPrompt("prompt-read", 110, 50)], {
       unreadCount: 0,
@@ -3241,4 +3551,157 @@ describe("NotificationsPopover", () => {
     await screen.findByTestId("notification-entry");
     expect(screen.queryByTestId("needs-you-group")).toBeNull();
   });
+
+  describe("a missing-folder recovery row", () => {
+    async function activateOnlyRow(
+      entries: ReadonlyArray<HostNotificationEntryV23>,
+    ): Promise<{ captured: TargetCapture; onNavigate: () => void }> {
+      applyHostSnapshot(entries, { unreadCount: 0, attentionCount: 0 });
+      const captured = freshCapture();
+      const onNavigate = vi.fn();
+      const { router } = buildRouterWithCapture(captured, onNavigate);
+      renderRouter(router);
+      const row = await screen.findByTestId("notification-entry");
+      fireEvent.click(activateButtonFor(row));
+      // The capture route records epicId, tabId and focusArtifactId in one
+      // render, so a recorded epicId means the cases read that render.
+      await waitFor(() => {
+        expect(onNavigate).toHaveBeenCalled();
+        expect(captured.epicId).not.toBeNull();
+      });
+      return { captured, onNavigate };
+    }
+
+    it("opens the chat in its task when a chat's row is activated from Recent", async () => {
+      const { captured, onNavigate } = await activateOnlyRow([
+        hostWorkspaceRecovery("recovery-chat", {
+          ownerKind: "chat",
+          chatId: "chat-1",
+        }),
+      ]);
+
+      expect(captured.epicId).toBe("epic-1");
+      expect(captured.focusArtifactId).toBe("chat-1");
+      expect(onNavigate).toHaveBeenCalledTimes(1);
+    });
+
+    it("opens the task, not an agent tile, when a terminal agent's row is activated", async () => {
+      const { captured, onNavigate } = await activateOnlyRow([
+        hostWorkspaceRecovery("recovery-agent", {
+          ownerKind: "terminal-agent",
+          agentId: "agent-1",
+        }),
+      ]);
+
+      expect(captured.epicId).toBe("epic-1");
+      expect(captured.focusArtifactId).toBeNull();
+      expect(onNavigate).toHaveBeenCalledTimes(1);
+    });
+
+    it("stays ungrouped: two recoveries of one chat are two Recent rows", async () => {
+      applyHostSnapshot(
+        [
+          hostWorkspaceRecovery("recovery-a", {
+            ownerKind: "chat",
+            chatId: "chat-1",
+          }),
+          hostWorkspaceRecovery("recovery-b", {
+            ownerKind: "chat",
+            chatId: "chat-1",
+          }),
+        ],
+        { unreadCount: 0, attentionCount: 0 },
+      );
+      const { router } = buildRouterWithCapture(
+        freshCapture(),
+        () => undefined,
+      );
+      renderRouter(router);
+
+      await screen.findAllByTestId("notification-entry");
+      expect(
+        notificationIds(screen.getAllByTestId("notification-entry")).sort(),
+      ).toEqual(["host:recovery-a", "host:recovery-b"]);
+      expect(screen.getByText("Recent activity")).not.toBeNull();
+      expect(screen.queryByText("Needs attention")).toBeNull();
+    });
+  });
+});
+
+describe("listed unread Mark all read gates", () => {
+  function openInvitation(id: string): () => void {
+    return openNotificationsStream(
+      reconnectEngine,
+      (callbacks) => {
+        seedEntries(callbacks, [
+          {
+            id,
+            createdAt: 10,
+            readAt: null,
+            event: {
+              kind: NOTIFICATION_EVENT_TYPES.INVITED,
+              epicId: "epic-invited",
+              actorName: "Alice",
+            },
+          },
+        ]);
+        return { applyUpdate: () => undefined, close: () => undefined };
+      },
+      null,
+    );
+  }
+
+  function renderPopover(): void {
+    const captured: TargetCapture = {
+      epicId: null,
+      tabId: null,
+      focusArtifactId: null,
+      focusThreadId: null,
+    };
+    const { router } = buildRouterWithCapture(captured, () => undefined);
+    renderRouter(router);
+  }
+
+  it.each(["local", "cloud"] as const)(
+    "enables Mark all read for only an unread invitation in %s mode",
+    async (mode) => {
+      notificationFeedMode.value = mode;
+      if (mode === "cloud") {
+        useCloudNotificationsStore.getState().applySnapshot({
+          rows: [],
+          summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+          version: 1,
+        });
+      }
+      const close = openInvitation(`invite-${mode}`);
+      renderPopover();
+
+      const buttons = await screen.findAllByTestId<HTMLButtonElement>(
+        "notifications-mark-all-read",
+      );
+      expect(buttons.every((button) => !button.disabled)).toBe(true);
+      close();
+    },
+  );
+
+  it.each(["local", "cloud"] as const)(
+    "enables Mark all read for only an unread app-local row in %s mode",
+    async (mode) => {
+      notificationFeedMode.value = mode;
+      if (mode === "cloud") {
+        useCloudNotificationsStore.getState().applySnapshot({
+          rows: [],
+          summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+          version: 1,
+        });
+      }
+      seedUnreadAppLocal(`app-local-${mode}`);
+      renderPopover();
+
+      const buttons = await screen.findAllByTestId<HTMLButtonElement>(
+        "notifications-mark-all-read",
+      );
+      expect(buttons.every((button) => !button.disabled)).toBe(true);
+    },
+  );
 });

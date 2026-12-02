@@ -110,7 +110,7 @@ export function environmentStatusMoveRunning(
   return moveIsRunning(data) || data.move?.state === "running";
 }
 
-const ARTIFACT_OBJECT_DOWNLOADING_POLL_LANE: ConditionPollLane = {
+export const ARTIFACT_OBJECT_DOWNLOADING_POLL_LANE: ConditionPollLane = {
   id: "epic.readArtifactObject.downloading",
   initialDelayMs: 500,
   maxDelayMs: 2 * SECOND_MS,
@@ -1066,6 +1066,11 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  "sandboxSetup.recordTaskStarted": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // Archiving retires the agent record; fifo so a tap is not coalesced away.
   "agent.archive": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   "host.resolveRepoPaths": { ...LATEST_SCHEDULING, poll: null },
@@ -1272,6 +1277,7 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  "epic.listFileArtifactVersions": { ...LATEST_SCHEDULING, poll: null },
   "epic.listHtmlArtifactVersions": { ...LATEST_SCHEDULING, poll: null },
   "epic.readArtifactObject": {
     ...LATEST_SCHEDULING,
@@ -1291,6 +1297,7 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "epic.deletedArtifacts.list": { ...LATEST_SCHEDULING, poll: null },
+  "epic.deletedArtifacts.read": { ...LATEST_SCHEDULING, poll: null },
   "epic.deletedArtifacts.revive": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -2251,6 +2258,12 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  "providers.claudeAgentLaunch.get": { ...LATEST_SCHEDULING, poll: null },
+  "providers.claudeAgentLaunch.set": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // Hiding one OpenCode model provider: a per-provider write whose order
   // matters, scoped by `providerModelProviderVisibilityWriteScope` on the hook.
   "providers.setModelProviderHidden": {
@@ -2302,15 +2315,6 @@ export const HOST_METHOD_POLL_TABLE = {
   // A name answer writes the account's label everywhere; an identical repeat
   // must not coalesce.
   "providers.answerProfileName": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  // A preview is a read of who may move. Identical in-flight calls coalesce.
-  "providers.previewProfileMove": { ...LATEST_SCHEDULING, poll: null },
-  // A commit records an operation. An identical repeat must not coalesce,
-  // so a retry still receives the recorded results.
-  "providers.commitProfileMove": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,

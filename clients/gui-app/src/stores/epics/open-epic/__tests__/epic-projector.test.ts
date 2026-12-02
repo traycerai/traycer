@@ -283,6 +283,26 @@ describe("epic-projector", () => {
     handle.dispose();
   });
 
+  it("optimistic delete of a cancelled ticket writes its tombstone as complete", async () => {
+    const { handle } = newSession();
+    const ticket = createArtifactInDocForTests(handle.doc, "ticket", null);
+    const root = handle.doc.getMap("epic");
+    const artifacts = root.get("artifacts");
+    if (!(artifacts instanceof Y.Map)) throw new Error("artifact map missing");
+    const entry: unknown = artifacts.get(ticket);
+    if (!(entry instanceof Y.Map)) throw new Error("ticket missing");
+    entry.set("status", 3);
+
+    await handle.store.getState().deleteArtifact(ticket);
+
+    const deleted = root.get("deletedArtifacts");
+    if (!(deleted instanceof Y.Map)) throw new Error("tombstones missing");
+    const tombstone: unknown = deleted.get(ticket);
+    if (!(tombstone instanceof Y.Map)) throw new Error("tombstone missing");
+    expect(tombstone.toJSON()).toMatchObject({ kind: "ticket", status: 2 });
+    handle.dispose();
+  });
+
   it("optimistic delete writes an enriched tombstone before removing the live key", async () => {
     const { handle } = newSession();
     const ticket = createArtifactInDocForTests(handle.doc, "ticket", null);
@@ -366,6 +386,7 @@ describe("epic-projector", () => {
       entry.set("createdAt", 1);
       entry.set("updatedAt", 2);
       entry.set("createdManually", true);
+      entry.set("relativePath", "docs/report");
       if (kind === "canvas") entry.set("artifactRoomId", "artifact-room-1");
       if (kind === "file") {
         entry.set("object", VALID_OBJECT);
@@ -377,7 +398,7 @@ describe("epic-projector", () => {
   }
 
   it.each(["html", "canvas", "file"] as const)(
-    "optimistic delete of a %s artifact tombstones with its own kind, not falling through to the markdown shape",
+    "optimistic delete of a %s artifact tombstones with its own kind, content pointer and placement, not falling through to the markdown shape",
     async (kind) => {
       const { handle } = newSession();
       const id = `artifact-${kind}`;
@@ -404,7 +425,13 @@ describe("epic-projector", () => {
         id,
         kind,
         title: "Report",
+        layout: kind === "file" ? "file" : "folder",
+        relativePath: "docs/report",
       });
+      expect(tombstone.toJSON()).toHaveProperty(
+        kind === "file" ? "object" : "head",
+        kind === "file" ? VALID_OBJECT : VALID_HEAD,
+      );
       handle.dispose();
     },
   );

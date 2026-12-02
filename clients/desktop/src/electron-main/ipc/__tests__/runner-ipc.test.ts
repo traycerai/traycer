@@ -59,6 +59,7 @@ import type {
   fetchSandboxCatalogueViaHttp,
   fetchTraycerModelsViaHttp,
   fetchSandboxCostsViaHttp,
+  fetchSandboxCostViaHttp,
   getSandboxAutomationViaHttp,
   keepSandboxViaHttp,
   listSandboxesViaHttp,
@@ -135,13 +136,16 @@ vi.mock("../../auth/iap-proxy-token", () => ({
   createCachedIapTokenProvider: () => async () => IAP_PROXY_TOKEN,
   resolveIapKeyFilePath: () => null,
 }));
-/** The seven control-plane calls with no scripted behaviour of their own, observed. */
+/** The control-plane calls with no scripted behaviour of their own, observed. */
 const NETWORK_ERROR = { kind: "network-error", detail: "unscripted" } as const;
 const listSandboxesViaHttpMock = vi.hoisted(() =>
   vi.fn<typeof listSandboxesViaHttp>(async () => NETWORK_ERROR),
 );
 const fetchSandboxCostsViaHttpMock = vi.hoisted(() =>
   vi.fn<typeof fetchSandboxCostsViaHttp>(async () => NETWORK_ERROR),
+);
+const fetchSandboxCostViaHttpMock = vi.hoisted(() =>
+  vi.fn<typeof fetchSandboxCostViaHttp>(async () => NETWORK_ERROR),
 );
 const fetchSandboxCatalogueViaHttpMock = vi.hoisted(() =>
   vi.fn<typeof fetchSandboxCatalogueViaHttp>(async () => NETWORK_ERROR),
@@ -258,6 +262,7 @@ vi.mock(
     >()),
     listSandboxesViaHttp: listSandboxesViaHttpMock,
     fetchSandboxCostsViaHttp: fetchSandboxCostsViaHttpMock,
+    fetchSandboxCostViaHttp: fetchSandboxCostViaHttpMock,
     fetchSandboxCatalogueViaHttp: fetchSandboxCatalogueViaHttpMock,
     fetchTraycerModelsViaHttp: fetchTraycerModelsViaHttpMock,
     createSandboxViaHttp: createSandboxViaHttpMock,
@@ -919,6 +924,10 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.appendSoundtrackRecording,
           RunnerHostInvoke.closeSoundtrackRecording,
           RunnerHostInvoke.revealSoundtrackRecording,
+          RunnerHostInvoke.listSandboxSetupBuilds,
+          RunnerHostInvoke.readSandboxSetupBuildLog,
+          RunnerHostInvoke.rebuildSandboxSetup,
+          RunnerHostInvoke.useSandboxSetupBuild,
           RunnerHostInvoke.sandboxArtifactRegister,
           RunnerHostInvoke.sandboxArtifactUnregister,
           RunnerHostInvoke.sandboxArtifactRespond,
@@ -948,6 +957,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.saveAutoPolicy,
           RunnerHostInvoke.attachTaskEnvironment,
           RunnerHostInvoke.getSandboxCosts,
+          RunnerHostInvoke.getSandboxCost,
           RunnerHostInvoke.getSandboxCatalogue,
           RunnerHostInvoke.getTraycerModels,
           RunnerHostInvoke.getTeamChatAutoArchive,
@@ -1056,6 +1066,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.supportSaveDiagnosticBundle,
           RunnerHostInvoke.supportDiscardFrozenEvidence,
           RunnerHostInvoke.supportFreezeEvidence,
+          RunnerHostInvoke.supportFreezeOtherHostLogs,
           RunnerHostInvoke.supportReadFrozenLogTail,
           RunnerHostInvoke.supportGetFingerprintOccurrence,
           RunnerHostInvoke.supportRevealLog,
@@ -1130,7 +1141,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.windowCaptureRegion,
           RunnerHostInvoke.windowFlashFrame,
           RunnerHostInvoke.windowSetProgressBar,
-          RunnerHostInvoke.windowSetBadge,
+          RunnerHostInvoke.appSetBadgeCount,
           RunnerHostInvoke.windowSetRepresentedFilename,
           RunnerHostInvoke.windowSetDocumentEdited,
           RunnerHostInvoke.windowSetContentProtection,
@@ -1196,6 +1207,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.browserViewSessionsSend,
           RunnerHostInvoke.browserViewGuestViewportResult,
           RunnerHostInvoke.browserViewGuestDrawHoldApplied,
+          RunnerHostInvoke.browserViewAgentFocusReport,
           RunnerHostInvoke.browserViewAttachSurface,
           RunnerHostInvoke.browserViewDetachSurface,
           RunnerHostInvoke.browserViewControlElectronTab,
@@ -1232,6 +1244,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.hostTokensRenew,
           RunnerHostInvoke.hostTokensAdopt,
           RunnerHostInvoke.hostTokensForgetUser,
+          RunnerHostInvoke.hostTokensSnapshot,
           // Selection authority (D16 / P1.1), plus P1.3's fleet-refresh edge.
           RunnerHostInvoke.selectionAttach,
           RunnerHostInvoke.selectionReportEvidence,
@@ -1242,6 +1255,151 @@ describe("RunnerIpcBridge", () => {
       bridge.dispose();
     },
   );
+
+  it("runs sandbox setup build calls through the registered IPC handlers", async () => {
+    const mod = await import("../register-runner-ipc");
+    const bridge = new mod.RunnerIpcBridge({
+      host: new FakeHost(),
+      hostController: new FakeHostController(),
+      authnBaseUrl: "http://localhost:5005",
+      authRedirectUri: null,
+      tray: null,
+      zoomController: undefined,
+      authTokenStore: undefined,
+      window: buildWindow(),
+    });
+    bridge.install();
+    bridge.authSession.setVerified(
+      {
+        status: "signed-in",
+        token: "bearer-1",
+        profile: {
+          userId: "account-a",
+          userName: "test",
+          email: "test@example.invalid",
+        },
+      },
+      bridge.authSession.beginSet(),
+    );
+    const answers = [
+      { status: 200, body: { builds: [] } },
+      { status: 200, body: { text: "log text", before: null, detail: null } },
+      { status: 200, body: { buildId: "build-new" } },
+      {
+        status: 200,
+        body: {
+          os: "linux",
+          turnOnCount: 7,
+          approvalNumber: 3,
+          versionId: "version-4",
+        },
+      },
+      { status: 404, body: { code: "ROUTE_NOT_FOUND" } },
+    ];
+    const requests: Array<{
+      url: string;
+      method: string;
+      body: string | null;
+    }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init: RequestInit | undefined) => {
+        const answer = answers.shift();
+        if (answer === undefined) throw new Error("unexpected request");
+        requests.push({
+          url: String(input),
+          method: init?.method ?? "GET",
+          body: typeof init?.body === "string" ? init.body : null,
+        });
+        return new Response(JSON.stringify(answer.body), {
+          status: answer.status,
+          headers: { "Content-Type": "application/json" },
+        });
+      }),
+    );
+
+    const invoke = async (
+      channel: string,
+      ...args: unknown[]
+    ): Promise<unknown> => {
+      const handler = ipcMainState.handlers.get(channel);
+      if (handler === undefined) throw new Error(`Missing handler ${channel}`);
+      return handler(bareEvent(), ...args);
+    };
+    const approval = { os: "linux", turnOnCount: 7, approvalNumber: 3 };
+    await expect(
+      invoke(RunnerHostInvoke.listSandboxSetupBuilds, "bearer-1", "env-1"),
+    ).resolves.toEqual({ kind: "ok", value: { builds: [] } });
+    await expect(
+      invoke(
+        RunnerHostInvoke.readSandboxSetupBuildLog,
+        "bearer-1",
+        "env-1",
+        "build-1",
+        "page/older",
+      ),
+    ).resolves.toEqual({
+      kind: "ok",
+      value: { text: "log text", before: null, detail: null },
+    });
+    await expect(
+      invoke(
+        RunnerHostInvoke.rebuildSandboxSetup,
+        "bearer-1",
+        "env-1",
+        approval,
+      ),
+    ).resolves.toEqual({ kind: "ok", value: { buildId: "build-new" } });
+    await expect(
+      invoke(
+        RunnerHostInvoke.useSandboxSetupBuild,
+        "bearer-1",
+        "env-1",
+        "build-1",
+        7,
+      ),
+    ).resolves.toEqual({
+      kind: "ok",
+      value: { ...approval, versionId: "version-4" },
+    });
+    await expect(
+      invoke(RunnerHostInvoke.listSandboxSetupBuilds, "bearer-1", "env-old"),
+    ).resolves.toEqual({ kind: "route-missing" });
+    expect(
+      requests.map(({ url, method, body }) => ({
+        path: new URL(url).pathname + new URL(url).search,
+        method,
+        body,
+      })),
+    ).toEqual([
+      {
+        path: "/api/sandboxes/setup/environments/env-1/builds",
+        method: "GET",
+        body: null,
+      },
+      {
+        path: "/api/sandboxes/setup/environments/env-1/builds/build-1/log?before=page%2Folder",
+        method: "GET",
+        body: null,
+      },
+      {
+        path: "/api/sandboxes/setup/environments/env-1/rebuild",
+        method: "POST",
+        body: JSON.stringify(approval),
+      },
+      {
+        path: "/api/sandboxes/setup/environments/env-1/builds/build-1/use",
+        method: "POST",
+        body: JSON.stringify({ turnOnCount: 7 }),
+      },
+      {
+        path: "/api/sandboxes/setup/environments/env-old/builds",
+        method: "GET",
+        body: null,
+      },
+    ]);
+    bridge.dispose();
+  });
 
   it("drops an adopt request from a window's prior era", async () => {
     const mod = await import("../register-runner-ipc");
@@ -1278,8 +1436,9 @@ describe("RunnerIpcBridge", () => {
         "computer-a",
         { token: "old-window-token", expiresAtMs: Date.now() + 60_000 },
         0,
+        { observed: null },
       ),
-    ).resolves.toEqual({ era: 1 });
+    ).resolves.toEqual({ era: 1, kept: false });
     expect(hostTokens.current("user-a", "computer-a")).toBeNull();
     expect(hostTokens.era("user-a")).toBe(1);
     bridge.dispose();
@@ -1519,6 +1678,26 @@ describe("RunnerIpcBridge", () => {
       window: buildWindow(),
     });
     bridge.install();
+    const readCosts = ipcMainState.handlers.get(
+      RunnerHostInvoke.getSandboxCosts,
+    );
+    if (readCosts === undefined) throw new Error("cost handler missing");
+    await expect(readCosts(bareEvent(), "bearer-1")).resolves.toEqual({
+      kind: "unauthorized",
+    });
+    expect(fetchSandboxCostsViaHttpMock).not.toHaveBeenCalled();
+    bridge.authSession.setVerified(
+      {
+        status: "signed-in",
+        token: "bearer-1",
+        profile: {
+          userId: "account-a",
+          userName: "test",
+          email: "test@example.invalid",
+        },
+      },
+      bridge.authSession.beginSet(),
+    );
     const createRequest = {
       os: "linux",
       cpus: 2,
@@ -1543,6 +1722,7 @@ describe("RunnerIpcBridge", () => {
     const calls: ReadonlyArray<readonly [string, Mock, readonly unknown[]]> = [
       [RunnerHostInvoke.listSandboxes, listSandboxesViaHttpMock, []],
       [RunnerHostInvoke.getSandboxCosts, fetchSandboxCostsViaHttpMock, []],
+      [RunnerHostInvoke.getSandboxCost, fetchSandboxCostViaHttpMock, ["sbx_1"]],
       [
         RunnerHostInvoke.getSandboxCatalogue,
         fetchSandboxCatalogueViaHttpMock,

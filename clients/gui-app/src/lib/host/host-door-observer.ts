@@ -1,10 +1,17 @@
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
-import type { SessionDoorObserver } from "@traycer/protocol/host-transport/remote/auth";
 import {
   HOST_DOOR_STATE_POLICY,
+  doorStateRefusesForGood,
   hostDoorStateOfRefusal,
+  type DoorAdmissionRelease,
+  type HostDoorObserver,
   type HostDoorStateKind,
+  type StreamDoorObserver,
 } from "@traycer-clients/shared/host-transport/host-door-state";
+import {
+  processReleasedHosts,
+  type HostInstance,
+} from "@traycer-clients/shared/host-transport/released-sign-on";
 import {
   clearHostDoorState,
   clearHostDoorStateOfKind,
@@ -12,42 +19,119 @@ import {
   noteHostDoorState,
 } from "@/stores/host/host-door-state-store";
 
-/** The one place a host's refusal becomes this app's state of it. A relay's own session kill never comes here. */
-export function appHostDoorObserver(hostId: string): SessionDoorObserver {
-  return {
-    refused: (details: FatalErrorDetails) => {
-      const kind = hostDoorStateOfRefusal(details);
-      if (kind === null) return;
-      noteHostDoorState({
-        hostId,
-        kind,
-        detail: {
-          code: details.code,
-          doorReason: details.doorReason ?? null,
-        },
-      });
-    },
-    admitted: () => {
-      // An open on the held token says nothing about authn: a state only a renewal clears stays.
-      const state = hostDoorStateFor(hostId);
-      if (
-        state !== null &&
-        HOST_DOOR_STATE_POLICY[state.kind].clears === "renewal-succeeded"
-      )
-        return;
-      clearHostDoorState(hostId);
-    },
+/**
+ * How many of this app's connections each host process instance has admitted
+ * and not yet lost, across every transport: renderer streams, unary calls,
+ * one-shot streams and relay sessions. No report, a refusal's or a mint's,
+ * covers a host while its CURRENT instance has one admitted: a cover over a
+ * working connection is never true. Once another instance of the host id is
+ * observed, the earlier one's admissions no longer count, and their late
+ * releases change only that instance's count.
+ */
+const admittedNow = new WeakMap<HostInstance, number>();
+
+function hostAdmittedNow(hostId: string): boolean {
+  return (
+    (admittedNow.get(processReleasedHosts.currentInstance(hostId)) ?? 0) > 0
+  );
+}
+
+const admittedClearListeners = new Set<(hostId: string) => void>();
+
+/**
+ * Calls `listener` with a host id after an admitted open of that host removed
+ * a door state that refuses for good (it blocks and offers no Retry), while
+ * the host still has no door state when the call runs. A sign-out's clear, a
+ * renewal's, a backoff state's and a state the open leaves standing never
+ * call it.
+ */
+export function subscribeDoorStateClearedByAdmission(
+  listener: (hostId: string) => void,
+): () => void {
+  admittedClearListeners.add(listener);
+  return () => {
+    admittedClearListeners.delete(listener);
   };
 }
 
+function admit(instance: HostInstance): DoorAdmissionRelease {
+  admittedNow.set(instance, (admittedNow.get(instance) ?? 0) + 1);
+  const hostId = instance.hostId;
+  // An open on the held token says nothing about authn: a state only a renewal clears stays.
+  const state = hostDoorStateFor(hostId);
+  if (
+    state !== null &&
+    HOST_DOOR_STATE_POLICY[state.kind].clears !== "renewal-succeeded"
+  ) {
+    clearHostDoorState(hostId);
+    if (doorStateRefusesForGood(state.kind)) {
+      // After the transport's admission returns: a listener may send on this
+      // host. A refusal noted since then is the host's state again, and the
+      // admission that clears it next tells the listeners.
+      queueMicrotask(() => {
+        if (hostDoorStateFor(hostId) !== null) return;
+        for (const listener of admittedClearListeners) listener(hostId);
+      });
+    }
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const left = (admittedNow.get(instance) ?? 0) - 1;
+    if (left > 0) admittedNow.set(instance, left);
+    else admittedNow.delete(instance);
+  };
+}
+
+function noteRefusal(hostId: string, details: FatalErrorDetails): void {
+  if (hostAdmittedNow(hostId)) return;
+  const kind = hostDoorStateOfRefusal(details);
+  if (kind === null) return;
+  noteHostDoorState({
+    hostId,
+    kind,
+    detail: {
+      code: details.code,
+      doorReason: details.doorReason ?? null,
+    },
+  });
+}
+
+/**
+ * The one place a host's refusal becomes this app's state of it. A relay's own
+ * session kill never comes here. A one-host door (the relay's) names no
+ * instance: it is credited to the host's current one, which for a host reached
+ * only through the relay is its one and only.
+ */
+export function appHostDoorObserver(hostId: string): HostDoorObserver {
+  return {
+    refused: (details) => {
+      noteRefusal(hostId, details);
+    },
+    admitted: () => admit(processReleasedHosts.currentInstance(hostId)),
+  };
+}
+
+/** {@link appHostDoorObserver} for a transport that names the host instance each answer came from. */
+export const appStreamDoorObserver: StreamDoorObserver = {
+  refused: (details, instance) => {
+    noteRefusal(instance.hostId, details);
+  },
+  admitted: admit,
+};
+
+/** `HostTokenStateSink`: dropped while the host has a connection of this app admitted. */
 export function noteHostTokenRefusal(
   hostId: string,
   kind: HostDoorStateKind,
 ): void {
+  if (hostAdmittedNow(hostId)) return;
   noteHostDoorState({ hostId, kind, detail: null });
 }
 
 export function noteHostTokenRenewal(hostId: string, delayed: boolean): void {
-  if (delayed) noteHostTokenRefusal(hostId, "access-check-delayed");
+  if (delayed)
+    noteHostDoorState({ hostId, kind: "access-check-delayed", detail: null });
   else clearHostDoorStateOfKind(hostId, "access-check-delayed");
 }

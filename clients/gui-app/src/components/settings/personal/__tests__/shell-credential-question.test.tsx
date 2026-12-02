@@ -133,8 +133,6 @@ import {
 
 const HOST_ID = "host-a";
 const READY_STATUS: EnvironmentStatusResponseV13 = environmentStatusFixture({
-  // Pending, so a ready page says so ("Applying EXISTING on host-a."), which
-  // is how a test knows the status was read and rendered.
   items: [
     itemStatusFixture({ kind: "variable", key: "EXISTING", status: "pending" }),
   ],
@@ -165,12 +163,18 @@ afterEach(() => {
 interface EnvSetCall {
   readonly key: string;
   readonly value: string | null;
+  readonly executableWriteGrant: string | null;
+}
+
+interface EnvSetResult {
+  readonly key: string;
+  readonly value: string | null;
 }
 
 interface Rendered {
   readonly cli: MockTraycerCli;
   readonly runnerHost: MockRunnerHost;
-  readonly set: Mock<(request: EnvSetCall) => Promise<EnvSetCall>>;
+  readonly set: Mock<(request: EnvSetCall) => Promise<EnvSetResult>>;
   readonly statusCalls: () => number;
   /** `config.env.localOverride.clear`, answered as saved. */
   readonly clear: Mock<
@@ -193,6 +197,9 @@ type RenderShellPageOptions = {
   readonly secrets: readonly EnvironmentSecretV12[];
 };
 
+/** How many `environment.status` reads the latest render's host answered. */
+let statusCallsOfLastRender: () => number = () => 0;
+
 function renderShellPage(
   options: RenderShellPageOptions,
   suppliedQueryClient: QueryClient | undefined,
@@ -200,7 +207,7 @@ function renderShellPage(
   const cli = new MockTraycerCli();
   cli.shellConfig = { path: "/bin/zsh", args: ["-i", "-l"], synthesised: true };
   cli.envOverrides = [...options.existingVariables];
-  const set = vi.fn(async (request: EnvSetCall): Promise<EnvSetCall> => {
+  const set = vi.fn(async (request: EnvSetCall): Promise<EnvSetResult> => {
     await cli.envOverrideSet(request);
     return { key: request.key, value: request.value };
   });
@@ -368,6 +375,7 @@ function renderShellPage(
       </RunnerHostProvider>
     </QueryClientProvider>,
   );
+  statusCallsOfLastRender = () => statusCalls;
   return {
     cli,
     runnerHost,
@@ -393,9 +401,13 @@ const READY_HOST = {
   secrets: [],
 } as const;
 
-/** Waits until the page has rendered the host's status it read. */
+/** Waits until the page has read the host's status and rendered it. */
 async function pageIsReady(): Promise<void> {
-  await screen.findByText("Applying EXISTING on host-a.");
+  await screen.findByRole("button", { name: "Add a variable" });
+  await vi.waitFor(() => {
+    expect(statusCallsOfLastRender()).toBeGreaterThan(0);
+  });
+  await act(async () => {});
 }
 
 async function addVariable(name: string, value: string): Promise<void> {
@@ -421,6 +433,7 @@ describe("a key-shaped variable on a Personal page (ready status)", () => {
     expect(set).toHaveBeenCalledWith({
       key: "API_TOKEN",
       value: API_KEY_VALUE,
+      executableWriteGrant: null,
     });
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
     expect(screen.queryByTestId("credential-choice-dialog")).toBeNull();
@@ -436,6 +449,7 @@ describe("a key-shaped variable on a Personal page (ready status)", () => {
     expect(set).toHaveBeenCalledWith({
       key: "NOTES",
       value: API_KEY_VALUE,
+      executableWriteGrant: null,
     });
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
   });
@@ -449,6 +463,7 @@ describe("a key-shaped variable on a Personal page (ready status)", () => {
     expect(set).toHaveBeenCalledWith({
       key: "LOG_LEVEL",
       value: "debug",
+      executableWriteGrant: null,
     });
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
   });
@@ -471,6 +486,7 @@ describe("a key-shaped variable on a Personal page (ready status)", () => {
     expect(set).toHaveBeenCalledWith({
       key: "EDITOR",
       value: API_KEY_VALUE,
+      executableWriteGrant: null,
     });
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
     expect(screen.queryByTestId("add-secret-dialog")).toBeNull();
@@ -752,6 +768,7 @@ describe("a variable this computer keeps its own value for", () => {
     expect(set).toHaveBeenCalledWith({
       key: "LOG_LEVEL",
       value: "error",
+      executableWriteGrant: null,
     });
     expect(clear).not.toHaveBeenCalled();
 
@@ -783,6 +800,7 @@ describe("a variable this computer keeps its own value for", () => {
     expect(set).toHaveBeenCalledWith({
       key: "LOG_LEVEL",
       value: API_KEY_VALUE,
+      executableWriteGrant: null,
     });
     await waitFor(() => expect(clear).toHaveBeenCalledTimes(1));
     expect(clear).toHaveBeenCalledWith({
@@ -851,6 +869,7 @@ describe("a variable name a cloud secret declares on Personal", () => {
     expect(set).toHaveBeenCalledWith({
       key: NAME,
       value: "ordinary-value",
+      executableWriteGrant: null,
     });
     expect(
       (await screen.findByLabelText<HTMLInputElement>(`Value for ${NAME}`))

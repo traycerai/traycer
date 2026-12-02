@@ -74,6 +74,7 @@ function profileRateLimitFetchEligible(
 
 interface ProviderProfileScopedSectionProps {
   readonly state: ProviderCliState;
+  readonly profileRecordsEnvironmentId?: string;
   readonly hostId: string | null;
   /** The selected host is this machine - the reauth waiting step auto-opens
    *  only when it is not, or when the child printed a device code. */
@@ -123,6 +124,13 @@ function settingsProfileSelection(
   selectedProfileId: string | null,
 ): { readonly pin: ProfilePinResolution; readonly profile: ProviderProfile } {
   const pin = resolveProfilePin(profiles, removedProfiles, selectedProfileId);
+  if (pin.kind === "terminal") {
+    const matched = profiles.find(
+      (profile) => profile.terminalOnThisComputer === true,
+    );
+    if (matched !== undefined)
+      return { pin: { kind: "row", profile: matched }, profile: matched };
+  }
   return pin.kind === "row"
     ? { pin, profile: pin.profile }
     : { pin: { kind: "unknown" }, profile: profiles[0] };
@@ -309,7 +317,6 @@ export function ProviderProfileScopedSection(
     profileEnablementPending,
     onSetProfileEnabled,
   } = props;
-  const profiles = state.profiles;
   const pick = useEnvironmentPick();
   const personalHostName = usePersonalHostName();
   // A Local row reads its own computer; Personal names the window's host.
@@ -323,6 +330,8 @@ export function ProviderProfileScopedSection(
     enabled: true,
     subscribed: true,
   }).data;
+  const profiles = state.profiles;
+  const profileRecordsEnvironmentId = props.profileRecordsEnvironmentId;
   const removedProfiles = removedProfilesForProvider(
     providersList,
     state.providerId,
@@ -487,8 +496,9 @@ export function ProviderProfileScopedSection(
       </div>
 
       <ProfileEditDialog
-        key={`${hostId}:${state.providerId}:${selectedProfile.profileId}:${editSessionId}`}
+        key={`${hostId}:${profileRecordsEnvironmentId}:${state.providerId}:${selectedProfile.profileId}:${editSessionId}`}
         state={state}
+        profileRecordsEnvironmentId={profileRecordsEnvironmentId}
         profile={selectedProfile}
         profiles={profiles}
         canOauth={canAddProfile}

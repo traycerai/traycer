@@ -27,16 +27,11 @@ import type { TaskHostsView } from "@/hooks/epic/use-task-hosts-view";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { ArtifactTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
 import { ChatTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-tree";
-import {
-  EpicSidebarCloudChatRow,
-  type CloudChatRowExpansion,
-} from "@/components/epic-canvas/sidebar/epic-sidebar-cloud-chat-row";
-import type { UnifiedCloudChatEntry } from "@/lib/chats/unified-chat-list";
+import { EpicSidebarCloudChatRow } from "@/components/epic-canvas/sidebar/epic-sidebar-cloud-chat-row";
 import {
   CHAT_TREE_MESSAGE_HITS_NONE,
   type ChatTreeMessageHits,
 } from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits-state";
-import { STATUS_LABELS } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
@@ -59,7 +54,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import type { TreeRowExpansion } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
+import { LEAF_ROW } from "./cloud-chat-tree-entries";
 
 const overlayMounted = vi.hoisted(() => ({
   contextMenu: 0,
@@ -92,6 +87,14 @@ const OWNER_PR_REFERENCES = vi.hoisted(() =>
   }),
 );
 
+// jsdom lays nothing out: the chat tree is virtualised, so its rows come
+// from the shared layout stand-in (every row fits, at its estimate).
+vi.mock("@tanstack/react-virtual", async (importOriginal) =>
+  (await import("@/__tests__/chat-tree-virtual-layout")).mockReactVirtual(
+    importOriginal,
+  ),
+);
+
 vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) => {
   const actual =
     await importOriginal<
@@ -119,6 +122,7 @@ vi.mock(
       await import("@/stores/notifications/notification-indicator-state");
     const frozen = {
       data: EMPTY_INDICATOR_STATE_RESPONSE,
+      copy: { kind: "released" as const },
       isPending: false,
       isFetching: false,
       error: null,
@@ -307,24 +311,6 @@ const ART_A = "ticket-a";
 const ART_B = "spec-b";
 const TITLE_ART_A = "Alpha ticket";
 const TOOLTIP_DELAY_MS = 150;
-function staticExpansion(
-  expandedIds: ReadonlySet<string>,
-  toggleExpanded: (id: string) => void,
-): TreeRowExpansion {
-  return {
-    subscribe: () => () => undefined,
-    isExpanded: (id) => expandedIds.has(id),
-    toggleExpanded,
-  };
-}
-
-/** A leaf row: no subagents beneath it, so no expansion state to consult. */
-const NO_CHILDREN: readonly UnifiedCloudChatEntry[] = [];
-const LEAF_EXPANSION: CloudChatRowExpansion = staticExpansion(
-  new Set<string>(),
-  () => undefined,
-);
-
 /** Same summary the cloud-row suite already mounts. */
 const CLOUD_CHAT: CloudChatSummary = {
   identity: {
@@ -449,11 +435,14 @@ function artifactEntry(
   return entry;
 }
 
-function seedArtifactDoc(): Uint8Array {
+function seedArtifactDoc(ticketStatus: number): Uint8Array {
   const donor = new Y.Doc();
   const epic = donor.getMap<unknown>("epic");
   const artifacts = new Y.Map<unknown>();
-  artifacts.set(ART_A, artifactEntry(ART_A, "ticket", TITLE_ART_A, 0));
+  artifacts.set(
+    ART_A,
+    artifactEntry(ART_A, "ticket", TITLE_ART_A, ticketStatus),
+  );
   artifacts.set(ART_B, artifactEntry(ART_B, "spec", "Beta spec", null));
   epic.set("title", "First-use overlays");
   epic.set("artifacts", artifacts);
@@ -490,8 +479,8 @@ function createSession(): OpenedStoreForTest {
   return openSeededStore(seedDoc());
 }
 
-function createArtifactSession(): OpenedStoreForTest {
-  return openSeededStore(seedArtifactDoc());
+function createArtifactSession(ticketStatus: number): OpenedStoreForTest {
+  return openSeededStore(seedArtifactDoc(ticketStatus));
 }
 
 const ROW_C = "chat-c";
@@ -703,8 +692,8 @@ function renderTreeInSelectionMode(): HTMLElement {
   return screen.getByTestId(`epic-sidebar-item-${ROW_A}`);
 }
 
-function renderArtifactTree(): HTMLElement {
-  const handle = createArtifactSession();
+function renderArtifactTree(ticketStatus: number): HTMLElement {
+  const handle = createArtifactSession(ticketStatus);
   opened.push(handle);
   render(
     <QueryClientProvider client={new QueryClient()}>
@@ -729,8 +718,7 @@ function renderCloudRow(): HTMLElement {
         <TooltipProvider delayDuration={150}>
           <EpicSidebarCloudChatRow
             chat={CLOUD_CHAT}
-            childEntries={NO_CHILDREN}
-            expansion={LEAF_EXPANSION}
+            {...LEAF_ROW}
             tabId={TAB_ID}
             depth={0}
             selectionMode={false}
@@ -1110,12 +1098,46 @@ describe("sidebar row first-use overlays", () => {
     // it focused: "New child agent" is the first entry, and its handler is
     // the only thing in this test that opens the New Conversation modal.
     expect(useNewConversationModalOpenStore.getState().request).toBeNull();
-    await user.keyboard("{Enter}");
-    await waitFor(() => {
-      expect(
-        useNewConversationModalOpenStore.getState().request,
-      ).not.toBeNull();
+    const describeNode = (node: EventTarget | null): string => {
+      if (node === null) return "null";
+      if (!(node instanceof Element)) return "non-element";
+      return [
+        node.tagName.toLowerCase(),
+        `role=${node.getAttribute("role")}`,
+        `testid=${node.getAttribute("data-testid")}`,
+        `state=${node.getAttribute("data-state")}`,
+        `data-disabled=${node.hasAttribute("data-disabled")}`,
+        `aria-disabled=${node.hasAttribute("aria-disabled")}`,
+        `connected=${node.isConnected}`,
+      ].join(" ");
+    };
+    let secondEnter = "no keydown reached the document";
+    const record = (event: KeyboardEvent): void => {
+      secondEnter = `target=${describeNode(event.target)} active=${describeNode(document.activeElement)} firstItem=${describeNode(firstItem)}`;
+    };
+    document.addEventListener("keydown", record, {
+      capture: true,
+      once: true,
     });
+    try {
+      await user.keyboard("{Enter}");
+      await waitFor(() => {
+        const message =
+          `second Enter did not open the New Conversation modal; ` +
+          `secondEnter: ${secondEnter}; ` +
+          `at failure: active=${describeNode(document.activeElement)} ` +
+          `firstItem=${describeNode(firstItem)} ` +
+          `menus=${document.querySelectorAll('[role="menu"]').length}`;
+        expect(
+          useNewConversationModalOpenStore.getState().request,
+          message,
+        ).not.toBeNull();
+      });
+    } finally {
+      // This file shares a fork with others (isolate: false): a listener left
+      // behind would record keydowns in later files.
+      document.removeEventListener("keydown", record, { capture: true });
+    }
     const request = useNewConversationModalOpenStore.getState().request;
     if (request === null) throw new Error("expected a modal open request");
     expect(request.parentId).toBe(ROW_A);
@@ -1251,7 +1273,7 @@ describe("sidebar row first-use overlays", () => {
   });
 
   it("mounts no overlay roots on a never-touched artifact row", () => {
-    renderArtifactTree();
+    renderArtifactTree(0);
     expect(screen.getByTestId(`epic-sidebar-item-${ART_A}`)).toBeTruthy();
     expect(screen.getByTestId(`epic-sidebar-item-${ART_B}`)).toBeTruthy();
     expectNoOverlayRoots();
@@ -1259,7 +1281,7 @@ describe("sidebar row first-use overlays", () => {
 
   it("opens the artifact more menu on the first click", async () => {
     const user = userEvent.setup();
-    renderArtifactTree();
+    renderArtifactTree(0);
     expectNoOverlayRoots();
     await user.click(screen.getByTestId(`epic-sidebar-more-${ART_A}`));
     await waitFor(() => {
@@ -1272,7 +1294,7 @@ describe("sidebar row first-use overlays", () => {
 
   it("opens the artifact add-child menu on the first click of a never-touched add button", async () => {
     const user = userEvent.setup();
-    renderArtifactTree();
+    renderArtifactTree(0);
     expectNoOverlayRoots();
     await user.click(screen.getByTestId(`epic-sidebar-add-${ART_A}`));
     await waitFor(() => {
@@ -1285,7 +1307,7 @@ describe("sidebar row first-use overlays", () => {
 
   it("opens the artifact add-child menu on the first Enter of a focused add button", async () => {
     const user = userEvent.setup();
-    renderArtifactTree();
+    renderArtifactTree(0);
     expectNoOverlayRoots();
     screen.getByTestId(`epic-sidebar-add-${ART_A}`).focus();
     await user.keyboard("{Enter}");
@@ -1297,7 +1319,7 @@ describe("sidebar row first-use overlays", () => {
 
   it("names the open add-child menu from the trigger button that is in the DOM", async () => {
     const user = userEvent.setup();
-    renderArtifactTree();
+    renderArtifactTree(0);
     await user.click(screen.getByTestId(`epic-sidebar-add-${ART_A}`));
     await waitFor(() => {
       expect(screen.getByRole("menu")).toBeTruthy();
@@ -1313,7 +1335,7 @@ describe("sidebar row first-use overlays", () => {
 
   it("focuses the first add-menu item on the first Enter of a never-touched add button, then activates it on the next Enter", async () => {
     const user = userEvent.setup();
-    renderArtifactTree();
+    renderArtifactTree(0);
     expectNoOverlayRoots();
     screen.getByTestId(`epic-sidebar-add-${ART_A}`).focus();
     await user.keyboard("{Enter}");
@@ -1354,7 +1376,7 @@ describe("sidebar row first-use overlays", () => {
 
   it("opens the artifact add-child menu on the first Space of a focused add button", async () => {
     const user = userEvent.setup();
-    renderArtifactTree();
+    renderArtifactTree(0);
     expectNoOverlayRoots();
     screen.getByTestId(`epic-sidebar-add-${ART_A}`).focus();
     await user.keyboard(" ");
@@ -1367,7 +1389,7 @@ describe("sidebar row first-use overlays", () => {
   it("keeps a touch press on a never-touched artifact Add button from also arming the row's long-press context menu", () => {
     vi.useFakeTimers();
     try {
-      renderArtifactTree();
+      renderArtifactTree(0);
       expectNoOverlayRoots();
       const add = screen.getByTestId(`epic-sidebar-add-${ART_A}`);
       firePointer(add, "pointerdown", "touch");
@@ -1388,7 +1410,7 @@ describe("sidebar row first-use overlays", () => {
 
   it("opens the artifact context menu on the first right-click at that pointer", async () => {
     const user = userEvent.setup();
-    const row = renderArtifactTree();
+    const row = renderArtifactTree(0);
     expectNoOverlayRoots();
     const captured = captureContextMenuPoints();
     try {
@@ -1402,33 +1424,39 @@ describe("sidebar row first-use overlays", () => {
     }
   });
 
-  it("shows the artifact status tooltip after the normal delay on a stationary first hover", async () => {
-    vi.useFakeTimers();
-    const user = userEvent.setup({
-      delay: null,
-      advanceTimers: vi.advanceTimersByTimeAsync,
-    });
-    renderArtifactTree();
-    expectNoOverlayRoots();
-    const dot = screen.getByTestId(`epic-sidebar-status-dot-${ART_A}`);
-    const hovered = user.hover(dot);
-    expect(overlayMounted.tooltipWrapper).toBe(0);
-    // The lazy leaf mounts its Radix root in a 0 ms task after the pointer
-    // enters; flush it in its own `act` so the mount commits before the real
-    // delay advance below, rather than only once that advance's own `act`
-    // scope closes (which would start Radix's delay timer too late).
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(0);
-    });
-    expect(overlayMounted.tooltipWrapper).toBe(1);
-    expect(screen.queryByRole("tooltip")).toBeNull();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(TOOLTIP_DELAY_MS);
-    });
-    await hovered;
-    expect(overlayMounted.tooltipWrapper).toBe(1);
-    expect(screen.getByRole("tooltip").textContent).toBe(STATUS_LABELS[0]);
-  });
+  it.each([
+    { status: 0, label: "Todo" },
+    { status: 3, label: "Cancelled" },
+  ])(
+    "shows the artifact status tooltip $label after the normal delay on a stationary first hover",
+    async ({ status, label }) => {
+      vi.useFakeTimers();
+      const user = userEvent.setup({
+        delay: null,
+        advanceTimers: vi.advanceTimersByTimeAsync,
+      });
+      renderArtifactTree(status);
+      expectNoOverlayRoots();
+      const dot = screen.getByTestId(`epic-sidebar-status-dot-${ART_A}`);
+      const hovered = user.hover(dot);
+      expect(overlayMounted.tooltipWrapper).toBe(0);
+      // The lazy leaf mounts its Radix root in a 0 ms task after the pointer
+      // enters; flush it in its own `act` so the mount commits before the real
+      // delay advance below, rather than only once that advance's own `act`
+      // scope closes (which would start Radix's delay timer too late).
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(overlayMounted.tooltipWrapper).toBe(1);
+      expect(screen.queryByRole("tooltip")).toBeNull();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(TOOLTIP_DELAY_MS);
+      });
+      await hovered;
+      expect(overlayMounted.tooltipWrapper).toBe(1);
+      expect(screen.getByRole("tooltip").textContent).toBe(label);
+    },
+  );
 
   it("mounts no overlay roots on a never-touched cloud chat row", () => {
     renderCloudRow();

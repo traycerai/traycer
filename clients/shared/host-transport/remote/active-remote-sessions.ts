@@ -103,16 +103,19 @@ export interface RemoteSessionIdentity {
    */
   readonly authEpoch: string;
   /**
-   * What `OPEN` presents: a user bearer for a personal computer, or a
-   * host-bound session grant for a sandbox or team-owned computer. The factory
-   * wires the provider only on a cache miss, so a changed credential choice
-   * must supersede the earlier session instead of adopting it.
+   * What `OPEN` presents. The factory wires the provider only on a cache
+   * miss, so a changed credential choice must supersede the earlier session
+   * instead of adopting it.
+   *
+   * `session-grant-or-sign-in` is every host's session: the host-only token,
+   * and the sign-in only where the session's live read of the row allows it
+   * and a released host refused the token.
    *
    * `pool-bearer` is a session to the server pool (`createPoolHostTransport`):
    * the user bearer on a direct leg with no grant behind it. It never shares a
    * connection with a host's session, whatever else matches.
    */
-  readonly openAuth: "user-bearer" | "session-grant" | "pool-bearer";
+  readonly openAuth: "session-grant-or-sign-in" | "pool-bearer";
 }
 
 interface CacheEntry {
@@ -544,7 +547,7 @@ export function acquireRemoteSession<
       callerAgentId,
       responseTimeoutMs,
       replayMustBeKeyed,
-      requiredHostMethodVersion,
+      versionSelection,
     ) =>
       session.sendUnary(
         method,
@@ -554,7 +557,7 @@ export function acquireRemoteSession<
         callerAgentId,
         responseTimeoutMs,
         replayMustBeKeyed,
-        requiredHostMethodVersion,
+        versionSelection,
       ),
     subscribe: (method, params) => session.subscribe(method, params),
     subscribeAtVersion: (method, schemaVersion, params) =>
@@ -585,6 +588,13 @@ export function acquireRemoteSession<
         return;
       }
       session.forceReconnect(reason);
+    },
+    redialIfWaiting: (reason) => {
+      // Same ownership guard as `wake`.
+      if (released || entry.superseded || session.isClosed()) {
+        return;
+      }
+      session.redialIfWaiting(reason);
     },
     onClosed: (listener) => session.onClosed(listener),
     subscribeAvailabilityRecovered: (listener) =>
@@ -841,6 +851,33 @@ export function wakeHeldRemoteSessions(
     } else {
       entry.session.forceReconnect(reason);
     }
+  }
+}
+
+/**
+ * A person's Retry on one computer: every cached remote session to `hostId`
+ * that is waiting out a backoff rung dials now (`redialIfWaiting`). A session
+ * in any other state (ready, dialling, holding or resuming a leg, parked
+ * before admission) has no armed wait and is left exactly as it is, so a press
+ * can never interrupt a recovery in progress.
+ *
+ * A closed or superseded entry is skipped, and so is a replay-unsafe one, for
+ * the reason {@link wakeHeldRemoteSessions} gives. A lingering entry that no
+ * consumer holds right now is included: the read the Retry starts acquires it
+ * next. Local hosts are reached by their own transport and have no entry here,
+ * so this never touches one.
+ */
+export function redialRemoteSessionsFor(hostId: string, reason: string): void {
+  for (const entry of entriesByKey.values()) {
+    if (
+      entry.identity.hostId !== hostId ||
+      entry.superseded ||
+      entry.session.isClosed() ||
+      !entry.proactiveWakeEligible
+    ) {
+      continue;
+    }
+    entry.session.redialIfWaiting(reason);
   }
 }
 

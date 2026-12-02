@@ -8,6 +8,7 @@ import {
   type PoolHostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/host-directory";
 import { hostDirectoryEntryEquals } from "@traycer-clients/shared/host-client/host-connection-registry";
+import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import type { IHostDirectoryService } from "@traycer-clients/shared/host-client/host-runtime";
 import {
   fetchRemoteHosts,
@@ -334,16 +335,58 @@ export class HostDirectoryService implements IHostDirectoryService {
   private lastCommitIdentity: string | null = null;
   /**
    * Resume while riding the shell's registry push: no poll clock to rearm, so
-   * a show acts only on a push that arrived while hidden.
+   * a show acts only on a push skipped while hidden, applying it once. The
+   * hide was a mark ({@link noteVisibility}), and so was each skipped push.
    */
   private readonly handleVisibilityChangeWhileRidingPushes = (): void => {
-    if (!isDocumentVisible() || !this.pushMissedWhileHidden) {
+    this.noteVisibility();
+    if (!isDocumentVisible()) return;
+    if (
+      this.pushSkippedThrough === null ||
+      this.catchUpAppliedThrough === this.pushSkippedThrough
+    ) {
       return;
     }
-    this.pushMissedWhileHidden = false;
+    this.catchUpAppliedThrough = this.pushSkippedThrough;
     this.applyRegistryPush();
   };
-  private pushMissedWhileHidden = false;
+  /** The latest mark that was a skipped push: what a show catches up on. */
+  private pushSkippedThrough: number | null = null;
+  /** The skipped push a show has already applied its one catch-up push for. */
+  private catchUpAppliedThrough: number | null = null;
+  /**
+   * Poll mode's poll stops while the window is hidden, and nothing tells the
+   * window what changed meanwhile: a hidden span is a mark at both of its
+   * edges ({@link noteVisibility}). No elapsed time decides it.
+   */
+  private readonly handleVisibilityChangeWhilePolling = (): void => {
+    this.noteVisibility();
+  };
+  private stopPollVisibility: (() => void) | null = null;
+  /** Whether the directory last observed the document hidden. */
+  private observedHidden = false;
+  /**
+   * One ordered clock for {@link catchUpAfterHidden}. Each mark, each read's
+   * start and each confirmation begun while hidden takes the next number.
+   */
+  private order = 0;
+  /**
+   * The latest mark. Each observed visibility transition to hidden is a mark;
+   * in poll mode each observed transition back to shown is one too. Each push
+   * skipped while hidden marks itself, and so does every era change (a
+   * rotation or an identity change).
+   */
+  private latestMark = 0;
+  /** The era the latest era mark was taken for; see {@link noteEra}. */
+  private markedEra: AuthEra;
+  /**
+   * The latest start among reads that settled, committed or failed, while
+   * still the current read of the current era. A read a rotation abandoned or
+   * an identity change superseded never counts.
+   */
+  private settledOwnedStart = 0;
+  /** Woken by every read that settles and by every retirement of one. */
+  private readEventWaiters: Array<() => void> = [];
 
   constructor(options: HostDirectoryServiceOptions) {
     this.runnerHost = options.runnerHost;
@@ -365,6 +408,10 @@ export class HostDirectoryService implements IHostDirectoryService {
       options.credentialGeneration === null
         ? () => 0
         : options.credentialGeneration;
+    this.markedEra = {
+      identity: this.authContextId(),
+      credentialGeneration: this.credentialGeneration(),
+    };
   }
 
   /**
@@ -452,7 +499,17 @@ export class HostDirectoryService implements IHostDirectoryService {
     if (!this.isStarted()) {
       return;
     }
+    // Each local host's process instance, as its pid. The same id under
+    // another pid is a restarted host, which may answer differently. Nothing
+    // the earlier process answered applies to it, including answers still in
+    // flight on its sockets. An absent host is not an instance. The snapshot
+    // carries no start time, so a pid that the same host id reuses goes unseen.
     this.localSubscription = this.runnerHost.onLocalHostChange((snapshot) => {
+      if (snapshot !== null)
+        processReleasedHosts.observeInstance(
+          snapshot.hostId,
+          String(snapshot.pid),
+        );
       // A shell with no local host has no local ENTRY either, whatever a
       // snapshot says: the directory answers for this launch's capability.
       this.localEntry = this.hasLocalHost ? toLocalEntry(snapshot) : null;
@@ -588,6 +645,7 @@ export class HostDirectoryService implements IHostDirectoryService {
    * previously four reads that could disagree.
    */
   refreshForEra(era: AuthEra): Promise<readonly HostDirectoryEntry[]> {
+    this.noteEra();
     const inFlight = this.refreshInFlight;
     // Keyed by the WHOLE era, not just the identity: a request issued before a
     // same-user rotation is answering for a credential this caller no longer
@@ -599,13 +657,24 @@ export class HostDirectoryService implements IHostDirectoryService {
     ) {
       return inFlight.request;
     }
+    this.order += 1;
+    const startedAt = this.order;
     const request = this.performRefresh(era).finally(() => {
+      // A retired read (one a rotation abandoned, or an identity change
+      // superseded) earns no settlement credit; the rows it read may already
+      // be committed, by `performRefresh`'s own fences. Whether a credited
+      // read satisfies a confirmation is decided by the clock alone.
+      const owned =
+        this.refreshInFlight?.request === request && this.isCurrentEra(era);
       // Only clear OUR slot: a request superseded by an identity change must
       // not clear the newer one when it finally settles.
       if (this.refreshInFlight?.request === request) {
         this.refreshInFlight = null;
       }
+      if (owned && startedAt > this.settledOwnedStart)
+        this.settledOwnedStart = startedAt;
       this.emitRefreshState();
+      this.wakeReadEventWaiters();
     });
     this.refreshInFlight = { era, request };
     // After the assignment, so `isRefreshing()` already answers true for a
@@ -629,8 +698,114 @@ export class HostDirectoryService implements IHostDirectoryService {
    * happens to settle.
    */
   invalidateInFlightRefresh(): void {
+    this.noteEra();
     this.refreshInFlight = null;
     this.emitRefreshState();
+    // A waiter on the retired read moves to the current one.
+    this.wakeReadEventWaiters();
+  }
+
+  /**
+   * Waits until a read has settled, as the current read of the current era,
+   * that STARTED at or after the later of the latest mark and, when the
+   * window is hidden as this is asked, this call's own start. So a hidden
+   * window reads for every call, and calls that overlap share a read that
+   * started after each began. It waits on that condition, never on one
+   * read's promise: a retired read holds no waiter. When no read of the
+   * current era is running it starts one; it never starts one beside a
+   * running read. It stops starting reads once `stillWaiting` says no one
+   * waits, or the directory stops, and stops waiting once `ended` resolves,
+   * taking its own waiter with it. Resolves at once in a shown window with no
+   * mark outstanding. Never rejects.
+   */
+  async catchUpAfterHidden(
+    stillWaiting: () => boolean,
+    ended: Promise<void>,
+  ): Promise<void> {
+    let ownStart = 0;
+    if (!isDocumentVisible()) {
+      this.order += 1;
+      ownStart = this.order;
+    }
+    const satisfied = (): boolean => {
+      this.noteEra();
+      return this.settledOwnedStart >= Math.max(this.latestMark, ownStart);
+    };
+    while (!satisfied() && stillWaiting() && this.started) {
+      let wake = (): void => undefined;
+      const event = new Promise<void>((resolve) => {
+        wake = resolve;
+        this.readEventWaiters.push(resolve);
+      });
+      const running = this.refreshInFlight;
+      if (running === null || !this.isCurrentEra(running.era))
+        void this.refresh().then(
+          () => undefined,
+          () => undefined,
+        );
+      await Promise.race([event, ended]);
+      const waiting = this.readEventWaiters.indexOf(wake);
+      if (waiting !== -1) this.readEventWaiters.splice(waiting, 1);
+    }
+  }
+
+  private wakeReadEventWaiters(): void {
+    const waiters = this.readEventWaiters;
+    this.readEventWaiters = [];
+    for (const wake of waiters) wake();
+  }
+
+  private markMissedWhileHidden(): void {
+    this.order += 1;
+    this.latestMark = this.order;
+  }
+
+  /**
+   * An era change is a mark, taken before the directory does anything else in
+   * the new era: every entry that reads the era (a read's start, its settle,
+   * a retirement, a confirmation's check) notes it first. So no read started
+   * before a rotation or an identity change satisfies a check made after it,
+   * whatever order a settle, a retirement and a wake run in.
+   */
+  private noteEra(): void {
+    this.noteVisibility();
+    const identity = this.authContextId();
+    const credentialGeneration = this.credentialGeneration();
+    if (
+      identity === this.markedEra.identity &&
+      credentialGeneration === this.markedEra.credentialGeneration
+    ) {
+      return;
+    }
+    this.markedEra = { identity, credentialGeneration };
+    this.order += 1;
+    this.latestMark = this.order;
+  }
+
+  /**
+   * A hidden span is a mark, whoever observes it first: a visibility listener,
+   * or a read's start, its settle, a retirement or a check sampling the
+   * document ({@link noteEra} runs this first). Its start is a mark in both
+   * modes. In poll mode its end is one too: the window learnt nothing of what
+   * changed during the span, so a read that overlapped it satisfies no check
+   * in the shown window after it. In push mode each skipped push marks itself.
+   * A check while hidden is still met by a read started after the
+   * confirmation began.
+   */
+  private noteVisibility(): void {
+    const hidden = !isDocumentVisible();
+    if (hidden === this.observedHidden) return;
+    this.observedHidden = hidden;
+    if (hidden || this.registrySubscription === null)
+      this.markMissedWhileHidden();
+  }
+
+  private isCurrentEra(era: AuthEra): boolean {
+    this.noteEra();
+    return (
+      era.identity === this.authContextId() &&
+      era.credentialGeneration === this.credentialGeneration()
+    );
   }
 
   /**
@@ -858,6 +1033,10 @@ export class HostDirectoryService implements IHostDirectoryService {
       return;
     }
     this.armPollInterval();
+    this.stopPollVisibility = subscribeDocumentVisibility(
+      this.handleVisibilityChangeWhilePolling,
+    );
+    this.handleVisibilityChangeWhilePolling();
   }
 
   /**
@@ -898,7 +1077,8 @@ export class HostDirectoryService implements IHostDirectoryService {
       // the removed per-window timer used to skip. The push is remembered and
       // acted on when the window next becomes visible.
       if (!isDocumentVisible()) {
-        this.pushMissedWhileHidden = true;
+        this.markMissedWhileHidden();
+        this.pushSkippedThrough = this.latestMark;
         return;
       }
       this.applyRegistryPush();
@@ -910,6 +1090,8 @@ export class HostDirectoryService implements IHostDirectoryService {
     this.stopPushVisibility = subscribeDocumentVisibility(
       this.handleVisibilityChangeWhileRidingPushes,
     );
+    // Started hidden: the hidden span is already running.
+    this.noteVisibility();
     return true;
   }
 
@@ -973,7 +1155,13 @@ export class HostDirectoryService implements IHostDirectoryService {
     this.stopVisiblePoll = null;
     this.stopPushVisibility?.();
     this.stopPushVisibility = null;
-    this.pushMissedWhileHidden = false;
+    this.stopPollVisibility?.();
+    this.stopPollVisibility = null;
+    // No mark is outstanding once nothing skips changes any more.
+    if (this.latestMark > this.settledOwnedStart)
+      this.settledOwnedStart = this.latestMark;
+    this.pushSkippedThrough = null;
+    this.wakeReadEventWaiters();
   }
 
   /**
@@ -992,63 +1180,7 @@ export class HostDirectoryService implements IHostDirectoryService {
     // catch — the answer that comes back is perfectly valid, just for someone
     // else.
     const outcome = await this.fetchRemoteOutcome(era);
-    // THE COMMIT GUARD. Everything below mutates a long-lived, app-wide object:
-    // `remoteEntries`, the selection, the emit every consumer refetches on. A
-    // read issued for account A must not write any of it after the user has
-    // become account B — that is how A's machines appeared in B's directory,
-    // and how a 401 earned by A's expired bearer cleared the list B had just
-    // legitimately loaded.
-    //
-    // Discarding is the whole action: the switch itself triggers a fresh
-    // refresh under the new identity, so there is nothing to salvage here and
-    // nothing waiting on this write.
-    // A CLEARING outcome is destructive, and a user-id fence cannot see the
-    // case that produces it: a same-user bearer rotation. The old credential's
-    // poll 401s, comes back `signed-out`, and the user id still matches — so
-    // an expired token empties a directory the new token had just filled.
-    //
-    // Constructive commits stay fenced by user (a rotation mid-flight still
-    // describes the right account's hosts); destructive ones additionally
-    // require the credential that OBSERVED the failure to still be current.
-    // Constructive commits are additionally ORDERED by the generation
-    // watermark further down - believable is not the same as allowed to
-    // overwrite something newer.
-    if (
-      outcome.kind === "signed-out" &&
-      this.credentialGeneration() !== era.credentialGeneration
-    ) {
-      appLogger.debug(
-        "[host-directory] ignoring a sign-out clear observed by a superseded credential",
-        { remoteCount: this.remoteEntries.length },
-      );
-      return this.snapshot();
-    }
-    if (this.authContextId() !== era.identity) {
-      appLogger.debug(
-        "[host-directory] discarding a refresh that resolved after an identity change",
-        { outcome: outcome.kind },
-      );
-      return this.snapshot();
-    }
-    // The ORDERING fence, completing the era fences above. A constructive
-    // read issued under a superseded credential is still ALLOWED to commit -
-    // it describes the right account's hosts, and discarding it outright
-    // would trade a valid answer for a stale directory until the next poll.
-    // What it must not do is land ON TOP of a commit a newer credential
-    // already made: the reorder (old read resolving after the post-rotation
-    // refresh committed) would silently replace the newer list with the
-    // older one - resurrecting stale connectivity, or dropping a host
-    // registered between the two reads - until the next poll happened by.
-    if (
-      this.lastCommitCredentialGeneration !== null &&
-      era.credentialGeneration < this.lastCommitCredentialGeneration
-    ) {
-      appLogger.debug(
-        "[host-directory] discarding a stale-generation result that resolved after a newer commit",
-        { outcome: outcome.kind },
-      );
-      return this.snapshot();
-    }
+    if (this.discardsOutcome(era, outcome)) return this.snapshot();
     // After the ordering fence, so a FAILED read from an older credential
     // generation that lands after a newer commit is discarded like any other
     // stale result, rather than recording a failure over the newer success.
@@ -1147,6 +1279,89 @@ export class HostDirectoryService implements IHostDirectoryService {
       totalCount: this.snapshot().length,
     });
     return this.snapshot();
+  }
+
+  /**
+   * Whether `performRefresh` must drop this outcome without committing it:
+   * nothing was asked, or the answer belongs to a superseded identity,
+   * credential or commit. Split out of `performRefresh` for the complexity
+   * budget; every arm is a fence, and the caller returns the snapshot.
+   */
+  private discardsOutcome(
+    era: AuthEra,
+    outcome: RemoteHostFetchOutcome,
+  ): boolean {
+    // Nothing was asked, so nothing is known about this account: no
+    // conclusion and no failure moves. Concluding here is what put "Couldn't
+    // load your hosts" over a sign-in whose real reads were still in flight.
+    // A previous account's rows still go, as the failed arm drops them: a
+    // read for the current identity says whose directory this now is.
+    if (outcome.kind === "not-asked") {
+      appLogger.debug("[host-directory] refresh was not asked", {
+        remoteCount: this.remoteEntries.length,
+      });
+      if (era.identity === this.authContextId() && this.dropForeignResidue(era))
+        this.emit();
+      return true;
+    }
+    // THE COMMIT GUARD. Everything below mutates a long-lived, app-wide object:
+    // `remoteEntries`, the selection, the emit every consumer refetches on. A
+    // read issued for account A must not write any of it after the user has
+    // become account B — that is how A's machines appeared in B's directory,
+    // and how a 401 earned by A's expired bearer cleared the list B had just
+    // legitimately loaded.
+    //
+    // Discarding is the whole action: the switch itself triggers a fresh
+    // refresh under the new identity, so there is nothing to salvage here and
+    // nothing waiting on this write.
+    // A CLEARING outcome is destructive, and a user-id fence cannot see the
+    // case that produces it: a same-user bearer rotation. The old credential's
+    // poll 401s, comes back `signed-out`, and the user id still matches — so
+    // an expired token empties a directory the new token had just filled.
+    //
+    // Constructive commits stay fenced by user (a rotation mid-flight still
+    // describes the right account's hosts); destructive ones additionally
+    // require the credential that OBSERVED the failure to still be current.
+    // Constructive commits are additionally ORDERED by the generation
+    // watermark further down - believable is not the same as allowed to
+    // overwrite something newer.
+    if (
+      outcome.kind === "signed-out" &&
+      this.credentialGeneration() !== era.credentialGeneration
+    ) {
+      appLogger.debug(
+        "[host-directory] ignoring a sign-out clear observed by a superseded credential",
+        { remoteCount: this.remoteEntries.length },
+      );
+      return true;
+    }
+    if (this.authContextId() !== era.identity) {
+      appLogger.debug(
+        "[host-directory] discarding a refresh that resolved after an identity change",
+        { outcome: outcome.kind },
+      );
+      return true;
+    }
+    // The ORDERING fence, completing the era fences above. A constructive
+    // read issued under a superseded credential is still ALLOWED to commit -
+    // it describes the right account's hosts, and discarding it outright
+    // would trade a valid answer for a stale directory until the next poll.
+    // What it must not do is land ON TOP of a commit a newer credential
+    // already made: the reorder (old read resolving after the post-rotation
+    // refresh committed) would silently replace the newer list with the
+    // older one - resurrecting stale connectivity, or dropping a host
+    // registered between the two reads - until the next poll happened by.
+    if (
+      this.lastCommitCredentialGeneration !== null &&
+      era.credentialGeneration < this.lastCommitCredentialGeneration
+    ) {
+      appLogger.debug(
+        "[host-directory] discarding a stale-generation result that resolved after a newer commit",
+        { outcome: outcome.kind },
+      );
+      return true;
+    }
+    return false;
   }
 
   /**
@@ -1249,6 +1464,35 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
+   * Drops what a previous account left in this directory - its rows and its
+   * observed-listing flag (see the failed arm's note on why both) - when they
+   * were committed under an identity other than `era`'s, which the caller has
+   * proven current. Touches no conclusion flag: dropping is not an outcome,
+   * it clears the foreign list without claiming the registry said "empty".
+   * Returns whether anything was dropped; the caller decides the emit.
+   */
+  private dropForeignResidue(era: AuthEra): boolean {
+    const foreignIdentity = this.lastCommitIdentity !== era.identity;
+    if (
+      !foreignIdentity ||
+      (this.remoteEntries.length === 0 && !this.hasObservedRemoteListing)
+    ) {
+      return false;
+    }
+    appLogger.debug(
+      "[host-directory] dropping directory state committed under a previous identity",
+      {
+        remoteCount: this.remoteEntries.length,
+        observedListing: this.hasObservedRemoteListing,
+      },
+    );
+    this.remoteEntries = [];
+    this.lastCommitIdentity = null;
+    this.hasObservedRemoteListing = false;
+    return true;
+  }
+
+  /**
    * The `failed` arm of `performRefresh`, split out for the complexity
    * budget: retention is only safe for the same identity, so a foreign
    * residue (rows OR a foreign observed-listing flag) is dropped rather than
@@ -1291,23 +1535,9 @@ export class HostDirectoryService implements IHostDirectoryService {
     this.hasConcludedRemoteAttempt = true;
     this.concludedUnderIdentity = era.identity;
     this.concludedAsFailure = true;
-    const foreignIdentity = this.lastCommitIdentity !== era.identity;
     const foreignObservedListing =
-      foreignIdentity && this.hasObservedRemoteListing;
-    if (
-      foreignIdentity &&
-      (this.remoteEntries.length > 0 || foreignObservedListing)
-    ) {
-      appLogger.debug(
-        "[host-directory] dropping directory state committed under a previous identity after a failed refresh",
-        {
-          remoteCount: this.remoteEntries.length,
-          observedListing: this.hasObservedRemoteListing,
-        },
-      );
-      this.remoteEntries = [];
-      this.lastCommitIdentity = null;
-      this.hasObservedRemoteListing = false;
+      this.lastCommitIdentity !== era.identity && this.hasObservedRemoteListing;
+    if (this.dropForeignResidue(era)) {
       // Un-observing moves `getCardinality()` between its unknown and zero
       // answers over a directory that is empty EITHER WAY, so the snapshot
       // compare would swallow the one emit that redraws the readiness gate -
@@ -1364,10 +1594,11 @@ export class HostDirectoryService implements IHostDirectoryService {
    * (T20 / audit P4).
    *
    * A fetcher that REFUSES the era — the credential it holds belongs to a
-   * different one — throws, and lands here as `failed`: retain last known,
-   * change nothing. That is the correct shape for a refusal. A refusal to ask
-   * is not an answer about the account's hosts, so it must not clear them,
-   * and the era that superseded this one issues its own refresh regardless.
+   * different one — answers `not-asked` (the auth-bound fetcher catches its
+   * own refusal). A refusal to ask is not an answer about the account's
+   * hosts, so it must not clear them, nor conclude discovery as a failure;
+   * the era that superseded this one issues its own refresh regardless. A
+   * refusal that still escapes as a throw lands here as `failed`.
    */
   private async fetchRemoteOutcome(
     era: AuthEra,

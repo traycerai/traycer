@@ -85,6 +85,7 @@ function fakeSession(): FakeSession {
     notifyCloudVerdictChanged: vi.fn(),
     wake: vi.fn(),
     forceReconnect: vi.fn(),
+    redialIfWaiting: vi.fn(),
     onClosed: (listener) => {
       closedListeners.add(listener);
       return () => {
@@ -140,7 +141,7 @@ function freshIdentity(): RemoteSessionIdentity {
     relayAttachUrl: `wss://relay.test/attach-${nextHostId}`,
     authRecovery: "revalidate",
     authEpoch: "lease-1",
-    openAuth: "user-bearer",
+    openAuth: "session-grant-or-sign-in",
   };
 }
 

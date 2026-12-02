@@ -15,6 +15,7 @@ import { useHostOptions } from "@/components/settings/host-scope/use-host-option
 import { useHostEnvironmentBindings } from "@/hooks/bots/use-host-environment-bindings-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import { queryKeys } from "@/lib/query-keys";
+import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
@@ -25,6 +26,13 @@ export function useSettingsHostEntry(): {
   readonly failed: boolean;
   readonly retryStatus: (() => void) | null;
   readonly retry: () => void;
+  /**
+   * This render computed no outcome (complete or abandon) for the entry:
+   * a pending one keeps waiting. Also true when none is pending.
+   */
+  readonly undecided: boolean;
+  /** The window's default environment is known in this render. */
+  readonly defaultResolved: boolean;
 } {
   const targetHostId = useSettingsHostScopeStore((s) => s.pendingHostId);
   const statusAbsent = useTargetStatusAbsent(targetHostId);
@@ -111,11 +119,15 @@ export function useSettingsHostEntry(): {
       return;
     }
     if (store.pendingHostId !== resolved.host.hostId) return;
-    useSettingsEnvironmentPickStore.getState().setPick(resolved.pick);
+    // The entry's request was the person's act; a later act keeps its pick.
+    useSettingsEnvironmentPickStore
+      .getState()
+      .followPick(store.pendingAct, resolved.pick);
     store.completeHostEntry(resolved.host, resolved.pick);
   }, [resolved]);
   const retryStatus = (): void => {
     if (targetHostId === null) return;
+    redialHostForRetry(targetHostId);
     void queryClient.refetchQueries({
       queryKey: queryKeys.hostMethod<HostRpcRegistry, "environment.status">(
         targetHostId,
@@ -134,6 +146,8 @@ export function useSettingsHostEntry(): {
       bindings.retryFailed();
       membership.retry();
     },
+    undecided: resolved === null,
+    defaultResolved: status.picker.defaultPick.kind !== "unresolved",
   };
 }
 

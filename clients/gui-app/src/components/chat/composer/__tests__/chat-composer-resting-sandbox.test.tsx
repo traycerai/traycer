@@ -348,6 +348,7 @@ import {
 } from "@/stores/composer/composer-draft-store";
 import { useSandboxDetailsStore } from "@/stores/sandboxes/sandbox-details-store";
 import { ChatComposer } from "../chat-composer";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
 const RESTING: RestingChatSandbox = {
   kind: "resting",
@@ -432,7 +433,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   useSandboxDetailsStore.setState({ sandboxId: null });
-  useComposerDraftStore.getState().clearDraft("chat-p3");
+  useComposerDraftStore.getState().clearDraft(epic1Chat("chat-p3"));
   resetHostDirectoryRows();
 });
 
@@ -632,18 +633,22 @@ describe("the composer of a resting sandbox's chat, served by another host", () 
     const sent = vi.fn(() => true);
     // What the composer's draft hook does on mount: the chat's draft row is
     // the tab host's, where a retired draft would be deleted.
-    bindComposerDraftHost("chat-p3", "serving-host");
+    bindComposerDraftHost(epic1Chat("chat-p3"), "serving-host");
     onTestFinished(resetDraftMirrorCoordinatorForTests);
     const typed: JsonContent = {
       type: "doc",
       content: [{ type: "paragraph", content: [{ type: "text", text: "go" }] }],
     };
-    useComposerDraftStore.getState().replaceDraft("chat-p3", typed, null);
+    useComposerDraftStore
+      .getState()
+      .replaceDraft(epic1Chat("chat-p3"), typed, null);
     mountComposerWith(seed("codex"), sent);
 
     clickNoticeButton("Cancel the message");
 
-    expect(readComposerDraftSnapshot("chat-p3").content).toEqual(typed);
+    expect(readComposerDraftSnapshot(epic1Chat("chat-p3")).content).toEqual(
+      typed,
+    );
     expect(sent).not.toHaveBeenCalled();
     expect(screen.queryByTestId("composer-host-notice")).toBeNull();
     // Still refused: the text waits for a pick the sandbox runs.

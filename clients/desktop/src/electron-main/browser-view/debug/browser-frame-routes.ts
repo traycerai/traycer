@@ -3,6 +3,7 @@ import type {
   BrowserCdpTarget,
 } from "@traycer/protocol/host/browser/contracts";
 import type { BrowserViewDebugger } from "../browser-view-port";
+import { untilAborted } from "@traycer-clients/shared/auth/request-abort";
 import { describeLogError, log } from "../../app/logger";
 import { recordValue, stringValue } from "../guards";
 import { FileChooserInterception } from "./file-chooser-interception";
@@ -66,8 +67,8 @@ export interface BrowserFrameRoutesPort {
     work: Promise<T>,
     message: string,
   ) => Promise<T>;
-  /** Resolves when the current attachment ends. */
-  readonly attachmentEnded: () => Promise<void>;
+  /** Aborts when the current attachment ends. */
+  readonly attachmentEnd: () => AbortSignal;
   /** The session's file-chooser reading; see `BrowserDebugSessionOptions`. */
   readonly interceptFileChooser: () => boolean;
 }
@@ -712,18 +713,20 @@ export class BrowserFrameRoutes {
     const browserDebugger = this.port.browserDebugger();
     if (!browserDebugger.isAttached()) return true;
     const attachmentGeneration = this.port.generation();
+    const attachmentEnd = this.port.attachmentEnd();
     try {
-      await Promise.race([
+      await untilAborted(
         browserDebugger.sendCommand(
           "Target.detachFromTarget",
           { sessionId },
           undefined,
         ),
-        this.port.attachmentEnded(),
-      ]);
+        attachmentEnd,
+      );
       return true;
     } catch (error) {
       if (
+        attachmentEnd.aborted ||
         !browserDebugger.isAttached() ||
         this.port.generation() !== attachmentGeneration
       ) {

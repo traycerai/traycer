@@ -40,6 +40,7 @@ import {
   sendFollowedSave,
   type PendingSettingsSave,
 } from "@/lib/environment/settings-save-follow";
+import { redialHostForRetry } from "@/lib/host/session-connectivity";
 
 interface PressedEnvRename {
   readonly prepare: PrepareSettingsSave;
@@ -268,6 +269,7 @@ export function useRpcShellConfigController(props: {
         const set = {
           key: rename.newKey,
           value: rename.value,
+          executableWriteGrant: null,
         };
         await sendFollowedSave(
           await prepare({ method: "config.env.set", request: set }),
@@ -335,6 +337,7 @@ export function useRpcShellConfigController(props: {
     config: configQuery.data,
     configError: configQuery.error ?? envListQuery.error,
     retryConfig: () => {
+      if (hostId !== null) redialHostForRetry(hostId);
       void configQuery.refetch();
       void shellListQuery.refetch();
       void envListQuery.refetch();
@@ -363,15 +366,18 @@ export function useRpcShellConfigController(props: {
         {
           ...request,
           selection: shellSetSelection(request, configQuery.data),
+          executableWriteGrant: null,
         },
         callbacks,
       ),
-    resetShell: (callbacks) => resetMutation.mutate({}, callbacks),
+    resetShell: (callbacks) =>
+      resetMutation.mutate({ executableWriteGrant: null }, callbacks),
     addShell: (path, callbacks) =>
       addMutation.mutate(
         {
           path,
           selection: shellAddSelection(path),
+          executableWriteGrant: null,
         },
         callbacks,
       ),
@@ -380,6 +386,7 @@ export function useRpcShellConfigController(props: {
         {
           path,
           selection: shellRemoveSelection(path, configQuery.data),
+          executableWriteGrant: null,
         },
         callbacks,
       ),
@@ -388,13 +395,20 @@ export function useRpcShellConfigController(props: {
         {
           path,
           selection: shellRevertSelection(path, configQuery.data),
+          executableWriteGrant: null,
         },
         callbacks,
       ),
     setEnv: (entry, callbacks) =>
-      envSetMutation.mutate(entry, afterEnvRead(callbacks)),
+      envSetMutation.mutate(
+        { ...entry, executableWriteGrant: null },
+        afterEnvRead(callbacks),
+      ),
     setEnvAsync: async (entry) => {
-      await envSetMutation.mutateAsync(entry);
+      await envSetMutation.mutateAsync({
+        ...entry,
+        executableWriteGrant: null,
+      });
     },
     deleteEnv: (key, callbacks) =>
       envDeleteMutation.mutate({ key }, afterEnvRead(callbacks)),

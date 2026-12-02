@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createVitest, type Vitest } from "vitest/node";
+import { vitestRunTemp } from "../../../../scripts/vitest-run-temp";
 import type { RunRootObservations } from "./fixtures/credentials-run-root/observe-run-root.global-setup";
 import {
   createRunRoot,
@@ -62,10 +63,6 @@ async function runAll(steps: readonly (() => unknown)[]): Promise<void> {
   if (errors.length > 0) throw new AggregateError(errors, "cleanup failed");
 }
 
-function removeTree(path: string): void {
-  rmSync(path, { recursive: true, force: true });
-}
-
 describe("credentials test run root", () => {
   it("is kept while a recorded process runs and removed once it has exited", async () => {
     const root = createRunRoot();
@@ -85,7 +82,10 @@ describe("credentials test run root", () => {
       expect(removeRunRootOnceWorkersGone(root)).toEqual({ removed: true });
       expect(existsSync(root)).toBe(false);
     } finally {
-      await runAll([() => child?.stop(), () => removeTree(root)]);
+      await runAll([
+        () => child?.stop(),
+        () => rmSync(root, { recursive: true, force: true }),
+      ]);
     }
   });
 
@@ -100,7 +100,7 @@ describe("credentials test run root", () => {
         reason: "unrecognised worker record not-a-pid",
       });
     } finally {
-      removeTree(root);
+      rmSync(root, { recursive: true, force: true });
     }
   });
 
@@ -119,18 +119,22 @@ describe("credentials test run root", () => {
     let vitest: Vitest | null = null;
     let root: string | null = null;
     try {
-      vitest = await createVitest("test", {
-        root: FIXTURE_ROOT,
-        config: false,
-        watch: false,
-        reporters: [],
-        include: ["case.fixture.ts"],
-        globalSetup: [OBSERVE_SETUP, GLOBAL_SETUP],
-        pool: "forks",
-        isolate: false,
-        maxWorkers: 1,
-        provide: { runRootExtraWorker: extraWorkerPid },
-      });
+      vitest = await createVitest(
+        "test",
+        {
+          root: FIXTURE_ROOT,
+          config: false,
+          watch: false,
+          reporters: [],
+          include: ["case.fixture.ts"],
+          globalSetup: [OBSERVE_SETUP, GLOBAL_SETUP],
+          pool: "forks",
+          isolate: false,
+          maxWorkers: 1,
+          provide: { runRootExtraWorker: extraWorkerPid },
+        },
+        { plugins: [vitestRunTemp()] },
+      );
       const { testModules, unhandledErrors } = await vitest.start();
       expect(unhandledErrors).toEqual([]);
       expect(testModules.map((module) => module.state())).toEqual(["passed"]);
@@ -155,7 +159,7 @@ describe("credentials test run root", () => {
         // the one above settles the same close.
         () => vitest?.close(),
         () => {
-          if (root !== null) removeTree(root);
+          if (root !== null) rmSync(root, { recursive: true, force: true });
         },
       ]);
     }

@@ -8119,6 +8119,10 @@ export const epicSchemaSurfaceBaseline = {
                                         {
                                           "type": "number",
                                           "const": 2
+                                        },
+                                        {
+                                          "type": "number",
+                                          "const": 3
                                         }
                                       ]
                                     }
@@ -8313,6 +8317,10 @@ export const epicSchemaSurfaceBaseline = {
                                         {
                                           "type": "number",
                                           "const": 2
+                                        },
+                                        {
+                                          "type": "number",
+                                          "const": 3
                                         }
                                       ]
                                     }
@@ -8371,6 +8379,10 @@ export const epicSchemaSurfaceBaseline = {
                     {
                       "type": "number",
                       "const": 2
+                    },
+                    {
+                      "type": "number",
+                      "const": 3
                     }
                   ]
                 }
@@ -8528,6 +8540,10 @@ export const epicSchemaSurfaceBaseline = {
                                         {
                                           "type": "number",
                                           "const": 2
+                                        },
+                                        {
+                                          "type": "number",
+                                          "const": 3
                                         }
                                       ]
                                     }
@@ -8586,6 +8602,10 @@ export const epicSchemaSurfaceBaseline = {
                     {
                       "type": "number",
                       "const": 2
+                    },
+                    {
+                      "type": "number",
+                      "const": 3
                     }
                   ]
                 }
@@ -8743,6 +8763,10 @@ export const epicSchemaSurfaceBaseline = {
                                         {
                                           "type": "number",
                                           "const": 2
+                                        },
+                                        {
+                                          "type": "number",
+                                          "const": 3
                                         }
                                       ]
                                     }
@@ -9227,6 +9251,10 @@ export const epicSchemaSurfaceBaseline = {
                         {
                           "type": "number",
                           "const": 2
+                        },
+                        {
+                          "type": "number",
+                          "const": 3
                         }
                       ]
                     },
@@ -9339,6 +9367,10 @@ export const epicSchemaSurfaceBaseline = {
                         {
                           "type": "number",
                           "const": 2
+                        },
+                        {
+                          "type": "number",
+                          "const": 3
                         }
                       ]
                     },
@@ -9451,6 +9483,10 @@ export const epicSchemaSurfaceBaseline = {
                         {
                           "type": "number",
                           "const": 2
+                        },
+                        {
+                          "type": "number",
+                          "const": 3
                         }
                       ]
                     },
@@ -9563,6 +9599,10 @@ export const epicSchemaSurfaceBaseline = {
                         {
                           "type": "number",
                           "const": 2
+                        },
+                        {
+                          "type": "number",
+                          "const": 3
                         }
                       ]
                     },
@@ -9675,6 +9715,10 @@ export const epicSchemaSurfaceBaseline = {
                         {
                           "type": "number",
                           "const": 2
+                        },
+                        {
+                          "type": "number",
+                          "const": 3
                         }
                       ]
                     },
@@ -9686,6 +9730,71 @@ export const epicSchemaSurfaceBaseline = {
                 "deletionUnderstood": {
                   "default": false,
                   "type": "boolean"
+                },
+                "layout": {
+                  "type": "string",
+                  "enum": [
+                    "folder",
+                    "file"
+                  ]
+                },
+                "relativePath": {
+                  "type": "string",
+                  "pattern": "^(?!\\.|__proto__(?:\\/|$))[^/\\\\\\p{Cc}]+(?:\\/(?!\\.|__proto__(?:\\/|$))[^/\\\\\\p{Cc}]+)*(?![\\s\\S])"
+                },
+                "head": {
+                  "type": "object",
+                  "properties": {
+                    "files": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string",
+                        "pattern": "^(?!\\.|__proto__(?:\\/|$))[^/\\\\\\p{Cc}]+(?:\\/(?!\\.|__proto__(?:\\/|$))[^/\\\\\\p{Cc}]+)*(?![\\s\\S])"
+                      },
+                      "additionalProperties": {
+                        "type": "object",
+                        "properties": {
+                          "sha256": {
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{64}$"
+                          },
+                          "byteLength": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "mediaType": {
+                            "type": "string",
+                            "maxLength": 127,
+                            "pattern": "^[a-z0-9][a-z0-9!#$&^_.+-]*\\/[a-z0-9][a-z0-9!#$&^_.+-]*$"
+                          },
+                          "status": {
+                            "type": "string",
+                            "enum": [
+                              "queued",
+                              "uploading",
+                              "published",
+                              "local-only",
+                              "failed"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "sha256",
+                          "byteLength",
+                          "mediaType",
+                          "status"
+                        ]
+                      }
+                    },
+                    "capturedAt": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "files",
+                    "capturedAt"
+                  ]
                 }
               },
               "required": [
@@ -9787,6 +9896,10 @@ export const epicSchemaSurfaceBaseline = {
                         {
                           "type": "number",
                           "const": 2
+                        },
+                        {
+                          "type": "number",
+                          "const": 3
                         }
                       ]
                     },
@@ -9798,6 +9911,71 @@ export const epicSchemaSurfaceBaseline = {
                 "deletionUnderstood": {
                   "default": false,
                   "type": "boolean"
+                },
+                "layout": {
+                  "type": "string",
+                  "enum": [
+                    "folder",
+                    "file"
+                  ]
+                },
+                "relativePath": {
+                  "type": "string",
+                  "pattern": "^(?!\\.|__proto__(?:\\/|$))[^/\\\\\\p{Cc}]+(?:\\/(?!\\.|__proto__(?:\\/|$))[^/\\\\\\p{Cc}]+)*(?![\\s\\S])"
+                },
+                "head": {
+                  "type": "object",
+                  "properties": {
+                    "files": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string",
+                        "pattern": "^(?!\\.|__proto__(?:\\/|$))[^/\\\\\\p{Cc}]+(?:\\/(?!\\.|__proto__(?:\\/|$))[^/\\\\\\p{Cc}]+)*(?![\\s\\S])"
+                      },
+                      "additionalProperties": {
+                        "type": "object",
+                        "properties": {
+                          "sha256": {
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{64}$"
+                          },
+                          "byteLength": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "mediaType": {
+                            "type": "string",
+                            "maxLength": 127,
+                            "pattern": "^[a-z0-9][a-z0-9!#$&^_.+-]*\\/[a-z0-9][a-z0-9!#$&^_.+-]*$"
+                          },
+                          "status": {
+                            "type": "string",
+                            "enum": [
+                              "queued",
+                              "uploading",
+                              "published",
+                              "local-only",
+                              "failed"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "sha256",
+                          "byteLength",
+                          "mediaType",
+                          "status"
+                        ]
+                      }
+                    },
+                    "capturedAt": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "files",
+                    "capturedAt"
+                  ]
                 }
               },
               "required": [
@@ -9899,6 +10077,10 @@ export const epicSchemaSurfaceBaseline = {
                         {
                           "type": "number",
                           "const": 2
+                        },
+                        {
+                          "type": "number",
+                          "const": 3
                         }
                       ]
                     },
@@ -9910,6 +10092,52 @@ export const epicSchemaSurfaceBaseline = {
                 "deletionUnderstood": {
                   "default": false,
                   "type": "boolean"
+                },
+                "layout": {
+                  "type": "string",
+                  "enum": [
+                    "folder",
+                    "file"
+                  ]
+                },
+                "relativePath": {
+                  "type": "string",
+                  "pattern": "^(?!\\.|__proto__(?:\\/|$))[^/\\\\\\p{Cc}]+(?:\\/(?!\\.|__proto__(?:\\/|$))[^/\\\\\\p{Cc}]+)*(?![\\s\\S])"
+                },
+                "object": {
+                  "type": "object",
+                  "properties": {
+                    "sha256": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "byteLength": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "mediaType": {
+                      "type": "string",
+                      "maxLength": 127,
+                      "pattern": "^[a-z0-9][a-z0-9!#$&^_.+-]*\\/[a-z0-9][a-z0-9!#$&^_.+-]*$"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "queued",
+                        "uploading",
+                        "published",
+                        "local-only",
+                        "failed"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "sha256",
+                    "byteLength",
+                    "mediaType",
+                    "status"
+                  ]
                 }
               },
               "required": [
@@ -19290,6 +19518,10 @@ export const epicSchemaSurfaceBaseline = {
                                         {
                                           "type": "number",
                                           "const": 2
+                                        },
+                                        {
+                                          "type": "number",
+                                          "const": 3
                                         }
                                       ]
                                     }
@@ -19489,6 +19721,10 @@ export const epicSchemaSurfaceBaseline = {
                                         {
                                           "type": "number",
                                           "const": 2
+                                        },
+                                        {
+                                          "type": "number",
+                                          "const": 3
                                         }
                                       ]
                                     }
@@ -19550,6 +19786,10 @@ export const epicSchemaSurfaceBaseline = {
                     {
                       "type": "number",
                       "const": 2
+                    },
+                    {
+                      "type": "number",
+                      "const": 3
                     }
                   ]
                 }
@@ -19709,6 +19949,10 @@ export const epicSchemaSurfaceBaseline = {
                                         {
                                           "type": "number",
                                           "const": 2
+                                        },
+                                        {
+                                          "type": "number",
+                                          "const": 3
                                         }
                                       ]
                                     }
@@ -19770,6 +20014,10 @@ export const epicSchemaSurfaceBaseline = {
                     {
                       "type": "number",
                       "const": 2
+                    },
+                    {
+                      "type": "number",
+                      "const": 3
                     }
                   ]
                 }
@@ -19929,6 +20177,10 @@ export const epicSchemaSurfaceBaseline = {
                                         {
                                           "type": "number",
                                           "const": 2
+                                        },
+                                        {
+                                          "type": "number",
+                                          "const": 3
                                         }
                                       ]
                                     }
@@ -20430,6 +20682,10 @@ export const epicSchemaSurfaceBaseline = {
                         {
                           "type": "number",
                           "const": 2
+                        },
+                        {
+                          "type": "number",
+                          "const": 3
                         }
                       ]
                     },
@@ -20543,6 +20799,10 @@ export const epicSchemaSurfaceBaseline = {
                         {
                           "type": "number",
                           "const": 2
+                        },
+                        {
+                          "type": "number",
+                          "const": 3
                         }
                       ]
                     },
@@ -20656,6 +20916,10 @@ export const epicSchemaSurfaceBaseline = {
                         {
                           "type": "number",
                           "const": 2
+                        },
+                        {
+                          "type": "number",
+                          "const": 3
                         }
                       ]
                     },
@@ -20769,6 +21033,10 @@ export const epicSchemaSurfaceBaseline = {
                         {
                           "type": "number",
                           "const": 2
+                        },
+                        {
+                          "type": "number",
+                          "const": 3
                         }
                       ]
                     },
@@ -20882,6 +21150,10 @@ export const epicSchemaSurfaceBaseline = {
                         {
                           "type": "number",
                           "const": 2
+                        },
+                        {
+                          "type": "number",
+                          "const": 3
                         }
                       ]
                     },
@@ -20893,6 +21165,73 @@ export const epicSchemaSurfaceBaseline = {
                 "deletionUnderstood": {
                   "default": false,
                   "type": "boolean"
+                },
+                "layout": {
+                  "type": "string",
+                  "enum": [
+                    "folder",
+                    "file"
+                  ]
+                },
+                "relativePath": {
+                  "type": "string",
+                  "pattern": "^(?!\\.|__proto__(?:\\/|$))[^/\\\\\\p{Cc}]+(?:\\/(?!\\.|__proto__(?:\\/|$))[^/\\\\\\p{Cc}]+)*(?![\\s\\S])"
+                },
+                "head": {
+                  "type": "object",
+                  "properties": {
+                    "files": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string",
+                        "pattern": "^(?!\\.|__proto__(?:\\/|$))[^/\\\\\\p{Cc}]+(?:\\/(?!\\.|__proto__(?:\\/|$))[^/\\\\\\p{Cc}]+)*(?![\\s\\S])"
+                      },
+                      "additionalProperties": {
+                        "type": "object",
+                        "properties": {
+                          "sha256": {
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{64}$"
+                          },
+                          "byteLength": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "mediaType": {
+                            "type": "string",
+                            "maxLength": 127,
+                            "pattern": "^[a-z0-9][a-z0-9!#$&^_.+-]*\\/[a-z0-9][a-z0-9!#$&^_.+-]*$"
+                          },
+                          "status": {
+                            "type": "string",
+                            "enum": [
+                              "queued",
+                              "uploading",
+                              "published",
+                              "local-only",
+                              "failed"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "sha256",
+                          "byteLength",
+                          "mediaType",
+                          "status"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "capturedAt": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "files",
+                    "capturedAt"
+                  ],
+                  "additionalProperties": false
                 }
               },
               "required": [
@@ -20996,6 +21335,10 @@ export const epicSchemaSurfaceBaseline = {
                         {
                           "type": "number",
                           "const": 2
+                        },
+                        {
+                          "type": "number",
+                          "const": 3
                         }
                       ]
                     },
@@ -21007,6 +21350,73 @@ export const epicSchemaSurfaceBaseline = {
                 "deletionUnderstood": {
                   "default": false,
                   "type": "boolean"
+                },
+                "layout": {
+                  "type": "string",
+                  "enum": [
+                    "folder",
+                    "file"
+                  ]
+                },
+                "relativePath": {
+                  "type": "string",
+                  "pattern": "^(?!\\.|__proto__(?:\\/|$))[^/\\\\\\p{Cc}]+(?:\\/(?!\\.|__proto__(?:\\/|$))[^/\\\\\\p{Cc}]+)*(?![\\s\\S])"
+                },
+                "head": {
+                  "type": "object",
+                  "properties": {
+                    "files": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string",
+                        "pattern": "^(?!\\.|__proto__(?:\\/|$))[^/\\\\\\p{Cc}]+(?:\\/(?!\\.|__proto__(?:\\/|$))[^/\\\\\\p{Cc}]+)*(?![\\s\\S])"
+                      },
+                      "additionalProperties": {
+                        "type": "object",
+                        "properties": {
+                          "sha256": {
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{64}$"
+                          },
+                          "byteLength": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "mediaType": {
+                            "type": "string",
+                            "maxLength": 127,
+                            "pattern": "^[a-z0-9][a-z0-9!#$&^_.+-]*\\/[a-z0-9][a-z0-9!#$&^_.+-]*$"
+                          },
+                          "status": {
+                            "type": "string",
+                            "enum": [
+                              "queued",
+                              "uploading",
+                              "published",
+                              "local-only",
+                              "failed"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "sha256",
+                          "byteLength",
+                          "mediaType",
+                          "status"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "capturedAt": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "files",
+                    "capturedAt"
+                  ],
+                  "additionalProperties": false
                 }
               },
               "required": [
@@ -21110,6 +21520,10 @@ export const epicSchemaSurfaceBaseline = {
                         {
                           "type": "number",
                           "const": 2
+                        },
+                        {
+                          "type": "number",
+                          "const": 3
                         }
                       ]
                     },
@@ -21121,6 +21535,53 @@ export const epicSchemaSurfaceBaseline = {
                 "deletionUnderstood": {
                   "default": false,
                   "type": "boolean"
+                },
+                "layout": {
+                  "type": "string",
+                  "enum": [
+                    "folder",
+                    "file"
+                  ]
+                },
+                "relativePath": {
+                  "type": "string",
+                  "pattern": "^(?!\\.|__proto__(?:\\/|$))[^/\\\\\\p{Cc}]+(?:\\/(?!\\.|__proto__(?:\\/|$))[^/\\\\\\p{Cc}]+)*(?![\\s\\S])"
+                },
+                "object": {
+                  "type": "object",
+                  "properties": {
+                    "sha256": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "byteLength": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "mediaType": {
+                      "type": "string",
+                      "maxLength": 127,
+                      "pattern": "^[a-z0-9][a-z0-9!#$&^_.+-]*\\/[a-z0-9][a-z0-9!#$&^_.+-]*$"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "queued",
+                        "uploading",
+                        "published",
+                        "local-only",
+                        "failed"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "sha256",
+                    "byteLength",
+                    "mediaType",
+                    "status"
+                  ],
+                  "additionalProperties": false
                 }
               },
               "required": [

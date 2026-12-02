@@ -24,6 +24,9 @@ import {
   type DesktopPreloadBridge,
 } from "../desktop-runner-host";
 
+/** A sign-in key as main reports it: the lowercase hex SHA-256 of a sign-in. */
+const FIXED_SIGN_IN_KEY = "a".repeat(64);
+
 /**
  * `DesktopRunnerHost.hostLifecycle.quit` is `IHostQuitDecisionHost | null`
  * per the shared contract, but desktop always wires it - the throw here pins
@@ -140,6 +143,18 @@ function buildFakeBridge(
     releaseTeamComputer: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
     deregisterHostFromAccount: async () => ({ kind: "network-error" as const }),
+    listSandboxSetupBuilds: vi.fn(async () => ({
+      kind: "route-missing" as const,
+    })),
+    readSandboxSetupBuildLog: vi.fn(async () => ({
+      kind: "route-missing" as const,
+    })),
+    rebuildSandboxSetup: vi.fn(async () => ({
+      kind: "route-missing" as const,
+    })),
+    useSandboxSetupBuild: vi.fn(async () => ({
+      kind: "route-missing" as const,
+    })),
     listSandboxes: async () => ({
       kind: "network-error" as const,
       detail: "test",
@@ -152,6 +167,7 @@ function buildFakeBridge(
     saveAutoPolicy: () => Promise.resolve({ kind: "unauthorized" as const }),
     attachTaskEnvironment: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
+    getSandboxCost: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCosts: async () => ({
       kind: "network-error" as const,
       detail: "test",
@@ -287,10 +303,18 @@ function buildFakeBridge(
     })(),
     hostTokens: {
       era: (_userId: string) => 0,
-      obtain: async () => ({ outcome: { kind: "no-sign-in" }, era: 0 }),
+      signIn: (_userId: string) => FIXED_SIGN_IN_KEY,
+      obtain: async () => ({
+        outcome: { kind: "no-sign-in" },
+        era: 0,
+        held: false,
+        recorded: false,
+        signIn: FIXED_SIGN_IN_KEY,
+      }),
       renew: async () => ({ renewal: { kind: "already-current" }, era: 0 }),
-      adopt: async () => ({ era: 0 }),
+      adopt: async () => ({ era: 0, kept: false }),
       forgetUser: async () => ({ era: 0 }),
+      snapshot: async () => ({ userId: null, era: 0, tokens: [] }),
       subscribe: () => ({ dispose: () => undefined }),
     },
     listUserSessions: async () => ({ kind: "network-error" as const }),
@@ -668,7 +692,7 @@ function buildFakeBridge(
         setBackgroundMaterial: async () => undefined,
         setVisibleOnAllWorkspaces: async () => undefined,
       },
-      app: { setBadge: async () => undefined },
+      app: { setAppBadgeCount: async () => undefined },
       diagnostics: {
         getMetrics: async () => ({
           main: { residentSet: 0, private: 0, shared: 0 },
@@ -819,6 +843,8 @@ function buildFakeBridge(
       onGuestDrawHoldRequested: (_handler) => ({ dispose: () => undefined }),
       onGuestDrawHoldReleased: (_handler) => ({ dispose: () => undefined }),
       reportGuestDrawHoldApplied: async () => undefined,
+      onAgentFocusSignal: (_handler) => ({ dispose: () => undefined }),
+      reportAgentFocus: async () => undefined,
       reportAnnotationAttachResult: async () => undefined,
     },
     sandboxArtifacts: {
@@ -991,6 +1017,53 @@ function buildDroppedFile(name: string, type: string, content: string): File {
   });
   return file;
 }
+
+describe("DesktopRunnerHost sandbox setup build adapters", () => {
+  it("forwards all four typed calls and their exact arguments to the preload", async () => {
+    const fake = buildFakeBridge(null);
+    const host = new DesktopRunnerHost({
+      bridge: fake.bridge,
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+    const approval = {
+      os: "linux" as const,
+      turnOnCount: 7,
+      approvalNumber: 3,
+    };
+
+    await host.listSandboxSetupBuilds("bearer", "env-1");
+    await host.readSandboxSetupBuildLog(
+      "bearer",
+      "env-1",
+      "build-1",
+      "page/older",
+    );
+    await host.rebuildSandboxSetup("bearer", "env-1", approval);
+    await host.useSandboxSetupBuild("bearer", "env-1", "build-1", 7);
+
+    expect(fake.bridge.listSandboxSetupBuilds).toHaveBeenCalledWith(
+      "bearer",
+      "env-1",
+    );
+    expect(fake.bridge.readSandboxSetupBuildLog).toHaveBeenCalledWith(
+      "bearer",
+      "env-1",
+      "build-1",
+      "page/older",
+    );
+    expect(fake.bridge.rebuildSandboxSetup).toHaveBeenCalledWith(
+      "bearer",
+      "env-1",
+      approval,
+    );
+    expect(fake.bridge.useSandboxSetupBuild).toHaveBeenCalledWith(
+      "bearer",
+      "env-1",
+      "build-1",
+      7,
+    );
+  });
+});
 
 describe("DesktopRunnerHost.sandboxControlUnavailableReason", () => {
   function hostFor(environment: "dev" | "staging" | "production") {
@@ -2048,5 +2121,27 @@ describe("DesktopRunnerHost.localHostCapability", () => {
     expect(restartHostServiceIfHostIdle).toHaveBeenCalledWith(input);
     expect(restartHostIfIdle).not.toHaveBeenCalled();
     expect(result).toEqual({ kind: "host-busy" });
+  });
+});
+
+describe("DesktopRunnerHost.appIconBadge", () => {
+  it("reads the header bell and forwards its count to the shell", async () => {
+    const setAppBadgeCount = vi.fn(async () => undefined);
+    const fake = buildFakeBridge(null);
+    const host = new DesktopRunnerHost({
+      bridge: {
+        ...fake.bridge,
+        platform: {
+          ...fake.bridge.platform,
+          app: { setAppBadgeCount },
+        },
+      },
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+
+    expect(host.appIconBadge.countSource).toBe("bell");
+    await host.appIconBadge.setCount(6);
+    expect(setAppBadgeCount).toHaveBeenCalledTimes(1);
+    expect(setAppBadgeCount).toHaveBeenCalledWith(6);
   });
 });

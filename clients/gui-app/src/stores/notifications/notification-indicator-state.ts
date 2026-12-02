@@ -11,10 +11,14 @@ import {
   notificationPayloadBelongsToEpic,
 } from "@/lib/notifications";
 import { countsTowardEntityUnread } from "@/lib/notifications/unread-count";
-import {
-  useAppLocalNotificationsStore,
-  type AppLocalNotificationsState,
-} from "@/stores/notifications/app-local-notifications-store";
+import type { AppLocalNotificationsState } from "@/stores/notifications/app-local-notifications-store";
+
+/** The fields the cloud indicator projection reads from a row: a cloud feed
+ * row, or a host row filed under the host that served it. */
+export type CloudIndicatorRow = Pick<
+  HostNotificationsCloudFeedRowV18,
+  "entryId" | "originHostId" | "entry"
+>;
 
 export interface NotificationIndicatorState {
   readonly unreadFailure: boolean;
@@ -98,11 +102,30 @@ export function selectNotificationIndicatorState(
   originHostId: string | null,
   indicators: SurfaceNotificationIndicators,
 ): NotificationIndicatorState {
+  return notificationIndicatorStateOf(
+    selectUnreadLocalFailures(state, entity, originHostId),
+    entity,
+    originHostId,
+    indicators,
+  );
+}
+
+/**
+ * {@link selectNotificationIndicatorState} from an entity's unread app-local
+ * failures already selected, so a reader can subscribe to those alone rather
+ * than to every app-local row.
+ */
+export function notificationIndicatorStateOf(
+  localFailures: UnreadLocalFailures,
+  entity: HostNotificationsEntityRef,
+  originHostId: string | null,
+  indicators: SurfaceNotificationIndicators,
+): NotificationIndicatorState {
   const hostState = selectHostIndicatorState(indicators, entity, originHostId);
   const {
     terminal: unreadLocalTerminalFailure,
     nonTerminal: unreadLocalNonTerminalFailure,
-  } = selectUnreadLocalFailures(state, entity, originHostId);
+  } = localFailures;
   const unreadLocalFailure =
     unreadLocalTerminalFailure || unreadLocalNonTerminalFailure;
   const hostFailureIsAggregateAttention =
@@ -127,11 +150,39 @@ export function selectNotificationIndicatorState(
   };
 }
 
-function selectUnreadLocalFailures(
+/** Whether an entity has an unread app-local failure, by kind. */
+export interface UnreadLocalFailures {
+  readonly terminal: boolean;
+  readonly nonTerminal: boolean;
+}
+
+const LOCAL_FAILURES_NONE: UnreadLocalFailures = {
+  terminal: false,
+  nonTerminal: false,
+};
+const LOCAL_FAILURES_TERMINAL: UnreadLocalFailures = {
+  terminal: true,
+  nonTerminal: false,
+};
+const LOCAL_FAILURES_NON_TERMINAL: UnreadLocalFailures = {
+  terminal: false,
+  nonTerminal: true,
+};
+const LOCAL_FAILURES_BOTH: UnreadLocalFailures = {
+  terminal: true,
+  nonTerminal: true,
+};
+
+/**
+ * An entity's unread app-local failures. Equal answers are the same object,
+ * so a subscriber (or a shallow compare of several) re-renders only when the
+ * answer changes.
+ */
+export function selectUnreadLocalFailures(
   state: Pick<AppLocalNotificationsState, "byId">,
   entity: HostNotificationsEntityRef,
   originHostId: string | null,
-): { readonly terminal: boolean; readonly nonTerminal: boolean } {
+): UnreadLocalFailures {
   let unreadLocalTerminalFailure = false;
   let unreadLocalNonTerminalFailure = false;
   for (const entry of Object.values(state.byId)) {
@@ -148,24 +199,14 @@ function selectUnreadLocalFailures(
       unreadLocalNonTerminalFailure = true;
     }
   }
-  return {
-    terminal: unreadLocalTerminalFailure,
-    nonTerminal: unreadLocalNonTerminalFailure,
-  };
-}
-
-export function useNotificationIndicatorState(
-  entity: HostNotificationsEntityRef,
-  originHostId: string | null,
-  indicators: SurfaceNotificationIndicators,
-): NotificationIndicatorState {
-  const byId = useAppLocalNotificationsStore((state) => state.byId);
-  return selectNotificationIndicatorState(
-    { byId },
-    entity,
-    originHostId,
-    indicators,
-  );
+  if (unreadLocalTerminalFailure) {
+    return unreadLocalNonTerminalFailure
+      ? LOCAL_FAILURES_BOTH
+      : LOCAL_FAILURES_TERMINAL;
+  }
+  return unreadLocalNonTerminalFailure
+    ? LOCAL_FAILURES_NON_TERMINAL
+    : LOCAL_FAILURES_NONE;
 }
 
 export const EMPTY_INDICATOR_STATE_RESPONSE: NotificationIndicatorRecords = {
@@ -214,7 +255,7 @@ function selectHostIndicatorState(
  * stable.
  */
 export function selectCloudNotificationIndicators(
-  rows: Readonly<Partial<Record<string, HostNotificationsCloudFeedRowV18>>>,
+  rows: Readonly<Partial<Record<string, CloudIndicatorRow>>>,
   epicIds: ReadonlyArray<string>,
   chatIds: ReadonlyArray<string>,
 ): NotificationIndicatorRecords {
@@ -230,7 +271,7 @@ export interface CloudNotificationIndicatorProjection {
 }
 
 export function selectCloudNotificationIndicatorProjection(
-  rows: Readonly<Partial<Record<string, HostNotificationsCloudFeedRowV18>>>,
+  rows: Readonly<Partial<Record<string, CloudIndicatorRow>>>,
   epicIds: ReadonlyArray<string>,
   chatIds: ReadonlyArray<string>,
 ): CloudNotificationIndicatorProjection {
@@ -275,7 +316,7 @@ export function selectCloudNotificationIndicatorProjection(
 }
 
 function cloudIndicatorEntryIsWanted(
-  row: HostNotificationsCloudFeedRowV18,
+  row: CloudIndicatorRow,
   wantedEpicIds: ReadonlySet<string>,
   wantedChatIds: ReadonlySet<string>,
 ): boolean {
@@ -341,7 +382,7 @@ type CloudTerminalWinners = Map<string, Map<string, CloudTerminalCandidate>>;
 
 function collectCloudIndicatorEntry(
   accumulator: CloudIndicatorAccumulator,
-  row: HostNotificationsCloudFeedRowV18,
+  row: CloudIndicatorRow,
 ): void {
   const { entry, originHostId } = row;
   const contribution = mergeOptionalIndicatorFlags(
@@ -645,6 +686,28 @@ export function mergeLocalPartitionIntoCloudIndicators(
   };
 }
 
+/**
+ * Whether this client's cloud feed is live through a host other than the one
+ * that answered. That host's lane then says nothing about this client's rows,
+ * which are current, while its answer is a cached read no stream refreshes
+ * and it learns a cloud read only at its next downward merge. Folding the
+ * answer's read state would keep a notification unread after the feed marked
+ * it read, so such an answer gives `pendingFork` alone
+ * (`mergeHostPendingForkIntoCloudIndicators`).
+ */
+export function cloudFeedLiveElsewhere(
+  cloudFresh: boolean,
+  servingHostId: string | null,
+  answeringHostId: string | null,
+): boolean {
+  return (
+    cloudFresh &&
+    servingHostId !== null &&
+    answeringHostId !== null &&
+    answeringHostId !== servingHostId
+  );
+}
+
 /** The ids an indicator answer was asked about. */
 export interface RequestedIndicatorIds {
   readonly epicIds: ReadonlyArray<string>;
@@ -760,8 +823,7 @@ function entityUnreadCount(
  * host's fork notice board owns `pendingFork`. Merge only that one host-local
  * bit so local SQLite read markers can never override the cloud feed view.
  *
- * Retained for the callers that hold a WHOLE-origin host response rather than
- * a `home: "local"` partition - it is the only safe fold for one of those.
+ * The fold for a host answer taken while `cloudFeedLiveElsewhere` holds.
  */
 export function mergeHostPendingForkIntoCloudIndicators(
   cloud: SurfaceNotificationIndicators,

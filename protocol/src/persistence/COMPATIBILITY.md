@@ -26,6 +26,18 @@ unknown kinds. The 3-to-4 arm parses the existing record; the 4-to-3 arm refuses
 kinds 3.0 cannot represent with `DOWNGRADE_UNSUPPORTED`. The direct 4-to-2 arm
 also checks that older line's harness vocabulary. No data moves between maps.
 
+### Epic 4 to 5: the cancelled status
+
+Epic 5.0 takes `ticket-status` 2.0, whose fourth value, cancelled (3), a 4.0
+reader rejects. It reaches a ticket's and a story's own status, the status slot
+of every tombstone, and the revision scalars a markdown head carries, so every
+markdown row is frozen for 4.0, not only tickets and stories
+(`...PreCancelled`). The 4-to-5 arm parses the existing record. The arms to 4,
+3 and 2 refuse a record that holds a 3 in a field the older contract has, with
+`DOWNGRADE_UNSUPPORTED`; `ticket-status` 2.0 to 1.0 maps 3 to 2. No data moves
+between maps. No build stamps an epic's major into its document, and no runtime
+runs these arms.
+
 ## Same-major changes
 
 Rich-artifact tombstones carry `deletionUnderstood`, defaulting to `false`
@@ -153,6 +165,24 @@ ops; streaming-boundary finalization overlays changed fields instead of
 rebuilding a block from its known fields. A historical fork that rebuilt a
 block may already have lost the key in that copy, and this change does not
 repair that copy or change an older published renderer's label.
+
+### Logged change: rich tombstones keep their content pointer
+
+HTML, canvas and file tombstones gain optional `layout` and `relativePath`,
+and the live entry's content pointer: `head` on an HTML or canvas tombstone,
+`object` on a file tombstone, each object with its upload status at the
+delete. The shared tombstone constructor copies them, so every delete path
+that uses it writes them; a value its own schema refuses is left out. All
+four keys accept absence: a tombstone written before them, by an older host
+or GUI, by file sync's slim fallback for unparseable metadata, or from a
+malformed pointer still parses and names no bytes, so it cannot be restored.
+A reader built before the keys strips them and parses the tombstone. No code
+rewrites a tombstone within the major; a future epic major must carry the
+keys through its migration arm. The projected `epic.state.subscribe` stream
+omits all four. The legacy replica stream (`epic.subscribe@1`) sends the
+root document as binary, so it carries them, as it already carries every
+live entry's `head` and `object` to the same members; its snapshot grows by
+each rich tombstone's manifest. Pre-HTML records are unchanged.
 
 ### Logged change: provider dispatch provenance
 
@@ -674,3 +704,23 @@ fields through legacy regeneration by stripping them: it must refuse an
 unrepresentable projection before mutation. This additive reader does not
 enable the producer. Older bot readers see the post's standalone text, with
 no promised notification fallback or inline Send action.
+
+### Sandbox setup proposal stamps (chat-sync 1.16)
+
+The ordinary tool-call leaf accepts an optional `sandboxSetupProposal` with
+the version and environment identifiers and the ordered repository names.
+Checkout paths are execution inputs and are not persisted in the stamp or the
+tool input detail. Pre-existing blocks omit the stamp. A reader with the
+previous interpreted schema strips the key and renders the ordinary tool call.
+
+Chat-sync 1.16 records the stamp on the ordinary block. Head and shard move
+together, and the minimum reader floor stays unchanged. An older reader's
+canonical publication uses the preserved message body, so the uninterpreted
+key survives a raw re-publication. A writer that rebuilds a block solely from
+its older interpreted shape would drop the stamp from that copy.
+
+Epic 4.0 retains its frozen pre-HTML chat message leaf. Its surface stays
+unchanged, and the live stamped leaf is used by the chat store and chat-sync.
+`chat.subscribe@1.48` carries the optional stamp in tool completions and
+message blocks. Earlier negotiated streams receive the ordinary tool call.
+The offer's task links belong to the origin host's local offer record.

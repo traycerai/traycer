@@ -875,6 +875,20 @@ export function useEpicChatRecordListAuthoritative(): boolean {
   return useEpicStore((s) => s.chatRecordListAuthoritative);
 }
 
+export function useEpicChatRecordListFailed(): boolean {
+  return useEpicStore((s) => s.chatRecordListFailed);
+}
+
+export function useEpicChatPublicationRedirectRevision(): string | null {
+  return useEpicStore((s) => s.chatPublicationRedirectRevision);
+}
+
+export function useEpicChatPublicationRedirectRevisionSupported():
+  | boolean
+  | null {
+  return useEpicStore((s) => s.chatPublicationRedirectRevisionSupported);
+}
+
 export function useEpicTuiAgentRecordListAuthoritative(): boolean {
   return useEpicStore((s) => s.tuiAgentRecordListAuthoritative);
 }
@@ -1246,15 +1260,6 @@ export function epicNodeRecency(
     recency[id] = state.tuiAgents.byId[id].updatedAt;
   }
   return recency;
-}
-
-export function useEpicHasArtifactRecords(): boolean {
-  return useEpicStore(
-    (s) =>
-      s.chats.allIds.length > 0 ||
-      s.artifacts.allIds.length > 0 ||
-      s.tuiAgents.allIds.length > 0,
-  );
 }
 
 export function useEpicTerminalAgent(

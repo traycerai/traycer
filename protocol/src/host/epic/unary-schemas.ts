@@ -27,6 +27,7 @@ import { artifactMentionContextType } from "@traycer/protocol/common/composer-me
 import {
   commonRecordRegistry,
   EpicArtifactKindSchemaPreHtml,
+  TicketStatusSchemaPreCancelled,
 } from "@traycer/protocol/common/registry";
 import { accountContextSchema } from "@traycer/protocol/common/schemas";
 import type { GrantedPermissionRole } from "@traycer/protocol/common/permission-role";
@@ -73,19 +74,14 @@ export const LatestPermissionRoleSchema = getRecordSchema(
   "permission-role",
   "latest",
 );
-export const LatestTicketStatusSchema = getRecordSchema(
-  commonRecordRegistry,
-  "ticket-status",
-  "latest",
-);
 
 // ─── Enums ────────────────────────────────────────────────────────────────────
 
 /**
  * A role as it arrives: every value {@link LatestPermissionRoleSchema}
- * decodes, the retired `viewer` among them. Only a decoder reads this type.
+ * decodes, `viewer` among them. Only a decoder reads this type.
  * Turn it into access with `grantedRole` (`protocol/common/permission-role`),
- * which is the one place a retired role becomes no access.
+ * which is the one place a role becomes access: `viewer` as `editor`.
  */
 export type WirePermissionRole = z.infer<typeof LatestPermissionRoleSchema>;
 
@@ -2008,7 +2004,7 @@ export const epicArtifactLightSchema = lazySchema(() =>
     updatedAt: z.number(),
     createdBy: z.string(),
     assignee: z.string().optional(),
-    status: LatestTicketStatusSchema.optional(),
+    status: z.optional(TicketStatusSchemaPreCancelled),
   }),
 );
 export type EpicArtifactLight = z.infer<typeof epicArtifactLightSchema>;
@@ -2021,7 +2017,7 @@ export const epicArtifactLightDeltaSchema = lazySchema(() =>
     title: z.string().optional(),
     updatedAt: z.number().optional(),
     assignee: z.string().optional(),
-    status: LatestTicketStatusSchema.optional(),
+    status: z.optional(TicketStatusSchemaPreCancelled),
   }),
 );
 export type EpicArtifactLightDelta = z.infer<
@@ -2081,7 +2077,7 @@ export const updateArtifactStatusRequestSchema = lazySchema(() =>
     epicId: z.string(),
     artifactId: z.string(),
     artifactType: artifactStatusKindSchema,
-    status: LatestTicketStatusSchema,
+    status: TicketStatusSchemaPreCancelled,
   }),
 );
 export type UpdateArtifactStatusRequest = z.infer<

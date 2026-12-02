@@ -4,6 +4,7 @@ import {
 } from "@traycer/protocol/common/registry";
 import { getRecordSchema } from "@traycer/protocol/framework/index";
 import { managedCommandStatusSchema } from "@traycer/protocol/host/managed-command/unary-schemas";
+import { sandboxSetupRepositorySchema } from "@traycer/protocol/host/sandbox-setup";
 import {
   userMessageSenderSchema,
   userMessageSenderSchemaPreReasonix,
@@ -1116,9 +1117,38 @@ export type ToolCallFeedbackDraftOrigin = z.infer<
   typeof toolCallFeedbackDraftOriginSchema
 >;
 
-export const toolCallBlockSchema = lazySchema(() =>
+/** Tool calls before the sandbox setup proposal stamp. */
+export const toolCallBlockSchemaPreSandboxSetupProposal = lazySchema(() =>
   toolCallBlockSchemaPreFeedbackOrigin.extend({
     feedbackDraftOrigin: toolCallFeedbackDraftOriginSchema.optional(),
+  }),
+);
+
+export const toolCallSandboxSetupProposalStampSchema = lazySchema(() =>
+  z.strictObject({
+    versionId: z.uuid(),
+    environmentId: z.string().min(1),
+    repositories: z
+      .array(sandboxSetupRepositorySchema)
+      .min(1)
+      .refine(
+        (repositories) =>
+          new Set(
+            repositories.map(({ owner, repo }) =>
+              JSON.stringify([owner.toLowerCase(), repo.toLowerCase()]),
+            ),
+          ).size === repositories.length,
+        "Setup proposal repositories must be unique",
+      ),
+  }),
+);
+export type ToolCallSandboxSetupProposalStamp = z.infer<
+  typeof toolCallSandboxSetupProposalStampSchema
+>;
+
+export const toolCallBlockSchema = lazySchema(() =>
+  toolCallBlockSchemaPreSandboxSetupProposal.extend({
+    sandboxSetupProposal: toolCallSandboxSetupProposalStampSchema.optional(),
   }),
 );
 
@@ -1777,7 +1807,7 @@ export type AutonomousResumeOutputFile = z.infer<
   typeof autonomousResumeOutputFileSchema
 >;
 
-// One image a bot conversation delivery carried into the session (T472). It
+// One image a bot conversation delivery carried into the session. It
 // names its bytes by `attachmentHash`, the key `tool_call` image results and
 // resolved `imageResolutions` use, so a reader that collects attachment
 // references by that key counts these too.

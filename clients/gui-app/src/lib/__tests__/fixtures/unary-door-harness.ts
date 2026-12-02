@@ -1,4 +1,5 @@
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { hostNobodySignedIn } from "@/stores/host/host-door-state-store";
 import { hostRpcRegistry } from "@/lib/host";
 import { noteHostTokenRefusal } from "@/lib/host/host-door-observer";
 import { recordingRefusedHost } from "@/lib/host/refused-host";
@@ -12,6 +13,7 @@ import {
 import {
   hostTokenBearerFor,
   hostTokenUnaryRevalidator,
+  trackHostTokenMints,
 } from "@traycer-clients/shared/auth/host-token-lease";
 import type {
   RefusalAwareAuthRevalidator,
@@ -25,8 +27,9 @@ import {
   type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { createAuthAwareMessenger } from "@traycer-clients/shared/host-transport/auth-aware-messenger";
+import { createReleasedHostMemory } from "@traycer-clients/shared/host-transport/released-sign-on";
 import {
-  createRetryingMessenger,
+  createDoorAwareRetryingMessenger,
   DEFAULT_TRANSPORT_RETRY_POLICY,
 } from "@traycer-clients/shared/host-transport/retrying-messenger";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
@@ -140,6 +143,7 @@ export async function unaryDoorHarness(
       expiresAtMs: now + 60_000,
     },
     tokens.era(UNARY_DOOR_USER_ID),
+    () => true,
   );
   const signInRecovery: StreamAuthRevalidator = {
     revalidateForReconnect: () => {
@@ -148,8 +152,10 @@ export async function unaryDoorHarness(
       return Promise.resolve("rotated");
     },
   };
+  const hosts = createReleasedHostMemory();
   const hostRecovery = hostTokenUnaryRevalidator({
     tokens,
+    hosts,
     currentUserId: () =>
       useAuthStore.getState().contextMetadata?.userId ?? null,
     signInRecovery,
@@ -165,28 +171,38 @@ export async function unaryDoorHarness(
     };
   const auth: RefusalAwareAuthRevalidator = {
     revalidateExpectedBearer,
-    revalidateRefusedBearer: (expected, hostId, refusal) => {
+    revalidateRefusedBearer: (expected, hostId, refusal, callSignal) => {
       if (hostId === POOL_DOOR_HOST_ID) {
         if (refusal !== null && refusal.code !== "UNAUTHORIZED")
           return Promise.resolve("rejected");
         return revalidateExpectedBearer(expected);
       }
-      return hostRecovery.revalidateRefusedBearer(expected, hostId, refusal);
+      return hostRecovery.revalidateRefusedBearer(
+        expected,
+        hostId,
+        refusal,
+        callSignal,
+      );
     },
+    admissionOf: (expected, hostId) =>
+      hostId === POOL_DOOR_HOST_ID
+        ? () => undefined
+        : hostRecovery.admissionOf(expected, hostId),
   };
   const bearer =
     options.hostId === POOL_DOOR_HOST_ID
       ? signInLease
-      : await hostTokenBearerFor(tokens, noteHostTokenRefusal)(
-          options.hostId,
-          signInLease,
-        );
+      : await hostTokenBearerFor(
+          trackHostTokenMints(tokens, hosts),
+          noteHostTokenRefusal,
+        )(options.hostId, signInLease, true, new AbortController().signal);
   if (bearer === null) throw new Error("expected a host-only token bearer");
   const raw = scriptedDoorMessenger(options.refusals, sentBearers);
   const messenger = recordingRefusedHost(
-    createRetryingMessenger(
+    createDoorAwareRetryingMessenger(
       createAuthAwareMessenger(raw, auth, "always"),
       DEFAULT_TRANSPORT_RETRY_POLICY,
+      hostNobodySignedIn,
     ),
   );
   return {

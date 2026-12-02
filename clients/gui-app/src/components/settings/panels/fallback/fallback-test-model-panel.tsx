@@ -32,7 +32,9 @@ import {
 import { resolveSeededProfileId } from "@/lib/composer/resolve-seeded-profile-id";
 import { removedProfilesForProvider } from "@/components/providers/provider-profile-model";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
+import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import {
+  harnessCatalogEntryNeedsRefresh,
   useGuiHarnessModelsWarmup,
   useGuiHarnessesQuery,
 } from "@/hooks/harnesses/use-gui-harness-catalog";
@@ -307,6 +309,7 @@ export function FallbackTestModelPanel(
     committedTiers,
   });
   const query = useFallbackPolicyTestTierGroupsQuery(request);
+  const hostId = useAddressableHostId();
   const verdict = testVerdictModel({
     incomplete: incompleteTupleText(tuple),
     tuple:
@@ -397,6 +400,7 @@ export function FallbackTestModelPanel(
               : null
           }
           onRetry={() => {
+            if (hostId !== null) redialHostForRetry(hostId);
             void query.refetch();
           }}
           onGoToRow={onGoToRow}
@@ -599,11 +603,33 @@ function useTestModelCatalog(harnessId: GuiHarnessId | null): {
   readonly retry: () => void;
 } {
   const client = useHostClient();
+  const hostId = useAddressableHostId();
   const modelQueries = useGuiHarnessModelsWarmup(client, harnessId, {
     enabled: true,
     subscribed: true,
   });
   const modelQuery = modelQueries.at(0);
+  // Mounting the panel or picking a provider is this slot's intent edge: a
+  // warm slot is re-asked once `harnessCatalogEntryNeedsRefresh` says it is due
+  // (an empty list always is); a cold one is the enabled no-data fetch's.
+  const modelQueryRef = useRef(modelQuery);
+  useEffect(() => {
+    modelQueryRef.current = modelQuery;
+  });
+  useEffect(() => {
+    const query = modelQueryRef.current;
+    if (query === undefined || query.data === undefined) return;
+    if (
+      harnessCatalogEntryNeedsRefresh({
+        dataUpdatedAt: query.dataUpdatedAt,
+        isError: query.isError,
+        isFetching: query.isFetching,
+        modelCount: query.data.models.length,
+      })
+    ) {
+      void query.refetch();
+    }
+  }, [harnessId]);
   if (modelQuery === undefined) {
     return { models: null, failed: false, retry: noCatalogToRetry };
   }
@@ -611,6 +637,7 @@ function useTestModelCatalog(harnessId: GuiHarnessId | null): {
     models: modelQuery.data === undefined ? null : modelQuery.data.models,
     failed: modelQuery.isError,
     retry: () => {
+      if (hostId !== null) redialHostForRetry(hostId);
       void modelQuery.refetch();
     },
   };

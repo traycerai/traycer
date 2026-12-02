@@ -36,6 +36,24 @@ export function useViewReplicaPaint<Page>(
   service: ViewReplicaService<Page>,
   address: ViewReplicaAddress | null,
 ): Page | null {
+  return useViewReplicaPaintWithGeneration(service, address)?.page ?? null;
+}
+
+/** A page that may paint, with the source generation it was stored with. */
+export interface ViewReplicaPaint<Page> {
+  readonly page: Page;
+  readonly sourceGeneration: number | null;
+}
+
+/**
+ * {@link useViewReplicaPaint}, with the hit's `sourceGeneration` read from
+ * the same store read as the page. Returns the same object while neither
+ * the store nor the gate has changed.
+ */
+export function useViewReplicaPaintWithGeneration<Page>(
+  service: ViewReplicaService<Page>,
+  address: ViewReplicaAddress | null,
+): ViewReplicaPaint<Page> | null {
   const read = useMemo(() => createPaintReader(service), [service]);
   const subscribe = useCallback(
     (listener: () => void) => {
@@ -53,12 +71,12 @@ export function useViewReplicaPaint<Page>(
 
 function createPaintReader<Page>(
   service: ViewReplicaService<Page>,
-): (address: ViewReplicaAddress | null) => Page | null {
+): (address: ViewReplicaAddress | null) => ViewReplicaPaint<Page> | null {
   let last: {
     readonly slot: string;
     readonly storeVersion: number;
     readonly gateVersion: number;
-    readonly page: Page | null;
+    readonly paint: ViewReplicaPaint<Page> | null;
   } | null = null;
   return (address) => {
     if (address === null) return null;
@@ -71,16 +89,36 @@ function createPaintReader<Page>(
       last.storeVersion === storeVersion &&
       last.gateVersion === gateVersion
     ) {
-      return last.page;
+      return last.paint;
     }
     const hit = viewReplicaStore.read(service, address);
     const page =
       hit === null
         ? null
         : service.paintableFrom(service.admitFirstPaint(hit.page, address));
-    last = { slot, storeVersion, gateVersion, page };
-    return page;
+    const paint = paintOf(last?.paint ?? null, page, hit?.sourceGeneration);
+    last = { slot, storeVersion, gateVersion, paint };
+    return paint;
   };
+}
+
+/** The paint for `page`: the same object as `previous` while the page and
+ * its generation are, so an effect keyed on it does not re-run on an
+ * unrelated slot's write. */
+function paintOf<Page>(
+  previous: ViewReplicaPaint<Page> | null,
+  page: Page | null,
+  sourceGeneration: number | null | undefined,
+): ViewReplicaPaint<Page> | null {
+  if (page === null || sourceGeneration === undefined) return null;
+  if (
+    previous !== null &&
+    previous.page === page &&
+    previous.sourceGeneration === sourceGeneration
+  ) {
+    return previous;
+  }
+  return { page, sourceGeneration };
 }
 
 /**

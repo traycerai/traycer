@@ -884,7 +884,9 @@ describe("PrDetailBody", () => {
 
     fireEvent.click(screen.getByTestId("pr-detail-queue-send"));
 
-    const draft = JSON.stringify(readComposerDraftSnapshot("chat-9").content);
+    const draft = JSON.stringify(
+      readComposerDraftSnapshot({ epicId: "epic-9", chatId: "chat-9" }).content,
+    );
     // The COMPOSED name, exactly as the Checks tab shows it. `pre-commit`
     // alone is the job name, which a reusable workflow reports identically
     // for every job it runs - the agent receiving this quote would have no

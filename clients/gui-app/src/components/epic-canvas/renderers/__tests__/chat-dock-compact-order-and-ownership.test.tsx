@@ -22,7 +22,10 @@ import type { ChatQueuedItem } from "@traycer/protocol/host/agent/gui/subscribe"
  * exactly as before.
  */
 
-vi.mock("@/lib/host/stream-runtime-context", () => ({
+vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/host/stream-runtime-context")
+  >()),
   useWsStreamClient: () => null,
   useStreamMethodSupport: () => "supported",
   useStreamMethodSchemaVersion: () => null,
@@ -256,6 +259,8 @@ function surfacesProps(patch: {
     queue: {
       editingItem: null,
       editingItemId: null,
+      editChangesWorkspace: false,
+      editFoldersBlocked: false,
       value: { status: "idle", items: [...patch.queueItems] },
       resumeRequested: false,
       keepPausedRequested: false,

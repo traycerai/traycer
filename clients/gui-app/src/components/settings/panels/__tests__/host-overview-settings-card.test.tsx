@@ -7,7 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { useState, type ReactNode } from "react";
+import { useState, type ReactNode, type RefObject } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import {
@@ -26,7 +26,7 @@ import type {
 import { environmentPreviewLocalFactsRequestSchema } from "@traycer/protocol/host/environment/contracts";
 import type {
   EnvironmentMoveStopPreviewResponseV11,
-  EnvironmentMoveStopRequestV11,
+  EnvironmentMoveStopRequestV12,
 } from "@traycer/protocol/host/environment/move-contracts";
 import type {
   EnvironmentMoveStageRequest,
@@ -47,7 +47,16 @@ import {
   hostSettingsCardState,
   hostSettingsRowModel,
 } from "@/components/settings/panels/host-overview-settings-card-model";
-import { HostOverviewSettingsCard } from "@/components/settings/panels/host-overview-settings-card";
+import {
+  HostOverviewSettingsCard,
+  type RailFollowOwner,
+} from "@/components/settings/panels/host-overview-settings-card";
+import { WithReceipt } from "@/components/settings/panels/__tests__/ownership-receipt-test-support";
+import { moveDiagnosticsExport } from "@/components/settings/move/move-diagnostics-export";
+import {
+  moveHasStopped,
+  moveIsRunning,
+} from "@/lib/environment/move-in-progress";
 import {
   buildEnvironmentClient,
   environmentStatusFixture,
@@ -426,21 +435,28 @@ function renderCardWithBinding(
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
+  const railFollowRef: RefObject<RailFollowOwner | null> = { current: null };
   render(
     <QueryClientProvider client={queryClient}>
-      <HostOverviewSettingsCard
-        client={client}
-        hostId={hostId}
-        hostName="Old laptop"
-        status={status}
-        binding={
-          options.binding.hostId === hostId
-            ? options.binding
-            : { ...options.binding, hostId }
-        }
-        owner={options.owner}
-        isLocalMachine={options.isLocalMachine}
-      />
+      <WithReceipt>
+        {(receipt) => (
+          <HostOverviewSettingsCard
+            client={client}
+            hostId={hostId}
+            hostName="Old laptop"
+            status={status}
+            binding={
+              options.binding.hostId === hostId
+                ? options.binding
+                : { ...options.binding, hostId }
+            }
+            owner={options.owner}
+            isLocalMachine={options.isLocalMachine}
+            receipt={receipt}
+            railFollowRef={railFollowRef}
+          />
+        )}
+      </WithReceipt>
     </QueryClientProvider>,
   );
   return queryClient;
@@ -1009,6 +1025,20 @@ describe("<HostOverviewSettingsCard />", () => {
     ).toBe("Moving this computer's settings to Personal");
   });
 
+  it("keeps a move moving whose state is named like an inherited property", () => {
+    const status = environmentStatusFixture({
+      setup: { stage: "moving_settings", state: "constructor" },
+    });
+
+    renderCard(status, {});
+
+    expect(screen.getByTestId("host-settings-card-progress")).toBeTruthy();
+    expect(screen.queryByTestId("host-settings-card-move-stopped")).toBeNull();
+    expect(moveHasStopped(status)).toBe(false);
+    expect(moveIsRunning(status)).toBe(true);
+    expect(moveDiagnosticsExport(status, null, 0).stopReason).toBeNull();
+  });
+
   describe("when the move stopped", () => {
     const stoppedStatus = (state: "stalled" | "failed") =>
       environmentStatusFixture({
@@ -1402,7 +1432,7 @@ describe("<HostOverviewSettingsCard /> after Stop using Personal", () => {
       { managed: [], needsChoice: [logLevel, editor] },
     ];
     let previewReads = 0;
-    const sent: EnvironmentMoveStopRequestV11[] = [];
+    const sent: EnvironmentMoveStopRequestV12[] = [];
     renderCard(environmentStatusFixture({}), {
       "environment.status": () => environmentStatusFixture({}),
       "environment.move.stopPreview": () => {

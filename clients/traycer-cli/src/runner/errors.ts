@@ -106,6 +106,9 @@ export const CLI_ERROR_CODES = {
   // the command again can repeat whatever it did, such as delivering the same
   // message to an agent twice. The message says to check before re-sending.
   HOST_REQUEST_OUTCOME_UNKNOWN: "E_HOST_REQUEST_OUTCOME_UNKNOWN",
+  SANDBOX_FROZEN: "E_SANDBOX_FROZEN",
+  SANDBOX_CREDIT_SHORT: "E_SANDBOX_CREDIT_SHORT",
+  SANDBOX_WAKE_FAILED: "E_SANDBOX_WAKE_FAILED",
   // The host answered, but the call needed the cloud and the cloud gave the
   // host no verdict (mirrors the host's typed `E_CLOUD_UNREACHABLE`). Says
   // nothing about the target; running the command again once the network is
@@ -215,6 +218,13 @@ export const CLI_ERROR_CODES = {
    * operator their update failed while their host runs the new version.
    */
   HOST_UPDATE_RECORD_NOT_CONCLUDED: "E_HOST_UPDATE_RECORD_NOT_CONCLUDED",
+  /**
+   * The new version is installed and the running host was left on another one,
+   * because no service is registered to restart it. Not
+   * `..._HEALTH_CHECK_FAILED`: the host is serving, and only the person who
+   * started it can restart it.
+   */
+  HOST_UPDATE_RESTART_REQUIRED: "E_HOST_UPDATE_RESTART_REQUIRED",
   HOST_UPDATE_NOT_NEWER: "E_HOST_UPDATE_NOT_NEWER",
   HOST_UPDATE_CONCURRENT_LEGACY_UPDATER:
     "E_HOST_UPDATE_CONCURRENT_LEGACY_UPDATER",
@@ -316,6 +326,9 @@ export const EXPECTED_CLI_ERROR_CODES: ReadonlySet<CliErrorCode> =
     CLI_ERROR_CODES.HOST_NOT_RUNNING,
     CLI_ERROR_CODES.HOST_UNREACHABLE,
     CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
+    CLI_ERROR_CODES.SANDBOX_FROZEN,
+    CLI_ERROR_CODES.SANDBOX_CREDIT_SHORT,
+    CLI_ERROR_CODES.SANDBOX_WAKE_FAILED,
     CLI_ERROR_CODES.CLOUD_UNREACHABLE,
     CLI_ERROR_CODES.HOST_BUSY,
     CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
@@ -328,6 +341,9 @@ export const EXPECTED_CLI_ERROR_CODES: ReadonlySet<CliErrorCode> =
     CLI_ERROR_CODES.HOST_INCOMPATIBLE,
     CLI_ERROR_CODES.HOST_UNSUPPORTED,
     CLI_ERROR_CODES.HOST_UPDATE_NOT_NEWER,
+    // A host that no service runs: the update installed, and the restart it
+    // needs is the person's to make. The message names it.
+    CLI_ERROR_CODES.HOST_UPDATE_RESTART_REQUIRED,
     // Beside its host twin for the same reason: refusing a backwards move
     // the caller asked for is a typed outcome the command answers for, and
     // the person resolves it by re-running with `--allow-downgrade`.

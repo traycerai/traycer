@@ -5,6 +5,7 @@ import {
 } from "@traycer/protocol/framework/environment-stale-write";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { providerIdSchema } from "@traycer/protocol/host/provider-ids";
+import { releasedExecutableWriteGrantSchema } from "@traycer/protocol/host/released-executable-write-grant";
 import {
   SANDBOX_ROUTE_PROTOCOLS,
   SANDBOX_SECRET_FORM_KINDS,
@@ -428,11 +429,12 @@ export type EnvironmentNoticesResponse = z.infer<
 
 /**
  * `environment.undo@1.0`: writes a notice's displaced value back as a new
- * revision (source `undo`).
+ * revision (source `undo`). As released, with the inert grant field.
  */
 export const environmentUndoRequestSchema = lazySchema(() =>
   z.object({
     noticeId: z.string().min(1),
+    executableWriteGrant: releasedExecutableWriteGrantSchema,
   }),
 );
 export type EnvironmentUndoRequest = z.infer<
@@ -651,11 +653,13 @@ export type EnvironmentLocalOverridesResponse = z.infer<
 
 /**
  * `config.env.localOverride.set@1.0`: a value that applies on this host only.
+ * As released, with the inert grant field.
  */
 export const configEnvLocalOverrideSetRequestSchema = lazySchema(() =>
   z.object({
     target: localOverrideTargetSchema,
     value: z.string(),
+    executableWriteGrant: releasedExecutableWriteGrantSchema,
   }),
 );
 export type ConfigEnvLocalOverrideSetRequest = z.infer<
@@ -769,13 +773,15 @@ export type EnvironmentAgentDefinitionsListResponse = z.infer<
 
 /**
  * `environment.agentDefinitions.put@1.0`: a live edit, compare-and-set on
- * `expectedRevision` (`null` for a new name).
+ * `expectedRevision` (`null` for a new name). As released, with the inert
+ * grant field.
  */
 export const environmentAgentDefinitionsPutRequestSchema = lazySchema(() =>
   z.object({
     name: z.string().min(1),
     text: z.string(),
     expectedRevision: z.number().int().nullable(),
+    executableWriteGrant: releasedExecutableWriteGrantSchema,
   }),
 );
 export type EnvironmentAgentDefinitionsPutRequest = z.infer<
@@ -816,16 +822,27 @@ export type EnvironmentSetupGetResponse = z.infer<
   typeof environmentSetupGetResponseSchema
 >;
 
-/** `environment.setup.put@1.0`: one OS's script. */
+/** `environment.setup.put@1.0`: one OS's script. As released, with the inert grant field. */
 export const environmentSetupPutRequestSchema = lazySchema(() =>
   z.object({
     os: environmentOsSchema,
     text: z.string(),
     expectedRevision: z.number().int().nullable(),
+    executableWriteGrant: releasedExecutableWriteGrantSchema,
   }),
 );
 export type EnvironmentSetupPutRequest = z.infer<
   typeof environmentSetupPutRequestSchema
+>;
+
+export const sandboxSetupAttemptMetadataSchema = lazySchema(() =>
+  z.object({
+    trigger: z.enum(["start", "approval", "checkout"]),
+    startNumber: z.number().int().positive(),
+  }),
+);
+export type SandboxSetupAttemptMetadata = z.infer<
+  typeof sandboxSetupAttemptMetadataSchema
 >;
 
 /**
@@ -833,7 +850,7 @@ export type EnvironmentSetupPutRequest = z.infer<
  * revision, trigger, started, ended, exit status, stage reached, result. Closed
  * codes and typed arguments only, never script output.
  */
-export const setupAttemptSchema = lazySchema(() =>
+const setupAttemptSchemaV10 = lazySchema(() =>
   z.object({
     attemptId: z.string().min(1),
     scriptHash: z.string().min(1).max(128),
@@ -848,6 +865,12 @@ export const setupAttemptSchema = lazySchema(() =>
       .nullable(),
   }),
 );
+
+export const setupAttemptSchema = lazySchema(() =>
+  setupAttemptSchemaV10.extend({
+    sandboxSetup: sandboxSetupAttemptMetadataSchema.optional(),
+  }),
+);
 export type SetupAttempt = z.infer<typeof setupAttemptSchema>;
 
 export const environmentSetupAttemptsRequestSchema = emptyRequestSchema;
@@ -855,8 +878,24 @@ export type EnvironmentSetupAttemptsRequest = z.infer<
   typeof environmentSetupAttemptsRequestSchema
 >;
 
-export const environmentSetupAttemptsResponseSchema = lazySchema(() =>
+export const environmentSetupAttemptsResponseSchemaV10 = lazySchema(() =>
+  z.object({ attempts: z.array(setupAttemptSchemaV10) }),
+);
+
+export const environmentSetupAttemptsResponseSchemaV11 = lazySchema(() =>
   z.object({ attempts: z.array(setupAttemptSchema) }),
+);
+
+/**
+ * `@1.2` adds `scriptRetired`: true on a sandbox that has retired its old
+ * setup script (its runs list then holds only the account setup's records),
+ * false on any other host. Absent from an older host, which the app reads as
+ * not retired.
+ */
+export const environmentSetupAttemptsResponseSchema = lazySchema(() =>
+  environmentSetupAttemptsResponseSchemaV11.extend({
+    scriptRetired: z.boolean().optional(),
+  }),
 );
 export type EnvironmentSetupAttemptsResponse = z.infer<
   typeof environmentSetupAttemptsResponseSchema

@@ -8,7 +8,10 @@ import { ChatTargetMenu } from "@/components/epic-canvas/renderers/chat-target-m
 import { useChatTargetMenuClosed } from "@/components/epic-canvas/renderers/chat-target-menu/use-chat-target-menu-closed";
 import { useRevealChatInTab } from "@/components/epic-canvas/renderers/use-reveal-chat-in-tab";
 import { useArtifactObjectTextQuery } from "@/hooks/files/use-artifact-object-text-query";
-import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import {
+  selectComposerDraft,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 import { canvasMutationKeys } from "@/lib/query-keys/canvas-mutation-keys";
 import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
 import {
@@ -46,6 +49,7 @@ export function CanvasSelectionAction(props: {
           props.scope,
           props.selection,
           source.data,
+          "",
         )
       }
       captureRect={props.captureRect}
@@ -77,12 +81,11 @@ export function CanvasAnnotationAction(props: {
           record: annotation,
           captureRect: props.captureRect,
           awaitPickerClosed: menuClosed.awaitClosed,
-          text: null,
         });
         return null;
       }
       const record = await captureAndAttachCanvasAnnotation({
-        chatId,
+        address: { epicId: props.scope.epicId, chatId },
         record: annotation,
         captureRect: props.captureRect,
         awaitPickerClosed: menuClosed.awaitClosed,
@@ -99,14 +102,18 @@ export function CanvasAnnotationAction(props: {
   const selectTarget = (chatId: string): void => {
     if (attached !== null) {
       const store = useComposerDraftStore.getState();
-      const exists = store.drafts[attached.chatId]?.browserAnnotations.some(
+      const { epicId } = props.scope;
+      const exists = selectComposerDraft(store.drafts, {
+        epicId,
+        chatId: attached.chatId,
+      })?.browserAnnotations.some(
         (record) => record.annotationId === attached.record.annotationId,
       );
       if (exists) {
-        store.addBrowserAnnotation(chatId, attached.record);
+        store.addBrowserAnnotation({ epicId, chatId }, attached.record);
         if (chatId !== attached.chatId)
           store.removeBrowserAnnotation(
-            attached.chatId,
+            { epicId, chatId: attached.chatId },
             attached.record.annotationId,
           );
         setAttached({ chatId, record: attached.record });

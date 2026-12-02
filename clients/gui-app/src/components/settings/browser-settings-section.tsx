@@ -33,6 +33,8 @@ import {
 import { useBrowserSavedLoginSitesQuery } from "@/hooks/browser/use-browser-saved-login-sites-query";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
+import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
+import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { useHostBinding } from "@/lib/host";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { appLogger } from "@/lib/logger";
@@ -44,6 +46,8 @@ import type {
 import { useBrowserFocusStore } from "@/stores/settings/browser-focus-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { hostNameFromLabel } from "@/hooks/agent/use-host-reachability";
+import { HostReadFailure } from "@/components/settings/host-scope/host-scope-gate";
+import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 
 /**
  * The Browser page's host-dependent half: the Agents group and Website
@@ -188,6 +192,7 @@ function BrowserSavedLoginsRows(props: {
   readonly enabled: boolean;
 }): ReactNode {
   const sites = useBrowserSavedLoginSitesQuery({ enabled: true });
+  const hostId = useAddressableHostId();
   const importTriggerRef = useRef<HTMLButtonElement>(null);
   const [importOpened, setImportOpened] = useState(false);
   const requested = useBrowserFocusStore((state) => state.openImportLogins);
@@ -222,12 +227,17 @@ function BrowserSavedLoginsRows(props: {
           data={sites.data ?? null}
           loading={sites.isLoading}
           failed={sites.isError}
+          error={sites.error}
           enabled={props.enabled}
           importTriggerRef={importTriggerRef}
           onImport={() => {
             setImportOpen(true);
           }}
           onRefresh={() => {
+            void sites.refetch();
+          }}
+          onRetry={() => {
+            if (hostId !== null) redialHostForRetry(hostId);
             void sites.refetch();
           }}
         />
@@ -357,10 +367,12 @@ function SavedWebsiteSessionsRow(props: {
   readonly data: BrowserSavedLoginSitesResponse | null;
   readonly loading: boolean;
   readonly failed: boolean;
+  readonly error: HostRpcError | null;
   readonly enabled: boolean;
   readonly importTriggerRef: RefObject<HTMLButtonElement | null>;
   readonly onImport: () => void;
   readonly onRefresh: () => void;
+  readonly onRetry: () => void;
 }): ReactNode {
   const [cleared, setCleared] = useState<readonly string[]>([]);
   const data = props.data;
@@ -398,8 +410,14 @@ function SavedWebsiteSessionsRow(props: {
       return (
         <SavedWebsiteSessionsState
           status="Unavailable"
-          message="Unable to load saved website sessions. Check the host connection and try again."
-          onRetry={props.onRefresh}
+          message={
+            <HostReadFailure scope="window" error={props.error} form="line">
+              {
+                "Unable to load saved website sessions. Check the host connection and try again."
+              }
+            </HostReadFailure>
+          }
+          onRetry={props.onRetry}
           onRemoveAll={null}
         />
       );
@@ -455,7 +473,7 @@ function SavedWebsiteSessionsRow(props: {
 
 function SavedWebsiteSessionsState(props: {
   readonly status: string;
-  readonly message: string | null;
+  readonly message: ReactNode;
   readonly onRetry: (() => void) | null;
   readonly onRemoveAll: (() => Promise<boolean>) | null;
 }): ReactNode {

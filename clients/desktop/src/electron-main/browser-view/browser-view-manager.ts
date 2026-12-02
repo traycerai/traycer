@@ -47,6 +47,11 @@ import type {
   BrowserViewWebContents,
   BrowserViewWindow,
 } from "./browser-view-port";
+import {
+  BrowserViewAgentFocus,
+  isBrowserCdpInputCommand,
+  type BrowserViewFocusWindow,
+} from "./manager/browser-view-agent-focus";
 import { BrowserViewAnnotationHost } from "./manager/browser-view-annotation-host";
 import {
   BrowserViewChords,
@@ -74,10 +79,7 @@ import { BrowserViewFind } from "./manager/browser-view-find";
 import { BrowserViewDrawHolds } from "./manager/browser-view-draw-holds";
 import { BrowserViewPipCapture } from "./manager/browser-view-pip-capture";
 import { BrowserViewPopups } from "./manager/browser-view-popups";
-import {
-  BrowserViewProvisioning,
-  isNativeTabAvailable,
-} from "./manager/browser-view-provisioning";
+import { BrowserViewProvisioning } from "./manager/browser-view-provisioning";
 import { BrowserViewWindowAttachment } from "./manager/browser-view-window-attachment";
 import { BrowserViewDebugSessions } from "./manager/debug-session-for";
 import { BrowserViewViewport } from "./manager/browser-view-viewport";
@@ -94,6 +96,8 @@ interface BrowserViewManagerOptions {
     windowId: string,
   ) => void;
   readonly getWindow: (windowId: string) => BrowserViewWindow | null;
+  /** The same window, as the agent focus guard reads and drives it. */
+  readonly getFocusWindow: (windowId: string) => BrowserViewFocusWindow | null;
   /**
    * Whether a host window is actually in front of a person: open, not hidden
    * to the tray and not minimized. A tile in a window that is not shown keeps
@@ -229,6 +233,7 @@ export class BrowserViewManager {
   readonly pip: BrowserViewPipCapture;
   readonly viewport: BrowserViewViewport;
   readonly drawHolds: BrowserViewDrawHolds;
+  readonly agentFocus: BrowserViewAgentFocus;
 
   constructor(options: BrowserViewManagerOptions) {
     this.createDevToolsWindow = options.createDevToolsWindow;
@@ -244,6 +249,12 @@ export class BrowserViewManager {
       isOnScreen: (entry) => this.isEntryOnScreen(entry),
     });
     this.drawHolds = new BrowserViewDrawHolds(options.send);
+    this.agentFocus = new BrowserViewAgentFocus({
+      entries: this.entries,
+      debugSessions: this.debugSessions,
+      getWindow: options.getFocusWindow,
+      send: options.send,
+    });
     this.annotations = new BrowserViewAnnotationHost({
       entries: this.entries,
       send: options.send,
@@ -319,8 +330,10 @@ export class BrowserViewManager {
             );
           });
       },
+      agentFocus: this.agentFocus,
       emitFocus: (entry) => {
         if (entry.surface === null) return;
+        if (this.agentFocus.suppressesTileFocus(entry)) return;
         this.send(
           entry.surface.windowId,
           RunnerHostEvent.browserViewTileFocused,
@@ -483,8 +496,13 @@ export class BrowserViewManager {
     const action = input.action;
     switch (action.kind) {
       case "navigate":
-        await this.navigate(entry, action.url);
-        return isNativeTabAvailable(this.entries, entry);
+        // Answers once the address is accepted, so the renderer can tell a
+        // refusal from a load. How the load ends is the tab's status to
+        // report: a reply with no page, a download or a failure is not a
+        // refusal of the address.
+        this.assertNavigable(entry, action.url);
+        this.navigate(entry, action.url).catch(() => undefined);
+        return true;
       case "reload":
         this.reloadEntry(entry);
         return true;
@@ -508,6 +526,9 @@ export class BrowserViewManager {
         return true;
       case "openDevTools":
         this.openEntryDevTools(entry, windowId);
+        return true;
+      case "personFocusesPage":
+        this.agentFocus.personHandsFocus(entry);
         return true;
     }
   }
@@ -651,6 +672,14 @@ export class BrowserViewManager {
     // frame routes that sequence resolved.
     entry.agentCdpLease ??= debugSession.acquire();
     await entry.agentCdpLease.ready().catch(() => undefined);
+    if (isBrowserCdpInputCommand(input.command)) {
+      return this.agentFocus.dispatchInput(
+        entry,
+        debugSession,
+        input.target,
+        input.command,
+      );
+    }
     // A screenshot completes only on a drawn frame, and an unshown guest is
     // parked undrawn: hold it drawn for this command (#2375).
     if (input.command.kind === "cdpCaptureScreenshot") {
@@ -673,6 +702,7 @@ export class BrowserViewManager {
     }
     this.popups.dispose();
     this.annotations.dispose();
+    this.agentFocus.dispose();
   }
 
   /**
@@ -789,21 +819,25 @@ export class BrowserViewManager {
    * It refuses BEFORE any entry state moves: a blocked target must not leave
    * the tile reporting `loading` for a page that will never commit.
    */
-  private async navigate(entry: BrowserViewEntry, url: string): Promise<void> {
+  /** Throws when this tab may not open `url`. */
+  private assertNavigable(entry: BrowserViewEntry, url: string): void {
     const localHostId = this.localHostId();
     const coLocated =
       localHostId !== null && entry.identity.key.hostId === localHostId;
     const allowed = coLocated
       ? isAllowedHostInitiatedNavigationUrl(url)
       : isAllowedGuestNavigationUrl(url);
-    if (!allowed) {
-      traceRefusedGuestNavigation(url, "navigate");
-      throw new Error(
-        coLocated
-          ? "Browser tabs can only open file, http, https or about:blank."
-          : "Browser tabs can only open http, https or about:blank.",
-      );
-    }
+    if (allowed) return;
+    traceRefusedGuestNavigation(url, "navigate");
+    throw new Error(
+      coLocated
+        ? "Browser tabs can only open file, http, https or about:blank."
+        : "Browser tabs can only open http, https or about:blank.",
+    );
+  }
+
+  private async navigate(entry: BrowserViewEntry, url: string): Promise<void> {
+    this.assertNavigable(entry, url);
     this.annotations.end(entry, "navigation");
     entry.requestedUrl = url;
     entry.navigationAttempt += 1;
@@ -1245,6 +1279,7 @@ export class BrowserViewManager {
     entry.annotationSession = null;
     step("pip", () => this.pip.forget(entry));
     step("draw-holds", () => this.drawHolds.forget(entry));
+    step("agent-focus", () => this.agentFocus.forget(entry));
     // Disposing the session ends every lease this guest handed out; the fields
     // go with it so nothing can release into the next incarnation's session.
     entry.seedLease = null;

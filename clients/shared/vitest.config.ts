@@ -1,8 +1,10 @@
 import { resolve as resolveTestSetup } from "node:path";
 import { defineConfig } from "vitest/config";
 import path from "path";
+import { vitestRunTemp } from "../../scripts/vitest-run-temp";
 
 export default defineConfig({
+  plugins: [vitestRunTemp()],
   resolve: {
     alias: [
       {
@@ -34,6 +36,10 @@ export default defineConfig({
       resolveTestSetup(
         import.meta.dirname,
         "../../scripts/test-worker-environment.ts",
+      ),
+      resolveTestSetup(
+        import.meta.dirname,
+        "../../scripts/test-poll-lasts-its-test.ts",
       ),
       resolveTestSetup(import.meta.dirname, "./vitest.env.ts"),
       "./vitest.setup.ts",

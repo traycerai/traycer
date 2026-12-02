@@ -81,6 +81,14 @@ export function InlineTitleField(props: InlineTitleFieldProps): ReactNode {
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
+    // An Enter that confirms an IME candidate belongs to the composition.
+    if (
+      event.nativeEvent.isComposing ||
+      // eslint-disable-next-line @typescript-eslint/no-deprecated -- Safari reports the IME-confirming Enter with isComposing already false; only keyCode 229 marks it, and there is no non-deprecated spelling
+      event.keyCode === 229
+    ) {
+      return;
+    }
     if (event.key === "Enter") {
       event.preventDefault();
       event.stopPropagation();

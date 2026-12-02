@@ -43,7 +43,6 @@ import {
   useTerminalCrashNotification,
 } from "@/hooks/terminal/use-terminal-crash-notification";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
-import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { beginTerminalLoad } from "@/lib/perf/terminal-load-perf";
 import { useAgentStartTerminalSession } from "@/hooks/agent/use-prepare-tui-launch-mutation";
 import { useHostClientFor } from "@/hooks/host/use-host-client-for";
@@ -62,10 +61,6 @@ import {
   clearPreparedTerminalAgentLaunch,
   peekPreparedTerminalAgentLaunch,
 } from "@/stores/terminals/prepared-terminal-agent-launch-store";
-import {
-  consumeTerminalAgentContinueProfile,
-  useTerminalAgentContinueProfile,
-} from "@/stores/terminals/terminal-agent-continue-profile";
 import { TerminalLoadingSkeleton } from "./terminal-loading-skeleton";
 import { TerminalGridMeasureProbe } from "./terminal-grid-measure-probe";
 import { TerminalDeadTileBanner } from "./dead-tile-banner";
@@ -131,6 +126,10 @@ import {
 } from "@/lib/terminal-agent-relocation-held";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
+
+// A terminal agent is never seeded with an owed worktree.
+const NO_FAILED_WORKTREE_PATHS: readonly string[] = [];
+
 /**
  * A bound worktree/folder is gone from disk. The host's prepare-launch
  * resolver rejects with the typed `WORKTREE_MISSING` envelope instead of
@@ -304,29 +303,18 @@ export function TuiAgentTile(props: TuiAgentTileProps) {
     props.tileId,
     props.viewTabId,
   ]);
-  const noContinueControl = (
-    <ClearUnavailableContinueProfileRequest
-      hostId={hostId}
-      epicId={epicId}
-      agentId={props.node.id}
-      isActive={props.isActive}
-    />
-  );
   if (reachability.status === "unreachable") {
     return (
-      <>
-        {noContinueControl}
-        <TerminalDeadTileBanner
-          reason={sandboxDeadTileReason(sandboxEnd)}
-          destroyedLine={
-            sandboxEnd?.kind === "destroyed" ? sandboxEnd.line : null
-          }
-          hostLabel={reachability.hostLabel}
-          ownerKind="agent"
-          onClose={() => closeCanvasTile("user")}
-          testId={`terminal-agent-tile-${props.tileId}`}
-        />
-      </>
+      <TerminalDeadTileBanner
+        reason={sandboxDeadTileReason(sandboxEnd)}
+        destroyedLine={
+          sandboxEnd?.kind === "destroyed" ? sandboxEnd.line : null
+        }
+        hostLabel={reachability.hostLabel}
+        ownerKind="agent"
+        onClose={() => closeCanvasTile("user")}
+        testId={`terminal-agent-tile-${props.tileId}`}
+      />
     );
   }
   // "host-starting": the local host has not published yet (boot/ensure/wake),
@@ -338,7 +326,6 @@ export function TuiAgentTile(props: TuiAgentTileProps) {
   if (hostLoad.kind !== "ready") {
     return (
       <TerminalAgentTileShell tileId={props.tileId}>
-        {noContinueControl}
         <TerminalAgentWorktreeNotice
           owningTileInstanceId={props.node.instanceId}
           hostId={hostId}
@@ -368,27 +355,6 @@ export function TuiAgentTile(props: TuiAgentTileProps) {
       {...props}
     />
   );
-}
-
-function ClearUnavailableContinueProfileRequest(props: {
-  readonly hostId: string;
-  readonly epicId: string;
-  readonly agentId: string;
-  readonly isActive: boolean;
-}) {
-  const tabSelected = useTabBodySelected();
-  const request = useTerminalAgentContinueProfile(
-    props.hostId,
-    props.epicId,
-    props.agentId,
-  );
-  useActivePaneEffect(
-    useCallback(() => {
-      if (!props.isActive || !tabSelected || request === null) return;
-      consumeTerminalAgentContinueProfile(request.id);
-    }, [props.isActive, request, tabSelected]),
-  );
-  return null;
 }
 
 // Safety ceiling for restart-kill exit suppression: the normal path lifts it as
@@ -937,27 +903,16 @@ function TuiAgentTileLive(
   // whose refresh driver invalidates the list on mount - so a flip here fed
   // itself forever, and a restored sleeping tile never left the skeleton.
   const hostSessionSettled = bootstrap.hostSessionSettled;
-  const noContinueControl = (
-    <ClearUnavailableContinueProfileRequest
-      hostId={hostId}
-      epicId={epicId}
-      agentId={props.node.id}
-      isActive={props.isActive}
-    />
-  );
   if (isCloudReplica && hostSessionSettled === false) {
     return (
-      <>
-        {noContinueControl}
-        <TerminalDeadTileBanner
-          reason="not-running-remotely"
-          destroyedLine={null}
-          hostLabel={hostLabel}
-          ownerKind="agent"
-          onClose={() => closeTile("user")}
-          testId={`terminal-agent-tile-${props.tileId}`}
-        />
-      </>
+      <TerminalDeadTileBanner
+        reason="not-running-remotely"
+        destroyedLine={null}
+        hostLabel={hostLabel}
+        ownerKind="agent"
+        onClose={() => closeTile("user")}
+        testId={`terminal-agent-tile-${props.tileId}`}
+      />
     );
   }
 
@@ -974,7 +929,6 @@ function TuiAgentTileLive(
   if (isSleepingUnrequested && hostSessionSettled === false) {
     return (
       <TerminalAgentTileShell tileId={props.tileId}>
-        {noContinueControl}
         <TerminalAgentWorktreeNotice
           owningTileInstanceId={props.node.instanceId}
           hostId={hostId}
@@ -992,17 +946,14 @@ function TuiAgentTileLive(
 
   if (agent === null) {
     return (
-      <>
-        {noContinueControl}
-        <TuiAgentAwaitingRecord
-          node={props.node}
-          tileId={props.tileId}
-          viewTabId={props.viewTabId}
-          hostId={hostId}
-          hostLabel={hostLabel}
-          onClose={() => closeTile("user")}
-        />
-      </>
+      <TuiAgentAwaitingRecord
+        node={props.node}
+        tileId={props.tileId}
+        viewTabId={props.viewTabId}
+        hostId={hostId}
+        hostLabel={hostLabel}
+        onClose={() => closeTile("user")}
+      />
     );
   }
 
@@ -1023,7 +974,6 @@ function TuiAgentTileLive(
         viewTabId={props.viewTabId}
         agent={agent}
         isOwnerActive={isOwnerActive}
-        isActive={props.isActive}
         onWorkspaceBindingCommitted={restartAfterWorkspaceBindingChange}
       />
       <div className="relative min-h-0 flex-1">
@@ -1300,7 +1250,6 @@ interface TerminalAgentPreLaunchToolbarProps {
   readonly viewTabId: string;
   readonly agent: TuiAgentProjection;
   readonly isOwnerActive: boolean;
-  readonly isActive: boolean;
   readonly onWorkspaceBindingCommitted: () => void;
 }
 
@@ -1338,12 +1287,6 @@ function TerminalAgentPreLaunchToolbar(
   props: TerminalAgentPreLaunchToolbarProps,
 ) {
   const paneVisible = usePaneVisible();
-  const tabSelected = useTabBodySelected();
-  const continueRequest = useTerminalAgentContinueProfile(
-    props.hostId,
-    props.epicId,
-    props.agent.id,
-  );
   const [forkDialogIntent, setForkDialogIntent] =
     useState<TerminalAgentForkIntent | null>(null);
   const continueUnderProfileSupported = useTuiForkProfileSupported(
@@ -1422,50 +1365,6 @@ function TerminalAgentPreLaunchToolbar(
   }, []);
   const continueUnderProfileDisabled =
     forkDisabled || !continueUnderProfileSupported;
-  const continueRequestMounted = useRef(false);
-  const heldContinueRequestId = useRef<number | null>(null);
-  useEffect(() => {
-    continueRequestMounted.current = true;
-    return () => {
-      continueRequestMounted.current = false;
-      const requestId = heldContinueRequestId.current;
-      if (requestId === null) return;
-      // StrictMode reattaches before deferred cleanup; a replacement tile's
-      // queued delivery follows it and cannot reopen the abandoned request.
-      queueMicrotask(() => {
-        if (!continueRequestMounted.current)
-          consumeTerminalAgentContinueProfile(requestId);
-      });
-    };
-  }, []);
-  useActivePaneEffect(
-    useCallback(() => {
-      if (!props.isActive || !tabSelected || continueRequest === null) return;
-      heldContinueRequestId.current = continueRequest.id;
-      if (bindingQuery.isPending && props.hostClient !== null) return;
-      let live = true;
-      queueMicrotask(() => {
-        if (!live) return;
-        heldContinueRequestId.current = null;
-        if (!consumeTerminalAgentContinueProfile(continueRequest.id)) return;
-        if (props.agent.origin === "cloud" || continueUnderProfileDisabled)
-          return;
-        openForkDialog("continue");
-      });
-      return () => {
-        live = false;
-      };
-    }, [
-      bindingQuery.isPending,
-      continueRequest,
-      continueUnderProfileDisabled,
-      openForkDialog,
-      props.agent.origin,
-      props.hostClient,
-      props.isActive,
-      tabSelected,
-    ]),
-  );
   const continueUnderProfileDisabledReason =
     continueUnderProfileDisabledReasonFor(
       continueUnderProfileSupported,
@@ -1519,6 +1418,8 @@ function TerminalAgentPreLaunchToolbar(
             hasActiveTurn: props.isOwnerActive,
             ownerLabel: props.agent.title,
             inFlightWorktreeIntent: null,
+            failedWorktreePaths: NO_FAILED_WORKTREE_PATHS,
+            queueEdit: null,
             // Surfaced on the chip as a per-folder "missing on disk" indicator.
             // The host-computed signal on `worktree.getBinding` — the actual
             // launch gate is the `prepareLaunch` WORKTREE_MISSING reject, but this

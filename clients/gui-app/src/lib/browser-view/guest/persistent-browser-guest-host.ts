@@ -54,6 +54,26 @@ export interface BrowserGuestTilePlacement {
   } | null;
 }
 
+/** The guest a `<webview>` of this host shows; null for any other element. */
+export function browserGuestRegistrationOf(
+  element: Element | null,
+): string | null {
+  if (element === null || element.tagName !== "WEBVIEW") return null;
+  return (
+    element.parentElement?.getAttribute(BROWSER_GUEST_REGISTRATION_ATTRIBUTE) ??
+    null
+  );
+}
+
+/**
+ * Hand the keyboard to a guest's page, as a click into it would. Focusing
+ * the `<webview>` element is what moves keys into an embedded guest; a
+ * `webContents.focus()` from main on the guest moves nothing.
+ */
+export function focusBrowserGuest(registrationId: string): void {
+  guests.get(registrationId)?.webview.focus();
+}
+
 export function browserGuestCssSheetAnchorName(viewTabId: string): string {
   return `--traycer-sheet-${viewTabId}`;
 }

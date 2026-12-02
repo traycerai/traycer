@@ -153,8 +153,11 @@ import {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   deletedHtmlArtifactSchema,
+  deletedHtmlArtifactSchemaPreCancelled,
   deletedCanvasArtifactSchema,
+  deletedCanvasArtifactSchemaPreCancelled,
   deletedFileArtifactSchema,
+  deletedFileArtifactSchemaPreCancelled,
   htmlArtifactSchema,
   canvasArtifactSchema,
   fileArtifactSchema,
@@ -163,18 +166,25 @@ import {
   storyArtifactSchemaPreHtml,
   reviewArtifactSchemaPreHtml,
   deletedReviewArtifactSchema,
+  deletedReviewArtifactSchemaPreCancelled,
   deletedSpecArtifactSchema,
+  deletedSpecArtifactSchemaPreCancelled,
   deletedStoryArtifactSchema,
+  deletedStoryArtifactSchemaPreCancelled,
   deletedTicketArtifactSchema,
+  deletedTicketArtifactSchemaPreCancelled,
   MARKDOWN_BODY_FIELD,
   reviewArtifactSchema,
+  reviewArtifactSchemaPreCancelled,
   specArtifactSchema,
+  specArtifactSchemaPreCancelled,
   storyArtifactSchema,
+  storyArtifactSchemaPreCancelled,
   ticketArtifactSchema,
+  ticketArtifactSchemaPreCancelled,
 } from "@traycer/protocol/persistence/epic/artifacts";
 import { roleClaimSchema } from "@traycer/protocol/persistence/epic/role-claims";
-import { getRecordSchema } from "@traycer/protocol/framework/versioned-record";
-import { commonRecordRegistry } from "@traycer/protocol/common/registry";
+import { TicketStatusSchemaPreCancelled } from "@traycer/protocol/common/registry";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
 /**
@@ -251,10 +261,10 @@ const epicArtifactRecordSchemaPreMarkdownObject = lazySchema(() =>
     specArtifactSchema
       .omit({ artifactRoomId: true, head: true, [MARKDOWN_BODY_FIELD]: true })
       .extend(epicLaneRowRevisionFields),
-    ticketArtifactSchema
+    ticketArtifactSchemaPreCancelled
       .omit({ artifactRoomId: true, head: true, [MARKDOWN_BODY_FIELD]: true })
       .extend(epicLaneRowRevisionFields),
-    storyArtifactSchema
+    storyArtifactSchemaPreCancelled
       .omit({ artifactRoomId: true, head: true, [MARKDOWN_BODY_FIELD]: true })
       .extend(epicLaneRowRevisionFields),
     reviewArtifactSchema
@@ -270,6 +280,31 @@ const epicArtifactRecordSchemaPreMarkdownObject = lazySchema(() =>
   ]),
 );
 export type EpicArtifactRecord = z.infer<typeof epicArtifactRecordSchema>;
+
+/** The 1.6 rows: {@link epicArtifactRecordSchema} before Cancelled. */
+export const epicArtifactRecordSchemaPreCancelled = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    specArtifactSchemaPreCancelled
+      .omit({ artifactRoomId: true })
+      .extend(epicLaneRowRevisionFields),
+    ticketArtifactSchemaPreCancelled
+      .omit({ artifactRoomId: true })
+      .extend(epicLaneRowRevisionFields),
+    storyArtifactSchemaPreCancelled
+      .omit({ artifactRoomId: true })
+      .extend(epicLaneRowRevisionFields),
+    reviewArtifactSchemaPreCancelled
+      .omit({ artifactRoomId: true })
+      .extend(epicLaneRowRevisionFields),
+    htmlArtifactSchema
+      .omit({ artifactRoomId: true })
+      .extend(epicLaneRowRevisionFields),
+    canvasArtifactSchema
+      .omit({ artifactRoomId: true })
+      .extend(epicLaneRowRevisionFields),
+    fileArtifactSchema.extend(epicLaneRowRevisionFields),
+  ]),
+);
 
 /**
  * Tombstone counterpart of {@link epicArtifactRecordSchema}. Same derivation,
@@ -293,16 +328,16 @@ export type EpicArtifactRecord = z.infer<typeof epicArtifactRecordSchema>;
  */
 export const epicDeletedArtifactRecordSchemaPreHtml = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    deletedSpecArtifactSchema
+    deletedSpecArtifactSchemaPreCancelled
       .omit({ artifactRoomId: true, [MARKDOWN_BODY_FIELD]: true })
       .extend(epicLaneRowRevisionFields),
-    deletedTicketArtifactSchema
+    deletedTicketArtifactSchemaPreCancelled
       .omit({ artifactRoomId: true, [MARKDOWN_BODY_FIELD]: true })
       .extend(epicLaneRowRevisionFields),
-    deletedStoryArtifactSchema
+    deletedStoryArtifactSchemaPreCancelled
       .omit({ artifactRoomId: true, [MARKDOWN_BODY_FIELD]: true })
       .extend(epicLaneRowRevisionFields),
-    deletedReviewArtifactSchema
+    deletedReviewArtifactSchemaPreCancelled
       .omit({ artifactRoomId: true, [MARKDOWN_BODY_FIELD]: true })
       .extend(epicLaneRowRevisionFields),
   ]),
@@ -322,20 +357,86 @@ export const epicDeletedArtifactRecordSchema = lazySchema(() =>
     deletedReviewArtifactSchema
       .omit({ artifactRoomId: true, [MARKDOWN_BODY_FIELD]: true })
       .extend(epicLaneRowRevisionFields),
+    // A deleted rich artifact's content pointer and placement are for the
+    // host's restore, so this projection omits them. The legacy replica
+    // stream's binary root document still carries them.
     deletedHtmlArtifactSchema
-      .omit({ artifactRoomId: true, deletionUnderstood: true })
+      .omit({
+        artifactRoomId: true,
+        deletionUnderstood: true,
+        layout: true,
+        relativePath: true,
+        head: true,
+      })
       .extend(epicLaneRowRevisionFields),
     deletedCanvasArtifactSchema
-      .omit({ artifactRoomId: true, deletionUnderstood: true })
+      .omit({
+        artifactRoomId: true,
+        deletionUnderstood: true,
+        layout: true,
+        relativePath: true,
+        head: true,
+      })
       .extend(epicLaneRowRevisionFields),
     deletedFileArtifactSchema
-      .omit({ artifactRoomId: true, deletionUnderstood: true })
+      .omit({
+        artifactRoomId: true,
+        deletionUnderstood: true,
+        layout: true,
+        relativePath: true,
+        object: true,
+      })
       .extend(epicLaneRowRevisionFields),
   ]),
 );
 export type EpicDeletedArtifactRecord = z.infer<
   typeof epicDeletedArtifactRecordSchema
 >;
+
+/** The 1.3-1.6 tombstones: {@link epicDeletedArtifactRecordSchema} before Cancelled. */
+export const epicDeletedArtifactRecordSchemaPreCancelled = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    deletedSpecArtifactSchemaPreCancelled
+      .omit({ artifactRoomId: true, [MARKDOWN_BODY_FIELD]: true })
+      .extend(epicLaneRowRevisionFields),
+    deletedTicketArtifactSchemaPreCancelled
+      .omit({ artifactRoomId: true, [MARKDOWN_BODY_FIELD]: true })
+      .extend(epicLaneRowRevisionFields),
+    deletedStoryArtifactSchemaPreCancelled
+      .omit({ artifactRoomId: true, [MARKDOWN_BODY_FIELD]: true })
+      .extend(epicLaneRowRevisionFields),
+    deletedReviewArtifactSchemaPreCancelled
+      .omit({ artifactRoomId: true, [MARKDOWN_BODY_FIELD]: true })
+      .extend(epicLaneRowRevisionFields),
+    deletedHtmlArtifactSchemaPreCancelled
+      .omit({
+        artifactRoomId: true,
+        deletionUnderstood: true,
+        layout: true,
+        relativePath: true,
+        head: true,
+      })
+      .extend(epicLaneRowRevisionFields),
+    deletedCanvasArtifactSchemaPreCancelled
+      .omit({
+        artifactRoomId: true,
+        deletionUnderstood: true,
+        layout: true,
+        relativePath: true,
+        head: true,
+      })
+      .extend(epicLaneRowRevisionFields),
+    deletedFileArtifactSchemaPreCancelled
+      .omit({
+        artifactRoomId: true,
+        deletionUnderstood: true,
+        layout: true,
+        relativePath: true,
+        object: true,
+      })
+      .extend(epicLaneRowRevisionFields),
+  ]),
+);
 
 /**
  * {@link epicDeletedArtifactRecordSchema} as `cli-v1.3.0` / `host-v1.3.0`
@@ -356,13 +457,6 @@ export type EpicDeletedArtifactRecord = z.infer<
  * payload matches what the released peer strict-decodes. See
  * `EpicStateStreamResolver` in the internal repo.
  */
-// The same registry record the persistence tombstones embed; resolved here
-// rather than imported from `common/_internal`, which is registry-only.
-const ticketStatusSchemaForFrozenTombstone = getRecordSchema(
-  commonRecordRegistry,
-  "ticket-status",
-  "latest",
-);
 const frozenDeletedArtifactRecordFieldsV10 = {
   id: lazySchema(() => z.string()),
   title: lazySchema(() => z.string()),
@@ -378,12 +472,12 @@ export const epicDeletedArtifactRecordSchemaV10 = lazySchema(() =>
     z.object({
       kind: z.literal("ticket"),
       ...frozenDeletedArtifactRecordFieldsV10,
-      status: ticketStatusSchemaForFrozenTombstone,
+      status: TicketStatusSchemaPreCancelled,
     }),
     z.object({
       kind: z.literal("story"),
       ...frozenDeletedArtifactRecordFieldsV10,
-      status: ticketStatusSchemaForFrozenTombstone,
+      status: TicketStatusSchemaPreCancelled,
     }),
     z.object({
       kind: z.literal("review"),
@@ -1024,13 +1118,13 @@ export const epicStateSubscribeV12 = defineStreamRpcContract({
 const epicStateSubscribeSnapshotFrameSchemaV13 = lazySchema(() =>
   epicStateSubscribeSnapshotFrameSchemaV11.extend({
     artifactRecords: z.array(epicArtifactRecordSchemaPreMarkdownObject),
-    deletedArtifacts: z.array(epicDeletedArtifactRecordSchema),
+    deletedArtifacts: z.array(epicDeletedArtifactRecordSchemaPreCancelled),
   }),
 );
 const epicStateSubscribeDeltaFrameSchemaV13 = lazySchema(() =>
   epicStateSubscribeDeltaFrameSchemaV11.extend({
     artifactUpserts: z.array(epicArtifactRecordSchemaPreMarkdownObject),
-    artifactTombstones: z.array(epicDeletedArtifactRecordSchema),
+    artifactTombstones: z.array(epicDeletedArtifactRecordSchemaPreCancelled),
   }),
 );
 export const epicStateSubscribeServerFrameSchemaV13 = lazySchema(() =>
@@ -1128,12 +1222,12 @@ export const epicStateSubscribeV15 = defineStreamRpcContract({
 /** 1.6 carries markdown revision heads and the born-object body marker. */
 const epicStateSubscribeSnapshotFrameSchemaV16 = lazySchema(() =>
   epicStateSubscribeSnapshotFrameSchemaV15.extend({
-    artifactRecords: z.array(epicArtifactRecordSchema),
+    artifactRecords: z.array(epicArtifactRecordSchemaPreCancelled),
   }),
 );
 const epicStateSubscribeDeltaFrameSchemaV16 = lazySchema(() =>
   epicStateSubscribeDeltaFrameSchemaV15.extend({
-    artifactUpserts: z.array(epicArtifactRecordSchema),
+    artifactUpserts: z.array(epicArtifactRecordSchemaPreCancelled),
   }),
 );
 export const epicStateSubscribeServerFrameSchemaV16 = lazySchema(() =>
@@ -1155,5 +1249,40 @@ export const epicStateSubscribeV16 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 6 } as const,
   openRequestSchema: epicStateSubscribeOpenRequestSchemaV10,
   serverFrameSchema: epicStateSubscribeServerFrameSchemaV16,
+  clientFrameSchema: epicStateSubscribeClientFrameSchemaV10,
+});
+
+/** 1.7 carries cancelled tickets and stories; older minors read one as done. */
+const epicStateSubscribeSnapshotFrameSchemaV17 = lazySchema(() =>
+  epicStateSubscribeSnapshotFrameSchemaV16.extend({
+    artifactRecords: z.array(epicArtifactRecordSchema),
+    deletedArtifacts: z.array(epicDeletedArtifactRecordSchema),
+  }),
+);
+const epicStateSubscribeDeltaFrameSchemaV17 = lazySchema(() =>
+  epicStateSubscribeDeltaFrameSchemaV16.extend({
+    artifactUpserts: z.array(epicArtifactRecordSchema),
+    artifactTombstones: z.array(epicDeletedArtifactRecordSchema),
+  }),
+);
+export const epicStateSubscribeServerFrameSchemaV17 = lazySchema(() =>
+  z
+    .discriminatedUnion("kind", [
+      epicStateSubscribeSnapshotFrameSchemaV17,
+      epicStateSubscribeResumedFrameSchemaV10,
+      epicStateSubscribeDeltaFrameSchemaV17,
+      epicStateSubscribeTrustChangedFrameSchemaV10,
+      z.object({ kind: z.literal("pong"), ...epicLaneTextFrameFields }),
+    ])
+    .superRefine(refineDeltaCarriesChange),
+);
+export type EpicStateSubscribeServerFrameV17 = z.infer<
+  typeof epicStateSubscribeServerFrameSchemaV17
+>;
+export const epicStateSubscribeV17 = defineStreamRpcContract({
+  method: "epic.state.subscribe",
+  schemaVersion: { major: 1, minor: 7 } as const,
+  openRequestSchema: epicStateSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: epicStateSubscribeServerFrameSchemaV17,
   clientFrameSchema: epicStateSubscribeClientFrameSchemaV10,
 });

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { z } from "zod";
 import {
   downgradeRecordAcrossMajors,
   getRecordSchema,
@@ -7,14 +8,18 @@ import {
 } from "@traycer/protocol/framework/index";
 import { commonRecordRegistry } from "@traycer/protocol/common/registry";
 import {
-  chatHeadRecordV1150,
-  chatShardRecordV1150,
-  type Epic,
+  chatHeadRecordV1160,
+  chatShardRecordV1160,
+  draftComposerHeadRecordV110,
+  draftHeadRecordV100,
+  epicRecordV200,
+  epicRecordV300,
+  epicRecordV400,
   persistenceRecordRegistry,
 } from "@traycer/protocol/persistence/registry";
 import {
-  chatHeadRecordV1150 as chatSyncHeadContract,
-  chatShardRecordV1150 as chatSyncShardContract,
+  chatHeadRecordV1160 as chatSyncHeadContract,
+  chatShardRecordV1160 as chatSyncShardContract,
   chatSyncRecordRegistry,
 } from "@traycer/protocol/persistence/chat-sync-registry";
 import {
@@ -62,8 +67,8 @@ describe("seeded protocol registries", () => {
     expect(
       getRecordSchema(chatSyncRecordRegistry, "chat-shard", "latest"),
     ).toBe(getRecordSchema(persistenceRecordRegistry, "chat-shard", "latest"));
-    expect(chatHeadRecordV1150).toBe(chatSyncHeadContract);
-    expect(chatShardRecordV1150).toBe(chatSyncShardContract);
+    expect(chatHeadRecordV1160).toBe(chatSyncHeadContract);
+    expect(chatShardRecordV1160).toBe(chatSyncShardContract);
   });
 
   it("chat-sync record registry has only the two publication records", () => {
@@ -171,10 +176,52 @@ describe("seeded protocol registries", () => {
     }
   });
 
+  it("versions the cancelled ticket status as a new record major", () => {
+    for (const status of [0, 1, 2] as const) {
+      expect(
+        loadRecord(commonRecordRegistry, "ticket-status", status, {
+          major: 1,
+          minor: 0,
+        }),
+      ).toBe(status);
+      expect(
+        downgradeRecordAcrossMajors(
+          commonRecordRegistry["ticket-status"],
+          2,
+          1,
+          status,
+        ),
+      ).toEqual({ ok: true, value: status });
+    }
+    expect(
+      getRecordSchema(
+        commonRecordRegistry,
+        "ticket-status",
+        "latest",
+      ).safeParse(3).success,
+    ).toBe(true);
+    expect(
+      getRecordSchema(commonRecordRegistry, "ticket-status", {
+        major: 1,
+        minor: 0,
+      }).safeParse(3).success,
+    ).toBe(false);
+    // A 1.0 reader has one closed status.
+    expect(
+      downgradeRecordAcrossMajors(
+        commonRecordRegistry["ticket-status"],
+        2,
+        1,
+        3,
+      ),
+    ).toEqual({ ok: true, value: 2 });
+  });
+
   it("persistence owns the epic, room-metadata, chat-sync and draft-head records", () => {
     expect(Object.keys(persistenceRecordRegistry).sort()).toEqual([
       "chat-head",
       "chat-shard",
+      "draft-composer-head",
       "draft-head",
       "epic",
       "room-metadata",
@@ -183,6 +230,7 @@ describe("seeded protocol registries", () => {
       "2",
       "3",
       "4",
+      "5",
     ]);
     expect(
       Object.keys(persistenceRecordRegistry["room-metadata"]).sort(),
@@ -196,6 +244,32 @@ describe("seeded protocol registries", () => {
     expect(Object.keys(persistenceRecordRegistry["draft-head"]).sort()).toEqual(
       ["1"],
     );
+    expect(
+      Object.keys(persistenceRecordRegistry["draft-composer-head"]).sort(),
+    ).toEqual(["1"]);
+    expect(
+      Object.keys(
+        persistenceRecordRegistry["draft-composer-head"][1].versions,
+      ).sort(),
+    ).toEqual(["1"]);
+  });
+
+  it("keeps the legacy draft head at 1.0 and resolves the composer head at 1.1", () => {
+    expect(draftHeadRecordV100.schemaVersion).toEqual({ major: 1, minor: 0 });
+    expect(draftComposerHeadRecordV110.schemaVersion).toEqual({
+      major: 1,
+      minor: 1,
+    });
+    expect(
+      getRecordSchema(persistenceRecordRegistry, "draft-head", "latest"),
+    ).toBe(draftHeadRecordV100.schema);
+    expect(
+      getRecordSchema(
+        persistenceRecordRegistry,
+        "draft-composer-head",
+        "latest",
+      ),
+    ).toBe(draftComposerHeadRecordV110.schema);
   });
 
   it("registers both chat-sync records on one version line", () => {
@@ -218,11 +292,11 @@ describe("seeded protocol registries", () => {
   });
 
   it("latest local epic record captures on-disk-only fields", () => {
-    const epicRecordV400 =
-      persistenceRecordRegistry.epic[4].versions[0].contract;
-    const onDiskEpicKeys = Object.keys(epicRecordV400.schema.shape);
+    const epicRecordV500 =
+      persistenceRecordRegistry.epic[5].versions[0].contract;
+    const onDiskEpicKeys = Object.keys(epicRecordV500.schema.shape);
 
-    expect(epicRecordV400.schemaVersion).toEqual({ major: 4, minor: 0 });
+    expect(epicRecordV500.schemaVersion).toEqual({ major: 5, minor: 0 });
 
     // `artifacts` and `deletedArtifacts` are the unified on-disk
     // replacements for the four per-kind maps (specs / tickets / stories
@@ -400,7 +474,9 @@ describe("seeded protocol registries", () => {
       { label: "file", id: "artifact-4", artifact: fileArtifact },
     ] as const;
 
-    function expectRefusedAtEveryOlderMajor(current: Epic): void {
+    function expectRefusedAtEveryOlderMajor(
+      current: z.infer<typeof epicRecordV400.schema>,
+    ): void {
       for (const target of [3, 2] as const) {
         expect(
           downgradeRecordAcrossMajors(
@@ -444,6 +520,169 @@ describe("seeded protocol registries", () => {
           });
         expect(Object.keys(withTombstone.artifacts)).toEqual(["artifact-1"]);
         expectRefusedAtEveryOlderMajor(withTombstone);
+      },
+    );
+  });
+
+  describe("Epic 4.0 to 5.0 (cancelled tickets)", () => {
+    function ticket(status: number) {
+      return {
+        kind: "ticket" as const,
+        id: "artifact-1",
+        folderName: "ticket-1",
+        title: "Ticket",
+        artifactRoomId: "room-1",
+        createdAt: 1,
+        updatedAt: 1,
+        createdManually: false,
+        parentId: null,
+        assignee: "",
+        status,
+      };
+    }
+
+    function epic(
+      artifacts: Readonly<Record<string, object>>,
+      deletedArtifacts: Readonly<Record<string, object>>,
+    ) {
+      return {
+        id: "epic-1",
+        title: "Epic",
+        isTitleEditedByUser: false,
+        createdAt: 1,
+        updatedAt: 1,
+        chats: {},
+        artifacts,
+        deletedArtifacts,
+      };
+    }
+
+    function epicWithLiveTicket(status: number) {
+      return epic({ "artifact-1": ticket(status) }, {});
+    }
+
+    function epicWithTombstone(status: number) {
+      const tombstone = buildDeletedEpicArtifact(
+        epicArtifactSchema.parse(ticket(2)),
+        "2026-10-18T00:00:00.000Z",
+      );
+      return epic({}, { "artifact-1": { ...tombstone, status } });
+    }
+
+    /** A complete ticket whose markdown head's scalars say `status`. */
+    function epicWithHeadScalars(status: number) {
+      return epic(
+        {
+          "artifact-1": {
+            ...ticket(2),
+            head: {
+              files: {
+                "revision.json": {
+                  sha256: "a".repeat(64),
+                  byteLength: 12,
+                  mediaType: "application/json",
+                  status: "published",
+                  seq: 1,
+                  scalars: {
+                    kind: "ticket",
+                    title: "Ticket",
+                    assignee: "",
+                    status,
+                  },
+                },
+              },
+              capturedAt: 1,
+            },
+          },
+        },
+        {},
+      );
+    }
+
+    const entryPlaces = [
+      { place: "a live ticket", holding: epicWithLiveTicket },
+      { place: "a tombstone", holding: epicWithTombstone },
+    ];
+    const everyPlace = [
+      ...entryPlaces,
+      { place: "a head's scalars", holding: epicWithHeadScalars },
+    ];
+
+    function downgradeFromV500(target: 4 | 3 | 2, stored: object) {
+      return downgradeRecordAcrossMajors(
+        persistenceRecordRegistry.epic,
+        5,
+        target,
+        persistenceRecordRegistry.epic[5].versions[0].contract.schema.parse(
+          stored,
+        ),
+      );
+    }
+
+    it("upgrades a stored 4.0 epic by parsing it as is", () => {
+      const stored = epicWithLiveTicket(2);
+      expect(
+        loadRecord(persistenceRecordRegistry, "epic", stored, {
+          major: 4,
+          minor: 0,
+        }),
+      ).toMatchObject(stored);
+    });
+
+    it.each(everyPlace)(
+      "downgrades a 5.0 epic to 4.0, 3.0 and 2.0 when $place holds no cancelled status",
+      ({ holding }) => {
+        for (const target of [4, 3, 2] as const) {
+          expect(downgradeFromV500(target, holding(2))).toMatchObject({
+            ok: true,
+          });
+        }
+      },
+    );
+
+    it.each(entryPlaces)(
+      "refuses to downgrade a 5.0 epic to 4.0, 3.0 or 2.0 when $place is cancelled",
+      ({ holding }) => {
+        for (const target of [4, 3, 2] as const) {
+          expect(downgradeFromV500(target, holding(3))).toMatchObject({
+            ok: false,
+            error: { code: "DOWNGRADE_UNSUPPORTED" },
+          });
+        }
+      },
+    );
+
+    it("refuses to downgrade a 5.0 epic to 4.0 when a head's scalars are cancelled", () => {
+      expect(downgradeFromV500(4, epicWithHeadScalars(3))).toMatchObject({
+        ok: false,
+        error: { code: "DOWNGRADE_UNSUPPORTED" },
+      });
+    });
+
+    // 3.0 and 2.0 carry no markdown head, so the head's status goes with it.
+    it.each([3, 2] as const)(
+      "downgrades a 5.0 epic whose only cancelled status is a head's to %i.0 without the head",
+      (target) => {
+        const downgraded = downgradeFromV500(target, epicWithHeadScalars(3));
+        if (!downgraded.ok) throw new Error("expected the downgrade");
+        expect(downgraded.value.artifacts["artifact-1"]).toEqual(ticket(2));
+      },
+    );
+
+    it.each([epicRecordV200, epicRecordV300, epicRecordV400])(
+      "the frozen record of epic major $schemaVersion.major refuses a cancelled status",
+      ({ schema, schemaVersion }) => {
+        const places = schemaVersion.major === 4 ? everyPlace : entryPlaces;
+        for (const { place, holding } of places) {
+          expect({ place, ok: schema.safeParse(holding(2)).success }).toEqual({
+            place,
+            ok: true,
+          });
+          expect({ place, ok: schema.safeParse(holding(3)).success }).toEqual({
+            place,
+            ok: false,
+          });
+        }
       },
     );
   });

@@ -1,3 +1,4 @@
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import type { CanvasAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import type { EpicReadArtifactObjectResponse } from "@traycer/protocol/host/epic/artifact-objects";
 import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
@@ -21,6 +22,7 @@ export function canvasSelectionAnnotationRecord(
   scope: CanvasAnnotationScope,
   selection: CanvasSelection,
   source: EpicReadArtifactObjectResponse | undefined,
+  comment: string,
 ): CanvasAnnotationRecord {
   if (!selection.element.generated && source?.kind !== "text")
     throw new Error("The artboard source is still loading. Try again.");
@@ -35,7 +37,7 @@ export function canvasSelectionAnnotationRecord(
       canvasPage: selection.page,
     },
     capturedAt: Date.now(),
-    comment: "",
+    comment,
     counts: { elements: 1, regions: 0, strokes: 0 },
     elements: [
       canvasAnnotationElement(
@@ -88,12 +90,12 @@ export async function captureCanvasAnnotationCrop(
  */
 export async function captureAndAttachCanvasAnnotation(
   input: CanvasAnnotationCapture & {
-    readonly chatId: string;
+    readonly address: ChatDraftAddress;
     readonly record: CanvasAnnotationRecord;
   },
 ): Promise<CanvasAnnotationRecord> {
   return attachCanvasAnnotation({
-    chatId: input.chatId,
+    address: input.address,
     record: input.record,
     crop: await captureCanvasAnnotationCrop(input),
   });

@@ -119,6 +119,9 @@ export function parseLandingDraft(
     return null;
   }
   const returnedSandbox = parseJsonValue(obj.returnedSandbox) ?? null;
+  const sandboxSetupFixFile = parseJsonValue(obj.sandboxSetupFixFile);
+  const sandboxSetupOrigin = parseJsonValue(obj.sandboxSetupOrigin);
+  const sandboxSetupStage = parseJsonValue(obj.sandboxSetupStage);
   return {
     id: obj.id,
     content,
@@ -140,6 +143,9 @@ export function parseLandingDraft(
     ...(typeof obj.namedHostId === "string" && obj.namedHostId.length > 0
       ? { namedHostId: obj.namedHostId }
       : {}),
+    ...(sandboxSetupFixFile === undefined ? {} : { sandboxSetupFixFile }),
+    ...(sandboxSetupOrigin === undefined ? {} : { sandboxSetupOrigin }),
+    ...(sandboxSetupStage === undefined ? {} : { sandboxSetupStage }),
   };
 }
 

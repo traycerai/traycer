@@ -55,6 +55,7 @@ function fakeSession(): FakeSession {
       return Promise.resolve(session.statusResponse);
     }) as FakeSession["sendUnary"],
     forceReconnect: vi.fn(),
+    redialIfWaiting: vi.fn(),
     subscribe: vi.fn(() => {
       throw new Error("not exercised by this test");
     }),
@@ -95,7 +96,7 @@ function remoteIdentity(hostId: string): RemoteSessionIdentity {
     relayAttachUrl: `wss://relay.test/attach-${hostId}`,
     authRecovery: "revalidate",
     authEpoch: "lease-1",
-    openAuth: "user-bearer",
+    openAuth: "session-grant-or-sign-in",
   };
 }
 

@@ -61,10 +61,20 @@ vi.mock("@/components/layout/bridges/notification-focus-bridge", () => ({
 vi.mock("@/components/layout/bridges/notification-emission-controller", () => ({
   NotificationEmissionController: () => null,
 }));
+vi.mock("@/hooks/notifications/use-app-icon-badge", () => ({
+  useAppIconBadge: () => undefined,
+}));
+vi.mock(
+  "@/hooks/notifications/use-delivered-notifications-feed-trigger",
+  () => ({
+    useDeliveredNotificationsFeedTrigger: () => undefined,
+  }),
+);
 
 vi.mock("@/hooks/notifications/use-host-notification-indicators-query", () => ({
   useHostNotificationIndicators: () => ({
     data: { epics: {}, chats: {} },
+    copy: { kind: "released" as const },
     isPending: false,
     isFetching: false,
     error: null,

@@ -11,6 +11,7 @@ import {
   type AgentServiceTierOption,
 } from "@traycer/protocol/host/index";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
+import { modelLabelForDisplay } from "@/lib/model-label";
 import { sortReasoningEffortOptions } from "@traycer/protocol/host/agent/gui/reasoning-effort-order";
 import {
   agentGuiListHarnessesV100,
@@ -627,8 +628,7 @@ export type ReasoningLevel = string;
 export type ReasoningLevelOption = AgentReasoningEffortOption;
 
 // Service / speed tier (e.g. Codex `"priority"` for Fast). The stored value is
-// the raw user preference - `""` means no tier requested. Codex sends it as
-// explicit Standard; other harnesses retain their own default behavior. The
+// the raw user preference - `""` means no tier requested. The
 // toolbar store clamps it to the selected model via
 // `normalizeServiceTierForModel` for both display and emit,
 // so a tier carried over from another model never shows or sends on a model
@@ -685,6 +685,10 @@ export function findModelLabel(
 }
 
 export function modelDisplayLabel(model: ModelOption): string {
+  const label = modelLabelForDisplay(model);
+  // Traycer inference groups by maker ("DeepSeek"), and the maker is part of
+  // the model's name ("DeepSeek V4 Pro"), so its names are shown in full.
+  if (model.harnessId === "traycer") return label;
   // Harness-agnostic: strip the group prefix the label may carry when the host
   // declared a group (OpenCode `Anthropic: Claude` -> `Claude`). OpenRouter
   // labels carry no such prefix, so this is a no-op for them.
@@ -693,8 +697,8 @@ export function modelDisplayLabel(model: ModelOption): string {
   );
   const providerId = modelMetadataString(model.metadata.openCodeProviderId);
   const providerPrefix = providerLabel.length > 0 ? providerLabel : providerId;
-  if (providerPrefix.length === 0) return model.label;
-  return stripProviderPrefix(model.label, providerPrefix);
+  if (providerPrefix.length === 0) return label;
+  return stripProviderPrefix(label, providerPrefix);
 }
 
 // A READ-ONLY lookup: the row is used for display and for reading capability
@@ -803,8 +807,12 @@ export function findReasoningLabel(
   return options.find((option) => option.id === level)?.label ?? level;
 }
 
-/** The selectable non-default tiers, in the model's advertised order. */
-export function nonDefaultServiceTiersForModel(
+function codexPriorityIsCatalogDefault(model: ModelOption): boolean {
+  return model.harnessId === "codex" && model.defaultServiceTier === "priority";
+}
+
+/** Selectable tiers in the model's advertised order. */
+export function selectableServiceTiersForModel(
   model: ModelOption | null,
 ): ReadonlyArray<ServiceTierOption> {
   if (model === null) return [];
@@ -812,7 +820,11 @@ export function nonDefaultServiceTiersForModel(
   const options = model.supportedServiceTiers.filter((option) => {
     if (seen.has(option.id)) return false;
     seen.add(option.id);
-    return option.id !== model.defaultServiceTier;
+    // Codex's catalog default alone doesn't request priority.
+    return (
+      option.id !== model.defaultServiceTier ||
+      codexPriorityIsCatalogDefault(model)
+    );
   });
   return options;
 }
@@ -820,7 +832,7 @@ export function nonDefaultServiceTiersForModel(
 export function serviceTierControlForModel(
   model: ModelOption | null,
 ): "none" | "toggle" | "menu" {
-  const count = nonDefaultServiceTiersForModel(model).length;
+  const count = selectableServiceTiersForModel(model).length;
   if (count === 0) return "none";
   return count === 1 ? "toggle" : "menu";
 }
@@ -831,7 +843,7 @@ export function selectedServiceTierOption(
 ): ServiceTierOption | null {
   const normalized = normalizeServiceTierForModel(value, model);
   return (
-    nonDefaultServiceTiersForModel(model).find(
+    selectableServiceTiersForModel(model).find(
       (option) => option.id === normalized,
     ) ?? null
   );
@@ -850,6 +862,7 @@ export function advertisedServiceTierOption(
 }
 
 export function standardServiceTierLabel(model: ModelOption | null): string {
+  if (model !== null && codexPriorityIsCatalogDefault(model)) return "Standard";
   return (
     model?.supportedServiceTiers.find(
       (option) => option.id === model.defaultServiceTier,
@@ -877,7 +890,7 @@ export function normalizeServiceTierForModel(
 ): ServiceTier {
   if (model === null) return value;
   const trimmed = value.trim();
-  return nonDefaultServiceTiersForModel(model).some(
+  return selectableServiceTiersForModel(model).some(
     (option) => option.id === trimmed,
   )
     ? trimmed

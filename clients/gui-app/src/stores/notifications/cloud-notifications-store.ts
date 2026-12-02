@@ -15,11 +15,40 @@ import {
   isDroppedNotification,
   notificationSummaryContribution,
 } from "@/lib/notifications/dropped-notification-kinds";
+import { EVERY_SEVERITY_COUNTED } from "@/lib/notifications/notification-count-gate";
 import { countsTowardEntityUnread } from "@/lib/notifications/unread-count";
 import {
   isReopenableHostStreamClose,
   type HostReconnectEngine,
 } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
+
+/**
+ * `pending`: due to go out. `sending`: awaiting the server's answer to
+ * attempt `attempt`. `failed`: the server did not apply it while delivery
+ * still stood where it was sent, so it waits for delivery to open anew.
+ */
+export type CloudOccurrenceReadDelivery = "pending" | "sending" | "failed";
+
+export interface CloudOccurrenceRead {
+  /** `null` when the click was made before any account was known. */
+  readonly accountId: string | null;
+  readonly delivery: CloudOccurrenceReadDelivery;
+  /** The attempt in flight or last made; `null` before the first. */
+  readonly attempt: number | null;
+  /** `occurrenceDelivery.generation` when that attempt went out. */
+  readonly sentInGeneration: number | null;
+}
+
+/**
+ * Where occurrence read marks can go: `key` names the lane and gate the
+ * sender serves, `null` while none. `generation` counts every change of it.
+ * Kept in the store, not by the sender, so an answer to an attempt made by a
+ * sender that has since unmounted still sees what its successor saw.
+ */
+export interface CloudOccurrenceDelivery {
+  readonly key: string | null;
+  readonly generation: number;
+}
 
 export type CloudNotificationsConnectionState =
   | "connecting"
@@ -45,13 +74,38 @@ export interface CloudNotificationsState {
   /** The cloud's per-user change sequence, as of the last snapshot. This is
    * what a bulk mutation names as the feed the user was looking at. */
   readonly version: number | null;
+  /**
+   * The feed version of the copy these rows are, whatever painted them: a
+   * live snapshot's `version`, or the `sourceGeneration` a replica seed was
+   * stored with. `null` while no copy is shown or its version is unknown.
+   * Rows kept for a new relay session keep it: they are still that copy.
+   * The host's local feed hears it (`cloudLanePresence.copyVersion`) so that,
+   * while this lane does not serve, it sends only what may differ from this
+   * copy (`copyDelta`). Unlike `version` it is never what a bulk mutation names.
+   */
+  readonly copyVersion: number | null;
   /** A cloud feed is authoritative only after this session has received a
    * complete snapshot. Until then an in-progress retry must not masquerade as
    * a usable feed. */
   readonly hasSnapshot: boolean;
+  /**
+   * Where the painted `rows` and `summary` came from. `live` rows were a
+   * relay snapshot, this session's or one before a reconnect kept them;
+   * `replica` rows were seeded from the replica tier. A replica seed never
+   * overwrites live rows, which are at least as new, and revoking the seed
+   * drops only rows it painted.
+   */
+  readonly paintedFrom: "none" | "replica" | "live";
   /** Increments whenever ownership changes, so a late command from an old
    * host/session cannot change the replacement session's presentation. */
   readonly sessionEpoch: number;
+  /**
+   * Counts each time the lane starts serving (`selectCloudLaneServing` turns
+   * true) by any path, a reconnect that keeps `sessionEpoch` included. Never
+   * reused, so an answer to a write sent while the lane served one generation
+   * cannot be mistaken for the next.
+   */
+  readonly servingGeneration: number;
   /** The account that owns this session's rows, including a replica seed.
    * Auth may switch before the provider tears the old session down. */
   readonly accountId: string | null;
@@ -76,6 +130,41 @@ export interface CloudNotificationsState {
     Partial<Record<string, CloudEntityReadRetry>>
   >;
   readonly connectionState: CloudNotificationsConnectionState;
+  /**
+   * Read marks an activation owes entries it ran without holding (a push
+   * tapped before its row reached this window), by entry id. Each waits for
+   * the lane to serve the account the click was made in and goes only to that
+   * account; an entry for another account is dropped once a different one is
+   * served. A click made before any account was known owes its mark to no
+   * account until the served feed holds its row. Not cleared by `reset`: the
+   * stream opening for the click's own account resets the store first. A mark
+   * settles only on the server applying it: a row reading as read may be a
+   * local optimistic write, which proves nothing.
+   */
+  readonly occurrenceReads: Readonly<
+    Partial<Record<string, CloudOccurrenceRead>>
+  >;
+  /** Not cleared by `reset`, like `occurrenceReads`. */
+  readonly occurrenceDelivery: CloudOccurrenceDelivery;
+  queueOccurrenceRead(entryId: string, accountId: string | null): void;
+  /**
+   * Records where marks can go now. A change starts a new generation and
+   * sends every failed mark again.
+   */
+  observeOccurrenceDelivery(key: string | null): void;
+  /** Marks the entry sending; the attempt's id, `null` if it is not queued. */
+  beginOccurrenceReadAttempt(entryId: string): number | null;
+  /**
+   * Settles an attempt. A stale attempt is ignored. Applied drops the entry.
+   * A failure goes back to pending when delivery is open in a newer
+   * generation than the attempt's, and otherwise waits for the next change.
+   */
+  finishOccurrenceReadAttempt(input: {
+    readonly entryId: string;
+    readonly attempt: number;
+    readonly applied: boolean;
+  }): void;
+  dropOccurrenceReads(entryIds: ReadonlyArray<string>): void;
   applySnapshot(input: {
     readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV18>;
     readonly summary: HostNotificationsCloudFeedSummary;
@@ -86,15 +175,18 @@ export interface CloudNotificationsState {
    * snapshot. A no-op once a snapshot landed. It leaves `hasSnapshot` false
    * and `version` null, so the seeded rows are never authoritative: no bulk
    * mutation names them, they raise no arrival, and the first snapshot
-   * replaces them wholesale.
+   * replaces them wholesale. `sourceGeneration` is the feed version the page
+   * was stored with, and becomes `copyVersion`.
    */
   seedFromReplica(input: {
     readonly accountId: string;
     readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV18>;
     readonly summary: HostNotificationsCloudFeedSummary;
+    readonly sourceGeneration: number | null;
   }): void;
-  /** The replica no longer admits its page: drop the rows it seeded. A live
-   * snapshot, once held, is the feed's own and stays. */
+  /** The replica no longer admits its page: drop the rows it seeded, and the
+   * copy version with them. A live snapshot, once held, is the feed's own
+   * and stays. */
   revokeReplicaSeed(): void;
   /** Optimistic set-once marker application. A later authoritative snapshot
    * reconciles the row, but the common successful mutation never waits on a
@@ -116,6 +208,13 @@ export interface CloudNotificationsState {
    * row that is gone has nothing left to converge on. */
   clearEntityReadRetries(entryIds: ReadonlyArray<string>): void;
   setConnectionState(state: CloudNotificationsConnectionState): void;
+  /**
+   * Starts a new relay session for the same account and keeps the painted rows
+   * until its first snapshot replaces them. The rows stop being authoritative,
+   * exactly as `reset` leaves them, so no bulk mutation names them and the
+   * next snapshot raises no arrivals.
+   */
+  retainRowsForNewSession(): void;
   reset(): void;
 }
 
@@ -204,6 +303,25 @@ export function selectCloudEntityReadRetries(
  * its snapshot has landed and it stays connected. While it is not, the GUI
  * still holds the rows it last received, and the host serves its own origin.
  */
+/**
+ * Which generation the lane serves: the account, relay session and serving
+ * generation, `null` while it does not serve. Any change is the lane serving
+ * anew.
+ */
+export function selectCloudServingKey(
+  state: Pick<
+    CloudNotificationsState,
+    | "hasSnapshot"
+    | "connectionState"
+    | "accountId"
+    | "sessionEpoch"
+    | "servingGeneration"
+  >,
+): string | null {
+  if (!selectCloudLaneServing(state) || state.accountId === null) return null;
+  return `${state.accountId}:${String(state.sessionEpoch)}:${String(state.servingGeneration)}`;
+}
+
 export function selectCloudLaneServing(
   state: Pick<CloudNotificationsState, "hasSnapshot" | "connectionState">,
 ): boolean {
@@ -222,7 +340,10 @@ function rowKey(
 
 /** The relay summary's `attentionCount` predicate (the seam's `needsAttention`). */
 function isUnreadAttention(row: HostNotificationsCloudFeedRowV18): boolean {
-  return notificationSummaryContribution(row.entry).attention === 1;
+  return (
+    notificationSummaryContribution(row.entry, EVERY_SEVERITY_COUNTED)
+      .attention === 1
+  );
 }
 
 function isDroppedCloudRow(row: HostNotificationsCloudFeedRowV18): boolean {
@@ -245,7 +366,10 @@ function keptCloudFeed(input: {
       rows.push(row);
       continue;
     }
-    const counted = notificationSummaryContribution(row.entry);
+    const counted = notificationSummaryContribution(
+      row.entry,
+      EVERY_SEVERITY_COUNTED,
+    );
     totalCount -= 1;
     unreadCount -= counted.unread;
     attentionCount -= counted.attention;
@@ -268,17 +392,99 @@ function keptCloudFeedRows(
   return rows.filter((row) => !isDroppedCloudRow(row));
 }
 
+let occurrenceReadAttemptSequence = 0;
+
 export const useCloudNotificationsStore = create<CloudNotificationsState>()(
   (set, get) => ({
     rows: {},
     summary: null,
     version: null,
+    copyVersion: null,
     connectionState: "unavailable",
     hasSnapshot: false,
+    paintedFrom: "none",
     sessionEpoch: 0,
+    servingGeneration: 0,
     accountId: null,
     entityReadSucceeded: new Set<string>(),
     entityReadRetries: {},
+    occurrenceReads: {},
+    queueOccurrenceRead: (entryId, accountId) =>
+      set((state) => ({
+        occurrenceReads: {
+          ...state.occurrenceReads,
+          [entryId]: {
+            accountId,
+            delivery: "pending",
+            attempt: null,
+            sentInGeneration: null,
+          },
+        },
+      })),
+    occurrenceDelivery: { key: null, generation: 0 },
+    observeOccurrenceDelivery: (key) =>
+      set((state) => {
+        if (state.occurrenceDelivery.key === key) return state;
+        const occurrenceReads = { ...state.occurrenceReads };
+        for (const [entryId, read] of Object.entries(occurrenceReads)) {
+          if (read?.delivery === "failed") {
+            occurrenceReads[entryId] = { ...read, delivery: "pending" };
+          }
+        }
+        return {
+          occurrenceDelivery: {
+            key,
+            generation: state.occurrenceDelivery.generation + 1,
+          },
+          occurrenceReads,
+        };
+      }),
+    beginOccurrenceReadAttempt: (entryId) => {
+      const read = get().occurrenceReads[entryId];
+      if (read === undefined || read.delivery !== "pending") return null;
+      occurrenceReadAttemptSequence += 1;
+      const attempt = occurrenceReadAttemptSequence;
+      set((state) => ({
+        occurrenceReads: {
+          ...state.occurrenceReads,
+          [entryId]: {
+            ...read,
+            delivery: "sending",
+            attempt,
+            sentInGeneration: state.occurrenceDelivery.generation,
+          },
+        },
+      }));
+      return attempt;
+    },
+    finishOccurrenceReadAttempt: ({ entryId, attempt, applied }) =>
+      set((state) => {
+        const read = state.occurrenceReads[entryId];
+        if (read?.delivery !== "sending" || read.attempt !== attempt) {
+          return state;
+        }
+        const occurrenceReads = { ...state.occurrenceReads };
+        if (applied) {
+          delete occurrenceReads[entryId];
+          return { occurrenceReads };
+        }
+        const delivery = state.occurrenceDelivery;
+        const sendAgain =
+          delivery.key !== null &&
+          delivery.generation !== read.sentInGeneration;
+        occurrenceReads[entryId] = {
+          ...read,
+          delivery: sendAgain ? "pending" : "failed",
+        };
+        return { occurrenceReads };
+      }),
+    dropOccurrenceReads: (entryIds) =>
+      set((state) => {
+        if (entryIds.length === 0) return state;
+        const occurrenceReads = { ...state.occurrenceReads };
+        for (const entryId of entryIds) delete occurrenceReads[entryId];
+        return { occurrenceReads };
+      }),
     applySnapshot: (input) => {
       const currentVersion = get().version;
       // Rejected frames must not escape through the return value: the caller
@@ -301,8 +507,10 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
           rows,
           summary: kept.summary,
           version: input.version,
+          copyVersion: input.version,
           connectionState: "connected",
           hasSnapshot: true,
+          paintedFrom: "live",
         };
       });
       return arrivals;
@@ -310,7 +518,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
     seedFromReplica: (input) => {
       set((state) => {
         if (
-          state.hasSnapshot ||
+          state.paintedFrom === "live" ||
           (state.accountId !== null && state.accountId !== input.accountId)
         )
           return state;
@@ -322,15 +530,16 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
           accountId: input.accountId,
           rows,
           summary: kept.summary,
+          copyVersion: input.sourceGeneration,
+          paintedFrom: "replica",
         };
       });
     },
     revokeReplicaSeed: () => {
       set((state) =>
-        state.hasSnapshot ||
-        (state.summary === null && Object.keys(state.rows).length === 0)
-          ? state
-          : { rows: {}, summary: null },
+        state.paintedFrom === "replica"
+          ? { rows: {}, summary: null, copyVersion: null, paintedFrom: "none" }
+          : state,
       );
     },
     markReadLocally: (entryId, readAt) =>
@@ -435,20 +644,26 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
         for (const entryId of entryIds) delete retries[entryId];
         return { entityReadRetries: retries };
       }),
-    setConnectionState: (connectionState) =>
+    setConnectionState: (connectionState) => set({ connectionState }),
+    retainRowsForNewSession: () => {
       set((state) => ({
-        connectionState:
-          connectionState === "reconnecting" && !state.hasSnapshot
-            ? "unavailable"
-            : connectionState,
-      })),
+        version: null,
+        connectionState: "reconnecting",
+        hasSnapshot: false,
+        sessionEpoch: state.sessionEpoch + 1,
+        entityReadSucceeded: new Set<string>(),
+        entityReadRetries: {},
+      }));
+    },
     reset: () => {
       set((state) => ({
         rows: {},
         summary: null,
         version: null,
+        copyVersion: null,
         connectionState: "unavailable",
         hasSnapshot: false,
+        paintedFrom: "none",
         sessionEpoch: state.sessionEpoch + 1,
         accountId: null,
         // View-consumption bookkeeping is relay-session scoped, like every
@@ -459,6 +674,16 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
     },
   }),
 );
+
+let servingGenerationSequence = 0;
+useCloudNotificationsStore.subscribe((state, previous) => {
+  if (selectCloudLaneServing(state) && !selectCloudLaneServing(previous)) {
+    servingGenerationSequence += 1;
+    useCloudNotificationsStore.setState({
+      servingGeneration: servingGenerationSequence,
+    });
+  }
+});
 
 /** Opens the distinct cloud-feed stream. It deliberately owns a fresh-session
  * retry loop: a terminal stream close is otherwise permanent in the shared

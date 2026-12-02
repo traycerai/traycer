@@ -65,7 +65,7 @@ interface PendingInterviewCardProps {
    * pending either way.
    */
   onFork: ((mode: ChatForkMode) => void) | null;
-  readonly epicId?: string | null;
+  readonly epicId: string;
   readonly hostId?: string | null;
   /** External jump (interview notification) landed on this pending card. */
   readonly navigationHighlighted: boolean;

@@ -3,8 +3,9 @@
  * Extracted from the original monolithic epic-sidebar.tsx to eliminate duplication.
  */
 
-import { useSyncExternalStore, type CSSProperties } from "react";
+import type { CSSProperties } from "react";
 import type { TargetAndTransition, Transition } from "motion/react";
+import type { TicketStatus } from "@traycer/protocol/common/registry";
 import type { EpicNodeKind } from "@/lib/artifacts/node-display";
 import { useReducedMotion } from "@/lib/animation/status-animation-clock";
 import { cn } from "@/lib/utils";
@@ -13,68 +14,6 @@ import { SIDEBAR_NODE_REVEAL_VISIBILITY_MS } from "@/stores/epics/sidebar-node-r
 
 export const INDENT_PX = 16;
 export const BASE_PAD_LEFT = 8;
-
-/**
- * The expansion state a tree row reads and drives: whether ITS branch is open,
- * and the toggle action. One instance per panel, with a stable identity for the
- * panel's life.
- *
- * Rows used to receive the whole effective expanded `Set` as a prop. Every
- * toggle rebuilt that set, so the callbacks closed over it and the controller
- * object holding them were re-minted too, and the `memo` on every row in the
- * tree compared unequal: one chevron click re-rendered all of them, and
- * Motion re-measured every `m.li` for the layout animation. The rows that
- * actually change on a toggle are the toggled one and the children it shows
- * or hides. So the set lives behind a subscription instead, and a row reads
- * one boolean, its own id's membership, through `useTreeRowExpanded`: only a
- * row whose boolean flips re-renders.
- */
-export interface TreeRowExpansion {
-  readonly subscribe: (listener: () => void) => () => void;
-  readonly isExpanded: (id: string) => boolean;
-  readonly toggleExpanded: (id: string) => void;
-}
-
-/** The panel-held store behind `TreeRowExpansion`. */
-export interface ExpandedIdsStore {
-  readonly subscribe: (listener: () => void) => () => void;
-  readonly get: () => ReadonlySet<string>;
-  /** Publishes a new effective set; a same-identity set notifies no one. */
-  readonly set: (next: ReadonlySet<string>) => void;
-}
-
-export function createExpandedIdsStore(
-  initial: ReadonlySet<string>,
-): ExpandedIdsStore {
-  let current = initial;
-  const listeners = new Set<() => void>();
-  return {
-    subscribe: (listener) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    get: () => current,
-    set: (next) => {
-      if (next === current) return;
-      current = next;
-      for (const listener of listeners) listener();
-    },
-  };
-}
-
-/** Whether `id`'s branch is open: re-renders this row only when that flips. */
-export function useTreeRowExpanded(
-  expansion: TreeRowExpansion,
-  id: string,
-): boolean {
-  return useSyncExternalStore(
-    expansion.subscribe,
-    () => expansion.isExpanded(id),
-    () => expansion.isExpanded(id),
-  );
-}
 
 /**
  * The motion props of one chat-tree row, local or cloud: a position-only
@@ -122,7 +61,11 @@ export function revealSidebarNode(
 ): boolean {
   const row = Array.from(
     region.querySelectorAll<HTMLElement>("[data-sidebar-node-id]"),
-  ).find((element) => element.dataset.sidebarNodeId === nodeId);
+  ).find(
+    (element) =>
+      element.dataset.sidebarNodeId === nodeId &&
+      element.closest("[inert], [data-departing]") === null,
+  );
   if (row === undefined) return false;
   row.scrollIntoView({ block: "nearest", inline: "nearest" });
   flashSidebarElement(row, nonce);
@@ -135,6 +78,15 @@ export function revealSidebarNode(
  * this offset so each rail sits under the column it descends from.
  */
 export const TREE_GUIDE_OFFSET_PX = 7;
+
+/** How an indent-guide rail is drawn, wherever it is placed. */
+export const TREE_GUIDE_CLASS =
+  "pointer-events-none absolute w-px bg-border/70";
+
+/** The rail's left offset, under the chevron column of the group's parent. */
+export function treeGuideLeft(parentDepth: number): number {
+  return parentDepth * INDENT_PX + BASE_PAD_LEFT + TREE_GUIDE_OFFSET_PX;
+}
 
 export const EMPTY_PENDING_LIST: ReadonlyArray<{ id: string; name: string }> =
   [];
@@ -178,17 +130,24 @@ export function rowAddControlRevealClass(addChildIsPending: boolean): string {
   return "opacity-0 transition-opacity disabled:opacity-0 focus-visible:opacity-100 group-hover/tree-item:opacity-100 aria-expanded:opacity-100 disabled:group-hover/tree-item:opacity-50";
 }
 
-export const STATUS_DOT_CLASSES: Record<number, string> = {
+const TICKET_STATUS_DOT_CLASSES: Record<TicketStatus, string> = {
   0: "bg-muted-foreground",
   1: "bg-warning",
   2: "bg-success",
+  3: "bg-muted-foreground/40",
 };
 
-export const STATUS_LABELS: Record<number, string> = {
+const TICKET_STATUS_LABELS: Record<TicketStatus, string> = {
   0: "Todo",
   1: "In Progress",
   2: "Done",
+  3: "Cancelled",
 };
+
+// Read by the stored number: a later release may hold one that is not here.
+export const STATUS_DOT_CLASSES: Record<number, string> =
+  TICKET_STATUS_DOT_CLASSES;
+export const STATUS_LABELS: Record<number, string> = TICKET_STATUS_LABELS;
 
 export function computeArtifactNodeStatusDot(
   artifactType: EpicNodeKind,

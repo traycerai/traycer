@@ -111,6 +111,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         epics: {},
         chats: {},
         complete: true,
+        copyDelta: null,
       }),
       "epic.getTaskContexts": () => ({ tasks: {} }),
       "bot.conversation.send": (request) => {

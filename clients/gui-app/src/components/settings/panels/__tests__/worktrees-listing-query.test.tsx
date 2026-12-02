@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { RetryableTransportError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { WorktreeHostEntryV16 } from "@traycer/protocol/host/worktree-schemas";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
@@ -14,6 +15,7 @@ import { perPathEnrichmentQueryKey } from "@/components/settings/panels/worktree
 import {
   SETTINGS_WORKTREE_LIST_PAGE_LIMIT,
   listingQueryKeyFor,
+  useRefetchListingForVerifiedRows,
   useWorktreeListing,
 } from "@/components/settings/panels/worktrees-listing-query";
 import {
@@ -21,12 +23,24 @@ import {
   readWorktreeListingSnapshot,
 } from "@/components/settings/panels/worktrees-enrichment-persistence";
 
+const redialRemoteSessionsFor = vi.hoisted(() => vi.fn());
+vi.mock(
+  "@traycer-clients/shared/host-transport/remote/active-remote-sessions",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@traycer-clients/shared/host-transport/remote/active-remote-sessions")
+    >()),
+    redialRemoteSessionsFor,
+  }),
+);
+
 // The listing hook reads/writes the warm-open listing snapshot in
 // localStorage on every mount - a snapshot leaked by one test would seed the
 // next test's listing and skew its assertions.
 afterEach(() => {
   window.localStorage.clear();
   vi.useRealTimers();
+  redialRemoteSessionsFor.mockReset();
   cleanup();
 });
 
@@ -294,6 +308,60 @@ describe("useWorktreeListing (warm-open listing snapshot)", () => {
     );
   });
 
+  it("redials the host before asking again for the page a partial listing failed on", async () => {
+    const live = fleet(PAGE_LIMIT + 8, "live");
+    const cursors: (string | null)[] = [];
+    // A dial that never reached the host: the query layer does not retry it,
+    // so the walk stops partial on its first failure.
+    let secondPageUnreachable = true;
+    let requestsAtRedial: number | null = null;
+    redialRemoteSessionsFor.mockImplementation(() => {
+      requestsAtRedial = cursors.length;
+    });
+    const fixture = createFixture(
+      () => live,
+      (cursor) => {
+        cursors.push(cursor);
+      },
+      (cursor) =>
+        cursor !== null && secondPageUnreachable
+          ? Promise.reject(
+              new RetryableTransportError({
+                requestId: "req-1",
+                method: "worktree.listAllForHost",
+                code: "RPC_ERROR",
+                message: "dial failed",
+                fatalDetails: null,
+                replaySafetyFromKey: false,
+              }),
+            )
+          : Promise.resolve(),
+    );
+    const { result } = renderHook(
+      () => useWorktreeListing(fixture.client, true),
+      { wrapper: fixture.Wrapper },
+    );
+
+    await waitFor(() => {
+      expect(result.current.isPartial).toBe(true);
+    });
+    expect(redialRemoteSessionsFor).not.toHaveBeenCalled();
+    const requestsBeforeRetry = cursors.length;
+    secondPageUnreachable = false;
+
+    await act(async () => {
+      await result.current.retryPartial();
+    });
+
+    expect(redialRemoteSessionsFor.mock.calls).toEqual([
+      [HOST_ID, "user-retry"],
+    ]);
+    expect(requestsAtRedial).toBe(requestsBeforeRetry);
+    await waitFor(() => {
+      expect(result.current.worktrees).toHaveLength(PAGE_LIMIT + 8);
+    });
+  });
+
   it("persists only COMPLETE listings, debounced - a partial walk never snapshots", async () => {
     vi.useFakeTimers();
     const live = fleet(PAGE_LIMIT + 4, "live");
@@ -479,5 +547,197 @@ describe("useWorktreeListing (warm-open listing snapshot)", () => {
     expect(fixture.queryClient.getQueryState(overlayKey)?.isInvalidated).toBe(
       true,
     );
+  });
+});
+
+describe("useRefetchListingForVerifiedRows", () => {
+  const PATH = "/wt/a";
+  const NO_SEEDED_PATHS: ReadonlySet<string> = new Set();
+
+  interface ListingFixture {
+    readonly client: HostClient<HostRpcRegistry>;
+    readonly Wrapper: (props: { readonly children: ReactNode }) => ReactNode;
+    readonly queryClient: QueryClient;
+  }
+
+  function unresolvedEntry(): WorktreeHostEntryV16 {
+    return { ...listedEntry(PATH, "feat"), resolvedAt: null };
+  }
+
+  function overlayResolvedAt(
+    resolvedAt: number,
+  ): ReadonlyMap<string, WorktreeHostEntryV16> {
+    return new Map([[PATH, { ...listedEntry(PATH, "feat"), resolvedAt }]]);
+  }
+
+  function renderListingWithRefetch(
+    fixture: ListingFixture,
+    initialProps: {
+      readonly reachable: boolean;
+      readonly overlay: ReadonlyMap<string, WorktreeHostEntryV16>;
+      readonly seededPaths: ReadonlySet<string>;
+    },
+  ) {
+    return renderHook(
+      (props: typeof initialProps) => {
+        const listing = useWorktreeListing(fixture.client, true);
+        useRefetchListingForVerifiedRows({
+          hostId: HOST_ID,
+          reachable: props.reachable,
+          worktrees: listing.worktrees,
+          enrichedByPath: props.overlay,
+          seededPaths: props.seededPaths,
+          listingSettled: listing.isSettled,
+        });
+        return listing;
+      },
+      { wrapper: fixture.Wrapper, initialProps },
+    );
+  }
+
+  function listingIsIdle(fixture: ListingFixture): boolean {
+    return (
+      fixture.queryClient.getQueryState(listingQueryKeyFor(HOST_ID))
+        ?.fetchStatus === "idle"
+    );
+  }
+
+  it("re-reads a listing row the host first answered unresolved once its overlay is verified", async () => {
+    let requests = 0;
+    const fixture = createFixture(
+      () => [requests >= 2 ? listedEntry(PATH, "feat") : unresolvedEntry()],
+      () => {
+        requests += 1;
+      },
+      null,
+    );
+    const { result } = renderListingWithRefetch(fixture, {
+      reachable: true,
+      overlay: overlayResolvedAt(5),
+      seededPaths: NO_SEEDED_PATHS,
+    });
+
+    await waitFor(() => {
+      expect(result.current.worktrees.map((row) => row.resolvedAt)).toEqual([
+        1,
+      ]);
+    });
+    expect(requests).toBe(2);
+  });
+
+  it("requests the listing once per overlay resolvedAt while the host keeps the row unresolved", async () => {
+    let requests = 0;
+    const fixture = createFixture(
+      () => [unresolvedEntry()],
+      () => {
+        requests += 1;
+      },
+      null,
+    );
+    const { rerender } = renderListingWithRefetch(fixture, {
+      reachable: true,
+      overlay: overlayResolvedAt(5),
+      seededPaths: NO_SEEDED_PATHS,
+    });
+    await waitFor(() => {
+      expect(requests).toBe(2);
+      expect(listingIsIdle(fixture)).toBe(true);
+    });
+
+    rerender({
+      reachable: true,
+      overlay: overlayResolvedAt(5),
+      seededPaths: NO_SEEDED_PATHS,
+    });
+    await act(async () => {});
+    await waitFor(() => {
+      expect(listingIsIdle(fixture)).toBe(true);
+    });
+    expect(requests).toBe(2);
+
+    rerender({
+      reachable: true,
+      overlay: overlayResolvedAt(6),
+      seededPaths: NO_SEEDED_PATHS,
+    });
+    await waitFor(() => {
+      expect(requests).toBe(3);
+      expect(listingIsIdle(fixture)).toBe(true);
+    });
+  });
+
+  it("requests nothing for a snapshot-seeded path or an unreachable host, and does once neither guard holds", async () => {
+    let requests = 0;
+    const fixture = createFixture(
+      () => [unresolvedEntry()],
+      () => {
+        requests += 1;
+      },
+      null,
+    );
+    const overlay = overlayResolvedAt(5);
+    const { rerender } = renderListingWithRefetch(fixture, {
+      reachable: true,
+      overlay,
+      seededPaths: new Set([PATH]),
+    });
+    await waitFor(() => {
+      expect(requests).toBe(1);
+      expect(listingIsIdle(fixture)).toBe(true);
+    });
+    await act(async () => {});
+    await waitFor(() => {
+      expect(listingIsIdle(fixture)).toBe(true);
+    });
+    expect(requests).toBe(1);
+
+    rerender({ reachable: false, overlay, seededPaths: NO_SEEDED_PATHS });
+    await act(async () => {});
+    await waitFor(() => {
+      expect(listingIsIdle(fixture)).toBe(true);
+    });
+    expect(requests).toBe(1);
+
+    rerender({ reachable: true, overlay, seededPaths: NO_SEEDED_PATHS });
+    await waitFor(() => {
+      expect(requests).toBe(2);
+    });
+  });
+  it("waits for every page before re-reading, so a verified row on the first page does not strand the walk", async () => {
+    const total = PAGE_LIMIT + 3;
+    const firstPath = "/wt/walk-0";
+    let walkReachedSecondPage = false;
+    const secondPageGate = deferred();
+    const fixture = createFixture(
+      () =>
+        fleet(total, "walk").map((entry) =>
+          entry.worktreePath === firstPath && !walkReachedSecondPage
+            ? { ...entry, resolvedAt: null }
+            : entry,
+        ),
+      (cursor) => {
+        if (cursor !== null) walkReachedSecondPage = true;
+      },
+      (cursor) =>
+        cursor === null ? Promise.resolve() : secondPageGate.promise,
+    );
+    const { result } = renderListingWithRefetch(fixture, {
+      reachable: true,
+      overlay: new Map([[firstPath, listedEntry(firstPath, "feat-walk-0")]]),
+      seededPaths: NO_SEEDED_PATHS,
+    });
+
+    await waitFor(() => {
+      expect(walkReachedSecondPage).toBe(true);
+      expect(result.current.worktrees).toHaveLength(PAGE_LIMIT);
+    });
+    act(() => {
+      secondPageGate.resolve();
+    });
+
+    await waitFor(() => {
+      expect(result.current.worktrees).toHaveLength(total);
+      expect(result.current.worktrees[0].resolvedAt).not.toBeNull();
+    });
   });
 });

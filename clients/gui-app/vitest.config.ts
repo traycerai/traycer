@@ -6,6 +6,7 @@ import tailwindcss from "@tailwindcss/vite";
 import react, { reactCompilerPreset } from "@vitejs/plugin-react";
 import { transformWithOxc } from "vite";
 import { defineConfig } from "vitest/config";
+import { vitestRunTemp } from "../../scripts/vitest-run-temp";
 
 const availableParallelism =
   typeof os.availableParallelism === "function"
@@ -137,6 +138,7 @@ export default defineConfig({
   // React imperative-handle facade during an ordinary editor render. The filter
   // keeps unrelated GUI tests on their existing fast transform path.
   plugins: [
+    vitestRunTemp(),
     shippedJsxForCompilerRegressionFiles,
     react(),
     // This config is ALSO what the browser regressions serve their fixtures
@@ -222,12 +224,15 @@ export default defineConfig({
     // `fake-indexeddb` is inlined for the same reason: `fake-indexeddb/auto`
     // installs `indexedDB` when it is first evaluated, so a file that imports it
     // after another file in the worker got a cached module and no `indexedDB`.
+    // The worker reset cancels pending animation frames. Motion's frame batcher
+    // must reset with them, since it keeps a latch for an already scheduled frame.
     server: {
       deps: {
         inline: [
           /[\\/]node_modules[\\/]zod[\\/]/,
           /[\\/]node_modules[\\/]sonner[\\/]/,
           /[\\/]node_modules[\\/]fake-indexeddb[\\/]/,
+          /[\\/]node_modules[\\/](?:motion|framer-motion|motion-dom|motion-utils)[\\/]/,
         ],
       },
     },
@@ -236,6 +241,10 @@ export default defineConfig({
       resolveTestSetup(
         import.meta.dirname,
         "../../scripts/test-worker-environment.ts",
+      ),
+      resolveTestSetup(
+        import.meta.dirname,
+        "../../scripts/test-poll-lasts-its-test.ts",
       ),
       "./__tests__/test-file-reset.ts",
       "./__tests__/test-browser-apis.ts",

@@ -1,3 +1,4 @@
+import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import {
   act,
   cleanup,
@@ -96,7 +97,7 @@ function landingTab(
   };
 }
 
-const fakeHostClient = {
+const fakeHostClient = withDraftTestRequestMethods({
   request: () =>
     Promise.resolve({
       drafts: [],
@@ -104,7 +105,7 @@ const fakeHostClient = {
       snapshotSeq: 0,
       scopeId: null,
     }),
-};
+});
 
 function mountSession(): void {
   acquireDraftMirrorSession({
@@ -367,8 +368,17 @@ describe("ComposerDraftsControl", () => {
     const content = document.querySelector<HTMLElement>(
       '[data-draft-row-id="landing-mention"] [data-testid="draft-row-content"]',
     );
-    expect(content?.textContent).toContain("CODE_OF_CONDUCT.md");
-    expect(content?.textContent).not.toContain("@CODE_OF_CONDUCT.md");
+    // What the row shows: the chip's hidden clipboard twin carries the
+    // serialised form for a copy, and is not part of it.
+    const shown = content?.cloneNode(true);
+    if (!(shown instanceof HTMLElement)) {
+      throw new Error("draft row content is missing");
+    }
+    for (const twin of shown.querySelectorAll("[data-composer-chip-twin]")) {
+      twin.remove();
+    }
+    expect(shown.textContent).toContain("CODE_OF_CONDUCT.md");
+    expect(shown.textContent).not.toContain("@CODE_OF_CONDUCT.md");
   });
 
   it("ignores an Enter that confirms an IME composition", () => {

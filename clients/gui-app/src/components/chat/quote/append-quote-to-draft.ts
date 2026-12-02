@@ -4,6 +4,7 @@ import {
   readComposerDraftSnapshot,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 
 /** Selection text already extracted from the DOM. */
 export interface QuoteTextSnapshot {
@@ -52,20 +53,20 @@ export function appendBlocks(
 /**
  * Single reusable action for quoting into a chat tab's draft - a future
  * keybinding or command-palette entry calls this same function. Riding
- * `replaceDraft(taskId, next, null)` intentionally reuses the composer's
+ * `replaceDraft(address, next, null)` intentionally reuses the composer's
  * existing `setContent(..., null)` -> `focus("end")` path, so this adds no
  * focus code of its own.
  */
 export function appendQuoteToDraft(
-  taskId: string,
+  address: ChatDraftAddress,
   blockquoteNode: JsonContent,
 ): void {
-  const draft = readComposerDraftSnapshot(taskId);
+  const draft = readComposerDraftSnapshot(address);
   const next = appendBlocks(draft.content, [
     blockquoteNode,
     { type: "paragraph" },
   ]);
-  useComposerDraftStore.getState().replaceDraft(taskId, next, null);
+  useComposerDraftStore.getState().replaceDraft(address, next, null);
 }
 
 function quoteCodeBlockNode(text: string, language: string): JsonContent {
@@ -115,4 +116,18 @@ function withoutTrailingEmptyParagraph(
 
 function isEmptyParagraph(node: JsonContent): boolean {
   return node.type === "paragraph" && (node.content ?? []).length === 0;
+}
+
+/** Below anything already typed, with a blank line between. */
+export function appendBelow(
+  content: JsonContent,
+  paragraphs: ReadonlyArray<JsonContent>,
+): JsonContent {
+  const existing = (content.content ?? []).filter(
+    (block) =>
+      !(block.type === "paragraph" && (block.content ?? []).length === 0),
+  );
+  const separator: ReadonlyArray<JsonContent> =
+    existing.length === 0 ? [] : [{ type: "paragraph" }];
+  return appendBlocks(content, [...separator, ...paragraphs]);
 }

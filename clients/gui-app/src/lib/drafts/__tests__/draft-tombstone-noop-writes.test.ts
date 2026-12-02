@@ -1,3 +1,4 @@
+import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as idbKeyval from "idb-keyval";
 import type { IStreamSession } from "@traycer-clients/shared/host-transport/i-stream-session";
@@ -30,7 +31,7 @@ vi.mock("idb-keyval", async (importOriginal) => {
 
 const HOST_ID = "host-tombstones";
 const ACCOUNT_ID = "tombstone-account";
-const COMPOSER_KEY = persistKey(STORE_KEYS.composerDraft);
+const COMPOSER_KEY = persistKey(STORE_KEYS.composerDraftByTask);
 const TOMBSTONE_COUNT = 200;
 
 function writesTo(
@@ -87,7 +88,7 @@ describe("drafts listing tombstones for ids no store holds", () => {
     // Listed tombstones are applied synchronously before the stream opens, so
     // the subscribe call is the bootstrap's own marker that they are done.
     const streamClient: IHostStreamClient<HostStreamRpcRegistry> = {
-      subscribe: () => {
+      subscribeAtVersion: () => {
         subscribed.resolve();
         return session;
       },
@@ -103,7 +104,7 @@ describe("drafts listing tombstones for ids no store holds", () => {
 
     acquireDraftMirrorSession({
       hostId: HOST_ID,
-      client: {
+      client: withDraftTestRequestMethods({
         request: (method: string) =>
           method === "drafts.list"
             ? Promise.resolve({
@@ -113,7 +114,7 @@ describe("drafts listing tombstones for ids no store holds", () => {
                 scopeId: null,
               })
             : Promise.reject(new Error(`unexpected ${method}`)),
-      } as never,
+      }) as never,
       streamClient,
       timing: { debounceMs: 0, maxWaitMs: 0 },
     });

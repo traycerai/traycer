@@ -75,7 +75,7 @@ function remoteIdentity(userId: string): RemoteSessionIdentity {
     relayAttachUrl,
     authRecovery: "revalidate",
     authEpoch: "notification-refresh-context",
-    openAuth: "user-bearer",
+    openAuth: "session-grant-or-sign-in",
   };
 }
 
@@ -105,6 +105,7 @@ function readyRemoteSession(): FakeRemoteSession {
       ),
     ),
     forceReconnect: vi.fn(),
+    redialIfWaiting: vi.fn(),
     subscribe: vi.fn(() => {
       throw new Error("refresh must not open a stream subscription");
     }),

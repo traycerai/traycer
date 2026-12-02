@@ -1,3 +1,5 @@
+import { useWindowReloadRequest } from "@/components/layout/bridges/window-reload-context";
+import { useUnsyncedWindowReload } from "@/components/layout/dialogs/use-unsynced-window-reload";
 import type { ReactNode } from "react";
 import { AlertTriangle, House, RotateCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -30,11 +32,12 @@ export interface AppErrorScreenProps {
  * own handling - both the router's `defaultErrorComponent` (route-tree crashes)
  * and the top-level `RootErrorBoundary` (provider crashes above the router)
  * render this so every uncaught error lands on one recognizable card instead
- * of a blank canvas. Presentational only: the host decides what "refresh" and
- * "return home" do.
+ * of a blank canvas. The supplied refresh runs only after the reload guard.
  */
 export function AppErrorScreen(props: AppErrorScreenProps): ReactNode {
   const detail = errorDetail(props.error);
+  const reloadFromWindow = useWindowReloadRequest();
+  const { requestReload, reloadDialog } = useUnsyncedWindowReload();
   return (
     <div
       data-testid="app-error-screen"
@@ -69,7 +72,9 @@ export function AppErrorScreen(props: AppErrorScreenProps): ReactNode {
               type="button"
               size="lg"
               className="w-full"
-              onClick={props.onRefresh}
+              onClick={() =>
+                (reloadFromWindow ?? requestReload)(props.onRefresh)
+              }
             >
               <RotateCw aria-hidden />
               Refresh window
@@ -100,6 +105,7 @@ export function AppErrorScreen(props: AppErrorScreenProps): ReactNode {
           </div>
         </CardContent>
       </Card>
+      {reloadFromWindow === null ? reloadDialog : null}
     </div>
   );
 }

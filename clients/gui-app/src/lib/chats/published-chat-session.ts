@@ -350,6 +350,7 @@ export function publishedChatSessionState(
     // and nothing here offers a permission mode to gate in the first place.
     autoPermissionModeProtocolSupported: null,
     ultracodeProtocolSupported: false,
+    queuedWorktreeIntentProtocolSupported: null,
     // Not a claim about a protocol line - a copy has none - but this read-only
     // view's rule: it has no queue surface, so it drops no queue text, and a
     // queue-pause notice stays in the transcript. Published and replica alike.
@@ -383,7 +384,6 @@ export function publishedChatSessionState(
     accumulatedSummaryGenerationSeated: true,
     accumulatedSummaryAssemblyStarted: false,
     backgroundItems: undefined,
-    accountWait: null,
     // A published copy is frozen and has no stream: there is no traversal to
     // hold its dispatch and no offer to answer, so both surfaces are absent
     // for the life of the surface rather than merely not-yet-arrived. That is

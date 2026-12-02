@@ -12,6 +12,7 @@ import { AddSecretDialog } from "@/components/settings/secrets/add-secret-dialog
 import { RemovedSecretRow } from "@/components/settings/secrets/removed-secret-row";
 import { SecretRow } from "@/components/settings/secrets/secret-row";
 import { HeldItemsLine } from "@/components/settings/secrets/held-items-line";
+import { isListedSecret } from "@/components/settings/secrets/listed-secrets";
 import { Button } from "@/components/ui/button";
 import { useEnvironmentSecretsQuery } from "@/hooks/environment/team/use-secrets-query";
 import { useSecretsEnvironment } from "@/hooks/environment/use-environment-secrets-calls";
@@ -32,6 +33,7 @@ import {
   PERSONAL_SECRETS_READ_FAILED,
   SECRETS_ADD_LABEL,
 } from "@/lib/sandboxes/secrets-page-copy";
+import { redialHostForRetry } from "@/lib/host/session-connectivity";
 
 type SecretsList = ResponseOfMethod<
   HostRpcRegistry,
@@ -50,7 +52,9 @@ function secretRows(list: SecretsList | undefined): {
   if (list === undefined) return { secrets: null, removing: [] };
   return {
     secrets: list.secrets.filter(
-      (secret) => !list.removed.some((entry) => entry.id === secret.secretId),
+      (secret) =>
+        isListedSecret(secret) &&
+        !list.removed.some((entry) => entry.id === secret.secretId),
     ),
     removing: list.removed.filter(
       (entry) => entry.removal.outcome !== "destroyed",
@@ -90,10 +94,13 @@ export function SecretsPage(props: {
   const { retry: retryEnvironment } =
     useSecretsEnvironment(configurationClient);
   const { refetch: refetchList } = list;
+  // The computer the reads go to: the server pool in a build that has one.
+  const servingHostId = configurationClient.getActiveHostId();
   const refetch = useCallback(() => {
+    if (servingHostId !== null) redialHostForRetry(servingHostId);
     retryEnvironment();
     return refetchList();
-  }, [retryEnvironment, refetchList]);
+  }, [servingHostId, retryEnvironment, refetchList]);
   const read = useBoundedRead({
     isPending: list.isPending,
     isError: list.isError,

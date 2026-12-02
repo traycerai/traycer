@@ -61,7 +61,10 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import type { ChatMessage } from "@/stores/composer/chat-store";
+import type {
+  ChatMessage,
+  SubagentSegment,
+} from "@/stores/composer/chat-store";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
@@ -80,6 +83,9 @@ import "@/index.css";
  * `window.__chatCardProbe` is the spec's handle: it serves the pages, gives an
  * artifact a new head (a save), holds the blocker a pending approval holds,
  * and makes the next create fail. Counters live on `body` data attributes.
+ *
+ * `?tall` makes every page several transcript viewports tall, and `?nested`
+ * puts card A's tool call inside a subagent card within another.
  */
 const EPIC_ID = "chat-card-epic";
 const CHAT_ID = "chat-card-chat";
@@ -113,6 +119,8 @@ const CARDS: readonly CardSpec[] = [
 ];
 
 const CAPTURED_AT = 1_000;
+const TALL_PAGES = new URLSearchParams(window.location.search).has("tall");
+const NESTED_CARD = new URLSearchParams(window.location.search).has("nested");
 
 function pageHtml(title: string, version: number): string {
   return `<!doctype html><html><head><meta charset="utf-8"><style>
@@ -120,6 +128,7 @@ html,body{margin:0}
 body{font:16px/1.4 sans-serif;padding:8px 16px}
 #known,#plain{display:block;margin:0 0 8px;padding:12px 16px;background:#e8eef8}
 #plain{background:#f4f0e6}
+${TALL_PAGES ? "body{min-height:1800px}" : ""}
 </style></head><body><h2 id="known" data-tid="known">${title} version ${String(version)}</h2><p id="plain">A paragraph with no comment id yet.</p></body></html>`;
 }
 
@@ -531,6 +540,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         epics: {},
         chats: {},
         complete: true,
+        copyDelta: null,
       }),
       "epic.getTaskContexts": () => ({ tasks: {} }),
       "epic.listHtmlArtifactVersions": (request: {
@@ -724,15 +734,57 @@ function cardMessage(index: number, stamp: ToolCallArtifactStamp): ChatMessage {
   };
 }
 
+function subagent(
+  id: string,
+  name: string,
+  parentId: string | null,
+  children: SubagentSegment["children"],
+): SubagentSegment {
+  return {
+    id,
+    kind: "subagent",
+    toolImageResults: [],
+    name,
+    agentType: null,
+    task: "Write the report.",
+    progressUpdates: [],
+    result: null,
+    isStreaming: false,
+    endState: null,
+    stopped: false,
+    startedAt: 0,
+    durationMs: 1_000,
+    spawnToolCallId: null,
+    parentId,
+    workflowMeta: null,
+    children,
+  };
+}
+
+/** The same message with its tool call made two subagents deep. */
+function underSubagents(message: ChatMessage): ChatMessage {
+  const outer = `${message.id}:outer`;
+  const inner = `${message.id}:inner`;
+  const calls = message.segments.flatMap((segment) =>
+    segment.kind === "tool" ? [{ ...segment, parentId: inner }] : [],
+  );
+  return {
+    ...message,
+    segments: [
+      subagent(outer, "Nester", null, [subagent(inner, "Inner", outer, calls)]),
+    ],
+  };
+}
+
 function initialMessages(): ChatMessage[] {
   return Array.from({ length: TURNS * 2 }, (_unused, index) => {
     const card = CARDS.findIndex(
       (candidate) => candidate.messageIndex === index,
     );
     const stamp = card < 0 ? undefined : stamps.at(card);
-    return stamp === undefined
-      ? fillerMessage(index)
-      : cardMessage(index, stamp);
+    if (stamp === undefined) return fillerMessage(index);
+    const message = cardMessage(index, stamp);
+    return NESTED_CARD && card === 0 ? underSubagents(message) : message;
   });
 }
 

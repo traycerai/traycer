@@ -79,6 +79,7 @@ import {
 } from "@/stores/worktree/worktree-intent-staging-store";
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
 import { interviewDraftKey } from "@/lib/persist";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import {
   readInterviewDraftSnapshot,
@@ -120,6 +121,7 @@ function sendTestMessage(
 
 const EPIC_ID = "epic-1";
 const CHAT_ID = "chat-1";
+const ADDRESS = { epicId: EPIC_ID, chatId: CHAT_ID };
 const OWNER_ID = "owner-1";
 
 function expectPersistedInterviewDraft(
@@ -139,7 +141,6 @@ function expectPersistedInterviewDraft(
     answers: payload.answers,
     draftId: actual.draftId,
     hostRevision: 0,
-    targetEpicId: null,
     lastTouchedAt: actual.lastTouchedAt,
     generation: actual.generation,
     syncedGeneration: 0,
@@ -1071,7 +1072,7 @@ describe("createChatSessionStore", () => {
     // it - a TEAM context set by a billing-drift test would otherwise leak
     // into every case after it.
     useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
-    useInterviewDraftStore.setState({ draftsByChat: {} });
+    useInterviewDraftStore.setState({ draftsByAddress: {} });
     __resetAppLocalNotificationsStoreForTests();
     window.localStorage.clear();
   });
@@ -1103,6 +1104,7 @@ describe("createChatSessionStore", () => {
       "closed",
       {
         kind: "fatalError",
+        signInVerdict: null,
         details: {
           code: "UNAUTHORIZED",
           reason:
@@ -1125,6 +1127,7 @@ describe("createChatSessionStore", () => {
     const harness = createHarness();
     const reason = {
       kind: "fatalError" as const,
+      signInVerdict: null,
       details: {
         code: "CONNECTION_LOST",
         reason: "Connection lost",
@@ -1159,6 +1162,7 @@ describe("createChatSessionStore", () => {
       "stream.transport.error:host-a:chat-1:CONNECTION_LOST";
     const fatalClose = {
       kind: "fatalError" as const,
+      signInVerdict: null,
       details: {
         code: "CONNECTION_LOST",
         reason: "Connection lost",
@@ -1256,6 +1260,7 @@ describe("createChatSessionStore", () => {
       "closed",
       {
         kind: "fatalError",
+        signInVerdict: null,
         details: {
           code: "UNAUTHORIZED",
           reason: "CHAT_INVALID: nope",
@@ -2587,7 +2592,7 @@ describe("createChatSessionStore", () => {
       pageIndex: 0,
       answers: [{ selected: ["Beta"], otherText: "", otherSelected: false }],
     };
-    useInterviewDraftStore.getState().saveDraft(CHAT_ID, blockId, draft);
+    useInterviewDraftStore.getState().saveDraft(ADDRESS, blockId, draft);
     const actionId = harness.handle.store
       .getState()
       .interviewAnswer(blockId, []);
@@ -2601,7 +2606,7 @@ describe("createChatSessionStore", () => {
       // hostRevision / generation / ...), which this test says nothing
       // about; the helper asserts the payload it does own.
       expectPersistedInterviewDraft(
-        readInterviewDraftSnapshot(CHAT_ID, blockId),
+        readInterviewDraftSnapshot(ADDRESS, blockId),
         draft,
       );
     };
@@ -5411,6 +5416,7 @@ describe("createChatSessionStore", () => {
       browserAnnotations: [],
       reason: "Message was not confirmed after reconnect.",
       displacedReason: "Message was not confirmed after reconnect.",
+      worktreeIntent: null,
       reasonIsRemovedProfile: false,
       stated: false,
     });
@@ -5464,6 +5470,7 @@ describe("createChatSessionStore", () => {
       browserAnnotations: [],
       reason: "Message was not confirmed after reconnect.",
       displacedReason: "Message was not confirmed after reconnect.",
+      worktreeIntent: null,
       reasonIsRemovedProfile: false,
       stated: false,
     });
@@ -9281,12 +9288,14 @@ describe("createChatSessionStore", () => {
       pendingInterviews: [{ blockId, requestedAt: 2 }],
     });
 
-    useInterviewDraftStore.getState().saveDraft(CHAT_ID, blockId, {
+    useInterviewDraftStore.getState().saveDraft(ADDRESS, blockId, {
       pageIndex: 0,
       answers: [{ selected: ["Alpha"], otherText: "", otherSelected: false }],
     });
     expect(
-      useInterviewDraftStore.getState().draftsByChat[CHAT_ID]?.[blockId],
+      useInterviewDraftStore.getState().draftsByAddress[
+        chatDraftKey(ADDRESS)
+      ]?.[blockId],
     ).toBeDefined();
 
     callbacks.onInterviewAnswered({
@@ -9303,7 +9312,7 @@ describe("createChatSessionStore", () => {
     });
 
     expect(
-      useInterviewDraftStore.getState().draftsByChat[CHAT_ID],
+      useInterviewDraftStore.getState().draftsByAddress[chatDraftKey(ADDRESS)],
     ).toBeUndefined();
     expect(harness.handle.store.getState().pendingInterviews).toEqual([]);
   });
@@ -9325,7 +9334,7 @@ describe("createChatSessionStore", () => {
       pageIndex: 0,
       answers: [{ selected: ["Retry"], otherText: "", otherSelected: false }],
     };
-    useInterviewDraftStore.getState().saveDraft(CHAT_ID, blockId, draft);
+    useInterviewDraftStore.getState().saveDraft(ADDRESS, blockId, draft);
 
     const answerActionId = harness.handle.store
       .getState()
@@ -9352,8 +9361,9 @@ describe("createChatSessionStore", () => {
       { blockId, requestedAt: 2 },
     ]);
     expectPersistedInterviewDraft(
-      useInterviewDraftStore.getState().draftsByChat[CHAT_ID]?.[blockId] ??
-        null,
+      useInterviewDraftStore.getState().draftsByAddress[
+        chatDraftKey(ADDRESS)
+      ]?.[blockId] ?? null,
       draft,
     );
   });
@@ -9408,7 +9418,7 @@ describe("createChatSessionStore", () => {
       pendingFileEditApprovals: [],
       pendingInterviews: [{ blockId, requestedAt: 2 }],
     });
-    useInterviewDraftStore.getState().saveDraft(CHAT_ID, blockId, draft);
+    useInterviewDraftStore.getState().saveDraft(ADDRESS, blockId, draft);
 
     const firstId = harness.handle.store
       .getState()
@@ -9443,7 +9453,7 @@ describe("createChatSessionStore", () => {
       { blockId, requestedAt: 2 },
     ]);
     expectPersistedInterviewDraft(
-      readInterviewDraftSnapshot(CHAT_ID, blockId),
+      readInterviewDraftSnapshot(ADDRESS, blockId),
       draft,
     );
 
@@ -9476,7 +9486,7 @@ describe("createChatSessionStore", () => {
       pendingFileEditApprovals: [],
       pendingInterviews: [{ blockId, requestedAt: 2 }],
     });
-    useInterviewDraftStore.getState().saveDraft(CHAT_ID, blockId, {
+    useInterviewDraftStore.getState().saveDraft(ADDRESS, blockId, {
       pageIndex: 0,
       answers: [{ selected: ["Done"], otherText: "", otherSelected: false }],
     });
@@ -9518,7 +9528,7 @@ describe("createChatSessionStore", () => {
         (action) => action.interviewBlockId === blockId,
       ),
     ).toBe(false);
-    expect(readInterviewDraftSnapshot(CHAT_ID, blockId)).toBeNull();
+    expect(readInterviewDraftSnapshot(ADDRESS, blockId)).toBeNull();
   });
   it("prunes orphan interview drafts on the first snapshot", () => {
     const harness = createHarness();
@@ -9534,8 +9544,8 @@ describe("createChatSessionStore", () => {
       answers: [{ selected: ["Drop"], otherText: "", otherSelected: false }],
     };
 
-    useInterviewDraftStore.getState().saveDraft(CHAT_ID, keepBlock, keepDraft);
-    useInterviewDraftStore.getState().saveDraft(CHAT_ID, dropBlock, dropDraft);
+    useInterviewDraftStore.getState().saveDraft(ADDRESS, keepBlock, keepDraft);
+    useInterviewDraftStore.getState().saveDraft(ADDRESS, dropBlock, dropDraft);
 
     emitSnapshotFrame({
       callbacks,
@@ -9547,15 +9557,19 @@ describe("createChatSessionStore", () => {
     });
 
     expectPersistedInterviewDraft(
-      readInterviewDraftSnapshot(CHAT_ID, keepBlock),
+      readInterviewDraftSnapshot(ADDRESS, keepBlock),
       keepDraft,
     );
-    expect(readInterviewDraftSnapshot(CHAT_ID, dropBlock)).toBeNull();
+    expect(readInterviewDraftSnapshot(ADDRESS, dropBlock)).toBeNull();
     expect(
-      window.localStorage.getItem(interviewDraftKey(CHAT_ID, keepBlock)),
+      window.localStorage.getItem(
+        interviewDraftKey(EPIC_ID, CHAT_ID, keepBlock),
+      ),
     ).not.toBeNull();
     expect(
-      window.localStorage.getItem(interviewDraftKey(CHAT_ID, dropBlock)),
+      window.localStorage.getItem(
+        interviewDraftKey(EPIC_ID, CHAT_ID, dropBlock),
+      ),
     ).toBeNull();
   });
   it("tracks checkpoint restore action and lifecycle frames", () => {
@@ -13649,6 +13663,7 @@ describe("turn-settled stranded-send reconciliation", () => {
       browserAnnotations: [],
       reason: "The message was not recorded before the turn stopped.",
       displacedReason: "The message was not recorded before the turn stopped.",
+      worktreeIntent: null,
       reasonIsRemovedProfile: false,
       stated: false,
     });
@@ -13752,6 +13767,7 @@ describe("turn-settled stranded-send reconciliation", () => {
       browserAnnotations: [],
       reason: "The message was not recorded before the turn stopped.",
       displacedReason: "The message was not recorded before the turn stopped.",
+      worktreeIntent: null,
       reasonIsRemovedProfile: false,
       stated: false,
     });
@@ -14330,6 +14346,7 @@ describe("preSnapshotRetries", () => {
       "closed",
       {
         kind: "fatalError",
+        signInVerdict: null,
         details: {
           code: "UNAUTHORIZED",
           reason: "CHAT_INVALID: nope",

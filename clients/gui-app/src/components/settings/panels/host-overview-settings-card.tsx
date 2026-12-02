@@ -20,7 +20,14 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
@@ -67,6 +74,33 @@ import {
 import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
+/** A give whose start answered: the team it names and the line its receipt shows. */
+export interface StartedGive {
+  readonly teamId: string;
+  readonly line: string;
+}
+
+/**
+ * The give and claim receipt line. It is held above the card, because the owner
+ * change restarts the computer and the card unmounts while the host is away.
+ */
+export interface OwnershipReceipt {
+  readonly line: string | null;
+  readonly show: (line: string) => void;
+  readonly giveStarted: (give: StartedGive) => void;
+}
+
+/**
+ * The person's act of opening this host's Overview, counted by the pick store
+ * (`startFollow`): the rail follow writes only while no later act has
+ * happened. Held above the card, because the card unmounts while the host's
+ * reads fail and comes back with them.
+ */
+export interface RailFollowOwner {
+  readonly hostId: string;
+  readonly act: number;
+}
+
 /** The named host's settings place, above the Overview's tabs. */
 export function HostOverviewSettingsCard(props: {
   readonly client: HostClient<HostRpcRegistry>;
@@ -76,10 +110,11 @@ export function HostOverviewSettingsCard(props: {
   readonly binding: EnvironmentHostBinding | null;
   readonly owner: HostOwnerPrincipal | null;
   readonly isLocalMachine: boolean;
+  readonly receipt: OwnershipReceipt;
+  readonly railFollowRef: RefObject<RailFollowOwner | null>;
 }): ReactNode {
   const openMoveSheet = useMoveSheetStore((state) => state.openSheet);
   const [stopOpen, setStopOpen] = useState(false);
-  const [ownershipReceipt, setOwnershipReceipt] = useState<string | null>(null);
   const hostIds = useMemo(() => [props.hostId], [props.hostId]);
   const statusVersion =
     useHostNegotiatedMethodVersions(hostIds, "environment.status").get(
@@ -100,7 +135,7 @@ export function HostOverviewSettingsCard(props: {
           status: props.status,
           version: statusVersion,
         });
-  useMatchEnvironmentRail(railPick);
+  useMatchEnvironmentRail(props.hostId, railPick, props.railFollowRef);
   if (model.kind === "loading" || props.status === null) {
     return (
       <>
@@ -114,7 +149,7 @@ export function HostOverviewSettingsCard(props: {
             />
           }
         />
-        <TransferReceipt value={ownershipReceipt} />
+        <TransferReceipt value={props.receipt.line} />
       </>
     );
   }
@@ -134,9 +169,9 @@ export function HostOverviewSettingsCard(props: {
           binding={props.binding}
           fallback={model.kind === "team" ? model : null}
           isLocalMachine={props.isLocalMachine}
-          onClaimed={setOwnershipReceipt}
+          onClaimed={props.receipt.show}
         />
-        <TransferReceipt value={ownershipReceipt} />
+        <TransferReceipt value={props.receipt.line} />
       </>
     );
   }
@@ -161,7 +196,7 @@ export function HostOverviewSettingsCard(props: {
             />
           }
         />
-        <TransferReceipt value={ownershipReceipt} />
+        <TransferReceipt value={props.receipt.line} />
       </>
     );
   }
@@ -185,7 +220,7 @@ export function HostOverviewSettingsCard(props: {
               currentEnvironmentId={
                 props.binding?.environment.environmentId ?? null
               }
-              onTransferred={setOwnershipReceipt}
+              receipt={props.receipt}
               value={model.value}
               options={model.options}
               onChoose={(option) => {
@@ -209,7 +244,7 @@ export function HostOverviewSettingsCard(props: {
         open={stopOpen}
         onOpenChange={setStopOpen}
       />
-      <TransferReceipt value={ownershipReceipt} />
+      <TransferReceipt value={props.receipt.line} />
     </>
   );
 }
@@ -389,7 +424,7 @@ function EnvironmentSourceControl(
     readonly hostName: string;
     readonly owner: HostOwnerPrincipal | null;
     readonly currentEnvironmentId: string | null;
-    readonly onTransferred: (receipt: string) => void;
+    readonly receipt: OwnershipReceipt;
   },
 ): ReactNode {
   const planVersion = useHostMethodSchemaVersion(
@@ -414,7 +449,7 @@ function TeamEnvironmentSourceControl(
     readonly hostId: string;
     readonly hostName: string;
     readonly currentEnvironmentId: string | null;
-    readonly onTransferred: (receipt: string) => void;
+    readonly receipt: OwnershipReceipt;
   },
 ): ReactNode {
   const environments = useEnvironmentListQuery(true);
@@ -448,16 +483,24 @@ function TeamEnvironmentSourceControl(
           currentEnvironmentId={props.currentEnvironmentId}
           team={selected}
           onClose={() => setSelected(null)}
+          onStarted={(team) => {
+            props.receipt.giveStarted({
+              teamId: team.ownerId,
+              line: givenLine(props.hostName, team),
+            });
+          }}
           onGiven={(team) => {
-            props.onTransferred(
-              `${props.hostName} now belongs to ${team.label}. Any Admin or Editor of the team can claim it as their own.`,
-            );
+            props.receipt.show(givenLine(props.hostName, team));
             setSelected(null);
           }}
         />
       )}
     </>
   );
+}
+
+function givenLine(hostName: string, team: EnvironmentDescriptorV11): string {
+  return `${hostName} now belongs to ${team.label}. Any Admin or Editor of the team can claim it as their own.`;
 }
 
 function EnvironmentSourceSelect(
@@ -552,13 +595,39 @@ function railFollowKey(pick: EnvironmentPick): string {
 }
 
 /**
- * Writes the host's source into the rail once per source. The source is
- * remembered even when the rail already shows it, so a pick made afterwards
- * is never replaced by it. A stale Local pick arrives as null and is never
- * written.
+ * The follow's owner for this host, counting the Overview's opening as an act
+ * when this host's Overview has none yet: the Overview has just opened. A
+ * host id that goes null and comes back as the same host is the same opening.
  */
-function useMatchEnvironmentRail(pick: EnvironmentPick | null): void {
-  const setPick = useSettingsEnvironmentPickStore((state) => state.setPick);
+function railFollowOwner(
+  railFollowRef: RefObject<RailFollowOwner | null>,
+  hostId: string,
+): RailFollowOwner {
+  const held = railFollowRef.current;
+  if (held !== null && held.hostId === hostId) return held;
+  const opened = {
+    hostId,
+    act: useSettingsEnvironmentPickStore.getState().startFollow(),
+  };
+  railFollowRef.current = opened;
+  return opened;
+}
+
+/**
+ * Writes the host's source into the rail once per source. A stale Local pick
+ * arrives as null and is never written. The write lands only while the
+ * Overview's opening is still the person's newest act (`followPick`), so a
+ * source that answers late never replaces a pick made after the Overview
+ * opened, and a write the person did not make leaves the follow going.
+ */
+function useMatchEnvironmentRail(
+  hostId: string,
+  pick: EnvironmentPick | null,
+  railFollowRef: RefObject<RailFollowOwner | null>,
+): void {
+  const followPick = useSettingsEnvironmentPickStore(
+    (state) => state.followPick,
+  );
   const current = useSettingsEnvironmentPickStore(
     (state) => state.pick ?? state.defaultPick,
   );
@@ -566,11 +635,13 @@ function useMatchEnvironmentRail(pick: EnvironmentPick | null): void {
   const currentKey = railFollowKey(current);
   const held = useRef<string | null>(null);
   useEffect(() => {
+    const owner = railFollowOwner(railFollowRef, hostId);
     if (pick === null || nextKey === null) return;
     if (held.current === nextKey) return;
     held.current = nextKey;
-    if (nextKey !== currentKey) setPick(pick);
-  }, [pick, nextKey, currentKey, setPick]);
+    if (nextKey === currentKey) return;
+    followPick(owner.act, pick);
+  }, [hostId, pick, nextKey, currentKey, followPick, railFollowRef]);
 }
 
 /**
@@ -627,6 +698,14 @@ export function HostOverviewSettingsCardSlot(props: {
   readonly usable: boolean;
   readonly owner: HostOwnerPrincipal | null;
   readonly isLocalMachine: boolean;
+  readonly receipt: OwnershipReceipt;
+  /** The card shows again after a time it could not: the host is back. */
+  readonly onReturn: () => void;
+  /**
+   * Settings shows the host from its account row while it still places it
+   * (`SettingsHostScope.shownFromRow`).
+   */
+  readonly shownFromRow: boolean;
 }): ReactNode {
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const status = useEnvironmentStatusRead(
@@ -645,7 +724,7 @@ export function HostOverviewSettingsCardSlot(props: {
     props.hostId,
     props.usable && bindingSupport === true,
   );
-  if (
+  const hidden =
     !props.usable ||
     props.client === null ||
     props.hostId === null ||
@@ -653,10 +732,26 @@ export function HostOverviewSettingsCardSlot(props: {
     status.isError ||
     (bindingSupport === false && binding.kind !== "own_settings") ||
     binding.kind === "failed" ||
-    (binding.kind === "binding" && binding.query.isError)
-  ) {
-    return null;
-  }
+    (binding.kind === "binding" && binding.query.isError);
+  const wasHidden = useRef(hidden);
+  const { onReturn } = props;
+  useEffect(() => {
+    if (wasHidden.current && !hidden) onReturn();
+    wasHidden.current = hidden;
+  }, [hidden, onReturn]);
+  // The opening is counted here, even while the card is hidden: a pick made
+  // before the card first shows is the person's newer act. Not for a host
+  // Settings shows from its account row while it still places it: that
+  // opening is the entry's own, and counting it would refuse the entry's
+  // environment follow.
+  const railFollowRef = useRef<RailFollowOwner | null>(null);
+  const { hostId } = props;
+  const { shownFromRow } = props;
+  useEffect(() => {
+    if (hostId !== null && !shownFromRow)
+      railFollowOwner(railFollowRef, hostId);
+  }, [hostId, shownFromRow]);
+  if (hidden) return null;
   return (
     <HostOverviewSettingsCard
       key={JSON.stringify([props.hostId, userId])}
@@ -667,6 +762,8 @@ export function HostOverviewSettingsCardSlot(props: {
       binding={binding.kind === "binding" ? (binding.query.data ?? null) : null}
       owner={props.owner}
       isLocalMachine={props.isLocalMachine}
+      receipt={props.receipt}
+      railFollowRef={railFollowRef}
     />
   );
 }

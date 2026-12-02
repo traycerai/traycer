@@ -1,0 +1,380 @@
+import { setTimeout as delay } from "node:timers/promises";
+import type {
+  SandboxCatalogue,
+  SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
+import {
+  modelMatchIsCovered,
+  resolveModelBySlug,
+} from "@traycer/protocol/host/agent/gui/model-slug-resolution";
+import type { HostListItem } from "@traycer/protocol/host/host-status";
+import { readConfigurationItems } from "@traycer-clients/shared/environment/configuration-settings";
+import {
+  createAnswerNeedsFreshKey,
+  createSandboxViaHttp,
+  ensureSandboxAwake,
+  SANDBOX_WAKE_TIMEOUT_DETAIL,
+  fetchSandboxCatalogueViaHttp,
+  fetchTraycerModelsViaHttp,
+  isSandboxAsleep,
+  isSandboxTerminalState,
+  listSandboxesViaHttp,
+  runSandboxVerbViaHttp,
+  type SandboxWakeBudget,
+} from "@traycer-clients/shared/host-client/sandbox-control";
+import { fetchTeamEnvironmentViaHttp } from "@traycer-clients/shared/host-client/sandbox-secrets";
+import { sandboxDefaultsOf } from "@traycer-clients/shared/sandboxes/sandbox-defaults";
+import {
+  configurationStageShape,
+  stagePrice,
+  stageShapeDefaults,
+} from "@traycer-clients/shared/sandboxes/sandbox-stage-shape";
+import {
+  formatCredits,
+  formatMemory,
+} from "@traycer-clients/shared/sandboxes/sandbox-pricing";
+import { stagedSandboxName } from "@traycer-clients/shared/sandboxes/staged-sandbox-name";
+import { stagedSandboxCreateRequest } from "@traycer-clients/shared/sandboxes/staged-sandbox-request";
+import { config } from "../config";
+import { CliError, cliError, CLI_ERROR_CODES } from "../runner/errors";
+import type { CommandContext } from "../runner/runner";
+import { flushStdio, writeStderr } from "../runner/std-write";
+import type { TaskSandboxPlan } from "../store/task-create-keys";
+import { cliIapProxyToken } from "./iap-proxy-token";
+import {
+  unreachableTaskHost,
+  waitForTaskHost,
+  type TaskCloud,
+} from "./task-placement";
+
+const WAKE_TIMEOUT_MS = 120_000;
+const CREATE_READY_TIMEOUT_MS = 360_000;
+const WAKE_POLL_INTERVAL_MS = 2_000;
+
+interface SandboxRunSelection {
+  readonly harnessId: string;
+  readonly model: string | null;
+}
+
+export async function planTaskSandbox(
+  cloud: TaskCloud,
+  teamSlug: string | null,
+  selection: SandboxRunSelection,
+): Promise<TaskSandboxPlan> {
+  const team = cloud.user.teamSubscriptions.find(
+    (subscription) => subscription.team.slug === teamSlug,
+  );
+  if (teamSlug !== null && team === undefined) {
+    throw cliError({
+      code: CLI_ERROR_CODES.NOT_FOUND,
+      message:
+        "traycer: choose a team you belong to with `--sandbox --team <slug>`.",
+      details: null,
+      exitCode: 1,
+    });
+  }
+  const proxy = await cliIapProxyToken();
+  const [catalogue, environment] = await Promise.all([
+    fetchSandboxCatalogueViaHttp(
+      config.serverBaseUrl,
+      cloud.bearer(),
+      proxy,
+      null,
+    ),
+    team === undefined
+      ? null
+      : fetchTeamEnvironmentViaHttp(
+          cloud.authnBaseUrl,
+          cloud.bearer(),
+          team.team.id,
+        ),
+  ]);
+  if (environment !== null && environment.kind !== "ok") {
+    throw sandboxError(
+      "couldn't read your team's sandbox settings. Try again.",
+    );
+  }
+  if (catalogue.kind !== "ok") {
+    throw sandboxError("couldn't read sandbox sizes and prices. Try again.");
+  }
+  await requireOfferedAgent(cloud, proxy, catalogue.catalogue, selection);
+  const environmentId = environment?.environmentId ?? null;
+  const defaultsEnvironment = environmentId ?? cloud.user.environments.personal;
+  // Desktop uses the catalogue defaults when saved defaults cannot be read.
+  const defaults =
+    defaultsEnvironment === null
+      ? null
+      : await readConfigurationItems(cloud.environment, defaultsEnvironment)
+          .then(({ items }) => sandboxDefaultsOf(items).defaults)
+          .catch(() => null);
+  const shape = configurationStageShape(catalogue.catalogue, defaults);
+  if (shape === null)
+    throw sandboxError("sandboxes aren't available right now.");
+  const price = stagePrice(catalogue.catalogue, shape);
+  const size = stageShapeDefaults(catalogue.catalogue, shape);
+  if (price === null || size === null) {
+    throw sandboxError(
+      "couldn't price your sandbox's default size. Try again.",
+    );
+  }
+  const hourly =
+    price.offer === null
+      ? `${price.exact ? "" : "from "}${formatCredits(price.awakeMcPerHour)}`
+      : `${formatCredits(price.offer.startAwakeMc)}–${formatCredits(price.offer.ceilingAwakeMc)}`;
+  return {
+    name: stagedSandboxName(""),
+    quote: `${shape.os === "linux" ? "Linux" : "Windows"}, ${size.cpus} vCPU, ${formatMemory(size.memoryMb)} memory, ${formatMemory(size.diskMb)} disk · ${hourly} credits/hour`,
+    shape,
+    environmentId,
+    teamId: team?.team.id ?? null,
+  };
+}
+
+async function requireOfferedAgent(
+  cloud: TaskCloud,
+  proxy: string | null,
+  catalogue: SandboxCatalogue,
+  selection: SandboxRunSelection,
+): Promise<void> {
+  if (catalogue.offeredAgents?.includes(selection.harnessId) === false) {
+    throw sandboxError(
+      "the selected harness isn't offered on sandboxes. Choose a different --harness.",
+    );
+  }
+  if (selection.harnessId !== "traycer" || selection.model === null) return;
+  const models = await fetchTraycerModelsViaHttp(
+    config.serverBaseUrl,
+    cloud.bearer(),
+    proxy,
+  );
+  if (models.kind !== "ok") {
+    throw sandboxError(
+      "couldn't check which models this sandbox offers. Try again.",
+    );
+  }
+  if (
+    !modelMatchIsCovered(resolveModelBySlug(models.models, selection.model))
+  ) {
+    throw sandboxError(
+      "the selected model isn't offered on sandboxes. Choose a different --model.",
+    );
+  }
+}
+
+export async function createTaskSandbox(
+  cloud: TaskCloud,
+  plan: TaskSandboxPlan,
+  key: string,
+  ctx: CommandContext,
+): Promise<SandboxSummary> {
+  const request = stagedSandboxCreateRequest(
+    plan.shape,
+    plan.name,
+    plan.environmentId,
+    null,
+    key,
+  );
+  const proxy = await cliIapProxyToken();
+  const message = `${plan.name} · ${plan.quote}`;
+  if (ctx.runtime.json && ctx.runtime.noProgress) {
+    writeStderr(`${message}\n`);
+  } else if (ctx.runtime.json) {
+    ctx.progress({
+      stage: "sandbox-price",
+      message,
+      percent: null,
+      bytes: null,
+      totalBytes: null,
+      workUnits: null,
+    });
+  } else {
+    ctx.output.humanRequired(message);
+  }
+  await flushStdio();
+  const answer = await createSandboxViaHttp(
+    config.serverBaseUrl,
+    cloud.bearer(),
+    proxy,
+    request,
+  );
+  switch (answer.kind) {
+    case "ok": {
+      const sandbox = answer.accepted.sandbox;
+      if (isSandboxTerminalState(sandbox.state)) {
+        throw new TaskSandboxNeedsFreshKeyError(
+          "the sandbox is no longer available.",
+        );
+      }
+      return sandbox;
+    }
+    case "network-error":
+      throw cliError({
+        code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
+        message:
+          "traycer: couldn't confirm the sandbox was created. Run the same command to check again.",
+        details: null,
+        exitCode: 1,
+      });
+    case "unavailable":
+      throw sandboxError("sandboxes aren't available in this build.");
+    case "unauthorized":
+      throw sandboxError(
+        "couldn't create the sandbox with this sign-in. Sign in and retry.",
+      );
+    case "refused": {
+      const message = `couldn't create the sandbox (${answer.code}).`;
+      if (createAnswerNeedsFreshKey(answer)) {
+        throw new TaskSandboxNeedsFreshKeyError(message);
+      }
+      if (answer.createdSandbox !== undefined) {
+        throw new TaskSandboxCreatedRefusal(
+          message,
+          answer.createdSandbox.hostId,
+        );
+      }
+      throw sandboxError(message);
+    }
+  }
+}
+
+export async function readyTaskSandbox(
+  cloud: TaskCloud,
+  hostId: string,
+  accepted: SandboxSummary | null,
+  selection: SandboxRunSelection | null,
+): Promise<HostListItem> {
+  const proxy = await cliIapProxyToken();
+  const read = async () => {
+    const result = await listSandboxesViaHttp(
+      config.serverBaseUrl,
+      cloud.bearer(),
+      proxy,
+    );
+    return result.kind === "ok"
+      ? (result.response.sandboxes.find(
+          (sandbox) => sandbox.hostId === hostId,
+        ) ?? null)
+      : undefined;
+  };
+  const initial = accepted ?? (await read());
+  if (initial === null || initial === undefined) throw unreachableTaskHost();
+  if (selection !== null && !initial.frozen && isSandboxAsleep(initial.state)) {
+    const catalogue = await fetchSandboxCatalogueViaHttp(
+      config.serverBaseUrl,
+      cloud.bearer(),
+      proxy,
+      null,
+    );
+    if (catalogue.kind !== "ok") {
+      throw sandboxError(
+        "couldn't check which agents this sandbox offers. Try again.",
+      );
+    }
+    await requireOfferedAgent(cloud, proxy, catalogue.catalogue, selection);
+  }
+  let last = initial;
+  const answer = await ensureSandboxAwake({
+    initial: {
+      sandboxId: initial.id,
+      state: initial.state,
+      frozen: initial.frozen,
+    },
+    wake: (sandboxId, verb, timeoutMs) =>
+      runSandboxVerbViaHttp(
+        config.serverBaseUrl,
+        cloud.bearer(),
+        proxy,
+        sandboxId,
+        verb,
+        "send",
+        timeoutMs,
+      ),
+    readFacts: async () => {
+      const row = await read();
+      if (row === null) return null;
+      if (row !== undefined) last = row;
+      return { sandboxId: last.id, state: last.state, frozen: last.frozen };
+    },
+    sleep: delay,
+    now: Date.now,
+    pollIntervalMs: WAKE_POLL_INTERVAL_MS,
+    timeoutMs: Math.max(
+      initial.state === "creating" ? CREATE_READY_TIMEOUT_MS : WAKE_TIMEOUT_MS,
+      initial.wakeBudgetMs ?? 0,
+    ),
+    startBudget: startWakeBudget,
+  });
+  switch (answer.kind) {
+    case "awake":
+      if (last.guestConfigured === false) {
+        throw sandboxError(
+          "sandbox setup didn't finish. Check the sandbox in Traycer, then retry.",
+        );
+      }
+      return waitForTaskHost(cloud, hostId);
+    case "refused":
+      throw sandboxError(answer.message);
+    case "credit-gate":
+      throw sandboxError("there aren't enough credits to wake the sandbox.");
+    case "not-wakeable":
+      if (isSandboxTerminalState(answer.state)) {
+        throw new TaskSandboxNeedsFreshKeyError(
+          "the sandbox is no longer available.",
+        );
+      }
+      throw unreachableTaskHost();
+    case "failed":
+      if (answer.detail === SANDBOX_WAKE_TIMEOUT_DETAIL) {
+        throw sandboxError(
+          "the sandbox didn't become ready in time. Run the same command to check again.",
+        );
+      }
+      throw sandboxError("couldn't wake the sandbox.");
+    case "wake-not-available":
+      throw sandboxError("couldn't wake the sandbox.");
+  }
+}
+
+/** A recoverable create refusal identified the sandbox already purchased. */
+export class TaskSandboxCreatedRefusal extends CliError {
+  constructor(
+    message: string,
+    readonly hostId: string,
+  ) {
+    super({
+      code: CLI_ERROR_CODES.HOST_BUSY,
+      message: `traycer: ${message}`,
+      details: null,
+      exitCode: 1,
+    });
+  }
+}
+
+/** The retained sandbox request can never produce a usable sandbox. */
+export class TaskSandboxNeedsFreshKeyError extends CliError {
+  constructor(message: string) {
+    super({
+      code: CLI_ERROR_CODES.HOST_BUSY,
+      message: `traycer: ${message}`,
+      details: null,
+      exitCode: 1,
+    });
+  }
+}
+
+function startWakeBudget(ms: number): SandboxWakeBudget {
+  let timer: NodeJS.Timeout | undefined;
+  const elapsed = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, ms);
+  });
+  return { elapsed, cancel: () => clearTimeout(timer) };
+}
+
+function sandboxError(message: string) {
+  return cliError({
+    code: CLI_ERROR_CODES.HOST_BUSY,
+    message: `traycer: ${message}`,
+    details: null,
+    exitCode: 1,
+  });
+}

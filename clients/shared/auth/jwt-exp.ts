@@ -25,6 +25,38 @@ export function readAccessTokenExpiryMs(token: string): number | null {
 }
 
 /**
+ * Epoch seconds at which authn issued `token` (its `iat` claim, read without
+ * verifying it), or `null` when it is not a decodable JWT with a finite
+ * numeric `iat`. Used only to order two tokens of one person for one host.
+ */
+export function readTokenIssuedAtSeconds(token: string): number | null {
+  const segments = token.split(".");
+  if (segments.length < 2) {
+    return null;
+  }
+  return readNumericClaim(decodeJwtSegment(segments[1]), "iat");
+}
+
+/**
+ * The session family `token` belongs to (its `familyId` claim, read without
+ * verifying it), or `null` when it is not a decodable JWT with a non-empty
+ * string `familyId`. Used only to tell one login from another on this device;
+ * authn verifies the bearer itself.
+ */
+export function readAccessTokenFamilyId(token: string): string | null {
+  const segments = token.split(".");
+  if (segments.length < 2) {
+    return null;
+  }
+  const payload = decodeJwtSegment(segments[1]);
+  if (typeof payload !== "object" || payload === null) {
+    return null;
+  }
+  const familyId: unknown = Reflect.get(payload, "familyId");
+  return typeof familyId === "string" && familyId.length > 0 ? familyId : null;
+}
+
+/**
  * Decodes one base64url JWT segment into its parsed JSON value, or `null` if
  * the segment is not valid base64url-encoded JSON.
  */
@@ -50,9 +82,13 @@ function decodeJwtSegment(segment: string): unknown {
  * the claim off `unknown` without an unsafe assertion.
  */
 function readExpSeconds(value: unknown): number | null {
-  if (typeof value !== "object" || value === null || !("exp" in value)) {
+  return readNumericClaim(value, "exp");
+}
+
+function readNumericClaim(value: unknown, claim: "exp" | "iat"): number | null {
+  if (typeof value !== "object" || value === null || !(claim in value)) {
     return null;
   }
-  const exp = value.exp;
-  return typeof exp === "number" && Number.isFinite(exp) ? exp : null;
+  const read: unknown = Reflect.get(value, claim);
+  return typeof read === "number" && Number.isFinite(read) ? read : null;
 }

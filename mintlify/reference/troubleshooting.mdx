@@ -49,6 +49,16 @@ Allow Traycer's data folder in your security software, then restart Traycer. The
 
 For Microsoft Defender, open **Windows Security › Virus & threat protection › Manage settings**. Under **Exclusions**, choose **Add or remove exclusions › Add an exclusion › Folder**, then select Traycer's data folder.
 
+Your security software then stops checking that folder. If startup still fails, remove the exclusion again.
+
+### The window stays black on Windows
+
+If Traycer opens to a black window that never loads, security software may be stopping the window from starting. This has been reported with Kaspersky.
+
+In Kaspersky, add `Traycer.exe` as a trusted application with **Do not monitor application activity** selected, then restart Traycer.
+
+Kaspersky then stops checking what Traycer does on your computer. If the window is still black, remove `Traycer.exe` from the trusted applications again.
+
 ## Missing Home Activity
 
 **Some activity may be missing** on the **Home** tab means Home can't see every running Task right now. When only some of your machines are affected, the notice sits under that machine's heading.
@@ -157,7 +167,7 @@ Open **Report an issue** from **Help › Report Issue**, **Report issue** in the
     Answer the main question, such as "What were you trying to do, and what went wrong?" for a bug, and set **Where did this happen?** if the dialog asks. For a bug, also choose **How often?**: **Once**, **Sometimes**, **Every time** or **Not sure**. Paste or drop screenshots if they help; they stay private.
   </Step>
   <Step title="Choose what to attach">
-    **App log tail** and **Host log tail** attach the end of each log. They start on for a bug and off for other types; you can change either. **Browser diagnostics** appears when in-app browser logs exist.
+    **App log tail** and **Host log tail** attach the end of each log. They start on for a bug and off for other types; you can change either. **Other computers' log tails** appears when other computers are connected, attaches the end of each one's host log, and starts on or off the same way. **Browser diagnostics** appears when in-app browser logs exist.
   </Step>
   <Step title="Send it">
     Click **Send report**. The report goes privately to the Traycer team, and you get a report ID to copy. New reports get a first look within 1 business day.

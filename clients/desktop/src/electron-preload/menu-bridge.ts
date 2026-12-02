@@ -8,6 +8,7 @@ import type {
   DesktopMenuSnapshot,
   DesktopTopLevelMenuId,
   MenuCommandPayload,
+  WindowReloadDecision,
 } from "../ipc-contracts/window-types";
 import { subscribe, type Disposable, type Listener } from "./subscribe";
 
@@ -16,6 +17,14 @@ export interface MenuBridgeSurface {
     getSnapshot(): Promise<DesktopMenuSnapshot>;
     onChange(handler: () => void): Disposable;
     executeItem(revision: number, itemId: string): Promise<void>;
+    requestWindowReload(ignoreCache: boolean): Promise<void>;
+    setWindowReloadDirty(dirty: boolean): void;
+    setWindowReloadDialogAvailable(available: boolean): void;
+    onWindowReloadCommand(handler: Listener<MenuCommandPayload>): Disposable;
+    respondToWindowReload(
+      requestId: string,
+      decision: WindowReloadDecision,
+    ): Promise<void>;
 
     readonly platform: DesktopRuntimePlatform;
     onCommand(handler: Listener<MenuCommandPayload>): Disposable;
@@ -28,6 +37,33 @@ export interface MenuBridgeSurface {
 }
 
 export function buildMenuBridge(): MenuBridgeSurface {
+  let reloadHandler: Listener<MenuCommandPayload> | null = null;
+  const respondToWindowReload = async (
+    requestId: string,
+    decision: WindowReloadDecision,
+  ): Promise<void> => {
+    await ipcRenderer.invoke(RunnerHostInvoke.menuExecuteItem, {
+      kind: "windowReloadDecision",
+      requestId,
+      decision,
+    });
+  };
+  subscribe<MenuCommandPayload>(RunnerHostEvent.menuCommand, (payload) => {
+    if (payload.reloadRequestId === undefined) return;
+    try {
+      if (reloadHandler !== null) {
+        reloadHandler(payload);
+        return;
+      }
+    } catch {
+      // Main owns the native fallback if this subscriber can't answer.
+    }
+    if (payload.command !== "view.cancelReload") {
+      void respondToWindowReload(payload.reloadRequestId, "unavailable").catch(
+        () => undefined,
+      );
+    }
+  });
   return {
     menu: {
       platform: readDesktopRuntimePlatform(),
@@ -41,6 +77,33 @@ export function buildMenuBridge(): MenuBridgeSurface {
           revision,
           itemId,
         ) as Promise<void>,
+      requestWindowReload: async (ignoreCache) => {
+        await ipcRenderer.invoke(RunnerHostInvoke.menuExecuteItem, {
+          kind: "requestWindowReload",
+          ignoreCache,
+        });
+      },
+      setWindowReloadDirty: (dirty) => {
+        ipcRenderer.sendSync(RunnerHostInvoke.menuExecuteItem, {
+          kind: "windowReloadDirty",
+          dirty,
+        });
+      },
+      setWindowReloadDialogAvailable: (available) => {
+        ipcRenderer.sendSync(RunnerHostInvoke.menuExecuteItem, {
+          kind: "windowReloadDialogAvailable",
+          available,
+        });
+      },
+      onWindowReloadCommand: (handler) => {
+        reloadHandler = handler;
+        return {
+          dispose: () => {
+            if (reloadHandler === handler) reloadHandler = null;
+          },
+        };
+      },
+      respondToWindowReload,
       onChange: (handler) =>
         subscribe<void>(RunnerHostEvent.menuChanged, handler),
       onCommand: (handler) =>

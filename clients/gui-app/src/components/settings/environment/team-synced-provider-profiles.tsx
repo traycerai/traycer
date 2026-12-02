@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useAuthService } from "@/lib/host";
@@ -6,6 +6,7 @@ import { environmentMutationKeys } from "@/lib/query-keys";
 import type {
   ProviderId,
   ProviderProfile,
+  ProviderProfileAccentColor,
 } from "@traycer/protocol/host/provider-schemas";
 import type { EnvironmentConfigurationItemWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
 import { ProfileDropdown } from "@/components/providers/profile-dropdown";
@@ -31,9 +32,7 @@ import {
 } from "./team-provider-records";
 import { TeamProfileEditor } from "./team-profile-editor";
 import { TeamProfileLoginDialog } from "./team-profile-login-dialog";
-import { SwitchAccountMoveDialog } from "@/components/providers/switch-account-move-dialog";
-import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
-import { usePickedTeamLabel } from "./team-pick-label";
+import { useTeamProfileColor } from "@/hooks/environment/team/use-team-profile-color";
 import { TeamReadFailed } from "./team-read-failed";
 
 export function TeamSyncedProviderProfiles(props: {
@@ -46,10 +45,6 @@ export function TeamSyncedProviderProfiles(props: {
   const records = useTeamProviderRecords();
   const source = useConfigurationSource();
   const canEdit = canManageTeamProviderAccounts(source);
-  const [move, setMove] = useState<{
-    readonly source: ProviderProfile;
-    readonly destination: ProviderProfile;
-  } | null>(null);
   const auth = useAuthService();
   const put = useMutation({
     mutationKey: environmentMutationKeys.providersSetEnabled(),
@@ -79,9 +74,39 @@ export function TeamSyncedProviderProfiles(props: {
   const [editing, setEditing] = useState<ProviderProfile | null>(null);
   const [login, setLogin] = useState<{
     readonly profile: ProviderProfile | null;
-    readonly switchSource: ProviderProfile | null;
+    readonly switchSourceProfileId: string | null;
   } | null>(null);
   const [session, setSession] = useState(0);
+  // A completed sign-in can close before its row is listed.
+  const pendingColors = useRef(new Map<string, ProviderProfileAccentColor>());
+  const [pendingColorAsked, setPendingColorAsked] = useState(0);
+  const colorWrite = useTeamProfileColor(() => {});
+  const environmentId = source.kind === "pool" ? source.environmentId : null;
+  const listedProviders = records?.providers;
+  useEffect(() => {
+    if (environmentId === null || pendingColors.current.size === 0) return;
+    const profiles = listedProviders?.find(
+      (provider) => provider.providerId === props.providerId,
+    )?.profiles;
+    for (const row of profiles ?? []) {
+      const color = pendingColors.current.get(row.profileId);
+      if (color === undefined) continue;
+      pendingColors.current.delete(row.profileId);
+      if (row.accentColor !== color)
+        void colorWrite.save(
+          environmentId,
+          props.providerId,
+          row.profileId,
+          color,
+        );
+    }
+  }, [
+    pendingColorAsked,
+    listedProviders,
+    environmentId,
+    props.providerId,
+    colorWrite,
+  ]);
   if (source.kind !== "pool") return null;
   const { profiles, selected, edited } = teamProfileSelection(
     records?.providers ?? [],
@@ -91,13 +116,13 @@ export function TeamSyncedProviderProfiles(props: {
   );
   const startLogin = (
     profile: ProviderProfile | null,
-    switchSource: ProviderProfile | null,
+    switchSourceProfileId: string | null,
   ): void => {
     setSession((current) => current + 1);
-    setLogin({ profile, switchSource });
+    setLogin({ profile, switchSourceProfileId });
   };
   const setEnabled = (profileId: string | null, enabled: boolean): void => {
-    if (!canEdit || put.isPending || profileId === null) return;
+    if (put.isPending || profileId === null) return;
     put.mutate({ environmentId: source.environmentId, profileId, enabled });
   };
   return (
@@ -125,7 +150,7 @@ export function TeamSyncedProviderProfiles(props: {
           onClose={() => setEditing(null)}
           onOutcome={props.onOutcome}
           onSwitch={() => {
-            startLogin(null, edited);
+            startLogin(null, edited.profileId);
             setEditing(null);
           }}
           onSignIn={() => {
@@ -139,26 +164,18 @@ export function TeamSyncedProviderProfiles(props: {
           key={session}
           providerId={props.providerId}
           profile={login.profile}
-          switchSourceProfileId={login.switchSource?.profileId ?? null}
-          onSignedIn={(destination) => {
-            if (login.switchSource !== null)
-              setMove({ source: login.switchSource, destination });
-          }}
+          switchSourceProfileId={login.switchSourceProfileId}
           environmentId={source.environmentId}
           onClose={() => setLogin(null)}
           onSelect={setPickedId}
-          onAddAsNew={() => startLogin(null, login.profile)}
+          onCompletedUnlisted={(profileId, color) => {
+            if (color === undefined) return;
+            pendingColors.current.set(profileId, color);
+            setPendingColorAsked((asked) => asked + 1);
+          }}
+          onAddAsNew={() => startLogin(null, login.profile?.profileId ?? null)}
         />
       ) : null}
-      {move === null ? null : (
-        <TeamProviderSwitchMove
-          providerId={props.providerId}
-          environmentId={source.environmentId}
-          source={move.source}
-          destination={move.destination}
-          onDone={() => setMove(null)}
-        />
-      )}
     </>
   );
 }
@@ -249,7 +266,7 @@ function TeamSelectedProviderProfile(props: {
         eligibilityControls={{
           pending: () => props.pending,
           disabledReason: () => null,
-          onSetEnabled: props.canEdit ? props.onSetEnabled : null,
+          onSetEnabled: props.onSetEnabled,
         }}
         admissionByProfileId={null}
         showTerminalBadge={false}
@@ -314,27 +331,4 @@ function teamProfileSelection(
             (profile) => profile.profileId === editing.profileId,
           ) ?? editing),
   };
-}
-
-/** The sign-in computer and the computer that can count team work may differ. */
-function TeamProviderSwitchMove(props: {
-  readonly providerId: ProviderId;
-  readonly environmentId: string;
-  readonly source: ProviderProfile;
-  readonly destination: ProviderProfile;
-  readonly onDone: () => void;
-}): ReactNode {
-  const scope = useTeamViewingHost();
-  const teamName = usePickedTeamLabel(props.environmentId);
-  if (teamName === null) return null;
-  return (
-    <SwitchAccountMoveDialog
-      providerId={props.providerId}
-      source={{ profileId: props.source.profileId, label: props.source.label }}
-      destination={props.destination}
-      moveHostId={scope.viewingHost?.hostId ?? null}
-      teamName={teamName}
-      onDone={props.onDone}
-    />
-  );
 }

@@ -2,8 +2,10 @@ import { resolve as resolveTestSetup } from "node:path";
 import path from "path";
 import { defineConfig } from "vitest/config";
 import { ZOD_INLINE_SERVER_DEPS } from "./vitest.shared";
+import { vitestRunTemp } from "../../scripts/vitest-run-temp";
 
 export default defineConfig({
+  plugins: [vitestRunTemp()],
   resolve: {
     alias: [
       {
@@ -59,6 +61,10 @@ export default defineConfig({
       resolveTestSetup(
         import.meta.dirname,
         "../../scripts/test-worker-environment.ts",
+      ),
+      resolveTestSetup(
+        import.meta.dirname,
+        "../../scripts/test-poll-lasts-its-test.ts",
       ),
       "./vitest.setup.ts",
     ],

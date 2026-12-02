@@ -489,6 +489,9 @@ describe("BrowserAnnotationSession annotation overlay", () => {
       ok: false,
       reason: "no-main-frame",
     });
+    // The debugger listeners come off with the lease release, which waits for
+    // the overlay's cancel evaluate and binding removal to settle.
+    await flush();
     expect(harness.webContents.debugger.listenerCount("message")).toBe(0);
     expect(
       harness.webContents.debugger.find("Runtime.removeBinding")?.params,
@@ -504,6 +507,7 @@ describe("BrowserAnnotationSession annotation overlay", () => {
       ok: false,
       reason: "no-isolated-world",
     });
+    await flush();
     expect(harness.webContents.debugger.listenerCount("message")).toBe(0);
     expect(
       harness.webContents.debugger.find("Runtime.removeBinding")?.params,
@@ -519,6 +523,7 @@ describe("BrowserAnnotationSession annotation overlay", () => {
       ok: false,
       reason: "inject-failed",
     });
+    await flush();
     expect(harness.webContents.debugger.listenerCount("message")).toBe(0);
     expect(harness.events).toEqual([]);
     expect(evaluateExpressions(harness.webContents.debugger)).toContain(

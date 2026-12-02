@@ -4,12 +4,21 @@ import { quoteSnapshotIntoDraft } from "./quote-snapshot-into-draft";
 import type { QuoteSelectionSnapshot } from "./use-quote-selection";
 
 /**
- * Where a quoted selection of the chat `chatId` goes, for both triggers: the
- * floating popover's button and a native shell's edit-menu item. Clears the
- * browser selection it came from.
+ * The conversation a selection was quoted from: a chat and the task it is in,
+ * or `null` for a conversation in no task (a bot's thread).
+ */
+export interface QuoteSinkChat {
+  readonly epicId: string | null;
+  readonly chatId: string;
+}
+
+/**
+ * Where a quoted selection of `chat` goes, for both triggers: the floating
+ * popover's button and a native shell's edit-menu item. Clears the browser
+ * selection it came from.
  */
 export type QuoteSink = (
-  chatId: string,
+  chat: QuoteSinkChat,
   snapshot: QuoteSelectionSnapshot,
 ) => void;
 

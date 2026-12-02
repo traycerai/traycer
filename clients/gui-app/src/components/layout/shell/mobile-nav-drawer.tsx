@@ -81,6 +81,7 @@ import {
   useMobileDrawerTaskPainted,
 } from "./mobile-drawer-history-state";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
+import { redialHostForRetry } from "@/lib/host/session-connectivity";
 
 const ROW_CLASS = "h-11 w-full justify-start gap-3 px-3";
 
@@ -99,8 +100,7 @@ const LIST_FADE_CLASS =
  * landing page renders). Sign out rides the identity row as an icon, joined by
  * Manage subscription on every shell EXCEPT the installed mobile app (see the
  * identity row below). Every action reuses the same helper the desktop surfaces
- * call. Mounted only on mobile while the form is the drawer (see AppShell), so
- * desktop is untouched.
+ * call. Mounted in the installed mobile app at every width and in the narrow browser shell, so desktop is untouched.
  */
 export function MobileNavDrawer(): ReactNode {
   const open = useMobileNavStore((state) => state.open);
@@ -611,6 +611,7 @@ function DrawerTaskList(props: DrawerTaskListProps): ReactNode {
           size="sm"
           data-testid="mobile-nav-task-list-retry"
           onClick={() => {
+            if (hostId !== null) redialHostForRetry(hostId);
             void refetch();
           }}
         >

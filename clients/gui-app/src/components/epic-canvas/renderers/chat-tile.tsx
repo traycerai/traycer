@@ -1,5 +1,5 @@
+import { SandboxSetupTaskTranscript } from "@/components/sandbox-setup/sandbox-setup-task-transcript";
 import type { ChatServingKey } from "@traycer-clients/shared/host-client/host-rpc-routing";
-import { ChatStartedByLine } from "@/components/chat/chat-started-by-line";
 import type { ChatCatchingUpReason } from "@traycer/protocol/host/chat-serving/index";
 import { ComposerDropPane } from "@/components/chat/composer/composer-drop-pane";
 import {
@@ -24,6 +24,7 @@ import { useBoundSandboxSend } from "@/hooks/sandboxes/use-bound-sandbox-send";
 import { PendingSandboxSendForChat } from "@/components/sandboxes/pending-sandbox-sends";
 import { SandboxReadyLineForChat } from "@/components/sandboxes/pending-sandbox-sends";
 import { queueWithDrainingPrompts } from "@/stores/chats/chat-send-state";
+import { queuedPromptHasBegun } from "@/stores/chats/chat-effective-queue";
 import { useFallbackProfileLabels } from "@/components/chat/fallback/fallback-identity";
 import { ChatSandboxDestroyedLine } from "@/components/chat/chat-sandbox-destroyed-line";
 import {
@@ -49,6 +50,7 @@ import {
   useChatMessageActions,
 } from "./use-chat-message-actions";
 import { useChatQueueActions } from "./use-chat-queue-actions";
+import { useQueueEditWorkspace } from "./use-queue-edit-workspace";
 import type { ChatForkMode } from "@/components/chat/chat-message";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
@@ -127,6 +129,7 @@ import {
   droppedRunDirectoriesFromDraft,
   teardownHolderSetDrifted,
   worktreeDraftCommitsRebind,
+  worktreesLeftByQueueEdit,
 } from "@/lib/worktree/owner-teardown-snapshot";
 import {
   takeArmedTeardownSubmit,
@@ -136,6 +139,9 @@ import {
 } from "@/lib/worktree/worktree-commit-capture";
 import { useOwnerTeardownSnapshot } from "@/hooks/worktree/use-owner-teardown-snapshot";
 import {
+  queueEditOpenForChat,
+  queueEditStagingIsOpen,
+  queueEditStagingKey,
   readStagedWorktreeIntent,
   stagedWorktreeIntentRevision,
   type WorktreeStagingKey,
@@ -188,6 +194,7 @@ import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-sto
 import type { StagedSandboxTarget } from "@/stores/composer/staged-sandbox-store";
 import {
   dispatchedWorktreeIntentForDisplay,
+  failedWorktreePathsForDisplay,
   isWindowedTranscript,
   mergeWorktreeIntentsForDisplay,
   projectQueueWithPendingCancellations,
@@ -199,7 +206,11 @@ import {
   type PreSnapshotRetryEvidence,
 } from "@/stores/chats/chat-session-store";
 import type { ChatStopConfirmationTarget } from "@/stores/chats/chat-turn-lifecycle";
-import { queueItemsInFlight } from "@/stores/chats/queue-edit-custody";
+import {
+  queueEditWorktreeIntent,
+  queueItemsInFlight,
+  queuedRowWorktreeIntentAfterEdit,
+} from "@/stores/chats/queue-edit-custody";
 import {
   QueuedMessageStagesContext,
   type QueuedMessageStages,
@@ -305,6 +316,7 @@ import {
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useRecordHostOlderThanDataRefusal } from "@/hooks/chats/use-host-refuses-epic-store";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
+import { useHostRecoversMissingFolders } from "@/hooks/workspace/use-host-recovers-missing-folders";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useQueuedPromptBlobRepair } from "@/hooks/chats/use-queued-prompt-blob-repair";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
@@ -337,6 +349,7 @@ import {
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import {
   deriveWorktreeBindingWorkspaceAvailability,
+  sendBlockingMissingWorktreePaths,
   effectiveMissingWorktreePaths,
   WORKSPACE_COMPOSER_READY,
   type WorkspaceComposerAvailability,
@@ -844,7 +857,6 @@ function ChatTileForChat(props: ChatTileProps) {
         data-node-id={node.id}
         className="flex h-full min-h-0 flex-col"
       >
-        <ChatStartedByLine epicId={epicId} chatId={node.id} />
         {deadTileBanner}
         <ChatTileCatchingUpBanner
           chat={servingKey}
@@ -868,7 +880,6 @@ function ChatTileForChat(props: ChatTileProps) {
       className="flex h-full min-h-0 flex-col"
       data-node-id={node.id}
     >
-      <ChatStartedByLine epicId={epicId} chatId={node.id} />
       {deadTileBanner}
       <ChatTileCatchingUpBanner
         chat={servingKey}
@@ -2035,47 +2046,58 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                 className="relative flex min-h-0 flex-1 flex-col [container-type:size]"
               >
                 <ChatSandboxDestroyedLine hostId={view.tabHostId} />
-                <TranscriptQueuePauseReasonSupportContext
-                  value={queuePauseReasonSupport}
+                <SandboxSetupTaskTranscript
+                  hostId={view.tabHostId}
+                  epicId={view.currentEpicId}
+                  chatId={view.node.id}
+                  visible={view.surfaceVisible}
+                  canAct={view.canUseSandboxSetup}
+                  worktreeBinding={view.worktreeBinding}
                 >
-                  <ChatSessionMessagesSurface
-                    snapshotLoaded={view.snapshotLoaded}
-                    thinkingTokensSource={view.handle.store}
-                    connectionStatus={view.connectionStatus}
-                    fatalClose={view.fatalClose}
-                    preSnapshotRetries={view.preSnapshotRetries}
-                    preSnapshotReloadStartedAt={view.preSnapshotReloadStartedAt}
-                    onRetry={view.onChatRetryFromUser}
-                    preContent={view.preContent}
-                    restoreContext={view.restoreContext}
-                    node={view.node}
-                    taskTitle={view.taskTitle}
-                    epicId={view.currentEpicId}
-                    viewTabId={view.viewTabId}
-                    tabHostId={view.tabHostId}
-                    workspaceRoots={view.linkResolutionRoots}
-                    messages={view.messages}
-                    activeTurnId={view.activeTurnId}
-                    transcriptWindow={view.transcriptWindow}
-                    onVisibleOrdinalRangeChange={onVisibleOrdinalRangeChange}
-                    onFindReadOrdinalChange={onFindReadOrdinalChange}
-                    baselineEpoch={view.transcriptBaselineEpoch}
-                    hydrationSequence={view.transcriptHydrationSequence}
-                    coldRewrittenMessageIds={view.coldRewrittenMessageIds}
-                    backgroundItems={view.lower.backgroundItems}
-                    scrollRequest={backgroundScrollRequest}
-                    onScrollRequestSettled={onScrollRequestSettled}
-                    surfaceVisible={view.surfaceVisible}
-                    systemOverlayActive={systemOverlayActive}
-                    getMessageActions={view.getMessageActions}
-                    nextStepActions={view.nextStepActions}
-                    planActions={view.planActions}
-                    composerOverlayHeight={
-                      lowerSurfacesElement === null ? 0 : lowerSurfacesHeight
-                    }
-                    subagentDrillIn={subagentDrillIn}
-                  />
-                </TranscriptQueuePauseReasonSupportContext>
+                  <TranscriptQueuePauseReasonSupportContext
+                    value={queuePauseReasonSupport}
+                  >
+                    <ChatSessionMessagesSurface
+                      snapshotLoaded={view.snapshotLoaded}
+                      thinkingTokensSource={view.handle.store}
+                      connectionStatus={view.connectionStatus}
+                      fatalClose={view.fatalClose}
+                      preSnapshotRetries={view.preSnapshotRetries}
+                      preSnapshotReloadStartedAt={
+                        view.preSnapshotReloadStartedAt
+                      }
+                      onRetry={view.onChatRetryFromUser}
+                      preContent={view.preContent}
+                      restoreContext={view.restoreContext}
+                      node={view.node}
+                      taskTitle={view.taskTitle}
+                      epicId={view.currentEpicId}
+                      viewTabId={view.viewTabId}
+                      tabHostId={view.tabHostId}
+                      workspaceRoots={view.linkResolutionRoots}
+                      messages={view.messages}
+                      activeTurnId={view.activeTurnId}
+                      transcriptWindow={view.transcriptWindow}
+                      onVisibleOrdinalRangeChange={onVisibleOrdinalRangeChange}
+                      onFindReadOrdinalChange={onFindReadOrdinalChange}
+                      baselineEpoch={view.transcriptBaselineEpoch}
+                      hydrationSequence={view.transcriptHydrationSequence}
+                      coldRewrittenMessageIds={view.coldRewrittenMessageIds}
+                      backgroundItems={view.lower.backgroundItems}
+                      scrollRequest={backgroundScrollRequest}
+                      onScrollRequestSettled={onScrollRequestSettled}
+                      surfaceVisible={view.surfaceVisible}
+                      systemOverlayActive={systemOverlayActive}
+                      getMessageActions={view.getMessageActions}
+                      nextStepActions={view.nextStepActions}
+                      planActions={view.planActions}
+                      composerOverlayHeight={
+                        lowerSurfacesElement === null ? 0 : lowerSurfacesHeight
+                      }
+                      subagentDrillIn={subagentDrillIn}
+                    />
+                  </TranscriptQueuePauseReasonSupportContext>
+                </SandboxSetupTaskTranscript>
                 {/*
                  * SurfaceActivityProvider narrows catalog/provider query subscriptions
                  * to the one focused pane+tab. A visible split partner keeps rendering
@@ -2215,17 +2237,70 @@ function teardownSendRefusalReason(
  * the user confirms (a blocking approval can arrive, the turn can start
  * stopping), so `refusal` reads current state and returns the sentence to
  * surface instead of dispatching, or `null` when the send is still
- * eligible. Never a silent no-op: an ineligible confirm states why.
+ * eligible. Never a silent no-op: an ineligible confirm states why. That
+ * holds for a queued message's edit too. When its row begins or leaves the
+ * queue, the dialog closes at that moment and says why, and a confirm
+ * that still finds the edit ended says the same.
+ * `folders` names what the gate judges the send's rebind by.
  */
 type GatedChatSend = {
   readonly submit: ChatComposerSubmitInput;
   readonly dispatch: (input: ChatComposerSubmitInput) => boolean;
   readonly refusal: () => string | null;
+  readonly folders: GatedSendFolders;
+};
+
+// The folders a gated send would commit: the chat's staged pick for a send,
+// or, for a queued message's edit, that message's own folders as saving it
+// would leave them. `messageId` tells a row that began from one removed.
+type GatedSendFolders =
+  | { readonly kind: "staged" }
+  | {
+      readonly kind: "queue-edit";
+      readonly queueItemId: string;
+      readonly messageId: string;
+      readonly editSessionId: string;
+    };
+
+const STAGED_SEND_FOLDERS: GatedSendFolders = { kind: "staged" };
+
+const QUEUE_EDIT_DIALOG_ROW_STARTED =
+  "This message already started in its original folder. Nothing was changed.";
+const QUEUE_EDIT_DIALOG_ROW_REMOVED =
+  "This message was removed from the queue. Nothing was changed.";
+
+// Said as the folder dialog closes on a queued message's edit whose row has
+// left the queue, begun or removed: nothing was saved.
+function sayQueueEditDialogClosed(
+  folders: GatedSendFolders,
+  live: ChatSessionState,
+): void {
+  if (folders.kind !== "queue-edit") return;
+  toast(
+    queuedPromptHasBegun(live, folders.messageId)
+      ? QUEUE_EDIT_DIALOG_ROW_STARTED
+      : QUEUE_EDIT_DIALOG_ROW_REMOVED,
+  );
+}
+
+// A queued message's edit is confirmed by saving it; the switch comes when
+// the message is sent from the queue.
+function teardownChoiceFor(folders: GatedSendFolders): "submit" | "save" {
+  return folders.kind === "queue-edit" ? "save" : "submit";
+}
+
+// A gated send's rebind as live state judges it, when the send is armed and
+// again when its consent is confirmed: what to compare for drift, whether it
+// rebinds at all, and the holders to disclose.
+type GatedSendJudgement = {
+  readonly capture: WorktreeCommitCapture;
+  readonly commitsRebind: boolean;
+  readonly holders: readonly WorktreeBusyHolder[];
 };
 
 // What the rebind gate did with a send: dispatched it (accepted or refused
 // at once), or armed the teardown dialog, in which case `accepted` settles
-// with the dialog - `true` once "Send and switch" dispatched it, `false` on
+// with the dialog - `true` once its confirm dispatched it, `false` on
 // dismiss or when the armed send is dropped. The composer keeps its text
 // until then and clears only on `true`.
 type GatedChatSendOutcome =
@@ -2398,6 +2473,8 @@ function useChatTileSessionViewModel(
       autoPermissionModeProtocolSupported:
         s.autoPermissionModeProtocolSupported,
       ultracodeProtocolSupported: s.ultracodeProtocolSupported,
+      queuedWorktreeIntentProtocolSupported:
+        s.queuedWorktreeIntentProtocolSupported,
       draftBlobBridgeSupported: s.draftBlobBridgeSupported,
       interviewDeliveryRetryProtocolSupported:
         s.interviewDeliveryRetryProtocolSupported,
@@ -2490,20 +2567,29 @@ function useChatTileSessionViewModel(
     state.acceptedActions,
     consumedWorktreeIntentClientActionId,
   );
+  const seededChatWorktreeIntent = useMemo(
+    () =>
+      seededWorktreeIntentForDisplay(
+        state.messageDelivery,
+        state.worktreeBinding,
+      ),
+    [state.messageDelivery, state.worktreeBinding],
+  );
   const inFlightChatWorktreeIntent = useMemo(
     () =>
       mergeWorktreeIntentsForDisplay(
-        seededWorktreeIntentForDisplay(
-          state.messageDelivery,
-          state.worktreeBinding,
-        ),
+        seededChatWorktreeIntent?.intent ?? null,
         dispatchedChatWorktreeIntent,
       ),
-    [
-      state.messageDelivery,
-      state.worktreeBinding,
-      dispatchedChatWorktreeIntent,
-    ],
+    [seededChatWorktreeIntent, dispatchedChatWorktreeIntent],
+  );
+  const failedChatWorktreePaths = useMemo(
+    () =>
+      failedWorktreePathsForDisplay(
+        seededChatWorktreeIntent,
+        dispatchedChatWorktreeIntent,
+      ),
+    [seededChatWorktreeIntent, dispatchedChatWorktreeIntent],
   );
   const stagedChatWorkspacePaths = useMemo<ReadonlySet<string>>(() => {
     if (stagedChatWorktreeIntent === undefined) {
@@ -2513,10 +2599,45 @@ function useChatTileSessionViewModel(
       stagedChatWorktreeIntent.entries.map((entry) => entry.workspacePath),
     );
   }, [stagedChatWorktreeIntent]);
-  const effectiveMissingPaths = effectiveMissingWorktreePaths(
+  // Only a prompt item can be loaded into the composer for editing, so narrow
+  // here rather than at each consumer: this feeds the composer's settings seed
+  // and its remount key, neither of which a content-free managed-command item
+  // could supply.
+  const editingQueueItem =
+    projectedQueue.items.find(
+      (item): item is OpenChatQueuedPromptItem =>
+        item.kind === "prompt" &&
+        item.queueItemId === uiState.editingQueueItemId,
+    ) ?? null;
+  const activeEditingQueueItemId = editingQueueItem?.queueItemId ?? null;
+  const activeEditingMessageId = editingQueueItem?.messageId ?? null;
+  const queueEditWorkspace = useQueueEditWorkspace({
+    hostId: viewModelHostId,
+    epicId: currentEpicId,
+    chatId: node.id,
+    edit:
+      activeEditingQueueItemId === null || uiState.queueEditSessionId === null
+        ? null
+        : {
+            queueItemId: activeEditingQueueItemId,
+            sessionId: uiState.queueEditSessionId,
+          },
+    rowWorktreeIntent: editingQueueItem?.worktreeIntent ?? null,
+    seeded: seededChatWorktreeIntent,
+    binding: state.worktreeBinding,
+    carriesWorktreeIntent: state.queuedWorktreeIntentProtocolSupported,
+    missingWorktreePaths: state.missingWorktreePaths,
+  });
+  // While a queued message is edited, Save is gated on THAT message's folders,
+  // the ones the picker shows, not on what the chat's next send would use.
+  const chatMissingPaths = effectiveMissingWorktreePaths(
     state.missingWorktreePaths,
     stagedChatWorkspacePaths,
   );
+  const effectiveMissingPaths =
+    queueEditWorkspace === null
+      ? chatMissingPaths
+      : queueEditWorkspace.missingWorktreePaths;
   const refreshMissingWorktreePaths = state.refreshMissingWorktreePaths;
   const clearMissingPathsAfterBindingCommit = useCallback(
     (changedWorkspacePaths: ReadonlyArray<string>): void => {
@@ -2540,12 +2661,13 @@ function useChatTileSessionViewModel(
   // Composer-scoped roots: the staged worktree intent layers over the binding
   // (`stagedEntry ?? bindingEntry`), matching what the send path will
   // materialize. Next-message surfaces - the composer's mention search and
-  // slash-command discovery, and the inline-edit composer whose resend also
-  // carries the staged intent - read these, so a staged replacement stops
-  // discovery from probing the superseded (possibly deleted) worktree path.
+  // slash-command discovery (outside a queued message's edit, see below), and
+  // the inline-edit composer whose resend also carries the staged intent -
+  // read these, so a staged replacement stops discovery from probing the
+  // superseded (possibly deleted) worktree path.
   // History-scoped link resolution below intentionally stays on the committed
   // binding: existing messages ran in the old workspace.
-  const composerMentionRoots = useMemo(
+  const nextSendMentionRoots = useMemo(
     () =>
       mentionRootsFromWorktreeBindingAndIntent(
         state.worktreeBinding,
@@ -2553,15 +2675,31 @@ function useChatTileSessionViewModel(
       ),
     [state.worktreeBinding, stagedChatWorktreeIntent],
   );
-  // The folder the next run starts its CLI in, for alias routes. The staged
-  // intent takes precedence over the binding, as for the roots above.
+  // While a queued message is edited the composer holds THAT message, so its
+  // discovery follows that message's own folders, as the chat's next send
+  // follows its staged pick. The inline edit of a sent message resends with
+  // the chat's staged pick and keeps the roots above.
+  const composerWorktreeIntent =
+    queueEditWorkspace === null
+      ? (stagedChatWorktreeIntent ?? null)
+      : queueEditWorkspace.worktreeIntent;
+  const composerMentionRoots = useMemo(
+    () =>
+      mentionRootsFromWorktreeBindingAndIntent(
+        state.worktreeBinding,
+        composerWorktreeIntent,
+      ),
+    [state.worktreeBinding, composerWorktreeIntent],
+  );
+  // The folder alias routes are read in for the run the composer's message
+  // starts, from the same choice as the composer's roots.
   const composerRunWorkingDirectory = useMemo(
     () =>
       runDirectoryFromWorktreeBindingAndIntent(
         state.worktreeBinding,
-        stagedChatWorktreeIntent ?? null,
+        composerWorktreeIntent,
       ),
-    [state.worktreeBinding, stagedChatWorktreeIntent],
+    [state.worktreeBinding, composerWorktreeIntent],
   );
   const isFolderlessWorkspace = worktreeBindingIsFolderless(
     state.worktreeBinding,
@@ -2576,16 +2714,17 @@ function useChatTileSessionViewModel(
     !isFolderlessWorkspace,
     activeHostId,
   );
-  // The exact roots the active composer resolves to for slash-command
-  // discovery (`ChatComposerImpl` derives the same value internally from
-  // `composerMentionRoots` + this same fallback flag). The context-usage
-  // chip's own catalog lookup shares this rather than the raw
-  // `composerMentionRoots`, so it lands on the SAME `agent.gui.listCommands`
+  // The roots the tile's own send paths - next steps, compact, a sent
+  // message's inline edit - find their slash commands under. They send to the
+  // chat's next-send folders, so they read those, resolved with the same
+  // fallback flag `ChatComposerImpl` applies to `composerMentionRoots`.
+  // Outside a queued message's edit the two are equal, so the context-usage
+  // chip and the action catalog land on the SAME `agent.gui.listCommands`
   // cache entry the composer already warmed instead of opening a second one
   // with a different (and, on a folder-fallback chat, narrower) working
   // directory set.
-  const resolvedComposerMentionRoots = useWorkspaceMentionRoots(
-    composerMentionRoots,
+  const resolvedNextSendMentionRoots = useWorkspaceMentionRoots(
+    nextSendMentionRoots,
     !isFolderlessWorkspace,
     activeHostId,
   );
@@ -2750,17 +2889,6 @@ function useChatTileSessionViewModel(
     },
     renderedDisplayContext,
   );
-  // Only a prompt item can be loaded into the composer for editing, so narrow
-  // here rather than at each consumer: this feeds the composer's settings seed
-  // and its remount key, neither of which a content-free managed-command item
-  // could supply.
-  const editingQueueItem =
-    projectedQueue.items.find(
-      (item): item is OpenChatQueuedPromptItem =>
-        item.kind === "prompt" &&
-        item.queueItemId === uiState.editingQueueItemId,
-    ) ?? null;
-  const activeEditingQueueItemId = editingQueueItem?.queueItemId ?? null;
   const chatSettingsSeed = state.chat?.settings ?? null;
   const importedSourceProvider =
     importedProvenance(state.events)?.sourceProvider ?? null;
@@ -2798,6 +2926,11 @@ function useChatTileSessionViewModel(
     () => handle.store.getState().draftBlobBridgeSupported,
     [handle.store],
   );
+  // Any pane's edit, not this tile's alone: the composer draft is the chat's.
+  const isQueueEditOpen = useCallback(
+    () => queueEditOpenForChat(viewModelHostId, currentEpicId, node.id),
+    [currentEpicId, node.id, viewModelHostId],
+  );
   const getQueuedSteerRestartConfirmationSupported =
     handle.store.getState().queuedSteerRestartConfirmationSupported;
   // Declared HERE rather than beside its other readers further down: the
@@ -2811,6 +2944,7 @@ function useChatTileSessionViewModel(
     scope: handoffScope,
     profileUserId: profile?.userId ?? null,
     getDraftBlobBridgeSupported,
+    isQueueEditOpen,
   });
   useChatSetupFailureRestoreDriver({
     handle,
@@ -3051,11 +3185,11 @@ function useChatTileSessionViewModel(
     hostClient: tabHostClient,
     harnessId: currentComposerSettings.harnessId,
     profileId: currentComposerSettings.profileId,
-    // `resolvedComposerMentionRoots`, not the raw roots, for the same reason the
-    // context-usage chip above uses it: on a folder-fallback chat the two differ,
+    // `resolvedNextSendMentionRoots`, not the raw roots, for the same reason the
+    // context-usage chip uses it: on a folder-fallback chat the two differ,
     // and the raw set opens a SECOND, narrower cache entry - losing the dedupe
     // and resolving against a catalog the composer never saw.
-    workingDirectories: resolvedComposerMentionRoots,
+    workingDirectories: resolvedNextSendMentionRoots,
     enabled: activationQueries.discoverActionSlashCommands,
     localCommands: NO_LOCAL_SLASH_COMMANDS,
   });
@@ -3291,7 +3425,7 @@ function useChatTileSessionViewModel(
       currentComposerSettings,
       editSettings,
       slashCatalog,
-      mentionRoots: composerMentionRoots,
+      mentionRoots: nextSendMentionRoots,
       fallbackToGlobalMentionRoots: !isFolderlessWorkspace,
       currentEpicId,
       node,
@@ -3379,8 +3513,23 @@ function useChatTileSessionViewModel(
     hasActiveTurn: composerActiveTurnStatus !== null,
     ptyLive: false,
   });
+  // A queued message's edit stops nothing when it is saved. When its row
+  // starts, the host stops this chat's own shells in a worktree the row
+  // leaves, and never a turn: the row starts only once the turn has ended. So
+  // its disclosure leaves the turn out, and with it every shell outside the
+  // worktrees left (only stopping the turn reaches those).
+  const snapshotQueuedRowTeardownHolders = useOwnerTeardownSnapshot({
+    epicId: currentEpicId,
+    hostId: activeHostId,
+    ownerKind: "chat",
+    ownerId: node.id,
+    ownerLabel: node.name,
+    hasActiveTurn: false,
+    ptyLive: false,
+  });
   const [teardownDialog, setTeardownDialog] = useState<{
     readonly holders: readonly WorktreeBusyHolder[];
+    readonly choice: "submit" | "save";
   } | null>(null);
   const pendingSubmitRef = useRef<ArmedTeardownSubmit<ArmedChatSend> | null>(
     null,
@@ -3460,8 +3609,111 @@ function useChatTileSessionViewModel(
     ],
   );
 
+  // A gated send's rebind, judged when the gate runs and again at confirm:
+  // `null` when the queued message whose edit it judges has left the queue.
+  const judgeGatedSend = useCallback(
+    (folders: GatedSendFolders): GatedSendJudgement | null => {
+      const binding = state.worktreeBinding;
+      if (folders.kind === "staged") {
+        const stagedKey: WorktreeStagingKey = {
+          surface: "owner",
+          hostId: activeHostId,
+          epicId: currentEpicId,
+          ownerKind: "chat",
+          ownerId: node.id,
+        };
+        const draft = readStagedWorktreeIntent(stagedKey);
+        const snapshot = snapshotTeardownHolders(
+          droppedRunDirectoriesFromDraft({
+            binding,
+            draft,
+            removedWorkspacePaths: [],
+          }),
+        );
+        return {
+          capture: {
+            draft,
+            revision: stagedWorktreeIntentRevision(stagedKey),
+            binding,
+            removedWorkspacePaths: [],
+            stopTargets: snapshot.stopTargets,
+          },
+          commitsRebind: worktreeDraftCommitsRebind({
+            binding,
+            draft,
+            removedWorkspacePaths: [],
+          }),
+          holders: snapshot.holders,
+        };
+      }
+      // A queued message's edit is judged by what `submitQueueEdit` will
+      // send, read as it reads it: live, not from this render. The composer
+      // can save through the closure of the render that began the save, once
+      // its images are ready, and a pick made in between still rides it.
+      const editKey = queueEditStagingKey(
+        viewModelHostId,
+        currentEpicId,
+        node.id,
+        { queueItemId: folders.queueItemId, sessionId: folders.editSessionId },
+      );
+      // The edit has ended, and its picks with it, though the session's queue
+      // can still list the row: the panel drops a row whose message has just
+      // been persisted, a frame before the queue does.
+      if (!queueEditStagingIsOpen(editKey)) return null;
+      const live = handle.store.getState();
+      const row = live.queue.items.find(
+        (item) => item.queueItemId === folders.queueItemId,
+      );
+      if (row === undefined || row.kind !== "prompt") return null;
+      const picked = readStagedWorktreeIntent(editKey);
+      const rowIntent = row.worktreeIntent ?? null;
+      const editedIntent = queuedRowWorktreeIntentAfterEdit(rowIntent, picked);
+      // Only a save that changes the message's folders commits them; it stops
+      // shells in every bound worktree the row then leaves.
+      const changesFolders =
+        live.queuedWorktreeIntentProtocolSupported === true &&
+        queueEditWorktreeIntent(picked, rowIntent, {
+          owed:
+            seededWorktreeIntentForDisplay(
+              live.messageDelivery,
+              live.worktreeBinding,
+            )?.intent ?? null,
+          binding: live.worktreeBinding,
+        }) !== null;
+      const left = changesFolders
+        ? worktreesLeftByQueueEdit({
+            binding: live.worktreeBinding,
+            editedIntent,
+          })
+        : [];
+      const snapshot = snapshotQueuedRowTeardownHolders(left);
+      return {
+        capture: {
+          draft: editedIntent,
+          revision: stagedWorktreeIntentRevision(editKey),
+          binding: live.worktreeBinding,
+          removedWorkspacePaths: [],
+          stopTargets: snapshot.stopTargets,
+        },
+        commitsRebind: left.length > 0,
+        holders: snapshot.holders,
+      };
+    },
+    [
+      activeHostId,
+      currentEpicId,
+      handle.store,
+      node.id,
+      snapshotQueuedRowTeardownHolders,
+      snapshotTeardownHolders,
+      state.worktreeBinding,
+      viewModelHostId,
+    ],
+  );
+
   // The one rebind-consent gate for every send-shaped path this tile owns —
-  // composer submits, next-step clicks, implement-plan, compaction. A path
+  // composer submits, next-step clicks, implement-plan, compaction, and the
+  // save of a queued message's edit that changes its folders. A path
   // that calls `chatActions.sendMessage` without passing through here
   // reopens one of two holes: a phantom disclosure on a no-op draft, or a
   // staged rebind committing silently.
@@ -3472,46 +3724,19 @@ function useChatTileSessionViewModel(
         kind: "dispatched",
         accepted: dispatch(submit),
       });
-      const stagedKey: WorktreeStagingKey = {
-        surface: "owner",
-        hostId: activeHostId,
-        epicId: currentEpicId,
-        ownerKind: "chat",
-        ownerId: node.id,
-      };
+      const judged = judgeGatedSend(send.folders);
+      if (judged === null) return { kind: "dispatched", accepted: false };
       // The disclosure is consent for the rebind a send would commit. A send
       // whose draft commits nothing (none staged, or one that restates the
       // committed binding) has no rebind to consent to — gating it would put
       // "Send in the new folder?" in front of every steer of a busy agent.
-      if (
-        !worktreeDraftCommitsRebind({
-          binding: state.worktreeBinding,
-          draft: readStagedWorktreeIntent(stagedKey),
-          removedWorkspacePaths: [],
-        })
-      ) {
-        return dispatched();
-      }
-      const snapshot = snapshotTeardownHolders(
-        droppedRunDirectoriesFromDraft({
-          binding: state.worktreeBinding,
-          draft: readStagedWorktreeIntent(stagedKey),
-          removedWorkspacePaths: [],
-        }),
-      );
-      const capture: WorktreeCommitCapture = {
-        draft: readStagedWorktreeIntent(stagedKey),
-        revision: stagedWorktreeIntentRevision(stagedKey),
-        binding: state.worktreeBinding,
-        removedWorkspacePaths: [],
-        stopTargets: snapshot.stopTargets,
-      };
-      if (snapshot.holders.length > 0) {
+      if (!judged.commitsRebind) return dispatched();
+      if (judged.holders.length > 0) {
         // One armed send at a time: a second one arriving while the dialog
         // asks about the first (a composer send whose image preparation
         // finished after a next-step click armed it) would replace the send
-        // the dialog is about, and "Send and switch" would dispatch the
-        // wrong prompt. It is refused instead, so its text stays put.
+        // the dialog is about, and its confirm would dispatch the wrong
+        // prompt. It is refused instead, so its text stays put.
         if (pendingSubmitRef.current !== null) {
           return { kind: "dispatched", accepted: false };
         }
@@ -3521,21 +3746,18 @@ function useChatTileSessionViewModel(
         });
         pendingSubmitRef.current = {
           input: { send, settle },
-          capture,
+          capture: judged.capture,
           ownerId: node.id,
         };
-        setTeardownDialog({ holders: snapshot.holders });
+        setTeardownDialog({
+          holders: judged.holders,
+          choice: teardownChoiceFor(send.folders),
+        });
         return { kind: "armed", accepted };
       }
       return dispatched();
     },
-    [
-      activeHostId,
-      currentEpicId,
-      node.id,
-      snapshotTeardownHolders,
-      state.worktreeBinding,
-    ],
+    [judgeGatedSend, node.id],
   );
 
   const submitBoundSandboxMessage = useBoundSandboxSend({
@@ -3573,6 +3795,7 @@ function useChatTileSessionViewModel(
           onOriginSignIn === null
             ? NO_LIVE_SEND_REFUSAL
             : () => (onOriginSignIn() ? null : EVICTED_SEND_FAILED_MESSAGE),
+        folders: STAGED_SEND_FOLDERS,
       }).accepted;
     },
     [
@@ -3648,35 +3871,60 @@ function useChatTileSessionViewModel(
       )
         return false;
       if (activeEditingQueueItemId !== null) {
-        if (!canAct) return false;
+        const editSessionId = uiState.queueEditSessionId;
+        const messageId = activeEditingMessageId;
+        if (!canAct || editSessionId === null || messageId === null) {
+          return false;
+        }
         // Cmd+Enter in edit mode = save-and-steer (decision 14): the steer
         // carries the settings and the host picks safe-point vs interrupt-restart
         // (any drift was already confirmed by the composer's steer dialog).
         // Plain Enter just saves the edit with its restamped settings.
         //
         // ONE call for both frames, so the store holds the whole submission -
-        // text, annotation cards, settings, intent - from before this returns
-        // `true` and the composer clears. A `null` means nothing is held, and
-        // the draft stays where it is.
-        const actionId = chatActions.submitQueueEdit({
-          queueItemId: activeEditingQueueItemId,
-          content: input.content,
-          restore: input.restore,
-          settings: input.settings,
-          intent:
-            input.deliveryPolicy === "after_safe_point" ? "steer" : "save",
-          // Confirmed only when the composer's settings dialog asked. Every
-          // other cause to end the turn, a settings change on a harness the
-          // composer does not ask for included, is asked by the queue's
-          // dialog when the host refuses the steer.
-          steerRestartConfirmed:
-            input.deliveryPolicy === "after_safe_point" &&
-            input.restartConfirmed,
-          steerInitiatorId: node.instanceId,
-        });
-        if (actionId === null) return false;
-        dispatchUi({ type: "setEditingQueueItemId", editingQueueItemId: null });
-        return true;
+        // text, annotation cards, settings, intent - from before the dispatch
+        // returns `true` and the composer clears. A `null` means nothing is
+        // held, and the draft stays where it is.
+        //
+        // A save that moves the message off a worktree this chat's shells run
+        // in asks first, through the same gate as a send, judged by the
+        // message's own folders. Cancelling leaves the edit open, its text and
+        // picks untouched.
+        const queueItemId = activeEditingQueueItemId;
+        return submitThroughRebindGate({
+          submit: input,
+          dispatch: (message) => {
+            const actionId = chatActions.submitQueueEdit({
+              queueItemId,
+              editSessionId,
+              content: message.content,
+              restore: message.restore,
+              settings: message.settings,
+              intent:
+                message.deliveryPolicy === "after_safe_point"
+                  ? "steer"
+                  : "save",
+              // Confirmed only when the composer's settings dialog asked.
+              // Every other cause to end the turn, a settings change on a
+              // harness the composer does not ask for included, is asked by
+              // the queue's dialog when the host refuses the steer.
+              steerRestartConfirmed:
+                message.deliveryPolicy === "after_safe_point" &&
+                message.restartConfirmed,
+              steerInitiatorId: node.instanceId,
+            });
+            if (actionId === null) return false;
+            dispatchUi({ type: "endQueueEdit" });
+            return true;
+          },
+          refusal: NO_LIVE_SEND_REFUSAL,
+          folders: {
+            kind: "queue-edit",
+            queueItemId,
+            messageId,
+            editSessionId,
+          },
+        }).accepted;
       }
       if (props.restingSandbox !== undefined)
         return submitBoundSandboxMessage(input);
@@ -3690,10 +3938,13 @@ function useChatTileSessionViewModel(
     },
     [
       activeEditingQueueItemId,
+      activeEditingMessageId,
+      uiState.queueEditSessionId,
       props.restingSandbox,
       submitBoundSandboxMessage,
       evictedSend,
       submitLiveMessage,
+      submitThroughRebindGate,
       canAct,
       chatActions,
       dispatchUi,
@@ -3781,14 +4032,19 @@ function useChatTileSessionViewModel(
         sourceChatId: node.id,
         sourceChatTitle: state.chat?.title ?? "",
         sourceOwnerUserId: state.chat?.userId ?? null,
+        command: input.command,
         content: input.content,
         settings: input.settings,
         accountContext: useAccountContextStore.getState().accountContext,
         // The source's visible workspace - its binding overlaid with any unsent
-        // staged pick - so the fork works where the source's composer shows.
+        // staged pick, or, while a queued message is edited, with that
+        // message's own folders, since the side chat replaces it - so the fork
+        // works where the source's composer shows.
         worktreeIntent: visibleWorktreeIntent(
           state.worktreeBinding,
-          readStagedWorktreeIntent(stagedKey),
+          queueEditWorkspace === null
+            ? readStagedWorktreeIntent(stagedKey)
+            : queueEditWorkspace.worktreeIntent,
         ),
         placement: sideChatPlacementForTile(viewTabId, node.id),
         createChat: (request, callbacks) =>
@@ -3815,7 +4071,7 @@ function useChatTileSessionViewModel(
       // The composer clears its accepted draft immediately. End that edit
       // now too, so a delayed create cannot clear a subsequent queue edit.
       if (activeEditingQueueItemId !== null) {
-        dispatchUi({ type: "setEditingQueueItemId", editingQueueItemId: null });
+        dispatchUi({ type: "endQueueEdit" });
       }
       return true;
     },
@@ -3828,6 +4084,7 @@ function useChatTileSessionViewModel(
       dispatchUi,
       node.id,
       profile,
+      queueEditWorkspace,
       state.chat,
       state.worktreeBinding,
       viewTabId,
@@ -3897,6 +4154,7 @@ function useChatTileSessionViewModel(
         },
         dispatch: dispatchUserSend,
         refusal: nextStepSendRefusal,
+        folders: STAGED_SEND_FOLDERS,
       });
       return outcome.kind === "dispatched" && outcome.accepted;
     },
@@ -4012,6 +4270,7 @@ function useChatTileSessionViewModel(
         },
         dispatch: dispatchCompactSend,
         refusal: nextStepSendRefusal,
+        folders: STAGED_SEND_FOLDERS,
       });
     },
     [
@@ -4058,6 +4317,7 @@ function useChatTileSessionViewModel(
       },
       dispatch: dispatchUserSend,
       refusal: nextStepSendRefusal,
+      folders: STAGED_SEND_FOLDERS,
     });
     return outcome.kind === "dispatched" && outcome.accepted;
   }, [
@@ -4107,6 +4367,23 @@ function useChatTileSessionViewModel(
     },
     [isCopy, currentEpicId, node.id, updateChatRunSettingsMutateAsync],
   );
+  // The folder dialog asking about an edit's Save closes the moment the
+  // edit's row leaves the queue, saying why: nothing is left to save, and
+  // its Save button goes with it.
+  const closeTeardownForDepartedRow = useCallback(
+    (queueItemId: string): void => {
+      const armed = pendingSubmitRef.current;
+      if (armed === null) return;
+      const { folders } = armed.input.send;
+      if (folders.kind !== "queue-edit" || folders.queueItemId !== queueItemId)
+        return;
+      pendingSubmitRef.current = null;
+      armed.input.settle(false);
+      setTeardownDialog(null);
+      sayQueueEditDialogClosed(folders, handle.store.getState());
+    },
+    [handle.store],
+  );
   const {
     editQueuedItem,
     cancelQueuedItem,
@@ -4131,6 +4408,7 @@ function useChatTileSessionViewModel(
     dispatchUi,
     setEpicRunSettings,
     persistChatRunSettings,
+    onEditedRowLeftQueue: closeTeardownForDepartedRow,
   });
   const handleForkOpenChange = useCallback(
     (open: boolean): void => {
@@ -4168,7 +4446,17 @@ function useChatTileSessionViewModel(
           // active before there is an owned turn for the "stop" wording.
           hasActiveTurn: composerActiveTurnStatus !== null,
           ownerLabel: node.name,
-          inFlightWorktreeIntent: inFlightChatWorktreeIntent,
+          // While a queued message is edited the picker shows that message's
+          // folders: its own choice over the chat's owed request.
+          inFlightWorktreeIntent:
+            queueEditWorkspace === null
+              ? inFlightChatWorktreeIntent
+              : queueEditWorkspace.inFlightWorktreeIntent,
+          failedWorktreePaths:
+            queueEditWorkspace === null
+              ? failedChatWorktreePaths
+              : queueEditWorkspace.failedWorktreePaths,
+          queueEdit: queueEditWorkspace?.surface ?? null,
           missingWorktreePaths: effectiveMissingPaths,
           bindingResolved: state.snapshotLoaded,
           onBindingCommitted: clearMissingPathsAfterBindingCommit,
@@ -4185,6 +4473,8 @@ function useChatTileSessionViewModel(
     node.name,
     state.worktreeBinding,
     inFlightChatWorktreeIntent,
+    failedChatWorktreePaths,
+    queueEditWorkspace,
     effectiveMissingPaths,
     state.snapshotLoaded,
     activeTurnStatus,
@@ -4201,7 +4491,7 @@ function useChatTileSessionViewModel(
         handle={handle}
         harnessId={currentComposerSettings.harnessId}
         profileId={currentComposerSettings.profileId}
-        workingDirectories={resolvedComposerMentionRoots}
+        workingDirectories={resolvedNextSendMentionRoots}
         commandsEnabled={activationQueries.discoverCompactSlashCommands}
         onCompact={canSendNextStep ? compactConversation : null}
       />
@@ -4209,7 +4499,7 @@ function useChatTileSessionViewModel(
     [
       canSendNextStep,
       compactConversation,
-      resolvedComposerMentionRoots,
+      resolvedNextSendMentionRoots,
       currentComposerSettings.harnessId,
       currentComposerSettings.profileId,
       handle,
@@ -4461,6 +4751,8 @@ function useChatTileSessionViewModel(
     () => ({
       editingItem: editingQueueItem,
       editingItemId: activeEditingQueueItemId,
+      editChangesWorkspace: queueEditWorkspace?.changesWorkspace === true,
+      editFoldersBlocked: queueEditWorkspace?.foldersBlocked === true,
       value: projectedQueue,
       resumeRequested: pendingQueueIntent.resumeRequested,
       keepPausedRequested: pendingQueueIntent.keepPausedRequested,
@@ -4479,6 +4771,7 @@ function useChatTileSessionViewModel(
     [
       editingQueueItem,
       activeEditingQueueItemId,
+      queueEditWorkspace,
       projectedQueue,
       pendingQueueIntent,
       chatActions.pauseQueue,
@@ -4571,6 +4864,8 @@ function useChatTileSessionViewModel(
   return {
     handle,
     node,
+    canUseSandboxSetup: accessFlags.isOwner && lowerAccess.canAct && !isCopy,
+    worktreeBinding: state.worktreeBinding,
     // The title the tab strip shows. `node.name` is the tile's persisted
     // opening-name snapshot, so a chat opened before its title was generated
     // announced every finished turn as "Untitled agent" for the tile's life.
@@ -4641,7 +4936,7 @@ function useChatTileSessionViewModel(
     steerRestart,
     teardownCommit: {
       open: teardownDialog !== null,
-      choice: "submit" as const,
+      choice: teardownDialog?.choice ?? "submit",
       holders: teardownDialog?.holders ?? [],
       immediateDisabled: !canAct || profile === null,
       refusalReason: teardownSendRefusalReason(canAct, profile !== null),
@@ -4673,46 +4968,34 @@ function useChatTileSessionViewModel(
           setTeardownDialog(null);
           return;
         }
-        const stagedKey: WorktreeStagingKey = {
-          surface: "owner",
-          hostId: activeHostId,
-          epicId: currentEpicId,
-          ownerKind: "chat",
-          ownerId: node.id,
-        };
-        const liveSnapshot = snapshotTeardownHolders(
-          droppedRunDirectoriesFromDraft({
-            binding: state.worktreeBinding,
-            draft: readStagedWorktreeIntent(stagedKey),
-            removedWorkspacePaths: [],
-          }),
-        );
-        const live: WorktreeCommitCapture = {
-          draft: readStagedWorktreeIntent(stagedKey),
-          revision: stagedWorktreeIntentRevision(stagedKey),
-          binding: state.worktreeBinding,
-          removedWorkspacePaths: [],
-          stopTargets: liveSnapshot.stopTargets,
-        };
+        const { folders } = armed.input.send;
+        const live = judgeGatedSend(folders);
+        // The queued message's edit it was armed for has ended, its row begun
+        // or removed: nothing is left to save, and the dialog says so. See
+        // `GatedChatSend`.
+        if (live === null) {
+          armed.input.settle(false);
+          setTeardownDialog(null);
+          sayQueueEditDialogClosed(folders, handle.store.getState());
+          return;
+        }
         const disclosedHolders = teardownDialog?.holders ?? [];
         const drifted =
-          worktreeCommitCaptureIsStale(armed.capture, live) ||
-          teardownHolderSetDrifted(disclosedHolders, liveSnapshot.holders);
+          worktreeCommitCaptureIsStale(armed.capture, live.capture) ||
+          teardownHolderSetDrifted(disclosedHolders, live.holders);
         // Same bar as arming the dialog: a live draft that commits no rebind
         // has nothing left to re-consent to, so a drift that CLEARED the
         // rebind sends rather than re-disclosing holders forever.
-        const liveCommitsRebind = worktreeDraftCommitsRebind({
-          binding: live.binding,
-          draft: live.draft,
-          removedWorkspacePaths: live.removedWorkspacePaths,
-        });
-        if (drifted && liveCommitsRebind && liveSnapshot.holders.length > 0) {
+        if (drifted && live.commitsRebind && live.holders.length > 0) {
           pendingSubmitRef.current = {
             input: armed.input,
-            capture: live,
+            capture: live.capture,
             ownerId: node.id,
           };
-          setTeardownDialog({ holders: liveSnapshot.holders });
+          setTeardownDialog({
+            holders: live.holders,
+            choice: teardownChoiceFor(armed.input.send.folders),
+          });
           return;
         }
         setTeardownDialog(null);
@@ -4805,13 +5088,14 @@ function ContextUsageChipForChat(props: {
 }): ReactNode {
   const usage = useStore(props.handle.store, selectContextUsage);
   const client = useTabHostClient();
-  // `workingDirectories` is the composer's own resolved mention roots
-  // (`resolvedComposerMentionRoots` in the parent), not the raw chat binding -
-  // that's what makes this the SAME `agent.gui.listCommands` cache entry
-  // `useKnownSlashCommandNames` already warms, not just a query sharing its
-  // activation gate. An actionable tile therefore pays no extra RPC, and
-  // an inactive one still fetches nothing and shows no compact affordance - it
-  // also has no focusable composer to compact from.
+  // `workingDirectories` is the parent's `resolvedNextSendMentionRoots`, since
+  // compaction is sent to the chat's next-send folders. Outside a queued
+  // message's edit those are the composer's own resolved mention roots, not the
+  // raw chat binding - that's what makes this the SAME `agent.gui.listCommands`
+  // cache entry `useKnownSlashCommandNames` already warms, not just a query
+  // sharing its activation gate. An actionable tile therefore pays no extra
+  // RPC, and an inactive one still fetches nothing and shows no compact
+  // affordance - it also has no focusable composer to compact from.
   const { data: commands } = useSlashCommands("", {
     hostClient: client,
     harnessId: props.harnessId,
@@ -5036,6 +5320,10 @@ function useChatWorkspaceAvailability(args: {
     epicId: args.currentEpicId,
     enabled: !sendsToSandbox && client !== null,
   });
+  const hostRecoversMissing = useHostRecoversMissingFolders(
+    client,
+    !sendsToSandbox && args.missingWorktreePaths.length > 0,
+  );
   // A resting chat - its published copy, or its live tile served at rest -
   // sends to its sandbox, whose workspace is checked on delivery. The tab
   // host's folders cannot decide that send: it serves the copy, or it is the
@@ -5048,7 +5336,10 @@ function useChatWorkspaceAvailability(args: {
     args.worktreeBinding,
     args.snapshotLoaded,
     { count: epicWorkspaceCount, didResolutionFail: epicWorkspaces.isError },
-    args.missingWorktreePaths,
+    sendBlockingMissingWorktreePaths(
+      args.missingWorktreePaths,
+      hostRecoversMissing,
+    ),
   );
 }
 

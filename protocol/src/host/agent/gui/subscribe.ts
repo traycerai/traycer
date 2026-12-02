@@ -90,6 +90,7 @@ import {
   runtimeApprovalDecisionSchema,
   runtimeApprovalDisplayFactSchema,
   runtimeEventSchema,
+  runtimeEventSchemaPreSandboxSetupProposal,
   runtimeEventSchemaPreBrowser,
   runtimeEventSchemaPreDisplayFacts,
   runtimeEventSchemaPreFallback,
@@ -123,6 +124,7 @@ import {
   openChatEventSchemaPreProviderSelection,
   openChatSchema as openChatSchemaLive,
   openRuntimeEventSchema,
+  openRuntimeEventSchemaPreSandboxSetupProposal,
   openRuntimeEventSchemaPreNotApplied,
   openRuntimeEventSchemaPreDelivery,
   openRuntimeEventSchemaPreHtml,
@@ -171,6 +173,7 @@ import {
   chatTranscriptWindowSchemaPreProviderSelection,
   chatTranscriptWindowSchemaPreMessageDelivery,
   openChatRangeResponseSchema,
+  openChatRangeResponseSchemaPreSandboxSetupProposal,
   openChatRangeResponseSchemaPreFeedbackOrigin,
   openChatRangeResponseSchemaPreProviderSelection,
   openChatRangeResponseSchemaPreFeedbackDraft,
@@ -185,6 +188,7 @@ import {
   openChatTranscriptWindowSchemaPreConversation,
   openChatTranscriptWindowSchemaPreMcpApp,
   openChatTranscriptWindowSchema,
+  openChatTranscriptWindowSchemaPreSandboxSetupProposal,
   openChatTranscriptWindowSchemaPreFeedbackOrigin,
   openChatTranscriptWindowSchemaPreProviderSelection,
   openChatTranscriptWindowSchemaPreFeedbackDraft,
@@ -4195,7 +4199,7 @@ const chatSubscribeSharedServerFrameSchemasV121 = [
 const chatSubscribeSharedServerFrameSchemas = [
   messageDeliveryChangedServerFrameSchema,
   ...chatSubscribeCommonServerFrameSchemas,
-  blockDeltaServerFrameSchema(runtimeEventSchema),
+  blockDeltaServerFrameSchema(runtimeEventSchemaPreSandboxSetupProposal),
 ];
 // The shared frames `chat.subscribe@1.22` through `@1.24` ship: the
 // open-harness common set, pre-conversation, over the `blockDelta` whose seven
@@ -4248,7 +4252,7 @@ const chatSubscribeSharedServerFrameSchemasOpenHarnessV135 = [
 const chatSubscribeSharedServerFrameSchemasOpenHarnessV137 = [
   messageDeliveryChangedServerFrameSchema,
   ...chatSubscribeCommonServerFrameSchemasOpenHarnessV135,
-  blockDeltaServerFrameSchema(openRuntimeEventSchema),
+  blockDeltaServerFrameSchema(openRuntimeEventSchemaPreSandboxSetupProposal),
 ];
 
 // The shared frames shipped at `chat.subscribe@1.39`: the notification-digest
@@ -4256,14 +4260,14 @@ const chatSubscribeSharedServerFrameSchemasOpenHarnessV137 = [
 const chatSubscribeSharedServerFrameSchemasOpenHarnessV139 = [
   messageDeliveryChangedServerFrameSchema,
   ...chatSubscribeCommonServerFrameSchemasOpenHarnessV139,
-  blockDeltaServerFrameSchema(openRuntimeEventSchema),
+  blockDeltaServerFrameSchema(openRuntimeEventSchemaPreSandboxSetupProposal),
 ];
 
 // The shared frames frozen at `chat.subscribe@1.40`: its matching common set.
 const chatSubscribeSharedServerFrameSchemasOpenHarnessV140 = [
   messageDeliveryChangedServerFrameSchema,
   ...chatSubscribeCommonServerFrameSchemasOpenHarnessV140,
-  blockDeltaServerFrameSchema(openRuntimeEventSchema),
+  blockDeltaServerFrameSchema(openRuntimeEventSchemaPreSandboxSetupProposal),
 ];
 
 // Frozen live-shape shared frames for `chat.subscribe@1.3` (workflow-bearing
@@ -8714,6 +8718,19 @@ export const chatSubscribeV140 = defineStreamRpcContract({
   clientFrameSchema: chatSubscribeWindowedClientFrameSchemaPreUltracode,
 });
 
+/**
+ * The workspace choice a queued prompt carries of its own
+ * (`chat.subscribe@1.47`), so a client can show it while that row is edited.
+ * Spelled `.optional()` for the reason `signInParked` is: the item is built as
+ * an object literal across the host, the GUI and their suites. Null or absent
+ * reads as "no choice of its own". The host strips it below 1.47
+ * (`CHAT_SUBSCRIBE_QUEUED_WORKTREE_INTENT_MINOR`), and `1.46` and every older
+ * line bind a prompt item without it.
+ */
+const queuedPromptWorktreeIntentFields = {
+  worktreeIntent: lazySchema(() => worktreeIntentSchema.nullable().optional()),
+};
+
 // 1.41 carries the per-chat request. Earlier lines keep settings, queues,
 // fallback views and message tails exactly as their contracts defined them.
 // 1.43 adds the `slack` user payload to the live prompt item; the open queue
@@ -8722,6 +8739,7 @@ export const chatQueuedPromptItemSchema = lazySchema(() =>
   chatQueuedPromptItemSchemaPreUltracode.extend({
     settings: chatRunSettingsSchema,
     message: userMessagePayloadSchema,
+    ...queuedPromptWorktreeIntentFields,
   }),
 );
 const openChatQueuedPromptItemSchemaPreSlack = lazySchema(() =>
@@ -8729,11 +8747,20 @@ const openChatQueuedPromptItemSchemaPreSlack = lazySchema(() =>
     settings: chatRunSettingsSchemaPreProfileBinding,
   }),
 );
-export const openChatQueuedPromptItemSchema = lazySchema(() =>
+/**
+ * The open prompt item `chat.subscribe@1.44` through `1.46` ship, and `1.43`
+ * re-binds to the pre-profile settings: no `worktreeIntent`.
+ */
+const openChatQueuedPromptItemSchemaPreQueuedWorktreeIntent = lazySchema(() =>
   openChatQueuedPromptItemSchemaPreSlack.extend({
     settings: chatRunSettingsSchema,
     message: userMessagePayloadSchema,
   }),
+);
+export const openChatQueuedPromptItemSchema = lazySchema(() =>
+  openChatQueuedPromptItemSchemaPreQueuedWorktreeIntent.extend(
+    queuedPromptWorktreeIntentFields,
+  ),
 );
 export const chatQueuedItemSchema = lazySchema(() =>
   z.union([
@@ -8759,6 +8786,18 @@ const openChatQueuedItemSchemaPreSlack = lazySchema(() =>
     openChatQueuedPromptItemSchemaPreSlack,
   ]),
 );
+const openChatQueuedItemSchemaPreQueuedWorktreeIntent = lazySchema(() =>
+  z.union([
+    chatQueuedManagedCommandItemSchema,
+    chatQueuedPortForwardItemSchema,
+    chatQueuedConversationMessageItemSchema,
+    chatQueuedTaskCheckinItemSchema,
+    chatQueuedTaskOverdueItemSchema,
+    chatQueuedMemoryCurationItemSchema,
+    chatQueuedNotificationDigestItemSchema,
+    openChatQueuedPromptItemSchemaPreQueuedWorktreeIntent,
+  ]),
+);
 export const openChatQueuedItemSchema = lazySchema(() =>
   z.union([
     chatQueuedManagedCommandItemSchema,
@@ -8782,13 +8821,19 @@ const openChatQueueStateSchemaPreSlack = lazySchema(() =>
     items: z.array(openChatQueuedItemSchemaPreSlack),
   }),
 );
+/** The open queue `chat.subscribe@1.44` through `1.46` ship: prompt items without `worktreeIntent`. */
+const openChatQueueStateSchemaPreQueuedWorktreeIntent = lazySchema(() =>
+  openChatQueueStateSchemaPreUltracode.extend({
+    items: z.array(openChatQueuedItemSchemaPreQueuedWorktreeIntent),
+  }),
+);
 export const openChatQueueStateSchema = lazySchema(() =>
   openChatQueueStateSchemaPreUltracode.extend({
     items: z.array(openChatQueuedItemSchema),
   }),
 );
 const openChatQueuedPromptItemSchemaPreProfileBinding = lazySchema(() =>
-  openChatQueuedPromptItemSchema.extend({
+  openChatQueuedPromptItemSchemaPreQueuedWorktreeIntent.extend({
     settings: chatRunSettingsSchemaPreProfileBinding,
   }),
 );
@@ -8879,12 +8924,8 @@ const deliveryWorktreeIntentFields = {
   ),
 };
 
-/**
- * Absent means no wait: readers replace it on every snapshot and turn-state frame,
- * never keep it. `source` is the row's `profileId` or the removed entry's id, never
- * an alias; null when not exactly one.
- */
-export const chatAccountWaitSchema = lazySchema(() =>
+// The registered 1.46 and 1.47 lines retain their original optional field.
+const chatAccountWaitSchemaV146 = lazySchema(() =>
   z.object({
     reason: z.enum(["needs-sign-in", "removed", "waiting-for-traycer"]),
     source: z
@@ -8895,18 +8936,9 @@ export const chatAccountWaitSchema = lazySchema(() =>
       .nullable(),
   }),
 );
-export type ChatAccountWait = z.infer<typeof chatAccountWaitSchema>;
-
-export function readChatAccountWait(body: unknown): ChatAccountWait | null {
-  if (body === null || typeof body !== "object" || !("accountWait" in body))
-    return null;
-  const parsed = chatAccountWaitSchema.safeParse(body.accountWait);
-  return parsed.success ? parsed.data : null;
-}
-
-const accountWaitFields = {
+const accountWaitFieldsV146 = {
   accountWait: lazySchema(() =>
-    chatAccountWaitSchema.nullable().optional().catch(null),
+    chatAccountWaitSchemaV146.nullable().optional().catch(null),
   ),
 };
 
@@ -8933,7 +8965,6 @@ export const chatWindowedSnapshotSchema = lazySchema(() =>
     queue: chatQueueStateSchema,
     ...ultracodeFallbackFields,
     ...deliveryWorktreeIntentFields,
-    ...accountWaitFields,
   }),
 );
 const openChatWindowedSnapshotSchemaV141 = lazySchema(() =>
@@ -8961,13 +8992,24 @@ const openChatWindowedSnapshotSchemaPreProviderSelection = lazySchema(() =>
 const openChatWindowedSnapshotSchemaPreAccountWait = lazySchema(() =>
   openChatWindowedSnapshotSchemaPreProviderSelection.extend({
     chat: chatRecordSchemaLive,
-    queue: openChatQueueStateSchema,
+    queue: openChatQueueStateSchemaPreQueuedWorktreeIntent,
     ...ultracodeFallbackFields,
     tail: openChatTranscriptWindowSchemaPreFeedbackOrigin,
   }),
 );
+/** The open windowed snapshot `chat.subscribe@1.46` ships: no queued `worktreeIntent`. */
+const openChatWindowedSnapshotSchemaV146 = lazySchema(() =>
+  openChatWindowedSnapshotSchemaPreAccountWait.extend(accountWaitFieldsV146),
+);
+const openChatWindowedSnapshotSchemaV147 = lazySchema(() =>
+  openChatWindowedSnapshotSchemaV146.extend({
+    queue: openChatQueueStateSchema,
+  }),
+);
 export const openChatWindowedSnapshotSchema = lazySchema(() =>
-  openChatWindowedSnapshotSchemaPreAccountWait.extend(accountWaitFields),
+  openChatWindowedSnapshotSchemaPreAccountWait.extend({
+    queue: openChatQueueStateSchema,
+  }),
 );
 const chatSubscribeCommonServerFrameSchemasOpenHarnessV141 =
   buildChatSubscribeCommonServerFrameSchemas({
@@ -8999,7 +9041,9 @@ const chatSubscribeTurnStateChangedServerFrameSchemaV144 = lazySchema(() =>
   ),
 );
 const chatSubscribeTurnStateChangedServerFrameSchemaV146 = lazySchema(() =>
-  chatSubscribeTurnStateChangedServerFrameSchemaV144.extend(accountWaitFields),
+  chatSubscribeTurnStateChangedServerFrameSchemaV144.extend(
+    accountWaitFieldsV146,
+  ),
 );
 const openChatSubscribeWindowedServerFrameSchemaV141 = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -9017,7 +9061,7 @@ const openChatSubscribeWindowedServerFrameSchemaV141 = lazySchema(() =>
     chatSubscribeThinkingTokensServerFrameSchema,
     messageDeliveryChangedServerFrameSchema,
     ...chatSubscribeCommonServerFrameSchemasOpenHarnessV141,
-    blockDeltaServerFrameSchema(openRuntimeEventSchema),
+    blockDeltaServerFrameSchema(openRuntimeEventSchemaPreSandboxSetupProposal),
   ]),
 );
 const messageDeliveryChangedServerFrameSchemaV142 = lazySchema(() =>
@@ -9042,7 +9086,7 @@ const openChatSubscribeWindowedServerFrameSchemaPreSlack = lazySchema(() =>
     chatSubscribeThinkingTokensServerFrameSchema,
     messageDeliveryChangedServerFrameSchemaV142,
     ...chatSubscribeCommonServerFrameSchemasOpenHarnessV141,
-    blockDeltaServerFrameSchema(openRuntimeEventSchema),
+    blockDeltaServerFrameSchema(openRuntimeEventSchemaPreSandboxSetupProposal),
   ]),
 );
 const chatSubscribeCommonServerFrameSchemasOpenHarnessV143 =
@@ -9064,24 +9108,33 @@ const chatSubscribeCommonServerFrameSchemasOpenHarnessV143 =
       ...steerRestartAckFields,
     },
   });
+const chatSubscribeCommonServerFrameOptionsOpenHarnessV144 = {
+  message: openUserMessageSchema,
+  queue: openChatQueueStateSchemaPreQueuedWorktreeIntent,
+  event: openChatEventSchema,
+  action: chatActionSchema,
+  approval: chatApprovalStateSchema,
+  fileEditApproval: chatFileEditApprovalStateSchema,
+  interviewAnswered: interviewAnsweredServerFrameSchema,
+  interviewErrored: interviewErroredServerFrameSchema,
+  extraQueueChangedFields: {
+    sendWouldQueue: lazySchema(() => z.boolean().optional()),
+  },
+  extraActionAckFields: {
+    ...fallbackGraceHoldLeaseFields,
+    ...draftImageAckCauseFields,
+    ...steerRestartAckFields,
+  },
+};
 const chatSubscribeCommonServerFrameSchemasOpenHarnessV144 =
+  buildChatSubscribeCommonServerFrameSchemas(
+    chatSubscribeCommonServerFrameOptionsOpenHarnessV144,
+  );
+// 1.47: `queueChanged` carries prompt items with their `worktreeIntent`.
+const chatSubscribeCommonServerFrameSchemasOpenHarnessV147 =
   buildChatSubscribeCommonServerFrameSchemas({
-    message: openUserMessageSchema,
+    ...chatSubscribeCommonServerFrameOptionsOpenHarnessV144,
     queue: openChatQueueStateSchema,
-    event: openChatEventSchema,
-    action: chatActionSchema,
-    approval: chatApprovalStateSchema,
-    fileEditApproval: chatFileEditApprovalStateSchema,
-    interviewAnswered: interviewAnsweredServerFrameSchema,
-    interviewErrored: interviewErroredServerFrameSchema,
-    extraQueueChangedFields: {
-      sendWouldQueue: lazySchema(() => z.boolean().optional()),
-    },
-    extraActionAckFields: {
-      ...fallbackGraceHoldLeaseFields,
-      ...draftImageAckCauseFields,
-      ...steerRestartAckFields,
-    },
   });
 const chatSubscribeRangeServerFrameSchemaOpenHarnessV143 = lazySchema(() =>
   z.object({
@@ -9108,7 +9161,9 @@ const openChatSubscribeWindowedServerFrameSchemaPreProviderSelection =
       chatSubscribeThinkingTokensServerFrameSchema,
       messageDeliveryChangedServerFrameSchemaV142,
       ...chatSubscribeCommonServerFrameSchemasOpenHarnessV143,
-      blockDeltaServerFrameSchema(openRuntimeEventSchema),
+      blockDeltaServerFrameSchema(
+        openRuntimeEventSchemaPreSandboxSetupProposal,
+      ),
     ]),
   );
 const openChatSubscribeWindowedServerFrameSchemaPreFeedbackOrigin = lazySchema(
@@ -9130,7 +9185,9 @@ const openChatSubscribeWindowedServerFrameSchemaPreFeedbackOrigin = lazySchema(
       chatSubscribeThinkingTokensServerFrameSchema,
       messageDeliveryChangedServerFrameSchemaV142,
       ...chatSubscribeCommonServerFrameSchemasOpenHarnessV144,
-      blockDeltaServerFrameSchema(openRuntimeEventSchema),
+      blockDeltaServerFrameSchema(
+        openRuntimeEventSchemaPreSandboxSetupProposal,
+      ),
     ]),
 );
 const openChatSubscribeWindowedServerFrameSchemaPreAccountWait = lazySchema(
@@ -9138,14 +9195,14 @@ const openChatSubscribeWindowedServerFrameSchemaPreAccountWait = lazySchema(
     z.discriminatedUnion("kind", [
       chatSubscribeWindowedSnapshotServerFrameSchemaOpenHarnessV139.extend({
         snapshot: openChatWindowedSnapshotSchemaPreAccountWait.extend({
-          tail: openChatTranscriptWindowSchema,
+          tail: openChatTranscriptWindowSchemaPreSandboxSetupProposal,
         }),
       }),
       chatSubscribeSkeletonChunkServerFrameSchemaV119,
       chatSubscribeAccumulatedChangesServerFrameSchema,
       chatSubscribeIndexChangedServerFrameSchema,
       chatSubscribeRangeServerFrameSchemaOpenHarnessV143.extend({
-        range: openChatRangeResponseSchema,
+        range: openChatRangeResponseSchemaPreSandboxSetupProposal,
       }),
       chatSubscribeTurnStateChangedServerFrameSchemaV144,
       chatSubscribeManagedCommandsChangedServerFrameSchema,
@@ -9154,38 +9211,114 @@ const openChatSubscribeWindowedServerFrameSchemaPreAccountWait = lazySchema(
       chatSubscribeThinkingTokensServerFrameSchema,
       messageDeliveryChangedServerFrameSchemaV142,
       ...chatSubscribeCommonServerFrameSchemasOpenHarnessV144,
-      blockDeltaServerFrameSchema(openRuntimeEventSchema),
+      blockDeltaServerFrameSchema(
+        openRuntimeEventSchemaPreSandboxSetupProposal,
+      ),
     ]),
 );
-export const openChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
-  z.discriminatedUnion("kind", [
-    chatSubscribeWindowedSnapshotServerFrameSchemaOpenHarnessV139.extend({
-      snapshot: openChatWindowedSnapshotSchema.extend({
-        tail: openChatTranscriptWindowSchema,
+/** The open server frame `chat.subscribe@1.46` ships: queued prompts without `worktreeIntent`. */
+const openChatSubscribeWindowedServerFrameSchemaPreQueuedWorktreeIntent =
+  lazySchema(() =>
+    z.discriminatedUnion("kind", [
+      chatSubscribeWindowedSnapshotServerFrameSchemaOpenHarnessV139.extend({
+        snapshot: openChatWindowedSnapshotSchemaV146.extend({
+          tail: openChatTranscriptWindowSchemaPreSandboxSetupProposal,
+        }),
       }),
+      chatSubscribeSkeletonChunkServerFrameSchemaV119,
+      chatSubscribeAccumulatedChangesServerFrameSchema,
+      chatSubscribeIndexChangedServerFrameSchema,
+      chatSubscribeRangeServerFrameSchemaOpenHarnessV143.extend({
+        range: openChatRangeResponseSchemaPreSandboxSetupProposal,
+      }),
+      chatSubscribeTurnStateChangedServerFrameSchemaV146,
+      chatSubscribeManagedCommandsChangedServerFrameSchema,
+      chatSubscribePortForwardsChangedServerFrameSchema,
+      chatSubscribeHeldUpdatesChangedServerFrameSchema,
+      chatSubscribeThinkingTokensServerFrameSchema,
+      messageDeliveryChangedServerFrameSchemaV142,
+      ...chatSubscribeCommonServerFrameSchemasOpenHarnessV144,
+      blockDeltaServerFrameSchema(
+        openRuntimeEventSchemaPreSandboxSetupProposal,
+      ),
+    ]),
+  );
+function composeOpenChatWindowedServerFrameSchema<
+  Snapshot extends z.ZodType,
+  TurnState extends typeof chatSubscribeTurnStateChangedServerFrameSchemaV144,
+  Range extends z.ZodType,
+  RuntimeEvent extends z.ZodType,
+>(parts: {
+  snapshot: Snapshot;
+  turnState: TurnState;
+  range: Range;
+  runtimeEvent: RuntimeEvent;
+}) {
+  return z.discriminatedUnion("kind", [
+    chatSubscribeWindowedSnapshotServerFrameSchemaOpenHarnessV139.extend({
+      snapshot: parts.snapshot,
     }),
     chatSubscribeSkeletonChunkServerFrameSchemaV119,
     chatSubscribeAccumulatedChangesServerFrameSchema,
     chatSubscribeIndexChangedServerFrameSchema,
     chatSubscribeRangeServerFrameSchemaOpenHarnessV143.extend({
-      range: openChatRangeResponseSchema,
+      range: parts.range,
     }),
-    chatSubscribeTurnStateChangedServerFrameSchemaV146,
+    parts.turnState,
     chatSubscribeManagedCommandsChangedServerFrameSchema,
     chatSubscribePortForwardsChangedServerFrameSchema,
     chatSubscribeHeldUpdatesChangedServerFrameSchema,
     chatSubscribeThinkingTokensServerFrameSchema,
     messageDeliveryChangedServerFrameSchemaV142,
-    ...chatSubscribeCommonServerFrameSchemasOpenHarnessV144,
-    blockDeltaServerFrameSchema(openRuntimeEventSchema),
-  ]),
+    ...chatSubscribeCommonServerFrameSchemasOpenHarnessV147,
+    blockDeltaServerFrameSchema(parts.runtimeEvent),
+  ]);
+}
+
+/** The open server frame `chat.subscribe@1.47` ships: no sandbox setup proposal stamp. */
+const openChatSubscribeWindowedServerFrameSchemaV147 = lazySchema(() =>
+  composeOpenChatWindowedServerFrameSchema({
+    snapshot: openChatWindowedSnapshotSchemaV147.extend({
+      tail: openChatTranscriptWindowSchemaPreSandboxSetupProposal,
+    }),
+    turnState: chatSubscribeTurnStateChangedServerFrameSchemaV146,
+    range: openChatRangeResponseSchemaPreSandboxSetupProposal,
+    runtimeEvent: openRuntimeEventSchemaPreSandboxSetupProposal,
+  }),
+);
+/**
+ * The open server frame `chat.subscribe@1.48` ships: 1.47's frames with the
+ * sandbox setup proposal stamp. A minor keeps every field the one below it
+ * carries, so the account wait stays optional here though the live frames
+ * dropped it.
+ */
+const openChatSubscribeWindowedServerFrameSchemaV148 = lazySchema(() =>
+  composeOpenChatWindowedServerFrameSchema({
+    snapshot: openChatWindowedSnapshotSchemaV147.extend({
+      tail: openChatTranscriptWindowSchema,
+    }),
+    turnState: chatSubscribeTurnStateChangedServerFrameSchemaV146,
+    range: openChatRangeResponseSchema,
+    runtimeEvent: openRuntimeEventSchema,
+  }),
+);
+
+export const openChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
+  composeOpenChatWindowedServerFrameSchema({
+    snapshot: openChatWindowedSnapshotSchema.extend({
+      tail: openChatTranscriptWindowSchema,
+    }),
+    turnState: chatSubscribeTurnStateChangedServerFrameSchemaV144,
+    range: openChatRangeResponseSchema,
+    runtimeEvent: openRuntimeEventSchema,
+  }),
 );
 export const chatSubscribeServerFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     chatSubscribeSnapshotServerFrameSchema.extend({
       snapshot: chatSnapshotSchema,
     }),
-    chatSubscribeTurnStateChangedServerFrameSchemaV146,
+    chatSubscribeTurnStateChangedServerFrameSchemaV144,
     chatSubscribeManagedCommandsChangedServerFrameSchema,
     chatSubscribePortForwardsChangedServerFrameSchema,
     chatSubscribeHeldUpdatesChangedServerFrameSchema,
@@ -9247,7 +9380,9 @@ const chatSubscribeClientFrameSchemaOptionsV141 = [
   ),
   ...clientFrameOptionsAfterSettingsV140,
 ] as const;
-const chatSubscribeClientFrameSchemaOptionsV144 = [
+// The 1.44 client frames either side of `queueEdit`, so 1.47 can swap that one
+// frame and keep every other frame and its position.
+const chatSubscribeClientFrameSchemaOptionsBeforeQueueEditV144 = [
   lazySchema(() =>
     z.object({
       ...sendClientFrameSchemaPreSteerRestartConfirm.shape,
@@ -9265,7 +9400,8 @@ const chatSubscribeClientFrameSchemaOptionsV144 = [
   stopBackgroundItemClientFrameSchemaLive,
   stopAllBackgroundItemsClientFrameSchemaLive,
   resumeQueueClientFrameSchemaLive,
-  queueEditClientFrameSchemaLive,
+] as const;
+const chatSubscribeClientFrameSchemaOptionsAfterQueueEditV144 = [
   queueCancelClientFrameSchemaLive,
   queueReorderClientFrameSchemaLive,
   lazySchema(() =>
@@ -9290,6 +9426,28 @@ const chatSubscribeClientFrameSchemaOptionsV144 = [
   ),
   ...clientFrameOptionsAfterSettingsV140,
 ] as const;
+const chatSubscribeClientFrameSchemaOptionsV144 = [
+  ...chatSubscribeClientFrameSchemaOptionsBeforeQueueEditV144,
+  queueEditClientFrameSchemaLive,
+  ...chatSubscribeClientFrameSchemaOptionsAfterQueueEditV144,
+] as const;
+/**
+ * 1.47: a queue edit may carry the workspace the edited prompt runs in. Its
+ * entries are only the folders the edit changes; null leaves the prompt's
+ * workspace as it was. Defaulted, so a frame from a client below 1.47 upgrades
+ * to null through the live schema.
+ */
+const queueEditClientFrameSchemaV147 = lazySchema(() =>
+  z.object({
+    ...queueEditClientFrameSchemaLive.shape,
+    worktreeIntent: worktreeIntentSchema.nullable().default(null),
+  }),
+);
+const chatSubscribeClientFrameSchemaOptionsV147 = [
+  ...chatSubscribeClientFrameSchemaOptionsBeforeQueueEditV144,
+  queueEditClientFrameSchemaV147,
+  ...chatSubscribeClientFrameSchemaOptionsAfterQueueEditV144,
+] as const;
 const chatSubscribeWindowedClientFrameSchemaV141 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...chatSubscribeClientFrameSchemaOptionsV141,
@@ -9297,12 +9455,20 @@ const chatSubscribeWindowedClientFrameSchemaV141 = lazySchema(() =>
     resnapshotClientFrameSchema,
   ]),
 );
+/** The windowed client frames `chat.subscribe@1.44` through `1.46` accept. */
+const chatSubscribeWindowedClientFrameSchemaV144 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...chatSubscribeClientFrameSchemaOptionsV144,
+    loadRangeClientFrameSchema,
+    resnapshotClientFrameSchema,
+  ]),
+);
 export const chatSubscribeClientFrameSchema = lazySchema(() =>
-  z.discriminatedUnion("kind", chatSubscribeClientFrameSchemaOptionsV144),
+  z.discriminatedUnion("kind", chatSubscribeClientFrameSchemaOptionsV147),
 );
 export const chatSubscribeWindowedClientFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    ...chatSubscribeClientFrameSchemaOptionsV144,
+    ...chatSubscribeClientFrameSchemaOptionsV147,
     loadRangeClientFrameSchema,
     resnapshotClientFrameSchema,
   ]),
@@ -9396,7 +9562,7 @@ export const chatSubscribeV144 = defineStreamRpcContract({
   openRequestSchema: chatSubscribeV143.openRequestSchema,
   serverFrameSchema:
     openChatSubscribeWindowedServerFrameSchemaPreFeedbackOrigin,
-  clientFrameSchema: chatSubscribeWindowedClientFrameSchema,
+  clientFrameSchema: chatSubscribeWindowedClientFrameSchemaV144,
 });
 
 /** Bot feedback projections and canonical tool origins are reader-only additions. */
@@ -9413,8 +9579,36 @@ export const chatSubscribeV146 = defineStreamRpcContract({
   method: "chat.subscribe",
   schemaVersion: { major: 1, minor: 46 } as const,
   openRequestSchema: chatSubscribeV145.openRequestSchema,
-  serverFrameSchema: openChatSubscribeWindowedServerFrameSchema,
+  serverFrameSchema:
+    openChatSubscribeWindowedServerFrameSchemaPreQueuedWorktreeIntent,
   clientFrameSchema: chatSubscribeV145.clientFrameSchema,
+});
+
+/**
+ * 1.47: a queued prompt's own workspace choice. `queueEdit` carries
+ * `worktreeIntent`, the folders the edit changes (null: unchanged), and a
+ * queued prompt item carries its `worktreeIntent`, on the snapshot's queue and
+ * on `queueChanged`, so a client can show it while that row is edited.
+ *
+ * `1.46` and every older line bind the frozen prompt item and `queueEdit`. The
+ * host strips the item's key below 1.47, and a client strips the frame's key
+ * for a host below 1.47 (`CHAT_SUBSCRIBE_QUEUED_WORKTREE_INTENT_MINOR`). A
+ * `queueEdit` from a client below 1.47 upgrades to `worktreeIntent: null`.
+ */
+export const chatSubscribeV147 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: { major: 1, minor: 47 } as const,
+  openRequestSchema: chatSubscribeV146.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV147,
+  clientFrameSchema: chatSubscribeWindowedClientFrameSchema,
+});
+/** Durable ordinary-task links and the stamp from a successful Propose. */
+export const chatSubscribeV148 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: { major: 1, minor: 48 } as const,
+  openRequestSchema: chatSubscribeV147.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV148,
+  clientFrameSchema: chatSubscribeV147.clientFrameSchema,
 });
 
 const chatSubscribeCommonServerFrameSchemasV141 =
@@ -9447,13 +9641,13 @@ export const chatSubscribeWindowedServerFrameSchema = lazySchema(() =>
     chatSubscribeRangeServerFrameSchema.extend({
       range: chatRangeResponseSchema,
     }),
-    chatSubscribeTurnStateChangedServerFrameSchemaV146,
+    chatSubscribeTurnStateChangedServerFrameSchemaV144,
     chatSubscribeManagedCommandsChangedServerFrameSchema,
     chatSubscribePortForwardsChangedServerFrameSchema,
     chatSubscribeHeldUpdatesChangedServerFrameSchema,
     chatSubscribeThinkingTokensServerFrameSchema,
     messageDeliveryChangedServerFrameSchemaV142,
     ...chatSubscribeCommonServerFrameSchemasV141,
-    blockDeltaServerFrameSchema(runtimeEventSchema),
+    blockDeltaServerFrameSchema(runtimeEventSchemaPreSandboxSetupProposal),
   ]),
 );

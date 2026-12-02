@@ -24,9 +24,11 @@ import {
 } from "@/stores/epics/artifact-read-state-store";
 import {
   ARTIFACT_READ,
+  artifactStatusesMatching,
   useArtifactFilter,
 } from "@/stores/epics/left-panel-store";
 import { useEpicSearchArtifacts } from "@/hooks/epic/use-epic-search-artifacts-query";
+import { redialHostForRetry } from "@/lib/host/session-connectivity";
 
 const EMPTY_HITS: ReadonlyArray<SearchArtifactHit> = Object.freeze([]);
 
@@ -66,7 +68,13 @@ export function useArtifactSearchResults(args: {
   // Compose the kind/status filters into the host request; `read` is
   // renderer-only state applied to the response below. Empty axes stay `null`.
   const kinds = filter.kinds.length > 0 ? filter.kinds : null;
-  const statuses = filter.statuses.length > 0 ? filter.statuses : null;
+  const statuses = useMemo(
+    () =>
+      filter.statuses.length > 0
+        ? artifactStatusesMatching(filter.statuses)
+        : null,
+    [filter.statuses],
+  );
 
   const query = useEpicSearchArtifacts({
     client,
@@ -156,7 +164,10 @@ export function useArtifactSearchResults(args: {
     isUnsupported,
     isError,
     isFetching: query.isFetching,
-    refetch: () => void query.refetch(),
+    refetch: () => {
+      if (activeHostId !== null) redialHostForRetry(activeHostId);
+      void query.refetch();
+    },
   };
 }
 

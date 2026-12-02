@@ -1,3 +1,7 @@
+import {
+  type SandboxSetupBuildCalls,
+  type SandboxSetupBuildReturn,
+} from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import type {
   TeamChatAutoArchiveReadResult,
   TeamChatAutoArchiveSetRequest,
@@ -50,6 +54,7 @@ import type {
   SandboxAutomationOpenFetchResult,
   SandboxCatalogueFetchResult,
   SandboxCostsFetchResult,
+  SandboxCostFetchResult,
   SandboxCreateFetchResult,
   TraycerModelsFetchResult,
   SandboxAutomationOpenTarget,
@@ -96,11 +101,13 @@ import {
   NO_ISSUED_HOST_TOKEN_ERA,
   type HostTokenBridgeChange,
   type HostTokenEraReply,
+  type HostTokenAdoptReply,
   type HostTokenObtainReply,
   type HostTokenRenewReply,
+  type HostTokenSnapshotReply,
   type HostTokensBridgeSurface,
 } from "../ipc-contracts/host-token-types";
-import { readSyncNumberFor } from "./sync-bootstrap";
+import { readSyncNullableStringFor, readSyncNumberFor } from "./sync-bootstrap";
 
 /**
  * Eagerly subscribe at module load so a cold-start browser-return deep link
@@ -195,6 +202,10 @@ export interface AuthBridgeSurface {
     hostId: string,
   ): Promise<DeregisterHostFetchResult>;
   readSoundtrackSet(): Promise<SoundtrackSetReadResult>;
+  listSandboxSetupBuilds: SandboxSetupBuildCalls["listSandboxSetupBuilds"];
+  readSandboxSetupBuildLog: SandboxSetupBuildCalls["readSandboxSetupBuildLog"];
+  rebuildSandboxSetup: SandboxSetupBuildCalls["rebuildSandboxSetup"];
+  useSandboxSetupBuild: SandboxSetupBuildCalls["useSandboxSetupBuild"];
   listSandboxes(bearerToken: string): Promise<SandboxListFetchResult>;
   listEnvironments(bearerToken: string): Promise<EnvironmentDirectoryResult>;
   saveAutoPolicy(
@@ -206,6 +217,10 @@ export interface AuthBridgeSurface {
     request: TaskEnvironmentAttachmentRequest,
   ): Promise<TaskEnvironmentAttachmentResult>;
   getSandboxCosts(bearerToken: string): Promise<SandboxCostsFetchResult>;
+  getSandboxCost(
+    bearerToken: string,
+    sandboxId: string,
+  ): Promise<SandboxCostFetchResult>;
   getSandboxCatalogue(
     bearerToken: string,
     context: SandboxCatalogueReadinessRequest | null,
@@ -432,6 +447,39 @@ export function buildAuthBridge(): AuthBridgeSurface {
         RunnerHostInvoke.readSoundtrackSet,
       ) as Promise<SoundtrackSetReadResult>,
 
+    listSandboxSetupBuilds: (bearer, environmentId) =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.listSandboxSetupBuilds,
+        bearer,
+        environmentId,
+      ) as SandboxSetupBuildReturn<"listSandboxSetupBuilds">,
+
+    readSandboxSetupBuildLog: (bearer, environmentId, buildId, before) =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.readSandboxSetupBuildLog,
+        bearer,
+        environmentId,
+        buildId,
+        before,
+      ) as SandboxSetupBuildReturn<"readSandboxSetupBuildLog">,
+
+    rebuildSandboxSetup: (bearer, environmentId, approval) =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.rebuildSandboxSetup,
+        bearer,
+        environmentId,
+        approval,
+      ) as SandboxSetupBuildReturn<"rebuildSandboxSetup">,
+
+    useSandboxSetupBuild: (bearer, environmentId, buildId, turnOnCount) =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.useSandboxSetupBuild,
+        bearer,
+        environmentId,
+        buildId,
+        turnOnCount,
+      ) as SandboxSetupBuildReturn<"useSandboxSetupBuild">,
+
     listSandboxes: (bearerToken) =>
       ipcRenderer.invoke(
         RunnerHostInvoke.listSandboxes,
@@ -463,6 +511,13 @@ export function buildAuthBridge(): AuthBridgeSurface {
         RunnerHostInvoke.getSandboxCosts,
         bearerToken,
       ) as Promise<SandboxCostsFetchResult>,
+
+    getSandboxCost: (bearerToken, sandboxId) =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.getSandboxCost,
+        bearerToken,
+        sandboxId,
+      ) as Promise<SandboxCostFetchResult>,
 
     getSandboxCatalogue: (bearerToken, context) =>
       ipcRenderer.invoke(
@@ -768,13 +823,16 @@ export function buildHostTokensBridge(): HostTokensBridgeSurface {
         userId,
         NO_ISSUED_HOST_TOKEN_ERA,
       ),
-    obtain: (userId, hostId, fresh, expectedEra) =>
+    signIn: (userId) =>
+      readSyncNullableStringFor(RunnerHostSync.hostTokensSignIn, userId),
+    obtain: (userId, hostId, fresh, expectedEra, owner) =>
       ipcRenderer.invoke(
         RunnerHostInvoke.hostTokensObtain,
         userId,
         hostId,
         fresh,
         expectedEra,
+        owner,
       ) as Promise<HostTokenObtainReply>,
     renew: (userId, hostIds, expectedEra) =>
       ipcRenderer.invoke(
@@ -783,19 +841,24 @@ export function buildHostTokensBridge(): HostTokensBridgeSurface {
         hostIds,
         expectedEra,
       ) as Promise<HostTokenRenewReply>,
-    adopt: (userId, hostId, token, expectedEra) =>
+    adopt: (userId, hostId, token, expectedEra, owner) =>
       ipcRenderer.invoke(
         RunnerHostInvoke.hostTokensAdopt,
         userId,
         hostId,
         token,
         expectedEra,
-      ) as Promise<HostTokenEraReply>,
+        owner,
+      ) as Promise<HostTokenAdoptReply>,
     forgetUser: (userId) =>
       ipcRenderer.invoke(
         RunnerHostInvoke.hostTokensForgetUser,
         userId,
       ) as Promise<HostTokenEraReply>,
+    snapshot: () =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.hostTokensSnapshot,
+      ) as Promise<HostTokenSnapshotReply>,
     subscribe: (handler) =>
       subscribe<HostTokenBridgeChange>(
         RunnerHostEvent.hostTokensChange,

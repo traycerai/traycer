@@ -4,6 +4,7 @@ import { DefaultRequestContextProvider } from "@traycer-clients/shared/auth/requ
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import type {
   LocalHostSnapshot,
   RegisteredHostsChange,
@@ -662,6 +663,127 @@ describe("HostDirectoryService", () => {
     expect(directory.hasFailedDiscovery()).toBe(false);
   });
 
+  it("treats a 'not-asked' fetch as no news: it concludes nothing, fails nothing, changes no row and emits nothing", async () => {
+    // The fetcher sent no request (a session whose account check has not
+    // answered yet). That is neither a listing nor a failed read, so it must
+    // not put the narrator's "could not load" answer up before a first
+    // listing, and must not disturb a concluded one afterwards.
+    const host = makeHost(null);
+    const { fetcher, callCount } = queuedFetcher([
+      { kind: "not-asked" },
+      { kind: "not-asked" },
+      { kind: "hosts", entries: [mockRemoteHostEntry] },
+      { kind: "not-asked" },
+    ]);
+    const directory = makeDirectory({
+      authContextId: null,
+      credentialGeneration: null,
+      runnerHost: host,
+      localHostIdSeeder: null,
+      remoteFetcher: fetcher,
+    });
+    await directory.start();
+    const emits: number[] = [];
+    directory.onChange((entries) => {
+      emits.push(entries.length);
+    });
+
+    await directory.refresh();
+
+    expect(callCount()).toBe(2);
+    expect(directory.hasConcludedDiscovery()).toBe(false);
+    expect(directory.hasFailedDiscovery()).toBe(false);
+    expect(directory.getCardinality()).toBe("unknown");
+    expect(await directory.list()).toEqual([]);
+    expect(emits).toEqual([]);
+
+    await directory.refresh();
+    expect(directory.hasConcludedDiscovery()).toBe(true);
+    const concludedRows = await directory.list();
+    expect(concludedRows.map((entry) => entry.hostId)).toEqual([
+      mockRemoteHostEntry.hostId,
+    ]);
+    emits.length = 0;
+
+    await directory.refresh();
+
+    expect(callCount()).toBe(4);
+    expect(await directory.list()).toEqual(concludedRows);
+    expect(directory.hasConcludedDiscovery()).toBe(true);
+    expect(directory.hasFailedDiscovery()).toBe(false);
+    expect(directory.getCardinality()).toBe("one");
+    expect(emits).toEqual([]);
+  });
+
+  describe("a 'not-asked' fetch across an account switch", () => {
+    const eraOf = (identity: string) => ({
+      identity,
+      credentialGeneration: 0,
+    });
+
+    async function directoryHoldingAccountAHosts(
+      account: { current: string },
+      outcomes: readonly RemoteHostFetchOutcome[],
+    ): Promise<HostDirectoryService> {
+      const { fetcher } = queuedFetcher([
+        { kind: "hosts", entries: [accountAHostEntry] },
+        ...outcomes,
+      ]);
+      const directory = makeDirectory({
+        authContextId: () => account.current,
+        credentialGeneration: () => 0,
+        runnerHost: makeHost(null),
+        localHostIdSeeder: null,
+        remoteFetcher: fetcher,
+      });
+      await directory.refreshForEra(eraOf("account-a"));
+      expect(directory.findById(accountAHostEntry.hostId)).not.toBeNull();
+      return directory;
+    }
+
+    it("drops the previous account's rows when the CURRENT account's read was not asked, without concluding or failing", async () => {
+      const account = { current: "account-a" };
+      const directory = await directoryHoldingAccountAHosts(account, [
+        { kind: "not-asked" },
+      ]);
+      account.current = "account-b";
+      const emits: number[] = [];
+      directory.onChange((entries) => {
+        emits.push(entries.length);
+      });
+
+      await directory.refreshForEra(eraOf("account-b"));
+
+      expect(await directory.list()).toEqual([]);
+      expect(directory.findById(accountAHostEntry.hostId)).toBeNull();
+      expect(directory.hasConcludedDiscovery()).toBe(false);
+      expect(directory.hasFailedDiscovery()).toBe(false);
+      expect(emits).toEqual([0]);
+    });
+
+    it("leaves the rows alone when the era that was not asked is no longer the current account", async () => {
+      const account = { current: "account-a" };
+      const directory = await directoryHoldingAccountAHosts(account, [
+        { kind: "not-asked" },
+      ]);
+      account.current = "account-b";
+      const emits: number[] = [];
+      directory.onChange((entries) => {
+        emits.push(entries.length);
+      });
+
+      // An older switch's refresh answering after the account moved on: its
+      // identity is neither the last commit's nor the current one's, so only
+      // the "is this the current account" check keeps it from dropping rows.
+      await directory.refreshForEra(eraOf("account-c"));
+
+      expect((await directory.list()).map((entry) => entry.hostId)).toEqual([
+        accountAHostEntry.hostId,
+      ]);
+      expect(emits).toEqual([]);
+    });
+  });
+
   it("does not treat a bearer-less 'signed-out' fetch as a delivered listing", async () => {
     // `signed-out` is the fetcher saying it had nothing to ask WITH. On a
     // shell whose auth is still settling that is a race, not the registry's
@@ -1140,6 +1262,28 @@ describe("HostDirectoryService", () => {
       { count: 1, hasLocal: true },
       { count: 0, hasLocal: false },
     ]);
+  });
+
+  it("makes a new released-host instance when the local host id is published under another pid, and not for the same pid", async () => {
+    const host = makeHost(localSnapshot);
+    const directory = makeDirectory({
+      authContextId: null,
+      credentialGeneration: null,
+      runnerHost: host,
+      localHostIdSeeder: null,
+      remoteFetcher: null,
+    });
+    await directory.start();
+    const first = processReleasedHosts.currentInstance(localSnapshot.hostId);
+
+    host.setLocalHost({ ...localSnapshot, displayName: "renamed" });
+    expect(processReleasedHosts.isCurrent(first)).toBe(true);
+
+    host.setLocalHost({ ...localSnapshot, pid: localSnapshot.pid + 1 });
+    expect(processReleasedHosts.isCurrent(first)).toBe(false);
+    // An answer the first process's socket delivers now marks nothing.
+    processReleasedHosts.refusedNamingReason(first, false);
+    expect(processReleasedHosts.namedReason(localSnapshot.hostId)).toBe(false);
   });
 
   it("reflects the current local snapshot even when start() runs after the host already has one", async () => {

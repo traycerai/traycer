@@ -27,6 +27,12 @@ import {
   RELAY_WAKE_PROBE_TIMEOUT_BACKGROUNDED_MS,
   WAKE_FORCE_RECONNECT_AFTER_BACKGROUND_MS,
 } from "@traycer-clients/shared/host-transport/remote/index";
+import {
+  acquireHostConnection,
+  resetHostConnectionRegistryForTest,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
+import { isReopenableHostStreamClose } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
+import type { StreamCloseReason } from "@traycer-clients/shared/host-transport/i-stream-session";
 
 const LOCAL_TARGET: HostDirectoryEntry = {
   hostId: "host-a",
@@ -61,6 +67,7 @@ function makeClient() {
     // Local (plain-WS) target: `autoStart` only gates the remote session, so
     // this stays inert either way.
     autoStart: false,
+    watchHostTokens: true,
   });
   if (client === null) {
     throw new Error("expected a local WsStreamClient, got null");
@@ -231,5 +238,45 @@ describe("subscribeStreamWakeReconnect", () => {
     // that owns it - but the sweep is not installed again. Three, not four:
     // the invariant is one sweep, not one subscription.
     expect(resumeSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it("reopens a host stream waiting out its reopen backoff once per app resume", () => {
+    vi.useFakeTimers();
+    const runnerHost = makeRunnerHost();
+    const connection = acquireHostConnection("host-a");
+    const reopen = vi.fn();
+    const lane = connection.reconnect.openReopenLane(
+      reopen,
+      isReopenableHostStreamClose,
+    );
+    const closed: StreamCloseReason = {
+      kind: "fatalError",
+      signInVerdict: null,
+      details: {
+        code: "INTERNAL",
+        reason: "test close",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      },
+    };
+    const resumed = {
+      backgroundedForMs: WAKE_FORCE_RECONNECT_AFTER_BACKGROUND_MS,
+      screenLocked: false,
+    };
+    lane.scheduleAfterClose(closed);
+    subscribeStreamWakeReconnect(makeClient(), runnerHost);
+
+    runnerHost.emitSystemResumed(resumed);
+    expect(reopen).toHaveBeenCalledTimes(1);
+
+    // The reopen is refused again; a second pulse of the same wake leaves it
+    // to its backoff.
+    lane.scheduleAfterClose(closed);
+    runnerHost.emitSystemResumed(resumed);
+    expect(reopen).toHaveBeenCalledTimes(1);
+
+    connection.release();
+    resetHostConnectionRegistryForTest();
+    vi.useRealTimers();
   });
 });

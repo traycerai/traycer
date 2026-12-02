@@ -36,7 +36,10 @@ import {
   type FallbackTabKey,
 } from "@/components/settings/panels/fallback/fallback-tabs";
 import { useSettingsRowDescriptionId } from "@/components/settings/settings-row-description";
-import { HostScopeGate } from "@/components/settings/host-scope/host-scope-gate";
+import {
+  HostReadFailure,
+  HostScopeGate,
+} from "@/components/settings/host-scope/host-scope-gate";
 import {
   usePersonalHostScope,
   type HostScope,
@@ -67,6 +70,7 @@ import { useFallbackPolicyPatternLines } from "@/hooks/providers/use-fallback-po
 import { legacyFamilyTiersNameDestinationFor } from "@/components/settings/panels/fallback/fallback-legacy-family-routing";
 import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
+import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import {
   globalLastRunSettingsAreHostOwned,
   selectGlobalLastRunSettings,
@@ -344,22 +348,29 @@ function FallbackSettingsPanelBody(props: {
   if (query.data === undefined) {
     if (query.isError) {
       return (
-        <div
-          role="alert"
-          className="rounded-lg border border-border/60 bg-card/40 px-5 py-6 text-ui-sm text-muted-foreground"
+        <HostReadFailure
+          scope="picked"
+          error={query.error}
+          form="notice"
+          retry={null}
         >
-          Couldn&apos;t load model routing for this host.
-          <ReportIssueAction
-            context={createReportIssueContext({
-              title: "Couldn't load model routing",
-              message: null,
-              code: null,
-              source: "Model routing",
-            })}
-            presentation="link"
-            className="ml-1"
-          />
-        </div>
+          <div
+            role="alert"
+            className="rounded-lg border border-border/60 bg-card/40 px-5 py-6 text-ui-sm text-muted-foreground"
+          >
+            Couldn&apos;t load model routing for this host.
+            <ReportIssueAction
+              context={createReportIssueContext({
+                title: "Couldn't load model routing",
+                message: null,
+                code: null,
+                source: "Model routing",
+              })}
+              presentation="link"
+              className="ml-1"
+            />
+          </div>
+        </HostReadFailure>
       );
     }
     return <FallbackPanelSkeleton />;
@@ -537,6 +548,7 @@ function FallbackPolicyEditor(props: {
     [patternLines.patterns, state.draft.tierGroups, catalog.catalogsByHarness],
   );
 
+  const previewHostId = useAddressableHostId();
   const previewQuery = useFallbackPolicyPreviewTierGroupsQuery(
     previewableTierGroups({
       keyed: state.keyedTierGroups,
@@ -1292,6 +1304,7 @@ function FallbackPolicyEditor(props: {
             // failed", which is exactly the state a retry can fix.
             previewUnavailable={previewQuery.isError}
             onRetryPreview={() => {
+              if (previewHostId !== null) redialHostForRetry(previewHostId);
               void previewQuery.refetch();
             }}
             onChange={(next, groups) => {

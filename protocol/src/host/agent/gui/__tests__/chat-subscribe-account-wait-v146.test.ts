@@ -8,8 +8,7 @@ import {
   chatSubscribeV144,
   chatSubscribeV145,
   chatSubscribeV146,
-  readChatAccountWait,
-  type ChatAccountWait,
+  chatSubscribeV147,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
   projectChatServerFrameForVersion,
@@ -32,13 +31,6 @@ const SOURCE = { providerId: "provider-a", profileId: "profile-a" };
 
 function asRecord(value: unknown): Record<string, unknown> {
   return recordSchema.parse(value);
-}
-
-function wait(
-  reason: ChatAccountWait["reason"],
-  source: ChatAccountWait["source"],
-): ChatAccountWait {
-  return { reason, source };
 }
 
 function windowedSnapshotFrame(accountWait: unknown): Record<string, unknown> {
@@ -100,9 +92,9 @@ function turnStateChangedFrame(accountWait: unknown): Record<string, unknown> {
   };
 }
 
-function bodyOf(frame: unknown): unknown {
+function bodyOf(frame: unknown): Record<string, unknown> {
   const record = asRecord(frame);
-  return record.kind === "snapshot" ? record.snapshot : frame;
+  return record.kind === "snapshot" ? asRecord(record.snapshot) : record;
 }
 
 function withoutAccountWait(frame: unknown): Record<string, unknown> {
@@ -148,11 +140,6 @@ const FRAME_BUILDERS = [
   ["windowed snapshot", windowedSnapshotFrame],
   ["turnStateChanged", turnStateChangedFrame],
 ] as const;
-const OLD_VERSIONS: Array<SchemaVersion | null> = [
-  ...Array.from({ length: 46 }, (_, minor) => ({ major: 1, minor })),
-  null,
-  { major: 2, minor: 0 },
-];
 const ALL_VERSIONS: Array<SchemaVersion | null> = [
   ...Array.from({ length: 46 }, (_, minor) => ({ major: 1, minor })),
   null,
@@ -165,10 +152,10 @@ describe("chat.subscribe@1.46 account wait", () => {
       "reads %s with a named source",
       (reason) => {
         const parsed = V146_CONTRACT.serverFrameSchema.parse(
-          frameOf(wait(reason, SOURCE)),
+          frameOf({ reason, source: SOURCE }),
         );
 
-        expect(readChatAccountWait(bodyOf(parsed))).toEqual({
+        expect(bodyOf(parsed).accountWait).toEqual({
           reason,
           source: SOURCE,
         });
@@ -179,10 +166,10 @@ describe("chat.subscribe@1.46 account wait", () => {
       "reads %s with an unresolved source",
       (reason) => {
         const parsed = V146_CONTRACT.serverFrameSchema.parse(
-          frameOf(wait(reason, null)),
+          frameOf({ reason, source: null }),
         );
 
-        expect(readChatAccountWait(bodyOf(parsed))).toEqual({
+        expect(bodyOf(parsed).accountWait).toEqual({
           reason,
           source: null,
         });
@@ -193,50 +180,46 @@ describe("chat.subscribe@1.46 account wait", () => {
       const frame = frameOf({ reason: "not-a-reason", source: SOURCE });
       const parsed = V146_CONTRACT.serverFrameSchema.parse(frame);
 
-      expect(readChatAccountWait(bodyOf(frame))).toBeNull();
-      expect(readChatAccountWait(bodyOf(parsed))).toBeNull();
+      expect(bodyOf(parsed).accountWait).toBeNull();
     });
 
     it("keeps the frame and treats a malformed value as no wait", () => {
       const frame = frameOf({ reason: "removed" });
       const parsed = V146_CONTRACT.serverFrameSchema.parse(frame);
 
-      expect(readChatAccountWait(bodyOf(frame))).toBeNull();
-      expect(readChatAccountWait(bodyOf(parsed))).toBeNull();
+      expect(bodyOf(parsed).accountWait).toBeNull();
     });
 
     it.each([
       ["providerId", { providerId: "", profileId: "profile-a" }],
       ["profileId", { providerId: "provider-a", profileId: "" }],
     ] as const)("keeps the frame when source.%s is empty", (_field, source) => {
-      const frame = frameOf(wait("removed", source));
+      const frame = frameOf({ reason: "removed", source });
       const parsed = V146_CONTRACT.serverFrameSchema.parse(frame);
 
-      expect(readChatAccountWait(bodyOf(frame))).toBeNull();
-      expect(readChatAccountWait(bodyOf(parsed))).toBeNull();
+      expect(bodyOf(parsed).accountWait).toBeNull();
     });
 
     it("accepts explicit null as no wait", () => {
       const frame = frameOf(null);
       const parsed = V146_CONTRACT.serverFrameSchema.parse(frame);
 
-      expect(readChatAccountWait(bodyOf(frame))).toBeNull();
-      expect(readChatAccountWait(bodyOf(parsed))).toBeNull();
+      expect(bodyOf(parsed).accountWait).toBeNull();
     });
 
-    it("clears the wait when the next body omits the key", () => {
-      const keyedFrame = frameOf(wait("needs-sign-in", SOURCE));
+    it("leaves the field absent when the frame omits it", () => {
+      const keyedFrame = frameOf({ reason: "needs-sign-in", source: SOURCE });
       const withoutKeyFrame = withoutAccountWait(
-        frameOf(wait("needs-sign-in", SOURCE)),
+        frameOf({ reason: "needs-sign-in", source: SOURCE }),
       );
       const keyed = V146_CONTRACT.serverFrameSchema.parse(keyedFrame);
       const withoutKey = V146_CONTRACT.serverFrameSchema.parse(withoutKeyFrame);
 
-      expect(readChatAccountWait(bodyOf(keyed))).toEqual({
+      expect(bodyOf(keyed).accountWait).toEqual({
         reason: "needs-sign-in",
         source: SOURCE,
       });
-      expect(readChatAccountWait(bodyOf(withoutKey))).toBeNull();
+      expect(bodyOf(withoutKey)).not.toHaveProperty("accountWait");
     });
   });
 
@@ -255,10 +238,29 @@ describe("chat.subscribe@1.46 account wait", () => {
     );
   });
 
-  it("registers 1.46 as latest with the 1.44 open request and client frames", () => {
+  it.each([
+    [
+      chatSubscribeV146,
+      "6fc4f0a3f628227b3c3558447ffab71ebafb351c1e24f2d323ecbf97d0f7df9f",
+      "ae0c7394d4d79e1dfafd55496c5e128e928cc94fd6bfb7852c541fdb578e2883",
+    ],
+    [
+      chatSubscribeV147,
+      "560a6b5bafc6d2f45e8dabed3b461466e0f04021d630bd715c6889a1e9b10a20",
+      "3b009cf0ffe69636e4802beef0f581a57d71dcee41356d7827cef26be1c7fe50",
+    ],
+  ] as const)(
+    "keeps the registered server-frame schema fingerprint",
+    (contract, input, output) => {
+      expect(schemaDigest(contract.serverFrameSchema, "input")).toBe(input);
+      expect(schemaDigest(contract.serverFrameSchema, "output")).toBe(output);
+    },
+  );
+
+  it("registers 1.46 below the 1.48 head with the 1.44 open request and client frames", () => {
     const stream = hostStreamRpcRegistry["chat.subscribe"][1];
 
-    expect(stream.latestMinor).toBe(46);
+    expect(stream.latestMinor).toBe(48);
     expect(stream.versions[46].contract).toBe(chatSubscribeV146);
     expect(chatSubscribeV146.openRequestSchema).toBe(
       chatSubscribeV144.openRequestSchema,
@@ -272,7 +274,7 @@ describe("chat.subscribe@1.46 account wait", () => {
   it.each(FRAME_BUILDERS)(
     "1.44 parses %s while omitting accountWait from the body",
     (_name, frameOf) => {
-      const frame = frameOf(wait("needs-sign-in", SOURCE));
+      const frame = frameOf({ reason: "needs-sign-in", source: SOURCE });
       const parsed = V144_CONTRACT.serverFrameSchema.parse(frame);
 
       expect(
@@ -282,27 +284,10 @@ describe("chat.subscribe@1.46 account wait", () => {
   );
 
   it.each(FRAME_BUILDERS)(
-    "strips accountWait from %s for old versions without changing other keys",
-    (_name, frameOf) => {
-      const original = projectedFrame(frameOf(wait("removed", SOURCE)));
-      const expected = withoutAccountWait(original);
-
-      for (const negotiated of OLD_VERSIONS) {
-        expect(projectChatServerFrameForVersion(original, negotiated)).toEqual(
-          expected,
-        );
-      }
-      expect(projectChatServerFrameForVersion(original, V146)).toEqual(
-        original,
-      );
-    },
-  );
-
-  it.each(FRAME_BUILDERS)(
     "leaves %s without accountWait unchanged for every version",
     (_name, frameOf) => {
       const frame = projectedFrame(
-        withoutAccountWait(frameOf(wait("removed", SOURCE))),
+        withoutAccountWait(frameOf({ reason: "removed", source: SOURCE })),
       );
 
       for (const negotiated of ALL_VERSIONS) {

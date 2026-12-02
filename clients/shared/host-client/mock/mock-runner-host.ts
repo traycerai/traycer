@@ -1,3 +1,8 @@
+import {
+  createSandboxSetupBuildCalls,
+  type SandboxSetupBuildCalls,
+} from "@traycer-clients/shared/platform/sandbox-setup-builds";
+import { readSandboxCostsForAccount } from "../sandbox-cost-list";
 import { fetchEnvironmentTransport } from "../../environment/environment-cloud";
 import {
   saveAutoPolicyViaHttp,
@@ -33,7 +38,7 @@ import {
   createSandboxViaHttp,
   destroySandboxViaHttp,
   fetchSandboxCatalogueViaHttp,
-  fetchSandboxCostsViaHttp,
+  fetchSandboxCostViaHttp,
   fetchTraycerModelsViaHttp,
   getSandboxAutomationViaHttp,
   keepSandboxViaHttp,
@@ -45,6 +50,7 @@ import {
   type SandboxAutomationOpenFetchResult,
   type SandboxCatalogueFetchResult,
   type SandboxCostsFetchResult,
+  type SandboxCostFetchResult,
   type SandboxCreateFetchResult,
   type SandboxListFetchResult,
   type SandboxLifecycleVerbFetchResult,
@@ -207,6 +213,7 @@ import {
 } from "../../host-selection/selection-authority-engine";
 import {
   fetchRegisteredHostsViaHttp,
+  directoryFleetRoute,
   isRemoteHostDirectoryEntry,
   type HostListFetchResult,
 } from "../remote-fetcher";
@@ -459,7 +466,9 @@ export class MockRunnerHost implements IRunnerHost {
   readonly hostLifecycle: null = null;
   readonly zoom: null = null;
   readonly deviceDictation: null = null;
+  readonly deliveredNotifications: null = null;
   readonly pushPermission: null = null;
+  readonly appIconBadge: null = null;
   readonly systemBack: null = null;
   readonly statusBarTap: null = null;
   readonly deviceFlow: MockDeviceFlowHost = new MockDeviceFlowHost();
@@ -781,6 +790,53 @@ export class MockRunnerHost implements IRunnerHost {
   }
 
   // The sandbox control plane: same no-CORS-boundary parity as above.
+  private sandboxSetupBuildCalls(): SandboxSetupBuildCalls {
+    return createSandboxSetupBuildCalls(
+      this.serverBaseUrl,
+      async () => null,
+      fetchEnvironmentTransport,
+    );
+  }
+
+  listSandboxSetupBuilds: SandboxSetupBuildCalls["listSandboxSetupBuilds"] = (
+    bearer,
+    environmentId,
+  ) =>
+    this.sandboxSetupBuildCalls().listSandboxSetupBuilds(bearer, environmentId);
+
+  readSandboxSetupBuildLog: SandboxSetupBuildCalls["readSandboxSetupBuildLog"] =
+    (bearer, environmentId, buildId, before) =>
+      this.sandboxSetupBuildCalls().readSandboxSetupBuildLog(
+        bearer,
+        environmentId,
+        buildId,
+        before,
+      );
+
+  rebuildSandboxSetup: SandboxSetupBuildCalls["rebuildSandboxSetup"] = (
+    bearer,
+    environmentId,
+    approval,
+  ) =>
+    this.sandboxSetupBuildCalls().rebuildSandboxSetup(
+      bearer,
+      environmentId,
+      approval,
+    );
+
+  useSandboxSetupBuild: SandboxSetupBuildCalls["useSandboxSetupBuild"] = (
+    bearer,
+    environmentId,
+    buildId,
+    turnOnCount,
+  ) =>
+    this.sandboxSetupBuildCalls().useSandboxSetupBuild(
+      bearer,
+      environmentId,
+      buildId,
+      turnOnCount,
+    );
+
   listSandboxes(bearerToken: string): Promise<SandboxListFetchResult> {
     return listSandboxesViaHttp(this.serverBaseUrl, bearerToken, null);
   }
@@ -820,8 +876,31 @@ export class MockRunnerHost implements IRunnerHost {
     );
   }
 
-  getSandboxCosts(bearerToken: string): Promise<SandboxCostsFetchResult> {
-    return fetchSandboxCostsViaHttp(this.serverBaseUrl, bearerToken, null);
+  async getSandboxCosts(bearerToken: string): Promise<SandboxCostsFetchResult> {
+    const stored = await this.tokenStore.get();
+    if (stored === null || stored.token !== bearerToken)
+      return { kind: "unauthorized" };
+    const userId = stored.user.id;
+    return readSandboxCostsForAccount(this.serverBaseUrl, null, {
+      userId,
+      bearerToken,
+      isCurrent: async () => {
+        const current = await this.tokenStore.get();
+        return current?.token === bearerToken && current.user.id === userId;
+      },
+    });
+  }
+
+  getSandboxCost(
+    bearerToken: string,
+    sandboxId: string,
+  ): Promise<SandboxCostFetchResult> {
+    return fetchSandboxCostViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      null,
+      sandboxId,
+    );
   }
 
   getSandboxCatalogue(
@@ -1678,10 +1757,11 @@ export class MockRunnerHost implements IRunnerHost {
   /**
    * Republishes the authority's fleet from the mock's directory state.
    *
-   * Only identity and membership cross: the directory entries carry a
-   * dialability verdict, and projecting it here would hand the authority a
-   * cloud-shaped liveness signal that invariant 5 forbids it to hold. The
-   * `mock` kind counts as remote - it is not this machine's own host.
+   * Identity and membership cross, plus each host's `route`, which only
+   * shapes the authority's own automatic pick. The dialability verdict does
+   * not: it would hand the authority a cloud-shaped liveness signal that
+   * invariant 5 forbids it to hold. The `mock` kind counts as remote - it is
+   * not this machine's own host.
    *
    * The local host is always a member once known, even when it is absent
    * from `this.hosts` (the mock's separate multi-host directory list): on
@@ -1701,6 +1781,10 @@ export class MockRunnerHost implements IRunnerHost {
         isRemoteHostDirectoryEntry(entry) &&
         entry.sandbox !== null &&
         entry.sandbox.ownerTeamId !== null,
+      route:
+        entry.hostId === localHostId
+          ? ("direct" as const)
+          : directoryFleetRoute(entry),
     }));
     if (
       localHostId !== null &&
@@ -1710,6 +1794,7 @@ export class MockRunnerHost implements IRunnerHost {
         hostId: localHostId,
         kind: "local" as const,
         teamOwned: false,
+        route: "direct" as const,
       });
     }
     this.selectionFleet.publish(

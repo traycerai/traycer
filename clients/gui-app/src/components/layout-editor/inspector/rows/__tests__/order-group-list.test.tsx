@@ -45,7 +45,7 @@ vi.mock("@/components/layout-editor/inspector/provider-limit-windows", () => ({
 import { OrderGroupList } from "@/components/layout-editor/inspector/rows/order-group-list";
 
 // The real catalog, in its own canonical order (codex, claude-code,
-// openrouter, kilocode, grok, huggingface, opencode, cursor, antigravity) -
+// openrouter, kilocode, grok, huggingface, opencode, cursor, kimi) -
 // not a hand picked subset. `writeArrangement` runs every write through
 // `normalizeArrangement`, which merges in any canonical id the stored order
 // is missing (`mergeOrder`, arrangement-persist.ts); starting from the full
@@ -224,7 +224,6 @@ describe("reordering the visible providers preserves the omitted ones' own slots
       "huggingface",
       "opencode",
       "cursor",
-      "antigravity",
       "kimi",
     ]);
     // openrouter's INDEX, specifically - not merely "still present" - is
@@ -236,7 +235,6 @@ describe("reordering the visible providers preserves the omitted ones' own slots
       "huggingface",
       "opencode",
       "cursor",
-      "antigravity",
       "kimi",
     ]);
 

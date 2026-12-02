@@ -26,7 +26,10 @@ import type {
  * here. Under a routing pause the pill says ONE thing in every state.
  */
 
-vi.mock("@/lib/host/stream-runtime-context", () => ({
+vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/host/stream-runtime-context")
+  >()),
   useWsStreamClient: () => null,
   useStreamMethodSupport: () => "supported",
   useStreamMethodSchemaVersion: () => null,
@@ -242,6 +245,8 @@ function surfacesProps(
     queue: {
       editingItem: null,
       editingItemId: null,
+      editChangesWorkspace: false,
+      editFoldersBlocked: false,
       value: { status: "idle", items: [] },
       resumeRequested: false,
       keepPausedRequested: false,
@@ -328,7 +333,7 @@ beforeEach(() => {
     chatId: CHAT_ID,
   });
   useChatDockOpenStore.setState({
-    openByChatId: new Map(),
+    openByChat: new Map(),
     queueCollapsedByHostChat: new Map(),
   });
   epicHandle = openStoreForTest({
@@ -354,7 +359,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   useChatDockOpenStore.setState({
-    openByChatId: new Map(),
+    openByChat: new Map(),
     queueCollapsedByHostChat: new Map(),
   });
   disposeManagedCommandChatSessions();
@@ -457,7 +462,9 @@ describe("the Message queue fold survives the queue emptying (#2441)", () => {
     expect(
       useChatDockOpenStore
         .getState()
-        .queueCollapsedByHostChat.get(queueFoldKey(TAB_HOST.hostId, CHAT_ID)),
+        .queueCollapsedByHostChat.get(
+          queueFoldKey(TAB_HOST.hostId, EPIC_ID, CHAT_ID),
+        ),
     ).toBe(true);
   });
 
@@ -474,14 +481,16 @@ describe("the Message queue fold survives the queue emptying (#2441)", () => {
     expect(
       useChatDockOpenStore
         .getState()
-        .queueCollapsedByHostChat.has(queueFoldKey(TAB_HOST.hostId, CHAT_ID)),
+        .queueCollapsedByHostChat.has(
+          queueFoldKey(TAB_HOST.hostId, EPIC_ID, CHAT_ID),
+        ),
     ).toBe(false);
   });
 
   it("leaves another chat's queue open", () => {
     useChatDockOpenStore
       .getState()
-      .setQueueCollapsed(TAB_HOST.hostId, CHAT_ID, true);
+      .setQueueCollapsed(TAB_HOST.hostId, EPIC_ID, CHAT_ID, true);
 
     render(tileFor(OTHER_CHAT_ID, [queuedPrompt("other")], new QueryClient()));
 
@@ -516,7 +525,7 @@ describe("the Message queue fold survives the queue emptying (#2441)", () => {
       useChatDockOpenStore
         .getState()
         .queueCollapsedByHostChat.has(
-          queueFoldKey(DEFAULT_HOST.hostId, CHAT_ID),
+          queueFoldKey(DEFAULT_HOST.hostId, EPIC_ID, CHAT_ID),
         ),
     ).toBe(false);
   });

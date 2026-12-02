@@ -12,7 +12,6 @@ import {
   TRAYCER_RELEASE_NOTES_URL,
 } from "../app/support-links";
 import type { MenuState } from "./menu-state";
-import { reloadFocusedPage } from "./reload-focused-page";
 
 export interface MenuBuildActions {
   command(command: MenuCommandId, senderWindow: BaseWindow | null): void;
@@ -205,12 +204,13 @@ function buildViewMenu(
       registerAccelerator: registerTerminalConflictingAccelerator(
         state.platform,
       ),
-      click: (_item, window) => reloadFocusedPage(window, false),
+      click: (_item, window) => actions.command("view.reload", window ?? null),
     },
     {
       label: "Force Reload",
       accelerator: "Shift+CmdOrCtrl+R",
-      click: (_item, window) => reloadFocusedPage(window, true),
+      click: (_item, window) =>
+        actions.command("view.forceReload", window ?? null),
     },
     { type: "separator" },
     {

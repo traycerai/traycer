@@ -161,6 +161,7 @@ const CHROME_CONTROLLER: TileController = {
   onNavigate: () => undefined,
   onAddressChange: () => undefined,
   onAddressFocusChange: () => undefined,
+  onAddressRevert: null,
   onBack: () => undefined,
   onForward: () => undefined,
   onReload: () => undefined,
@@ -437,6 +438,41 @@ function queryTileGuestWrapper(): HTMLElement {
     throw new Error("expected guest wrapper for registration-1");
   }
   return wrapper;
+}
+
+function isVoidFunction(value: unknown): value is () => void {
+  return typeof value === "function";
+}
+
+function callCapturedFocusPage(): void {
+  const focusPage = state.chromeInputs.at(-1)?.focusPage;
+  if (!isVoidFunction(focusPage)) {
+    throw new Error("expected the tile to pass focusPage");
+  }
+  focusPage();
+}
+
+/**
+ * jsdom will not focus an unknown `<webview>`. Electron's is focusable, so
+ * the test gives the mounted guest a tabindex before the tile tries to
+ * focus it. Without that, a mistaken focus would leave `activeElement`
+ * unchanged and the assertion would pass.
+ */
+function mountedGuestWebview(): HTMLElement {
+  const webview = queryTileGuestWrapper().querySelector("webview");
+  if (!(webview instanceof HTMLElement)) {
+    throw new Error("expected the mounted guest webview");
+  }
+  webview.tabIndex = 0;
+  return webview;
+}
+
+function focusNamedField(label: string): HTMLInputElement {
+  const field = document.createElement("input");
+  field.setAttribute("aria-label", label);
+  document.body.appendChild(field);
+  field.focus();
+  return field;
 }
 
 describe("ElectronTabSurface", () => {
@@ -742,6 +778,77 @@ describe("ElectronTabSurface", () => {
     expect(screen.getByText("native guest crashed")).toBeTruthy();
   });
 
+  it("counts a navigation end on the first ready or dead of a newer attempt", async () => {
+    function endedCount(): number {
+      const count = state.chromeInputs.at(-1)?.navigationsEnded;
+      if (typeof count !== "number") {
+        throw new Error("expected navigationsEnded on the chrome input");
+      }
+      return count;
+    }
+    const bridge = state.bridge;
+    if (bridge === null) throw new Error("bridge missing");
+    renderTile(
+      createBinding(() => Promise.resolve({ detach: () => Promise.resolve() })),
+    );
+    await waitFor(() => {
+      expect(state.chromeInputs.at(-1)?.surfaceServices).toBe(bridge);
+    });
+    expect(endedCount()).toBe(0);
+
+    const emit = (
+      status: "loading" | "ready" | "dead",
+      navigationAttempt: number,
+      url: string,
+    ): void => {
+      act(() => {
+        bridge.emitStatus({
+          hostId: "host-1",
+          sessionId: "session-1",
+          tabId: "tab-1",
+          registrationId: "registration-1",
+          url,
+          title: null,
+          status,
+          reason: null,
+          canGoBack: false,
+          canGoForward: false,
+          zoomPercent: 100,
+          navigationAttempt,
+        });
+      });
+    };
+
+    // Loading is the attempt starting, not ending.
+    emit("loading", 0, "https://wanted.example/");
+    expect(endedCount()).toBe(0);
+
+    const latch = state.latchAttemptedUrl;
+    if (latch === null) throw new Error("latch callback missing");
+    act(() => {
+      latch("https://wanted.example/");
+    });
+    // Echo-less ready for a different page is a stale settle. It is ignored.
+    emit("ready", 0, "https://other.example/");
+    expect(endedCount()).toBe(0);
+
+    emit("loading", 0, "https://wanted.example/");
+    expect(endedCount()).toBe(0);
+    // The latched attempt's own ready is its end.
+    emit("ready", 0, "https://wanted.example/");
+    expect(endedCount()).toBe(1);
+    // The same attempt settling again is not another end.
+    emit("ready", 0, "https://wanted.example/");
+    expect(endedCount()).toBe(1);
+
+    emit("loading", 1, "https://landed.example/");
+    expect(endedCount()).toBe(1);
+    emit("ready", 1, "https://landed.example/");
+    expect(endedCount()).toBe(2);
+    emit("dead", 2, "https://dead.example/");
+    expect(endedCount()).toBe(3);
+  });
+
   it.each<[string, string | null, string]>([
     ["named computer", "Studio Mac", "Studio Mac"],
     ["missing name", null, "the host"],
@@ -785,6 +892,139 @@ describe("ElectronTabSurface", () => {
       expect(tooltip).not.toContain("host-1");
     },
   );
+
+  it("focuses the mounted guest only after personFocusesPage resolves", async () => {
+    mountGuestForTile();
+    const webview = mountedGuestWebview();
+    let resolveControl: (() => void) | undefined;
+    const control: ElectronTabBinding["control"] = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveControl = resolve;
+        }),
+    );
+    renderTile({
+      ...createBinding(() =>
+        Promise.resolve({ detach: () => Promise.resolve() }),
+      ),
+      control,
+    });
+    // Enter was pressed here. The guest is focused only while this element
+    // is still the one with the keys when main answers.
+    const address = focusNamedField("Browser address");
+    try {
+      expect(document.activeElement).toBe(address);
+
+      callCapturedFocusPage();
+
+      expect(control).toHaveBeenCalledExactlyOnceWith({
+        kind: "personFocusesPage",
+      });
+      expect(document.activeElement).toBe(address);
+
+      const resolve = resolveControl;
+      if (resolve === undefined) {
+        throw new Error("expected the control promise to be pending");
+      }
+      await act(async () => {
+        resolve();
+        await Promise.resolve();
+      });
+      expect(document.activeElement).toBe(webview);
+    } finally {
+      address.remove();
+    }
+  });
+
+  it("keeps the field the person moved to while personFocusesPage was in flight", async () => {
+    mountGuestForTile();
+    mountedGuestWebview();
+    let resolveControl: (() => void) | undefined;
+    const control: ElectronTabBinding["control"] = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveControl = resolve;
+        }),
+    );
+    renderTile({
+      ...createBinding(() =>
+        Promise.resolve({ detach: () => Promise.resolve() }),
+      ),
+      control,
+    });
+    const address = focusNamedField("Browser address");
+    const notes = document.createElement("input");
+    notes.setAttribute("aria-label", "Notes");
+    document.body.appendChild(notes);
+    try {
+      expect(document.activeElement).toBe(address);
+
+      callCapturedFocusPage();
+
+      expect(control).toHaveBeenCalledExactlyOnceWith({
+        kind: "personFocusesPage",
+      });
+      expect(document.activeElement).toBe(address);
+
+      notes.focus();
+      expect(document.activeElement).toBe(notes);
+
+      const resolve = resolveControl;
+      if (resolve === undefined) {
+        throw new Error("expected the control promise to be pending");
+      }
+      await act(async () => {
+        resolve();
+        await Promise.resolve();
+      });
+      expect(document.activeElement).toBe(notes);
+    } finally {
+      address.remove();
+      notes.remove();
+    }
+  });
+
+  it("does not focus the guest when personFocusesPage rejects", async () => {
+    mountGuestForTile();
+    const webview = mountedGuestWebview();
+    let rejectControl: ((error: Error) => void) | undefined;
+    const control: ElectronTabBinding["control"] = vi.fn(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectControl = reject;
+        }),
+    );
+    renderTile({
+      ...createBinding(() =>
+        Promise.resolve({ detach: () => Promise.resolve() }),
+      ),
+      control,
+    });
+    const notes = focusNamedField("Notes");
+    try {
+      expect(document.activeElement).toBe(notes);
+
+      callCapturedFocusPage();
+
+      expect(control).toHaveBeenCalledExactlyOnceWith({
+        kind: "personFocusesPage",
+      });
+      expect(document.activeElement).toBe(notes);
+
+      const reject = rejectControl;
+      if (reject === undefined) {
+        throw new Error("expected the control promise to be pending");
+      }
+      await act(async () => {
+        reject(new Error("control failed"));
+        await Promise.resolve();
+      });
+      expect(document.activeElement).toBe(notes);
+      expect(document.activeElement).not.toBe(webview);
+    } finally {
+      notes.remove();
+    }
+  });
 });
 
 /**

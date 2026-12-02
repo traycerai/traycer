@@ -55,6 +55,12 @@ import type {
   SandboxSummary,
   UserSandboxCost,
 } from "@traycer/protocol/host/sandbox-control";
+import type { SandboxSetupBuild } from "@traycer-clients/shared/platform/sandbox-setup-builds";
+import type {
+  SandboxSetupSettings,
+  SandboxSetupTarget,
+} from "@/components/sandbox-setup/sandbox-setup-account";
+import type { SandboxSetupData } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
 import type { SandboxAutomationOpened } from "@/hooks/sandboxes/use-sandbox-automation-open-mutation";
 import type { SandboxSessionReport } from "@/lib/sandboxes/sandbox-row-lines";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -82,7 +88,7 @@ import { useSandboxShapeMemoryStore } from "@/stores/composer/sandbox-shape-memo
 const CATALOGUE: SandboxCatalogue = {
   providers: [
     {
-      provider: "tensorlake",
+      provider: "firecracker",
       os: ["linux"],
       shape: {
         cpuMin: 1,
@@ -144,6 +150,13 @@ const mocks = vi.hoisted(() => ({
   configurations: [{ kind: "personal" }] as SandboxPageConfiguration[],
   personalEnvironmentId: null as string | null,
   catalogue: null as SandboxCatalogue | null,
+  setupDataByOs: new Map<
+    string,
+    {
+      readonly settings: SandboxSetupSettings;
+      readonly builds: readonly SandboxSetupBuild[];
+    }
+  >(),
   report: { kind: "unknown" } as SandboxSessionReport,
   sessionFailed: false,
   resumePending: false,
@@ -247,6 +260,31 @@ vi.mock("@/hooks/sandboxes/use-refresh-sandbox-costs", () => ({
 vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
   useSandboxCatalogue: () => ({ data: mocks.catalogue }),
 }));
+vi.mock(
+  "@/hooks/sandbox-setup/use-sandbox-setup-reads",
+  async (importOriginal) => {
+    const original =
+      await importOriginal<
+        typeof import("@/hooks/sandbox-setup/use-sandbox-setup-reads")
+      >();
+    return {
+      ...original,
+      useSandboxSetupData: (
+        target: SandboxSetupTarget | null,
+      ): SandboxSetupData => {
+        if (target === null) return { kind: "idle" };
+        const data = mocks.setupDataByOs.get(target.os);
+        return data === undefined
+          ? { kind: "idle" }
+          : { kind: "active", target, ...data };
+      },
+      useSandboxSetupDecline: () => ({
+        isError: false,
+        data: { setup: { enabled: true, turnOnCount: 4 }, declined: false },
+      }),
+    };
+  },
+);
 vi.mock("@/hooks/host/use-composer-surface-host-pin", () => ({
   useComposerSurfaceHostKey: () => "landing:window-test",
 }));
@@ -394,7 +432,11 @@ import {
   __resetTabSyncCoordinatorForTesting,
   installTabSyncCoordinator,
 } from "@/lib/tab-sync/tab-sync-coordinator";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import {
+  LANDING_DRAFT_PERSIST_KEY,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
+import { SandboxSetupOffer } from "@/components/sandbox-setup/sandbox-setup-offer";
 import { tabItemId } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { TabRef } from "@/stores/tabs/types";
@@ -404,6 +446,7 @@ import {
   readStagedSandbox,
   useStagedSandboxStore,
 } from "@/stores/composer/staged-sandbox-store";
+import { landingDraftOwnSurfaceKey } from "@/stores/host/surface-host-selection-store";
 
 const SETTINGS_REF: TabRef = { kind: "settings", id: "settings" };
 
@@ -444,6 +487,15 @@ function row(id: string, overrides: Partial<SandboxSummary>): SandboxSummary {
 
 const PERSONAL_ENV = "env-personal";
 const TEAM_ENV = "env-acme";
+const setupRepository = { owner: "acme", repo: "api" };
+const setupSettings: SandboxSetupSettings = {
+  setup: { enabled: true, turnOnCount: 4 },
+  canEdit: true,
+  waiting: [],
+  approved: null,
+  running: null,
+  history: [],
+};
 
 function descriptor(
   environmentId: string,
@@ -568,6 +620,7 @@ describe("<SandboxesSettingsPanel />", () => {
     mocks.configurations = [{ kind: "personal" }];
     mocks.personalEnvironmentId = null;
     mocks.catalogue = null;
+    mocks.setupDataByOs.clear();
     mocks.report = { kind: "unknown" };
     mocks.sessionFailed = false;
     mocks.resumePending = false;
@@ -1997,6 +2050,226 @@ describe("<SandboxesSettingsPanel />", () => {
     });
     useStagedSandboxStore.setState({ bySurface: {} });
   });
+
+  it("opens an ordinary staged draft from Settings without setup origin", async () => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-me", username: "me" },
+    });
+    mocks.configurations = [
+      { kind: "personal" },
+      {
+        kind: "team",
+        teamId: "team-acme",
+        teamName: "Acme",
+        environmentId: TEAM_ENV,
+      },
+    ];
+    mocks.catalogue = CATALOGUE;
+    mocks.setupDataByOs.set("linux", { settings: setupSettings, builds: [] });
+    host.environments = [
+      {
+        ...descriptor(TEAM_ENV, "organization", "team-acme", "editor"),
+        label: "Acme",
+      },
+    ];
+    await withSettingsTabSelected();
+    act(() => {
+      useSettingsEnvironmentPickStore
+        .getState()
+        .setPick({ kind: "team", environmentId: TEAM_ENV });
+    });
+    renderPanel([]);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Set up with an agent" }),
+    );
+
+    const draftId = useLandingDraftStore.getState().activeDraftId;
+    if (draftId === null) throw new Error("expected Settings to open a draft");
+    const draft = useLandingDraftStore
+      .getState()
+      .drafts.find((entry) => entry.id === draftId);
+    if (draft === undefined) throw new Error("expected the opened draft row");
+    expect(draft.content.content?.[0]).toEqual({
+      type: "paragraph",
+      content: [{ type: "text", text: "Set up this environment." }],
+    });
+    expect(draft.settings).toBeNull();
+    expect(draft.composerMode).toBe("chat");
+    expect(draft.sandboxSetupOrigin).toBeUndefined();
+    expect(readStagedSandbox(landingDraftOwnSurfaceKey(draftId))).toMatchObject(
+      {
+        phase: "staged",
+        target: {
+          kind: "new",
+          configuration: {
+            kind: "team",
+            teamId: "team-acme",
+            teamName: "Acme",
+          },
+          shape: { os: "linux" },
+        },
+      },
+    );
+    expect(mocks.close).toHaveBeenCalledOnce();
+  });
+
+  it("shows Set up with an agent once while several sandboxes are awake", async () => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-me", username: "me" },
+    });
+    mocks.configurations = [
+      { kind: "personal" },
+      {
+        kind: "team",
+        teamId: "team-acme",
+        teamName: "Acme",
+        environmentId: TEAM_ENV,
+      },
+    ];
+    mocks.catalogue = CATALOGUE;
+    mocks.setupDataByOs.set("linux", { settings: setupSettings, builds: [] });
+    host.environments = [
+      {
+        ...descriptor(TEAM_ENV, "organization", "team-acme", "editor"),
+        label: "Acme",
+      },
+    ];
+    await withSettingsTabSelected();
+    act(() => {
+      useSettingsEnvironmentPickStore
+        .getState()
+        .setPick({ kind: "team", environmentId: TEAM_ENV });
+    });
+    renderPanel([
+      row("a", { state: "awake", environmentId: TEAM_ENV }),
+      row("b", { state: "awake", environmentId: TEAM_ENV }),
+      row("c", { state: "awake", environmentId: TEAM_ENV }),
+    ]);
+
+    expect(
+      await screen.findAllByRole("button", { name: "Set up with an agent" }),
+    ).toHaveLength(1);
+    for (const id of ["a", "b", "c"]) {
+      expect(
+        within(rowOf(id)).queryByRole("button", {
+          name: "Set up with an agent",
+        }),
+      ).toBeNull();
+    }
+  });
+
+  it("opens the offer as an editable draft with persisted origin and target", async () => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-me", username: "me" },
+    });
+    mocks.personalEnvironmentId = PERSONAL_ENV;
+    mocks.catalogue = CATALOGUE;
+    host.environments = [descriptor(PERSONAL_ENV, "user", "user-me", "owner")];
+    await withSettingsTabSelected();
+    renderUi(
+      <SandboxSetupOffer
+        repository={setupRepository}
+        origin={{
+          hostId: "host-origin",
+          epicId: "epic-origin",
+        }}
+        target={{ environmentId: PERSONAL_ENV, os: "linux" }}
+        settings={setupSettings}
+        builds={[]}
+        review={null}
+        showDescription
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Set up" }));
+
+    const draftId = useLandingDraftStore.getState().activeDraftId;
+    if (draftId === null) throw new Error("expected the offer to open a draft");
+    const readDraft = () =>
+      useLandingDraftStore
+        .getState()
+        .drafts.find((entry) => entry.id === draftId);
+    const draft = readDraft();
+    if (draft === undefined) throw new Error("expected the opened draft row");
+    expect(draft.content.content?.[0]).toEqual({
+      type: "paragraph",
+      content: [
+        {
+          type: "text",
+          text: "Set up acme/api for this environment.",
+        },
+      ],
+    });
+    expect(draft.settings).toBeNull();
+    expect(draft.sandboxSetupOrigin).toEqual({
+      hostId: "host-origin",
+      epicId: "epic-origin",
+      environmentId: PERSONAL_ENV,
+      repository: setupRepository,
+    });
+    expect(readStagedSandbox(landingDraftOwnSurfaceKey(draftId))).toMatchObject(
+      {
+        phase: "staged",
+        target: {
+          kind: "new",
+          configuration: { kind: "personal" },
+          shape: { os: "linux" },
+        },
+      },
+    );
+
+    act(() => {
+      useLandingDraftStore.getState().setDraftContent(
+        draftId,
+        {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: "Edited prompt" }],
+            },
+          ],
+        },
+        null,
+      );
+    });
+    expect(readDraft()?.content.content?.[0]).toEqual({
+      type: "paragraph",
+      content: [{ type: "text", text: "Edited prompt" }],
+    });
+    expect(readDraft()?.sandboxSetupOrigin).toEqual(draft.sandboxSetupOrigin);
+
+    const persisted: unknown = JSON.parse(
+      localStorage.getItem(LANDING_DRAFT_PERSIST_KEY) ?? "null",
+    );
+    expect(persisted).toHaveProperty("state.drafts[0].id", draftId);
+    expect(persisted).toHaveProperty(
+      "state.drafts[0].sandboxSetupOrigin",
+      draft.sandboxSetupOrigin,
+    );
+    expect(persisted).toHaveProperty(
+      "state.drafts[0].sandboxSetupStage.picked",
+      null,
+    );
+    expect(persisted).toHaveProperty(
+      "state.drafts[0].sandboxSetupStage.opened.kind",
+      "new",
+    );
+    await useLandingDraftStore.persist.rehydrate();
+    const rehydratedDraft = readDraft();
+    if (rehydratedDraft === undefined)
+      throw new Error("expected the offered draft to rehydrate");
+    expect(rehydratedDraft.id).toBe(draftId);
+    expect(rehydratedDraft.sandboxSetupOrigin).toEqual(
+      draft.sandboxSetupOrigin,
+    );
+    expect(rehydratedDraft.sandboxSetupStage).toEqual(draft.sandboxSetupStage);
+  });
+
   it("stages the configuration's item, periods included, from New task when the person picked nothing", async () => {
     useStagedSandboxStore.setState({ bySurface: {} });
     mocks.catalogue = LISTED_CATALOGUE;

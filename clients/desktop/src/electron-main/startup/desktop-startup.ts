@@ -103,6 +103,8 @@ import {
   type CloseToTrayNoticeState,
 } from "../windows/close-to-tray";
 import { voiceLiveWindows } from "../windows/voice-live-windows";
+import { appIconBadgeWindows } from "../windows/app-icon-badge-windows";
+import { installAppIconBadgeOutput } from "../app/app-icon-badge";
 import { createJsonFileStore } from "../app/json-file-store";
 import { trayHostLifecyclePresentation } from "../tray/tray-host-lifecycle";
 import {
@@ -163,6 +165,7 @@ import {
 import { EpicWindowOwnership } from "../windows/epic-window-ownership";
 import { PerWindowState } from "../windows/per-window-state";
 import { DesktopAuthSession } from "../auth/desktop-auth-session";
+import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { FileTokenStore } from "../auth/file-token-store";
 import { DesktopSupportService } from "../app/support";
 import { MenuController } from "../menu/menu-controller";
@@ -211,6 +214,7 @@ import {
 } from "../app/app-protocol";
 import { installSandboxProtocolHandler } from "../app/sandbox-protocol";
 import { applyHardwareAccelerationPreference } from "../app/gpu-acceleration";
+import { applyRemoteDebuggingPortPreference } from "../app/remote-debugging-port";
 import { configureHostResolverDoH } from "../app/host-resolver";
 import { configureUserAgent, preconnectTraycerHosts } from "../app/network";
 import {
@@ -592,8 +596,9 @@ async function timed(
 // Pre-ready: command-line switches, scheme registration, hardware
 // acceleration toggle, V8 heap, and crash collection all run before
 // Chromium initializes. These are synchronous in-process Electron calls
-// (two documented sync-filesystem exceptions: the GPU preference read in
-// app/gpu-acceleration.ts and the memory-backed /proc write in
+// (three documented sync-filesystem exceptions: the GPU and debugging-port
+// preference reads in app/gpu-acceleration.ts and
+// app/remote-debugging-port.ts, and the memory-backed /proc write in
 // app/core-dump-guard.ts, which must land before Chromium spawns children).
 export function runPreReady(state: BootState): void {
   trimUnusedChromiumFeatures();
@@ -602,6 +607,7 @@ export function runPreReady(state: BootState): void {
   // `traycer-host`'s `BROWSER_CAPTURE_HELPER_PERMISSIONS`
   // (browser-capture-helper.ts).
   applyHardwareAccelerationPreference();
+  applyRemoteDebuggingPortPreference(state.config.environment);
   suppressWslKernelCoreDumps();
   // `initCrashReporter()` must run before `registerAppScheme()`. When a
   // Sentry DSN is configured, `SentryElectron.init()` makes its own raw
@@ -745,6 +751,10 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
         void registry.forceCloseById(windowId);
       });
   }
+  installAppIconBadgeOutput(
+    appIconBadgeWindows,
+    (windowId) => windowRegistry?.getWindowById(windowId) ?? null,
+  );
   windowRegistry = new WindowRegistry({
     createWindow: (request) => {
       const zoomFactor =
@@ -822,6 +832,10 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   const ownership = new EpicWindowOwnership(desktopStateStore);
   const perWindowState = new PerWindowState(desktopStateStore);
   const authSession = new DesktopAuthSession();
+  // A released computer main remembered was the person's who signed out.
+  authSession.on("change", (session) => {
+    if (session.status !== "signed-in") processReleasedHosts.forgetAll();
+  });
   // Owner of the single machine-local credentials file (tech plan §3). ENV-scoped
   // (shared across dev slots + the CLI), never slot-scoped. The bridge disposes it.
   const authTokenStore = new FileTokenStore({
@@ -836,6 +850,9 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
       environment: config.environment,
       lockWaitMs: HOST_TOKENS_LOCK_WAIT_MS,
       lockPollIntervalMs: HOST_TOKENS_LOCK_POLL_MS,
+      // A file change can commit before its debounced watcher notification.
+      readCurrentUserId: async () =>
+        (await authTokenStore.get())?.user.id ?? null,
     }),
     mint: (hostId, signInToken, signal) =>
       mintHostTokenViaHttp(config.authnBaseUrl, hostId, signInToken, signal),
@@ -1992,11 +2009,12 @@ export function createMruWindowProxy<
     isVisible: () => current()?.isVisible() ?? false,
     isMinimized: () => current()?.isMinimized() ?? false,
     show: () => {
-      const window = current();
-      if (window === null || window.isDestroyed()) {
+      const record = registry.getMruRecord();
+      if (record === null || record.window.isDestroyed()) {
         return;
       }
-      window.show();
+      record.window.show();
+      appIconBadgeWindows.shown(record.windowId);
     },
     restore: () => {
       const window = current();

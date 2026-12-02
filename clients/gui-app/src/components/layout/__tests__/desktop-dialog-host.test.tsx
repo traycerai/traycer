@@ -204,6 +204,7 @@ function createSupportBridgeFixture(input: {
         lines: [],
         truncated: false,
       }),
+    freezeOtherHostLogs: () => Promise.resolve({ logs: [] }),
     saveDiagnosticBundle: input.saveDiagnosticBundle,
     getFingerprintOccurrence: () => Promise.resolve(null),
     buildPublicDraft: echoPublicDraft,
@@ -352,6 +353,10 @@ function createBaseRunnerHost(): IRunnerHost {
       Promise.resolve({ kind: "network-error" as const }),
     listSandboxes: () => Promise.resolve({ kind: "unauthorized" as const }),
     listEnvironments: () => Promise.resolve({ kind: "unauthorized" as const }),
+    listSandboxSetupBuilds: () => Promise.resolve({ kind: "route-missing" }),
+    readSandboxSetupBuildLog: () => Promise.resolve({ kind: "route-missing" }),
+    rebuildSandboxSetup: () => Promise.resolve({ kind: "route-missing" }),
+    useSandboxSetupBuild: () => Promise.resolve({ kind: "route-missing" }),
     getTeamChatAutoArchive: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
     setTeamChatAutoArchive: () =>
@@ -359,6 +364,7 @@ function createBaseRunnerHost(): IRunnerHost {
     saveAutoPolicy: () => Promise.resolve({ kind: "unauthorized" as const }),
     attachTaskEnvironment: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
+    getSandboxCost: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCosts: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCatalogue: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
@@ -476,7 +482,9 @@ function createBaseRunnerHost(): IRunnerHost {
     hostTray: null,
     hostLifecycle: null,
     zoom: null,
+    deliveredNotifications: null,
     pushPermission: null,
+    appIconBadge: null,
     systemBack: null,
     statusBarTap: null,
     deviceDictation: null,
@@ -541,7 +549,7 @@ function createDirtyEpicHandle(
 ): OpenEpicStoreHandle {
   const doc = new Y.Doc();
   const awareness = new Awareness(doc);
-  const store = create<OpenEpicState>()((set) => ({
+  const store = create<OpenEpicState>()((set, get) => ({
     epicId,
     doc,
     awareness,
@@ -559,6 +567,11 @@ function createDirtyEpicHandle(
     chatRecordStarters: {},
     evictedChatIds: new Set(),
     chatRecordListAuthoritative: true,
+    chatRecordListFailed: false,
+    chatPublicationRedirectRevision: null,
+    chatPublicationRedirectRevisionSupported: false,
+    chatPublicationTargetCoverage: [],
+    chatRecordListAnswerSequence: 0,
     tuiAgentRecordListAuthoritative: true,
     tuiAgentRecordListFailed: false,
     chatRetractions: {},
@@ -567,6 +580,8 @@ function createDirtyEpicHandle(
     // Empty is this field's TRUE value on a legacy connection - the `@1` wire
     // carries no comment records at all - so the poll remains the source there.
     commentThreads: EMPTY_COMMENT_THREADS_SLICE,
+    acknowledgeCommentThreadDeletion: () => undefined,
+    filterAcknowledgedCommentThreads: (_artifactId, threads) => threads,
     // Keyed by ARTIFACT id since the cutover - a room hosts many bodies, and
     // `artifact.subscribe` has no rooms at all.
     artifactRooms: { stateByArtifactId: {}, bodySyncingByArtifactId: {} },
@@ -635,6 +650,29 @@ function createDirtyEpicHandle(
     applyChatRecordEvictions: () => undefined,
     peekChatIngestSeq: () => 0,
     markChatRecordListAuthoritative: () => undefined,
+    setChatRecordListFailed: (failed) => {
+      set({ chatRecordListFailed: failed });
+    },
+    recordChatPublicationRedirectRevision: (
+      revision,
+      supported,
+      answerSequence,
+      snapshotChatIds,
+    ) => {
+      const current = get();
+      set({
+        chatPublicationRedirectRevision: revision,
+        chatPublicationRedirectRevisionSupported: supported,
+        chatRecordListAnswerSequence: answerSequence,
+        ...(snapshotChatIds === null
+          ? {}
+          : {
+              chatPublicationTargetCoverage: [
+                ...new Set([...current.chats.allIds, ...snapshotChatIds]),
+              ],
+            }),
+      });
+    },
     markTuiAgentRecordListAuthoritative: () => undefined,
     markTuiAgentRecordListFailed: () => undefined,
     applyChatRecordDelta: () => undefined,

@@ -333,6 +333,7 @@ function fakeSession(): FakeSession {
       throw new Error("not exercised by these tests");
     }),
     forceReconnect: vi.fn(),
+    redialIfWaiting: vi.fn(),
     subscribe: vi.fn(() => {
       throw new Error("not exercised by these tests");
     }),
@@ -383,7 +384,7 @@ function freshIdentity(): RemoteSessionIdentity {
     relayAttachUrl: `wss://relay.test/authz-loss-attach-${nextIdentitySeq}`,
     authRecovery: "revalidate",
     authEpoch: "authz-loss-lease-1",
-    openAuth: "user-bearer",
+    openAuth: "session-grant-or-sign-in",
   };
 }
 

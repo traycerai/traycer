@@ -25,6 +25,8 @@ export interface PushPermissionDouble {
   readonly resolveOpenSettings: () => void;
   /** Each `setMutedSeverities` call's set, in call order. */
   readonly setCalls: PushSeverity[][];
+  /** Each `getMutedSeverities` account, in call order. */
+  readonly getAccounts: readonly string[];
   /** What the phone has stored for the current account. */
   readonly setStoredMuted: (next: readonly PushSeverity[]) => void;
   /** The account the phone answers for, like its login session. */
@@ -74,6 +76,7 @@ export function createPushPermissionDouble(options: {
     releaseOpenSettings = resolve;
   });
   const setCalls: PushSeverity[][] = [];
+  const getAccounts: string[] = [];
   const mutedByAccount = new Map<string, readonly PushSeverity[]>();
   let account = "user-a";
   let readGate: Promise<void> | null = null;
@@ -117,16 +120,16 @@ export function createPushPermissionDouble(options: {
       if (options.deferOpenSettings) return openSettingsGate;
       return Promise.resolve();
     },
-    getMutedSeverities: async () => {
-      const readFor = account;
+    getMutedSeverities: async (userId) => {
+      getAccounts.push(userId);
       if (readGate !== null) await readGate;
-      return mutedByAccount.get(readFor) ?? [];
+      return mutedByAccount.get(userId) ?? [];
     },
     // Like the phone: store the set, then say "re-read" through `onChange`.
-    setMutedSeverities: async (set) => {
+    setMutedSeverities: async (userId, set) => {
       setCalls.push([...set]);
       if (setGate !== null) await setGate;
-      mutedByAccount.set(account, [...set]);
+      mutedByAccount.set(userId, [...set]);
       for (const handler of Array.from(handlers)) handler();
     },
     onChange: (handler) => {
@@ -160,6 +163,7 @@ export function createPushPermissionDouble(options: {
       releaseOpenSettings();
     },
     setCalls,
+    getAccounts,
     setStoredMuted: (next) => {
       mutedByAccount.set(account, next);
     },

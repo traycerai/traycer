@@ -222,7 +222,6 @@ function renderShellPanelOverRpc(options: {
     section: "shell",
     pick: PERSONAL_PICK,
     state: { kind: "unknown" },
-    line: null,
     hostName: hostId,
     localOverrides: options.localOverrides ?? [],
     hostId,
@@ -1280,10 +1279,16 @@ describe("<ShellSettingsPanel /> host environment variables", () => {
   }
 
   function envSetSpy(cli: MockTraycerCli) {
-    return vi.fn(async (request: { key: string; value: string | null }) => {
-      await cli.envOverrideSet(request);
-      return { key: request.key, value: request.value };
-    });
+    return vi.fn(
+      async (request: {
+        key: string;
+        value: string | null;
+        executableWriteGrant: string | null;
+      }) => {
+        await cli.envOverrideSet(request);
+        return { key: request.key, value: request.value };
+      },
+    );
   }
 
   async function addVariable(
@@ -1315,6 +1320,7 @@ describe("<ShellSettingsPanel /> host environment variables", () => {
     expect(set).toHaveBeenCalledWith({
       key: "REPO_URL",
       value: SIGN_IN_URL,
+      executableWriteGrant: null,
     });
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
   });
@@ -1336,6 +1342,7 @@ describe("<ShellSettingsPanel /> host environment variables", () => {
     expect(set).toHaveBeenCalledWith({
       key: "OPENAI_API_KEY",
       value: "sk-test",
+      executableWriteGrant: null,
     });
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
   });
@@ -1381,6 +1388,7 @@ describe("<ShellSettingsPanel /> host environment variables", () => {
     expect(set).toHaveBeenCalledWith({
       key: "NODE_ENV",
       value: "production",
+      executableWriteGrant: null,
     });
   });
 
@@ -1401,6 +1409,7 @@ describe("<ShellSettingsPanel /> host environment variables", () => {
     expect(set).toHaveBeenCalledWith({
       key: "REPO_URL",
       value: SIGN_IN_URL,
+      executableWriteGrant: null,
     });
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
   });
@@ -1430,7 +1439,11 @@ describe("<ShellSettingsPanel /> host environment names that look like credentia
 
   function envHandlers(cli: MockTraycerCli) {
     const set = vi.fn(
-      async (request: { key: string; value: string | null }) => {
+      async (request: {
+        key: string;
+        value: string | null;
+        executableWriteGrant: string | null;
+      }) => {
         await cli.envOverrideSet(request);
         return { key: request.key, value: request.value };
       },
@@ -1476,6 +1489,7 @@ describe("<ShellSettingsPanel /> host environment names that look like credentia
     expect(set).toHaveBeenCalledWith({
       key: "OPENAI_API_KEY",
       value: "sk-x",
+      executableWriteGrant: null,
     });
     expect(remove).not.toHaveBeenCalled();
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
@@ -1498,6 +1512,7 @@ describe("<ShellSettingsPanel /> host environment names that look like credentia
     expect(set).toHaveBeenCalledWith({
       key: "GITHUB_TOKEN",
       value: "vim",
+      executableWriteGrant: null,
     });
     await waitFor(() => expect(remove).toHaveBeenCalledTimes(1));
     expect(remove).toHaveBeenCalledWith({ key: "EDITOR" });
@@ -1518,6 +1533,7 @@ describe("<ShellSettingsPanel /> host environment names that look like credentia
     expect(set).toHaveBeenCalledWith({
       key: "EDITOR",
       value: "vim",
+      executableWriteGrant: null,
     });
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
   });
@@ -1555,6 +1571,7 @@ describe("<ShellSettingsPanel /> host environment names that look like credentia
     expect(set).toHaveBeenCalledWith({
       key: "REPO_URL",
       value: PASSWORD_URL,
+      executableWriteGrant: null,
     });
     expect(clear).toHaveBeenCalledWith({
       target: { kind: "variable", key: "REPO_URL" },
@@ -1591,6 +1608,7 @@ describe("<ShellSettingsPanel /> host environment names that look like credentia
     expect(set).toHaveBeenCalledWith({
       key: "LOG_LEVEL",
       value: "error",
+      executableWriteGrant: null,
     });
     expect(clear).toHaveBeenCalledWith({
       target: { kind: "variable", key: "LOG_LEVEL" },
@@ -1602,7 +1620,11 @@ describe("<ShellSettingsPanel /> host environment names that look like credentia
     const cli = envCli();
     cli.envOverrides = [{ key: "LOG_LEVEL", value: "info" }];
     const set = vi.fn(
-      async (request: { key: string; value: string | null }) => {
+      async (request: {
+        key: string;
+        value: string | null;
+        executableWriteGrant: string | null;
+      }) => {
         await new Promise<void>((resolve) => {
           releaseSave = resolve;
         });
@@ -1848,9 +1870,7 @@ describe("<ShellSettingsPanel /> an accepted variable write", () => {
       });
       fireEvent.click(screen.getByRole("button", { name: "Apply variable" }));
       await waitFor(() => expect(reads).toBe(2));
-      expect(screen.getByText("NEW_VAR · Adding").textContent).toContain(
-        "NEW_VAR",
-      );
+      expect(screen.queryByText(/NEW_VAR · /)).toBeNull();
       expect(screen.getByLabelText("New variable name")).toHaveProperty(
         "disabled",
         true,
@@ -1861,11 +1881,10 @@ describe("<ShellSettingsPanel /> an accepted variable write", () => {
         await freshRead;
       });
       await waitFor(() =>
-        expect(screen.queryByText("NEW_VAR · Adding")).toBeNull(),
+        expect(
+          screen.getByRole("button", { name: "Add a variable" }),
+        ).toHaveProperty("disabled", false),
       );
-      expect(
-        screen.getByRole("button", { name: "Add a variable" }),
-      ).toHaveProperty("disabled", false);
       if (outcome === "removed") {
         expect(panel.queryClient.getQueryData(listKey)).toBe(before);
         expect(screen.queryByLabelText("Value for NEW_VAR")).toBeNull();
@@ -1932,7 +1951,7 @@ describe("<ShellSettingsPanel /> an accepted variable write", () => {
       await supersededRead;
     });
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.getByText("NEW_VAR · Adding")).toBeTruthy();
+    expect(screen.queryByText(/NEW_VAR · /)).toBeNull();
     expect(screen.getByLabelText("New variable name")).toHaveProperty(
       "disabled",
       true,
@@ -1944,11 +1963,10 @@ describe("<ShellSettingsPanel /> an accepted variable write", () => {
       await freshRead;
     });
     await waitFor(() =>
-      expect(screen.queryByText("NEW_VAR · Adding")).toBeNull(),
-    );
-    expect(screen.getByLabelText("Value for NEW_VAR")).toHaveProperty(
-      "value",
-      "NORMALIZED",
+      expect(screen.getByLabelText("Value for NEW_VAR")).toHaveProperty(
+        "value",
+        "NORMALIZED",
+      ),
     );
     expect(screen.queryByLabelText("New variable name")).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
@@ -2020,9 +2038,7 @@ describe("<ShellSettingsPanel /> an accepted variable write", () => {
       releaseStale();
       await staleRead;
     });
-    expect(screen.getByText("NEW_VAR · Adding").textContent).toContain(
-      "NEW_VAR",
-    );
+    expect(screen.queryByText(/NEW_VAR · /)).toBeNull();
     expect(screen.getByLabelText("New variable name")).toHaveProperty(
       "disabled",
       true,
@@ -2035,11 +2051,10 @@ describe("<ShellSettingsPanel /> an accepted variable write", () => {
       await staleRefetch;
     });
     await waitFor(() =>
-      expect(screen.queryByText("NEW_VAR · Adding")).toBeNull(),
-    );
-    expect(screen.getByLabelText("Value for NEW_VAR")).toHaveProperty(
-      "value",
-      "NORMALIZED",
+      expect(screen.getByLabelText("Value for NEW_VAR")).toHaveProperty(
+        "value",
+        "NORMALIZED",
+      ),
     );
     expect(
       screen.getByRole("button", { name: "Add a variable" }),

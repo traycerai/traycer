@@ -14,11 +14,12 @@ import { useLayoutRegion } from "@/components/layout-editor/use-layout-region";
 import { useComposerTileId } from "@/components/home/composer/composer-tile-hooks";
 import { ComposerStagedSurfaceKeyContext } from "@/components/composer/composer-staged-surface-key";
 import {
-  nonDefaultServiceTiersForModel,
+  selectableServiceTiersForModel,
   selectedServiceTierOption,
   serviceTierControlForModel,
   standardServiceTierLabel,
   findReasoningOptionsForModel,
+  modelDisplayLabel,
   type HarnessModelSelection,
   type HarnessOption,
   type ModelOption,
@@ -105,6 +106,7 @@ import { handleHarnessModelPickerKeyDown } from "@/components/home/pickers/harne
 import {
   deriveHarnessModelPickerPresentation,
   formatReasoningPosition,
+  modelPickerLabel,
   type ReasoningStep,
 } from "@/components/home/pickers/harness-model-picker-presentation";
 import type {
@@ -159,6 +161,7 @@ import { useHostCredentialRefusal } from "@/hooks/host/use-host-credential-refus
 import { useOnTeamSandbox } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { teamSandboxHarnessBlocked } from "@/lib/sandboxes/team-sandbox-harness";
 import { withoutHiddenModelProviderRows } from "@/lib/providers/provider-hidden-model-providers";
+import { isClaudeDefaultModel } from "@/lib/model-label";
 
 export type { ReasoningFooterConfig, ServiceTierFooterConfig };
 
@@ -433,7 +436,12 @@ function useUltracodePickerControls(
             requested: ultracode,
             carried,
             offered,
-            modelLabel: selectedModel?.label ?? selection.modelSlug,
+            modelLabel: modelPickerLabel(
+              selection,
+              selectedModel === null
+                ? selection.modelSlug
+                : modelDisplayLabel(selectedModel),
+            ),
             onChange,
           }
         : null,
@@ -761,21 +769,40 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   const runSelectedHarnessIntentRefetch = useCallback(() => {
     if (!selectedHarnessRefetchGateRef.current) return;
     const models = selectedModelsQueryRef.current;
-    if (harnessCatalogEntryNeedsRefresh(models)) void models.refetch();
+    if (
+      harnessCatalogEntryNeedsRefresh({
+        dataUpdatedAt: models.dataUpdatedAt,
+        isError: models.isError,
+        isFetching: models.isFetching,
+        modelCount: models.data?.models.length ?? null,
+      })
+    ) {
+      void models.refetch();
+    }
     const commands = selectedCommandsQueryRef.current;
-    if (harnessCatalogEntryNeedsRefresh(commands)) void commands.refetch();
+    if (
+      harnessCatalogEntryNeedsRefresh({
+        dataUpdatedAt: commands.dataUpdatedAt,
+        isError: commands.isError,
+        isFetching: commands.isFetching,
+        modelCount: null,
+      })
+    ) {
+      void commands.refetch();
+    }
   }, []);
-  // Explicit intent edges - the only thing that RE-fetches an already-warm
-  // model catalog outside the app-load fill and the manual refresh button
-  // (first loads belong to `selectedModelsQuery` / `activeProviderModelsQuery`
-  // below via TanStack's no-data path; every model query is cache-only, see
+  // Explicit intent edges - with the Fallback test-model panel's, the only
+  // thing that RE-fetches an already-warm model catalog outside the app-load
+  // fill and the manual refresh button (first loads belong to
+  // `selectedModelsQuery` / `activeProviderModelsQuery` below via TanStack's
+  // no-data path; every model query is cache-only, see
   // `use-gui-harness-catalog.ts`). They refresh just the selected harness, so
   // opening the picker never fans out across every provider, and only once
-  // its cached entry has aged past the window, so an open on warm cache costs
-  // nothing. That also makes them the intent-driven
-  // prewarm for a reaped OpenCode-backed server (the age threshold is the
-  // host's idle timeout) and the error-recovery path, now that a failed fetch
-  // no longer self-heals on a background timer.
+  // its cached entry is due (aged past the window, errored, or empty), so an
+  // open on a warm non-empty cache costs nothing. That also makes them the
+  // intent-driven prewarm for a reaped OpenCode-backed server (the age
+  // threshold is the host's idle timeout) and the error-recovery path, now
+  // that a failed fetch no longer self-heals on a background timer.
   useEffect(() => {
     if (!visibleOpen) return;
     runSelectedHarnessIntentRefetch();
@@ -950,14 +977,18 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
           removedProfilesByHarnessId,
           resolvedActiveProviderId,
         ),
-        browsedProfileId: activeProfileId,
+        browsedProfileId:
+          activeProviderId === resolvedActiveProviderId
+            ? activeProfileId
+            : undefined,
         selectedProfileId:
           selection.harnessId === resolvedActiveProviderId
             ? selection.profileId
-            : null,
+            : undefined,
       }),
     [
       activeProfileId,
+      activeProviderId,
       profilesByHarnessId,
       removedProfilesByHarnessId,
       resolvedActiveProviderId,
@@ -1122,7 +1153,12 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     [activeProviderState],
   );
   const allProviderRows = useMemo(
-    () => rows.filter((row) => row.harnessId === resolvedActiveProviderId),
+    () =>
+      rows.filter(
+        (row) =>
+          row.harnessId === resolvedActiveProviderId &&
+          !isClaudeDefaultModel(row.harnessId, row.value),
+      ),
     [resolvedActiveProviderId, rows],
   );
   const providerRows = useMemo(
@@ -1207,18 +1243,9 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       // provider's (a same-provider re-click / no-op), else the committed
       // selection's profile if this provider is already selected, else the
       // provider's first selectable profile.
-      const resolvedProfileId = resolveActiveProfileForHarness({
-        harnessId: providerId,
-        profiles: profilesByHarnessId.get(providerId) ?? [],
-        removedProfiles: removedProfilesForHarness(
-          removedProfilesByHarnessId,
-          providerId,
-        ),
-        browsedProfileId:
-          providerId === activeProviderId ? activeProfileId : null,
-        selectedProfileId:
-          providerId === selection.harnessId ? selection.profileId : null,
-      });
+      const browsedProfileId =
+        providerId === activeProviderId ? activeProfileId : undefined;
+      const profiles = profilesByHarnessId.get(providerId) ?? [];
       // Only an AVAILABLE, non-degraded entry commits a switch (restoring its
       // remembered model/effort/tier, or landing on an embedding's own
       // model). A degraded / unavailable entry just browses the rail - the
@@ -1233,20 +1260,44 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         entry !== undefined &&
         entry.harness.available &&
         !entry.degraded &&
-        !railEntryBrowseOnly(profilesByHarnessId.get(providerId) ?? []) &&
+        !railEntryBrowseOnly(profiles) &&
         !teamSandboxHarnessBlocked(
           entry.harness.sandboxCredentialMode,
           onTeamSandbox,
         )
       ) {
-        commitSelection(
-          store,
-          providerId,
-          providerSwitchSlug(embedding, providerId),
-          resolvedProfileId,
-        );
+        const resolvedProfileId = resolveActiveProfileForHarness({
+          harnessId: providerId,
+          profiles,
+          removedProfiles: removedProfilesForHarness(
+            removedProfilesByHarnessId,
+            providerId,
+          ),
+          browsedProfileId,
+          selectedProfileId:
+            providerId === selection.harnessId
+              ? selection.profileId
+              : undefined,
+        });
+        // Revisiting Claude's rail entry must not replace a delegated model
+        // with the model remembered from a different chat.
+        if (
+          providerId !== selection.harnessId ||
+          !isClaudeDefaultModel(providerId, selection.modelSlug)
+        ) {
+          commitSelection(
+            store,
+            providerId,
+            providerSwitchSlug(embedding, providerId),
+            resolvedProfileId,
+          );
+        } else if (resolvedProfileId !== selection.profileId) {
+          commitProfileSelection(store, resolvedProfileId);
+        }
+        setActiveRailEntry(providerId, resolvedProfileId);
+        return;
       }
-      setActiveRailEntry(providerId, resolvedProfileId);
+      setActiveRailEntry(providerId, browsedProfileId);
     },
     [
       activeProfileId,
@@ -1258,6 +1309,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       railEntries,
       removedProfilesByHarnessId,
       selection.harnessId,
+      selection.modelSlug,
       selection.profileId,
       setActiveRailEntry,
       store,
@@ -1606,7 +1658,7 @@ function useOpenHarnessModels(
   openOnOfferedAgents: (offeredAgents: ReadonlyArray<string>) => void,
   setActiveRailEntry: (
     providerId: ProviderId,
-    profileId: string | null,
+    profileId: string | null | undefined,
   ) => void,
 ): OpenForHarness {
   const open = useCallback(
@@ -1616,7 +1668,7 @@ function useOpenHarnessModels(
     ): void => {
       if (offeredAgents === null) handleOpenChange(true);
       else openOnOfferedAgents(offeredAgents);
-      setActiveRailEntry(harnessId, null);
+      setActiveRailEntry(harnessId, undefined);
     },
     [handleOpenChange, openOnOfferedAgents, setActiveRailEntry],
   );
@@ -1877,7 +1929,7 @@ function serviceTierTooltip(
       value: selected?.label ?? standardServiceTierLabel(selectedModel),
     };
   }
-  const upgrade = nonDefaultServiceTiersForModel(selectedModel)[0];
+  const upgrade = selectableServiceTiersForModel(selectedModel)[0];
   return {
     label: "Fast",
     value: `${upgrade.label} ${selected === null ? "off" : "on"}`,
@@ -1901,6 +1953,7 @@ function profileTooltipLabel(
     return null;
   const pin = resolveProfilePin(profiles, removedProfiles, selectedProfileId);
   if (pin.kind === "removed") return REMOVED_PROFILE_PIN_TEXT;
+  if (pin.kind === "terminal") return "Terminal account";
   const activeProfile = pin.kind === "row" ? pin.profile : profiles.at(0);
   if (activeProfile === undefined) return null;
   return profileDisplayLabel(activeProfile);

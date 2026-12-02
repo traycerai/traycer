@@ -41,35 +41,53 @@ export function createHostTokenFilePersistence(options: {
   readonly environment: Environment;
   readonly lockWaitMs: number;
   readonly lockPollIntervalMs: number;
+  /** Run under the lock before each change, for a check of the file it guards. */
+  readonly beforeChange?: () => Promise<void>;
+  /** A fresh credentials read under the lock, used for bulk retirement. */
+  readonly readCurrentUserId?: () => Promise<string | null>;
 }): HostTokenPersistence {
   const path = hostTokensPath(options.environment);
   const lockPath = `${cliCredentialsPath(options.environment)}.lock`;
+  const update = async (
+    change: (table: HostTokenTable) => HostTokenTable | Promise<HostTokenTable>,
+  ): Promise<HostTokenTable> => {
+    const result = await withCredentialsLock(
+      {
+        lockPath,
+        reason: "host-tokens",
+        waitMs: options.lockWaitMs,
+        pollIntervalMs: options.lockPollIntervalMs,
+        signal: null,
+      },
+      async () => {
+        if (options.beforeChange !== undefined) await options.beforeChange();
+        const latest = await readTable(path);
+        const replacement = change(latest);
+        const next =
+          replacement instanceof Promise ? await replacement : replacement;
+        if (next !== latest)
+          await writeJsonFileAtomic(path, serializeHostTokenFile(next), 0o600);
+        return next;
+      },
+    );
+    if (!result.acquired)
+      throw new Error("The credentials lock stayed busy; nothing was saved");
+    return result.value;
+  };
+  const readCurrentUserId = options.readCurrentUserId;
   return {
     load: () => readTable(path),
-    update: async (change) => {
-      const result = await withCredentialsLock(
-        {
-          lockPath,
-          reason: "host-tokens",
-          waitMs: options.lockWaitMs,
-          pollIntervalMs: options.lockPollIntervalMs,
-          signal: null,
-        },
-        async () => {
-          const latest = await readTable(path);
-          const next = change(latest);
-          if (next !== latest)
-            await writeJsonFileAtomic(
-              path,
-              serializeHostTokenFile(next),
-              0o600,
-            );
-          return next;
-        },
-      );
-      if (!result.acquired)
-        throw new Error("The credentials lock stayed busy; nothing was saved");
-      return result.value;
-    },
+    update,
+    ...(readCurrentUserId === undefined
+      ? {}
+      : {
+          updateForCurrentUser: (
+            change: (
+              table: HostTokenTable,
+              userId: string | null,
+            ) => HostTokenTable,
+          ) =>
+            update(async (latest) => change(latest, await readCurrentUserId())),
+        }),
   };
 }

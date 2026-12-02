@@ -95,6 +95,12 @@ export interface DesktopPerWindowLandingDraft {
   readonly accountFollowsDefault?: boolean;
   /** The host the draft was opened for; present only while set. */
   readonly namedHostId?: string;
+  /** Source for rebuilding a setup log attachment on the receiving sandbox. */
+  readonly sandboxSetupFixFile?: DesktopJsonValue;
+  /** The offer that opened a setup draft; present only while set. */
+  readonly sandboxSetupOrigin?: DesktopJsonValue;
+  /** The new sandbox a setup draft was opened staged for; present only while set. */
+  readonly sandboxSetupStage?: DesktopJsonValue;
 }
 
 export interface DesktopPerWindowSnapshot {
@@ -195,10 +201,14 @@ export type DesktopMenuCommandId =
   | "epic.closeTab"
   | "window.closeWindow"
   | "view.findInPage"
+  | "view.reload"
+  | "view.forceReload"
+  | "view.cancelReload"
   | "view.findNext"
   | "view.findPrevious";
 
 export interface DesktopMenuCommandPayload {
+  readonly reloadRequestId?: string;
   readonly command: DesktopMenuCommandId;
   readonly windowId: string;
 }
@@ -351,6 +361,33 @@ export interface DesktopSupportReadFrozenLogTailInput {
   readonly target: DesktopSupportLogTarget;
 }
 
+// The four types below match main's `SupportOtherHostLogInput`,
+// `SupportFreezeOtherHostLogsInput`, `SupportFrozenOtherHostLog` and
+// `SupportFreezeOtherHostLogsResult` (`ipc-contracts/window-types.ts`) field
+// for field. Not protocol; edit both.
+export interface DesktopSupportOtherHostLogInput {
+  readonly hostId: string;
+  readonly version: string | null;
+  /** Null when the computer did not answer the read. */
+  readonly lines: readonly string[] | null;
+}
+
+export interface DesktopSupportFreezeOtherHostLogsInput {
+  readonly draftId: number;
+  readonly reportId: string;
+  readonly logs: readonly DesktopSupportOtherHostLogInput[];
+}
+
+export interface DesktopSupportFrozenOtherHostLog {
+  readonly hostId: string;
+  /** Null when the computer did not answer the read. */
+  readonly lines: readonly string[] | null;
+}
+
+export interface DesktopSupportFreezeOtherHostLogsResult {
+  readonly logs: readonly DesktopSupportFrozenOtherHostLog[];
+}
+
 export interface DesktopSupportSaveDiagnosticBundleResult {
   readonly path: string;
 }
@@ -480,6 +517,17 @@ export interface DesktopPrivateDiagnostics {
 }
 
 export interface DesktopMenuBridge {
+  requestWindowReload?(ignoreCache: boolean): Promise<void>;
+  setWindowReloadDialogAvailable?(available: boolean): void;
+  onWindowReloadCommand?(
+    handler: (payload: DesktopMenuCommandPayload) => void,
+  ): {
+    dispose(): void;
+  };
+  respondToWindowReload?(
+    requestId: string,
+    decision: "confirm" | "cancel",
+  ): Promise<void>;
   onCommand(handler: (payload: DesktopMenuCommandPayload) => void): {
     dispose(): void;
   };
@@ -763,6 +811,9 @@ export interface DesktopReportIssueForm {
   // tails when false. Field-for-field match with main's
   // `SupportSubmitReportRequest.includeBrowserDiagnostics`.
   readonly includeBrowserDiagnostics: boolean;
+  // Consent panel's "Other computers' log tails" row. Field-for-field match
+  // with main's `SupportSubmitReportRequest.includeOtherHostLogs`.
+  readonly includeOtherHostLogs: boolean;
   // Consent panel's diagnostics toggle: gates layer-0/process-metrics/
   // version-platform-host tags+contexts on both the Sentry event and the
   // bundle's environment block. Never gates the report's own identity
@@ -825,6 +876,9 @@ export interface DesktopSupportBridge {
   readFrozenLogTail(
     input: DesktopSupportReadFrozenLogTailInput,
   ): Promise<DesktopSupportLogTailResult>;
+  freezeOtherHostLogs(
+    input: DesktopSupportFreezeOtherHostLogsInput,
+  ): Promise<DesktopSupportFreezeOtherHostLogsResult>;
   saveDiagnosticBundle(
     form: DesktopReportIssueForm,
   ): Promise<DesktopSupportSaveDiagnosticBundleResult>;

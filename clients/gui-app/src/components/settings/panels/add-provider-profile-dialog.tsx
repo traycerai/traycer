@@ -11,7 +11,6 @@ import {
   ExternalLink,
   LogIn,
 } from "lucide-react";
-import type { ProfileRecordActionFailure } from "@traycer-clients/shared/host-client/profile-record-actions";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   PROVIDER_DISPLAY_NAMES,
@@ -23,6 +22,7 @@ import {
   type ProviderProfileAccentColor,
 } from "@traycer/protocol/host/provider-schemas";
 import type { HostRpcRegistry } from "@/lib/host";
+import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { ProviderProfileCard } from "@/components/providers/provider-profile-card";
 import { AccentDot } from "@/components/providers/accent-dot";
 import {
@@ -32,7 +32,6 @@ import {
   SIGN_IN_WITH_ANOTHER_TEXT,
   signedInAsText,
   USE_PROFILE_TEXT,
-  WAITING_FOR_PROFILE_TEXT,
 } from "@/components/providers/profile-sync-copy";
 import {
   useCachedProviderProfilesReader,
@@ -195,18 +194,13 @@ export function AddProviderProfileDialog(
   props: AddProviderProfileDialogProps,
 ): ReactNode {
   return (
-    <ProviderProfileSignInDialog
-      {...props}
-      switchSourceProfileId={null}
-      onSwitchProfileChosen={null}
-    />
+    <ProviderProfileSignInDialog {...props} switchSourceProfileId={null} />
   );
 }
 
 export function SwitchAccountSignInDialog(
   props: AddProviderProfileDialogProps & {
     readonly switchSourceProfileId: string;
-    readonly onSwitchProfileChosen: (profile: ProviderProfile) => void;
   },
 ): ReactNode {
   return <ProviderProfileSignInDialog {...props} />;
@@ -223,17 +217,17 @@ function ProviderProfileSignInDialog({
   target,
   targetResult,
   switchSourceProfileId,
-  onSwitchProfileChosen,
 }: AddProviderProfileDialogProps & {
   readonly switchSourceProfileId: string | null;
-  readonly onSwitchProfileChosen: ((profile: ProviderProfile) => void) | null;
 }): ReactNode {
   const openLink = useOpenLink();
   // Every entry point gates on the target host already; this is the floor
   // under all of them, so no sign-in ever starts on a sandbox.
-  const credentialRefusal = useHostCredentialRefusal(
-    client === null ? null : client.getActiveHostId(),
-  );
+  const signInHostId = client === null ? null : client.getActiveHostId();
+  const credentialRefusal = useHostCredentialRefusal(signInHostId);
+  const redialSignInHost = (): void => {
+    if (signInHostId !== null) redialHostForRetry(signInHostId);
+  };
   const supportsShareSkillsAndPlugins =
     PROVIDER_SHARES_SKILLS_AND_PLUGINS[state.providerId];
   const [shareSkillsAndPlugins, setShareSkillsAndPlugins] = useState(
@@ -243,8 +237,14 @@ function ProviderProfileSignInDialog({
   const [accentColor, setAccentColor] = useState<ProviderProfileAccentColor>(
     () => nextAvailableAccentColor(state.profiles),
   );
+  // The row this sign-in creates joins `state.profiles` with the dialog's own
+  // colour, so the duplicate-colour warning counts only what was here at open.
+  const [profileIdsAtOpen] = useState(
+    () => new Set(state.profiles.map((profile) => profile.profileId)),
+  );
   const [emailRevealed, setEmailRevealed] = useState(false);
   const finalizeAttemptRef = useRef<string | null>(null);
+  const completedHandledRef = useRef(false);
   // Keep the committed name through recolor completion and retry, which still
   // receive the profile snapshot from before naming.
   const [namingCommittedProfile, setNamingCommittedProfile] =
@@ -338,7 +338,6 @@ function ProviderProfileSignInDialog({
   const complete = (profile: ProviderProfile): void => {
     onFailedAttempt(null);
     onProfileCreated(profile.profileId);
-    onSwitchProfileChosen?.(profile);
     onOpenChange(false);
   };
 
@@ -398,6 +397,15 @@ function ProviderProfileSignInDialog({
       onOpenChange(false);
       return;
     }
+    if (flow.state.kind === "completed") {
+      if (completedHandledRef.current) return;
+      completedHandledRef.current = true;
+      onFailedAttempt(null);
+      if (flow.state.profileId !== null) onProfileCreated(flow.state.profileId);
+      onOpenChange(false);
+      return;
+    }
+    completedHandledRef.current = false;
     if (
       flow.state.kind !== "identity" ||
       flow.state.existingProfileId !== null ||
@@ -471,7 +479,9 @@ function ProviderProfileSignInDialog({
           <div className="flex min-h-0 flex-col gap-5 overflow-y-auto px-5 pb-5">
             <AddProfileSetupFields
               target={target}
-              profiles={state.profiles}
+              profiles={state.profiles.filter((profile) =>
+                profileIdsAtOpen.has(profile.profileId),
+              )}
               label={label}
               onLabelChange={setLabel}
               accentColor={accentColor}
@@ -520,7 +530,10 @@ function ProviderProfileSignInDialog({
                 void openLink(url, "auth", null);
               }}
               onCancel={() => close(false)}
-              onRetryLogin={linkAccount}
+              onRetryLogin={() => {
+                redialSignInHost();
+                linkAccount();
+              }}
               onRetryFinalize={retryFinalize}
             />
           </div>
@@ -566,7 +579,10 @@ function ProviderProfileSignInDialog({
           onUse={complete}
           onSignInWithAnother={linkAccount}
           listRereadPending={flow.listRereadPending}
-          onRetryListRead={flow.retryListRead}
+          onRetryListRead={() => {
+            redialSignInHost();
+            flow.retryListRead();
+          }}
           onDone={() => {
             onFailedAttempt(null);
             onOpenChange(false);
@@ -660,9 +676,6 @@ function dialogShowsCloseButton(
   return (
     flowState.kind === "start" ||
     flowState.kind === "already-signed-in" ||
-    flowState.kind === "waiting-for-profile" ||
-    (flowState.kind === "target-outcome" &&
-      flowState.profileOutcome?.kind === "waiting-for-profile") ||
     flowState.kind === "list-unread"
   );
 }
@@ -725,7 +738,7 @@ function AddProfileAccountSection({
   readonly duplicateProfile: ProviderProfile | null;
   readonly naming: NamingStepState | null;
   readonly namingError: Error | null;
-  readonly namingRecordFailure: ProfileRecordActionFailure | null;
+  readonly namingRecordFailure: Error | null;
   readonly emailRevealed: boolean;
   readonly setEmailRevealed: (value: boolean) => void;
   readonly linkDisabled: boolean;
@@ -845,7 +858,6 @@ function signInAccountBody({
           profile={flowState.profile}
         />
       );
-    case "waiting-for-profile":
     case "list-unread":
       return (
         <p className="text-ui-sm text-muted-foreground">
@@ -1038,16 +1050,6 @@ function AddProfileOutcomeFooter({
       </DialogFooter>
     );
   }
-  if (flowState.kind === "waiting-for-profile") {
-    return (
-      <DialogFooter>
-        <Button type="button" size="sm" onClick={onDone}>
-          Done
-        </Button>
-        <FooterSentence>{WAITING_FOR_PROFILE_TEXT}</FooterSentence>
-      </DialogFooter>
-    );
-  }
   return null;
 }
 
@@ -1083,7 +1085,7 @@ function AddProfileNamingStep({
   readonly profile: ProviderProfile;
   readonly collisionProfile: ProviderProfile;
   readonly error: Error | null;
-  readonly recordFailure: ProfileRecordActionFailure | null;
+  readonly recordFailure: Error | null;
   readonly emailRevealed: boolean;
   readonly setEmailRevealed: (value: boolean) => void;
 }): ReactNode {
@@ -1523,12 +1525,11 @@ function useAddProfileRename(
   const record = useNameProfileRecordForClient(
     client,
     providerId,
-    recordProfileId !== null,
+    flowState.kind === "identity" ? flowState.recordEnvironmentId : undefined,
   );
   return {
     mutation: recordProfileId === null ? local : record,
-    recordFailure:
-      recordProfileId === null ? null : (record.error?.failure ?? null),
+    recordFailure: recordProfileId === null ? null : record.error,
   };
 }
 

@@ -174,6 +174,7 @@ describe("sandbox and environment-apply notices stay out of the notification cen
 
   it("drops them from a cloud replica seed", () => {
     useCloudNotificationsStore.getState().seedFromReplica({
+      sourceGeneration: null,
       accountId: "user-a",
       rows: [
         cloudRow(agentFailureEntry(AGENT_ID)),

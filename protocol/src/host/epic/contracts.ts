@@ -221,6 +221,7 @@ import {
   listChatRecordsResponseV13Schema,
   listChatRecordsResponseV14Schema,
   listChatRecordsResponseV15Schema,
+  listChatRecordsResponseV16Schema,
   getChatRunSettingsRequestSchema,
   getChatRunSettingsResponseSchema,
   getChatRunSettingsResponseSchemaV10,
@@ -249,6 +250,9 @@ import {
   artifactVersionsRestoreResponseSchema,
   deletedArtifactsListRequestSchema,
   deletedArtifactsListResponseSchema,
+  deletedArtifactsListResponseSchemaV10,
+  deletedArtifactsReadRequestSchema,
+  deletedArtifactsReadResponseSchema,
   deletedArtifactsReviveRequestSchema,
   deletedArtifactsReviveResponseSchema,
   artifactVersionSettingsGetRequestSchema,
@@ -261,6 +265,7 @@ import {
 import {
   fetchArtifactAttachmentRequestSchema,
   fetchArtifactAttachmentResponseSchema,
+  fetchArtifactAttachmentResponseSchemaV10,
 } from "@traycer/protocol/host/epic/artifact-attachment";
 import {
   attachEnvironmentRequestSchema,
@@ -2168,6 +2173,29 @@ export const epicListChatRecordsUpgradeV14ToV15 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
+// `@1.6` carries the publication redirect revision on either answer arm:
+// redirect freshness is independent of whether the record rows changed.
+export const epicListChatRecordsV16 = defineRpcContract({
+  method: "epic.listChatRecords",
+  schemaVersion: { major: 1, minor: 6 } as const,
+  requestSchema: listChatRecordsRequestV13Schema,
+  responseSchema: listChatRecordsResponseV16Schema,
+});
+
+/** An older host carries no redirect revision; request shape is unchanged. */
+export const epicListChatRecordsUpgradeV15ToV16 = defineUpgradePath<
+  typeof epicListChatRecordsV15,
+  typeof epicListChatRecordsV16
+>({
+  from: epicListChatRecordsV15.schemaVersion,
+  to: epicListChatRecordsV16.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => ({
+    ...response,
+    publicationRedirectRevision: null,
+  }),
+});
+
 // Brings an evicted chat's records back onto its host before a message is
 // sent to it (`chat-hydration.ts`). Optional and off the released floor: a
 // host that predates it does not evict chats.
@@ -2243,7 +2271,33 @@ export const epicDeletedArtifactsListV10 = defineRpcContract({
   method: "epic.deletedArtifacts.list",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: deletedArtifactsListRequestSchema,
+  responseSchema: deletedArtifactsListResponseSchemaV10,
+});
+
+// `epic.deletedArtifacts.list@1.1` adds the optional `kind` of each entry. A
+// 1.0 answer names no kind, which the latest schema already accepts.
+export const epicDeletedArtifactsListV11 = defineRpcContract({
+  method: "epic.deletedArtifacts.list",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: deletedArtifactsListRequestSchema,
   responseSchema: deletedArtifactsListResponseSchema,
+});
+
+export const epicDeletedArtifactsListUpgradeV10ToV11 = defineUpgradePath<
+  typeof epicDeletedArtifactsListV10,
+  typeof epicDeletedArtifactsListV11
+>({
+  from: epicDeletedArtifactsListV10.schemaVersion,
+  to: epicDeletedArtifactsListV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const epicDeletedArtifactsReadV10 = defineRpcContract({
+  method: "epic.deletedArtifacts.read",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: deletedArtifactsReadRequestSchema,
+  responseSchema: deletedArtifactsReadResponseSchema,
 });
 
 export const epicDeletedArtifactsReviveV10 = defineRpcContract({
@@ -2302,7 +2356,27 @@ export const epicFetchArtifactAttachmentV10 = defineRpcContract({
   method: "epic.fetchArtifactAttachment",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: fetchArtifactAttachmentRequestSchema,
+  responseSchema: fetchArtifactAttachmentResponseSchemaV10,
+});
+
+// 1.1 adds the `downloading` answer for bytes the host is still fetching. The
+// request is unchanged.
+export const epicFetchArtifactAttachmentV11 = defineRpcContract({
+  method: "epic.fetchArtifactAttachment",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: fetchArtifactAttachmentRequestSchema,
   responseSchema: fetchArtifactAttachmentResponseSchema,
+});
+
+// A 1.0 host never answers `downloading`, so its answer is already a 1.1 one.
+export const epicFetchArtifactAttachmentUpgradeV10ToV11 = defineUpgradePath<
+  typeof epicFetchArtifactAttachmentV10,
+  typeof epicFetchArtifactAttachmentV11
+>({
+  from: epicFetchArtifactAttachmentV10.schemaVersion,
+  to: epicFetchArtifactAttachmentV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 // The per-chat run-settings tuple the row above deliberately does not carry.

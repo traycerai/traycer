@@ -40,25 +40,19 @@ for everything else, including every other browser RPC.
 ```bash
 # from clients/desktop/
 bun run dev           # shell + renderer only
-bun run compile       # type-check (no emit)
-bun run build         # main + renderer (no package)
+bun run compile       # diagnose a desktop compile failure only
+bun run build         # main + renderer, when changing packaging
 bun run package       # electron-builder
 bun run package:dir   # unpacked smoke build
-bun run test
+bunx vitest run <path> # one test file
 
 # end-to-end (repo root, macOS/Linux) — production cloud + released host
 make dev-desktop
 make dev-desktop VERSION=1.2.3
 ```
 
-`compile`, `build` and `test` above are whole-project runs. The commit hook
-compiles, and CI builds and tests; run one yourself only to diagnose its
-failure (see the root `AGENTS.md`).
-
-**Commits:** don't manually run `compile` / `build` / `lint` / `format` before
-committing — repo-root `pre-commit` already runs the affected checks (see root
-`AGENTS.md`). Tests are CI, not the hook. Re-run checks only when diagnosing
-failures.
+The commit hook runs the affected checks. Use the root `AGENTS.md` narrow
+local checks and watch automatic CI.
 
 ## Layout
 
@@ -104,7 +98,12 @@ failures.
   dispositions: browser-scoped (main names a tile command back to the focused
   tile - Cmd+W/T/L) and app-forwarded (main replays the keystroke into the host
   renderer - Cmd+K, ⇧⌘W, ⌘/⇧⌘ brackets). Adding a chord means adding a row
-  there; do not add a focus check to a menu item instead. Reload and Force
+  there; do not add a focus check to a menu item instead. One step runs
+  ahead of the chord table in that seam: a key that reached an agent's tab
+  only because an agent input left the window's focus there is the person's,
+  and `redirectStrayKey` (`manager/browser-view-agent-focus.ts`) re-sends it
+  to the page or tile they were typing in; the chord table never sees it.
+  Reload and Force
   Reload are native menu commands with explicit targeting through the owning
   window's `focusedFrame` (`menu/reload-focused-page.ts`). Do not restore their
   Electron roles: `getFocusedWebContents()` can select an unrelated retained

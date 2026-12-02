@@ -10,6 +10,19 @@ import {
  * dropping the array would leave every reserved chord unclaimed, so Cmd+W
  * would silently reach the page instead of the browser tab.
  */
+describe("browserViewIpcPayload.electronTabControl", () => {
+  it("accepts personFocusesPage", () => {
+    const parsed = browserViewIpcPayload.electronTabControl.safeParse({
+      hostId: "host-1",
+      sessionId: "session-1",
+      tabId: "tab-1",
+      registrationId: "registration-1",
+      action: { kind: "personFocusesPage" },
+    });
+    expect(parsed.success).toBe(true);
+  });
+});
+
 describe("parseReservedChords", () => {
   it("keeps the rows it understands when one is from a newer renderer", () => {
     const parsed = parseReservedChords({
@@ -165,6 +178,89 @@ describe("browserViewIpcPayload.guestDrawHoldApplied", () => {
       browserViewIpcPayload.guestDrawHoldApplied.safeParse({
         ...applied,
         extra: 1,
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe("browserViewIpcPayload.agentFocusReport", () => {
+  it("accepts a tile focus report and rejects extra fields", () => {
+    const report = {
+      kind: "tileTookFocus",
+      registrationId: "registration-1",
+    };
+    expect(browserViewIpcPayload.agentFocusReport.parse(report)).toEqual(
+      report,
+    );
+    expect(
+      browserViewIpcPayload.agentFocusReport.safeParse({
+        ...report,
+        extra: true,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("requires appFocused on a reclaimed report and accepts app focus", () => {
+    const reclaimed = {
+      kind: "reclaimed",
+      reclaimId: "reclaim-1",
+      appFocused: true,
+    };
+    expect(browserViewIpcPayload.agentFocusReport.parse(reclaimed)).toEqual(
+      reclaimed,
+    );
+    expect(
+      browserViewIpcPayload.agentFocusReport.parse({
+        ...reclaimed,
+        appFocused: false,
+      }),
+    ).toEqual({ ...reclaimed, appFocused: false });
+    expect(
+      browserViewIpcPayload.agentFocusReport.safeParse({
+        kind: "reclaimed",
+        reclaimId: "reclaim-1",
+      }).success,
+    ).toBe(false);
+    expect(
+      browserViewIpcPayload.agentFocusReport.safeParse({
+        ...reclaimed,
+        extra: true,
+      }).success,
+    ).toBe(false);
+    expect(
+      browserViewIpcPayload.agentFocusReport.safeParse({
+        kind: "reclaimed",
+        reclaimId: "",
+        appFocused: false,
+      }).success,
+    ).toBe(false);
+    const appFocused = { kind: "appFocused", reclaimId: null };
+    expect(browserViewIpcPayload.agentFocusReport.parse(appFocused)).toEqual(
+      appFocused,
+    );
+    expect(
+      browserViewIpcPayload.agentFocusReport.parse({
+        ...appFocused,
+        reclaimId: "reclaim-1",
+      }),
+    ).toEqual({ kind: "appFocused", reclaimId: "reclaim-1" });
+    expect(
+      browserViewIpcPayload.agentFocusReport.safeParse({ kind: "appFocused" })
+        .success,
+    ).toBe(false);
+    expect(
+      browserViewIpcPayload.agentFocusReport.safeParse({
+        ...appFocused,
+        extra: true,
+      }).success,
+    ).toBe(false);
+    const reclaimStarting = { kind: "reclaimStarting", reclaimId: "reclaim-1" };
+    expect(
+      browserViewIpcPayload.agentFocusReport.parse(reclaimStarting),
+    ).toEqual(reclaimStarting);
+    expect(
+      browserViewIpcPayload.agentFocusReport.safeParse({
+        kind: "reclaimStarting",
       }).success,
     ).toBe(false);
   });

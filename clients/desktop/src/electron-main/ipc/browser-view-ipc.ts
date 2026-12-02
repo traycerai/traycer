@@ -106,6 +106,7 @@ import {
 import { normalizePickedFilePath } from "../browser-view/storage/login-import/sources";
 import type { RunnerIpcBridge } from "./runner-ipc-bridge";
 import { fetchRegisteredHostsViaHttp } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { config } from "../../config";
 import { BrowserSessionsRegistry } from "../browser-sessions/browser-sessions-owner";
 import {
@@ -346,6 +347,10 @@ export function registerBrowserViewIpc(
       toBrowserViewWindow(
         bridge.windowRegistry.getRecordById(windowId)?.window,
       ),
+    getFocusWindow: (windowId) => {
+      const window = bridge.windowRegistry.getRecordById(windowId)?.window;
+      return isElectronBrowserWindow(window) ? window : null;
+    },
     localHostId: () => bridge.options.host.getSnapshot()?.hostId ?? null,
     createPopupWindowOptions: () => createBrowserPopupWindowOptions(),
     createPopupWindow: (input) => createBrowserPopupWindow(input),
@@ -618,6 +623,23 @@ export function registerBrowserViewIpc(
     return { token, userId: profile.userId };
   };
 
+  // This process's released-host memory learns each local host's process
+  // instance, as its pid. The same id under another pid is a restarted host,
+  // and nothing the earlier process answered applies to it, including answers
+  // still in flight on its sockets. An absent host is not an instance. The
+  // snapshot carries no start time, so a pid that the same host id reuses
+  // goes unseen.
+  const observeHostInstance = (): void => {
+    const snapshot = bridge.options.host.getSnapshot();
+    if (snapshot !== null)
+      processReleasedHosts.observeInstance(
+        snapshot.hostId,
+        String(snapshot.pid),
+      );
+  };
+  observeHostInstance();
+  bridge.options.host.on("change", observeHostInstance);
+
   const browserSessionsDirectory = createBrowserSessionsHostDirectory({
     authnBaseUrl: () => bridge.options.authnBaseUrl,
     relayBaseUrl: config.relayBaseUrl,
@@ -641,6 +663,9 @@ export function registerBrowserViewIpc(
     openBrowserSessionsTransport(target, userId, {
       authnBaseUrl: () => bridge.options.authnBaseUrl,
       endpoint: () => browserSessionsDirectory.endpoint(target.hostId),
+      liveRow: () => browserSessionsDirectory.peek(target.hostId),
+      confirmRow: (stillWaiting, ended) =>
+        browserSessionsDirectory.confirmRows(stillWaiting, ended),
       bearer: () => {
         const principal = jarPlanePrincipal();
         if (principal === null) return null;
@@ -867,6 +892,16 @@ export function registerBrowserViewIpc(
       manager.drawHolds.reportApplied(
         readSenderWindowId(bridge, event),
         browserViewIpcPayload.guestDrawHoldApplied.parse(payload),
+      );
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.browserViewAgentFocusReport,
+    (event, payload) => {
+      manager.agentFocus.report(
+        readSenderWindowId(bridge, event),
+        browserViewIpcPayload.agentFocusReport.parse(payload),
       );
     },
   );
@@ -1282,6 +1317,7 @@ export function registerBrowserViewIpc(
   );
 
   bridge.disposeFns.push(() => {
+    bridge.options.host.off("change", observeHostInstance);
     // Before the manager goes: no answer can arrive once the plane is down,
     // and an unanswered dangerous download must not stay on disk.
     discardHeldBrowserViewDownloads();

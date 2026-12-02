@@ -107,7 +107,7 @@ describe("the lane-drop instant is stamped at the TRANSITION", () => {
     vi.restoreAllMocks();
   });
 
-  it("does not walk the instant forward to a later render, so a poll that answered in the gap still reads as post-drop", async () => {
+  it("does not walk the instant forward to a later render, so a poll requested in the gap still reads as post-drop", async () => {
     const { handle, setStatus } = makeHandle("open");
     render(
       <EpicSessionContext.Provider value={handle}>
@@ -121,8 +121,8 @@ describe("the lane-drop instant is stamped at the TRANSITION", () => {
     // this clock, which is the read that stamps.
     setStatus("closed");
 
-    // The in-flight poll resolves in the gap ...
-    const pollUpdatedAt = tick(5);
+    // A poll starts in the gap ...
+    const pollRequestedAt = tick(5);
     // ... and only then does React render. A stamp taken HERE would be strictly
     // later than the poll it is supposed to be compared against, so the pin is
     // that the render leaves the instant alone. Wrapping the write in `act`
@@ -134,7 +134,7 @@ describe("the lane-drop instant is stamped at the TRANSITION", () => {
     const droppedAt = observed.at(-1);
 
     expect(droppedAt).not.toBeNull();
-    expect(droppedAt).toBeLessThan(pollUpdatedAt);
+    expect(droppedAt).toBeLessThan(pollRequestedAt);
 
     // The consequence, through the real resolver: a post-drop poll must win,
     // which is what stops a thread another client deleted from coming back.
@@ -145,7 +145,7 @@ describe("the lane-drop instant is stamped at the TRANSITION", () => {
         laneThreads,
         pollThreads,
         laneDroppedAt: droppedAt ?? null,
-        pollUpdatedAt,
+        pollRequestedAt,
       }),
     ).toEqual({ threads: pollThreads, source: "poll" });
   });

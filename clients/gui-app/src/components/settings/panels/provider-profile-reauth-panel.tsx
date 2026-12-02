@@ -8,9 +8,10 @@ import {
   type ReactNode,
 } from "react";
 import { AlertTriangle } from "lucide-react";
-import type {
-  ProviderCliState,
-  ProviderProfile,
+import {
+  PROVIDERS_LISTED_SIGN_IN_START_MINOR,
+  type ProviderCliState,
+  type ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -33,6 +34,7 @@ import { providerLoginRetryLabel } from "@/lib/providers/provider-login-retry-la
 import {
   AddProfileIdentityStep,
   AddProfileWaitingStep,
+  DuplicateAccountNotice,
 } from "./add-provider-profile-dialog";
 import {
   useProviderProfileOutcomeLoginFlow,
@@ -42,12 +44,14 @@ import {
 import { CredentialRefusalNote } from "@/components/providers/credential-refusal-note";
 import type { CachedProviderProfilesReader } from "@/hooks/providers/use-cached-providers-list";
 import { useHostCredentialRefusal } from "@/hooks/host/use-host-credential-refusal";
+import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
+import { readHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
+import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import {
   ADD_AS_NEW_PROFILE_TEXT,
   differentAccountText,
   profileNotChangedText,
   SIGN_IN_UNPROVEN_TEXT,
-  WAITING_FOR_PROFILE_TEXT,
 } from "@/components/providers/profile-sync-copy";
 
 function noop(): void {}
@@ -55,6 +59,7 @@ function noop(): void {}
 interface ProviderProfileReauthPanelProps {
   readonly state: ProviderCliState;
   readonly profile: ProviderProfile;
+  readonly recordEnvironmentId?: string | null;
   readonly isLocalHost: boolean;
   /** Settles a reconnect of the SAME account without the acknowledgment card.
    *  The profile is already authenticated and persisted by the time the flow
@@ -88,6 +93,7 @@ export interface ReauthSignInOutcomes {
 export function ProviderProfileReauthPanel({
   state,
   profile,
+  recordEnvironmentId,
   isLocalHost,
   onSameAccountReconnected,
   onCancel,
@@ -99,6 +105,7 @@ export function ProviderProfileReauthPanel({
   // auto-reauth): on a sandbox no sign-in starts, not even the automatic one
   // this panel runs on mount.
   const credentialRefusal = useHostCredentialRefusal(null);
+  const signInHostId = useAddressableHostId();
   const startLogin = useProvidersStartLogin();
   const awaitLogin = useHostScopedProvidersAwaitLogin();
   const cancelLogin = useProvidersCancelLogin();
@@ -122,8 +129,15 @@ export function ProviderProfileReauthPanel({
   // its account" (which would flip its own copy the instant it succeeded).
   // Freeze the row as it was on entry; it is the only record of who this
   // profile was when the user started, and everything below wants exactly it.
-  const [entryProfile] = useState(profile);
+  const [{ profile: entryProfile, environmentId }] = useState(() => ({
+    profile,
+    environmentId: recordEnvironmentId ?? null,
+  }));
   const supportsLoginOwnership = useProvidersLoginOwnership();
+  const loginVersion = readHostMethodSchemaVersion(
+    signInHostId,
+    "providers.startLogin",
+  );
   const hostBlock = providerHostBlock(state, "sign-in");
   const profileOutcomes =
     signInOutcomes === null ? null : signInOutcomes.reader;
@@ -134,6 +148,11 @@ export function ProviderProfileReauthPanel({
       mode: "reauth",
       providerId: state.providerId,
       existingProfileId: entryProfile.profileId,
+      listedEnvironmentId:
+        loginVersion?.major === 1 &&
+        loginVersion.minor >= PROVIDERS_LISTED_SIGN_IN_START_MINOR
+          ? environmentId
+          : null,
       loginCapability: state.loginCapability,
       startLogin,
       awaitLogin,
@@ -186,6 +205,14 @@ export function ProviderProfileReauthPanel({
     setEmailRevealed(false);
     start();
   };
+
+  const completed = flow.state.kind === "completed";
+  const completedHandledRef = useRef(false);
+  useEffect(() => {
+    if (!completed || completedHandledRef.current) return;
+    completedHandledRef.current = true;
+    onDone();
+  }, [completed, onDone]);
 
   useEffect(() => {
     // Not latched while refused, so the automatic start is never spent on a
@@ -255,7 +282,10 @@ export function ProviderProfileReauthPanel({
         }}
         onCancel={cancel}
         retryBlocked={hostBlock?.kind === "macos"}
-        onRetry={start}
+        onRetry={() => {
+          if (signInHostId !== null) redialHostForRetry(signInHostId);
+          start();
+        }}
         onSignInAgain={signInAgain}
         onDone={onDone}
       />
@@ -284,18 +314,17 @@ function ProviderProfileReauthOutcome({
   ) => void;
   readonly onDone: () => void;
 }): ReactNode {
-  if (flowState.kind === "waiting-for-profile") {
+  if (flowState.kind === "already-signed-in")
     return (
-      <div className="flex flex-wrap items-center justify-end gap-2">
-        <p role="status" className="min-w-0 flex-1 text-ui-sm text-foreground">
-          {WAITING_FOR_PROFILE_TEXT}
-        </p>
-        <Button type="button" size="sm" onClick={onDone}>
-          Done
-        </Button>
+      <div className="flex flex-col gap-3">
+        <DuplicateAccountNotice profile={flowState.profile} />
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <Button type="button" size="sm" variant="outline" onClick={onDone}>
+            Done
+          </Button>
+        </div>
       </div>
     );
-  }
   if (flowState.kind !== "not-changed") return null;
   const mismatch = flowState.reason === "account-mismatch";
   return (
@@ -338,7 +367,8 @@ function useSettledReport(
   const onSettledChange =
     signInOutcomes === null ? null : signInOutcomes.onSettledChange;
   const settled =
-    flowState.kind === "waiting-for-profile" ||
+    flowState.kind === "completed" ||
+    flowState.kind === "already-signed-in" ||
     flowState.kind === "not-changed";
   useEffect(() => {
     if (onSettledChange === null) return;

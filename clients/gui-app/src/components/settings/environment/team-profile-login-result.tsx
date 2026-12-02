@@ -2,11 +2,11 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type {
   ProviderId,
   ProviderProfile,
+  ProviderProfileAccentColor,
 } from "@traycer/protocol/host/provider-schemas";
 import {
   alreadySignedInAsText,
   signedInAsText,
-  WAITING_FOR_PROFILE_TEXT,
   differentAccountText,
   profileNotChangedText,
   SIGN_IN_UNPROVEN_TEXT,
@@ -31,7 +31,6 @@ import {
 
 interface TeamLoginResultOptions {
   readonly switchSourceProfileId: string | null;
-  readonly onSignedIn: (profile: ProviderProfile) => void;
   readonly controls: ProviderTargetLoginControls | null;
   readonly providerId: ProviderId;
   readonly environmentId: string;
@@ -39,6 +38,10 @@ interface TeamLoginResultOptions {
   readonly entryProfile: ProviderProfile | null;
   readonly onClose: () => void;
   readonly onSelect: (profileId: string) => void;
+  readonly onCompletedUnlisted: (
+    profileId: string,
+    color: ProviderProfileAccentColor | undefined,
+  ) => void;
   readonly onAddAsNew: () => void;
 }
 
@@ -73,14 +76,6 @@ export function TeamProfileLoginResult(
       return (
         <ResultFooter
           message={teamSignInRefusalText(outcome.reason, props.teamName)}
-          onDone={props.onClose}
-          action={null}
-        />
-      );
-    case "waiting-for-profile":
-      return (
-        <ResultFooter
-          message={WAITING_FOR_PROFILE_TEXT}
           onDone={props.onClose}
           action={null}
         />
@@ -200,12 +195,15 @@ function TeamNamedLoginResult(props: {
   readonly already: boolean;
   readonly legacy: boolean;
   readonly switchSourceProfileId: string | null;
-  readonly onSignedIn: (profile: ProviderProfile) => void;
   readonly controls: ProviderTargetLoginControls | null;
   readonly providerId: ProviderId;
   readonly environmentId: string;
   readonly onClose: () => void;
   readonly onSelect: (profileId: string) => void;
+  readonly onCompletedUnlisted: (
+    profileId: string,
+    color: ProviderProfileAccentColor | undefined,
+  ) => void;
 }): ReactNode {
   const records = useTeamProviderRecords();
   const colorWrite = useTeamProfileColor(() => {});
@@ -225,18 +223,8 @@ function TeamNamedLoginResult(props: {
   const providerId = props.providerId;
   const profileId = props.profileId;
   useEffect(() => {
-    if (initialRead.current === null) {
-      if (reread === undefined)
-        initialRead.current = Promise.resolve({ profile: null, failed: true });
-      else
-        initialRead.current = reread().then((providers) => ({
-          profile:
-            providers
-              ?.find((provider) => provider.providerId === providerId)
-              ?.profiles.find((row) => row.profileId === profileId) ?? null,
-          failed: providers === null,
-        }));
-    }
+    if (initialRead.current === null)
+      initialRead.current = readNamedTeamProfile(reread, providerId, profileId);
     let active = true;
     void initialRead.current.then((answer) => {
       if (active) setRead(answer);
@@ -251,9 +239,18 @@ function TeamNamedLoginResult(props: {
     profileId,
   );
   const profile = liveProfile ?? read?.profile ?? null;
+  useUnlistedTeamSignIn({
+    read,
+    profile,
+    already: props.already,
+    controls: props.controls,
+    profileId,
+    onCompletedUnlisted: props.onCompletedUnlisted,
+    onSelect: props.onSelect,
+    onClose: props.onClose,
+  });
   const done = (): void => {
     if (mounted.current && profile !== null) {
-      if (props.switchSourceProfileId !== profileId) props.onSignedIn(profile);
       props.onSelect(profileId);
       props.onClose();
     }
@@ -287,40 +284,19 @@ function TeamNamedLoginResult(props: {
     void saveColor();
   });
   if (read === null) return <MutedAgentSpinner />;
-  if (read.failed && profile === null)
-    return (
-      <ResultFooter
-        message={PROVIDER_STATE_UNREADABLE_COPY}
-        onDone={props.onClose}
-        action={
-          <Button
-            type="button"
-            size="sm"
-            onClick={() => {
-              if (reread === undefined) return;
-              void reread().then((providers) =>
-                setRead({
-                  profile:
-                    providers
-                      ?.find((provider) => provider.providerId === providerId)
-                      ?.profiles.find((row) => row.profileId === profileId) ??
-                    null,
-                  failed: providers === null,
-                }),
-              );
-            }}
-          >
-            Retry
-          </Button>
-        }
-      />
-    );
   if (profile === null)
     return (
-      <ResultFooter
-        message={WAITING_FOR_PROFILE_TEXT}
-        onDone={props.onClose}
-        action={null}
+      <MissingTeamLoginProfile
+        readFailed={read.failed}
+        liveReadFailed={records?.readFailed}
+        already={props.already}
+        switchSourceProfileId={props.switchSourceProfileId}
+        onClose={props.onClose}
+        onRetry={() => {
+          void readNamedTeamProfile(reread, providerId, profileId).then(
+            setRead,
+          );
+        }}
       />
     );
   if (saveFailed)
@@ -355,6 +331,63 @@ function TeamNamedLoginResult(props: {
       saving={saving}
     />
   );
+}
+
+function MissingTeamLoginProfile(props: {
+  readonly readFailed: boolean;
+  readonly liveReadFailed: boolean | undefined;
+  readonly already: boolean;
+  readonly switchSourceProfileId: string | null;
+  readonly onClose: () => void;
+  readonly onRetry: () => void;
+}): ReactNode {
+  const isExistingAccountSwitch =
+    props.already && props.switchSourceProfileId !== null;
+  if (props.readFailed || (isExistingAccountSwitch && props.liveReadFailed))
+    return (
+      <ResultFooter
+        message={PROVIDER_STATE_UNREADABLE_COPY}
+        onDone={props.onClose}
+        action={
+          <Button type="button" size="sm" onClick={props.onRetry}>
+            Retry
+          </Button>
+        }
+      />
+    );
+  if (props.already && !isExistingAccountSwitch)
+    return (
+      <ResultFooter
+        message="Sign-in did not finish. Retry when you are ready."
+        onDone={props.onClose}
+        action={null}
+      />
+    );
+  // A switch to an existing account waits for its row to show the Use confirmation.
+  return <MutedAgentSpinner />;
+}
+
+/** A confirmed sign-in can close before its row arrives. The picked color is saved when the row appears. */
+function useUnlistedTeamSignIn(args: {
+  readonly read: NamedProfileRead | null;
+  readonly profile: ProviderProfile | null;
+  readonly already: boolean;
+  readonly controls: ProviderTargetLoginControls | null;
+  readonly profileId: string;
+  readonly onCompletedUnlisted: TeamLoginResultOptions["onCompletedUnlisted"];
+  readonly onSelect: (profileId: string) => void;
+  readonly onClose: () => void;
+}): void {
+  const unlisted =
+    args.read !== null && !args.read.failed && args.profile === null;
+  const completed = useRef(false);
+  useEffect(() => {
+    if (!unlisted || args.already || completed.current) return;
+    completed.current = true;
+    args.onCompletedUnlisted(args.profileId, args.controls?.accentColor);
+    args.onSelect(args.profileId);
+    args.onClose();
+  });
 }
 
 function TeamNamedSuccessFooter(props: {
@@ -437,6 +470,22 @@ function teamRecordingEndedText(
   if (reason === "unavailable")
     return teamSignInRefusalText("target-unavailable", teamName);
   return "Sign-in did not finish. Retry when you are ready.";
+}
+
+async function readNamedTeamProfile(
+  reread: TeamProviderRecords["reread"] | undefined,
+  providerId: ProviderId,
+  profileId: string,
+): Promise<NamedProfileRead> {
+  const providers = (await reread?.()) ?? null;
+  return {
+    profile: findTeamLoginProfile(
+      providers ?? undefined,
+      providerId,
+      profileId,
+    ),
+    failed: providers === null,
+  };
 }
 
 function findTeamLoginProfile(

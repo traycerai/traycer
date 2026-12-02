@@ -462,7 +462,7 @@ function opencodeRateLimits(overrides: {
 function unavailableRateLimits(input: {
   readonly provider: RateLimitProviderId;
   readonly reason: RateLimitUnavailableReason;
-}): ProviderRateLimits {
+}): Extract<ProviderRateLimits, { available: false }> {
   return { provider: input.provider, available: false, reason: input.reason };
 }
 
@@ -2350,31 +2350,23 @@ describe("useStatusBarRateLimitSegments - sample scene", () => {
   });
 
   it("draws no segment for a provider with no sample windows, never its real reading or account", () => {
-    setResult("antigravity", {
+    setResult("openrouter", {
       data: freshEnvelope({
-        provider: "antigravity",
+        provider: "openrouter",
         available: true,
-        planName: "Google AI Pro",
-        groups: [
-          {
-            displayName: "Gemini Models",
-            description: null,
-            windows: [
-              {
-                usedPercent: 91,
-                resetsAt: Date.now() + 3_600_000,
-                durationMinutes: 300,
-                bucketId: "gemini-5h",
-                windowKind: "5h",
-              },
-            ],
-          },
-        ],
+        limit: null,
+        limitRemaining: null,
+        dailySpend: null,
+        weeklySpend: null,
+        monthlySpend: null,
+        totalCredits: null,
+        totalUsage: null,
+        balance: 12,
       }),
       isError: false,
     });
     const selection: RateLimitProfileSelection = {
-      shownProfiles: { antigravity: ["real-account"] },
+      shownProfiles: { openrouter: ["real-account"] },
       lastProfileByHarness: {},
     };
 
@@ -2385,7 +2377,7 @@ describe("useStatusBarRateLimitSegments - sample scene", () => {
           lane: "ephemeralProcess",
         }),
         configuredProvider({
-          providerId: "antigravity",
+          providerId: "openrouter",
           lane: "httpFetch",
           profiles: [
             profileFixture("ambient", "ambient"),

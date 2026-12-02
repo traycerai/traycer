@@ -85,7 +85,11 @@ describe("ChatUserMessageContent bot chip", () => {
 describe("ComposerMentionDecorator bot chip", () => {
   it("draws the bot's picture and name", () => {
     render(
-      <ComposerMentionDecorator density="regular" mention={botMention()} />,
+      <ComposerMentionDecorator
+        density="regular"
+        mention={botMention()}
+        clipboardTwin={null}
+      />,
     );
 
     expect(screen.getByTestId("bot-avatar")).toBeTruthy();

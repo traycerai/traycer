@@ -130,12 +130,15 @@ export async function chatMessagesMock() {
           const root = document.createElement("div");
           const range = document.createRange();
           range.selectNodeContents(root);
-          sink?.(props.chatId, {
-            text: "A's quoted line",
-            fenceLanguage: null,
-            range,
-            root,
-          });
+          sink?.(
+            { epicId: null, chatId: props.chatId },
+            {
+              text: "A's quoted line",
+              fenceLanguage: null,
+              range,
+              root,
+            },
+          );
         }}
       />
     );

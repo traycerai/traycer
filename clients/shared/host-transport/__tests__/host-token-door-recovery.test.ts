@@ -14,16 +14,18 @@ import {
   type HostTokenSource,
 } from "@traycer-clients/shared/auth/host-token-source";
 import {
-  hostTokenRevalidator,
+  hostTokenSessionAuth,
   type HostTokenRevalidator,
 } from "@traycer-clients/shared/auth/host-token-lease";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import { createRemoteHostTransport } from "../remote/create-remote-transport";
+import { createReleasedHostMemory } from "../released-sign-on";
 import { retireAllRemoteSessions } from "../remote/active-remote-sessions";
 import { RemoteMuxTestPeer } from "./remote-mux-test-peer";
 import {
   hostDoorStateOfRefusal,
+  type HostDoorObserver,
   type HostDoorStateKind,
 } from "../host-door-state";
 
@@ -52,6 +54,8 @@ interface RecoveryHarness {
   readonly states: HostDoorStateKind[];
   readonly signInCalls: string[];
   readonly recover: HostTokenRevalidator;
+  // What a relay session tells the lease when the host admits its open.
+  readonly door: HostDoorObserver;
 }
 
 async function harness(
@@ -81,6 +85,7 @@ async function harness(
       expiresAtMs: NOW + 10_000,
     },
     tokens.era(USER_ID),
+    () => true,
   );
   const recovery = signInRecovery ?? {
     revalidateForReconnect: () => {
@@ -88,19 +93,31 @@ async function harness(
       return Promise.resolve("rotated" as const);
     },
   };
-  return {
-    tokens,
-    mintCalls,
-    states,
-    signInCalls,
-    recover: hostTokenRevalidator({
+  const session = hostTokenSessionAuth(
+    {
       tokens,
+      hosts: createReleasedHostMemory(),
       currentUserId: () => USER_ID,
       hostId: HOST_ID,
       signInRecovery: recovery,
       onState: (_hostId, state) => states.push(state),
       now: () => NOW,
-    }),
+    },
+    null,
+  );
+  return {
+    tokens,
+    mintCalls,
+    states,
+    signInCalls,
+    // The session's recovery, asked as a transport that always wants the answer does.
+    recover: {
+      revalidateForReconnect: () =>
+        session.auth.revalidateForReconnect(() => true),
+      revalidateRefused: (refusal) =>
+        session.auth.revalidateRefused(refusal, () => true),
+    },
+    door: session.door,
   };
 }
 
@@ -166,6 +183,62 @@ describe("host-token refusal recovery", () => {
     expect(test.signInCalls).toEqual([]);
   });
 
+  it.each(["not_admitted", "token_expired"])(
+    "mints once more when a token minted after %s, and admitted by its open, is refused again",
+    async (doorReason) => {
+      const test = await harness(
+        [tokenOutcome("second-token"), tokenOutcome("third-token")],
+        null,
+      );
+      const refused = refusal("UNAUTHORIZED", doorReason, false);
+      await expect(test.recover.revalidateRefused(refused)).resolves.toBe(
+        "rotated",
+      );
+      expect(test.tokens.current(USER_ID, HOST_ID)?.token).toBe("second-token");
+      // The host admits the open that carried the second token.
+      test.door.admitted();
+      // A second ownership change makes that token stale.
+      await expect(test.recover.revalidateRefused(refused)).resolves.toBe(
+        "rotated",
+      );
+      expect(test.mintCalls).toEqual([HOST_ID, HOST_ID]);
+      expect(test.tokens.current(USER_ID, HOST_ID)?.token).toBe("third-token");
+      expect(test.states).toEqual([]);
+    },
+  );
+  it.each([
+    { doorReason: "not_admitted", states: ["not-admitted"] },
+    { doorReason: "token_expired", states: [] },
+  ])(
+    "stays final when the token minted after $doorReason is refused at once, and again after a later admission",
+    async ({ doorReason, states }) => {
+      const test = await harness(
+        [tokenOutcome("second-token"), tokenOutcome("third-token")],
+        null,
+      );
+      const refused = refusal("UNAUTHORIZED", doorReason, false);
+      await expect(test.recover.revalidateRefused(refused)).resolves.toBe(
+        "rotated",
+      );
+      await expect(test.recover.revalidateRefused(refused)).resolves.toBe(
+        "rejected",
+      );
+      expect(test.mintCalls).toEqual([HOST_ID]);
+      expect(test.states).toEqual(states);
+      // An admission after the open that was refused (a later session, say) resets
+      // the bound, and the next minted token is held to it again.
+      test.door.admitted();
+      await expect(test.recover.revalidateRefused(refused)).resolves.toBe(
+        "rotated",
+      );
+      await expect(test.recover.revalidateRefused(refused)).resolves.toBe(
+        "rejected",
+      );
+      expect(test.mintCalls).toEqual([HOST_ID, HOST_ID]);
+      expect(test.tokens.current(USER_ID, HOST_ID)?.token).toBe("third-token");
+      expect(test.states).toEqual([...states, ...states]);
+    },
+  );
   it("mints again for not_admitted after an unavailable replacement", async () => {
     const test = await harness(
       [
@@ -276,6 +349,7 @@ describe("host-token refusal recovery", () => {
         expiresAtMs: Date.now() + 60_000,
       },
       tokens.era(USER_ID),
+      () => true,
     );
     const fetchMock = vi.fn<typeof fetch>(
       async () =>
@@ -292,6 +366,8 @@ describe("host-token refusal recovery", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
     const transport = createRemoteHostTransport({
+      opensReleasedWay: () => false,
+      confirmRowBeforeSignIn: null,
       hostId: HOST_ID,
       userId: USER_ID,
       relayAttachUrl: "wss://relay.test/attach",
@@ -300,6 +376,7 @@ describe("host-token refusal recovery", () => {
       bearer: () => new MutableBearerLease("signed-in", USER_ID),
       hostTokens: tokens,
       door: null,
+      showsNobodySignedIn: false,
       onState: (_hostId, state) => stateCalls.push(state),
       cloudAuthorized: () => true,
       auth: {

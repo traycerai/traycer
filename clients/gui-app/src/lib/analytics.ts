@@ -7,6 +7,7 @@ import {
 import { LAYOUT_VALUE_ENUM_MEMBERS } from "@/lib/layout/layout-values";
 import type { RegionId } from "@/lib/layout/region-id";
 import { isMobileApp } from "@/lib/mobile-app";
+import { ownValue } from "@/lib/own-value";
 
 export type AnalyticsSource =
   | "direct_ui"
@@ -391,6 +392,7 @@ export type AnalyticsSetting =
   | "useTraycerMemories"
   | "agentTabSurfacing"
   | "agentWorktreeCreate"
+  | "worktreeRecoverMissing"
   | "artifactIconColorMode"
   | "artifactIconColors"
   | "catalogProbeTimeout"
@@ -1552,6 +1554,7 @@ const ANALYTICS_SETTINGS = new Set<string>(
     agentOfficeDefaultView: true,
     agentTabSurfacing: true,
     agentWorktreeCreate: true,
+    worktreeRecoverMissing: true,
     allowPrereleaseUpdates: true,
     useTraycerMemories: true,
     artifactIconColorMode: true,
@@ -3190,7 +3193,9 @@ function typedAnalyticsBlocker(error: unknown): AnalyticsBlocker | null {
     return null;
   }
   const code = error.code;
-  return typeof code === "string" ? (RPC_ERROR_BLOCKERS[code] ?? null) : null;
+  return typeof code === "string"
+    ? (ownValue(RPC_ERROR_BLOCKERS, code) ?? null)
+    : null;
 }
 
 export function analyticsBlockerFromError(error: unknown): AnalyticsBlocker {
