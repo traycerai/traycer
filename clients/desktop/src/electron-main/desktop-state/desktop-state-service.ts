@@ -307,7 +307,6 @@ interface OwedRequest {
   seq: number | null;
   settled: DesktopStateDurableResult | null;
   readonly waiters: Array<PromiseWithResolvers<DesktopStateAwaitDurableResult>>;
-  commitWaiter: PromiseWithResolvers<DesktopStateDurableResult> | null;
 }
 
 interface RecordUnit extends WriteStreak {
@@ -513,6 +512,7 @@ export class DesktopStateService {
   private landingStagingPlacement: LandingStagingPlacement | null = null;
   private heldStagingScans: DesktopStateAccountLoad[] = [];
   private stagingWasHeld = false;
+  private readonly stagingPublicationOwed = new WeakSet<RecordUnit>();
   /** An observed repoint can arrive after main released the same pick. */
   private readonly releasedStaging = new WeakMap<
     DesktopStateRecordValue,
@@ -537,6 +537,7 @@ export class DesktopStateService {
   };
   /** The folder could not be listed at start: an account's files are found only by name, when it loads. */
   private accountsUndiscovered = false;
+  private stagingBucketsDiscovered = false;
   /**
    * A window was told this launch to serve an undecided key from Local
    * Storage, which it does for life: no later scan takes one over, or two
@@ -1022,7 +1023,7 @@ export class DesktopStateService {
           if (
             unit.route.file === WORKTREE_INTENT_STAGING_FILE &&
             outcome.kind === "set" &&
-            this.writesRetiredStaging(record, outcome.value)
+            this.writesReleasedStaging(unit, record, outcome.value)
           )
             return { kind: "refused", refusal: LIFETIME_REFUSAL };
           return outcome;
@@ -1054,6 +1055,7 @@ export class DesktopStateService {
     slot: string,
     observed: boolean,
   ): boolean {
+    if (landingStagingSlot(slot) === null) return observed;
     const retirement = this.stagingRetirement(slot);
     if (retirement === "retired") return true;
     if (retirement === "unknown") return false;
@@ -1066,7 +1068,8 @@ export class DesktopStateService {
   }
 
   /** Judge every changed slot, including moves and held edit replay. */
-  private writesRetiredStaging(
+  private writesReleasedStaging(
+    unit: RecordUnit,
     before: DesktopStateRecordValue | null,
     after: DesktopStateRecordValue,
   ): boolean {
@@ -1078,14 +1081,14 @@ export class DesktopStateService {
       return Object.entries(newSlots).some(
         ([slot, value]) =>
           !jsonValuesEqual(oldSlots?.[slot], value) &&
-          this.stagingRetirement(slot) === "retired",
+          this.mayReleaseLandingSlot(unit, slot, false),
       );
     });
   }
 
   /** A failed startup listing can leave staging and pin buckets undiscovered. */
   private async discoverLandingStagingRecords(): Promise<void> {
-    if (!this.accountsUndiscovered) return;
+    if (!this.accountsUndiscovered || this.stagingBucketsDiscovered) return;
     if (this.ledger.blocked) throw new Error("staging ledger is unread");
     const names = await this.listDirectory();
     const routes = this.options.routes.filter(
@@ -1109,6 +1112,7 @@ export class DesktopStateService {
         await this.loadRecord(unit);
       }
     }
+    this.stagingBucketsDiscovered = true;
   }
 
   trackLandingStaging(
@@ -1125,13 +1129,7 @@ export class DesktopStateService {
     let retryAttempt = 0;
 
     const start = (): void => {
-      if (
-        disposed ||
-        !pending ||
-        running ||
-        retry !== null ||
-        !retirements.retirementReady()
-      )
+      if (disposed || !pending || running || !retirements.retirementReady())
         return;
       pending = false;
       running = true;
@@ -1139,11 +1137,16 @@ export class DesktopStateService {
         () => {
           running = false;
           retryAttempt = 0;
+          retry?.cancel();
+          retry = null;
           start();
         },
         (error: unknown) => {
           running = false;
-          if (disposed) return;
+          if (disposed || retry !== null) {
+            start();
+            return;
+          }
           if (retryAttempt === 0)
             this.options.logger.warn(
               "[desktop-state] landing staging release is pending",
@@ -1154,15 +1157,16 @@ export class DesktopStateService {
           const last = RETRY_DELAYS_MS.length - 1;
           const delay = RETRY_DELAYS_MS[Math.min(retryAttempt, last)] ?? 1_000;
           retryAttempt += 1;
-          pending = true;
           retry = this.options.clock.schedule(delay, () => {
             retry = null;
-            start();
+            reconcile();
           });
+          start();
         },
       );
     };
     const reconcile = (): void => {
+      if (!retirements.retirementReady()) this.stagingWasHeld = true;
       pending = true;
       start();
     };
@@ -1180,81 +1184,53 @@ export class DesktopStateService {
 
   private async reconcileLandingStaging(): Promise<void> {
     if (!this.loadDone) await this.load();
-    const clearRevision = this.clearRevision;
-    const commits = await this.turn(async () => {
-      if (this.clearRevision !== clearRevision) return [];
-      await this.discoverLandingStagingRecords();
-      const recovered = this.stagingWasHeld;
-      this.stagingWasHeld = false;
-      await this.replayStagingScans();
-      const commits: Array<Promise<DesktopStateDurableResult>> = [];
-      for (const unit of this.records.values()) {
-        if (unit.route.file !== WORKTREE_INTENT_STAGING_FILE) continue;
-        if (unit.blocked && !this.holdsEdits(unit))
-          throw new Error("staging record is blocked");
-        const release: RecordEdit = (record) => {
-          if (record === null) return { kind: "unchanged" };
-          const slots = new Set<string>();
-          const value = withoutLandingStagingSlots(record, (slot) => {
-            if (
-              landingStagingSlot(slot) === null ||
-              !this.mayReleaseLandingSlot(unit, slot, false)
-            )
-              return false;
-            slots.add(slot);
-            return true;
-          });
-          if (value === record) return { kind: "unchanged" };
-          this.releasedStaging.delete(record);
-          this.releasedStaging.set(value, { before: record, slots });
-          return { kind: "set", value };
-        };
-        let edit = release;
-        if (!this.holdsEdits(unit)) {
-          this.applyHeldEdits(unit);
-          const result = release(unit.current.value);
-          if (result.kind === "unchanged") {
-            if (unit.dirty) await this.writeRecord(unit);
-            continue;
+    await this.turn(async () => {
+      try {
+        await this.discoverLandingStagingRecords();
+      } finally {
+        if (this.landingStagingRetirements?.retirementReady() !== false) {
+          const recovered = this.stagingWasHeld;
+          this.stagingWasHeld = false;
+          await this.replayStagingScans();
+          for (const unit of this.records.values()) {
+            if (unit.route.file !== WORKTREE_INTENT_STAGING_FILE) continue;
+            if (recovered) this.stagingPublicationOwed.add(unit);
+            if (unit.retry === null) await this.writeRecord(unit);
           }
-          edit = () => result;
-        }
-        const requestId = randomUUID();
-        this.editRecord(unit, edit, requestId, () => undefined);
-        const entry = this.owed.get(requestId);
-        if (entry === undefined) continue;
-        if (entry.settled !== null) {
-          commits.push(Promise.resolve(entry.settled));
-        } else {
-          const waiter = Promise.withResolvers<DesktopStateDurableResult>();
-          entry.commitWaiter = waiter;
-          commits.push(waiter.promise);
-          if (!unit.undiscovered) await this.writeRecord(unit);
         }
       }
-      if (recovered) {
-        for (const unit of this.records.values()) {
-          if (
-            unit.route.file !== WORKTREE_INTENT_STAGING_FILE ||
-            this.holdsEdits(unit) ||
-            unit.blocked
-          )
-            continue;
-          unit.current = {
-            value: unit.current.value,
-            revision: this.nextRevision(),
-          };
-          this.emitRecord(null, unit);
-        }
-      }
-      return commits;
     });
-    const results = await Promise.all(commits);
+  }
+
+  /** Runs in the record's write turn, including after a deferred read. */
+  private reconcileStagingRecord(unit: RecordUnit): void {
     if (
-      this.clearRevision === clearRevision &&
-      results.some(({ outcome }) => outcome !== "durable")
+      unit.route.file !== WORKTREE_INTENT_STAGING_FILE ||
+      unit.blocked ||
+      this.holdsEdits(unit)
     )
-      throw new Error("staging release was not committed");
+      return;
+    const before = unit.current.value;
+    if (before !== null) {
+      const slots = new Set<string>();
+      const value = withoutLandingStagingSlots(before, (slot) => {
+        if (!this.mayReleaseLandingSlot(unit, slot, false)) return false;
+        slots.add(slot);
+        return true;
+      });
+      if (value !== before) {
+        this.releasedStaging.delete(before);
+        this.releasedStaging.set(value, { before, slots });
+        this.applyOrdinary(unit, value);
+        this.stagingPublicationOwed.delete(unit);
+        this.emitRecord(null, unit);
+        return;
+      }
+    }
+    if (this.stagingPublicationOwed.delete(unit)) {
+      unit.current = { value: before, revision: this.nextRevision() };
+      this.emitRecord(null, unit);
+    }
   }
 
   private surfacePinsForHash(hash: string): ReadonlyMap<string, string> | null {
@@ -1263,7 +1239,11 @@ export class DesktopStateService {
     );
     if (route === undefined) return new Map();
     const unit = this.records.get(`${route.file}.${hash}`);
-    if (unit !== undefined && (this.holdsEdits(unit) || unit.blocked))
+    if (
+      unit === undefined
+        ? this.accountsUndiscovered && !this.stagingBucketsDiscovered
+        : this.holdsEdits(unit) || unit.blocked
+    )
       return null;
     const state = asRecordValue(unit?.current.value?.state ?? null);
     const pins = new Map<string, string>();
@@ -2334,6 +2314,11 @@ export class DesktopStateService {
     await this.replayAccountScans();
     for (const unit of this.records.values()) {
       if (unit.route.scope !== "account" || this.recordHeld(unit)) continue;
+      if (unit.route.file === WORKTREE_INTENT_STAGING_FILE) {
+        this.stagingPublicationOwed.add(unit);
+        await this.writeRecord(unit);
+        continue;
+      }
       unit.current = {
         value: unit.current.value,
         revision: this.nextRevision(),
@@ -2751,6 +2736,11 @@ export class DesktopStateService {
     await this.replayAccountScans();
     for (const unit of this.records.values()) {
       if (this.recordHeld(unit) || unit.heldEdits.length > 0) continue;
+      if (unit.route.file === WORKTREE_INTENT_STAGING_FILE) {
+        this.stagingPublicationOwed.add(unit);
+        await this.writeRecord(unit);
+        continue;
+      }
       unit.current = {
         value: unit.current.value,
         revision: this.nextRevision(),
@@ -3193,9 +3183,8 @@ export class DesktopStateService {
       ) ?? 0,
     );
     if (generation < cutoff) return null;
-    return withoutLandingStagingSlots(
-      { ...value, state: kept },
-      (slot) => this.stagingRetirement(slot) === "retired",
+    return withoutLandingStagingSlots({ ...value, state: kept }, (slot) =>
+      this.mayReleaseLandingSlot(unit, slot, false),
     );
   }
 
@@ -3323,6 +3312,7 @@ export class DesktopStateService {
         return;
     }
     this.applyHeldEdits(unit);
+    this.reconcileStagingRecord(unit);
     if (!unit.dirty && !unit.unlinkOwed) return;
     const write = unit.current;
     const seq = unit.editSeq;
@@ -3831,7 +3821,6 @@ export class DesktopStateService {
         seq,
         settled: null,
         waiters: [],
-        commitWaiter: null,
       });
       unit.unsettled.add(requestId);
     } else {
@@ -3892,8 +3881,6 @@ export class DesktopStateService {
         record: this.servedRecord(entry.unit, result.record),
       });
     }
-    entry.commitWaiter?.resolve(result);
-    entry.commitWaiter = null;
     this.settledRequests.push(requestId);
     while (this.settledRequests.length > SETTLED_REQUESTS_KEPT) {
       const oldest = this.settledRequests.shift();

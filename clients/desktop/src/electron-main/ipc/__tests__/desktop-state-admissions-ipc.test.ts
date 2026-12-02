@@ -2022,7 +2022,7 @@ describe("desktop state account ipc", () => {
 
 describe("landing staging placement", () => {
   it.each(["following host", "deposed pin"])(
-    "reconciles a %s without a draft or pin write",
+    "releases the old pick after changing the %s and refuses late writes there",
     async (placement) => {
       await withHarnessUsingRoutes(
         new FsControl(),
@@ -2117,6 +2117,65 @@ describe("landing staging placement", () => {
           await vi.waitFor(async () =>
             expect(await readFile(path, "utf8")).not.toContain(slot),
           );
+          const delayed = {
+            id: write.id,
+            clearRevision: 0,
+          };
+          await expect(
+            service.setItem({
+              ...delayed,
+              requestId: "delayed-merge",
+              edit: {
+                version: 2,
+                fields: [],
+                operation: {
+                  kind: "staging-merge",
+                  slot,
+                  onlyMissing: false,
+                  entries: [
+                    {
+                      kind: "local",
+                      workspacePath: "/late-writer",
+                      repoIdentifier: null,
+                      isPrimary: true,
+                    },
+                  ],
+                },
+              },
+            }),
+          ).resolves.toMatchObject({ outcome: "refused" });
+          await expect(
+            service.setItem({
+              ...write,
+              requestId: "delayed-record",
+            }),
+          ).resolves.toMatchObject({ outcome: "refused" });
+          await expect(
+            service.setItem({
+              ...delayed,
+              requestId: "delayed-consume",
+              edit: {
+                version: 2,
+                fields: [
+                  {
+                    kind: "set",
+                    path: ["consumeIdBySlot", slot],
+                    value: "old-dispatch",
+                  },
+                ],
+              },
+            }),
+          ).resolves.toMatchObject({ outcome: "refused" });
+          await service.flush();
+          expect(await readFile(path, "utf8")).not.toContain(slot);
+
+          bridge.select({ ...snapshot("old-host", 3), leases: [] });
+          await expect(
+            service.setItem({
+              ...write,
+              requestId: "picked-after-return",
+            }),
+          ).resolves.toMatchObject({ outcome: "applied" });
         },
         { savedWindows: () => Promise.resolve() },
       );
