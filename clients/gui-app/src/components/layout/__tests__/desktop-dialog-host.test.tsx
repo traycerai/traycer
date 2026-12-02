@@ -565,6 +565,7 @@ function createDirtyEpicHandle(
     chatRecords: EMPTY_CHATS_SLICE,
     chatRecordHeads: {},
     chatRecordStarters: {},
+    chatRecordPublicIds: {},
     evictedChatIds: new Set(),
     chatRecordListAuthoritative: true,
     chatRecordListFailed: false,
@@ -648,6 +649,7 @@ function createDirtyEpicHandle(
     applyChatRecords: () => undefined,
     applyChatRecordTouches: () => undefined,
     applyChatRecordEvictions: () => undefined,
+    applyChatRecordPublicIds: () => undefined,
     peekChatIngestSeq: () => 0,
     markChatRecordListAuthoritative: () => undefined,
     setChatRecordListFailed: (failed) => {

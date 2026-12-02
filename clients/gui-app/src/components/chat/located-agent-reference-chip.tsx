@@ -1,52 +1,24 @@
-import { useNavigate } from "@tanstack/react-router";
 import { MessageSquare } from "lucide-react";
-import { useCallback, useRef, type MouseEvent, type ReactNode } from "react";
-import { toast } from "sonner";
-import { v4 as uuidv4 } from "uuid";
+import { useCallback, type MouseEvent, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
-import { useTracyTranscriptOrigin } from "@/components/bots/tracy-transcript-origin-context";
-import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
-import {
-  reaskAgentReference,
-  useAgentReferenceQuery,
-} from "@/hooks/agent/use-agent-reference-query";
-import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
-import { readHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
-import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
-import {
-  hasOpenChatTileAt,
-  setChatOpenExpectation,
-} from "@/lib/chats/chat-open-expectations";
+import { useAgentReferenceQuery } from "@/hooks/agent/use-agent-reference-query";
 import type { HostRpcRegistry } from "@/lib/host";
-import { toastFromHostError } from "@/lib/host-error-toast";
-import {
-  navigateToTabIntent,
-  openOrFocusEpicIntent,
-} from "@/lib/tab-navigation";
-import { fromTracyTranscript } from "@/lib/tab-navigation/intents";
 import { titleOrUntitled } from "@/markdown/components/agent-chip-label";
 import { TraycerReferenceChip } from "@/markdown/components/traycer-reference-chip";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import {
-  AGENT_NOT_CHECKED_NOTICE,
-  AGENT_NOT_IDENTIFIED_NOTICE,
-  decideLocatedAgentClick,
-  listedAgentRecord,
-  type OpenTaskView,
-} from "./located-agent-open";
+import { useAgentAddressOpen } from "./use-agent-address-open";
 
 /**
- * A complete id that named no agent of the open task, no held thread and no
- * task: the agent whose public id it is, in whichever task the viewer can read
- * (`agent.resolveReference`, anchored on the open task), drawn as the chip a
- * `<traycer-chat>` tag draws. Anything else (a `none` answer, a computer
- * without the method, the read pending or failed) draws `fallback`.
+ * A complete id that named nothing on the open task's list, no held thread and
+ * no task, asked of this computer's host (`agent.resolveReference`, anchored
+ * on the open task): the agent it names, drawn as the chip a `<traycer-chat>`
+ * tag draws. Anything else (a `none` answer, a computer without the method,
+ * the read pending or failed, no open task) draws `fallback`.
  *
- * A chat opens by address: the click asks again, and the tile it opens tells
- * the serving host which chat it expects (`decideLocatedAgentClick`). Outside
- * an open task nothing is asked.
+ * The click checks with the host again and opens by address
+ * ({@link useAgentAddressOpen}). A chip the host answered never opens on the
+ * owner alone, and never with no host to check against.
  */
 export function LocatedAgentReferenceChip(props: {
   readonly publicId: string;
@@ -64,168 +36,40 @@ export function LocatedAgentReferenceChip(props: {
   if (taskId === null || result === undefined || result.match !== "agent") {
     return props.fallback;
   }
-  const { agent } = result;
   return (
-    <ChatAgentButton
-      agent={agent}
+    <HostAnsweredAgentChip
+      agent={result.agent}
       askedTaskId={taskId}
       askedText={props.publicId}
       hostClient={props.hostClient}
-      label={titleOrUntitled(agent.title)}
     />
   );
 }
 
-function ChatAgentButton(props: {
+function HostAnsweredAgentChip(props: {
   readonly agent: ReferencedAgent;
   readonly askedTaskId: string;
   readonly askedText: string;
   readonly hostClient: HostClient<HostRpcRegistry>;
-  readonly label: string;
 }): ReactNode {
-  const { agent, askedTaskId, askedText, hostClient, label } = props;
-  const handle = useMaybeOpenEpicHandle();
-  const canvasHostId = useCanvasHostId();
-  const { openTile } = useEpicTileNavigation();
-  const navigate = useNavigate();
-  const tracyOrigin = useTracyTranscriptOrigin();
-  // One click at a time: a second press while the first is asking again
-  // would open the tile twice.
-  const asking = useRef(false);
-
+  const { agent } = props;
+  const label = titleOrUntitled(agent.title);
+  const openByAddress = useAgentAddressOpen({
+    source: "host",
+    legacyWinner: false,
+    askedTaskId: props.askedTaskId,
+    askedText: props.askedText,
+    hostClient: props.hostClient,
+    label,
+  });
   const onOpen = useCallback(
-    (event: MouseEvent<HTMLButtonElement>): void => {
-      event.preventDefault();
-      event.stopPropagation();
-      if (asking.current) return;
-      asking.current = true;
-      const modifiers = modifiersFromMouseEvent(event);
-      void reaskAgentReference(hostClient, askedTaskId, askedText)
-        .then((reask) => {
-          if (reask.kind === "fault") {
-            toastFromHostError(reask.error, AGENT_NOT_CHECKED_NOTICE);
-            return;
-          }
-          const sameTask =
-            handle !== null && handle.epicId === agent.identity.taskId;
-          // The open task's list cannot be read against a host not yet known,
-          // and the collision rule needs it.
-          if (sameTask && canvasHostId === null) {
-            toast.error(AGENT_NOT_CHECKED_NOTICE);
-            return;
-          }
-          const openTask: OpenTaskView | null =
-            handle === null || canvasHostId === null
-              ? null
-              : {
-                  epicId: handle.epicId,
-                  listedFor: (chatId) =>
-                    listedAgentRecord(
-                      handle.store.getState(),
-                      chatId,
-                      canvasHostId,
-                    ),
-                  hasOpenChatTile: (chatId, hostId) =>
-                    hasOpenChatTileAt(useEpicCanvasStore.getState(), {
-                      epicId: handle.epicId,
-                      chatId,
-                      hostId,
-                    }),
-                };
-          const verdict = decideLocatedAgentClick({
-            shown: agent,
-            now: reask.kind === "answered" ? reask.response : null,
-            openTask,
-            servingChatSubscribeVersion: readHostMethodSchemaVersion(
-              agent.ownerHostId,
-              "chat.subscribe",
-            ),
-          });
-          switch (verdict.kind) {
-            case "not-identified":
-              toast.error(AGENT_NOT_IDENTIFIED_NOTICE);
-              return;
-            case "not-checked":
-              toast.error(AGENT_NOT_CHECKED_NOTICE);
-              return;
-            case "open-here": {
-              const { identity, ownerHostId } = verdict.agent;
-              if (verdict.expected !== null) {
-                setChatOpenExpectation(
-                  {
-                    epicId: identity.taskId,
-                    chatId: identity.chatId,
-                    hostId: ownerHostId,
-                  },
-                  verdict.expected,
-                  askedText,
-                );
-              }
-              openTile(
-                {
-                  node: {
-                    id: identity.chatId,
-                    instanceId: uuidv4(),
-                    type: "chat",
-                    name: label,
-                    hostId: ownerHostId,
-                  },
-                  target: { epicId: identity.taskId },
-                  gesture: "single",
-                  modifiers,
-                  placement: null,
-                  dedupe: true,
-                  source: "direct_ui",
-                },
-                "user",
-              );
-              return;
-            }
-            case "open-elsewhere":
-              // The request names the proved public id and never the address:
-              // the task it lands on asks again and opens by what it is told.
-              navigateToTabIntent(
-                navigate,
-                fromTracyTranscript(
-                  openOrFocusEpicIntent({
-                    epicId: verdict.agent.identity.taskId,
-                    focus: {
-                      focusedAt: Date.now(),
-                      focusArtifactId: undefined,
-                      focusAgentPublicId: verdict.publicId,
-                      focusThreadId: undefined,
-                      migrationSource: undefined,
-                    },
-                  }),
-                  tracyOrigin,
-                ),
-                undefined,
-              );
-              return;
-          }
-        })
-        .finally(() => {
-          asking.current = false;
-        });
-    },
-    [
-      agent,
-      askedTaskId,
-      askedText,
-      hostClient,
-      label,
-      handle,
-      canvasHostId,
-      openTile,
-      navigate,
-      tracyOrigin,
-    ],
+    (event: MouseEvent<HTMLButtonElement>) => openByAddress(event, agent),
+    [openByAddress, agent],
   );
-
   return (
     <TraycerReferenceChip
       icon={<MessageSquare className="size-3.5" aria-hidden />}
-      title={props.label}
+      title={label}
       refKind="chat"
       onOpen={onOpen}
       sameEpicNodeRef={null}

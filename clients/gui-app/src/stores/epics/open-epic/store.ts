@@ -63,6 +63,12 @@ import {
   applyChatRecordStarterRows,
 } from "./chat-record-starters";
 import {
+  EMPTY_CHAT_RECORD_PUBLIC_IDS,
+  applyChatRecordPublicIdUpsert,
+  chatRecordPublicIdsFromSnapshot,
+  type ChatRecordPublicIdRow,
+} from "./chat-record-public-ids";
+import {
   EMPTY_EVICTED_CHAT_IDS,
   evictedChatIdsOfSnapshot,
   type ChatRecordEvictionRow,
@@ -395,6 +401,12 @@ export interface OpenEpicState {
   readonly chatRecordHeads: Readonly<Record<string, ChatRecordHeadStamp>>;
   /** Main-thread, like {@link OpenEpicState.chatRecordHeads}. */
   readonly chatRecordStarters: Readonly<Record<string, string>>;
+  /**
+   * The public id the record list carries for each chat, keyed like
+   * {@link OpenEpicState.chatRecordHeads}: `null` when the host knows none, no
+   * entry when its list predates the field. Every snapshot restates it.
+   */
+  readonly chatRecordPublicIds: Readonly<Record<string, string | null>>;
   /**
    * The chats whose records the serving host has dropped (cold eviction), by
    * `chatId`, as its last `epic.listChatRecords@1.4` snapshot listed them.
@@ -778,6 +790,12 @@ export interface OpenEpicState {
    * which carries no rows and so keeps the set as it stands.
    */
   applyChatRecordEvictions: (rows: readonly ChatRecordEvictionRow[]) => void;
+  /**
+   * Restates {@link OpenEpicState.chatRecordPublicIds} from the rows of an
+   * `epic.listChatRecords` SNAPSHOT, replacing every held value. Never called
+   * for the `unchanged` arm, which keeps them as they stand.
+   */
+  applyChatRecordPublicIds: (rows: readonly ChatRecordPublicIdRow[]) => void;
   /**
    * The chat-record ingest counter as it stands now - the value a list
    * request captures at dispatch and passes back to
@@ -2196,6 +2214,7 @@ export function createOpenEpicStore(
           // until a list answer or a delta carries one.
           chatRecordHeads: EMPTY_CHAT_RECORD_HEADS,
           chatRecordStarters: EMPTY_CHAT_RECORD_STARTERS,
+          chatRecordPublicIds: EMPTY_CHAT_RECORD_PUBLIC_IDS,
           // List-only, like the head: restated by each snapshot.
           evictedChatIds: EMPTY_EVICTED_CHAT_IDS,
           chatRecordListFailed: false,
@@ -2347,6 +2366,11 @@ export function createOpenEpicStore(
             const next = evictedChatIdsOfSnapshot(held, rows);
             if (next !== held) set({ evictedChatIds: next });
           },
+          applyChatRecordPublicIds: (rows) => {
+            const held = get().chatRecordPublicIds;
+            const next = chatRecordPublicIdsFromSnapshot(held, rows);
+            if (next !== held) set({ chatRecordPublicIds: next });
+          },
           applyChatRecordTouches: (patches) => {
             // No head plane to fold in, unlike the rows path above: a recency
             // patch carries the recency pair and nothing else, so it says
@@ -2438,6 +2462,13 @@ export function createOpenEpicStore(
                 : dropChatRecordEntriesForChat(heldStarters, delta.chatId);
             if (starters !== heldStarters)
               set({ chatRecordStarters: starters });
+            const heldPublicIds = get().chatRecordPublicIds;
+            const publicIds =
+              delta.kind === "upsert"
+                ? applyChatRecordPublicIdUpsert(heldPublicIds, delta.record)
+                : dropChatRecordEntriesForChat(heldPublicIds, delta.chatId);
+            if (publicIds !== heldPublicIds)
+              set({ chatRecordPublicIds: publicIds });
             runtime.command({
               kind: "apply-chat-record-delta",
               payload: { delta },

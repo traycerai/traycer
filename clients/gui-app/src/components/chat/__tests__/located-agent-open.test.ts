@@ -1,10 +1,18 @@
 import { describe, expect, it } from "vitest";
-import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
+import type {
+  ReferencedAgent,
+  ResolveAgentReferenceResponse,
+} from "@traycer/protocol/host/agent/reference";
+import { CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
   decideAgentOpen,
-  decideLocatedAgentClick,
+  decideAgentChipClick,
+  decideOfflineAgentChipClick,
   listedAgentRecord,
   sameAgentAddress,
+  type AgentChipSource,
+  type AgentOpenVerdict,
   type ListedAgentRecord,
   type OpenTaskView,
 } from "@/components/chat/located-agent-open";
@@ -23,6 +31,7 @@ const noopStreamClientFactory: EpicStreamClientFactory = () => ({
 
 const TASK = "task-1";
 const HOST = "host-1";
+const LIST = { source: "list", legacyWinner: false } as const;
 
 function agent(overrides: Partial<ReferencedAgent>): ReferencedAgent {
   return {
@@ -56,18 +65,28 @@ describe("sameAgentAddress", () => {
     ).toBe(true);
   });
 
-  it("compares the public id letter for letter when both answers carry one", () => {
+  it("ignores the public id, which the click compares on its own", () => {
     expect(
       sameAgentAddress(
         agent({ publicId: "agt-public-1" }),
-        agent({ publicId: "AGT-PUBLIC-1" }),
+        agent({ publicId: "agt-other" }),
       ),
-    ).toBe(false);
+    ).toBe(true);
+    expect(sameAgentAddress(agent({}), agent({ publicId: null }))).toBe(true);
   });
 
-  it("is not a difference when either answer carries no public id", () => {
-    expect(sameAgentAddress(agent({}), agent({ publicId: null }))).toBe(true);
-    expect(sameAgentAddress(agent({ publicId: null }), agent({}))).toBe(true);
+  it("differs by task, chat, owner or host", () => {
+    expect(sameAgentAddress(agent({}), agent({ ownerHostId: "host-2" }))).toBe(
+      false,
+    );
+    expect(
+      sameAgentAddress(
+        agent({}),
+        agent({
+          identity: { taskId: TASK, chatId: "chat-1", ownerUserId: "owner-2" },
+        }),
+      ),
+    ).toBe(false);
   });
 });
 
@@ -81,6 +100,7 @@ describe("decideAgentOpen in another task", () => {
 
     expect(
       decideAgentOpen({
+        ...LIST,
         agent: agent({}),
         openTask: elsewhere,
         servingChatSubscribeVersion: null,
@@ -88,6 +108,7 @@ describe("decideAgentOpen in another task", () => {
     ).toMatchObject({ kind: "open-elsewhere" });
     expect(
       decideAgentOpen({
+        ...LIST,
         agent: agent({ publicId: null }),
         openTask: elsewhere,
         servingChatSubscribeVersion: null,
@@ -95,6 +116,7 @@ describe("decideAgentOpen in another task", () => {
     ).toEqual({ kind: "not-checked" });
     expect(
       decideAgentOpen({
+        ...LIST,
         agent: agent({ publicId: null }),
         openTask: null,
         servingChatSubscribeVersion: null,
@@ -106,6 +128,7 @@ describe("decideAgentOpen in another task", () => {
 describe("decideAgentOpen for an agent of the open task", () => {
   it("names the stored public id when it opens elsewhere, never anything else", () => {
     const verdict = decideAgentOpen({
+      ...LIST,
       agent: agent({ publicId: "Agt-Stored-Spelling" }),
       openTask: null,
       servingChatSubscribeVersion: null,
@@ -120,6 +143,7 @@ describe("decideAgentOpen for an agent of the open task", () => {
   it("is not checked for an answer without a public id that the task does not list", () => {
     expect(
       decideAgentOpen({
+        ...LIST,
         agent: agent({ publicId: null }),
         openTask: openTask({ kind: "absent" }, false),
         servingChatSubscribeVersion: null,
@@ -130,6 +154,7 @@ describe("decideAgentOpen for an agent of the open task", () => {
   it("opens an answer without a public id that the task lists at the whole address, stating the owner alone", () => {
     expect(
       decideAgentOpen({
+        ...LIST,
         agent: agent({ publicId: null }),
         openTask: openTask(LISTED_SAME, false),
         servingChatSubscribeVersion: null,
@@ -143,6 +168,7 @@ describe("decideAgentOpen for an agent of the open task", () => {
   it("opens an agent the task lists with its tile already open as it is, stating no expectation", () => {
     expect(
       decideAgentOpen({
+        ...LIST,
         agent: agent({}),
         openTask: openTask(LISTED_SAME, true),
         servingChatSubscribeVersion: null,
@@ -153,6 +179,7 @@ describe("decideAgentOpen for an agent of the open task", () => {
   it("states the owner and the public id when the listed agent's tile is not open", () => {
     expect(
       decideAgentOpen({
+        ...LIST,
         agent: agent({}),
         openTask: openTask(LISTED_SAME, false),
         servingChatSubscribeVersion: null,
@@ -166,6 +193,7 @@ describe("decideAgentOpen for an agent of the open task", () => {
   it("still states an expectation for an agent the task does not list, though a tile is open", () => {
     expect(
       decideAgentOpen({
+        ...LIST,
         agent: agent({}),
         openTask: openTask({ kind: "absent" }, true),
         servingChatSubscribeVersion: null,
@@ -188,6 +216,7 @@ describe("decideAgentOpen for an agent of the open task", () => {
     };
 
     decideAgentOpen({
+      ...LIST,
       agent: agent({}),
       openTask: task,
       servingChatSubscribeVersion: null,
@@ -197,44 +226,194 @@ describe("decideAgentOpen for an agent of the open task", () => {
   });
 });
 
-describe("decideLocatedAgentClick", () => {
-  it("is not checked when the re-ask could not be asked, and not identified when it answers none", () => {
-    const base = {
-      shown: agent({}),
-      openTask: openTask({ kind: "absent" }, false),
-      servingChatSubscribeVersion: null,
-    };
+describe("decideAgentChipClick", () => {
+  const SHOWN_LIST = { ...LIST, shown: agent({}) };
 
-    expect(decideLocatedAgentClick({ ...base, now: null })).toEqual({
-      kind: "not-checked",
+  function answer(now: ReferencedAgent): ResolveAgentReferenceResponse {
+    return { result: { match: "agent", agent: now } };
+  }
+
+  function click(input: {
+    readonly shown: ReferencedAgent;
+    readonly source: AgentChipSource;
+    readonly legacyWinner: boolean;
+    readonly now: ResolveAgentReferenceResponse | null;
+    readonly tileOpen: boolean;
+    readonly servingChatSubscribeVersion: SchemaVersion | null;
+  }): AgentOpenVerdict {
+    return decideAgentChipClick({
+      shown: input.shown,
+      source: input.source,
+      legacyWinner: input.legacyWinner,
+      now: input.now,
+      openTask: openTask(LISTED_SAME, input.tileOpen),
+      servingChatSubscribeVersion: input.servingChatSubscribeVersion,
     });
-    expect(
-      decideLocatedAgentClick({
-        ...base,
-        now: { result: { match: "none" } },
-      }),
-    ).toEqual({ kind: "not-identified" });
+  }
+
+  const BASE = {
+    ...SHOWN_LIST,
+    now: answer(agent({})),
+    tileOpen: false,
+    servingChatSubscribeVersion: null,
+  };
+
+  it("is not checked when the re-check could not answer", () => {
+    expect(click({ ...BASE, now: null })).toEqual({ kind: "not-checked" });
   });
 
-  it("opens here with the owner alone for an answer without a public id that the task lists at the whole address", () => {
-    const listed = openTask(LISTED_SAME, false);
-
-    expect(
-      decideLocatedAgentClick({
-        shown: agent({}),
-        now: {
-          result: {
-            match: "agent",
-            agent: agent({ publicId: null }),
-          },
+  it("is not identified when the re-check answers none or a different tuple", () => {
+    expect(click({ ...BASE, now: { result: { match: "none" } } })).toEqual({
+      kind: "not-identified",
+    });
+    const differing: ReadonlyArray<Partial<ReferencedAgent>> = [
+      { ownerHostId: "host-2" },
+      { identity: { taskId: TASK, chatId: "chat-2", ownerUserId: "owner-1" } },
+      { identity: { taskId: TASK, chatId: "chat-1", ownerUserId: "owner-2" } },
+      {
+        identity: {
+          taskId: "task-2",
+          chatId: "chat-1",
+          ownerUserId: "owner-1",
         },
-        openTask: listed,
-        servingChatSubscribeVersion: null,
-      }),
-    ).toMatchObject({
+      },
+    ];
+    for (const change of differing) {
+      expect(click({ ...BASE, now: answer(agent(change)) })).toEqual({
+        kind: "not-identified",
+      });
+    }
+  });
+
+  it("is not identified when a shown public id is lost or changed, from either source", () => {
+    for (const source of ["list", "host"] as const) {
+      expect(
+        click({ ...BASE, source, now: answer(agent({ publicId: null })) }),
+      ).toEqual({ kind: "not-identified" });
+      expect(
+        click({
+          ...BASE,
+          source,
+          now: answer(agent({ publicId: "agt-other" })),
+        }),
+      ).toEqual({ kind: "not-identified" });
+    }
+  });
+
+  it("carries the re-check's public id when the chip was drawn without one", () => {
+    for (const source of ["list", "host"] as const) {
+      expect(
+        click({
+          ...BASE,
+          source,
+          shown: agent({ publicId: null }),
+          now: answer(agent({ publicId: "agt-new" })),
+        }),
+      ).toMatchObject({
+        kind: "open-here",
+        expected: { ownerUserId: "owner-1", publicId: "agt-new" },
+      });
+    }
+  });
+
+  it("opens owner-only for a list chip and not at all for a host chip when both answers carry no public id", () => {
+    const nulls = {
+      ...BASE,
+      shown: agent({ publicId: null }),
+      now: answer(agent({ publicId: null })),
+    };
+
+    expect(click({ ...nulls, source: "list" })).toMatchObject({
       kind: "open-here",
       expected: { ownerUserId: "owner-1", publicId: null },
     });
+    expect(click({ ...nulls, source: "host" })).toEqual({
+      kind: "not-checked",
+    });
+  });
+
+  it("focuses an already-open listed tile with no expectation, after the re-check", () => {
+    expect(click({ ...BASE, tileOpen: true })).toMatchObject({
+      kind: "open-here",
+      expected: null,
+    });
+    expect(
+      click({ ...BASE, tileOpen: true, now: { result: { match: "none" } } }),
+    ).toEqual({ kind: "not-identified" });
+  });
+
+  describe("on a serving host below the expectation's minor", () => {
+    const BELOW: SchemaVersion = {
+      major: 1,
+      minor: CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR - 1,
+    };
+    const AT: SchemaVersion = {
+      major: 1,
+      minor: CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR,
+    };
+
+    it("opens a list chip unpinned only when the old lookup names the same chat", () => {
+      const below = { ...BASE, servingChatSubscribeVersion: BELOW };
+
+      expect(click({ ...below, legacyWinner: true })).toMatchObject({
+        kind: "open-here",
+        expected: null,
+      });
+      expect(click({ ...below, legacyWinner: false })).toEqual({
+        kind: "not-checked",
+      });
+    });
+
+    it("never opens a host chip", () => {
+      expect(
+        click({
+          ...BASE,
+          source: "host",
+          legacyWinner: true,
+          servingChatSubscribeVersion: BELOW,
+        }),
+      ).toEqual({ kind: "not-checked" });
+    });
+
+    it("states the expectation at the minor itself", () => {
+      expect(
+        click({ ...BASE, legacyWinner: true, servingChatSubscribeVersion: AT }),
+      ).toMatchObject({
+        kind: "open-here",
+        expected: { ownerUserId: "owner-1", publicId: "agt-public-1" },
+      });
+    });
+  });
+});
+
+describe("decideOfflineAgentChipClick", () => {
+  const shown = agent({});
+
+  it("opens a list chip unpinned only when the old lookup names the same chat", () => {
+    expect(
+      decideOfflineAgentChipClick({
+        shown,
+        source: "list",
+        legacyWinner: true,
+      }),
+    ).toEqual({ kind: "open-here", agent: shown, expected: null });
+    expect(
+      decideOfflineAgentChipClick({
+        shown,
+        source: "list",
+        legacyWinner: false,
+      }),
+    ).toEqual({ kind: "not-checked" });
+  });
+
+  it("never opens a host chip", () => {
+    expect(
+      decideOfflineAgentChipClick({
+        shown,
+        source: "host",
+        legacyWinner: true,
+      }),
+    ).toEqual({ kind: "not-checked" });
   });
 });
 

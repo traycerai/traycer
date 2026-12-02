@@ -309,6 +309,8 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     };
     const decided = decideAgentOpen({
       agent,
+      source: "host",
+      legacyWinner: false,
       openTask: {
         epicId,
         listedFor: () => listed,

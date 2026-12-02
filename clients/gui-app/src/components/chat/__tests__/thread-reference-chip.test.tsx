@@ -78,7 +78,11 @@ function mount(referenceId: string): void {
     <StrictMode>
       <QueryClientProvider client={queryClient}>
         <TooltipProvider>
-          <ThreadReferenceChip referenceId={referenceId} display="text" />
+          <ThreadReferenceChip
+            referenceId={referenceId}
+            display="text"
+            askHost
+          />
         </TooltipProvider>
       </QueryClientProvider>
     </StrictMode>,

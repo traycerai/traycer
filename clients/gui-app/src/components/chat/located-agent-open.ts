@@ -16,10 +16,15 @@ export const AGENT_NOT_IDENTIFIED_NOTICE = "This agent could not be identified";
 export const AGENT_NOT_CHECKED_NOTICE = "Couldn't check this agent";
 
 /**
- * Whether two answers name the same agent at the same address. Identity
- * (task, owner, chat) and host are always compared. The public id only when
- * both carry one, letter for letter on the stored spelling. The title never
- * counts.
+ * What drew a chip: the open task's own list, or the host answering a complete
+ * id the list did not hold. Only a chip the list drew may open on the owner
+ * alone, or with no host to check against.
+ */
+export type AgentChipSource = "list" | "host";
+
+/**
+ * Whether two answers name the same agent at the same address: task, owner,
+ * chat and host. The public id and the title are not part of the address.
  */
 export function sameAgentAddress(
   shown: ReferencedAgent,
@@ -29,10 +34,7 @@ export function sameAgentAddress(
     shown.identity.taskId === now.identity.taskId &&
     shown.identity.chatId === now.identity.chatId &&
     shown.identity.ownerUserId === now.identity.ownerUserId &&
-    shown.ownerHostId === now.ownerHostId &&
-    (shown.publicId === null ||
-      now.publicId === null ||
-      shown.publicId === now.publicId)
+    shown.ownerHostId === now.ownerHostId
   );
 }
 
@@ -81,13 +83,14 @@ export interface OpenTaskView {
 
 export type AgentOpenVerdict =
   | {
-      /** Open the chat in the open task, stating the expectation. */
+      /** Open the chat in the open task. */
       readonly kind: "open-here";
       readonly agent: ReferencedAgent;
       /**
-       * `null` when the task lists this very agent and its tile is already
-       * open: that tile is focused as it is. Filing an expectation would
-       * re-key its session and resubscribe a tile that is working.
+       * What the tile tells the serving host. `null` opens with no
+       * expectation: a listed agent whose tile is already open is focused as
+       * it is, and an open the app's old lookup stands on (no host to check
+       * against, or a serving host too old to read one) is not pinned.
        */
       readonly expected: ChatOpenExpectation | null;
     }
@@ -105,25 +108,32 @@ export type AgentOpenVerdict =
   | { readonly kind: "not-identified" }
   | { readonly kind: "not-checked" };
 
+const NOT_IDENTIFIED: AgentOpenVerdict = { kind: "not-identified" };
+const NOT_CHECKED: AgentOpenVerdict = { kind: "not-checked" };
+
 /**
- * Whether a chat agent the method answered may be opened by address, and how.
- * Shared by the chip's click and by the task a click navigated to, which asks
- * again on arrival.
+ * Whether an agent the host answered may be opened by address, and how.
+ * Shared by a chip's click, after its re-check, and by the task a click
+ * navigated to, which asks on arrival (`source: "host"`).
  *
- * - An answer without a public id opens only when the open task's own list
- *   holds the same agent at the whole address (task, owner, chat id, host).
- *   Internal ids are copied between tasks, so chat id and host alone are not
- *   enough. Any other answer without a public id is not checked.
  * - The collision rule: tiles and sessions are keyed by the bare chat id, so a
  *   record of the open task with that id under another owner or host, or of
  *   another kind, refuses (not identified).
+ * - An answer without a public id opens on the owner alone only for a chip
+ *   the list drew, of a chat the list holds at the whole address. That cannot
+ *   tell a same-owner recreation of the chat under the same storage id; it is
+ *   the one open that is not exact.
  * - The task's own list holds this very agent and its tile is open: the tile
- *   is focused as it is, with no expectation (see `open-here`).
+ *   is focused as it is, with no expectation.
  * - A serving host whose `chat.subscribe` line is known and older than the
- *   expectation's is not checked. Unknown is decided where the tile sends.
+ *   expectation's would drop it unread. There the chip opens unpinned only
+ *   when the list drew it and the app's old lookup names this same chat
+ *   (`legacyWinner`); otherwise it is not checked.
  */
 export function decideAgentOpen(input: {
   readonly agent: ReferencedAgent;
+  readonly source: AgentChipSource;
+  readonly legacyWinner: boolean;
   readonly openTask: OpenTaskView | null;
   readonly servingChatSubscribeVersion: SchemaVersion | null;
 }): AgentOpenVerdict {
@@ -131,34 +141,31 @@ export function decideAgentOpen(input: {
   if (openTask === null || openTask.epicId !== agent.identity.taskId) {
     // Asked again where it opens, against that task's list. An agent with no
     // public id cannot be asked there.
-    return agent.publicId !== null
-      ? { kind: "open-elsewhere", agent, publicId: agent.publicId }
-      : { kind: "not-checked" };
+    return agent.publicId === null
+      ? NOT_CHECKED
+      : { kind: "open-elsewhere", agent, publicId: agent.publicId };
   }
-  return decideOpenHere(agent, openTask, input.servingChatSubscribeVersion);
-}
-
-/** {@link decideAgentOpen} for an agent of the open task. */
-function decideOpenHere(
-  agent: ReferencedAgent,
-  here: OpenTaskView,
-  servingChatSubscribeVersion: SchemaVersion | null,
-): AgentOpenVerdict {
-  const listed = listedAgentMatch(here.listedFor(agent.identity.chatId), agent);
-  if (listed === "collides") return { kind: "not-identified" };
-  // Owner-only is the app's guarantee, not the host's: only an answer listed
-  // at the whole address opens without a public id.
-  if (agent.publicId === null && listed !== "same") {
-    return { kind: "not-checked" };
+  const listed = listedAgentMatch(
+    openTask.listedFor(agent.identity.chatId),
+    agent,
+  );
+  if (listed === "collides") return NOT_IDENTIFIED;
+  if (
+    agent.publicId === null &&
+    (input.source === "host" || listed !== "same")
+  ) {
+    return NOT_CHECKED;
   }
   if (
     listed === "same" &&
-    here.hasOpenChatTile(agent.identity.chatId, agent.ownerHostId)
+    openTask.hasOpenChatTile(agent.identity.chatId, agent.ownerHostId)
   ) {
     return { kind: "open-here", agent, expected: null };
   }
-  if (lineBelowExpectation(servingChatSubscribeVersion)) {
-    return { kind: "not-checked" };
+  if (lineBelowExpectation(input.servingChatSubscribeVersion)) {
+    return input.source === "list" && input.legacyWinner
+      ? { kind: "open-here", agent, expected: null }
+      : NOT_CHECKED;
   }
   return {
     kind: "open-here",
@@ -171,28 +178,55 @@ function decideOpenHere(
 }
 
 /**
- * What a click on a located chat chip does, from the answer the chip was drawn
- * with and the answer asked again at click time (`null` when it could not be
- * asked). The re-ask misses or names a different address: not identified.
- * Otherwise {@link decideAgentOpen}.
+ * What a click on a chip does once the host was asked again (`now`; `null`
+ * when the re-check could not answer: the method's own could-not-check, a
+ * timeout, a refused credential or a disconnect, none of which is tried a
+ * second time).
+ *
+ * The answer must name the same address as the drawn chip (`shown`), and keep
+ * the public id the chip was drawn with: one that is lost or different opens
+ * nothing. A chip drawn without one takes the re-check's. Then
+ * {@link decideAgentOpen}.
  */
-export function decideLocatedAgentClick(input: {
+export function decideAgentChipClick(input: {
   readonly shown: ReferencedAgent;
+  readonly source: AgentChipSource;
+  readonly legacyWinner: boolean;
   readonly now: ResolveAgentReferenceResponse | null;
   readonly openTask: OpenTaskView | null;
   readonly servingChatSubscribeVersion: SchemaVersion | null;
 }): AgentOpenVerdict {
-  if (input.now === null) return { kind: "not-checked" };
+  if (input.now === null) return NOT_CHECKED;
   const answer = input.now.result;
-  if (answer.match !== "agent") return { kind: "not-identified" };
-  if (!sameAgentAddress(input.shown, answer.agent)) {
-    return { kind: "not-identified" };
+  if (answer.match !== "agent") return NOT_IDENTIFIED;
+  const { shown } = input;
+  if (!sameAgentAddress(shown, answer.agent)) return NOT_IDENTIFIED;
+  if (shown.publicId !== null && answer.agent.publicId !== shown.publicId) {
+    return NOT_IDENTIFIED;
   }
   return decideAgentOpen({
     agent: answer.agent,
+    source: input.source,
+    legacyWinner: input.legacyWinner,
     openTask: input.openTask,
     servingChatSubscribeVersion: input.servingChatSubscribeVersion,
   });
+}
+
+/**
+ * What a click does when this computer's host was not connected, or did not
+ * have the method, before it: the chip opens unpinned only when the list drew
+ * it and the app's old lookup names this same chat, which is what the chip
+ * opened before the host could be asked. Anything else is not checked.
+ */
+export function decideOfflineAgentChipClick(input: {
+  readonly shown: ReferencedAgent;
+  readonly source: AgentChipSource;
+  readonly legacyWinner: boolean;
+}): AgentOpenVerdict {
+  return input.source === "list" && input.legacyWinner
+    ? { kind: "open-here", agent: input.shown, expected: null }
+    : NOT_CHECKED;
 }
 
 /**

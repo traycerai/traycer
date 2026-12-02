@@ -72,8 +72,9 @@ export function useAgentReferenceQuery(args: {
 /**
  * The owner an open by address stated, once the method, asked again, still
  * names that agent at the tile's address: same task, chat, owner and host,
- * and the public id when both carry one. `null` while disabled or unanswered,
- * and when the answer names anything else.
+ * and the public id the expectation states, if it states one (a re-check that
+ * lost or changed it names something else). `null` while disabled or
+ * unanswered, and when the answer names anything else.
  *
  * For the published copy a not-visible tile swaps in: the copy is read by
  * owner, and a tile opened by address has no record to take one from, so it
@@ -134,9 +135,7 @@ function ownerIfSameAddress(
     agent.identity.chatId === address.chatId &&
     agent.identity.ownerUserId === expected.ownerUserId &&
     agent.ownerHostId === address.hostId &&
-    (expected.publicId === null ||
-      agent.publicId === null ||
-      agent.publicId === expected.publicId);
+    (expected.publicId === null || agent.publicId === expected.publicId);
   return sameAddress ? expected.ownerUserId : null;
 }
 

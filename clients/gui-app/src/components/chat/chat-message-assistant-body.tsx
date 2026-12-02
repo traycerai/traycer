@@ -53,6 +53,7 @@ import {
 } from "@/markdown/spoken-paragraphs";
 import { EpicSessionGate } from "@/providers/epic-session-gate";
 import { resolveAgentReference } from "./agent-reference-resolution";
+import { useListedChatRows } from "./use-listed-chat-rows";
 import { knownHarnessId } from "@/lib/chat/sender-display";
 import { formatClockDuration, formatWorkedFor } from "@/lib/format-duration";
 import { formatUsd, pickElapsedVerb } from "@/lib/chat/turn-footer-format";
@@ -1055,11 +1056,20 @@ function ResolvedBoundaryReplyReadAloud({
 }) {
   const records = useEpicArtifactRecords();
   const roleClaimsByAgentId = useEpicAgentRoleClaimsByAgentId();
+  const chats = useListedChatRows();
   const resolveAgentLabel = useCallback<AgentLabelResolver>(
-    (referenceId) =>
-      resolveAgentReference({ referenceId, records, roleClaimsByAgentId })
-        ?.label ?? null,
-    [records, roleClaimsByAgentId],
+    (referenceId) => {
+      const resolution = resolveAgentReference({
+        referenceId,
+        records,
+        roleClaimsByAgentId,
+        chats,
+      });
+      return resolution.kind === "listed-chat" || resolution.kind === "legacy"
+        ? resolution.label
+        : null;
+    },
+    [records, roleClaimsByAgentId, chats],
   );
   return (
     <BoundaryReplyReadAloud

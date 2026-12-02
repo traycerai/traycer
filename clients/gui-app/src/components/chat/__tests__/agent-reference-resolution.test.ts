@@ -1,0 +1,375 @@
+import { describe, expect, it } from "vitest";
+import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
+import {
+  resolveAgentReference,
+  resolveLegacyAgentReference,
+  type AgentReferenceResolution,
+  type AgentTreeRecord,
+  type LegacyAgentReference,
+  type ListedChatRow,
+} from "@/components/chat/agent-reference-resolution";
+
+const NO_CLAIMS: Readonly<Record<string, readonly RoleClaim[]>> = {};
+
+function agentRecord(
+  id: string,
+  type: AgentTreeRecord["type"],
+  name: string,
+): AgentTreeRecord {
+  return { id, parentId: null, name, type, status: null, hostId: "host-1" };
+}
+
+function chatRow(
+  id: string,
+  publicId: string | null,
+  ownerUserId: string | null,
+): ListedChatRow {
+  return {
+    record: agentRecord(id, "chat", `chat ${id}`),
+    ownerUserId,
+    publicId,
+  };
+}
+
+function roleClaim(claimId: string, agentId: string): RoleClaim {
+  return {
+    claimId,
+    agentId,
+    userId: "owner-1",
+    role: "Reviewer",
+    scope: "all",
+    claimedAt: 1,
+  };
+}
+
+function resolveGui(
+  referenceId: string,
+  chats: ReadonlyArray<ListedChatRow>,
+): AgentReferenceResolution {
+  return resolveAgentReference({
+    referenceId,
+    records: [],
+    roleClaimsByAgentId: NO_CLAIMS,
+    chats,
+  });
+}
+
+function resolveAcrossBoundary(
+  referenceId: string,
+  chats: ReadonlyArray<ListedChatRow>,
+  terminals: ReadonlyArray<AgentTreeRecord>,
+): AgentReferenceResolution {
+  return resolveAgentReference({
+    referenceId,
+    records: terminals,
+    roleClaimsByAgentId: NO_CLAIMS,
+    chats,
+  });
+}
+
+describe("resolveAgentReference: the GUI order", () => {
+  it("matches a whole public id with letter case ignored", () => {
+    const chat = chatRow("storage-1", "9f3a1c20-aaaa-4bbb", "owner-1");
+
+    expect(resolveGui("9F3A1C20-AAAA-4BBB", [chat])).toMatchObject({
+      kind: "listed-chat",
+      label: "chat storage-1",
+      chat: { record: { id: "storage-1" } },
+    });
+  });
+
+  it("matches a whole storage id exactly and misses it in the wrong case", () => {
+    const chat = chatRow("deadbeef-0001", null, "owner-1");
+
+    expect(resolveGui("deadbeef-0001", [chat])).toMatchObject({
+      kind: "listed-chat",
+    });
+    expect(resolveGui("DEADBEEF-0001", [chat])).toEqual({ kind: "none" });
+  });
+
+  it("matches a public-id prefix in mixed case and misses a storage-id prefix in the wrong case", () => {
+    const byPublicId = chatRow("storage-1", "9f3a1c20-aaaa", "owner-1");
+    const byStorageId = chatRow("deadbeef-0001", null, "owner-1");
+
+    expect(resolveGui("9F3a1C2", [byPublicId])).toMatchObject({
+      kind: "listed-chat",
+      chat: { record: { id: "storage-1" } },
+    });
+    expect(resolveGui("deadbeef", [byStorageId])).toMatchObject({
+      kind: "listed-chat",
+    });
+    expect(resolveGui("DEADBEEF", [byStorageId])).toEqual({ kind: "none" });
+  });
+
+  it("ties a prefix unique among storage ids that also begins another chat's public id", () => {
+    const byStorageId = chatRow("a1b2c3d4-0001", null, "owner-1");
+    const byPublicId = chatRow("other-storage", "a1b2c3d4-ffff", "owner-1");
+
+    expect(resolveGui("a1b2c3d4", [byStorageId, byPublicId])).toEqual({
+      kind: "tie",
+    });
+    expect(resolveGui("a1b2c3d4", [byStorageId])).toMatchObject({
+      kind: "listed-chat",
+    });
+  });
+
+  it("counts two owners' rows under one storage id as two agents", () => {
+    const first = chatRow("shared-id-0001", null, "owner-1");
+    const second = chatRow("shared-id-0001", null, "owner-2");
+
+    expect(resolveGui("shared-id-0001", [first, second])).toEqual({
+      kind: "tie",
+    });
+    expect(resolveGui("shared-id", [first, second])).toEqual({ kind: "tie" });
+    expect(resolveGui("shared-id", [first])).toMatchObject({
+      kind: "listed-chat",
+    });
+  });
+
+  it("lets a whole public id win over another chat's storage id of the same text", () => {
+    const named = chatRow("11111111-aaaa", "22222222-bbbb", "owner-1");
+    const sameText = chatRow("22222222-bbbb", null, "owner-1");
+
+    expect(resolveGui("22222222-bbbb", [sameText, named])).toMatchObject({
+      kind: "listed-chat",
+      chat: { record: { id: "11111111-aaaa" } },
+    });
+  });
+
+  it("matches no public id on a row whose list predates the field", () => {
+    const old: ListedChatRow = {
+      record: agentRecord("storage-1", "chat", "Old"),
+      ownerUserId: "owner-1",
+      publicId: undefined,
+    };
+
+    expect(resolveGui("storage-1", [old])).toMatchObject({
+      kind: "listed-chat",
+    });
+    expect(resolveGui("undefined", [old])).toEqual({ kind: "none" });
+  });
+});
+
+describe("resolveAgentReference: a row with no owner on record", () => {
+  const ownerless = chatRow("storage-1", "9f3a1c20-aaaa", null);
+
+  it("matches by its storage id alone, whole or as a prefix, whatever its row says", () => {
+    expect(resolveGui("9f3a1c20-aaaa", [ownerless])).toEqual({ kind: "none" });
+    expect(resolveGui("9f3a1c2", [ownerless])).toEqual({ kind: "none" });
+    expect(resolveGui("storage-1", [ownerless])).toMatchObject({
+      kind: "listed-chat",
+      chat: { record: { id: "storage-1" } },
+    });
+    expect(resolveGui("storage", [ownerless])).toMatchObject({
+      kind: "listed-chat",
+    });
+  });
+
+  it("still counts toward a tie with an owned row matching at the same step", () => {
+    const owned = chatRow("storage-1", null, "owner-1");
+    const ownedOther = chatRow("storage-2", null, "owner-1");
+
+    expect(resolveGui("storage-1", [ownerless, owned])).toEqual({
+      kind: "tie",
+    });
+    expect(resolveGui("storage", [ownerless, ownedOther])).toEqual({
+      kind: "tie",
+    });
+  });
+});
+
+describe("resolveAgentReference: the boundary with role claims and terminal agents", () => {
+  const terminal = agentRecord("cafe0001-term", "terminal-agent", "Terminal");
+
+  it("draws a terminal agent's chip with no listed chat in play", () => {
+    expect(resolveAcrossBoundary("cafe0001", [], [terminal])).toMatchObject({
+      kind: "legacy",
+      label: "Terminal",
+      agent: { id: "cafe0001-term" },
+      roleClaim: null,
+    });
+  });
+
+  it("draws a role claim's chip with the claim's role as its label", () => {
+    const holder = agentRecord("holder-chat", "chat", "Holder");
+    const claim = roleClaim(
+      "ab12cd34-0000-4000-8000-000000000001",
+      "holder-chat",
+    );
+
+    expect(
+      resolveAgentReference({
+        referenceId: "ab12cd34-0000",
+        records: [holder],
+        roleClaimsByAgentId: { "holder-chat": [claim] },
+        chats: [],
+      }),
+    ).toMatchObject({
+      kind: "legacy",
+      label: "Reviewer",
+      roleClaim: { claimId: claim.claimId },
+    });
+  });
+
+  it("gives an exact legacy match beside a GUI prefix to the legacy chip", () => {
+    const longer = chatRow("storage-1", "cafe0001-term-longer", "owner-1");
+
+    expect(
+      resolveAcrossBoundary("cafe0001-term", [longer], [terminal]),
+    ).toMatchObject({
+      kind: "legacy",
+      agent: { id: "cafe0001-term" },
+    });
+  });
+
+  it("gives a GUI whole match beside a legacy prefix to the listed chat", () => {
+    const whole = chatRow("storage-1", "cafe0001", "owner-1");
+
+    expect(
+      resolveAcrossBoundary("cafe0001", [whole], [terminal]),
+    ).toMatchObject({
+      kind: "listed-chat",
+      chat: { record: { id: "storage-1" } },
+    });
+  });
+
+  it("ties a GUI whole match with a legacy exact match", () => {
+    const same = chatRow("storage-1", "cafe0001-term", "owner-1");
+
+    expect(resolveAcrossBoundary("cafe0001-term", [same], [terminal])).toEqual({
+      kind: "tie",
+    });
+  });
+
+  it("ties a GUI prefix and a legacy prefix that name different targets", () => {
+    const gui = chatRow("storage-1", "cafe0001-gui", "owner-1");
+
+    expect(resolveAcrossBoundary("cafe0001", [gui], [terminal])).toEqual({
+      kind: "tie",
+    });
+  });
+
+  it("draws a role claim held by the same chat the GUI prefix names as that chat, and ties it for another chat", () => {
+    const holder = chatRow("ab12cd34-chat", null, "owner-1");
+    const claim = roleClaim(
+      "ab12cd34-0000-4000-8000-000000000001",
+      holder.record.id,
+    );
+    const other = agentRecord("other-chat", "chat", "Other");
+    const otherClaim = roleClaim(
+      "ab12cd34-1111-4000-8000-000000000002",
+      other.id,
+    );
+
+    expect(
+      resolveAgentReference({
+        referenceId: "ab12cd34",
+        records: [holder.record],
+        roleClaimsByAgentId: { [holder.record.id]: [claim] },
+        chats: [holder],
+      }),
+    ).toMatchObject({
+      kind: "listed-chat",
+      chat: { record: { id: "ab12cd34-chat" } },
+    });
+    expect(
+      resolveAgentReference({
+        referenceId: "ab12cd34",
+        records: [holder.record, other],
+        roleClaimsByAgentId: { [other.id]: [otherClaim] },
+        chats: [holder],
+      }),
+    ).toEqual({ kind: "tie" });
+  });
+
+  it("draws plain text for a role-claim prefix once a distinct listed public id begins with it", () => {
+    const holder = agentRecord("holder-chat", "chat", "Holder");
+    const claim = roleClaim("ab12cd34-0000-4000-8000-000000000001", holder.id);
+    const input = {
+      referenceId: "ab12cd34",
+      records: [holder],
+      roleClaimsByAgentId: { [holder.id]: [claim] },
+    };
+
+    expect(resolveAgentReference({ ...input, chats: [] })).toMatchObject({
+      kind: "legacy",
+    });
+    expect(
+      resolveAgentReference({
+        ...input,
+        chats: [chatRow("listed-1", "ab12cd34-ffff", "owner-1")],
+      }),
+    ).toEqual({ kind: "tie" });
+  });
+
+  it("resolves nothing when neither side matches", () => {
+    expect(
+      resolveAcrossBoundary(
+        "00000000",
+        [chatRow("storage-1", null, "owner-1")],
+        [terminal],
+      ),
+    ).toEqual({ kind: "none" });
+  });
+});
+
+describe("resolveLegacyAgentReference", () => {
+  const chatA = agentRecord("AbCd1234-aaaa", "chat", "Chat A");
+  const chatB = agentRecord("abcd1234-aaaa-bbbb", "chat", "Chat B");
+  const terminal = agentRecord("77777777-term", "terminal-agent", "Terminal");
+
+  function legacy(
+    referenceId: string,
+    records: ReadonlyArray<AgentTreeRecord>,
+    claims: Readonly<Record<string, readonly RoleClaim[]>>,
+  ): LegacyAgentReference | null {
+    return resolveLegacyAgentReference({
+      referenceId,
+      records,
+      roleClaimsByAgentId: claims,
+    });
+  }
+
+  it("matches a chat by storage id with letter case ignored", () => {
+    expect(legacy("ABCD1234-AAAA", [chatA], NO_CLAIMS)).toMatchObject({
+      agent: { id: "AbCd1234-aaaa" },
+      label: "Chat A",
+      roleClaim: null,
+    });
+  });
+
+  it("takes a whole id before a unique prefix", () => {
+    expect(legacy("abcd1234-aaaa", [chatA, chatB], NO_CLAIMS)).toMatchObject({
+      agent: { id: "AbCd1234-aaaa" },
+    });
+  });
+
+  it("is ambiguous when two candidates match one step", () => {
+    const twin = agentRecord("ABCD1234-AAAA", "chat", "Twin");
+
+    expect(legacy("abcd1234-aaaa", [chatA, twin], NO_CLAIMS)).toBeNull();
+    expect(legacy("abcd1234", [chatA, chatB], NO_CLAIMS)).toBeNull();
+  });
+
+  it("takes a unique prefix over chats, terminal agents and role claims alike", () => {
+    expect(legacy("77777777", [chatA, terminal], NO_CLAIMS)).toMatchObject({
+      agent: { id: "77777777-term" },
+    });
+    const claim = roleClaim("55555555-0000-4000-8000-000000000001", chatA.id);
+    expect(legacy("55555555", [chatA], { [chatA.id]: [claim] })).toMatchObject({
+      agent: { id: chatA.id },
+      label: "Reviewer",
+    });
+  });
+
+  it("does not single out a chat that a role claim's id also begins with", () => {
+    const claim = roleClaim(
+      "abcd1234-0000-4000-8000-000000000001",
+      terminal.id,
+    );
+
+    expect(
+      legacy("abcd1234", [chatA, terminal], { [terminal.id]: [claim] }),
+    ).toBeNull();
+  });
+});

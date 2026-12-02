@@ -1,117 +1,712 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import type { ReactNode } from "react";
+/**
+ * An agent reference in markdown, drawn through the real path (`TextSegment`
+ * -> the reference plugin -> `AgentReferenceChip`, and `LocatedAgentReferenceChip`
+ * for a complete id the list does not hold) over a real open-epic store, with
+ * only the host's `agent.resolveReference` answers and the tile opener
+ * supplied. What a chip draws follows the G/L boundary of the resolver; what a
+ * click does follows the re-check with the host.
+ */
+import { StrictMode, type ReactNode } from "react";
 import {
-  EpicSessionContext,
-  handleHostIds,
-} from "@/lib/registries/epic-session-registry";
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  type RenderResult,
+} from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  AGENT_ID,
+  HOST_ID,
+  OPEN_TASK_ID,
+  OWNER_KEY,
+  askedParams,
+  askedTexts,
+  chatProjection,
+  createReferenceHost,
+  listedTuiAgent,
+  openEpicListing,
+  referencedAgent,
+  resolveCalls,
+} from "@/components/chat/__tests__/agent-reference-chip-support";
+import { TextSegment } from "@/components/chat/segments/text-segment";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  __resetChatOpenExpectationsForTests,
+  readChatOpenExpectation,
+} from "@/lib/chats/chat-open-expectations";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 
-const navigation = vi.hoisted(() => ({
-  openTile: vi.fn<(intent: TileOpenIntent) => void>(),
+const PUBLIC_A = AGENT_ID;
+const CHAT_A_ID = "b1c2d3e4-1111-4222-8333-444455556666";
+const CHAT_B_ID = "c7d8e9f0-aaaa-4bbb-8ccc-ddddeeeeffff";
+const CHAT_C_ID = "d3e4f5a6-1111-4222-8333-444455556666";
+const TERMINAL_ID = "e5f6a7b8-1234-4abc-8def-0123456789ab";
+const CLAIM_SUFFIX = "-aaaa-4bbb-8ccc-ddddeeeeffff";
+const NOTHING_ID = "9f9f9f9f-8888-4777-8666-555544443333";
+
+const mocks = vi.hoisted(() => {
+  const request =
+    vi.fn<(method: string, params: unknown) => Promise<unknown>>();
+  return {
+    request,
+    client: {
+      getActiveHostId: () => "host-test",
+      getRequestContextUserId: () => "user-test",
+      onChange: () => () => undefined,
+      request,
+      requestWithSignal: request,
+    },
+    openTile: vi.fn<(intent: unknown, source: unknown) => void>(),
+    navigateToTabIntent:
+      vi.fn<(navigate: unknown, intent: unknown, source: unknown) => void>(),
+    readiness: { ready: true, listeners: new Set<() => void>() },
+    roleClaims: {
+      current: {},
+    },
+  };
+});
+
+function setHostReady(ready: boolean): void {
+  mocks.readiness.ready = ready;
+  for (const listener of mocks.readiness.listeners) listener();
+}
+
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useOptionalHostClient: () => mocks.client,
 }));
-const openRef = vi.hoisted(() => ({
-  value: { id: "agent-1", instanceId: "inst-1", type: "chat" },
+
+vi.mock("@/lib/host/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
+  useOptionalHostClient: () => mocks.client,
+}));
+
+vi.mock("@/hooks/host/use-reactive-host-readiness", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    useReactiveHostReadiness: () => {
+      const isReady = useSyncExternalStore(
+        (listener) => {
+          mocks.readiness.listeners.add(listener);
+          return () => {
+            mocks.readiness.listeners.delete(listener);
+          };
+        },
+        () => mocks.readiness.ready,
+      );
+      return {
+        hostId: "host-test",
+        isReady,
+        hasRpcEndpoint: true,
+        canExecute: true,
+        requestContextUserId: "user-test",
+      };
+    },
+  };
+});
+
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
+  useNavigate: () => vi.fn(),
+  useRouter: () => ({ state: { location: { pathname: "/epics" } } }),
+}));
+
+vi.mock("@/lib/tab-navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/tab-navigation")>()),
+  navigateToTabIntent: mocks.navigateToTabIntent,
+}));
+
+vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
+  useEpicAgentRoleClaimsByAgentId: () => mocks.roleClaims.current,
 }));
 
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
-  useEpicTileNavigation: () => ({ openTile: navigation.openTile }),
+  useEpicTileNavigation: () => ({ openTile: mocks.openTile }),
 }));
 
 vi.mock("@/hooks/epic/use-epic-agent-open-ref", () => ({
-  useEpicAgentOpenRef: () => () => openRef.value,
+  useEpicAgentOpenRef:
+    (args: { readonly nodeId: string; readonly type: string }) => () => ({
+      id: args.nodeId,
+      type: args.type,
+    }),
 }));
 
-vi.mock("@/components/ui/tooltip-wrapper", () => ({
-  TooltipWrapper: (props: { readonly children: ReactNode }) => props.children,
-}));
+const { reference, answerReference } = createReferenceHost(mocks.request);
+const toastError = vi.spyOn(toast, "error");
+let queryClient: QueryClient;
 
-vi.mock("@/lib/epic-selectors", () => ({
-  useEpicArtifactRecords: () => [
-    { id: "agent-1", type: "chat", name: "Planner" },
-  ],
-  useEpicAgentRoleClaimsByAgentId: () => ({}),
-  useOpenEpicId: () => "epic-1",
-  useEpicChatHarnessId: () => null,
-  useMaybeEpicTuiAgentHarnessId: () => null,
-}));
-
-import { AgentReferenceChip } from "@/components/chat/agent-reference-chip";
-import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
-
-afterEach(() => {
-  cleanup();
-  navigation.openTile.mockClear();
-});
-
-/**
- * `EpicSessionGate` only checks for a non-null handle - the mocked
- * `@/lib/epic-selectors` above is what actually reads from it - so an empty
- * stand-in with a host on the liveness map is enough to route through
- * `ResolvedAgentReferenceChip` instead of the id-as-written fallback.
- */
-function handle(): OpenEpicStoreHandle {
-  const value = {} as OpenEpicStoreHandle;
-  handleHostIds.set(value, "host-1");
-  return value;
-}
-
-function renderChip(props: { agentId: string; display: "text" | "code" }) {
-  return render(
-    <EpicSessionContext value={handle()}>
-      <AgentReferenceChip agentId={props.agentId} display={props.display} />
-    </EpicSessionContext>,
+function Providers(props: { readonly children: ReactNode }): ReactNode {
+  return (
+    <StrictMode>
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>{props.children}</TooltipProvider>
+      </QueryClientProvider>
+    </StrictMode>
   );
 }
 
-describe("agent reference chip", () => {
-  it("opens the agent with an explicit gesture", () => {
-    renderChip({ agentId: "agent-1", display: "text" });
+function renderMarkdown(
+  handle: OpenEpicStoreHandle,
+  markdown: string,
+): RenderResult {
+  return render(
+    <EpicSessionContext value={handle}>
+      <TextSegment
+        findUnitId={null}
+        markdown={markdown}
+        isStreaming={false}
+        nextStepActions={null}
+      />
+    </EpicSessionContext>,
+    { wrapper: Providers },
+  );
+}
 
-    fireEvent.click(screen.getByRole("button"));
+/** The list states these public ids and no others, as a snapshot does. */
+function statePublicIds(
+  handle: OpenEpicStoreHandle,
+  rows: ReadonlyArray<{ readonly chatId: string; readonly publicId: string }>,
+): void {
+  handle.store
+    .getState()
+    .applyChatRecordPublicIds(
+      rows.map((row) => ({ ownerUserId: OWNER_KEY, ...row })),
+    );
+}
 
+function roleClaim(claimId: string, agentId: string): RoleClaim {
+  return {
+    claimId,
+    agentId,
+    userId: "user-1",
+    role: "reviewer",
+    scope: "the change",
+    claimedAt: 1_700_000_000_000,
+  };
+}
+
+function addressOf(chatId: string) {
+  return { epicId: OPEN_TASK_ID, chatId, hostId: HOST_ID };
+}
+
+const CHAT_A = chatProjection(CHAT_A_ID, "Fix the build");
+
+/** The browser dispatches `auxclick`, and no `click`, for every button but the primary. */
+function auxclick(element: Element, button: number): void {
+  fireEvent(
+    element,
+    new MouseEvent("auxclick", { bubbles: true, cancelable: true, button }),
+  );
+}
+
+function onlyChip(container: HTMLElement): HTMLElement {
+  const chip = container.querySelector("button");
+  if (chip === null) throw new Error("the text drew no chip");
+  return chip;
+}
+
+async function chipOfChatA(): Promise<HTMLElement> {
+  return screen.findByRole("button", { name: "Fix the build" });
+}
+
+beforeEach(() => {
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  mocks.readiness.ready = true;
+  mocks.roleClaims.current = {};
+  recordNegotiatedHostMethods(HOST_ID, ["agent.resolveReference"]);
+  answerReference("none", {});
+  toastError.mockClear();
+  __resetChatOpenExpectationsForTests();
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId: "user-test", userName: "U", email: "u@example.com" },
+      { userId: "user-test", username: "U" },
+      [],
+    );
+});
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+  mocks.request.mockReset();
+  resetNegotiatedManifests();
+  __resetChatOpenExpectationsForTests();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  useAuthStore.getState().setSignedOut();
+});
+
+describe("a listed chat named by its public id", () => {
+  function listedByPublicId(): OpenEpicStoreHandle {
+    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    statePublicIds(handle, [{ chatId: CHAT_A_ID, publicId: PUBLIC_A }]);
+    return handle;
+  }
+
+  it("is a chip drawn with no request, and a click re-checks with the open task and the text as written before it opens", async () => {
+    answerReference(
+      referencedAgent({
+        taskId: OPEN_TASK_ID,
+        chatId: CHAT_A_ID,
+        publicId: PUBLIC_A,
+      }),
+      {},
+    );
+    const { container } = renderMarkdown(
+      listedByPublicId(),
+      `Ask ${PUBLIC_A} now.`,
+    );
+
+    const chip = await chipOfChatA();
+    expect(container.textContent).toBe("Ask Fix the build now.");
+    expect(mocks.request).not.toHaveBeenCalled();
+
+    fireEvent.click(chip);
+
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(mocks.openTile).toHaveBeenCalledTimes(1);
+    });
+    expect(askedParams(mocks.request)).toEqual([
+      { taskId: OPEN_TASK_ID, text: PUBLIC_A },
+    ]);
+    expect(mocks.openTile.mock.calls[0]?.[0]).toMatchObject({
+      node: { id: CHAT_A_ID, type: "chat", hostId: HOST_ID },
+      target: { epicId: OPEN_TASK_ID },
+    });
+    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toMatchObject({
+      expected: { ownerUserId: OWNER_KEY, publicId: PUBLIC_A },
+      askedText: PUBLIC_A,
+    });
+  });
+
+  it("re-checks before focusing a chat whose tile is already open, and files no expectation", async () => {
+    useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId("tab-open", OPEN_TASK_ID, "Task");
+    useEpicCanvasStore.getState().openTileInTab(
+      "tab-open",
+      makeOpenableNodeRef({
+        id: CHAT_A_ID,
+        instanceId: "inst-open",
+        type: "chat",
+        name: "Fix the build",
+        hostId: HOST_ID,
+      }),
+    );
+    answerReference(
+      referencedAgent({
+        taskId: OPEN_TASK_ID,
+        chatId: CHAT_A_ID,
+        publicId: PUBLIC_A,
+      }),
+      {},
+    );
+    renderMarkdown(listedByPublicId(), `Ask ${PUBLIC_A} now.`);
+
+    fireEvent.click(await chipOfChatA());
+
+    await waitFor(() => {
+      expect(mocks.openTile).toHaveBeenCalledTimes(1);
+    });
+    expect(resolveCalls(mocks.request)).toBe(1);
+    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+  });
+});
+
+describe("a listed chat's chip gestures", () => {
+  function listedByPublicId(): OpenEpicStoreHandle {
+    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    statePublicIds(handle, [{ chatId: CHAT_A_ID, publicId: PUBLIC_A }]);
+    return handle;
+  }
+
+  beforeEach(() => {
+    answerReference(
+      referencedAgent({
+        taskId: OPEN_TASK_ID,
+        chatId: CHAT_A_ID,
+        publicId: PUBLIC_A,
+      }),
+      {},
+    );
+  });
+
+  it("opens with an explicit gesture once the re-check answers", async () => {
+    renderMarkdown(listedByPublicId(), `Ask ${PUBLIC_A} now.`);
+
+    fireEvent.click(await chipOfChatA());
+
+    await waitFor(() => {
+      expect(mocks.openTile).toHaveBeenCalledTimes(1);
+    });
     // A chip is a button: there is no double-click on it to promote a preview,
     // so `single` would leave the tile evictable by the next preview.
-    expect(navigation.openTile).toHaveBeenCalledWith(
-      expect.objectContaining({
-        node: openRef.value,
-        target: { epicId: "epic-1" },
-        gesture: "explicit",
-        dedupe: true,
-      }),
-      "user",
-    );
+    expect(mocks.openTile.mock.calls[0]?.[0]).toMatchObject({
+      gesture: "explicit",
+      dedupe: true,
+    });
+    expect(mocks.openTile.mock.calls[0]?.[1]).toBe("user");
   });
 
-  it("opens a middle-click in the background, which only auxclick carries", () => {
-    renderChip({ agentId: "agent-1", display: "text" });
+  it("opens a middle-click in the background after the re-check, which only auxclick carries", async () => {
+    renderMarkdown(listedByPublicId(), `Ask ${PUBLIC_A} now.`);
 
-    // The browser dispatches `auxclick` for the middle button and no `click`,
-    // so an onClick-only chip would never see `modifiers.middle`.
-    fireEvent(
-      screen.getByRole("button"),
-      new MouseEvent("auxclick", {
-        bubbles: true,
-        cancelable: true,
-        button: 1,
-      }),
-    );
+    auxclick(await chipOfChatA(), 1);
 
-    expect(navigation.openTile.mock.calls[0]?.[0].modifiers?.middle).toBe(true);
+    await waitFor(() => {
+      expect(mocks.openTile).toHaveBeenCalledTimes(1);
+    });
+    expect(mocks.openTile.mock.calls[0]?.[0]).toMatchObject({
+      modifiers: { middle: true },
+    });
   });
 
-  it("leaves a right-click to the context menu", () => {
-    renderChip({ agentId: "agent-1", display: "text" });
+  it("leaves a right-click to the context menu: nothing opens and nothing is asked", async () => {
+    renderMarkdown(listedByPublicId(), `Ask ${PUBLIC_A} now.`);
 
-    fireEvent(
-      screen.getByRole("button"),
-      new MouseEvent("auxclick", {
-        bubbles: true,
-        cancelable: true,
-        button: 2,
-      }),
+    auxclick(await chipOfChatA(), 2);
+
+    expect(resolveCalls(mocks.request)).toBe(0);
+    expect(mocks.openTile).not.toHaveBeenCalled();
+  });
+});
+
+describe("a role claim or terminal agent chip", () => {
+  const ROLE_CLAIM_ID = `7c1d2e3f${CLAIM_SUFFIX}`;
+  const cases = [
+    {
+      name: "a role claim",
+      prefix: "7c1d2e3f",
+      openedId: CHAT_B_ID,
+      install: (): OpenEpicStoreHandle => {
+        mocks.roleClaims.current = {
+          [CHAT_B_ID]: [roleClaim(ROLE_CLAIM_ID, CHAT_B_ID)],
+        };
+        return openEpicListing({
+          chats: [chatProjection(CHAT_B_ID, "Planner"), CHAT_A],
+          tuiAgents: [],
+        });
+      },
+    },
+    {
+      name: "a terminal agent",
+      prefix: TERMINAL_ID.slice(0, 8),
+      openedId: TERMINAL_ID,
+      install: (): OpenEpicStoreHandle =>
+        openEpicListing({
+          chats: [CHAT_A],
+          tuiAgents: [listedTuiAgent(TERMINAL_ID)],
+        }),
+    },
+  ];
+
+  it.each(cases)(
+    "is drawn and opened with no agent.resolveReference request when $name is all its prefix names",
+    ({ prefix, openedId, install }) => {
+      const { container } = renderMarkdown(install(), `Ask ${prefix} now.`);
+
+      const chip = container.querySelector("button");
+      if (chip === null) throw new Error("the prefix drew no chip");
+      fireEvent.click(chip);
+
+      expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      expect(mocks.openTile.mock.calls[0]?.[0]).toMatchObject({
+        node: { id: openedId },
+        target: { epicId: OPEN_TASK_ID },
+      });
+      expect(mocks.request).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(cases)(
+    "opens $name's chip with an explicit gesture",
+    ({ prefix, install }) => {
+      const { container } = renderMarkdown(install(), `Ask ${prefix} now.`);
+
+      fireEvent.click(onlyChip(container));
+
+      // A chip is a button: there is no double-click on it to promote a
+      // preview, so `single` would leave the tile evictable by the next one.
+      expect(mocks.openTile).toHaveBeenCalledWith(
+        expect.objectContaining({ gesture: "explicit", dedupe: true }),
+        "user",
+      );
+    },
+  );
+
+  it.each(cases)(
+    "opens a middle-click on $name's chip in the background, which only auxclick carries",
+    ({ prefix, install }) => {
+      const { container } = renderMarkdown(install(), `Ask ${prefix} now.`);
+
+      auxclick(onlyChip(container), 1);
+
+      expect(mocks.openTile.mock.calls[0]?.[0]).toMatchObject({
+        modifiers: { middle: true },
+      });
+    },
+  );
+
+  it.each(cases)(
+    "leaves a right-click on $name's chip to the context menu",
+    ({ prefix, install }) => {
+      const { container } = renderMarkdown(install(), `Ask ${prefix} now.`);
+
+      auxclick(onlyChip(container), 2);
+
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(mocks.request).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(cases)(
+    "is plain text once a distinct listed chat's public id begins with the same 8 characters as $name's",
+    ({ prefix, install }) => {
+      const handle = install();
+      handle.store.setState((state) => ({
+        chats: {
+          allIds: [...state.chats.allIds, CHAT_C_ID],
+          byId: {
+            ...state.chats.byId,
+            [CHAT_C_ID]: chatProjection(CHAT_C_ID, "Other chat"),
+          },
+        },
+      }));
+      const { container } = renderMarkdown(handle, `Ask ${prefix} now.`);
+      expect(container.querySelector("button")).not.toBeNull();
+
+      act(() => {
+        statePublicIds(handle, [
+          {
+            chatId: CHAT_C_ID,
+            publicId: `${prefix}-9999-4888-8777-666655554444`,
+          },
+        ]);
+      });
+
+      expect(container.querySelector("button")).toBeNull();
+      expect(container.textContent).toBe(`Ask ${prefix} now.`);
+      expect(mocks.request).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe("a tie between a listed chat and a role claim", () => {
+  it("is plain text and never asks agent.resolveReference, even for a complete id", async () => {
+    const claimedId = `7c1d2e3f${CLAIM_SUFFIX}`;
+    mocks.roleClaims.current = {
+      [CHAT_B_ID]: [roleClaim(claimedId, CHAT_B_ID)],
+    };
+    const handle = openEpicListing({
+      chats: [chatProjection(CHAT_B_ID, "Planner"), CHAT_A],
+      tuiAgents: [],
+    });
+    statePublicIds(handle, [{ chatId: CHAT_A_ID, publicId: claimedId }]);
+    const { container } = renderMarkdown(
+      handle,
+      `Tie ${claimedId} and ${NOTHING_ID}.`,
     );
 
-    expect(navigation.openTile).not.toHaveBeenCalled();
+    // The id that names nothing is asked of the host, so the tie's silence is
+    // not a host that never answers.
+    await waitFor(() => {
+      expect(askedTexts(mocks.request)).toEqual([NOTHING_ID]);
+    });
+    expect(container.textContent).toBe(`Tie ${claimedId} and ${NOTHING_ID}.`);
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(askedTexts(mocks.request)).toEqual([NOTHING_ID]);
+  });
+});
+
+describe.each([
+  ["the host is not connected", () => setHostReady(false)],
+  [
+    "the host has no agent.resolveReference",
+    () => recordNegotiatedHostMethods(HOST_ID, []),
+  ],
+] as const)("a click when %s", (_name, goOffline) => {
+  function clickOffline(chip: HTMLElement): void {
+    act(() => goOffline());
+    fireEvent.click(chip);
+  }
+
+  it("opens a chat that is the old lookup's winner, with no expectation and no request", async () => {
+    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    renderMarkdown(handle, `Ask ${CHAT_A_ID} now.`);
+
+    clickOffline(await chipOfChatA());
+
+    expect(mocks.openTile).toHaveBeenCalledTimes(1);
+    expect(mocks.openTile.mock.calls[0]?.[0]).toMatchObject({
+      node: { id: CHAT_A_ID, type: "chat", hostId: HOST_ID },
+    });
+    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+    expect(mocks.request).not.toHaveBeenCalled();
+  });
+
+  it("opens nothing for a chat drawn only by its listed public id", async () => {
+    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    statePublicIds(handle, [{ chatId: CHAT_A_ID, publicId: PUBLIC_A }]);
+    renderMarkdown(handle, `Ask ${PUBLIC_A} now.`);
+
+    clickOffline(await chipOfChatA());
+
+    expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+    expect(mocks.request).not.toHaveBeenCalled();
+  });
+
+  it("opens nothing for a chat a storage-id scan finds but the old lookup does not single out, because a role claim of that chat also matches", async () => {
+    const prefix = CHAT_A_ID.slice(0, 8);
+    mocks.roleClaims.current = {
+      [CHAT_A_ID]: [roleClaim(`${prefix}${CLAIM_SUFFIX}`, CHAT_A_ID)],
+    };
+    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    renderMarkdown(handle, `Ask ${prefix} now.`);
+
+    clickOffline(await chipOfChatA());
+
+    expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(mocks.request).not.toHaveBeenCalled();
+  });
+
+  it("opens nothing for a chip the host answered", async () => {
+    answerReference(
+      referencedAgent({
+        taskId: OPEN_TASK_ID,
+        chatId: CHAT_A_ID,
+        publicId: PUBLIC_A,
+      }),
+      {},
+    );
+    renderMarkdown(
+      openEpicListing({ chats: [], tuiAgents: [] }),
+      `Ask ${PUBLIC_A} now.`,
+    );
+    const chip = await chipOfChatA();
+    const askedAtDraw = resolveCalls(mocks.request);
+
+    clickOffline(chip);
+
+    expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(resolveCalls(mocks.request)).toBe(askedAtDraw);
+  });
+});
+
+describe("a re-check that cannot answer", () => {
+  it.each([
+    ["a timeout", "timeout"],
+    ["a refusal", "unauthorized"],
+  ] as const)(
+    "opens nothing and asks no second time after %s",
+    async (_name, failure) => {
+      const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+      statePublicIds(handle, [{ chatId: CHAT_A_ID, publicId: PUBLIC_A }]);
+      renderMarkdown(handle, `Ask ${PUBLIC_A} now.`);
+      const chip = await chipOfChatA();
+      reference.current = failure;
+
+      fireEvent.click(chip);
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalled();
+      });
+      expect(resolveCalls(mocks.request)).toBe(1);
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+    },
+  );
+});
+
+describe("a click reads the listed chat as it stands then", () => {
+  it("opens a chat with no owner on record directly: no request and no expectation", async () => {
+    const handle = openEpicListing({
+      chats: [{ ...CHAT_A, userId: null }],
+      tuiAgents: [],
+    });
+    renderMarkdown(handle, `Ask ${CHAT_A_ID} now.`);
+
+    fireEvent.click(await chipOfChatA());
+
+    expect(mocks.openTile).toHaveBeenCalledTimes(1);
+    expect(mocks.openTile.mock.calls[0]?.[0]).toMatchObject({
+      node: { id: CHAT_A_ID },
+      target: { epicId: OPEN_TASK_ID },
+    });
+    expect(mocks.request).not.toHaveBeenCalled();
+    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+  });
+
+  it("checks a pending chat whose owner landed since the chip was drawn, then opens it by address", async () => {
+    answerReference(
+      referencedAgent({
+        taskId: OPEN_TASK_ID,
+        chatId: CHAT_A_ID,
+        publicId: PUBLIC_A,
+      }),
+      {},
+    );
+    const handle = openEpicListing({
+      chats: [{ ...CHAT_A, userId: null }],
+      tuiAgents: [],
+    });
+    renderMarkdown(handle, `Ask ${CHAT_A_ID} now.`);
+    const chip = await chipOfChatA();
+    act(() => {
+      handle.store.setState({
+        chats: { allIds: [CHAT_A_ID], byId: { [CHAT_A_ID]: CHAT_A } },
+      });
+    });
+
+    fireEvent.click(chip);
+
+    await waitFor(() => {
+      expect(mocks.openTile).toHaveBeenCalledTimes(1);
+    });
+    expect(askedParams(mocks.request)).toEqual([
+      { taskId: OPEN_TASK_ID, text: CHAT_A_ID },
+    ]);
+    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toMatchObject({
+      expected: { ownerUserId: OWNER_KEY, publicId: PUBLIC_A },
+    });
+  });
+
+  it("opens nothing, and says the agent could not be identified, for a row removed after the chip was drawn", async () => {
+    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    renderMarkdown(handle, `Ask ${CHAT_A_ID} now.`);
+    const chip = await chipOfChatA();
+
+    act(() => {
+      handle.store.setState({ chats: { allIds: [], byId: {} } });
+      fireEvent.click(chip);
+    });
+
+    expect(toastError).toHaveBeenCalledWith(
+      "This agent could not be identified",
+    );
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(resolveCalls(mocks.request)).toBe(0);
   });
 });

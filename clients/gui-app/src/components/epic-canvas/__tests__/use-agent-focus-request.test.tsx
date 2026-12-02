@@ -348,6 +348,56 @@ describe("a route that names an agent by its public id", () => {
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   });
 
+  it("refuses an answer with no public id for an agent the task lists at that address: a route never opens on the owner alone", async () => {
+    answerWith({ ...agentAnswer({ taskId: TASK_ID }), publicId: null });
+
+    mountWith(
+      {
+        focusArtifactId: undefined,
+        focusAgentPublicId: PUBLIC_ID,
+        active: null,
+      },
+      (handle) => {
+        handle.store.setState({
+          chats: {
+            allIds: [CHAT_ID],
+            byId: {
+              [CHAT_ID]: {
+                id: CHAT_ID,
+                title: "Fix the build",
+                parentId: null,
+                createdAt: 0,
+                updatedAt: 0,
+                userId: OWNER_KEY,
+                ownedByViewer: true,
+                hostId: HOST_ID,
+                isTitleEditedByUser: false,
+                docResident: false,
+                archivedAt: null,
+                settings: null,
+              },
+            },
+          },
+        });
+      },
+    );
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledWith(
+        "Couldn't check this agent",
+        expect.anything(),
+      );
+    });
+    expect(latestRequest().agentTarget).toBeNull();
+    expect(
+      readChatOpenExpectation({
+        epicId: TASK_ID,
+        chatId: CHAT_ID,
+        hostId: HOST_ID,
+      }),
+    ).toBeNull();
+  });
+
   it("refuses an answer that names another task, with a notice, and stops waiting", async () => {
     answerWith(agentAnswer({ taskId: OTHER_TASK_ID }));
 

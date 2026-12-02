@@ -1365,6 +1365,7 @@ function fakeEpicStoreState() {
     // this task's GUI hosts alongside `tuiAgents`' TUI ones.
     chatRecordHeads: {},
     chatRecordStarters: {},
+    chatRecordPublicIds: {},
     chats: {
       allIds: chatRecords.map((record) => record.id),
       byId: Object.fromEntries(

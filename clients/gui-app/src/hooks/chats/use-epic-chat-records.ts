@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
-import type { ChatRecordSummaryV15 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import type {
   RecordListRecencyPatch,
   RecordListStamp,
@@ -67,7 +67,7 @@ interface ChatRecordListAnswer {
    * `unchanged` arm. Distinct from `[]`, which is the positive claim that
    * this epic has no chats and retracts everything the fence allows.
    */
-  readonly chats: readonly ChatRecordSummaryV15[] | null;
+  readonly chats: readonly ChatRecordSummaryV17[] | null;
   /**
    * What the `unchanged` arm carried instead of rows: the recency facts a
    * QUIET write moved since the stamp this request sent. Empty on the
@@ -405,6 +405,9 @@ export function useEpicSyncChatRecords(epicId: string): void {
         // `evicted` rides beside the record table, restated by every
         // snapshot and kept across the `unchanged` arm below.
         store.getState().applyChatRecordEvictions(answer.chats);
+        // Public ids too, so a value the host no longer states does not
+        // outlive the snapshot that dropped it.
+        store.getState().applyChatRecordPublicIds(answer.chats);
       } else if (answer.touched.length > 0) {
         // The `unchanged` arm. No fence: this answer carried no rows, so it
         // authorizes no omission and the snapshot watermark stays where the
