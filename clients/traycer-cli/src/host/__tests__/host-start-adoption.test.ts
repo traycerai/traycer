@@ -17,12 +17,32 @@ import {
   updateAttemptLockPath,
   withUpdateContender,
 } from "@traycer-clients/shared/host-update";
-import { __setBeforeRecordOpenHookForTest } from "@traycer/protocol/config/host-update-attempt-fs";
 import {
   readLockHolder,
   type LockHolderProbe,
 } from "@traycer-clients/shared/host-lock/cross-process-lock";
 import { ownProcessStartIdentity } from "@traycer-clients/shared/host-lock/process-identity";
+
+const openMiss = vi.hoisted(() => ({
+  onMiss: null as ((path: string) => Promise<void>) | null,
+}));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    open: async (...args: Parameters<typeof actual.open>) => {
+      try {
+        return await actual.open(...args);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+          await openMiss.onMiss?.(String(args[0]));
+        }
+        throw error;
+      }
+    },
+  };
+});
 
 const homeRef = vi.hoisted(() => ({ current: "" }));
 vi.mock("../../store/paths", async (importOriginal) => {
@@ -78,7 +98,7 @@ async function readAdoptionNonce(hostHomeDir: string): Promise<string> {
 }
 
 afterEach(async () => {
-  __setBeforeRecordOpenHookForTest(null);
+  openMiss.onMiss = null;
   __setBeforeHostStartAdoptionClaimHookForTest(null);
   __setBeforeHostStartAdoptionReadHookForTest(null);
   homeRef.current = "";
@@ -116,8 +136,8 @@ describe("host-start parent adoption", () => {
             `.host-start-adoption.${nonce}.ack`,
           );
           let serviceStarted = false;
-          __setBeforeRecordOpenHookForTest(async (edge, path) => {
-            if (edge !== "after-enoent" || path !== acknowledgementPath) return;
+          openMiss.onMiss = async (path) => {
+            if (path !== acknowledgementPath) return;
             const admission = await defaultRunHostStartDeps.admitHostStartSpawn(
               {
                 environment: "production",
@@ -144,7 +164,7 @@ describe("host-start parent adoption", () => {
               throw new Error("registered-service supervisor did not run");
             }
             serviceStarted = true;
-          });
+          };
 
           const acknowledgedPid = await lease.waitForSpawn();
           if (!serviceStarted) {

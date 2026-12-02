@@ -502,6 +502,11 @@ export function conversationRequestMessageId(requestId: string): string {
   return `${CONVERSATION_REQUEST_MESSAGE_ID_PREFIX}${requestId}`;
 }
 
+/** Whether a message ID names a member's conversation request row. */
+export function isConversationRequestMessageId(messageId: string): boolean {
+  return messageId.startsWith(CONVERSATION_REQUEST_MESSAGE_ID_PREFIX);
+}
+
 /**
  * Who settled one of a bot's questions: a member, by their answer or Skip
  * from the card, or the bot, with the default it named.

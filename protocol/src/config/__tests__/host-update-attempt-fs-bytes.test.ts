@@ -176,8 +176,7 @@ describe.skipIf(isWindows)("readRegularFileBytesNoFollow swap at open", () => {
     const path = join(dir, "record.bin");
     const moved = join(dir, "moved.bin");
     await writeFile(path, Buffer.from([1, 2, 3]));
-    __setBeforeRecordOpenHookForTest(async (edge) => {
-      if (edge !== "before-open") return;
+    __setBeforeRecordOpenHookForTest(async () => {
       await rename(path, moved);
       await symlink(moved, path);
     });
@@ -192,8 +191,7 @@ describe.skipIf(isWindows)("readRegularFileBytesNoFollow swap at open", () => {
     const dir = await freshDir();
     const path = join(dir, "record.bin");
     await writeFile(path, Buffer.from([1, 2, 3]));
-    __setBeforeRecordOpenHookForTest(async (edge) => {
-      if (edge !== "before-open") return;
+    __setBeforeRecordOpenHookForTest(async () => {
       await rm(path);
       await symlink(join(dir, "nowhere.bin"), path);
     });

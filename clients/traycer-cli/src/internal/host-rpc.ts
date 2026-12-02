@@ -62,8 +62,8 @@ import {
 import {
   createRetryingMessenger,
   DEFAULT_TRANSPORT_RETRY_POLICY,
+  earlierRefusalOf,
   finalRefusalOf,
-  RetryEpisodeOutcomeUnknownError,
   NO_RETRY_TRANSPORT_POLICY,
   type TransportRetryPolicy,
 } from "../../../shared/host-transport/retrying-messenger";
@@ -114,6 +114,10 @@ export { HostCapabilityMissingError };
  * read (`readBotSnapshot`) waits for its first answer exactly as long.
  */
 export const FRAME_TIMEOUT_MS = 15_000;
+
+// The origin host can spend several minutes waking a sandbox before it dials
+// and waits for the destination's response.
+export const PLACED_AGENT_RESPONSE_TIMEOUT_MS = 10 * 60_000;
 
 /**
  * One-shot unary RPC to the host's `/rpc` WebSocket endpoint.
@@ -410,7 +414,7 @@ export async function callHostRpcWithAgentCredential<
       dispatch,
     );
   } catch (err) {
-    const refusal = finalRefusalOf(err);
+    const refusal = hostRpcErrorForReporting(err);
     if (refusal instanceof HostRpcError) {
       markRefusalOfAgentSessionCapability(refusal);
     }
@@ -832,7 +836,7 @@ async function requestAtEndpoint<Method extends keyof HostRpcRegistry & string>(
       // With no refusal reported, the gate's verdict on the stored sign-in
       // rides on the refusal thrown now, to its synchronous mapping.
       if (ended.refusal === null || requestWritten) {
-        const refusal = finalRefusalOf(err);
+        const refusal = hostRpcErrorForReporting(err);
         if (refusal instanceof HostRpcError) {
           const judged = await verdictBeforeCaller(
             session.tokens.signInRejectionNow(null),
@@ -1281,7 +1285,11 @@ export function parseHostResponse<T>(schema: ZodType<T>, value: unknown): T {
       issueCount: parsed.error.issues.length,
     },
   );
-  throw cliError({
+  throw invalidHostResponseError();
+}
+
+export function invalidHostResponseError(): CliError {
+  return cliError({
     code: CLI_ERROR_CODES.HOST_INCOMPATIBLE,
     message:
       "traycer: the host returned a response this CLI could not parse (possible host/CLI version mismatch) - try 'traycer host restart'.",
@@ -1376,17 +1384,27 @@ function assertCanonicalResponseSchema(
 const EARLIER_ATTEMPT_MAY_HAVE_RUN =
   "An earlier attempt may have gone through. Check before repeating it.";
 
+function hostRpcErrorForReporting(error: unknown): unknown {
+  return earlierRefusalOf(error) ?? finalRefusalOf(error);
+}
+
+export function isTransportFailureWithoutRefusal(error: unknown): boolean {
+  return (
+    error instanceof HostTransportFailureError &&
+    hostRpcErrorForReporting(error) === error &&
+    hostRefusalOf(error) === null
+  );
+}
+
 /**
  * The mapping {@link toAgentCliError} applies, for a caller that has to read
  * the raw transport error itself before it is mapped (`task create` decides
  * from it whether its request frame was ever written).
  */
 export function hostRpcToCliError(err: unknown): unknown {
-  // Classified by the refusal that ended a retry episode, not by its
-  // unknown-outcome wrapper: what the final refusal says stays true about the
-  // retry whatever an earlier attempt did. The outcome stays unknown, and the
-  // message says so.
-  const refusal = finalRefusalOf(err);
+  // A concrete refusal supplies the remedy even when an attempt got no answer.
+  // The original error still says whether a request may have reached the host.
+  const refusal = hostRpcErrorForReporting(err);
   if (!(refusal instanceof HostRpcError)) return err;
   createCliLogger(config.environment).warn(
     "Mapping host RPC wire error to CLI error",
@@ -1396,7 +1414,13 @@ export function hostRpcToCliError(err: unknown): unknown {
     },
   );
   const mapped = mapHostRpcError(refusal);
-  if (!(err instanceof RetryEpisodeOutcomeUnknownError)) return mapped;
+  if (
+    refusal === err ||
+    !(err instanceof HostTransportFailureError) ||
+    hostRpcWroteNoRequest(err) ||
+    !mayHaveReachedHost(err)
+  )
+    return mapped;
   return cliError({
     code: mapped.code,
     message: `${mapped.message} ${EARLIER_ATTEMPT_MAY_HAVE_RUN}`,
@@ -1517,6 +1541,42 @@ function mapHostRpcError(err: HostRpcError): CliError {
   if (err instanceof HostTransportFailureError) {
     return cliError({
       code: CLI_ERROR_CODES.HOST_UNREACHABLE,
+      message: err.message,
+      details: null,
+      exitCode: 1,
+    });
+  }
+  if (
+    err.code === CLI_ERROR_CODES.HOST_UNREACHABLE ||
+    err.code === CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN
+  ) {
+    return cliError({
+      code: err.code,
+      message: err.message,
+      details: null,
+      exitCode: 1,
+    });
+  }
+  if (
+    err.code === "SANDBOX_FROZEN" ||
+    err.code === "SANDBOX_CREDIT_SHORT" ||
+    err.code === "SANDBOX_WAKE_FAILED"
+  ) {
+    return cliError({
+      code: CLI_ERROR_CODES[err.code],
+      message: err.message,
+      details: null,
+      exitCode: 1,
+    });
+  }
+  if (
+    err.code === "principal_mismatch" ||
+    (err.method === "agent.create" &&
+      (err.code === "VERB_NOT_ALLOWED" ||
+        err.code === "PROFILE_REFUSES_AGENTS"))
+  ) {
+    return cliError({
+      code: CLI_ERROR_CODES.FORBIDDEN,
       message: err.message,
       details: null,
       exitCode: 1,
@@ -1648,6 +1708,17 @@ function mapHostRpcError(err: HostRpcError): CliError {
         hostShouldUpgrade: true,
         method: err.method,
       },
+      exitCode: 1,
+    });
+  }
+  if (
+    err.method === "agent.listHarnessModels" &&
+    err.code === "VERB_NOT_ALLOWED"
+  ) {
+    return cliError({
+      code: CLI_ERROR_CODES.FORBIDDEN,
+      message: err.message,
+      details: null,
       exitCode: 1,
     });
   }

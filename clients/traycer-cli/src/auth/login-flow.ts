@@ -4,6 +4,7 @@ import {
 } from "../internal/managed-host-auth";
 import { spawn } from "node:child_process";
 import { hostname, platform as osPlatform } from "node:os";
+import type { MutationResult } from "@traycer/protocol/config/credentials-mutation";
 import {
   applySlowDown,
   createPollSchedule,
@@ -19,10 +20,13 @@ import {
   validateAuthTokenIdentityAccessOnly,
 } from "../../../shared/auth/auth-validation";
 import { config } from "../config";
+import { forgetOtherCliHostTokens } from "../internal/cli-host-tokens";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import type { CommandContext } from "../runner/runner";
+import { clearDiskChatPartCache } from "../store/chat-part-cache";
 import type { StoredCredentials } from "../store/credentials";
 import { runWithCliStore, withCommitRetry } from "../store/credentials-store";
+import { cliChatPartCacheDir } from "../store/paths";
 
 interface LoginSuccess {
   readonly token: string;
@@ -142,12 +146,7 @@ export async function runDeviceAuthFlow(
     savedAt: new Date().toISOString(),
     user,
   };
-  // Persist through the locked mutation store (§7) so the CLI shares one write
-  // path with the desktop app. `signIn` is unconditional and clears any
-  // tombstone - exactly the semantics an interactive sign-in needs.
-  const persisted = await runWithCliStore((store) =>
-    withCommitRetry(() => store.signIn(credentials, false, null), null),
-  );
+  const persisted = await persistLoginCredentials(credentials, false);
   if (persisted.outcome !== "applied") {
     throw cliError({
       code: CLI_ERROR_CODES.UNEXPECTED,
@@ -158,6 +157,27 @@ export async function runDeviceAuthFlow(
     });
   }
   return { token: tokens.token, user, authnBaseUrl };
+}
+
+export async function persistLoginCredentials(
+  credentials: StoredCredentials,
+  keepStoredRefreshToken: boolean,
+): Promise<MutationResult> {
+  // The CLI no longer uses these cache files. Remove them before replacing
+  // credentials so an interrupted commit leaves no cleanup step behind.
+  await clearDiskChatPartCache(cliChatPartCacheDir());
+  const persisted = await runWithCliStore((store) =>
+    withCommitRetry(
+      () => store.signIn(credentials, keepStoredRefreshToken, null),
+      null,
+    ),
+  );
+  if (persisted.outcome !== "applied") return persisted;
+
+  // The locked sweep also repairs a failed cleanup from another CLI process.
+  const currentUserId = credentials.user.id;
+  await forgetOtherCliHostTokens(currentUserId).catch(() => undefined);
+  return persisted;
 }
 
 // Drives the `/device/token` poll loop until the request is approved, denied,

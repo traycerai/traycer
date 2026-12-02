@@ -1,16 +1,20 @@
 import path from "node:path";
 import {
-  createAgentRequestSchemaV32,
+  createAgentRequestSchemaV33,
   createAgentResponseSchema,
   canReceiveA2AMessages,
   type CreateAgentWorkspace,
   guiHarnessIdSchema,
   tuiHarnessIdSchema,
 } from "@traycer/protocol/host/agent/shared";
-import { AGENT_CREATE_SERVICE_TIER_REQUIRED_HOST_VERSION } from "@traycer/protocol/host/registry";
+import {
+  AGENT_CREATE_SERVICE_TIER_REQUIRED_HOST_VERSION,
+  AGENT_CREATE_TARGET_HOST_REQUIRED_HOST_VERSION,
+} from "@traycer/protocol/host/registry";
 import {
   callAgentHostRpc,
   callAgentHostRpcWithDispatch,
+  PLACED_AGENT_RESPONSE_TIMEOUT_MS,
   PLAIN_DISPATCH,
   parseCanonicalHostResponse,
   parseUserInput,
@@ -38,8 +42,9 @@ import type { CommandFn } from "../runner/runner";
  *   - neither: the child inherits the sender's surface + harness.
  *
  * Profile selection (`--profile`, see `internal/profile-selection.ts`):
- * omission and `ambient` select the destination environment's ambient account; anything
- * else sends that managed profile. Against a host too old to speak
+ * `ambient` selects the ambient account and a profile ID selects that account.
+ * Omission uses the selected host's default account with `--host`, or ambient
+ * on the ordinary local path. Against a host too old to speak
  * `agent.create@2.0`, an `ambient` selection has no
  * representable v1.0 wire value and the transport's downgrade fails the call
  * with upgrade guidance rather than silently falling back to the sender's
@@ -56,6 +61,7 @@ import type { CommandFn } from "../runner/runner";
  */
 export function buildAgentCreateCommand(opts: {
   readonly epicId: string | null;
+  readonly host: string | null;
   readonly senderAgentId: string | null;
   readonly name: string | null;
   readonly surface: string | null;
@@ -77,7 +83,11 @@ export function buildAgentCreateCommand(opts: {
     // Validate the full request locally so a bad --surface / --harness
     // fails fast with a clear E_INVALID_ARGUMENT (listing the allowed harness
     // values) instead of round-tripping or leaking a raw ZodError stack.
-    const request = parseUserInput(createAgentRequestSchemaV32, {
+    const request = parseUserInput(createAgentRequestSchemaV33, {
+      ...(opts.host === null ? {} : { targetHost: opts.host }),
+      ...(opts.host !== null && opts.profile === null
+        ? { targetDefaultProfile: true }
+        : {}),
       senderAgentId,
       epicId,
       name: opts.name,
@@ -95,19 +105,29 @@ export function buildAgentCreateCommand(opts: {
         cwd: opts.cwd,
         workspacePaths: opts.workspacePaths,
         workspaceEntries: opts.workspaceEntries,
+        targetSpecified: opts.host !== null,
       }),
       profileSelection: parseCreateProfileSelection(opts.profile),
       // The CLI has no routing flag: the agent follows the device's routing.
       routing: null,
     });
     assertSurfaceHarnessPair(request.surface, request.harnessId);
+    const requiredHostMethodVersion =
+      request.targetHost !== undefined
+        ? AGENT_CREATE_TARGET_HOST_REQUIRED_HOST_VERSION
+        : request.serviceTier === undefined
+          ? null
+          : AGENT_CREATE_SERVICE_TIER_REQUIRED_HOST_VERSION;
     const result = await toAgentCliError(
-      request.serviceTier === undefined
+      requiredHostMethodVersion === null
         ? callAgentHostRpc("agent.create", request)
         : callAgentHostRpcWithDispatch("agent.create", request, {
             ...PLAIN_DISPATCH,
-            requiredHostMethodVersion:
-              AGENT_CREATE_SERVICE_TIER_REQUIRED_HOST_VERSION,
+            responseTimeoutMs:
+              request.targetHost === undefined
+                ? PLAIN_DISPATCH.responseTimeoutMs
+                : PLACED_AGENT_RESPONSE_TIMEOUT_MS,
+            requiredHostMethodVersion,
           }),
     );
     const { agentId, warnings } = parseCanonicalHostResponse(
@@ -162,11 +182,13 @@ export function parseAgentCreateWorkspace(input: {
   readonly cwd: string | null;
   readonly workspacePaths: readonly string[];
   readonly workspaceEntries: readonly string[];
+  readonly targetSpecified?: boolean;
 }): CreateAgentWorkspace {
+  const targetSpecified = input.targetSpecified === true;
   const entries = [
-    ...pathOnlyEntries(input.cwd === null ? [] : [input.cwd]),
-    ...pathOnlyEntries(input.workspacePaths),
-    ...structuredEntries(input.workspaceEntries),
+    ...pathOnlyEntries(input.cwd === null ? [] : [input.cwd], targetSpecified),
+    ...pathOnlyEntries(input.workspacePaths, targetSpecified),
+    ...structuredEntries(input.workspaceEntries, targetSpecified),
   ];
   if (entries.length === 0) return null;
   const seenPaths = new Set<string>();
@@ -183,29 +205,41 @@ export function parseAgentCreateWorkspace(input: {
 
 function pathOnlyEntries(
   paths: readonly string[],
+  targetSpecified: boolean,
 ): CreateAgentWorkspaceEntry[] {
   return paths.map((rawPath) => {
-    const resolvedPath = requireAbsolutePath(rawPath, "--cwd/--workspace-path");
+    const resolvedPath = requireAbsolutePath(
+      rawPath,
+      "--cwd/--workspace-path",
+      targetSpecified,
+    );
     return { path: resolvedPath, workspacePath: null };
   });
 }
 
 function structuredEntries(
   entries: readonly string[],
+  targetSpecified: boolean,
 ): CreateAgentWorkspaceEntry[] {
   return entries.map((rawEntry) => {
     const separator = rawEntry.indexOf("=");
     if (separator === -1) {
-      const resolvedPath = requireAbsolutePath(rawEntry, "--workspace-entry");
+      const resolvedPath = requireAbsolutePath(
+        rawEntry,
+        "--workspace-entry",
+        targetSpecified,
+      );
       return { path: resolvedPath, workspacePath: null };
     }
     const workspacePath = requireAbsolutePath(
       rawEntry.slice(0, separator),
       "--workspace-entry source path",
+      targetSpecified,
     );
     const runPath = requireAbsolutePath(
       rawEntry.slice(separator + 1),
       "--workspace-entry run path",
+      targetSpecified,
     );
     return { path: runPath, workspacePath };
   });
@@ -214,11 +248,17 @@ function structuredEntries(
 type CreateAgentWorkspaceEntry =
   NonNullable<CreateAgentWorkspace>["entries"][number];
 
-// Not trimmed: a folder name may end in whitespace, and a blank or space-led
-// value is simply not absolute. Resolved here because `agent create` always
-// runs on this machine's host, so the path means a folder on this machine.
-function requireAbsolutePath(rawPath: string, label: string): string {
-  if (!path.isAbsolute(rawPath)) {
+// A destination path is interpreted by that host, which may use a different
+// path syntax. Preserve it as supplied, including whitespace in folder names.
+function requireAbsolutePath(
+  rawPath: string,
+  label: string,
+  targetSpecified: boolean,
+): string {
+  const absolute = targetSpecified
+    ? path.posix.isAbsolute(rawPath) || path.win32.isAbsolute(rawPath)
+    : path.isAbsolute(rawPath);
+  if (!absolute) {
     throw cliError({
       code: CLI_ERROR_CODES.INVALID_ARGUMENT,
       message: `agent create: ${label} must be an absolute path. ${
@@ -230,5 +270,5 @@ function requireAbsolutePath(rawPath: string, label: string): string {
       exitCode: 1,
     });
   }
-  return path.resolve(rawPath);
+  return targetSpecified ? rawPath : path.resolve(rawPath);
 }

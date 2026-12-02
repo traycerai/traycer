@@ -18,7 +18,6 @@ import {
 } from "@traycer-clients/shared/host-update";
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import type { HostInstallRecord } from "@traycer/protocol/config/installation-records";
-import { __setBeforeRecordOpenHookForTest } from "@traycer/protocol/config/host-update-attempt-fs";
 
 // `traycer host service start`
 // (`commands/service-start.ts:125-133`) takes its segment under admission
@@ -47,6 +46,27 @@ import { __setBeforeRecordOpenHookForTest } from "@traycer/protocol/config/host-
 // NOT isolation - other path helpers call the module's own `hostHomeDir`, so
 // a start that got past the contender would read (and could act on) this
 // machine's REAL `~/.traycer/host`.
+const openMiss = vi.hoisted(() => ({
+  onMiss: null as ((path: string) => Promise<void>) | null,
+}));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    open: async (...args: Parameters<typeof actual.open>) => {
+      try {
+        return await actual.open(...args);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+          await openMiss.onMiss?.(String(args[0]));
+        }
+        throw error;
+      }
+    },
+  };
+});
+
 const osHome = vi.hoisted(() => ({ current: "" }));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
@@ -106,7 +126,7 @@ async function freshHome(): Promise<string> {
 }
 
 afterEach(async () => {
-  __setBeforeRecordOpenHookForTest(null);
+  openMiss.onMiss = null;
   vi.clearAllMocks();
   await rm(hostHomeDir("production"), { recursive: true, force: true });
 });
@@ -424,12 +444,8 @@ describe("buildServiceStartCommand - the explicit start, over a standing update-
       });
 
       let acknowledgementPublishedAtMiss = 0;
-      __setBeforeRecordOpenHookForTest(async (edge, path) => {
-        if (
-          edge !== "after-enoent" ||
-          acknowledgementPath === undefined ||
-          path !== acknowledgementPath
-        ) {
+      openMiss.onMiss = async (path) => {
+        if (acknowledgementPath === undefined || path !== acknowledgementPath) {
           return;
         }
         acknowledgementPublishedAtMiss += 1;
@@ -439,7 +455,7 @@ describe("buildServiceStartCommand - the explicit start, over a standing update-
           );
         }
         await expect(acknowledgeSpawn()).resolves.toBe(true);
-      });
+      };
 
       const result = await buildServiceStartCommand({
         lifecycleOrigin: "terminal",

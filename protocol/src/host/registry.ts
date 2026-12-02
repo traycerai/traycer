@@ -81,10 +81,12 @@ import {
   agentCreateV30,
   agentCreateV31,
   agentCreateV32,
+  agentCreateV33,
+  agentCreateUpgradeV32ToV33,
   agentCreateUpgradeV31ToV32,
   agentCreateDowngradeV20ToV10,
-  agentCreateDowngradeV32ToV10,
-  agentCreateDowngradeV32ToV20,
+  agentCreateDowngradeV33ToV10,
+  agentCreateDowngradeV33ToV20,
   agentCreateUpgradeV10ToV20,
   agentCreateUpgradeV20ToV30,
   agentCreateUpgradeV30ToV31,
@@ -94,6 +96,8 @@ import {
   agentListHarnessModelsV20,
   agentListHarnessModelsV21,
   agentListHarnessModelsV22,
+  agentListHarnessModelsV23,
+  agentListHarnessModelsUpgradeV22ToV23,
   agentListHarnessModelsUpgradeV21ToV22,
   agentListHarnessModelsUpgradeV20ToV21,
   agentListHarnessModelsUpgradeV1ToV2,
@@ -1130,6 +1134,7 @@ import {
   epicStateSubscribeV14,
   epicStateSubscribeV15,
   epicStateSubscribeV16,
+  epicStateSubscribeV17,
 } from "@traycer/protocol/host/epic/state-subscribe";
 import {
   epicStatusSubscribeV10,
@@ -5568,6 +5573,18 @@ export const AGENT_LIST_HARNESS_MODELS_PROFILE_REQUIRED_HOST_VERSION: RequiredHo
     version: { major: 2, minor: 1 },
   };
 
+export const AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
+  {
+    method: "agent.listHarnessModels",
+    version: { major: 2, minor: 3 },
+  };
+
+export const AGENT_CREATE_TARGET_HOST_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
+  {
+    method: "agent.create",
+    version: { major: 3, minor: 3 },
+  };
+
 export const AGENT_CREATE_SERVICE_TIER_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
   {
     method: "agent.create",
@@ -8905,7 +8922,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: { 1: agentCreateDowngradeV20ToV10 },
     },
     3: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: agentCreateV30,
@@ -8919,10 +8936,14 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
           contract: agentCreateV32,
           upgradeFromPreviousVersion: agentCreateUpgradeV31ToV32,
         },
+        3: {
+          contract: agentCreateV33,
+          upgradeFromPreviousVersion: agentCreateUpgradeV32ToV33,
+        },
       },
       downgradePathsFromLatest: {
-        1: agentCreateDowngradeV32ToV10,
-        2: agentCreateDowngradeV32ToV20,
+        1: agentCreateDowngradeV33ToV10,
+        2: agentCreateDowngradeV33ToV20,
       },
     },
   },
@@ -8998,7 +9019,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
     2: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: agentListHarnessModelsV20,
@@ -9011,6 +9032,10 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
         2: {
           contract: agentListHarnessModelsV22,
           upgradeFromPreviousVersion: agentListHarnessModelsUpgradeV21ToV22,
+        },
+        3: {
+          contract: agentListHarnessModelsV23,
+          upgradeFromPreviousVersion: agentListHarnessModelsUpgradeV22ToV23,
         },
       },
       downgradePathsFromLatest: {
@@ -16510,7 +16535,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // released floor (`released-floor.ts`), which is fail-closed on the name set.
   "epic.state.subscribe": {
     1: {
-      latestMinor: 6,
+      latestMinor: 7,
       versions: {
         0: {
           contract: epicStateSubscribeV10,
@@ -16533,6 +16558,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         // serves pre-1.5 subscribers a whole-artifact reading instead.
         5: { contract: epicStateSubscribeV15 },
         6: { contract: epicStateSubscribeV16 },
+        // 1.7's tickets and stories gain the cancelled status; the host sends
+        // a pre-1.7 subscriber complete instead.
+        7: { contract: epicStateSubscribeV17 },
       },
     },
   },

@@ -25,6 +25,7 @@ import { ThreadAnchor } from "./extensions/thread-anchor";
 import { ArtifactImageNode } from "./nodes/image/artifact-image-node";
 import { ArtifactCodeBlock } from "./nodes/code-block/artifact-code-block";
 import { BlockBreakAsText } from "./extensions/block-break-as-text";
+import { ArtifactReferenceNode } from "./nodes/reference/artifact-reference-node";
 
 const lowlight = createLowlight(common);
 
@@ -99,6 +100,9 @@ const extensions: AnyExtension[] = [
   // Inline mark anchoring artifact comment threads. It belongs in the shared
   // document schema so editor and export serialization cannot drift.
   ThreadAnchor,
+  // Last, so it is the last member of the inline group and changes no
+  // default the schema picks for another node.
+  ArtifactReferenceNode,
 ];
 
 const schema = getSchema(extensions);
