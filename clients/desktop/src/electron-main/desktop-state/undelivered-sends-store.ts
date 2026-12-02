@@ -543,6 +543,10 @@ export class UndeliveredSendsStore {
     if (!this.settleUndecidedJournal())
       throw new Error("held sends are not proven saved yet");
     for (const name of this.sendDirectoryFiles()) {
+      if (name.endsWith(".tmp") && isSendRecoveryFile(name.slice(0, -4))) {
+        this.unlinkIfPresent(join(this.options.directory, name));
+        continue;
+      }
       if (
         !name.startsWith(HELD_JOURNAL_PREFIX) ||
         this.options.ledger.clearOwes(name)
@@ -577,25 +581,7 @@ export class UndeliveredSendsStore {
     active: ReadonlyMap<string, string>,
   ): void {
     const accounts = new Set([hash]);
-    const live = new Map(active);
-    normalizeLegacySendHeaders(live);
-    const parents = new Set<string>();
-    addSurvivingSendParents(parents, live, this.retiredAccounts);
-    addSurvivingSendParents(parents, stagedSends, this.retiredAccounts);
-    const copies = new Map<string, QuarantinedSends>();
-    for (const name of this.sendDirectoryFiles()) {
-      const path = join(this.options.directory, name);
-      if (name.endsWith(".tmp") && isSendRecoveryFile(name.slice(0, -4))) {
-        this.unlinkIfPresent(path);
-        continue;
-      }
-      if (!isSendRecoveryFile(name)) continue;
-      const archive = this.readQuarantinedFile(name);
-      if (archive === null) continue;
-      normalizeLegacySendHeaders(archive.entries);
-      addSurvivingSendParents(parents, archive.entries, this.retiredAccounts);
-      copies.set(path, archive);
-    }
+    const { parents, copies } = this.sendCopyEvidence(active, stagedSends);
     // A pick's parent can be in a different copy. Read every source before
     // deciding whether any copy's ownerless stages can be removed.
     if (!this.removeRetiredEntries(fence, parents))
@@ -619,6 +605,31 @@ export class UndeliveredSendsStore {
           cause: outcome.error,
         });
     }
+  }
+
+  private sendCopyEvidence(
+    active: ReadonlyMap<string, string>,
+    stagedSends: ReadonlyMap<string, string>,
+  ): {
+    readonly parents: ReadonlySet<string>;
+    readonly copies: ReadonlyMap<string, QuarantinedSends>;
+  } {
+    const live = new Map(active);
+    normalizeLegacySendHeaders(live);
+    const parents = new Set<string>();
+    addSurvivingSendParents(parents, live, this.retiredAccounts);
+    addSurvivingSendParents(parents, stagedSends, this.retiredAccounts);
+    const copies = new Map<string, QuarantinedSends>();
+    for (const name of this.sendDirectoryFiles()) {
+      const path = join(this.options.directory, name);
+      if (!isSendRecoveryFile(name)) continue;
+      const archive = this.readQuarantinedFile(name);
+      if (archive === null) continue;
+      normalizeLegacySendHeaders(archive.entries);
+      addSurvivingSendParents(parents, archive.entries, this.retiredAccounts);
+      copies.set(path, archive);
+    }
+    return { parents, copies };
   }
 
   private readQuarantinedFile(name: string): QuarantinedSends | null {
@@ -721,19 +732,32 @@ export class UndeliveredSendsStore {
     );
   }
 
-  private legacyEntries(
+  /** Prepare the batch before main may mark its Chromium source imported. */
+  prepareLegacy(
     offered: Readonly<Record<string, string>>,
-  ): ReadonlyMap<string, string> {
+  ): Readonly<Record<string, string>> | null {
+    if (!this.accountEvidenceReady()) return null;
+    const { entries, accounts } = this.legacyEntries(offered);
+    if (accounts.size > 0 && orphanedSendKeys(entries, new Set()).size > 0) {
+      const live = this.readLive();
+      if (live.kind === "error") throw live.error;
+      if (this.state.kind !== "ready" || live.text !== this.text) this.load();
+      if (this.state.kind !== "ready") return null;
+      const { parents } = this.sendCopyEvidence(this.state.entries, entries);
+      for (const key of orphanedSendKeys(entries, parents)) entries.delete(key);
+    }
+    return Object.fromEntries(entries);
+  }
+
+  private legacyEntries(offered: Readonly<Record<string, string>>): {
+    readonly entries: Map<string, string>;
+    readonly accounts: ReadonlySet<string>;
+  } {
     const entries = new Map(Object.entries(offered));
     normalizeLegacySendHeaders(entries);
-    // Scoped retirement already checked ownerless stages against all
-    // copies. Its evidence can be outside this replay batch.
-    for (const key of accountSendKeys(
-      entries,
-      this.legacyRetiredAccounts(entries),
-    ))
-      entries.delete(key);
-    return entries;
+    const accounts = this.legacyRetiredAccounts(entries);
+    for (const key of accountSendKeys(entries, accounts)) entries.delete(key);
+    return { entries, accounts };
   }
 
   private retiredEntry(key: string, value: string): boolean {
@@ -796,7 +820,9 @@ export class UndeliveredSendsStore {
     }
     const next = new Map(ready.entries);
     const changed: string[] = [];
-    for (const [key, value] of this.legacyEntries(entries)) {
+    // Publication and scoped retirement check ownerless stages against all
+    // copies. Evidence can be outside the batch this replay reads.
+    for (const [key, value] of this.legacyEntries(entries).entries) {
       const store = undeliveredSendStoreOf(key);
       if (
         store === null ||

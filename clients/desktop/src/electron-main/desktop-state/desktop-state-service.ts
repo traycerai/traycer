@@ -1,8 +1,6 @@
 import {
   accountSendKeys,
-  addSurvivingSendParents,
   normalizeLegacySendHeaders,
-  orphanedSendKeys,
   undeliveredSendAccountHashes,
 } from "./undelivered-send-retirement";
 import { randomUUID } from "node:crypto";
@@ -444,17 +442,13 @@ interface LegacyMark {
 }
 
 /**
- * A family takes its legacy data in through this. `admit` answers, before
- * anything is staged, whether the destination can take the batch now; a
- * batch it refuses is kept at its source. `apply` puts the batch into the
- * family's destination where it holds nothing, set-if-absent, and writes,
- * in the same rename, the destination's receipt that it took the family. A
- * destination whose receipt is on disk is skipped. Resolves once every
- * destination holds the batch and its receipt durably; throws otherwise, and
- * is asked again.
+ * `prepare` returns the batch to stage, or null to keep it at the source.
+ * `apply` fills missing entries and saves the destination's receipt in the
+ * same rename. It skips destinations that already have a receipt. It
+ * resolves once the batch and receipt are durable, or throws to retry.
  */
 export interface LegacyFamilyApplier {
-  admit(batch: JsonValue): Promise<boolean>;
+  prepare(batch: JsonValue): Promise<JsonValue | null>;
   apply(batch: JsonValue, generation: number): Promise<void>;
 }
 
@@ -802,7 +796,7 @@ export class DesktopStateService {
       }
     }
     this.legacyAppliers.set("drafts", {
-      admit: () => Promise.resolve(true),
+      prepare: (batch) => Promise.resolve(batch),
       apply: (batch) => this.applyLegacyDrafts(batch),
     });
   }
@@ -3087,18 +3081,9 @@ export class DesktopStateService {
     applier: LegacyFamilyApplier,
   ): Promise<boolean> {
     if (family === "sends" && !this.sharedAccountRecordsReady()) return false;
-    // What is staged is what a replay reads: the batch as its stage holds it.
-    const body = stagedBatchBody(
-      family === "sends"
-        ? withoutRetiredLegacySends(admitted, (entries) =>
-            this.legacySendAccountsToRetire(entries),
-          )
-        : admitted,
-    );
-    const batch = stagedBatch(body);
-    if (batch === null) return false;
+    let prepared: JsonValue | null;
     try {
-      if (!(await applier.admit(batch))) return false;
+      prepared = await applier.prepare(admitted);
     } catch (error) {
       this.noteOutcome(this.legacyWork, `legacy-${family}`, {
         kind: "failed",
@@ -3106,6 +3091,11 @@ export class DesktopStateService {
       });
       return false;
     }
+    if (prepared === null) return false;
+    // What is staged is what a replay reads: the batch as its stage holds it.
+    const body = stagedBatchBody(prepared);
+    const batch = stagedBatch(body);
+    if (batch === null) return false;
     const previous = this.ledger.cutoffs;
     const generation = previous.clearGeneration;
     const stem = legacyStem(family);
@@ -5534,26 +5524,6 @@ function envelopeGeneration(envelope: DesktopStateRecordValue): number {
     return generation;
   }
   return 0;
-}
-
-function withoutRetiredLegacySends(
-  batch: JsonValue,
-  retire: (entries: ReadonlyMap<string, string>) => ReadonlySet<string>,
-): JsonValue {
-  const entries = new Map(
-    Object.entries(legacyBatchSchemas.sends.parse(batch).entries),
-  );
-  const headers = normalizeLegacySendHeaders(entries);
-  const accounts = retire(entries);
-  const removed = accountSendKeys(entries, accounts);
-  if (accounts.size > 0) {
-    const parents = new Set<string>();
-    addSurvivingSendParents(parents, entries, accounts);
-    for (const key of orphanedSendKeys(entries, parents)) removed.add(key);
-  }
-  if (headers.length === 0 && removed.size === 0) return batch;
-  for (const key of removed) entries.delete(key);
-  return { entries: Object.fromEntries(entries) };
 }
 
 /** A stage's body holds the batch as text, so its depth is the batch's own. */

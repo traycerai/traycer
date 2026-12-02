@@ -602,7 +602,7 @@ describe("legacy images between their put and their import", () => {
     );
     // The sends file cannot take the batch: it stays staged.
     service.registerLegacyFamily("sends", {
-      admit: () => Promise.resolve(true),
+      prepare: (batch) => Promise.resolve(batch),
       apply: () => Promise.reject(new Error("the sends file is not writable")),
     });
     await images.put(legacy.hash, legacy.bytes, revisionOf(service));

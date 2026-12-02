@@ -483,6 +483,167 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     rmSync(homeDir, { recursive: true, force: true });
   });
 
+  it("checks live and archived parents before marking the first legacy offer after sign-out", async () => {
+    const auth = makeStore();
+    const token = "before-sign-out";
+    const directory = join(homeDir, "desktop-state");
+    const active = join(directory, UNDELIVERED_SENDS_FILE_NAME);
+    const archive = join(directory, "undelivered-sends.recovery-parent.json");
+    const stagedFile = join(directory, "legacy-sends.staged.json");
+    let unreadable: string | null = null;
+    const options = {
+      seedPicks: false,
+      sharedRecords: true,
+      sharedFs: {
+        ...nodeUndeliveredSendsFs,
+        readFile(path: string) {
+          if (path === unreadable)
+            throw Object.assign(new Error("cannot read send copy"), {
+              code: "EIO",
+            });
+          return nodeUndeliveredSendsFs.readFile(path);
+        },
+      },
+    } as const;
+    await auth.signIn({ token, refreshToken: "fixture-refresh" }, IDENTITY);
+    const app = await registerAccountRetirement(auth, token, options);
+    const [initial, staged, pending] = UNDELIVERED_SEND_STORE_NAMES;
+    const foreignParent = undeliveredSendRecordKey(pending, "B-live");
+    const foreignStage = undeliveredSendRecordKey(
+      staged,
+      "pending-send:B-live",
+    );
+    const archivedParent = undeliveredSendRecordKey(pending, "B-archived");
+    const archivedStage = undeliveredSendRecordKey(
+      staged,
+      "pending-send:B-archived",
+    );
+    const orphan = undeliveredSendRecordKey(staged, "pending-send:no-parent");
+    const outgoing = undeliveredSendRecordKey(
+      initial,
+      IDENTITY.id + "\u001fretired",
+    );
+    const savedParent = JSON.stringify({
+      userId: "other-account",
+      content: "known B pending send",
+    });
+    const stage = JSON.stringify({
+      target: { kind: "existing", hostId: "recoverable sibling pick" },
+    });
+    const archivedPick = JSON.stringify({
+      target: { kind: "existing", hostId: "pick whose parent is archived" },
+    });
+    const writer = { windowId: "w1", liveWindowIds: ["w1"] };
+    if (app.shared === null) throw new Error("missing shared stores");
+    const { undelivered } = app.shared;
+    try {
+      expect(
+        undelivered.call(
+          {
+            kind: "write",
+            clearRevision: 0,
+            writes: [
+              { kind: "create", key: foreignParent, value: savedParent },
+            ],
+          },
+          writer,
+        ).response.kind,
+      ).toBe("written");
+      writeFileSync(
+        archive,
+        JSON.stringify({
+          formatVersion: 1,
+          generation: 0,
+          body: { entries: { [archivedParent]: savedParent } },
+        }),
+      );
+      expect(
+        await app.invoke(
+          RunnerHostInvoke.authTokenStoreDeleteIfAccount,
+          IDENTITY.id,
+        ),
+      ).toMatchObject({ kind: "deleted" });
+      await app.state.flush();
+      const offer = {
+        family: "sends",
+        scan: {
+          kind: "complete",
+          batch: {
+            entries: {
+              [foreignStage]: stage,
+              [archivedStage]: archivedPick,
+              [orphan]: JSON.stringify({
+                target: { kind: "existing", hostId: "ownerless orphan" },
+              }),
+              [outgoing]: JSON.stringify({
+                userId: IDENTITY.id,
+                content: "retired outgoing text",
+              }),
+            },
+          },
+        },
+      } as const;
+      for (const path of [active, archive]) {
+        unreadable = path;
+        expect(await app.state.importLegacy(offer)).toEqual({
+          kind: "kept",
+          revision: 0,
+        });
+        expect(existsSync(stagedFile)).toBe(false);
+      }
+      unreadable = null;
+      vi.spyOn(undelivered, "applyLegacy").mockImplementation(() => {
+        throw new Error("destination is temporarily unavailable");
+      });
+      expect(await app.state.importLegacy(offer)).toEqual({
+        kind: "unsettled",
+      });
+      expect(existsSync(stagedFile)).toBe(true);
+    } finally {
+      await app.dispose();
+    }
+
+    const next = await registerAccountRetirement(makeStore(), null, options);
+    try {
+      expect(
+        await next.state.importLegacy({
+          family: "sends",
+          scan: { kind: "status" },
+        }),
+      ).toEqual({ kind: "unsettled" });
+      await next.state.recoverLegacy();
+      expect(
+        await next.state.importLegacy({
+          family: "sends",
+          scan: { kind: "status" },
+        }),
+      ).toEqual({ kind: "done" });
+      expect(existsSync(stagedFile)).toBe(false);
+      if (next.shared === null) throw new Error("missing shared stores");
+      const { undelivered } = next.shared;
+      expect(
+        undelivered.call({ kind: "get", key: foreignParent }, writer).response,
+      ).toMatchObject({ kind: "value", value: savedParent });
+      expect(
+        undelivered.call({ kind: "get", key: orphan }, writer).response,
+      ).toMatchObject({ kind: "value", value: null });
+      expect(
+        undelivered.call({ kind: "get", key: outgoing }, writer).response,
+      ).toMatchObject({ kind: "value", value: null });
+      expect(
+        undelivered.call({ kind: "get", key: foreignStage }, writer).response,
+      ).toMatchObject({ kind: "value", value: stage });
+      expect(
+        undelivered.call({ kind: "get", key: archivedStage }, writer).response,
+      ).toMatchObject({ kind: "value", value: archivedPick });
+      expect(
+        undelivered.call({ kind: "get", key: archivedParent }, writer).response,
+      ).toMatchObject({ kind: "value", value: null });
+    } finally {
+      await next.dispose();
+    }
+  });
+
   it("keeps retired text out of a first legacy import after sign-out and restart", async () => {
     const auth = makeStore();
     const token = "before-sign-out";
