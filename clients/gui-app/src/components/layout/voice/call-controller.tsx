@@ -918,8 +918,8 @@ export function CallController(): ReactNode {
   // the store's own listener runs first. A call, dialling or live, whose
   // sign-in is still found retired ends at once, with or without words
   // waiting. Otherwise the pump runs, so words held while the sign-in was
-  // suspended go once it is live. Subscribed for the controller's life, so no
-  // change can be missed.
+  // suspended are tried again once it is live. Subscribed for the
+  // controller's life, so no change can be missed.
   useEffect(() => {
     const subscription = auth.onVoiceCallStandingChange(() => {
       const authority = callAuthorityRef.current;
