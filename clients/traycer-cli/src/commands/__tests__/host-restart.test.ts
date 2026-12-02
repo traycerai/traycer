@@ -627,42 +627,42 @@ describe("buildHostRestartCommand", () => {
         ["-e", "setInterval(() => undefined, 1000);"],
         { stdio: "ignore" },
       );
-      await new Promise<void>((resolve, reject) => {
-        child.once("spawn", resolve);
-        child.once("error", reject);
-      });
-      if (child.pid === undefined)
-        throw new Error("fixture host did not spawn");
-      const identity = readProcessStartIdentity(child.pid);
-      if (identity === null)
-        throw new Error("fixture host has no start identity");
       const pidPath = hostPidMetadataPath("production");
-      mkdirSync(dirname(pidPath), { recursive: true });
-      const pidRecord = JSON.stringify({
-        pid: child.pid,
-        hostId: "fixture-host",
-        version: "2.0.0",
-        websocketUrl: "ws://127.0.0.1:54999/rpc",
-        startedAt: "2026-01-01T00:00:00.000Z",
-        processStartIdentity: identity,
-      });
-      writeFileSync(pidPath, pidRecord, "utf8");
-      if (plistPresent) {
-        const path = serviceManifestPath(label);
-        mkdirSync(dirname(path), { recursive: true });
-        writeFileSync(path, '<?xml version="1.0"?><plist/>', "utf8");
-      }
-      const calls: string[] = [];
-      const controller = createMacosController(async (_command, args) => {
-        calls.push(args.join(" "));
-        return {
-          stdout: "",
-          stderr: "Could not find specified service",
-          exitCode: 113,
-        };
-      });
-      mocks.realController = controller;
       try {
+        await new Promise<void>((resolve, reject) => {
+          child.once("spawn", resolve);
+          child.once("error", reject);
+        });
+        if (child.pid === undefined)
+          throw new Error("fixture host did not spawn");
+        const identity = readProcessStartIdentity(child.pid);
+        if (identity === null)
+          throw new Error("fixture host has no start identity");
+        mkdirSync(dirname(pidPath), { recursive: true });
+        const pidRecord = JSON.stringify({
+          pid: child.pid,
+          hostId: "fixture-host",
+          version: "2.0.0",
+          websocketUrl: "ws://127.0.0.1:54999/rpc",
+          startedAt: "2026-01-01T00:00:00.000Z",
+          processStartIdentity: identity,
+        });
+        writeFileSync(pidPath, pidRecord, "utf8");
+        if (plistPresent) {
+          const path = serviceManifestPath(label);
+          mkdirSync(dirname(path), { recursive: true });
+          writeFileSync(path, '<?xml version="1.0"?><plist/>', "utf8");
+        }
+        const calls: string[] = [];
+        const controller = createMacosController(async (_command, args) => {
+          calls.push(args.join(" "));
+          return {
+            stdout: "",
+            stderr: "Could not find specified service",
+            exitCode: 113,
+          };
+        });
+        mocks.realController = controller;
         await expect(controller.status(label)).resolves.toMatchObject({
           state: plistPresent ? "running" : "not-installed",
         });
@@ -684,6 +684,7 @@ describe("buildHostRestartCommand", () => {
 
         expect(calls.every((call) => call.startsWith("print "))).toBe(true);
         expect(child.exitCode).toBeNull();
+        expect(child.signalCode).toBeNull();
         expect(
           await (await import("node:fs/promises")).readFile(pidPath, "utf8"),
         ).toBe(pidRecord);
