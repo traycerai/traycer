@@ -47,6 +47,7 @@ import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEnvironmentHostLists } from "@/hooks/bots/use-environment-host-lists-query";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
+import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { useEnvironmentReviewHeldApplyMutation } from "@/hooks/environment/use-environment-review-held-apply-mutation";
 import { useEnvironmentReviewRecordMutation } from "@/hooks/environment/use-environment-review-record-mutation";
 import {
@@ -99,7 +100,9 @@ export function RetrospectiveSession(
     props.stopHostId,
     props.open && props.stopHostId !== null,
   );
-  const source = sourceUpload(props, status);
+  const unreachable =
+    useHostReachability(props.stopHostId ?? "").status === "unreachable";
+  const source = sourceUpload(props, status, unreachable);
   return (
     <>
       {source === "unasked" ? (
@@ -130,19 +133,22 @@ export function RetrospectiveSession(
 
 /**
  * Whether the source computer's planes record an upload no person accepted:
- * `pending` until they are read or settled as unreadable (no computer, a host
- * without the read, a failed read, or an answer with no planes).
+ * `pending` until they are read or settled as unreadable (no computer, one the
+ * window cannot reach, a host without the read, a failed read, or an answer
+ * with no planes).
  */
 function sourceUpload(
   props: RetrospectiveSessionProps,
   status: EnvironmentRead<EnvironmentStatusResponseV13>,
+  unreachable: boolean,
 ): "unasked" | "other" | "pending" {
   if (props.stopClient === null || props.stopHostId === null) return "other";
   if (status.data !== null)
     return sharedWithoutAsking(planesFromStatus(status.data))
       ? "unasked"
       : "other";
-  if (status.supported === false || status.isError) return "other";
+  if (unreachable || status.supported === false || status.isError)
+    return "other";
   return "pending";
 }
 

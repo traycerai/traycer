@@ -182,6 +182,7 @@ interface SessionHarness {
   readonly setListAnswering: (answering: boolean) => void;
   readonly statusReads: () => number;
   readonly listReads: () => number;
+  readonly sourceStatusReads: () => number;
 }
 
 /** A held entry with the facts the review sheet displays. */
@@ -227,7 +228,8 @@ function renderSessionWith(
      * The hold's source is another computer than the one reading: its own
      * `environment.review` dates the upload, or fails.
      */
-    readonly source?: { readonly evidenceAt: number | null } | "review-fails";
+    readonly source?:
+      { readonly evidenceAt: number | null } | "review-fails" | "no-manifest";
     /** The source computer's `environment.status` is not answered until released. */
     readonly holdStatus?: boolean;
     /** `environment.list` fails until the harness is told it answers. */
@@ -295,15 +297,19 @@ function renderSessionWith(
     contextMetadata: { userId: "user-1", username: "user-1" },
   });
   const source = session.source;
+  let sourceStatusReads = 0;
   const sourceClient =
     source === undefined
       ? client
       : buildEnvironmentClient({
           hostId: SOURCE_HOST_ID,
           handlers: {
-            "environment.status": () => status,
+            "environment.status": () => {
+              sourceStatusReads += 1;
+              return status;
+            },
             "environment.review": () => {
-              if (source === "review-fails")
+              if (source === "review-fails" || source === "no-manifest")
                 throw new Error("the source's review cannot be read");
               return {
                 shownAt: null,
@@ -370,7 +376,8 @@ function renderSessionWith(
   });
   if (session.fullManifest === true)
     recordNegotiatedHostManifest(mockLocalHostEntry.hostId, fullHostManifest());
-  if (source !== undefined)
+  // A source with no manifest answers no method: nothing is asked of it.
+  if (source !== undefined && source !== "no-manifest")
     recordNegotiatedHostManifest(SOURCE_HOST_ID, {
       "environment.status": { major: 1, minor: 1 },
       "environment.review": { major: 1, minor: 2 },
@@ -419,6 +426,7 @@ function renderSessionWith(
     },
     statusReads: () => statusReads,
     listReads: () => listReads,
+    sourceStatusReads: () => sourceStatusReads,
   };
 }
 
@@ -816,6 +824,30 @@ describe("<RetrospectiveSession /> a Stop pressed on the retrospective", () => {
         "The sign-in for Work wasn't kept. It works until Codex asks for a new sign-in.",
       ),
     ).toBeTruthy();
+  });
+});
+
+describe("<RetrospectiveSession /> a source computer the window cannot reach", () => {
+  it("opens Personal's review without asking the computer for its status", async () => {
+    const recorded: string[] = [];
+    const view = renderSessionWith(
+      SHARED_UNRECORDED,
+      readableHeldEntries(),
+      recorded,
+      {
+        onOpenChange: vi.fn(),
+        evidenceAt: EVIDENCE_AT,
+        source: "no-manifest",
+      },
+    );
+
+    const dialog = await findPersonalReview();
+    expect(
+      await within(dialog).findByTestId("retrospective-held-var-1"),
+    ).toBeTruthy();
+    expectNoRetrospective(dialog);
+    expect(view.sourceStatusReads()).toBe(0);
+    expect(recorded).toEqual([]);
   });
 });
 
