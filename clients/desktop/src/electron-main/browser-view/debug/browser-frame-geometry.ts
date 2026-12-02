@@ -17,7 +17,7 @@ export interface CssRect {
 
 /** A part of the tab's viewport, and how large the tab draws it. */
 export interface ViewportRegion {
-  /** In the tab viewport's CSS px. */
+  /** In the tab viewport's device px, as Chromium draws it. */
   readonly rect: CssRect;
   readonly devicePixelsPerCssPixel: number;
 }
@@ -79,13 +79,14 @@ const CLIP_BOXES = [
  * reserved scrollbar gutter, a back face that may be hidden, or one past an
  * ancestor that may or may not contain the box) sets `inexact`. Overflow on
  * the root, and on a body Chromium hands it from, belongs to the viewport,
- * which {@link READ_SHOWN} cuts by.
+ * which {@link READ_SHOWN} cuts by. On the way it records each
+ * {@link Step} that moves the owner, and each cut's depth among them.
  */
 const READ_CLIPS = `function () {
   const XHTML = "http://www.w3.org/1999/xhtml";
   const BOX = "(${CLIP_BOXES.join("|")})";
   const elements = [];
-  const out = { hidden: false, inexact: false, clips: [], slots: [] };
+  const out = { hidden: false, inexact: false, clips: [], slots: [], steps: [] };
   const answer = () => [JSON.stringify(out), ...elements];
   const fail = () => { out.inexact = true; return answer(); };
   const at = (element) => elements.push(element);
@@ -116,13 +117,72 @@ const READ_CLIPS = `function () {
     /\\b(transform|translate|rotate|scale|perspective|filter|backdrop-filter)\\b/.test(s.willChange);
   const mayContain = (s) => s.containerType !== "normal" || !none(s.offsetPath) || s.willChange !== "auto";
   const sized = (s) => [s.boxSizing === "border-box", px(s.width), px(s.height)];
+  // Element px to the document's client px.
+  const zoomOf = (node) => (node.currentCSSZoom || 1) / (root.currentCSSZoom || 1);
+  const words = (value) => value === "none" ? [] : value.split(" ");
+  const pxOnly = (value) => /^-?[\\d.]+(e-?\\d+)?px$/.test(value) ? px(value) : NaN;
+  // A box's transform as [a, b, c, d, e, f], as a 2D matrix() is written;
+  // null for one that is not a 2D map.
+  const affine = (s) => {
+    let [a, b, c, d, e, f] = [1, 0, 0, 1, 0, 0];
+    const written = /^matrix(3d)?\\((.*)\\)$/.exec(s.transform);
+    if (s.transform !== "none") {
+      if (written === null) return null;
+      const v = written[2].split(",").map(Number);
+      if (written[1] === undefined && v.length === 6) [a, b, c, d, e, f] = v;
+      else if (v.length === 16 && [2, 3, 6, 7, 8, 9, 11, 14].every((i) => v[i] === 0) && v[10] === 1 && v[15] === 1) {
+        [a, b, c, d, e, f] = [v[0], v[1], v[4], v[5], v[12], v[13]];
+      } else return null;
+    }
+    const [sx = "1", sy = sx, sz = "1"] = words(s.scale);
+    const [tx = "0px", ty = "0px", tz = "0px"] = words(s.translate);
+    const turn = words(s.rotate);
+    if (sz !== "1" || tz !== "0px" || turn.length > 1) return null;
+    const degrees = turn.length === 0 ? 0 : /^-?[\\d.]+(e-?\\d+)?deg$/.test(turn[0]) ? px(turn[0]) : NaN;
+    const quarter = ((degrees % 360) + 360) % 360;
+    const [cos, sin] = quarter % 90 === 0 ? [[1, 0], [0, 1], [-1, 0], [0, -1]][quarter / 90]
+      : [Math.cos((degrees * Math.PI) / 180), Math.sin((degrees * Math.PI) / 180)];
+    const [x, y] = [px(sx), px(sy)];
+    // rotate · scale · the transform list, and its translation after them.
+    const map = [cos * x * a - sin * y * b, sin * x * a + cos * y * b, cos * x * c - sin * y * d, sin * x * c + cos * y * d,
+      pxOnly(tx) + cos * x * e - sin * y * f, pxOnly(ty) + sin * x * e + cos * y * f];
+    return map.every(Number.isFinite) ? map : null;
+  };
+  // What a box's own drawing does to the boxes it holds, recorded as a step:
+  // a box Chromium draws from a whole device px of its own, or one moved
+  // whole by a translation it does not round.
+  const placeBox = (element, s, replaced) => {
+    if (!replaced && s.display === "inline") return true;
+    if (!none(s.offsetPath)) return false;
+    const moved = !none(s.transform) || !none(s.translate) || !none(s.rotate) || !none(s.scale);
+    const map = moved ? affine(s) : [1, 0, 0, 1, 0, 0];
+    if (map === null) return false;
+    const zoom = zoomOf(element);
+    const [ox, oy, oz = "0px"] = moved ? s.transformOrigin.split(" ") : ["0px", "0px"];
+    const origin = [pxOnly(ox) * zoom, pxOnly(oy) * zoom];
+    if (!origin.every(Number.isFinite) || oz !== "0px") return false;
+    const shift = [map[4] * zoom, map[5] * zoom];
+    const linear = map[0] === 1 && map[1] === 0 && map[2] === 0 && map[3] === 1;
+    if (!linear || paints(s) || /\\b(transform|translate|rotate|scale)\\b/.test(s.willChange)) {
+      out.steps.push({ kind: "space", at: element === this ? null : at(element), linear: map.slice(0, 4), shift, origin });
+    } else if (shift[0] !== 0 || shift[1] !== 0) {
+      out.steps.push({ kind: "shift", x: shift[0], y: shift[1] });
+    }
+    return true;
+  };
+  // A scroll container moves what it holds by its scroll offset.
+  const scrolls = (value) => value === "auto" || value === "scroll" || value === "hidden";
+  const scrolled = (element) => {
+    const zoom = zoomOf(element);
+    out.steps.push({ kind: "scroll", x: element.scrollLeft * zoom, y: element.scrollTop * zoom });
+  };
   const inset = (element, s) => {
     const shape = new RegExp("^(?:" + BOX + " )?inset\\\\(([^()]*)\\\\)(?: " + BOX + ")?$").exec(s.clipPath);
     if (s.display === "inline" || shape === null || shape[2].includes("round")) return false;
     const parts = shape[2].trim().split(/\\s+/);
     if (parts.length > 4 || !parts.every((part) => /^-?\\d+(\\.\\d+)?(px|%)$/.test(part))) return false;
     const [top, right = top, bottom = top, left = right] = parts;
-    out.clips.push({ kind: "inset", at: at(element), box: shape[1] || shape[3] || "border-box",
+    out.clips.push({ kind: "inset", at: at(element), depth: out.steps.length, box: shape[1] || shape[3] || "border-box",
       sized: sized(s), insets: [top, right, bottom, left].map((part) => [px(part), part.endsWith("%")]) });
     return true;
   };
@@ -150,6 +210,7 @@ const READ_CLIPS = `function () {
   };
   const owner = getComputedStyle(this);
   if (rounded(owner) || shaped(this, owner) || owner.backfaceVisibility === "hidden") return fail();
+  if (!placeBox(this, owner, true)) return fail();
   if (topLayer(this)) return answer();
   let escape = positioned(owner);
   let unsure = false;
@@ -171,6 +232,7 @@ const READ_CLIPS = `function () {
     if (shaped(node, s)) return fail();
     const viewport = node === root || (node === body && node.parentNode === root &&
       !cuts(rootStyle) && !contained(rootStyle) && !contained(s));
+    if (!viewport && s.display !== "inline" && (scrolls(s.overflowX) || scrolls(s.overflowY))) scrolled(node);
     if (cuts(s)) {
       if (viewport ? paints(s) : rounded(s)) return fail();
       if (((s.overflowX === "clip" || s.overflowY === "clip" || paints(s)) && s.overflowClipMargin !== "0px") ||
@@ -178,11 +240,14 @@ const READ_CLIPS = `function () {
         return fail();
       }
       if (!viewport) {
-        out.clips.push({ kind: "overflow", at: at(node), sized: sized(s),
+        out.clips.push({ kind: "overflow", at: at(node), depth: out.steps.length, sized: sized(s),
           axes: [s.overflowX !== "visible" || paints(s), s.overflowY !== "visible" || paints(s)],
           padding: [s.paddingTop, s.paddingRight, s.paddingBottom, s.paddingLeft].map(px) });
       }
     }
+    if (!placeBox(node, s, false)) return fail();
+    // The viewport scrolls everything its root does not hand to a fixed box.
+    if (node === root) scrolled(document.scrollingElement || root);
     if (topLayer(node)) break;
     escape = positioned(s);
   }
@@ -232,13 +297,29 @@ interface FrameUnits {
   readonly scale: number;
 }
 
+/**
+ * Where Chromium draws a document's origin in the tab, in device px: `drawn`
+ * where its layout puts it, `snapped` where Chromium draws it, and `linear`
+ * how many device px it draws each of its own layout px at.
+ */
+interface DocumentSpace {
+  readonly drawn: Point;
+  readonly snapped: Point;
+  readonly linear: Linear;
+}
+
 interface Placement {
   /**
    * Null when no exact map exists, as for a frame drawn transformed, and
    * unread for the frame measured and for one that does not show.
    */
   readonly units: FrameUnits | null;
+  /** What of the frame shows, in the tab's device px; null for none. */
   readonly visible: CssRect | null;
+  /** The frame's document. */
+  readonly space: DocumentSpace;
+  /** Layout px per client px of the frame's document. */
+  readonly zoom: number;
 }
 
 /**
@@ -263,7 +344,43 @@ interface ClipDescriptor {
   readonly clips: readonly Clip[];
   /** Answer indices of nodes a closed shadow tree's slot may hold. */
   readonly slots: readonly number[];
+  /** What moves the owner within its document, nearest first. */
+  readonly steps: readonly Step[];
 }
+
+interface Point {
+  readonly x: number;
+  readonly y: number;
+}
+
+/** `[a, b, c, d]`: a point `(x, y)` goes to `(a x + c y, b x + d y)`. */
+type Linear = readonly [number, number, number, number];
+
+/**
+ * One thing between a frame owner and its document's origin that moves it,
+ * in the document's client px:
+ * - `scroll`: a scroll container's offset, which Chromium draws rounded to a
+ *   whole device px;
+ * - `shift`: a translation, which it draws as it is;
+ * - `space`: a box Chromium draws from the nearest whole device px to where
+ *   it is laid out (a transform that is not a translation, paint
+ *   containment, `will-change` of a transform), and everything in it from
+ *   there. Its transform is `linear` about `origin`, then `shift`. `at` is
+ *   its answer index, null for the owner.
+ */
+type Step =
+  | {
+      readonly kind: "scroll" | "shift";
+      readonly x: number;
+      readonly y: number;
+    }
+  | {
+      readonly kind: "space";
+      readonly at: number | null;
+      readonly linear: Linear;
+      readonly shift: Point;
+      readonly origin: Point;
+    };
 
 /** `[border-box sizing, computed width, computed height]`, in its own px. */
 type ComputedSize = readonly [boolean, number, number];
@@ -272,6 +389,8 @@ type Clip =
   | {
       readonly kind: "overflow";
       readonly at: number;
+      /** The steps that move it are those from this index on. */
+      readonly depth: number;
       readonly sized: ComputedSize;
       /** Whether it cuts across, and down. */
       readonly axes: readonly [boolean, boolean];
@@ -281,17 +400,24 @@ type Clip =
   | {
       readonly kind: "inset";
       readonly at: number;
+      readonly depth: number;
       readonly sized: ComputedSize;
       readonly box: (typeof CLIP_BOXES)[number];
       /** Top, right, bottom, left: a length in its own px, or a percentage. */
       readonly insets: readonly (readonly [number, boolean])[];
     };
 
+/** A frame owner as its parent frame's session reports it. */
 interface OwnerBox {
   /** The owner's content box as drawn, in its frame's reported px. */
-  readonly rect: CssRect;
-  /** The part of `rect` its own document does not cut away; null for none. */
-  readonly shown: CssRect | null;
+  readonly content: CssRect;
+  /** Where the content box's own top-left is drawn. */
+  readonly contentOrigin: Point;
+  readonly border: UprightQuad;
+  /** What its document cuts it with, and what moves it there. */
+  readonly clips: readonly PlacedClip[];
+  readonly steps: readonly DrawnStep[];
+  readonly chromium: ChromiumShown;
   /** Null when not read: nothing is measured inside the frame. */
   readonly laidOut: {
     /** The owner's CSS zoom, which the frame it holds is drawn at too. */
@@ -312,7 +438,9 @@ interface OwnerBox {
  * upright rectangle. It reports the box in its own frame's px, which a CSS
  * zoom on that frame's owner scales; and in an out-of-process frame's session,
  * in that frame's own px, which are where it shows only while nothing but a
- * zoom or a move transforms that frame. Null when none of the frame shows,
+ * zoom or a move transforms that frame. The answer is where Chromium draws
+ * that, in the tab's device px: each frame from a whole device px of its own
+ * (see {@link snapContexts}). Null when none of the frame shows,
  * which includes an owner with no box at all (`display: none`) and one its
  * document does not show. Throws {@link INEXACT_FRAME_MESSAGE} when no exact
  * rectangle gives its place.
@@ -339,41 +467,92 @@ export async function measureFrameInViewport(
   const place = memo(async (id: string): Promise<Placement> => {
     const parentFrameId = port.parentOf(id);
     if (parentFrameId === null) {
+      const { rect, devicePixelsPerCssPixel } = await viewport;
       return {
         units: { x: 0, y: 0, scale: 1 },
-        visible: (await viewport).rect,
+        visible: scaleRect(rect, devicePixelsPerCssPixel),
+        space: { drawn: ORIGIN, snapped: ORIGIN, linear: IDENTITY },
+        zoom: devicePixelsPerCssPixel,
       };
     }
     const measured = id === frameId;
     // Every level of the walk is measured at once; each waits only for its
     // own reads.
-    const [box, parent, route] = await Promise.all([
-      resolve(parentFrameId).then(({ sessionId }) =>
-        measureOwnerBox(port, {
-          frameId: id,
-          parentFrameId,
-          sessionId: sessionId ?? undefined,
-          readLaidOut: !measured,
-        }),
-      ),
-      place(parentFrameId),
-      measured ? null : resolve(id),
-    ]);
-    if (box === null || parent.visible === null) {
-      return { units: null, visible: null };
-    }
+    const [box, parent, route, { devicePixelsPerCssPixel }] = await Promise.all(
+      [
+        resolve(parentFrameId).then(({ sessionId }) =>
+          measureOwnerBox(port, {
+            frameId: id,
+            parentFrameId,
+            sessionId: sessionId ?? undefined,
+            readLaidOut: !measured,
+          }),
+        ),
+        place(parentFrameId),
+        measured ? null : resolve(id),
+        viewport,
+      ],
+    );
+    const unshown = {
+      units: null,
+      visible: null,
+      space: parent.space,
+      zoom: 0,
+    };
+    if (box === null || parent.visible === null) return unshown;
     if (parent.units === null) throw new Error(INEXACT_FRAME_MESSAGE);
     const { x, y, scale } = parent.units;
-    const toTab = (local: CssRect): CssRect => ({
-      x: x + scale * local.x,
-      y: y + scale * local.y,
-      width: scale * local.width,
-      height: scale * local.height,
+    // From the session's reported px to the tab's device px.
+    const device = (point: Point): Point => ({
+      x: (x + scale * point.x) * devicePixelsPerCssPixel,
+      y: (y + scale * point.y) * devicePixelsPerCssPixel,
     });
-    const rect = toTab(box.rect);
-    const visible =
-      box.shown === null ? null : intersect(toTab(box.shown), parent.visible);
-    const placed = { visible };
+    const deviceEdges = (edges: Edges): Edges => {
+      const corner = device({ x: edges.left, y: edges.top });
+      const far = device({ x: edges.right, y: edges.bottom });
+      return { left: corner.x, top: corner.y, right: far.x, bottom: far.y };
+    };
+    const shown = agreedShown(
+      box.content,
+      box.clips.map(({ edges }) => edges),
+      box.border,
+      box.chromium,
+      isUpright(parent.space.linear),
+    );
+    if (shown === null) return unshown;
+    const contexts = snapContexts(
+      parent.space,
+      box.steps.map((step) =>
+        step.kind === "space" ? { ...step, drawn: device(step.drawn) } : step,
+      ),
+      parent.zoom,
+    );
+    const owner = contexts[0];
+    if (owner === undefined) throw new Error(INEXACT_FRAME_MESSAGE);
+    const frame = snappedFrame(
+      owner,
+      device(box.contentOrigin),
+      scaleRect(box.content, scale * devicePixelsPerCssPixel),
+    );
+    const cuts = [
+      ...box.clips,
+      ...(shown.scrollport === null
+        ? []
+        : [{ edges: edgesOf(shown.scrollport), depth: box.steps.length }]),
+    ].map(({ edges, depth }) => {
+      const context = contexts[depth];
+      if (context === undefined) throw invalidCdpResponse("depth");
+      return snappedEdges(context, deviceEdges(edges));
+    });
+    const visible = cuts.reduce<CssRect | null>(
+      (rect, edges) => (rect === null ? null : cutTo(rect, edges)),
+      intersect(frame.rect, parent.visible),
+    );
+    const placed = {
+      visible,
+      space: frame.space,
+      zoom: parent.zoom * (box.laidOut?.zoom ?? 1),
+    };
     if (box.laidOut === null || route === null) {
       return { ...placed, units: null };
     }
@@ -381,12 +560,18 @@ export async function measureFrameInViewport(
     if (route.childTargetId !== id) {
       return { ...placed, units: { x, y, scale: scale * zoom } };
     }
-    // An out-of-process frame's session reports from its own origin.
+    // An out-of-process frame's session reports from its own origin, and its
+    // own px are where it shows only while it is drawn upright.
+    const origin = {
+      x: x + scale * box.content.x,
+      y: y + scale * box.content.y,
+    };
     return {
       ...placed,
-      units: untransformed
-        ? { x: rect.x, y: rect.y, scale: scale * zoom }
-        : null,
+      units:
+        untransformed && isUpright(owner.space.linear)
+          ? { ...origin, scale: scale * zoom }
+          : null,
     };
   });
 
@@ -399,23 +584,22 @@ export async function measureFrameInViewport(
 
 /**
  * The device-px rect of the copy a frame shows in, or null if it is off the
- * copy. Each edge is the nearest device pixel to Chromium's unsnapped box, as
- * Chromium's own clip rounds it; rounding outward would take a row or column
- * of the owner's border.
+ * copy. Its edges are whole device px, except where a frame is drawn scaled:
+ * there each is the nearest, and the copy has the edge as the screen
+ * composites it.
  */
 export function frameRectInImage(
   frame: ViewportRegion,
   image: { readonly width: number; readonly height: number },
 ): BrowserViewCropRect | null {
-  const scale = frame.devicePixelsPerCssPixel;
-  const left = Math.round(frame.rect.x * scale);
-  const top = Math.round(frame.rect.y * scale);
+  const left = Math.round(frame.rect.x);
+  const top = Math.round(frame.rect.y);
   return intersect(
     {
       x: left,
       y: top,
-      width: Math.round((frame.rect.x + frame.rect.width) * scale) - left,
-      height: Math.round((frame.rect.y + frame.rect.height) * scale) - top,
+      width: Math.round(frame.rect.x + frame.rect.width) - left,
+      height: Math.round(frame.rect.y + frame.rect.height) - top,
     },
     { x: 0, y: 0, ...image },
   );
@@ -589,11 +773,23 @@ async function measureOwnerBox(
     );
     const content = uprightQuad(model.content, "DOM.getBoxModel.model.content");
     const border = uprightQuad(model.border, "DOM.getBoxModel.model.border");
-    const { hidden, edges } = await cut;
+    const { hidden, clips, steps } = await cut;
     if (hidden) return null;
+    const borderOrigin = quadOrigin(
+      model.border,
+      "DOM.getBoxModel.model.border",
+    );
     const placed = {
-      rect: content.rect,
-      shown: agreedShown(content.rect, edges, border, await chromiumShown),
+      content: content.rect,
+      contentOrigin: quadOrigin(model.content, "DOM.getBoxModel.model.content"),
+      border,
+      clips,
+      steps: steps.map((step): DrawnStep =>
+        step.kind === "space"
+          ? { ...step, drawn: step.drawn ?? borderOrigin }
+          : step,
+      ),
+      chromium: await chromiumShown,
     };
     if (laidOut === null) return { ...placed, laidOut: null };
     const [zoom, width, height, borderBox] = await laidOut;
@@ -693,32 +889,33 @@ async function readShown(
 }
 
 /**
- * The part of the owner's content box `content` that shows in its document:
- * cut by the walk's `edges` and by the document's scrollport, as Chromium
- * reports it. Chromium's own placement of what shows must agree with that,
- * or it throws {@link INEXACT_FRAME_MESSAGE}: Chromium clips in ways the walk
- * does not model. Its rects are in the document's client px; the owner's
- * border box, there and as reported, maps one to the other while it is drawn
- * upright and unmirrored. Otherwise only an owner nothing cuts is placed.
+ * Whether any of the owner's content box `content` shows in its document, cut
+ * by the walk's `edges` and by the document's scrollport, as Chromium reports
+ * it; null when none does, which includes an owner drawn with no area.
+ * Chromium's own placement of what shows must agree with that, or it throws
+ * {@link INEXACT_FRAME_MESSAGE}: Chromium clips in ways the walk does not
+ * model. Its rects are in the document's client px; the owner's border box,
+ * bounded, there and as reported, maps one to the other while the document is
+ * drawn `upright` and unmirrored, whatever the owner's own transform.
+ * Otherwise only an owner nothing cuts is placed. Answers the scrollport in
+ * reported px, null where it does not cut.
  */
 function agreedShown(
   content: CssRect,
   edges: readonly Edges[],
-  border: {
-    readonly rect: CssRect;
-    readonly across: number;
-    readonly down: number;
-  },
+  border: UprightQuad,
   chromium: ChromiumShown,
-): CssRect | null {
+  upright: boolean,
+): { readonly scrollport: CssRect | null } | null {
   const { intersecting, intersection, root, owner } = chromium;
+  if (!(border.rect.width > 0 && border.rect.height > 0)) return null;
   const walked = edges.reduce<CssRect | null>(
     (rect, edge) => (rect === null ? null : cutTo(rect, edge)),
     content,
   );
-  if (!(border.across > 0 && border.down > 0)) {
+  if (!upright) {
     if (edges.length === 0 && intersecting && same(intersection, owner)) {
-      return content;
+      return { scrollport: null };
     }
     throw new Error(INEXACT_FRAME_MESSAGE);
   }
@@ -733,14 +930,245 @@ function agreedShown(
     width: client.width * across,
     height: client.height * down,
   });
-  const shown = walked === null ? null : intersect(walked, reported(root));
+  const scrollport = reported(root);
+  const shown = walked === null ? null : intersect(walked, scrollport);
   const placed = intersecting
     ? intersect(reported(intersection), content)
     : null;
   const agree =
     shown === null || placed === null ? shown === placed : same(shown, placed);
   if (!agree) throw new Error(INEXACT_FRAME_MESSAGE);
-  return shown;
+  return shown === null ? null : { scrollport };
+}
+
+const ORIGIN: Point = { x: 0, y: 0 };
+const IDENTITY: Linear = [1, 0, 0, 1];
+
+/**
+ * A {@link PlacedStep} with every space's drawn origin known: in the owner's
+ * reported px as its box model gives it, and in the tab's device px for
+ * {@link snapContexts}.
+ */
+type DrawnStep =
+  | {
+      readonly kind: "scroll" | "shift";
+      readonly x: number;
+      readonly y: number;
+    }
+  | {
+      readonly kind: "space";
+      readonly drawn: Point;
+      readonly linear: Linear;
+      readonly shift: Point;
+      readonly origin: Point;
+    };
+
+/**
+ * The space a box is drawn in, and the scroll offsets and translations
+ * between its origin and the box, in that space's layout px.
+ */
+interface SnapContext {
+  readonly space: DocumentSpace;
+  readonly scrolls: readonly Point[];
+  readonly shifts: readonly Point[];
+}
+
+/**
+ * Where Chromium draws what is placed at each depth of a document's steps:
+ * entry `d` is for a box the steps from index `d` on move, the last for the
+ * document's own origin. Chromium lays a document out in device px. It draws
+ * each space from the nearest whole device px to where it is laid out in the
+ * space around it, less each scroll offset between, each rounded to a whole
+ * device px, plus each translation between, as it is. `zoom` is the
+ * document's layout px per client px.
+ */
+function snapContexts(
+  root: DocumentSpace,
+  steps: readonly DrawnStep[],
+  zoom: number,
+): SnapContext[] {
+  const contexts: SnapContext[] = [{ space: root, scrolls: [], shifts: [] }];
+  const laidOut = (point: Point): Point => scalePoint(point, zoom);
+  for (const step of [...steps].reverse()) {
+    const outer = contexts[0];
+    if (outer === undefined) break;
+    if (step.kind !== "space") {
+      const moved = laidOut(step);
+      contexts.unshift(
+        step.kind === "scroll"
+          ? { ...outer, scrolls: [...outer.scrolls, moved] }
+          : { ...outer, shifts: [...outer.shifts, moved] },
+      );
+      continue;
+    }
+    // Where the space's own top-left is laid out, before its own transform:
+    // its transform moves it by `lead`.
+    const origin = laidOut(step.origin);
+    const lead = add(
+      laidOut(step.shift),
+      sub(origin, apply(step.linear, origin)),
+    );
+    const laid = sub(
+      solve(outer.space.linear, sub(step.drawn, outer.space.drawn)),
+      lead,
+    );
+    contexts.unshift({
+      space: {
+        drawn: step.drawn,
+        snapped: add(
+          outer.space.snapped,
+          apply(outer.space.linear, add(snapLocal(outer, laid), lead)),
+        ),
+        linear: compose(outer.space.linear, step.linear),
+      },
+      scrolls: [],
+      shifts: [],
+    });
+  }
+  return contexts;
+}
+
+/**
+ * The frame an owner holds, as Chromium draws it: its content box from the
+ * nearest whole device px to where it is laid out, at its laid-out size
+ * rounded to a whole device px. `origin` is where the content box's own
+ * top-left is drawn, `rect` the box drawn, both unsnapped in device px. Also
+ * the frame's document, which is drawn from there.
+ */
+function snappedFrame(
+  context: SnapContext,
+  origin: Point,
+  rect: CssRect,
+): { readonly rect: CssRect; readonly space: DocumentSpace } {
+  const { linear, drawn, snapped } = context.space;
+  const local = snapLocal(context, solve(linear, sub(origin, drawn)));
+  const extent = solve(linear, { x: rect.width, y: rect.height });
+  const size = { x: snap(Math.abs(extent.x)), y: snap(Math.abs(extent.y)) };
+  return {
+    rect: spanned(
+      add(snapped, apply(linear, local)),
+      add(snapped, apply(linear, add(local, size))),
+    ),
+    space: {
+      drawn: origin,
+      snapped: add(snapped, apply(linear, local)),
+      linear,
+    },
+  };
+}
+
+/** A cut, as Chromium draws it: each edge snapped as a box placed there. */
+function snappedEdges(context: SnapContext, edges: Edges): Edges {
+  const { linear, drawn, snapped } = context.space;
+  const place = (corner: Point): Point =>
+    add(
+      snapped,
+      apply(linear, snapLocal(context, solve(linear, sub(corner, drawn)))),
+    );
+  const near = place({ x: edges.left, y: edges.top });
+  const far = place({ x: edges.right, y: edges.bottom });
+  // Edges, not a size: an edge a cut leaves open is infinite.
+  return {
+    left: Math.min(near.x, far.x),
+    top: Math.min(near.y, far.y),
+    right: Math.max(near.x, far.x),
+    bottom: Math.max(near.y, far.y),
+  };
+}
+
+/**
+ * A point laid out at `local` in a context's space, scrolled and translated,
+ * moved to where Chromium draws it.
+ */
+function snapLocal(context: SnapContext, local: Point): Point {
+  const total = (points: readonly Point[], each: (value: number) => number) =>
+    points.reduce<Point>(
+      (sum, point) => ({ x: sum.x + each(point.x), y: sum.y + each(point.y) }),
+      ORIGIN,
+    );
+  const scrolled = total(context.scrolls, (value) => value);
+  const drawnScroll = total(context.scrolls, snap);
+  const shifted = total(context.shifts, (value) => value);
+  const axis = (key: "x" | "y"): number =>
+    snap(local[key] + scrolled[key] - shifted[key]) -
+    drawnScroll[key] +
+    shifted[key];
+  return { x: axis("x"), y: axis("y") };
+}
+
+/**
+ * The nearest whole device px, halves up, to a length Chromium lays out in
+ * 1/64 device px.
+ */
+function snap(layout: number): number {
+  return Math.floor(Math.round(layout * 64) / 64 + 0.5);
+}
+
+/** `linear` applied to `point`, exact for the infinite edges of a cut. */
+function apply([a, b, c, d]: Linear, point: Point): Point {
+  if (b === 0 && c === 0) return { x: a * point.x, y: d * point.y };
+  if (a === 0 && d === 0) return { x: c * point.y, y: b * point.x };
+  return { x: a * point.x + c * point.y, y: b * point.x + d * point.y };
+}
+
+/**
+ * The point `linear` takes to `point`. Throws
+ * {@link INEXACT_FRAME_MESSAGE} for a map that turns a box off upright.
+ */
+function solve([a, b, c, d]: Linear, point: Point): Point {
+  if (b === 0 && c === 0) return { x: point.x / a, y: point.y / d };
+  if (a === 0 && d === 0) return { x: point.y / b, y: point.x / c };
+  throw new Error(INEXACT_FRAME_MESSAGE);
+}
+
+function compose([a, b, c, d]: Linear, [e, f, g, h]: Linear): Linear {
+  return [a * e + c * f, b * e + d * f, a * g + c * h, b * g + d * h];
+}
+
+function isUpright([a, b, c, d]: Linear): boolean {
+  return b === 0 && c === 0 && a > 0 && d > 0;
+}
+
+function add(a: Point, b: Point): Point {
+  return { x: a.x + b.x, y: a.y + b.y };
+}
+
+function sub(a: Point, b: Point): Point {
+  return { x: a.x - b.x, y: a.y - b.y };
+}
+
+function scalePoint(point: Point, factor: number): Point {
+  return { x: point.x * factor, y: point.y * factor };
+}
+
+function scaleRect(rect: CssRect, factor: number): CssRect {
+  return {
+    x: rect.x * factor,
+    y: rect.y * factor,
+    width: rect.width * factor,
+    height: rect.height * factor,
+  };
+}
+
+/** The rectangle two points span. */
+function spanned(one: Point, two: Point): CssRect {
+  const x = Math.min(one.x, two.x);
+  const y = Math.min(one.y, two.y);
+  return {
+    x,
+    y,
+    width: Math.max(one.x, two.x) - x,
+    height: Math.max(one.y, two.y) - y,
+  };
+}
+
+function edgesOf(rect: CssRect): Edges {
+  return {
+    left: rect.x,
+    top: rect.y,
+    right: rect.x + rect.width,
+    bottom: rect.y + rect.height,
+  };
 }
 
 function same(a: CssRect, b: CssRect): boolean {
@@ -792,19 +1220,47 @@ async function readLaidOutBox(
   ];
 }
 
+/** A cut, in the owner's reported px, and the steps that move it. */
+interface PlacedClip {
+  readonly edges: Edges;
+  readonly depth: number;
+}
+
 /**
- * {@link READ_CLIPS} on the owner, with each cut it names placed in the
- * owner's reported px. `hidden` when the owner's document does not show it at
- * all. Throws {@link INEXACT_FRAME_MESSAGE} for a cut no rectangle
- * gives, and for a node a closed shadow tree's slot holds, whose ancestors
- * there the read cannot walk.
+ * A {@link Step}, with a space's drawn origin in the owner's reported px:
+ * where its own top-left corner is drawn, null for the owner's.
+ */
+type PlacedStep =
+  | {
+      readonly kind: "scroll" | "shift";
+      readonly x: number;
+      readonly y: number;
+    }
+  | {
+      readonly kind: "space";
+      readonly drawn: Point | null;
+      readonly linear: Linear;
+      readonly shift: Point;
+      readonly origin: Point;
+    };
+
+/**
+ * {@link READ_CLIPS} on the owner, with each cut it names, and each space,
+ * placed in the owner's reported px. `hidden` when the owner's document does
+ * not show it at all. Throws {@link INEXACT_FRAME_MESSAGE} for a cut no
+ * rectangle gives, and for a node a closed shadow tree's slot holds, whose
+ * ancestors there the read cannot walk.
  */
 async function readClips(
   port: FrameGeometryPort,
   objectId: string,
   objectGroup: string,
   sessionId: string | undefined,
-): Promise<{ hidden: boolean; edges: readonly Edges[] }> {
+): Promise<{
+  hidden: boolean;
+  clips: readonly PlacedClip[];
+  steps: readonly PlacedStep[];
+}> {
   const answer = requireString(
     requireRecord(
       requireRecord(
@@ -845,8 +1301,20 @@ async function readClips(
     requireString(properties.get("0")?.value, "Runtime.getProperties.result"),
   );
   if (descriptor.inexact) throw new Error(INEXACT_FRAME_MESSAGE);
-  if (descriptor.hidden) return { hidden: true, edges: [] };
-  const [slotted, edges] = await Promise.all([
+  if (descriptor.hidden) return { hidden: true, clips: [], steps: [] };
+  const boxModel = async (at: number): Promise<Record<string, unknown>> =>
+    requireRecord(
+      requireRecord(
+        await port.send(
+          "DOM.getBoxModel",
+          { objectId: element(at) },
+          sessionId,
+        ),
+        "DOM.getBoxModel",
+      ).model,
+      "DOM.getBoxModel.model",
+    );
+  const [slotted, clips, steps] = await Promise.all([
     Promise.all(
       descriptor.slots.map(async (index) => {
         const described = requireRecord(
@@ -864,24 +1332,39 @@ async function readClips(
       }),
     ),
     Promise.all(
-      descriptor.clips.map(async (clip) => {
-        const boxModel = requireRecord(
-          await port.send(
-            "DOM.getBoxModel",
-            { objectId: element(clip.at) },
-            sessionId,
-          ),
-          "DOM.getBoxModel",
-        );
-        return clipEdges(
-          requireRecord(boxModel.model, "DOM.getBoxModel.model"),
-          clip,
-        );
+      descriptor.clips.map(async (clip) => ({
+        edges: clipEdges(await boxModel(clip.at), clip),
+        depth: clip.depth,
+      })),
+    ),
+    Promise.all(
+      descriptor.steps.map(async (step): Promise<PlacedStep> => {
+        if (step.kind !== "space") return step;
+        const { at, ...space } = step;
+        return {
+          ...space,
+          drawn:
+            at === null
+              ? null
+              : quadOrigin(
+                  (await boxModel(at)).border,
+                  "DOM.getBoxModel.model.border",
+                ),
+        };
       }),
     ),
   ]);
   if (slotted.includes(true)) throw new Error(INEXACT_FRAME_MESSAGE);
-  return { hidden: false, edges };
+  return { hidden: false, clips, steps };
+}
+
+/** Where a box model quad's first point, the box's own top-left, is drawn. */
+function quadOrigin(value: unknown, field: string): Point {
+  if (!Array.isArray(value) || value.length !== 8) {
+    throw invalidCdpResponse(field);
+  }
+  const [x, y]: unknown[] = value;
+  return { x: requireNumber(x, field), y: requireNumber(y, field) };
 }
 
 /** Where a cut runs, in the reported px its box model is in. */
@@ -979,14 +1462,35 @@ function parseClipDescriptor(json: string): ClipDescriptor {
     const [top, right, bottom, left] = list(item, 4);
     return [number(top), number(right), number(bottom), number(left)];
   };
+  const point = (item: unknown): Point => {
+    const [x, y] = list(item, 2);
+    return { x: number(x), y: number(y) };
+  };
+  const step = (item: unknown): Step => {
+    const entry = requireRecord(item, field);
+    if (entry.kind === "scroll" || entry.kind === "shift") {
+      return { kind: entry.kind, x: number(entry.x), y: number(entry.y) };
+    }
+    if (entry.kind !== "space") return malformed();
+    const [a, b, c, d] = list(entry.linear, 4);
+    return {
+      kind: "space",
+      at: entry.at === null ? null : number(entry.at),
+      linear: [number(a), number(b), number(c), number(d)],
+      shift: point(entry.shift),
+      origin: point(entry.origin),
+    };
+  };
   const clip = (item: unknown): Clip => {
     const entry = requireRecord(item, field);
     const at = number(entry.at);
+    const depth = number(entry.depth);
     if (entry.kind === "overflow") {
       const [across, down] = list(entry.axes, 2);
       return {
         kind: "overflow",
         at,
+        depth,
         sized: sized(entry.sized),
         axes: [flag(across), flag(down)],
         padding: sides(entry.padding),
@@ -997,6 +1501,7 @@ function parseClipDescriptor(json: string): ClipDescriptor {
     return {
       kind: "inset",
       at,
+      depth,
       sized: sized(entry.sized),
       box,
       insets: list(entry.insets, 4).map((inset) => {
@@ -1010,6 +1515,7 @@ function parseClipDescriptor(json: string): ClipDescriptor {
     inexact: flag(record.inexact),
     clips: list(record.clips, null).map(clip),
     slots: list(record.slots, null).map(number),
+    steps: list(record.steps, null).map(step),
   };
 }
 
@@ -1029,14 +1535,13 @@ function intersect(a: CssRect, b: CssRect): CssRect | null {
  * mirrored and zero where it is turned a quarter. Throws
  * {@link INEXACT_FRAME_MESSAGE} for a rotated or skewed quad.
  */
-function uprightQuad(
-  value: unknown,
-  field: string,
-): {
-  rect: CssRect;
-  across: number;
-  down: number;
-} {
+interface UprightQuad {
+  readonly rect: CssRect;
+  readonly across: number;
+  readonly down: number;
+}
+
+function uprightQuad(value: unknown, field: string): UprightQuad {
   if (!Array.isArray(value) || value.length !== 8) {
     throw invalidCdpResponse(field);
   }

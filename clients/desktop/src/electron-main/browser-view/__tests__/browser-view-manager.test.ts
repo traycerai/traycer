@@ -7954,10 +7954,16 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     hiddenOwners: string[];
     /**
      * Where Chromium's `IntersectionObserver` says an owner's border box
-     * shows in its document, null for nowhere; whole without one. The fake's
-     * client px are its reported px.
+     * shows in its document, in client px, null for nowhere; whole without
+     * one.
      */
     shownByChromium: Record<string, CssRect | null>;
+    /**
+     * Where an owner's document's client px are in its reported px:
+     * `reported = (x, y) + scale * client`. Its client px are its reported px
+     * without one.
+     */
+    clientMaps: Record<string, { x: number; y: number; scale: number }>;
     /** An owner's document's scrollport; unbounded without one. */
     documentBounds: Record<string, CssRect>;
     /** The tab's copy's width in device px; its CSS width is 160. */
@@ -7971,8 +7977,13 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     steps: string[];
     /** A fence the page's script throws in. */
     fenceThrows: boolean;
-    /** Fences sent after the copy never settle: the document stopped drawing. */
-    fencesStallAfterCopy: boolean;
+    /**
+     * A read that never answers, before the copy or after it: a measure, whose
+     * first command is `Page.getLayoutMetrics`, or a fence. `stalled` is set
+     * once it is sent.
+     */
+    stall: { read: "measure" | "fence"; afterCopy: boolean } | null;
+    stalled: boolean;
   }
 
   /** An element above a frame owner in its document's flat tree. */
@@ -7992,6 +8003,8 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     scrollbar: number;
     /** How large it is drawn against its own px. */
     scale: number;
+    /** Its scroll offset, in its own px. */
+    scrolled: { x: number; y: number };
     /** The node below it is in the shadow tree it hosts, not slotted. */
     hostsShadowOfChild: boolean;
     /** The node below it is held by a slot in a closed shadow tree. */
@@ -8007,6 +8020,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     padding: 0,
     scrollbar: 0,
     scale: 1,
+    scrolled: { x: 0, y: 0 },
     hostsShadowOfChild: false,
     closedSlotsChild: false,
   };
@@ -8032,6 +8046,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     transformStyle: "flat",
     willChange: "auto",
     offsetPath: "none",
+    transformOrigin: "0px 0px",
     clipPath: "none",
     clip: "auto",
     maskImage: "none",
@@ -8058,6 +8073,9 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     readonly shadowRoot: null;
     readonly style: Record<string, string>;
     readonly ancestor: FakeAncestor | null;
+    readonly currentCSSZoom: number;
+    scrollLeft: number;
+    scrollTop: number;
     closedSlotted: boolean;
     checkVisibility(): boolean;
     matches(): boolean;
@@ -8079,6 +8097,9 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       shadowRoot: null,
       style,
       ancestor,
+      currentCSSZoom: 1,
+      scrollLeft: ancestor?.scrolled.x ?? 0,
+      scrollTop: ancestor?.scrolled.y ?? 0,
       closedSlotted: false,
       checkVisibility: () => shown,
       matches: () => topLayer,
@@ -8139,9 +8160,15 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
         ? fakeNode("body", {}, null, true)
         : fakeNode("body", ancestorStyle(bodyBox), bodyBox, true);
     body.parentNode = html;
+    const transform = frames.ownerTransforms[key];
     const owner = fakeNode(
       "iframe",
-      frames.ownerStyles[key] ?? {},
+      {
+        ...(transform === undefined
+          ? {}
+          : { transform: `matrix(${transform.join(", ")})` }),
+        ...frames.ownerStyles[key],
+      },
       null,
       !frames.hiddenOwners.includes(key),
     );
@@ -8171,7 +8198,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
           ? node.ancestor?.detailsContent
           : node.style),
       }),
-      { documentElement: html, body },
+      { documentElement: html, body, scrollingElement: html },
     );
     if (typeof read !== "function") throw new Error("Not a function.");
     const answer: unknown = Reflect.apply(read, owner, []);
@@ -8232,12 +8259,14 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       rootStyles: {},
       hiddenOwners: [],
       shownByChromium: {},
+      clientMaps: {},
       documentBounds: {},
       viewportDeviceWidth: 320,
       afterCopy: null,
       steps: [],
       fenceThrows: false,
-      fencesStallAfterCopy: false,
+      stall: null,
+      stalled: false,
     };
     const objects = new Map<string, unknown>();
     const owners: string[] = [];
@@ -8279,6 +8308,12 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
           frames.afterCopy = null;
         }
         const object = objects.get(String(params.objectId));
+        const stalls = (read: "measure" | "fence"): boolean => {
+          const { stall } = frames;
+          if (stall?.read !== read || stall.afterCopy !== copied) return false;
+          frames.stalled = true;
+          return true;
+        };
         switch (method) {
           case "Target.getTargets":
             return Promise.resolve({
@@ -8294,9 +8329,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
           case "Runtime.evaluate": {
             if (params.contextId === undefined) return sent;
             frames.steps.push(`fence:${session}`);
-            if (frames.fencesStallAfterCopy && copied) {
-              return new Promise<never>(() => undefined);
-            }
+            if (stalls("fence")) return new Promise<never>(() => undefined);
             return Promise.resolve(
               frames.fenceThrows
                 ? { exceptionDetails: { text: "Uncaught" } }
@@ -8305,6 +8338,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
           }
           case "Page.getLayoutMetrics":
             frames.steps.push("measure");
+            if (stalls("measure")) return new Promise<never>(() => undefined);
             return Promise.resolve({
               visualViewport: {
                 clientWidth: frames.viewportDeviceWidth,
@@ -8368,7 +8402,18 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
             const declaration = String(params.functionDeclaration);
             if (declaration.includes("IntersectionObserver")) {
               // The border box as drawn, bounded, which is the client rect.
-              const border = bounds(ownerBoxModel(owner).border);
+              const map = frames.clientMaps[owner.key] ?? {
+                x: 0,
+                y: 0,
+                scale: 1,
+              };
+              const drawn = bounds(ownerBoxModel(owner).border);
+              const border = {
+                x: (drawn.x - map.x) / map.scale,
+                y: (drawn.y - map.y) / map.scale,
+                width: drawn.width / map.scale,
+                height: drawn.height / map.scale,
+              };
               const shown = frames.shownByChromium[owner.key];
               const intersection = shown === undefined ? border : shown;
               const root = frames.documentBounds[owner.key] ?? {
@@ -9207,7 +9252,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       body: ANCESTOR,
     },
   ])(
-    "leaves a CDP screenshot of $name uncut by an overflow: hidden box",
+    "leaves a CDP screenshot of $name uncut by the box that would cut it",
     async ({ owner, ancestors, body }) => {
       const { result, view } = await screenshotCutFrame(
         WIDE_FRAME,
@@ -9637,48 +9682,366 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     expect(view.lifecycle).not.toContain("capturePage");
   });
 
-  it("refuses a CDP screenshot of a frame whose documents stop drawing after the copy, at the frame read deadline", async () => {
-    vi.useFakeTimers();
-    try {
-      const harness = createHarness();
-      const { capability, view } = await attach(harness);
-      const frames = serveFrameTree(view);
-      frames.ownerBoxes["root:FRAME-2"] = WIDE_FRAME;
-      frames.fencesStallAfterCopy = true;
-      await readFrameTree(harness, capability, ROOT_TARGET);
+  /** A tab at a page zoom of 125%: 1.25 device px per CSS px. */
+  const ZOOMED_TAB = 200;
 
-      const dispatch = harness.manager.dispatchElectronTabCdp(
-        frameScreenshotDispatch(capability, "FRAME-2", "FRAME-1"),
-      );
-      let answered = false;
-      void dispatch.then(() => {
-        answered = true;
+  /** FRAME-3's screenshot, in FRAME-2, after `setup`. */
+  async function screenshotNestedFrame(
+    setup: (frames: FrameFixture) => void,
+  ): Promise<{ result: BrowserCdpResult; view: FakeWebContents }> {
+    const harness = createHarness();
+    const { capability, view } = await attach(harness);
+    const frames = serveFrameTree(view);
+    frames.subframes["FRAME-2"] = ["FRAME-3"];
+    setup(frames);
+    await readFrameTree(harness, capability, ROOT_TARGET);
+    if (frames.outOfProcess.includes("FRAME-2")) {
+      await readFrameTree(harness, capability, {
+        kind: "frame",
+        frameId: "FRAME-2",
+        parentFrameId: "FRAME-1",
       });
-      // Runs what is due now, without moving the clock that
-      // `vi.waitFor` would move.
-      while (
-        !frames.steps.includes("fence:root") ||
-        !frames.steps.includes("copy")
-      ) {
-        await vi.advanceTimersByTimeAsync(0);
-      }
-      await vi.advanceTimersByTimeAsync(FRAME_READ_DEADLINE_MS - 1);
-      expect(answered).toBe(false);
-
-      await vi.advanceTimersByTimeAsync(1);
-      await expect(dispatch).resolves.toEqual({
-        kind: "cdpCaptureScreenshot",
-        ok: false,
-        error: {
-          kind: "cdp_error",
-          message: "The frame moved while the tab was captured.",
-          code: null,
-        },
-      });
-    } finally {
-      vi.useRealTimers();
     }
+    const result = await harness.manager.dispatchElectronTabCdp(
+      frameScreenshotDispatch(capability, "FRAME-3", "FRAME-2"),
+    );
+    return { result, view };
+  }
+
+  it("crops a CDP screenshot of a frame whose edges land on half device px from a whole device px, at its own size rounded", async () => {
+    // Laid out at device x 12.5 to 100, y 37.5 to 100.
+    const { result, view } = await screenshotCutFrame(
+      { x: 10, y: 30, width: 70, height: 50 },
+      (frames) => {
+        frames.viewportDeviceWidth = ZOOMED_TAB;
+      },
+    );
+
+    expect(result).toEqual(CROPPED_SCREENSHOT);
+    expect(view.crops).toEqual([{ x: 13, y: 38, width: 88, height: 63 }]);
   });
+
+  /** FRAME-2 at device (12.5, 12.5), drawn from (13, 13). */
+  const HALF_PX_PARENT = { x: 10, y: 10, width: 100, height: 60 };
+
+  it.each<{
+    name: string;
+    setup: (frames: FrameFixture) => void;
+    crop: CssRect;
+  }>([
+    {
+      name: "an in-process frame",
+      setup: (frames) => {
+        frames.ownerBoxes["root:FRAME-2"] = HALF_PX_PARENT;
+        frames.ownerBoxes["root:FRAME-3"] = {
+          x: 32,
+          y: 32,
+          width: 40,
+          height: 24,
+        };
+      },
+      // 27.5 device px into FRAME-2, drawn 28 from its drawn origin.
+      crop: { x: 41, y: 41, width: 50, height: 30 },
+    },
+    {
+      name: "an out-of-process frame",
+      setup: (frames) => {
+        frames.outOfProcess = ["FRAME-2"];
+        frames.ownerBoxes["root:FRAME-2"] = HALF_PX_PARENT;
+        frames.ownerBoxes["oopif:FRAME-2:FRAME-3"] = {
+          x: 22,
+          y: 22,
+          width: 40,
+          height: 24,
+        };
+      },
+      crop: { x: 41, y: 41, width: 50, height: 30 },
+    },
+    {
+      name: "a frame zoomed 1.5 times",
+      setup: (frames) => {
+        // Drawn from device 18.75, so 19; FRAME-3 37.5 into it, so 38.
+        frames.ownerBoxes["root:FRAME-2"] = {
+          x: 15,
+          y: 15,
+          width: 90,
+          height: 60,
+        };
+        frames.ownerZooms["root:FRAME-2"] = 1.5;
+        // In FRAME-2's own px, which it draws 1.5 times larger: CSS 45.
+        frames.ownerBoxes["root:FRAME-3"] = {
+          x: 30,
+          y: 30,
+          width: 40,
+          height: 16,
+        };
+      },
+      crop: { x: 57, y: 57, width: 75, height: 30 },
+    },
+  ])(
+    "crops a CDP screenshot of a frame in $name from where Chromium draws each frame, a whole device px",
+    async ({ setup, crop }) => {
+      const { result, view } = await screenshotNestedFrame((frames) => {
+        frames.viewportDeviceWidth = ZOOMED_TAB;
+        setup(frames);
+      });
+
+      expect(result).toEqual(CROPPED_SCREENSHOT);
+      expect(view.crops).toEqual([crop]);
+    },
+  );
+
+  /** A box at device (12.5, 12.5) in the zoomed tab. */
+  const HALF_PX_BOX = {
+    ...ANCESTOR,
+    content: { x: 10, y: 10, width: 140, height: 80 },
+  };
+
+  it.each<{
+    name: string;
+    ancestor: FakeAncestor;
+    owner: CssRect;
+    crop: CssRect;
+  }>([
+    {
+      // The frame is laid out at device 40, and drawn less the scroll offset
+      // of 2.5 rounded: 37.
+      name: "a box scrolled to a half device px",
+      ancestor: {
+        ...HALF_PX_BOX,
+        style: { overflowX: "auto", overflowY: "auto" },
+        scrolled: { x: 2, y: 2 },
+      },
+      owner: { x: 30, y: 30, width: 40, height: 24 },
+      crop: { x: 37, y: 37, width: 50, height: 30 },
+    },
+    {
+      // Drawn from 13, and the frame 27.5 into it, so 28.
+      name: "a will-change: transform box",
+      ancestor: { ...HALF_PX_BOX, style: { willChange: "transform" } },
+      owner: { x: 32, y: 32, width: 40, height: 24 },
+      crop: { x: 41, y: 41, width: 50, height: 30 },
+    },
+    {
+      name: "a contain: paint box",
+      ancestor: { ...HALF_PX_BOX, style: { contain: "paint" } },
+      owner: { x: 32, y: 32, width: 40, height: 24 },
+      crop: { x: 41, y: 41, width: 50, height: 30 },
+    },
+    {
+      // Drawn from 13, and the frame 27.5 of its own px into it, so 28,
+      // drawn 56.
+      name: "a box scaled to twice its size",
+      ancestor: {
+        ...HALF_PX_BOX,
+        style: { transform: "matrix(2, 0, 0, 2, 0, 0)" },
+        scale: 2,
+      },
+      owner: { x: 54, y: 54, width: 40, height: 24 },
+      crop: { x: 69, y: 69, width: 50, height: 30 },
+    },
+  ])(
+    "crops a CDP screenshot of a frame in $name from where Chromium draws it",
+    async ({ ancestor, owner, crop }) => {
+      const { result, view } = await screenshotCutFrame(owner, (frames) => {
+        frames.viewportDeviceWidth = ZOOMED_TAB;
+        frames.ownerAncestors["root:FRAME-2"] = [ancestor];
+      });
+
+      expect(result).toEqual(CROPPED_SCREENSHOT);
+      expect(view.crops).toEqual([crop]);
+    },
+  );
+
+  it("crops a CDP screenshot of a mirrored frame the viewport cuts to the part that shows", async () => {
+    // Drawn mirrored, from CSS x 125 back to -25.
+    const { result, view } = await screenshotCutFrame(
+      { x: -25, y: 5, width: 150, height: 40 },
+      (frames) => {
+        frames.ownerTransforms["root:FRAME-2"] = [-1, 0, 0, 1, 150, 0];
+        frames.documentBounds["root:FRAME-2"] = {
+          x: 0,
+          y: 0,
+          width: 160,
+          height: 90,
+        };
+        frames.shownByChromium["root:FRAME-2"] = {
+          x: 0,
+          y: 5,
+          width: 125,
+          height: 40,
+        };
+      },
+    );
+
+    expect(result).toEqual(CROPPED_SCREENSHOT);
+    expect(view.crops).toEqual([{ x: 0, y: 10, width: 250, height: 80 }]);
+  });
+
+  it("refuses a CDP screenshot of a frame with no size in a box that cuts as not visible, and copies nothing", async () => {
+    const { result, view } = await screenshotCutFrame(
+      { x: 10, y: 20, width: 0, height: 0 },
+      (frames) => {
+        frames.ownerAncestors["root:FRAME-2"] = [HIDING_BOX];
+      },
+    );
+
+    expect(result).toEqual(NOT_VISIBLE_FRAME);
+    expect(view.lifecycle).not.toContain("capturePage");
+  });
+
+  it.each<{ name: string; setup: (frames: FrameFixture) => void }>([
+    {
+      name: "a box cuts",
+      setup: (frames) => {
+        frames.ownerAncestors["root:FRAME-3"] = [
+          {
+            ...HIDING_BOX,
+            content: { x: 30, y: 20, width: 20, height: 20 },
+          },
+        ];
+      },
+    },
+    {
+      name: "its document's scrollport cuts",
+      setup: (frames) => {
+        frames.documentBounds["root:FRAME-3"] = {
+          x: 30,
+          y: 0,
+          width: 20,
+          height: 90,
+        };
+      },
+    },
+  ])(
+    "refuses a CDP screenshot of a frame in a mirrored frame that $name, and copies nothing",
+    async ({ setup }) => {
+      const { result, view } = await screenshotNestedFrame((frames) => {
+        frames.ownerBoxes["root:FRAME-2"] = HALF_PX_PARENT;
+        frames.ownerTransforms["root:FRAME-2"] = [-1, 0, 0, 1, 100, 0];
+        // Mirrored with the document it is in, not by a transform of its own.
+        frames.ownerBoxes["root:FRAME-3"] = {
+          x: 30,
+          y: 20,
+          width: 40,
+          height: 20,
+        };
+        frames.ownerTransforms["root:FRAME-3"] = [-1, 0, 0, 1, 40, 0];
+        frames.ownerStyles["root:FRAME-3"] = { transform: "none" };
+        // Chromium agrees with the cut: only the document's mirroring stops it.
+        frames.shownByChromium["root:FRAME-3"] = {
+          x: 30,
+          y: 20,
+          width: 20,
+          height: 20,
+        };
+        setup(frames);
+      });
+
+      expect(result).toEqual(INEXACT_FRAME);
+      expect(view.lifecycle).not.toContain("capturePage");
+    },
+  );
+
+  it("cuts a CDP screenshot of a frame in a frame drawn at half size by its document's scrollport, read in that document's client px", async () => {
+    const { result, view } = await screenshotNestedFrame((frames) => {
+      frames.ownerBoxes["root:FRAME-2"] = {
+        x: 10,
+        y: 10,
+        width: 200,
+        height: 120,
+      };
+      frames.ownerTransforms["root:FRAME-2"] = [0.5, 0, 0, 0.5, 0, 0];
+      frames.ownerBoxes["root:FRAME-3"] = {
+        x: 20,
+        y: 20,
+        width: 60,
+        height: 40,
+      };
+      frames.ownerTransforms["root:FRAME-3"] = [0.5, 0, 0, 0.5, 0, 0];
+      frames.ownerStyles["root:FRAME-3"] = { transform: "none" };
+      // FRAME-2's document draws its client px at half size from (10, 10).
+      frames.clientMaps["root:FRAME-3"] = { x: 10, y: 10, scale: 0.5 };
+      frames.documentBounds["root:FRAME-3"] = {
+        x: 0,
+        y: 0,
+        width: 50,
+        height: 30,
+      };
+      frames.shownByChromium["root:FRAME-3"] = {
+        x: 20,
+        y: 20,
+        width: 30,
+        height: 10,
+      };
+    });
+
+    expect(result).toEqual(CROPPED_SCREENSHOT);
+    // The scrollport ends at CSS (35, 25) in the tab.
+    expect(view.crops).toEqual([{ x: 40, y: 40, width: 30, height: 10 }]);
+  });
+
+  it.each<{
+    name: string;
+    stall: { read: "measure" | "fence"; afterCopy: boolean };
+  }>([
+    {
+      name: "a measure before the copy (a page busy with a long task)",
+      stall: { read: "measure", afterCopy: false },
+    },
+    {
+      name: "a draw before the copy",
+      stall: { read: "fence", afterCopy: false },
+    },
+    {
+      name: "a draw after the copy",
+      stall: { read: "fence", afterCopy: true },
+    },
+    {
+      name: "a measure after the copy",
+      stall: { read: "measure", afterCopy: true },
+    },
+  ])(
+    "refuses a CDP screenshot of a frame at the frame read deadline when $name does not come",
+    async ({ stall }) => {
+      vi.useFakeTimers();
+      try {
+        const harness = createHarness();
+        const { capability, view } = await attach(harness);
+        const frames = serveFrameTree(view);
+        frames.ownerBoxes["root:FRAME-2"] = WIDE_FRAME;
+        await readFrameTree(harness, capability, ROOT_TARGET);
+        frames.stall = stall;
+
+        const dispatch = harness.manager.dispatchElectronTabCdp(
+          frameScreenshotDispatch(capability, "FRAME-2", "FRAME-1"),
+        );
+        let answered = false;
+        void dispatch.then(() => {
+          answered = true;
+        });
+        // Runs what is due now, without moving the clock that
+        // `vi.waitFor` would move.
+        while (!frames.stalled) await vi.advanceTimersByTimeAsync(0);
+        await vi.advanceTimersByTimeAsync(FRAME_READ_DEADLINE_MS - 1);
+        expect(answered).toBe(false);
+
+        await vi.advanceTimersByTimeAsync(1);
+        await expect(dispatch).resolves.toEqual({
+          kind: "cdpCaptureScreenshot",
+          ok: false,
+          error: {
+            kind: "cdp_error",
+            message: "The frame did not draw in time to be captured.",
+            code: null,
+          },
+        });
+        expect(view.lifecycle.includes("capturePage")).toBe(stall.afterCopy);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it.each([
     {

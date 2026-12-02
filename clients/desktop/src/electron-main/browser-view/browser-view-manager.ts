@@ -124,7 +124,7 @@ const CDP_DEFAULT_JPEG_QUALITY = 80;
 /**
  * How long one read of a frame's place, or one wait for its documents to
  * draw, may take. Each waits a frame or two; a document that has not drawn by
- * then has stopped drawing.
+ * then has stopped drawing, or its page is busy.
  */
 export const FRAME_READ_DEADLINE_MS = 2_000;
 
@@ -1091,7 +1091,11 @@ export class BrowserViewManager {
    * command, and every document it is measured in has drawn that measure
    * before the copy; once they have all drawn past the copy, it is measured
    * again, and a frame that moved in between is refused. A frame that shows
-   * nowhere, or that no exact rectangle places, is refused without a copy.
+   * nowhere, or that no exact rectangle places, is refused without a copy. A
+   * read or a draw that does not come within {@link FRAME_READ_DEADLINE_MS}
+   * is refused too, before the copy or after it: a document that is not
+   * drawing (a cross-origin frame out of the viewport, or a page busy with a
+   * long task) cannot be shown to match the copy.
    * Like the whole tab's, a frame's screenshot is what the person sees in
    * that frame's box, so anything painted over the frame is in it.
    */
@@ -1102,6 +1106,7 @@ export class BrowserViewManager {
   ): Promise<BrowserCdpResult> {
     const notVisible = new Error("The frame is not visible in the tab.");
     const moved = new Error("The frame moved while the tab was captured.");
+    const late = new Error("The frame did not draw in time to be captured.");
     const measured: { region: ViewportRegion | null } = { region: null };
     let image: BrowserViewCapturedImage | null;
     try {
@@ -1110,21 +1115,18 @@ export class BrowserViewManager {
         frame === null
           ? null
           : {
-              // A read that waits on a document no longer drawn (a
-              // cross-origin frame out of the viewport runs no animation
-              // frames) answers with the refusal instead.
               beforeCopy: async () => {
                 measured.region = await withinFrameDeadline(
                   frame.measure(),
-                  notVisible,
+                  late,
                 );
                 if (measured.region === null) throw notVisible;
-                await withinFrameDeadline(frame.settle(), notVisible);
+                await withinFrameDeadline(frame.settle(), late);
               },
               afterCopy: async () => {
                 const before = measured.region;
-                await withinFrameDeadline(frame.settle(), moved);
-                const after = await withinFrameDeadline(frame.measure(), moved);
+                await withinFrameDeadline(frame.settle(), late);
+                const after = await withinFrameDeadline(frame.measure(), late);
                 if (before === null || !sameRegion(before, after)) throw moved;
               },
             },
@@ -1134,6 +1136,7 @@ export class BrowserViewManager {
         return screenshotFailure(command, notVisible.message);
       }
       if (error === moved) return screenshotFailure(command, moved.message);
+      if (error === late) return screenshotFailure(command, late.message);
       return screenshotFailure(
         command,
         `The tab could not be captured: ${error instanceof Error ? error.message : "unknown error"}`,
