@@ -392,9 +392,23 @@ interface Cutoffs {
    * After the WAL dropped a receipt no one judged: the accounts proven since,
    * named by a kept receipt or retired after it. Any other account is
    * retired before its records or its Local Storage buckets are served.
-   * `null` while no such drop is owed, and after a clear.
+   * `null` while no such drop is owed.
    */
-  readonly accountsProven: ReadonlySet<string> | null;
+  readonly accountsProven: ProvenAccounts | null;
+}
+
+/**
+ * The accounts proven against a WAL that had dropped every receipt through
+ * `through`. A WAL that has dropped no more proves them still.
+ */
+interface ProvenAccounts {
+  readonly through: number;
+  readonly accounts: ReadonlySet<string>;
+}
+
+interface PendingGap {
+  readonly through: number;
+  readonly accounts: Set<string>;
 }
 
 interface JudgedReceipts {
@@ -541,9 +555,9 @@ export class DesktopStateService {
   /**
    * A gap's proven accounts, judged but not yet written. Kept apart from
    * `ledger.cutoffs`, which an older write in flight replaces with what it
-   * captured; the ledger's final write installs it with the judged mark.
+   * captured; the next ledger write that starts after it installs it.
    */
-  private pendingGap: Set<string> | null = null;
+  private pendingGap: PendingGap | null = null;
   /** The dropped-receipt watermark whose unproven accounts are already being retired. */
   private unprovenRetiredThrough = 0;
   /** Credential removals naming a receipt while the ledger was not known, by account. */
@@ -1450,12 +1464,7 @@ export class DesktopStateService {
       const generation = previous.clearGeneration + 1;
       const accountRetirements = new Map(previous.accountRetirements);
       const accountChoiceCutoffs = new Map(previous.accountChoiceCutoffs);
-      // Clear leaves standalone account choices (the preferred host) on disk,
-      // so a WAL gap's fence outlives it, a pending one installed here; each
-      // account this clear retires joins the proven set.
-      const gap = this.pendingGap;
-      const proven = gap ?? previous.accountsProven;
-      const accountsProven = proven === null ? null : new Set(proven);
+      const clearedAccounts: string[] = [];
       for (const { account } of this.scopedDeletes) {
         if (account === null) continue;
         // As at `commitScopedDeletes`: a receipt the ledger holds is retired.
@@ -1467,9 +1476,15 @@ export class DesktopStateService {
         accountChoiceCutoffs.set(account.hash, generation);
         if (account.receipt !== undefined)
           accountRetirements.set(account.hash, account.receipt);
-        accountsProven?.add(account.hash);
+        clearedAccounts.push(account.hash);
       }
-      const pendingSize = gap?.size;
+      // Clear leaves standalone account choices (the preferred host) on disk,
+      // so a WAL gap's fence outlives it; each account this clear retires
+      // joins the proven set.
+      const { gap, proven, size } = this.provenToWrite(
+        previous.accountsProven,
+        clearedAccounts,
+      );
       let revision = 0;
       const outcome = await this.commitCutoff(
         [...keys, ...(recovered?.keys ?? [])],
@@ -1482,13 +1497,11 @@ export class DesktopStateService {
           clearFiles: files,
           draftImagesFrom: previous.draftImagesFrom,
           receiptsJudgedThrough: previous.receiptsJudgedThrough,
-          accountsProven,
+          accountsProven: proven,
         },
         () => {
           revision = this.nextRevision();
-          // A retirement that committed while this wrote is still owed.
-          if (this.pendingGap === gap && gap?.size === pendingSize)
-            this.pendingGap = null;
+          this.settleGap(gap, size);
           this.acceptClear(request.requestId, revision, files);
         },
       );
@@ -1799,10 +1812,16 @@ export class DesktopStateService {
       return [];
     if (this.accountsUndiscovered) return null;
     this.unprovenRetiredThrough = history.evictedThrough;
+    // An account proven against this same drop, before a restart, stays
+    // proven: retiring it again would drop the choices it made since.
+    const known = this.pendingGap ?? this.ledger.cutoffs.accountsProven;
     const named = new Set(
-      history.receipts.map((receipt) => receipt.accountHash),
+      known !== null && known.through >= history.evictedThrough
+        ? known.accounts
+        : [],
     );
-    this.pendingGap = named;
+    for (const receipt of history.receipts) named.add(receipt.accountHash);
+    this.pendingGap = { through: history.evictedThrough, accounts: named };
     const hashes = new Set<string>();
     for (const unit of this.records.values()) {
       if (unit.route.scope !== "account") continue;
@@ -1823,9 +1842,43 @@ export class DesktopStateService {
     );
   }
 
+  /**
+   * The proven accounts a ledger write carries: a pending gap's, else the
+   * written ones, with `added`. Every write carries a pending gap, so a
+   * restart that meets the same drop unjudged keeps what it proved.
+   */
+  private provenToWrite(
+    written: ProvenAccounts | null,
+    added: readonly string[],
+  ): {
+    readonly gap: PendingGap | null;
+    readonly proven: ProvenAccounts | null;
+    readonly size: number | undefined;
+  } {
+    const gap = this.pendingGap;
+    const base = gap ?? written;
+    return {
+      gap,
+      size: gap?.accounts.size,
+      proven:
+        base === null
+          ? null
+          : {
+              through: base.through,
+              accounts: new Set([...base.accounts, ...added]),
+            },
+    };
+  }
+
+  /** A pending gap its write carried is settled; one that grew meanwhile is still owed. */
+  private settleGap(gap: PendingGap | null, size: number | undefined): void {
+    if (this.pendingGap === gap && gap?.accounts.size === size)
+      this.pendingGap = null;
+  }
+
   private accountUnproven(hash: string): boolean {
     const proven = this.pendingGap ?? this.ledger.cutoffs.accountsProven;
-    return proven !== null && !proven.has(hash);
+    return proven !== null && !proven.accounts.has(hash);
   }
 
   /**
@@ -2101,6 +2154,10 @@ export class DesktopStateService {
             keys.push(emailRetireKey(route, hash));
         }
       }
+      const { gap, proven, size } = this.provenToWrite(
+        previous.accountsProven,
+        deletion.account === null ? [] : [deletion.account.hash],
+      );
       const outcome = await this.commitCutoff(
         keys,
         {
@@ -2109,15 +2166,13 @@ export class DesktopStateService {
           recordCutoffs,
           accountChoiceCutoffs,
           accountRetirements,
-          accountsProven:
-            previous.accountsProven === null || deletion.account === null
-              ? previous.accountsProven
-              : new Set([...previous.accountsProven, deletion.account.hash]),
+          accountsProven: proven,
         },
         () => {
           this.scopedDeletes.shift();
+          this.settleGap(gap, size);
           if (deletion.account !== null)
-            this.pendingGap?.add(deletion.account.hash);
+            this.pendingGap?.accounts.add(deletion.account.hash);
           this.releaseAccountFence(deletion);
           const revision = this.nextRevision();
           for (const unit of deletion.units) {
@@ -3157,7 +3212,10 @@ export class DesktopStateService {
           accountsProven:
             cutoffs.accountsProven === null
               ? null
-              : [...cutoffs.accountsProven].toSorted(),
+              : {
+                  through: cutoffs.accountsProven.through,
+                  accounts: [...cutoffs.accountsProven.accounts].toSorted(),
+                },
         },
         null,
         2,
@@ -3216,12 +3274,14 @@ export class DesktopStateService {
     const written = [...this.ledger.retired].toSorted();
     // Every judged receipt's delete has committed above, so the mark that
     // says so lands with them.
-    const gap = this.pendingGap;
-    const installed = gap === null ? null : new Set(gap);
+    const { gap, proven, size } = this.provenToWrite(
+      this.ledger.cutoffs.accountsProven,
+      [],
+    );
     const cutoffs: Cutoffs = {
       ...this.ledger.cutoffs,
       receiptsJudgedThrough: this.judgedThrough(),
-      ...(installed === null ? {} : { accountsProven: installed }),
+      accountsProven: proven,
     };
     const outcome = await this.writeLedger(written, cutoffs);
     this.noteOutcome(this.ledger, IMPORT_FILE_NAME, outcome, "retry");
@@ -3230,9 +3290,7 @@ export class DesktopStateService {
       return;
     }
     this.ledger.cutoffs = cutoffs;
-    // A retirement that committed while this wrote is still owed.
-    if (this.pendingGap === gap && gap?.size === installed?.size)
-      this.pendingGap = null;
+    this.settleGap(gap, size);
     this.noteLedgerRename(written, outcome);
   }
 
@@ -4226,15 +4284,26 @@ function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
     judgedThrough < 0
   )
     return null;
-  let accountsProven: Set<string> | null = null;
+  let accountsProven: ProvenAccounts | null = null;
   if (proven !== null) {
-    if (!isJsonArray(proven)) return null;
-    accountsProven = new Set();
-    for (const hash of proven) {
+    const fieldsOf = asRecordValue(proven);
+    const through = fieldsOf?.through;
+    const listed = fieldsOf?.accounts;
+    if (
+      typeof through !== "number" ||
+      !Number.isSafeInteger(through) ||
+      through < 0 ||
+      listed === undefined ||
+      !isJsonArray(listed)
+    )
+      return null;
+    const accounts = new Set<string>();
+    for (const hash of listed) {
       if (typeof hash !== "string" || !ACCOUNT_HASH_PATTERN.test(hash))
         return null;
-      accountsProven.add(hash);
+      accounts.add(hash);
     }
+    accountsProven = { through, accounts };
   }
   return {
     clearGeneration: generation,

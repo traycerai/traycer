@@ -489,16 +489,17 @@ describe("account records", () => {
       const dir = requireDirectory();
       const fs = createTrackedFs(new FsControl());
       const writeFile = fs.writeFile;
-      let refusedGapWrite = false;
-      // Refusing the write that installs the gap leaves it pending at Clear.
+      let refuseGapWrites = !written;
+      let refusedGapWrites = 0;
+      // Refusing every ledger write that carries the gap leaves it pending
+      // until Clear writes it.
       fs.writeFile = async (path, data) => {
         if (
-          !written &&
-          !refusedGapWrite &&
+          refuseGapWrites &&
           isStoreTemp(path, "import") &&
-          String(data).includes('"accountsProven": [')
+          String(data).includes('"accountsProven": {')
         ) {
-          refusedGapWrite = true;
+          refusedGapWrites += 1;
           throw Object.assign(new Error("gap write refused"), { code: "EIO" });
         }
         return writeFile(path, data);
@@ -528,20 +529,22 @@ describe("account records", () => {
         await service.load();
         await service.observeAccountRetirements(droppedHistory());
         expect(preferred.pruneRetired(cutoff)).toBe(false);
-        const ledger: unknown = JSON.parse(
-          await readFile(join(dir, "import.json"), "utf8"),
-        );
-        expect(ledger).toMatchObject(
-          written
-            ? {
-                receiptsJudgedThrough: 66,
-                accountsProven: expect.arrayContaining([
-                  accountHash(ACCOUNT_B),
-                ]),
-              }
-            : { receiptsJudgedThrough: 0, accountsProven: null },
-        );
-        expect(refusedGapWrite).toBe(!written);
+        if (written) {
+          const ledger: unknown = JSON.parse(
+            await readFile(join(dir, "import.json"), "utf8"),
+          );
+          expect(ledger).toMatchObject({
+            receiptsJudgedThrough: 66,
+            accountsProven: {
+              through: 2,
+              accounts: expect.arrayContaining([accountHash(ACCOUNT_B)]),
+            },
+          });
+        } else {
+          expect(refusedGapWrites).toBeGreaterThan(0);
+          expect(await fileExists(join(dir, "import.json"))).toBe(false);
+        }
+        refuseGapWrites = false;
         await service.clear({ requestId: "clear" });
         await service.flush();
         await rm(file, { recursive: true });
@@ -555,6 +558,70 @@ describe("account records", () => {
       } finally {
         stop();
       }
+    },
+  );
+
+  it.each([
+    { path: "without a Clear", clear: false },
+    { path: "across a Clear", clear: true },
+  ])(
+    "keeps a choice made after a gap's retirement, $path, when a restart meets the same gap unjudged",
+    async ({ clear }) => {
+      const dir = requireDirectory();
+      const file = join(dir, "desktop-preferred-host.json");
+      const fs = createTrackedFs(new FsControl());
+      const writeFile = fs.writeFile;
+      // The judged mark never lands, so the next launch judges the same gap.
+      fs.writeFile = async (path, data) => {
+        if (
+          isStoreTemp(path, "import") &&
+          String(data).includes('"receiptsJudgedThrough": 66')
+        )
+          throw Object.assign(new Error("judged mark refused"), {
+            code: "EIO",
+          });
+        return writeFile(path, data);
+      };
+      const { service } = startWithFs(dir, fs, routes);
+      const preferred = new DesktopPreferredHostStore(
+        file,
+        new RecordingLogger(),
+      );
+      preferred.fenceByRetirement((accountId) =>
+        service.accountChoiceRetirementCutoff(accountId),
+      );
+      await service.load();
+      await service.observeAccountRetirements(droppedHistory());
+      if (clear) await service.clear({ requestId: "clear" });
+      // A, unproven, is retired at its first choice read.
+      expect(preferred.load(ACCOUNT_A)).toBeNull();
+      await service.flush();
+      expect(preferred.save(ACCOUNT_A, "new-host")).toEqual({ ok: true });
+      const ledger: unknown = JSON.parse(
+        await readFile(join(dir, "import.json"), "utf8"),
+      );
+      expect(ledger).toMatchObject({
+        receiptsJudgedThrough: 0,
+        accountsProven: {
+          through: 2,
+          accounts: expect.arrayContaining([accountHash(ACCOUNT_A)]),
+        },
+      });
+
+      const restarted = start(dir, new FsControl()).service;
+      const reopened = new DesktopPreferredHostStore(
+        file,
+        new RecordingLogger(),
+      );
+      const cutoff = (accountId: string) =>
+        restarted.accountChoiceRetirementCutoff(accountId);
+      reopened.fenceByRetirement(cutoff);
+      await restarted.load();
+      await restarted.observeAccountRetirements(droppedHistory());
+      reopened.pruneRetired(cutoff);
+      await restarted.flush();
+      reopened.pruneRetired(cutoff);
+      expect(reopened.load(ACCOUNT_A)).toBe("new-host");
     },
   );
 
