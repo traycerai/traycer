@@ -114,7 +114,7 @@ export function useEnvironmentHostLists(
           viewerUserId,
           [],
         ),
-      meta: signInReadMeta(viewerUserId, null),
+        meta: signInReadMeta(viewerUserId, null),
         queryFn: () =>
           beginEnvironmentCloudOperation(cloud)(METHOD, { environmentId }),
         enabled:

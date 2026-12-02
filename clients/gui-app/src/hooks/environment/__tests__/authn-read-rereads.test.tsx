@@ -123,7 +123,9 @@ function VisibleHistoryReader(): ReactNode {
   });
   return (
     <p data-testid="history-read-answer">
-      {query.isError ? "unread" : (query.data?.entries[0]?.operation ?? "pending")}
+      {query.isError
+        ? "unread"
+        : (query.data?.entries[0]?.operation ?? "pending")}
     </p>
   );
 }
@@ -330,9 +332,8 @@ describe("a Local row's page", () => {
     const historyRequests = harness.cloudRequests.filter((request) =>
       new URL(request.url).pathname.endsWith("/history"),
     );
-    expect(historyRequests.map((request) => request.headers.authorization)).toEqual([
-      "Bearer token-a",
-      "Bearer token-a2",
-    ]);
+    expect(
+      historyRequests.map((request) => request.headers.authorization),
+    ).toEqual(["Bearer token-a", "Bearer token-a2"]);
   });
 });

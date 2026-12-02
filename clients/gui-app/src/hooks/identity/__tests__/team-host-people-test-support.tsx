@@ -114,16 +114,18 @@ export async function createTeamPeopleHarness(
     avatarUrl: "https://images.example.test/former.png",
   };
   let personStatus = 200;
-  let personAnswersByBearer: Readonly<Partial<
-    Record<
-      string,
-      {
-        readonly answer: unknown;
-        readonly status: number;
-        readonly beforeResponse?: Promise<void>;
-      }
+  let personAnswersByBearer: Readonly<
+    Partial<
+      Record<
+        string,
+        {
+          readonly answer: unknown;
+          readonly status: number;
+          readonly beforeResponse?: Promise<void>;
+        }
+      >
     >
-  >> = {};
+  > = {};
   const personReads: string[] = [];
   const personReadBearers: string[] = [];
   const memberRequests: Array<{ environmentId: string }> = [];
@@ -189,7 +191,9 @@ export async function createTeamPeopleHarness(
       return Promise.resolve(selected?.beforeResponse).then(
         () =>
           new Response(
-            JSON.stringify(selected === undefined ? personAnswer : selected.answer),
+            JSON.stringify(
+              selected === undefined ? personAnswer : selected.answer,
+            ),
             {
               status: selected?.status ?? personStatus,
               headers: { "Content-Type": "application/json" },

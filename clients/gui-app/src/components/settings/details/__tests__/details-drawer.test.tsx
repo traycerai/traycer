@@ -405,17 +405,16 @@ describe("the drawer after a sign-in move", () => {
     );
     refreshBearer("token-a2");
 
-    await userEvent.setup().click(
-      await screen.findByRole("tab", { name: "History" }),
-    );
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("tab", { name: "History" }));
     expect(await screen.findByText(`Me · ${formatted(AT)}`)).toBeTruthy();
     const historyRequests = harness.cloudRequests.filter((request) =>
       new URL(request.url).pathname.endsWith("/history"),
     );
-    expect(historyRequests.map((request) => request.headers.authorization)).toEqual([
-      "Bearer token-a",
-      "Bearer token-a2",
-    ]);
+    expect(
+      historyRequests.map((request) => request.headers.authorization),
+    ).toEqual(["Bearer token-a", "Bearer token-a2"]);
   });
 });
 

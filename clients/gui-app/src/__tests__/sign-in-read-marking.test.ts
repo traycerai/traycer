@@ -5,7 +5,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-const SRC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const SRC_DIR = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "..",
+);
 const APP_ROOT = path.resolve(SRC_DIR, "..");
 const PRODUCTION_SOURCE_PATHS = Object.keys(
   import.meta.glob([
@@ -85,7 +88,9 @@ describe("sign-in reads in production queries", () => {
       path.relative(SRC_DIR, file).split(path.sep).join("/"),
     );
     expect(scanned).toContain("hooks/auth/use-auth-user-query.ts");
-    expect(scanned).toContain("components/settings/details/settings-details-button.tsx");
+    expect(scanned).toContain(
+      "components/settings/details/settings-details-button.tsx",
+    );
     expect(scanned).toContain("hooks/host/use-host-claim.ts");
     expect(scanned).toContain(AUTH_BOUNDARY_IMPLEMENTATION);
   });

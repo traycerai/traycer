@@ -1,5 +1,8 @@
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
-import type { AuthEra, RequestContextListener } from "@traycer-clients/shared/auth/request-context-provider";
+import type {
+  AuthEra,
+  RequestContextListener,
+} from "@traycer-clients/shared/auth/request-context-provider";
 import { waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
@@ -56,7 +59,11 @@ function signalSource(): {
 function newQueryClient(): QueryClient {
   return new QueryClient({
     defaultOptions: {
-      queries: { queryKeyHashFn: hashAppQueryKey, retry: false, gcTime: Infinity },
+      queries: {
+        queryKeyHashFn: hashAppQueryKey,
+        retry: false,
+        gcTime: Infinity,
+      },
     },
   });
 }
@@ -160,9 +167,7 @@ describe("sign-in read re-asking", () => {
       ),
       queryFn: () => {
         reads += 1;
-        return reads === 1
-          ? { kind: "unauthorized" }
-          : { kind: "ok" };
+        return reads === 1 ? { kind: "unauthorized" } : { kind: "ok" };
       },
     });
 
@@ -214,7 +219,9 @@ describe("sign-in read re-asking", () => {
         return "current";
       },
     });
-    await waitFor(() => expect(settled.getCurrentResult().status).toBe("success"));
+    await waitFor(() =>
+      expect(settled.getCurrentResult().status).toBe("success"),
+    );
 
     expect(
       queryClient

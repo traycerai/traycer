@@ -102,9 +102,7 @@ function asksAgain(query: Query, viewer: string): boolean {
   if (status === "error" || fetchStatus === "fetching") return true;
   const failedAnswer = meta[FAILED_ANSWER];
   return (
-    isAnswerPredicate(failedAnswer) &&
-    data !== undefined &&
-    failedAnswer(data)
+    isAnswerPredicate(failedAnswer) && data !== undefined && failedAnswer(data)
   );
 }
 

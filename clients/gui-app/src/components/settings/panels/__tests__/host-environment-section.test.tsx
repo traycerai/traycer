@@ -969,7 +969,8 @@ describe("HostEnvironmentSection", () => {
     const eras: AuthEra[] = [];
     mocks.auth.readHostOwnership.mockImplementation((_hostId, era) => {
       eras.push(era);
-      if (eras.length === 1) return Promise.resolve(ownershipResult(PERSON_OWNER));
+      if (eras.length === 1)
+        return Promise.resolve(ownershipResult(PERSON_OWNER));
       return Promise.resolve(
         era.credentialGeneration === 1
           ? { kind: "network-error" }
@@ -1010,7 +1011,8 @@ describe("HostEnvironmentSection", () => {
     const eras: AuthEra[] = [];
     mocks.auth.readHostOwnership.mockImplementation((_hostId, era) => {
       eras.push(era);
-      if (eras.length === 1) return Promise.resolve(ownershipResult(PERSON_OWNER));
+      if (eras.length === 1)
+        return Promise.resolve(ownershipResult(PERSON_OWNER));
       readbackStarted.resolve();
       return era.credentialGeneration === 1
         ? firstReadback.promise

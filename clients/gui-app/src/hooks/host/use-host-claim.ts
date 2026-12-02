@@ -105,7 +105,8 @@ function claimedComputersOptions(
         try {
           answer = await auth.listClaimedComputers(environmentId, signal);
         } catch (error) {
-          if (signal.aborted || !signInMovedSince(auth, era, userId)) throw error;
+          if (signal.aborted || !signInMovedSince(auth, era, userId))
+            throw error;
           continue;
         }
         if (
@@ -118,8 +119,6 @@ function claimedComputersOptions(
     },
   });
 }
-
-
 
 /** An answer that names no claims because the read did not get through. */
 function isFailedClaimRead(answer: ClaimedComputersResult): boolean {

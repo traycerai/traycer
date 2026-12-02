@@ -250,10 +250,16 @@ describe("TeamComputersSection", () => {
   });
 
   it("reads the team computer list again under the refreshed bearer", async () => {
-    const environmentRow = environment(ENVIRONMENT_ID, `handle-${ENVIRONMENT_ID}`);
-    const harness = mountVerifiedTeamProvidersPage(sourceFor(ENVIRONMENT_ID, "editor"), {
-      "environment.list": () => ({ environments: [environmentRow] }),
-    });
+    const environmentRow = environment(
+      ENVIRONMENT_ID,
+      `handle-${ENVIRONMENT_ID}`,
+    );
+    const harness = mountVerifiedTeamProvidersPage(
+      sourceFor(ENVIRONMENT_ID, "editor"),
+      {
+        "environment.list": () => ({ environments: [environmentRow] }),
+      },
+    );
     await waitFor(() =>
       expect(harness.auth.currentAuthEra().identity).toBe("team-test-user"),
     );
@@ -313,9 +319,7 @@ describe("TeamComputersSection", () => {
     render(sectionTree(harness, ENVIRONMENT_ID, "editor", harness.runnerHost));
 
     expect(
-      await screen.findByText(
-        "Sign in again to manage this team's computers.",
-      ),
+      await screen.findByText("Sign in again to manage this team's computers."),
     ).toBeTruthy();
     act(() => refreshBearer("token-a2"));
 

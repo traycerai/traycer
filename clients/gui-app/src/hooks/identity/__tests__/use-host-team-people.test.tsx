@@ -296,7 +296,9 @@ describe("former members on a team host", () => {
       },
     });
     render(wrapHarness(<IdentityProbe userId={FORMER_USER_ID} />));
-    await waitFor(() => expect(harness.personReadBearers).toEqual(["Bearer token-a"]));
+    await waitFor(() =>
+      expect(harness.personReadBearers).toEqual(["Bearer token-a"]),
+    );
 
     await harness.rotateBearer("token-a2");
     expect(await screen.findByText("Former Member")).toBeTruthy();

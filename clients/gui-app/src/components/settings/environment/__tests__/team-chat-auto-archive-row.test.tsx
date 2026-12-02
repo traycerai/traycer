@@ -155,8 +155,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  while (signInReadUnsubscribers.length > 0)
-    signInReadUnsubscribers.pop()?.();
+  while (signInReadUnsubscribers.length > 0) signInReadUnsubscribers.pop()?.();
   while (services.length > 0) services.pop()?.dispose();
   while (fetchRestorers.length > 0) fetchRestorers.pop()?.();
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });

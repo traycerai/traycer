@@ -54,14 +54,15 @@ const mocks = vi.hoisted(() => {
     },
   };
   const currentAuthEra = vi.fn(() => era);
-  const createAuth = () => ({
-    listClaimedComputers: read,
-    currentAuthEra,
-    getRequestContextProvider: () => requestContextProvider,
-  } satisfies Pick<
-    AuthService,
-    "listClaimedComputers" | "currentAuthEra" | "getRequestContextProvider"
-  >);
+  const createAuth = () =>
+    ({
+      listClaimedComputers: read,
+      currentAuthEra,
+      getRequestContextProvider: () => requestContextProvider,
+    }) satisfies Pick<
+      AuthService,
+      "listClaimedComputers" | "currentAuthEra" | "getRequestContextProvider"
+    >;
   const auth = {
     current: createAuth(),
     resetService: () => {
@@ -656,7 +657,10 @@ describe("useClaimedComputerNotice beside a claimed computer's cover", () => {
     act(() => mocks.auth.rotateBearer());
 
     await waitFor(() =>
-      expect(view.result.current).toEqual({ claimantName: "Ada", teamName: "Acme" }),
+      expect(view.result.current).toEqual({
+        claimantName: "Ada",
+        teamName: "Acme",
+      }),
     );
     expect(generations).toEqual([1, 2]);
   });
@@ -691,7 +695,10 @@ describe("useClaimedComputerNotice beside a claimed computer's cover", () => {
     act(() => mocks.auth.rotateBearer());
 
     await waitFor(() =>
-      expect(view.result.current).toEqual({ claimantName: "Ada", teamName: "Acme" }),
+      expect(view.result.current).toEqual({
+        claimantName: "Ada",
+        teamName: "Acme",
+      }),
     );
     expect(generations).toEqual([2]);
   });
@@ -730,7 +737,10 @@ describe("useClaimedComputerNotice beside a claimed computer's cover", () => {
     });
 
     await waitFor(() =>
-      expect(view.result.current).toEqual({ claimantName: "Ada", teamName: "Acme" }),
+      expect(view.result.current).toEqual({
+        claimantName: "Ada",
+        teamName: "Acme",
+      }),
     );
     expect(generations).toEqual([1, 2]);
   });
@@ -744,7 +754,8 @@ describe("useClaimedComputerNotice beside a claimed computer's cover", () => {
         environmentId,
         generation: mocks.auth.current.currentAuthEra().credentialGeneration,
       });
-      if (environmentId === "env-a") return answer({ kind: "ok", claims: [CLAIM] });
+      if (environmentId === "env-a")
+        return answer({ kind: "ok", claims: [CLAIM] });
       if (reads.filter((read) => read.environmentId === "env-b").length === 1)
         return answer({ kind: "unauthorized" });
       return heldAnswer.promise;
@@ -764,12 +775,18 @@ describe("useClaimedComputerNotice beside a claimed computer's cover", () => {
       ),
     });
     await waitFor(() =>
-      expect(view.result.current).toEqual({ claimantName: "Ada", teamName: "Acme" }),
+      expect(view.result.current).toEqual({
+        claimantName: "Ada",
+        teamName: "Acme",
+      }),
     );
     await waitFor(() => expect(mocks.read).toHaveBeenCalledTimes(2));
     act(() => mocks.auth.rotateBearer());
     await waitFor(() => expect(mocks.read).toHaveBeenCalledTimes(3));
-    expect(view.result.current).toEqual({ claimantName: "Ada", teamName: "Acme" });
+    expect(view.result.current).toEqual({
+      claimantName: "Ada",
+      teamName: "Acme",
+    });
     expect(reads).toEqual([
       { environmentId: "env-a", generation: 1 },
       { environmentId: "env-b", generation: 1 },
@@ -777,12 +794,24 @@ describe("useClaimedComputerNotice beside a claimed computer's cover", () => {
     ]);
 
     await act(async () => {
-      heldAnswer.resolve({ kind: "ok", claims: [{ ...CLAIM, claimantName: "Bo", claimedAt: "2026-11-14T12:00:00.000Z" }] });
+      heldAnswer.resolve({
+        kind: "ok",
+        claims: [
+          {
+            ...CLAIM,
+            claimantName: "Bo",
+            claimedAt: "2026-11-14T12:00:00.000Z",
+          },
+        ],
+      });
       await heldAnswer.promise;
     });
 
     await waitFor(() =>
-      expect(view.result.current).toEqual({ claimantName: "Bo", teamName: "Beta" }),
+      expect(view.result.current).toEqual({
+        claimantName: "Bo",
+        teamName: "Beta",
+      }),
     );
   });
 });
