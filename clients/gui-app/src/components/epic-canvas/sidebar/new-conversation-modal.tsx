@@ -396,7 +396,7 @@ function captureNewConversationDraft(epicId: string, hostId: string | null) {
     patch?.draftId ?? null,
     patch?.ownerHostId ?? hostId,
     patch === undefined ? undefined : newChatDraftFingerprint(patch),
-    patch?.admittedRevision,
+    patch,
   );
   return { patch, delivery };
 }

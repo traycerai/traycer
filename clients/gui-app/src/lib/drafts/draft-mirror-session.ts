@@ -38,7 +38,7 @@ import {
   forgetBlobUnsupportedHost,
   forgetConfirmedDraftBlobs,
   invalidateDraftBlobConfirmations,
-  putDraftBlobs,
+  putDraftBlobsWithProgress,
   readWholeDraftBlobs,
   type DraftBlobClient,
 } from "./draft-blob-transport";
@@ -298,6 +298,7 @@ async function writeWholeOrdinaryDraft(
           connection,
           request.draft.portable.blobHashes,
           false,
+          lifetime,
         ))
       )
         return ordinaryDraftUnsettled;
@@ -321,6 +322,7 @@ async function writeWholeOrdinaryDraft(
         connection,
         request.draft.portable.blobHashes,
         true,
+        lifetime,
       ))
     ) {
       return ordinaryDraftUnsettled;
@@ -380,11 +382,20 @@ async function confirmOrdinaryDraftBlobs(
   connection: OrdinaryDraftConnection,
   hashes: readonly string[],
   upload: boolean,
+  lifetime: AbortSignal,
 ): Promise<boolean> {
   if (hashes.length === 0)
     return currentOrdinaryDraftConnection() === connection;
   const { peer, owner, controller } = connection;
-  if (upload) await putDraftBlobs(peer.hostId, peer.client, hashes, owner);
+  if (upload)
+    await putDraftBlobsWithProgress({
+      hostId: peer.hostId,
+      client: peer.client,
+      hashes,
+      ownerUserId: owner,
+      onProgress: null,
+      writeSignal: lifetime,
+    });
   if (currentOrdinaryDraftConnection() !== connection) return false;
   const verified = await readWholeDraftBlobs({
     client: peer.client,
@@ -505,7 +516,11 @@ export interface DraftMirrorSink {
     collectedGeneration: number,
     ownerHostId: string | null,
   ): void;
-  prepareWrite(hostId: string, write: DraftWrite): Promise<DraftWrite>;
+  prepareWrite(
+    hostId: string,
+    write: DraftWrite,
+    signal: AbortSignal,
+  ): Promise<DraftWrite>;
   dropAbsentFromList(hostId: string, listedIds: ReadonlySet<string>): void;
   /**
    * Adopt dirty unadopted landing drafts onto this host before collecting
@@ -738,7 +753,7 @@ export class DraftMirrorSession {
     if (held !== undefined && held.kind === "row") return;
     const signal = draftMirrorWriteSignal();
     try {
-      const prepared = await this.sink.prepareWrite(this.hostId, write);
+      const prepared = await this.sink.prepareWrite(this.hostId, write, signal);
       if (!draftMirrorWriteIsCurrent(signal)) return;
       const response = await this.rpc.upsert(prepared, signal);
       signal.throwIfAborted();
@@ -1220,7 +1235,11 @@ export class DraftMirrorSession {
     const draftId = entry.write.draftId;
     if (this.writeIsRetired(draftId)) return;
     try {
-      const prepared = await this.sink.prepareWrite(this.hostId, entry.write);
+      const prepared = await this.sink.prepareWrite(
+        this.hostId,
+        entry.write,
+        signal,
+      );
       // Blob preparation is asynchronous. Submission can fence the row while
       // this write is waiting there, so gate again at actual RPC dispatch.
       if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId)) return;

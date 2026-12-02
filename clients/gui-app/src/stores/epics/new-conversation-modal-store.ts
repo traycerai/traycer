@@ -70,6 +70,7 @@ export interface NewConversationModalSeed {
 
 export interface NewConversationModalDraftPatch {
   readonly admittedRevision?: number | undefined;
+  readonly admittedClearGeneration?: number | undefined;
   readonly content: JsonContent | null;
   // The editor caret, persisted alongside `content` so a focus round-trip that
   // unmounts + remounts the composer body restores the selection, not just the
@@ -545,6 +546,13 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
             workspace: parsePersistedWorkspace(raw.workspace),
             revision: nonNegativeNumber(raw.revision),
             draftId: parseNullableId(raw.draftId),
+            ...(typeof raw.admittedClearGeneration === "number"
+              ? {
+                  admittedClearGeneration: nonNegativeNumber(
+                    raw.admittedClearGeneration,
+                  ),
+                }
+              : {}),
             ...(typeof raw.admittedRevision === "number"
               ? { admittedRevision: nonNegativeNumber(raw.admittedRevision) }
               : {}),

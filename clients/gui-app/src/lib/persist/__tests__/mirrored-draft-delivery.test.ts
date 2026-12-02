@@ -715,3 +715,94 @@ it("keeps another admitted payload when a window sends the older version it stil
     draftId,
   );
 });
+
+it("keeps a newer edit on a restored host draft when the old send confirms across Clear", async () => {
+  const { main, ledger, renderer } = await start();
+  // Start from a nonzero Clear generation so the proof must carry it.
+  await main.service.clear({ requestId: "earlier-clear" });
+  const drafts = renderer.composer.useComposerDraftStore.getState();
+  drafts.replaceDraft(address, editedContent, null);
+  drafts.replaceDraft(address, MESSAGE_CONTENT, null);
+  drafts.replaceDraft(address, editedContent, null);
+  drafts.replaceDraft(address, MESSAGE_CONTENT, null);
+  const { draftId } = renderer.composer.readComposerDraftSnapshot(address);
+  if (draftId === null) throw new Error("expected a draft");
+  await main.flush();
+  const submission = renderer.mirror.captureComposerDraftDeliveries(
+    address,
+    target.hostId,
+  );
+  expect(submission.draftDeliveries?.[0]?.sentRevision).toBeGreaterThan(2);
+  expect(submission.draftDeliveries?.[0]?.sentClearGeneration).toBeGreaterThan(
+    0,
+  );
+  const messageId = dispatchCaptured(renderer);
+
+  await main.service.clear({ requestId: "sibling-clear" });
+  const sibling = await openRenderer(main, ledger, "w2");
+  expect(
+    sibling.composer.readComposerDraftSnapshot(address).draftId,
+  ).toBeNull();
+  expect(
+    sibling.composer.applyComposerHostDocument({
+      draftId,
+      kind: "chat-composer",
+      target: { ...address, blockId: null },
+      revision: 2,
+      lastTouchedAt: 1,
+      workspace: null,
+      supersedes: null,
+      ownerHostId: target.hostId,
+      origin: "own",
+      adoption: { state: "adopted", hostId: target.hostId },
+      publication: {
+        status: "unpublished",
+        lastPublishedAt: null,
+        publishedRevision: null,
+        halted: null,
+      },
+      portable: {
+        content: MESSAGE_CONTENT,
+        selection: null,
+        runSettings: null,
+        composerMode: "chat",
+        blobHashes: [],
+        closed: false,
+      },
+    }),
+  ).toBe(true);
+  await main.flush();
+  sibling.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, editedContent, null);
+  await main.flush();
+  const before = await openRenderer(main, ledger, "w3");
+  expect(before.composer.readComposerDraftSnapshot(address)).toMatchObject({
+    draftId,
+    content: editedContent,
+  });
+
+  renderer.session.callbacks().onMessageDeliveryChanged({
+    ...base,
+    kind: "messageDeliveryChanged",
+    delivery: {
+      messageId,
+      revision: 1,
+      state: {
+        phase: "started",
+        turnId: "turn",
+        assistantMessageId: "assistant-message",
+      },
+      worktreeIntent: null,
+    },
+  });
+  await main.flush();
+  expect(ledger.store.retiredState(draftId)).toBe("retired");
+  const after = await openRenderer(main, ledger, "w4");
+  expect(after.composer.readComposerDraftSnapshot(address).content).toEqual(
+    editedContent,
+  );
+  expect(after.composer.readComposerDraftSnapshot(address).draftId).not.toBe(
+    draftId,
+  );
+});

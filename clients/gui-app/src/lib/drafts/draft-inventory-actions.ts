@@ -486,12 +486,10 @@ async function publishRestoredDraft(
   const { hostId, client } = owner;
   const signal = draftMirrorWriteSignal();
   try {
-    await putDraftBlobsForWrite(
-      hostId,
-      client,
-      write,
-      currentDraftBlobOwnerId(),
-    );
+    await putDraftBlobsForWrite(hostId, client, write, {
+      ownerUserId: currentDraftBlobOwnerId(),
+      lifetime: signal,
+    });
     // Blob upload yielded: a mounted session may now own this write.
     if (!draftMirrorWriteIsCurrent(signal) || !stillUnmounted()) return;
     const response = await client.requestAsVersion(

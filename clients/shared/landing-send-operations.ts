@@ -32,6 +32,7 @@ const fingerprintSchema = z.string().min(1).max(64);
 export interface MirroredDraftRetirement {
   readonly fingerprint: string;
   readonly sentRevision: number;
+  readonly sentClearGeneration: number;
   readonly successorId: string;
 }
 
@@ -40,6 +41,7 @@ export const desktopDraftDeliverySchema = z.strictObject({
   target: deleteTargetSchema,
   fingerprint: fingerprintSchema.optional(),
   sentRevision: z.number().int().nonnegative().optional(),
+  sentClearGeneration: z.number().int().nonnegative().optional(),
   sourceChatId: idSchema.optional(),
 });
 
@@ -105,6 +107,7 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     hostDelivered: z.literal(true).optional(),
     fingerprint: fingerprintSchema.optional(),
     sentRevision: z.number().int().nonnegative().optional(),
+    sentClearGeneration: z.number().int().nonnegative().optional(),
   }),
   z.strictObject({ kind: z.literal("check-draft"), draftId: idSchema }),
   /**
@@ -214,6 +217,7 @@ export type LandingSendsResponse =
   | {
       readonly kind: "mirrored-draft-revision";
       readonly revision: number | null;
+      readonly clearGeneration: number;
     }
   | { readonly kind: "chat-draft-send-tracked" }
   | { readonly kind: "chat-draft-send-settled" }

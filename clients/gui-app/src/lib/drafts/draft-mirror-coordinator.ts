@@ -1,5 +1,6 @@
 import {
   draftMirrorRequestLifetime,
+  draftMirrorWriteIsCurrent,
   draftMirrorWriteSignal,
 } from "./draft-mirror-write-lifetime";
 import type { LandingDraftDeleteTarget } from "@traycer-clients/shared/landing-send-operations";
@@ -688,16 +689,15 @@ const sink: DraftMirrorSink = {
     interviewDraftRememberSynced(draftId, hostRevision, collectedGeneration);
     newChatDraftRememberSynced(draftId, hostRevision, collectedGeneration);
   },
-  async prepareWrite(hostId, write) {
+  async prepareWrite(hostId, write, signal) {
     const client = sessionClients.get(hostId);
     if (client === undefined) return write;
-    const confirmed = await putDraftBlobsForWrite(
-      hostId,
-      client,
-      write,
-      currentDraftBlobOwnerId(),
-    );
-    rememberLandingBlobsOnHost(write.draftId, confirmed);
+    const confirmed = await putDraftBlobsForWrite(hostId, client, write, {
+      ownerUserId: currentDraftBlobOwnerId(),
+      lifetime: signal,
+    });
+    if (draftMirrorWriteIsCurrent(signal))
+      rememberLandingBlobsOnHost(write.draftId, confirmed);
     return write;
   },
   dropAbsentFromList(hostId, listedIds) {
@@ -1466,11 +1466,20 @@ export function captureMirroredDraftDelivery(
   draftId: string | null,
   hostId: string | null,
   fingerprint: string | undefined,
-  basedOnRevision: number | undefined,
+  basedOn:
+    | {
+        readonly admittedRevision?: number | undefined;
+        readonly admittedClearGeneration?: number | undefined;
+      }
+    | undefined,
 ): DesktopDraftDelivery | null {
   if (!desktopLandingSends() || draftId === null || hostId === null)
     return null;
   const accountId = currentDraftBlobOwnerId();
+  const version =
+    fingerprint === undefined
+      ? null
+      : desktopMirroredDraftRevision(draftId, fingerprint);
   return accountId === null
     ? null
     : {
@@ -1480,9 +1489,11 @@ export function captureMirroredDraftDelivery(
         sentRevision:
           fingerprint === undefined
             ? undefined
-            : (desktopMirroredDraftRevision(draftId, fingerprint) ??
-              basedOnRevision ??
-              0),
+            : (version?.revision ?? basedOn?.admittedRevision ?? 0),
+        sentClearGeneration:
+          version === null || version.revision === null
+            ? (basedOn?.admittedClearGeneration ?? version?.clearGeneration)
+            : version.clearGeneration,
       };
 }
 
@@ -1495,7 +1506,7 @@ export function captureComposerDraftDeliveries(
     row.draftId,
     row.ownerHostId ?? hostId,
     composerDraftFingerprint(row),
-    row.admittedRevision,
+    row,
   );
   const ancestor = captureMirroredDraftDelivery(
     row.supersedes,

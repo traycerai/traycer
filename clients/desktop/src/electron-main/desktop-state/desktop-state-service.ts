@@ -5173,7 +5173,10 @@ export class DesktopStateService {
   }
 
   /** The admitted version of this payload at the point a send is recorded. */
-  mirroredDraftRevision(draftId: string, fingerprint: string): number | null {
+  mirroredDraftRevision(
+    draftId: string,
+    fingerprint: string,
+  ): { readonly revision: number | null; readonly clearGeneration: number } {
     for (const unit of this.records.values()) {
       const field = mirroredDraftField(unit);
       if (field === null) continue;
@@ -5183,12 +5186,17 @@ export class DesktopStateService {
       for (const [key, raw] of Object.entries(rows)) {
         const row = serializedDraftRow(raw, mirroredComposerChatId(unit, key));
         if (row?.draftId !== draftId) continue;
-        return mirroredDraftFingerprint(row) === fingerprint
-          ? row.admittedRevision
-          : null;
+        if (mirroredDraftFingerprint(row) === fingerprint)
+          return {
+            revision: row.admittedRevision,
+            clearGeneration: row.admittedClearGeneration,
+          };
       }
     }
-    return null;
+    return {
+      revision: null,
+      clearGeneration: this.ledger.cutoffs.clearGeneration,
+    };
   }
 
   private admitMirroredDraftEdits(
@@ -5311,8 +5319,12 @@ export class DesktopStateService {
         prior.admittedRevision >= row.admittedRevision
           ? prior
           : row;
+      const newer =
+        authored.admittedClearGeneration > retirement.sentClearGeneration ||
+        (authored.admittedClearGeneration === retirement.sentClearGeneration &&
+          authored.admittedRevision > retirement.sentRevision);
       if (
-        authored.admittedRevision <= retirement.sentRevision ||
+        !newer ||
         mirroredDraftFingerprint(authored) === retirement.fingerprint
       )
         return [];
@@ -5658,6 +5670,7 @@ function serializedDraftRow(
       readonly draftId: string;
       readonly generation: number;
       readonly admittedRevision: number;
+      readonly admittedClearGeneration: number;
     })
   | null {
   const row = parseMirroredDraftRow(raw);
@@ -5670,6 +5683,10 @@ function serializedDraftRow(
     ? {
         ...row,
         draftId,
+        admittedClearGeneration:
+          typeof row.admittedClearGeneration === "number"
+            ? row.admittedClearGeneration
+            : 0,
         generation: typeof row.generation === "number" ? row.generation : 0,
         admittedRevision:
           typeof row.admittedRevision === "number" ? row.admittedRevision : 0,

@@ -72,6 +72,7 @@ export interface DraftSelection {
 
 export interface DraftState {
   readonly admittedRevision?: number | undefined;
+  readonly admittedClearGeneration?: number | undefined;
   readonly returnedDraftDeliveries?:
     | readonly DesktopDraftDelivery[]
     | undefined;
@@ -609,6 +610,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
                 ...current,
                 draftId,
                 admittedRevision: undefined,
+                admittedClearGeneration: undefined,
                 hostRevision: 0,
                 ownerHostId: null,
                 origin: null,
@@ -935,6 +937,13 @@ function parsePersistedComposerDrafts(
       resetEpoch: normalizedLegacyResetEpoch(value) + 1,
       revision: normalizedLegacyRevision(value),
       draftId: persistedComposerDraftId(value, address.chatId),
+      ...(typeof value.admittedClearGeneration === "number"
+        ? {
+            admittedClearGeneration: normalizedNonNegative(
+              value.admittedClearGeneration,
+            ),
+          }
+        : {}),
       ...(typeof value.admittedRevision === "number"
         ? { admittedRevision: normalizedNonNegative(value.admittedRevision) }
         : {}),

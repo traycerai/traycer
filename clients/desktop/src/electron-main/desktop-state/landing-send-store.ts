@@ -88,6 +88,7 @@ interface PendingRetirement {
   readonly windowId: string | null;
   readonly fingerprint?: string | undefined;
   readonly sentRevision?: number | undefined;
+  readonly sentClearGeneration?: number | undefined;
 }
 
 type SettleRequest = Extract<LandingSendsRequest, { kind: "settle" }>;
@@ -116,7 +117,10 @@ type StoreStatus =
 export interface LandingSendsLedger {
   unreadIndexRevision?(): number | null;
   unreadIndexAllowsSends?(): boolean;
-  mirroredDraftRevision?(draftId: string, fingerprint: string): number | null;
+  mirroredDraftRevision?(
+    draftId: string,
+    fingerprint: string,
+  ): { readonly revision: number | null; readonly clearGeneration: number };
   clearFence(): {
     readonly revision: number;
     readonly generation: number;
@@ -529,11 +533,7 @@ export class LandingSendStore {
     if (request.kind === "mirrored-draft-revision")
       return unchanged({
         kind: "mirrored-draft-revision",
-        revision:
-          this.options.ledger.mirroredDraftRevision?.(
-            request.draftId,
-            request.fingerprint,
-          ) ?? null,
+        ...this.mirroredVersion(request.draftId, request.fingerprint),
       });
     if (request.kind === "retirement-view")
       return unchanged({
@@ -633,6 +633,15 @@ export class LandingSendStore {
     }
   }
 
+  private mirroredVersion(draftId: string, fingerprint: string) {
+    return (
+      this.options.ledger.mirroredDraftRevision?.(draftId, fingerprint) ?? {
+        revision: null,
+        clearGeneration: this.options.ledger.clearFence()?.generation ?? 0,
+      }
+    );
+  }
+
   private trackChatDraftSend(
     state: LandingSendsState,
     send: ChatDraftSend,
@@ -649,10 +658,22 @@ export class LandingSendStore {
     if (current !== undefined) {
       return unchanged(
         JSON.stringify(
-          current.drafts.map(({ sentRevision: _sent, ...draft }) => draft),
+          current.drafts.map(
+            ({
+              sentRevision: _sent,
+              sentClearGeneration: _generation,
+              ...draft
+            }) => draft,
+          ),
         ) ===
           JSON.stringify(
-            send.drafts.map(({ sentRevision: _sent, ...draft }) => draft),
+            send.drafts.map(
+              ({
+                sentRevision: _sent,
+                sentClearGeneration: _generation,
+                ...draft
+              }) => draft,
+            ),
           )
           ? { kind: "chat-draft-send-tracked" }
           : { kind: "unavailable", reason: "message already tracked" },
@@ -660,18 +681,16 @@ export class LandingSendStore {
     }
     const captured = {
       ...send,
-      drafts: send.drafts.map((draft) => ({
-        ...draft,
-        sentRevision:
-          draft.fingerprint === undefined
-            ? undefined
-            : (draft.sentRevision ??
-              this.options.ledger.mirroredDraftRevision?.(
-                draft.draftId,
-                draft.fingerprint,
-              ) ??
-              0),
-      })),
+      drafts: send.drafts.map((draft) => {
+        if (draft.fingerprint === undefined) return draft;
+        const version = this.mirroredVersion(draft.draftId, draft.fingerprint);
+        return {
+          ...draft,
+          sentRevision: draft.sentRevision ?? version.revision ?? 0,
+          sentClearGeneration:
+            draft.sentClearGeneration ?? version.clearGeneration,
+        };
+      }),
     };
     return unchanged(
       this.commit(
@@ -731,6 +750,7 @@ export class LandingSendStore {
         target,
         fingerprint,
         sentRevision,
+        sentClearGeneration,
       } of send.drafts) {
         const answer = this.retireDraft(
           {
@@ -742,6 +762,7 @@ export class LandingSendStore {
             clearRevision: 0,
             fingerprint,
             sentRevision,
+            sentClearGeneration,
           },
           windowId,
         );
@@ -827,6 +848,7 @@ export class LandingSendStore {
         windowId,
         fingerprint: request.fingerprint,
         sentRevision: request.sentRevision,
+        sentClearGeneration: request.sentClearGeneration,
         delivery: hostDeleted
           ? null
           : {
@@ -860,6 +882,8 @@ export class LandingSendStore {
             confirmedAt: pending.confirmedAt ?? intent.confirmedAt,
             fingerprint: pending.fingerprint ?? intent.fingerprint,
             sentRevision: pending.sentRevision ?? intent.sentRevision,
+            sentClearGeneration:
+              pending.sentClearGeneration ?? intent.sentClearGeneration,
           };
     const before = this.readyState();
     const wasRetired = before.retirements.entries.has(draftId);
@@ -916,6 +940,7 @@ export class LandingSendStore {
         : {
             fingerprint: intent.fingerprint,
             sentRevision: intent.sentRevision,
+            sentClearGeneration: intent.sentClearGeneration ?? 0,
             successorId: randomUUID(),
           },
     );
