@@ -489,7 +489,7 @@ async function registerDurableDraftWindows(directory: string) {
     credentialVersion: 0,
   });
   bridge.install();
-  bridge.installDesktopState(preferences, accounts);
+  bridge.installDesktopState(preferences, accounts, null);
   return { bridge, snapshots, preferences, accounts, registry, source };
 }
 

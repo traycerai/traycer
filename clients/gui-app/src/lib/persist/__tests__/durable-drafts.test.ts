@@ -2021,6 +2021,8 @@ describe("Clear local app state", () => {
       "late-clear-writer",
       (bridge) => {
         bridge.holdCleared = true;
+        // Exercise writes while every notice carrying the new revision is delayed.
+        bridge.onAdmission = () => ({ dispose: () => undefined });
       },
     );
     await late.attach();

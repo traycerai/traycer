@@ -131,6 +131,7 @@ export interface DesktopStateAdmission {
 }
 
 export interface DesktopStateLoadAccountRequest {
+  readonly appliedClearRevision: number;
   readonly requestId: string;
   readonly admissionId: number;
   readonly accountId: string;

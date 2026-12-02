@@ -183,6 +183,7 @@ export function registerSelectionAuthorityIpc(bridge: RunnerIpcBridge): void {
   bridge.pinHostAbsentFromCompleteFleet = (hostId) =>
     fleetConfirmsHostAbsent(engine.snapshot().fleetMembership, hostId);
   bridge.selectionSnapshot = () => engine.snapshot();
+  bridge.notifySelectionPlacementChanged();
   registerAttachSeqSync(bridge, engine);
   registerInvokes(bridge, engine);
   registerFleetRefresh(bridge, fleet);
@@ -408,9 +409,11 @@ function registerFanOut(
 ): void {
   const subscriptions = [
     engine.onSelectionChanged((event) => {
+      bridge.notifySelectionPlacementChanged();
       bridge.fanOut(SelectionAuthorityChannels.event.selectionChanged, event);
     }),
     engine.onLeasesChanged((event) => {
+      bridge.notifySelectionPlacementChanged();
       bridge.fanOut(SelectionAuthorityChannels.event.leasesChanged, event);
     }),
     engine.onReattachRequired((event) => {

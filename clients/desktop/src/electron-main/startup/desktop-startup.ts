@@ -912,8 +912,6 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
 
   const ownership = new EpicWindowOwnership(desktopStateStore);
   const perWindowState = new PerWindowState(desktopStateStore);
-  // Before any window reads its drafts: a delivered draft is never served.
-  perWindowState.bindDeliveredLandingDrafts(landingSends);
   // Every window's landing drafts and canvases, as main holds them and as the
   // file has them: never narrower than either.
   draftImageStore.registerPersistedImageRootSource(() => {
@@ -1124,9 +1122,14 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   bridge.disposeFns.push(() => {
     desktopStateAdmissions.dispose();
   });
-  bridge.installDesktopState(desktopStateService, desktopStateAdmissions);
+  bridge.installDesktopState(
+    desktopStateService,
+    desktopStateAdmissions,
+    landingSends,
+  );
   bridge.installDraftImages(draftImageStore);
   bridge.installUndeliveredSends(undeliveredSends);
+  perWindowState.bindDeliveredLandingDrafts(landingSends);
   bridge.installLandingSends(landingSends, perWindowState);
   bridge.disposeFns.push(() => {
     landingSends.dispose();

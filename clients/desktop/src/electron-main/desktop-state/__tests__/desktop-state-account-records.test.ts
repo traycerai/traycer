@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { createHash } from "node:crypto";
 import {
   mkdir,
@@ -2618,6 +2619,112 @@ async function importStaging(
 }
 
 describe("worktree staging records", () => {
+  it("retries staging reconciliation after discovery becomes available", async () => {
+    const dir = requireDirectory();
+    await importStaging(
+      startWithRoutes(dir, new FsControl(), DESKTOP_STATE_ROUTES),
+      ACCOUNT_A,
+      "pending-retirement",
+    );
+    const fs = createTrackedFs(new FsControl());
+    const list = fs.readdir;
+    let canList = false;
+    fs.readdir = (path) =>
+      canList ? list(path) : Promise.reject(transientIoError());
+    const { service, clock } = startWithFs(dir, fs, DESKTOP_STATE_ROUTES);
+    await service.load();
+    const retirement = service.trackLandingStaging(
+      {
+        retiredState: (id) => (id === "draft-1" ? "retired" : "live"),
+        retirementReady: () => true,
+        onRetirementChange: () => () => undefined,
+      },
+      () => "shown",
+    );
+    try {
+      await service.flush();
+      expect(stagedBranch(await reopenStaging(dir, ACCOUNT_A))).toBe(
+        "pending-retirement",
+      );
+
+      canList = true;
+      clock.advance(1_000);
+      await service.flush();
+      expect(stagedBranch(await reopenStaging(dir, ACCOUNT_A))).toBeNull();
+    } finally {
+      retirement.dispose();
+    }
+  });
+
+  it("replays named staging edits after the retirement ledger reads", async () => {
+    const dir = requireDirectory();
+    const { service } = startWithRoutes(
+      dir,
+      new FsControl(),
+      DESKTOP_STATE_ROUTES,
+    );
+    await service.load();
+    let ready = false;
+    const recovered = new EventEmitter();
+    const reconciliation = service.trackLandingStaging(
+      {
+        retiredState: (draftId) =>
+          !ready ? "unknown" : draftId === "draft-1" ? "retired" : "live",
+        retirementReady: () => ready,
+        onRetirementChange: (listener) => {
+          recovered.on("read", listener);
+          return () => {
+            recovered.off("read", listener);
+          };
+        },
+      },
+      () => "pending",
+    );
+    try {
+      const pick = (draftId: string) =>
+        service.setItem({
+          requestId: draftId,
+          id: { key: STAGING_KEY, accountId: ACCOUNT_A },
+          edit: {
+            version: 2,
+            fields: [],
+            operation: {
+              kind: "staging-merge",
+              slot: `landing:host-1:${draftId}`,
+              onlyMissing: false,
+              entries: [
+                {
+                  kind: "local",
+                  workspacePath: `/${draftId}`,
+                  repoIdentifier: null,
+                  isPrimary: true,
+                },
+              ],
+            },
+          },
+        });
+      await expect(pick("draft-1")).resolves.toMatchObject({ outcome: "held" });
+      await expect(pick("fresh-draft")).resolves.toMatchObject({
+        outcome: "held",
+      });
+
+      ready = true;
+      recovered.emit("read");
+      await service.flush();
+      await expect(
+        service.awaitDurable({ requestId: "draft-1" }),
+      ).resolves.toMatchObject({ outcome: "refused" });
+      await expect(
+        service.awaitDurable({ requestId: "fresh-draft" }),
+      ).resolves.toMatchObject({ outcome: "durable" });
+      const saved = JSON.stringify(await reopenStaging(dir, ACCOUNT_A));
+      expect(saved).toContain("/fresh-draft");
+      expect(saved).not.toContain("/draft-1");
+    } finally {
+      reconciliation.dispose();
+    }
+  });
+
   it("imports an account's staging bucket once, without its generation", async () => {
     const dir = requireDirectory();
     const harness = startWithRoutes(dir, new FsControl(), DESKTOP_STATE_ROUTES);

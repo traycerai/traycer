@@ -20,6 +20,10 @@ import {
 } from "@traycer-clients/shared/account-preference-operations";
 import { devicePreferenceOperationKey } from "@traycer-clients/shared/device-preference-operations";
 import type { PreferenceOperationOutcome } from "@traycer-clients/shared/preference-field-edits";
+import {
+  jsonValuesEqual,
+  landingStagingSlot,
+} from "@/stores/worktree/worktree-intent-staging-persisted";
 import { preferenceEditOutcome } from "@/lib/persist/apply-preference-operation";
 import { mkdir, readdir, readFile, rename, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
@@ -84,16 +88,20 @@ const CLEAR_STORE = "clear";
  */
 export type DesktopStateAdmit = (id: DesktopStateRecordId) => void;
 
-/** Whether another window still shows the staging `slot`, given the account's surface pins. */
-export type StagingShownElsewhere = (
+export interface LandingStagingRetirements {
+  retiredState(draftId: string): "retired" | "live" | "unknown";
+  retirementReady(): boolean;
+  onRetirementChange(listener: () => void): () => void;
+}
+
+export type LandingStagingPlacement = (
   slot: string,
   pins: ReadonlyMap<string, string>,
-) => boolean;
+) => "shown" | "unshown" | "pending";
 
-/** What only main can judge about a window's write. */
-interface WriteGuards {
-  readonly pinHostAbsent: (hostId: string) => boolean;
-  readonly stagingShownElsewhere: StagingShownElsewhere;
+export interface LandingStagingReconciliation {
+  readonly reconcile: () => void;
+  readonly dispose: () => void;
 }
 
 const ADMIT_ALL: DesktopStateAdmit = () => undefined;
@@ -271,7 +279,7 @@ interface WriteStreak {
 /** What an edit makes of the live record. */
 type RecordEditResult =
   | { readonly kind: "set"; readonly value: DesktopStateRecordValue }
-  | { readonly kind: "unchanged" }
+  | { readonly kind: "unchanged" | "acknowledged" }
   | { readonly kind: "refused"; readonly refusal: string };
 
 type RecordEdit = (value: DesktopStateRecordValue | null) => RecordEditResult;
@@ -299,6 +307,7 @@ interface OwedRequest {
   seq: number | null;
   settled: DesktopStateDurableResult | null;
   readonly waiters: Array<PromiseWithResolvers<DesktopStateAwaitDurableResult>>;
+  commitWaiter: PromiseWithResolvers<DesktopStateDurableResult> | null;
 }
 
 interface RecordUnit extends WriteStreak {
@@ -500,6 +509,15 @@ type ReadResult =
 export class DesktopStateService {
   private readonly options: DesktopStateServiceOptions;
   private readonly routesByKey = new Map<string, DesktopStateRoute>();
+  private landingStagingRetirements: LandingStagingRetirements | null = null;
+  private landingStagingPlacement: LandingStagingPlacement | null = null;
+  private heldStagingScans: DesktopStateAccountLoad[] = [];
+  private stagingWasHeld = false;
+  /** An observed repoint can arrive after main released the same pick. */
+  private readonly releasedStaging = new WeakMap<
+    DesktopStateRecordValue,
+    { readonly before: DesktopStateRecordValue; readonly slots: Set<string> }
+  >();
   private readonly records = new Map<string, RecordUnit>();
   private readonly ledger: ImportLedger = {
     retired: new Set(),
@@ -728,21 +746,14 @@ export class DesktopStateService {
   }
 
   /**
-   * The write operations, each refused in its own turn unless `admit` accepts
-   * it. `stagingShownElsewhere` answers, from the account's surface pins,
-   * whether another window still shows a staging slot a release lets go of.
+   * The write operations, each refused in its own turn unless `admit` accepts it.
    */
   admitting(
     admit: DesktopStateAdmit,
     pinHostAbsent: (hostId: string) => boolean,
-    stagingShownElsewhere: StagingShownElsewhere,
   ): DesktopStateWrites {
     return {
-      setItem: (request) =>
-        this.setItemIn(request, admit, {
-          pinHostAbsent,
-          stagingShownElsewhere,
-        }),
+      setItem: (request) => this.setItemIn(request, admit, pinHostAbsent),
       setPins: (request) => this.setPinsIn(request, admit),
       setClearTime: (request) => this.setClearTimeIn(request, admit),
       markSeen: (request) => this.markSeenIn(request, admit),
@@ -787,7 +798,7 @@ export class DesktopStateService {
       discovered.resolve();
       // The ledger and the scan stay inside the open import budget.
       if (retiredByName || this.ledgerOwed()) await this.flushLedger();
-      await this.applyAccountScan(request, false);
+      await this.applyAccountScan(request, "initial");
       await this.pruneLandingDraftPicks(request);
     });
     applied.catch((error: unknown) => {
@@ -953,7 +964,7 @@ export class DesktopStateService {
   private setItemIn(
     request: DesktopStateSetItemRequest,
     admit: DesktopStateAdmit,
-    guards: WriteGuards | null,
+    pinHostAbsent: ((hostId: string) => boolean) | null,
   ): Promise<DesktopStateWriteResult> {
     return this.turn(async () => {
       admit(request.id);
@@ -975,26 +986,46 @@ export class DesktopStateService {
           if (edit !== undefined) {
             if (
               edit.operation?.kind === "pin-prune" &&
-              guards?.pinHostAbsent(edit.operation.hostId) !== true
+              pinHostAbsent?.(edit.operation.hostId) !== true
             ) {
               return { kind: "unchanged" };
             }
-            // Main decides, under this record's turn, whether the slot is
-            // still another window's.
             if (
               edit.operation?.kind === "staging-release-observed" &&
-              guards?.stagingShownElsewhere(
-                edit.operation.slot,
-                this.surfacePins(request.id.accountId),
-              ) === true
+              !this.mayReleaseLandingSlot(unit, edit.operation.slot, true)
             ) {
               return { kind: "unchanged" };
             }
-            return recordEditResult(this.editOutcome(unit, record, edit));
           }
-          return value === undefined
-            ? { kind: "unchanged" }
-            : { kind: "set", value };
+          const outcome =
+            edit !== undefined
+              ? recordEditResult(this.editOutcome(unit, record, edit))
+              : value === undefined
+                ? { kind: "unchanged" as const }
+                : { kind: "set" as const, value };
+          if (
+            edit?.operation?.kind === "staging-release-observed" &&
+            outcome.kind === "refused" &&
+            record !== null &&
+            this.stagingRetirement(edit.operation.slot) === "live"
+          ) {
+            const released = this.releasedStaging.get(record);
+            if (
+              released?.slots.has(edit.operation.slot) === true &&
+              recordEditResult(this.editOutcome(unit, released.before, edit))
+                .kind === "set"
+            ) {
+              released.slots.delete(edit.operation.slot);
+              return { kind: "acknowledged" };
+            }
+          }
+          if (
+            unit.route.file === WORKTREE_INTENT_STAGING_FILE &&
+            outcome.kind === "set" &&
+            this.writesRetiredStaging(record, outcome.value)
+          )
+            return { kind: "refused", refusal: LIFETIME_REFUSAL };
+          return outcome;
         },
         request.requestId,
         () => admit(request.id),
@@ -1002,13 +1033,238 @@ export class DesktopStateService {
     });
   }
 
-  /** The surface pins main holds for `accountId`, by surface key. */
-  private surfacePins(accountId: string | null): ReadonlyMap<string, string> {
+  private stagingHeld(unit: RecordUnit): boolean {
+    return (
+      unit.route.file === WORKTREE_INTENT_STAGING_FILE &&
+      (this.stagingWasHeld ||
+        this.landingStagingRetirements?.retirementReady() === false)
+    );
+  }
+
+  private stagingRetirement(slot: string): "retired" | "live" | "unknown" {
+    const landing = landingStagingSlot(slot);
+    return landing === null
+      ? "live"
+      : (this.landingStagingRetirements?.retiredState(landing.draftId) ??
+          "live");
+  }
+
+  private mayReleaseLandingSlot(
+    unit: RecordUnit,
+    slot: string,
+    observed: boolean,
+  ): boolean {
+    const retirement = this.stagingRetirement(slot);
+    if (retirement === "retired") return true;
+    if (retirement === "unknown") return false;
+    const pins = this.surfacePinsForHash(
+      unit.stem.slice(unit.route.file.length + 1),
+    );
+    if (pins === null) return false;
+    const placement = this.landingStagingPlacement?.(slot, pins) ?? "pending";
+    return placement === "unshown" || (placement === "pending" && observed);
+  }
+
+  /** Judge every changed slot, including moves and held edit replay. */
+  private writesRetiredStaging(
+    before: DesktopStateRecordValue | null,
+    after: DesktopStateRecordValue,
+  ): boolean {
+    const previous = asRecordValue(before?.state ?? null);
+    const next = asRecordValue(after.state ?? null);
+    return ["intentByKey", "consumeIdBySlot"].some((field) => {
+      const oldSlots = asRecordValue(previous?.[field] ?? null);
+      const newSlots = asRecordValue(next?.[field] ?? null) ?? {};
+      return Object.entries(newSlots).some(
+        ([slot, value]) =>
+          !jsonValuesEqual(oldSlots?.[slot], value) &&
+          this.stagingRetirement(slot) === "retired",
+      );
+    });
+  }
+
+  /** A failed startup listing can leave staging and pin buckets undiscovered. */
+  private async discoverLandingStagingRecords(): Promise<void> {
+    if (!this.accountsUndiscovered) return;
+    if (this.ledger.blocked) throw new Error("staging ledger is unread");
+    const names = await this.listDirectory();
+    const routes = this.options.routes.filter(
+      (route) =>
+        route.file === WORKTREE_INTENT_STAGING_FILE ||
+        route.members?.kind === "surface-host-selection",
+    );
+    for (const route of routes) {
+      const prefix = `${route.file}.`;
+      for (const name of names) {
+        if (!name.startsWith(prefix) || !name.endsWith(".json")) continue;
+        const hash = name.slice(prefix.length, -".json".length);
+        if (!ACCOUNT_HASH_PATTERN.test(hash)) continue;
+        const stem = `${prefix}${hash}`;
+        const existing = this.records.get(stem);
+        if (existing !== undefined && !existing.undiscovered) continue;
+        const unit = existing ?? newRecordUnit(route, null, stem);
+        this.records.set(stem, unit);
+        unit.undiscovered = false;
+        unit.blocked = false;
+        await this.loadRecord(unit);
+      }
+    }
+  }
+
+  trackLandingStaging(
+    retirements: LandingStagingRetirements,
+    placement: LandingStagingPlacement,
+  ): LandingStagingReconciliation {
+    this.landingStagingRetirements = retirements;
+    this.landingStagingPlacement = placement;
+    this.stagingWasHeld = !retirements.retirementReady();
+    let pending = false;
+    let running = false;
+    let disposed = false;
+    let retry: DesktopStateTimer | null = null;
+    let retryAttempt = 0;
+
+    const start = (): void => {
+      if (
+        disposed ||
+        !pending ||
+        running ||
+        retry !== null ||
+        !retirements.retirementReady()
+      )
+        return;
+      pending = false;
+      running = true;
+      void this.reconcileLandingStaging().then(
+        () => {
+          running = false;
+          retryAttempt = 0;
+          start();
+        },
+        (error: unknown) => {
+          running = false;
+          if (disposed) return;
+          if (retryAttempt === 0)
+            this.options.logger.warn(
+              "[desktop-state] landing staging release is pending",
+              {
+                error: loggableError(error),
+              },
+            );
+          const last = RETRY_DELAYS_MS.length - 1;
+          const delay = RETRY_DELAYS_MS[Math.min(retryAttempt, last)] ?? 1_000;
+          retryAttempt += 1;
+          pending = true;
+          retry = this.options.clock.schedule(delay, () => {
+            retry = null;
+            start();
+          });
+        },
+      );
+    };
+    const reconcile = (): void => {
+      pending = true;
+      start();
+    };
+    const stopRetirement = retirements.onRetirementChange(reconcile);
+    reconcile();
+    return {
+      reconcile,
+      dispose: () => {
+        disposed = true;
+        retry?.cancel();
+        stopRetirement();
+      },
+    };
+  }
+
+  private async reconcileLandingStaging(): Promise<void> {
+    if (!this.loadDone) await this.load();
+    const clearRevision = this.clearRevision;
+    const commits = await this.turn(async () => {
+      if (this.clearRevision !== clearRevision) return [];
+      await this.discoverLandingStagingRecords();
+      const recovered = this.stagingWasHeld;
+      this.stagingWasHeld = false;
+      await this.replayStagingScans();
+      const commits: Array<Promise<DesktopStateDurableResult>> = [];
+      for (const unit of this.records.values()) {
+        if (unit.route.file !== WORKTREE_INTENT_STAGING_FILE) continue;
+        if (unit.blocked && !this.holdsEdits(unit))
+          throw new Error("staging record is blocked");
+        const release: RecordEdit = (record) => {
+          if (record === null) return { kind: "unchanged" };
+          const slots = new Set<string>();
+          const value = withoutLandingStagingSlots(record, (slot) => {
+            if (
+              landingStagingSlot(slot) === null ||
+              !this.mayReleaseLandingSlot(unit, slot, false)
+            )
+              return false;
+            slots.add(slot);
+            return true;
+          });
+          if (value === record) return { kind: "unchanged" };
+          this.releasedStaging.delete(record);
+          this.releasedStaging.set(value, { before: record, slots });
+          return { kind: "set", value };
+        };
+        let edit = release;
+        if (!this.holdsEdits(unit)) {
+          this.applyHeldEdits(unit);
+          const result = release(unit.current.value);
+          if (result.kind === "unchanged") {
+            if (unit.dirty) await this.writeRecord(unit);
+            continue;
+          }
+          edit = () => result;
+        }
+        const requestId = randomUUID();
+        this.editRecord(unit, edit, requestId, () => undefined);
+        const entry = this.owed.get(requestId);
+        if (entry === undefined) continue;
+        if (entry.settled !== null) {
+          commits.push(Promise.resolve(entry.settled));
+        } else {
+          const waiter = Promise.withResolvers<DesktopStateDurableResult>();
+          entry.commitWaiter = waiter;
+          commits.push(waiter.promise);
+          if (!unit.undiscovered) await this.writeRecord(unit);
+        }
+      }
+      if (recovered) {
+        for (const unit of this.records.values()) {
+          if (
+            unit.route.file !== WORKTREE_INTENT_STAGING_FILE ||
+            this.holdsEdits(unit) ||
+            unit.blocked
+          )
+            continue;
+          unit.current = {
+            value: unit.current.value,
+            revision: this.nextRevision(),
+          };
+          this.emitRecord(null, unit);
+        }
+      }
+      return commits;
+    });
+    const results = await Promise.all(commits);
+    if (
+      this.clearRevision === clearRevision &&
+      results.some(({ outcome }) => outcome !== "durable")
+    )
+      throw new Error("staging release was not committed");
+  }
+
+  private surfacePinsForHash(hash: string): ReadonlyMap<string, string> | null {
     const route = this.options.routes.find(
       (candidate) => candidate.members?.kind === "surface-host-selection",
     );
-    if (route === undefined || accountId === null) return new Map();
-    const unit = this.records.get(`${route.file}.${accountHash(accountId)}`);
+    if (route === undefined) return new Map();
+    const unit = this.records.get(`${route.file}.${hash}`);
+    if (unit !== undefined && (this.holdsEdits(unit) || unit.blocked))
+      return null;
     const state = asRecordValue(unit?.current.value?.state ?? null);
     const pins = new Map<string, string>();
     for (const [surfaceKey, hostId] of Object.entries(
@@ -1032,7 +1288,7 @@ export class DesktopStateService {
     });
     return {
       requestId,
-      record: unit.current,
+      record: this.servedRecord(unit, unit.current),
       outcome: "refused",
       refusal: LIFETIME_REFUSAL,
     };
@@ -1532,6 +1788,7 @@ export class DesktopStateService {
     this.ledger.blocked = false;
     this.startupNames = [];
     this.heldAccountScans.length = 0;
+    this.heldStagingScans.length = 0;
     this.heldDeviceScan = null;
     for (const unit of this.records.values()) {
       // Until a by-name read, an unlisted bucket still owns no file.
@@ -2168,6 +2425,9 @@ export class DesktopStateService {
     for (const unit of deletion.units) this.dropHeldEdits(unit);
     const hash = deletion.account?.hash;
     if (hash !== undefined) {
+      this.heldStagingScans = this.heldStagingScans.filter(
+        (request) => accountHash(request.accountId) !== hash,
+      );
       this.heldAccountScans = this.heldAccountScans.filter(
         (report) => accountHash(report.accountId) !== hash,
       );
@@ -2183,6 +2443,7 @@ export class DesktopStateService {
     return (
       this.ledger.blocked ||
       this.hasPendingDelete(unit) ||
+      this.stagingHeld(unit) ||
       (unit.route.scope === "account" &&
         (this.accountEvidenceUnavailable ||
           this.accountFences.has(unit.stem.slice(unit.route.file.length + 1))))
@@ -2529,8 +2790,21 @@ export class DesktopStateService {
   private async replayAccountScans(): Promise<void> {
     if (this.accountEvidenceUnavailable || this.ledger.blocked) return;
     for (const request of this.heldAccountScans.splice(0)) {
-      await this.applyAccountScan(request, true);
+      await this.applyAccountScan(request, "replay");
     }
+    await this.replayStagingScans();
+  }
+
+  private async replayStagingScans(): Promise<void> {
+    if (
+      this.accountEvidenceUnavailable ||
+      this.ledger.blocked ||
+      this.stagingWasHeld ||
+      this.landingStagingRetirements?.retirementReady() === false
+    )
+      return;
+    for (const request of this.heldStagingScans.splice(0))
+      await this.applyAccountScan(request, "staging");
   }
 
   /** Read older ledgers without cutoffs as generation zero. */
@@ -2798,11 +3072,14 @@ export class DesktopStateService {
   /** `applyScan` for one account's own buckets. */
   private async applyAccountScan(
     request: DesktopStateAccountLoad,
-    replayed: boolean,
+    mode: "initial" | "replay" | "staging",
   ): Promise<void> {
     const report = request.importReport;
     const hash = accountHash(request.accountId);
-    if ((replayed && !request.stillAdmitted()) || this.accountFences.has(hash))
+    if (
+      (mode !== "initial" && !request.stillAdmitted()) ||
+      this.accountFences.has(hash)
+    )
       return;
     if (this.ledger.blocked || this.accountEvidenceUnavailable) {
       if (report.kind === "complete") this.heldAccountScans.push(request);
@@ -2819,9 +3096,18 @@ export class DesktopStateService {
     const imported: RecordUnit[] = [];
     const declined: string[] = [];
     for (const unit of units) {
+      if (
+        mode === "staging" &&
+        unit.route.file !== WORKTREE_INTENT_STAGING_FILE
+      )
+        continue;
       if (unit.undiscovered || this.hasPendingDelete(unit)) continue;
+      if (this.stagingHeld(unit)) {
+        this.heldStagingScans.push(request);
+        continue;
+      }
       const email = this.emailCandidate(unit, request.emailImport);
-      if (replayed && email !== null && unit.durable.value !== null) {
+      if (mode !== "initial" && email !== null && unit.durable.value !== null) {
         unit.scanned = true;
         declined.push(unit.retireKey, email.retireKey);
         continue;
@@ -2906,7 +3192,11 @@ export class DesktopStateService {
         `${ACCOUNT_RETIREMENT_CUTOFF_PREFIX}${accountHash(accountId)}`,
       ) ?? 0,
     );
-    return generation < cutoff ? null : { ...value, state: kept };
+    if (generation < cutoff) return null;
+    return withoutLandingStagingSlots(
+      { ...value, state: kept },
+      (slot) => this.stagingRetirement(slot) === "retired",
+    );
   }
 
   /**
@@ -3413,7 +3703,11 @@ export class DesktopStateService {
     if (this.holdsEdits(unit)) {
       unit.heldEdits.push({ edit, requestId, admit });
       this.owe(unit, requestId, null);
-      return { requestId, record: unit.current, outcome: "held" };
+      return {
+        requestId,
+        record: this.servedRecord(unit, unit.current),
+        outcome: "held",
+      };
     }
     // A newer build's file is never written this launch: nothing is applied
     // or served, as a confirmed save is refused.
@@ -3422,7 +3716,11 @@ export class DesktopStateService {
     }
     this.applyHeldEdits(unit);
     const applied = this.applyEdit(unit, edit, requestId);
-    return { requestId, record: unit.current, ...applied };
+    return {
+      requestId,
+      record: this.servedRecord(unit, unit.current),
+      ...applied,
+    };
   }
 
   /** Edits wait: the ledger, the account evidence, a delete, or the record's own read. */
@@ -3451,9 +3749,12 @@ export class DesktopStateService {
         this.owe(unit, requestId, unit.editSeq);
         applied = { outcome: "applied" };
         break;
+      case "acknowledged":
       case "unchanged":
         this.owe(unit, requestId, unit.editSeq);
-        applied = { outcome: "unchanged" };
+        applied = {
+          outcome: result.kind === "acknowledged" ? "applied" : "unchanged",
+        };
         break;
       case "refused":
         this.owe(unit, requestId, null);
@@ -3525,7 +3826,13 @@ export class DesktopStateService {
   private owe(unit: RecordUnit, requestId: string, seq: number | null): void {
     const entry = this.owed.get(requestId);
     if (entry === undefined) {
-      this.owed.set(requestId, { unit, seq, settled: null, waiters: [] });
+      this.owed.set(requestId, {
+        unit,
+        seq,
+        settled: null,
+        waiters: [],
+        commitWaiter: null,
+      });
       unit.unsettled.add(requestId);
     } else {
       entry.seq = seq;
@@ -3553,12 +3860,17 @@ export class DesktopStateService {
     if (entry === undefined) {
       return Promise.resolve({ requestId, outcome: "unknown" });
     }
-    if (entry.settled !== null) return Promise.resolve(entry.settled);
+    if (entry.settled !== null) {
+      return Promise.resolve({
+        ...entry.settled,
+        record: this.servedRecord(entry.unit, entry.settled.record),
+      });
+    }
     if (entry.unit.failing) {
       return Promise.resolve({
         requestId,
         outcome: "owed",
-        record: entry.unit.current,
+        record: this.servedRecord(entry.unit, entry.unit.current),
       });
     }
     const answer = Promise.withResolvers<DesktopStateAwaitDurableResult>();
@@ -3574,7 +3886,14 @@ export class DesktopStateService {
     if (entry === undefined || entry.settled !== null) return;
     entry.settled = result;
     entry.unit.unsettled.delete(requestId);
-    for (const waiter of entry.waiters.splice(0)) waiter.resolve(result);
+    for (const waiter of entry.waiters.splice(0)) {
+      waiter.resolve({
+        ...result,
+        record: this.servedRecord(entry.unit, result.record),
+      });
+    }
+    entry.commitWaiter?.resolve(result);
+    entry.commitWaiter = null;
     this.settledRequests.push(requestId);
     while (this.settledRequests.length > SETTLED_REQUESTS_KEPT) {
       const oldest = this.settledRequests.shift();
@@ -3619,7 +3938,11 @@ export class DesktopStateService {
       if (entry === undefined) continue;
       if (seq !== null && (entry.seq === null || entry.seq > seq)) continue;
       for (const waiter of entry.waiters.splice(0)) {
-        waiter.resolve({ requestId, outcome: "owed", record: unit.current });
+        waiter.resolve({
+          requestId,
+          outcome: "owed",
+          record: this.servedRecord(unit, unit.current),
+        });
       }
     }
   }
@@ -3756,6 +4079,23 @@ export class DesktopStateService {
     };
   }
 
+  private servedRecord(
+    unit: RecordUnit,
+    record: DesktopStateRecord,
+  ): DesktopStateRecord {
+    if (unit.route.file !== WORKTREE_INTENT_STAGING_FILE) return record;
+    if (this.stagingHeld(unit)) return DEFAULT_RECORD;
+    const { value } = record;
+    if (value === null) return record;
+    const visible = withoutLandingStagingSlots(
+      value,
+      (slot) => this.stagingRetirement(slot) === "retired",
+    );
+    return visible === value
+      ? record
+      : { value: visible, revision: record.revision };
+  }
+
   private accountSnapshot(
     accountId: string,
     emailImport: DesktopStateEmailImport | null,
@@ -3768,11 +4108,11 @@ export class DesktopStateService {
       this.accountEvidenceUnavailable ||
       this.accountFences.has(accountHash(accountId));
     for (const unit of this.accountRecords(accountId)) {
-      if (held) {
+      if (held || this.stagingHeld(unit)) {
         records[unit.route.key] = DEFAULT_RECORD;
         continue;
       }
-      records[unit.route.key] = unit.current;
+      records[unit.route.key] = this.servedRecord(unit, unit.current);
       if (this.isRetiredOnDisk(unit.route, unit.retireKey)) {
         retiredKeys.push(unit.route.key);
       }
@@ -3886,7 +4226,7 @@ export class DesktopStateService {
         key: unit.route.key,
         accountId: unit.route.scope === "account" ? unit.accountId : null,
       },
-      record: unit.current,
+      record: this.servedRecord(unit, unit.current),
       ...(applied === null ? {} : { applied }),
     });
   }
@@ -4013,6 +4353,36 @@ export class DesktopStateService {
       });
     });
   }
+}
+
+function withoutLandingStagingSlots(
+  record: DesktopStateRecordValue,
+  shouldRelease: (slot: string) => boolean,
+): DesktopStateRecordValue {
+  const state = asRecordValue(record.state ?? null);
+  if (state === null) return record;
+  const intentByKey = asRecordValue(state.intentByKey ?? null) ?? {};
+  const consumeIdBySlot = asRecordValue(state.consumeIdBySlot ?? null) ?? {};
+  const slots = new Set([
+    ...Object.keys(intentByKey),
+    ...Object.keys(consumeIdBySlot),
+  ]);
+  const released = [...slots].filter(shouldRelease);
+  if (released.length === 0) return record;
+  const remainingIntents = { ...intentByKey };
+  const remainingConsumes = { ...consumeIdBySlot };
+  for (const slot of released) {
+    delete remainingIntents[slot];
+    delete remainingConsumes[slot];
+  }
+  return {
+    ...record,
+    state: {
+      ...state,
+      intentByKey: remainingIntents,
+      consumeIdBySlot: remainingConsumes,
+    },
+  };
 }
 
 function newRecordUnit(

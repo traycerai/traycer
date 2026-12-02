@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
@@ -7,6 +7,7 @@ import {
   EMPTY_RETIREMENT_HISTORY,
   type CredentialRetirementHistory,
 } from "@traycer/protocol/config/credentials-wal";
+import type { SelectionAuthoritySnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { IpcMainInvokeEvent } from "electron";
 import { describe, expect, it, vi } from "vitest";
 import type {
@@ -120,6 +121,21 @@ class RecordingBridge {
   readonly sent: SentCall[] = [];
   readonly disposeFns: Array<() => void> = [];
   departedPinHost: string | null = null;
+  private selection: SelectionAuthoritySnapshot | null = null;
+  private readonly selectionListeners = new Set<() => void>();
+  selectionSnapshot(): SelectionAuthoritySnapshot | null {
+    return this.selection;
+  }
+  onSelectionPlacementChanged(listener: () => void): () => void {
+    this.selectionListeners.add(listener);
+    return () => {
+      this.selectionListeners.delete(listener);
+    };
+  }
+  select(snapshot: SelectionAuthoritySnapshot): void {
+    this.selection = snapshot;
+    for (const listener of this.selectionListeners) listener();
+  }
   pinHostAbsentFromCompleteFleet(hostId: string): boolean {
     return hostId === this.departedPinHost;
   }
@@ -286,7 +302,11 @@ async function withHarnessUsingRoutes(
     session,
     disk === null ? null : new PerWindowState(disk),
   );
-  registerDesktopStateIpc(bridge, service, accounts);
+  registerDesktopStateIpc(bridge, service, accounts, {
+    retiredState: () => "live",
+    retirementReady: () => true,
+    onRetirementChange: () => () => undefined,
+  });
   try {
     await service.load();
     await run({ directory, clock, fs, session, accounts, service, bridge });
@@ -505,6 +525,7 @@ async function bindWindow(
       {
         requestId,
         admissionId: harness.accounts.current().admissionId,
+        appliedClearRevision: harness.accounts.current().clearRevision ?? 0,
         accountId,
         importReport: EMPTY_SCAN,
         emailImport: null,
@@ -1473,6 +1494,38 @@ describe("desktop state account ipc", () => {
       ).rejects.toThrow(/not bound under this admission/);
       expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBeNull();
 
+      const { admissionId, clearRevision } = harness.accounts.current();
+      expect(clearRevision).toBeGreaterThan(0);
+      await expect(
+        invoke(
+          harness.bridge,
+          RunnerHostInvoke.desktopStateLoadAccount,
+          CONTENTS_2,
+          {
+            requestId: "load-before-applying-clear",
+            admissionId,
+            appliedClearRevision: 0,
+            accountId: ACCOUNT_A,
+            importReport: EMPTY_SCAN,
+            emailImport: null,
+          },
+        ),
+      ).resolves.toMatchObject({ kind: "stale" });
+      await expect(
+        invoke(
+          harness.bridge,
+          RunnerHostInvoke.desktopStateSetItem,
+          CONTENTS_2,
+          {
+            requestId: "write-before-applying-clear",
+            admissionId,
+            clearRevision,
+            id: { key: RUN_KEY, accountId: ACCOUNT_A },
+            value: record("must-stay-cleared"),
+          },
+        ),
+      ).rejects.toThrow(/not bound/);
+
       await bindWindow(harness, CONTENTS_2, ACCOUNT_A, "bind-after-clear");
       await invoke(
         harness.bridge,
@@ -1480,7 +1533,8 @@ describe("desktop state account ipc", () => {
         CONTENTS_2,
         {
           requestId: "write-after-clear",
-          admissionId: harness.accounts.current().admissionId,
+          admissionId,
+          clearRevision,
           id: { key: RUN_KEY, accountId: ACCOUNT_A },
           value: record("new-after-clear"),
         },
@@ -1964,4 +2018,108 @@ describe("desktop state account ipc", () => {
       }
     });
   });
+});
+
+describe("landing staging placement", () => {
+  it.each(["following host", "deposed pin"])(
+    "reconciles a %s without a draft or pin write",
+    async (placement) => {
+      await withHarnessUsingRoutes(
+        new FsControl(),
+        DESKTOP_STATE_ROUTES,
+        async ({ bridge, service, directory }) => {
+          const windows = bridge.perWindowState;
+          if (windows === undefined)
+            throw new Error("window state is required");
+          const draftId = "staged";
+          const key = "traycer-gui-app:worktree-intent-staging";
+          const slot = `landing:old-host:${draftId}`;
+          const snapshot = (
+            effectiveHostId: string,
+            revision: number,
+          ): SelectionAuthoritySnapshot => ({
+            contractVersion: 1,
+            revision,
+            effectiveHostId,
+            preferredHostId: effectiveHostId,
+            targetHostId: effectiveHostId,
+            leases:
+              effectiveHostId === "old-host"
+                ? []
+                : [
+                    {
+                      hostId: "old-host",
+                      status: "dead",
+                      dead: { reason: "offline" },
+                    },
+                  ],
+          });
+          bridge.select({
+            ...snapshot("old-host", 1),
+            effectiveHostId:
+              placement === "deposed pin" ? "new-host" : "old-host",
+          });
+          if (placement === "deposed pin") {
+            await service.setPins({
+              requestId: "pin-old",
+              id: { key: PINS_KEY, accountId: ACCOUNT_A },
+              clearRevision: 0,
+              version: 1,
+              changes: [
+                { surfaceKey: `composer${WINDOW_1}`, hostId: "old-host" },
+              ],
+            });
+          }
+          await windows.update(WINDOW_1, {
+            landingDrafts: [
+              {
+                id: draftId,
+                content: { type: "doc" },
+                selection: null,
+                lastTouchedAt: 0,
+                settings: null,
+                workspace: null,
+                composerMode: null,
+                closed: false,
+              },
+            ],
+          });
+          const write = {
+            requestId: "stage-old",
+            id: { key, accountId: ACCOUNT_A },
+            value: {
+              version: 2,
+              state: {
+                intentByKey: {
+                  [slot]: {
+                    entries: [
+                      {
+                        kind: "local",
+                        workspacePath: "/old",
+                        repoIdentifier: null,
+                        isPrimary: true,
+                      },
+                    ],
+                  },
+                },
+                consumeIdBySlot: {},
+              },
+            },
+          };
+          await service.setItem(write);
+          await service.flush();
+          const path = join(
+            directory,
+            `worktree-intent-staging.${accountHash(ACCOUNT_A)}.json`,
+          );
+          expect(await readFile(path, "utf8")).toContain(slot);
+          bridge.select(snapshot("new-host", 2));
+          await vi.waitFor(async () =>
+            expect(await readFile(path, "utf8")).not.toContain(slot),
+          );
+        },
+        { savedWindows: () => Promise.resolve() },
+      );
+    },
+  );
 });

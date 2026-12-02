@@ -153,6 +153,7 @@ export interface PairTabsCommand extends PairLayoutArgs {
 
 export interface ReplaceDraftWithEpicCommand {
   readonly draftId: string;
+  readonly pendingLaunch?: true;
   readonly epicId: string;
   readonly epicTabId: string;
   readonly epicName: string | undefined;
@@ -1440,7 +1441,13 @@ export class TabCommandCoordinator {
       },
       applyRemovals: () => {
         this.applyExpectedSourceMutation(() => {
-          useLandingDraftStore.getState().deleteDraft(command.draftId);
+          useLandingDraftStore
+            .getState()
+            .deleteDraft(
+              command.pendingLaunch === true
+                ? { pendingLaunchId: command.draftId }
+                : command.draftId,
+            );
         });
       },
     });

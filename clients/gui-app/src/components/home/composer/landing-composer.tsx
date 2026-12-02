@@ -922,22 +922,22 @@ export function LandingComposer(props: LandingComposerProps) {
   // here outlived the condition it described — a startup failover round trip
   // left it announcing the user's own host as news over an empty composer.
   useEffect(() => {
-    return subscribeFollowingSurfaceReset(({ nextEffectiveHostId }) => {
-      if (!composerFollowsEffective) return;
-      const stagingKey = {
-        surface: "landing",
-        hostId: activeHostId,
-        draftId,
-      } as const;
-      useWorktreeIntentStagingStore
-        .getState()
-        .clearObserved(stagingKey, () =>
-          toastRepointedStagingReset(
-            hostLabelFromDirectory(nextEffectiveHostId),
-          ),
-        );
-    });
-  }, [activeHostId, composerFollowsEffective, draftId, hostLabelFromDirectory]);
+    return subscribeFollowingSurfaceReset(
+      ({ previousEffectiveHostId, nextEffectiveHostId }) => {
+        if (!composerFollowsEffective) return;
+        useWorktreeIntentStagingStore
+          .getState()
+          .releaseRepointedLandingDraft(
+            { surface: "landing", hostId: previousEffectiveHostId, draftId },
+            nextEffectiveHostId,
+            () =>
+              toastRepointedStagingReset(
+                hostLabelFromDirectory(nextEffectiveHostId),
+              ),
+          );
+      },
+    );
+  }, [composerFollowsEffective, draftId, hostLabelFromDirectory]);
   const { dictationControl, dictationPreparing } = useComposerDictation({
     editorRef,
     isActive: chatComposerActive,
