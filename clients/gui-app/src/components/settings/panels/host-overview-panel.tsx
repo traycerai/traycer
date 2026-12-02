@@ -22,6 +22,7 @@ import { HostIdentityCard } from "@/components/settings/host-scope/host-identity
 import {
   hostOptionCanActivate,
   hostOptionTeamOwner,
+  isTeamComputerElsewhere,
 } from "@/components/settings/host-scope/host-option-model";
 import { HostLifecycleModeLine } from "@/components/settings/host-scope/host-lifecycle-mode-line";
 import {
@@ -1699,7 +1700,9 @@ export function HostOverviewPanel(props: {
             }
           : null
       }
-      teamOwned={host.sandbox?.teamOwned === true}
+      teamOwned={
+        host.sandbox?.teamOwned === true || isTeamComputerElsewhere(host)
+      }
       activateBusy={scope.isActivating}
       onCopyHostId={() => hostIdCopy.copy(host.hostId)}
       // A sandbox's lifecycle owns the inline slot, so its binding stays in
