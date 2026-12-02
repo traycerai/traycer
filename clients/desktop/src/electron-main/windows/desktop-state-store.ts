@@ -7,7 +7,9 @@ import {
   type LandingDraftLineageEdit,
   type LandingDraftLineage,
 } from "@traycer-clients/shared/landing-draft-lineage";
-import { mkdir, readFile, rename, unlink } from "node:fs/promises";
+import { readdirSync, readFileSync } from "node:fs";
+import { mkdir, readFile, readdir, rename, unlink } from "node:fs/promises";
+import { recoverJsonProperties } from "../desktop-state/recover-json-properties";
 import { basename, dirname, join } from "node:path";
 import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import { config } from "../../config";
@@ -396,16 +398,20 @@ export class DesktopStateStore {
       return null;
     }
     const owners = new Set<string>();
-    for (const { tabStripLayout: layout } of Object.values(
-      this.payload.windows,
-    )) {
-      if (!isRecord(layout)) continue;
-      for (const field of ORGANIZATION_LAYOUT_FIELDS) {
-        for (const [, row] of layoutRows(layout[field])) {
-          const owner = organizationOwner(row);
-          if (owner !== null) owners.add(credentialAccountHash(owner));
-        }
+    for (const owner of organizationAccountHashes(this.payload.windows))
+      owners.add(owner);
+    try {
+      const directory = dirname(this.filePath);
+      for (const name of readdirSync(directory)) {
+        if (!this.isWindowArchive(name)) continue;
+        const raw = readFileSync(join(directory, name), "utf8");
+        for (const owner of organizationAccountHashes(
+          recoverWindowArchive(raw).windows,
+        ))
+          owners.add(owner);
       }
+    } catch (error) {
+      if (!isRecord(error) || error.code !== "ENOENT") return null;
     }
     return owners;
   }
@@ -430,7 +436,74 @@ export class DesktopStateStore {
       // A late read is filtered before its snapshot is written or served.
       this.dirty = true;
     }
+    const directory = dirname(this.filePath);
+    let names: readonly string[];
+    try {
+      names = await readdir(directory);
+    } catch (error) {
+      if (!isRecord(error) || error.code !== "ENOENT") throw error;
+      names = [];
+    }
+    // The live file is the authority. Only remove temps observed before its
+    // durable flush, so a concurrent newer write keeps its own temporary.
     await this.flush();
+    await this.retireWindowCopies(directory, names);
+  }
+
+  private isWindowArchive(name: string): boolean {
+    return (
+      name.startsWith(`${basename(this.filePath, ".json")}.unreadable-`) &&
+      name.endsWith(".json")
+    );
+  }
+
+  private async retireWindowCopies(
+    directory: string,
+    names: readonly string[],
+  ): Promise<void> {
+    const liveTempPrefix = `${basename(this.filePath)}.`;
+    const archivePrefix = `${basename(this.filePath, ".json")}.unreadable-`;
+    for (const name of names) {
+      if (
+        !name.endsWith(".tmp") ||
+        (!name.startsWith(liveTempPrefix) && !name.startsWith(archivePrefix))
+      )
+        continue;
+      try {
+        await unlink(join(directory, name));
+      } catch (error) {
+        if (!isRecord(error) || error.code !== "ENOENT") throw error;
+      }
+    }
+    let current: readonly string[];
+    try {
+      current = await readdir(directory);
+    } catch (error) {
+      if (isRecord(error) && error.code === "ENOENT") return;
+      throw error;
+    }
+    // The flush can discover a new quarantine while rereading the live file.
+    for (const name of current) {
+      if (!this.isWindowArchive(name)) continue;
+      const path = join(directory, name);
+      let raw: string;
+      try {
+        raw = await readFile(path, "utf8");
+      } catch (error) {
+        if (isRecord(error) && error.code === "ENOENT") continue;
+        throw error;
+      }
+      const payload = recoverWindowArchive(raw);
+      const windows = Object.fromEntries(
+        Object.entries(payload.windows).map(([id, snapshot]) => [
+          id,
+          this.withoutRetiredOrganizations(snapshot),
+        ]),
+      );
+      const text = JSON.stringify({ ...payload, windows }, null, 2);
+      if (text !== raw) await this.writeWindowFile(path, text);
+    }
+    await syncDirectory(directory);
   }
 
   resumeAccount(hash: string): void {
@@ -786,32 +859,39 @@ export class DesktopStateStore {
   private async persist(): Promise<void> {
     if (this.unread !== null) await this.mergeUnreadFile(this.unread);
     const written = this.writtenPayload();
-    const text = JSON.stringify(written, null, 2);
-    if (text !== this.durableText) {
-      const directory = dirname(this.filePath);
-      if (text !== this.renamedText) {
-        await mkdir(directory, { recursive: true });
-        this.tmpCounter += 1;
-        const tmp = `${this.filePath}.${process.pid}.${this.tmpCounter}.tmp`;
-        try {
-          await writeFileDurably(tmp, text, 0o600);
-          await rename(tmp, this.filePath);
-        } catch (err) {
-          await unlink(tmp).catch(() => undefined);
-          throw err;
-        }
-        this.durableText = null;
-        this.renamedText = text;
-      }
-      await syncDirectory(directory);
-      this.durableText = text;
-      this.renamedText = null;
-    }
+    await this.writeWindowFile(this.filePath, JSON.stringify(written, null, 2));
     this.durableLegacyStash = written.legacyStash ?? null;
     const lineage = written.landingDraftLineage;
     if (lineage !== undefined && lineage !== this.durableLandingDraftLineage) {
       this.durableLandingDraftLineage = lineage;
       for (const listener of this.landingLineageListeners) listener();
+    }
+  }
+
+  private async writeWindowFile(path: string, text: string): Promise<void> {
+    const live = path === this.filePath;
+    if (live && text === this.durableText) return;
+    const directory = dirname(path);
+    if (!live || text !== this.renamedText) {
+      await mkdir(directory, { recursive: true });
+      this.tmpCounter += 1;
+      const tmp = `${path}.${process.pid}.${this.tmpCounter}.tmp`;
+      try {
+        await writeFileDurably(tmp, text, 0o600);
+        await rename(tmp, path);
+      } catch (err) {
+        await unlink(tmp).catch(() => undefined);
+        throw err;
+      }
+      if (live) {
+        this.durableText = null;
+        this.renamedText = text;
+      }
+    }
+    await syncDirectory(directory);
+    if (live) {
+      this.durableText = text;
+      this.renamedText = null;
     }
   }
 
@@ -1119,6 +1199,30 @@ function withoutLandingRows(
 
 function emptyUnreadChanges(): UnreadChanges {
   return { windows: new Map(), ownership: false, landingLineageEdits: [] };
+}
+
+function recoverWindowArchive(raw: string): DesktopStatePayload {
+  try {
+    return parseDesktopStatePayload(JSON.parse(raw));
+  } catch {
+    return parseDesktopStatePayload(recoverJsonProperties(raw, []));
+  }
+}
+
+function organizationAccountHashes(
+  windows: Readonly<Record<string, PerWindowSnapshot>>,
+): ReadonlySet<string> {
+  const owners = new Set<string>();
+  for (const { tabStripLayout: layout } of Object.values(windows)) {
+    if (!isRecord(layout)) continue;
+    for (const field of ORGANIZATION_LAYOUT_FIELDS) {
+      for (const [, row] of layoutRows(layout[field])) {
+        const owner = organizationOwner(row);
+        if (owner !== null) owners.add(credentialAccountHash(owner));
+      }
+    }
+  }
+  return owners;
 }
 
 function parseDesktopStatePayload(value: unknown): DesktopStatePayload {
