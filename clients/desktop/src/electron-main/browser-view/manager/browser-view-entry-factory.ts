@@ -92,7 +92,9 @@ interface BrowserViewEntryFactoryOptions {
   readonly isRemoteDebuggingOn: () => boolean;
   /**
    * Runs a guest's key that is a View menu reload item the native menu
-   * leaves unregistered (`menu/reload-keys.ts`); true when it was one.
+   * leaves unregistered, when it is typed in one of the guest's iframes
+   * (`menu/reload-keys.ts`); true when it ran. A key in the main frame is
+   * the page's to answer first.
    */
   readonly runReloadKey: (entry: BrowserViewEntry, input: Input) => boolean;
   /** The guest's top frame changing documents, for its captures. */

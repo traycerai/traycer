@@ -141,7 +141,7 @@ import { registerZoomIpc } from "./zoom-ipc";
 import { zoomPercentToFactor } from "../windows/window-zoom";
 import { registerBrowserViewIpc } from "./browser-view-ipc";
 import { relaysPagePrompts } from "../browser-view/capture/native-dialog-relay";
-import { GUEST_PROMPT_RELAYED_CHANNEL } from "../../ipc-contracts/guest-prompt-channel";
+import { GUEST_PROMPT_RELAYED_CHANNEL } from "../../ipc-contracts/guest-page-channels";
 import type { BrowserSessionsRegistry } from "../browser-sessions/browser-sessions-owner";
 import { registerPipCaptureIpc } from "./pip-capture-ipc";
 import type { BrowserViewManager } from "../browser-view/browser-view-manager";

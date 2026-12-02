@@ -197,7 +197,12 @@ import {
   noteAppKeyHolder,
   noteHeldGuestFocus,
 } from "../../app/held-guest-focus";
-import { runUnregisteredReloadKey } from "../reload-keys";
+import { runPageLeftKey, runUnregisteredReloadKey } from "../reload-keys";
+import { sendKeysLeftToBrowser } from "../../../electron-preload/guest-page-keys";
+import { JSDOM } from "jsdom";
+import { implForWrapper } from "jsdom/lib/generated/idl/utils.js";
+import * as JsdomKeyboardEvent from "jsdom/lib/generated/idl/KeyboardEvent.js";
+import { fireAnEvent } from "jsdom/lib/jsdom/living/helpers/events.js";
 import { isFromDebugger } from "../../browser-view/manager/browser-view-agent-focus";
 import { debuggerKey } from "../../browser-view/manager/__tests__/input-event-fixtures";
 
@@ -832,6 +837,64 @@ function pressOnAppPage(
   return preventDefault.mock.calls.length > 0;
 }
 
+/** Puts `window`'s keyboard focus in `frame`, one of `guest`'s. */
+function focusGuestFrame(
+  window: FakeAppWindow,
+  guest: FakeGuestContents,
+  frame: object,
+): void {
+  window.webContents.focusedFrame = frame;
+  electronState.fromFrame.mockImplementation((focused: unknown) =>
+    focused === frame ? guest : undefined,
+  );
+}
+
+/**
+ * `heldGuestWindows`' guest with focus in its page's main frame, the page
+ * a DOM with its preload's key listener, whose reports reach main as the
+ * page-key channel delivers them.
+ */
+function focusedGuestPage(platform: NodeJS.Platform): {
+  readonly window: FakeAppWindow;
+  readonly guest: FakeGuestContents;
+  readonly controller: MenuController;
+  readonly field: HTMLElement;
+} {
+  const { window, guest, controller } = heldGuestWindows(platform);
+  noteHeldGuestFocus(guest, false);
+  focusGuestFrame(window, guest, { parent: null });
+  const page = new JSDOM(`<input id="field">`).window;
+  sendKeysLeftToBrowser(page, (key) => {
+    runPageLeftKey(key, platform, window as never, guest);
+  });
+  const field = page.document.getElementById("field");
+  if (field === null) throw new Error("expected the page's field");
+  return { window, guest, controller, field };
+}
+
+/**
+ * A key-down typed into `target`'s page: `trusted` as the browser fires a
+ * person's key, or else as the page's own `dispatchEvent`. Settles once the
+ * page has run the tasks queued by then, the preload's check among them.
+ */
+async function typeInPage(
+  target: HTMLElement,
+  init: KeyboardEventInit,
+  trusted: boolean,
+): Promise<void> {
+  const page = target.ownerDocument.defaultView;
+  if (page === null) throw new Error("expected a page window");
+  const attributes = { bubbles: true, cancelable: true, ...init };
+  if (trusted) {
+    const node = implForWrapper(target);
+    if (node === null) throw new Error("expected a jsdom node");
+    fireAnEvent("keydown", node, JsdomKeyboardEvent, attributes);
+  } else {
+    target.dispatchEvent(new page.KeyboardEvent("keydown", attributes));
+  }
+  await new Promise((resolve) => page.setTimeout(resolve, 0));
+}
+
 function requestIdFromCommand(payload: unknown): string {
   if (
     typeof payload !== "object" ||
@@ -1212,16 +1275,11 @@ describe("MenuController", () => {
 
     // The card's field has focus: the app page holds the guest's.
     expect(pressOnAppPage(window, "r", "KeyR", ["control"])).toBe(true);
-    // The reload dismissed the card, and focus is in the page.
+    // The reload dismissed the card, and focus is in the page, which
+    // leaves the key to the browser.
     noteHeldGuestFocus(guest, false);
-    const guestFrame = {};
-    window.webContents.focusedFrame = guestFrame;
-    electronState.fromFrame.mockImplementation((frame: unknown) =>
-      frame === guestFrame ? guest : undefined,
-    );
-    expect(
-      runUnregisteredReloadKey(ctrlR, "linux", window as never, guest),
-    ).toBe(true);
+    focusGuestFrame(window, guest, { parent: null });
+    runPageLeftKey(ctrlR, "linux", window as never, guest);
 
     expect(guest.reload).toHaveBeenCalledTimes(2);
     expect(window.webContents.reload).not.toHaveBeenCalled();
@@ -1324,6 +1382,87 @@ describe("MenuController", () => {
 
     expect(guest.reload).not.toHaveBeenCalled();
     expect(window.webContents.reload).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  const pageCtrlR = { key: "r", code: "KeyR", ctrlKey: true };
+
+  it("reloads a focused page once for a Ctrl+R it leaves to the browser", async () => {
+    const { window, guest, field, controller } = focusedGuestPage("linux");
+
+    await typeInPage(field, pageCtrlR, true);
+
+    expect(guest.reload).toHaveBeenCalledOnce();
+    expect(window.webContents.reload).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("leaves Ctrl+R to a page that takes it, as a web terminal's reverse search does", async () => {
+    const { guest, field, controller } = focusedGuestPage("linux");
+    field.addEventListener("keydown", (event) => {
+      event.preventDefault();
+    });
+
+    await typeInPage(field, pageCtrlR, true);
+
+    expect(guest.reload).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("reloads for a Ctrl+R the page only stops from propagating", async () => {
+    const { guest, field, controller } = focusedGuestPage("linux");
+    field.addEventListener("keydown", (event) => {
+      event.stopPropagation();
+    });
+
+    await typeInPage(field, pageCtrlR, true);
+
+    expect(guest.reload).toHaveBeenCalledOnce();
+    controller.dispose();
+  });
+
+  it("reloads nothing for a page's own synthetic Ctrl+R, or for typing", async () => {
+    const { guest, field, controller } = focusedGuestPage("linux");
+
+    await typeInPage(field, pageCtrlR, false);
+    await typeInPage(field, { key: "r", code: "KeyR" }, true);
+    await typeInPage(field, { key: "R", code: "KeyR", shiftKey: true }, true);
+
+    expect(guest.reload).not.toHaveBeenCalled();
+    expect(guest.reloadIgnoringCache).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("reloads nothing for an agent's Ctrl+R into a guest without focus", async () => {
+    const { window, guest, field, controller } = focusedGuestPage("linux");
+    // The person is typing in the app page.
+    window.webContents.focusedFrame = {};
+
+    await typeInPage(field, pageCtrlR, true);
+
+    expect(guest.reload).not.toHaveBeenCalled();
+    expect(window.webContents.reload).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  // No preload runs below a guest's main frame, so nothing there can say the
+  // page took the key.
+  it("runs Ctrl+R before the page only for a key typed in one of its iframes", () => {
+    const { window, guest, controller } = focusedGuestPage("linux");
+    const input = { ...debuggerKey("r", "KeyR"), control: true };
+
+    expect(
+      runUnregisteredReloadKey(input, "linux", window as never, guest),
+    ).toBe(false);
+    expect(guest.reload).not.toHaveBeenCalled();
+
+    focusGuestFrame(window, guest, {
+      parent: window.webContents.focusedFrame,
+    });
+    expect(
+      runUnregisteredReloadKey(input, "linux", window as never, guest),
+    ).toBe(true);
+    expect(guest.reload).toHaveBeenCalledOnce();
     controller.dispose();
   });
 

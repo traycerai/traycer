@@ -25,10 +25,34 @@ export function unregisteredReloadItemFor(
 }
 
 /**
- * `guest`'s key, run as clicking its View reload item in `window`'s live
- * application menu runs it. The click reloads the window's focused page, so
- * a key reaching a guest without focus (an agent's) is left to its page.
- * True when the key was that item's and ran.
+ * Runs `input`'s View reload item as clicking it in `window`'s live
+ * application menu does, while `guest` has the window's keyboard focus: the
+ * click reloads the window's focused page, so a key reaching a guest without
+ * focus (an agent's) is left to its page. With `inIframe`, only while that
+ * focus is in one of the page's iframes. True when it ran.
+ */
+function runFocusedReloadKey(
+  input: BrowserViewKeyInput,
+  platform: NodeJS.Platform,
+  window: BrowserWindow,
+  guest: object,
+  inIframe: boolean,
+): boolean {
+  const item = unregisteredReloadItemFor(input, platform);
+  if (item === undefined) return false;
+  const frame = window.webContents.focusedFrame;
+  if (frame === null || webContents.fromFrame(frame) !== guest) return false;
+  if (inIframe && frame.parent === null) return false;
+  Menu.getApplicationMenu()
+    ?.getMenuItemById(item.command)
+    ?.click(undefined, window, window.webContents);
+  return true;
+}
+
+/**
+ * `guest`'s key, before its page has it, when it is typed in one of the
+ * page's iframes. The main frame answers for its own keys (`runPageLeftKey`);
+ * no preload runs below it, so a key there reloads as the menu would.
  */
 export function runUnregisteredReloadKey(
   input: BrowserViewKeyInput,
@@ -36,12 +60,15 @@ export function runUnregisteredReloadKey(
   window: BrowserWindow,
   guest: object,
 ): boolean {
-  const item = unregisteredReloadItemFor(input, platform);
-  if (item === undefined) return false;
-  const frame = window.webContents.focusedFrame;
-  if (frame === null || webContents.fromFrame(frame) !== guest) return false;
-  Menu.getApplicationMenu()
-    ?.getMenuItemById(item.command)
-    ?.click(undefined, window, window.webContents);
-  return true;
+  return runFocusedReloadKey(input, platform, window, guest, true);
+}
+
+/** A key `guest`'s page left to the browser (`GUEST_PAGE_KEY_CHANNEL`). */
+export function runPageLeftKey(
+  key: BrowserViewKeyInput,
+  platform: NodeJS.Platform,
+  window: BrowserWindow,
+  guest: object,
+): void {
+  runFocusedReloadKey(key, platform, window, guest, false);
 }

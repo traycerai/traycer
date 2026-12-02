@@ -1466,6 +1466,14 @@ export class BrowserViewManager {
     );
   }
 
+  /** The window holding the tile guest `webContentsId` is, if it is one. */
+  tileGuestWindowId(webContentsId: number): string | null {
+    return (
+      this.findEntryByWebContentsId(webContentsId)?.identity
+        .lifecycleWindowId ?? null
+    );
+  }
+
   private findEntryByWebContentsId(
     webContentsId: number,
   ): BrowserViewEntry | null {

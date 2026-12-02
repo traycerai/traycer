@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { GUEST_PROMPT_RELAYED_CHANNEL } from "../../../ipc-contracts/guest-prompt-channel";
+import { GUEST_PROMPT_RELAYED_CHANNEL } from "../../../ipc-contracts/guest-page-channels";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

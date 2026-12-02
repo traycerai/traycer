@@ -1,5 +1,15 @@
 import { contextBridge, ipcRenderer, webFrame } from "electron";
-import { GUEST_PROMPT_RELAYED_CHANNEL } from "../ipc-contracts/guest-prompt-channel";
+import {
+  GUEST_PAGE_KEY_CHANNEL,
+  GUEST_PROMPT_RELAYED_CHANNEL,
+} from "../ipc-contracts/guest-page-channels";
+import { sendKeysLeftToBrowser } from "./guest-page-keys";
+
+// A session preload runs in a guest's main frame only: its webview prefs
+// keep `nodeIntegrationInSubFrames` off (`webview-guest-birth.ts`).
+sendKeysLeftToBrowser(window, (key) => {
+  ipcRenderer.send(GUEST_PAGE_KEY_CHANNEL, key);
+});
 
 /**
  * Gives a tile's browser guest page Chromium's own `window.prompt` back.

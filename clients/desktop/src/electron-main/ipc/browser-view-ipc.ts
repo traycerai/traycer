@@ -13,6 +13,8 @@ import {
   powerMonitor,
   screen,
   type BrowserWindowConstructorOptions,
+  ipcMain,
+  type IpcMainEvent,
   type IpcMainInvokeEvent,
   type Session,
   type WebContents,
@@ -27,7 +29,8 @@ import {
 } from "./browser-view-ipc-payload";
 import type { IpcManagedWindow } from "./runner-ipc-bridge";
 import { BrowserViewManager } from "../browser-view/browser-view-manager";
-import { runUnregisteredReloadKey } from "../menu/reload-keys";
+import { runPageLeftKey, runUnregisteredReloadKey } from "../menu/reload-keys";
+import { GUEST_PAGE_KEY_CHANNEL } from "../../ipc-contracts/guest-page-channels";
 import type {
   BrowserViewGuestAttachResult,
   BrowserViewPopupCreateWindowOptions,
@@ -352,6 +355,10 @@ export function registerBrowserViewIpc(
   const nativeCaptureDrawSignal = createNativeCaptureDrawSignal(
     () => powerMonitor,
   );
+  const electronWindow = (windowId: string): BrowserWindow | null => {
+    const window = bridge.windowRegistry.getRecordById(windowId)?.window;
+    return isElectronBrowserWindow(window) ? window : null;
+  };
   const manager = new BrowserViewManager({
     attachRendererGuest: (windowId, request) =>
       requestRendererGuestMount(bridge, windowId, request),
@@ -364,16 +371,13 @@ export function registerBrowserViewIpc(
       ),
     isRemoteDebuggingOn,
     runReloadKey: (windowId, guest, input) => {
-      const window = bridge.windowRegistry.getRecordById(windowId)?.window;
+      const window = electronWindow(windowId);
       return (
-        isElectronBrowserWindow(window) &&
+        window !== null &&
         runUnregisteredReloadKey(input, process.platform, window, guest)
       );
     },
-    getFocusWindow: (windowId) => {
-      const window = bridge.windowRegistry.getRecordById(windowId)?.window;
-      return isElectronBrowserWindow(window) ? window : null;
-    },
+    getFocusWindow: electronWindow,
     localHostId: () => bridge.options.host.getSnapshot()?.hostId ?? null,
     createPopupWindowOptions: () => createBrowserPopupWindowOptions(),
     createPopupWindow: (input) => createBrowserPopupWindow(input),
@@ -1411,7 +1415,20 @@ export function registerBrowserViewIpc(
     },
   );
 
+  // Only a live tile guest's page runs a key, in the window holding it.
+  // The report comes from the page's process, so it is parsed as untrusted.
+  const onPageLeftKey = (event: IpcMainEvent, report: unknown): void => {
+    const key = browserViewIpcPayload.guestKey.safeParse(report);
+    const windowId = manager.tileGuestWindowId(event.sender.id);
+    const window = windowId === null ? null : electronWindow(windowId);
+    if (key.success && window !== null) {
+      runPageLeftKey(key.data, process.platform, window, event.sender);
+    }
+  };
+  ipcMain.on(GUEST_PAGE_KEY_CHANNEL, onPageLeftKey);
+
   bridge.disposeFns.push(() => {
+    ipcMain.removeListener(GUEST_PAGE_KEY_CHANNEL, onPageLeftKey);
     bridge.options.host.off("change", observeHostInstance);
     // Before the manager goes: no answer can arrive once the plane is down,
     // and an unanswered dangerous download must not stay on disk.

@@ -2471,6 +2471,19 @@ describe("BrowserViewManager native tab lifecycle", () => {
     expect(harness.focusedTiles).toEqual([BASE_TILE_KEY]);
   });
 
+  it("names the window of a tile guest's page, and none for other contents", async () => {
+    const harness = createHarness();
+    const { view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+
+    expect(harness.manager.tileGuestWindowId(view.id)).toBe("window-1");
+    expect(harness.manager.tileGuestWindowId(view.id + 9999)).toBeNull();
+  });
+
   it("provisions CDP before acceptance and starts navigation only after acceptance", async () => {
     const harness = createHarnessWithOptions({
       requireLoadedTargetForPageCommands: true,
