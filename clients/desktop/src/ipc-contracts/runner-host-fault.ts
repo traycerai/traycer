@@ -1,27 +1,17 @@
 import {
-  runnerHostFaultMessage,
-  readLoggableError,
-  type LoggableError,
+  loggableIpcError,
+  readRunnerHostFailure,
 } from "@traycer-clients/shared/platform/desktop-state-fault";
 
-export interface RunnerHostInvokeFailure {
-  readonly runnerHostFault: LoggableError;
-}
+export type { RunnerHostInvokeFailure } from "@traycer-clients/shared/platform/desktop-state-fault";
 
-/** Decode a resolved fault before a preload returns its public result. */
+/** A plain rejection survives Electron's context bridge with all its fields. */
 export function rejectRunnerHostFault(answer: unknown): unknown {
-  if (
-    typeof answer === "object" &&
-    answer !== null &&
-    "runnerHostFault" in answer
-  ) {
-    throw runnerHostError(readLoggableError(answer.runnerHostFault));
-  }
+  const failure = readRunnerHostFailure(answer);
+  if (failure !== null) throw failure;
   return answer;
 }
 
-export function runnerHostError(fault: LoggableError): Error {
-  const error = new Error(runnerHostFaultMessage(fault));
-  error.stack = undefined;
-  return error;
+export function rejectRunnerHostTransport(error: unknown): never {
+  throw { runnerHostFault: loggableIpcError(error) };
 }

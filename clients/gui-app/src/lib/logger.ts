@@ -1,3 +1,4 @@
+import { readRunnerHostFailure } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { scrubSupportText } from "@traycer/protocol/utils/text/support-scrub";
 import {
   DEFAULT_LOG_LEVEL,
@@ -70,6 +71,8 @@ export function redactLogText(value: string): string {
 }
 
 export function sanitizeLogValue(value: unknown, depth: number): AppLogValue {
+  const runnerHostFailure = readRunnerHostFailure(value);
+  if (runnerHostFailure !== null) return runnerHostFailure.runnerHostFault;
   const scalar = sanitizeScalarLogValue(value);
   if (scalar !== NOT_SCALAR_LOG_VALUE) return scalar;
   if (depth >= MAX_LOG_DEPTH) return "<max-depth>";
@@ -97,6 +100,8 @@ export function sanitizeLogValue(value: unknown, depth: number): AppLogValue {
 }
 
 export function describeLogError(error: unknown): AppLogFields {
+  const runnerHostFailure = readRunnerHostFailure(error);
+  if (runnerHostFailure !== null) return runnerHostFailure.runnerHostFault;
   if (error instanceof Error) {
     return {
       name: scrubSupportText(error.name),
@@ -113,6 +118,8 @@ export function describeLogError(error: unknown): AppLogFields {
 }
 
 export function describeLogErrorSummary(error: unknown): AppLogFields {
+  const runnerHostFailure = readRunnerHostFailure(error);
+  if (runnerHostFailure !== null) return runnerHostFailure.runnerHostFault;
   if (error instanceof Error) {
     return {
       name: scrubSupportText(error.name),

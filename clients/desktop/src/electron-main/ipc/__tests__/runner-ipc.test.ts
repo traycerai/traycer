@@ -1,3 +1,4 @@
+import { restoreRunnerHostErrors } from "../../../renderer-shell/restore-runner-host-errors";
 import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -1825,7 +1826,7 @@ describe("RunnerIpcBridge", () => {
       agentRoles: true,
       agentFeedback: true,
     });
-    await expect(setHandler(bareEvent(), "yes")).resolves.toEqual(
+    await expect(setHandler(bareEvent(), "yes")).resolves.toMatchObject(
       INVOKE_FAILURE,
     );
     expect(setAgentRolesEnabledMock).toHaveBeenCalledTimes(1);
@@ -1858,7 +1859,7 @@ describe("RunnerIpcBridge", () => {
       agentFeedback: false,
     });
     expect(setAgentFeedbackEnabledMock).toHaveBeenCalledWith(false);
-    await expect(setHandler(bareEvent(), "no")).resolves.toEqual(
+    await expect(setHandler(bareEvent(), "no")).resolves.toMatchObject(
       INVOKE_FAILURE,
     );
     expect(setAgentFeedbackEnabledMock).toHaveBeenCalledTimes(1);
@@ -1907,19 +1908,19 @@ describe("RunnerIpcBridge", () => {
     for (const bad of ["119000", null, undefined, {}]) {
       await expect(
         handler(bareEvent(), "bearer-1", "sbx_1", "resume", null, bad),
-      ).resolves.toEqual(INVOKE_FAILURE);
+      ).resolves.toMatchObject(INVOKE_FAILURE);
     }
     // The old four-argument call, from a renderer that predates the field.
     await expect(
       handler(bareEvent(), "bearer-1", "sbx_1", "resume"),
-    ).resolves.toEqual(INVOKE_FAILURE);
+    ).resolves.toMatchObject(INVOKE_FAILURE);
     // The previous five-argument call: its timeout lands in the gesture slot.
     await expect(
       handler(bareEvent(), "bearer-1", "sbx_1", "resume", 119_000),
-    ).resolves.toEqual(INVOKE_FAILURE);
+    ).resolves.toMatchObject(INVOKE_FAILURE);
     await expect(
       handler(bareEvent(), "bearer-1", "sbx_1", "resume", "dance", 119_000),
-    ).resolves.toEqual(INVOKE_FAILURE);
+    ).resolves.toMatchObject(INVOKE_FAILURE);
     expect(runSandboxVerbViaHttpMock).toHaveBeenCalledTimes(1);
     bridge.dispose();
   });
@@ -2098,7 +2099,7 @@ describe("RunnerIpcBridge", () => {
     );
     await expect(
       handler(bareEvent(), "bearer-1", { botId: "bot-1" }),
-    ).resolves.toEqual(INVOKE_FAILURE);
+    ).resolves.toMatchObject(INVOKE_FAILURE);
     expect(setSlackAppDmsViaHttpMock).toHaveBeenCalledTimes(1);
     bridge.dispose();
   });
@@ -2261,20 +2262,20 @@ describe("RunnerIpcBridge", () => {
     );
 
     for (const bad of [null, undefined, 7, {}]) {
-      await expect(read(bareEvent(), bad, null)).resolves.toEqual(
+      await expect(read(bareEvent(), bad, null)).resolves.toMatchObject(
         INVOKE_FAILURE,
       );
-      await expect(open(bareEvent(), bad, null)).resolves.toEqual(
+      await expect(open(bareEvent(), bad, null)).resolves.toMatchObject(
         INVOKE_FAILURE,
       );
     }
     for (const bad of ["", undefined, 7, {}]) {
-      await expect(read(bareEvent(), "bearer-1", bad)).resolves.toEqual(
+      await expect(read(bareEvent(), "bearer-1", bad)).resolves.toMatchObject(
         INVOKE_FAILURE,
       );
     }
     for (const bad of [undefined, 7, "env-team", { ordinal: 1 }]) {
-      await expect(open(bareEvent(), "bearer-2", bad)).resolves.toEqual(
+      await expect(open(bareEvent(), "bearer-2", bad)).resolves.toMatchObject(
         INVOKE_FAILURE,
       );
     }
@@ -2348,31 +2349,31 @@ describe("RunnerIpcBridge", () => {
     for (const bad of [null, undefined, 7, {}]) {
       await expect(
         grants(bareEvent(), bad, "env-1", "host-1"),
-      ).resolves.toEqual(INVOKE_FAILURE);
+      ).resolves.toMatchObject(INVOKE_FAILURE);
       await expect(
         grants(bareEvent(), "bearer-1", "env-1", bad),
-      ).resolves.toEqual(INVOKE_FAILURE);
+      ).resolves.toMatchObject(INVOKE_FAILURE);
       await expect(
         decide(bareEvent(), bad, "env-1", "request-1", "approve"),
-      ).resolves.toEqual(INVOKE_FAILURE);
+      ).resolves.toMatchObject(INVOKE_FAILURE);
       await expect(
         decide(bareEvent(), "bearer-2", "env-1", bad, "approve"),
-      ).resolves.toEqual(INVOKE_FAILURE);
+      ).resolves.toMatchObject(INVOKE_FAILURE);
     }
     // An environment that is neither a string nor null is refused in the
     // main process, before any request.
     for (const bad of [undefined, 7, {}, true]) {
       await expect(
         grants(bareEvent(), "bearer-1", bad, "host-1"),
-      ).resolves.toEqual(INVOKE_FAILURE);
+      ).resolves.toMatchObject(INVOKE_FAILURE);
       await expect(
         decide(bareEvent(), "bearer-2", bad, "request-1", "approve"),
-      ).resolves.toEqual(INVOKE_FAILURE);
+      ).resolves.toMatchObject(INVOKE_FAILURE);
     }
     // A decision outside the three is refused in the main process.
     await expect(
       decide(bareEvent(), "bearer-2", "env-1", "request-1", "approve_once"),
-    ).resolves.toEqual(INVOKE_FAILURE);
+    ).resolves.toMatchObject(INVOKE_FAILURE);
     expect(fetchSandboxGrantsViaHttpMock).toHaveBeenCalledTimes(2);
     expect(decideSecretRequestViaHttpMock).toHaveBeenCalledTimes(2);
     bridge.dispose();
@@ -2429,18 +2430,18 @@ describe("RunnerIpcBridge", () => {
     for (const bad of [null, undefined, 7, {}]) {
       await expect(
         teamEnvironment(bareEvent(), bad, "team-acme"),
-      ).resolves.toEqual(INVOKE_FAILURE);
-      await expect(providers(bareEvent(), bad, "env-acme")).resolves.toEqual(
-        INVOKE_FAILURE,
-      );
+      ).resolves.toMatchObject(INVOKE_FAILURE);
+      await expect(
+        providers(bareEvent(), bad, "env-acme"),
+      ).resolves.toMatchObject(INVOKE_FAILURE);
     }
     for (const bad of ["", null, undefined, 7, {}]) {
       await expect(
         teamEnvironment(bareEvent(), "bearer-1", bad),
-      ).resolves.toEqual(INVOKE_FAILURE);
-      await expect(providers(bareEvent(), "bearer-1", bad)).resolves.toEqual(
-        INVOKE_FAILURE,
-      );
+      ).resolves.toMatchObject(INVOKE_FAILURE);
+      await expect(
+        providers(bareEvent(), "bearer-1", bad),
+      ).resolves.toMatchObject(INVOKE_FAILURE);
     }
     expect(fetchTeamEnvironmentViaHttpMock).toHaveBeenCalledTimes(1);
     expect(fetchEnvironmentProvidersViaHttpMock).toHaveBeenCalledTimes(1);
@@ -2815,8 +2816,10 @@ describe("RunnerIpcBridge", () => {
 
     // A path nothing saved is refused without touching the OS - the
     // renderer cannot turn this channel into "open any file".
-    await expect(open(bareEvent(), target)).resolves.toEqual(INVOKE_FAILURE);
-    await expect(open(bareEvent(), 42)).resolves.toEqual(INVOKE_FAILURE);
+    await expect(open(bareEvent(), target)).resolves.toMatchObject(
+      INVOKE_FAILURE,
+    );
+    await expect(open(bareEvent(), 42)).resolves.toMatchObject(INVOKE_FAILURE);
     expect(openPath).not.toHaveBeenCalled();
 
     await save(bareEvent(), {
@@ -2828,8 +2831,13 @@ describe("RunnerIpcBridge", () => {
     expect(openPath).toHaveBeenCalledWith(target);
 
     // `shell.openPath` reports failure as a non-empty string, not a throw.
-    openPath.mockResolvedValueOnce("No application knows how to open it");
-    await expect(open(bareEvent(), target)).resolves.toEqual(INVOKE_FAILURE);
+    openPath.mockResolvedValueOnce(
+      `No application knows how to open '${target}'`,
+    );
+    await expect(open(bareEvent(), target)).resolves.toEqual({
+      ...INVOKE_FAILURE,
+      displayMessage: "No application knows how to open 'the local path'",
+    });
 
     await rm(dir, { recursive: true, force: true });
     bridge.dispose();
@@ -3187,8 +3195,10 @@ describe("RunnerIpcBridge", () => {
     expect(webContents.setCalls).toBe(2);
 
     // Anything but a boolean is refused without touching the window.
-    await expect(handler(askingEvent, "true")).resolves.toEqual(INVOKE_FAILURE);
-    await expect(handler(askingEvent, undefined)).resolves.toEqual(
+    await expect(handler(askingEvent, "true")).resolves.toMatchObject(
+      INVOKE_FAILURE,
+    );
+    await expect(handler(askingEvent, undefined)).resolves.toMatchObject(
       INVOKE_FAILURE,
     );
     expect(webContents.setCalls).toBe(2);
@@ -3784,7 +3794,7 @@ describe("RunnerIpcBridge", () => {
 
     await expect(
       Promise.resolve(openHandler(sender(101), "epic-a", "Ignored", "tab-a")),
-    ).resolves.toEqual(INVOKE_FAILURE);
+    ).resolves.toMatchObject(INVOKE_FAILURE);
 
     expect(registry.closeRequests).toEqual([]);
     expect(registry.forceCloseRequests).toEqual(["created-1"]);
@@ -5979,7 +5989,7 @@ describe("RunnerIpcBridge", () => {
     if (respawnHandler === undefined) {
       throw new Error("requestHostRespawn handler missing");
     }
-    await expect(respawnHandler(bareEvent())).resolves.toEqual({
+    await expect(respawnHandler(bareEvent())).resolves.toMatchObject({
       runnerHostFault: {
         code: HOST_LOGIN_ITEM_APPROVAL_REQUIRED.code,
         name: "Error",
@@ -6942,33 +6952,35 @@ describe("RunnerIpcBridge", () => {
     });
 
     // Malformed batches are rejected.
-    await expect(show([])).resolves.toEqual(INVOKE_FAILURE);
-    await expect(show("nope")).resolves.toEqual(INVOKE_FAILURE);
-    await expect(show([{ ...occurrence("ipc-D"), key: "" }])).resolves.toEqual(
+    await expect(show([])).resolves.toMatchObject(INVOKE_FAILURE);
+    await expect(show("nope")).resolves.toMatchObject(INVOKE_FAILURE);
+    await expect(
+      show([{ ...occurrence("ipc-D"), key: "" }]),
+    ).resolves.toMatchObject(INVOKE_FAILURE);
+    await expect(
+      show([{ ...occurrence("ipc-D"), feedSource: "app-local" }]),
+    ).resolves.toMatchObject(INVOKE_FAILURE);
+    await expect(show([{ key: "ipc-D" }])).resolves.toMatchObject(
       INVOKE_FAILURE,
     );
     await expect(
-      show([{ ...occurrence("ipc-D"), feedSource: "app-local" }]),
-    ).resolves.toEqual(INVOKE_FAILURE);
-    await expect(show([{ key: "ipc-D" }])).resolves.toEqual(INVOKE_FAILURE);
-    await expect(
       show([{ ...occurrence("ipc-D"), originHostId: 1 }]),
-    ).resolves.toEqual(INVOKE_FAILURE);
+    ).resolves.toMatchObject(INVOKE_FAILURE);
     await expect(
       show([{ ...occurrence("ipc-D"), chatId: undefined }]),
-    ).resolves.toEqual(INVOKE_FAILURE);
+    ).resolves.toMatchObject(INVOKE_FAILURE);
     await expect(
       show([{ ...occurrence("ipc-D"), userId: 7 }]),
-    ).resolves.toEqual(INVOKE_FAILURE);
+    ).resolves.toMatchObject(INVOKE_FAILURE);
     await expect(
       show([{ ...occurrence("ipc-D"), userId: undefined }]),
-    ).resolves.toEqual(INVOKE_FAILURE);
+    ).resolves.toMatchObject(INVOKE_FAILURE);
     await expect(
       show([{ ...occurrence("ipc-D"), chimeEventType: "loud" }]),
-    ).resolves.toEqual(INVOKE_FAILURE);
+    ).resolves.toMatchObject(INVOKE_FAILURE);
     await expect(
       show([{ ...occurrence("ipc-D"), chimeEventType: undefined }]),
-    ).resolves.toEqual(INVOKE_FAILURE);
+    ).resolves.toMatchObject(INVOKE_FAILURE);
     // Feed batches cannot be mixed with app-local delivery metadata.
     await expect(
       handler(
@@ -6982,7 +6994,7 @@ describe("RunnerIpcBridge", () => {
         { userId: "u", entry: { id: "x", updatedAt: 1 } },
         [occurrence("ipc-E")],
       ),
-    ).resolves.toEqual(INVOKE_FAILURE);
+    ).resolves.toMatchObject(INVOKE_FAILURE);
 
     // Old callers omit the argument (undefined) or pass null: legacy path.
     expect(await showLegacy()).toBe("undeliverable");
@@ -7078,7 +7090,7 @@ describe("RunnerIpcBridge", () => {
       async (_name, context) => {
         const { bridge, foregroundDisplays, show } = await installBridge();
 
-        await expect(show(context)).resolves.toEqual(INVOKE_FAILURE);
+        await expect(show(context)).resolves.toMatchObject(INVOKE_FAILURE);
 
         expect(foregroundDisplays()).toEqual([]);
         bridge.dispose();
@@ -7751,7 +7763,7 @@ describe("RunnerIpcBridge", () => {
         Promise.resolve(handler(bareEvent(), payload)),
       );
     try {
-      await expect(handler(bareEvent(), request)).resolves.toEqual({
+      await expect(handler(bareEvent(), request)).resolves.toMatchObject({
         runnerHostFault: {
           code: HOST_MAINTENANCE_TARGET_CHANGED.code,
           name: "Error",
@@ -7778,6 +7790,7 @@ describe("RunnerIpcBridge", () => {
       new Error(`EACCES: permission denied, open '${path}'`),
       {
         code: "EACCES",
+        path,
         stack: `Error: at /opt/Traycer/resources/app.asar/main.js`,
       },
     );
@@ -7804,16 +7817,19 @@ describe("RunnerIpcBridge", () => {
     const transport = vi
       .spyOn(ipcRenderer, "invoke")
       .mockImplementation((_channel) => Promise.resolve(handler(bareEvent())));
-    const consumer = buildAuthTokenStoreBridge();
+    const consumer = restoreRunnerHostErrors(buildAuthTokenStoreBridge());
+    const displayMessage = "EACCES: permission denied, open 'the local path'";
     const error = { code: "EACCES", name: "Error" };
     try {
       await expect(handler(bareEvent())).resolves.toEqual({
         runnerHostFault: error,
+        displayMessage,
       });
       for (let retry = 1; retry <= 20; retry += 1) {
-        await expect(consumer.get()).rejects.toThrow(
-          /^Runner host fault: Error \(EACCES\)$/,
-        );
+        await expect(consumer.get()).rejects.toMatchObject({
+          message: displayMessage,
+          failure: { runnerHostFault: error },
+        });
       }
       readable = true;
       await expect(consumer.get()).resolves.toBeNull();
@@ -7889,9 +7905,11 @@ describe("RunnerIpcBridge", () => {
       .mockImplementationOnce((_channel, patch) =>
         Promise.resolve(updateHandler(sender(101), patch)),
       );
-    const invoked = buildPerWindowStateBridge().update({
-      activeTabId: "tab-a",
-    });
+    const invoked = restoreRunnerHostErrors(buildPerWindowStateBridge()).update(
+      {
+        activeTabId: "tab-a",
+      },
+    );
     perWindowState.failNext(
       Object.assign(new Error("write failed at /private/account.json"), {
         code: "EIO",
@@ -7899,7 +7917,7 @@ describe("RunnerIpcBridge", () => {
     );
     try {
       await expect(invoked).rejects.toThrow(
-        /^Runner host fault: Error \(EIO\)$/,
+        /^Desktop state fault: Error \(EIO\)$/,
       );
     } finally {
       transport.mockRestore();
@@ -8343,13 +8361,15 @@ describe("RunnerIpcBridge: sandbox artifact IPC", () => {
       // the top frame `isTrustedIpcSender` requires.
       senderFrame: { parent: {} },
     };
-    const refused = {
-      runnerHostFault: { code: null, name: "IpcSenderNotTrustedError" },
-    };
-    await expect(register(subframeEvent, "mount1")).resolves.toEqual(refused);
-    await expect(respond(subframeEvent, { requestId: "x" })).resolves.toEqual(
-      refused,
-    );
+    const runnerHostFault = { code: null, name: "IpcSenderNotTrustedError" };
+    await expect(register(subframeEvent, "mount1")).resolves.toEqual({
+      runnerHostFault,
+      displayMessage: `IPC sender not trusted for channel ${RunnerHostInvoke.sandboxArtifactRegister}`,
+    });
+    await expect(respond(subframeEvent, { requestId: "x" })).resolves.toEqual({
+      runnerHostFault,
+      displayMessage: `IPC sender not trusted for channel ${RunnerHostInvoke.sandboxArtifactRespond}`,
+    });
     bridge.dispose();
   });
 

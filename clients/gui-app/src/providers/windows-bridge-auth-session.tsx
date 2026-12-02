@@ -1,4 +1,4 @@
-import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
+import { loggableIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { accountPlacementUnavailable } from "@/lib/persist/preference-storage";
 import { useEffect, type ReactNode } from "react";
 import { appLogger } from "@/lib/logger";
@@ -256,7 +256,7 @@ export function WindowsBridgeAuthSessionBridge(
             ) {
               void auth.revalidateCurrentContext().catch((cause: unknown) => {
                 appLogger.warn("[auth] could not revalidate a held session", {
-                  cause: cause instanceof Error ? cause.message : String(cause),
+                  cause: loggableIpcError(cause),
                 });
               });
             }
@@ -274,7 +274,7 @@ export function WindowsBridgeAuthSessionBridge(
           if (lastWrittenSerialized === serialized)
             lastWrittenSerialized = null;
           appLogger.warn("[auth] could not write the desktop auth session", {
-            cause: cause instanceof Error ? cause.message : String(cause),
+            cause: loggableIpcError(cause),
           });
         },
       );
@@ -347,7 +347,7 @@ export function WindowsBridgeAuthSessionBridge(
       if (pending === undefined) return;
       void pending.catch((cause: unknown) => {
         appLogger.warn("[auth] could not revoke the desktop auth session", {
-          cause: cause instanceof Error ? cause.message : String(cause),
+          cause: loggableIpcError(cause),
         });
       });
     });
@@ -383,7 +383,7 @@ export function WindowsBridgeAuthSessionBridge(
             acknowledge: acknowledgeRetirements,
             failed: (error) =>
               appLogger.warn("[auth] could not reconcile staged account data", {
-                cause: loggableDesktopStateIpcError(error),
+                cause: loggableIpcError(error),
               }),
           });
     const retiredFanOut =
@@ -428,7 +428,7 @@ export function WindowsBridgeAuthSessionBridge(
       })
       .catch((cause: unknown) => {
         appLogger.warn("[auth] could not read the desktop auth session", {
-          cause: cause instanceof Error ? cause.message : String(cause),
+          cause: loggableIpcError(cause),
         });
       });
     const sessionSubscription = auth.onSessionSnapshotChange(writeOutbound);
