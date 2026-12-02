@@ -179,6 +179,34 @@ describe("draft image writes across a Clear", () => {
     }
   });
 
+  it("drops a read from the newer Clear while both notifications are held", async () => {
+    const onAdmission = main.bridge.onAdmission.bind(main.bridge);
+    const parkedAdmissions: Array<() => void> = [];
+    const subscription = vi
+      .spyOn(main.bridge, "onAdmission")
+      .mockImplementation((handler) =>
+        onAdmission((admission) =>
+          parkedAdmissions.push(() => handler(admission)),
+        ),
+      );
+    const store = await openWindow(main.bridge);
+    subscription.mockRestore();
+    main.bridge.holdCleared = true;
+    const { revision } = await main.service.clear({
+      requestId: "sibling-clear",
+    });
+    const after = imageBytes("pasted in a sibling after the clear");
+    const afterHash = await store.sha256Hex(after);
+    await images.store.put(afterHash, after, revision);
+
+    expect(await store.getImageBytes(afterHash)).toBeUndefined();
+    expect(store.hasLandingImageBytes(afterHash)).toBe(false);
+
+    main.bridge.releaseCleared();
+    for (const deliver of parkedAdmissions) deliver();
+    expect(await store.getImageBytes(afterHash)).toEqual(after);
+  });
+
   it("lets reads go at a clear and after it, though the import they wait on is held by another window's open partition", async () => {
     const before = imageBytes("kept by an earlier build");
     const beforeHash = await sha256Of(before);
