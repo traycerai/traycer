@@ -9209,7 +9209,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     expect(harness.heldDrawingWindowIds).toEqual([]);
   });
 
-  it("sends an agent's Ctrl+R to its page as the agent sent it, and passes it on as the agent's", async () => {
+  it("sends an agent's Ctrl+R to its page as the agent sent it, and lets it through", async () => {
     const harness = createHarness();
     const { capability, view } = await attach(harness);
     const prevented = vi.fn();
