@@ -303,7 +303,9 @@ export interface IpcDesktopAuthSession {
    * `DesktopAuthSession.beginSet`.
    */
   beginSet(): number;
-  /** A set begun by `beginSet` ended without reaching the session. */
+  /** A local restore of the stored pair the window holds. */
+  beginLocalSet(token: string): number;
+  /** A set ended, on every path, whether or not it landed. */
   settleSet(generation: number): void;
   /**
    * Like `beginSet`, and records the credential version of this set so a

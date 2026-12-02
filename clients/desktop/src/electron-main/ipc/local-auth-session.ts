@@ -36,7 +36,7 @@ function readProvisionalAvatar(
 interface LocalAuthRestoreBridge {
   readonly authSession: Pick<
     DesktopAuthSession,
-    "beginSet" | "setLocal" | "settleSet"
+    "beginLocalSet" | "setLocal" | "settleSet"
   >;
   readonly authTokenStore: Pick<FileTokenStore, "get" | "subscribe">;
   readonly disposeFns: Array<() => void>;
@@ -69,7 +69,7 @@ export function registerLocalAuthSessionRestore(
     ): Promise<DesktopLocalAuthSessionRestoreResult> => {
       const expected = parseTokenRotateExpected(input);
       const provisionalAvatar = readProvisionalAvatar(input);
-      const generation = bridge.authSession.beginSet();
+      const generation = bridge.authSession.beginLocalSet(expected.token);
       const restore =
         async (): Promise<DesktopLocalAuthSessionRestoreResult> => {
           for (

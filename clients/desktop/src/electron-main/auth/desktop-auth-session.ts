@@ -43,14 +43,6 @@ const REVOCATION_CLOCK_TOLERANCE_MS = 60_000;
  */
 const MAX_REVOCATION_RETENTION_MS = 7 * 24 * 60 * 60 * 1_000;
 
-/** A removed credential, named by fingerprint until no set can land it. */
-interface RemovedBearer {
-  /** Past this no set for the bearer verifies: its `exp` plus tolerance. */
-  readonly verifiableUntil: number;
-  /** Sets begun at or before this generation may still carry the bearer. */
-  openThrough: number;
-}
-
 export class DesktopAuthSession {
   private readonly events = new EventEmitter();
   private snapshotValue: VerifiedDesktopAuthSessionSnapshot = {
@@ -81,8 +73,12 @@ export class DesktopAuthSession {
    * nothing and would only be the growth the ceiling above guards against.
    */
   private readonly revokedBearers = new Map<string, number>();
-  /** Generations begun by `beginSet` whose set has not yet landed or been dropped. */
-  private readonly openSets = new Set<number>();
+  /**
+   * The bearer each open credential set or local restore carries, by
+   * fingerprint and keyed by its generation, until it lands, is dropped or
+   * is settled. Only these can still land a removed bearer.
+   */
+  private readonly carriers = new Map<number, string>();
   /**
    * Sets are fenced by GENERATION, and only a COMMITTED set supersedes.
    *
@@ -111,12 +107,12 @@ export class DesktopAuthSession {
   private nextCredentialVersion = 0;
   private readonly pendingCredentials = new Map<number, number>();
   /**
-   * Removed bearers by fingerprint. One is released once it can no longer
-   * verify and every set begun while it could has landed or been dropped:
-   * a local restore reads the store, which no longer holds it, so nothing
-   * later can carry it.
+   * Removed bearers by fingerprint, each with the instant past which it no
+   * longer verifies. One is released once that has passed and no open set
+   * carries it: a later set cannot verify it, and a later local restore reads
+   * a store that no longer holds it.
    */
-  private readonly removedBearers = new Map<string, RemovedBearer>();
+  private readonly removedBearers = new Map<string, number>();
   private credentialEnd: DesktopCredentialEnd | null = null;
 
   get(): VerifiedDesktopAuthSessionSnapshot {
@@ -158,14 +154,20 @@ export class DesktopAuthSession {
    */
   beginSet(): number {
     this.nextGeneration += 1;
-    this.openSets.add(this.nextGeneration);
     return this.nextGeneration;
   }
 
-  /** The set begun at `generation` ended without reaching this session. */
+  /** A local restore of the stored pair this window holds, `token`. */
+  beginLocalSet(token: string): number {
+    const generation = this.beginSet();
+    this.carriers.set(generation, bearerFingerprint(token));
+    return generation;
+  }
+
+  /** The set begun at `generation` ended; on every path, whether or not it landed. */
   settleSet(generation: number): void {
-    this.openSets.delete(generation);
-    this.releaseRemovedBearers(Date.now());
+    if (this.carriers.delete(generation))
+      this.releaseRemovedBearers(Date.now());
   }
 
   /**
@@ -175,6 +177,8 @@ export class DesktopAuthSession {
    */
   beginCredentialSet(snapshot: DesktopAuthSessionSnapshot): number {
     const generation = this.beginSet();
+    if (snapshot.token !== null)
+      this.carriers.set(generation, bearerFingerprint(snapshot.token));
     const live = this.snapshotValue;
     const sameCommitted =
       live.credentialVersion > 0 &&
@@ -202,11 +206,10 @@ export class DesktopAuthSession {
             now + MAX_REVOCATION_RETENTION_MS,
           );
     const fingerprint = bearerFingerprint(token);
-    const held = this.removedBearers.get(fingerprint);
-    this.removedBearers.set(fingerprint, {
-      verifiableUntil: Math.max(verifiableUntil, held?.verifiableUntil ?? 0),
-      openThrough: this.nextGeneration,
-    });
+    this.removedBearers.set(
+      fingerprint,
+      Math.max(verifiableUntil, this.removedBearers.get(fingerprint) ?? 0),
+    );
     this.releaseRemovedBearers(now);
   }
 
@@ -216,12 +219,10 @@ export class DesktopAuthSession {
   }
 
   private releaseRemovedBearers(now: number): void {
-    const oldestOpen = Math.min(...this.openSets);
-    for (const [fingerprint, removed] of this.removedBearers) {
-      if (removed.verifiableUntil > now) continue;
-      // A set begun before the bearer stopped verifying may still land it.
-      removed.openThrough = Math.max(removed.openThrough, this.nextGeneration);
-      if (oldestOpen > removed.openThrough)
+    const carried = new Set(this.carriers.values());
+    for (const [fingerprint, verifiableUntil] of this.removedBearers) {
+      // A set that verified it before it expired may still land it.
+      if (verifiableUntil <= now && !carried.has(fingerprint))
         this.removedBearers.delete(fingerprint);
     }
   }
