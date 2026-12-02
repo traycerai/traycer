@@ -28,6 +28,7 @@ import {
   HostTransportFailureError,
   RetryableTransportError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import { HOST_RESTARTING_FATAL_CODE } from "@traycer/protocol/framework/ws-protocol";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -1267,6 +1268,41 @@ describe("<ProfileEditDialog /> sign-out gate", () => {
 
       await waitFor(() => expect(fixture.openChanges).toEqual([false]));
       expect(fixture.order).toEqual(["authn GET", "authn DELETE"]);
+      expect(storedToastTitles()).toEqual([]);
+    });
+
+    it("ends signed out, reporting nothing, when the host restarts during the sign-out after the disconnect landed", async () => {
+      fixture.authnAnswer = modelAuthn(liveFamily(SPEND_SCOPE_KEY));
+      const messenger = installOrderedSignOutClient();
+      messenger.setHandlers({
+        "environment.host.read": () => fixture.hostBinding(),
+        "providers.signOutProfile": () => {
+          fixture.order.push("host signOutProfile");
+          throw new HostRpcError({
+            code: "RPC_ERROR",
+            message: "synthetic restart",
+            requestId: "req-sign-out-restart",
+            method: "providers.signOutProfile",
+            fatalDetails: {
+              code: HOST_RESTARTING_FATAL_CODE,
+              reason: "synthetic restart",
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+              retryable: true,
+            },
+          });
+        },
+      });
+      renderDialog(unmappedBrokeredProfile(SPEND_SCOPED_IDENTITY));
+
+      confirmSignOut();
+
+      await waitFor(() => expect(fixture.openChanges).toEqual([false]));
+      expect(fixture.order).toEqual([
+        "authn GET",
+        "authn DELETE",
+        "host signOutProfile",
+      ]);
       expect(storedToastTitles()).toEqual([]);
     });
 

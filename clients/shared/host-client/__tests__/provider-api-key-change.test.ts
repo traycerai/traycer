@@ -37,7 +37,10 @@ import {
   type ProviderKeyRecordClient,
 } from "../provider-api-key-change";
 import { createAuthenticatedUserFixture } from "../../test-fixtures/authenticated-user";
-import { RPC_REQUEST_TIMEOUT_FATAL_CODE } from "@traycer/protocol/framework/ws-protocol";
+import {
+  HOST_RESTARTING_FATAL_CODE,
+  RPC_REQUEST_TIMEOUT_FATAL_CODE,
+} from "@traycer/protocol/framework/ws-protocol";
 import { SESSION_CLOSE_REQUEST_ID } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { hostFatalError } from "../../host-transport/ws-rpc-client";
 import { hostV115MutationV20Fixtures } from "@traycer/protocol/host/__tests__/__fixtures__/host-v1.1.5-mutation-v20";
@@ -1237,6 +1240,29 @@ describe("changeProviderApiKey shared flow", () => {
     expect(failure.code).toBe("RPC_ERROR");
   });
 
+  it("answers a settle cut off by the host's restart as unconfirmed", async () => {
+    const rig = remoteRig(
+      {
+        code: HOST_RESTARTING_FATAL_CODE,
+        reason: "synthetic restart",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+        retryable: true,
+      },
+      "afterRequest",
+    );
+
+    const outcome = await changeProviderApiKey(
+      rig.host,
+      recordClient([]),
+      "cursor",
+      { action: "set", apiKey: API_KEY },
+      null,
+    );
+
+    expect(outcome).toEqual({ response: null, result: "unavailable" });
+  });
+
   it("answers a settle a remote host attests it never ran as unconfirmed", async () => {
     const rig = remoteRig(
       {
@@ -1279,22 +1305,21 @@ describe("changeProviderApiKey shared flow", () => {
     );
     // As the remote session rejects a pending call when its caller closes it;
     // the mock messenger would re-stamp the request id.
-    const closedHost: Pick<typeof rig.host, "request" | "getRequestContext"> =
-      {
-        getRequestContext: () => rig.host.getRequestContext(),
-        request: (method, params) =>
-          method === "providers.settleApiKeyChange"
-            ? Promise.reject(
-                new HostRpcError({
-                  code: "RPC_ERROR",
-                  message: "Remote session closed",
-                  requestId: SESSION_CLOSE_REQUEST_ID,
-                  method: "",
-                  fatalDetails: null,
-                }),
-              )
-            : rig.host.request(method, params),
-      };
+    const closedHost: Pick<typeof rig.host, "request" | "getRequestContext"> = {
+      getRequestContext: () => rig.host.getRequestContext(),
+      request: (method, params) =>
+        method === "providers.settleApiKeyChange"
+          ? Promise.reject(
+              new HostRpcError({
+                code: "RPC_ERROR",
+                message: "Remote session closed",
+                requestId: SESSION_CLOSE_REQUEST_ID,
+                method: "",
+                fatalDetails: null,
+              }),
+            )
+          : rig.host.request(method, params),
+    };
 
     const outcome = await changeProviderApiKey(
       closedHost,
