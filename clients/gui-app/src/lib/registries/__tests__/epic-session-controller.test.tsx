@@ -20132,42 +20132,72 @@ describe("EpicSessionController: a clean display held through the swap is releas
       await expectWordOnceThenSynced(editor, returned, word);
     });
 
-    it("(iii) the seed first, then a word typed in the outgoing editor before it rebinds is carried once", async () => {
-      const slug = "iii";
-      const word = "typed before the rebind";
-      const editor = await openMountedPoolEditor(slug);
-      const { rig, pool, poolFragment } = editor;
-      // The tile registers its editor as the body's writer and makes it
-      // non-editable while suspended (`collab-tile-body.tsx`,
-      // `registerBodyWriter` -> `editor.setEditable(!suspended)`).
-      const suspensions: boolean[] = [];
-      const stopWriter = pool.handle.registerBodyWriter?.(
-        rig.artifactId,
-        (suspended) => suspensions.push(suspended),
-      );
-      assertTestFixture(stopWriter, "expected the pool body writer");
-      const returned = await swapToComputer(editor, slug, {});
-      expectHeldFrom(rig, pool.handle);
-      await serveComputerSeed(returned);
-      // Released at the seed. The outgoing handle stays a carry source while
-      // its editor is still registered: the retirement scan waits for it.
-      await waitFor(() =>
-        expect(
-          rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
-        ).toBeNull(),
-      );
-      expect(rig.registry.bodyCarrySources(rig.epicId)).toEqual([pool.handle]);
-      // The editor still bound to the outgoing body is typeable: the seal for
-      // the adoption was lifted again.
-      expect(pool.handle.isBodyWriterSealed?.(rig.artifactId)).not.toBe(true);
-      expect(suspensions.at(-1) ?? false).toBe(false);
-      appendArtifactParagraph(poolFragment, word);
-      await pool.worker.flush();
-      // The rebind: the editor leaves the outgoing body.
-      stopWriter();
-      await pool.worker.flush();
-      await expectWordOnceThenSynced(editor, returned, word);
-    });
+    it.each([
+      { order: "with the editor registered from before the swap", early: true },
+      {
+        order: "with the editor registered after discovery had its chance",
+        early: false,
+      },
+    ])(
+      "(iii) a delayed seed, then a word typed in the outgoing editor before it rebinds is carried once, $order",
+      async ({ early }) => {
+        const slug = early ? "iii-early" : "iii-late";
+        const word = "typed before the rebind";
+        const editor = await openMountedPoolEditor(slug);
+        const { rig, pool, poolFragment } = editor;
+        // The tile registers its editor as the body's writer and makes it
+        // non-editable while suspended (`collab-tile-body.tsx`,
+        // `registerBodyWriter` -> `editor.setEditable(!suspended)`).
+        const suspensions: boolean[] = [];
+        const registerWriter = () => {
+          const stop = pool.handle.registerBodyWriter?.(
+            rig.artifactId,
+            (suspended) => suspensions.push(suspended),
+          );
+          assertTestFixture(stop, "expected the pool body writer");
+          return stop;
+        };
+        let stopWriter = early ? registerWriter() : null;
+        const returned = await swapToComputer(editor, slug, {});
+        expectHeldFrom(rig, pool.handle);
+        // The seed is late: the swap's carry discovery has every chance to
+        // finish first.
+        await act(async () => {
+          await Promise.all([
+            pool.worker.flush(),
+            returned.computerWorker.flush(),
+          ]);
+        });
+        stopWriter ??= registerWriter();
+        await serveComputerSeed(returned);
+        await waitFor(() =>
+          expect(
+            rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+          ).toBeNull(),
+        );
+        // A full retirement scan opportunity after the release: the outgoing
+        // handle stays the carry source while its editor is registered.
+        await act(async () => {
+          await Promise.all([
+            pool.worker.flush(),
+            returned.computerWorker.flush(),
+          ]);
+        });
+        expect(rig.registry.bodyCarrySources(rig.epicId)).toEqual([
+          pool.handle,
+        ]);
+        // The editor still bound to the outgoing body is typeable: nothing
+        // sealed it.
+        expect(pool.handle.isBodyWriterSealed?.(rig.artifactId)).not.toBe(true);
+        expect(suspensions).not.toContain(true);
+        appendArtifactParagraph(poolFragment, word);
+        await pool.worker.flush();
+        // The rebind: the editor leaves the outgoing body.
+        stopWriter();
+        await pool.worker.flush();
+        await expectWordOnceThenSynced(editor, returned, word);
+      },
+    );
 
     it("(iv) a word typed after the rebind goes to the computer body directly", async () => {
       const slug = "iv";
