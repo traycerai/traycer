@@ -316,7 +316,7 @@ export function createWindowsController(
       // The relaunch asks this before it acts; asked here, before anything is
       // stopped, a host nothing would start again is never taken down. The
       // strict branch above already refuses any task but the caller's.
-      await refuseWhenNoTaskToRun(label);
+      await refuseWhenNoTaskToRun(label, run);
       await stopService(label, run, deps, createRunner, {
         force: options.force,
         standDown: { intent: "restart", operation: "restart" },
@@ -325,7 +325,11 @@ export function createWindowsController(
       return { forcedRecycle: false };
     },
     relaunchAfterRestart: async (label, stopped) => {
-      await refuseWhenNoTaskToRun(label);
+      // The strict relaunch reads the task's start state itself and refuses
+      // a disabled one, as the strict stop did before it stopped anything.
+      if (stopped.shutdownMode !== "require-cooperative") {
+        await refuseWhenNoTaskToRun(label, run);
+      }
       return runTaskAndVerifyStart(
         label,
         run,
@@ -338,9 +342,7 @@ export function createWindowsController(
       );
     },
     relaunchRegistration: async (label) =>
-      registrationOfRunGate(
-        await gateWindowsTaskRun(label, taskOwnershipDeps(label)),
-      ),
+      (await readRelaunchRegistration(label, run)).registration,
     // SMAppService is macOS-only, so there is no second registration path
     // that could compete with the Scheduled Task here.
     retireCompetingRegistration: () =>
@@ -1000,22 +1002,52 @@ function launcherRestoreFailed(
 // the launcher's own note on exit 75), so the scheduler may bring the host
 // back within a minute through ordinary admission.
 /**
- * What `/Run` can start: the task the run gate permits, when one is there. An
- * absent task is permitted by the gate and then fails at `/Run`.
+ * What `/Run` can start, read as the relaunch and the strict stop read it: a
+ * task the run gate permits, that is there, and that a known `disabled` or
+ * `demand-disabled` state does not refuse. A state that cannot be read is
+ * `registered`, as the relaunch proceeds on it.
  */
-function registrationOfRunGate(gate: WindowsTaskRunGate): RelaunchRegistration {
-  return gate.kind === "permitted" && gate.task.kind !== "absent"
-    ? { kind: "registered" }
-    : { kind: "none" };
+async function readRelaunchRegistration(
+  label: ServiceLabel,
+  run: ProcessRunner,
+): Promise<{
+  readonly registration: RelaunchRegistration;
+  readonly gate: WindowsTaskRunGate;
+}> {
+  const gate = await gateWindowsTaskRun(label, taskOwnershipDeps(label));
+  if (gate.kind !== "permitted" || gate.task.kind === "absent") {
+    return { registration: { kind: "none" }, gate };
+  }
+  const xml = gate.task.xml;
+  if (xml === null) return { registration: { kind: "registered" }, gate };
+  if (taskXmlEnabledState(xml).kind === "disabled") {
+    return { registration: { kind: "none" }, gate };
+  }
+  const state = await readRegisteredTaskStartState(
+    windowsTaskName(label),
+    createHash("sha256").update(xml, "utf8").digest("hex"),
+    run,
+    WINDOWS_SCHTASKS_QUERY_TIMEOUT_MS,
+  );
+  return {
+    registration:
+      state === "disabled" || state === "demand-disabled"
+        ? { kind: "none" }
+        : { kind: "registered" },
+    gate,
+  };
 }
 
-async function refuseWhenNoTaskToRun(label: ServiceLabel): Promise<void> {
-  const gate = await gateWindowsTaskRun(label, taskOwnershipDeps(label));
-  if (registrationOfRunGate(gate).kind === "registered") return;
+async function refuseWhenNoTaskToRun(
+  label: ServiceLabel,
+  run: ProcessRunner,
+): Promise<void> {
+  const { registration, gate } = await readRelaunchRegistration(label, run);
+  if (registration.kind === "registered") return;
   if (gate.kind === "not-owned") throw gate.error;
   throw cliError({
     code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-    message: `Cannot restart the host: the Scheduled Task '${windowsTaskName(label)}' is not registered, so nothing would start the host again. Run 'traycer host service install' to register it.`,
+    message: `Cannot restart the host: the Scheduled Task '${windowsTaskName(label)}' is missing or cannot be started, so nothing would start the host again. Run 'traycer host service install' to register it again.`,
     details: { task: windowsTaskName(label) },
     exitCode: 1,
   });

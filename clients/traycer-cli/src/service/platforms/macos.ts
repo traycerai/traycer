@@ -835,12 +835,28 @@ export async function macosServiceIsStartable(
 // `ai.traycer.host` missing on a machine that only ever ran
 // `ai.traycer.host.agent` (in-app report rpt_d761e0b00e2c400482ece24821a20920).
 //
-// So a definite absence of BOTH refuses, naming both. Anything short of that
-// goes on exactly as before: this runs ahead of every CLI-managed start, and an
-// unanswerable probe must never block one. Called only once the Desktop agent
-// probe came back empty, so it costs a CLI-managed machine one more `launchctl
-// print` and asks about the agent label only when the CLI label is absent.
+// So the relaunch's target is chosen as the relaunch chooses it: Desktop's
+// agent when `probeDesktopAgentOwnership` positively finds its SMAppService
+// registration, otherwise the CLI label. Only a definite absence of that
+// target refuses; an unanswerable probe never blocks a start. A job loaded at
+// the agent label that is not Desktop's registration is not a target: the
+// relaunch kickstarts the CLI label then.
 async function relaunchRegistration(
+  label: ServiceLabel,
+  run: ProcessRunner,
+): Promise<RelaunchRegistration> {
+  if ((await probeDesktopAgentOwnership(label, run)) !== null) {
+    return { kind: "registered" };
+  }
+  return cliLabelRegistration(label, run);
+}
+
+/**
+ * The CLI label as the relaunch's target, once no Desktop agent owns it. A
+ * definitely absent CLI label is `none` unless the agent label's own state
+ * could not be read: then the target is uncertain, not absent.
+ */
+async function cliLabelRegistration(
   label: ServiceLabel,
   run: ProcessRunner,
 ): Promise<RelaunchRegistration> {
@@ -848,9 +864,9 @@ async function relaunchRegistration(
     return { kind: "registered" };
   }
   return (await probeLabelLoaded(smAppServiceAgentLabelId(label), run)) ===
-    "absent"
-    ? { kind: "none" }
-    : { kind: "registered" };
+    "indeterminate"
+    ? { kind: "registered" }
+    : { kind: "none" };
 }
 
 async function refuseWhenNeitherLabelIsLoaded(
@@ -858,7 +874,7 @@ async function refuseWhenNeitherLabelIsLoaded(
   operation: "start" | "restart",
   run: ProcessRunner,
 ): Promise<void> {
-  if ((await relaunchRegistration(label, run)).kind === "registered") return;
+  if ((await cliLabelRegistration(label, run)).kind === "registered") return;
   const agentLabelId = smAppServiceAgentLabelId(label);
   throw cliError({
     code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
