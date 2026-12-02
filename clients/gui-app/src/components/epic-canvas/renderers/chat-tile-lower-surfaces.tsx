@@ -309,7 +309,9 @@ export interface ChatLowerComposerState {
   /** `/btw` / `/side`: fork this chat and ask there (`startSideChat`). */
   readonly onSideChat: (input: ChatComposerSideChatInput) => boolean;
   readonly onClone: () => void;
-  readonly onSettingsChange: ((settings: ChatRunSettings) => void) | null;
+  readonly onSettingsChange:
+    | ((settings: ChatRunSettings, accountChosen: boolean) => void)
+    | null;
   /** The Location / Mode+branch / Environment chip cluster (+ context usage). */
   readonly workspaceControls: ReactNode;
   readonly workspaceAvailability: WorkspaceComposerAvailability;

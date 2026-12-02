@@ -247,7 +247,9 @@ interface ChatComposerProps {
    * a typed one is sent like any other text.
    */
   readonly onSideChat: ((input: ChatComposerSideChatInput) => boolean) | null;
-  readonly onSettingsChange: ((settings: ChatRunSettings) => void) | null;
+  readonly onSettingsChange:
+    | ((settings: ChatRunSettings, accountChosen: boolean) => void)
+    | null;
   readonly activeTurnStatus: ChatActiveTurn["status"] | null;
   /**
    * Whether the running turn's harness supports same-turn steering, projected

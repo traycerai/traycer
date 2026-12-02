@@ -99,6 +99,8 @@ export interface DraftState {
    */
   readonly chatTitle: string | null;
   readonly epicTitle: string | null;
+  /** Local account choice for an unstarted chat whose model may already be saved. */
+  readonly accountFollowsDefault?: boolean;
 }
 
 export interface PendingSubmittedDraftDelete {
@@ -182,6 +184,10 @@ interface ComposerDraftStore {
    * routes the clear to the host mirror.
    */
   readonly clearDraft: (address: ChatDraftAddress) => void;
+  readonly setAccountFollowsDefault: (
+    address: ChatDraftAddress,
+    accountFollowsDefault: boolean | undefined,
+  ) => void;
   /**
    * The fork rule for a chat draft another host owns (its row here is a
    * replica): re-mint the draft id and drop ownership while KEEPING the
@@ -464,6 +470,16 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         );
         scheduleLandingImageReconcile();
       },
+      setAccountFollowsDefault: (address, accountFollowsDefault) => {
+        const key = writableChatDraftKey(address);
+        if (key === null) return;
+        const drafts = get().drafts;
+        const current = ensureDraft(drafts, key);
+        if (current.accountFollowsDefault === accountFollowsDefault) return;
+        set({
+          drafts: { ...drafts, [key]: { ...current, accountFollowsDefault } },
+        });
+      },
       detachDraftIdentity: (address) => {
         const key = writableChatDraftKey(address);
         if (key === null) return;
@@ -730,6 +746,9 @@ function parsePersistedComposerDrafts(
       publication: null,
       chatTitle: normalizedTitle(value.chatTitle),
       epicTitle: normalizedTitle(value.epicTitle),
+      ...(typeof value.accountFollowsDefault === "boolean"
+        ? { accountFollowsDefault: value.accountFollowsDefault }
+        : {}),
     };
   }
   return drafts;

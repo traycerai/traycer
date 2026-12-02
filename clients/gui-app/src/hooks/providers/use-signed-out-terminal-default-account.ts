@@ -27,12 +27,8 @@ export function useSignedOutTerminalDefaultAccount(
       ? (state.lastExplicitProfileByHarness[harnessId] ?? null)
       : state.resolveLastProfile(hostId, harnessId),
   );
-  const unchosenTerminal = useStore(
-    toolbarStore,
-    (state) =>
-      !state.accountChosen && state.values.selection.profileId === null,
-  );
-  const enabled = active && unchosenTerminal && client !== null;
+  const accountChosen = useStore(toolbarStore, (state) => state.accountChosen);
+  const enabled = active && !accountChosen && client !== null;
   const providersQuery = useProvidersListForClient(client, {
     enabled,
     subscribed: enabled,

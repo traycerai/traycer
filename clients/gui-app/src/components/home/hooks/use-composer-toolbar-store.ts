@@ -255,11 +255,7 @@ export function useComposerToolbarStore(
       const state = store.getState();
       if (state.selectionCatalogConfirmed) {
         const memory = useComposerHarnessMemoryStore.getState();
-        if (
-          state.catalog.defaultsSignedOutAccount &&
-          !state.accountChosen &&
-          settings.profileId === null
-        ) {
+        if (state.catalog.defaultsSignedOutAccount && !state.accountChosen) {
           memory.recordModelSelection(state.catalog.hostId, settings);
         } else {
           memory.record(state.catalog.hostId, settings);

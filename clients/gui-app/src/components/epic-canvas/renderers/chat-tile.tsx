@@ -189,7 +189,10 @@ import {
   holdComposerContentImageRoots,
   releaseComposerContentImageRoots,
 } from "@/lib/composer/composer-content-image-roots";
-import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import {
+  selectComposerDraft,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import type { StagedSandboxTarget } from "@/stores/composer/staged-sandbox-store";
 import {
@@ -4790,27 +4793,42 @@ function useChatTileSessionViewModel(
     ],
   );
 
-  const emptyChat =
+  const draftAddress = useMemo(
+    () => ({ epicId: currentEpicId, chatId: node.id }),
+    [currentEpicId, node.id],
+  );
+  const accountFollowsDefault = useComposerDraftStore(
+    (state) =>
+      selectComposerDraft(state.drafts, draftAddress)?.accountFollowsDefault,
+  );
+  const hasTranscript =
+    state.snapshotLoaded &&
+    (state.transcriptWindow.rowCount > 0 || state.messages.length > 0);
+  const defaultsSignedOutAccount =
     !isCopy &&
     state.snapshotLoaded &&
     state.chat !== null &&
-    state.transcriptWindow.rowCount === 0 &&
-    state.messages.length === 0 &&
+    !hasTranscript &&
     pendingUserMessages.length === 0 &&
-    projectedQueue.items.length === 0;
-  // A model-only edit can save settings before the very first send.
-  const [unconfiguredChatId, setUnconfiguredChatId] = useState<string | null>(
-    null,
+    projectedQueue.items.length === 0 &&
+    (accountFollowsDefault ?? chatSettingsSeed === null);
+  useEffect(() => {
+    if (isCopy || !hasTranscript || accountFollowsDefault === undefined) return;
+    useComposerDraftStore
+      .getState()
+      .setAccountFollowsDefault(draftAddress, undefined);
+  }, [accountFollowsDefault, draftAddress, hasTranscript, isCopy]);
+  const onComposerSettingsChange = useCallback(
+    (settings: ChatRunSettings, accountChosen: boolean) => {
+      if (defaultsSignedOutAccount) {
+        useComposerDraftStore
+          .getState()
+          .setAccountFollowsDefault(draftAddress, !accountChosen);
+      }
+      handleComposerSettingsChange(settings);
+    },
+    [defaultsSignedOutAccount, draftAddress, handleComposerSettingsChange],
   );
-  if (
-    emptyChat &&
-    chatSettingsSeed === null &&
-    unconfiguredChatId !== node.id
-  ) {
-    setUnconfiguredChatId(node.id);
-  }
-  const defaultsSignedOutAccount =
-    emptyChat && (chatSettingsSeed === null || unconfiguredChatId === node.id);
 
   const lowerComposer = useMemo(
     () => ({
@@ -4826,7 +4844,7 @@ function useChatTileSessionViewModel(
       onSubmitMessage: submitMessage,
       onSideChat: startSideChatFromComposer,
       onClone: cloneChat,
-      onSettingsChange: handleComposerSettingsChange,
+      onSettingsChange: onComposerSettingsChange,
       workspaceControls,
       workspaceAvailability,
       onContinueOnTeamHosts: continueOnTeamHosts,
@@ -4849,7 +4867,7 @@ function useChatTileSessionViewModel(
       submitMessage,
       startSideChatFromComposer,
       cloneChat,
-      handleComposerSettingsChange,
+      onComposerSettingsChange,
       workspaceControls,
       workspaceAvailability,
       continueOnTeamHosts,

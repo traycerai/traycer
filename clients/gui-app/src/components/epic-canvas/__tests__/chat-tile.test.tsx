@@ -88,6 +88,7 @@ const workspaceRpcTestState = vi.hoisted(() => ({
     readonly hostId: string;
     readonly chatId: string;
   }>,
+  writtenRunSettings: [] as ChatRunSettings[],
 }));
 const forkCreateTestState = vi.hoisted(() => ({
   mutate: vi.fn<(input: ForkCreateRequest, options: object) => void>(),
@@ -176,7 +177,9 @@ vi.mock(
 const MOCK_HOST_CLIENT = {
   request: (
     method: string,
-    params: { readonly chatId?: string } | undefined,
+    params:
+      | { readonly chatId?: string; readonly settings?: ChatRunSettings }
+      | undefined,
   ) => {
     workspaceRpcTestState.methods.push(method);
     if (
@@ -187,6 +190,9 @@ const MOCK_HOST_CLIENT = {
         hostId: HOST_ID,
         chatId: params.chatId,
       });
+      if (params.settings !== undefined) {
+        workspaceRpcTestState.writtenRunSettings.push(params.settings);
+      }
       return Promise.resolve({ updated: true });
     }
     return new Promise(() => {});
@@ -1824,11 +1830,80 @@ function signInProfile(
 ) {
   return legacyProfile({
     profileId,
-    label: profileId,
+    label: kind === "ambient" ? "Terminal account" : profileId,
     kind,
     enabled: true,
     authStatus,
   });
+}
+
+function installSignedOutCodexAccounts(): void {
+  installResolvedToolbarCatalog();
+  composerProvidersTestState.providers = [
+    providerState({
+      providerId: "codex",
+      authStatus: "unauthenticated",
+      profiles: [
+        signInProfile("ambient", "ambient", "unauthenticated"),
+        signInProfile("profile-work", "managed", "authenticated"),
+        signInProfile("profile-home", "managed", "authenticated"),
+      ],
+    }),
+  ];
+}
+
+interface HydratedChat {
+  readonly settings: ChatRunSettings | null;
+  readonly messages: ReadonlyArray<Message>;
+  readonly queueItems: ReadonlyArray<ChatQueuedItem>;
+}
+
+const BLANK_CHAT: HydratedChat = {
+  settings: null,
+  messages: [],
+  queueItems: [],
+};
+
+/** Mounts the tile on a new session whose first snapshot is `chat`. */
+async function openHydratedChat(chat: HydratedChat) {
+  chatHarness.teardown();
+  chatHarness.installDeferred();
+  const rendered = renderChatTile();
+  await advanceLegendListTime(0);
+  act(() => {
+    chatHarness.callbacks().onConnectionStatus("open", null, null, null);
+    emitChatSnapshotWithMessages({
+      callbacks: chatHarness.callbacks(),
+      access: "owner",
+      queueItems: chat.queueItems,
+      settings: chat.settings,
+      messages: chat.messages,
+      activeTurn: null,
+    });
+  });
+  await settleLegendList();
+  return rendered;
+}
+
+/** The local drafts as a restarted app reads them back from storage. */
+async function reloadLocalDrafts(): Promise<void> {
+  const name = useComposerDraftStore.persist.getOptions().name;
+  if (name === undefined) throw new Error("the draft store has no name");
+  const saved = window.localStorage.getItem(name);
+  if (saved === null) throw new Error("no local drafts were saved");
+  useComposerDraftStore.setState({ drafts: {} });
+  window.localStorage.setItem(name, saved);
+  await useComposerDraftStore.persist.rehydrate();
+}
+
+/** Presses Send and returns the settings on the outgoing frame. */
+async function sendDraft(): Promise<ChatRunSettings> {
+  const send = await screen.findByRole("button", { name: "Send" });
+  await waitFor(() => expect(send).toHaveProperty("disabled", false));
+  fireEvent.click(send);
+  const frame = chatHarness.sent.find((sent) => sent.kind === "send");
+  if (frame === undefined) throw new Error("expected send frame");
+  return frame.settings;
 }
 
 function renderChatTile() {
@@ -2171,6 +2246,7 @@ describe("<ChatTile />", () => {
     workspaceSelectorTestState.hasActiveTurn = null;
     workspaceRpcTestState.methods.length = 0;
     workspaceRpcTestState.settingsWrites.length = 0;
+    workspaceRpcTestState.writtenRunSettings.length = 0;
     forkCreateTestState.mutate.mockReset();
     forkCreateTestState.reset.mockReset();
     // The composer gates Send on a resolved (non-empty) model slug. Without a
@@ -2730,43 +2806,114 @@ describe("<ChatTile />", () => {
   ])(
     "sends from $chat on a signed-out Terminal login with account $sentProfileId",
     async ({ settings, messages, queueItems, sentProfileId }) => {
-      installResolvedToolbarCatalog();
-      composerProvidersTestState.providers = [
-        providerState({
-          providerId: "codex",
-          authStatus: "unauthenticated",
-          profiles: [
-            signInProfile("ambient", "ambient", "unauthenticated"),
-            signInProfile("profile-work", "managed", "authenticated"),
-            signInProfile("profile-home", "managed", "authenticated"),
-          ],
-        }),
-      ];
-      chatHarness.teardown();
-      chatHarness.installDeferred();
-      renderChatTile();
-      await advanceLegendListTime(0);
+      installSignedOutCodexAccounts();
+
+      await openHydratedChat({ settings, messages, queueItems });
+
+      const sent = await sendDraft();
+      expect(sent.harnessId).toBe("codex");
+      expect(sent.profileId).toBe(sentProfileId);
+    },
+  );
+
+  it.each(["epic", "global"] as const)(
+    "a blank chat takes the picked account over the one in the %s last-run settings, keeping its model and effort",
+    async (tier) => {
+      installSignedOutCodexAccounts();
+      const lastRun: ChatRunSettings = {
+        ...QUEUED_SETTINGS,
+        reasoningEffort: "high",
+        profileId: "profile-work",
+      };
+      const runSettings = useComposerRunSettingsStore.getState();
+      if (tier === "epic") {
+        runSettings.setEpicRunSettings(EPIC_ID, HOST_ID, lastRun, 1);
+      } else {
+        runSettings.setGlobalRunSettings(HOST_ID, lastRun, 1);
+      }
+      useComposerHarnessMemoryStore
+        .getState()
+        .recordExplicitProfilePick("codex", "profile-home");
+
+      await openHydratedChat(BLANK_CHAT);
+
+      expect(await sendDraft()).toMatchObject({
+        harnessId: "codex",
+        model: "queued-model",
+        reasoningEffort: "high",
+        profileId: "profile-home",
+      });
+    },
+  );
+
+  it.each([
+    {
+      account: "the default account",
+      picksTerminal: false,
+      sentProfileId: "profile-work",
+    },
+    {
+      account: "an explicit Terminal login",
+      picksTerminal: true,
+      sentProfileId: null,
+    },
+  ])(
+    "a reopened blank chat keeps $account after a model and effort edit",
+    async ({ picksTerminal, sentProfileId }) => {
+      installSignedOutCodexAccounts();
+      harnessCatalogTestState.harnesses = harnessCatalogTestState.harnesses.map(
+        (row) =>
+          row.id === "codex"
+            ? {
+                ...row,
+                models: [...row.models, modelCatalogRow("codex", "next-model")],
+              }
+            : row,
+      );
+      const first = await openHydratedChat(BLANK_CHAT);
+      if (picksTerminal) {
+        fireEvent.click(screen.getByRole("button", { name: /^queued-model/ }));
+        fireEvent.keyDown(
+          await screen.findByRole("button", { name: / profile: / }),
+          { key: "Enter" },
+        );
+        fireEvent.click(
+          await screen.findByRole("menuitem", { name: /^Terminal account/ }),
+        );
+        expect(
+          await screen.findByRole("button", {
+            name: / profile: Terminal account/,
+          }),
+        ).not.toBeNull();
+      }
+      const composer = getFocusedComposerControls();
+      if (composer === null) {
+        throw new Error("expected focused composer controls");
+      }
       act(() => {
-        chatHarness.callbacks().onConnectionStatus("open", null, null, null);
-        emitChatSnapshotWithMessages({
-          callbacks: chatHarness.callbacks(),
-          access: "owner",
-          queueItems,
-          settings,
-          messages,
-          activeTurn: null,
+        composer.controls.selectModel("codex", "next-model");
+        composer.controls.setReasoning("high");
+      });
+      await waitFor(() => {
+        expect(workspaceRpcTestState.writtenRunSettings.at(-1)).toMatchObject({
+          model: "next-model",
+          reasoningEffort: "high",
         });
       });
-      await settleLegendList();
-      const send = await screen.findByRole("button", { name: "Send" });
-      await waitFor(() => expect(send).toHaveProperty("disabled", false));
+      await waitFor(() => expect(__chainCountForTests()).toBe(0));
+      const saved = workspaceRpcTestState.writtenRunSettings.at(-1);
+      if (saved === undefined) throw new Error("expected a settings write");
+      first.unmount();
+      await reloadLocalDrafts();
 
-      fireEvent.click(send);
+      // The next hydration carries what the host was told.
+      await openHydratedChat({ ...BLANK_CHAT, settings: saved });
 
-      const frame = chatHarness.sent.find((sent) => sent.kind === "send");
-      if (frame === undefined) throw new Error("expected send frame");
-      expect(frame.settings.harnessId).toBe("codex");
-      expect(frame.settings.profileId).toBe(sentProfileId);
+      expect(await sendDraft()).toMatchObject({
+        model: "next-model",
+        reasoningEffort: "high",
+        profileId: sentProfileId,
+      });
     },
   );
 

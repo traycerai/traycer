@@ -47,8 +47,7 @@ export function commitSelection(
   // harness's model catalog is still resolving (and before a settings emit).
   if (
     !state.catalog.defaultsSignedOutAccount ||
-    store.getState().accountChosen ||
-    committedProfileId !== null
+    store.getState().accountChosen
   ) {
     memory.recordProfileSelection(hostId, harnessId, committedProfileId);
   }
