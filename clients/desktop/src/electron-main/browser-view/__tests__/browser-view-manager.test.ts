@@ -9878,6 +9878,23 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     expect(view.crops).toEqual([{ x: 0, y: 10, width: 250, height: 80 }]);
   });
 
+  it("refuses a CDP screenshot of a frame that only touches its document's scrollport as not visible, and copies nothing", async () => {
+    // Its bottom edge meets the scrollport's top, but for the float error a
+    // read in another unit carries.
+    const { result, view } = await screenshotCutFrame(WIDE_FRAME, (frames) => {
+      frames.documentBounds["root:FRAME-2"] = {
+        x: 0,
+        y: 50 - 1e-9,
+        width: 160,
+        height: 40,
+      };
+      frames.shownByChromium["root:FRAME-2"] = null;
+    });
+
+    expect(result).toEqual(NOT_VISIBLE_FRAME);
+    expect(view.lifecycle).not.toContain("capturePage");
+  });
+
   it("refuses a CDP screenshot of a frame with no size in a box that cuts as not visible, and copies nothing", async () => {
     const { result, view } = await screenshotCutFrame(
       { x: 10, y: 20, width: 0, height: 0 },

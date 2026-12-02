@@ -931,10 +931,12 @@ function agreedShown(
     height: client.height * down,
   });
   const scrollport = reported(root);
-  const shown = walked === null ? null : intersect(walked, scrollport);
-  const placed = intersecting
-    ? intersect(reported(intersection), content)
-    : null;
+  const shown = drawable(
+    walked === null ? null : intersect(walked, scrollport),
+  );
+  const placed = drawable(
+    intersecting ? intersect(reported(intersection), content) : null,
+  );
   const agree =
     shown === null || placed === null ? shown === placed : same(shown, placed);
   if (!agree) throw new Error(INEXACT_FRAME_MESSAGE);
@@ -1169,6 +1171,15 @@ function edgesOf(rect: CssRect): Edges {
     right: rect.x + rect.width,
     bottom: rect.y + rect.height,
   };
+}
+
+/** `rect`, or null for one thinner than Chromium lays anything out. */
+function drawable(rect: CssRect | null): CssRect | null {
+  return rect === null ||
+    rect.width <= SHOWN_TOLERANCE ||
+    rect.height <= SHOWN_TOLERANCE
+    ? null
+    : rect;
 }
 
 function same(a: CssRect, b: CssRect): boolean {
