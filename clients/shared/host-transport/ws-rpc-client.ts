@@ -1,5 +1,10 @@
 import { HOST_RESTARTING_FATAL_CODE } from "@traycer/protocol/framework/ws-protocol";
 import {
+  localShutdownRefusalSource,
+  localShutdownResponseRefusal,
+  recordLocalShutdownOpenRefusal,
+} from "./local-shutdown-refusal";
+import {
   LocalOpenAuth,
   SESSION_GRANT_REQUIRED,
   isLocalAdmissionFatal,
@@ -88,6 +93,7 @@ import {
   toClientHandshakeIdentity,
   UNARY_CAPABILITY_IDEMPOTENCY_KEY,
   UNARY_CAPABILITY_PERSISTENT_SESSION,
+  UNARY_CAPABILITY_SHUTDOWN_REFUSAL,
   type ClientHandshakeIdentity,
   type FirstPartyClientIdentity,
   type ClientFrame,
@@ -181,6 +187,7 @@ const SUSPENSION_OVERSHOOT_TOLERANCE_MS = 1_000;
 const LOCAL_UNARY_OPEN_CAPABILITIES: readonly string[] = [
   CLIENT_CAPABILITY_EPIC_WRITE_PATH_V1,
   UNARY_CAPABILITY_PERSISTENT_SESSION,
+  UNARY_CAPABILITY_SHUTDOWN_REFUSAL,
 ];
 
 /**
@@ -191,6 +198,7 @@ const LOCAL_UNARY_OPEN_CAPABILITIES: readonly string[] = [
  */
 const LOCAL_UNARY_ONE_SHOT_CAPABILITIES: readonly string[] = [
   CLIENT_CAPABILITY_EPIC_WRITE_PATH_V1,
+  UNARY_CAPABILITY_SHUTDOWN_REFUSAL,
 ];
 
 /**
@@ -1128,6 +1136,7 @@ export class WsRpcClient<
       } else if (
         cause instanceof RetryableTransportError &&
         !mayHaveReachedHost(cause) &&
+        localShutdownRefusalSource(cause) !== "response" &&
         !this.releasedHosts.isCurrent(owner)
       ) {
         // Not written to a session whose host process was since replaced: the
@@ -1596,6 +1605,7 @@ export class WsRpcClient<
         if (
           usesSessionGrant &&
           this.localOpenAuth !== undefined &&
+          localShutdownRefusalSource(error) === null &&
           !isLocalAdmissionFatal(ackFrame.details.code)
         ) {
           if (live)
@@ -2017,6 +2027,8 @@ async function executeAvailableMethodRequest<Payload, Response>(
     throw markedAfterSend(cause);
   }
   if (responseFrame.error !== null) {
+    const shutdown = localShutdownResponseRefusal(responseFrame, method);
+    if (shutdown !== null) throw shutdown;
     const answer = HostRpcError.fromWireEnvelope(
       responseFrame.error,
       requestId,
@@ -2457,6 +2469,9 @@ function openingFatalError(
 ): HostRpcError {
   const error = hostFatalError(frame, requestId, method, "beforeRequest");
   const { details } = frame;
+  if (error instanceof RetryableTransportError) {
+    recordLocalShutdownOpenRefusal(error, details);
+  }
   return error instanceof RetryableTransportError &&
     details.code === HOST_RESTARTING_FATAL_CODE &&
     details.restartIntent?.cause === "update" &&
