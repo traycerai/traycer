@@ -2915,18 +2915,20 @@ export function createOpenEpicStore(
 
     /**
      * Releases a held display that owes nothing onto the seed, as served.
-     * The outgoing writer is sealed only across the synchronous check and
-     * adoption, so no keystroke can land between them; one typed before the
-     * seal is owed work by now, and the display is then carried like any
-     * other edit instead. No capture runs: there is nothing to capture, and
-     * an incomplete capture must not keep a display held that owes nothing.
+     * The check and the adoption run in one synchronous step: with nothing to
+     * place, `placeHeldBodyCarry` reaches `adopt` before its first await, so
+     * no keystroke can land between them. A word typed before it is owed work
+     * by now, and the display is then carried like any other edit instead. No
+     * capture runs: there is nothing to capture, and an incomplete capture
+     * must not keep a display held that owes nothing.
      *
-     * The seal is lifted again after adoption. The editor still bound to the
-     * outgoing body until it rebinds stays typeable: a word typed there is an
-     * edit of the outgoing source, which stays a carry source, and the
-     * retirement scan's pin waits for that writer to leave before it reads the
-     * source (`pinBodyCarry`, `writersPending`), so the word is carried once
-     * instead of refused.
+     * The outgoing writer is never sealed here. The editor still bound to the
+     * outgoing body until it rebinds stays typeable, and a word typed there
+     * is an edit of the outgoing source, which stays a carry source. Every
+     * retirement scan of that source, including the one asked for below and
+     * any the adoption starts, pins it only once its unsealed writers have
+     * left (`pinBodyCarry`, `writersPending`), so the source outlives the
+     * editor and the word is carried once instead of refused or orphaned.
      */
     async function followHeldBody(
       {
@@ -2941,31 +2943,26 @@ export function createOpenEpicStore(
       owedCuts: number,
       signal: AbortSignal,
     ): Promise<BodyProgressResult> {
-      const unseal = held.source.sealBodyWriter?.(artifactId);
-      try {
-        if (!isFresh()) return { kind: "wait", for: "proof" };
-        if (!heldDisplayOwesNothing(held, owedCuts))
-          return { kind: "wait", for: "capture" };
-        const placed = await placeHeldBodyCarry(artifactId, seed, [], {
-          signal,
-          ownsCut: () =>
-            isFresh() &&
-            held.ownsBinding() &&
-            heldContext.getHeldBody() === held &&
-            heldDisplayOwesNothing(held, owedCuts),
-          adopt: (publish) => heldContext.adoptHeldBody(held, publish),
-        });
-        if (!placed) return { kind: "wait", for: "proof" };
-        // The outgoing handle stays a carry source until the registry finds
-        // nothing left in it; this asks for that scan, as a capture does.
-        heldContext.retireCoveredSource(held.source);
-        // Nothing was placed, so no coverage will come. A word typed in the
-        // outgoing editor before it rebinds is a new cut on that carry source,
-        // and its capture wakes this destination to place it.
+      if (!isFresh()) return { kind: "wait", for: "proof" };
+      if (!heldDisplayOwesNothing(held, owedCuts))
         return { kind: "wait", for: "capture" };
-      } finally {
-        unseal?.();
-      }
+      const placed = await placeHeldBodyCarry(artifactId, seed, [], {
+        signal,
+        ownsCut: () =>
+          isFresh() &&
+          held.ownsBinding() &&
+          heldContext.getHeldBody() === held &&
+          heldDisplayOwesNothing(held, owedCuts),
+        adopt: (publish) => heldContext.adoptHeldBody(held, publish),
+      });
+      if (!placed) return { kind: "wait", for: "proof" };
+      // The outgoing handle stays a carry source until the registry finds
+      // nothing left in it once its writer has gone; this asks for that scan.
+      heldContext.retireCoveredSource(held.source);
+      // Nothing was placed, so no coverage will come. A word typed in the
+      // outgoing editor before it rebinds is a new cut on that carry source,
+      // and its capture wakes this destination to place it.
+      return { kind: "wait", for: "capture" };
     }
 
     async function qualifyBodyProgressSeed(
