@@ -12,7 +12,7 @@ import type {
 } from "@traycer/protocol/host/environment/contracts";
 import {
   beginEnvironmentCloudOperation,
-  environmentCloudQueryKey,
+  environmentCloudQuery,
   useEnvironmentCloud,
 } from "@/hooks/environment/use-environment-cloud";
 import {
@@ -107,12 +107,7 @@ export function useEnvironmentHostLists(
       // would refetch on its identity alone.
       // eslint-disable-next-line @tanstack/query/exhaustive-deps
       queryOptions<EnvironmentHostListResponseV12, HostRpcError>({
-        queryKey: environmentCloudQueryKey(
-          METHOD,
-          { environmentId },
-          viewerUserId,
-          [],
-        ),
+        ...environmentCloudQuery(METHOD, { environmentId }, viewerUserId, []),
         queryFn: () =>
           beginEnvironmentCloudOperation(cloud)(METHOD, { environmentId }),
         enabled:

@@ -4,7 +4,7 @@ import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-enviro
 import { useQueryClient } from "@tanstack/react-query";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
-  environmentCloudQueryKey,
+  environmentCloudQuery,
   useEnvironmentCloudQuery,
 } from "@/hooks/environment/use-environment-cloud";
 import { localPickerRow } from "@/components/settings/environment/environment-picker-model";
@@ -155,12 +155,12 @@ export function useHostsRunningConfigurationRead(
       environmentId === null
         ? null
         : queryClient.defaultQueryOptions({
-            queryKey: environmentCloudQueryKey(
+            queryKey: environmentCloudQuery(
               "environment.host.list",
               { environmentId },
               viewerId,
               [],
-            ),
+            ).queryKey,
           }).queryHash,
   };
 }

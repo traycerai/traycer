@@ -22,7 +22,7 @@ import {
 import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
-  environmentCloudQueryKey,
+  environmentCloudQuery,
   beginEnvironmentCloudOperation,
   useEnvironmentCloud,
 } from "@/hooks/environment/use-environment-cloud";
@@ -94,12 +94,7 @@ export function useSandboxDefaults(
       // would refetch on its identity alone.
       // eslint-disable-next-line @tanstack/query/exhaustive-deps
       queryOptions<ConfigurationSandboxDefaults, HostRpcError>({
-        queryKey: environmentCloudQueryKey(
-          METHOD,
-          { environmentId },
-          viewerId,
-          [],
-        ),
+        ...environmentCloudQuery(METHOD, { environmentId }, viewerId, []),
         queryFn: async (): Promise<ConfigurationSandboxDefaults> =>
           sandboxDefaultsOf(
             (
