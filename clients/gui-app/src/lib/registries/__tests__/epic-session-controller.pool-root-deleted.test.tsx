@@ -7,7 +7,6 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, waitFor } from "@testing-library/react";
-import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
   __setEpicRuntimeWorkerFactoryForTests,
@@ -20,7 +19,6 @@ import {
 import {
   assertPoolTaskLanes,
   assertTestFixture,
-  poolStateLaneSnapshot,
   poolStatusLaneSnapshot,
   type CapturedPoolTaskSession,
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
@@ -30,8 +28,12 @@ import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
 import {
+  closeDenied,
   openPoolTab,
+  permissionLost,
   recordPresentations,
+  seedLanes,
+  settled,
 } from "@/lib/registries/test-support/pool-task-tab-fixture";
 
 const EPIC_ID = "epic-pool-root-deleted";
@@ -59,50 +61,6 @@ vi.mock("@tanstack/react-router", () => ({
     }),
 }));
 
-type LaneEnd = "status" | "state";
-
-/** The fatal the pool sends a lane of a task it lost. */
-const ACCESS_DENIED_CLOSE = {
-  kind: "fatalError" as const,
-  details: {
-    code: "EPIC_ACCESS_DENIED" as const,
-    reason: "The task is no longer available to this viewer",
-    incompatibleMethods: null,
-    upgradeGuidance: null,
-    retryable: false,
-  },
-  signInVerdict: null,
-};
-
-/** The status lane's `permissionChanged` to no role, as the pool sends it. */
-function permissionLost(
-  session: CapturedPoolTaskSession | undefined,
-  epoch: string,
-): void {
-  assertPoolTaskLanes(session, "expected the pool lanes");
-  const frame = epicStatusSubscribeServerFrameSchemaV11.parse({
-    hasBinaryPayload: false,
-    authorityEpoch: epoch,
-    securityEpoch: 2,
-    kind: "permissionChanged",
-    permissionRole: null,
-  });
-  if (frame.kind !== "permissionChanged") throw new Error("expected a loss");
-  act(() => {
-    session.status.onTransition(frame, true);
-  });
-}
-
-function closeDenied(
-  session: CapturedPoolTaskSession | undefined,
-  lane: LaneEnd,
-): void {
-  assertPoolTaskLanes(session, "expected the pool lanes");
-  act(() => {
-    session[lane].onConnectionStatus("closed", ACCESS_DENIED_CLOSE, null, null);
-  });
-}
-
 /** Case A's end of a seeded window, with the lanes' order across lanes chosen. */
 function endAsDeletedRoot(
   session: CapturedPoolTaskSession | undefined,
@@ -113,29 +71,6 @@ function endAsDeletedRoot(
   permissionLost(session, epoch);
   closeDenied(session, "status");
   if (order === "status-first") closeDenied(session, "state");
-}
-
-function seedLanes(
-  session: CapturedPoolTaskSession | undefined,
-  epoch: string,
-): void {
-  assertPoolTaskLanes(session, "expected the pool lanes being opened");
-  act(() => {
-    session.status.onConnectionStatus("open", null, null, null);
-    session.state.onConnectionStatus("open", null, null, null);
-    session.status.onSnapshot(poolStatusLaneSnapshot(epoch), true);
-    session.state.onSnapshot(poolStateLaneSnapshot(epoch, TAB_NAME));
-  });
-}
-
-/** The tab is closed, or it was given the "failed" presentation. */
-async function settled(presented: readonly string[]): Promise<void> {
-  await waitFor(() =>
-    expect(
-      !useEpicCanvasStore.getState().openTabOrder.includes(TAB_ID) ||
-        presented.includes("failed"),
-    ).toBe(true),
-  );
 }
 
 function outcome(presented: readonly string[]) {
@@ -189,12 +124,12 @@ describe("a pool task ended because its root room was deleted", () => {
       const registry = __getOpenEpicRegistryForTests();
       const { controller, spy } = openPoolTab(TAB);
       await waitFor(() => expect(spy.sessions).toHaveLength(1));
-      seedLanes(spy.sessions.at(0), FIRST_EPOCH);
+      seedLanes(spy.sessions.at(0), FIRST_EPOCH, TAB_NAME);
       await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBeNull());
       const presented = recordPresentations(controller, TAB, stopObserving);
 
       endAsDeletedRoot(spy.sessions.at(0), FIRST_EPOCH, order);
-      await settled(presented);
+      await settled(presented, TAB_ID);
 
       expect(outcome(presented)).toEqual(CLOSED_WITH_NOTICE);
     },
@@ -207,7 +142,7 @@ describe("a pool task ended because its root room was deleted", () => {
       const { controller, spy } = openPoolTab(TAB);
       await waitFor(() => expect(spy.sessions).toHaveLength(1));
       const outgoing = spy.sessions.at(0);
-      seedLanes(outgoing, FIRST_EPOCH);
+      seedLanes(outgoing, FIRST_EPOCH, TAB_NAME);
       await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBeNull());
       const outgoingHandle = registry.peek(EPIC_ID);
       assertTestFixture(outgoingHandle, "expected the mounted pool handle");
@@ -219,7 +154,7 @@ describe("a pool task ended because its root room was deleted", () => {
         outgoing.status.onSnapshot(poolStatusLaneSnapshot(NEXT_EPOCH), true);
       });
       await waitFor(() => expect(spy.sessions).toHaveLength(2));
-      seedLanes(spy.sessions.at(1), NEXT_EPOCH);
+      seedLanes(spy.sessions.at(1), NEXT_EPOCH, TAB_NAME);
       await waitFor(() => {
         const mounted = registry.peek(EPIC_ID);
         expect(mounted).not.toBeNull();
@@ -227,7 +162,7 @@ describe("a pool task ended because its root room was deleted", () => {
       });
 
       endAsDeletedRoot(spy.sessions.at(1), NEXT_EPOCH, order);
-      await settled(presented);
+      await settled(presented, TAB_ID);
 
       expect(outcome(presented)).toEqual(CLOSED_WITH_NOTICE);
     },
@@ -238,7 +173,7 @@ describe("a pool task ended because its root room was deleted", () => {
     const { controller, spy } = openPoolTab(TAB);
     await waitFor(() => expect(spy.sessions).toHaveLength(1));
     const session = spy.sessions.at(0);
-    seedLanes(session, FIRST_EPOCH);
+    seedLanes(session, FIRST_EPOCH, TAB_NAME);
     await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBeNull());
     const presented = recordPresentations(controller, TAB, stopObserving);
     assertPoolTaskLanes(session, "expected the pool lanes");
@@ -252,7 +187,7 @@ describe("a pool task ended because its root room was deleted", () => {
     });
     closeDenied(session, "status");
     closeDenied(session, "state");
-    await settled(presented);
+    await settled(presented, TAB_ID);
 
     expect(outcome(presented)).toEqual(CLOSED_WITH_NOTICE);
   });

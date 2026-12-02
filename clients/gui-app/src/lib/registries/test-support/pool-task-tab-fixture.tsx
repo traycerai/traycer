@@ -1,4 +1,6 @@
-import { render } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
+import { expect } from "vitest";
+import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
 import { EpicAccessCoordinator } from "@/providers/epic-access-coordinator";
 import {
   getEpicSessionController,
@@ -7,8 +9,12 @@ import {
 import type { EpicSessionPresentation } from "@/lib/registries/epic-session-registry";
 import { openTestEpicTab } from "@/lib/registries/test-support/epic-session-controller-test-support";
 import {
+  assertPoolTaskLanes,
   COMPLETE_TEST_LANE_MANIFEST,
   installPoolTaskTransportSpy,
+  poolStateLaneSnapshot,
+  poolStatusLaneSnapshot,
+  type CapturedPoolTaskSession,
   type PoolTaskTransportSpy,
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
@@ -68,4 +74,75 @@ export function recordPresentations(
     }),
   );
   return kinds;
+}
+
+/** The fatal the pool sends a lane of a task it lost. */
+const ACCESS_DENIED_CLOSE = {
+  kind: "fatalError" as const,
+  details: {
+    code: "EPIC_ACCESS_DENIED" as const,
+    reason: "The task is no longer available to this viewer",
+    incompatibleMethods: null,
+    upgradeGuidance: null,
+    retryable: false,
+  },
+  signInVerdict: null,
+};
+
+/** Opens both lanes of a pool session and gives each its first snapshot. */
+export function seedLanes(
+  session: CapturedPoolTaskSession | undefined,
+  epoch: string,
+  title: string,
+): void {
+  assertPoolTaskLanes(session, "expected the pool lanes being opened");
+  act(() => {
+    session.status.onConnectionStatus("open", null, null, null);
+    session.state.onConnectionStatus("open", null, null, null);
+    session.status.onSnapshot(poolStatusLaneSnapshot(epoch), true);
+    session.state.onSnapshot(poolStateLaneSnapshot(epoch, title));
+  });
+}
+
+/** The status lane's `permissionChanged` to no role, as the pool sends it. */
+export function permissionLost(
+  session: CapturedPoolTaskSession | undefined,
+  epoch: string,
+): void {
+  assertPoolTaskLanes(session, "expected the pool lanes");
+  const frame = epicStatusSubscribeServerFrameSchemaV11.parse({
+    hasBinaryPayload: false,
+    authorityEpoch: epoch,
+    securityEpoch: 2,
+    kind: "permissionChanged",
+    permissionRole: null,
+  });
+  if (frame.kind !== "permissionChanged") throw new Error("expected a loss");
+  act(() => {
+    session.status.onTransition(frame, true);
+  });
+}
+
+/** The pool ends one lane with `EPIC_ACCESS_DENIED`. */
+export function closeDenied(
+  session: CapturedPoolTaskSession | undefined,
+  lane: "status" | "state",
+): void {
+  assertPoolTaskLanes(session, "expected the pool lanes");
+  act(() => {
+    session[lane].onConnectionStatus("closed", ACCESS_DENIED_CLOSE, null, null);
+  });
+}
+
+/** The tab is closed, or it was given the "failed" presentation. */
+export async function settled(
+  presented: readonly string[],
+  tabId: string,
+): Promise<void> {
+  await waitFor(() =>
+    expect(
+      !useEpicCanvasStore.getState().openTabOrder.includes(tabId) ||
+        presented.includes("failed"),
+    ).toBe(true),
+  );
 }
