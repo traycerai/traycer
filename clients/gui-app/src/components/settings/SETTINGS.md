@@ -1481,7 +1481,18 @@ non-persisted `settings-host-scope-store`. `useHostScope()` filters the global
 host options through `useHostsRunningConfiguration` membership (or the one
 Local host), defaulting to the first member only when no selection exists.
 An explicit selection that leaves membership stays vanished, with its picked
-name and a Forget control; loading or failed membership selects nothing.
+name and a Forget control; loading or failed membership selects nothing. On a
+team it is never vanished and never replaced by another member while
+unconfirmed: the page holds ("connecting", or the lists-failed notice with
+Retry when the team's list cannot be read) until the team's list, asked again,
+answers. Only the content of a successful answer given after the page asked
+decides: one without it drops the selection, live or restored after a reload,
+and the page shows the team's first member, or none; one with it shows it
+again. A cached answer, a read in flight from before, a failure and a refusal
+of the person's access leave the selection as it is (`EnvironmentPickUpkeep`,
+`leavesWithConfiguration`). A
+selection the account's host lists no longer name is dropped on every
+configuration.
 Named entry points share `carryViewedHostIntoSettingsScope`: hold the target
 pending, resolve its Local row or confirm Personal/team membership, then set
 the environment pick and its host selection. This never activates a host.

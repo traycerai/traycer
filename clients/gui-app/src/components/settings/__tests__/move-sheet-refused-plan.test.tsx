@@ -123,6 +123,7 @@ vi.mock(
       hosts: [],
       state: "ready",
       thisComputerUnread: false,
+      readFailed: false,
       collisions: [],
       retry: () => undefined,
     }),
