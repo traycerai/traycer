@@ -1,11 +1,16 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { outdatedTimeout } from "y-protocols/awareness";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   __resetAgentActivityStoreForTests,
   __setHostAgentActivityHealthForTests,
+  __setHostAgentActivityStateForTests,
   agentActivityPlaneAnswers,
   agentActivityPlaneCoversHost,
   agentActivityPlaneSpansFleet,
+  getEpicAgentActivity,
+  getEpicAgentActivityWithFleetCarry,
   noteAgentActivityConnectionStatus,
+  useAgentActivityStore,
   subscribeAgentActivityPlaneHealth,
 } from "@/stores/agent-activity-store";
 
@@ -324,5 +329,137 @@ describe("agentActivityPlaneCoversHost", () => {
     // `host-a`, the union's own former host, reads uncovered rather than
     // stale now that the connection that attested it is gone.
     expect(agentActivityPlaneCoversHost(HOST_A)).toBe(false);
+  });
+});
+
+describe("fleet carry", () => {
+  const EPIC = "epic-1";
+  const REMOTE = "agent-remote";
+  const OWN = "agent-own";
+
+  function sendFleetFrame(working: readonly string[]): void {
+    __setHostAgentActivityStateForTests(
+      HOST_A,
+      { [EPIC]: { working: [...working], turn: [] } },
+      "cloud",
+      "connected",
+    );
+  }
+
+  function sendNarrowFrame(
+    working: readonly string[],
+    cloudSyncStatus: "disconnected" | "reconnecting",
+  ): void {
+    __setHostAgentActivityStateForTests(
+      HOST_A,
+      { [EPIC]: { working: [...working], turn: [] } },
+      "local",
+      cloudSyncStatus,
+    );
+  }
+
+  function carriedWorking(): string[] {
+    return [...getEpicAgentActivityWithFleetCarry(EPIC).working].sort();
+  }
+
+  function attestedWorking(): string[] {
+    return [...getEpicAgentActivity(EPIC).working].sort();
+  }
+
+  it("keeps an agent a narrow frame leaves out in the carried read only", () => {
+    sendFleetFrame([REMOTE]);
+    sendNarrowFrame([], "disconnected");
+
+    expect(carriedWorking()).toEqual([REMOTE]);
+    expect(attestedWorking()).toEqual([]);
+  });
+
+  it("drops the carried agent with the next fleet-spanning frame that leaves it out", () => {
+    sendFleetFrame([REMOTE]);
+    sendNarrowFrame([], "disconnected");
+
+    sendFleetFrame([]);
+
+    expect(carriedWorking()).toEqual([]);
+  });
+
+  it("drops the carried agent once the carry outlives outdatedTimeout and not before", () => {
+    vi.useFakeTimers();
+    sendFleetFrame([REMOTE]);
+    sendNarrowFrame([], "reconnecting");
+
+    vi.advanceTimersByTime(outdatedTimeout - 1);
+    expect(carriedWorking()).toEqual([REMOTE]);
+
+    vi.advanceTimersByTime(1);
+    expect(carriedWorking()).toEqual([]);
+  });
+
+  it("follows a narrow frame for the agents it names, so an own agent a later narrow frame omits is gone", () => {
+    sendFleetFrame([REMOTE, OWN]);
+    sendNarrowFrame([OWN], "disconnected");
+    expect(carriedWorking()).toEqual([OWN, REMOTE]);
+
+    sendNarrowFrame([], "disconnected");
+
+    expect(carriedWorking()).toEqual([REMOTE]);
+  });
+
+  it("drops the carry when the stream closes for good", () => {
+    sendFleetFrame([REMOTE]);
+    sendNarrowFrame([], "disconnected");
+
+    // Not a `fatalError`, so `isReopenableHostStreamClose` is false.
+    noteAgentActivityConnectionStatus(
+      HOST_A,
+      "closed",
+      { kind: "caller" },
+      null,
+    );
+
+    expect(carriedWorking()).toEqual([]);
+  });
+
+  it("drops the carry when the host is reset", () => {
+    sendFleetFrame([REMOTE]);
+    sendNarrowFrame([], "disconnected");
+
+    useAgentActivityStore.getState().resetHost(HOST_A);
+
+    expect(carriedWorking()).toEqual([]);
+  });
+
+  it("keeps carrying across a reopenable close that precedes the narrow frame", () => {
+    sendFleetFrame([REMOTE]);
+    // The slice keeps its rows across this close, so the fleet-spanning union
+    // is still the one on record when the narrow frame arrives.
+    noteAgentActivityConnectionStatus(
+      HOST_A,
+      "closed",
+      {
+        kind: "fatalError",
+        signInVerdict: null,
+        details: {
+          code: "TRANSPORT_LOST",
+          reason: "socket dropped",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        },
+      },
+      null,
+    );
+
+    sendNarrowFrame([], "disconnected");
+
+    expect(carriedWorking()).toEqual([REMOTE]);
+  });
+
+  it("returns one object for repeated reads of the same epic while a carry is held", () => {
+    sendFleetFrame([REMOTE]);
+    sendNarrowFrame([], "disconnected");
+
+    expect(getEpicAgentActivityWithFleetCarry(EPIC)).toBe(
+      getEpicAgentActivityWithFleetCarry(EPIC),
+    );
   });
 });

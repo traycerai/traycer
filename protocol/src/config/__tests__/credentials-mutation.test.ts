@@ -24,6 +24,7 @@ import {
   type RefreshResult,
 } from "../credentials-mutation";
 import { queryPidStartFingerprint } from "../credentials-lock";
+import { credentialsSignOutGenerationPath } from "../credentials-sign-out";
 import { writeSidecarState } from "../credentials-wal";
 import { createCaseWorkDir, endCaseWorkDir } from "./credentials-run-root";
 
@@ -418,21 +419,35 @@ describe("credentials mutation store", () => {
   });
 
   describe("signIn / signOut", () => {
-    it("signIn creates the file; a later signIn supersedes a sign-out tombstone", async () => {
-      const store = makeStore(refreshStub(rotateOk).fn);
-      await seedSignedIn(store);
-      expect(await readCredentialsFile(credentialsPath)).toEqual(CREDS);
-      const out = await store.signOut(null);
-      expect(out.outcome).toBe("deleted");
-      expect(await readCredentialsFile(credentialsPath)).toBeNull();
-      const back = await store.signIn(
-        { ...CREDS, token: "tok-2" },
-        false,
-        null,
-      );
-      expect(back.outcome).toBe("applied");
-      expect((await readCredentialsFile(credentialsPath))?.token).toBe("tok-2");
-    });
+    it.each([null, "{", "null"])(
+      "records sign-out and preserves the marker on sign-in (prior contents %j)",
+      async (priorContents) => {
+        const store = makeStore(refreshStub(rotateOk).fn);
+        await seedSignedIn(store);
+        const markerPath = credentialsSignOutGenerationPath(credentialsPath);
+        if (priorContents === null) {
+          expect(existsSync(markerPath)).toBe(false);
+        } else {
+          writeFileSync(markerPath, priorContents);
+        }
+
+        const out = await store.signOut(null);
+        const markerAfterSignOut = readFileSync(markerPath, "utf8");
+        const back = await store.signIn(
+          { ...CREDS, token: "tok-2" },
+          false,
+          null,
+        );
+
+        expect(back.outcome).toBe("applied");
+        expect(out.outcome).toBe("deleted");
+        expect((await readCredentialsFile(credentialsPath))?.token).toBe(
+          "tok-2",
+        );
+        expect(markerAfterSignOut).not.toBe(priorContents);
+        expect(readFileSync(markerPath, "utf8")).toBe(markerAfterSignOut);
+      },
+    );
 
     it("preserveRefreshTokenIfBlank carries over the on-disk refresh token read fresh under the lock", async () => {
       const store = makeStore(refreshStub(rotateOk).fn);
