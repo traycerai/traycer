@@ -113,10 +113,11 @@ const SWEEP_RETRY_MS = 30_000;
 /**
  * A Cache Storage open a document dispatched before it went can still land
  * after the bucket was deleted, and nothing reports when it has. Windows are
- * asked to sweep again on this schedule; one landing later still is swept at
- * the next launch.
+ * asked to sweep again on this schedule, then every
+ * {@link LATE_OPEN_SWEEP_EVERY_MS} for as long as main runs.
  */
 const LATE_OPEN_SWEEPS_MS = [5_000, 30_000, 120_000, 600_000] as const;
+const LATE_OPEN_SWEEP_EVERY_MS = 30 * 60_000;
 
 function identityFileName(hash: string): string {
   return `${hash}.json`;
@@ -428,24 +429,22 @@ export class AccountCacheAuthority {
 
   /**
    * Leases ended without their document letting go: windows sweep now, and
-   * again on the late-open schedule, which a newer ending starts over.
+   * again on the late-open schedule, which a newer ending starts over. One
+   * timer, whatever has ended.
    */
   private sweepForLateOpens(): void {
     if (this.disposed) return;
     this.options.broadcastChanged();
     this.cancelLateSweep?.();
     const after = (step: number): void => {
-      if (step >= LATE_OPEN_SWEEPS_MS.length) {
-        this.cancelLateSweep = null;
-        return;
-      }
-      this.cancelLateSweep = this.options.schedule(
-        LATE_OPEN_SWEEPS_MS[step],
-        () => {
-          this.options.broadcastChanged();
-          after(step + 1);
-        },
-      );
+      const delay =
+        step < LATE_OPEN_SWEEPS_MS.length
+          ? LATE_OPEN_SWEEPS_MS[step]
+          : LATE_OPEN_SWEEP_EVERY_MS;
+      this.cancelLateSweep = this.options.schedule(delay, () => {
+        this.options.broadcastChanged();
+        after(Math.min(step + 1, LATE_OPEN_SWEEPS_MS.length));
+      });
     };
     after(0);
   }

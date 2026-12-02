@@ -359,16 +359,14 @@ describe("chat part buckets", () => {
     ).toEqual([a0.bucket]);
   });
 
-  it("keeps asking windows to sweep after it ends leases a closed window never released", async () => {
+  it("keeps asking windows to sweep after it ends leases a closed window never released, past the fast retries", async () => {
     const main = await boot(signedIn(ACCOUNT_A, "token-a1"));
     await main.chatParts(ACCOUNT_A);
     main.authority.windowClosed(WINDOW);
     const asked = main.sweepsAsked.count;
 
-    for (let step = 0; step < 4; step += 1) main.runScheduled();
-    expect(main.sweepsAsked.count).toBe(asked + 4);
-    main.runScheduled();
-    expect(main.sweepsAsked.count).toBe(asked + 4);
+    for (let step = 0; step < 7; step += 1) main.runScheduled();
+    expect(main.sweepsAsked.count).toBe(asked + 7);
   });
 
   it("ends a crashed document's leases when its renderer goes", async () => {
@@ -469,6 +467,18 @@ describe("the saved identity", () => {
     expect(main.files.saved.size).toBe(0);
     await main.save(main.fence(), "token-a1", "after-clear");
     expect(await main.readAs("token-a1")).toBe("after-clear");
+  });
+
+  it("issues no fence while a Clear's rename is unproven, and saves a validation fenced after the proof", async () => {
+    const main = await boot(signedIn(ACCOUNT_A, "token-a1"));
+    main.faults.failSync = true;
+    await main.service.clear({ requestId: "clear" });
+
+    expect(main.authority.identityFence()).toBeNull();
+    main.faults.failSync = false;
+    await main.service.flush();
+    await main.save(main.fence(), "token-a1", "after-proof");
+    expect(await main.readAs("token-a1")).toBe("after-proof");
   });
 
   it("keeps the validation fenced later when the earlier one returns last", async () => {

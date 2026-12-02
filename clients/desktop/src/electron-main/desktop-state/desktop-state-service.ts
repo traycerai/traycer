@@ -1581,13 +1581,15 @@ export class DesktopStateService {
   }
 
   /**
-   * The newest cache generation the ledger has issued, or `null` while it is
-   * unread or blocked. Every Clear or account retirement issues the next one,
-   * so no account's {@link accountCacheGeneration} moves to a value at or
-   * below what this answered before.
+   * The newest cache generation the ledger has issued and proven on disk, or
+   * `null` while it is unread, blocked or its rename unsynced. Every Clear or
+   * account retirement issues the next one, so no account's
+   * {@link accountCacheGeneration} moves to a value at or below what this
+   * answered before.
    */
   issuedAccountCacheGeneration(): number | null {
-    if (!this.loadDone || this.ledger.blocked) return null;
+    if (!this.loadDone || this.ledger.blocked || this.ledger.syncOwed !== null)
+      return null;
     return this.ledger.cutoffs.clearGeneration;
   }
 

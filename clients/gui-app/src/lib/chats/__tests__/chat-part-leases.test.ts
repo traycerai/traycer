@@ -173,7 +173,7 @@ describe("desktop chat parts under main's leases", () => {
     });
   });
 
-  it("deletes a bucket the page held when it reloaded, and again when the old page's open lands later", async () => {
+  it("deletes a bucket the page held when it reloaded, once the reloaded page sweeps", async () => {
     const storage = new FakeCacheStorage();
     const before = chatPartBucketName(HASH, 0);
     storage.buckets.set(before, new Map());
@@ -198,8 +198,33 @@ describe("desktop chat parts under main's leases", () => {
     await vi.waitFor(() => {
       expect(storage.buckets.has(before)).toBe(false);
     });
+    openGate.resolve(undefined);
+  });
 
-    // The open the old page sent before it went lands after the delete.
+  it("ends a reloaded page's lease though the new page lists no bucket and asks for none, and deletes what its open makes long after", async () => {
+    const storage = new FakeCacheStorage();
+    const running = await launch(storage);
+    const before = chatPartBucketName(HASH, 0);
+    const openGate = Promise.withResolvers<undefined>();
+    storage.holdNextOpen = openGate.promise;
+    void activeChatPartCache(ACCOUNT).get(DIGEST);
+    await vi.waitFor(() => {
+      expect(storage.openRequests).toEqual([before]);
+    });
+    await running.service.clear({ requestId: "clear" });
+    stop?.();
+    stop = startChatPartLeases(
+      running.window("window-1", "document-2"),
+      storage,
+    );
+    await delivered();
+    // Past the fast retries, with the old page's open still out.
+    for (let step = 0; step < 5; step += 1) {
+      running.runScheduled();
+      await delivered();
+    }
+    expect(storage.events).toEqual([]);
+
     openGate.resolve(undefined);
     await vi.waitFor(() => {
       expect(storage.buckets.has(before)).toBe(true);

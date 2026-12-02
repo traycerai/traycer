@@ -302,7 +302,8 @@ export function startChatPartLeases(
     const names = (await directory.keys()).filter((name) =>
       name.startsWith(CHAT_PART_BUCKET_PREFIX),
     );
-    if (names.length === 0) return;
+    // Asked even with nothing listed: the first ask is how main learns this
+    // document replaced the one before it, whose open may still land.
     for (const name of await authority.retiredBuckets(names)) {
       await directory.delete(name);
     }
