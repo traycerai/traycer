@@ -13,6 +13,17 @@ import {
 
 export const FRAME_SIZE = { width: 800, height: 600 } as const;
 
+/** A received JPEG frame showing the page unscrolled at the frame's size. */
+export const FRAME_METADATA = {
+  offsetTop: 0,
+  pageScaleFactor: 1,
+  deviceWidth: FRAME_SIZE.width,
+  deviceHeight: FRAME_SIZE.height,
+  scrollOffsetX: 0,
+  scrollOffsetY: 0,
+  timestamp: 8,
+} as const;
+
 /** A painted frame of the run the controller starts in (no frame received yet). */
 export function presentedAt(sequence: number): ScreencastPresentedFrame {
   return { sequence, run: 0 };
@@ -38,6 +49,17 @@ export type PointerFrame = Extract<
   BrowserScreencastClientFrame,
   { readonly kind: "pointer" }
 >;
+
+/** What reached the page, in order: typed text and pointer presses. */
+export function pageInput(
+  sent: readonly BrowserScreencastClientFrame[],
+): string[] {
+  return sent.flatMap((frame) => {
+    if (frame.kind === "insertText") return [`insertText ${frame.text}`];
+    if (frame.kind === "pointer") return [frame.type];
+    return [];
+  });
+}
 
 export function pointerFrames(
   sent: readonly BrowserScreencastClientFrame[],

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent } from "@testing-library/react";
 import {
+  FRAME_METADATA,
   FRAME_SIZE,
   UNAIMED_CLICK,
   aimedAt,
@@ -9,6 +10,7 @@ import {
   firePointerPress,
   mountController,
   pageDialog,
+  pageInput,
   presentedAt,
   pointerFrames,
   type MountedController,
@@ -17,17 +19,6 @@ import type { BrowserScreencastClientFrame } from "@traycer/protocol/host/browse
 import type { ScreencastController } from "@/lib/browser-view/sessions/screencast-controller";
 
 const CLICK_POINT = { clientX: 200, clientY: 300 } as const;
-
-/** A received JPEG frame showing the page unscrolled at the frame's size. */
-const FRAME_METADATA = {
-  offsetTop: 0,
-  pageScaleFactor: 1,
-  deviceWidth: FRAME_SIZE.width,
-  deviceHeight: FRAME_SIZE.height,
-  scrollOffsetX: 0,
-  scrollOffsetY: 0,
-  timestamp: 8,
-} as const;
 
 function fireInput(
   imeInput: HTMLInputElement,
@@ -76,7 +67,7 @@ function tapUnarmed(overlay: HTMLElement): void {
 
 describe("screencast input correlation", () => {
   it.each(["mouse", "touch"])(
-    "discards a composition after a lost %s press and a new target",
+    "keeps a composition on its field across a lost %s press and a new target",
     (pointerType) => {
       const mounted = mountController(undefined);
       const { controller, overlay, imeInput, sent } = mounted;
@@ -84,6 +75,7 @@ describe("screencast input correlation", () => {
       const press = pointerType === "touch" ? tapUnarmed : clickUnarmed;
 
       fireEvent.compositionStart(imeInput);
+      imeInput.value = "old field";
       press(overlay);
       controller.notePresentedFrame(presentedAt(7));
       press(overlay);
@@ -92,14 +84,19 @@ describe("screencast input correlation", () => {
       fireEvent.compositionStart(imeInput);
       fireEvent.compositionEnd(imeInput, { data: "new field" });
 
+      expect(pageInput(sent)).toEqual([
+        "insertText old field",
+        "down",
+        "up",
+        "down",
+        "up",
+        "insertText new field",
+      ]);
       expect(aimedAt(sent)).toEqual([
         ...UNAIMED_CLICK,
         ["down", 7, null],
         ["up", 7, null],
       ]);
-      expect(sent.filter((frame) => frame.kind === "insertText")).toMatchObject(
-        [{ text: "new field" }],
-      );
     },
   );
 
