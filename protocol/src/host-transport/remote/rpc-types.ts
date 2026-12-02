@@ -328,6 +328,9 @@ function holdersRevisionForBusyCode(
   return parsed.data;
 }
 
+/** The request id a caller-closed remote session rejects its pending calls with: none was answered. */
+export const SESSION_CLOSE_REQUEST_ID = "session-close";
+
 export class HostTransportFailureError extends HostRpcError {
   constructor(details: {
     code: RpcErrorCode;
