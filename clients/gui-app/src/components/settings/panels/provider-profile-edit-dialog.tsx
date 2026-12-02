@@ -1,6 +1,9 @@
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
 import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
-import { useSignOutProviderProfile } from "@/hooks/providers/use-sign-out-provider-profile-mutation";
+import {
+  signOutUnanswered,
+  useSignOutProviderProfile,
+} from "@/hooks/providers/use-sign-out-provider-profile-mutation";
 import {
   brokeredProfileConnection,
   useDisconnectBrokeredProfile,
@@ -575,22 +578,35 @@ function ProfileSignOutAction(props: {
     return null;
   const environmentAccount = recordAccount || custodyClass === "brokered";
   const label = profilePersonActionLabel("sign-out");
-  const signOutOnHost = (): void =>
-    signOut.mutate(
-      { providerId: props.providerId, profileId: props.profile.profileId },
+  const target = {
+    providerId: props.providerId,
+    profileId: props.profile.profileId,
+  };
+  const signedOut = (): void => {
+    setConfirmOpen(false);
+    props.onSignedOut();
+  };
+  const signOutOnHost = (connectionEnded: boolean): void =>
+    localSignOut.mutate(
+      { ...target, connectionEnded },
       {
-        onSuccess: () => {
-          setConfirmOpen(false);
-          props.onSignedOut();
+        onSuccess: signedOut,
+        // The disconnect landed: the host finishes the sign-out from it.
+        onError: (error) => {
+          if (connectionEnded && signOutUnanswered(error)) signedOut();
         },
       },
     );
   const submit = (): void => {
-    if (connection === null) {
-      signOutOnHost();
+    if (recordAccount) {
+      recordSignOut.mutate(target, { onSuccess: signedOut });
       return;
     }
-    disconnect.mutate(connection, { onSuccess: signOutOnHost });
+    if (connection === null) {
+      signOutOnHost(false);
+      return;
+    }
+    disconnect.mutate(connection, { onSuccess: () => signOutOnHost(true) });
   };
   const pending = signOut.isPending || disconnect.isPending;
   return (

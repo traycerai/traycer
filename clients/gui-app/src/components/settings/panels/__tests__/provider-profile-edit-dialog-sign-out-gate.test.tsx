@@ -23,7 +23,10 @@ import {
 } from "@testing-library/react";
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostRpcError,
+  HostTransportFailureError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -1204,6 +1207,36 @@ describe("<ProfileEditDialog /> sign-out gate", () => {
         "authn DELETE",
         "host signOutProfile",
       ]);
+    });
+
+    it("ends signed out, reporting nothing, when the host never answers after the disconnect landed", async () => {
+      fixture.authnAnswer = modelAuthn(liveFamily(SPEND_SCOPE_KEY));
+      const messenger = installOrderedSignOutClient();
+      messenger.setHandlers({
+        "environment.host.read": () => fixture.hostBinding(),
+        "providers.signOutProfile": () => {
+          fixture.order.push("host signOutProfile");
+          throw new HostTransportFailureError({
+            code: "RPC_ERROR",
+            message: "synthetic connection lost",
+            requestId: "req-sign-out-host-away",
+            method: "providers.signOutProfile",
+            fatalDetails: null,
+          });
+        },
+      });
+      renderDialog(unmappedBrokeredProfile(SPEND_SCOPED_IDENTITY));
+
+      confirmSignOut();
+
+      await waitFor(() => expect(fixture.openChanges).toEqual([false]));
+      expect(fixture.authnRequests).toEqual([ITEMS_READ, disconnectAt(4812)]);
+      expect(fixture.order).toEqual([
+        "authn GET",
+        "authn DELETE",
+        "host signOutProfile",
+      ]);
+      expect(storedToastTitles()).toEqual([]);
     });
   });
 });

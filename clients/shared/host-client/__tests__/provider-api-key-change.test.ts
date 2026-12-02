@@ -23,7 +23,10 @@ import {
   type MockHandlerMap,
 } from "../mock/mock-host-messenger";
 import { mockLocalHostEntry } from "../mock/mock-host-directory";
-import { HostRpcError } from "../../host-transport/host-messenger";
+import {
+  HostRpcError,
+  HostTransportFailureError,
+} from "../../host-transport/host-messenger";
 import {
   changeProviderApiKey,
   changeProviderKeyRecordViaHttp,
@@ -94,7 +97,8 @@ function makeRig(
   begin: ProvidersBeginApiKeyChangeResponse | HostRpcError,
   settle:
     | Promise<ProvidersSettleApiKeyChangeResponse>
-    | ProvidersSettleApiKeyChangeResponse,
+    | ProvidersSettleApiKeyChangeResponse
+    | HostRpcError,
 ): Rig {
   const handlers: MockHandlerMap<typeof hostRpcRegistry> = {
     "providers.beginApiKeyChange": () => {
@@ -103,7 +107,10 @@ function makeRig(
     },
     "providers.setApiKey": () => legacyResponse,
     "providers.clearApiKey": () => legacyResponse,
-    "providers.settleApiKeyChange": () => settle,
+    "providers.settleApiKeyChange": () => {
+      if (settle instanceof HostRpcError) throw settle;
+      return settle;
+    },
   };
   const messenger = new MockHostMessenger({
     registry: hostRpcRegistry,
@@ -174,6 +181,17 @@ function recordBody(
     recordRevision: "4",
     personIntentNumber: "9",
   };
+}
+
+/** A settle the host never answered: the connection dropped after it was sent. */
+function hostWentAway(): HostTransportFailureError {
+  return new HostTransportFailureError({
+    code: "RPC_ERROR",
+    message: "synthetic connection lost",
+    requestId: "request-synthetic",
+    method: "providers.settleApiKeyChange",
+    fatalDetails: null,
+  });
 }
 
 function callParams(rig: Rig, method: string): unknown {
@@ -967,7 +985,7 @@ describe("changeProviderApiKey shared flow", () => {
     ).toBe(true);
   });
 
-  it("refuses a changed request context before settlement after the broker returns", async () => {
+  it("answers a record change whose request context was replaced before settlement as unconfirmed, never as a failure", async () => {
     const rig = makeRig(
       {
         mode: "record",
@@ -1011,13 +1029,113 @@ describe("changeProviderApiKey shared flow", () => {
       ),
     );
 
-    await expect(pending).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    expect(await pending).toEqual({ response: null, result: "unavailable" });
     expect(
       !rig.messenger.calls.some(
         (call) => call.method === "providers.settleApiKeyChange",
       ),
     ).toBe(true);
     replacement.release();
+  });
+
+  it.each([
+    { action: "set", apiKey: API_KEY },
+    { action: "clear" },
+  ] satisfies ProviderApiKeyChange[])(
+    "answers a $action whose record changed and whose settle got no answer from the host as unconfirmed",
+    async (change) => {
+      const rig = makeRig(
+        {
+          mode: "record",
+          changeToken: "opaque-change-token",
+          environmentId: ENVIRONMENT_FROM_HOST,
+        },
+        hostWentAway(),
+      );
+      installFetch(
+        async () =>
+          new Response(JSON.stringify(recordBody("cursor", change)), {
+            status: 200,
+          }),
+      );
+
+      const outcome = await changeProviderApiKey(
+        rig.host,
+        recordClient([]),
+        "cursor",
+        change,
+        null,
+      );
+
+      expect(outcome).toEqual({ response: null, result: "unavailable" });
+    },
+  );
+
+  it("keeps a settle the host refused a failure", async () => {
+    const rig = makeRig(
+      {
+        mode: "record",
+        changeToken: "opaque-change-token",
+        environmentId: ENVIRONMENT_FROM_HOST,
+      },
+      new HostRpcError({
+        code: "RPC_ERROR",
+        message: "synthetic host refusal",
+        requestId: "request-synthetic",
+        method: "providers.settleApiKeyChange",
+        fatalDetails: null,
+      }),
+    );
+    installFetch(
+      async () =>
+        new Response(
+          JSON.stringify(
+            recordBody("cursor", { action: "set", apiKey: API_KEY }),
+          ),
+          { status: 200 },
+        ),
+    );
+
+    const failure = await failureInfo(
+      changeProviderApiKey(
+        rig.host,
+        recordClient([]),
+        "cursor",
+        { action: "set", apiKey: API_KEY },
+        null,
+      ),
+    );
+
+    expect(failure.code).toBe("RPC_ERROR");
+  });
+
+  it("keeps a Clear with no record a failure when its settle gets no answer: nothing changed in the environment", async () => {
+    const rig = makeRig(
+      {
+        mode: "record",
+        changeToken: "opaque-change-token",
+        environmentId: ENVIRONMENT_FROM_HOST,
+      },
+      hostWentAway(),
+    );
+    installFetch(
+      async () =>
+        new Response(JSON.stringify({ code: "profile_record_not_found" }), {
+          status: 404,
+        }),
+    );
+
+    const failure = await failureInfo(
+      changeProviderApiKey(
+        rig.host,
+        recordClient([]),
+        "cursor",
+        { action: "clear" },
+        null,
+      ),
+    );
+
+    expect(failure.code).toBe("RPC_ERROR");
   });
 
   it("declares JSON on the set and on the clear, whose body is an empty object", async () => {

@@ -33,7 +33,10 @@ import {
   type IHostQueryInvalidator,
 } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostRpcError,
+  HostTransportFailureError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { hostV115MutationV20Fixtures } from "@traycer/protocol/host/__tests__/__fixtures__/host-v1.1.5-mutation-v20";
 import type { AuthService } from "@/lib/auth/auth-service";
@@ -628,6 +631,44 @@ describe("provider API-key change Settings flow", () => {
       ).toBe(true),
     );
   });
+
+  it.each([
+    [
+      "Save",
+      false,
+      "The API key was saved, but this computer may not be using it.",
+    ],
+    [
+      "Clear",
+      true,
+      "The API key was removed, but this computer may not have changed.",
+    ],
+  ] as const)(
+    "shows the unconfirmed notice, never a failure, for a %s whose record changed and whose settle the host never answered",
+    async (button, configured, message) => {
+      makeRig(
+        "installed",
+        null,
+        new HostTransportFailureError({
+          code: "RPC_ERROR",
+          message: "synthetic connection lost",
+          requestId: "request-synthetic",
+          method: "providers.settleApiKeyChange",
+          fatalDetails: null,
+        }),
+      );
+      mocks.mobileApp = false;
+      renderSettings(configured, ENVIRONMENT_ID, "Personal");
+
+      fireEvent.click(screen.getByRole("button", { name: button }));
+
+      await waitFor(() =>
+        expect(
+          mocks.toastError.mock.calls.map(([shown]) => shown),
+        ).toEqual([message]),
+      );
+    },
+  );
 
   it("keeps a forbidden draft intact and leaves the established permission copy visible", async () => {
     const forbidden = new HostRpcError({
