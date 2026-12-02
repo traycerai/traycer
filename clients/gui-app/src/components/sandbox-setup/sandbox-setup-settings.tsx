@@ -2,9 +2,10 @@ import { useNowMs } from "@/components/settings/panels/host-settings-panel-hooks
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import type {
-  SandboxSetupApproval,
-  SandboxSetupBuild,
+import {
+  sandboxSetupVersionBuild,
+  type SandboxSetupApproval,
+  type SandboxSetupBuild,
 } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -159,9 +160,7 @@ function SetupSettingsBody(
             settings.waitingRepositories ??
             settings.waiting.flatMap((entry) => entry.repositories),
         )}
-        failed={platforms.flatMap(({ settings, builds }) =>
-          failedSetupRepositories(settings, builds),
-        )}
+        failed={platforms.flatMap(failedSetupRepositories)}
       />
       {review === null || reviewedPlatform === undefined ? null : (
         <SettingsReview
@@ -348,8 +347,7 @@ function SettingsBuildHistory(props: {
                   build={build}
                   canFix={
                     build.failureKind === "script" &&
-                    build.versionId === settings.approved?.versionId &&
-                    build.turnOnCount === settings.setup.turnOnCount
+                    build.versionId === settings.approved?.versionId
                   }
                   beforeFixOpen={props.beforeFixOpen}
                 />
@@ -428,18 +426,18 @@ function findRunningBuild(
   );
 }
 
-function failedSetupRepositories(
-  settings: SandboxSetupSettings,
-  builds: readonly SandboxSetupBuild[],
-) {
+function failedSetupRepositories({
+  target,
+  settings,
+  builds,
+}: PlatformSetupSettings) {
   const approved = settings.approved;
   if (approved === null || approved.versionId === settings.running?.versionId)
     return [];
-  const build = builds.find(
-    (entry) =>
-      entry.versionId === approved.versionId &&
-      entry.turnOnCount === settings.setup.turnOnCount,
-  );
+  const build = sandboxSetupVersionBuild(builds, {
+    versionId: approved.versionId,
+    os: target.os,
+  });
   if (
     build?.state !== "failed" ||
     build.failureKind === "replaced" ||
