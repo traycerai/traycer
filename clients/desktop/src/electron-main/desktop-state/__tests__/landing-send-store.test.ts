@@ -326,19 +326,23 @@ it("retires with the delivery commit and keeps the ID after host confirmation, p
   expect(changes).toEqual(["live", "retired"]);
 
   store.call({ kind: "ack", revision: 1 }, "w1", NO_COPIES);
-  expect(
-    store.call(
-      {
-        kind: "confirm-delete",
-        draftId: "sent",
-        revision: 1,
-        hostId: stamp.hostId,
-        accountId: stamp.accountId,
-      },
-      "w1",
-      NO_COPIES,
-    ).response.kind,
-  ).toBe("delete-confirmed");
+  const confirmation = {
+    kind: "confirm-delete" as const,
+    draftId: "sent",
+    revision: 1,
+    hostId: stamp.hostId,
+    accountId: stamp.accountId,
+  };
+  expect(store.call(confirmation, "w1", NO_COPIES).response.kind).toBe(
+    "delete-confirmed",
+  );
+  // The delivery remains until its window removal is durable. Repeating its
+  // confirmation acknowledges what the file already holds, even if writes fail.
+  fs.deniedWrites = true;
+  const repeated = store.call(confirmation, "w1", NO_COPIES);
+  expect(repeated.response.kind).toBe("delete-confirmed");
+  expect(repeated.changed).toBe(false);
+  fs.deniedWrites = false;
   store.removalsWritten(1);
   expect(store.view()?.deliveries).toEqual([]);
   await service.clear({ requestId: "clear after pruning" });

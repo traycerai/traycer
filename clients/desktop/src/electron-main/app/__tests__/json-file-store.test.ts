@@ -1,6 +1,7 @@
 import {
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   readdirSync,
   rmSync,
   writeFileSync,
@@ -55,6 +56,23 @@ afterEach(() => {
 });
 
 describe("JsonFileStore", () => {
+  it("does not rewrite a file whose serialized preference is identical", async () => {
+    const path = join(directoryPath, "prefs.json");
+    const value = { enabled: true };
+    const saved = JSON.stringify(value, null, 2);
+    writeFileSync(path, saved);
+    durableControl.failDurableWrite = true;
+    const store = createJsonFileStore(path, { enabled: false }, (raw) => ({
+      enabled:
+        raw !== null &&
+        typeof raw === "object" &&
+        Reflect.get(raw, "enabled") === true,
+    }));
+
+    await expect(store.saveStrict(value)).resolves.toBeUndefined();
+    expect(readFileSync(path, "utf8")).toBe(saved);
+  });
+
   it("keeps regular saves best-effort when persistence fails", async () => {
     const occupiedPath = join(directoryPath, "occupied");
     writeFileSync(occupiedPath, "not a directory");

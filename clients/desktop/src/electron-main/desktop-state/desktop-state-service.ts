@@ -1455,7 +1455,9 @@ export class DesktopStateService {
     ) {
       return { kind: "refused", reason: "invalid-record" };
     }
-    return outcome;
+    return outcome.kind === "applied" && jsonValuesEqual(outcome.record, record)
+      ? { kind: "unchanged" }
+      : outcome;
   }
 
   private migrated(
@@ -4629,11 +4631,13 @@ export class DesktopStateService {
       : edit(unit.current.value);
     let applied: DesktopStateEditOutcome;
     switch (result.kind) {
-      case "set":
-        this.applyOrdinary(unit, result.value);
+      case "set": {
+        const changed = !jsonValuesEqual(unit.current.value, result.value);
+        if (changed) this.applyOrdinary(unit, result.value);
         this.owe(unit, requestId, unit.editSeq);
-        applied = { outcome: "applied" };
+        applied = { outcome: changed ? "applied" : "unchanged" };
         break;
+      }
       case "acknowledged":
       case "unchanged":
         this.owe(unit, requestId, unit.editSeq);

@@ -34,6 +34,7 @@ import { migratePreferenceState } from "./preference-migrations";
 import {
   applyStagingStateOperation,
   isStagingOperation,
+  jsonValuesEqual,
   type StagingOperation,
   type StagingStateOutcome,
 } from "@/stores/worktree/worktree-intent-staging-persisted";
@@ -172,9 +173,13 @@ function applyRunOperation(
       },
     };
   }
+  const entries = objectField(state.epicRunSettingsByEpicHost);
+  const key = epicHostKey(operation.epicId, hostId);
+  if (jsonValuesEqual(objectField(entries[key]).settings, settings))
+    return state;
   const epics = {
-    ...objectField(state.epicRunSettingsByEpicHost),
-    [epicHostKey(operation.epicId, hostId)]: {
+    ...entries,
+    [key]: {
       settings,
       updatedAt: operation.updatedAt,
     },
@@ -216,10 +221,19 @@ function applyHarnessOperation(
     };
   }
   const { harnessId, model, reasoningEffort, serviceTier } = operation.settings;
+  const entries = objectField(bucket.effortByHarnessModel);
+  const key = harnessModelKey(harnessId, model);
+  const remembered = objectField(entries[key]);
+  if (
+    objectField(bucket.lastModelByHarness)[harnessId] === model &&
+    remembered.reasoningEffort === reasoningEffort &&
+    remembered.serviceTier === serviceTier
+  )
+    return state;
   const effort = byRecency(
     {
-      ...objectField(bucket.effortByHarnessModel),
-      [harnessModelKey(harnessId, model)]: {
+      ...entries,
+      [key]: {
         reasoningEffort,
         serviceTier,
         updatedAt: operation.updatedAt,
@@ -296,21 +310,19 @@ function applyWorktreeOperation(
   let bucket = { folderIntentByPath: folders, epicIntentByEpicId: epics };
   if (operation.kind === "worktree-folder") {
     const path = operation.intent.workspacePath;
-    Object.defineProperty(folders, path, {
-      value: {
-        intent: folderIntentForMemory(operation.intent),
-        updatedAt: operation.updatedAt,
-      },
-      enumerable: true,
-    });
+    const intent = folderIntentForMemory(operation.intent);
+    if (!jsonValuesEqual(folders[path]?.intent, intent))
+      Object.defineProperty(folders, path, {
+        value: { intent, updatedAt: operation.updatedAt },
+        enumerable: true,
+      });
   } else if (operation.kind === "worktree-epic") {
-    Object.defineProperty(epics, operation.epicId, {
-      value: {
-        intent: copyWorktreeIntent(operation.intent),
-        updatedAt: operation.updatedAt,
-      },
-      enumerable: true,
-    });
+    const intent = copyWorktreeIntent(operation.intent);
+    if (!jsonValuesEqual(epics[operation.epicId]?.intent, intent))
+      Object.defineProperty(epics, operation.epicId, {
+        value: { intent, updatedAt: operation.updatedAt },
+        enumerable: true,
+      });
   } else {
     bucket = {
       ...purgeBucket(bucket, {
@@ -472,10 +484,10 @@ export function applyAccountPreferenceOperationOutcome(
   if (result.kind !== "applied") return result;
   if (result.state === live && operation.kind.startsWith("pin-"))
     return { kind: "unchanged" };
-  return {
-    kind: "applied",
-    record: { ...record, version: edit.version, state: result.state },
-  };
+  const next = { ...record, version: edit.version, state: result.state };
+  return jsonValuesEqual(record, next)
+    ? { kind: "unchanged" }
+    : { kind: "applied", record: next };
 }
 
 export function applyAccountPreferenceOperation(

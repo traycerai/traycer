@@ -148,6 +148,20 @@ afterEach(async () => {
 });
 
 describe("DesktopStateStore writes", () => {
+  it("acknowledges an identical snapshot without rewriting its saved bytes", async () => {
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const snapshot = snapshotWithTab("tab-a", "Alpha");
+    await afterBatch(store.setWindowSnapshot("window-a", snapshot));
+    const saved = await readFile(filePath);
+    const writes = faults.tempOpens;
+
+    await afterBatch(store.setWindowSnapshot("window-a", { ...snapshot }));
+
+    expect(faults.tempOpens).toBe(writes);
+    expect(await readFile(filePath)).toEqual(saved);
+  });
+
   it("logs no profile path when the state file cannot be read, set aside or saved", async () => {
     const seeded = new DesktopStateStore({ filePath, logger });
     await seeded.load();

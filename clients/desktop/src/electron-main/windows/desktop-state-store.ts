@@ -145,6 +145,7 @@ type FileRead =
   | {
       readonly kind: "payload";
       readonly payload: DesktopStatePayload;
+      readonly text: string;
       readonly settledUndo: boolean;
     }
   | { readonly kind: "missing" }
@@ -186,6 +187,8 @@ export class DesktopStateStore {
   };
   /** Set while the file on disk holds windows this process could not read. */
   private unread: UnreadChanges | null = null;
+  private durableText: string | null = null;
+  private renamedText: string | null = null;
   private durableLandingDraftLineage: LandingDraftLineage = {};
   /** The stash import's receipt as the file on disk holds it. */
   private durableLegacyStash: number | null = null;
@@ -232,6 +235,7 @@ export class DesktopStateStore {
     switch (read.kind) {
       case "payload":
         this.payload = read.payload;
+        this.durableText = read.text;
         this.durableLandingDraftLineage = this.getLandingDraftLineage();
         this.durableLegacyStash = read.payload.legacyStash ?? null;
         this.authoritative = true;
@@ -781,19 +785,28 @@ export class DesktopStateStore {
 
   private async persist(): Promise<void> {
     if (this.unread !== null) await this.mergeUnreadFile(this.unread);
-    const directory = dirname(this.filePath);
-    await mkdir(directory, { recursive: true });
-    this.tmpCounter += 1;
-    const tmp = `${this.filePath}.${process.pid}.${this.tmpCounter}.tmp`;
     const written = this.writtenPayload();
-    try {
-      await writeFileDurably(tmp, JSON.stringify(written, null, 2), 0o600);
-      await rename(tmp, this.filePath);
-    } catch (err) {
-      await unlink(tmp).catch(() => undefined);
-      throw err;
+    const text = JSON.stringify(written, null, 2);
+    if (text !== this.durableText) {
+      const directory = dirname(this.filePath);
+      if (text !== this.renamedText) {
+        await mkdir(directory, { recursive: true });
+        this.tmpCounter += 1;
+        const tmp = `${this.filePath}.${process.pid}.${this.tmpCounter}.tmp`;
+        try {
+          await writeFileDurably(tmp, text, 0o600);
+          await rename(tmp, this.filePath);
+        } catch (err) {
+          await unlink(tmp).catch(() => undefined);
+          throw err;
+        }
+        this.durableText = null;
+        this.renamedText = text;
+      }
+      await syncDirectory(directory);
+      this.durableText = text;
+      this.renamedText = null;
     }
-    await syncDirectory(directory);
     this.durableLegacyStash = written.legacyStash ?? null;
     const lineage = written.landingDraftLineage;
     if (lineage !== undefined && lineage !== this.durableLandingDraftLineage) {
@@ -813,6 +826,7 @@ export class DesktopStateStore {
     switch (read.kind) {
       case "payload":
         disk = read.payload;
+        this.durableText = read.text;
         break;
       case "missing":
         disk = { version: DESKTOP_STATE_VERSION, windows: {}, ownership: [] };
@@ -1042,10 +1056,11 @@ export class DesktopStateStore {
     );
     const settled = settleSavedLandingUndoOffers(lineage, savedRows);
     return settled === lineage
-      ? { kind: "payload", payload, settledUndo: false }
+      ? { kind: "payload", payload, text: raw, settledUndo: false }
       : {
           kind: "payload",
           payload: { ...payload, landingDraftLineage: settled },
+          text: raw,
           settledUndo: true,
         };
   }

@@ -35,23 +35,39 @@ export function createJsonFileStore<T>(
   let writeChain: Promise<unknown> = Promise.resolve();
   let dirEnsured = false;
   let writeFailures = 0;
+  let durableText: string | null = null;
+  let renamedText: string | null = null;
 
   async function persist(value: T): Promise<void> {
-    if (!dirEnsured) {
-      await mkdir(dirname(filePath), { recursive: true });
-      dirEnsured = true;
+    const text = JSON.stringify(value, null, 2);
+    if (text === durableText) return;
+    if (durableText === null && renamedText === null) {
+      const existing = await readFile(filePath, "utf8").catch(() => null);
+      if (text === existing) {
+        durableText = text;
+        return;
+      }
     }
-    const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-    try {
-      await writeFileDurably(tmp, JSON.stringify(value, null, 2), 0o600);
-      await rename(tmp, filePath);
-    } catch (error) {
-      await unlink(tmp).catch(() => undefined);
-      throw error;
+    if (text !== renamedText) {
+      if (!dirEnsured) {
+        await mkdir(dirname(filePath), { recursive: true });
+        dirEnsured = true;
+      }
+      const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+      try {
+        await writeFileDurably(tmp, text, 0o600);
+        await rename(tmp, filePath);
+      } catch (error) {
+        await unlink(tmp).catch(() => undefined);
+        throw error;
+      }
+      durableText = null;
+      renamedText = text;
     }
-    // Until the folder is synced the rename may not survive power loss, so a
-    // strict save rejects on it; a best-effort save logs it like any failure.
+    // Retrying the same rename owes only the directory sync.
     await syncDirectory(dirname(filePath));
+    durableText = text;
+    renamedText = null;
   }
 
   function queueSave(value: T): Promise<void> {
