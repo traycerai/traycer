@@ -11,14 +11,17 @@
  *
  * At the stamp's `sentAt` + {@link HELD_LANDING_SEND_DEADLINE_MS}, or at
  * load for an older stamp, the create still in flight is cancelled and one
- * window settles the send under the draft's Web Lock: one look if the
- * sending account is signed in, and landed deletes the draft. Not landed,
+ * window settles the send under the draft's Web Lock. The sending account
+ * can make one bounded lookup, and a landed result deletes the draft. Not landed,
  * or no look, gives the send up for good: the stamp goes and the text is an
  * ordinary draft again for whoever is signed in. Nothing sends the create a
  * second time.
  */
 import { toast } from "sonner";
-import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
+import type {
+  HostRequester,
+  VersionedHostRequester,
+} from "@traycer-clients/shared/host-client/host-client";
 import type {
   LandingSendSettlement,
   LandingSendStamp,
@@ -55,8 +58,10 @@ import {
 
 /** From Send to the look that settles a send still in flight. */
 const HELD_LANDING_SEND_DEADLINE_MS = 90_000;
+/** The lookup must never inherit the host connection's retry budget. */
+const DEADLINE_LOOKUP_MS = 1_000;
 
-/** Between tries main did not save, or while the account is still loading. */
+/** Starting delay between tries when a read, save or delete needs retrying. */
 const SETTLE_RETRY_MS = 5_000;
 const SETTLE_RETRY_MAX_MS = 30_000;
 
@@ -76,6 +81,9 @@ export interface HeldLandingSendClient {
 export interface HeldLandingSendsDeps {
   /** The host's client, or `null` while this window has none for it. */
   readonly clientFor: (hostId: string) => HeldLandingSendClient | null;
+  readonly deleteClientFor?: (
+    hostId: string,
+  ) => VersionedHostRequester<HostRpcRegistry> | null;
 }
 
 export type LandingSendOutcome = "landed" | "given-up";
@@ -227,14 +235,15 @@ function armLandingSendDeadline(
     if (deadlines.get(stamp.epicId) === controller)
       deadlines.delete(stamp.epicId);
   };
-  // Settled by another window, which happens only at the deadline: the
-  // create is cancelled now, though this window's timer has not run. Before
-  // the deadline only a Clear can take the stamp, and the create in flight
-  // is then delivered once.
   const stop = useLandingSendStamps.subscribe((state) => {
-    if (sameStamp(selectLandingSendStamp(state, draftId), stamp)) return;
+    if (state.view === null) return;
+    const { clearedStamps } = state.view;
+    const current =
+      selectLandingSendStamp(state, draftId) ??
+      (Object.hasOwn(clearedStamps, draftId) ? clearedStamps[draftId] : null);
+    if (sameStamp(current, stamp)) return;
     if (Date.now() >= deadlineOf(stamp)) cancel();
-    else disarm();
+    disarm();
   });
   return disarm;
 }
@@ -252,7 +261,7 @@ export async function settleLandingSendOnce(
   stamp: LandingSendStamp,
   outcome: LandingSendSettlement,
   signal: AbortSignal | null,
-): Promise<"settled" | "stale" | "held-after-clear" | "stopped"> {
+): Promise<"settled" | "stale" | "stopped"> {
   for (let retries = 0; ; retries += 1) {
     if (signal?.aborted === true) return "stopped";
     const result = settleLandingSend({ draftId, stamp, outcome });
@@ -317,6 +326,7 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
         const outcome = await deleteDeliveredLandingDraft(
           deleteTarget,
           draftId,
+          deps.deleteClientFor,
         );
         if (
           (outcome === "deleted" || outcome === "absent") &&
@@ -425,7 +435,9 @@ async function settleAtDeadline(
   signals: { readonly waiting: AbortSignal; readonly driver: AbortSignal },
 ): Promise<void> {
   const signal = signals.waiting;
-  await waitFor(Math.max(0, deadlineOf(stamp) - Date.now()), signal);
+  const deadline = deadlineOf(stamp);
+  const lookupUntil = Math.max(deadline, Date.now()) + DEADLINE_LOOKUP_MS;
+  await waitFor(Math.max(0, deadline - Date.now()), signal);
   for (;;) {
     if (signal.aborted) return;
     const outcome = await withLock(
@@ -434,11 +446,11 @@ async function settleAtDeadline(
       async () => {
         if (readLandingSendStamps() === null) return "retry";
         const view = useLandingSendStamps.getState().view;
-        const cleared = view?.clearedStamps[draftId] ?? null;
-        const live = view?.stamps[draftId] ?? cleared;
+        const live =
+          view?.stamps[draftId] ?? view?.clearedStamps[draftId] ?? null;
         if (!sameStamp(live, stamp)) return "done";
-        const decided = await decideAtDeadline(stamp, deps, cleared !== null);
-        if (decided === "retry") return "retry";
+        const decided = await decideAtDeadline(stamp, deps, lookupUntil);
+        if (decided === "account-loading") return "account-loading";
         const release = decided === "landed" ? holdLandingAcks() : null;
         try {
           const settled = await settleLandingSendOnce(
@@ -447,7 +459,6 @@ async function settleAtDeadline(
             decided,
             signals.driver,
           );
-          if (settled === "held-after-clear") return "retry";
           if (settled === "settled")
             applySettled(
               draftId,
@@ -461,26 +472,40 @@ async function settleAtDeadline(
       },
     );
     if (outcome === "done") return;
-    await waitFor(SETTLE_RETRY_MS, signal);
+    await waitFor(
+      outcome === "account-loading"
+        ? Math.max(0, lookupUntil - Date.now())
+        : SETTLE_RETRY_MS,
+      signal,
+    );
   }
 }
 
 async function decideAtDeadline(
   stamp: LandingSendStamp,
   deps: HeldLandingSendsDeps,
-  cleared: boolean,
-): Promise<Exclude<LandingSendSettlement, "given-up"> | "retry"> {
+  lookupUntil: number,
+): Promise<Exclude<LandingSendSettlement, "given-up"> | "account-loading"> {
+  const remaining = lookupUntil - Date.now();
+  if (remaining <= 0) return "deadline-given-up";
   const before = sendingAccount(stamp);
-  const unavailable = cleared ? "retry" : "deadline-given-up";
-  if (before === "loading") return "retry";
-  if (before === "elsewhere") return unavailable;
+  // Let a signed-in sibling take the lock while this window resolves auth.
+  if (before === "loading") return "account-loading";
+  if (before === "elsewhere") return "deadline-given-up";
   const client = deps.clientFor(stamp.hostId);
-  if (client === null) return unavailable;
-  const reading = await probeEpicExistence(client, stamp.epicId);
-  if (sendingAccount(stamp) !== "signed-in") return unavailable;
-  if (reading === "exists") return "landed";
-  // Main decides whether a negative verdict can settle the current stamp.
-  return reading === "absent" ? "deadline-absent" : unavailable;
+  if (client === null) return "deadline-given-up";
+  const timer = new AbortController();
+  try {
+    const reading = await Promise.race([
+      probeEpicExistence(client, stamp.epicId),
+      waitFor(remaining, timer.signal).then(() => "unknown" as const),
+    ]);
+    if (sendingAccount(stamp) !== "signed-in") return "deadline-given-up";
+    if (reading === "exists") return "landed";
+    return reading === "absent" ? "deadline-absent" : "deadline-given-up";
+  } finally {
+    timer.abort();
+  }
 }
 
 /**

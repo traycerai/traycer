@@ -7,11 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import { hostRpcRegistry, type DraftDocument } from "@traycer/protocol/host";
-import {
-  HostClient,
-  type HostRequester,
-} from "@traycer-clients/shared/host-client/host-client";
-import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { QueryClient } from "@tanstack/react-query";
@@ -100,10 +96,13 @@ class SharedLocks {
 type Messenger =
   typeof import("@traycer-clients/shared/host-transport/host-messenger");
 
-/**
- * The host, off the network until `reachable`. It is only ever asked whether
- * an epic exists: nothing settling a send creates one.
- */
+interface MirrorHostModules {
+  readonly messenger: Messenger;
+  readonly client: typeof import("@traycer-clients/shared/host-client/host-client");
+  readonly mock: typeof import("@traycer-clients/shared/host-client/mock/mock-host-messenger");
+}
+
+/** Holds the host's replies without changing its epic or draft rows. */
 class FakeHost {
   reachable = true;
   /** While set, the host answers only once it settles. */
@@ -115,9 +114,10 @@ class FakeHost {
   readonly deleteAttempts: string[] = [];
   listCalls = 0;
   deleteBlocked = false;
+  readonly deleteErrors = new Map<string, string>();
 
-  mirrorClient(userId: string) {
-    const messenger = new MockHostMessenger<HostRpcRegistry>({
+  mirrorClient(userId: string, modules: MirrorHostModules) {
+    const messenger = new modules.mock.MockHostMessenger<HostRpcRegistry>({
       registry: hostRpcRegistry,
       requestId: () => "landing-draft-mirror",
       handlers: {},
@@ -136,11 +136,20 @@ class FakeHost {
       ({ draftId }) => {
         this.deleteAttempts.push(draftId);
         if (this.deleteBlocked) throw new Error("delete blocked");
+        const message = this.deleteErrors.get(draftId);
+        if (message !== undefined)
+          throw new modules.messenger.HostRpcError({
+            code: "RPC_ERROR",
+            message,
+            requestId: "landing-draft-mirror",
+            method: "drafts.delete",
+            fatalDetails: null,
+          });
         return { deleted: this.rows.delete(draftId) };
       },
     );
     const entry = { ...mockLocalHostEntry, hostId: HOST };
-    const root = new HostClient<HostRpcRegistry>({
+    const root = new modules.client.HostClient<HostRpcRegistry>({
       registry: hostRpcRegistry,
       invalidator: createHostQueryInvalidator(new QueryClient()),
       findHostById: (id) => (id === entry.hostId ? entry : null),
@@ -207,6 +216,7 @@ interface SendWindow {
   readonly bindMirror: () => void;
   /** Starts this window's driver, as the app mounts it. */
   readonly drive: () => void;
+  readonly driveWithoutMirror: () => void;
 }
 
 const stops: (() => void)[] = [];
@@ -243,6 +253,11 @@ async function openWindow(
   const mirror = await import("@/lib/drafts/draft-mirror-coordinator");
   const messenger =
     await import("@traycer-clients/shared/host-transport/host-messenger");
+  const mirrorModules = {
+    messenger,
+    client: await import("@traycer-clients/shared/host-client/host-client"),
+    mock: await import("@traycer-clients/shared/host-client/mock/mock-host-messenger"),
+  };
   stops.push(() => {
     drafts.setLandingDraftDesktopProjectionBridge(null);
   });
@@ -256,7 +271,7 @@ async function openWindow(
     bindMirror: () => {
       if (window.userId === null)
         throw new Error("sign in before binding the mirror");
-      const client = window.host.mirrorClient(window.userId);
+      const client = window.host.mirrorClient(window.userId, mirrorModules);
       mirror.acquireDraftMirrorSession({
         hostId: HOST,
         client: client.requester,
@@ -272,6 +287,19 @@ async function openWindow(
       stops.push(
         held.startHeldLandingSends({
           clientFor: () => window.host.client(messenger),
+        }),
+      );
+    },
+    driveWithoutMirror: () => {
+      if (window.userId === null)
+        throw new Error("sign in before routing deletes");
+      const client = window.host.mirrorClient(window.userId, mirrorModules);
+      stops.push(
+        client.dispose,
+        held.startHeldLandingSends({
+          clientFor: () => window.host.client(messenger),
+          deleteClientFor: (hostId) =>
+            hostId === HOST ? client.requester : null,
         }),
       );
     },
@@ -663,6 +691,63 @@ describe("a landing Send on the desktop", () => {
     expect(shownDrafts(after)).toEqual([]);
   });
 
+  it.each(["running", "kill and relaunch", "Clear"] as const)(
+    "gives up a send even when the deadline lookup never answers (%s)",
+    async (lifetime) => {
+      const host = new FakeHost();
+      const reply = Promise.withResolvers<void>();
+      host.beforeReply = reply.promise;
+      const original = await startMain(null);
+      const sender = await openWindow(original, {
+        id: "w1",
+        userId: ALICE,
+        host,
+      });
+      await writeDraft(sender, DRAFT, "ship it");
+      await landed(original.disk.flush());
+      const send = await pressSend(sender, "epic-a", ALICE, DRAFT);
+      if (send.kind !== "send" || send.send.stamp === null)
+        throw new Error("send was not stamped");
+      const sentAt = send.send.stamp.sentAt;
+      const create = sender.held.landingSendDeadlineSignal("epic-a");
+      let main = original;
+      let window = sender;
+      if (lifetime === "kill and relaunch") {
+        await elapse(1_000);
+        for (const stop of stops.splice(0)) stop();
+        original.stop();
+        mains.splice(mains.indexOf(original), 1);
+        main = await startMain(original.directory);
+        window = await openWindow(main, { id: "w1", userId: ALICE, host });
+      } else if (lifetime === "Clear") {
+        await original.service.clear({ requestId: "clear-during-block" });
+      }
+      try {
+        window.drive();
+        await elapse(sentAt + DEADLINE_MS - Date.now() - 1);
+        expect(host.asked).toEqual([]);
+        expect(
+          main.view().stamps[DRAFT] ?? main.view().clearedStamps[DRAFT],
+        ).toMatchObject({ epicId: "epic-a", sentAt });
+        await elapse(2_001);
+        expect(host.asked).toEqual(["epic-a"]);
+        expect(main.view()).toMatchObject({ stamps: {}, clearedStamps: {} });
+        expect(stampShown(window, DRAFT)).toBe(false);
+        if (lifetime !== "kill and relaunch")
+          expect(create?.aborted).toBe(true);
+        if (lifetime !== "Clear")
+          expect(textOf(window, DRAFT)).toEqual(doc("ship it"));
+
+        reply.resolve();
+        await elapse(60_000);
+        expect(host.asked).toEqual(["epic-a"]);
+        expect(main.view().deliveries).toEqual([]);
+      } finally {
+        reply.resolve();
+      }
+    },
+  );
+
   it("gives up at 90 s, cancels the create, says so, and nothing delivers it after, whenever the host comes back", async () => {
     const host = new FakeHost();
     host.reachable = false;
@@ -727,8 +812,9 @@ describe("a landing Send on the desktop", () => {
     await main.service.clear({ requestId: "clear" });
     expect(main.stamps()).toEqual({});
     expect(Date.now()).toBe(sentAt);
-    await elapse(DEADLINE_MS);
     expect(create?.aborted).toBe(false);
+    await elapse(DEADLINE_MS);
+    expect(create?.aborted).toBe(true);
   });
 
   it("keeps a delivery until every live window acknowledged it, so a write from before it is refused after any number of later deliveries", async () => {
@@ -923,6 +1009,60 @@ describe("a landing Send on the desktop", () => {
     expect(shownDrafts(after)).toEqual([]);
   });
 
+  it.each(["with a mirror", "without a mirror"] as const)(
+    "confirms three saved deliveries whose host rows are gone (%s)",
+    async (routing) => {
+      const ids = ["c64b05c8", "1db3501c", "790eab69"];
+      const host = new FakeHost();
+      host.deleteErrors.set(ids[0], "No such row");
+      host.deleteErrors.set(ids[1], "Draft not found.");
+      const main = await startMain(null);
+      const sender = await openWindow(main, { id: "w1", userId: BOB, host });
+      for (const id of ids) {
+        await writeDraft(sender, id, "delivered earlier");
+        const send = await pressSend(sender, "epic-" + id, BOB, id);
+        if (send.kind !== "send") throw new Error(send.reason);
+        await send.send.settle("landed");
+      }
+      expect(main.view().deliveries).toHaveLength(ids.length);
+      await landed(main.close());
+      mains.splice(mains.indexOf(main), 1);
+
+      const relaunched = await startMain(main.directory);
+      const after = await openWindow(relaunched, {
+        id: "w1",
+        userId: BOB,
+        host,
+      });
+      if (routing === "with a mirror") {
+        after.bindMirror();
+        after.drive();
+      } else {
+        after.driveWithoutMirror();
+      }
+      await vi.waitFor(() => expect(relaunched.view().deliveries).toEqual([]));
+      expect(host.deleteAttempts).toEqual(ids);
+      expect(relaunched.view().retiredDraftIds).toEqual(ids);
+      const saved = await readFile(
+        join(relaunched.directory, "landing-sends.json"),
+        "utf8",
+      );
+      expect(saved).not.toContain("accountId");
+      const confirmedAt: unknown = expect.any(Number);
+      expect(JSON.parse(saved)).toMatchObject({
+        body: {
+          deliveries: [],
+          retirements: {
+            entries: Object.fromEntries(
+              ids.map((id) => [id, { hostDeleteConfirmedAt: confirmedAt }]),
+            ),
+          },
+        },
+      });
+      expect(shownDrafts(after)).toEqual([]);
+    },
+  );
+
   it("rejects the re-offered draft after signing back in and confirms its outstanding host delete", async () => {
     const host = new FakeHost();
     const main = await startMain(null);
@@ -1079,7 +1219,7 @@ describe("a landing Send on the desktop", () => {
     }).toEqual({ persisted: [], shown: [], admission: null });
   });
 
-  it("consumes the host row when a clear-spared create returns after an absent deadline lookup", async () => {
+  it("consumes the host row when a clear-spared create lands just before the deadline", async () => {
     const host = new FakeHost();
     const main = await startMain(null);
     const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
@@ -1093,9 +1233,8 @@ describe("a landing Send on the desktop", () => {
     await main.service.clear({ requestId: "clear-before-the-host-answer" });
     expect(main.view().clearedStamps[DRAFT]?.epicId).toBe("epic-a");
     sender.drive();
-    await elapse(DEADLINE_MS);
-    expect(host.asked[0]).toBe("epic-a");
-    expect(main.view().clearedStamps[DRAFT]?.epicId).toBe("epic-a");
+    await elapse(DEADLINE_MS - 1);
+    expect(host.asked).toEqual([]);
     expect(createSignal?.aborted).toBe(false);
     host.epics.add("epic-a");
     expect(await sent.send.settle("landed")).toBe("stale");
@@ -1250,7 +1389,7 @@ describe("a landing Send on the desktop", () => {
     expect(host.deleteAttempts).toEqual([]);
   });
 
-  it("does not permanently block Send on an account draft the host confirms was never sent", async () => {
+  it("unlocks an account draft at the deadline even when its host cannot confirm absence", async () => {
     const host = new FakeHost();
     const main = await startMain(null);
     const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
@@ -1269,11 +1408,11 @@ describe("a landing Send on the desktop", () => {
     host.reachable = false;
     w.drive();
     await elapse(DEADLINE_MS);
-    expect(restarted.view().clearedStamps).toHaveProperty(DRAFT);
+    expect(restarted.view().clearedStamps).toEqual({});
 
     host.reachable = true;
     await elapse(SETTLE_RETRY_MS);
-    expect(host.asked).toEqual(["epic-never-created"]);
+    expect(host.asked).toEqual([]);
     expect(shownDrafts(w)).toContain(DRAFT);
     expect(await pressSend(w, "epic-next", ALICE, DRAFT)).toMatchObject({
       kind: "send",
@@ -2156,7 +2295,7 @@ describe("a landing Send on the desktop", () => {
     await elapse(DEADLINE_MS);
     expect(host.asked).toEqual(["epic-a"]);
 
-    await landed(main.service.clear({ requestId: "clear" }));
+    await main.service.clear({ requestId: "clear" });
     expect(main.stamps()).toEqual({});
     reply();
     await elapse(0);

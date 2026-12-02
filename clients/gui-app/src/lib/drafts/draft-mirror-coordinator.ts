@@ -48,6 +48,7 @@ import {
   resetCloudDraftImageRecoveryForTests,
 } from "./cloud-draft-image-recovery";
 import {
+  isDraftDeleteAbsent,
   isDraftsCapabilityMissing,
   RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
   RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS,
@@ -1444,16 +1445,30 @@ export async function drainDeliveredDraftWrites(
   );
 }
 
-export function deleteDeliveredLandingDraft(
+export async function deleteDeliveredLandingDraft(
   target: LandingDraftDeleteTarget,
   draftId: string,
+  clientFor:
+    | ((hostId: string) => VersionedHostRequester<HostRpcRegistry> | null)
+    | undefined,
 ): Promise<DraftDeleteOutcome> {
-  return (
-    sessions
-      .get(target.hostId)
-      ?.session.deleteDeliveredOnHost(draftId, target.accountId) ??
-    Promise.resolve("failed")
-  );
+  const session = sessions.get(target.hostId)?.session;
+  if (session !== undefined)
+    return session.deleteDeliveredOnHost(draftId, target.accountId);
+  // A delivery can outlive the window and placement that mounted its mirror.
+  const client = clientFor?.(target.hostId) ?? null;
+  if (client === null || client.getRequestContextUserId() !== target.accountId)
+    return "failed";
+  try {
+    const answer = await client.requestAsVersion(
+      "drafts.delete",
+      { draftId },
+      RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
+    );
+    return answer.deleted ? "deleted" : "absent";
+  } catch (error: unknown) {
+    return isDraftDeleteAbsent(error) ? "absent" : "failed";
+  }
 }
 
 useLandingSendStamps.subscribe(({ view }, previous) => {
@@ -2082,6 +2097,10 @@ export function deleteLandingDraftThroughHost(
       );
     })
     .catch((error: unknown) => {
+      if (isDraftDeleteAbsent(error)) {
+        settleLandingDeleteOutcome(draftId, hostId, "absent");
+        return;
+      }
       if (isDraftsCapabilityMissing(error)) {
         settleLandingDeleteOutcome(draftId, hostId, "unsupported");
         return;

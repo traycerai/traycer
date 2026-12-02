@@ -25,7 +25,10 @@ import {
   type DraftsUpsertRequestV30,
 } from "@traycer/protocol/host";
 import { appLogger, describeLogError } from "@/lib/logger";
-import { isDraftsCapabilityMissing } from "./draft-capability";
+import {
+  isDraftDeleteAbsent,
+  isDraftsCapabilityMissing,
+} from "./draft-capability";
 import {
   currentDraftBlobOwnerId,
   forgetBlobUnsupportedHost,
@@ -810,6 +813,7 @@ export class DraftMirrorSession {
       this.sink.rememberSynced(draftId, 0, Number.POSITIVE_INFINITY, null);
       return "deleted";
     } catch (error: unknown) {
+      if (isDraftDeleteAbsent(error)) return "absent";
       if (isDraftsCapabilityMissing(error)) {
         this.markUnsupported();
         return "unsupported";

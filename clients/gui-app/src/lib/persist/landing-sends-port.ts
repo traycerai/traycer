@@ -312,11 +312,7 @@ export function stampLandingSend(
     : "unavailable";
 }
 
-export type LandingSendSettleResult =
-  | "settled"
-  | "stale"
-  | "held-after-clear"
-  | "unavailable";
+export type LandingSendSettleResult = "settled" | "stale" | "unavailable";
 
 /**
  * The outcome of the Send `stamp` names. `stale` when the draft's stamp is
@@ -335,9 +331,7 @@ export function settleLandingSend(input: {
     outcome: input.outcome,
   });
   heard(answer);
-  return answer.kind === "settled" ||
-    answer.kind === "stale" ||
-    answer.kind === "held-after-clear"
+  return answer.kind === "settled" || answer.kind === "stale"
     ? answer.kind
     : "unavailable";
 }

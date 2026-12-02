@@ -58,8 +58,8 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
   /**
    * The send's outcome, for the stamp it names only. `landed` removes every
    * copy of the draft that still holds the content as sent; `given-up`
-   * makes the draft an ordinary draft again. A negative deadline lookup
-   * cannot settle a create that Clear left in flight.
+   * makes an uncleared draft ordinary again. A Clear leaves the create
+   * in flight until its deadline.
    */
   z.strictObject({
     kind: z.literal("settle"),
@@ -168,7 +168,6 @@ export type LandingSendsResponse =
         | "settled"
         /** The stamp named is not the draft's: a Clear or another settlement took it. */
         | "stale"
-        | "held-after-clear"
         | "acknowledged"
         | "draft-retired"
         | "delete-confirmed"
