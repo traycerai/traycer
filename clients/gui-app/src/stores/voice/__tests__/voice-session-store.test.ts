@@ -635,7 +635,9 @@ describe("the sign-in a call's outcome belongs to", () => {
     useVoiceSessionStore.getState().retireSignIn();
     expect(ownsLastCall(useVoiceSessionStore.getState())).toBe(false);
 
-    useVoiceSessionStore.getState().claimLastCallForSignIn();
+    useVoiceSessionStore
+      .getState()
+      .claimLastCallForSignIn(useVoiceSessionStore.getState().signIn);
     expect(ownsLastCall(useVoiceSessionStore.getState())).toBe(true);
 
     useVoiceSessionStore.getState().retireSignIn();
@@ -647,5 +649,14 @@ describe("the sign-in a call's outcome belongs to", () => {
     useVoiceSessionStore.getState().retireSignIn();
     useVoiceSessionStore.getState().sessionConnecting(FOCUS, "Tracy");
     expect(ownsLastCall(useVoiceSessionStore.getState())).toBe(true);
+  });
+
+  it("claims nothing for a sign-in that a later retirement has moved past", () => {
+    const before = useVoiceSessionStore.getState().signIn;
+    useVoiceSessionStore.getState().retireSignIn();
+
+    useVoiceSessionStore.getState().claimLastCallForSignIn(before);
+
+    expect(ownsLastCall(useVoiceSessionStore.getState())).toBe(false);
   });
 });

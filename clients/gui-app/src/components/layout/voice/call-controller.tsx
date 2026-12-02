@@ -102,6 +102,7 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import { restoreDefaultAudioSession } from "@/lib/audio-session";
 import { useTracySurfaceStore } from "@/stores/bots/tracy-surface-store";
 import {
+  ownsLastCall,
   useVoiceSessionStore,
   type CallFocus,
   type CallTarget,
@@ -851,6 +852,9 @@ export function CallController(): ReactNode {
       if (store.phase === "idle" && attempt === null) return;
       attemptRef.current = null;
       if (attempt !== null) attempt.cancelled = true;
+      // The sign-in this end is made under: a switch claims its line for this
+      // one and never for a later one that moved in during the teardown.
+      const signIn = store.signIn;
       let lastWords = NOTHING_LEFT;
       if (reason === "ended") lastWords = finishLocal(null);
       // Whatever stops the first opening before it goes live ends nothing:
@@ -861,7 +865,7 @@ export function CallController(): ReactNode {
       // A switch of account ends the call to tell the person now signed in
       // why it stopped, so its line is theirs to see.
       if (reason === "account") {
-        useVoiceSessionStore.getState().claimLastCallForSignIn();
+        useVoiceSessionStore.getState().claimLastCallForSignIn(signIn);
       }
       if (attempt !== null) void settleAttempt(attempt, lastWords);
     },
@@ -1638,6 +1642,34 @@ export function CallController(): ReactNode {
     [end],
   );
   useAuthIdentityTransition(authStatus, authUserId, onIdentityTransition);
+
+  // A call no longer owned by the sign-in now current ends in the same step
+  // that moved the sign-in: every surface draws a call only for the sign-in
+  // it was placed under, so one left running past it would keep its
+  // microphone open with nothing showing it, whatever the render or effect
+  // order (several identity changes in one commit leave no transition for
+  // the effect above to see). The switch's own end when another account now
+  // holds the window, else a session change. Only the voice store is written
+  // from here.
+  useEffect(
+    () =>
+      useVoiceSessionStore.subscribe((state, previous) => {
+        if (
+          state.signIn === previous.signIn ||
+          state.phase === "idle" ||
+          ownsLastCall(state)
+        ) {
+          return;
+        }
+        const account = signedInAccount();
+        endRef.current(
+          account !== null && account !== callAccountRef.current
+            ? "account"
+            : "session-changed",
+        );
+      }),
+    [],
+  );
 
   // Unmount ends everything; the microphone never outlives the controller.
   useEffect(

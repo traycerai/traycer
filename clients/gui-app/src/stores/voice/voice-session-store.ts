@@ -1,6 +1,11 @@
 import { create } from "zustand";
+import {
+  classifyAuthIdentity,
+  type AuthIdentity,
+} from "@/hooks/auth/use-auth-identity-transition";
 import type { VoiceEngine } from "@/lib/voice/engine";
 import type { SpeechActivity } from "@/lib/voice/scheduler";
+import { useAuthStore, type AuthState } from "@/stores/auth/auth-store";
 
 /**
  * The call's one state, in memory only (Call Tracy, VC3). A call has no
@@ -285,11 +290,13 @@ export interface VoiceSessionState {
    */
   readonly retireSignIn: () => void;
   /**
-   * What the last call left belongs to the sign-in now current: for the end
-   * a switch of account itself makes, which tells the person now signed in
-   * why the call stopped.
+   * What the last call left belongs to `signIn`: for the end a switch of
+   * account itself makes, which tells the person now signed in why the call
+   * stopped. Nothing is claimed once a later retirement has moved the sign-in
+   * past `signIn`: the line was that sign-in's, and the next one does not see
+   * it.
    */
-  readonly claimLastCallForSignIn: () => void;
+  readonly claimLastCallForSignIn: (signIn: number) => void;
 }
 
 const CLEAR_ACTIVITY: SpeechActivity = {
@@ -544,7 +551,10 @@ export const useVoiceSessionStore = create<VoiceSessionState>()((set, get) => ({
       phoneViewOpen: false,
     });
   },
-  claimLastCallForSignIn: () => set({ lastCallSignIn: get().signIn }),
+  claimLastCallForSignIn: (signIn) => {
+    if (get().signIn !== signIn) return;
+    set({ lastCallSignIn: signIn });
+  },
 }));
 
 /**
@@ -556,6 +566,39 @@ export const useVoiceSessionStore = create<VoiceSessionState>()((set, get) => ({
 export function ownsLastCall(state: VoiceSessionState): boolean {
   return state.lastCallSignIn === state.signIn;
 }
+
+function identityOf(state: AuthState): AuthIdentity {
+  return {
+    status: state.status,
+    userId: state.contextMetadata?.userId ?? null,
+  };
+}
+
+/**
+ * One listener for the window, installed at import: the sign-in moves at the
+ * auth-store write itself, with nothing mounted, so a confirmed sign-out or a
+ * switch of account is never missed and the shell's unmount, the call
+ * controller's own switch handling and a late answer to a dial are all judged
+ * against the sign-in already current.
+ */
+let compareAgainst = classifyAuthIdentity(
+  null,
+  identityOf(useAuthStore.getState()),
+  useAuthStore.getState().signedOutCause,
+  true,
+).compareNextAgainst;
+useAuthStore.subscribe((state) => {
+  const { transition, compareNextAgainst } = classifyAuthIdentity(
+    compareAgainst,
+    identityOf(state),
+    state.signedOutCause,
+    false,
+  );
+  compareAgainst = compareNextAgainst;
+  if (transition?.kind === "signedOut" || transition?.kind === "userSwitched") {
+    useVoiceSessionStore.getState().retireSignIn();
+  }
+});
 
 /**
  * What the call's toggle (the shortcut on a bot's message box)

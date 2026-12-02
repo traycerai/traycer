@@ -21,7 +21,6 @@ import { toast } from "sonner";
 import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 import type { DirectoryBot } from "@/lib/voice/directory";
 import { setPhoneLayoutOnly } from "@/lib/mobile-app";
-import { VoiceAvailabilityLifecycleBridge } from "@/providers/voice-availability-lifecycle-bridge";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { callPlacedFrom } from "../use-composer-call";
 import { useTracySurfaceStore } from "@/stores/bots/tracy-surface-store";
@@ -609,13 +608,6 @@ describe("the last call's outcome, under the sign-in it belongs to", () => {
     );
   }
 
-  /** The bridge sits above the shell, where no call controller need be mounted. */
-  function mountBridge(): void {
-    render(<VoiceAvailabilityLifecycleBridge />, {
-      wrapper: WithTestQueryClient,
-    });
-  }
-
   function expectNothingOfTheLastCallDrawn(): void {
     expect(screen.queryByTestId("voice-outcome")).toBeNull();
     expect(screen.queryByTestId("voice-phone-view")).toBeNull();
@@ -631,7 +623,6 @@ describe("the last call's outcome, under the sign-in it belongs to", () => {
 
   it("draws nothing of account A's call for account B, which no call controller saw switch and whose end landed late", () => {
     signInAs("user-a");
-    mountBridge();
     markLive(makeDriver());
     expect(callPlacedFrom(useVoiceSessionStore.getState(), TARGET)).toBe(true);
 
@@ -642,9 +633,23 @@ describe("the last call's outcome, under the sign-in it belongs to", () => {
     expectNothingOfTheLastCallDrawn();
   });
 
+  it("draws no bar naming the bot of a live call whose sign-in has been retired", async () => {
+    signInAs("user-a");
+    goLive(makeDriver());
+    await userEvent.click(screen.getByTestId("voice-phone-bot"));
+    expect(
+      (await screen.findByTestId("voice-phone-bar")).textContent,
+    ).toContain("Tracy");
+
+    act(() => useVoiceSessionStore.getState().retireSignIn());
+
+    expect(useVoiceSessionStore.getState().phase).toBe("live");
+    expect(screen.queryByTestId("voice-phone-bar")).toBeNull();
+    expect(screen.queryByText(/Tracy/)).toBeNull();
+  });
+
   it("draws no line for the same person after a confirmed sign-out and a new sign-in", () => {
     signInAs("user-a");
-    mountBridge();
     act(() => {
       useVoiceSessionStore.getState().sessionConnecting(FOCUS, "Tracy");
       useVoiceSessionStore.getState().sessionEnded("session-changed");
@@ -685,7 +690,6 @@ describe("the last call's outcome, under the sign-in it belongs to", () => {
     ],
   ])("keeps the line through %s", (_label, change) => {
     signInAs("user-a");
-    mountBridge();
     act(() => {
       useVoiceSessionStore.getState().sessionConnecting(FOCUS, "Tracy");
       useVoiceSessionStore.getState().sessionEnded("connection");

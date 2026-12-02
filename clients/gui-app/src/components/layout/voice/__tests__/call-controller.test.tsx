@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -55,8 +56,9 @@ import {
   type CallTarget,
 } from "@/stores/voice/voice-session-store";
 import { voiceSessionsMintViaHttp } from "@traycer-clients/shared/host-client/voice-sessions";
-import { VoiceAvailabilityLifecycleBridge } from "@/providers/voice-availability-lifecycle-bridge";
+import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { CallController } from "../call-controller";
+import { VoiceSessionChrome } from "../voice-session-chrome";
 import { VoiceOutcomeLine } from "../voice-ended-line";
 
 interface ChatState {
@@ -3253,12 +3255,11 @@ describe("a call dialled from a message box", () => {
 });
 
 describe("the last call's line, under the sign-in it belongs to", () => {
-  /** The bridge sits above the shell and the line is drawn by whoever is signed in. */
-  function mountBridgeAndLine(): void {
+  /** The line is drawn by whoever is signed in; nothing else is mounted for the sign-in. */
+  function mountLine(): void {
     const client = new QueryClient();
     render(
       <QueryClientProvider client={client}>
-        <VoiceAvailabilityLifecycleBridge />
         <VoiceOutcomeLine surface="composer" />
       </QueryClientProvider>,
     );
@@ -3282,6 +3283,7 @@ describe("the last call's line, under the sign-in it belongs to", () => {
 
   afterEach(() => {
     cleanup();
+    setPhoneLayoutOnly(false);
     act(() => useAuthStore.setState(useAuthStore.getInitialState(), true));
   });
 
@@ -3289,10 +3291,10 @@ describe("the last call's line, under the sign-in it belongs to", () => {
     ["the same person signing back in", "user-alice"],
     ["another person signing in", "user-bob"],
   ])(
-    "draws no refusal that lands after a confirmed sign-out, with %s",
+    "draws no refusal of a dial that a confirmed sign-out ended, nor the microphone answer that lands after it, with %s",
     async (_label, next) => {
       signIn("user-alice");
-      mountBridgeAndLine();
+      mountLine();
       const microphone = holdMicrophone();
       act(() => driverOf().start(CHANNEL_CALL));
       await settle();
@@ -3300,12 +3302,14 @@ describe("the last call's line, under the sign-in it belongs to", () => {
 
       act(() => useAuthStore.getState().setSignedOut());
       await settle();
-      microphone.refuse();
-      await settle();
+      // The sign-out ended the dial itself: nothing is left for the microphone to refuse.
       expect(useVoiceSessionStore.getState()).toMatchObject({
         phase: "idle",
-        refusal: "microphone",
+        refusal: "unavailable",
       });
+      microphone.refuse();
+      await settle();
+      expect(useVoiceSessionStore.getState().refusal).toBe("unavailable");
 
       signIn(next);
       await settle();
@@ -3314,9 +3318,80 @@ describe("the last call's line, under the sign-in it belongs to", () => {
     },
   );
 
+  it("draws nothing of account A's call for account B when A's controller is unmounted before the switch and B's is mounted after it", async () => {
+    setPhoneLayoutOnly(true);
+    useTracySurfaceStore.getState().openSurface(HOST_ID);
+    useTracySurfaceStore.getState().selectChannel(BOT_ID);
+    signIn("user-alice");
+    const chrome = (): ReactNode => (
+      <QueryClientProvider client={new QueryClient()}>
+        <VoiceSessionChrome />
+      </QueryClientProvider>
+    );
+    const aChrome = render(chrome());
+    await dialLive(CHANNEL_CALL);
+    // The operating system takes the microphone: a call that leaves a line.
+    act(() => {
+      fake.track.dispatchEvent(new Event("ended"));
+    });
+    await settle();
+    expect(screen.getByTestId("voice-phone-view").dataset["view"]).toBe(
+      "ended",
+    );
+    expect(screen.getByTestId("voice-outcome-line").textContent).toBe(
+      "Call ended: a call or another app took the microphone.",
+    );
+
+    // A's controller and everything it drew are gone before the switch.
+    cleanup();
+    expect(screen.queryByTestId("voice-phone-view")).toBeNull();
+    signIn("user-bob");
+    await settle();
+
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <CallController />
+        <VoiceSessionChrome />
+      </QueryClientProvider>,
+    );
+    await settle();
+
+    expect(aChrome.container.isConnected).toBe(false);
+    expect(screen.queryByTestId("voice-outcome")).toBeNull();
+    expect(screen.queryByTestId("voice-phone-view")).toBeNull();
+    expect(screen.queryByTestId("voice-phone-bar")).toBeNull();
+  });
+
+  it("shows account B only the line of its own switch, and shows account A nothing of B's session on the way back", async () => {
+    setPhoneLayoutOnly(true);
+    useTracySurfaceStore.getState().openSurface(HOST_ID);
+    useTracySurfaceStore.getState().selectChannel(BOT_ID);
+    signIn("user-alice");
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <VoiceSessionChrome />
+      </QueryClientProvider>,
+    );
+    await dialLive(CHANNEL_CALL);
+
+    signIn("user-bob");
+    await settle();
+    expect(screen.getByTestId("voice-outcome-line").textContent).toBe(
+      "Call ended when you switched accounts.",
+    );
+    expect(screen.queryByText(new RegExp(BOT_TITLE))).toBeNull();
+
+    signIn("user-alice");
+    await settle();
+
+    expect(screen.queryByTestId("voice-outcome")).toBeNull();
+    expect(screen.queryByTestId("voice-phone-view")).toBeNull();
+    expect(screen.queryByTestId("voice-phone-bar")).toBeNull();
+  });
+
   it("tells the person now signed in that a live call ended because the account switched", async () => {
     signIn("user-alice");
-    mountBridgeAndLine();
+    mountLine();
     await dialLive(CHANNEL_CALL);
 
     signIn("user-bob");
@@ -3328,7 +3403,7 @@ describe("the last call's line, under the sign-in it belongs to", () => {
 
   it("tells the person now signed in that a call still being dialled did not start when the account switched", async () => {
     signIn("user-alice");
-    mountBridgeAndLine();
+    mountLine();
     holdMicrophone();
     act(() => driverOf().start(CHANNEL_CALL));
     await settle();
@@ -3342,7 +3417,7 @@ describe("the last call's line, under the sign-in it belongs to", () => {
 
   it("keeps the line when the call controller is mounted again with nobody else signing in", async () => {
     signIn("user-alice");
-    mountBridgeAndLine();
+    mountLine();
     const microphone = holdMicrophone();
     act(() => driverOf().start(CHANNEL_CALL));
     await settle();

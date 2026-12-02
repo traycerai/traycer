@@ -7,10 +7,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
-import { createElement } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render } from "@testing-library/react";
-import { VoiceAvailabilityLifecycleBridge } from "@/providers/voice-availability-lifecycle-bridge";
+import { QueryClient } from "@tanstack/react-query";
 import {
   ownsLastCall,
   useVoiceSessionStore,
@@ -3908,17 +3905,10 @@ describe("AuthService", () => {
     });
 
     describe("the last call's outcome, under the real service's sign-in", () => {
-      function mountBridgeWithAnEndedCall(): void {
+      function anEndedCall(): void {
         useVoiceSessionStore.setState(
           useVoiceSessionStore.getInitialState(),
           true,
-        );
-        render(
-          createElement(
-            QueryClientProvider,
-            { client: new QueryClient() },
-            createElement(VoiceAvailabilityLifecycleBridge),
-          ),
         );
         useVoiceSessionStore
           .getState()
@@ -3930,7 +3920,6 @@ describe("AuthService", () => {
       }
 
       afterEach(() => {
-        cleanup();
         useVoiceSessionStore.setState(
           useVoiceSessionStore.getInitialState(),
           true,
@@ -3941,7 +3930,7 @@ describe("AuthService", () => {
         const { service, host } = makeService();
         await service.start();
         await deviceSignIn(service, host, "sticky-token");
-        mountBridgeWithAnEndedCall();
+        anEndedCall();
         host.tokenStore.delete = (): Promise<void> =>
           Promise.reject(new Error("EACCES: credentials locked"));
 
@@ -3956,7 +3945,7 @@ describe("AuthService", () => {
         const { service, host } = makeService();
         await service.start();
         await deviceSignIn(service, host, "sticky-token");
-        mountBridgeWithAnEndedCall();
+        anEndedCall();
 
         await expect(service.signOut()).resolves.toBe(true);
 
@@ -3968,7 +3957,7 @@ describe("AuthService", () => {
         const { service, host } = makeService();
         await service.start();
         await deviceSignIn(service, host, "sticky-token");
-        mountBridgeWithAnEndedCall();
+        anEndedCall();
 
         service.applyExternalSession(
           externalSessionForUser("user-1", "rotated-token"),

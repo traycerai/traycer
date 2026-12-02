@@ -350,10 +350,11 @@ export function VoicePhoneBar(): ReactNode {
       talkHeld: s.talkHeld,
       pausedForDictation: s.pausedForDictation,
       driver: s.driver,
+      owned: ownsLastCall(s),
     })),
   );
   const setPhoneViewOpen = useVoiceSessionStore((s) => s.setPhoneViewOpen);
-  if (state.phoneViewOpen) return null;
+  if (state.phoneViewOpen || !state.owned) return null;
   if (state.phase === "idle") return <VoiceOutcomeLine surface="bar" />;
   const driver = state.driver;
   const botTitle = state.callTitle ?? "the bot";
