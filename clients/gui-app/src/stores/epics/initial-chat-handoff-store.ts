@@ -14,6 +14,7 @@ import { installDesktopUndeliveredSendsFollow } from "@/lib/persist/cross-window
 import {
   desktopUndeliveredSends,
   markMintedUndeliveredSend,
+  takeMintedUndeliveredSend,
   readUndeliveredSend,
   readUndeliveredSendAt,
   takeStaleUndeliveredSendRefusal,
@@ -489,19 +490,21 @@ function registerOnDesktop(input: RegisterInitialChatHandoffInput): boolean {
   return false;
 }
 
-/**
- * The handoff of an epic this gesture minted: its key is new, so a window
- * that has not listed the handoffs lately may still create it.
- */
-export function markMintedInitialChatHandoff(
-  scope: Pick<InitialChatHandoffScope, "userId" | "epicId">,
-): void {
-  markMintedUndeliveredSend(
-    recordMapStorageKey(
-      persistKey(STORE_KEYS.initialChatHandoff),
-      initialChatHandoffKey({ ...scope, hostId: null }),
-    ),
+/** Register a first message for an epic minted by this gesture. */
+export function registerMintedFirstMessageHandoff(
+  input: RegisterInitialChatHandoffInput,
+): boolean {
+  const recordKey = recordMapStorageKey(
+    persistKey(STORE_KEYS.initialChatHandoff),
+    initialChatHandoffKey(input),
   );
+  markMintedUndeliveredSend(recordKey);
+  try {
+    return registerFirstMessageHandoff(input);
+  } finally {
+    // The preliminary read can fail before the write consumes the hint.
+    takeMintedUndeliveredSend(recordKey);
+  }
 }
 
 function handoffSaved(input: RegisterInitialChatHandoffInput): boolean {

@@ -18,12 +18,7 @@ import {
 /** Main's copy of every window's landing drafts. */
 export type LandingSendWindows = Pick<
   PerWindowState,
-  | "get"
-  | "removeDeliveredLandingDraft"
-  | "holdsLandingDraft"
-  | "onLandingCopiesChanged"
-  | "on"
-  | "off"
+  "get" | "removeDeliveredLandingDraft"
 >;
 
 export interface LandingSendsIpcBridge {
@@ -66,23 +61,13 @@ export function registerLandingSendsIpc(
         ? null
         : landingDraftContentFingerprint(copy.content);
     },
-    kept: (draftId) => windows.holdsLandingDraft(draftId),
   };
-  // Which deliveries each window last heard as kept.
-  let keptHeard = "";
-  const keptOf = (): string =>
-    (store.view(copies)?.deliveries ?? [])
-      .map(({ revision, kept }) => `${revision}:${kept}`)
-      .join(",");
   const fanOutView = (): void => {
-    const view = store.view(copies);
-    if (view === null) return;
-    keptHeard = keptOf();
-    bridge.fanOut(RunnerHostEvent.landingSendsChange, view);
+    const view = store.view();
+    if (view !== null) bridge.fanOut(RunnerHostEvent.landingSendsChange, view);
   };
-  store.attachWindows(
-    () => bridge.windowRegistry.records().map(({ windowId }) => windowId),
-    copies,
+  store.attachWindows(() =>
+    bridge.windowRegistry.records().map(({ windowId }) => windowId),
   );
   bridge.handleSync(
     RunnerHostSync.landingSends,
@@ -93,12 +78,14 @@ export function registerLandingSendsIpc(
       const windowId =
         bridge.windowRegistry.getRecordByWebContentsId(event.sender.id)
           ?.windowId ?? null;
+      if (windowId === null)
+        return { kind: "unavailable", reason: "not a window" };
       const answer = store.call(request.data, windowId, copies);
       if (answer.delivered !== null) {
-        const { draftId } = answer.delivered;
+        const draftId = answer.delivered;
         // The delivery is on disk: a copy this write misses is never served.
         windows
-          .removeDeliveredLandingDraft(answer.delivered, windowId)
+          .removeDeliveredLandingDraft(draftId, windowId)
           .catch((error: unknown) => {
             log.warn("[landing-sends] delivered draft not yet removed", {
               draftId,
@@ -107,34 +94,21 @@ export function registerLandingSendsIpc(
           });
       }
       if (answer.changed) fanOutView();
-      return answer.response.kind === "unavailable"
+      return !("view" in answer.response)
         ? answer.response
         : {
             ...answer.response,
-            view: store.view(copies) ?? answer.response.view,
+            view: store.view() ?? answer.response.view,
           };
     },
   );
   bridge.disposeFns.push(store.onChange(fanOutView));
-  // A window that closes no longer holds a delivery open: the others hear it
-  // final, and retire it.
   const windowsChanged = (): void => {
     store.windowsChanged();
     fanOutView();
   };
   bridge.windowRegistry.on("change", windowsChanged);
-  // A window that lets its edited copy of a delivered draft go leaves the
-  // delivery unkept: the others hear it, and retire it once final.
-  const copiesChanged = (): void => {
-    if (keptOf() !== keptHeard) windowsChanged();
-  };
-  windows.on("change", copiesChanged);
-  // A pending stash stage settling changes what a window may hold, with no
-  // row of any window changing.
-  const stopCopies = windows.onLandingCopiesChanged(copiesChanged);
   bridge.disposeFns.push(() => {
-    stopCopies();
     bridge.windowRegistry.off("change", windowsChanged);
-    windows.off("change", copiesChanged);
   });
 }

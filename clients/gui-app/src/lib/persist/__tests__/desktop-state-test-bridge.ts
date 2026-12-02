@@ -178,10 +178,7 @@ export class DesktopStateTestMain {
   attachSavedLandingWindows(windows: PerWindowState): void {
     this.landingWindows = windows;
     // As desktop startup registers it, over the same window state.
-    this.service.registerLegacyFamily(
-      "stash",
-      stashLegacyApplier(windows, this.service),
-    );
+    this.service.registerLegacyFamily("stash", stashLegacyApplier(windows));
     for (const window of this.windows) window.landingWindows = windows;
     this.bridge.landingMigration?.dispose();
     this.stopLandingLineage?.();

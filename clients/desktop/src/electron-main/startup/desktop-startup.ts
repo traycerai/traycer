@@ -919,7 +919,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   perWindowState.bindDeliveredLandingDrafts(landingSends);
   desktopStateService.registerLegacyFamily(
     "stash",
-    stashLegacyApplier(perWindowState, desktopStateService),
+    stashLegacyApplier(perWindowState),
   );
   await desktopStateService.recoverLegacy();
   // After recovery: a recovered stash can give a window its first saved

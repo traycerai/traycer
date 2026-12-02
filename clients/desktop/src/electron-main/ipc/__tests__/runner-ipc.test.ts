@@ -6660,24 +6660,21 @@ describe("RunnerIpcBridge", () => {
     bridge.dispose();
   });
 
-  it("replays to a window none of a pending stash's rows while main cannot read its deliveries", async () => {
+  it("replays to a window no landing draft while main cannot read its retired drafts", async () => {
     const mod = await import("../register-runner-ipc");
     const registry = new FakeWindowRegistry();
     const windowA = buildWindow();
     registry.add("window-a", 101, windowA);
     const perWindowState = new PerWindowState(null);
     perWindowState.bindDeliveredLandingDrafts({
-      deliveriesRead: () => false,
-      deliveredFingerprints: () => new Set(),
-      retiringDraft: () => false,
+      isDeliveredDraft: () => false,
+      sentFingerprints: () => new Set(),
+      lastSentAt: () => null,
+      deliveriesAvailable: () => false,
       deliveryRevision: () => 0,
       removalsWritten: () => undefined,
       onDeliveriesLoaded: () => () => undefined,
     });
-    perWindowState.bindPendingStash(() => ({
-      kind: "rows",
-      ids: new Set(["stash-a"]),
-    }));
     const row = (id: string): PerWindowLandingDraft => ({
       id,
       content: { type: "doc" },
@@ -6714,10 +6711,7 @@ describe("RunnerIpcBridge", () => {
       windowA.sentMessages.find(
         ({ channel }) => channel === RunnerHostEvent.perWindowStateChange,
       )?.payload,
-    ).toMatchObject({
-      landingDrafts: [{ id: "draft-b" }],
-      activeLandingDraftId: null,
-    });
+    ).toMatchObject({ landingDrafts: [], activeLandingDraftId: null });
     bridge.dispose();
   });
 

@@ -1,16 +1,10 @@
-import {
-  legacyBatchSchemas,
-  type LegacyFamily,
-} from "@traycer-clients/shared/legacy-import";
+import { legacyBatchSchemas } from "@traycer-clients/shared/legacy-import";
 import type { PerWindowLandingDraft } from "../../ipc-contracts/window-types";
 import { parseLandingDraft } from "../../ipc-contracts/window-state-parsers";
 import type { DraftImageStore } from "../draft-images/draft-image-store";
-import type {
-  PendingStashDrafts,
-  PerWindowState,
-} from "../windows/per-window-state";
+import type { PerWindowState } from "../windows/per-window-state";
 import type { JsonValue } from "../../ipc-contracts/desktop-state-types";
-import type { LegacyFamilyApplier, LegacyStage } from "./desktop-state-service";
+import type { LegacyFamilyApplier } from "./desktop-state-service";
 import type { UndeliveredSendsStore } from "./undelivered-sends-store";
 
 /** The sends file takes the legacy sends with its receipt. */
@@ -38,12 +32,6 @@ export function imagesLegacyApplier(
   };
 }
 
-/** The service's pending legacy stages, as the stash's windows follow them. */
-export interface PendingLegacyStages {
-  pendingLegacyStage(family: LegacyFamily): LegacyStage | null;
-  onLegacyPendingChanged(listener: () => void): () => void;
-}
-
 function stashRows(batch: JsonValue): {
   readonly windowId: string;
   readonly rows: readonly PerWindowLandingDraft[];
@@ -58,28 +46,10 @@ function stashRows(batch: JsonValue): {
   };
 }
 
-/** The draft ids a pending stash stage could still put in a window. */
-function pendingStashDrafts(stage: LegacyStage | null): PendingStashDrafts {
-  if (stage === null) return { kind: "none" };
-  if (stage.kind !== "read") return { kind: "unknown" };
-  return {
-    kind: "rows",
-    ids: new Set(stashRows(stage.batch).rows.map(({ id }) => id)),
-  };
-}
-
-/**
- * The converting window's saved landing drafts take the stash's rows, and
- * the windows follow its stage until it settles.
- */
+/** The converting window's saved landing drafts take the stash's rows. */
 export function stashLegacyApplier(
   windows: PerWindowState,
-  stages: PendingLegacyStages,
 ): LegacyFamilyApplier {
-  windows.bindPendingStash(() =>
-    pendingStashDrafts(stages.pendingLegacyStage("stash")),
-  );
-  stages.onLegacyPendingChanged(() => windows.pendingStashChanged());
   return {
     admit: () => Promise.resolve(true),
     apply: (batch, generation) => {

@@ -203,20 +203,17 @@ describe("initialRouteForWindowSnapshot", () => {
 });
 
 describe("initialRouteForRestoredWindow", () => {
-  it("opens no draft held from the window's renderer: a pending stash's row while main cannot read its deliveries", async () => {
+  it("opens no draft held from the window's renderer while main cannot read its retired drafts", async () => {
     const windows = new PerWindowState(null);
     windows.bindDeliveredLandingDrafts({
-      deliveriesRead: () => false,
-      deliveredFingerprints: () => new Set(),
-      retiringDraft: () => false,
+      isDeliveredDraft: () => false,
+      sentFingerprints: () => new Set(),
+      lastSentAt: () => null,
+      deliveriesAvailable: () => false,
       deliveryRevision: () => 0,
       removalsWritten: () => undefined,
       onDeliveriesLoaded: () => () => undefined,
     });
-    windows.bindPendingStash(() => ({
-      kind: "rows",
-      ids: new Set(["stash-a"]),
-    }));
     await windows.update("window-a", {
       epicTabs: [{ id: "tab-a", epicId: "epic-a", name: "Alpha" }],
       activeTabId: "tab-a",

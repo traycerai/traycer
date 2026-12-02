@@ -128,6 +128,14 @@ export interface PerWindowLandingDraft {
    * Present only while the draft has one.
    */
   readonly namedHostId?: string;
+  /** Host that owns or is adopting the mirrored row. */
+  readonly mirrorHostId?: string;
+  /** This window has edited content the owning host has not acknowledged. */
+  readonly localContentEdit?: true;
+  /** When this window authored the current content, including after a host ACK. */
+  readonly localContentEditedAt?: number;
+  /** A window edit saved under a new ID by delivery reconciliation. */
+  readonly retainedEdit?: true;
   readonly sandboxSetupFixFile?: JsonValue;
   /** The offer that opened a setup draft, as opaque JSON the renderer parses. */
   readonly sandboxSetupOrigin?: JsonValue;
@@ -149,14 +157,8 @@ export interface PerWindowSnapshot {
    * and changes nothing else.
    */
   readonly landingDraftsRestored?: readonly string[];
-  /**
-   * A Send of each draft named was confirmed delivered: a copy whose content
-   * is still the one sent (`fingerprint`) goes; an edited one stays.
-   */
-  readonly landingDraftsRemoved?: readonly {
-    readonly draftId: string;
-    readonly fingerprint: string;
-  }[];
+  /** Draft IDs consumed by a confirmed Send. */
+  readonly landingDraftsRemoved?: readonly string[];
   readonly epicTabs: readonly PerWindowEpicViewTab[];
   readonly activeTabId: string | null;
   readonly canvasByTabId: Readonly<Record<string, JsonValue>>;

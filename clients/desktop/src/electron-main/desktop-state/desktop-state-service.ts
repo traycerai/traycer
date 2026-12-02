@@ -417,13 +417,6 @@ interface Cutoffs {
    * the clear of `generation`. A family without one is undecided.
    */
   readonly legacyMarks: ReadonlyMap<LegacyFamily, LegacyMark>;
-  /**
-   * The undecided families whose stage was taken back unread: their source,
-   * taken in again, may bring back any draft id that stage held. Each stays
-   * until the family is decided again or a complete scan finds its source
-   * empty.
-   */
-  readonly legacyDoubted: ReadonlySet<LegacyFamily>;
 }
 
 interface LegacyMark {
@@ -527,7 +520,6 @@ const EMPTY_CUTOFFS: Cutoffs = {
   clearFiles: [],
   draftImagesFrom: 0,
   legacyMarks: new Map(),
-  legacyDoubted: new Set(),
   receiptsJudgedThrough: 0,
   accountsProven: null,
 };
@@ -728,7 +720,6 @@ export class DesktopStateService {
     LegacyFamilyApplier
   >();
   private readonly legacyPending = new Map<LegacyFamily, LegacyPending>();
-  private readonly legacyPendingListeners = new Set<() => void>();
   private readonly legacyWork: WriteStreak = {
     retry: null,
     retryAttempt: 0,
@@ -1677,8 +1668,6 @@ export class DesktopStateService {
         receiptsJudgedThrough: previous.receiptsJudgedThrough,
         accountsProven: proven,
         legacyMarks: this.retiredUndecided(previous.legacyMarks, generation),
-        // Every family is decided: retired ones are never taken in again.
-        legacyDoubted: new Set(),
       },
       () => {
         this.settleGap(gap, size);
@@ -1691,9 +1680,6 @@ export class DesktopStateService {
           files,
           covered,
         );
-        // Heard only once the Clear has emptied the windows: a row the
-        // stage held is retired with them, never shown first.
-        this.announceLegacyPending();
       },
     );
     if (outcome.kind === "failed") {
@@ -2647,12 +2633,7 @@ export class DesktopStateService {
           : { kind: "unsettled" };
       }
       if (scan.kind === "unavailable") this.legacyScanUnavailable = true;
-      if (scan.kind !== "complete") return kept;
-      if (legacyBatchEmpty(request)) {
-        // Its source holds nothing: no draft id it held can come back.
-        await this.forgetDoubt(family);
-        return kept;
-      }
+      if (scan.kind !== "complete" || legacyBatchEmpty(request)) return kept;
       const batch = parseJsonValue(scan.batch) ?? null;
       const applier = this.legacyAppliers.get(family);
       if (batch === null || applier === undefined) return kept;
@@ -2699,18 +2680,14 @@ export class DesktopStateService {
     }
     const marks = new Map(previous.legacyMarks);
     marks.set(family, { generation, state: "imported" });
-    // The new stage names every draft its source can still bring.
-    const doubted = new Set(previous.legacyDoubted);
-    doubted.delete(family);
     const outcome = await this.commitCutoff(
       [],
-      { ...previous, legacyMarks: marks, legacyDoubted: doubted },
+      { ...previous, legacyMarks: marks },
       () => {
         this.legacyPending.set(family, {
           stage: { kind: "read", batch },
           generation,
         });
-        this.announceLegacyPending();
         if (family === "drafts") this.oweDraftApply(batch);
       },
     );
@@ -2816,7 +2793,6 @@ export class DesktopStateService {
       generation: pending.generation,
     };
     this.legacyPending.set(family, next);
-    this.announceLegacyPending();
     if (family === "drafts" && next.stage.kind === "read") {
       this.oweDraftApply(next.stage.batch);
     }
@@ -2826,25 +2802,8 @@ export class DesktopStateService {
   /** The family's stage is proven gone after its apply: it holds nothing back. */
   private settleLegacy(family: LegacyFamily): void {
     this.legacyPending.delete(family);
-    this.announceLegacyPending();
     if (family !== "drafts") return;
     for (const unit of this.deviceRecords()) unit.legacyApplyOwed = false;
-  }
-
-  private async forgetDoubt(family: LegacyFamily): Promise<void> {
-    const previous = this.ledger.cutoffs;
-    if (!previous.legacyDoubted.has(family)) return;
-    const doubted = new Set(previous.legacyDoubted);
-    doubted.delete(family);
-    const outcome = await this.commitCutoff(
-      [],
-      { ...previous, legacyDoubted: doubted },
-      () => {
-        this.announceLegacyPending();
-      },
-    );
-    // Not saved: the doubt stays, and the next empty scan tries again.
-    this.noteOutcome(this.legacyWork, `legacy-${family}`, outcome, "retry");
   }
 
   /**
@@ -2857,11 +2816,9 @@ export class DesktopStateService {
     const previous = this.ledger.cutoffs;
     const marks = new Map(previous.legacyMarks);
     marks.delete(family);
-    const doubted = new Set(previous.legacyDoubted);
-    doubted.add(family);
     const outcome = await this.commitCutoff(
       [],
-      { ...previous, legacyMarks: marks, legacyDoubted: doubted },
+      { ...previous, legacyMarks: marks },
       () => {
         this.settleLegacy(family);
       },
@@ -2969,35 +2926,18 @@ export class DesktopStateService {
   }
 
   /**
-   * The stage `family` still owes its apply or removal from, or `null` once
-   * settled. While the ledger is unread its marks are unknown: a stage file
-   * the folder listed, or one an unlistable folder may hold, is `unread`.
-   */
-  pendingLegacyStage(family: LegacyFamily): LegacyStage | null {
-    if (!this.legacyStagesRead) {
-      return this.listedStages === "all" || this.listedStages.has(family)
-        ? { kind: "unread" }
-        : null;
-    }
-    const pending = this.legacyPending.get(family);
-    if (pending !== undefined) return pending.stage;
-    // A stage taken back unread leaves its source to be taken in again,
-    // under the same draft ids: any of them may come back.
-    return this.ledger.cutoffs.legacyDoubted.has(family)
-      ? { kind: "undecodable" }
-      : null;
-  }
-
-  /**
    * The batch of every pending stage, for the image roots it names. Throws
    * while a stage may exist that is not read.
    */
   pendingLegacyBatches(): readonly JsonValue[] {
     const batches: JsonValue[] = [];
     for (const family of LEGACY_FAMILIES) {
+      const unread: LegacyStage = { kind: "unread" };
       const stage = this.legacyStagesRead
         ? (this.legacyPending.get(family)?.stage ?? null)
-        : this.pendingLegacyStage(family);
+        : this.listedStages === "all" || this.listedStages.has(family)
+          ? unread
+          : null;
       if (stage === null) continue;
       if (stage.kind !== "read") {
         throw new Error(`the legacy ${family} stage is not read`);
@@ -3005,18 +2945,6 @@ export class DesktopStateService {
       batches.push(stage.batch);
     }
     return batches;
-  }
-
-  /** Hear every change to what {@link pendingLegacyStage} answers. */
-  onLegacyPendingChanged(listener: () => void): () => void {
-    this.legacyPendingListeners.add(listener);
-    return () => {
-      this.legacyPendingListeners.delete(listener);
-    };
-  }
-
-  private announceLegacyPending(): void {
-    for (const listener of [...this.legacyPendingListeners]) listener();
   }
 
   /**
@@ -3075,7 +3003,6 @@ export class DesktopStateService {
           ? { kind: "unread" }
           : decodedStage(family, read, mark.generation);
       this.legacyPending.set(family, { stage, generation: mark.generation });
-      this.announceLegacyPending();
       if (family === "drafts") {
         this.oweDraftApply(stage.kind === "read" ? stage.batch : null);
       }
@@ -3175,8 +3102,6 @@ export class DesktopStateService {
       }
     }
     await this.readLegacyStages();
-    // What the unread ledger could only call possible is now known.
-    this.announceLegacyPending();
     // A receipt that arrives while a delete commits is judged too, before
     // the ledger opens and held edits replay.
     do {
@@ -4042,7 +3967,6 @@ export class DesktopStateService {
           clearFiles: cutoffs.clearFiles,
           draftImagesFrom: cutoffs.draftImagesFrom,
           legacyMarks: Object.fromEntries(cutoffs.legacyMarks),
-          legacyDoubted: [...cutoffs.legacyDoubted],
           receiptsJudgedThrough: cutoffs.receiptsJudgedThrough,
           accountsProven:
             cutoffs.accountsProven === null
@@ -5086,8 +5010,6 @@ function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
   const imagesFrom = fields.draftImagesFrom;
   const legacyMarks = parseLegacyMarks(fields.legacyMarks);
   if (legacyMarks === null) return null;
-  const legacyDoubted = parseLegacyDoubted(fields.legacyDoubted);
-  if (legacyDoubted === null) return null;
   const judgedThrough = fields.receiptsJudgedThrough ?? 0;
   const proven = fields.accountsProven ?? null;
   if (
@@ -5096,7 +5018,7 @@ function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
     scoped === undefined &&
     files === undefined
   ) {
-    return { ...EMPTY_CUTOFFS, legacyMarks, legacyDoubted };
+    return { ...EMPTY_CUTOFFS, legacyMarks };
   }
   if (
     typeof generation !== "number" ||
@@ -5201,7 +5123,6 @@ function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
     clearFiles,
     draftImagesFrom,
     legacyMarks,
-    legacyDoubted,
     receiptsJudgedThrough: judgedThrough,
     accountsProven,
   };
@@ -5230,20 +5151,6 @@ function parseLegacyMarks(
     marks.set(family, { generation, state });
   }
   return marks;
-}
-
-function parseLegacyDoubted(
-  value: JsonValue | undefined,
-): ReadonlySet<LegacyFamily> | null {
-  const doubted = new Set<LegacyFamily>();
-  if (value === undefined) return doubted;
-  if (!isJsonArray(value)) return null;
-  for (const entry of value) {
-    const family = LEGACY_FAMILIES.find((name) => name === entry);
-    if (family === undefined) return null;
-    doubted.add(family);
-  }
-  return doubted;
 }
 
 function parseRetiredList(body: JsonValue): readonly string[] | null {

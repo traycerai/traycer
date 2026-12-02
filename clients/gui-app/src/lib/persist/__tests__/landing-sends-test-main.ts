@@ -319,10 +319,7 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
 
   /** Main's view right now. */
   view(): LandingSendsView {
-    const view = this.store.view({
-      fingerprint: () => null,
-      kept: (draftId) => this.windows.holdsLandingDraft(draftId),
-    });
+    const view = this.store.view();
     if (view === null) throw new Error("main does not serve the landing sends");
     return view;
   }
@@ -341,6 +338,11 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
   async close(): Promise<void> {
     await this.disk.flush();
     await this.service.flush();
+    this.stop();
+  }
+
+  /** Stop without a graceful flush. */
+  stop(): void {
     for (const dispose of this.disposeFns.splice(0)) dispose();
     this.store.dispose();
   }

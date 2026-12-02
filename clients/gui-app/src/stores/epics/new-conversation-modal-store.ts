@@ -21,6 +21,7 @@ import {
   type ComposerMode,
 } from "@/components/home/data/landing-options";
 import { isJsonContent } from "@/lib/editor/prosemirror-json";
+import { sameJsonContent } from "@/stores/home/landing-draft-content";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import { mintDraftId } from "@/lib/drafts/draft-ids";
 import { runSettingsFromDraftEcho } from "@/lib/drafts/draft-write-codec";
@@ -714,6 +715,12 @@ export function newChatDraftRememberSynced(
 ): void {
   const found = findNewChatByDraftId(draftId);
   if (found === null) return;
+  const { patch } = found;
+  if (
+    patch.hostRevision === hostRevision &&
+    patch.syncedGeneration === patch.generation
+  )
+    return;
   useNewConversationModalStore.setState((state) => {
     const current = state.draftPatchesByEpicId[found.epicId];
     if (current === undefined) return state;
@@ -757,66 +764,107 @@ export function applyNewChatHostDocument(document: DraftDocument): boolean {
   // last. The older continuation would otherwise overwrite the newer text.
   // Only the same draft line is comparable - a re-mint is different
   // numbering - and a cloud head's synthetic revision 0 is not a position.
-  const held =
-    useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+  const current =
+    useNewConversationModalStore.getState().draftPatchesByEpicId[epicId] ??
+    EMPTY_DRAFT_PATCH;
   if (
-    held !== undefined &&
-    held.draftId === document.draftId &&
+    current.draftId === document.draftId &&
     document.revision > 0 &&
-    held.hostRevision > document.revision
-  ) {
+    current.hostRevision > document.revision
+  )
     return false;
-  }
-  // Whether the document's CONTENT lands, which is the question a caller
-  // writing bytes for it has to ask. A dirty row keeps the local text and
-  // takes only the identity, so the document's hashes stay unrooted and
-  // recovering them would leave bytes resident with nothing to release them.
-  // Read before the updater so it is this decision, not a later one.
-  const contentLands =
-    held === undefined || held.generation <= held.syncedGeneration;
-  useNewConversationModalStore.setState((state) => {
-    const current = state.draftPatchesByEpicId[epicId] ?? EMPTY_DRAFT_PATCH;
-    if (current.generation > current.syncedGeneration) {
-      return {
+  // A dirty row keeps its text, so the incoming document's image hashes
+  // stay unrooted. Report that only its identity was applied.
+  const contentLands = current.generation <= current.syncedGeneration;
+  const identity = {
+    draftId: document.draftId,
+    hostRevision: document.revision,
+    ownerHostId: document.ownerHostId,
+  };
+  const sameIdentity =
+    current.draftId === identity.draftId &&
+    current.hostRevision === identity.hostRevision &&
+    current.ownerHostId === identity.ownerHostId;
+  if (!contentLands) {
+    if (!sameIdentity) {
+      useNewConversationModalStore.setState((state) => ({
         draftPatchesByEpicId: {
           ...state.draftPatchesByEpicId,
-          [epicId]: {
-            ...current,
-            draftId: document.draftId,
-            hostRevision: document.revision,
-            ownerHostId: document.ownerHostId,
-          },
+          [epicId]: { ...current, ...identity },
         },
-      };
+      }));
     }
-    return {
-      draftPatchesByEpicId: {
-        ...state.draftPatchesByEpicId,
-        [epicId]: {
-          ...keptAccountProvenance(
-            dropReturnedSandboxOnNewLine(current, document.draftId),
-            document,
-          ),
-          content: document.portable.content,
-          selection: document.portable.selection,
-          settings: runSettingsFromDraftEcho(
-            document.portable.runSettings,
-            current.draftId === document.draftId ? current.settings : null,
-          ),
-          composerMode: document.portable.composerMode,
-          workspace: document.workspace,
-          draftId: document.draftId,
-          hostRevision: document.revision,
-          ownerHostId: document.ownerHostId,
-          lastTouchedAt: document.lastTouchedAt,
-          revision: current.revision + 1,
-          generation: current.generation,
-          syncedGeneration: current.generation,
-        },
+    return false;
+  }
+  const settings = runSettingsFromDraftEcho(
+    document.portable.runSettings,
+    current.draftId === document.draftId ? current.settings : null,
+  );
+  const base = keptAccountProvenance(
+    dropReturnedSandboxOnNewLine(current, document.draftId),
+    document,
+  );
+  if (unchangedNewChatHostDocument(current, base, document, settings))
+    return true;
+  useNewConversationModalStore.setState((state) => ({
+    draftPatchesByEpicId: {
+      ...state.draftPatchesByEpicId,
+      [epicId]: {
+        ...base,
+        ...identity,
+        content: document.portable.content,
+        selection: document.portable.selection,
+        settings,
+        composerMode: document.portable.composerMode,
+        workspace: document.workspace,
+        lastTouchedAt: document.lastTouchedAt,
+        revision: current.revision + 1,
+        syncedGeneration: current.generation,
       },
-    };
-  });
-  return contentLands;
+    },
+  }));
+  return true;
+}
+
+function unchangedNewChatHostDocument(
+  current: NewConversationModalDraftPatch,
+  base: NewConversationModalDraftPatch,
+  document: Extract<DraftDocument, { kind: "new-chat" }>,
+  settings: ChatRunSettings | null,
+): boolean {
+  return (
+    current.draftId === document.draftId &&
+    current.ownerHostId === document.ownerHostId &&
+    // Revision zero is a cloud head with no position in the host's history.
+    (document.revision === 0 ||
+      (base === current && current.hostRevision === document.revision)) &&
+    sameNewChatHostContent(current, document, settings)
+  );
+}
+
+function sameNewChatHostContent(
+  current: NewConversationModalDraftPatch,
+  {
+    portable,
+    workspace,
+    lastTouchedAt,
+  }: Extract<DraftDocument, { kind: "new-chat" }>,
+  settings: ChatRunSettings | null,
+): boolean {
+  const sameWorkspace =
+    current.workspace === workspace ||
+    (current.workspace !== null &&
+      workspace !== null &&
+      sameLandingDraftWorkspace(current.workspace, workspace));
+  return (
+    current.content !== null &&
+    sameJsonContent(current.content, portable.content) &&
+    sameNewChatSelection(current.selection, portable.selection) &&
+    sameNullableChatRunSettings(current.settings, settings) &&
+    current.composerMode === portable.composerMode &&
+    sameWorkspace &&
+    current.lastTouchedAt === lastTouchedAt
+  );
 }
 
 /** An acknowledgement older than the held revision means a newer write came first, so the provenance loses its proof. */

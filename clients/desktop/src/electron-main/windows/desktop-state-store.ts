@@ -178,7 +178,7 @@ export class DesktopStateStore {
   private authoritative = false;
   /** Applied to the windows a file read late brings back, before any write. */
   private recoveredWindowFilter:
-    | ((snapshot: PerWindowSnapshot) => PerWindowSnapshot)
+    | ((windowId: string, snapshot: PerWindowSnapshot) => PerWindowSnapshot)
     | null = null;
   private readonly recoveredListeners = new Set<() => void>();
   /** A late read made the file authoritative; its write is not yet on disk. */
@@ -283,7 +283,10 @@ export class DesktopStateStore {
    * it is written or served. Bound before any window reads the store.
    */
   filterRecoveredWindows(
-    filter: (snapshot: PerWindowSnapshot) => PerWindowSnapshot,
+    filter: (
+      windowId: string,
+      snapshot: PerWindowSnapshot,
+    ) => PerWindowSnapshot,
   ): void {
     this.recoveredWindowFilter = filter;
   }
@@ -680,7 +683,7 @@ export class DesktopStateStore {
         : Object.fromEntries(
             Object.entries(admitted).map(([windowId, snapshot]) => [
               windowId,
-              filter(snapshot),
+              filter(windowId, snapshot),
             ]),
           );
     for (const [windowId, snapshot] of changes.windows) {

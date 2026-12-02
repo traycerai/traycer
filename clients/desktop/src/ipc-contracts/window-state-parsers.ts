@@ -169,6 +169,16 @@ export function parseLandingDraft(
     ...(typeof obj.namedHostId === "string" && obj.namedHostId.length > 0
       ? { namedHostId: obj.namedHostId }
       : {}),
+    ...(typeof obj.mirrorHostId === "string" && obj.mirrorHostId.length > 0
+      ? { mirrorHostId: obj.mirrorHostId }
+      : {}),
+    ...(obj.localContentEdit === true ? { localContentEdit: true } : {}),
+    ...(typeof obj.localContentEditedAt === "number" &&
+    Number.isSafeInteger(obj.localContentEditedAt) &&
+    obj.localContentEditedAt >= 0
+      ? { localContentEditedAt: obj.localContentEditedAt }
+      : {}),
+    ...(obj.retainedEdit === true ? { retainedEdit: true } : {}),
     ...(sandboxSetupFixFile === undefined ? {} : { sandboxSetupFixFile }),
     ...(sandboxSetupOrigin === undefined ? {} : { sandboxSetupOrigin }),
     ...(sandboxSetupStage === undefined ? {} : { sandboxSetupStage }),

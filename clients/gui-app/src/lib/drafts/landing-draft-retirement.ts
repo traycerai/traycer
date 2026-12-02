@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { persistKey, scopedPersistKey, STORE_KEYS } from "@/lib/persist";
 import { appLogger, describeLogError } from "@/lib/logger";
+import {
+  desktopLandingDraftIsDelivered,
+  desktopLandingDraftAdmission,
+  type LandingDraftAdmission,
+} from "@/lib/persist/landing-sends-port";
 import type { PendingHostDelete } from "./draft-mirror-session";
 
 const retirementSchema = z.object({
@@ -135,22 +140,21 @@ export function isLandingDraftRetirementKey(key: string | null): boolean {
 }
 
 export function landingDraftIsRetired(draftId: string): boolean {
-  return readRetirement(draftId) !== undefined;
+  return (
+    desktopLandingDraftIsDelivered(draftId) ||
+    readRetirement(draftId) !== undefined
+  );
 }
 
-/**
- * Whether storage holds `draftId`'s receipt, so a later renderer still
- * refuses the draft. A receipt kept only in memory is written again first.
- */
-export function landingDraftRetirementIsSaved(draftId: string): boolean {
-  const unsaved = volatileRetirements.get(draftId);
-  if (unsaved !== undefined) writeRetirement(draftId, unsaved);
-  if (volatileRetirements.has(draftId)) return false;
-  try {
-    return window.localStorage.getItem(retirementKey(draftId)) !== null;
-  } catch {
-    return false;
-  }
+/** Admission for draft data that can lag a desktop delivery notice. */
+export function landingDraftAdmission(draftId: string): LandingDraftAdmission {
+  return readRetirement(draftId) === undefined
+    ? desktopLandingDraftAdmission(draftId)
+    : "retired";
+}
+
+export function landingDraftMayRestore(draftId: string): boolean {
+  return landingDraftAdmission(draftId) === "allowed";
 }
 
 export function pendingLandingDraftDeleteHostId(
