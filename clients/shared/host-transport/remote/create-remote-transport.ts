@@ -311,29 +311,31 @@ export function createRemoteHostTransport<
       // A closed session's mints report nothing: its grant mint and its
       // fresh-mint recovery can answer after the last consumer has left.
       let sessionClosed = false;
-      // The host token this session minted last, set when the mint returns,
-      // before its save is awaited, and cleared by any saved change for this
-      // host, which the store then holds. A save that fails sets nothing, so
-      // no order brings an older token back, and the attach the pass was
-      // bought for opens with the token minted beside it: a failed save costs
-      // the next process a mint, never this connection. Never presented once
-      // the person's era moved or it ended.
+      // The host token this session minted last. Set when the mint returns,
+      // before its save is awaited, so the attach the pass was bought for
+      // opens with it even if the save fails, and a save that fails later
+      // sets nothing, so no order brings an older token back.
       let lastMinted: {
         readonly token: HostToken;
         readonly era: number;
       } | null = null;
       // The session's delivery of a new host token; bound once it exists.
       let announceToken = (): void => undefined;
-      // The store wins when it holds a token issued later: another process's
+      // The store wins once it holds a token issued later: another process's
       // token can reach this process's table with no change announced for
-      // this host, when this process writes the shared file for any host.
+      // this host, when this process writes the shared file.
       const hostToken = (): string | null => {
         const held = options.hostTokens.current(options.userId, options.hostId);
+        if (
+          lastMinted !== null &&
+          held !== null &&
+          hostTokenIssuedLater(held, lastMinted.token)
+        )
+          lastMinted = null;
         const own =
           lastMinted !== null &&
           options.hostTokens.era(options.userId) === lastMinted.era &&
-          isUsableHostToken(lastMinted.token, Date.now()) &&
-          (held === null || !hostTokenIssuedLater(held, lastMinted.token))
+          isUsableHostToken(lastMinted.token, Date.now())
             ? lastMinted.token
             : held;
         return own?.token ?? null;
@@ -422,8 +424,11 @@ export function createRemoteHostTransport<
             ? { kind: "ok", grant: minted.grant }
             : minted.provision;
         if (minted.kind === "ok") {
-          lastMinted = { token: minted.hostToken, era };
-          const saved = await options.hostTokens
+          const own = { token: minted.hostToken, era };
+          lastMinted = own;
+          // Kept, refused (a sign-out, another sign-in in the file, a later
+          // token held, the attach retired), or not saved.
+          const kept = await options.hostTokens
             .adopt(
               options.userId,
               options.hostId,
@@ -431,13 +436,12 @@ export function createRemoteHostTransport<
               era,
               stillAsked,
             )
-            .then(
-              () => true,
-              () => false,
-            );
-          // A saved token reaches a session already open through its store
-          // change; one that could not be saved is announced here.
-          if (!saved) announceToken();
+            .catch(() => null);
+          if (kept === false && lastMinted === own) lastMinted = null;
+          // A kept token reaches a session already open through its store
+          // change; anything else, a later token the refusal read in
+          // included, is announced here.
+          if (kept !== true) announceToken();
           return { kind: "ok", grant: minted.grant };
         }
         if (minted.kind === "not-admitted" || minted.kind === "not-a-member")
