@@ -815,6 +815,11 @@ export function useProviderDestinationLoginFlow(
   // unmount is latched into `attemptAbandoned` too. Reset on every effect run
   // rather than only at declaration: StrictMode's dev double-invoke unmounts
   // and remounts, which would otherwise leave this latched on for good.
+  //
+  // The wait itself is dropped too, or a wait whose host is away would go on
+  // being asked again with nobody left to read its answer. Only once the
+  // unmount is real: StrictMode's setup runs again before a queued microtask,
+  // and that setup is not the end of the attempt.
   useEffect(() => {
     unmountedRef.current = false;
     return () => {
@@ -822,6 +827,10 @@ export function useProviderDestinationLoginFlow(
       clearRepollTimer();
       releaseLeaveOnUnmountRef.current();
       settleOwedReleasesRef.current();
+      const wait = awaitAbortRef.current;
+      queueMicrotask(() => {
+        if (unmountedRef.current) wait?.abort();
+      });
     };
   }, [clearRepollTimer]);
 

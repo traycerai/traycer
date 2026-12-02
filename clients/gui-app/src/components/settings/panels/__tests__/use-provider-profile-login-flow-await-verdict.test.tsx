@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { StrictMode, type ReactNode } from "react";
 import {
   act,
   cleanup,
@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  type RenderResult,
 } from "@testing-library/react";
 import {
   QueryClient,
@@ -319,8 +320,8 @@ function renderFlow(options: {
     variables: AwaitLoginVariables,
   ) => Promise<AwaitLoginResponse>;
   readonly realAwaitLoginClient?: HostClient<HostRpcRegistry> | null;
-}): void {
-  render(
+}): RenderResult {
+  const view = render(
     <LoginFlowHarness
       {...options}
       realAwaitLoginClient={options.realAwaitLoginClient ?? null}
@@ -328,6 +329,7 @@ function renderFlow(options: {
     { wrapper: queryClientWrapper() },
   );
   fireEvent.click(screen.getByRole("button", { name: "start" }));
+  return view;
 }
 
 function flowState(): string | null {
@@ -457,6 +459,134 @@ describe("useProviderProfileLoginFlow - an await that ends without a verdict", (
           (call) => call.method === "providers.awaitLogin",
         ),
       ).toHaveLength(1);
+      expect(onFailedSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("aborts an unmounted flow's parked await without retrying or failing", async () => {
+    vi.useFakeTimers();
+    try {
+      const { client, spine, messenger } = buildEnvironmentClient({
+        hostId: HOST_ID,
+        handlers: {
+          "providers.awaitLogin": () => {
+            throw new RetryableTransportError({
+              replaySafetyFromKey: false,
+              code: "RPC_ERROR",
+              message: "The host connection ended.",
+              requestId: "req-flow-unmount-away",
+              method: "providers.awaitLogin",
+              fatalDetails: null,
+            });
+          },
+        },
+      });
+      const view = renderFlow({
+        mode: "create",
+        existingProfileId: null,
+        realAwaitLoginClient: client,
+        awaitLoginImpl: () => Promise.reject(new Error("Unused fallback")),
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(flowState()).toBe("waiting");
+      expect(
+        messenger.calls.filter(
+          (call) => call.method === "providers.awaitLogin",
+        ),
+      ).toHaveLength(1);
+
+      view.unmount();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_001);
+      });
+      expect(
+        messenger.calls.filter(
+          (call) => call.method === "providers.awaitLogin",
+        ),
+      ).toHaveLength(1);
+      act(() => {
+        spine.notifyHostAvailabilityRecovered(HOST_ID, "reconnect");
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(
+        messenger.calls.filter(
+          (call) => call.method === "providers.awaitLogin",
+        ),
+      ).toHaveLength(1);
+      expect(onFailedSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the parked await alive under StrictMode and reaches identity", async () => {
+    vi.useFakeTimers();
+    try {
+      let awaitCount = 0;
+      const answer = awaitLoginTestAnswer({
+        state: provider(PROVIDER_ID, [profile("p-1", "managed")]),
+        existingProfileId: null,
+        codeRejected: false,
+        refusal: null,
+      });
+      const { client, spine, messenger } = buildEnvironmentClient({
+        hostId: HOST_ID,
+        handlers: {
+          "providers.awaitLogin": () => {
+            awaitCount += 1;
+            if (awaitCount === 1) {
+              throw new RetryableTransportError({
+                replaySafetyFromKey: false,
+                code: "RPC_ERROR",
+                message: "The host connection ended.",
+                requestId: "req-flow-strict-away",
+                method: "providers.awaitLogin",
+                fatalDetails: null,
+              });
+            }
+            return answer;
+          },
+        },
+      });
+      render(
+        <StrictMode>
+          <LoginFlowHarness
+            mode="create"
+            existingProfileId={null}
+            realAwaitLoginClient={client}
+            awaitLoginImpl={() => Promise.reject(new Error("Unused fallback"))}
+          />
+        </StrictMode>,
+        { wrapper: queryClientWrapper() },
+      );
+      fireEvent.click(screen.getByRole("button", { name: "start" }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(flowState()).toBe("waiting");
+      expect(
+        messenger.calls.filter(
+          (call) => call.method === "providers.awaitLogin",
+        ),
+      ).toHaveLength(1);
+      expect(onFailedSpy).not.toHaveBeenCalled();
+
+      await act(async () => {
+        spine.notifyHostAvailabilityRecovered(HOST_ID, "reconnect");
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(flowState()).toBe("identity");
+      const awaitCalls = messenger.calls.filter(
+        (call) => call.method === "providers.awaitLogin",
+      );
+      expect(awaitCalls).toHaveLength(2);
+      expect(awaitCalls[1]?.params).toEqual(awaitCalls[0]?.params);
       expect(onFailedSpy).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
