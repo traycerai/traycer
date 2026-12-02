@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
-import type { Input } from "electron";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { BrowserWindow, Input } from "electron";
+import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { RunnerHostEvent } from "../../../ipc-contracts/ipc-channels";
 import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
 import type { DesktopPublishedHostSnapshot } from "../../../ipc-contracts/host-types";
@@ -871,49 +871,134 @@ function giveFrameKeyCheck(
 }
 
 /**
+ * A frame of a guest's page as main sees it. `executeJavaScript` answers as
+ * Chromium does: it refuses in a frame whose document may not run script.
+ */
+interface FakeFrame {
+  readonly parent: FakeFrame | null;
+  readonly origin: string;
+  detached: boolean;
+  readonly executeJavaScript: Mock<(code: string) => Promise<unknown>>;
+}
+
+function fakeFrame(
+  parent: FakeFrame | null,
+  origin: string,
+  runsScript: boolean,
+): FakeFrame {
+  return {
+    parent,
+    origin,
+    detached: false,
+    executeJavaScript: vi.fn(() =>
+      runsScript ? Promise.resolve(0) : Promise.reject(new Error("refused")),
+    ),
+  };
+}
+
+function focusedGuestPage(platform: NodeJS.Platform): Promise<GuestPage> {
+  return guestPage(platform, "same-origin");
+}
+
+const PAGE_ORIGIN = "https://page.example";
+
+/**
+ * The page's iframe: of its origin with the preload's check, an `about:blank`
+ * one with none, one of another origin with its own, or one sandboxed without
+ * scripts, of an opaque origin or of the page's own. A sandboxed one runs the
+ * preload too, and Chromium runs none of that check's listeners.
+ */
+type IframeKind =
+  | "same-origin"
+  | "about-blank"
+  | "cross-origin"
+  | "sandboxed"
+  | "sandboxed-same-origin";
+
+const IFRAME_ORIGIN: Readonly<Record<IframeKind, string>> = {
+  "same-origin": PAGE_ORIGIN,
+  "about-blank": PAGE_ORIGIN,
+  "cross-origin": "https://other.example",
+  sandboxed: "null",
+  "sandboxed-same-origin": PAGE_ORIGIN,
+};
+
+interface GuestPage {
+  readonly window: FakeAppWindow;
+  readonly guest: FakeGuestContents;
+  readonly controller: MenuController;
+  readonly mainFrame: FakeFrame;
+  readonly iframeFrame: FakeFrame;
+  readonly field: HTMLElement;
+  readonly iframeField: HTMLElement;
+  readonly tileWindow: (sender: object) => BrowserWindow | null;
+  /** Every report sent on the page-key channel, oldest first. */
+  readonly reports: readonly GuestPageKeyReport[];
+  readonly focusIframe: () => void;
+  readonly reopenDocument: () => HTMLElement;
+}
+
+/**
  * `heldGuestWindows`' guest with focus in its page's main frame. The page is
- * a DOM with an iframe, each frame with the preload's key check, whose
- * reports go to main's handler for the page-key channel from the guest's
- * process, as from the frame that sent it. `focusIframe` moves the window's
- * focus into the iframe.
+ * a DOM whose main frame runs the preload's key check, with an iframe of
+ * `kind`, loaded once this settles: one of another origin is a DOM of its
+ * own, out of the page's reach. Reports go to main's handler for the page-key
+ * channel from the guest's process, as from the frame that sent them, kept
+ * in `reports`, and `tileWindow` finds the window holding the guest.
+ * `focusIframe` moves the window's focus into the iframe.
  * `reopenDocument` runs the page's `document.open()`, which in Chromium also
  * erases every listener on the page's window; jsdom keeps them, so this
  * erases the check's itself. It returns the reopened page's field.
  */
-function focusedGuestPage(platform: NodeJS.Platform): {
-  readonly window: FakeAppWindow;
-  readonly guest: FakeGuestContents;
-  readonly controller: MenuController;
-  readonly field: HTMLElement;
-  readonly iframeField: HTMLElement;
-  readonly focusIframe: () => void;
-  readonly reopenDocument: () => HTMLElement;
-} {
+async function guestPage(
+  platform: NodeJS.Platform,
+  kind: IframeKind,
+): Promise<GuestPage> {
   const { window, guest, controller } = heldGuestWindows(platform);
   noteHeldGuestFocus(guest, false);
-  const mainFrame = { parent: null };
+  const mainFrame = fakeFrame(null, PAGE_ORIGIN, true);
+  const iframeFrame = fakeFrame(
+    mainFrame,
+    IFRAME_ORIGIN[kind],
+    kind !== "sandboxed" && kind !== "sandboxed-same-origin",
+  );
   focusGuestFrame(window, guest, mainFrame);
-  const page = new JSDOM(`<input id="field"><iframe></iframe>`, {
+  const tileWindow = (sender: object): BrowserWindow | null =>
+    sender === guest ? (window as never) : null;
+  const page = new JSDOM(`<input id="field">`, {
     runScripts: "outside-only",
   }).window;
-  const iframe = page.document.querySelector("iframe")?.contentWindow;
-  if (iframe === null || iframe === undefined) {
-    throw new Error("expected the page's iframe");
-  }
-  iframe.document.body.innerHTML = `<input id="field">`;
-  const listening = vi.spyOn(page, "addEventListener");
-  const iframeFrame = { parent: mainFrame };
+  // The check adds its listeners through the realm's own method.
+  const listening = vi.spyOn(page.EventTarget.prototype, "addEventListener");
+  const reports: GuestPageKeyReport[] = [];
   const reportFrom =
-    (frame: object) =>
+    (frame: FakeFrame) =>
     (report: GuestPageKeyReport): void => {
-      runGuestPageKeyReport(report, guest, frame, platform, (sender) =>
-        sender === guest ? (window as never) : null,
-      );
+      reports.push(report);
+      runGuestPageKeyReport(report, guest, frame, platform, tileWindow);
     };
   giveFrameKeyCheck(page, reportFrom(mainFrame));
-  giveFrameKeyCheck(iframe, reportFrom(iframeFrame));
+  const runsCheck = kind === "same-origin" || kind === "cross-origin";
+  let iframe: { readonly document: Document };
+  if (iframeFrame.origin === PAGE_ORIGIN) {
+    const element = page.document.createElement("iframe");
+    const loaded = new Promise((resolve) => {
+      element.addEventListener("load", resolve, { once: true });
+    });
+    page.document.body.append(element);
+    if (element.contentWindow === null) throw new Error("expected an iframe");
+    iframe = element.contentWindow;
+    iframe.document.body.innerHTML = `<input id="field">`;
+    if (runsCheck) giveFrameKeyCheck(iframe, reportFrom(iframeFrame));
+    await loaded;
+  } else {
+    iframe = new JSDOM(`<input id="field">`, {
+      runScripts: "outside-only",
+    }).window;
+    if (runsCheck) giveFrameKeyCheck(iframe, reportFrom(iframeFrame));
+  }
   const mainSide = (input: BrowserViewKeyInput, byPerson: boolean): void => {
-    noteGuestReloadKey(input, byPerson, platform, guest);
+    noteGuestReloadKey(input, byPerson, platform, guest, tileWindow);
   };
   mainSideOf.set(page, mainSide);
   mainSideOf.set(iframe, mainSide);
@@ -923,9 +1008,10 @@ function focusedGuestPage(platform: NodeJS.Platform): {
     return field;
   };
   const reopenDocument = (): HTMLElement => {
-    for (const [type, listener, options] of listening.mock.calls) {
+    listening.mock.calls.forEach(([type, listener, options], call) => {
+      if (listening.mock.contexts[call] !== page || listener === null) return;
       page.removeEventListener(type, listener, options);
-    }
+    });
     page.document.open();
     page.document.write(`<input id="field">`);
     page.document.close();
@@ -935,8 +1021,12 @@ function focusedGuestPage(platform: NodeJS.Platform): {
     window,
     guest,
     controller,
+    mainFrame,
+    iframeFrame,
     field: fieldOf(page.document),
     iframeField: fieldOf(iframe.document),
+    tileWindow,
+    reports,
     focusIframe: () => {
       focusGuestFrame(window, guest, iframeFrame);
     },
@@ -948,8 +1038,8 @@ function focusedGuestPage(platform: NodeJS.Platform): {
 type KeySender = "person" | "agent" | "page";
 
 /**
- * Main's `before-input-event` side of a key going to a page, as
- * `focusedGuestPage` wires it for that page's frames.
+ * Main's `before-input-event` side of a key going to a page, as `guestPage`
+ * wires it for that page's frames.
  */
 const mainSideOf = new WeakMap<
   object,
@@ -1397,9 +1487,9 @@ describe("MenuController", () => {
     // The reload dismissed the card, and focus is in the page, which
     // leaves the key to the browser.
     noteHeldGuestFocus(guest, false);
-    const guestFrame = { parent: null };
+    const guestFrame = fakeFrame(null, PAGE_ORIGIN, true);
     focusGuestFrame(window, guest, guestFrame);
-    noteGuestReloadKey(ctrlR, true, "linux", guest);
+    noteGuestReloadKey(ctrlR, true, "linux", guest, () => window as never);
     runGuestPageKeyReport(
       { key: ctrlR, prevented: false },
       guest,
@@ -1419,7 +1509,7 @@ describe("MenuController", () => {
   ] as const)(
     "on %s, leaves a page's registered reload key to the native menu",
     async (platform, init) => {
-      const { guest, field, controller } = focusedGuestPage(platform);
+      const { guest, field, controller } = await focusedGuestPage(platform);
 
       await typeInPage(field, init, "person");
 
@@ -1475,7 +1565,8 @@ describe("MenuController", () => {
   };
 
   it("reloads a focused page once for a Ctrl+R it leaves to the browser", async () => {
-    const { window, guest, field, controller } = focusedGuestPage("linux");
+    const { window, guest, field, controller } =
+      await focusedGuestPage("linux");
 
     await typeInPage(field, pageCtrlR, "person");
 
@@ -1485,7 +1576,7 @@ describe("MenuController", () => {
   });
 
   it("leaves Ctrl+R to a page that takes it, as a web terminal's reverse search does", async () => {
-    const { guest, field, controller } = focusedGuestPage("linux");
+    const { guest, field, controller } = await focusedGuestPage("linux");
     field.addEventListener("keydown", (event) => {
       event.preventDefault();
     });
@@ -1497,7 +1588,7 @@ describe("MenuController", () => {
   });
 
   it("reloads for a Ctrl+R the page only stops from propagating", async () => {
-    const { guest, field, controller } = focusedGuestPage("linux");
+    const { guest, field, controller } = await focusedGuestPage("linux");
     field.addEventListener("keydown", (event) => {
       event.stopPropagation();
     });
@@ -1509,7 +1600,7 @@ describe("MenuController", () => {
   });
 
   it("reloads nothing for a page's own synthetic Ctrl+R, or for typing", async () => {
-    const { guest, field, controller } = focusedGuestPage("linux");
+    const { guest, field, controller } = await focusedGuestPage("linux");
 
     await typeInPage(field, pageCtrlR, "page");
     await typeInPage(field, { key: "r", code: "KeyR" }, "person");
@@ -1526,7 +1617,8 @@ describe("MenuController", () => {
 
   // Agent-focus moves focus into the agent's tab before each key it sends.
   it("leaves an agent's Ctrl+R to the page in the tab it focused, and reloads nothing", async () => {
-    const { window, guest, field, controller } = focusedGuestPage("linux");
+    const { window, guest, field, controller } =
+      await focusedGuestPage("linux");
     const heard = vi.fn();
     field.addEventListener("keydown", heard);
 
@@ -1539,9 +1631,10 @@ describe("MenuController", () => {
   });
 
   it("never reads an agent's Ctrl+R as the person's after a key of theirs whose report was lost", async () => {
-    const { window, guest, field, controller } = focusedGuestPage("linux");
+    const { window, guest, field, tileWindow, controller } =
+      await focusedGuestPage("linux");
     // Its page went away before it could report it.
-    noteGuestReloadKey(heldCtrlR, true, "linux", guest);
+    noteGuestReloadKey(heldCtrlR, true, "linux", guest, tileWindow);
 
     await typeInPage(field, pageCtrlR, "agent");
     expect(guest.reload).not.toHaveBeenCalled();
@@ -1553,7 +1646,7 @@ describe("MenuController", () => {
   });
 
   it("matches each report to its own key: an agent's after a person's the page took reloads nothing", async () => {
-    const { guest, field, controller } = focusedGuestPage("linux");
+    const { guest, field, controller } = await focusedGuestPage("linux");
     const takeFirst = (event: KeyboardEvent): void => {
       event.preventDefault();
       field.removeEventListener("keydown", takeFirst);
@@ -1570,7 +1663,7 @@ describe("MenuController", () => {
   });
 
   it("reads the page's answer in a task after its dispatch, not in a microtask", async () => {
-    const { guest, field, controller } = focusedGuestPage("linux");
+    const { guest, field, controller } = await focusedGuestPage("linux");
 
     pressInPage(field, pageCtrlR, "person");
     await Promise.resolve();
@@ -1582,7 +1675,8 @@ describe("MenuController", () => {
   });
 
   it("still reloads a page for its Ctrl+R after the page reopens its document", async () => {
-    const { guest, reopenDocument, controller } = focusedGuestPage("linux");
+    const { guest, reopenDocument, controller } =
+      await focusedGuestPage("linux");
 
     const field = reopenDocument();
     await pageTasksRun(field);
@@ -1592,32 +1686,42 @@ describe("MenuController", () => {
     controller.dispose();
   });
 
-  it("reloads nothing for a malformed report on the page-key channel", () => {
-    const { window, guest, controller } = focusedGuestPage("linux");
-    const tileWindow = (): never => window as never;
+  it("reloads nothing for a malformed report on the page-key channel", async () => {
+    const { guest, mainFrame, tileWindow, controller } =
+      await focusedGuestPage("linux");
 
     for (const report of [null, "r", { key: "r", control: true }]) {
-      runGuestPageKeyReport(
-        report,
-        guest,
-        window.webContents.focusedFrame,
-        "linux",
-        tileWindow,
-      );
+      runGuestPageKeyReport(report, guest, mainFrame, "linux", tileWindow);
     }
 
     expect(guest.reload).not.toHaveBeenCalled();
     controller.dispose();
   });
 
-  it("reloads nothing for a focused page that is not a tile guest's", () => {
-    const { window, guest, controller } = focusedGuestPage("linux");
-    noteGuestReloadKey(heldCtrlR, true, "linux", guest);
+  it("reloads nothing for a report no key of the person's went with", async () => {
+    const { guest, mainFrame, tileWindow, controller } =
+      await focusedGuestPage("linux");
 
     runGuestPageKeyReport(
       { key: heldCtrlR, prevented: false },
       guest,
-      window.webContents.focusedFrame,
+      mainFrame,
+      "linux",
+      tileWindow,
+    );
+
+    expect(guest.reload).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("reloads nothing for a focused page that is not a tile guest's", async () => {
+    const { guest, mainFrame, controller } = await focusedGuestPage("linux");
+    noteGuestReloadKey(heldCtrlR, true, "linux", guest, () => null);
+
+    runGuestPageKeyReport(
+      { key: heldCtrlR, prevented: false },
+      guest,
+      mainFrame,
       "linux",
       () => null,
     );
@@ -1627,7 +1731,7 @@ describe("MenuController", () => {
   });
 
   it("reloads nothing for a frame's report while another frame has the window's focus", async () => {
-    const { guest, iframeField, controller } = focusedGuestPage("linux");
+    const { guest, iframeField, controller } = await focusedGuestPage("linux");
 
     await typeInPage(iframeField, pageCtrlR, "person");
 
@@ -1636,7 +1740,7 @@ describe("MenuController", () => {
   });
 
   it("reads a key as the browser gives it, whatever the page redefines", async () => {
-    const { guest, field, controller } = focusedGuestPage("linux");
+    const { guest, field, controller } = await focusedGuestPage("linux");
     const pageKeyboardEvent: unknown = Reflect.get(
       windowOf(field),
       "KeyboardEvent",
@@ -1658,9 +1762,175 @@ describe("MenuController", () => {
     controller.dispose();
   });
 
+  it.each([
+    { page: "takes it", prevents: true, reloads: 0 },
+    { page: "leaves it to the browser", prevents: false, reloads: 1 },
+  ])(
+    "for a Ctrl+R in a same-origin iframe that runs no check of its own, whose page $page, reloads $reloads times",
+    async ({ prevents, reloads }) => {
+      const { guest, iframeField, focusIframe, controller } = await guestPage(
+        "linux",
+        "about-blank",
+      );
+      focusIframe();
+      // The page's own script, from its main frame.
+      iframeField.addEventListener("keydown", (event) => {
+        if (prevents) event.preventDefault();
+      });
+
+      await typeInPage(iframeField, pageCtrlR, "person");
+
+      expect(guest.reload).toHaveBeenCalledTimes(reloads);
+      controller.dispose();
+    },
+  );
+
+  it("reloads nothing for a frame's report on a key in a frame of another origin below it", async () => {
+    const { guest, mainFrame, focusIframe, tileWindow, controller } =
+      await guestPage("linux", "cross-origin");
+    focusIframe();
+    noteGuestReloadKey(heldCtrlR, true, "linux", guest, tileWindow);
+
+    runGuestPageKeyReport(
+      { key: heldCtrlR, prevented: false },
+      guest,
+      mainFrame,
+      "linux",
+      tileWindow,
+    );
+
+    expect(guest.reload).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it.each([
+    { page: "takes it", prevents: true, reloads: 0 },
+    { page: "leaves it to the browser", prevents: false, reloads: 1 },
+  ])(
+    "for a Ctrl+R in a same-origin iframe that may run no script, whose page $page, reloads $reloads times",
+    async ({ prevents, reloads }) => {
+      const {
+        guest,
+        mainFrame,
+        iframeFrame,
+        iframeField,
+        focusIframe,
+        controller,
+      } = await guestPage("linux", "sandboxed-same-origin");
+      focusIframe();
+      // The page's own script, from its main frame, which may run script.
+      iframeField.addEventListener("keydown", (event) => {
+        if (prevents) event.preventDefault();
+      });
+
+      await typeInPage(iframeField, pageCtrlR, "person");
+
+      expect(guest.reload).toHaveBeenCalledTimes(reloads);
+      expect(mainFrame.executeJavaScript).toHaveBeenCalledOnce();
+      expect(iframeFrame.executeJavaScript).not.toHaveBeenCalled();
+      controller.dispose();
+    },
+  );
+
+  /** A focused guest page whose iframe, sandboxed, may run no script. */
+  async function scriptlessIframe(): Promise<GuestPage> {
+    const page = await guestPage("linux", "sandboxed");
+    page.focusIframe();
+    return page;
+  }
+
+  it("reloads a page for the person's Ctrl+R in a frame that may run no script, asking the frame once", async () => {
+    const { window, guest, iframeFrame, iframeField, controller } =
+      await scriptlessIframe();
+
+    await typeInPage(iframeField, pageCtrlR, "person");
+
+    expect(iframeFrame.executeJavaScript).toHaveBeenCalledOnce();
+    expect(guest.reload).toHaveBeenCalledOnce();
+    expect(window.webContents.reload).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it.each<[string, KeyboardEventInit, KeySender]>([
+    ["an agent's Ctrl+R", pageCtrlR, "agent"],
+    ["the person's r", { key: "r", code: "KeyR" }, "person"],
+  ])(
+    "neither asks nor reloads for %s in a frame that may run no script",
+    async (_key, init, by) => {
+      const { guest, iframeFrame, iframeField, controller } =
+        await scriptlessIframe();
+
+      await typeInPage(iframeField, init, by);
+
+      expect(iframeFrame.executeJavaScript).not.toHaveBeenCalled();
+      expect(guest.reload).not.toHaveBeenCalled();
+      controller.dispose();
+    },
+  );
+
+  it.each([
+    [
+      "went away",
+      (page: GuestPage) => {
+        page.iframeFrame.detached = true;
+      },
+    ],
+    [
+      "lost the focus",
+      (page: GuestPage) => {
+        focusGuestFrame(page.window, page.guest, page.mainFrame);
+      },
+    ],
+  ] as const)(
+    "reloads nothing for a frame that may run no script, which %s before it answered",
+    async (_change, change) => {
+      const page = await scriptlessIframe();
+      const { promise: answer, reject } = Promise.withResolvers<unknown>();
+      page.iframeFrame.executeJavaScript.mockReturnValueOnce(answer);
+
+      await typeInPage(page.iframeField, pageCtrlR, "person");
+      change(page);
+      reject(new Error("refused"));
+      await pageTasksRun(page.iframeField);
+
+      expect(page.guest.reload).not.toHaveBeenCalled();
+      page.controller.dispose();
+    },
+  );
+
+  // Every other test's frame answers before its report.
+  it("keeps Ctrl+R for a page that takes it, whose frame refuses the probe only after its report", async () => {
+    const { guest, mainFrame, field, controller } =
+      await focusedGuestPage("linux");
+    const { promise: answer, reject } = Promise.withResolvers<unknown>();
+    mainFrame.executeJavaScript.mockReturnValueOnce(answer);
+    field.addEventListener("keydown", (event) => {
+      event.preventDefault();
+    });
+
+    await typeInPage(field, pageCtrlR, "person");
+    reject(new Error("refused"));
+    await pageTasksRun(field);
+
+    expect(mainFrame.executeJavaScript).toHaveBeenCalledOnce();
+    expect(guest.reload).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("reports a key once, though the iframe's own check and its page's both hear it", async () => {
+    const { iframeField, focusIframe, reports, controller } =
+      await focusedGuestPage("linux");
+    focusIframe();
+
+    await typeInPage(iframeField, pageCtrlR, "person");
+
+    expect(reports).toHaveLength(1);
+    controller.dispose();
+  });
+
   it("keeps Ctrl+R for an iframe's page that takes it", async () => {
     const { guest, iframeField, focusIframe, controller } =
-      focusedGuestPage("linux");
+      await focusedGuestPage("linux");
     focusIframe();
     iframeField.addEventListener("keydown", (event) => {
       event.preventDefault();
@@ -1674,7 +1944,7 @@ describe("MenuController", () => {
 
   it("reloads the tab once for a Ctrl+R an iframe's page leaves to the browser", async () => {
     const { window, guest, iframeField, focusIframe, controller } =
-      focusedGuestPage("linux");
+      await focusedGuestPage("linux");
     focusIframe();
 
     await typeInPage(iframeField, pageCtrlR, "person");
@@ -1685,7 +1955,8 @@ describe("MenuController", () => {
   });
 
   it("reloads for a Ctrl+R a reopened page stops before its key check runs", async () => {
-    const { guest, reopenDocument, controller } = focusedGuestPage("linux");
+    const { guest, reopenDocument, controller } =
+      await focusedGuestPage("linux");
     const field = reopenDocument();
     // The reopened page's own script, ahead of the check's listener.
     windowOf(field).addEventListener(
@@ -1704,7 +1975,8 @@ describe("MenuController", () => {
   });
 
   it("keeps Ctrl+R for a reopened page that stops and prevents it before its key check runs", async () => {
-    const { guest, reopenDocument, controller } = focusedGuestPage("linux");
+    const { guest, reopenDocument, controller } =
+      await focusedGuestPage("linux");
     const field = reopenDocument();
     windowOf(field).addEventListener(
       "keydown",
@@ -1723,7 +1995,7 @@ describe("MenuController", () => {
   });
 
   it("reloads once for a Ctrl+R a page stops after its key check saw it", async () => {
-    const { guest, field, controller } = focusedGuestPage("linux");
+    const { guest, field, controller } = await focusedGuestPage("linux");
     field.addEventListener("keydown", (event) => {
       event.stopImmediatePropagation();
     });

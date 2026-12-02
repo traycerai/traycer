@@ -160,7 +160,7 @@ interface BrowserViewManagerOptions {
   readonly isRemoteDebuggingOn: () => boolean;
   /** `noteGuestReloadKey` in `menu/reload-keys.ts`. */
   readonly noteGuestKey: (
-    guest: object,
+    guest: BrowserViewWebContents,
     input: Input,
     byPerson: boolean,
   ) => void;

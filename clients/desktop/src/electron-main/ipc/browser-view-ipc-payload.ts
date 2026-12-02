@@ -10,6 +10,7 @@ import type {
   BrowserAnnotationSetTargetChatLabelInput,
   BrowserAnnotationStartInput,
 } from "../../ipc-contracts/browser-annotation-types";
+import type { GuestPageKeyReport } from "../../ipc-contracts/guest-page-channels";
 import type {
   BrowserSessionsStreamKey,
   BrowserSessionsStreamSend,
@@ -127,7 +128,7 @@ const guestKeySchema: z.ZodType<BrowserViewGuestHeldKey> = z
     isAutoRepeat: z.boolean(),
   })
   .strict();
-const guestKeyReportSchema = z
+const guestKeyReportSchema: z.ZodType<GuestPageKeyReport> = z
   .object({ key: guestKeySchema, prevented: z.boolean() })
   .strict();
 const guestHeldInputReportSchema: z.ZodType<BrowserViewGuestHeldInputReport> =

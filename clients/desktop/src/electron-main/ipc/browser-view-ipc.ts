@@ -358,6 +358,12 @@ export function registerBrowserViewIpc(
     const window = bridge.windowRegistry.getRecordById(windowId)?.window;
     return isElectronBrowserWindow(window) ? window : null;
   };
+  const tileGuestWindow = (guest: {
+    readonly id: number;
+  }): BrowserWindow | null => {
+    const windowId = manager.tileGuestWindowId(guest.id);
+    return windowId === null ? null : electronWindow(windowId);
+  };
   const manager = new BrowserViewManager({
     attachRendererGuest: (windowId, request) =>
       requestRendererGuestMount(bridge, windowId, request),
@@ -370,7 +376,13 @@ export function registerBrowserViewIpc(
       ),
     isRemoteDebuggingOn,
     noteGuestKey: (guest, input, byPerson) => {
-      noteGuestReloadKey(input, byPerson, process.platform, guest);
+      noteGuestReloadKey(
+        input,
+        byPerson,
+        process.platform,
+        guest,
+        tileGuestWindow,
+      );
     },
     getFocusWindow: electronWindow,
     localHostId: () => bridge.options.host.getSnapshot()?.hostId ?? null,
@@ -1425,10 +1437,7 @@ export function registerBrowserViewIpc(
     manager,
     sessions,
     preparation: desktopControl,
-    tileGuestWindow: (guest) => {
-      const windowId = manager.tileGuestWindowId(guest.id);
-      return windowId === null ? null : electronWindow(windowId);
-    },
+    tileGuestWindow,
   };
 }
 

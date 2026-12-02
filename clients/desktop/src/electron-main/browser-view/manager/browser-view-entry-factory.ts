@@ -543,13 +543,10 @@ export class BrowserViewEntryFactory {
       event.preventDefault();
       return;
     }
-    // A marked key is an agent's, unless the guard is sending it on for the
-    // person.
     this.noteGuestKey(
       entry,
       input,
-      !isFromDebugger(input) ||
-        this.agentFocus.takeSentOnKey(entry.webContents, input),
+      this.agentFocus.takePersonsKey(entry.webContents, input),
     );
   }
 

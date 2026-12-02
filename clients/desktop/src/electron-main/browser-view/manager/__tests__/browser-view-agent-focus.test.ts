@@ -2890,7 +2890,15 @@ describe("BrowserViewAgentFocus", () => {
     expect(h.keyCommands("app")).toEqual([]);
   });
 
-  it("vouches for a held key of the person's while it sends it on, and for no other marked key", async () => {
+  /**
+   * Sends on the person's held Ctrl+R from the owner's focused tile, asking
+   * `takePersonsKey` about `probe` as each key-down is dispatched: Chromium
+   * hands a dispatched key-down to the page's `before-input-event` before it
+   * answers.
+   */
+  async function personsKeyWhileSending(
+    probe: Input,
+  ): Promise<{ readonly h: FocusHarness; readonly during: boolean[] }> {
     const h = new FocusHarness();
     await h.dispatch(PRESS);
     await vi.waitFor(() => {
@@ -2898,20 +2906,16 @@ describe("BrowserViewAgentFocus", () => {
     });
     h.focusTile("owner");
     expect(h.focus.handleGuestMouse(h.owner, mouseDown("left"))).toBe(false);
-    const arriving = { ...debuggerKey("r", "KeyR"), control: true };
-    const vouched: boolean[] = [];
+    const during: boolean[] = [];
     const sendCommand = vi.mocked(h.ownerContents.debugger.sendCommand);
     const answer = sendCommand.getMockImplementation();
     if (answer === undefined) throw new Error("expected the harness's answer");
-    // Chromium hands a dispatched key-down to the page's
-    // `before-input-event` before it answers.
     sendCommand.mockImplementation((method, params, sessionId) => {
       if (method === "Input.dispatchKeyEvent" && params.type !== "char") {
-        vouched.push(h.focus.takeSentOnKey(h.ownerContents, arriving));
+        during.push(h.focus.takePersonsKey(h.ownerContents, probe));
       }
       return answer(method, params, sessionId);
     });
-
     expect(
       h.focus.redirectStrayKey(h.entry, {
         ...personKey("r", "KeyR"),
@@ -2919,9 +2923,26 @@ describe("BrowserViewAgentFocus", () => {
       }),
     ).toBe(true);
     await nextTurn();
+    return { h, during };
+  }
 
-    expect(vouched).toEqual([true]);
-    expect(h.focus.takeSentOnKey(h.ownerContents, arriving)).toBe(false);
+  const arrivingCtrlR = { ...debuggerKey("r", "KeyR"), control: true };
+
+  it("vouches for a held key of the person's while it sends it on, and no longer once its dispatch is answered", async () => {
+    const { h, during } = await personsKeyWhileSending(arrivingCtrlR);
+
+    expect(during).toEqual([true]);
+    expect(h.focus.takePersonsKey(h.ownerContents, arrivingCtrlR)).toBe(false);
+  });
+
+  it("vouches only for the held key it sends on, not another marked key", async () => {
+    // Without Ctrl: Chromium drops the send, and no `before-input-event`
+    // takes the vouch.
+    const { h, during } = await personsKeyWhileSending(
+      debuggerKey("r", "KeyR"),
+    );
+
+    expect(during).toEqual([false]);
   });
 
   it("lets a key through on the app page before a take-back starts, and the answer leaves the old tile", async () => {

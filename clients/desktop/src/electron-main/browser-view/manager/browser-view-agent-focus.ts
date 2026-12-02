@@ -765,11 +765,13 @@ export class BrowserViewAgentFocus {
   }
 
   /**
-   * Whether `input`, a key marked as a DevTools client's that reached
-   * `contents`'s `before-input-event`, is one of the person's keys this
-   * guard is sending on there; it is then the person's.
+   * Whether `input`, a key that reached `contents`'s `before-input-event`,
+   * is the person's own: unmarked, or one of theirs this guard is sending on
+   * there, which this takes. Any other marked key is a DevTools client's, an
+   * agent's.
    */
-  takeSentOnKey(contents: object, input: Input): boolean {
+  takePersonsKey(contents: object, input: Input): boolean {
+    if (!isFromDebugger(input)) return true;
     const sending = this.sendingOn.get(contents);
     if (sending === undefined) return false;
     const at = sending.findIndex(
