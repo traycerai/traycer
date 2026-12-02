@@ -220,32 +220,17 @@ async function deleteRendererDatabases(): Promise<void> {
   });
 }
 
-export async function clearAllPersistedStores(args: {
+/** Steps 2–5 of {@link clearAllPersistedStores}. */
+async function clearSharedStores(args: {
   hostClear: (() => Promise<void>) | null;
 }): Promise<void> {
-  appLogger.info("[persist] clearing local GUI state", {
-    hasHostClear: args.hostClear !== null,
-  });
-  // 1. Drain any pending projection push FIRST. This flushes it to the host
-  //    and leaves nothing owed, so the beforeunload/pagehide flush
-  //    fired during the reload below can't re-push pre-wipe state and re-create
-  //    the snapshot we're about to clear. A push main applied but has not
-  //    proven written does not stop the clear: nothing resends it.
-  await drainActiveDesktopPerWindowProjection();
-  await drainDesktopTabsPersistence().catch((error: unknown) => {
-    // The wipe continues either way, but this is the only signal that the
-    // pre-wipe drain failed - every other failure path here logs too.
-    appLogger.warn("[persist] tabs persistence drain failed", {
-      error: describeLogError(error),
-    });
-  });
   // 2. Preference files. The main process can refuse the clear before
   //    accepting it (its ledger unreadable, its folder unlistable), so it
   //    runs before every destructive step below: a refused clear deletes
   //    nothing. Main replies only once its ledger holding the clear is
   //    proven on disk, so nothing below deletes before that; the wait holds
-  //    no lock, so an account retirement in another window is not held
-  //    behind it. A clear it replied to has already reset every window's
+  //    no account retirement lock, so a sign-out in another window is not
+  //    held behind it. A clear it replied to has already reset every window's
   //    choices; if a later step then fails, Settings reports it and a second
   //    Clear finishes the rest. Main retries file cleanup independently of
   //    the renderer sweep.
@@ -323,6 +308,40 @@ export async function clearAllPersistedStores(args: {
         error: describeLogError(error),
       });
     });
+}
+
+function withDesktopClearLock(run: () => Promise<void>): Promise<void> {
+  const browser: { readonly locks?: LockManager } = navigator;
+  return browser.locks === undefined
+    ? run()
+    : browser.locks.request("traycer-desktop-clear", run);
+}
+
+export async function clearAllPersistedStores(args: {
+  hostClear: (() => Promise<void>) | null;
+}): Promise<void> {
+  appLogger.info("[persist] clearing local GUI state", {
+    hasHostClear: args.hostClear !== null,
+  });
+  // 1. Drain any pending projection push FIRST. This flushes it to the host
+  //    and leaves nothing owed, so the beforeunload/pagehide flush
+  //    fired during the reload below can't re-push pre-wipe state and re-create
+  //    the snapshot we're about to clear. A push main applied but has not
+  //    proven written does not stop the clear: nothing resends it.
+  await drainActiveDesktopPerWindowProjection();
+  await drainDesktopTabsPersistence().catch((error: unknown) => {
+    // The wipe continues either way, but this is the only signal that the
+    // pre-wipe drain failed - every other failure path here logs too.
+    appLogger.warn("[persist] tabs persistence drain failed", {
+      error: describeLogError(error),
+    });
+  });
+  // 2–5 run under one Clear-wide lock, from main's Clear through the last
+  //    shared deletion: a Clear another window asks meanwhile is asked only
+  //    after this one's sweep, so no sweep runs under an older proof than
+  //    the newest. It is not the account retirement lock, which step 4
+  //    takes alone, so a sign-out never waits on a Clear's proof.
+  await withDesktopClearLock(() => clearSharedStores(args));
 
   // 6. Reload last.
   appLogger.info("[persist] local GUI state clear complete - reloading", {});

@@ -456,6 +456,11 @@ interface ImportLedger extends WriteStreak {
 
 interface ClearWork extends WriteStreak {
   files: readonly string[];
+  /**
+   * The folder is listed again before the unlinks: a file written or set
+   * aside while the Clear awaited its proof is missing from its listing.
+   */
+  relistOwed: boolean;
 }
 
 export type AccountPreferenceFence =
@@ -563,6 +568,7 @@ export class DesktopStateService {
   };
   private readonly clearWork: ClearWork = {
     files: [],
+    relistOwed: false,
     retry: null,
     retryAttempt: 0,
     failing: false,
@@ -592,12 +598,6 @@ export class DesktopStateService {
     readonly accept: () => void;
   } | null = null;
   private readonly clearProofWaiters: Array<(revision: number) => void> = [];
-  /**
-   * Routed files written while a Clear awaits proof. Written under the
-   * generation before it and missing from its listing, they join its unlinks
-   * when it is taken.
-   */
-  private readonly writtenBeforeProof = new Set<string>();
   private lane: Promise<void> = Promise.resolve();
   private loaded: Promise<void> | null = null;
   private loadDone = false;
@@ -1652,8 +1652,7 @@ export class DesktopStateService {
       unit.unlinkOwed = false;
       unit.checkUnlink = false;
     }
-    this.clearWork.files = [...new Set([...files, ...this.writtenBeforeProof])];
-    this.writtenBeforeProof.clear();
+    this.clearWork.files = files;
     for (const deletion of covered) {
       const queued = this.scopedDeletes.indexOf(deletion);
       if (queued !== -1) this.scopedDeletes.splice(queued, 1);
@@ -2211,7 +2210,8 @@ export class DesktopStateService {
         (unit) => unit.unlinkOwed || unit.dirty || unit.heldEdits.length > 0,
       )
       .map((unit) => unit.route.key);
-    if (this.clearWork.files.length > 0) unsaved.push(CLEAR_STORE);
+    if (this.clearWork.files.length > 0 || this.clearWork.relistOwed)
+      unsaved.push(CLEAR_STORE);
     if (this.ledgerOwed()) unsaved.push(IMPORT_FILE_NAME);
     return unsaved;
   }
@@ -3355,8 +3355,6 @@ export class DesktopStateService {
     const marked = this.marks(unit);
     let outcome: WriteOutcome;
     if (unit.dirty && write.value !== null && !unit.blocked) {
-      if (this.unprovenClear !== null)
-        this.writtenBeforeProof.add(`${unit.stem}.json`);
       outcome = await this.writeStemFile(
         unit.stem,
         envelopeText(
@@ -3448,10 +3446,24 @@ export class DesktopStateService {
   /** Retry cleanup of the accepted clear, comparing every file to its cutoff. */
   private async finishClear(): Promise<void> {
     const work = this.clearWork;
-    if (work.files.length === 0) return;
+    if (work.files.length === 0 && !work.relistOwed) return;
     if (this.ledger.syncOwed !== null) {
       this.scheduleRetry(work, () => this.finishClear());
       return;
+    }
+    if (work.relistOwed) {
+      // Every name the folder holds now: each is unlinked below only if its
+      // generation is before the cutoff, so a write after the proof stays.
+      try {
+        work.files = [
+          ...new Set([...work.files, ...(await this.listClearedFiles())]),
+        ];
+      } catch (error) {
+        this.noteOutcome(work, CLEAR_STORE, { kind: "failed", error }, "retry");
+        this.scheduleRetry(work, () => this.finishClear());
+        return;
+      }
+      work.relistOwed = false;
     }
     const retry: string[] = [];
     let failure: unknown = null;
@@ -3684,6 +3696,7 @@ export class DesktopStateService {
       this.noteLedgerSynced(keys);
       // The Clear's own turn could not do its proven work before its proof.
       if (clearProven) {
+        this.clearWork.relistOwed = true;
         await this.finishClear();
         await this.judgeDeferredReceipts();
       }

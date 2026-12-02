@@ -1945,6 +1945,44 @@ describe("DesktopStateService", () => {
     expect(await fileExists(join(dir, "layout.json"))).toBe(false);
   });
 
+  it("unlinks a confirmed save first written while a Clear awaited its proof, before the next launch", async () => {
+    const dir = requireDirectory();
+    const control = new FsControl();
+    const { service, clock } = start(dir, control);
+    await service.load();
+    await scanEmpty(service);
+    // Only the sync after the Clear's ledger rename fails: the confirmed
+    // save's own sync succeeds before the proof's retry runs.
+    let failNextSync = false;
+    control.renameError = (_from, to) => {
+      if (basename(to) === "import.json") failNextSync = true;
+      return null;
+    };
+    control.syncDirectoryError = () => {
+      if (!failNextSync) return null;
+      failNextSync = false;
+      return errno("EIO");
+    };
+    const clearing = service.clear({ requestId: "clear-before-confirmed" });
+    const saved = await service.saveConfirmed(
+      confirmPin(
+        "confirmed-before-proof",
+        pinnedOn(themeRecord("confirmed-before-proof"), "pin"),
+      ),
+    );
+    expect(saved.saved).toBe(true);
+    expect(service.clearAwaitingProof()).toBe(true);
+    expect(await fileExists(join(dir, "layout.json"))).toBe(true);
+
+    control.renameError = () => null;
+    for (let step = 0; step < 5; step += 1) {
+      clock.advance(60_000);
+      await service.flush();
+    }
+    await clearing;
+    expect(await fileExists(join(dir, "layout.json"))).toBe(false);
+  });
+
   it("answers a Clear asked while another awaits its proof with its own proven revision", async () => {
     const dir = requireDirectory();
     const control = new FsControl();
