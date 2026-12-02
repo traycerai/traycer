@@ -124,6 +124,7 @@ const state = vi.hoisted(() => ({
   logPages: new Map<string | null, SandboxSetupBuildLogPage>(),
   logReads: [] as Array<string | null>,
   approved: null as SandboxSetupSettings["approved"],
+  windowsSettings: null as SandboxSetupSettings | null,
   running: null as SandboxSetupSettings["running"],
   history: [] as SandboxSetupSettings["history"],
   taskRows: new Map<
@@ -444,10 +445,10 @@ function makeSetupAuth() {
           "os" in body &&
           body.os === "windows";
         const settings = windows
-          ? {
+          ? (state.windowsSettings ?? {
               ...setupSettingsReply(),
               setup: { enabled: false, turnOnCount: 4 },
-            }
+            })
           : setupSettingsReply();
         return Promise.resolve(
           state.settingsStatus === 200
@@ -596,6 +597,7 @@ beforeEach(() => {
   state.buildListReads.length = 0;
   state.builds = [];
   state.approved = null;
+  state.windowsSettings = null;
   state.running = null;
   state.history = [];
   state.logPages.clear();
@@ -644,6 +646,7 @@ afterEach(() => {
 
 function renderSettingsWithFailedApproval(
   failureKind: "script" | "platform" | "stopped",
+  windowsFailureKind: "script" | "platform" | null,
 ) {
   const { versionId, environmentId } = sandboxSetupProposalStamp;
   const repositories = [{ owner: "acme", repo: "widget" }];
@@ -713,6 +716,35 @@ function renderSettingsWithFailedApproval(
       imageCreatedAt: 2,
     },
   ];
+  if (windowsFailureKind !== null) {
+    const windowsApproval = {
+      ...state.approved,
+      versionId: "66666666-6666-4666-8666-666666666666",
+    };
+    state.windowsSettings = {
+      ...setupSettingsReply(),
+      approved: windowsApproval,
+      running: null,
+      history: [windowsApproval],
+    };
+    state.builds.unshift({
+      ...approvedFailure,
+      os: "windows",
+      versionId: windowsApproval.versionId,
+      buildId: "windows-approved-failure",
+      failureKind: windowsFailureKind,
+      failedStep:
+        windowsFailureKind === "platform" ? "create-sandbox" : "system",
+      endedAt: 7,
+    });
+    const [linux] = budgetCatalogue(480_000).providers;
+    state.catalogue = {
+      providers: [
+        linux,
+        { ...linux, provider: "gce-windows", os: ["windows"] },
+      ],
+    };
+  }
   const client = makeQueryClient();
   onTestFinished(() => client.clear());
   render(
@@ -741,8 +773,10 @@ describe("sandbox setup build failure in Settings", () => {
   it("shows Fix for a failed approved script while the older image runs and opens the History draft", async () => {
     const log = "system step failed\n";
     state.logPages.set(null, { text: log, before: null, detail: null });
-    const { approvedFailure, environmentId } =
-      renderSettingsWithFailedApproval("script");
+    const { approvedFailure, environmentId } = renderSettingsWithFailedApproval(
+      "script",
+      null,
+    );
 
     const repositories = await setupSettingsCard("Repositories");
     const repository = repositories.getByRole("listitem");
@@ -836,12 +870,52 @@ describe("sandbox setup build failure in Settings", () => {
   });
 
   it.each([
+    { windowsFailureKind: "platform", historyFixes: 1 },
+    { windowsFailureKind: "script", historyFixes: 2 },
+  ] as const)(
+    "keeps the Linux repository Fix alongside a Windows $windowsFailureKind failure",
+    async ({ windowsFailureKind, historyFixes }) => {
+      state.logPages.set(null, {
+        text: "build failed\n",
+        before: null,
+        detail: null,
+      });
+      const { approvedFailure } = renderSettingsWithFailedApproval(
+        "script",
+        windowsFailureKind,
+      );
+
+      await screen.findByText("Windows");
+      const history = await setupSettingsCard("History");
+      expect(
+        history.getAllByRole("button", { name: "Fix with an agent" }),
+      ).toHaveLength(historyFixes);
+      const repositories = await setupSettingsCard("Repositories");
+      const repository = repositories.getByRole("listitem");
+      expect(within(repository).getByText("Build failed")).toBeTruthy();
+      const fixButton = within(repository).getByRole("button", {
+        name: "Fix with an agent",
+      });
+
+      const draftOpened = nextActiveDraft();
+      fireEvent.click(fixButton);
+      await draftOpened;
+      const { activeDraftId, drafts } = useLandingDraftStore.getState();
+      const draft = drafts.find(({ id }) => id === activeDraftId);
+      expect(draft?.sandboxSetupFixFile).toMatchObject({
+        versionId: approvedFailure.versionId,
+        buildId: approvedFailure.buildId,
+      });
+    },
+  );
+
+  it.each([
     { failureKind: "platform", status: "Build failed" },
     { failureKind: "stopped", status: "Set up" },
   ] as const)(
     "shows $status without Fix for an approved $failureKind build while the older image runs",
     async ({ failureKind, status }) => {
-      renderSettingsWithFailedApproval(failureKind);
+      renderSettingsWithFailedApproval(failureKind, null);
 
       const repositories = await setupSettingsCard("Repositories");
       const repository = repositories.getByRole("listitem");

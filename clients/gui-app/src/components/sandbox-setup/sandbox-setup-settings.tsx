@@ -738,12 +738,14 @@ function SandboxSetupRepositories(props: {
     repository: SandboxSetupRepository,
     state: keyof typeof repositoryStatusVariants,
     fixBuild: SandboxSetupBuild | null,
-  ) =>
-    rows.set(sandboxSetupRepositoryKey(repository), {
+  ) => {
+    const key = sandboxSetupRepositoryKey(repository);
+    rows.set(key, {
       name: repositoryName(repository),
       state,
-      fixBuild,
+      fixBuild: rows.get(key)?.fixBuild ?? fixBuild,
     });
+  };
   for (const repository of props.waiting) place(repository, "Waiting", null);
   for (const repository of props.running) place(repository, "Set up", null);
   for (const { repository, build } of props.failed) {
