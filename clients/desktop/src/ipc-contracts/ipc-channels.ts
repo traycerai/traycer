@@ -710,6 +710,8 @@ export const RunnerHostSync = {
   // holds none; never the token: a window keeps a refused mint's record only
   // under the sign-in main holds.
   hostTokensSignIn: "runnerHost:sync:hostTokensSignIn",
+  // When the sign-in main holds for a person ends (wall-clock ms), or null.
+  hostTokensSignInEndsAt: "runnerHost:sync:hostTokensSignInEndsAt",
   // `"managed"` or `"none"`: whether this app instance runs the local-host
   // lanes, pinned at boot from the lifecycle policy (restart-to-apply).
   localHostCapability: "runnerHost:sync:localHostCapability",

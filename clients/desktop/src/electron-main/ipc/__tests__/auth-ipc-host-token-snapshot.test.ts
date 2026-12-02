@@ -401,6 +401,7 @@ describe("the hostTokensAdopt handler", () => {
     const bridge: HostTokensBridgeSurface = {
       era: (userId) => main.era(userId),
       signIn: (userId) => main.signInKey(userId),
+      signInEndsAt: (userId) => main.signInEndsAt(userId),
       obtain: async () => ({
         outcome: { kind: "no-sign-in" },
         era: 0,
@@ -536,6 +537,7 @@ function windowOverMain(main: HostTokenSource): HostTokenSource {
   const bridge: HostTokensBridgeSurface = {
     era: (userId) => main.era(userId),
     signIn: (userId) => main.signInKey(userId),
+    signInEndsAt: (userId) => main.signInEndsAt(userId),
     obtain: async (userId, hostId, fresh, expectedEra, owner) => {
       const reply: unknown = await invokeHandler(
         RunnerHostInvoke.hostTokensObtain,
@@ -743,7 +745,7 @@ describe("a window's copy of what main wrote", () => {
   });
 });
 
-/** An unsigned token with the issue second authn's `iat` carries, the one the tokens are ordered by. */
+/** An unsigned token with the issue second authn's `iat` carries. */
 function tokenIssuedAt(label: string, iatSeconds: number): HostToken {
   const encode = (value: object): string =>
     Buffer.from(JSON.stringify(value)).toString("base64url");
@@ -795,6 +797,7 @@ describe("main's broadcast of a kept host-token write", () => {
       createDesktopHostTokenSource({
         era: (userId) => main.era(userId),
         signIn: (userId) => main.signInKey(userId),
+        signInEndsAt: (userId) => main.signInEndsAt(userId),
         obtain: async (userId, hostId, fresh, expectedEra, owner) => {
           const reply: unknown = await invokeHandler(
             RunnerHostInvoke.hostTokensObtain,
@@ -907,6 +910,7 @@ describe("a window's one announce for a token main wrote and handed it back", ()
     const tokens = createDesktopHostTokenSource({
       era: (userId) => main.era(userId),
       signIn: (userId) => main.signInKey(userId),
+      signInEndsAt: (userId) => main.signInEndsAt(userId),
       obtain: async (userId, hostId, fresh, expectedEra, owner) => {
         const reply: unknown = await invokeHandler(
           RunnerHostInvoke.hostTokensObtain,

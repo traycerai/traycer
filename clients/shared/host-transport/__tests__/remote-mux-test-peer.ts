@@ -10,6 +10,10 @@ import {
   SERVES_EVERY_INSTALLED_MAJOR,
   splitConnectionManifest,
 } from "@traycer/protocol/framework/capability-manifest";
+import {
+  SOCKET_KEEPALIVE_PING,
+  SOCKET_KEEPALIVE_PONG,
+} from "@traycer/protocol/framework/ws-protocol";
 import { buildStreamManifest } from "@traycer/protocol/framework/stream-compat";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
@@ -120,6 +124,19 @@ export class RemoteMuxTestPeer {
     this.openRefusals.push(...details);
   }
 
+  /** Host traffic on the connection dialed last: the standing a live host keeps proving. */
+  async sendSignOfLife(): Promise<void> {
+    const connection = this.connections.at(-1);
+    if (connection === undefined) throw new Error("no relay connection");
+    await this.sendMessage(connection, {
+      type: MuxFrameType.REAUTH_NOTICE,
+      streamId: SESSION_CONTROL_STREAM_ID,
+      qos: QosClass.INTERACTIVE,
+      json: {},
+      binary: null,
+    });
+  }
+
   /** A session fatal on the connection dialed last: a host ending one it had admitted. */
   async sendSessionFatal(details: FatalErrorDetails): Promise<void> {
     const connection = this.connections.at(-1);
@@ -161,7 +178,13 @@ export class RemoteMuxTestPeer {
     connection: RelayConnection,
     data: string | Uint8Array,
   ): void {
-    if (typeof data === "string") return;
+    if (typeof data === "string") {
+      // The relay answers its keepalive, so a session lives across a clock
+      // advanced past the pong deadline.
+      if (data === SOCKET_KEEPALIVE_PING && !connection.closed)
+        connection.socket.fireMessage(SOCKET_KEEPALIVE_PONG);
+      return;
+    }
     connection.queue = connection.queue
       .then(() => this.handleBinary(connection, data))
       .catch((error: unknown) => {

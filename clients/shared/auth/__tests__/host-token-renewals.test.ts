@@ -10,6 +10,7 @@ import {
   DEFAULT_REFRESH_LEAD_MS,
   DEFAULT_REFRESH_MIN_DELAY_MS,
 } from "../token-refresh-scheduler";
+import { unsignedJwt } from "../../test-fixtures/unsigned-jwt";
 
 const USER_ID = "user-renewal-test";
 const LOCAL_HOST_ID = "local-host-renewal-test";
@@ -33,9 +34,11 @@ function renewalDeps(
   localHostId: () => string | null,
 ): {
   readonly deps: Parameters<typeof startHostTokenRenewals>[0];
+  readonly notifyAuthChanged: () => void;
   readonly notifyLocalHostChanged: () => void;
   readonly notifyResumed: () => void;
 } {
+  const authListeners = new Set<() => void>();
   const localHostListeners = new Set<() => void>();
   const resumedListeners = new Set<() => void>();
   return {
@@ -43,7 +46,10 @@ function renewalDeps(
       tokens,
       userId: () => USER_ID,
       localHostId,
-      onAuthChanged: () => () => undefined,
+      onAuthChanged: (listener) => {
+        authListeners.add(listener);
+        return () => authListeners.delete(listener);
+      },
       onLocalHostChanged: (listener) => {
         localHostListeners.add(listener);
         return () => localHostListeners.delete(listener);
@@ -52,6 +58,9 @@ function renewalDeps(
         resumedListeners.add(listener);
         return () => resumedListeners.delete(listener);
       },
+    },
+    notifyAuthChanged: () => {
+      for (const listener of authListeners) listener();
     },
     notifyLocalHostChanged: () => {
       for (const listener of localHostListeners) listener();
@@ -156,6 +165,88 @@ describe("host token renewal timing", () => {
       runtime.notifyLocalHostChanged();
       await vi.advanceTimersByTimeAsync(1);
       expect(mints).toEqual([LOCAL_HOST_ID]);
+    } finally {
+      stop();
+    }
+  });
+
+  it("mints nothing with a sign-in whose own refresh is due, and mints once with the sign-in that replaces it", async () => {
+    const signInEnding = (endMs: number): string =>
+      unsignedJwt({ exp: endMs / 1000 });
+    // Authn caps the held token at the sign-in's end: both fall due now.
+    const outgoing = signInEnding(NOW + DEFAULT_REFRESH_LEAD_MS);
+    const incoming = signInEnding(NOW + 4 * 3_600_000);
+    let signIn = outgoing;
+    const sentWith: string[] = [];
+    const tokens = createHostTokenSource({
+      persistence: createMemoryHostTokenPersistence(),
+      mint: (_hostId, signInToken) => {
+        sentWith.push(signInToken);
+        return Promise.resolve({
+          kind: "ok",
+          token: { token: "renewed", expiresAtMs: Date.now() + 3_600_000 },
+        });
+      },
+      signIn: (userId) => (userId === USER_ID ? signIn : null),
+      now: () => Date.now(),
+    });
+    await holdToken(
+      tokens,
+      LOCAL_HOST_ID,
+      NOW + DEFAULT_REFRESH_LEAD_MS,
+      undefined,
+    );
+    const runtime = renewalDeps(tokens, () => LOCAL_HOST_ID);
+    const stop = startHostTokenRenewals(runtime.deps);
+
+    try {
+      // A refresh that has not landed, however long it fails.
+      await vi.advanceTimersByTimeAsync(5 * DEFAULT_REFRESH_MIN_DELAY_MS);
+      expect(sentWith).toEqual([]);
+
+      signIn = incoming;
+      runtime.notifyAuthChanged();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sentWith).toEqual([incoming]);
+      expect(tokens.current(USER_ID, LOCAL_HOST_ID)?.token).toBe("renewed");
+
+      await vi.advanceTimersByTimeAsync(30 * 60_000);
+      expect(sentWith).toEqual([incoming]);
+    } finally {
+      stop();
+    }
+  });
+
+  it("renews a token the sign-in outlives at its own due time, with that sign-in", async () => {
+    const signIn = unsignedJwt({ exp: (NOW + 4 * 3_600_000) / 1000 });
+    const sentWith: string[] = [];
+    const tokens = createHostTokenSource({
+      persistence: createMemoryHostTokenPersistence(),
+      mint: (_hostId, signInToken) => {
+        sentWith.push(signInToken);
+        return Promise.resolve({
+          kind: "ok",
+          token: { token: "renewed", expiresAtMs: Date.now() + 3_600_000 },
+        });
+      },
+      signIn: (userId) => (userId === USER_ID ? signIn : null),
+      now: () => Date.now(),
+    });
+    await holdToken(
+      tokens,
+      LOCAL_HOST_ID,
+      NOW + DEFAULT_REFRESH_LEAD_MS + 120_000,
+      undefined,
+    );
+    const stop = startHostTokenRenewals(
+      renewalDeps(tokens, () => LOCAL_HOST_ID).deps,
+    );
+
+    try {
+      await vi.advanceTimersByTimeAsync(119_999);
+      expect(sentWith).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sentWith).toEqual([signIn]);
     } finally {
       stop();
     }

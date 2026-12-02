@@ -6,7 +6,8 @@
  * only when the sign-in rotates leaves it to expire on an open connection,
  * which the host then closes. Each open host's token is due
  * `DEFAULT_REFRESH_LEAD_MS` before its end, and is renewed then through the
- * same single-flight `obtain` every other ask uses. The source writes it and
+ * same single-flight `obtain` every other ask uses, unless the sign-in ends
+ * with it: then the sign-in's own rotation renews it. The source writes it and
  * announces the change, and each open connection's owner pushes it in place;
  * nothing here touches a connection.
  *
@@ -58,12 +59,18 @@ export function startHostTokenRenewals(deps: HostTokenRenewalDeps): () => void {
   const keyOf = (userId: string, hostId: string): string =>
     `${userId}\u0000${hostId}`;
   // Each open host with a live held token that is not cooling down, and its
-  // due time.
+  // due time. Authn caps a host-only token at the sign-in's end, so a held
+  // token ending within the retry floor of the sign-in cannot be outlived by
+  // a mint with that sign-in: the rotation's renewal mints the host once
+  // with the next one. Such a host due meanwhile is looked at again a floor
+  // later; no attempt is made, so nothing cools.
   const renewableAt = (userId: string, now: number): Map<string, number> => {
     const hostIds = [...liveRemoteSessionHostIds(userId)];
     const localHostId = deps.localHostId();
     if (localHostId !== null) hostIds.push(localHostId);
     const at = new Map<string, number>();
+    if (hostIds.length === 0) return at;
+    const signInEndsAt = tokens.signInEndsAt(userId);
     for (const hostId of hostIds) {
       const held = tokens.current(userId, hostId);
       if (
@@ -72,7 +79,16 @@ export function startHostTokenRenewals(deps: HostTokenRenewalDeps): () => void {
         held.expiresAtMs <= (cooling.get(keyOf(userId, hostId))?.end ?? -1)
       )
         continue;
-      at.set(hostId, held.expiresAtMs - DEFAULT_REFRESH_LEAD_MS);
+      const due = held.expiresAtMs - DEFAULT_REFRESH_LEAD_MS;
+      const outlivedBySignIn =
+        signInEndsAt === null ||
+        signInEndsAt - held.expiresAtMs >= DEFAULT_REFRESH_MIN_DELAY_MS;
+      at.set(
+        hostId,
+        outlivedBySignIn
+          ? due
+          : Math.max(due, now + DEFAULT_REFRESH_MIN_DELAY_MS),
+      );
     }
     return at;
   };

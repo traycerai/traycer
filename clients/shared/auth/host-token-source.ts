@@ -1,7 +1,7 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { drawHostMintOrder } from "./host-mint-order";
-import { readTokenIssuedAtSeconds } from "./jwt-exp";
+import { readAccessTokenExpiryMs, readHostTokenOrderClaims } from "./jwt-exp";
 import {
   isUsableHostToken,
   type HostToken,
@@ -121,7 +121,8 @@ interface TableWrite {
 // How a write ended: kept (`written`: false when the identical token was
 // already held, so nothing was written or announced again); dropped because
 // the era moved, or because the writer's own check failed; or declined
-// because the token held for the pair was issued later (`held`).
+// because the token held for the pair is not superseded by it (`held`, see
+// {@link hostTokenSupersedes}).
 type TableWriteResult =
   | {
       readonly kind: "kept";
@@ -133,21 +134,29 @@ type TableWriteResult =
   | { readonly kind: "older"; readonly held: HostToken };
 
 /**
- * Whether `held` was issued after `writing`, by authn's issue second (`iat`,
- * read unverified). Every write of a token orders by it: none replaces a held
- * token issued later (in this source, unless it is the very token the writer
- * asked to replace). Equal may replace, and a token with no readable `iat` on
- * either side is written as before. Order is authn's issue second: two tokens
- * issued within the same second, or within authn's clock skew of each other,
- * may be written in either order; both are valid for the same person and host.
+ * Whether `writing` replaces `held`, in the order the host keeps a person's
+ * host-only tokens by (claims read unverified): `tokenVersion`, then `iat`,
+ * then `team.accessRevision`, then `exp`, the higher winning at the first
+ * claim both carry and differ on; a higher access revision wins whatever the
+ * ends. A full tie keeps `held`, as the host does. A token with no readable
+ * `iat` on either side supersedes whatever is held.
  */
-export function hostTokenIssuedLater(
-  held: HostToken,
+export function hostTokenSupersedes(
   writing: HostToken,
+  held: HostToken,
 ): boolean {
-  const heldAt = readTokenIssuedAtSeconds(held.token);
-  const writingAt = readTokenIssuedAtSeconds(writing.token);
-  return heldAt !== null && writingAt !== null && heldAt > writingAt;
+  const next = readHostTokenOrderClaims(writing.token);
+  const current = readHostTokenOrderClaims(held.token);
+  if (next === null || current === null) return true;
+  for (const [ours, theirs] of [
+    [next.tokenVersion, current.tokenVersion],
+    [next.issuedAtSeconds, current.issuedAtSeconds],
+    [next.accessRevision, current.accessRevision],
+    [next.expiresAtSeconds, current.expiresAtSeconds],
+  ] as const)
+    if (ours !== null && theirs !== null && ours !== theirs)
+      return ours > theirs;
+  return false;
 }
 
 // An observed process's own flight key: the pair's flight key and that process.
@@ -336,7 +345,8 @@ export interface HostTokenSource {
   renew(userId: string, hostIds: readonly string[]): Promise<HostTokenRenewal>;
   /**
    * Whether the token was kept. Dropped if the person signed out or was
-   * replaced since `era`, if the token held for the pair was issued later, or
+   * replaced since `era`, if the token held for the pair is not superseded
+   * by it ({@link hostTokenSupersedes}), or
    * if `stillWanted` is false when the token would be written: it is read in
    * the same step as the write.
    */
@@ -362,6 +372,12 @@ export interface HostTokenSource {
    * would be sent with now: {@link lastFailureOf} answers only for it.
    */
   signInKey(userId: string): string | null;
+  /**
+   * When the sign-in a mint for the person would be sent with now ends
+   * (wall-clock ms, its `exp`), or `null` with no sign-in or none readable:
+   * authn caps every host-only token it buys at that end.
+   */
+  signInEndsAt(userId: string): number | null;
   bindSignIn(signIn: VerifiedSignIn): void;
   /**
    * Brings this process's sign-in up to date with the store it is kept in:
@@ -589,7 +605,7 @@ export function createHostTokenSource(deps: {
       if (
         inFile !== null &&
         inFile.token !== write.replaces &&
-        hostTokenIssuedLater(inFile, token)
+        !hostTokenSupersedes(token, inFile)
       ) {
         decided.result = { kind: "older", held: inFile };
         return latest;
@@ -606,7 +622,7 @@ export function createHostTokenSource(deps: {
       return next;
     });
     // Marked only once the file write has landed: a failed write marks
-    // nothing. The token held now, written or later-issued, is this era's.
+    // nothing. The token held now, written or kept over it, is this era's.
     const { result } = decided;
     if (result.kind === "kept" || result.kind === "older")
       storedIn.set(key, write.era);
@@ -617,7 +633,7 @@ export function createHostTokenSource(deps: {
 
   // What a mint hands back once its write has ended, decided after the
   // announce, since a listener may have moved the era meanwhile: the token
-  // held for the pair now, a later-issued one included. A mint its own
+  // held for the pair now, one kept over it included. A mint its own
   // process check declined answers as a retired attempt always has, with its
   // own token, which nothing stored.
   const answerAfter = (
@@ -881,7 +897,7 @@ export function createHostTokenSource(deps: {
             purchase: null,
           };
     // The token this ask was sent to replace, refused or unusable: a mint
-    // for it replaces it whatever its issue second.
+    // for it replaces it whatever their order.
     const { sentWith, outcome: minting } = mintOnce(userId, hostId, era, {
       signal,
       asker,
@@ -1070,6 +1086,11 @@ export function createHostTokenSource(deps: {
     era: eraOf,
 
     signInKey: signInKeyOf,
+
+    signInEndsAt: (userId) => {
+      const signInToken = signIn?.(userId) ?? null;
+      return signInToken === null ? null : readAccessTokenExpiryMs(signInToken);
+    },
 
     bindSignInSync: (next) => {
       syncSignIn = next;

@@ -1,6 +1,6 @@
 import {
   createHostMintRecords,
-  hostTokenIssuedLater,
+  hostTokenSupersedes,
   isIssuedHostTokenEra,
   type HostTokenSource,
 } from "@traycer-clients/shared/auth/host-token-source";
@@ -68,7 +68,8 @@ export function createDesktopHostTokenSource(
   // The one way a token enters this window's copy: main's change events, its
   // snapshot, and the replies to an obtain or an adoption main kept. Each is
   // what main held when it was sent, and they can arrive out of order, so a
-  // token never replaces one this copy holds that was issued later, unless
+  // token never replaces one this copy holds that it does not supersede
+  // ({@link hostTokenSupersedes}), unless
   // the copy still holds exactly the token it replaces (`replaces`: what
   // main's write replaced, for a change event; what an obtain was sent to
   // replace, for its reply), as main's store does. It is the only place this
@@ -99,7 +100,7 @@ export function createDesktopHostTokenSource(
       holding !== undefined &&
       holding.era === era &&
       holding.token.token !== replaces &&
-      hostTokenIssuedLater(holding.token, token)
+      !hostTokenSupersedes(token, holding.token)
     )
       return;
     if (token === null) copy.delete(key);
@@ -120,7 +121,7 @@ export function createDesktopHostTokenSource(
     reported.get(userId) === began;
   // Pairs a change reached before the snapshot was taken in: the change is
   // the newer of the two. Kept beside `apply`'s order because a change may
-  // remove the pair, which no issue second orders.
+  // remove the pair, which no token order covers.
   const delivered = new Set<string>();
   let isLoaded = false;
   bridge.subscribe((change) => {
@@ -272,6 +273,7 @@ export function createDesktopHostTokenSource(
     },
     era: eraOf,
     signInKey: (userId) => bridge.signIn(userId),
+    signInEndsAt: (userId) => bridge.signInEndsAt(userId),
     // Main mints with its own verified sign-in.
     bindSignIn: () => undefined,
     // Main judges a refusal against its own sign-in.

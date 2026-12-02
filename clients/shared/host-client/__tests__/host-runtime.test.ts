@@ -25,6 +25,23 @@ import { MockHostMessenger } from "../mock/mock-host-messenger";
 import { MockRunnerHost } from "../mock/mock-runner-host";
 import { createAuthenticatedUserFixture } from "../../test-fixtures/authenticated-user";
 import type { RpcSchedulingPolicy } from "../rpc-scheduling-policy";
+import {
+  createProactiveRefreshScheduler,
+  DEFAULT_REFRESH_LEAD_MS,
+  DEFAULT_REFRESH_MIN_DELAY_MS,
+} from "../../auth/token-refresh-scheduler";
+import { readAccessTokenExpiryMs } from "../../auth/jwt-exp";
+import {
+  hostRpcRegistry,
+  hostStreamRpcRegistry,
+} from "@traycer/protocol/host/registry";
+import { SESSION_CAPABILITY_CREDENTIAL_UPDATE } from "@traycer/protocol/host-transport/mux";
+import { RemoteMuxTestPeer } from "../../host-transport/__tests__/remote-mux-test-peer";
+import { createRemoteHostTransport } from "../../host-transport/remote/create-remote-transport";
+import { retireAllRemoteSessions } from "../../host-transport/remote/active-remote-sessions";
+import { NO_TRANSPORT_EVIDENCE } from "../../host-selection/transport-evidence";
+import { TEST_CLIENT_IDENTITY } from "../../test-fixtures/client-identity";
+import { unsignedJwt } from "../../test-fixtures/unsigned-jwt";
 
 const pingV10 = defineRpcContract({
   method: "host.ping",
@@ -745,6 +762,178 @@ describe("HostRuntime host-token era lifecycle", () => {
       expect(runnerHost.hostTokens.era("user-1")).toBe(1);
     } finally {
       runtime.dispose();
+    }
+  });
+});
+
+describe("HostRuntime host-token renewal across a sign-in rotation", () => {
+  const USER_ID = "rotation-user";
+  const RELAY_HOST_ID = "rotation-relay-computer";
+  const AUTHN = "http://localhost:5005";
+
+  function jsonResponse(value: unknown): Response {
+    return new Response(JSON.stringify(value), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  it("mints each live host once, with the new sign-in, when its renewal falls due as the sign-in refreshes, and the relay session carries the long token past the old end", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    retireAllRemoteSessions();
+    // Authn caps a host-only token at the sign-in's end, so the held token
+    // and the sign-in fall due for renewal at the same instant.
+    const startSeconds = Math.floor(Date.now() / 1000);
+    const outgoingEnd =
+      startSeconds + (DEFAULT_REFRESH_LEAD_MS + 120_000) / 1000;
+    const outgoingSignIn = unsignedJwt({ exp: outgoingEnd, jti: "outgoing" });
+    const incomingSignIn = unsignedJwt({
+      exp: startSeconds + 4 * 3600,
+      jti: "incoming",
+    });
+    let currentSignIn = outgoingSignIn;
+    const issueHostToken = (signIn: string, jti: string): string => {
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      const signInEnd = (readAccessTokenExpiryMs(signIn) ?? 0) / 1000;
+      return unsignedJwt({
+        iat: nowSeconds,
+        exp: Math.min(signInEnd, nowSeconds + 3600),
+        jti,
+      });
+    };
+    const heldToken = issueHostToken(outgoingSignIn, "held");
+    const mints: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async (input, init) => {
+        const url = String(input);
+        const headers = new Headers(init?.headers);
+        const signIn = (headers.get("Authorization") ?? "").replace(
+          "Bearer ",
+          "",
+        );
+        if (url.endsWith(`/${RELAY_HOST_ID}/attach-grant`))
+          return jsonResponse({
+            grant: "relay-pass",
+            role: "client",
+            expires_in: 300,
+            session_grant: heldToken,
+            session_grant_expires_in: outgoingEnd - Date.now() / 1000,
+          });
+        if (!url.endsWith(`/${RELAY_HOST_ID}/session-grant`))
+          return new Response("unexpected", { status: 503 });
+        mints.push(signIn);
+        const token = issueHostToken(signIn, `minted-${mints.length}`);
+        return jsonResponse({
+          session_grant: token,
+          session_grant_expires_in:
+            (readAccessTokenExpiryMs(token) ?? 0) / 1000 - Date.now() / 1000,
+        });
+      }),
+    );
+    const { runtime, provider, runnerHost } = buildRuntime({
+      initialSignedIn: { userId: USER_ID, bearer: outgoingSignIn },
+    });
+    const tokens = runnerHost.hostTokens;
+    tokens.bindSignIn((userId) => (userId === USER_ID ? currentSignIn : null));
+    await tokens.adopt(
+      USER_ID,
+      RELAY_HOST_ID,
+      { token: heldToken, expiresAtMs: outgoingEnd * 1000 },
+      tokens.era(USER_ID),
+      () => true,
+    );
+    const relayPeer = new RemoteMuxTestPeer();
+    relayPeer.openAckCapabilities = [SESSION_CAPABILITY_CREDENTIAL_UPDATE];
+    const remote = createRemoteHostTransport({
+      opensReleasedWay: () => false,
+      confirmRowBeforeSignIn: null,
+      hostId: RELAY_HOST_ID,
+      userId: USER_ID,
+      relayAttachUrl: "wss://relay.test/attach",
+      authnBaseUrl: AUTHN,
+      hostPublicKey: relayPeer.hostPublicKey,
+      bearer: () => provider.current()?.credentials ?? null,
+      hostTokens: tokens,
+      door: null,
+      showsNobodySignedIn: false,
+      onState: () => undefined,
+      cloudAuthorized: () => true,
+      auth: null,
+      clock: null,
+      rpcRegistry: hostRpcRegistry,
+      streamRegistry: hostStreamRpcRegistry,
+      webSocketFactory: relayPeer.factory,
+      requestId: () => "rotation-relay-request",
+      evidence: NO_TRANSPORT_EVIDENCE,
+      clientIdentity: TEST_CLIENT_IDENTITY,
+      proactiveWakeEligible: false,
+    });
+    if (remote === null) throw new Error("relay transport did not build");
+    // The sign-in refresh is in flight for a while, as a refresh against
+    // authn is, before it rotates the bearer the way the auth service does.
+    const refreshes = createProactiveRefreshScheduler<NodeJS.Timeout>({
+      getToken: () => currentSignIn,
+      revalidate: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 2_000));
+        currentSignIn = incomingSignIn;
+        provider.rotateCurrentBearer({
+          userId: USER_ID,
+          bearerToken: incomingSignIn,
+        });
+      },
+      now: () => Date.now(),
+      setTimer: (handler, ms) => setTimeout(handler, ms),
+      clearTimer: (handle) => {
+        clearTimeout(handle);
+      },
+      leadMs: DEFAULT_REFRESH_LEAD_MS,
+      minDelayMs: DEFAULT_REFRESH_MIN_DELAY_MS,
+      onDiagnostic: null,
+    });
+
+    try {
+      runtime.start();
+      remote.session.start();
+      await vi.waitFor(() => expect(remote.session.isReady()).toBe(true));
+      refreshes.start();
+
+      await vi.advanceTimersByTimeAsync(130_000);
+      await vi.waitFor(() =>
+        expect(relayPeer.credentialUpdates).toHaveLength(1),
+      );
+      expect(mints).toEqual([incomingSignIn]);
+      const renewed = tokens.current(USER_ID, RELAY_HOST_ID)?.token ?? "";
+      expect(relayPeer.credentialUpdates).toEqual([{ bearer: renewed }]);
+      expect(readAccessTokenExpiryMs(renewed)).toBeGreaterThan(
+        Date.now() + 50 * 60_000,
+      );
+
+      // Past the outgoing sign-in's end, and short of the renewed token's
+      // own due time, the host keeps serving the session on the credential
+      // it was last handed, closing it only once that credential ends: the
+      // session stays up on the one connection, and nothing more is minted
+      // or pushed.
+      const pastOutgoingEnd = outgoingEnd * 1000 + 5 * 60_000;
+      while (Date.now() < pastOutgoingEnd) {
+        await vi.advanceTimersByTimeAsync(60_000);
+        const presented = String(relayPeer.credentialUpdates.at(-1)?.bearer);
+        expect(readAccessTokenExpiryMs(presented)).toBeGreaterThan(Date.now());
+        await relayPeer.sendSignOfLife();
+      }
+      expect(remote.session.isReady()).toBe(true);
+      expect(mints).toEqual([incomingSignIn]);
+      expect(relayPeer.credentialUpdates).toHaveLength(1);
+      expect(relayPeer.openCount).toBe(1);
+      expect(relayPeer.closeReasons).toEqual([]);
+      expect(relayPeer.errors).toEqual([]);
+    } finally {
+      refreshes.stop();
+      remote.session.close();
+      runtime.dispose();
+      retireAllRemoteSessions();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
     }
   });
 });

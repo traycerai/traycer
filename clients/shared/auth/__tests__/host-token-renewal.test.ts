@@ -37,6 +37,7 @@ import { MutableBearerLease } from "../bearer-source";
 import { mockLocalHostEntry } from "../../host-client/mock/mock-host-directory";
 import { NO_TRANSPORT_EVIDENCE } from "../../host-selection/transport-evidence";
 import { TEST_CLIENT_IDENTITY } from "../../test-fixtures/client-identity";
+import { unsignedJwt } from "../../test-fixtures/unsigned-jwt";
 import {
   FakeNativeWebSocket,
   liveBearer,
@@ -1244,6 +1245,56 @@ describe("two adopted tokens for one pair, the earlier-issued one's write landin
     await olderAdopt;
 
     expect(source.current(USER_ID, HOST_ID)).toEqual(NEWER);
+  });
+});
+
+describe("two tokens for one pair issued in the same second", () => {
+  const HOST_ID = "computer-same-second";
+
+  function hostTokenWith(claims: Record<string, unknown>): HostToken {
+    return { token: unsignedJwt(claims), expiresAtMs: 10_000_000_000 };
+  }
+
+  async function heldAfter(
+    first: HostToken,
+    second: HostToken,
+  ): Promise<HostToken | null> {
+    const source = createHostTokenSource({
+      persistence: createMemoryHostTokenPersistence(),
+      mint: () => Promise.resolve({ kind: "no-sign-in" }),
+      signIn: null,
+      now: () => 1_000,
+    });
+    const era = source.era(USER_ID);
+    await source.adopt(USER_ID, HOST_ID, first, era, () => true);
+    await source.adopt(USER_ID, HOST_ID, second, era, () => true);
+    return source.current(USER_ID, HOST_ID);
+  }
+
+  it("keeps the one that ends later, whichever is written last", async () => {
+    const long = hostTokenWith({ tokenVersion: 1, iat: 1_000, exp: 4_600 });
+    const short = hostTokenWith({ tokenVersion: 1, iat: 1_000, exp: 1_600 });
+
+    await expect(heldAfter(long, short)).resolves.toEqual(long);
+    await expect(heldAfter(short, long)).resolves.toEqual(long);
+  });
+
+  it("keeps the higher team access revision though it ends earlier", async () => {
+    const revised = hostTokenWith({
+      tokenVersion: 1,
+      iat: 1_000,
+      exp: 1_600,
+      team: { accessRevision: 5 },
+    });
+    const longer = hostTokenWith({
+      tokenVersion: 1,
+      iat: 1_000,
+      exp: 4_600,
+      team: { accessRevision: 4 },
+    });
+
+    await expect(heldAfter(revised, longer)).resolves.toEqual(revised);
+    await expect(heldAfter(longer, revised)).resolves.toEqual(revised);
   });
 });
 

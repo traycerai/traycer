@@ -270,6 +270,13 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
       return tokens.signInKey(userId);
     },
   );
+  bridge.handleSync(
+    RunnerHostSync.hostTokensSignInEndsAt,
+    (_event, userId: unknown) => {
+      assertString(userId, "hostTokensSignInEndsAt.userId");
+      return tokens.signInEndsAt(userId);
+    },
+  );
   bridge.handleInvoke(
     RunnerHostInvoke.hostTokensObtain,
     async (
