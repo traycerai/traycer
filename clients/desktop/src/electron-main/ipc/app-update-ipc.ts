@@ -1,6 +1,13 @@
 import { isValidCompatibilityEpoch } from "@traycer/protocol/framework/index";
 import { isDevBuild } from "../../config";
-import type { DesktopAppUpdateCheckIntent } from "../../ipc-contracts/app-update-types";
+import type {
+  DesktopAppUpdateCheckIntent,
+  DesktopAppUpdateSnapshot,
+} from "../../ipc-contracts/app-update-types";
+import type {
+  AppUpdateInstallRequest,
+  CrossWindowUnsyncableReport,
+} from "../../ipc-contracts/app-lifecycle-types";
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
@@ -9,12 +16,15 @@ import {
   checkForUpdatesNow,
   getAppUpdateSnapshot,
   installDownloadedUpdate,
+  isInstallingUpdate,
   onAppUpdateChange,
   resolveCompatRecovery,
   setAllowPrereleaseUpdates,
   startUpdateDownload,
 } from "../app/updater";
-import type { RunnerIpcBridge } from "./runner-ipc-bridge";
+import { log } from "../app/logger";
+import { readCrossWindowUnsyncableReport } from "./lifecycle-ipc";
+import type { IpcWindowRecord, RunnerIpcBridge } from "./runner-ipc-bridge";
 
 export function registerAppUpdateIpc(bridge: RunnerIpcBridge): void {
   bridge.handleInvoke(RunnerHostInvoke.appUpdateGetSnapshot, () =>
@@ -29,9 +39,35 @@ export function registerAppUpdateIpc(bridge: RunnerIpcBridge): void {
     startUpdateDownload(),
   );
 
-  bridge.handleInvoke(RunnerHostInvoke.appUpdateInstall, () =>
-    installDownloadedUpdate(),
-  );
+  bridge.handleInvoke(RunnerHostInvoke.appUpdateInstall, (event) => {
+    if (isInstallingUpdate()) return getAppUpdateSnapshot();
+    const windowId = bridge.resolveSenderWindowId(event);
+    const target =
+      windowId === null ? null : bridge.windowRegistry.getRecordById(windowId);
+    if (target === null) return getAppUpdateSnapshot();
+
+    const response = Promise.withResolvers<DesktopAppUpdateSnapshot>();
+    void bridge.unsyncedExitGate
+      .run(
+        {
+          kind: "custom",
+          windowId: null,
+          confirm: () =>
+            confirmInstall(bridge, target, () => {
+              response.resolve(getAppUpdateSnapshot());
+            }),
+        },
+        installDownloadedUpdate,
+      )
+      .then(
+        (snapshot) => response.resolve(snapshot ?? getAppUpdateSnapshot()),
+        (error: unknown) => {
+          log.warn("[updater] update install request failed", error);
+          response.reject(error);
+        },
+      );
+    return response.promise;
+  });
 
   // The RC opt-in the compatibility-recovery surface offers, and deliberately
   // the ONLY way a channel change is reachable: there is no general Settings
@@ -68,6 +104,50 @@ export function registerAppUpdateIpc(bridge: RunnerIpcBridge): void {
       bridge.fanOut(RunnerHostEvent.appUpdateChange, snapshot);
     }),
   );
+}
+
+async function confirmInstall(
+  bridge: RunnerIpcBridge,
+  target: IpcWindowRecord,
+  onPromptSent: () => void,
+): Promise<boolean> {
+  let shown = await readCrossWindowUnsyncableReport(bridge);
+  if (shown.epics.length === 0 && !shown.otherWindowsUnknown) return true;
+  for (;;) {
+    const decision = await bridge.quitDecisions.request(
+      target,
+      (windowId, requestId) => {
+        if (
+          bridge.windowRegistry.getRecordById(windowId)?.window !==
+          target.window
+        ) {
+          return false;
+        }
+        const sent = bridge.safeSendToWindow(
+          windowId,
+          RunnerHostEvent.appUpdateInstallRequested,
+          { requestId, ...shown } satisfies AppUpdateInstallRequest,
+        );
+        if (sent) onPromptSent();
+        return sent;
+      },
+      // The update dialog host can answer on the sign-in surface as well.
+      false,
+    );
+    if (decision !== "userConfirmedDiscard") return false;
+    const fresh = await readCrossWindowUnsyncableReport(bridge);
+    if (coversUpdateReport(shown, fresh)) return true;
+    shown = fresh;
+  }
+}
+
+function coversUpdateReport(
+  shown: CrossWindowUnsyncableReport,
+  fresh: CrossWindowUnsyncableReport,
+): boolean {
+  if (fresh.otherWindowsUnknown && !shown.otherWindowsUnknown) return false;
+  const shownIds = new Set(shown.epics.map((row) => row.epicId));
+  return fresh.epics.every((row) => shownIds.has(row.epicId));
 }
 
 function parseAppUpdateCheckIntent(

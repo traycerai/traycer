@@ -9,6 +9,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { UnsyncedCloseDialog } from "@/components/layout/dialogs/unsynced-close-dialog";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import {
   useRegistryUnsyncedEdits,
@@ -54,6 +55,7 @@ interface FreshUnsyncedSnapshotResponse {
 
 interface QuitRequest {
   readonly requestId: string | null;
+  readonly kind: "quit" | "close-window" | null;
   readonly snapshot: ReadonlyArray<AppLifecycleUnsyncedEditsEntry>;
 }
 
@@ -75,6 +77,9 @@ interface AppLifecycleWindowBridge {
     snapshot: ReadonlyArray<UnsyncedEditsEntry>,
   ): Promise<void>;
   onQuitRequested(handler: (request: unknown) => void): { dispose: () => void };
+  onQuitRequestWithdrawn?: (
+    handler: (withdrawal: { readonly requestId: string }) => void,
+  ) => { dispose: () => void };
   acknowledgeQuitRequest?: (requestId: string) => Promise<void>;
   respondToQuitRequest(decision: QuitDecisionPayload): Promise<void>;
   onGetFreshUnsyncedSnapshot?: (
@@ -118,15 +123,13 @@ export function QuitInterceptBridge(): null | React.ReactElement {
   const registry = getOpenEpicRegistry();
   const liveUnsynced = useRegistryUnsyncedEdits(registry);
   const appLifecycle = useMemo(() => readAppLifecycle(), []);
-  const quitDecisionResolvedRef = useRef(false);
-  const quitRequestIdRef = useRef<string | null>(null);
+  const currentRequest = useRef<QuitRequest | null>(null);
   const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
 
   // Freeze the snapshot that was in flight when `quitRequested` fired. The
   // dialog renders a union of this set with the live registry so titles do
   // not vanish mid-dialog if the underlying session disposes.
-  const [quitSnapshot, setQuitSnapshot] =
-    useState<ReadonlyArray<AppLifecycleUnsyncedEditsEntry> | null>(null);
+  const [quitRequest, setQuitRequest] = useState<QuitRequest | null>(null);
 
   const cancelAmbientPushRef = useRef<() => void>(() => undefined);
 
@@ -189,6 +192,11 @@ export function QuitInterceptBridge(): null | React.ReactElement {
     };
   }, [appLifecycle, registry]);
 
+  const clearRequest = useCallback(() => {
+    currentRequest.current = null;
+    setQuitRequest(null);
+  }, []);
+
   useEffect(() => {
     if (appLifecycle === null) return;
     const subscription = appLifecycle.onQuitRequested((incoming) => {
@@ -196,107 +204,84 @@ export function QuitInterceptBridge(): null | React.ReactElement {
       if (request.requestId !== null) {
         void appLifecycle.acknowledgeQuitRequest?.(request.requestId);
       }
-      if (request.snapshot.length === 0) {
-        // Defensive: main should have filtered empty snapshots, but if one
-        // slips through just let the quit proceed.
+      if (
+        request.snapshot.length === 0 ||
+        (request.kind !== null && registry.getUnsyncedEdits().length === 0)
+      ) {
         void appLifecycle.respondToQuitRequest(
           buildQuitDecisionPayload(request.requestId, "proceed"),
         );
         return;
       }
-      quitRequestIdRef.current = request.requestId;
-      quitDecisionResolvedRef.current = false;
-      setQuitSnapshot(request.snapshot);
+      currentRequest.current = request;
+      setQuitRequest(request);
     });
+    const withdrawn = appLifecycle.onQuitRequestWithdrawn?.(({ requestId }) => {
+      if (currentRequest.current?.requestId === requestId) clearRequest();
+    });
+    if (withdrawn !== undefined) {
+      // Advertising readiness after the first debounce leaves a newly
+      // mounted AppShell out of quit's fresh query.
+      cancelAmbientPushRef.current();
+      void appLifecycle.setUnsyncedEditsSnapshot(registry.getUnsyncedEdits());
+    }
     return () => {
       subscription.dispose();
+      withdrawn?.dispose();
     };
-  }, [appLifecycle]);
+  }, [appLifecycle, clearRequest, registry]);
 
-  // While waiting, auto-resolve `proceed` the moment every affected session
-  // has drained. We subscribe directly to the registry so the state flip
-  // happens from an external-event callback rather than inside a
-  // snapshot-derived effect body.
-  //
-  // The gate stays "no rows at all" and deliberately does NOT skip rows that
-  // cannot sync. Skipping them would auto-quit while a retained buffer still
-  // held unsynced work, destroying it with no decision from anyone - the
-  // original F10 data loss reached through a third door. An un-syncable row
-  // therefore holds this gate open for ever by construction, which is exactly
-  // why the dialog below has to offer a real way out instead of a wait.
-  useEffect(() => {
-    if (quitSnapshot === null || appLifecycle === null) return;
-    const check = () => {
-      if (quitDecisionResolvedRef.current) return;
-      if (registry.getUnsyncedEdits().length > 0) return;
-      quitDecisionResolvedRef.current = true;
+  const respond = useCallback(
+    (decision: QuitDecision) => {
+      const request = currentRequest.current;
+      if (appLifecycle === null || request === null) return;
+      clearRequest();
+      // Legacy main processes expect the renderer to discard immediately.
+      // A scoped request is consent only: another window can still veto.
+      if (decision === "userConfirmedDiscard" && request.kind === null) {
+        for (const entry of registry.getUnsyncedEdits()) {
+          try {
+            registry.drainUnsyncedEdits(entry.epicId);
+          } catch {
+            // Continue discarding other Epic rows.
+          }
+        }
+      }
       void appLifecycle.respondToQuitRequest(
-        buildQuitDecisionPayload(quitRequestIdRef.current, "proceed"),
+        buildQuitDecisionPayload(request.requestId, decision),
       );
-      quitRequestIdRef.current = null;
-      setQuitSnapshot(null);
+    },
+    [appLifecycle, clearRequest, registry],
+  );
+
+  useEffect(() => {
+    if (quitRequest === null) return;
+    const check = (): void => {
+      if (currentRequest.current !== quitRequest) return;
+      if (registry.getUnsyncedEdits().length === 0) respond("proceed");
     };
     const unsubscribe = registry.subscribe(check);
     check();
-    return () => {
-      unsubscribe();
-    };
-  }, [appLifecycle, quitSnapshot, registry]);
+    return unsubscribe;
+  }, [quitRequest, registry, respond]);
 
-  const handleDiscard = useCallback(() => {
-    if (appLifecycle === null || quitDecisionResolvedRef.current) return;
-    quitDecisionResolvedRef.current = true;
-    // Drain in-memory edits on every dirty session before responding so main
-    // does not race the teardown and so the next mount sees a clean slate.
-    for (const entry of registry.getUnsyncedEdits()) {
-      try {
-        // Per epic, not per handle. A row can cover a live session AND
-        // buffers retained across a host re-point; `get(epicId)` returns only
-        // the live one, so draining through it would leave the retained edits
-        // behind after a Discard the user believes covered the whole row.
-        registry.drainUnsyncedEdits(entry.epicId);
-      } catch {
-        // Ignore per-session failures - the quit must continue either way.
-      }
-    }
-    void appLifecycle.respondToQuitRequest(
-      buildQuitDecisionPayload(
-        quitRequestIdRef.current,
-        "userConfirmedDiscard",
-      ),
+  const handleDiscard = (): void => respond("userConfirmedDiscard");
+  const handleCancel = (): void => respond("userCancelled");
+
+  if (appLifecycle === null || quitRequest === null) return null;
+  if (quitRequest.kind === "close-window") {
+    return (
+      <UnsyncedCloseDialog
+        open
+        epicId={null}
+        mode="close-window"
+        onWait={handleCancel}
+        onDiscard={handleDiscard}
+      />
     );
-    quitRequestIdRef.current = null;
-    setQuitSnapshot(null);
-  }, [appLifecycle, registry]);
-
-  /**
-   * Abandon the quit: the app keeps running and every unsynced edit, retained
-   * buffers included, is left exactly as it was.
-   *
-   * Main resolves its `requestQuitDecision` promise with this and calls
-   * `resetQuitting()`; it is deliberately not expressed as a rejection, because
-   * rejection already means "the window died" there and the two must stay
-   * distinguishable. Clearing `quitSnapshot` here is what actually releases the
-   * user - main staying alive is not enough on its own, since this modal is
-   * what is covering the app.
-   */
-  const handleCancel = useCallback(() => {
-    if (appLifecycle === null || quitDecisionResolvedRef.current) return;
-    quitDecisionResolvedRef.current = true;
-    void appLifecycle.respondToQuitRequest(
-      buildQuitDecisionPayload(quitRequestIdRef.current, "userCancelled"),
-    );
-    quitRequestIdRef.current = null;
-    // Both refs are re-armed by `onQuitRequested`, so a later Cmd+Q still gets
-    // a fresh decision rather than being swallowed by this one.
-    setQuitSnapshot(null);
-  }, [appLifecycle]);
-
-  if (appLifecycle === null || quitSnapshot === null) {
-    return null;
   }
 
-  const displayedEntries = mergeEntries(quitSnapshot, liveUnsynced);
+  const displayedEntries = mergeEntries(quitRequest.snapshot, liveUnsynced);
   const epicCount = displayedEntries.length;
 
   return (
@@ -430,20 +415,21 @@ function toRecord(value: unknown): Record<string, unknown> | null {
 
 function parseQuitRequest(value: unknown): QuitRequest {
   if (Array.isArray(value)) {
-    return { requestId: null, snapshot: parseQuitSnapshot(value) };
+    return { requestId: null, kind: null, snapshot: parseQuitSnapshot(value) };
   }
   const obj = toRecord(value);
   if (obj === null) {
-    return { requestId: null, snapshot: [] };
+    return { requestId: null, kind: null, snapshot: [] };
   }
   if (!Array.isArray(obj.snapshot)) {
-    return { requestId: null, snapshot: [] };
+    return { requestId: null, kind: null, snapshot: [] };
   }
   return {
     requestId:
       typeof obj.requestId === "string" && obj.requestId.length > 0
         ? obj.requestId
         : null,
+    kind: obj.kind === "quit" || obj.kind === "close-window" ? obj.kind : null,
     snapshot: parseQuitSnapshot(obj.snapshot),
   };
 }

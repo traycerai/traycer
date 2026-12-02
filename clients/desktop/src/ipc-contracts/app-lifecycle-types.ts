@@ -47,6 +47,11 @@ export type QuitDecision = "proceed" | "userConfirmedDiscard" | "userCancelled";
 export interface QuitRequest {
   readonly requestId: string;
   readonly snapshot: UnsyncedEditsSnapshot;
+  readonly kind: "quit" | "close-window";
+}
+
+export interface QuitRequestWithdrawal {
+  readonly requestId: string;
 }
 
 export interface QuitDecisionResponse {
@@ -71,6 +76,12 @@ export interface AppLifecycleBridge {
   quit(): Promise<void>;
   setUnsyncedEditsSnapshot(snapshot: UnsyncedEditsSnapshot): Promise<void>;
   onQuitRequested(handler: (request: QuitRequest) => void): Disposable;
+  onQuitRequestWithdrawn(
+    handler: (withdrawal: QuitRequestWithdrawal) => void,
+  ): Disposable;
+  onAppUpdateInstallRequested(
+    handler: (request: AppUpdateInstallRequest) => void,
+  ): Disposable;
   acknowledgeQuitRequest(requestId: string): Promise<void>;
   respondToQuitRequest(response: QuitDecisionResponse): Promise<void>;
   onGetFreshUnsyncedSnapshot(
@@ -107,4 +118,8 @@ export interface CrossWindowUnsyncableReport {
    * Whatever `epics` names is then only a LOWER BOUND on the work at risk.
    */
   readonly otherWindowsUnknown: boolean;
+}
+
+export interface AppUpdateInstallRequest extends CrossWindowUnsyncableReport {
+  readonly requestId: string;
 }

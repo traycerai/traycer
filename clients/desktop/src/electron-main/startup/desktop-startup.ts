@@ -78,7 +78,6 @@ import {
   QUIT_HOST_MUTATION_DRAIN_TIMEOUT_MS,
   runUpdateInstallQuitSequence,
 } from "./update-install-quit";
-import { applyQuitDecision } from "./quit-decision";
 import {
   QUIT_STOP_DEADLINE_MS,
   QUIT_STOPPING_REVEAL_DELAY_MS,
@@ -137,6 +136,7 @@ import {
   isRelocationRelaunchPending,
   isUpdateBlockedByLocation,
   maybePromptRelocateToApplications,
+  registerRelocationExitGate,
   UPDATE_BLOCKED_LOCATION_REASON,
 } from "../app/relocate-to-applications";
 import {
@@ -708,54 +708,106 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   // Set on the first before-quit pass. Ordinary window close remains a
   // separate lifecycle and takes one final browser capture first.
   const shellQuitState = new ShellQuitState();
+  let appExitAuthorized = false;
   const closingWindowIds = new Set<string>();
+  const approvedNativeCloses = new Set<string>();
   let zoomController: WindowZoomController | null = null;
   let windowRegistry: WindowRegistry | null = null;
   // Built once the tray and the lifecycle service exist; until then a close
   // is an ordinary close.
   let closeToTray: CloseToTray | null = null;
-  /**
-   * Read `state.bridge` / `windowRegistry` at call time: a window can close
-   * before the bridge exists, and a `close` listener captured at window
-   * construction must not silently skip the final browser capture in that
-   * gap.
-   *
-   * Close-to-tray goes first: a last window it hides is not closing, so its
-   * browser guests stay alive and need no final capture. A close it lets
-   * through (re-issued) comes back here and takes the capture path below.
-   */
-  function onWindowClose(windowId: string, event: ElectronEvent): void {
-    if (closeToTray?.interceptClose(windowId, event) === true) return;
+  async function requestWindowClose(
+    windowId: string,
+    close: () => void,
+  ): Promise<void> {
     const bridge = state.bridge;
-    const registry = windowRegistry;
-    if (bridge === null || registry === null) return;
-    if (
-      shellQuitState.isQuitting() ||
-      !bridge.needsFinalBrowserCaptureForWindow(windowId)
-    ) {
+    const window = windowRegistry?.getWindowById(windowId);
+    if (window == null || window.isDestroyed()) return;
+    if (bridge === null || appExitAuthorized) {
+      close();
       return;
     }
-    event.preventDefault();
-    if (closingWindowIds.has(windowId)) return;
+    if (shellQuitState.isQuitting() || closingWindowIds.has(windowId)) return;
     closingWindowIds.add(windowId);
-    void bridge
-      .prepareBrowserWindowClose(windowId)
-      .catch((error: unknown) => {
-        log.warn("[desktop] final browser capture failed during window close", {
+    try {
+      await bridge.unsyncedExitGate.run(
+        {
+          kind: "close-window",
           windowId,
-          error,
-        });
-      })
-      .finally(() => {
-        closingWindowIds.delete(windowId);
-        void registry.forceCloseById(windowId);
-      });
+          timeoutMs: QUIT_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS,
+          askNatively: async () => {
+            if (window.isDestroyed() || shellQuitState.isQuitting())
+              return false;
+            const { response } = await dialog.showMessageBox(window, {
+              type: "warning",
+              message: "You have unsynced changes.",
+              buttons: ["Close anyway", "Keep open"],
+              defaultId: 1,
+              cancelId: 1,
+              noLink: true,
+            });
+            return response === 0;
+          },
+        },
+        async () => {
+          if (shellQuitState.isQuitting()) return;
+          if (bridge.needsFinalBrowserCaptureForWindow(windowId)) {
+            await bridge
+              .prepareBrowserWindowClose(windowId)
+              .catch((error: unknown) => {
+                log.warn(
+                  "[desktop] final browser capture failed during window close",
+                  {
+                    windowId,
+                    error,
+                  },
+                );
+              });
+          }
+          if (
+            !shellQuitState.isQuitting() &&
+            windowRegistry?.getWindowById(windowId) === window &&
+            !window.isDestroyed()
+          ) {
+            close();
+          }
+        },
+      );
+    } finally {
+      closingWindowIds.delete(windowId);
+    }
+  }
+
+  function onWindowClose(windowId: string, event: ElectronEvent): void {
+    if (appExitAuthorized || approvedNativeCloses.has(windowId)) return;
+    // Electron's native updater can close windows before emitting before-quit.
+    // The install IPC has already approved this teardown under the update policy.
+    if (isInstallingUpdate()) {
+      shellQuitState.markQuitting();
+      return;
+    }
+    if (closeToTray?.interceptClose(windowId, event) === true) return;
+    if (state.bridge === null || windowRegistry === null) return;
+    const window = windowRegistry.getWindowById(windowId);
+    if (window === null) return;
+    event.preventDefault();
+    void requestWindowClose(windowId, () => {
+      approvedNativeCloses.add(windowId);
+      try {
+        window.close();
+      } finally {
+        approvedNativeCloses.delete(windowId);
+      }
+    }).catch((error: unknown) => {
+      log.warn("[desktop] window close failed", { windowId, error });
+    });
   }
   installAppIconBadgeOutput(
     appIconBadgeWindows,
     (windowId) => windowRegistry?.getWindowById(windowId) ?? null,
   );
   windowRegistry = new WindowRegistry({
+    beforeForceClose: requestWindowClose,
     createWindow: (request) => {
       const zoomFactor =
         zoomController?.getZoomFactor() ??
@@ -1156,19 +1208,25 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     });
   }
 
-  wireAppLifecycle(state, {
-    host,
-    hostController,
-    hostLifecycle,
-    menu,
-    windowRegistry,
-    hiddenToTray,
-    bridge,
-    tray,
-    desktopStateStore,
-    windowGeometryPersistence,
-    quitState: shellQuitState,
-  });
+  wireAppLifecycle(
+    state,
+    {
+      host,
+      hostController,
+      hostLifecycle,
+      menu,
+      windowRegistry,
+      hiddenToTray,
+      bridge,
+      tray,
+      desktopStateStore,
+      windowGeometryPersistence,
+      quitState: shellQuitState,
+    },
+    () => {
+      appExitAuthorized = true;
+    },
+  );
 
   return {
     host,
@@ -1625,7 +1683,11 @@ interface LifecycleServices {
   readonly quitState: ShellQuitState;
 }
 
-function wireAppLifecycle(state: BootState, services: LifecycleServices): void {
+function wireAppLifecycle(
+  state: BootState,
+  services: LifecycleServices,
+  authorizeWindowTeardown: () => void,
+): void {
   app.on("window-all-closed", () => {
     // macOS: keep the app alive so the dock / tray stays responsive.
     if (process.platform !== "darwin") {
@@ -1643,6 +1705,13 @@ function wireAppLifecycle(state: BootState, services: LifecycleServices): void {
   // Flag flipped once the quit is authorized. Subsequent `before-quit` fires
   // short-circuit so `app.quit()` can complete.
   let quitAuthorized = false;
+  services.bridge.disposeFns.push(
+    registerRelocationExitGate(
+      async () =>
+        !services.quitState.isQuitting() &&
+        (await runUnsyncedEditsGate(services.bridge)) === "proceed",
+    ),
+  );
 
   const flushShellState = async (): Promise<void> => {
     await Promise.all([
@@ -1656,6 +1725,7 @@ function wireAppLifecycle(state: BootState, services: LifecycleServices): void {
   };
 
   const teardownShellObservers = (): void => {
+    authorizeWindowTeardown();
     log.info("[desktop] before-quit - disposing bridge and tray");
     services.menu.dispose();
     services.bridge.dispose();
@@ -1826,48 +1896,14 @@ function wireAppLifecycle(state: BootState, services: LifecycleServices): void {
  * chose to quit anyway, `stay-open` when they cancelled or the intercept
  * failed (the safe direction for an answer nothing here understood).
  */
-function runUnsyncedEditsGate(
+async function runUnsyncedEditsGate(
   bridge: RunnerIpcBridge,
 ): Promise<"proceed" | "stay-open"> {
-  return bridge
-    .requestFreshUnsyncedSnapshot(QUIT_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS)
-    .then((snapshot): Promise<"proceed" | "stay-open"> | "proceed" => {
-      if (!bridge.hasUnsyncedEdits()) {
-        log.info(
-          "[desktop] before-quit - no unsynced edits after fresh query",
-          {
-            affectedEpics: snapshot.length,
-          },
-        );
-        return "proceed";
-      }
-      log.info(
-        "[desktop] before-quit intercepted - awaiting renderer decision",
-        { affectedEpics: snapshot.length },
-      );
-      return bridge
-        .requestQuitDecision(snapshot)
-        .then((decision) => {
-          let outcome: "proceed" | "stay-open" = "stay-open";
-          applyQuitDecision(decision, {
-            authorizeQuitAfterFlush: () => {
-              outcome = "proceed";
-            },
-            stayOpen: () => {
-              outcome = "stay-open";
-            },
-          });
-          return outcome;
-        })
-        .catch((err: unknown): "stay-open" => {
-          log.warn("[desktop] quit decision failed - staying alive", err);
-          return "stay-open";
-        });
-    })
-    .catch((err: unknown): "stay-open" => {
-      log.warn("[desktop] fresh-snapshot query failed - staying alive", err);
-      return "stay-open";
-    });
+  const result = await bridge.unsyncedExitGate.run(
+    { kind: "quit", timeoutMs: QUIT_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS },
+    () => "proceed" as const,
+  );
+  return result ?? "stay-open";
 }
 
 /**

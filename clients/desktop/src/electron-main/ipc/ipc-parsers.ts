@@ -10,6 +10,7 @@ import type {
 } from "../../ipc-contracts/host-types";
 import type {
   QuitDecision,
+  QuitDecisionResponse,
   UnsyncedEditsSnapshot,
   UnsyncedEditsSnapshotEntry,
 } from "../../ipc-contracts/app-lifecycle-types";
@@ -299,28 +300,15 @@ export function parseQuitDecision(value: unknown): QuitDecision {
   return "userCancelled";
 }
 
-export interface ParsedQuitDecisionResponse {
-  readonly requestId: string | null;
-  readonly decision: QuitDecision;
-  readonly legacy: boolean;
-}
-
 export function parseQuitDecisionResponse(
   value: unknown,
-): ParsedQuitDecisionResponse {
-  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
-    const obj = value as Record<string, unknown>;
-    const requestId = parseRequestId(obj.requestId);
-    return {
-      requestId,
-      decision: parseQuitDecision(obj.decision),
-      legacy: false,
-    };
-  }
+): QuitDecisionResponse | null {
+  if (!isPlainRecord(value)) return null;
+  const requestId = parseRequestId(value.requestId);
+  if (requestId === null) return null;
   return {
-    requestId: null,
-    decision: parseQuitDecision(value),
-    legacy: true,
+    requestId,
+    decision: parseQuitDecision(value.decision),
   };
 }
 

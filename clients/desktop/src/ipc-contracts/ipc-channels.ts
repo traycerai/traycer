@@ -561,6 +561,8 @@ export const RunnerHostEvent = {
     "runnerHost:event:notificationForegroundDisplay",
   trayEpicSelected: "runnerHost:event:trayEpicSelected",
   quitRequested: "runnerHost:event:quitRequested",
+  quitRequestWithdrawn: "runnerHost:event:quitRequestWithdrawn",
+  appUpdateInstallRequested: "runnerHost:event:appUpdateInstallRequested",
   getFreshUnsyncedSnapshot: "runnerHost:event:getFreshUnsyncedSnapshot",
   windowsChange: "runnerHost:event:windows:change",
   ownershipChange: "runnerHost:event:windows:ownership:change",

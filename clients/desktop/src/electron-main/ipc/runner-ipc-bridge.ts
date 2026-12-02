@@ -30,8 +30,10 @@ import type { ZoomPercent } from "../../ipc-contracts/zoom-types";
 import type { DesktopPublishedHostSnapshot } from "../../ipc-contracts/host-types";
 import type {
   QuitDecision,
+  QuitRequest,
   UnsyncedEditsSnapshot,
 } from "../../ipc-contracts/app-lifecycle-types";
+import { UnsyncedExitGate } from "./unsynced-exit-gate";
 import type {
   HostQuitDecisionMode,
   HostQuitDecisionRequest,
@@ -670,6 +672,12 @@ interface FreshSnapshotWaiter {
   readonly resolveStale: () => void;
 }
 
+export interface WindowUnsyncedSnapshot {
+  readonly record: IpcWindowRecord;
+  readonly snapshot: UnsyncedEditsSnapshot;
+  readonly fresh: boolean;
+}
+
 /**
  * Installs `ipcMain.handle` endpoints that back the preload `contextBridge`
  * surface. Each handler mirrors the shape of `IRunnerHost` from
@@ -712,6 +720,7 @@ export class RunnerIpcBridge {
   pendingAuthReturnSignal = false;
   readonly appLifecycleReadyWindowIds = new Set<string>();
   readonly unsyncedEditsSnapshots = new Map<string, UnsyncedEditsSnapshot>();
+  readonly unsyncedExitGate = new UnsyncedExitGate(this);
   /**
    * Pending unsynced-edits quit decisions. Each quit request carries a
    * requestId so late acknowledgements or decisions from a previous attempt
@@ -724,7 +733,13 @@ export class RunnerIpcBridge {
     revealTarget: (windowId) => {
       this.windowRegistry.focusById(windowId);
     },
-    onAbandoned: null,
+    onAbandoned: (waiter) => {
+      this.safeSendToWindow(
+        waiter.windowId,
+        RunnerHostEvent.quitRequestWithdrawn,
+        { requestId: waiter.requestId },
+      );
+    },
   });
   /**
    * Windows whose preload reported a live `hostLifecycle.onQuitRequest`
@@ -1101,26 +1116,40 @@ export class RunnerIpcBridge {
     readonly snapshot: UnsyncedEditsSnapshot;
     readonly anyWindowStale: boolean;
   }> {
-    // Only windows that have MOUNTED the lifecycle bridge are asked - the same
-    // gate `requestQuitDecision` applies. A window that never pushed a
-    // snapshot (the readiness gate is blocking it, or it is on the sign-in
-    // route) has no `AppShell`, so no Epic canvas and no session to hold
-    // unsynced work; asking it anyway made it time out on EVERY install click
-    // for the rest of the session and report `otherWindowsUnknown` for a
-    // window that structurally could not hold anything - fail-closed in the
-    // wrong direction. Once ready, a window stays in the set until it closes,
-    // so a window that mounted and later blanks is still asked (and times
-    // out honestly).
-    const requests = this.windowRegistry
+    return this.requestWindowUnsyncedSnapshots(null, timeoutMs).then(
+      (results) => ({
+        snapshot: aggregateUnsyncedSnapshots(
+          results.map((result) => result.snapshot),
+        ),
+        anyWindowStale: results.some((result) => !result.fresh),
+      }),
+    );
+  }
+
+  requestWindowUnsyncedSnapshots(
+    windowId: string | null,
+    timeoutMs: number,
+  ): Promise<readonly WindowUnsyncedSnapshot[]> {
+    const records = this.windowRegistry
       .records()
-      .filter((record) => this.appLifecycleReadyWindowIds.has(record.windowId))
-      .map((record) => {
-        return this.requestFreshUnsyncedSnapshotForWindow(record, timeoutMs);
-      });
-    return Promise.all(requests).then((results) => ({
-      snapshot: this.getUnsyncedEditsSnapshot(),
-      anyWindowStale: results.some((result) => !result.fresh),
-    }));
+      .filter((record) => windowId === null || record.windowId === windowId);
+    return Promise.all(
+      records.flatMap((record) => {
+        if (this.appLifecycleReadyWindowIds.has(record.windowId)) {
+          return [
+            this.requestFreshUnsyncedSnapshotForWindow(record, timeoutMs).then(
+              (result) => ({ record, ...result }),
+            ),
+          ];
+        }
+        // A renderer that never mounted AppShell holds no Epic sessions.
+        // A previously ready renderer may still have a cached dirty snapshot.
+        const snapshot = this.unsyncedEditsSnapshots.get(record.windowId);
+        return snapshot === undefined
+          ? []
+          : [Promise.resolve({ record, snapshot, fresh: false })];
+      }),
+    );
   }
 
   /**
@@ -1192,23 +1221,20 @@ export class RunnerIpcBridge {
     );
   }
 
-  /**
-   * Sends a `quitRequested` event to the renderer and resolves with the
-   * renderer's decision. Used by the `before-quit` handler to coordinate the
-   * "Saving - please wait" modal with the Electron shutdown sequence. The
-   * caller provides the already-aggregated snapshot; this method only targets
-   * the MRU renderer and fails closed when that renderer is not ready, cannot
-   * receive the event, or never acknowledges that it has started servicing it.
-   * The target is shown and focused first (`RendererDecisionRequests`).
-   */
-  requestQuitDecision(snapshot: UnsyncedEditsSnapshot): Promise<QuitDecision> {
+  requestQuitDecision(
+    target: IpcWindowRecord | null,
+    kind: QuitRequest["kind"],
+    snapshot: UnsyncedEditsSnapshot,
+  ): Promise<QuitDecision> {
     return this.quitDecisions.request(
-      this.windowRegistry.getMruRecord(),
+      target,
       (windowId, requestId) =>
         this.safeSendToWindow(windowId, RunnerHostEvent.quitRequested, {
           requestId,
+          kind,
           snapshot,
-        }),
+        } satisfies QuitRequest),
+      true,
     );
   }
 
@@ -1232,6 +1258,7 @@ export class RunnerIpcBridge {
           RunnerHostEvent.hostQuitRequest,
           hostQuitDecisionRequestFor(requestId, prompt),
         ),
+      true,
     );
   }
 

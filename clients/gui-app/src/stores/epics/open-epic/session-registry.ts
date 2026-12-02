@@ -293,6 +293,11 @@ interface EpicRegistrySession {
   pendingPark: boolean;
 }
 
+function countPendingWriteCommands(state: OpenEpicState): number {
+  return state.writeCommands.filter((command) => command.state === "pending")
+    .length;
+}
+
 function eligibilityKeyFor(
   epicId: string,
   handle: OpenEpicStoreHandle,
@@ -311,7 +316,7 @@ function eligibilityKeyFor(
   // session that just became evictable would wait for an unrelated write.
   // The separate unknown-episode timestamp detects changes in fleet reach
   // and stale turn evidence even when the terms below stay unchanged.
-  return `${holdsNothingToLose(state) ? 1 : 0}:${agentActivityPlaneAnswers() ? 1 : 0}:${agentActivityPlaneCoversHost(handle.hostId) ? 1 : 0}:${agentActivityPlaneReportsEpicTurn(epicId) ? 1 : 0}:${state.isDirty ? 1 : 0}:${state.unsyncedQueueSize}:${state.writeCommands.length}:${metaTitle}:${liveTitle}`;
+  return `${holdsNothingToLose(state) ? 1 : 0}:${agentActivityPlaneAnswers() ? 1 : 0}:${agentActivityPlaneCoversHost(handle.hostId) ? 1 : 0}:${agentActivityPlaneReportsEpicTurn(epicId) ? 1 : 0}:${state.isDirty ? 1 : 0}:${state.unsyncedQueueSize}:${state.writeCommands.length}:${countPendingWriteCommands(state)}:${metaTitle}:${liveTitle}`;
 }
 
 /**
@@ -1840,14 +1845,15 @@ export class OpenEpicSessionRegistry {
       const state = session.handle.store.getState();
       const retainedBucket = this.retained.get(session.epicId) ?? [];
       const retainedQueueSize = sumRetainedQueueSize(retainedBucket);
+      const pendingWriteCount = countPendingWriteCommands(state);
       seen.add(session.epicId);
-      // The row's EXISTENCE condition, not just its content: a clean live
-      // session beside a dirty retained buffer must still produce a row.
-      // Skipping on the live entry alone is exactly the state a re-point
-      // leaves behind - new session established and clean, retained buffer
-      // holding everything unsynced - so the first moment this matters is the
-      // first moment F10 does.
-      if (!state.isDirty && retainedBucket.length === 0) continue;
+      if (
+        !state.isDirty &&
+        pendingWriteCount === 0 &&
+        retainedBucket.length === 0
+      ) {
+        continue;
+      }
       out.push({
         epicId: session.epicId,
         title: resolveUnsyncedTitle(
@@ -1856,8 +1862,9 @@ export class OpenEpicSessionRegistry {
           ),
           session.epicId,
         ),
-        queueSize: state.unsyncedQueueSize + retainedQueueSize,
-        isDirty: state.isDirty || retainedBucket.length > 0,
+        queueSize:
+          state.unsyncedQueueSize + retainedQueueSize + pendingWriteCount,
+        isDirty: true,
         // Keyed on the RETENTION alone, never on the live session's state: the
         // live half's dirtiness is a different question and must not enter.
         // An epic can hold both at once, and the retained half is destroyed

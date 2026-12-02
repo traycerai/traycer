@@ -5,10 +5,12 @@ import {
 } from "../ipc-contracts/ipc-channels";
 import type {
   AppLifecycleBridge,
+  AppUpdateInstallRequest,
   CrossWindowUnsyncableReport,
   FreshUnsyncedSnapshotResponse,
   QuitDecisionResponse,
   QuitRequest,
+  QuitRequestWithdrawal,
   UnsyncedEditsSnapshot,
 } from "../ipc-contracts/app-lifecycle-types";
 import { subscribe } from "./subscribe";
@@ -35,6 +37,16 @@ export function buildLifecycleBridge(): LifecycleBridgeSurface {
         ) as Promise<void>,
       onQuitRequested: (handler) =>
         subscribe<QuitRequest>(RunnerHostEvent.quitRequested, handler),
+      onQuitRequestWithdrawn: (handler) =>
+        subscribe<QuitRequestWithdrawal>(
+          RunnerHostEvent.quitRequestWithdrawn,
+          handler,
+        ),
+      onAppUpdateInstallRequested: (handler) =>
+        subscribe<AppUpdateInstallRequest>(
+          RunnerHostEvent.appUpdateInstallRequested,
+          handler,
+        ),
       acknowledgeQuitRequest: (requestId: string) =>
         ipcRenderer.invoke(
           RunnerHostInvoke.acknowledgeQuitRequest,

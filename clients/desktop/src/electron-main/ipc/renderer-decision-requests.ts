@@ -38,9 +38,9 @@ export interface RendererDecisionTarget {
  * unsynced-edits intercept (`requestQuitDecision`) and the host quit modal
  * (`requestHostQuitDecision`). One implementation, so the two cannot drift:
  *
- * - MRU targeting: the caller passes the target; it must be in
- *   `readyWindowIds` (a window that advertised it can answer), or the request
- *   fails closed at once.
+ * - The caller supplies the target. A caller can require that the window has
+ *   advertised readiness before sending; every request still has to be
+ *   acknowledged.
  * - The target is revealed (shown and focused) before the request is sent:
  *   after a close-to-tray the most recent window is hidden, and a question
  *   answered in a hidden window is one the person never sees.
@@ -94,11 +94,12 @@ export class RendererDecisionRequests<TDecision> {
   request(
     target: RendererDecisionTarget | null,
     send: (windowId: string, requestId: string) => boolean,
+    requireReady: boolean,
   ): Promise<TDecision> {
     if (target === null) {
       return Promise.reject(new Error(this.messages.noWindow));
     }
-    if (!this.readyWindowIds.has(target.windowId)) {
+    if (requireReady && !this.readyWindowIds.has(target.windowId)) {
       return Promise.reject(new Error(this.messages.notReady));
     }
     this.rejectWhere(
@@ -150,22 +151,15 @@ export class RendererDecisionRequests<TDecision> {
   }
 
   /**
-   * Remove and return the waiter an answer from `windowId` settles: the one
-   * with `requestId`, or - for a legacy answer that carries no id - that
-   * window's first. `null` for an unknown or stale answer, which the caller
-   * ignores.
+   * Consume a reply only from the window and request that are waiting for it.
    */
   take(
     windowId: string,
-    requestId: string | null,
-    legacy: boolean,
+    requestId: string,
   ): RendererDecisionWaiter<TDecision> | null {
-    const waiterIndex = legacy
-      ? this.waiters.findIndex((entry) => entry.windowId === windowId)
-      : this.waiters.findIndex(
-          (entry) =>
-            entry.windowId === windowId && entry.requestId === requestId,
-        );
+    const waiterIndex = this.waiters.findIndex(
+      (entry) => entry.windowId === windowId && entry.requestId === requestId,
+    );
     if (waiterIndex === -1) {
       return null;
     }
