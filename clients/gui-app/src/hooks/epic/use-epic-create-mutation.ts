@@ -54,9 +54,11 @@ import {
   toastUnknownOutcomeWithRetryGuidance,
 } from "@/lib/host-error-toast";
 import {
+  createLeftNoAnswer,
   createOutcomeIsDecidable,
   pollEpicExistence,
 } from "@/lib/epics/epic-existence-poll";
+import { landingSendDeadlineSignal } from "@/lib/epics/held-landing-sends";
 import { reportEpicCreateRefusal } from "@/lib/epics/report-epic-create-refusal";
 import { hashOnlyImageHashes } from "@/lib/composer/image-atoms";
 import {
@@ -199,6 +201,9 @@ export function useEpicCreateForClient(
       return redispatch();
     },
     mapDispatchError: asCreateWithoutCloudVerdictError,
+    // A landing Send's create is cancelled at its deadline, so a host that
+    // comes back later never receives it from this window.
+    signalFor: (variables) => landingSendDeadlineSignal(variables.epic.id),
     options: {
       onMutate: (variables) => {
         Analytics.getInstance().track(AnalyticsEvent.TaskCreationStarted, {
@@ -293,6 +298,15 @@ export function useEpicCreateForClient(
               composerHostLabel(hostEntries, ctx?.hostId ?? null),
             ),
           );
+          return;
+        }
+        // A stamped landing Send with no answer is not failed here: its
+        // draft shows as sending until its deadline, when one look at the
+        // host settles it and says so (`held-landing-sends.ts`).
+        if (
+          landingSendDeadlineSignal(variables.epic.id) !== undefined &&
+          createLeftNoAnswer(error)
+        ) {
           return;
         }
         // NO LONGER UNCONDITIONAL. "May or may not have gone through" is the

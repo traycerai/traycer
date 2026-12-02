@@ -474,6 +474,34 @@ describe("the legacy import's destinations and cutoffs", () => {
     expect(composerDrafts(service)).toBeNull();
   });
 
+  it("takes in no stash row main has a delivery of, and tells no window of it", async () => {
+    const { service, perWindow } = await launchWithWindows();
+    perWindow.bindDeliveredLandingDrafts({
+      deliveredFingerprints: () => new Set<string>(),
+      retiringDraft: (draftId) => draftId === "stash-sent",
+      deliveryRevision: () => 0,
+      removalsWritten: () => undefined,
+      onDeliveriesLoaded: () => () => undefined,
+    });
+    const changes: PerWindowStateChange[] = [];
+    perWindow.on("change", (change) => changes.push(change));
+
+    expect(
+      await service.importLegacy(
+        stash([
+          landingRow("stash-kept", { type: "doc" }),
+          landingRow("stash-sent", { type: "doc" }),
+        ]),
+      ),
+    ).toEqual({ kind: "done" });
+    expect(await savedStashIds()).toEqual(["stash-kept"]);
+    expect(
+      changes
+        .filter(({ origin }) => origin === "landing-restore")
+        .map(({ snapshot }) => snapshot.landingDraftsRestored),
+    ).toEqual([["stash-kept"]]);
+  });
+
   it("tells the window of stash rows another write saved after the apply's own write failed", async () => {
     const { service, perWindow } = await launchWithWindows();
     const changes: PerWindowStateChange[] = [];

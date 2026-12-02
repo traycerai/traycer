@@ -42,17 +42,23 @@ const SCREENCAST_UNSUPPORTED_INTERACTION_TOASTS = {
 interface UseScreencastTileChromeArgs {
   readonly profile: BrowserSessionProfileKind;
   readonly navState: BrowserNavState;
+  /** The stream's count of finished loads (see `useAddressDraft`). */
+  readonly navigationsEnded: number;
   readonly initialUrl: string;
   readonly disabled: boolean;
-  readonly onNavigateUrl: (url: string) => void;
+  /** Sends the navigation, or refuses it with its own notice and returns false. */
+  readonly onNavigateUrl: (url: string) => boolean;
   readonly onBack: () => void;
   readonly onForward: () => void;
   readonly onReload: () => void;
+  /** Hand the keyboard to the streamed page, as a click into it does. */
+  readonly focusPage: () => void;
 }
 
 export interface ScreencastTileChrome {
   readonly controller: TileController;
-  readonly navigateToUrl: (url: string) => void;
+  /** False when the tile refused the address. */
+  readonly navigateToUrl: (url: string) => boolean;
   readonly onAddressFocusChange: (focused: boolean) => void;
 }
 
@@ -72,18 +78,26 @@ export function useScreencastTileChrome(
 ): ScreencastTileChrome {
   const {
     navState,
+    navigationsEnded,
     initialUrl,
     disabled,
     onNavigateUrl,
     onBack,
     onForward,
     onReload,
+    focusPage,
   } = args;
   const liveUrl = navState.url.length > 0 ? navState.url : initialUrl;
-  const draft = useAddressDraft(liveUrl);
+  const draft = useAddressDraft(liveUrl, navigationsEnded);
   const addressValue = draft.addressValue;
-  const navigateToUrl = (url: string): void => {
-    draft.onAddressSubmitted(url);
+  const reload = (): void => {
+    // The page reloads where it is, so the field shows that page rather than
+    // text typed over it.
+    draft.onAddressRevert?.();
+    onReload();
+  };
+  /** False when the tile refused the address: the field keeps it as typed. */
+  const navigateToUrl = (url: string): boolean => {
     if (
       url ===
       normalizeBrowserAddressInput(
@@ -91,10 +105,12 @@ export function useScreencastTileChrome(
         useSettingsStore.getState().browserSearchEngine,
       )
     ) {
-      onReload();
-    } else {
-      onNavigateUrl(url);
+      reload();
+      return true;
     }
+    if (!onNavigateUrl(url)) return false;
+    draft.onAddressSubmitted(url);
+    return true;
   };
 
   const onAddressFocusChange = (focused: boolean): void => {
@@ -123,7 +139,10 @@ export function useScreencastTileChrome(
         addressValue,
         useSettingsStore.getState().browserSearchEngine,
       );
-      navigateToUrl(url);
+      // Enter hands the keyboard to the page, as in Chrome: the next key
+      // scrolls or types there instead of replacing the address. A refused
+      // address keeps the caret, to be corrected.
+      if (navigateToUrl(url)) focusPage();
     },
     onAddressChange: draft.onAddressChange,
     onAddressFocusChange,
@@ -136,7 +155,7 @@ export function useScreencastTileChrome(
       if (!navState.canGoForward) return;
       onForward();
     },
-    onReload,
+    onReload: reload,
     onStop: ignoreChromeAction,
     onZoomOut: ignoreChromeAction,
     onZoomIn: ignoreChromeAction,

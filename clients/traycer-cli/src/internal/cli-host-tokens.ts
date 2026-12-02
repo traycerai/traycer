@@ -23,6 +23,7 @@ import {
   createHostTokenSource,
   hostSignInKey,
   type HostTokenAsk,
+  type HostTokenSource,
   type HostTokenMintOutcome,
   type IdentifiedMintOutcome,
   type IdentifyingHostTokenSource,
@@ -440,6 +441,7 @@ export interface LocalStreamCredential {
  * process, reached through a handle (see {@link acquireCliSignIn}).
  */
 export interface CliHostTokens {
+  readonly remoteSource: HostTokenSource;
   /** Settles once the tokens on disk are read; nothing is minted. Await it before the first dial. */
   whenLoaded(): Promise<void>;
   /** A fresh token whatever is on disk: `traycer login`'s. */
@@ -1610,6 +1612,7 @@ function createPersonTokens(
       const sessionWanted = (): boolean => !handle.stop.aborted;
 
       return {
+        remoteSource: { ...stored, obtain: source.obtain },
         whenLoaded: () => stored.whenLoaded(),
         lease: leaseOf,
         mintFresh: (hostId, signal) =>
@@ -1991,10 +1994,29 @@ export async function forgetCliHostTokens(userId: string): Promise<void> {
   // for this one forget, which mints nothing.
   const person = persons.get(userId);
   if (person !== undefined) return person.tokens.forgetUser();
-  await createHostTokenSource({
-    persistence: hostTokenFile(undefined),
+  await tokenCleanupSource(undefined).forgetUser(userId);
+}
+
+export async function forgetOtherCliHostTokens(
+  currentUserId: string,
+): Promise<void> {
+  const source = tokenCleanupSource(async () => {
+    const held = await readCredentialsFile(
+      cliCredentialsPath(config.environment),
+    );
+    if (held?.user.id !== currentUserId)
+      throw new Error("The stored sign-in changed before token cleanup");
+  });
+  await source.forgetOtherUsers(() => currentUserId);
+}
+
+function tokenCleanupSource(
+  beforeChange: (() => Promise<void>) | undefined,
+): IdentifyingHostTokenSource {
+  return createHostTokenSource({
+    persistence: hostTokenFile(beforeChange),
     mint: async () => ({ kind: "no-sign-in" }),
     signIn: null,
     now: Date.now,
-  }).forgetUser(userId);
+  });
 }

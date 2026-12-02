@@ -614,6 +614,12 @@ function buildFakeBridge(
       },
       onChange: (_handler) => ({ dispose: () => undefined }),
     },
+    landingSends: {
+      call: () => {
+        throw new Error("not used by the runner host");
+      },
+      onChange: (_handler) => ({ dispose: () => undefined }),
+    },
     support: {
       getSnapshot: async () => ({
         appName: "Traycer",
@@ -698,6 +704,16 @@ function buildFakeBridge(
         }),
         revoke: async () => undefined,
         onChange: (_handler) => ({ dispose: () => undefined }),
+        accountCaches: {
+          lease: async () => ({ kind: "held" as const }),
+          release: async () => undefined,
+          retiredBuckets: async () => [],
+          readIdentity: async () => null,
+          identityFence: async () => null,
+          writeIdentity: async () => undefined,
+          onRevoked: () => () => undefined,
+          onAuthorityChanged: () => () => undefined,
+        },
       },
     },
     service: {

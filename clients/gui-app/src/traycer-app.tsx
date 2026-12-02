@@ -34,6 +34,7 @@ import {
 import { queryClient } from "@/lib/query-client";
 import { readDesktopWindowId } from "@/lib/windows/desktop-window-id";
 import { EpicSessionLifecycleBridge } from "@/providers/auth-lifecycle-bridge";
+import { HeldLandingSendsDriver } from "@/providers/held-landing-sends-driver";
 import { AuthSessionExpiredToastBridge } from "@/providers/auth-session-expired-toast-bridge";
 import { VoiceAvailabilityLifecycleBridge } from "@/providers/voice-availability-lifecycle-bridge";
 import { TeamHostInstallTokenLifecycleBridge } from "@/providers/team-host-install-token-lifecycle-bridge";
@@ -303,6 +304,7 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
                       <EpicTabExistenceReconciler />
                       <PoolSessionMount />
                       <PendingSandboxSendsDriver />
+                      <HeldLandingSendsDriver />
                       <ViewReplicaLifecycleMount />
                       <HistoryLocalContributionMount />
                       <HostStreamProvider>

@@ -3,6 +3,7 @@
 // this window's preferences are open.
 import {
   importLegacyLocalStorage,
+  installDesktopLandingSends,
   installDesktopUndeliveredSends,
   openDesktopPreferences,
 } from "@traycer-clients/gui-app/preferences";
@@ -15,6 +16,7 @@ async function start(): Promise<void> {
     // The drafts and undelivered sends an earlier build kept in Local
     // Storage reach main first, so the open serves them.
     installDesktopUndeliveredSends(bridge.undeliveredSends);
+    installDesktopLandingSends(bridge.landingSends);
     await importLegacyLocalStorage(bridge.desktopState, window.localStorage);
     await openDesktopPreferences(bridge.desktopState);
   }

@@ -492,6 +492,25 @@ class RecordingPoolEvidence implements RemoteSessionEvidence<"pool-direct"> {
     this.presence.reportDialRefusal();
   }
 
+  reportDialHostAbsent(
+    _hostId: string,
+    _attemptId: string,
+    _parkId: string,
+    _transportKind: "pool-direct",
+  ): void {
+    this.log.push("dialHostAbsent");
+    this.presence.reportDialHostAbsent();
+  }
+
+  reportHostAbsenceEnded(
+    _hostId: string,
+    _parkId: string,
+    _transportKind: "pool-direct",
+  ): void {
+    this.log.push("hostAbsenceEnded");
+    this.presence.reportHostAbsenceEnded();
+  }
+
   reportDialIndeterminate(
     _hostId: string,
     _attemptId: string,

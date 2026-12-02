@@ -332,6 +332,9 @@ export function useProvidersDestinationAwaitLoginForClient(
                     {
                       ...p,
                       ...withoutLoginCapability(next, p.profiles),
+                      ...(prev.profileRecordsEnvironmentId === undefined
+                        ? {}
+                        : { profiles: p.profiles }),
                     }
                   : p,
               ),

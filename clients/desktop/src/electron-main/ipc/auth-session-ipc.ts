@@ -72,31 +72,35 @@ export function registerAuthSessionIpc(
       // The credential version is assigned here, before the await, so a
       // retirement of this credential can fence the set while JWKS is held.
       const generation = bridge.authSession.beginCredentialSet(parsed);
-      const reason = await bearerVerifier.verify(
-        parsed.token,
-        parsed.profile.userId,
-      );
-      if (reason !== null) {
-        // The previous session - possibly a verified one - stays exactly as it
-        // was. The reason is a statement about the token, never about who sent
-        // it, so it is the whole of what this line may carry. The version this
-        // set took must not stay pending: a later retirement of a different
-        // credential would otherwise see it.
+      try {
+        const reason = await bearerVerifier.verify(
+          parsed.token,
+          parsed.profile.userId,
+        );
+        if (reason !== null) {
+          // The previous session - possibly a verified one - stays exactly as
+          // it was. The reason is a statement about the token, never about
+          // who sent it, so it is the whole of what this line may carry.
+          log.warn("[auth] refused an unverifiable auth session", { reason });
+          return { outcome: "refused", reason };
+        }
+        if (bridge.authSession.get().token !== parsed.token) {
+          await bridge.authTokenStore?.reconcileAccountRetirements?.();
+        }
+        // Reported, not swallowed: an `accepted` for a set main did not
+        // install would leave the sender believing main holds what it sent.
+        return bridge.authSession.setVerified(parsed, generation)
+          ? {
+              outcome: "accepted",
+              credentialVersion: bridge.authSession.get().credentialVersion,
+            }
+          : { outcome: "superseded" };
+      } finally {
+        // On every path, a throw included: the version this set took must not
+        // stay pending, where a later retirement of a different credential
+        // would see it, and the bearer it carries is no longer in flight.
         bridge.authSession.discardCredentialSet(generation);
-        log.warn("[auth] refused an unverifiable auth session", { reason });
-        return { outcome: "refused", reason };
       }
-      if (bridge.authSession.get().token !== parsed.token) {
-        await bridge.authTokenStore?.reconcileAccountRetirements?.();
-      }
-      // Reported, not swallowed: an `accepted` for a set main did not install
-      // would leave the sender believing main holds what it sent.
-      return bridge.authSession.setVerified(parsed, generation)
-        ? {
-            outcome: "accepted",
-            credentialVersion: bridge.authSession.get().credentialVersion,
-          }
-        : { outcome: "superseded" };
     },
   );
 

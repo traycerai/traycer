@@ -1,6 +1,15 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { EMPTY_RETIREMENT_HISTORY } from "@traycer/protocol/config/credentials-wal";
+import {
+  mkdtemp,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { inspect } from "node:util";
 import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type {
@@ -1994,18 +2003,15 @@ describe("DesktopStateService", () => {
     const { service, clock } = start(dir, control);
     await service.load();
     await scanEmpty(service);
-    // Only the sync after the Clear's ledger rename fails: the confirmed
-    // save's own sync succeeds before the proof's retry runs.
-    let failNextSync = false;
+    // The syncs after the Clear's ledger rename fail; the confirmed save's
+    // own sync, after its rename, succeeds before the proof's retry runs.
+    let failSync = false;
     control.renameError = (_from, to) => {
-      if (basename(to) === "import.json") failNextSync = true;
+      if (basename(to) === "import.json") failSync = true;
+      if (basename(to) === "layout.json") failSync = false;
       return null;
     };
-    control.syncDirectoryError = () => {
-      if (!failNextSync) return null;
-      failNextSync = false;
-      return errno("EIO");
-    };
+    control.syncDirectoryError = () => (failSync ? errno("EIO") : null);
     const clearing = service.clear({ requestId: "clear-before-confirmed" });
     const saved = await service.saveConfirmed(
       confirmPin(
@@ -2500,7 +2506,7 @@ describe("DesktopStateService", () => {
         logger: new RecordingLogger(),
         readAccountRetirements: async () => {
           if (fault === "credentials") throw errno("EIO");
-          return [];
+          return EMPTY_RETIREMENT_HISTORY;
         },
       });
       const current = await blocked.open({
@@ -4026,6 +4032,61 @@ describe("DesktopStateService", () => {
     expect((await readEnvelope(join(dir, `${stem}.json`))).body).toEqual(
       pinRecord("host-after-clear"),
     );
+  });
+
+  it("logs no account hash when an account file cannot be read or saved", async () => {
+    const dir = requireDirectory();
+    const unreadable = accountHash("acct-unreadable");
+    const unsaved = accountHash("acct-unsaved");
+    const unreadableName = `surface-host-selection.${unreadable}.json`;
+    await writeFile(join(dir, unreadableName), "{}");
+    // Node's own errors: their messages name the account files. A missing
+    // file of the same name gives the read's message; its code is made a
+    // fault, since a missing file is no failure.
+    const missingRead: unknown = await readFile(
+      join(dir, "missing", unreadableName),
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    if (!(missingRead instanceof Error)) throw new Error("read succeeded");
+    const readFailure = Object.assign(missingRead, { code: "EIO" });
+    expect(readFailure.message).toContain(unreadable);
+    const renameFailure: unknown = await rename(
+      join(dir, "missing.tmp"),
+      join(dir, `surface-host-selection.${unsaved}.json`),
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    if (!(renameFailure instanceof Error)) throw new Error("rename succeeded");
+    expect(renameFailure.message).toContain(unsaved);
+    const control = new FsControl();
+    control.readFileError = (path) =>
+      basename(path) === unreadableName ? readFailure : null;
+    control.renameError = (_from, to) =>
+      basename(to) === `surface-host-selection.${unsaved}.json`
+        ? renameFailure
+        : null;
+    const { service, logger } = start(dir, control);
+    await service.load();
+    await service.setPins({
+      requestId: "pins-that-cannot-save",
+      clearRevision: 0,
+      id: { key: PINS_KEY, accountId: "acct-unsaved" },
+      version: 1,
+      changes: [{ surfaceKey: "composer", hostId: "host-a" }],
+    });
+    await service.flush().catch(() => undefined);
+    const warned = logger.records.filter(
+      (record) =>
+        record.level === "warn" && metaStore(record.meta) === PINS_KEY,
+    );
+    // The read and the save each warned, naming the route.
+    expect(warned.length).toBeGreaterThanOrEqual(2);
+    const logged = inspect(logger.records, { depth: 10 });
+    expect(logged).not.toContain(unreadable);
+    expect(logged).not.toContain(unsaved);
   });
 
   it("a clear folds a pending retirement into the ledger it recovers", async () => {

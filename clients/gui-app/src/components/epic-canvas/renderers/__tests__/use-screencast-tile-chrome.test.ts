@@ -16,15 +16,17 @@ const SUBMITTED_URL = "https://submitted.example/";
 interface ChromeHookProps {
   readonly navState: BrowserNavState;
   readonly initialUrl: string;
+  readonly navigationsEnded: number;
 }
 
 interface ChromeHookView {
   readonly result: { readonly current: ScreencastTileChrome };
   readonly rerender: (props: ChromeHookProps) => void;
-  readonly onNavigateUrl: Mock;
+  readonly onNavigateUrl: Mock<(url: string) => boolean>;
   readonly onBack: Mock;
   readonly onForward: Mock;
   readonly onReload: Mock;
+  readonly focusPage: Mock;
 }
 
 function idleNav(url: string): BrowserNavState {
@@ -40,25 +42,43 @@ function renderChrome(
   navState: BrowserNavState,
   initialUrl: string,
 ): ChromeHookView {
-  const onNavigateUrl = vi.fn();
+  return renderChromeAccepting(navState, initialUrl, true);
+}
+
+/** `acceptNavigation` is false when the tile refuses the address. */
+function renderChromeAccepting(
+  navState: BrowserNavState,
+  initialUrl: string,
+  acceptNavigation: boolean,
+): ChromeHookView {
+  const onNavigateUrl = vi.fn(() => acceptNavigation);
   const onBack = vi.fn();
   const onForward = vi.fn();
   const onReload = vi.fn();
+  const focusPage = vi.fn();
   const view = renderHook(
     (props: ChromeHookProps) =>
       useScreencastTileChrome({
         profile: "primary",
         navState: props.navState,
+        navigationsEnded: props.navigationsEnded,
         initialUrl: props.initialUrl,
         disabled: false,
         onNavigateUrl,
         onBack,
         onForward,
         onReload,
+        focusPage,
       }),
-    { initialProps: { navState, initialUrl } },
+    {
+      initialProps: {
+        navState,
+        initialUrl,
+        navigationsEnded: 0,
+      },
+    },
   );
-  return { ...view, onNavigateUrl, onBack, onForward, onReload };
+  return { ...view, onNavigateUrl, onBack, onForward, onReload, focusPage };
 }
 
 function submitEvent(): SyntheticEvent<HTMLFormElement, SubmitEvent> {
@@ -101,6 +121,7 @@ describe("useScreencastTileChrome", () => {
         loading: false,
       },
       initialUrl: INITIAL_URL,
+      navigationsEnded: 0,
     });
     expect(result.current.controller.canGoBack).toBe(true);
     expect(result.current.controller.canGoForward).toBe(false);
@@ -119,6 +140,7 @@ describe("useScreencastTileChrome", () => {
         loading: false,
       },
       initialUrl: INITIAL_URL,
+      navigationsEnded: 0,
     });
     expect(result.current.controller.canGoBack).toBe(false);
     expect(result.current.controller.canGoForward).toBe(true);
@@ -145,7 +167,11 @@ describe("useScreencastTileChrome", () => {
     });
     expect(result.current.controller.addressValue).toBe(DRAFT_URL);
 
-    rerender({ navState: idleNav(URL_B), initialUrl: INITIAL_URL });
+    rerender({
+      navState: idleNav(URL_B),
+      initialUrl: INITIAL_URL,
+      navigationsEnded: 0,
+    });
     expect(result.current.controller.url).toBe(URL_B);
     expect(result.current.controller.addressValue).toBe(DRAFT_URL);
 
@@ -155,8 +181,8 @@ describe("useScreencastTileChrome", () => {
     expect(result.current.controller.addressValue).toBe(DRAFT_URL);
   });
 
-  it("yields a submitted draft to the next navState", () => {
-    const { result, rerender, onNavigateUrl } = renderChrome(
+  it("holds a submitted address across the next navState until that navigation ends, and then focuses the page", () => {
+    const { result, rerender, onNavigateUrl, focusPage } = renderChrome(
       idleNav(URL_A),
       INITIAL_URL,
     );
@@ -170,9 +196,23 @@ describe("useScreencastTileChrome", () => {
     });
     expect(onNavigateUrl).toHaveBeenCalledWith(SUBMITTED_URL);
     expect(result.current.controller.addressValue).toBe(SUBMITTED_URL);
+    expect(onNavigateUrl.mock.invocationCallOrder[0]).toBeLessThan(
+      focusPage.mock.invocationCallOrder[0],
+    );
 
-    rerender({ navState: idleNav(URL_B), initialUrl: INITIAL_URL });
+    rerender({
+      navState: idleNav(URL_B),
+      initialUrl: INITIAL_URL,
+      navigationsEnded: 0,
+    });
     expect(result.current.controller.url).toBe(URL_B);
+    expect(result.current.controller.addressValue).toBe(SUBMITTED_URL);
+
+    rerender({
+      navState: idleNav(URL_B),
+      initialUrl: INITIAL_URL,
+      navigationsEnded: 1,
+    });
     expect(result.current.controller.addressValue).toBe(URL_B);
   });
 
@@ -200,8 +240,8 @@ describe("useScreencastTileChrome", () => {
     expect(result.current.controller.addressValue).toBe(INITIAL_URL);
   });
 
-  it("reloads when Enter submits the current URL", () => {
-    const { result, onNavigateUrl, onReload } = renderChrome(
+  it("reloads when Enter submits the current URL, and then focuses the page", () => {
+    const { result, onNavigateUrl, onReload, focusPage } = renderChrome(
       idleNav(URL_A),
       INITIAL_URL,
     );
@@ -212,6 +252,10 @@ describe("useScreencastTileChrome", () => {
 
     expect(onReload).toHaveBeenCalledOnce();
     expect(onNavigateUrl).not.toHaveBeenCalled();
+    expect(onReload.mock.invocationCallOrder[0]).toBeLessThan(
+      focusPage.mock.invocationCallOrder[0],
+    );
+    expect(result.current.controller.addressValue).toBe(URL_A);
   });
 
   it("reloads when Enter submits a scheme-less form of the current URL", () => {
@@ -268,5 +312,94 @@ describe("useScreencastTileChrome", () => {
       });
       input.remove();
     }
+  });
+
+  it("does not focus the page for back, reload, or a navigation from outside the form", () => {
+    const { result, onBack, onReload, onNavigateUrl, focusPage } = renderChrome(
+      {
+        url: URL_A,
+        canGoBack: true,
+        canGoForward: false,
+        loading: false,
+      },
+      INITIAL_URL,
+    );
+
+    act(() => {
+      result.current.controller.onBack();
+      result.current.controller.onReload();
+      result.current.navigateToUrl(SUBMITTED_URL);
+    });
+
+    expect(onBack).toHaveBeenCalledOnce();
+    expect(onReload).toHaveBeenCalledOnce();
+    expect(onNavigateUrl).toHaveBeenCalledWith(SUBMITTED_URL);
+    expect(focusPage).not.toHaveBeenCalled();
+  });
+
+  it("keeps typed text and does not focus the page when the tile refuses the address", () => {
+    const { result, onNavigateUrl, focusPage } = renderChromeAccepting(
+      idleNav(URL_A),
+      INITIAL_URL,
+      false,
+    );
+
+    act(() => {
+      result.current.onAddressFocusChange(true);
+      result.current.controller.onAddressChange(DRAFT_URL);
+    });
+    act(() => {
+      result.current.controller.onNavigate(submitEvent());
+    });
+
+    expect(onNavigateUrl).toHaveBeenCalledWith(DRAFT_URL);
+    expect(result.current.controller.addressValue).toBe(DRAFT_URL);
+    expect(focusPage).not.toHaveBeenCalled();
+  });
+
+  it("shows the page address when reload discards typed text", () => {
+    const { result, focusPage } = renderChrome(idleNav(URL_A), INITIAL_URL);
+
+    act(() => {
+      result.current.onAddressFocusChange(true);
+      result.current.controller.onAddressChange(DRAFT_URL);
+    });
+    act(() => {
+      result.current.controller.onReload();
+    });
+
+    expect(result.current.controller.addressValue).toBe(URL_A);
+    expect(focusPage).not.toHaveBeenCalled();
+  });
+
+  it("drops typed text when the page moves after back", () => {
+    const { result, rerender, onBack, focusPage } = renderChrome(
+      {
+        url: URL_A,
+        canGoBack: true,
+        canGoForward: false,
+        loading: false,
+      },
+      INITIAL_URL,
+    );
+
+    act(() => {
+      result.current.onAddressFocusChange(true);
+      result.current.controller.onAddressChange(DRAFT_URL);
+      result.current.onAddressFocusChange(false);
+    });
+    act(() => {
+      result.current.controller.onBack();
+    });
+    expect(onBack).toHaveBeenCalledOnce();
+    expect(focusPage).not.toHaveBeenCalled();
+    expect(result.current.controller.addressValue).toBe(DRAFT_URL);
+
+    rerender({
+      navState: idleNav(URL_B),
+      initialUrl: INITIAL_URL,
+      navigationsEnded: 0,
+    });
+    expect(result.current.controller.addressValue).toBe(URL_B);
   });
 });

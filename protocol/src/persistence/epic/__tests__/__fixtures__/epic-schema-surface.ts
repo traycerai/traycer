@@ -8119,6 +8119,10 @@ export const epicSchemaSurfaceBaseline = {
                                         {
                                           "type": "number",
                                           "const": 2
+                                        },
+                                        {
+                                          "type": "number",
+                                          "const": 3
                                         }
                                       ]
                                     }
@@ -8313,6 +8317,10 @@ export const epicSchemaSurfaceBaseline = {
                                         {
                                           "type": "number",
                                           "const": 2
+                                        },
+                                        {
+                                          "type": "number",
+                                          "const": 3
                                         }
                                       ]
                                     }
@@ -8371,6 +8379,10 @@ export const epicSchemaSurfaceBaseline = {
                     {
                       "type": "number",
                       "const": 2
+                    },
+                    {
+                      "type": "number",
+                      "const": 3
                     }
                   ]
                 }
@@ -8528,6 +8540,10 @@ export const epicSchemaSurfaceBaseline = {
                                         {
                                           "type": "number",
                                           "const": 2
+                                        },
+                                        {
+                                          "type": "number",
+                                          "const": 3
                                         }
                                       ]
                                     }
@@ -8586,6 +8602,10 @@ export const epicSchemaSurfaceBaseline = {
                     {
                       "type": "number",
                       "const": 2
+                    },
+                    {
+                      "type": "number",
+                      "const": 3
                     }
                   ]
                 }
@@ -8743,6 +8763,10 @@ export const epicSchemaSurfaceBaseline = {
                                         {
                                           "type": "number",
                                           "const": 2
+                                        },
+                                        {
+                                          "type": "number",
+                                          "const": 3
                                         }
                                       ]
                                     }
@@ -9227,6 +9251,10 @@ export const epicSchemaSurfaceBaseline = {
                         {
                           "type": "number",
                           "const": 2
+                        },
+                        {
+                          "type": "number",
+                          "const": 3
                         }
                       ]
                     },
@@ -9339,6 +9367,10 @@ export const epicSchemaSurfaceBaseline = {
                         {
                           "type": "number",
                           "const": 2
+                        },
+                        {
+                          "type": "number",
+                          "const": 3
                         }
                       ]
                     },
@@ -9451,6 +9483,10 @@ export const epicSchemaSurfaceBaseline = {
                         {
                           "type": "number",
                           "const": 2
+                        },
+                        {
+                          "type": "number",
+                          "const": 3
                         }
                       ]
                     },
@@ -9563,6 +9599,10 @@ export const epicSchemaSurfaceBaseline = {
                         {
                           "type": "number",
                           "const": 2
+                        },
+                        {
+                          "type": "number",
+                          "const": 3
                         }
                       ]
                     },
@@ -9675,6 +9715,10 @@ export const epicSchemaSurfaceBaseline = {
                         {
                           "type": "number",
                           "const": 2
+                        },
+                        {
+                          "type": "number",
+                          "const": 3
                         }
                       ]
                     },
@@ -9852,6 +9896,10 @@ export const epicSchemaSurfaceBaseline = {
                         {
                           "type": "number",
                           "const": 2
+                        },
+                        {
+                          "type": "number",
+                          "const": 3
                         }
                       ]
                     },
@@ -10029,6 +10077,10 @@ export const epicSchemaSurfaceBaseline = {
                         {
                           "type": "number",
                           "const": 2
+                        },
+                        {
+                          "type": "number",
+                          "const": 3
                         }
                       ]
                     },
@@ -19466,6 +19518,10 @@ export const epicSchemaSurfaceBaseline = {
                                         {
                                           "type": "number",
                                           "const": 2
+                                        },
+                                        {
+                                          "type": "number",
+                                          "const": 3
                                         }
                                       ]
                                     }
@@ -19665,6 +19721,10 @@ export const epicSchemaSurfaceBaseline = {
                                         {
                                           "type": "number",
                                           "const": 2
+                                        },
+                                        {
+                                          "type": "number",
+                                          "const": 3
                                         }
                                       ]
                                     }
@@ -19726,6 +19786,10 @@ export const epicSchemaSurfaceBaseline = {
                     {
                       "type": "number",
                       "const": 2
+                    },
+                    {
+                      "type": "number",
+                      "const": 3
                     }
                   ]
                 }
@@ -19885,6 +19949,10 @@ export const epicSchemaSurfaceBaseline = {
                                         {
                                           "type": "number",
                                           "const": 2
+                                        },
+                                        {
+                                          "type": "number",
+                                          "const": 3
                                         }
                                       ]
                                     }
@@ -19946,6 +20014,10 @@ export const epicSchemaSurfaceBaseline = {
                     {
                       "type": "number",
                       "const": 2
+                    },
+                    {
+                      "type": "number",
+                      "const": 3
                     }
                   ]
                 }
@@ -20105,6 +20177,10 @@ export const epicSchemaSurfaceBaseline = {
                                         {
                                           "type": "number",
                                           "const": 2
+                                        },
+                                        {
+                                          "type": "number",
+                                          "const": 3
                                         }
                                       ]
                                     }
@@ -20606,6 +20682,10 @@ export const epicSchemaSurfaceBaseline = {
                         {
                           "type": "number",
                           "const": 2
+                        },
+                        {
+                          "type": "number",
+                          "const": 3
                         }
                       ]
                     },
@@ -20719,6 +20799,10 @@ export const epicSchemaSurfaceBaseline = {
                         {
                           "type": "number",
                           "const": 2
+                        },
+                        {
+                          "type": "number",
+                          "const": 3
                         }
                       ]
                     },
@@ -20832,6 +20916,10 @@ export const epicSchemaSurfaceBaseline = {
                         {
                           "type": "number",
                           "const": 2
+                        },
+                        {
+                          "type": "number",
+                          "const": 3
                         }
                       ]
                     },
@@ -20945,6 +21033,10 @@ export const epicSchemaSurfaceBaseline = {
                         {
                           "type": "number",
                           "const": 2
+                        },
+                        {
+                          "type": "number",
+                          "const": 3
                         }
                       ]
                     },
@@ -21058,6 +21150,10 @@ export const epicSchemaSurfaceBaseline = {
                         {
                           "type": "number",
                           "const": 2
+                        },
+                        {
+                          "type": "number",
+                          "const": 3
                         }
                       ]
                     },
@@ -21239,6 +21335,10 @@ export const epicSchemaSurfaceBaseline = {
                         {
                           "type": "number",
                           "const": 2
+                        },
+                        {
+                          "type": "number",
+                          "const": 3
                         }
                       ]
                     },
@@ -21420,6 +21520,10 @@ export const epicSchemaSurfaceBaseline = {
                         {
                           "type": "number",
                           "const": 2
+                        },
+                        {
+                          "type": "number",
+                          "const": 3
                         }
                       ]
                     },

@@ -573,6 +573,24 @@ export class BrowserViewAgentFocus {
       return this.deliverOwnPress(window, entry.webContents);
     }
     if (window.agentPressIn === entry) return false;
+    this.takeForPerson(window, entry);
+    return false;
+  }
+
+  /**
+   * The person handed this tile the keyboard without pressing it: Enter in
+   * its address bar. Recorded as their press is, ahead of the caller's move,
+   * so an agent input in flight does not read the move as stray and take
+   * focus back from the page they just chose.
+   */
+  personHandsFocus(entry: BrowserViewEntry): void {
+    const window = this.windows.get(entry.identity.lifecycleWindowId);
+    if (window === undefined) return;
+    this.takeForPerson(window, entry);
+  }
+
+  /** The person's focus move into `entry`, about to happen. */
+  private takeForPerson(window: WindowFocus, entry: BrowserViewEntry): void {
     window.owner = entry;
     window.personTook = entry;
     window.parkedIn = null;
@@ -595,7 +613,6 @@ export class BrowserViewAgentFocus {
       });
     }
     this.syncThenReleaseIfIdle(window, held);
-    return false;
   }
 
   /**

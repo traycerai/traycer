@@ -29,8 +29,21 @@ export function sendDraftEdit(
   key: string,
   edit: Pick<PreferenceEdit, "fields" | "operation">,
 ): void {
+  sendDraftEditUnder(key, edit, preferenceStorage.editClearRevision());
+}
+
+/**
+ * As {@link sendDraftEdit}, for an edit sent later than it was made: under
+ * `clearRevision`, `preferenceStorage.editClearRevision()` when it was made,
+ * so main refuses it once a clear has been accepted since.
+ */
+export function sendDraftEditUnder(
+  key: string,
+  edit: Pick<PreferenceEdit, "fields" | "operation">,
+  clearRevision: number,
+): void {
   preferenceStorage
-    .sendEdit(key, { version: CURRENT_PERSIST_VERSION, ...edit })
+    .sendEdit(key, { version: CURRENT_PERSIST_VERSION, ...edit }, clearRevision)
     .catch((error: unknown) => {
       // The edit stays this window's to resend (`sendEdit`); this is the log.
       appLogger.warn("[drafts] draft record edit not answered", {

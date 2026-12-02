@@ -776,6 +776,127 @@ describe("machine-slot.sh refuses a `vitest run` with no test file in the tests 
   }, 8000);
 });
 
+// A `tests` row whose wait runs out did not run, so it exits 75 rather than
+// reporting a result it never produced. Other pools run without a slot.
+describe("machine-slot.sh in the tests pool when the wait for a slot runs out", () => {
+  it("does not run a tests row whose wait times out", async () => {
+    const dir = freshSlotDir();
+    const logFile = join(dir, "log.txt");
+    const env = { TRAYCER_MACHINE_SLOT_DIR: dir, LOGFILE: logFile };
+    const releaseA = join(dir, "release-A");
+
+    const a = runSlot(
+      ["tests", "1", ...gatedMarkerCommand("A", releaseA)],
+      env,
+    );
+    try {
+      await waitForLine(logFile, "start:A");
+
+      const b = await runSlot(["tests", "1", ...markerCommand("B", 0)], {
+        ...env,
+        TRAYCER_MACHINE_SLOT_TIMEOUT: "1",
+      }).done;
+
+      expect(b.code).toBe(75);
+      expect(b.stderr).toContain("no 'tests' slot within 1s; not run");
+      expect(b.stderr).not.toMatch(/running without/);
+      expect(readLogLines(logFile)).toEqual(["start:A"]);
+    } finally {
+      writeFileSync(releaseA, "");
+    }
+
+    const ra = await a.done;
+    expect(ra.code, ra.stderr).toBe(0);
+    expect(readLogLines(logFile)).toEqual(["start:A", "end:A"]);
+  }, 15000);
+
+  it("runs a tests row that gets its slot before the timeout", async () => {
+    const dir = freshSlotDir();
+    const logFile = join(dir, "log.txt");
+    const env = { TRAYCER_MACHINE_SLOT_DIR: dir, LOGFILE: logFile };
+    const releaseA = join(dir, "release-A");
+
+    const a = runSlot(
+      ["tests", "1", ...gatedMarkerCommand("A", releaseA)],
+      env,
+    );
+    let b;
+    try {
+      await waitForLine(logFile, "start:A");
+
+      b = runSlot(["tests", "1", ...markerCommand("B", 0)], {
+        ...env,
+        TRAYCER_MACHINE_SLOT_TIMEOUT: "20",
+      });
+      let bStderr = "";
+      b.child.stderr.on("data", (chunk) => {
+        bStderr += chunk;
+      });
+      for (
+        let i = 0;
+        i < 100 && !/busy on this machine; waiting/.test(bStderr);
+        i++
+      ) {
+        await pause(50);
+      }
+      expect(bStderr).toMatch(/busy on this machine; waiting/);
+    } finally {
+      writeFileSync(releaseA, "");
+    }
+
+    const ra = await a.done;
+    const rb = await b.done;
+    expect(ra.code, ra.stderr).toBe(0);
+    expect(rb.code, rb.stderr).toBe(0);
+    expect(readLogLines(logFile)).toEqual([
+      "start:A",
+      "end:A",
+      "start:B",
+      "end:B",
+    ]);
+  }, 15000);
+
+  it("reports the timeout to a script that sources the helper", async () => {
+    const dir = freshSlotDir();
+    const logFile = join(dir, "log.txt");
+    const env = { TRAYCER_MACHINE_SLOT_DIR: dir, LOGFILE: logFile };
+    const releaseA = join(dir, "release-A");
+
+    const a = runSlot(
+      ["tests", "1", ...gatedMarkerCommand("A", releaseA)],
+      env,
+    );
+    try {
+      await waitForLine(logFile, "start:A");
+
+      // No `set -e`: the script reads the status itself.
+      const body = [
+        '. "$SLOT_SCRIPT"',
+        "machine_slot_acquire tests 1",
+        'echo "rc=$?"',
+      ].join("\n");
+      const sourced = spawn("/bin/bash", ["-c", body], {
+        env: {
+          ...baseEnv(),
+          ...env,
+          SLOT_SCRIPT: SCRIPT,
+          TRAYCER_MACHINE_SLOT_TIMEOUT: "1",
+        },
+      });
+      let stdout = "";
+      sourced.stdout.on("data", (chunk) => (stdout += chunk));
+      await new Promise((resolve) => sourced.on("close", resolve));
+
+      expect(stdout).toContain("rc=75");
+    } finally {
+      writeFileSync(releaseA, "");
+    }
+
+    const ra = await a.done;
+    expect(ra.code, ra.stderr).toBe(0);
+  }, 15000);
+});
+
 // `auto` has a pool (one slot file per 16 GiB of MemTotal) and an admission
 // check, first come first served (a free file is only taken while nothing else
 // is held, or while MemAvailable is at least 16 GiB plus 12 GiB for every held

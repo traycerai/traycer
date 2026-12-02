@@ -395,6 +395,26 @@ export interface RemoteSessionEvidence<
     attemptId: string,
     transportKind: Kind,
   ): void;
+  /**
+   * A refusal the relay gave by answering that it holds no leg for the host
+   * (`host_detached` before ready): the host is not connected at all.
+   * `parkId` names the parked connection that got the answer.
+   */
+  reportDialHostAbsent(
+    hostId: string,
+    attemptId: string,
+    parkId: string,
+    transportKind: Kind,
+  ): void;
+  /**
+   * The parked connection `parkId` is gone: it is no longer watching for the
+   * host to attach.
+   */
+  reportHostAbsenceEnded(
+    hostId: string,
+    parkId: string,
+    transportKind: Kind,
+  ): void;
   reportDialIndeterminate(
     hostId: string,
     attemptId: string,
@@ -610,6 +630,8 @@ interface BoundSessionEvidence {
   lost(hostId: string, sessionId: string): void;
   dialSuccess(hostId: string, attemptId: string): void;
   dialRefusal(hostId: string, attemptId: string): void;
+  dialHostAbsent(hostId: string, attemptId: string, parkId: string): void;
+  hostAbsenceEnded(hostId: string, parkId: string): void;
   dialIndeterminate(hostId: string, attemptId: string): void;
   restartIntent(
     hostId: string,
@@ -633,6 +655,10 @@ function bindSessionEvidence<Kind extends RemoteSessionTransportKind>(
       evidence.reportDialSuccess(hostId, attemptId, kind),
     dialRefusal: (hostId, attemptId) =>
       evidence.reportDialRefusal(hostId, attemptId, kind),
+    dialHostAbsent: (hostId, attemptId, parkId) =>
+      evidence.reportDialHostAbsent(hostId, attemptId, parkId, kind),
+    hostAbsenceEnded: (hostId, parkId) =>
+      evidence.reportHostAbsenceEnded(hostId, parkId, kind),
     dialIndeterminate: (hostId, attemptId) =>
       evidence.reportDialIndeterminate(hostId, attemptId, kind),
     restartIntent: (hostId, tombstoneId, expiresAt) =>
@@ -1453,6 +1479,12 @@ export class RemoteSession<
   private parkTimer: TimerHandle | null = null;
   /** Refusals reported for the current connection's park; numbers the attempt ids. */
   private parkedRefusals = 0;
+  /**
+   * The park id the current connection's `host-absent` reports named, until
+   * that park is ended (see `endPark`); `null` when it reported
+   * none.
+   */
+  private reportedParkId: string | null = null;
   /**
    * Pending per-stream re-opens after a RETRYABLE per-stream fatal, keyed by
    * stream id, with the escalating attempt count that paces them. Separate
@@ -4876,7 +4908,9 @@ export class RemoteSession<
     //    long as the park lasts — the same signal, at the same rate, the
     //    redial loop produced, minus the attaches. Provenance is the
     //    timeout's: the relay's word about its own host leg is
-    //    host-transport-plane evidence.
+    //    host-transport-plane evidence. It goes out as `host-absent`, the
+    //    refusal that says the host is not connected at all, which the
+    //    authority may act on at once for a host that has never served.
     //  - **RPC callers do not hang.** `sendUnary` parks in
     //    `awaitReadyBoundary` with no timer of its own; the pre-send
     //    retryable failure a refused attach promised them is settled here,
@@ -5441,9 +5475,11 @@ export class RemoteSession<
       lost !== null && lost.admitted && !lost.relinking
         ? "admitted-loss"
         : "failed-dial";
+    const endedPark = this.takeReportedPark();
     this.dropConnection(cause, retryCause, false);
     this.syncReadinessLatch();
     this.redialAfterLoss(generation, lostAttempt, cause, provenance, armedBy);
+    this.endPark(endedPark);
   }
 
   /** Arms the next dial and says what the loss meant for the host. */
@@ -7472,6 +7508,30 @@ export class RemoteSession<
     evidence.dialRefusal(hostId, attemptId);
   }
 
+  /**
+   * Detaches the current park from the connection so the teardown that
+   * follows does not end it: the loss funnel ends it itself, AFTER reporting
+   * the loss, so one loss reaches the authority as its refusal first and its
+   * withdrawal second - never as a host returned to the pick by the
+   * withdrawal and taken out again by the refusal.
+   */
+  private takeReportedPark(): string | null {
+    const parkId = this.reportedParkId;
+    this.reportedParkId = null;
+    return parkId;
+  }
+
+  /**
+   * The other half of the park's `host-absent` reports: the connection that
+   * made them is going, so it is no longer watching for the host to attach.
+   * The authority uses an absence only for as long as the connection that saw
+   * it could see the host come back.
+   */
+  private endPark(parkId: string | null): void {
+    if (parkId === null) return;
+    this.evidence?.hostAbsenceEnded(this.options.hostId, parkId);
+  }
+
   private announceSession(sessionId: string): void {
     // A generation cannot reach its ready boundary twice, so an announcement
     // while one is outstanding would mean the retraction funnel was bypassed.
@@ -7602,6 +7662,7 @@ export class RemoteSession<
     // idempotent, so a redundant retraction costs nothing while a missing one
     // is the defect.
     this.retractSession();
+    this.endPark(this.takeReportedPark());
     this.releaseDoorAdmission();
     const connection = this.connection;
     this.connection = null;
@@ -7723,11 +7784,14 @@ export class RemoteSession<
    */
   private reportParkedRefusal(generation: number): void {
     this.parkedRefusals += 1;
-    this.reportEvidenceOutcome(
-      `${this.evidenceScope}#${generation}-no-host-${this.parkedRefusals}`,
-      "refusal",
+    const parkId = `${this.evidenceScope}#${generation}`;
+    this.reportedParkId = parkId;
+    this.evidence?.dialHostAbsent(
+      this.options.hostId,
+      `${parkId}-no-host-${this.parkedRefusals}`,
+      parkId,
     );
-    // RE-CHECK AFTER THE EXTERNAL CALLBACK. `reportEvidenceOutcome` hands
+    // RE-CHECK AFTER THE EXTERNAL CALLBACK. `dialHostAbsent` hands
     // control to the selection authority synchronously, and a verdict that
     // retires this host (this report may be the one that confirms its death)
     // can close this very session, or redial it, before the call returns.

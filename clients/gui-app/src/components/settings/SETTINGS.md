@@ -1171,7 +1171,8 @@ coding agent can start." under the title. The Selection guide tab shows one
 caption, "The guide agents read when they pick a coding agent, model and effort
 for work they hand off.", and the editor heading "Agent selection guide". That
 caption is not repeated inside the editor. The room-backed and legacy editors
-share the heading and the full-height editor.
+share the heading and the full-height editor, which scrolls inside its own
+frame. The Definitions tab scrolls inside the panel.
 
 Secret rows name every address they are sent to: "Set · sent to api.stripe.com",
 or several addresses joined with commas, and the line wraps. Details holds

@@ -30,6 +30,7 @@ import type {
   DesktopStateLogger,
   DesktopStateTimer,
 } from "./desktop-state-service";
+import { loggableError } from "./loggable-error";
 
 export const UNDELIVERED_SENDS_FILE_NAME = "undelivered-sends.json";
 const TMP_FILE_NAME = `${UNDELIVERED_SENDS_FILE_NAME}.tmp`;
@@ -759,7 +760,7 @@ export class UndeliveredSendsStore {
     if (this.cleanupAttempt === 0)
       this.options.logger.warn(
         "[desktop-state] could not prove the replayed held sends removed; will retry",
-        { error: failure },
+        { error: loggableError(failure) },
       );
     const delay = Math.min(
       RETRY_MAX_MS,
@@ -863,7 +864,7 @@ export class UndeliveredSendsStore {
     } catch (error) {
       this.options.logger.warn(
         "[desktop-state] could not keep the held sends before a change; refused",
-        { error },
+        { error: loggableError(error) },
       );
       return unavailable("the change could not be saved");
     }
@@ -877,7 +878,7 @@ export class UndeliveredSendsStore {
     }
     this.options.logger.warn(
       "[desktop-state] could not save a held undelivered send; refused",
-      { error: outcome.error },
+      { error: loggableError(outcome.error) },
     );
     if (outcome.kind === "failed") {
       this.unlinkQuietly(kept);
@@ -889,7 +890,7 @@ export class UndeliveredSendsStore {
     } catch (error) {
       this.options.logger.warn(
         "[desktop-state] could not put the held sends back; waiting to settle",
-        { error },
+        { error: loggableError(error) },
       );
       this.undecidedJournal = previous;
       return undecided("the change could be neither saved nor put back");
@@ -953,7 +954,7 @@ export class UndeliveredSendsStore {
     if (outcome.kind === "failed") {
       this.options.logger.warn(
         "[desktop-state] could not save undelivered sends; refused",
-        { error: outcome.error },
+        { error: loggableError(outcome.error) },
       );
       return "the change could not be saved";
     }
@@ -968,7 +969,7 @@ export class UndeliveredSendsStore {
     if (liveText === text) {
       this.options.logger.warn(
         "[desktop-state] an undelivered send remains after rollback failed",
-        { error: outcome.error },
+        { error: loggableError(outcome.error) },
       );
       this.state = next;
       this.text = text;
@@ -987,7 +988,7 @@ export class UndeliveredSendsStore {
     }
     this.options.logger.warn(
       "[desktop-state] could not prove undelivered sends saved; rolled back",
-      { error: outcome.error },
+      { error: loggableError(outcome.error) },
     );
     return "the change could not be proven saved";
   }
@@ -1034,7 +1035,7 @@ export class UndeliveredSendsStore {
     if (outcome.kind === "uncertain") this.text = text;
     this.options.logger.warn(
       "[desktop-state] could not rewrite undelivered sends after a clear; the older file reads as cleared",
-      { error: outcome.error },
+      { error: loggableError(outcome.error) },
     );
     const delay = Math.min(
       RETRY_MAX_MS,
@@ -1131,7 +1132,7 @@ export class UndeliveredSendsStore {
         : { kind: "held", reason, retry };
     this.options.logger.warn("[desktop-state] undelivered sends are held", {
       reason,
-      error,
+      error: loggableError(error),
     });
     if (!retry || this.retry !== null) return;
     const delay = Math.min(
@@ -1165,7 +1166,7 @@ export class UndeliveredSendsStore {
       } catch (error) {
         this.options.logger.error(
           "[desktop-state] an undelivered sends listener failed",
-          { error },
+          { error: loggableError(error) },
         );
       }
     }

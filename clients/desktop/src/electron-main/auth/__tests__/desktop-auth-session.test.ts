@@ -1,9 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { inspect } from "node:util";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DesktopAuthSession,
   normalizeDesktopAuthSession,
 } from "../desktop-auth-session";
 import { parseDesktopAuthSession } from "../../ipc/ipc-parsers";
+import { registerAuthSessionIpc } from "../../ipc/auth-session-ipc";
+import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
+import {
+  createSigningKey,
+  jwksResponse,
+  userBearerClaims,
+} from "./jws-fixture";
 
 /**
  * A bearer-SHAPED token: three base64url segments with a numeric `exp`. Not
@@ -446,5 +454,139 @@ describe("DesktopAuthSession retirement", () => {
       profile: null,
       credentialVersion: 0,
     });
+  });
+});
+
+/** How many removed bearers the session still keeps a guard for. */
+function removedBearerCount(session: DesktopAuthSession): number {
+  const removed: unknown = Reflect.get(session, "removedBearers");
+  if (removed instanceof Map || removed instanceof Set) return removed.size;
+  throw new Error("session keeps no removed bearers");
+}
+
+describe("DesktopAuthSession removed bearers", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("keeps a bounded guard and no removed bearer across repeated sign-in and sign-out", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const session = new DesktopAuthSession();
+    const removed: string[] = [];
+    for (let cycle = 0; cycle < 12; cycle += 1) {
+      const token = bearer(`cycle-${cycle}`, Date.now() + ONE_HOUR_MS);
+      const signedIn = { ...SIGNED_IN, token };
+      expect(
+        session.setVerified(signedIn, session.beginCredentialSet(signedIn)),
+      ).toBe(true);
+      expect(
+        session.recordCredentialEnd({
+          accountId: SIGNED_IN.profile.userId,
+          token,
+          committedToken: token,
+          retired: true,
+        }),
+      ).toBe(true);
+      removed.push(token);
+      // The bearer outlives its own expiry before the next sign-in.
+      vi.setSystemTime(Date.now() + 2 * ONE_HOUR_MS);
+    }
+    const current = {
+      ...SIGNED_IN,
+      token: bearer("current", Date.now() + ONE_HOUR_MS),
+    };
+    expect(
+      session.setVerified(current, session.beginCredentialSet(current)),
+    ).toBe(true);
+
+    expect(removedBearerCount(session)).toBe(0);
+    const held = inspect(session, { depth: 10 });
+    for (const token of removed) expect(held).not.toContain(token);
+  });
+
+  it("releases expired removals while a set carrying another bearer stays open", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const session = new DesktopAuthSession();
+    // Another account's verification is held at JWKS throughout.
+    const held = session.beginCredentialSet({ ...SIGNED_IN, token: BEARER_2 });
+    for (let cycle = 0; cycle < 12; cycle += 1) {
+      const token = bearer(`held-${cycle}`, Date.now() + ONE_HOUR_MS);
+      const signedIn = { ...SIGNED_IN, token };
+      expect(
+        session.setVerified(signedIn, session.beginCredentialSet(signedIn)),
+      ).toBe(true);
+      expect(session.endRemovedToken(SIGNED_IN.profile.userId, token)).toBe(
+        true,
+      );
+      vi.setSystemTime(Date.now() + 2 * ONE_HOUR_MS);
+    }
+    session.discardCredentialSet(
+      session.beginCredentialSet({ ...SIGNED_IN, token: BEARER_3 }),
+    );
+
+    expect(removedBearerCount(session)).toBe(0);
+    session.discardCredentialSet(held);
+  });
+
+  it("settles a verified set whose follow-up throws, so its removed bearer is released", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const key = createSigningKey("settle-on-throw", "bearer");
+    const token = key.sign(userBearerClaims("u1", Date.now() + 60_000));
+    vi.stubGlobal("fetch", () =>
+      Promise.resolve(jwksResponse([key.publicJwk])),
+    );
+    const session = new DesktopAuthSession();
+    const handlers = new Map<
+      string,
+      (event: unknown, ...args: unknown[]) => unknown
+    >();
+    registerAuthSessionIpc(
+      {
+        authTokenStore: {
+          reconcileAccountRetirements: () =>
+            Promise.reject(new Error("credentials WAL could not be read")),
+        },
+        options: { authnBaseUrl: "http://authn.settle.test" },
+        authSession: session,
+        disposeFns: [],
+        handleInvoke: (channel, handler) => handlers.set(channel, handler),
+        fanOut: () => undefined,
+      },
+      () => undefined,
+    );
+    const set = handlers.get(RunnerHostInvoke.authSessionSet);
+    if (set === undefined) throw new Error("no auth session set handler");
+    try {
+      await expect(
+        Promise.resolve(
+          set(null, { ...SIGNED_IN, token, credentialVersion: 0 }),
+        ),
+      ).rejects.toThrow("credentials WAL could not be read");
+      session.fenceRemovedToken(token);
+      vi.setSystemTime(Date.now() + ONE_HOUR_MS);
+      session.settleSet(session.beginLocalSet(BEARER_4));
+
+      expect(removedBearerCount(session)).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("refuses a removed bearer's set begun before its removal, after it, or before it expired", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const session = new DesktopAuthSession();
+    const token = bearer("late", Date.now() + ONE_HOUR_MS);
+    const late = { ...SIGNED_IN, token };
+    const beganBefore = session.beginCredentialSet(late);
+    session.fenceRemovedToken(token);
+    const beganAfter = session.beginCredentialSet(late);
+    expect(session.setVerified(late, beganAfter)).toBe(false);
+
+    // Past the bearer's expiry, a set that began while it could still verify
+    // is outstanding, so the guard stays.
+    vi.setSystemTime(Date.now() + 2 * ONE_HOUR_MS);
+    expect(session.setVerified(late, beganBefore)).toBe(false);
+    expect(session.get().token).toBeNull();
+    expect(removedBearerCount(session)).toBe(0);
   });
 });
