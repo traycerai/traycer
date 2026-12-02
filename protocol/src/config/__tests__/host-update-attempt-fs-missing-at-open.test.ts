@@ -9,6 +9,8 @@ import {
   __setRecordOpenPlatformForTest,
   readRegularFileBytesNoFollow,
   readRegularFileBytesNoFollowSync,
+  readRegularFileNoFollow,
+  readRegularFileNoFollowProvingAbsence,
   readUpdateAttemptRecordAtPath,
 } from "../host-update-attempt-fs";
 
@@ -155,6 +157,52 @@ describe("record readers when the open sees ENOENT", () => {
       expect(await readUpdateAttemptRecordAtPath(path)).toEqual({
         kind: "absent",
       });
+    },
+  );
+
+  it.skipIf(isWindows)(
+    "proves a file appearing in the async open gap is present for absence decisions",
+    async () => {
+      const dir = await freshDir();
+      const path = join(dir, "record.json");
+      const staged = join(dir, "staged.json");
+      await writeFile(staged, "record text");
+      openGap.async = { path, step: () => rename(staged, path) };
+
+      expect(await readRegularFileNoFollowProvingAbsence(path)).toEqual({
+        kind: "unreadable",
+        cause: "attempt-record-appeared-at-open",
+      });
+    },
+  );
+
+  it("proves a genuinely missing path absent", async () => {
+    const dir = await freshDir();
+    expect(
+      await readRegularFileNoFollowProvingAbsence(join(dir, "missing.json")),
+    ).toEqual({ kind: "absent" });
+  });
+
+  it("reads a regular file as text", async () => {
+    const dir = await freshDir();
+    const path = join(dir, "record.json");
+    await writeFile(path, "record text");
+    expect(await readRegularFileNoFollowProvingAbsence(path)).toEqual({
+      kind: "text",
+      text: "record text",
+    });
+  });
+
+  it.skipIf(isWindows)(
+    "keeps polling semantics for a regular file appearing in the async open gap",
+    async () => {
+      const dir = await freshDir();
+      const path = join(dir, "record.json");
+      const staged = join(dir, "staged.json");
+      await writeFile(staged, "record text");
+      openGap.async = { path, step: () => rename(staged, path) };
+
+      expect(await readRegularFileNoFollow(path)).toEqual({ kind: "absent" });
     },
   );
 });

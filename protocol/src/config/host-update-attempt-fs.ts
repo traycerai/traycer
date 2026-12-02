@@ -140,8 +140,17 @@ interface NotRegular {
   readonly cause:
     | "attempt-record-is-symlink"
     | "attempt-record-not-a-regular-file"
-    | "attempt-record-swapped-at-open";
+    | "attempt-record-swapped-at-open"
+    | "attempt-record-appeared-at-open";
 }
+
+/**
+ * What a regular file that appears between a failed first open and the look
+ * after it means to the caller. `not-there-yet`: a poll opens it next time.
+ * `present`: the caller decides on the name being vacant, and a file there at
+ * the second look is not vacant.
+ */
+type AppearedAtOpen = "not-there-yet" | "present";
 
 type NoFollowOpen<Handle> =
   | { readonly kind: "opened"; readonly handle: Handle }
@@ -194,19 +203,23 @@ function notRegular(kind: ObservedPathKind): NotRegular {
 }
 
 // The open failed ENOENT and `after` is the pathname's kind now. A link or a
-// special file there is refused. A regular file is absent - not there yet, for
-// the next read to open - when `priorStats` is null: then the open was the
-// first look, and with the descriptor flags a link at the path fails ELOOP, not
-// ENOENT, so the open saw no entry and one has since been put in place. On the
+// special file there is refused. A regular file is not there yet, for the next
+// read to open, when `priorStats` is null and the caller polls (`appeared`):
+// then the open was the first look, and with the descriptor flags a link at the
+// path fails ELOOP, not ENOENT, so the open saw no entry and one has since been
+// put in place. A caller that needs the name vacant gets it as present. On the
 // fallback the earlier lstat saw a file the open then missed, so the path
 // changed around the open and stays refused.
 function missingAtOpen(
   after: ObservedPathKind,
   priorStats: Stats | null,
+  appeared: AppearedAtOpen,
 ): { readonly kind: "absent" } | NotRegular {
   if (after.kind === "absent") return after;
   if (after.kind === "regular-file" && priorStats === null) {
-    return { kind: "absent" };
+    return appeared === "not-there-yet"
+      ? { kind: "absent" }
+      : { kind: "not-regular", cause: "attempt-record-appeared-at-open" };
   }
   return notRegular(after);
 }
@@ -232,7 +245,10 @@ function openedVerdict(
     : { kind: "not-regular", cause: "attempt-record-swapped-at-open" };
 }
 
-async function openNoFollow(path: string): Promise<NoFollowOpen<FileHandle>> {
+async function openNoFollow(
+  path: string,
+  appeared: AppearedAtOpen,
+): Promise<NoFollowOpen<FileHandle>> {
   const { safe, flags } = openFlags();
 
   // Windows Node exposes neither flag. Its fallback admits only an existing
@@ -260,7 +276,7 @@ async function openNoFollow(path: string): Promise<NoFollowOpen<FileHandle>> {
       // a dangling link. Re-classify the canonical pathname before calling
       // this absence: a visible link or special file is unreadable evidence,
       // never a licence to continue as if no file existed.
-      return missingAtOpen(await lstatKind(path), priorStats);
+      return missingAtOpen(await lstatKind(path), priorStats, appeared);
     }
     // `O_NOFOLLOW` reports a symlink as ELOOP on Linux and macOS; some
     // platforms use EMLINK. Either way the path IS a link and must not be
@@ -317,7 +333,7 @@ function openNoFollowSync(path: string): NoFollowOpen<number> {
   } catch (err) {
     const code = errorCode(err);
     if (code === "ENOENT") {
-      return missingAtOpen(lstatKindSync(path), priorStats);
+      return missingAtOpen(lstatKindSync(path), priorStats, "not-there-yet");
     }
     if (code === "ELOOP" || code === "EMLINK") {
       return { kind: "not-regular", cause: "attempt-record-is-symlink" };
@@ -352,12 +368,31 @@ function openNoFollowSync(path: string): NoFollowOpen<number> {
  * durable update record, shared with the host-start adoption proof so a
  * visible special entry can never be mistaken for an absent proof.
  */
-export async function readRegularFileNoFollow(
+export function readRegularFileNoFollow(
   path: string,
+): Promise<RegularFileNoFollowRead> {
+  return readTextNoFollow(path, "not-there-yet");
+}
+
+/**
+ * {@link readRegularFileNoFollow} for a decision that needs the name proven
+ * vacant: `absent` only when nothing was there at the open and at the look
+ * after it. A file that appears between the two reads `unreadable`
+ * (`attempt-record-appeared-at-open`), never absent.
+ */
+export function readRegularFileNoFollowProvingAbsence(
+  path: string,
+): Promise<RegularFileNoFollowRead> {
+  return readTextNoFollow(path, "present");
+}
+
+async function readTextNoFollow(
+  path: string,
+  appeared: AppearedAtOpen,
 ): Promise<RegularFileNoFollowRead> {
   let opened: NoFollowOpen<FileHandle>;
   try {
-    opened = await openNoFollow(path);
+    opened = await openNoFollow(path, appeared);
   } catch (err) {
     return { kind: "unreadable", cause: errorCode(err) ?? String(err) };
   }
@@ -386,7 +421,7 @@ export async function readRegularFileNoFollow(
 export async function readRegularFileBytesNoFollow(
   path: string,
 ): Promise<RegularFileBytesRead> {
-  const opened = await openNoFollow(path);
+  const opened = await openNoFollow(path, "not-there-yet");
   if (opened.kind === "absent") return opened;
   if (opened.kind === "not-regular") return { kind: "not-regular" };
   try {
