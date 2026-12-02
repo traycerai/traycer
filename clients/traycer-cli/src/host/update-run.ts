@@ -3468,6 +3468,24 @@ async function activationArm(
     ) {
       return;
     }
+    const controller = createServiceController();
+    const label = serviceLabelFor(args.environment);
+    // A live host on another version with no service registered for this
+    // home to relaunch it: stopping it would leave it down, and the label
+    // would address whatever service owns it. Refused as the swap arm refuses
+    // it (`leftWithoutService`), before the busy gate and before any stop -
+    // `--force` waives the gate, not this.
+    if (
+      readingUnderLock.kind === "debt" &&
+      (await controller.status(label)).state === "not-installed"
+    ) {
+      throw cliError({
+        code: CLI_ERROR_CODES.HOST_UPDATE_RESTART_REQUIRED,
+        message: restartRequiredMessage(underLock.version),
+        details: { environment: args.environment, version: underLock.version },
+        exitCode: 1,
+      });
+    }
     try {
       // A host that is GONE has no live work to protect, so the gate is not
       // asked on the `no-live-host` reading - the stop reports an absent
@@ -3476,8 +3494,6 @@ async function activationArm(
       if (!args.force && readingUnderLock.kind === "debt") {
         await assertHostNotBusy(args.environment);
       }
-      const controller = createServiceController();
-      const label = serviceLabelFor(args.environment);
       const stopped = await stopHostForRestartWithAttempt(
         input.capability,
         contenderOptions,

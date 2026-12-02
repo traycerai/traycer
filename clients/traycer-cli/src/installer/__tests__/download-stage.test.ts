@@ -14,6 +14,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DataRootResolution } from "@traycer/protocol/config/data-root";
+import type { AttemptRecoveryEvidenceObservation } from "../../host/update-recovery-evidence";
 
 type Environment = "dev" | "production";
 
@@ -84,6 +85,18 @@ vi.mock("@traycer/protocol/config/data-root", async (importOriginal) => {
   };
 });
 
+const recoveryEvidenceMock = vi.hoisted(() => ({ observe: vi.fn() }));
+vi.mock("../../host/update-recovery-evidence", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("../../host/update-recovery-evidence")
+    >();
+  return {
+    ...actual,
+    observeAttemptRecoveryEvidence: recoveryEvidenceMock.observe,
+  };
+});
+
 vi.mock("../../store/paths", async () => {
   const actual =
     await vi.importActual<typeof import("../../store/paths")>(
@@ -144,6 +157,8 @@ import {
 } from "../download-stage";
 import {
   updateAttemptRecordPath,
+  acquireUpdateAttemptLock,
+  readUpdateAttemptRecord,
   type HostUpdateAttemptIdentity,
   type HostUpdateAttemptRecord,
 } from "@traycer-clients/shared/host-update";
@@ -489,6 +504,7 @@ describe("downloadAndStageHost", () => {
   afterEach(() => {
     rmSync(sandboxRoot, { recursive: true, force: true });
     rmSync(archiveTmpDir, { recursive: true, force: true });
+    recoveryEvidenceMock.observe.mockReset();
   });
 
   it("throws E_HOST_NOT_INSTALLED when no host is installed", async () => {
@@ -511,6 +527,159 @@ describe("downloadAndStageHost", () => {
       }),
     ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_NOT_INSTALLED });
   });
+
+  it("a delivered restarting attempt is completed before download stages the next version", async () => {
+    await writeInstall("1.2.0", {});
+    writeAttemptRecord({
+      attemptId: "delivered-attempt",
+      targetVersion: "1.2.0",
+      phase: "restarting",
+      execution: "active",
+      continuation: "activate",
+    });
+    const deliveredEvidence = {
+      evidence: {
+        installed: { kind: "verified", version: "1.2.0" },
+        staged: { kind: "absent" },
+        running: {
+          kind: "verified",
+          version: "1.2.0",
+          owner: "host-home-bound",
+        },
+      },
+      fingerprint: "delivered-host-evidence",
+      runningDiagnosis: "classified",
+      runningRefusal: null,
+      identityCompared: true,
+      installIdentity: null,
+      stageFingerprint: null,
+    } satisfies AttemptRecoveryEvidenceObservation;
+    recoveryEvidenceMock.observe.mockResolvedValue(deliveredEvidence);
+
+    const outcome = await downloadAndStageHost({
+      environment: ENV,
+      versionRequest: "1.5.0",
+      automatic: false,
+      onProgress: noopProgress,
+      registryClient: fakeRegistryClient({
+        latest: "1.5.0",
+        versions: [
+          { version: "1.2.0", yanked: false },
+          { version: "1.5.0", yanked: false },
+        ],
+        downloadGate: null,
+        onDownloadStart: null,
+      }),
+      onWillDownload: null,
+      beforeExtract: async () => {},
+      ownAttempt: null,
+    });
+
+    expect(outcome).toMatchObject({
+      outcome: "promoted",
+      stagedVersion: "1.5.0",
+    });
+    const record = await readUpdateAttemptRecord(hostHomeFor(ENV));
+    expect(record).toMatchObject({
+      kind: "valid",
+      value: {
+        attemptId: "delivered-attempt",
+        phase: "complete",
+        execution: "terminal",
+      },
+    });
+    expect((await readHostStagedRecord(ENV))?.version).toBe("1.5.0");
+  });
+
+  it("admits a download after a refused restarting attempt is terminal failed", async () => {
+    await writeInstall("1.0.0", {});
+    writeAttemptRecord({
+      attemptId: "refused-attempt",
+      targetVersion: "1.2.0",
+      phase: "failed",
+      execution: "terminal",
+      continuation: null,
+      completedAt: "2026-12-01T00:00:00.000Z",
+      error: {
+        code: CLI_ERROR_CODES.HOST_UPDATE_RESTART_REQUIRED,
+        phase: "restarting",
+        message: "no Traycer host service is registered",
+      },
+    });
+
+    const outcome = await downloadAndStageHost({
+      environment: ENV,
+      versionRequest: "1.5.0",
+      automatic: false,
+      onProgress: noopProgress,
+      registryClient: fakeRegistryClient({
+        latest: "1.5.0",
+        versions: [
+          { version: "1.0.0", yanked: false },
+          { version: "1.5.0", yanked: false },
+        ],
+        downloadGate: null,
+        onDownloadStart: null,
+      }),
+      onWillDownload: null,
+      beforeExtract: async () => {},
+      ownAttempt: null,
+    });
+
+    expect(outcome).toMatchObject({
+      outcome: "promoted",
+      stagedVersion: "1.5.0",
+    });
+    expect((await readHostStagedRecord(ENV))?.version).toBe("1.5.0");
+  });
+
+  it("does not alter an active attempt while a live holder owns its lock", async () => {
+    await writeInstall("1.0.0", {});
+    writeAttemptRecord({
+      attemptId: "live-attempt",
+      targetVersion: "1.2.0",
+      phase: "restarting",
+      execution: "active",
+      continuation: "activate",
+    });
+    const path = updateAttemptRecordPath(hostHomeFor(ENV));
+    const before = readFileSync(path, "utf8");
+    const acquired = await acquireUpdateAttemptLock({
+      hostHomeDir: hostHomeFor(ENV),
+      reason: "live-holder",
+      waitMs: 0,
+      pollIntervalMs: 25,
+    });
+    if (acquired.kind !== "acquired") throw new Error("lock was not free");
+
+    try {
+      await expect(
+        downloadAndStageHost({
+          environment: ENV,
+          versionRequest: "1.5.0",
+          automatic: false,
+          onProgress: noopProgress,
+          registryClient: fakeRegistryClient({
+            latest: "1.5.0",
+            versions: [
+              { version: "1.0.0", yanked: false },
+              { version: "1.5.0", yanked: false },
+            ],
+            downloadGate: null,
+            onDownloadStart: null,
+          }),
+          onWillDownload: null,
+          beforeExtract: async () => {},
+          ownAttempt: null,
+        }),
+      ).rejects.toMatchObject({ code: CLI_ERROR_CODES.CLI_LOCK_BUSY });
+    } finally {
+      await acquired.handle.release();
+    }
+
+    expect(readFileSync(path, "utf8")).toBe(before);
+  });
+
   it("throws before any lock or transfer when the manifest's latest is not valid SemVer", async () => {
     await writeInstall("1.0.0", {});
     let downloadStarted = false;
