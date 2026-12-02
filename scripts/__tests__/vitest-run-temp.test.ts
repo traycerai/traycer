@@ -1,9 +1,9 @@
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, posix, win32 } from "node:path";
 import { expect, it, vi } from "vitest";
 import { createVitest, type Vitest } from "vitest/node";
-import { vitestRunTemp } from "../vitest-run-temp";
+import { ownedTransformTemp, vitestRunTemp } from "../vitest-run-temp";
 
 const platformOverride = vi.hoisted<{ value: NodeJS.Platform | undefined }>(
   () => ({ value: undefined }),
@@ -34,6 +34,42 @@ function closeCallbackCount(vitest: Vitest): number {
   if (!Array.isArray(callbacks)) throw new Error("missing Vitest close hooks");
   return callbacks.length;
 }
+
+it("recognizes direct Windows transform roots with equivalent drive and UNC paths", () => {
+  const id = "abcdefghijklmnopqrstu";
+  expect(ownedTransformTemp(`C:/Temp/${id}`, "c:\\Temp", win32)).toBe(
+    `C:\\Temp\\${id}`,
+  );
+  expect(
+    ownedTransformTemp(
+      `//FILES/SHARE/CACHE/${id}`,
+      "\\\\files\\share\\cache",
+      win32,
+    ),
+  ).toBe(`\\\\FILES\\SHARE\\CACHE\\${id}`);
+});
+
+it("rejects transform roots outside the platform temp directory or with a different shape", () => {
+  const id = "abcdefghijklmnopqrstu";
+  for (const candidate of [
+    `D:/Temp/${id}`,
+    `C:/TempExtra/${id}`,
+    `C:/Temp/nested/${id}`,
+    `C:/Temp/${id}.other`,
+    "C:/Temp",
+    undefined,
+  ]) {
+    expect(ownedTransformTemp(candidate, "c:/Temp", win32)).toBeUndefined();
+  }
+  expect(
+    ownedTransformTemp(
+      `//FILES/OTHER/CACHE/${id}`,
+      "\\\\files\\share\\cache",
+      win32,
+    ),
+  ).toBeUndefined();
+  expect(ownedTransformTemp(`/Temp/${id}`, "/temp", posix)).toBeUndefined();
+});
 
 it("wins over mixed-case inherited Windows temp variables at worker spawn", async () => {
   const parentTemp = tmpdir();

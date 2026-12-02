@@ -1,6 +1,6 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, resolve } from "node:path";
+import path, { type PlatformPath } from "node:path";
 import process from "node:process";
 import type { Plugin } from "vitest/config";
 import type { TestProject, Vitest } from "vitest/node";
@@ -42,19 +42,33 @@ function caseSpellings(name: string): string[] {
   return spellings;
 }
 
+export function ownedTransformTemp(
+  root: unknown,
+  temp: string,
+  paths: PlatformPath,
+): string | undefined {
+  // A bare nanoid is a direct child. The platform's relative() also handles
+  // Windows drive-letter and UNC spelling differences.
+  if (
+    typeof root !== "string" ||
+    !/^[\w-]{21}$/u.test(paths.relative(temp, root))
+  ) {
+    return undefined;
+  }
+  return paths.resolve(root);
+}
+
 function trackRun(vitest: Vitest, state: RunTempState): RunTemp {
   const directories = new Set<string>();
   // In Vitest 5.0.4, the root transform service uses _tmpDir even when
   // getRootProject().tmpDir points elsewhere. Track only the exact generated
   // directory, even when it has yet to be created.
-  const root: unknown = Reflect.get(vitest, "_tmpDir");
-  if (
-    typeof root === "string" &&
-    dirname(resolve(root)) === resolve(tmpdir()) &&
-    /^[\w-]{21}$/u.test(basename(root))
-  ) {
-    directories.add(resolve(root));
-  }
+  const root = ownedTransformTemp(
+    Reflect.get(vitest, "_tmpDir"),
+    tmpdir(),
+    path,
+  );
+  if (root !== undefined) directories.add(root);
   const cleanup = (): void => {
     if (state.current?.cleanup !== cleanup) return;
     process.off("exit", cleanup);
@@ -85,9 +99,9 @@ export function vitestRunTemp(): Plugin {
       const run = state.current ?? trackRun(vitest, state);
       if (run.projects.has(project)) return;
       run.projects.add(project);
-      run.directories.add(resolve(project.tmpDir));
+      run.directories.add(path.resolve(project.tmpDir));
 
-      const directory = mkdtempSync(resolve(tmpdir(), "vt-"));
+      const directory = mkdtempSync(path.resolve(tmpdir(), "vt-"));
       run.directories.add(directory);
       const tempVariables = ["TMPDIR", "TMP", "TEMP"];
       // Vitest uppercases Windows keys after merging the inherited and project
