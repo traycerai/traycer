@@ -821,6 +821,59 @@ describe("undelivered sends on the desktop", () => {
     expect(createChat.mock.calls[0]?.[0].initialMessage).not.toBeNull();
   });
 
+  it("keeps no history of the handoffs a window consumed, and saves each epic's next one before and after main reclaims it", async () => {
+    const main = await UndeliveredSendsTestMain.startKeeping(
+      null,
+      nodeUndeliveredSendsFs,
+      4,
+    );
+    mains.push(main);
+    const bridgeFor = main.bridgeFor.bind(main);
+    let lists = 0;
+    const expectingTombstone = new Set<string>();
+    vi.spyOn(main, "bridgeFor").mockImplementation((windowId) => {
+      const bridge = bridgeFor(windowId);
+      return {
+        ...bridge,
+        call: (request) => {
+          if (request.kind === "list" && request.name === HANDOFFS) lists += 1;
+          if (request.kind === "write") {
+            for (const write of request.writes) {
+              if (write.kind === "put" && write.expected === "null")
+                expectingTombstone.add(write.key);
+            }
+          }
+          return bridge.call(request);
+        },
+      };
+    });
+    const window = await openWindow(main, "w1");
+    lists = 0;
+    const epics = Array.from({ length: 40 }, (_, index) => `epic-${index}`);
+    for (const epic of epics) {
+      const input = handoffFor(epic, `first-${epic}`);
+      expect(window.handoffs.registerFirstMessageHandoff(input)).toBe(true);
+      window.handoffs.useInitialChatHandoffStore.getState().consume(input);
+    }
+    // The last one's tombstone stands; the commits after the others took
+    // theirs. The window never listed again.
+    const last = recordKey(HANDOFFS, `${USER}\x1fepic-39`);
+    expect(main.read(last)).toBe("null");
+    expect(main.read(recordKey(HANDOFFS, `${USER}\x1fepic-0`))).toBeNull();
+    await Promise.resolve();
+    expect(lists).toBe(0);
+
+    for (const epic of epics) {
+      expect(
+        window.handoffs.registerFirstMessageHandoff(
+          handoffFor(epic, `again-${epic}`),
+        ),
+      ).toBe(true);
+    }
+    expect(expectingTombstone).toEqual(new Set());
+    expect(main.read(last)).not.toBe("null");
+  });
+
   it("keeps the handoff another window saves between a stale refusal and the refresh", async () => {
     const main = await UndeliveredSendsTestMain.startKeeping(
       null,

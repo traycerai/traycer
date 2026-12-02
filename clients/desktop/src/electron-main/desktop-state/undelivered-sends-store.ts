@@ -14,6 +14,7 @@ import {
 import { dirname, join } from "node:path";
 import {
   applyUndeliveredSendWrites,
+  NO_WRITER_JUDGE,
   undeliveredSendImageHashes,
   undeliveredSendRecordPrefix,
   undeliveredSendStoreOf,
@@ -21,6 +22,7 @@ import {
   UNDELIVERED_SEND_TOMBSTONE,
   type UndeliveredSendStoreName,
   type UndeliveredSendWrite,
+  type UndeliveredSendWriteJudge,
   type UndeliveredSendsRequest,
   type UndeliveredSendsResponse,
 } from "@traycer-clients/shared/undelivered-sends-operations";
@@ -519,7 +521,7 @@ export class UndeliveredSendsStore {
         const applied = applyUndeliveredSendWrites(
           ready.entries,
           request.writes,
-          (key) => this.belowFloor(caller.windowId, key),
+          this.judge(caller.windowId),
         );
         const written = {
           response: {
@@ -647,7 +649,7 @@ export class UndeliveredSendsStore {
         const applied = applyUndeliveredSendWrites(
           held.entries,
           request.writes,
-          () => false,
+          { ...this.judge(windowId), refuseAbsentPut: () => false },
         );
         const written = {
           response: { kind: "written", revision, outcomes: applied.outcomes },
@@ -672,6 +674,13 @@ export class UndeliveredSendsStore {
         const failure = this.writeJournal(held.journal, journal);
         if (failure !== null) return failure;
         this.state = { ...held, entries: applied.entries, journal };
+        this.markWritten(
+          request.writes,
+          applied.outcomes,
+          applied.changedKeys,
+          applied.entries,
+          windowId,
+        );
         return written;
       }
     }
@@ -779,7 +788,7 @@ export class UndeliveredSendsStore {
             name,
             keep,
           })),
-          () => false,
+          NO_WRITER_JUDGE,
         ).entries,
       );
     }
@@ -1217,6 +1226,14 @@ export class UndeliveredSendsStore {
     const floors = this.floors.get(windowId) ?? new Map();
     floors.set(name, Math.max(floors.get(name) ?? 0, seq));
     this.floors.set(windowId, floors);
+  }
+
+  private judge(windowId: string | null): UndeliveredSendWriteJudge {
+    return {
+      refuseAbsentPut: (key) => this.belowFloor(windowId, key),
+      removedByWriter: (key) =>
+        windowId !== null && this.tombstones.get(key)?.writer === windowId,
+    };
   }
 
   /** The window's last list of the key's store is older than its floor. */

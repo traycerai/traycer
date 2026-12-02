@@ -739,16 +739,14 @@ describe("UndeliveredSendsStore", () => {
         putWrite(sendKey("s1"), UNDELIVERED_TOMBSTONE, original),
       ]);
 
-      // Against the tombstone it wrote; the window that listed before the
-      // removal still cannot put one there as new.
+      // Over the tombstone it left, expecting nothing; the window that listed
+      // before the removal still cannot put one there as new.
       const second = send("s1", { createdAt: 2 });
       expect(
         writeAs(first, "w2", [putWrite(sendKey("s1"), second, null)]),
       ).toEqual(["conflict"]);
       expect(
-        writeAs(first, "w1", [
-          putWrite(sendKey("s1"), second, UNDELIVERED_TOMBSTONE),
-        ]),
+        writeAs(first, "w1", [putWrite(sendKey("s1"), second, null)]),
       ).toEqual(["written"]);
       writeAs(first, "w1", [
         putWrite(sendKey("s1"), UNDELIVERED_TOMBSTONE, second),

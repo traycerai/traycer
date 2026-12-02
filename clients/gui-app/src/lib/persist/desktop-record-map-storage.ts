@@ -87,13 +87,14 @@ export function createDesktopRecordMapStorage(
 ): RecordMapStorage {
   let revision = 0;
   let observed = new Map<string, string>();
-  // Records this window saw removed: a new one in their place is a
-  // compare-and-set against the tombstone.
+  // Tombstones this window's last list showed: a new record in their place
+  // is a compare-and-set against the tombstone. One it wrote itself is not
+  // kept: main knows the writer, so this stays within the list main bounds.
   let removed = new Set<string>();
   let header: string | null = null;
 
-  // What main last showed this window for a record: its text, the
-  // tombstone of one it saw removed, or nothing.
+  // What main last showed this window for a record: its text, its listed
+  // tombstone, or nothing.
   const lastSeen = (id: string): string | null =>
     observed.get(id) ?? (removed.has(id) ? UNDELIVERED_SEND_TOMBSTONE : null);
 
@@ -219,13 +220,9 @@ export function createDesktopRecordMapStorage(
           header = nextHeader;
         } else {
           const record = next.get(id);
-          if (record === undefined) {
-            observed.delete(id);
-            removed.add(id);
-          } else {
-            observed.set(id, record);
-            removed.delete(id);
-          }
+          removed.delete(id);
+          if (record === undefined) observed.delete(id);
+          else observed.set(id, record);
         }
       }
       if (refused) requestUndeliveredSendsReload(name);

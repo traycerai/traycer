@@ -158,6 +158,19 @@ export type UndeliveredSendsResponse =
    */
   | { readonly kind: "undecided"; readonly reason: string };
 
+/** What main knows of the writing window that the entries do not hold. */
+export interface UndeliveredSendWriteJudge {
+  readonly refuseAbsentPut: (key: string) => boolean;
+  /** The key's tombstone is one the writer left over a record it had read. */
+  readonly removedByWriter: (key: string) => boolean;
+}
+
+/** For writes no window sends: a replay's caps. */
+export const NO_WRITER_JUDGE: UndeliveredSendWriteJudge = {
+  refuseAbsentPut: () => false,
+  removedByWriter: () => false,
+};
+
 export interface UndeliveredSendsApplied {
   readonly entries: ReadonlyMap<string, string>;
   readonly outcomes: readonly UndeliveredSendWriteOutcome[];
@@ -175,14 +188,35 @@ export interface UndeliveredSendsApplied {
  * once it is on disk.
  *
  * A put expecting a tombstone takes the record's place once main has
- * reclaimed that tombstone. `refuseAbsentPut` answers whether a put that
- * finds its record absent is refused as `stale`: main's answer for a window
- * whose observation predates a tombstone main has reclaimed.
+ * reclaimed that tombstone, and one expecting nothing takes the place of a
+ * tombstone `judge.removedByWriter` says the writer left itself.
+ * `judge.refuseAbsentPut` answers whether a put that finds its record absent
+ * is refused as `stale`: main's answer for a window whose observation
+ * predates a tombstone main has reclaimed.
  */
+/**
+ * A put's `expected` against the live record. A window that listed a
+ * record's tombstone expects it, and main may since have reclaimed it; the
+ * window that removed the record expects nothing there.
+ */
+function putMatches(
+  current: string | null,
+  write: Extract<UndeliveredSendWrite, { kind: "put" }>,
+  judge: UndeliveredSendWriteJudge,
+): boolean {
+  if (current === write.expected) return true;
+  if (write.expected === UNDELIVERED_SEND_TOMBSTONE) return current === null;
+  return (
+    write.expected === null &&
+    current === UNDELIVERED_SEND_TOMBSTONE &&
+    judge.removedByWriter(write.key)
+  );
+}
+
 export function applyUndeliveredSendWrites(
   entries: ReadonlyMap<string, string>,
   writes: readonly UndeliveredSendWrite[],
-  refuseAbsentPut: (key: string) => boolean,
+  judge: UndeliveredSendWriteJudge,
 ): UndeliveredSendsApplied {
   const next = new Map(entries);
   const changed = new Set<string>();
@@ -198,12 +232,9 @@ export function applyUndeliveredSendWrites(
       case "put": {
         const current = next.get(write.key) ?? null;
         if (current === write.value) return "unchanged";
-        // A window that saw the record removed expects its tombstone, which
-        // main may since have reclaimed.
-        const reclaimed =
-          current === null && write.expected === UNDELIVERED_SEND_TOMBSTONE;
-        if (current !== write.expected && !reclaimed) return "conflict";
-        if (current === null && refuseAbsentPut(write.key)) return "stale";
+        if (!putMatches(current, write, judge)) return "conflict";
+        if (current === null && judge.refuseAbsentPut(write.key))
+          return "stale";
         return set(write.key, write.value);
       }
       case "create": {
