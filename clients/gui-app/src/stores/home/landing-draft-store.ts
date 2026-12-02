@@ -1,3 +1,4 @@
+import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import {
   applyLandingDraftLineageEdits,
   lineageKey,
@@ -13,6 +14,7 @@ import {
   recoveryDraftIds,
 } from "@/lib/tab-recovery/history";
 import { create } from "zustand";
+import { useLandingSendStamps } from "@/lib/persist/landing-sends-port";
 import { useShallow } from "zustand/react/shallow";
 import {
   createJSONStorage,
@@ -495,6 +497,11 @@ export function setLandingDraftDesktopProjectionBridge(
   setLandingDraftLocalPersistenceEnabled(bridge === null);
 }
 
+/** Main's copy of this window's landing drafts, brought up to date. */
+export function flushLandingDraftProjection(): Promise<void> {
+  return desktopProjectionBridge?.flush() ?? Promise.resolve();
+}
+
 export function applyLandingDraftDesktopProjection(
   snapshot: DesktopPerWindowSnapshot,
 ): void {
@@ -519,6 +526,7 @@ export function applyLandingDraftDesktopProjection(
     };
   }
   if (snapshot.landingDraftLineageOnly === true) return;
+  if (applyLandingDraftsRemoved(snapshot)) return;
   if (
     snapshot.landingDraftsRestored !== undefined &&
     hasAppliedDesktopProjection
@@ -633,6 +641,90 @@ function applyRestoredLandingDrafts(
   } finally {
     applyingDesktopProjection = false;
   }
+}
+
+/** Whether `snapshot` is main's notice of delivered drafts, now applied. */
+function applyLandingDraftsRemoved(
+  snapshot: DesktopPerWindowSnapshot,
+): boolean {
+  const removed = snapshot.landingDraftsRemoved;
+  if (removed === undefined) return false;
+  if (hasAppliedDesktopProjection) dropDeliveredLandingDrafts(removed);
+  return true;
+}
+
+/**
+ * A Send of each draft was confirmed delivered: this window's copy goes when
+ * it still holds the content sent. A copy edited since stays. Only this copy
+ * goes: whether the draft lives on in another window is settled once the
+ * delivery is final, and only then is it retired.
+ */
+export function dropDeliveredLandingDrafts(
+  removed: NonNullable<DesktopPerWindowSnapshot["landingDraftsRemoved"]>,
+): void {
+  for (const { draftId, fingerprint } of removed)
+    dropSentLandingDraft(draftId, fingerprint);
+}
+
+/** As {@link dropDeliveredLandingDrafts}, for this window's own Send. */
+export function dropSentLandingDraft(
+  draftId: string,
+  fingerprint: string,
+): void {
+  if (holdsAsSent(draftId, fingerprint)) removeDeliveredCopy(draftId);
+}
+
+function holdsAsSent(draftId: string, fingerprint: string): boolean {
+  const draft = useLandingDraftStore
+    .getState()
+    .drafts.find(({ id }) => id === draftId);
+  return draft !== undefined && landingDraftFingerprint(draft) === fingerprint;
+}
+
+/**
+ * The adoption host of each delivered copy this window removed, by draft id:
+ * named when the delivery, once final and kept nowhere, is retired.
+ */
+const deliveredCopyHosts = new Map<string, string>();
+
+/** The host that held this window's delivered copy of `draftId`, if any. */
+export function deliveredCopyHost(draftId: string): string | null {
+  return deliveredCopyHosts.get(draftId) ?? null;
+}
+
+/** This window's copy alone goes: no receipt, no host delete for its id. */
+function removeDeliveredCopy(id: string): void {
+  const { drafts, activeDraftId } = useLandingDraftStore.getState();
+  const copy = drafts.find((d) => d.id === id);
+  if (
+    copy !== undefined &&
+    copy.adoption.state === "adopted" &&
+    !landingRowIsForeign(copy)
+  )
+    deliveredCopyHosts.set(id, copy.adoption.hostId);
+  draftRuntimeRegistry.close(id);
+  useLandingDraftStore.setState({
+    drafts: drafts.filter((d) => d.id !== id),
+    activeDraftId: activeDraftId === id ? null : activeDraftId,
+  });
+  scheduleLandingImageReconcile();
+}
+
+/** The fingerprint main holds for this draft's content, once projected. */
+export function landingDraftFingerprint(draft: LandingDraftTab): string {
+  return landingDraftContentFingerprint(
+    projectLandingDraftForDesktop(draft).content,
+  );
+}
+
+/** Main delivered `draft` as it is now. */
+function deliveredAsSent(draft: LandingDraftTab): boolean {
+  const sent = (useLandingSendStamps.getState().view?.deliveries ?? []).filter(
+    (delivery) => delivery.draftId === draft.id,
+  );
+  if (sent.length === 0) return false;
+  const fingerprint = landingDraftFingerprint(draft);
+  return sent.some((delivery) => delivery.fingerprint === fingerprint);
 }
 
 function applyLandingDraftOwnershipChange(
@@ -1263,6 +1355,13 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       },
 
       deleteDraft: (id) => {
+        // The copy a Send delivered (placing its epic deletes it): only this
+        // copy goes, as a delivery takes it.
+        const draft = get().drafts.find((d) => d.id === id);
+        if (draft !== undefined && deliveredAsSent(draft)) {
+          removeDeliveredCopy(id);
+          return;
+        }
         destroyLandingDraft(get, set, id, true);
       },
 
@@ -2808,6 +2907,45 @@ function runSettingsKeyForHostDocument(
   );
 }
 
+/** The row a host document makes, over this window's row of its id. */
+function landingRowFromHostDocument(
+  document: Extract<DraftDocument, { readonly kind: "landing" }>,
+  content: JsonContent,
+  existing: LandingDraftTab | undefined,
+): LandingDraftTab {
+  return {
+    id: document.draftId,
+    content,
+    selection: document.portable.selection,
+    lastTouchedAt: document.lastTouchedAt,
+    ...localDraftPreferencesForHostDocument(document, existing),
+    composerMode: document.portable.composerMode,
+    workspace:
+      document.workspace === null
+        ? emptyLandingDraftWorkspaceSnapshot()
+        : document.workspace,
+    adoption: { state: "adopted", hostId: document.adoption.hostId },
+    hostRevision: document.revision,
+    generation: existing?.generation ?? 0,
+    syncedGeneration: existing?.generation ?? 0,
+    ownerHostId: document.ownerHostId,
+    origin: document.origin,
+    // A host document's `supersedes` is the HOST's debt (a re-mint), already
+    // on the cloud; this device sends nothing for it. Re-keying an open tab
+    // onto the successor is the coordinator's job before the apply.
+    supersedes: null,
+    publication: document.publication,
+    confirmedHostBlobHashes: existing?.confirmedHostBlobHashes ?? [],
+    closed: incomingClosedState(
+      document.origin,
+      document.portable.closed,
+      existing,
+    ),
+    returnedSandbox: keptReturnedSandbox(existing),
+    namedHostId: keptNamedHostId(existing),
+  };
+}
+
 /**
  * Applies a landing document to the store. Returns whether the row was
  * mutated by it: a retired id, or an older document from the row's current
@@ -2849,37 +2987,10 @@ export function applyLandingHostDocument(
     );
     return true;
   }
-  const next: LandingDraftTab = {
-    id: document.draftId,
-    content,
-    selection: document.portable.selection,
-    lastTouchedAt: document.lastTouchedAt,
-    ...localDraftPreferencesForHostDocument(document, existing),
-    composerMode: document.portable.composerMode,
-    workspace:
-      document.workspace === null
-        ? emptyLandingDraftWorkspaceSnapshot()
-        : document.workspace,
-    adoption: { state: "adopted", hostId: document.adoption.hostId },
-    hostRevision: document.revision,
-    generation: existing?.generation ?? 0,
-    syncedGeneration: existing?.generation ?? 0,
-    ownerHostId: document.ownerHostId,
-    origin: document.origin,
-    // A host document's `supersedes` is the HOST's debt (a re-mint), already
-    // on the cloud; this device sends nothing for it. Re-keying an open tab
-    // onto the successor is the coordinator's job before the apply.
-    supersedes: null,
-    publication: document.publication,
-    confirmedHostBlobHashes: existing?.confirmedHostBlobHashes ?? [],
-    closed: incomingClosedState(
-      document.origin,
-      document.portable.closed,
-      existing,
-    ),
-    returnedSandbox: keptReturnedSandbox(existing),
-    namedHostId: keptNamedHostId(existing),
-  };
+  const next = landingRowFromHostDocument(document, content, existing);
+  // The content a Send delivered, offered back by a host while an edited
+  // copy of the id lives on elsewhere: fenced, with no retirement of the id.
+  if (deliveredAsSent(next)) return false;
   useLandingDraftStore.setState((state) => {
     const without = state.drafts.filter((draft) => draft.id !== next.id);
     const drafts = evictAdoptedLandingMirrors([...without, next]);
@@ -3091,28 +3202,33 @@ function evictAdoptedLandingMirrors(
   return drafts.filter((draft) => !evictIds.has(draft.id));
 }
 
+/**
+ * Remove the visible rows of drafts a receipt retired, without acknowledging
+ * a pending host delete: the owner receipt still routes reconnect retries.
+ */
+export function dropRetiredLandingDrafts(): void {
+  const retired = useLandingDraftStore
+    .getState()
+    .drafts.filter((draft) => landingDraftIsRetired(draft.id));
+  if (retired.length === 0) return;
+  for (const draft of retired) {
+    pruneRecoveryDraft(draft.id);
+    draftRuntimeRegistry.close(draft.id);
+  }
+  useLandingDraftStore.setState((state) => ({
+    drafts: state.drafts.filter((draft) => !landingDraftIsRetired(draft.id)),
+    activeDraftId:
+      state.activeDraftId !== null && landingDraftIsRetired(state.activeDraftId)
+        ? null
+        : state.activeDraftId,
+  }));
+  scheduleLandingImageReconcile();
+}
+
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
     if (!isLandingDraftRetirementKey(event.key) || event.newValue === null)
       return;
-    const retired = useLandingDraftStore
-      .getState()
-      .drafts.filter((draft) => landingDraftIsRetired(draft.id));
-    if (retired.length === 0) return;
-    for (const draft of retired) {
-      pruneRecoveryDraft(draft.id);
-      draftRuntimeRegistry.close(draft.id);
-    }
-    // Another window's receipt removes the visible row, but must not ACK its
-    // pending host delete. The owner receipt still routes reconnect retries.
-    useLandingDraftStore.setState((state) => ({
-      drafts: state.drafts.filter((draft) => !landingDraftIsRetired(draft.id)),
-      activeDraftId:
-        state.activeDraftId !== null &&
-        landingDraftIsRetired(state.activeDraftId)
-          ? null
-          : state.activeDraftId,
-    }));
-    scheduleLandingImageReconcile();
+    dropRetiredLandingDrafts();
   });
 }

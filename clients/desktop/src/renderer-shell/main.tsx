@@ -4,6 +4,7 @@
 import {
   adoptFoldedDraftSources,
   foldDraftsForDesktopImport,
+  installDesktopLandingSends,
   installDesktopUndeliveredSends,
   openDesktopPreferences,
 } from "@traycer-clients/gui-app/preferences";
@@ -15,6 +16,7 @@ async function start(): Promise<void> {
     // Before the app loads: every store reads its record at module load,
     // and the undelivered sends move from Local Storage to main first.
     installDesktopUndeliveredSends(bridge.undeliveredSends);
+    installDesktopLandingSends(bridge.landingSends);
     // The drafts' Local Storage records, folded into the routed keys the
     // open imports; their sources go once every draft is the main process's,
     // which can be after the app loads.

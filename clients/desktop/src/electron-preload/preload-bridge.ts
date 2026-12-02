@@ -21,6 +21,7 @@ import { buildMenuBridge } from "./menu-bridge";
 import { buildSupportBridge } from "./support-bridge";
 import { buildAppUpdateBridge } from "./app-update-bridge";
 import { buildGlobalShortcutsBridge } from "./global-shortcuts-bridge";
+import { buildLandingSendsBridge } from "./landing-sends-bridge";
 import { buildUndeliveredSendsBridge } from "./undelivered-sends-bridge";
 import { buildDesktopStateBridge } from "./desktop-state-bridge";
 import { buildDraftImagesBridge } from "./draft-images-bridge";
@@ -95,6 +96,7 @@ contextBridge.exposeInMainWorld("runnerHost", {
   desktopState: buildDesktopStateBridge(),
   draftImages: buildDraftImagesBridge(),
   undeliveredSends: buildUndeliveredSendsBridge(),
+  landingSends: buildLandingSendsBridge(),
   ...buildLifecycleBridge(),
   fileDrops: buildFileDropsBridge(nativeClipboardReadGate),
   service: buildServiceBridge(),
