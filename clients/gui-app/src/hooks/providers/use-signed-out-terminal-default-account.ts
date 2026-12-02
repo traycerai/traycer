@@ -18,7 +18,7 @@ export function useSignedOutTerminalDefaultAccount(
   toolbarStore: ComposerToolbarStore,
   active: boolean,
   client: HostClient<HostRpcRegistry> | null,
-): void {
+): boolean {
   const harnessId = useStore(
     toolbarStore,
     (state) => state.values.selection.harnessId,
@@ -58,4 +58,5 @@ export function useSignedOutTerminalDefaultAccount(
       .getState()
       .setDefaultAccount(profileId === null ? null : { harnessId, profileId });
   }, [harnessId, profileId, toolbarStore]);
+  return !enabled || current;
 }

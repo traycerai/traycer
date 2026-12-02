@@ -2983,6 +2983,58 @@ describe("<ChatTile />", () => {
     expect(await sendDraft()).toMatchObject(edited);
   });
 
+  it("typing into a blank chat before the account list answers pre-starts once, on the account it then shows", async () => {
+    installSignedOutCodexAccounts();
+    const accounts = composerProvidersTestState.providers ?? [];
+    // The real query, which this suite's host never answers.
+    composerProvidersTestState.providers = null;
+    recordNegotiatedHostMethods(HOST_ID, [
+      "chat.prestartRuntime",
+      "epic.updateChatRunSettings",
+    ]);
+    useComposerRunSettingsStore
+      .getState()
+      .setEpicRunSettings(
+        EPIC_ID,
+        HOST_ID,
+        { ...QUEUED_SETTINGS, profileId: "profile-work" },
+        1,
+      );
+    useComposerHarnessMemoryStore
+      .getState()
+      .recordExplicitProfilePick("codex", "profile-home");
+    useComposerDraftStore.setState({ drafts: {} });
+    await openHydratedChat(BLANK_CHAT);
+    const editor = screen.getByTestId("composer-editor");
+
+    // The editor reports an edit as the person's only while it is focused.
+    fireEvent.focus(editor);
+    fireEvent.paste(editor, {
+      clipboardData: {
+        files: [],
+        items: [],
+        types: ["text/plain"],
+        getData: (type: string) => (type === "text/plain" ? "first words" : ""),
+      },
+    });
+    expect(editor.textContent).toBe("first words");
+    await advanceLegendListTime(50);
+    expect(workspaceRpcTestState.prestartSettings).toEqual([]);
+
+    act(() => composerProvidersTestState.publish(accounts));
+
+    await waitFor(() =>
+      expect(
+        workspaceRpcTestState.prestartSettings.map((sent) => sent.profileId),
+      ).toEqual(["profile-home"]),
+    );
+    expect(await sendDraft()).toMatchObject({
+      model: "queued-model",
+      profileId: "profile-home",
+    });
+    expect(workspaceRpcTestState.prestartSettings).toHaveLength(1);
+  });
+
   it("a blank chat keeps an explicit Terminal login through an edit and cleared drafts", async () => {
     installSignedOutCodexAccounts();
     harnessCatalogTestState.harnesses = harnessCatalogTestState.harnesses.map(
