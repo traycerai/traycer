@@ -136,6 +136,14 @@ interface Room {
   rank: number;
   linger: RuntimeTimer | null;
   /**
+   * The worker answered this room's last end that the body is still needed
+   * elsewhere: a peer is present in it, or the worker holds local edits for
+   * it that the host has not acknowledged. Until an end succeeds, the binding
+   * is fenced or the worker is lost, the room follows its proof like a held
+   * one, so its display is never left behind the proof.
+   */
+  retained: boolean;
+  /**
    * What the last seed offered to this room holds that this app version
    * cannot read, when its install was refused for it; null otherwise. The
    * room waits for the next seed either way. This names the wait.
@@ -150,6 +158,12 @@ interface Room {
 }
 
 type InstallSeed = NonNullable<Materialize["update"]>;
+
+/**
+ * The worker's answer to ending a grant: it let the grant go, it keeps the
+ * body for someone else (`pinned`), or it refused for any other reason.
+ */
+export type GrantEndAnswer = "ended" | "pinned" | "refused";
 
 interface Options {
   readonly docs: MainThreadBodyDocs &
@@ -176,7 +190,7 @@ interface Options {
     binding: WriteBinding,
     hold: HoldId,
     displayed: BodyTarget | null,
-  ) => Promise<boolean>;
+  ) => Promise<GrantEndAnswer>;
   readonly send: (input: {
     readonly key: string;
     readonly binding: WriteBinding;
@@ -262,6 +276,15 @@ export function createNamedBodyObligations(options: Options) {
     });
   }
 
+  /** Whether the room materializes its current proof when the proof moves. */
+  function followsProof(room: Room): boolean {
+    return (
+      room.holders.size > 0 ||
+      (room.retained && room.displayed !== null) ||
+      hasOwedWork(room, undefined)
+    );
+  }
+
   function canEnd(room: Room): boolean {
     return (
       room.holders.size === 0 &&
@@ -320,10 +343,15 @@ export function createNamedBodyObligations(options: Options) {
     const expected = binding;
     void options
       .endGrant(room.key, expected, hold, display)
-      .then((released) => {
+      .then((answer) => {
         if (!roomIsCurrent(room, expected) || room.ending !== hold) return;
         room.ending = null;
-        if (!released || room.hold !== hold) return;
+        if (answer !== "ended") {
+          handBackGrant(room, hold, display, answer);
+          return;
+        }
+        room.retained = false;
+        if (room.hold !== hold) return;
         room.hold = null;
         // A newer acquire may still be installing. Keep its old display
         // available until that exact acquire decides what to install.
@@ -339,7 +367,57 @@ export function createNamedBodyObligations(options: Options) {
         if (!roomIsCurrent(room, expected) || room.ending !== hold) return;
         room.ending = null;
         options.reportFailure(room.key, error);
+        handBackGrant(room, hold, display, "failed");
       });
+  }
+
+  /**
+   * The worker still holds a grant this room asked to end. A demote refused
+   * because the worker's body moved past its display is followed at once by a
+   * release, which cannot come back here as another demote. Otherwise a room
+   * with no holder asks again after the linger, and a retained one meanwhile
+   * follows its proof: a display that is not usable is re-seeded at the
+   * current proof. Only the answer that starts the retention re-asks at an
+   * unchanged proof; a later one re-seeds only after the proof moves, so a
+   * re-seed that cannot install is not repeated.
+   */
+  function handBackGrant(
+    room: Room,
+    hold: HoldId,
+    demoted: BodyTarget | null,
+    answer: "pinned" | "refused" | "failed",
+  ): void {
+    if (!attached || room.hold !== hold) return;
+    const retaining = answer === "pinned" && !room.retained;
+    if (answer === "pinned") room.retained = true;
+    if (room.holders.size > 0) return;
+    if (
+      answer === "refused" &&
+      demoted !== null &&
+      canEnd(room) &&
+      !canEvict(room)
+    ) {
+      endGrant(room);
+      return;
+    }
+    armLinger(room);
+    if (room.displayed !== null && usableDisplay(room) === null)
+      repairOrDropDisplay(room, retaining);
+  }
+
+  /**
+   * A holderless room's display is not usable. A retained room re-seeds it
+   * at its proof; one that nothing in flight can make usable is dropped: no
+   * window shows it, and it would only keep the body reading as reconnecting
+   * while the grant waits to end.
+   */
+  function repairOrDropDisplay(room: Room, retaining: boolean): void {
+    if (room.retained && room.desired !== null) {
+      if (retaining) room.cursor += 1;
+      drive(room);
+    }
+    if (room.attempt === null && !hasOwedWork(room, undefined))
+      dropDisplay(room);
   }
 
   function enforceCap(): void {
@@ -366,6 +444,10 @@ export function createNamedBodyObligations(options: Options) {
       endGrant(room);
       return;
     }
+    armLinger(room);
+  }
+
+  function armLinger(room: Room): void {
     if (room.linger !== null) return;
     room.linger = options.scheduler.schedule(options.lingerMs, () => {
       room.linger = null;
@@ -853,7 +935,7 @@ export function createNamedBodyObligations(options: Options) {
       attachment === undefined
     )
       return null;
-    if (room.holders.size === 0 && !hasOwedWork(room, undefined)) return null;
+    if (!followsProof(room)) return null;
     const target = { docGuid, hold, attachment };
     if (sameProof(room.desired, target)) return target;
     if (
@@ -904,6 +986,7 @@ export function createNamedBodyObligations(options: Options) {
     room.ending = null;
     room.attempt = null;
     room.desired = null;
+    room.retained = false;
     // The binding's fence ends the registry's record for this report.
     room.reportedUnreadable = null;
     room.cursor += 1;
@@ -940,7 +1023,7 @@ export function createNamedBodyObligations(options: Options) {
       !attached ||
       room.attempt !== null ||
       room.cursor === room.attempted ||
-      (room.holders.size === 0 && !hasOwedWork(room, undefined))
+      !followsProof(room)
     )
       return;
     const installed = room.displayed;
@@ -1007,10 +1090,19 @@ export function createNamedBodyObligations(options: Options) {
     room.desired = proof;
     room.cursor += 1;
     const pendingProof = room.attempt?.proof ?? previous;
-    if (pendingProof !== null && !sameProof(pendingProof, proof))
+    // A room that does not follow its proof lets an attempt in flight answer:
+    // that grant supersedes the room's hold at the worker, and the room's
+    // last-holder decision then ends the grant the worker actually holds.
+    if (
+      pendingProof !== null &&
+      !sameProof(pendingProof, proof) &&
+      followsProof(room)
+    )
       room.attempt = null;
     if (proof !== null) drive(room);
-    else if (room.holders.size === 0) afterLastHolder(room, "immediate");
+    // Every proof move decides a holderless grant again, as its last release
+    // did: one the proof has moved past ends unless the worker retains it.
+    if (room.holders.size === 0) afterLastHolder(room, "linger");
     publishRoomProgress(room.key);
   }
 
@@ -1060,6 +1152,7 @@ export function createNamedBodyObligations(options: Options) {
         attempted: -1,
         rank: ++rank,
         linger: null,
+        retained: false,
         unreadable: null,
         reportedUnreadable: null,
       };
@@ -1376,6 +1469,7 @@ export function createNamedBodyObligations(options: Options) {
         room.hold = null;
         room.ending = null;
         room.desired = null;
+        room.retained = false;
         unreflectedOwnership ||= room.transferRevision !== null;
         room.transferRevision = null;
         if (room.pending !== null) room.pending.dirtyRevision = null;

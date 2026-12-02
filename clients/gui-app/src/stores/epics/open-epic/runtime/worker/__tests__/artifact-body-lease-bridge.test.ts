@@ -1960,6 +1960,14 @@ describe("named body grants through the real app store", () => {
       attachment: null,
       update: null,
     });
+    // The retained room's re-seed, answered only once the cap has moved on:
+    // the worker still has no seed for the stale resident.
+    worker.queueMaterialize({
+      docGuid: null,
+      attachment: null,
+      update: null,
+      defer: true,
+    });
     for (const artifactId of bulkIds) {
       worker.queueMaterialize({
         docGuid: `guid-${artifactId}`,
@@ -2052,6 +2060,9 @@ describe("named body grants through the real app store", () => {
       reason: "pinned",
     });
     await flushNamedBridge();
+    // A room the worker retains follows its proof, so it asks for the
+    // current proof again. Its old display stays while that is in flight.
+    expect(worker.materializeCalls).toHaveLength(3);
     expect(
       JSON.stringify(
         handle.store.getState().getArtifactFragment(NAMED_ARTIFACT)?.toJSON(),
@@ -2100,5 +2111,28 @@ describe("named body grants through the real app store", () => {
     expect(
       handle.store.getState().getArtifactFragment("named-cap-extra"),
     ).not.toBeNull();
+
+    // The re-seed brings no seed either, and the worker refuses the end
+    // again. The stale display serves no window and nothing can make it
+    // current, so it goes rather than leaving the body reconnecting.
+    worker.replyMaterialize(0);
+    await flushNamedBridge();
+    const reseedReleaseIndex = worker.endCalls.findIndex(
+      (call) =>
+        call.kind === "body/release" &&
+        (call.request as { readonly hold?: string }).hold === "hold-3",
+    );
+    expect(reseedReleaseIndex).toBeGreaterThanOrEqual(0);
+    worker.respondEnd(reseedReleaseIndex, {
+      released: false,
+      reason: "pinned",
+    });
+    await flushNamedBridge();
+    expect(
+      handle.store.getState().isArtifactBodyReconnecting(NAMED_ARTIFACT),
+    ).toBe(false);
+    expect(
+      handle.store.getState().getArtifactFragment(NAMED_ARTIFACT),
+    ).toBeNull();
   });
 });

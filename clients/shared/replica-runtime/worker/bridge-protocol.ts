@@ -1193,9 +1193,9 @@ export interface RuntimeWorkerCallMap {
       /**
        * WHY a demote was refused. `null` when it was accepted.
        *
-       * Main's behaviour is the same for every refusal - keep the live doc,
-       * re-arm the window - so this does not branch anything today. It crosses
-       * because the reasons are not interchangeable to a READER: `pinned` says
+       * Main keeps the live doc on every refusal, and a named body that is
+       * refused as `pinned` keeps following its proof, because the room stays
+       * in use. The reasons are not interchangeable: `pinned` says
        * the room is still in use and will settle later, `newer-generation`
        * says these bytes belong to a body that has been replaced, and
        * `not-held` says the worker has nothing to settle into. A demote
