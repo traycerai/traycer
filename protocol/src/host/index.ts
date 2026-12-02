@@ -38,6 +38,7 @@ export * from "./rate-limit";
 export * from "./released-floor";
 export * from "./restart";
 export * from "./runtime-capabilities";
+export * from "./sandbox-setup";
 export * from "./session-import";
 export * from "./simulator";
 export * from "./speech";
@@ -121,6 +122,7 @@ export {
   PROMOTE_TO_PERSONAL_REQUIRED_HOST_VERSION,
   AGENT_GUI_LIST_MODELS_PROFILE_REQUIRED_HOST_VERSION,
   AGENT_LIST_HARNESS_MODELS_PROFILE_REQUIRED_HOST_VERSION,
+  AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION,
   AGENT_CREATE_SERVICE_TIER_REQUIRED_HOST_VERSION,
   AGENT_CONFIGURE_SERVICE_TIER_REQUIRED_HOST_VERSION,
   AGENT_FORK_SPEED_REQUIRED_HOST_VERSION,

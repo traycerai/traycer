@@ -448,6 +448,7 @@ vi.mock("@/hooks/notifications/use-host-notification-indicators-query", () => ({
           : testState.indicatorChatsByHost[args.hostId]) ??
         testState.indicatorChats,
     },
+    copy: { kind: "released" as const },
     isPending: false,
     isFetching: false,
     error: null,
@@ -1081,7 +1082,8 @@ vi.mock("@/lib/layout/rail-view", () => ({
   ],
   usePanelVisibilityOverrides: () => ({}),
 }));
-vi.mock("@/stores/epics/left-panel-store", () => ({
+vi.mock("@/stores/epics/left-panel-store", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   CHAT_ARCHIVE_VISIBILITY: {
     Unarchived: "unarchived",
     Archived: "archived",

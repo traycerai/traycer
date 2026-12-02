@@ -2,8 +2,10 @@ import { resolve as resolveTestSetup } from "node:path";
 import path from "path";
 import { defineConfig } from "vitest/config";
 import { ZOD_INLINE_SERVER_DEPS } from "./vitest.shared";
+import { vitestRunTemp } from "../../scripts/vitest-run-temp";
 
 export default defineConfig({
+  plugins: [vitestRunTemp()],
   resolve: {
     alias: [
       {

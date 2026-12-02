@@ -37,6 +37,21 @@ import {
 import { TILE_KIND_BROWSER_SESSION } from "@/stores/epics/canvas/tile-kinds";
 import { useCloseCanvasTileWithNestedFocus } from "@/components/epic-canvas/renderers/use-close-canvas-tile-with-nested-focus";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import {
+  type NotificationPayload,
+  routeNotificationForHost,
+} from "@/lib/notifications/payload";
+import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
+import {
+  __resetTabSyncCoordinatorForTesting,
+  installTabSyncCoordinator,
+} from "@/lib/tab-sync/tab-sync-coordinator";
+import { useTabsStore } from "@/stores/tabs/store";
+import {
+  emptyTabStripLayout,
+  flattenLayoutRefs,
+  tabItemId,
+} from "@/stores/tabs/layout";
 
 /**
  * The real-store suite for opening a requested artifact from the route.
@@ -105,7 +120,9 @@ const snapshotLoadedState = vi.hoisted(() => ({ loaded: true }));
  * than an assertion.
  */
 interface NavigateCallOptions {
-  readonly search?: (prev: Record<string, unknown>) => Record<string, unknown>;
+  readonly search?:
+    | ((prev: Record<string, unknown>) => Record<string, unknown>)
+    | Record<string, unknown>;
 }
 
 const navigateMock = vi.hoisted(() =>
@@ -212,6 +229,80 @@ function record(
 
 function activeArtifactId(tabId: string): string | null {
   return makeSelectActiveEpicArtifactId(tabId)(useEpicCanvasStore.getState());
+}
+
+function activeHeaderEpicTabId(): string | null {
+  const state = useTabsStore.getState();
+  const item = state.items.find((entry) => entry.id === state.activeItemId);
+  return item?.kind === "tab" && item.ref.kind === "epic" ? item.ref.id : null;
+}
+
+function applyNavigateSearch(
+  search: NavigateCallOptions["search"],
+  previous: Record<string, unknown>,
+): Record<string, unknown> | null {
+  if (search === undefined) return null;
+  if (typeof search === "function") return search(previous);
+  return search;
+}
+
+function seedActiveHeaderTab(tabId: string): void {
+  const ref = { kind: "epic" as const, id: tabId };
+  const layout = {
+    ...emptyTabStripLayout(),
+    items: [{ kind: "tab" as const, id: tabItemId(ref), ref }],
+    activeItemId: tabItemId(ref),
+    activationHistory: [ref],
+  };
+  useTabsStore.setState({
+    ...layout,
+    stripOrder: flattenLayoutRefs(layout),
+  });
+}
+
+function searchFromLastNavigate(): Record<string, unknown> {
+  const options = navigateMock.mock.calls.at(-1)?.[0];
+  const search = applyNavigateSearch(options?.search, {});
+  if (search === null) {
+    throw new Error("expected notification routing to write route search");
+  }
+  return search;
+}
+
+function routeNotification(
+  payload: NotificationPayload,
+  receivedAt: number,
+): Record<string, unknown> {
+  routeNotificationForHost(
+    navigateMock as UseNavigateResult<string>,
+    payload,
+    receivedAt,
+    { originHostId: HOST_ID, effectiveHostId: HOST_ID },
+  );
+  return searchFromLastNavigate();
+}
+
+function routeFocusIntentFromSearch(
+  search: Record<string, unknown>,
+): EpicRouteFocusIntent {
+  return baseIntent({
+    focusedAt:
+      typeof search.focusedAt === "number" ? search.focusedAt : undefined,
+    focusArtifactId:
+      typeof search.focusArtifactId === "string"
+        ? search.focusArtifactId
+        : undefined,
+    focusThreadId:
+      typeof search.focusThreadId === "string"
+        ? search.focusThreadId
+        : undefined,
+    focusPaneId:
+      typeof search.focusPaneId === "string" ? search.focusPaneId : undefined,
+    focusTileInstanceId:
+      typeof search.focusTileInstanceId === "string"
+        ? search.focusTileInstanceId
+        : undefined,
+  });
 }
 
 /**
@@ -365,7 +456,7 @@ function makeCommittingNavigate(initialSearch: Record<string, unknown>): {
   };
   const navigate = vi.fn();
   navigate.mockImplementation((options: NavigateCallOptions) => {
-    committed.search = options.search?.(initialSearch) ?? null;
+    committed.search = applyNavigateSearch(options.search, initialSearch);
     return Promise.resolve();
   });
   return { navigate: navigate as UseNavigateResult<string>, committed };
@@ -388,11 +479,17 @@ function committedNestedFocus(search: Record<string, unknown> | null): {
 }
 
 describe("route focus opens the requested artifact", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    __resetTabNavigationControllerForTesting();
+    __resetTabSyncCoordinatorForTesting();
+    installTabSyncCoordinator({ readyPromise: Promise.resolve() });
+    await Promise.resolve();
+    await Promise.resolve();
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     useEpicCanvasStore
       .getState()
       .openEpicTabWithId(TAB_ID, EPIC_ID, "Route focus");
+    seedActiveHeaderTab(TAB_ID);
     recordsStore.set([]);
     navigateMock.mockClear();
     openEpicHandleState.setLastFocusedArtifactId.mockClear();
@@ -404,7 +501,111 @@ describe("route focus opens the requested artifact", () => {
 
   afterEach(() => {
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    useTabsStore.setState({ ...emptyTabStripLayout(), stripOrder: [] });
+    __resetTabNavigationControllerForTesting();
+    __resetTabSyncCoordinatorForTesting();
   });
+
+  it.each([
+    {
+      targetKind: "chat",
+      targetId: "notification-chat",
+      recordType: "chat",
+      payload: {
+        kind: "chat",
+        epicId: EPIC_ID,
+        chatId: "notification-chat",
+        hostId: HOST_ID,
+      },
+      threadId: undefined,
+    },
+    {
+      targetKind: "approval",
+      targetId: "notification-approval-chat",
+      recordType: "chat",
+      payload: {
+        kind: "approval",
+        epicId: EPIC_ID,
+        chatId: "notification-approval-chat",
+        approvalId: "approval-1",
+        sessionId: undefined,
+        artifactId: undefined,
+      },
+      threadId: undefined,
+    },
+    {
+      targetKind: "artifact comment",
+      targetId: "notification-comment",
+      recordType: "spec",
+      payload: {
+        kind: "artifact",
+        epicId: EPIC_ID,
+        artifactId: "notification-comment",
+        threadId: "thread-77",
+      },
+      threadId: "thread-77",
+    },
+  ] as const satisfies ReadonlyArray<{
+    readonly targetKind: string;
+    readonly targetId: string;
+    readonly recordType: EpicNodeKind;
+    readonly payload: NotificationPayload;
+    readonly threadId: string | undefined;
+  }>)(
+    "opens a missing $targetKind notification target over the current tile",
+    async ({ targetKind, targetId, recordType, payload, threadId }) => {
+      const bystanderId = `bystander-${targetKind}`;
+      recordsStore.set([
+        record({
+          id: targetId,
+          type: recordType,
+          name: targetKind,
+        }),
+        record({
+          id: bystanderId,
+          type: "spec",
+          name: "Bystander",
+        }),
+      ]);
+      useEpicCanvasStore.getState().openTileInTab(
+        TAB_ID,
+        makeOpenableNodeRef({
+          id: bystanderId,
+          instanceId: `${bystanderId}-instance`,
+          type: "spec",
+          name: "Bystander",
+          hostId: HOST_ID,
+        }),
+      );
+      expect(activeArtifactId(TAB_ID)).toBe(bystanderId);
+
+      const receivedAt = 8_100;
+      const search = routeNotification(payload, receivedAt);
+      expect(search.focusArtifactId).toBe(targetId);
+      expect(search.focusedAt).toBe(receivedAt);
+      expect(search.focusThreadId).toBe(threadId);
+
+      vi.useFakeTimers();
+      try {
+        mountHook(routeFocusIntentFromSearch(search));
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(activeArtifactId(TAB_ID)).toBe(targetId);
+        expect(activeHeaderEpicTabId()).toBe(TAB_ID);
+        expect(openArtifactIds(TAB_ID)).toContain(bystanderId);
+        expect(
+          openTiles(TAB_ID).find((tile) => tile.id === targetId),
+        ).toMatchObject({
+          id: targetId,
+          hostId: HOST_ID,
+          type: recordType,
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it.each([
     ["html", "artifact-html"],
@@ -737,7 +938,10 @@ describe("route focus opens the requested artifact", () => {
     await waitFor(() => {
       expect(navigateMock).toHaveBeenCalled();
     });
-    const search = navigateMock.mock.calls.at(-1)?.[0].search?.({});
+    const search = applyNavigateSearch(
+      navigateMock.mock.calls.at(-1)?.[0].search,
+      {},
+    );
     // Both named before the comparisons, because those read through `?.`: with
     // no target captured and no search emitted they would compare `undefined`
     // to `undefined` and pass on a route that was never canonicalized.

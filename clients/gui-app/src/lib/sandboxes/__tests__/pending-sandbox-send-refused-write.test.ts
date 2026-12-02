@@ -28,6 +28,7 @@ import {
 import { pendingSend } from "./pending-send-fixtures";
 
 const CHAT_ID = "chat-1";
+const ADDRESS = { epicId: "epic-1", chatId: CHAT_ID };
 const SEND_ID = "send-1";
 const CHAT_SANDBOX: Extract<StagedSandboxTarget, { kind: "existing" }> = {
   kind: "existing",
@@ -101,7 +102,7 @@ beforeEach(() => {
   });
   // A message to an existing chat, on that chat's sandbox, whose composer
   // now holds newer text: Cancel saves it as a draft.
-  useComposerDraftStore.getState().replaceDraft(CHAT_ID, NEWER_DRAFT, null);
+  useComposerDraftStore.getState().replaceDraft(ADDRESS, NEWER_DRAFT, null);
   usePendingSandboxSendStore.getState().add(
     pendingSend({
       id: SEND_ID,

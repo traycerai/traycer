@@ -26,6 +26,53 @@ import { RETIRED_PROVIDER_VARIABLES } from "./released-wire-rows";
  * why the fields those releases require are filled from
  * `host/released-wire-rows.ts` rather than dropped.
  */
+const environmentSetupAttemptsV10 = defineRpcContract({
+  method: "environment.setup.attempts",
+  schemaVersion: { major: 1, minor: 0 },
+  requestSchema: schemas.environmentSetupAttemptsRequestSchema,
+  responseSchema: schemas.environmentSetupAttemptsResponseSchemaV10,
+});
+
+const environmentSetupAttemptsV11 = defineRpcContract({
+  method: "environment.setup.attempts",
+  schemaVersion: { major: 1, minor: 1 },
+  requestSchema: schemas.environmentSetupAttemptsRequestSchema,
+  responseSchema: schemas.environmentSetupAttemptsResponseSchemaV11,
+});
+
+const environmentSetupAttemptsUpgradeV10ToV11 = defineUpgradePath<
+  typeof environmentSetupAttemptsV10,
+  typeof environmentSetupAttemptsV11
+>({
+  from: environmentSetupAttemptsV10.schemaVersion,
+  to: environmentSetupAttemptsV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+/**
+ * `@1.2` - the response's `scriptRetired`. A MINOR with no
+ * `responseGrowthProjectionGated`: it is a new KEY, which the within-major
+ * re-parse strips for an older peer. The upgrade from `@1.1` leaves it
+ * absent, so an older host reads as not retired.
+ */
+const environmentSetupAttemptsV12 = defineRpcContract({
+  method: "environment.setup.attempts",
+  schemaVersion: { major: 1, minor: 2 },
+  requestSchema: schemas.environmentSetupAttemptsRequestSchema,
+  responseSchema: schemas.environmentSetupAttemptsResponseSchema,
+});
+
+const environmentSetupAttemptsUpgradeV11ToV12 = defineUpgradePath<
+  typeof environmentSetupAttemptsV11,
+  typeof environmentSetupAttemptsV12
+>({
+  from: environmentSetupAttemptsV11.schemaVersion,
+  to: environmentSetupAttemptsV12.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
 export const environmentSecretsListV10 = defineRpcContract({
   method: "environment.secrets.list",
   schemaVersion: { major: 1, minor: 0 } as const,
@@ -848,16 +895,20 @@ export const ENVIRONMENT_RPC_METHODS = {
   "environment.setup.attempts": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 2,
       versions: {
         0: {
-          contract: defineRpcContract({
-            method: "environment.setup.attempts",
-            schemaVersion: { major: 1, minor: 0 },
-            requestSchema: schemas.environmentSetupAttemptsRequestSchema,
-            responseSchema: schemas.environmentSetupAttemptsResponseSchema,
-          }),
+          // The caller's response schema strips the added field for 1.0.
+          contract: environmentSetupAttemptsV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: environmentSetupAttemptsV11,
+          upgradeFromPreviousVersion: environmentSetupAttemptsUpgradeV10ToV11,
+        },
+        2: {
+          contract: environmentSetupAttemptsV12,
+          upgradeFromPreviousVersion: environmentSetupAttemptsUpgradeV11ToV12,
         },
       },
       downgradePathsFromLatest: {},

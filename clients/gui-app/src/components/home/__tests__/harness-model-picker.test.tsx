@@ -4756,6 +4756,34 @@ describe("<HarnessModelPicker />", () => {
     expect(serviceTierChanges).toEqual(["fast"]);
   });
 
+  it("offers Fast mode when Codex Astra advertises priority as its default", async () => {
+    const astra = model({
+      slug: "gpt-6.2-astra",
+      label: "GPT-6.2 Astra",
+      supportedServiceTiers: [
+        { id: "priority", label: "Fast", description: null },
+      ],
+      defaultServiceTier: "priority",
+    });
+    queryMock.selectedModelsByHarness.set("codex", [astra]);
+    const { serviceTierChanges } = renderPicker({
+      selection: { harnessId: "codex", modelSlug: astra.slug, profileId: null },
+      storeModels: [astra],
+      withServiceTier: true,
+    });
+
+    await openPickerByTriggerName(/^GPT-6\.2 Astra/);
+
+    const fastButton = screen.getByRole("button", { name: "Fast mode" });
+    expect(fastButton.getAttribute("aria-pressed")).toBe("false");
+    expect(serviceTierChanges).toEqual([]);
+
+    fireEvent.click(fastButton);
+    expect(fastButton.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(fastButton);
+    expect(serviceTierChanges).toEqual(["priority", ""]);
+  });
+
   it("marks fast mode active in the picker footer", async () => {
     renderPicker({
       withServiceTier: true,
@@ -5063,7 +5091,7 @@ describe("<HarnessModelPicker />", () => {
 
     // The footer config is present (`withServiceTier: true`) - this is the
     // per-model conditional case, not a caller that disabled Fast outright:
-    // `nonDefaultServiceTiersForModel` has nothing to offer, so no Fast
+    // `selectableServiceTiersForModel` has nothing to offer, so no Fast
     // button renders at all.
     expect(screen.queryByRole("button", { name: "Fast mode" })).toBeNull();
 
@@ -6196,24 +6224,54 @@ describe("<HarnessModelPicker />", () => {
       expect(chipText(EXCLUDING.label)).not.toContain("Ultracode");
     });
 
-    it("an excluded Claude default names itself as plain Default in the hint", async () => {
+    it("keeps an existing Claude default until a named model is chosen", async () => {
       const claudeDefault = model({
         harnessId: "claude",
         slug: "default",
         label: "Default (Sonnet 4.6)",
         metadata: { ultracodeOffered: false },
       });
-      installClaudeCatalog([claudeDefault]);
-      renderPickerWith(
+      const models = [claudeDefault, OFFERING];
+      installClaudeCatalog(models);
+      recordMemory({
+        harnessId: "claude",
+        model: OFFERING.slug,
+        reasoningEffort: null,
+        serviceTier: null,
+      });
+      const harness = renderPickerWith(
         {
           selection: claudeSelection(claudeDefault.slug),
-          storeModels: [claudeDefault],
+          storeModels: models,
         },
         { withUltracode: true, ultracode: true, carried: true },
       );
-      await openPickerByTriggerName(/^Default/);
+      const search = await openPickerByTriggerName(/^Claude’s choice/);
 
-      expect(screen.getByText("Not offered for Default")).toBeDefined();
+      expect(chipText("Claude’s choice")).toContain("Claude’s choice");
+      expect(screen.getByText("Not offered for Claude’s choice")).toBeDefined();
+      expect(screen.queryByRole("option", { name: /Default/ })).toBeNull();
+      expect(
+        screen.getByRole("option", { name: OFFERING.label, selected: false }),
+      ).toBeDefined();
+
+      fireEvent.click(screen.getByRole("tab", { name: "Claude" }));
+      fireEvent.change(search, { target: { value: "Sonnet" } });
+      expect(
+        screen
+          .getByRole("option", { name: "No Claude models match" })
+          .getAttribute("aria-disabled"),
+      ).toBe("true");
+      expect(harness.store.getState().values.selection).toEqual(
+        claudeSelection(claudeDefault.slug),
+      );
+
+      fireEvent.change(search, { target: { value: "" } });
+      fireEvent.click(screen.getByRole("option", { name: OFFERING.label }));
+      expect(harness.store.getState().values.selection).toEqual(
+        claudeSelection(OFFERING.slug),
+      );
+      expect(chipText(OFFERING.label)).toContain(OFFERING.label);
     });
 
     it("a model with unknown metadata is disabled with the normal hint and keeps the request", async () => {

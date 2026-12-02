@@ -131,6 +131,15 @@ export interface ScreencastSession {
   readonly frameSize: ScreencastFrameSize | null;
   readonly navState: BrowserNavState;
   /**
+   * How many loads the page has finished on this stream: each `navState`
+   * frame whose `loading` falls from true to false. The wire names no
+   * navigation, so this edge is the only report that one ended where the URL
+   * never moved (a download, an address with no page, a failure). It is
+   * counted per frame, inside the state update, because two frames can be
+   * applied in one render and a rendered `loading` would then never be true.
+   */
+  readonly navigationsEnded: number;
+  /**
    * This subscription is a `"viewer"`, the tier the host refuses every claim
    * and every input frame from (`viewer-passive`, H07). A tile reading `true`
    * must render no arm and no input affordance at all: the alternative is a
@@ -194,6 +203,7 @@ interface ScreencastRenderState {
   } | null;
   readonly frameSize: ScreencastFrameSize | null;
   readonly navState: BrowserNavState;
+  readonly navigationsEnded: number;
 }
 
 /** A partial, or a function of the client-reset base state, per `patchStreamState`. */
@@ -447,6 +457,7 @@ export function useScreencastSession(
     frameSize: null,
     logicalViewport: null,
     navState: EMPTY_SCREENCAST_NAV_STATE,
+    navigationsEnded: 0,
   }));
   // Bumped when a handoff token is recorded for this tab AFTER a stream is
   // already open on it, which is the one order the token registry cannot
@@ -761,14 +772,18 @@ export function useScreencastSession(
       videoPlane.handleServerFrame(frame);
       handleScreencastFrame(frame, binaryPayload, patchStreamState);
       if (frame.kind === "navState") {
-        patchStreamState({
+        patchStreamState((base) => ({
           navState: {
             url: frame.url,
             canGoBack: frame.canGoBack,
             canGoForward: frame.canGoForward,
             loading: frame.loading,
           },
-        });
+          navigationsEnded:
+            base.navState.loading && !frame.loading
+              ? base.navigationsEnded + 1
+              : base.navigationsEnded,
+        }));
       } else if (frame.kind === "unsupportedInteraction") {
         toastScreencastUnsupportedInteraction(frame.feature);
       }
@@ -1170,6 +1185,7 @@ function deriveScreencastPlaneView(input: {
   | "details"
   | "frameSize"
   | "navState"
+  | "navigationsEnded"
 > {
   const { streamState, subscribed } = input;
   const video = subscribed ? input.videoViewState : NO_VIDEO_VIEW;
@@ -1197,6 +1213,7 @@ function deriveScreencastPlaneView(input: {
       : clientlessDetails(input.client === null),
     frameSize,
     navState: current ? streamState.navState : EMPTY_SCREENCAST_NAV_STATE,
+    navigationsEnded: current ? streamState.navigationsEnded : 0,
   };
 }
 
@@ -1228,6 +1245,7 @@ function resetScreencastStateForClient(
     frameSize: null,
     logicalViewport: null,
     navState: EMPTY_SCREENCAST_NAV_STATE,
+    navigationsEnded: 0,
   };
 }
 

@@ -225,6 +225,27 @@ describe("parseLandingDraft", () => {
     expect(parseLandingDraft(base)?.namedHostId).toBeUndefined();
   });
 
+  it("keeps the source for rebuilding a setup log attachment after reopening the window", () => {
+    const sandboxSetupFixFile = {
+      environmentId: "environment",
+      versionId: "version",
+      buildId: "build",
+      nodeId: "attachment",
+    };
+    const draft = {
+      id: "fix-draft",
+      content: { type: "doc" },
+      selection: null,
+      lastTouchedAt: 1,
+      settings: null,
+      composerMode: null,
+      workspace: null,
+      closed: null,
+      sandboxSetupFixFile,
+    };
+    expect(parseLandingDrafts([draft])).toEqual([draft]);
+  });
+
   it("defaults a missing/non-finite `lastTouchedAt` to 0 and a missing `selection` to null", () => {
     expect(
       parseLandingDraft({

@@ -68,6 +68,15 @@ import {
 import { registerLandingDraftRootSource } from "@/lib/composer/landing-image-budget";
 import { stripBase64ImageNodesWithSelection } from "@/lib/composer/strip-base64-image-nodes";
 import { draftRuntimeRegistry } from "./draft-runtime-registry";
+import { readStagedSandbox } from "@/stores/composer/staged-sandbox-store";
+import { landingDraftOwnSurfaceKey } from "@/stores/host/surface-host-selection-store";
+import {
+  parseSandboxSetupStage,
+  sameSandboxSetupStage,
+  sandboxSetupStageAfterPick,
+  sandboxSetupStageToJson,
+  type SandboxSetupDraftStage,
+} from "@/lib/sandboxes/sandbox-setup-draft-stage";
 import {
   parseReturnedSandbox,
   returnedSandboxToJson,
@@ -82,11 +91,27 @@ import {
   notifyDraftLocalEdit,
   notifyDraftLocalFlush,
 } from "@/lib/drafts/draft-local-edits";
+import {
+  useStagedSandboxStore,
+  type StagedSandboxTarget,
+} from "@/stores/composer/staged-sandbox-store";
+import { isWindowComposerSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { runSettingsFromDraftEcho } from "@/lib/drafts/draft-write-codec";
+import {
+  sandboxSetupFixFileSchema,
+  type SandboxSetupFixFile,
+} from "@/lib/sandboxes/sandbox-setup-fix-file";
 
 const SHA256_HEX = /^[0-9a-f]{64}$/;
+
+export interface SandboxSetupDraftOrigin {
+  readonly hostId: string;
+  readonly epicId: string;
+  readonly environmentId: string;
+  readonly repository: { readonly owner: string; readonly repo: string };
+}
 
 /**
  * In-flight "new epic" draft shown in the global tab strip. Multiple drafts
@@ -155,6 +180,23 @@ export interface LandingDraftTab {
    * an ordinary draft.
    */
   readonly namedHostId: string | null;
+  /**
+   * The offer that opened this draft. Its send records the setup task there
+   * (`useRecordSandboxSetupTask`) when the signed-in account owns the
+   * environment, so it is saved with the draft.
+   */
+  readonly sandboxSetupOrigin?: SandboxSetupDraftOrigin;
+  /**
+   * Set when the app opened this draft staged for a new sandbox to set up an
+   * environment. Saved with the draft: whenever the draft is shown with no
+   * stage of its own, its composer stages it again with a fresh create key
+   * (`useLandingReturnedSandbox`), so it never sends as an ordinary task.
+   * Follows the person's pick of another sandbox; dropped once a pick of a
+   * computer, a send or a handoff takes the stage off the draft, and a send
+   * carries it to the draft a given-back message returns to.
+   */
+  readonly sandboxSetupStage?: SandboxSetupDraftStage;
+  readonly sandboxSetupFixFile?: SandboxSetupFixFile;
 }
 
 export type LandingDraftAdoption =
@@ -209,6 +251,9 @@ export interface InstallLandingDraftInput {
   readonly returnedSandbox: ReturnedSandbox | StoredReturnedSandbox | null;
   /** As {@link LandingDraftTab.namedHostId}. */
   readonly namedHostId: string | null;
+  readonly sandboxSetupOrigin?: SandboxSetupDraftOrigin;
+  readonly sandboxSetupStage?: SandboxSetupDraftStage;
+  readonly sandboxSetupFixFile?: SandboxSetupFixFile;
   readonly durability: LandingDraftDurability;
 }
 
@@ -278,7 +323,7 @@ interface LandingDraftStoreState {
    * `activeDraftId`; strip-neighbor navigation in the close-flow handles
    * where the user lands.
    */
-  closeDraft: (id: string) => void;
+  closeDraft: (request: string | { readonly detachedDraftId: string }) => void;
   /**
    * Explicit destroy — local row plus host delete when adopted.
    * Submit/replace-with-epic also uses it. Close does not.
@@ -487,6 +532,9 @@ function readProjectedDrafts(
         returnedSandbox: parseReturnedSandbox(draft.returnedSandbox),
         accountFollowsDefault: draft.accountFollowsDefault === true,
         namedHostId: parseNamedHostId(draft.namedHostId),
+        ...parseSetupFixFileField(draft.sandboxSetupFixFile),
+        ...parseSetupOriginField(draft.sandboxSetupOrigin),
+        ...parseSetupStageField(draft.sandboxSetupStage),
       },
     ];
   });
@@ -580,10 +628,53 @@ function parsePersistedLandingDrafts(
           returnedSandbox: parseReturnedSandbox(raw.returnedSandbox),
           accountFollowsDefault: raw.accountFollowsDefault === true,
           namedHostId: parseNamedHostId(raw.namedHostId),
+          ...parseSetupFixFileField(raw.sandboxSetupFixFile),
+          ...parseSetupOriginField(raw.sandboxSetupOrigin),
+          ...parseSetupStageField(raw.sandboxSetupStage),
         },
       ];
     }),
   );
+}
+
+function parseSetupFixFileField(
+  value: unknown,
+): Pick<LandingDraftTab, "sandboxSetupFixFile"> {
+  const result = sandboxSetupFixFileSchema.safeParse(value);
+  return result.success ? { sandboxSetupFixFile: result.data } : {};
+}
+
+function parseSetupOriginField(
+  value: unknown,
+): Pick<LandingDraftTab, "sandboxSetupOrigin"> {
+  if (
+    !isRecord(value) ||
+    typeof value.hostId !== "string" ||
+    typeof value.epicId !== "string" ||
+    typeof value.environmentId !== "string" ||
+    !isRecord(value.repository) ||
+    typeof value.repository.owner !== "string" ||
+    typeof value.repository.repo !== "string"
+  )
+    return {};
+  return {
+    sandboxSetupOrigin: {
+      hostId: value.hostId,
+      epicId: value.epicId,
+      environmentId: value.environmentId,
+      repository: {
+        owner: value.repository.owner,
+        repo: value.repository.repo,
+      },
+    },
+  };
+}
+
+function parseSetupStageField(
+  value: unknown,
+): Pick<LandingDraftTab, "sandboxSetupStage"> {
+  const record = parseSandboxSetupStage(value);
+  return record === null ? {} : { sandboxSetupStage: record };
 }
 
 function parsePersistedActiveDraftId(
@@ -624,6 +715,20 @@ export function landingRowIsForeign(draft: {
     draft.adoption.state === "adopted" &&
     draft.adoption.hostId !== placement
   );
+}
+
+function retireLandingDraftStage(id: string): StagedSandboxTarget | null {
+  const draft = useLandingDraftStore
+    .getState()
+    .drafts.find((entry) => entry.id === id);
+  if (draft === undefined || draft.closed) return null;
+  const stages = useStagedSandboxStore.getState();
+  for (const key of Object.keys(stages.bySurface)) {
+    if (!isWindowComposerSurfaceKey(key)) continue;
+    const shape = stages.close(key, id);
+    if (shape !== null) return shape;
+  }
+  return null;
 }
 
 function destroyLandingDraft(
@@ -865,6 +970,15 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
               ? null
               : storeReturnedSandbox(input.returnedSandbox),
           namedHostId: input.namedHostId,
+          ...(input.sandboxSetupOrigin === undefined
+            ? {}
+            : { sandboxSetupOrigin: input.sandboxSetupOrigin }),
+          ...(input.sandboxSetupStage === undefined
+            ? {}
+            : { sandboxSetupStage: input.sandboxSetupStage }),
+          ...(input.sandboxSetupFixFile === undefined
+            ? {}
+            : { sandboxSetupFixFile: input.sandboxSetupFixFile }),
         };
         const before = get().drafts;
         try {
@@ -894,10 +1008,13 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       },
 
       closeDraft: (id) => {
+        const detached = typeof id !== "string";
+        if (typeof id !== "string") id = id.detachedDraftId;
         if (!get().drafts.some((d) => d.id === id)) return;
         // Flush pending runtime writes first so emptiness is judged on the
         // canonical document, not a still-debounced keystroke.
         draftRuntimeRegistry.close(id);
+        const shape = detached ? null : retireLandingDraftStage(id);
         const closing = get().drafts.find((d) => d.id === id);
         if (closing === undefined) return;
         if (isEmptyLandingDraftContent(closing.content)) {
@@ -921,6 +1038,13 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
               ? {
                   ...d,
                   closed: true,
+                  returnedSandbox:
+                    shape === null
+                      ? d.returnedSandbox
+                      : storeReturnedSandbox({
+                          target: shape,
+                          clientRequestId: null,
+                        }),
                   generation: local ? d.generation : d.generation + 1,
                 }
               : d,
@@ -1353,8 +1477,21 @@ function areLandingDraftsEqual(
     )
       return false;
     if (left[index].namedHostId !== right[index].namedHostId) return false;
+    if (!sameSandboxSetupFields(left[index], right[index])) return false;
   }
   return true;
+}
+
+function sameSandboxSetupFields(
+  left: LandingDraftTab,
+  right: LandingDraftTab,
+): boolean {
+  return (
+    left.sandboxSetupFixFile?.nodeId === right.sandboxSetupFixFile?.nodeId &&
+    JSON.stringify(left.sandboxSetupOrigin) ===
+      JSON.stringify(right.sandboxSetupOrigin) &&
+    sameSandboxSetupStage(left.sandboxSetupStage, right.sandboxSetupStage)
+  );
 }
 
 function uniqueLandingDrafts(
@@ -1424,6 +1561,22 @@ function projectLandingDraftForDesktop(
       : { returnedSandbox: returnedSandboxToJson(draft.returnedSandbox) }),
     ...(draft.accountFollowsDefault ? { accountFollowsDefault: true } : {}),
     ...(draft.namedHostId === null ? {} : { namedHostId: draft.namedHostId }),
+    ...(draft.sandboxSetupFixFile === undefined
+      ? {}
+      : { sandboxSetupFixFile: { ...draft.sandboxSetupFixFile } }),
+    ...(draft.sandboxSetupOrigin === undefined
+      ? {}
+      : {
+          sandboxSetupOrigin: {
+            ...draft.sandboxSetupOrigin,
+            repository: { ...draft.sandboxSetupOrigin.repository },
+          },
+        }),
+    ...(draft.sandboxSetupStage === undefined
+      ? {}
+      : {
+          sandboxSetupStage: sandboxSetupStageToJson(draft.sandboxSetupStage),
+        }),
   };
 }
 
@@ -2121,6 +2274,36 @@ export function deleteLandingDraftOnHost(
 }
 
 /**
+ * The setup draft's stage moved while it was shown: `target` is the sandbox
+ * the person picked, which the draft keeps for `userId`'s account. `null` is a
+ * pick of a computer, a send or a handoff taking the stage, after which the
+ * draft no longer comes back staged for setup.
+ */
+export function followSandboxSetupStage(
+  draftId: string,
+  target: StagedSandboxTarget | null,
+  userId: string | null,
+): void {
+  const { drafts } = useLandingDraftStore.getState();
+  const record = drafts.find(
+    (draft) => draft.id === draftId,
+  )?.sandboxSetupStage;
+  if (record === undefined) return;
+  const next =
+    target === null
+      ? undefined
+      : sandboxSetupStageAfterPick(record, target, userId);
+  if (sameSandboxSetupStage(record, next)) return;
+  useLandingDraftStore.setState({
+    drafts: drafts.map((draft) => {
+      if (draft.id !== draftId) return draft;
+      const { sandboxSetupStage: _previous, ...rest } = draft;
+      return next === undefined ? rest : { ...rest, sandboxSetupStage: next };
+    }),
+  });
+}
+
+/**
  * A host re-mint (or a fork made elsewhere) superseded a row that was open
  * in this window: the successor inherits that open view state. Local only,
  * and only for a foreign row - its `closed` is this device's view, while an
@@ -2333,6 +2516,23 @@ export function collectLandingDirtyWrites(hostId: string): ReadonlyArray<{
     .map((draft) => ({ draft }));
 }
 
+/**
+ * Setup state keyed by the draft's own id: a fix file reproduced from a
+ * source descriptor local to this client, the offer's origin, the sandbox the
+ * app opened it staged for, or a sandbox staged under the draft's own key. A
+ * draft holding any of it stays on this device, so it never becomes foreign
+ * and no fork, re-mint or rebuild from a host document can drop that state.
+ * A draft left with none of it adopts as an ordinary one.
+ */
+function landingDraftHoldsSetupState(draft: LandingDraftTab): boolean {
+  return (
+    draft.sandboxSetupFixFile !== undefined ||
+    draft.sandboxSetupOrigin !== undefined ||
+    draft.sandboxSetupStage !== undefined ||
+    readStagedSandbox(landingDraftOwnSurfaceKey(draft.id)) !== null
+  );
+}
+
 export function collectUnadoptedLandingDrafts(): ReadonlyArray<LandingDraftTab> {
   return useLandingDraftStore.getState().drafts.filter(
     (draft) =>
@@ -2340,6 +2540,7 @@ export function collectUnadoptedLandingDrafts(): ReadonlyArray<LandingDraftTab> 
       // A named draft stays on this device: another device would open it
       // without its host and place it wherever that window points.
       draft.namedHostId === null &&
+      !landingDraftHoldsSetupState(draft) &&
       draft.generation > draft.syncedGeneration,
   );
 }

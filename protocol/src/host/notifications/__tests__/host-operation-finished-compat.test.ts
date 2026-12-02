@@ -35,6 +35,9 @@ import {
   hostNotificationsFeedSubscribeV16,
   hostNotificationsFeedSubscribeV17,
   hostNotificationsFeedSubscribeV18,
+  hostNotificationsFeedSubscribeV19,
+  hostNotificationsFeedSubscribeV110,
+  HOST_NOTIFICATIONS_FEED_COPY_DELTA_MINOR,
   hostNotificationsSubscribeServerFrameSchemaV12,
   hostNotificationsSubscribeServerFrameSchemaV13,
   HOST_NOTIFICATIONS_FEED_PARTITION_SNAPSHOT_MINOR,
@@ -67,6 +70,7 @@ import {
   type HostNotificationEntryV21,
 } from "@traycer/protocol/host/notifications/contracts";
 import { toCanonicalJsonSchema } from "@traycer/protocol/framework/json-schema-fingerprint";
+import { FEEDBACK_DRAFTED_ENTRY } from "./notification-kind-test-fixtures";
 
 /**
  * The one-time compatibility cutover for `host.operation.finished`.
@@ -303,9 +307,11 @@ describe("registry wiring", () => {
     );
   });
 
-  it("advertises feed @1.8 with @1.0-@1.7 still installed for older peers", () => {
+  it("advertises feed @1.10 with @1.0-@1.9 still installed for older peers", () => {
     const line = hostStreamRpcRegistry["host.notifications.feed.subscribe"][1];
-    expect(line.latestMinor).toBe(8);
+    expect(line.latestMinor).toBe(10);
+    expect(line.versions[10].contract).toBe(hostNotificationsFeedSubscribeV110);
+    expect(line.versions[9].contract).toBe(hostNotificationsFeedSubscribeV19);
     expect(line.versions[8].contract).toBe(hostNotificationsFeedSubscribeV18);
     expect(line.versions[7].contract).toBe(hostNotificationsFeedSubscribeV17);
     expect(line.versions[6].contract).toBe(hostNotificationsFeedSubscribeV16);
@@ -324,6 +330,47 @@ describe("registry wiring", () => {
     expect(line.latestMinor).toBeGreaterThanOrEqual(
       HOST_NOTIFICATIONS_FEED_PARTITION_SNAPSHOT_MINOR,
     );
+  });
+
+  it("gates copyDelta on an installed minor that includes it", () => {
+    const line = hostStreamRpcRegistry["host.notifications.feed.subscribe"][1];
+    const copyDelta = {
+      kind: "copyDelta",
+      hasBinaryPayload: false,
+      rows: [FEEDBACK_DRAFTED_ENTRY],
+      patches: [{ entryId: "copy-entry-1", readAt: null, resolvedAt: null }],
+      hiddenIds: ["copy-entry-hidden"],
+      copyVersion: 0,
+    };
+
+    expect(HOST_NOTIFICATIONS_FEED_COPY_DELTA_MINOR).toBe(9);
+    expect(
+      line.versions[
+        HOST_NOTIFICATIONS_FEED_COPY_DELTA_MINOR
+      ]!.contract.serverFrameSchema.safeParse(copyDelta).success,
+    ).toBe(true);
+    expect(
+      line.versions[8]!.contract.serverFrameSchema.safeParse(copyDelta).success,
+    ).toBe(false);
+  });
+
+  it("allows serving null only on the copy-delta feed minor", () => {
+    const line = hostStreamRpcRegistry["host.notifications.feed.subscribe"][1];
+    const frame = {
+      kind: "cloudLanePresence",
+      hasBinaryPayload: false,
+      serving: null,
+      copyVersion: 0,
+    };
+
+    expect(
+      line.versions[
+        HOST_NOTIFICATIONS_FEED_COPY_DELTA_MINOR
+      ]!.contract.clientFrameSchema.safeParse(frame).success,
+    ).toBe(true);
+    expect(
+      line.versions[8]!.contract.clientFrameSchema.safeParse(frame).success,
+    ).toBe(false);
   });
 
   /**

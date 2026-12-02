@@ -11,7 +11,6 @@ import {
 } from "@traycer/protocol/notifications/notification-entry";
 import {
   appLocalFeedId,
-  mergedUnreadCount,
   rowFromAppLocalEntry,
   rowFromCloudFeedRow,
   rowFromGlobalEntry,
@@ -85,16 +84,6 @@ function appLocalEntry(
 }
 
 describe("merged notifications feed", () => {
-  it("aggregates unread badge counts across all source seams", () => {
-    expect(
-      mergedUnreadCount({
-        hostUnread: 2,
-        appLocalUnread: 3,
-        globalUnread: 4,
-      }),
-    ).toBe(9);
-  });
-
   it("derives actionable approval payloads from host entries", () => {
     expect(rowFromHostEntry(hostEntry("approval", 10, null)).payload).toEqual({
       kind: "approval",

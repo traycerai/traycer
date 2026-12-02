@@ -34,6 +34,7 @@ import {
   chatSubscribeV146,
   chatSubscribeV147,
   chatSubscribeV148,
+  chatSubscribeV149,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -81,10 +82,12 @@ import {
   agentCreateV30,
   agentCreateV31,
   agentCreateV32,
+  agentCreateV33,
+  agentCreateUpgradeV32ToV33,
   agentCreateUpgradeV31ToV32,
   agentCreateDowngradeV20ToV10,
-  agentCreateDowngradeV32ToV10,
-  agentCreateDowngradeV32ToV20,
+  agentCreateDowngradeV33ToV10,
+  agentCreateDowngradeV33ToV20,
   agentCreateUpgradeV10ToV20,
   agentCreateUpgradeV20ToV30,
   agentCreateUpgradeV30ToV31,
@@ -94,6 +97,8 @@ import {
   agentListHarnessModelsV20,
   agentListHarnessModelsV21,
   agentListHarnessModelsV22,
+  agentListHarnessModelsV23,
+  agentListHarnessModelsUpgradeV22ToV23,
   agentListHarnessModelsUpgradeV21ToV22,
   agentListHarnessModelsUpgradeV20ToV21,
   agentListHarnessModelsUpgradeV1ToV2,
@@ -1129,6 +1134,7 @@ import {
   epicStateSubscribeV14,
   epicStateSubscribeV15,
   epicStateSubscribeV16,
+  epicStateSubscribeV17,
 } from "@traycer/protocol/host/epic/state-subscribe";
 import {
   epicStatusSubscribeV10,
@@ -1348,6 +1354,8 @@ import {
   hostNotificationsFeedSubscribeV16,
   hostNotificationsFeedSubscribeV17,
   hostNotificationsFeedSubscribeV18,
+  hostNotificationsFeedSubscribeV19,
+  hostNotificationsFeedSubscribeV110,
   hostNotificationsCloudFeedSubscribeV10,
   hostNotificationsCloudFeedSubscribeV11,
   hostNotificationsCloudFeedSubscribeV12,
@@ -1429,6 +1437,10 @@ import {
   chatAutoArchiveGetV10,
   chatAutoArchiveSetV10,
 } from "@traycer/protocol/host/chat-auto-archive/contracts";
+import {
+  sandboxSetupRecordTaskStartedV10,
+  sandboxSetupSubscribeV10,
+} from "@traycer/protocol/host/sandbox-setup";
 import {
   environmentBindingReadV10,
   environmentHostBindV10,
@@ -1633,6 +1645,7 @@ import {
   providersAwaitLoginResponseSchemaV22,
   providersAwaitLoginResponseSchemaV23,
   providersAwaitLoginResponseSchemaV24,
+  providersAwaitLoginResponseSchemaV25,
   providersAwaitLoginResponseSchemaV10,
   providersAwaitLoginResponseSchemaV20,
   providersAwaitLoginResponseSchemaV21,
@@ -1704,6 +1717,7 @@ import {
   providersListResponseSchemaV1010Preimage,
   providersListResponseSchemaV1011Preimage,
   providersListResponseSchemaV1012Preimage,
+  providersListResponseSchemaV1013Preimage,
   providersListResponseSchemaV80,
   providersListResponseSchemaV90,
   providersListResponseSchemaV91,
@@ -1747,6 +1761,9 @@ import {
   providersSetPackPolicyRequestSchema,
   providersSetPackPolicyRequestSchemaV11,
   providersSetPackPolicyResponseSchema,
+  providersClaudeAgentLaunchGetRequestSchema,
+  providersClaudeAgentLaunchResponseSchema,
+  providersClaudeAgentLaunchSetRequestSchema,
   providersSetNativeMemoryRequestSchema,
   providersSetNativeMemoryResponseSchema,
   providersSetModelProviderHiddenRequestSchema,
@@ -3389,7 +3406,7 @@ export const providersListV1013 = defineRpcContract({
   method: "providers.list",
   schemaVersion: { major: 10, minor: 13 } as const,
   requestSchema: providersListRequestSchema,
-  responseSchema: providersListResponseSchema,
+  responseSchema: providersListResponseSchemaV1013Preimage,
 });
 export const providersListUpgradeV1012ToV1013 = defineUpgradePath<
   typeof providersListV1012,
@@ -3405,6 +3422,22 @@ export const providersListUpgradeV1012ToV1013 = defineUpgradePath<
       apiKey: { ...provider.apiKey, recordEnvironmentId: null },
     })),
   }),
+});
+
+export const providersListV1014 = defineRpcContract({
+  method: "providers.list",
+  schemaVersion: { major: 10, minor: 14 } as const,
+  requestSchema: providersListRequestSchema,
+  responseSchema: providersListResponseSchema,
+});
+export const providersListUpgradeV1013ToV1014 = defineUpgradePath<
+  typeof providersListV1013,
+  typeof providersListV1014
+>({
+  from: { major: 10, minor: 13 },
+  to: { major: 10, minor: 14 },
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export const providersListUpgradeV102ToV103 = defineUpgradePath<
@@ -4114,10 +4147,10 @@ export function downgradeNativeListErrorForPublishedLines(
 }
 
 export const providersListDowngradeV10ToV9 = defineDowngradePath<
-  typeof providersListV1013,
+  typeof providersListV1014,
   typeof providersListV92
 >({
-  from: { major: 10, minor: 13 },
+  from: { major: 10, minor: 14 },
   // Lands on 9.2, major 9's latest installed minor; a 9.0 or 9.1 caller's own
   // contract parse then strips the keys its minor predates.
   to: { major: 9, minor: 2 },
@@ -4140,10 +4173,10 @@ export const providersListDowngradeV10ToV9 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV8 = defineDowngradePath<
-  typeof providersListV1013,
+  typeof providersListV1014,
   typeof providersListV80
 >({
-  from: { major: 10, minor: 13 },
+  from: { major: 10, minor: 14 },
   to: { major: 8, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4163,10 +4196,10 @@ export const providersListDowngradeV10ToV8 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV7 = defineDowngradePath<
-  typeof providersListV1013,
+  typeof providersListV1014,
   typeof providersListV70
 >({
-  from: { major: 10, minor: 13 },
+  from: { major: 10, minor: 14 },
   to: { major: 7, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4186,10 +4219,10 @@ export const providersListDowngradeV10ToV7 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV6 = defineDowngradePath<
-  typeof providersListV1013,
+  typeof providersListV1014,
   typeof providersListV60
 >({
-  from: { major: 10, minor: 13 },
+  from: { major: 10, minor: 14 },
   to: { major: 6, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4206,10 +4239,10 @@ export const providersListDowngradeV10ToV6 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV5 = defineDowngradePath<
-  typeof providersListV1013,
+  typeof providersListV1014,
   typeof providersListV50
 >({
-  from: { major: 10, minor: 13 },
+  from: { major: 10, minor: 14 },
   to: { major: 5, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4226,10 +4259,10 @@ export const providersListDowngradeV10ToV5 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV4 = defineDowngradePath<
-  typeof providersListV1013,
+  typeof providersListV1014,
   typeof providersListV40
 >({
-  from: { major: 10, minor: 13 },
+  from: { major: 10, minor: 14 },
   to: { major: 4, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4246,10 +4279,10 @@ export const providersListDowngradeV10ToV4 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV3 = defineDowngradePath<
-  typeof providersListV1013,
+  typeof providersListV1014,
   typeof providersListV30
 >({
-  from: { major: 10, minor: 13 },
+  from: { major: 10, minor: 14 },
   to: { major: 3, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4266,10 +4299,10 @@ export const providersListDowngradeV10ToV3 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV2 = defineDowngradePath<
-  typeof providersListV1013,
+  typeof providersListV1014,
   typeof providersListV20
 >({
-  from: { major: 10, minor: 13 },
+  from: { major: 10, minor: 14 },
   to: { major: 2, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4286,10 +4319,10 @@ export const providersListDowngradeV10ToV2 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV1 = defineDowngradePath<
-  typeof providersListV1013,
+  typeof providersListV1014,
   typeof providersListV10
 >({
-  from: { major: 10, minor: 13 },
+  from: { major: 10, minor: 14 },
   to: { major: 1, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -5002,6 +5035,25 @@ export const providersStartLoginUpgradeV14ToV15 = defineUpgradePath<
   upgradeResponse: (response) => ({ ...response, targetRefusal: null }),
 });
 
+// v1.6 advertises claim-time validation for a listed sign-in. Its selected
+// ID and environment destination already fit the v1.5 request shape.
+export const providersStartLoginV16 = defineRpcContract({
+  method: "providers.startLogin",
+  schemaVersion: { major: 1, minor: 6 } as const,
+  requestSchema: providersStartLoginRequestSchemaV15,
+  responseSchema: providersStartLoginResponseSchemaV15,
+});
+
+export const providersStartLoginUpgradeV15ToV16 = defineUpgradePath<
+  typeof providersStartLoginV15,
+  typeof providersStartLoginV16
+>({
+  from: { major: 1, minor: 5 },
+  to: { major: 1, minor: 6 },
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
 export const providersAwaitLoginV10 = defineRpcContract({
   method: "providers.awaitLogin",
   schemaVersion: { major: 1, minor: 0 } as const,
@@ -5135,7 +5187,7 @@ export const providersAwaitLoginV25 = defineRpcContract({
   method: "providers.awaitLogin",
   schemaVersion: { major: 2, minor: 5 } as const,
   requestSchema: providersAwaitLoginRequestSchema,
-  responseSchema: providersAwaitLoginResponseSchema,
+  responseSchema: providersAwaitLoginResponseSchemaV25,
 });
 
 export const providersAwaitLoginUpgradeV24ToV25 = defineUpgradePath<
@@ -5146,6 +5198,23 @@ export const providersAwaitLoginUpgradeV24ToV25 = defineUpgradePath<
   to: { major: 2, minor: 5 },
   upgradeRequest: (request) => ({ ...request, recordedOperationId: null }),
   upgradeResponse: (response) => ({ ...response, signInRequest: null }),
+});
+
+export const providersAwaitLoginV26 = defineRpcContract({
+  method: "providers.awaitLogin",
+  schemaVersion: { major: 2, minor: 6 } as const,
+  requestSchema: providersAwaitLoginRequestSchema,
+  responseSchema: providersAwaitLoginResponseSchema,
+});
+
+export const providersAwaitLoginUpgradeV25ToV26 = defineUpgradePath<
+  typeof providersAwaitLoginV25,
+  typeof providersAwaitLoginV26
+>({
+  from: { major: 2, minor: 5 },
+  to: { major: 2, minor: 6 },
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export const providersAwaitLoginDowngradeV21ToV20 = defineDowngradePath<
@@ -5246,6 +5315,18 @@ export const providersAwaitLoginDowngradeV25ToV10 = defineDowngradePath<
     providersAwaitLoginDowngradeV24ToV10.downgradeRequest(request),
   downgradeResponse: (response) =>
     providersAwaitLoginDowngradeV24ToV10.downgradeResponse(response),
+});
+
+export const providersAwaitLoginDowngradeV26ToV10 = defineDowngradePath<
+  typeof providersAwaitLoginV26,
+  typeof providersAwaitLoginV10
+>({
+  from: { major: 2, minor: 6 },
+  to: { major: 1, minor: 0 },
+  downgradeRequest: (request) =>
+    providersAwaitLoginDowngradeV25ToV10.downgradeRequest(request),
+  downgradeResponse: (response) =>
+    providersAwaitLoginDowngradeV25ToV10.downgradeResponse(response),
 });
 
 export const providersCancelLoginV10 = defineRpcContract({
@@ -5492,6 +5573,18 @@ export const AGENT_LIST_HARNESS_MODELS_PROFILE_REQUIRED_HOST_VERSION: RequiredHo
     version: { major: 2, minor: 1 },
   };
 
+export const AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
+  {
+    method: "agent.listHarnessModels",
+    version: { major: 2, minor: 3 },
+  };
+
+export const AGENT_CREATE_TARGET_HOST_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
+  {
+    method: "agent.create",
+    version: { major: 3, minor: 3 },
+  };
+
 export const AGENT_CREATE_SERVICE_TIER_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
   {
     method: "agent.create",
@@ -5644,6 +5737,20 @@ export const providersSetNativeMemoryV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: providersSetNativeMemoryRequestSchema,
   responseSchema: providersSetNativeMemoryResponseSchema,
+});
+
+const providersClaudeAgentLaunchGetV10 = defineRpcContract({
+  method: "providers.claudeAgentLaunch.get",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: providersClaudeAgentLaunchGetRequestSchema,
+  responseSchema: providersClaudeAgentLaunchResponseSchema,
+});
+
+const providersClaudeAgentLaunchSetV10 = defineRpcContract({
+  method: "providers.claudeAgentLaunch.set",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: providersClaudeAgentLaunchSetRequestSchema,
+  responseSchema: providersClaudeAgentLaunchResponseSchema,
 });
 
 /**
@@ -7036,6 +7143,19 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       versions: {
         0: {
           contract: chatAutoArchiveSetV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "sandboxSetup.recordTaskStarted": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: sandboxSetupRecordTaskStartedV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -8798,7 +8918,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: { 1: agentCreateDowngradeV20ToV10 },
     },
     3: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: agentCreateV30,
@@ -8812,10 +8932,14 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
           contract: agentCreateV32,
           upgradeFromPreviousVersion: agentCreateUpgradeV31ToV32,
         },
+        3: {
+          contract: agentCreateV33,
+          upgradeFromPreviousVersion: agentCreateUpgradeV32ToV33,
+        },
       },
       downgradePathsFromLatest: {
-        1: agentCreateDowngradeV32ToV10,
-        2: agentCreateDowngradeV32ToV20,
+        1: agentCreateDowngradeV33ToV10,
+        2: agentCreateDowngradeV33ToV20,
       },
     },
   },
@@ -8891,7 +9015,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
     2: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: agentListHarnessModelsV20,
@@ -8904,6 +9028,10 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
         2: {
           contract: agentListHarnessModelsV22,
           upgradeFromPreviousVersion: agentListHarnessModelsUpgradeV21ToV22,
+        },
+        3: {
+          contract: agentListHarnessModelsV23,
+          upgradeFromPreviousVersion: agentListHarnessModelsUpgradeV22ToV23,
         },
       },
       downgradePathsFromLatest: {
@@ -13596,7 +13724,7 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
   },
   "providers.startLogin": {
     1: {
-      latestMinor: 5,
+      latestMinor: 6,
       versions: {
         0: {
           contract: providersStartLoginV10,
@@ -13622,6 +13750,10 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
           contract: providersStartLoginV15,
           upgradeFromPreviousVersion: providersStartLoginUpgradeV14ToV15,
         },
+        6: {
+          contract: providersStartLoginV16,
+          upgradeFromPreviousVersion: providersStartLoginUpgradeV15ToV16,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -13638,7 +13770,7 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
       downgradePathsFromLatest: {},
     },
     2: {
-      latestMinor: 5,
+      latestMinor: 6,
       versions: {
         0: {
           contract: providersAwaitLoginV20,
@@ -13664,9 +13796,13 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
           contract: providersAwaitLoginV25,
           upgradeFromPreviousVersion: providersAwaitLoginUpgradeV24ToV25,
         },
+        6: {
+          contract: providersAwaitLoginV26,
+          upgradeFromPreviousVersion: providersAwaitLoginUpgradeV25ToV26,
+        },
       },
       downgradePathsFromLatest: {
-        1: providersAwaitLoginDowngradeV25ToV10,
+        1: providersAwaitLoginDowngradeV26ToV10,
       },
     },
   },
@@ -14139,6 +14275,32 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
       versions: {
         0: {
           contract: providersSetNativeSubagentsV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "providers.claudeAgentLaunch.get": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: providersClaudeAgentLaunchGetV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "providers.claudeAgentLaunch.set": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: providersClaudeAgentLaunchSetV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -15104,14 +15266,14 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
 } as const;
 
 /**
- * `providers.list` major 10, named. Its fourteen minors and nine bridges inline
+ * `providers.list` major 10, named. Its fifteen minors and nine bridges inline
  * push `HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION` over TS7056's
  * declaration-serialization ceiling; a named slot type is emitted by name,
  * as `HostRpcNotificationMethodMap` is. The literal below is checked against
  * it, so the slot keeps every exact contract and bridge.
  */
 type ProvidersListMajor10 = {
-  readonly latestMinor: 13;
+  readonly latestMinor: 14;
   readonly versions: {
     readonly 0: {
       readonly contract: typeof providersListV100;
@@ -15171,6 +15333,10 @@ type ProvidersListMajor10 = {
       readonly contract: typeof providersListV1013;
       readonly upgradeFromPreviousVersion: typeof providersListUpgradeV1012ToV1013;
     };
+    readonly 14: {
+      readonly contract: typeof providersListV1014;
+      readonly upgradeFromPreviousVersion: typeof providersListUpgradeV1013ToV1014;
+    };
   };
   readonly downgradePathsFromLatest: {
     readonly 1: typeof providersListDowngradeV10ToV1;
@@ -15186,7 +15352,7 @@ type ProvidersListMajor10 = {
 };
 
 const PROVIDERS_LIST_MAJOR_10: ProvidersListMajor10 = {
-  latestMinor: 13,
+  latestMinor: 14,
   versions: {
     0: {
       contract: providersListV100,
@@ -15257,6 +15423,10 @@ const PROVIDERS_LIST_MAJOR_10: ProvidersListMajor10 = {
     13: {
       contract: providersListV1013,
       upgradeFromPreviousVersion: providersListUpgradeV1012ToV1013,
+    },
+    14: {
+      contract: providersListV1014,
+      upgradeFromPreviousVersion: providersListUpgradeV1013ToV1014,
     },
   },
   downgradePathsFromLatest: {
@@ -16089,35 +16259,13 @@ const HOST_STREAM_RPC_REGISTRY_ENVIRONMENT_ARM_DEFINITION = {
   },
 } as const;
 
-const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
-  "notifications.subscribe": {
-    1: {
-      // @1.1 adds the additive, server-only `awareness` frame (agent-activity
-      // presence on the per-user notification room). @1.0 stays installed and
-      // FROZEN: a client that negotiated it must never receive the new kind -
-      // the emitting resolver MUST gate on the negotiated version rather than
-      // assuming the peer will tolerate an unknown frame.
-      latestMinor: 1,
-      versions: {
-        0: {
-          contract: notificationsSubscribeV10,
-        },
-        1: {
-          contract: notificationsSubscribeV11,
-        },
-      },
-    },
-  },
-  "host.notifications.subscribe": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostNotificationsSubscribeV10,
-        },
-      },
-    },
-  },
+/**
+ * `host.notifications.feed.subscribe` on its own, for the TS7056
+ * declaration-emit reason given on `HOST_RPC_PROVIDERS_REGISTRY_DEFINITION`:
+ * eleven minors of full frame unions are more than the notifications literal
+ * can hold under the ceiling beside its neighbours.
+ */
+const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_FEED_DEFINITION = {
   // `@1.2` shipped in cli-v1.3.0 and is frozen there. The `partitionSnapshot`
   // frame this branch adds therefore lives at `@1.3`: a frame KIND is the one
   // growth a released peer cannot absorb, since it strict-decodes the server
@@ -16125,7 +16273,7 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
   // on the negotiated minor rather than assuming tolerance.
   "host.notifications.feed.subscribe": {
     1: {
-      latestMinor: 8,
+      latestMinor: 10,
       versions: {
         0: {
           contract: hostNotificationsFeedSubscribeV10,
@@ -16157,6 +16305,44 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
         },
         7: { contract: hostNotificationsFeedSubscribeV17 },
         8: { contract: hostNotificationsFeedSubscribeV18 },
+        // `@1.8` is on staging hosts, so the `copyDelta` frame kind and
+        // `cloudLanePresence.copyVersion` ride `@1.9`. The host emits
+        // `copyDelta` only at or above `HOST_NOTIFICATIONS_FEED_COPY_DELTA_MINOR`.
+        9: { contract: hostNotificationsFeedSubscribeV19 },
+        // `bySeverity` on every summary rides `@1.10`, gated on
+        // `HOST_NOTIFICATIONS_FEED_SEVERITY_SUMMARY_MINOR`.
+        10: { contract: hostNotificationsFeedSubscribeV110 },
+      },
+    },
+  },
+} as const;
+
+const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
+  "notifications.subscribe": {
+    1: {
+      // @1.1 adds the additive, server-only `awareness` frame (agent-activity
+      // presence on the per-user notification room). @1.0 stays installed and
+      // FROZEN: a client that negotiated it must never receive the new kind -
+      // the emitting resolver MUST gate on the negotiated version rather than
+      // assuming the peer will tolerate an unknown frame.
+      latestMinor: 1,
+      versions: {
+        0: {
+          contract: notificationsSubscribeV10,
+        },
+        1: {
+          contract: notificationsSubscribeV11,
+        },
+      },
+    },
+  },
+  "host.notifications.subscribe": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostNotificationsSubscribeV10,
+        },
       },
     },
   },
@@ -16243,6 +16429,14 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
 // of `chat.subscribe` means `typeof HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION`
 // never has to expand it (see `HostStreamRpcMethodMap` below).
 const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
+  "sandboxSetup.subscribe": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: sandboxSetupSubscribeV10 },
+      },
+    },
+  },
   "chat.serving.subscribe": {
     1: {
       latestMinor: 0,
@@ -16350,7 +16544,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // released floor (`released-floor.ts`), which is fail-closed on the name set.
   "epic.state.subscribe": {
     1: {
-      latestMinor: 6,
+      latestMinor: 7,
       versions: {
         0: {
           contract: epicStateSubscribeV10,
@@ -16373,6 +16567,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         // serves pre-1.5 subscribers a whole-artifact reading instead.
         5: { contract: epicStateSubscribeV15 },
         6: { contract: epicStateSubscribeV16 },
+        // 1.7's tickets and stories gain the cancelled status; the host sends
+        // a pre-1.7 subscriber complete instead.
+        7: { contract: epicStateSubscribeV17 },
       },
     },
   },
@@ -17227,10 +17424,11 @@ const HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION: typeof HOST_STREAM_RPC_REGISTRY
 const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_ENVIRONMENT_ARM_DEFINITION,
   ...HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION,
+  ...HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_FEED_DEFINITION,
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: 48,
+      latestMinor: 49,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17458,9 +17656,10 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.47: a queued prompt's own `worktreeIntent`, on its row and on
         // `queueEdit` (stripped below; an older `queueEdit` upgrades to null).
         47: { contract: chatSubscribeV147 },
-        // @1.48: the open request's `expected` (owner key and public id); a
-        // tile carrying one pins this minor, since an older host strips it.
         48: { contract: chatSubscribeV148 },
+        // @1.49: the open request's `expected` (owner key and public id); a
+        // tile carrying one pins this minor, since an older host strips it.
+        49: { contract: chatSubscribeV149 },
       },
     },
   },
@@ -17481,18 +17680,25 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
 // compile+build with this annotation in place.
 type HostStreamRpcMethodMap = typeof HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION &
   typeof HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION &
+  typeof HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_FEED_DEFINITION &
   typeof HOST_STREAM_RPC_REGISTRY_ENVIRONMENT_ARM_DEFINITION & {
     readonly "chat.subscribe": UncheckedStreamMethodVersionRegistry;
   } & Record<
     AssertNever<
       | Extract<
           keyof typeof HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
-          keyof typeof HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION
+          | keyof typeof HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION
+          | keyof typeof HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_FEED_DEFINITION
+        >
+      | Extract<
+          keyof typeof HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION,
+          keyof typeof HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_FEED_DEFINITION
         >
       | Extract<
           keyof typeof HOST_STREAM_RPC_REGISTRY_ENVIRONMENT_ARM_DEFINITION,
           | keyof typeof HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION
           | keyof typeof HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION
+          | keyof typeof HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_FEED_DEFINITION
         >
     >,
     never

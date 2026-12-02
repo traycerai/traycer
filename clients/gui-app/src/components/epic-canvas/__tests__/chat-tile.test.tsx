@@ -252,6 +252,13 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
     },
   };
 });
+vi.mock("@/hooks/sandbox-setup/use-sandbox-setup-subscription", () => ({
+  useSandboxSetupSubscription: (
+    _hostId: string,
+    _epicId: string,
+    _enabled: boolean,
+  ) => ({ lastEvent: null }),
+}));
 vi.mock("@/hooks/epic/use-task-sandbox-end", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/hooks/epic/use-task-sandbox-end")>();
@@ -517,7 +524,10 @@ vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
   useSurfaceHostStreamBinding: () => null,
 }));
 
-vi.mock("@/lib/host/stream-runtime-context", () => ({
+vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/host/stream-runtime-context")
+  >()),
   useWsStreamClient: () => null,
   // No stream client means nothing has been negotiated yet, which is what
   // `null` says - the tile's Shells menu reads this and stays quiet.
@@ -734,6 +744,7 @@ import {
   convertReplicaChat,
   createPublishedChatSessionHandle,
 } from "@/lib/chats/published-chat-session";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
 const EPIC_ID = "epic-chat-tile";
 const CHAT_ARTIFACT = {
@@ -743,6 +754,7 @@ const CHAT_ARTIFACT = {
   name: "Chat 1",
   hostId: HOST_ID,
 };
+const CHAT_ADDRESS = { epicId: EPIC_ID, chatId: CHAT_ARTIFACT.id };
 const RESTING_COPY_SANDBOX = {
   kind: "resting" as const,
   sandbox: sandboxSummaryFixture({
@@ -2076,7 +2088,7 @@ describe("<ChatTile />", () => {
     });
     useComposerDraftStore.setState({
       drafts: {
-        [CHAT_ARTIFACT.id]: {
+        [chatDraftKey(CHAT_ADDRESS)]: {
           content: PENDING_DRAFT_CONTENT,
           selection: null,
           browserAnnotations: [],
@@ -2084,7 +2096,6 @@ describe("<ChatTile />", () => {
           revision: 0,
           draftId: null,
           hostRevision: 0,
-          targetEpicId: null,
           lastTouchedAt: 0,
           generation: 0,
           syncedGeneration: 0,
@@ -5979,7 +5990,7 @@ describe("<ChatTile />", () => {
     act(() => {
       useComposerDraftStore
         .getState()
-        .replaceDraft(CHAT_ARTIFACT.id, newerDraft, null);
+        .replaceDraft(CHAT_ADDRESS, newerDraft, null);
     });
 
     act(() => {
@@ -6008,7 +6019,8 @@ describe("<ChatTile />", () => {
     // ...and the newer draft is untouched. The older prompt's own durability
     // is `stateFailedSendRestoration`'s job, asserted at the store level.
     expect(
-      useComposerDraftStore.getState().drafts[CHAT_ARTIFACT.id]?.content,
+      useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+        ?.content,
     ).toEqual(newerDraft);
   });
 
@@ -6047,7 +6059,7 @@ describe("<ChatTile />", () => {
     act(() => {
       useComposerDraftStore
         .getState()
-        .replaceDraft(CHAT_ARTIFACT.id, attachmentOnlyDraft, null);
+        .replaceDraft(CHAT_ADDRESS, attachmentOnlyDraft, null);
     });
 
     act(() => {
@@ -6074,7 +6086,8 @@ describe("<ChatTile />", () => {
 
     // The images survive - projecting to "" does not make them absent.
     expect(
-      useComposerDraftStore.getState().drafts[CHAT_ARTIFACT.id]?.content,
+      useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+        ?.content,
     ).toEqual(attachmentOnlyDraft);
   });
 
@@ -6089,7 +6102,7 @@ describe("<ChatTile />", () => {
       useComposerDraftStore
         .getState()
         .replaceDraft(
-          CHAT_ARTIFACT.id,
+          CHAT_ADDRESS,
           { type: "doc", content: [{ type: "paragraph" }] },
           null,
         );
@@ -6121,7 +6134,8 @@ describe("<ChatTile />", () => {
     });
 
     expect(
-      useComposerDraftStore.getState().drafts[CHAT_ARTIFACT.id]?.content,
+      useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+        ?.content,
     ).toMatchObject({
       type: "doc",
       content: [
@@ -7211,7 +7225,8 @@ describe("<ChatTile />", () => {
     expect(await screen.findByTestId("teardown-commit-dialog")).toBeTruthy();
     expect(chatHarness.sent).toHaveLength(0);
     expect(
-      useComposerDraftStore.getState().drafts[CHAT_ARTIFACT.id]?.content,
+      useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+        ?.content,
     ).toEqual(PENDING_DRAFT_CONTENT);
     expect(screen.getByTestId("teardown-commit-immediate").textContent).toBe(
       "Send and switch",
@@ -7230,7 +7245,8 @@ describe("<ChatTile />", () => {
     });
     await waitFor(() => {
       expect(
-        useComposerDraftStore.getState().drafts[CHAT_ARTIFACT.id]?.content,
+        useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+          ?.content,
       ).toEqual({ type: "doc", content: [{ type: "paragraph" }] });
     });
   });
@@ -7271,7 +7287,8 @@ describe("<ChatTile />", () => {
     );
     await waitFor(() => {
       expect(
-        useComposerDraftStore.getState().drafts[CHAT_ARTIFACT.id]?.content,
+        useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+          ?.content,
       ).toEqual({ type: "doc", content: [{ type: "paragraph" }] });
     });
   });
@@ -7290,7 +7307,8 @@ describe("<ChatTile />", () => {
     });
     expect(chatHarness.sent).toHaveLength(0);
     expect(
-      useComposerDraftStore.getState().drafts[CHAT_ARTIFACT.id]?.content,
+      useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+        ?.content,
     ).toEqual(PENDING_DRAFT_CONTENT);
   });
 
@@ -8168,7 +8186,7 @@ describe("<ChatTile />", () => {
       act(() => {
         useComposerDraftStore
           .getState()
-          .replaceDraft(CHAT_ARTIFACT.id, EMPTY_DRAFT, null);
+          .replaceDraft(CHAT_ADDRESS, EMPTY_DRAFT, null);
       });
     }
 

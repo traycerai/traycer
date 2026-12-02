@@ -181,7 +181,14 @@ function createDefaultLocalSelectionAuthority(localHostId: string): {
     revision: 0,
     identityGeneration: 0,
     localHostId,
-    hosts: [{ hostId: localHostId, kind: "local" as const, teamOwned: false }],
+    hosts: [
+      {
+        hostId: localHostId,
+        kind: "local" as const,
+        teamOwned: false,
+        route: "direct",
+      },
+    ],
   });
   const identity = new InMemoryAuthorityIdentitySource(null);
   const mount = createInProcessSelectionAuthority({
@@ -195,7 +202,12 @@ function createDefaultLocalSelectionAuthority(localHostId: string): {
     log: silentAuthorityLog,
   });
   fleet.publish(identity.current().generation, localHostId, [
-    { hostId: localHostId, kind: "local" as const, teamOwned: false },
+    {
+      hostId: localHostId,
+      kind: "local" as const,
+      teamOwned: false,
+      route: "direct",
+    },
   ]);
   return {
     client: mount.client,
@@ -315,6 +327,10 @@ export function createFakeRunnerHost(
       Promise.resolve({ kind: "unauthorized" as const }),
     deregisterHostFromAccount: () =>
       Promise.resolve({ kind: "network-error" as const }),
+    listSandboxSetupBuilds: () => Promise.resolve({ kind: "route-missing" }),
+    readSandboxSetupBuildLog: () => Promise.resolve({ kind: "route-missing" }),
+    rebuildSandboxSetup: () => Promise.resolve({ kind: "route-missing" }),
+    useSandboxSetupBuild: () => Promise.resolve({ kind: "route-missing" }),
     listSandboxes: () =>
       Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
     listEnvironments: () => Promise.resolve({ kind: "unauthorized" as const }),

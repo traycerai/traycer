@@ -2128,7 +2128,7 @@ describe("ChatStreamClient open expectation", () => {
   } {
     const subscribes: RecordedOpen[] = [];
     const subscribesAtVersion: RecordedPinnedOpen[] = [];
-    const session = new StubStreamSession({ major: 1, minor: 48 });
+    const session = new StubStreamSession({ major: 1, minor: 49 });
     const wsStreamClient: IStreamClient<typeof hostStreamRpcRegistry> = {
       subscribe: () => {
         throw new Error("chat.subscribe must open through the params provider");
@@ -2145,7 +2145,7 @@ describe("ChatStreamClient open expectation", () => {
         subscribesAtVersion.push({ method, schemaVersion, provider });
         return session;
       },
-      getMethodSchemaVersion: () => ({ major: 1, minor: 48 }),
+      getMethodSchemaVersion: () => ({ major: 1, minor: 49 }),
     };
     return { wsStreamClient, subscribes, subscribesAtVersion };
   }
@@ -2163,7 +2163,7 @@ describe("ChatStreamClient open expectation", () => {
     });
   }
 
-  it("opens an expectation through the 1.48 pin, and the provider's params carry it exactly", () => {
+  it("opens an expectation through the 1.49 pin, and the provider's params carry it exactly", () => {
     const { wsStreamClient, subscribes, subscribesAtVersion } =
       recordingClient();
 
@@ -2173,9 +2173,9 @@ describe("ChatStreamClient open expectation", () => {
     expect(subscribesAtVersion).toHaveLength(1);
     expect(subscribesAtVersion[0]).toMatchObject({
       method: "chat.subscribe",
-      schemaVersion: { major: 1, minor: 48 },
+      schemaVersion: { major: 1, minor: 49 },
     });
-    expect(subscribesAtVersion[0]?.provider({ major: 1, minor: 48 })).toEqual({
+    expect(subscribesAtVersion[0]?.provider({ major: 1, minor: 49 })).toEqual({
       epicId: "epic-1",
       chatId: "chat-1",
       resume: null,
@@ -2193,7 +2193,7 @@ describe("ChatStreamClient open expectation", () => {
     expect(subscribesAtVersion).toEqual([]);
     expect(subscribes).toHaveLength(1);
     expect(subscribes[0]?.method).toBe("chat.subscribe");
-    expect(subscribes[0]?.provider({ major: 1, minor: 48 })).toEqual({
+    expect(subscribes[0]?.provider({ major: 1, minor: 49 })).toEqual({
       epicId: "epic-1",
       chatId: "chat-1",
       resume: null,
@@ -2203,11 +2203,11 @@ describe("ChatStreamClient open expectation", () => {
   });
 
   it("throws for an expectation on a transport that cannot pin a schema version, and still opens an open that expects nothing", () => {
-    const session = new StubStreamSession({ major: 1, minor: 48 });
+    const session = new StubStreamSession({ major: 1, minor: 49 });
     const unpinned: IStreamClient<typeof hostStreamRpcRegistry> = {
       subscribe: () => session,
       subscribeWithParamsProvider: () => session,
-      getMethodSchemaVersion: () => ({ major: 1, minor: 48 }),
+      getMethodSchemaVersion: () => ({ major: 1, minor: 49 }),
     };
 
     expect(() => open(unpinned, EXPECTED)).toThrow(

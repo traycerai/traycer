@@ -2,7 +2,7 @@ import {
   credentialsIdentityFromAuthenticatedUser,
   validateAuthTokenIdentityAccessOnly,
 } from "../../../shared/auth/auth-validation";
-import { runDeviceAuthFlow } from "../auth/login-flow";
+import { persistLoginCredentials, runDeviceAuthFlow } from "../auth/login-flow";
 import { config } from "../config";
 import {
   formatCredentialProvisionNote,
@@ -16,14 +16,9 @@ import type {
 } from "../runner/runner";
 import { resolveHostAuth } from "../internal/host-auth";
 import { resolveEndpoint } from "../internal/host-rpc";
-import {
-  forgetCliHostTokens,
-  openCliHostSession,
-} from "../internal/cli-host-tokens";
-import { readCredentials } from "../store/credentials";
+import { openCliHostSession } from "../internal/cli-host-tokens";
 import type { HostCredentialProvisionOutcome } from "../host/credential-provisioning";
 import type { StoredCredentials } from "../store/credentials";
-import { runWithCliStore, withCommitRetry } from "../store/credentials-store";
 
 // `traycer login` opens the browser sign-in and persists the resulting
 // credentials. It never installs, downloads or starts a host - that is an
@@ -40,7 +35,6 @@ export const loginCommand: CommandFn = async (ctx): Promise<CommandResult> => {
   ctx.runtime.logger.info("Interactive login command started", {
     environment: ctx.runtime.environment,
   });
-  const previousUserId = await signedInUserId();
   const result = await runDeviceAuthFlow(ctx);
   ctx.runtime.logger.info("Interactive login command completed", {
     environment: ctx.runtime.environment,
@@ -49,7 +43,7 @@ export const loginCommand: CommandFn = async (ctx): Promise<CommandResult> => {
   });
 
   const credentialProvision = await provisionRunningHostCredential(ctx);
-  await mintHostTokenForNewSignIn(ctx, previousUserId);
+  await mintHostTokenForNewSignIn(ctx);
   return {
     data: { user: result.user, bootstrap: null, credentialProvision },
     human: ctx.runtime.json
@@ -59,27 +53,10 @@ export const loginCommand: CommandFn = async (ctx): Promise<CommandResult> => {
   };
 };
 
-async function signedInUserId(): Promise<string | null> {
-  try {
-    return (await readCredentials())?.user.id ?? null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * After the host was given its own credential; an account it replaced loses its
- * tokens. Best effort and silent: the next command mints for itself.
- */
-async function mintHostTokenForNewSignIn(
-  ctx: CommandContext,
-  previousUserId: string | null,
-): Promise<void> {
+async function mintHostTokenForNewSignIn(ctx: CommandContext): Promise<void> {
   try {
     const auth = await resolveHostAuth();
     if (auth === null) return;
-    if (previousUserId !== null && previousUserId !== auth.userId)
-      await forgetCliHostTokens(previousUserId);
     const endpoint = await resolveEndpoint().catch(() => null);
     if (endpoint === null) return;
     const opened = await openCliHostSession(auth, endpoint.hostId, true, null);
@@ -224,10 +201,7 @@ function loginWithToken(rawToken: string): CommandFn {
     // Persist through the locked mutation store (§7); `signIn` is unconditional
     // (aside from the refresh-token preservation above) and clears any
     // tombstone - the interactive re-seed semantics.
-    const previousUserId = await signedInUserId();
-    const persisted = await runWithCliStore((store) =>
-      withCommitRetry(() => store.signIn(credentials, true, null), null),
-    );
+    const persisted = await persistLoginCredentials(credentials, true);
     if (persisted.outcome !== "applied") {
       ctx.runtime.logger.warn("Token login credentials persist failed", {
         environment: ctx.runtime.environment,
@@ -248,7 +222,7 @@ function loginWithToken(rawToken: string): CommandFn {
         (persisted.credentials?.refreshToken.length ?? 0) > 0,
     });
     const credentialProvision = await provisionRunningHostCredential(ctx);
-    await mintHostTokenForNewSignIn(ctx, previousUserId);
+    await mintHostTokenForNewSignIn(ctx);
     return {
       data: { user, bootstrap: null, credentialProvision },
       human: ctx.runtime.json

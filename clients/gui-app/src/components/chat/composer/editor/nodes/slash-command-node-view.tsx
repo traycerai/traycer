@@ -11,7 +11,7 @@ function SlashCommandNodeViewBase(props: NodeViewProps) {
 
   return (
     <NodeViewWrapper as="span" contentEditable={false}>
-      <SlashCommandChip name={label} density="regular" />
+      <SlashCommandChip name={label} density="regular" clipboardTwin={null} />
     </NodeViewWrapper>
   );
 }

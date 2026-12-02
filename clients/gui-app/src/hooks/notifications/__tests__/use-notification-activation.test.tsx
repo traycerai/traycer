@@ -1105,13 +1105,9 @@ describe("useNotificationActivation origin-host guard (P0-1)", () => {
   // that the route went elsewhere - routability itself remains the caller's
   // decision, not this hook's.
 
-  it("declines to ACKNOWLEDGE a cloud approval that routed through a host other than its origin", () => {
+  it("opens a cloud approval on its origin host while another host is effective, and acknowledges it", () => {
     // Host A is effective, the approval was raised on host B, and no B-bound
-    // tile is open - so routing falls through to the hostless epic intent and
-    // resolves through A. The prompt is only answerable on B, and the feed is
-    // a CLOUD one, so `hostFeedStayedOnOrigin` (host feeds only) cannot catch
-    // it: without this, activation reported success and the row was marked
-    // read for a prompt that was never opened on its host.
+    // tile is open: the chat opens bound to B, where the prompt is answerable.
     const onResult = vi.fn();
     const hook = renderHook(() => useNotificationActivation(), {
       wrapper: createWrapper(),
@@ -1134,10 +1130,17 @@ describe("useNotificationActivation origin-host guard (P0-1)", () => {
       });
     });
 
-    // Navigation still happened - opening the epic is useful either way.
     expect(navigateSpy).toHaveBeenCalledTimes(1);
-    expect(onResult).toHaveBeenCalledTimes(1);
-    expect(onResult).toHaveBeenCalledWith("failure");
+    const canvas = useEpicCanvasStore.getState().canvasByTabId;
+    const placed = Object.values(canvas)
+      .flatMap((tab) =>
+        tab === undefined ? [] : Object.values(tab.tilesByInstanceId),
+      )
+      .filter((tile) => tile?.id === "chat-elsewhere");
+    expect(placed).toEqual([
+      expect.objectContaining({ type: "chat", hostId: hostB.hostId }),
+    ]);
+    expect(onResult).toHaveBeenCalledWith("success");
     // ...and the app-wide pointer did NOT move to satisfy the origin.
     expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(
       hostA.hostId,

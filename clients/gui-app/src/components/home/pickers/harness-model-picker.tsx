@@ -14,7 +14,7 @@ import { useLayoutRegion } from "@/components/layout-editor/use-layout-region";
 import { useComposerTileId } from "@/components/home/composer/composer-tile-hooks";
 import { ComposerStagedSurfaceKeyContext } from "@/components/composer/composer-staged-surface-key";
 import {
-  nonDefaultServiceTiersForModel,
+  selectableServiceTiersForModel,
   selectedServiceTierOption,
   serviceTierControlForModel,
   standardServiceTierLabel,
@@ -106,6 +106,7 @@ import { handleHarnessModelPickerKeyDown } from "@/components/home/pickers/harne
 import {
   deriveHarnessModelPickerPresentation,
   formatReasoningPosition,
+  modelPickerLabel,
   type ReasoningStep,
 } from "@/components/home/pickers/harness-model-picker-presentation";
 import type {
@@ -160,6 +161,7 @@ import { useHostCredentialRefusal } from "@/hooks/host/use-host-credential-refus
 import { useOnTeamSandbox } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { teamSandboxHarnessBlocked } from "@/lib/sandboxes/team-sandbox-harness";
 import { withoutHiddenModelProviderRows } from "@/lib/providers/provider-hidden-model-providers";
+import { isClaudeDefaultModel } from "@/lib/model-label";
 
 export type { ReasoningFooterConfig, ServiceTierFooterConfig };
 
@@ -434,10 +436,12 @@ function useUltracodePickerControls(
             requested: ultracode,
             carried,
             offered,
-            modelLabel:
+            modelLabel: modelPickerLabel(
+              selection,
               selectedModel === null
                 ? selection.modelSlug
                 : modelDisplayLabel(selectedModel),
+            ),
             onChange,
           }
         : null,
@@ -1149,7 +1153,12 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     [activeProviderState],
   );
   const allProviderRows = useMemo(
-    () => rows.filter((row) => row.harnessId === resolvedActiveProviderId),
+    () =>
+      rows.filter(
+        (row) =>
+          row.harnessId === resolvedActiveProviderId &&
+          !isClaudeDefaultModel(row.harnessId, row.value),
+      ),
     [resolvedActiveProviderId, rows],
   );
   const providerRows = useMemo(
@@ -1270,12 +1279,21 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
               ? selection.profileId
               : undefined,
         });
-        commitSelection(
-          store,
-          providerId,
-          providerSwitchSlug(embedding, providerId),
-          resolvedProfileId,
-        );
+        // Revisiting Claude's rail entry must not replace a delegated model
+        // with the model remembered from a different chat.
+        if (
+          providerId !== selection.harnessId ||
+          !isClaudeDefaultModel(providerId, selection.modelSlug)
+        ) {
+          commitSelection(
+            store,
+            providerId,
+            providerSwitchSlug(embedding, providerId),
+            resolvedProfileId,
+          );
+        } else if (resolvedProfileId !== selection.profileId) {
+          commitProfileSelection(store, resolvedProfileId);
+        }
         setActiveRailEntry(providerId, resolvedProfileId);
         return;
       }
@@ -1291,6 +1309,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       railEntries,
       removedProfilesByHarnessId,
       selection.harnessId,
+      selection.modelSlug,
       selection.profileId,
       setActiveRailEntry,
       store,
@@ -1910,7 +1929,7 @@ function serviceTierTooltip(
       value: selected?.label ?? standardServiceTierLabel(selectedModel),
     };
   }
-  const upgrade = nonDefaultServiceTiersForModel(selectedModel)[0];
+  const upgrade = selectableServiceTiersForModel(selectedModel)[0];
   return {
     label: "Fast",
     value: `${upgrade.label} ${selected === null ? "off" : "on"}`,

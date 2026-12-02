@@ -9,20 +9,24 @@ import {
 } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
+import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import type {
   HostNotificationsCloudFeedRow,
   HostNotificationsIndicatorState,
   HostNotificationsIndicatorStateRequest,
   HostNotificationsIndicatorStateResponse,
+  HostNotificationsCopyDeltaFrameV19,
 } from "@traycer/protocol/host/notifications/contracts";
-import { ChatIndicatorAttestedContext } from "@/components/notifications/chat-indicator-fresh-hosts-context";
 import { ChatIndicatorHostScopes } from "@/components/notifications/chat-indicator-host-scopes";
 import { chatIndicatorHostScopes } from "@/lib/notifications/chat-indicator-scopes";
 import {
   useNotificationIndicatorsSnapshot,
   useSurfaceNotificationIndicatorState,
 } from "@/components/notifications/notification-indicator-context";
+import { ChatIndicatorAttestedContext } from "@/components/notifications/chat-indicator-fresh-hosts-context";
 import { NotificationIndicatorsProvider } from "@/components/notifications/notification-indicators-provider";
 import type { SurfaceNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
@@ -30,6 +34,14 @@ import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { createHostReconnectEngine } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
+import {
+  __resetHostNotificationsStoreForTests,
+  openHostNotificationsStream,
+  useHostNotificationsStore,
+  type HostNotificationsCloudLane,
+} from "@/stores/notifications/host-notifications-store";
+import { useNotificationIndicatorsWithFreshness } from "@/hooks/notifications/use-notification-indicators-query";
 
 /**
  * The multi-host indicator fan-out, driven through real `HostClient`s over
@@ -42,12 +54,17 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
 
 const HOST_A = mockLocalHostEntry.hostId;
 const HOST_B = mockRemoteHostEntry.hostId;
+type CopyDeltaRow = HostNotificationsCopyDeltaFrameV19["rows"][number];
 
 const clientsByHostId = vi.hoisted((): { value: Map<string, unknown> } => ({
   value: new Map(),
 }));
 const feedMode = vi.hoisted((): { value: "local" | "cloud" } => ({
   value: "local",
+}));
+const indicatorReadBehavior = vi.hoisted(() => ({
+  hostId: null as string | null,
+  mode: "normal" as "normal" | "pending" | "failed",
 }));
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
@@ -144,8 +161,22 @@ function createHarness(ownedEntries: OwnedIndicatorRows): Harness {
         handlers: {
           "host.notifications.indicatorState": (
             params: HostNotificationsIndicatorStateRequest,
-          ): HostNotificationsIndicatorStateResponse => {
+          ) => {
             stub.asked.push([...params.chatIds]);
+            if (
+              indicatorReadBehavior.hostId === entry.hostId &&
+              indicatorReadBehavior.mode === "pending"
+            ) {
+              return new Promise<HostNotificationsIndicatorStateResponse>(
+                () => undefined,
+              );
+            }
+            if (
+              indicatorReadBehavior.hostId === entry.hostId &&
+              indicatorReadBehavior.mode === "failed"
+            ) {
+              throw new Error("indicatorState unavailable");
+            }
             const chats: Record<string, HostNotificationsIndicatorState> = {};
             for (const chatId of params.chatIds) {
               if (Object.hasOwn(rows, chatId)) chats[chatId] = rows[chatId];
@@ -190,6 +221,7 @@ function Probe(props: {
       {[
         state.pendingFork ? "fork" : "",
         state.pendingApproval ? "approval" : "",
+        state.unreadFailure ? "failure" : "",
       ]
         .filter((flag) => flag.length > 0)
         .join(",")}
@@ -197,49 +229,135 @@ function Probe(props: {
   );
 }
 
-/** What a consumer below the scope reads for one chat, from the aggregate
- * (`originHostId` null) or from a host's bucket. */
-function UnreadProbe(props: {
-  readonly testId: string;
-  readonly originHostId: string | null;
-  readonly chatId: string;
-}): ReactNode {
-  const state = useSurfaceNotificationIndicatorState(
-    { epicId: "epic-1", chatId: props.chatId },
-    props.originHostId,
-  );
-  return (
-    <span data-testid={props.testId}>
-      {[
-        state.pendingFork ? "fork" : "",
-        state.unreadDone || state.unreadFailure ? "unread" : "read",
-      ]
-        .filter((flag) => flag.length > 0)
-        .join(",")}
-    </span>
-  );
-}
-
-/** The positives the scope attests for one chat, from the aggregate
- * (`originHostId` null) or from a host's bucket. */
 function AttestedProbe(props: {
   readonly testId: string;
-  readonly originHostId: string | null;
+  readonly hostId: string;
   readonly chatId: string;
 }): ReactNode {
   const attested = useContext(ChatIndicatorAttestedContext);
-  const records =
-    props.originHostId === null
-      ? attested
-      : attested.byOriginHostId?.[props.originHostId];
-  const state = records?.chats[props.chatId];
+  const state = attested.byOriginHostId?.[props.hostId]?.chats[props.chatId];
   return (
     <span data-testid={props.testId}>
-      {[state?.pendingFork ? "fork" : "", state?.unreadDone ? "done" : ""]
-        .filter((flag) => flag.length > 0)
-        .join(",")}
+      {state?.unreadFailure ? "failure" : "none"}
     </span>
   );
+}
+
+function HostPositiveProbe(props: {
+  readonly testId: string;
+  readonly hostId: string;
+  readonly chatId: string;
+}): ReactNode {
+  const indicators = useNotificationIndicatorsWithFreshness({
+    hostId: props.hostId,
+    epicIds: [],
+    chatIds: [props.chatId],
+    enabled: true,
+  });
+  const state =
+    indicators.hostPositiveIndicators.byOriginHostId?.[props.hostId]?.chats[
+      props.chatId
+    ];
+  return (
+    <span data-testid={props.testId}>
+      {state?.unreadFailure ? "failure" : "none"}
+    </span>
+  );
+}
+
+class NegotiatedCopyDeltaClient extends FakeStreamClient {
+  override getMethodSchemaVersion(): SchemaVersion {
+    return { major: 1, minor: 9 };
+  }
+}
+
+function openCopyDeltaStream(
+  kind: "notificationHost" | "otherOrigin",
+  hostId: string,
+  rows: ReadonlyArray<CopyDeltaRow>,
+): () => void {
+  const client = new NegotiatedCopyDeltaClient(true);
+  const lane: HostNotificationsCloudLane = {
+    serving: () => false,
+    copyVersion: () => 7,
+    subscribe: () => () => undefined,
+  };
+  const close = openHostNotificationsStream(
+    createHostReconnectEngine(),
+    client,
+    null,
+    {
+      windowId: `indicator-delta-${hostId}`,
+      now: () => 123,
+      displayChannelEmission: () => undefined,
+      onFeedFrame: () => undefined,
+      onPresenceChanged: () => undefined,
+      onStreamOpened: () => undefined,
+      cloudLane: lane,
+      role:
+        kind === "otherOrigin"
+          ? { kind, hostId, onNotServed: () => undefined }
+          : { kind, hostId },
+    },
+  );
+  client.sessions[0].emit(
+    {
+      kind: "copyDelta",
+      hasBinaryPayload: false,
+      rows: [...rows],
+      patches: [],
+      hiddenIds: [],
+      copyVersion: 7,
+    },
+    null,
+  );
+  return close;
+}
+
+function deltaFailure(id: string, chatId: string): CopyDeltaRow {
+  return {
+    id,
+    updatedAt: 20,
+    readAt: null,
+    kind: "agent.stopped",
+    sourceRef: id,
+    severity: "failure",
+    outcome: "errored",
+    epicId: "epic-1",
+    chatId,
+    payload: { kind: "chat", epicId: "epic-1", chatId, outcome: "errored" },
+  };
+}
+
+function resolvedApprovalRow(input: {
+  readonly entryId: string;
+  readonly originHostId: string;
+  readonly chatId: string;
+}): HostNotificationsCloudFeedRow {
+  return {
+    entryId: input.entryId,
+    originHostId: input.originHostId,
+    coalesceKey: `approval.requested:${input.chatId}`,
+    entry: {
+      id: input.entryId,
+      updatedAt: 1_100,
+      readAt: null,
+      kind: "approval.requested",
+      sourceRef: input.entryId,
+      severity: "needs_action",
+      outcome: null,
+      resolvedAt: 1_200,
+      epicId: "epic-1",
+      chatId: input.chatId,
+      payload: {
+        kind: "approval",
+        epicId: "epic-1",
+        chatId: input.chatId,
+        approvalId: input.entryId,
+      },
+    },
+    presentation: { epicTitle: "Epic", chatTitle: "Chat" },
+  };
 }
 
 function EpicProbe(): ReactNode {
@@ -294,7 +412,9 @@ function cloudApprovalRow(input: {
   readonly entryId: string;
   readonly originHostId: string;
   readonly chatId: string;
+  readonly epicId?: string;
 }): HostNotificationsCloudFeedRow {
+  const epicId = input.epicId ?? "epic-1";
   return {
     entryId: input.entryId,
     originHostId: input.originHostId,
@@ -308,44 +428,13 @@ function cloudApprovalRow(input: {
       severity: "needs_action",
       outcome: null,
       resolvedAt: null,
-      epicId: "epic-1",
+      epicId,
       chatId: input.chatId,
       payload: {
         kind: "approval",
-        epicId: "epic-1",
+        epicId,
         chatId: input.chatId,
         approvalId: input.entryId,
-      },
-    },
-    presentation: { epicTitle: "Epic", chatTitle: "Chat" },
-  };
-}
-
-/** A done notification the cloud feed already holds as read. */
-function cloudReadDoneRow(input: {
-  readonly entryId: string;
-  readonly originHostId: string;
-  readonly chatId: string;
-}): HostNotificationsCloudFeedRow {
-  return {
-    entryId: input.entryId,
-    originHostId: input.originHostId,
-    coalesceKey: `agent.stopped:${input.chatId}`,
-    entry: {
-      id: input.entryId,
-      updatedAt: 1_100,
-      readAt: 1_200,
-      kind: "agent.stopped",
-      sourceRef: null,
-      severity: "done",
-      outcome: "completed",
-      epicId: "epic-1",
-      chatId: input.chatId,
-      payload: {
-        kind: "chat",
-        epicId: "epic-1",
-        chatId: input.chatId,
-        outcome: "completed",
       },
     },
     presentation: { epicTitle: "Epic", chatTitle: "Chat" },
@@ -362,7 +451,11 @@ afterEach(() => {
     useCloudNotificationsStore.getInitialState(),
     true,
   );
+  __resetHostNotificationsStoreForTests();
+  indicatorReadBehavior.hostId = null;
+  indicatorReadBehavior.mode = "normal";
   useSelectionAuthorityStore.setState({ leases: [] });
+  resetNegotiatedManifests();
 });
 
 describe("ChatIndicatorHostScopes", () => {
@@ -507,6 +600,181 @@ describe("ChatIndicatorHostScopes", () => {
     });
   });
 
+  it("keeps host B's dot on the resolved copy after its delta slice drops", async () => {
+    feedMode.value = "cloud";
+    servingHost.value = HOST_A;
+    const harness = createHarness([
+      [HOST_B, { "chat-b": lit({ pendingApproval: true }) }],
+    ]);
+    const resolved = resolvedApprovalRow({
+      entryId: "resolved-copy-b",
+      originHostId: HOST_B,
+      chatId: "chat-b",
+    });
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [resolved],
+      summary: { totalCount: 1, unreadCount: 0, attentionCount: 0 },
+      version: 7,
+    });
+    useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+    const close = openCopyDeltaStream("otherOrigin", HOST_B, []);
+    renderStrip(harness, [{ hostId: HOST_B, chatId: "chat-b" }]);
+
+    await waitFor(() => {
+      expect(harness.hosts.get(HOST_B)?.asked).toEqual([["chat-b"]]);
+      expect(screen.getByTestId(`probe-${HOST_B}-chat-b`).textContent).toBe("");
+    });
+
+    act(() => {
+      useHostNotificationsStore.getState().dropOrigin(HOST_B);
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId(`probe-${HOST_B}-chat-b`).textContent).toBe("");
+    });
+
+    act(() => {
+      useHostNotificationsStore.getState().forgetDeltaOrigins();
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId(`probe-${HOST_B}-chat-b`).textContent).toBe(
+        "approval",
+      );
+    });
+    close();
+  });
+
+  it("keeps a host with no 1.9 report on the released indicator path", async () => {
+    feedMode.value = "cloud";
+    servingHost.value = HOST_A;
+    const harness = createHarness([
+      [HOST_B, { "chat-b": lit({ pendingApproval: true }) }],
+    ]);
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [
+        resolvedApprovalRow({
+          entryId: "resolved-copy-b",
+          originHostId: HOST_B,
+          chatId: "chat-b",
+        }),
+      ],
+      summary: { totalCount: 1, unreadCount: 0, attentionCount: 0 },
+      version: 7,
+    });
+    useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+
+    renderStrip(harness, [{ hostId: HOST_B, chatId: "chat-b" }]);
+
+    await waitFor(() => {
+      expect(harness.hosts.get(HOST_B)?.asked).toEqual([["chat-b"]]);
+      expect(screen.getByTestId(`probe-${HOST_B}-chat-b`).textContent).toBe(
+        "approval",
+      );
+    });
+    expect(
+      useHostNotificationsStore.getState().deltaOriginIds,
+    ).not.toHaveProperty(HOST_B);
+  });
+
+  it.each(["pending", "failed"] as const)(
+    "attests host B's delta failure to Bot Activity while its indicator read is %s",
+    async (mode) => {
+      feedMode.value = "cloud";
+      servingHost.value = HOST_A;
+      indicatorReadBehavior.hostId = HOST_B;
+      indicatorReadBehavior.mode = mode;
+      const harness = createHarness([]);
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [],
+        summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+        version: 7,
+      });
+      useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+      const close = openCopyDeltaStream("otherOrigin", HOST_B, [
+        deltaFailure("failure-b", "chat-b"),
+      ]);
+
+      render(
+        <QueryClientProvider client={harness.queryClient}>
+          <ChatIndicatorHostScopes
+            freshnessMode="activity"
+            scopes={chatIndicatorHostScopes([
+              { hostId: HOST_B, chatId: "chat-b" },
+            ])}
+          >
+            <Probe hostId={HOST_B} chatId="chat-b" />
+            <AttestedProbe
+              testId="attested-b"
+              hostId={HOST_B}
+              chatId="chat-b"
+            />
+            <HostPositiveProbe
+              testId="host-positive-b"
+              hostId={HOST_B}
+              chatId="chat-b"
+            />
+          </ChatIndicatorHostScopes>
+        </QueryClientProvider>,
+      );
+
+      await waitFor(() => {
+        expect(harness.hosts.get(HOST_B)?.asked.length).toBeGreaterThan(0);
+        expect(screen.getByTestId(`probe-${HOST_B}-chat-b`).textContent).toBe(
+          "failure",
+        );
+        expect(screen.getByTestId("attested-b").textContent).toBe("failure");
+        expect(screen.getByTestId("host-positive-b").textContent).toBe(
+          "failure",
+        );
+      });
+      close();
+    },
+  );
+
+  it("keeps the notification host's dot on the resolved copy after its binding disappears", async () => {
+    feedMode.value = "cloud";
+    servingHost.value = HOST_A;
+    const harness = createHarness([
+      [HOST_A, { "chat-a": lit({ pendingApproval: true }) }],
+    ]);
+    const resolved = resolvedApprovalRow({
+      entryId: "resolved-copy-a",
+      originHostId: HOST_A,
+      chatId: "chat-a",
+    });
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [resolved],
+      summary: { totalCount: 1, unreadCount: 0, attentionCount: 0 },
+      version: 7,
+    });
+    useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+    const close = openCopyDeltaStream("notificationHost", HOST_A, []);
+    const tree = () => (
+      <QueryClientProvider client={harness.queryClient}>
+        <ChatIndicatorHostScopes
+          freshnessMode="base"
+          scopes={chatIndicatorHostScopes([
+            { hostId: HOST_A, chatId: "chat-a" },
+          ])}
+        >
+          <Probe hostId={HOST_A} chatId="chat-a" />
+        </ChatIndicatorHostScopes>
+      </QueryClientProvider>
+    );
+    const view = render(tree());
+
+    await waitFor(() => {
+      expect(harness.hosts.get(HOST_A)?.asked).toEqual([["chat-a"]]);
+      expect(screen.getByTestId(`probe-${HOST_A}-chat-a`).textContent).toBe("");
+    });
+    servingHost.value = null;
+    view.rerender(tree());
+
+    await waitFor(() => {
+      expect(screen.getByTestId(`probe-${HOST_A}-chat-a`).textContent).toBe("");
+    });
+    close();
+  });
+
   it("issues no read at all for a surface with no chat tabs", async () => {
     const harness = createHarness([]);
 
@@ -577,95 +845,6 @@ describe("ChatIndicatorHostScopes", () => {
       expect(harness.hosts.get(HOST_B)?.asked).toEqual([["chat-b"]]);
       expect(screen.getByTestId(`probe-${HOST_B}-chat-b`).textContent).toBe(
         "approval",
-      );
-    });
-  });
-});
-
-describe("ChatIndicatorHostScopes against a stale host answer", () => {
-  /**
-   * HOST_B still answers its whole origin with `chat-b` unread-done and
-   * counted, while the cloud feed - reached through HOST_A - holds that
-   * notification as read. HOST_B also owns a pending fork, which no feed row
-   * carries, so its landing is the point after which the read state is settled.
-   */
-  function renderStaleAnswer(cloud: {
-    readonly hasSnapshot: boolean;
-    readonly connectionState: "connected" | "unavailable";
-  }): void {
-    feedMode.value = "cloud";
-    servingHost.value = HOST_A;
-    useCloudNotificationsStore.setState({
-      rows: {
-        "entry-b": cloudReadDoneRow({
-          entryId: "entry-b",
-          originHostId: HOST_B,
-          chatId: "chat-b",
-        }),
-      },
-      ...cloud,
-    });
-    const harness = createHarness([
-      [
-        HOST_B,
-        {
-          "chat-b": lit({
-            unreadDone: true,
-            unreadCount: 1,
-            pendingFork: true,
-          }),
-        },
-      ],
-    ]);
-    render(
-      createElement(
-        QueryClientProvider,
-        { client: harness.queryClient },
-        <ChatIndicatorHostScopes
-          freshnessMode="base"
-          scopes={chatIndicatorHostScopes([
-            { hostId: HOST_B, chatId: "chat-b" },
-          ])}
-        >
-          <UnreadProbe testId="aggregate" originHostId={null} chatId="chat-b" />
-          <UnreadProbe testId="bucket" originHostId={HOST_B} chatId="chat-b" />
-          <AttestedProbe
-            testId="attested-aggregate"
-            originHostId={null}
-            chatId="chat-b"
-          />
-          <AttestedProbe
-            testId="attested-bucket"
-            originHostId={HOST_B}
-            chatId="chat-b"
-          />
-        </ChatIndicatorHostScopes>,
-      ),
-    );
-  }
-
-  it("keeps a chat read that the live cloud feed marked read, whatever another host's cached answer says", async () => {
-    renderStaleAnswer({ hasSnapshot: true, connectionState: "connected" });
-
-    await waitFor(() => {
-      expect(screen.getByTestId("aggregate").textContent).toBe("fork,read");
-      expect(screen.getByTestId("bucket").textContent).toBe("fork,read");
-      expect(screen.getByTestId("attested-aggregate").textContent).toBe("fork");
-      expect(screen.getByTestId("attested-bucket").textContent).toBe("fork");
-    });
-  });
-
-  it("lights the chat from the host's answer while the cloud feed is not live", async () => {
-    renderStaleAnswer({ hasSnapshot: false, connectionState: "unavailable" });
-
-    await waitFor(() => {
-      expect(screen.getByTestId("aggregate").textContent).toBe("fork,unread");
-      expect(screen.getByTestId("bucket").textContent).toBe("fork,unread");
-      expect(screen.getByTestId("attested-aggregate").textContent).toBe(
-        "fork,done",
-      );
-      expect(screen.getByTestId("attested-bucket").textContent).toBe(
-        "fork,done",
       );
     });
   });

@@ -10,6 +10,7 @@
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { TaskHostRow } from "@traycer/protocol/host/task-host-summary";
+import type { DraftsPutBlobResponseV12 } from "@traycer/protocol/host/drafts/schemas";
 import { useSyncExternalStore } from "react";
 import { installLegendListTestClock } from "@/components/chat/__tests__/legend-list-test-environment";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -19,6 +20,11 @@ import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import type { ReactNode } from "react";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type {
+  SandboxSetupBuildLogPage,
+  SandboxSetupServerResult,
+} from "@traycer-clients/shared/platform/sandbox-setup-builds";
+import type { PutFileBlobVariables } from "@/lib/composer/file-attachment-upload";
 import type { ExternalToast } from "sonner";
 import {
   recordNegotiatedHostManifest,
@@ -74,6 +80,8 @@ import {
   pendingSend,
   providerRow,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+
+import type { StagedSandboxRunDeps } from "@/lib/sandboxes/staged-sandbox-run";
 
 import { handPendingSandboxSend } from "@/lib/sandboxes/pending-sandbox-send";
 
@@ -402,6 +410,19 @@ const mocks = vi.hoisted(() => ({
   >(),
   /** What reached the sandbox's client, in order: puts, then the create. */
   wire: [] as string[],
+  filePuts: [] as Array<{
+    hostId: string;
+    request: PutFileBlobVariables["request"];
+  }>,
+  rejectFilePut: false,
+  readSetupLog:
+    vi.fn<
+      (
+        environmentId: string,
+        buildId: string,
+        before: string | null,
+      ) => Promise<SandboxSetupServerResult<SandboxSetupBuildLogPage>>
+    >(),
   /** Hosts whose client is not available here, as a host not dialled yet. */
   nullClientHosts: new Set<string>(),
   /**
@@ -477,7 +498,7 @@ const clients = vi.hoisted(
         readonly requestWithOptions: (
           method: string,
           params: { readonly sha256: string },
-        ) => Promise<{ readonly ok: true }>;
+        ) => Promise<DraftsPutBlobResponseV12>;
       }
     >(),
 );
@@ -494,9 +515,17 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
       hostId,
       requestWithOptions: (
         method: string,
-        params: { readonly sha256: string },
+        params: { readonly sha256: string } | PutFileBlobVariables["request"],
       ) => {
         mocks.wire.push(`${method}:${params.sha256}`);
+        if ("kind" in params) {
+          mocks.filePuts.push({ hostId, request: params });
+          if (mocks.rejectFilePut)
+            return Promise.resolve({
+              ok: false,
+              reason: "digest-mismatch",
+            } as const);
+        }
         return Promise.resolve({ ok: true as const });
       },
     };
@@ -705,25 +734,50 @@ vi.mock("@/lib/commands/actions/new-chat", () => ({
   openCreatedChatWhenProjectedWithNavigation: vi.fn(),
 }));
 
+// The control plane's sandbox session: it advances whenever the signed-in
+// account changes, sign-out included, as `AuthService`'s does.
+const sandboxSession = vi.hoisted(() => ({ generation: 0 }));
+
 // The control plane and the account's host directory.
 // One binding for the whole run, as the app's is, so what is derived from it
 // keeps its identity between renders.
-const hostBinding = vi.hoisted(() => ({
-  auth: {
-    createSandbox: (request: SandboxCreateRequest) =>
-      mocks.createSandbox(request),
-    listSandboxes: () => mocks.listSandboxes(),
+const hostBinding = vi.hoisted(() => {
+  const stagedAuth = {
+    createSandbox: mocks.createSandbox,
+    getSandboxCatalogue: () =>
+      Promise.resolve({ kind: "ok", catalogue: { providers: [] } }),
+    getSandboxSessionGeneration: () => sandboxSession.generation,
     getTeamEnvironment: () =>
       Promise.resolve<TeamEnvironmentFetchResult>({
         kind: "ok",
         environmentId: "env-acme",
       }),
-  },
-  directory: {
-    refresh: () => Promise.resolve(),
-    findById: (hostId: string) => mocks.findById(hostId),
-  },
-}));
+    listSandboxes: mocks.listSandboxes,
+    runSandboxVerb: () =>
+      Promise.reject(new Error("Unexpected sandbox lifecycle request")),
+  } satisfies StagedSandboxRunDeps["auth"];
+
+  return {
+    auth: {
+      ...stagedAuth,
+      environmentCloud: () => ({ onOriginSignIn: () => true }),
+      readSandboxSetupBuildLog: mocks.readSetupLog,
+    },
+    directory: {
+      refresh: () => Promise.resolve(),
+      findById: (hostId: string) => mocks.findById(hostId),
+    },
+  };
+});
+
+let sandboxSessionUserId: string | null =
+  useAuthStore.getState().contextMetadata?.userId ?? null;
+useAuthStore.subscribe((state) => {
+  const userId = state.contextMetadata?.userId ?? null;
+  if (userId === sandboxSessionUserId) return;
+  sandboxSessionUserId = userId;
+  sandboxSession.generation += 1;
+});
 
 // The hosts the "Use <host>" action names, as the host chips list them.
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
@@ -1529,6 +1583,9 @@ beforeEach(() => {
   mocks.refetchSandboxes.mockReset();
   mocks.refetchSandboxes.mockResolvedValue(undefined);
   mocks.wire.length = 0;
+  mocks.filePuts.length = 0;
+  mocks.rejectFilePut = false;
+  mocks.readSetupLog.mockReset();
   mocks.nullClientHosts.clear();
   mocks.modelsByHost.clear();
   mocks.modelReadErrorHosts.clear();

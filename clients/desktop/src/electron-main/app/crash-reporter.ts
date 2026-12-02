@@ -219,7 +219,7 @@ export function installProcessGoneListeners(): void {
       exitCode: details.exitCode,
       url: webContents.getURL(),
     });
-    recoverCrashedRenderer(webContents, details.reason);
+    recoverCrashedRenderer(webContents, details);
   });
   app.on("child-process-gone", (_event, details) => {
     log.error("[crash-reporter] child-process-gone", {
@@ -242,11 +242,16 @@ let appIsQuitting = false;
  * user on a dead window. The renderer is local-first (it rehydrates from the
  * host + SQLite), so a reload is a safe, idempotent recovery. A crash-loop
  * cap stops us from reloading endlessly when the renderer crashes on boot.
+ *
+ * Giving up is reported to Sentry as its own event: a renderer's minidump is
+ * never uploaded (`crash-reporter-guest-scope.ts`), so without it a window
+ * that dies on every launch is recorded only in that machine's log.
  */
 function recoverCrashedRenderer(
   webContents: Electron.WebContents,
-  reason: Electron.RenderProcessGoneDetails["reason"],
+  details: Electron.RenderProcessGoneDetails,
 ): void {
+  const { reason } = details;
   if (reason === "clean-exit") return;
   // Never resurrect a renderer during app shutdown: a normal `app.quit()`
   // tears renderers down with reasons like "killed"/"abnormal-exit", and a
@@ -266,6 +271,18 @@ function recoverCrashedRenderer(
       reason,
       reloadsInWindow: recent.length,
     });
+    if (isSentryEnabled()) {
+      SentryElectron.captureMessage(
+        "Window left dead after repeated renderer crashes",
+        {
+          level: "error",
+          tags: {
+            "renderer.exit_reason": reason,
+            "renderer.exit_code": String(details.exitCode),
+          },
+        },
+      );
+    }
     return;
   }
   recent.push(now);

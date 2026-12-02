@@ -504,6 +504,28 @@ describe("defaultStageShape", () => {
       diskMb: 40960,
     });
   });
+
+  it("selects a grid-valid bound when 2 vCPU / 4 GB is off the provider grid", () => {
+    const [provider] = catalogue(null, "linux").providers;
+    const tight = {
+      providers: [
+        {
+          ...provider,
+          shape: {
+            ...provider.shape,
+            cpuMin: 1,
+            cpuMax: 3,
+            cpuStep: 2,
+          },
+        },
+      ],
+    };
+    expect(defaultStageShape(tight)).toMatchObject({
+      os: "linux",
+      cpus: 3,
+      memoryMb: 4096,
+    });
+  });
 });
 
 describe("listed shapes", () => {
@@ -744,6 +766,40 @@ describe("listed shapes", () => {
     expect(configurationStageShape(listed(null), null)).toEqual(
       defaultStageShape(listed(null)),
     );
+  });
+
+  it("keeps a remembered size the later provider still offers", () => {
+    const [first] = catalogue(null, "linux").providers;
+    const [region] = first.regions;
+    const small = {
+      ...first,
+      shape: { ...first.shape, cpuMax: 2, memoryMaxMb: 4096 },
+    };
+    const later = {
+      ...first,
+      regions: [{ ...region, id: "us-west" }],
+    };
+    expect(
+      configurationStageShape(
+        { providers: [small, later] },
+        {
+          os: "linux",
+          cpus: 8,
+          memoryMb: 16_384,
+          diskMb: 20_480,
+          idleMinutes: 30,
+          restingMinutes: 120,
+        },
+      ),
+    ).toMatchObject({
+      os: "linux",
+      cpus: 8,
+      memoryMb: 16_384,
+      diskMb: 20_480,
+      region: "us-west",
+      idleMinutes: 30,
+      destroyAfterRestingMinutes: 120,
+    });
   });
 
   it("prices the smallest listed shape from the region's rates, else its from price", () => {

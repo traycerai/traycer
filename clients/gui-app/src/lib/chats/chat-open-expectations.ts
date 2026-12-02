@@ -11,7 +11,7 @@ import {
  * A chip click that resolved an agent by its public id files the expectation
  * here before it opens the tile, and the chat session reads it when it builds
  * the stream, so the serving host can refuse a chat that is not the named one
- * (`chat.subscribe@1.48`). It never reaches a tile reference, a URL, a log or
+ * (`chat.subscribe@1.49`). It never reaches a tile reference, a URL, a log or
  * anything persisted: `ownerUserId` is an account identifier. A tile restored
  * after a reload therefore has none and opens as it always did.
  *

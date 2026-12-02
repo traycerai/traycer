@@ -90,6 +90,7 @@ import {
   runtimeApprovalDecisionSchema,
   runtimeApprovalDisplayFactSchema,
   runtimeEventSchema,
+  runtimeEventSchemaPreSandboxSetupProposal,
   runtimeEventSchemaPreBrowser,
   runtimeEventSchemaPreDisplayFacts,
   runtimeEventSchemaPreFallback,
@@ -123,6 +124,7 @@ import {
   openChatEventSchemaPreProviderSelection,
   openChatSchema as openChatSchemaLive,
   openRuntimeEventSchema,
+  openRuntimeEventSchemaPreSandboxSetupProposal,
   openRuntimeEventSchemaPreNotApplied,
   openRuntimeEventSchemaPreDelivery,
   openRuntimeEventSchemaPreHtml,
@@ -171,6 +173,7 @@ import {
   chatTranscriptWindowSchemaPreProviderSelection,
   chatTranscriptWindowSchemaPreMessageDelivery,
   openChatRangeResponseSchema,
+  openChatRangeResponseSchemaPreSandboxSetupProposal,
   openChatRangeResponseSchemaPreFeedbackOrigin,
   openChatRangeResponseSchemaPreProviderSelection,
   openChatRangeResponseSchemaPreFeedbackDraft,
@@ -185,6 +188,7 @@ import {
   openChatTranscriptWindowSchemaPreConversation,
   openChatTranscriptWindowSchemaPreMcpApp,
   openChatTranscriptWindowSchema,
+  openChatTranscriptWindowSchemaPreSandboxSetupProposal,
   openChatTranscriptWindowSchemaPreFeedbackOrigin,
   openChatTranscriptWindowSchemaPreProviderSelection,
   openChatTranscriptWindowSchemaPreFeedbackDraft,
@@ -283,7 +287,7 @@ export type ChatSubscribeOpenRequestV119 = z.infer<
 >;
 
 /**
- * What an open states it expects the chat to be (`chat.subscribe@1.48`): the
+ * What an open states it expects the chat to be (`chat.subscribe@1.49`): the
  * owner key and the public id an `agent.resolveReference` answer named.
  * `publicId` is null only on the open of a not-cloud-confirmed answer, which
  * the client guarantees; the serving host cannot tell why it is missing.
@@ -299,26 +303,26 @@ export const chatOpenExpectationSchema = lazySchema(() =>
 export type ChatOpenExpectation = z.infer<typeof chatOpenExpectationSchema>;
 
 /**
- * `1.48` and later require an explicit nullable `expected`; `null` is an open
+ * `1.49` and later require an explicit nullable `expected`; `null` is an open
  * that expects nothing, as every open before it. The serving host checks the
  * expectation only after its visibility check passes, so a caller with no
  * access gets `CHAT_NOT_VISIBLE` whatever it sends. Then a different owner or
  * public id closes {@link CHAT_EXPECTATION_MISMATCH_CODE}, and a public id the
  * host cannot prove for its chat closes
- * {@link CHAT_EXPECTATION_UNCONFIRMED_CODE}. A host below 1.48 strips the key,
+ * {@link CHAT_EXPECTATION_UNCONFIRMED_CODE}. A host below 1.49 strips the key,
  * so a client never opens with an expectation there: it pins the minor.
  */
-export const chatSubscribeOpenRequestSchemaV148 = lazySchema(() =>
+export const chatSubscribeOpenRequestSchemaV149 = lazySchema(() =>
   chatSubscribeOpenRequestSchemaV119.extend({
     expected: chatOpenExpectationSchema.nullable(),
   }),
 );
-export type ChatSubscribeOpenRequestV148 = z.infer<
-  typeof chatSubscribeOpenRequestSchemaV148
+export type ChatSubscribeOpenRequestV149 = z.infer<
+  typeof chatSubscribeOpenRequestSchemaV149
 >;
 
 /** The first `chat.subscribe` minor that carries an open's expectation. */
-export const CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR = 48;
+export const CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR = 49;
 
 /**
  * Fatal close: the chat this host holds is not the one the open expected (its
@@ -4245,7 +4249,7 @@ const chatSubscribeSharedServerFrameSchemasV121 = [
 const chatSubscribeSharedServerFrameSchemas = [
   messageDeliveryChangedServerFrameSchema,
   ...chatSubscribeCommonServerFrameSchemas,
-  blockDeltaServerFrameSchema(runtimeEventSchema),
+  blockDeltaServerFrameSchema(runtimeEventSchemaPreSandboxSetupProposal),
 ];
 // The shared frames `chat.subscribe@1.22` through `@1.24` ship: the
 // open-harness common set, pre-conversation, over the `blockDelta` whose seven
@@ -4298,7 +4302,7 @@ const chatSubscribeSharedServerFrameSchemasOpenHarnessV135 = [
 const chatSubscribeSharedServerFrameSchemasOpenHarnessV137 = [
   messageDeliveryChangedServerFrameSchema,
   ...chatSubscribeCommonServerFrameSchemasOpenHarnessV135,
-  blockDeltaServerFrameSchema(openRuntimeEventSchema),
+  blockDeltaServerFrameSchema(openRuntimeEventSchemaPreSandboxSetupProposal),
 ];
 
 // The shared frames shipped at `chat.subscribe@1.39`: the notification-digest
@@ -4306,14 +4310,14 @@ const chatSubscribeSharedServerFrameSchemasOpenHarnessV137 = [
 const chatSubscribeSharedServerFrameSchemasOpenHarnessV139 = [
   messageDeliveryChangedServerFrameSchema,
   ...chatSubscribeCommonServerFrameSchemasOpenHarnessV139,
-  blockDeltaServerFrameSchema(openRuntimeEventSchema),
+  blockDeltaServerFrameSchema(openRuntimeEventSchemaPreSandboxSetupProposal),
 ];
 
 // The shared frames frozen at `chat.subscribe@1.40`: its matching common set.
 const chatSubscribeSharedServerFrameSchemasOpenHarnessV140 = [
   messageDeliveryChangedServerFrameSchema,
   ...chatSubscribeCommonServerFrameSchemasOpenHarnessV140,
-  blockDeltaServerFrameSchema(openRuntimeEventSchema),
+  blockDeltaServerFrameSchema(openRuntimeEventSchemaPreSandboxSetupProposal),
 ];
 
 // Frozen live-shape shared frames for `chat.subscribe@1.3` (workflow-bearing
@@ -9107,7 +9111,7 @@ const openChatSubscribeWindowedServerFrameSchemaV141 = lazySchema(() =>
     chatSubscribeThinkingTokensServerFrameSchema,
     messageDeliveryChangedServerFrameSchema,
     ...chatSubscribeCommonServerFrameSchemasOpenHarnessV141,
-    blockDeltaServerFrameSchema(openRuntimeEventSchema),
+    blockDeltaServerFrameSchema(openRuntimeEventSchemaPreSandboxSetupProposal),
   ]),
 );
 const messageDeliveryChangedServerFrameSchemaV142 = lazySchema(() =>
@@ -9132,7 +9136,7 @@ const openChatSubscribeWindowedServerFrameSchemaPreSlack = lazySchema(() =>
     chatSubscribeThinkingTokensServerFrameSchema,
     messageDeliveryChangedServerFrameSchemaV142,
     ...chatSubscribeCommonServerFrameSchemasOpenHarnessV141,
-    blockDeltaServerFrameSchema(openRuntimeEventSchema),
+    blockDeltaServerFrameSchema(openRuntimeEventSchemaPreSandboxSetupProposal),
   ]),
 );
 const chatSubscribeCommonServerFrameSchemasOpenHarnessV143 =
@@ -9207,7 +9211,9 @@ const openChatSubscribeWindowedServerFrameSchemaPreProviderSelection =
       chatSubscribeThinkingTokensServerFrameSchema,
       messageDeliveryChangedServerFrameSchemaV142,
       ...chatSubscribeCommonServerFrameSchemasOpenHarnessV143,
-      blockDeltaServerFrameSchema(openRuntimeEventSchema),
+      blockDeltaServerFrameSchema(
+        openRuntimeEventSchemaPreSandboxSetupProposal,
+      ),
     ]),
   );
 const openChatSubscribeWindowedServerFrameSchemaPreFeedbackOrigin = lazySchema(
@@ -9229,7 +9235,9 @@ const openChatSubscribeWindowedServerFrameSchemaPreFeedbackOrigin = lazySchema(
       chatSubscribeThinkingTokensServerFrameSchema,
       messageDeliveryChangedServerFrameSchemaV142,
       ...chatSubscribeCommonServerFrameSchemasOpenHarnessV144,
-      blockDeltaServerFrameSchema(openRuntimeEventSchema),
+      blockDeltaServerFrameSchema(
+        openRuntimeEventSchemaPreSandboxSetupProposal,
+      ),
     ]),
 );
 const openChatSubscribeWindowedServerFrameSchemaPreAccountWait = lazySchema(
@@ -9237,14 +9245,14 @@ const openChatSubscribeWindowedServerFrameSchemaPreAccountWait = lazySchema(
     z.discriminatedUnion("kind", [
       chatSubscribeWindowedSnapshotServerFrameSchemaOpenHarnessV139.extend({
         snapshot: openChatWindowedSnapshotSchemaPreAccountWait.extend({
-          tail: openChatTranscriptWindowSchema,
+          tail: openChatTranscriptWindowSchemaPreSandboxSetupProposal,
         }),
       }),
       chatSubscribeSkeletonChunkServerFrameSchemaV119,
       chatSubscribeAccumulatedChangesServerFrameSchema,
       chatSubscribeIndexChangedServerFrameSchema,
       chatSubscribeRangeServerFrameSchemaOpenHarnessV143.extend({
-        range: openChatRangeResponseSchema,
+        range: openChatRangeResponseSchemaPreSandboxSetupProposal,
       }),
       chatSubscribeTurnStateChangedServerFrameSchemaV144,
       chatSubscribeManagedCommandsChangedServerFrameSchema,
@@ -9253,7 +9261,9 @@ const openChatSubscribeWindowedServerFrameSchemaPreAccountWait = lazySchema(
       chatSubscribeThinkingTokensServerFrameSchema,
       messageDeliveryChangedServerFrameSchemaV142,
       ...chatSubscribeCommonServerFrameSchemasOpenHarnessV144,
-      blockDeltaServerFrameSchema(openRuntimeEventSchema),
+      blockDeltaServerFrameSchema(
+        openRuntimeEventSchemaPreSandboxSetupProposal,
+      ),
     ]),
 );
 /** The open server frame `chat.subscribe@1.46` ships: queued prompts without `worktreeIntent`. */
@@ -9262,14 +9272,14 @@ const openChatSubscribeWindowedServerFrameSchemaPreQueuedWorktreeIntent =
     z.discriminatedUnion("kind", [
       chatSubscribeWindowedSnapshotServerFrameSchemaOpenHarnessV139.extend({
         snapshot: openChatWindowedSnapshotSchemaV146.extend({
-          tail: openChatTranscriptWindowSchema,
+          tail: openChatTranscriptWindowSchemaPreSandboxSetupProposal,
         }),
       }),
       chatSubscribeSkeletonChunkServerFrameSchemaV119,
       chatSubscribeAccumulatedChangesServerFrameSchema,
       chatSubscribeIndexChangedServerFrameSchema,
       chatSubscribeRangeServerFrameSchemaOpenHarnessV143.extend({
-        range: openChatRangeResponseSchema,
+        range: openChatRangeResponseSchemaPreSandboxSetupProposal,
       }),
       chatSubscribeTurnStateChangedServerFrameSchemaV146,
       chatSubscribeManagedCommandsChangedServerFrameSchema,
@@ -9278,50 +9288,80 @@ const openChatSubscribeWindowedServerFrameSchemaPreQueuedWorktreeIntent =
       chatSubscribeThinkingTokensServerFrameSchema,
       messageDeliveryChangedServerFrameSchemaV142,
       ...chatSubscribeCommonServerFrameSchemasOpenHarnessV144,
-      blockDeltaServerFrameSchema(openRuntimeEventSchema),
+      blockDeltaServerFrameSchema(
+        openRuntimeEventSchemaPreSandboxSetupProposal,
+      ),
     ]),
   );
 function composeOpenChatWindowedServerFrameSchema<
   Snapshot extends z.ZodType,
   TurnState extends typeof chatSubscribeTurnStateChangedServerFrameSchemaV144,
->(snapshot: Snapshot, turnState: TurnState) {
+  Range extends z.ZodType,
+  RuntimeEvent extends z.ZodType,
+>(parts: {
+  snapshot: Snapshot;
+  turnState: TurnState;
+  range: Range;
+  runtimeEvent: RuntimeEvent;
+}) {
   return z.discriminatedUnion("kind", [
     chatSubscribeWindowedSnapshotServerFrameSchemaOpenHarnessV139.extend({
-      snapshot,
+      snapshot: parts.snapshot,
     }),
     chatSubscribeSkeletonChunkServerFrameSchemaV119,
     chatSubscribeAccumulatedChangesServerFrameSchema,
     chatSubscribeIndexChangedServerFrameSchema,
     chatSubscribeRangeServerFrameSchemaOpenHarnessV143.extend({
-      range: openChatRangeResponseSchema,
+      range: parts.range,
     }),
-    turnState,
+    parts.turnState,
     chatSubscribeManagedCommandsChangedServerFrameSchema,
     chatSubscribePortForwardsChangedServerFrameSchema,
     chatSubscribeHeldUpdatesChangedServerFrameSchema,
     chatSubscribeThinkingTokensServerFrameSchema,
     messageDeliveryChangedServerFrameSchemaV142,
     ...chatSubscribeCommonServerFrameSchemasOpenHarnessV147,
-    blockDeltaServerFrameSchema(openRuntimeEventSchema),
+    blockDeltaServerFrameSchema(parts.runtimeEvent),
   ]);
 }
 
+/** The open server frame `chat.subscribe@1.47` ships: no sandbox setup proposal stamp. */
 const openChatSubscribeWindowedServerFrameSchemaV147 = lazySchema(() =>
-  composeOpenChatWindowedServerFrameSchema(
-    openChatWindowedSnapshotSchemaV147.extend({
+  composeOpenChatWindowedServerFrameSchema({
+    snapshot: openChatWindowedSnapshotSchemaV147.extend({
+      tail: openChatTranscriptWindowSchemaPreSandboxSetupProposal,
+    }),
+    turnState: chatSubscribeTurnStateChangedServerFrameSchemaV146,
+    range: openChatRangeResponseSchemaPreSandboxSetupProposal,
+    runtimeEvent: openRuntimeEventSchemaPreSandboxSetupProposal,
+  }),
+);
+/**
+ * The open server frame `chat.subscribe@1.48` ships: 1.47's frames with the
+ * sandbox setup proposal stamp. A minor keeps every field the one below it
+ * carries, so the account wait stays optional here though the live frames
+ * dropped it.
+ */
+const openChatSubscribeWindowedServerFrameSchemaV148 = lazySchema(() =>
+  composeOpenChatWindowedServerFrameSchema({
+    snapshot: openChatWindowedSnapshotSchemaV147.extend({
       tail: openChatTranscriptWindowSchema,
     }),
-    chatSubscribeTurnStateChangedServerFrameSchemaV146,
-  ),
+    turnState: chatSubscribeTurnStateChangedServerFrameSchemaV146,
+    range: openChatRangeResponseSchema,
+    runtimeEvent: openRuntimeEventSchema,
+  }),
 );
 
 export const openChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
-  composeOpenChatWindowedServerFrameSchema(
-    openChatWindowedSnapshotSchema.extend({
+  composeOpenChatWindowedServerFrameSchema({
+    snapshot: openChatWindowedSnapshotSchema.extend({
       tail: openChatTranscriptWindowSchema,
     }),
-    chatSubscribeTurnStateChangedServerFrameSchemaV144,
-  ),
+    turnState: chatSubscribeTurnStateChangedServerFrameSchemaV144,
+    range: openChatRangeResponseSchema,
+    runtimeEvent: openRuntimeEventSchema,
+  }),
 );
 export const chatSubscribeServerFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -9612,19 +9652,27 @@ export const chatSubscribeV147 = defineStreamRpcContract({
   serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV147,
   clientFrameSchema: chatSubscribeWindowedClientFrameSchema,
 });
-
-/**
- * 1.48: the open request's `expected` (see
- * {@link chatSubscribeOpenRequestSchemaV148}). Frames are 1.47's. The two
- * expectation closes are sent only in reply to an expectation, which only a
- * client on 1.48 or later sends.
- */
+/** Durable ordinary-task links and the stamp from a successful Propose. */
 export const chatSubscribeV148 = defineStreamRpcContract({
   method: "chat.subscribe",
   schemaVersion: { major: 1, minor: 48 } as const,
-  openRequestSchema: chatSubscribeOpenRequestSchemaV148,
-  serverFrameSchema: chatSubscribeV147.serverFrameSchema,
+  openRequestSchema: chatSubscribeV147.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV148,
   clientFrameSchema: chatSubscribeV147.clientFrameSchema,
+});
+
+/**
+ * 1.49: the open request's `expected` (see
+ * {@link chatSubscribeOpenRequestSchemaV149}). Frames are 1.48's. The two
+ * expectation closes are sent only in reply to an expectation, which only a
+ * client on 1.49 or later sends.
+ */
+export const chatSubscribeV149 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: { major: 1, minor: 49 } as const,
+  openRequestSchema: chatSubscribeOpenRequestSchemaV149,
+  serverFrameSchema: chatSubscribeV148.serverFrameSchema,
+  clientFrameSchema: chatSubscribeV148.clientFrameSchema,
 });
 
 const chatSubscribeCommonServerFrameSchemasV141 =
@@ -9664,6 +9712,6 @@ export const chatSubscribeWindowedServerFrameSchema = lazySchema(() =>
     chatSubscribeThinkingTokensServerFrameSchema,
     messageDeliveryChangedServerFrameSchemaV142,
     ...chatSubscribeCommonServerFrameSchemasV141,
-    blockDeltaServerFrameSchema(runtimeEventSchema),
+    blockDeltaServerFrameSchema(runtimeEventSchemaPreSandboxSetupProposal),
   ]),
 );

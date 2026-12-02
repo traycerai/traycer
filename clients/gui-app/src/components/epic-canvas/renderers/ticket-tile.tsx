@@ -1,5 +1,9 @@
 import { CollabTileBody } from "./collab-tile-body";
 import { ArtifactVersionHistoryEntryPoint } from "./artifact-version-history";
+import {
+  STATUS_DOT_CLASSES,
+  STATUS_LABELS,
+} from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import {
   DropdownMenu,
@@ -32,6 +36,13 @@ const STATUS_OPTIONS = [
   { value: 2, label: "Done", dotClass: "bg-emerald-500" },
 ] as const;
 
+// Shown on a ticket that holds it; the menu does not offer it.
+const CANCELLED_STATUS = {
+  value: 3,
+  label: STATUS_LABELS[3],
+  dotClass: STATUS_DOT_CLASSES[3],
+} as const;
+
 function StatusPill(props: {
   artifactId: string;
   artifactType: "ticket" | "story";
@@ -51,7 +62,9 @@ function StatusPill(props: {
       ? liveArtifact.status
       : null) ?? 0;
   const current =
-    STATUS_OPTIONS.find((o) => o.value === currentStatus) ?? STATUS_OPTIONS[0];
+    [...STATUS_OPTIONS, CANCELLED_STATUS].find(
+      (o) => o.value === currentStatus,
+    ) ?? STATUS_OPTIONS[0];
 
   if (!canEdit) {
     return (

@@ -1426,7 +1426,7 @@ describe("WsStreamClient", () => {
   });
 
   describe("subscribeWithParamsProviderAtVersion", () => {
-    const PINNED = { major: 1, minor: 48 } as const;
+    const PINNED = { major: 1, minor: 49 } as const;
 
     const CHAT_PARAMS = {
       epicId: "epic-1",

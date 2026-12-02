@@ -17,7 +17,7 @@ import {
 /**
  * The fatal close the transport raises itself when the serving host's line is
  * below the version a session was pinned to: a host older than
- * `chat.subscribe@1.48`, which would drop the expectation unread.
+ * `chat.subscribe@1.49`, which would drop the expectation unread.
  */
 const PINNED_LINE_REFUSED_CODE = "INCOMPATIBLE";
 

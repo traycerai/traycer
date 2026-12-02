@@ -22,7 +22,7 @@ import {
   originSignInTestState,
 } from "./chat-tile-evicted-send-mock-state";
 import {
-  CHAT_ARTIFACT,
+  CHAT_ADDRESS,
   FIRST_TEXT,
   HOST_VIEWER_ACCESS,
   PERSONAL_AND_TEAM_VIEWER_ENVIRONMENT_LIST_RESPONSE,
@@ -45,6 +45,7 @@ import {
   teardownEvictedSendFixture,
   textOnlyDraftOf,
 } from "./chat-tile-evicted-send-support";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
 vi.mock(
   "@/components/home/host-workspace-selector/host-workspace-selector",
@@ -105,7 +106,10 @@ vi.mock("@/hooks/host/use-host-stream-client-for", async (importActual) => ({
 vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
   useSurfaceHostStreamBinding: () => null,
 }));
-vi.mock("@/lib/host/stream-runtime-context", () => ({
+vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/host/stream-runtime-context")
+  >()),
   useWsStreamClient: () => null,
   useStreamMethodSupport: () => null,
   useStreamMethodSchemaVersion: () => null,
@@ -176,7 +180,8 @@ describe("a message sent to a chat the pool serves because its host dropped the 
     putInComposer(FIRST_TEXT);
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
     expect(
-      useComposerDraftStore.getState().drafts[CHAT_ARTIFACT.id]?.content,
+      useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+        ?.content,
     ).toEqual(draftOf(FIRST_TEXT));
     expect(streams.flatMap(sendFramesOf)).toEqual([]);
     expect(hydrates).toEqual([]);
@@ -198,7 +203,8 @@ describe("a message sent to a chat the pool serves because its host dropped the 
     putInComposer(FIRST_TEXT);
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
     expect(
-      useComposerDraftStore.getState().drafts[CHAT_ARTIFACT.id]?.content,
+      useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+        ?.content,
     ).toEqual(draftOf(FIRST_TEXT));
     expect(streams.flatMap(sendFramesOf)).toEqual([]);
     expect(hydrates).toEqual([]);
@@ -228,7 +234,8 @@ describe("a message sent to a chat the pool serves because its host dropped the 
       expect(pendingRows()).toHaveLength(0);
     });
     expect(
-      useComposerDraftStore.getState().drafts[CHAT_ARTIFACT.id]?.content,
+      useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+        ?.content,
     ).toEqual(draftOf(FIRST_TEXT));
     expect(streams.flatMap(sendFramesOf)).toEqual([]);
     expect(hydrates).toHaveLength(1);
@@ -265,7 +272,7 @@ describe("a message sent to a chat the pool serves because its host dropped the 
       useComposerDraftStore
         .getState()
         .replaceDraft(
-          CHAT_ARTIFACT.id,
+          CHAT_ADDRESS,
           textOnlyDraftOf("another account's draft"),
           null,
         );
@@ -279,7 +286,8 @@ describe("a message sent to a chat the pool serves because its host dropped the 
 
     expect(rowsWithText(FIRST_TEXT)).toHaveLength(0);
     expect(
-      useComposerDraftStore.getState().drafts[CHAT_ARTIFACT.id]?.content,
+      useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+        ?.content,
     ).toEqual(textOnlyDraftOf("another account's draft"));
     expect(imageRootHeld()).toBe(false);
     expect(streams.flatMap(sendFramesOf)).toEqual([]);

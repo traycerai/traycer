@@ -802,7 +802,7 @@ describe("MobilePushRegistration", () => {
     expect(sent).toEqual([]);
 
     await vi.advanceTimersByTimeAsync(3_000);
-    await push.setMutedSeverities(["info"]);
+    await push.setMutedSeverities("user-1", ["info"]);
     const scheduledCheck = permissionChecks.count;
     await vi.advanceTimersByTimeAsync(1_000);
     await completed(permissionChecks, scheduledCheck);
@@ -1059,6 +1059,7 @@ describe("MobilePushRegistration permission surface", () => {
  */
 describe("MobilePushRegistration muted severities", () => {
   const MUTED_KEY_USER_1 = "traycer.push.mutedSeverities:user-1";
+  const MUTED_KEY_USER_2 = "traycer.push.mutedSeverities:user-2";
 
   function mutedPhone(input: {
     readonly plugin: FakePlugin;
@@ -1134,9 +1135,9 @@ describe("MobilePushRegistration muted severities", () => {
     vi.useFakeTimers();
     const { push, calls, source, plugin, registrations, pluginRegisters } =
       await registeredPhone(NO_RESUME);
-    await expect(push.getMutedSeverities()).resolves.toEqual([]);
+    await expect(push.getMutedSeverities("user-1")).resolves.toEqual([]);
 
-    await push.setMutedSeverities(["done"]);
+    await push.setMutedSeverities("user-1", ["done"]);
 
     // A reload: a fresh registration object over the same storage and login.
     // It holds no device token, so startup asks the provider and returns
@@ -1145,7 +1146,9 @@ describe("MobilePushRegistration muted severities", () => {
     const reloadRegister = pluginRegisters.count;
     reloaded.push.start(source, NO_RESUME);
     await completed(pluginRegisters, reloadRegister);
-    await expect(reloaded.push.getMutedSeverities()).resolves.toEqual(["done"]);
+    await expect(reloaded.push.getMutedSeverities("user-1")).resolves.toEqual([
+      "done",
+    ]);
 
     // That startup callback is still pending, so the sign-in does not ask
     // the provider again. The phone that already holds the token uploads
@@ -1160,7 +1163,28 @@ describe("MobilePushRegistration muted severities", () => {
       bearer: "bearer-9",
       token: "apns-token-1",
     });
-    await expect(reloaded.push.getMutedSeverities()).resolves.toEqual([]);
+    await expect(reloaded.push.getMutedSeverities("user-2")).resolves.toEqual(
+      [],
+    );
+  });
+
+  it("reads and writes the named account while the native session is another account", async () => {
+    vi.useFakeTimers();
+    const { push, source, registrations } = await registeredPhone(NO_RESUME);
+    window.localStorage.setItem(MUTED_KEY_USER_1, '["failure"]');
+    window.localStorage.setItem(MUTED_KEY_USER_2, '["info"]');
+
+    const accountSwitchRequest = registrations.count;
+    source.emitSignedIn(credentials("user-2", "bearer-9"));
+    await completed(registrations, accountSwitchRequest);
+
+    await expect(push.getMutedSeverities("user-1")).resolves.toEqual([
+      "failure",
+    ]);
+    await push.setMutedSeverities("user-1", ["done"]);
+
+    expect(window.localStorage.getItem(MUTED_KEY_USER_1)).toBe('["done"]');
+    expect(window.localStorage.getItem(MUTED_KEY_USER_2)).toBe('["info"]');
   });
 
   it("reads [] for a malformed stored value and drops unknown entries", async () => {
@@ -1168,11 +1192,11 @@ describe("MobilePushRegistration muted severities", () => {
     const { push } = await registeredPhone(NO_RESUME);
 
     window.localStorage.setItem(MUTED_KEY_USER_1, "not json");
-    await expect(push.getMutedSeverities()).resolves.toEqual([]);
+    await expect(push.getMutedSeverities("user-1")).resolves.toEqual([]);
     window.localStorage.setItem(MUTED_KEY_USER_1, '{"done":true}');
-    await expect(push.getMutedSeverities()).resolves.toEqual([]);
+    await expect(push.getMutedSeverities("user-1")).resolves.toEqual([]);
     window.localStorage.setItem(MUTED_KEY_USER_1, '["info","bogus","info"]');
-    await expect(push.getMutedSeverities()).resolves.toEqual(["info"]);
+    await expect(push.getMutedSeverities("user-1")).resolves.toEqual(["info"]);
   });
 
   it("sends one registration with the last set after a second of quiet", async () => {
@@ -1180,11 +1204,11 @@ describe("MobilePushRegistration muted severities", () => {
     const { push, calls, plugin, registrations } =
       await registeredPhone(NO_RESUME);
 
-    await push.setMutedSeverities(["done"]);
+    await push.setMutedSeverities("user-1", ["done"]);
     await vi.advanceTimersByTimeAsync(600);
-    await push.setMutedSeverities(["done", "info"]);
+    await push.setMutedSeverities("user-1", ["done", "info"]);
     await vi.advanceTimersByTimeAsync(600);
-    await push.setMutedSeverities(["info"]);
+    await push.setMutedSeverities("user-1", ["info"]);
 
     await vi.advanceTimersByTimeAsync(999);
     expect(calls.registered).toHaveLength(1);
@@ -1212,7 +1236,7 @@ describe("MobilePushRegistration muted severities", () => {
     } = await registeredPhone(resume);
 
     result.current = { kind: "network-error" };
-    await push.setMutedSeverities(["done"]);
+    await push.setMutedSeverities("user-1", ["done"]);
     const failedRequest = registrations.count;
     await vi.advanceTimersByTimeAsync(1000);
     await completed(registrations, failedRequest);
@@ -1262,7 +1286,7 @@ describe("MobilePushRegistration muted severities", () => {
     push.start(source, NO_RESUME);
     await completed(permissionChecks, startupCheck);
 
-    await push.setMutedSeverities(["failure"]);
+    await push.setMutedSeverities("user-1", ["failure"]);
     const scheduledCheck = permissionChecks.count;
     await vi.advanceTimersByTimeAsync(1000);
     await completed(permissionChecks, scheduledCheck);
@@ -1287,7 +1311,7 @@ describe("MobilePushRegistration muted severities", () => {
       permissionChecks,
       pluginRegisters,
     } = await registeredPhone(NO_RESUME);
-    await push.setMutedSeverities(["done"]);
+    await push.setMutedSeverities("user-1", ["done"]);
     const firstSend = registrations.count;
     await vi.advanceTimersByTimeAsync(1000);
     await completed(registrations, firstSend);
@@ -1303,7 +1327,7 @@ describe("MobilePushRegistration muted severities", () => {
     expect(pluginRegisters.count).toBe(rotationRegister);
     expect(calls.registered).toHaveLength(2);
 
-    await push.setMutedSeverities(["done", "info"]);
+    await push.setMutedSeverities("user-1", ["done", "info"]);
     const secondSend = registrations.count;
     await vi.advanceTimersByTimeAsync(1000);
     await completed(registrations, secondSend);
@@ -1326,7 +1350,7 @@ describe("MobilePushRegistration muted severities", () => {
     push.start(source, NO_RESUME);
     await completed(tokenReads, startupRead);
 
-    await expect(push.setMutedSeverities(["done"])).rejects.toThrow();
+    await expect(push.setMutedSeverities("user-1", ["done"])).rejects.toThrow();
     await vi.advanceTimersByTimeAsync(1000);
 
     expect(window.localStorage.length).toBe(0);
@@ -1425,14 +1449,14 @@ describe("MobilePushRegistration with a registration in flight", () => {
       settle,
     } = await heldPhone();
 
-    await push.setMutedSeverities(["done"]);
+    await push.setMutedSeverities("user-1", ["done"]);
     await vi.advanceTimersByTimeAsync(1000);
     await requests.at(1);
     expect(sent).toEqual([[], ["done"]]);
 
     // While that send is out the timer's attempt reads the permission and
     // stops at the in-flight guard.
-    await push.setMutedSeverities([]);
+    await push.setMutedSeverities("user-1", []);
     const inFlightCheck = permissionChecks.count;
     await vi.advanceTimersByTimeAsync(1000);
     await completed(permissionChecks, inFlightCheck);
@@ -1444,7 +1468,7 @@ describe("MobilePushRegistration with a registration in flight", () => {
     expect(sent).toEqual([[], ["done"], []]);
     await settle(2, OK);
 
-    await expect(push.getMutedSeverities()).resolves.toEqual(sent[2]);
+    await expect(push.getMutedSeverities("user-1")).resolves.toEqual(sent[2]);
     // The first resume refreshes the provider and upserts the current set.
     const refreshRegister = pluginRegisters.count;
     const refreshRequest = requests.count;
@@ -1460,10 +1484,10 @@ describe("MobilePushRegistration with a registration in flight", () => {
     const { push, sent, requests, permissionChecks, settle } =
       await heldPhone();
 
-    await push.setMutedSeverities(["done"]);
+    await push.setMutedSeverities("user-1", ["done"]);
     await vi.advanceTimersByTimeAsync(1000);
     await requests.at(1);
-    await push.setMutedSeverities([]);
+    await push.setMutedSeverities("user-1", []);
     const inFlightCheck = permissionChecks.count;
     await vi.advanceTimersByTimeAsync(1000);
     await completed(permissionChecks, inFlightCheck);
@@ -1480,7 +1504,9 @@ describe("MobilePushRegistration with a registration in flight", () => {
     expect(push.registrationState()).toBe("pending");
     await settle(repair, OK);
     expect(push.registrationState()).toBe("registered");
-    await expect(push.getMutedSeverities()).resolves.toEqual(sent[repair]);
+    await expect(push.getMutedSeverities("user-1")).resolves.toEqual(
+      sent[repair],
+    );
   });
 });
 
@@ -2116,6 +2142,84 @@ describe("pushRegistrationTarget", () => {
 });
 
 describe("activationPayloadFromPushData", () => {
+  it.each([
+    {
+      target: "browser session",
+      data: { browserSessionId: "session-1", browserTabId: "tab-1" },
+      route: {
+        kind: "browserSession",
+        epicId: "ep",
+        sessionId: "session-1",
+        tabId: "tab-1",
+      },
+    },
+    {
+      target: "approval",
+      data: { approvalId: "approval-1" },
+      route: {
+        kind: "approval",
+        epicId: "ep",
+        chatId: "ch",
+        approvalId: "approval-1",
+      },
+    },
+    {
+      target: "interview",
+      data: { interviewBlockId: "interview-1" },
+      route: {
+        kind: "interview",
+        epicId: "ep",
+        chatId: "ch",
+        interviewBlockId: "interview-1",
+      },
+    },
+    {
+      target: "feedback draft",
+      data: { feedbackBlockId: "feedback-1" },
+      route: {
+        kind: "feedbackDraft",
+        epicId: "ep",
+        chatId: "ch",
+        blockId: "feedback-1",
+      },
+    },
+  ])("maps an exact $target route with its origin host", ({ data, route }) => {
+    expect(
+      activationPayloadFromPushData({
+        entryId: "e",
+        epicId: "ep",
+        chatId: "ch",
+        originHostId: "host-origin",
+        ...data,
+      }),
+    ).toEqual({
+      kind: "notificationActivation",
+      version: 1,
+      route,
+      feed: { source: "cloud", id: "e" },
+      originHostId: "host-origin",
+    });
+  });
+
+  it("falls back to the coarse chat route when target fields lack an origin host", () => {
+    expect(
+      activationPayloadFromPushData({
+        entryId: "e",
+        epicId: "ep",
+        chatId: "ch",
+        browserSessionId: "session-1",
+        browserTabId: "tab-1",
+        approvalId: "approval-1",
+      }),
+    ).toEqual({
+      kind: "notificationActivation",
+      version: 1,
+      route: { kind: "chat", epicId: "ep", chatId: "ch" },
+      feed: { source: "cloud", id: "e" },
+      originHostId: null,
+    });
+  });
+
   it("maps chat and epic routes by id presence", () => {
     expect(
       activationPayloadFromPushData({

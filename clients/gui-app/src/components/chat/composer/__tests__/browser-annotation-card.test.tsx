@@ -31,6 +31,7 @@ import {
 } from "@/lib/composer/landing-image-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import type { BrowserAnnotationSource } from "@traycer/protocol/persistence/epic/schemas";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
 /** Flat test overrides: the browser source's fields sit beside the record's own. */
 type BrowserRecordOverrides = Partial<
@@ -424,7 +425,7 @@ describe("BrowserAnnotationCard attachments", () => {
     });
     useComposerDraftStore
       .getState()
-      .addBrowserAnnotation("chat-scroller", record);
+      .addBrowserAnnotation(epic1Chat("chat-scroller"), record);
 
     render(
       <AttachmentStrip

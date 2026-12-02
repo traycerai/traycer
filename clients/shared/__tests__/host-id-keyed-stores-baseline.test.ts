@@ -82,6 +82,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     class: "NOT-AN-ANSWER",
     reason: "The person's preferred host, a selection, not a host answer",
   },
+  "shared/host-selection/selection-authority-engine.ts::absentParks": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "This reporter's live relay parks, identified by connection id. Park end, fleet removal, ownership or direct-route change, and attachment retirement (including sign-out) clear them before another registration can inherit them.",
+  },
   "shared/host-selection/selection-evidence-kernel.ts::sleptSessionFailures": {
     class: "NOT-AN-ANSWER",
     reason:
@@ -263,6 +268,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     class: "NOT-AN-ANSWER",
     reason:
       "The sign-in the token held for a person and host was minted with, matched by the token itself; it labels that token for every asker and no purchase is read from it",
+  },
+  "shared/auth/host-token-source.ts::storedIn": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The local storage era of a token for a user and host id. Retiring the user clears the mark and advances the required era, so an old token is hidden before deletion lands.",
   },
   "shared/auth/host-token-source.ts::tokens": { class: "RULING", ruling: "G3" },
   "shared/auth/host-token-store.ts::table": { class: "RULING", ruling: "G3" },

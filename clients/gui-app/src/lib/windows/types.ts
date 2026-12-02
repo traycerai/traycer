@@ -95,6 +95,12 @@ export interface DesktopPerWindowLandingDraft {
   readonly accountFollowsDefault?: boolean;
   /** The host the draft was opened for; present only while set. */
   readonly namedHostId?: string;
+  /** Source for rebuilding a setup log attachment on the receiving sandbox. */
+  readonly sandboxSetupFixFile?: DesktopJsonValue;
+  /** The offer that opened a setup draft; present only while set. */
+  readonly sandboxSetupOrigin?: DesktopJsonValue;
+  /** The new sandbox a setup draft was opened staged for; present only while set. */
+  readonly sandboxSetupStage?: DesktopJsonValue;
 }
 
 export interface DesktopPerWindowSnapshot {

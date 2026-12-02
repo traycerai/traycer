@@ -2095,7 +2095,10 @@ export function projectChatServerFrameForVersion(
     projectDeliveryWorktreeIntent(
       projectFeedbackDraftFrame(
         projectProviderSelectionFrame(
-          projectQueuedWorktreeIntentFrame(frame, negotiated),
+          projectQueuedWorktreeIntentFrame(
+            projectSandboxSetupProposalFrame(frame, negotiated),
+            negotiated,
+          ),
           negotiated,
         ),
         negotiated,
@@ -2126,4 +2129,69 @@ export function projectChatServerFrameForVersion(
     }
   }
   return result;
+}
+
+export const CHAT_SUBSCRIBE_SANDBOX_SETUP_PROPOSAL_MINOR = 48;
+
+/**
+ * A stamped block is a setup proposal's card, which the host writes beside
+ * the agent's own call. A peer that cannot draw the card is sent no block:
+ * without its stamp it would draw as a second tool row. In a transcript
+ * written before the host wrote the card itself, the stamp sat on the
+ * agent's own call; that block is dropped too, by decision (setup had only
+ * been on in staging).
+ */
+function dropSandboxSetupProposalBlocks(row: unknown): unknown {
+  if (!isRecord(row) || row.role !== "assistant" || !Array.isArray(row.blocks))
+    return row;
+  const original = row.blocks;
+  const blocks = original.filter(
+    (block) => !isRecord(block) || !("sandboxSetupProposal" in block),
+  );
+  return blocks.length === original.length ? row : { ...row, blocks };
+}
+
+function dropSandboxSetupProposalContainer(value: unknown): unknown {
+  if (!isRecord(value) || !Array.isArray(value.messages)) return value;
+  const original = value.messages;
+  const messages = original.map(dropSandboxSetupProposalBlocks);
+  return messages.every((row, index) => row === original[index])
+    ? value
+    : { ...value, messages };
+}
+
+function projectSandboxSetupProposalFrame(
+  frame: ProjectedChatSubscribeServerFrame,
+  negotiated: SchemaVersion | null,
+): ProjectedChatSubscribeServerFrame {
+  if (
+    negotiated !== null &&
+    negotiated.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_SANDBOX_SETUP_PROPOSAL_MINOR
+  )
+    return frame;
+  // The host drops a stamped completion for such a peer before this
+  // projection (it cannot return no frame); this only keeps an unknown key
+  // off the wire if one gets here.
+  if (
+    frame.kind === "blockDelta" &&
+    isRecord(frame.event) &&
+    "sandboxSetupProposal" in frame.event
+  ) {
+    const { sandboxSetupProposal: _stamp, ...event } = frame.event;
+    return { ...frame, event };
+  }
+  if (frame.kind === "range") {
+    const range = dropSandboxSetupProposalContainer(frame.range);
+    return range === frame.range ? frame : { ...frame, range };
+  }
+  if (frame.kind !== "snapshot" || !isRecord(frame.snapshot)) return frame;
+  const original = frame.snapshot;
+  const chat = dropSandboxSetupProposalContainer(original.chat);
+  const tail = dropSandboxSetupProposalContainer(original.tail);
+  if (chat === original.chat && tail === original.tail) return frame;
+  const snapshot = { ...original };
+  if (chat !== original.chat) snapshot.chat = chat;
+  if (tail !== original.tail) snapshot.tail = tail;
+  return { ...frame, snapshot };
 }

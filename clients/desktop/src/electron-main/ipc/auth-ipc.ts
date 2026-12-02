@@ -1,3 +1,7 @@
+import {
+  createSandboxSetupBuildCalls,
+  sandboxSetupApprovalSchema,
+} from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import { readSandboxCostsForAccount } from "@traycer-clients/shared/host-client/sandbox-cost-list";
 import { readHostOwnershipViaHttp } from "@traycer-clients/shared/host-client/host-ownership";
 import type { HostToken } from "@traycer-clients/shared/auth/host-token-store";
@@ -188,6 +192,10 @@ function hostTokenOf(value: unknown): HostToken {
  */
 function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
   const tokens = bridge.hostTokens;
+  const readSignedInUser = async (): Promise<string | null> =>
+    (await bridge.authTokenStore.get())?.user.id ?? null;
+  let confirmedChanges = 0;
+  let confirmSignedInUser: (userId: string | null) => void = () => undefined;
   // A window may ask before its refreshed sign-in reaches main: the ask then waits for
   // main's next sign-in change, one per person, a newer one answering the older
   // `already-current`. One from before a sign-out answers `superseded` and never mints.
@@ -367,7 +375,16 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
     RunnerHostInvoke.hostTokensForgetUser,
     async (_event, userId: unknown): Promise<HostTokenEraReply> => {
       assertString(userId, "hostTokensForgetUser.userId");
-      await tokens.forgetUser(userId);
+      if (tokens.hasAuthoritativeUserRead === true) {
+        // A renderer can observe the same departure as main, or report it
+        // after the account has returned. Only main's confirmed transition
+        // advances the era. Discard any read overtaken by its watcher.
+        const startedAt = confirmedChanges;
+        const current = await readSignedInUser();
+        if (confirmedChanges === startedAt) confirmSignedInUser(current);
+      } else {
+        await tokens.forgetUser(userId);
+      }
       return { era: tokens.era(userId) };
     },
   );
@@ -404,12 +421,16 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
   bridge.disposeFns.push(
     forgetHostTokensOnSignOut(
       {
-        current: async () =>
-          (await bridge.authTokenStore.get())?.user.id ?? null,
-        onChange: (listener) =>
-          bridge.authTokenStore.subscribe((change) => {
-            listener(change.present ? change.userId : null);
-          }),
+        current: readSignedInUser,
+        onChange: (listener) => {
+          confirmSignedInUser = (userId) => {
+            confirmedChanges += 1;
+            listener(userId);
+          };
+          return bridge.authTokenStore.subscribe((change) => {
+            confirmSignedInUser(change.present ? change.userId : null);
+          });
+        },
       },
       tokens,
     ),
@@ -510,6 +531,83 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
     now: Date.now,
     warn: (message) => log.warn(message),
   });
+
+  const sandboxSetupBuildCalls = createSandboxSetupBuildCalls(
+    config.serverBaseUrl,
+    iapProxyToken,
+    fetchEnvironmentTransport,
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.listSandboxSetupBuilds,
+    async (_event, bearer: unknown, environmentId: unknown) => {
+      assertString(bearer, "listSandboxSetupBuilds.bearer");
+      assertString(environmentId, "listSandboxSetupBuilds.environmentId");
+      return sandboxSetupBuildCalls.listSandboxSetupBuilds(
+        bearer,
+        environmentId,
+      );
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.readSandboxSetupBuildLog,
+    async (
+      _event,
+      bearer: unknown,
+      environmentId: unknown,
+      buildId: unknown,
+      before: unknown,
+    ) => {
+      assertString(bearer, "readSandboxSetupBuildLog.bearer");
+      assertString(environmentId, "readSandboxSetupBuildLog.environmentId");
+      assertString(buildId, "readSandboxSetupBuildLog.buildId");
+      if (before !== null)
+        assertString(before, "readSandboxSetupBuildLog.before");
+      return sandboxSetupBuildCalls.readSandboxSetupBuildLog(
+        bearer,
+        environmentId,
+        buildId,
+        before,
+      );
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.rebuildSandboxSetup,
+    async (_event, bearer: unknown, environmentId: unknown, input: unknown) => {
+      assertString(bearer, "rebuildSandboxSetup.bearer");
+      assertString(environmentId, "rebuildSandboxSetup.environmentId");
+      const approval = sandboxSetupApprovalSchema.parse(input);
+      return sandboxSetupBuildCalls.rebuildSandboxSetup(
+        bearer,
+        environmentId,
+        approval,
+      );
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.useSandboxSetupBuild,
+    async (
+      _event,
+      bearer: unknown,
+      environmentId: unknown,
+      buildId: unknown,
+      turnOnCount: unknown,
+    ) => {
+      assertString(bearer, "useSandboxSetupBuild.bearer");
+      assertString(environmentId, "useSandboxSetupBuild.environmentId");
+      assertString(buildId, "useSandboxSetupBuild.buildId");
+      assertNumber(turnOnCount, "useSandboxSetupBuild.turnOnCount");
+      return sandboxSetupBuildCalls.useSandboxSetupBuild(
+        bearer,
+        environmentId,
+        buildId,
+        turnOnCount,
+      );
+    },
+  );
 
   bridge.handleInvoke(
     RunnerHostInvoke.listSandboxes,

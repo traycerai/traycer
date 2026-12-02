@@ -1,9 +1,14 @@
+import type { HostListItem } from "@traycer/protocol/host/host-status";
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { chatRunSettingsSchema } from "@traycer/protocol/persistence/epic/foundation";
+import { listHarnessModelsResponseSchema } from "@traycer/protocol/host/agent/shared";
 import { createEpicResponseSchemaV12 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
-import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
+import {
+  AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION,
+  type HostRpcRegistry,
+} from "@traycer/protocol/host/registry";
 import { CURRENT_EPIC_VERSION } from "@traycer-clients/shared/epic/epic-version";
 import { plainTextPromptContent } from "@traycer-clients/shared/epic/plain-text-content";
 import { soleSignedInProfileForSignedOutTerminal } from "../../../shared/providers/provider-ambient-auth";
@@ -12,7 +17,6 @@ import {
   HostMethodVersionUnsatisfiedError,
   HostRequestAbortedError,
   RetryableTransportError,
-  type HostTransportEndpoint,
   type RequestOfMethod,
 } from "../../../shared/host-transport/host-messenger";
 import { RetryEpisodeOutcomeUnknownError } from "../../../shared/host-transport/retrying-messenger";
@@ -21,10 +25,10 @@ import { config } from "../config";
 import { readEpicId, readTuiAgentId } from "../internal/agent-context";
 import { resolveHostAuth, type HostAuth } from "../internal/host-auth";
 import {
-  callHostRpcAtResolvedEndpoint,
   FRAME_TIMEOUT_MS,
   hostRpcToCliError,
   hostRpcWroteNoRequest,
+  invalidHostResponseError,
   isRequestVersionProjectionError,
   parseCanonicalHostResponse,
   parseUserInput,
@@ -40,25 +44,43 @@ import {
   taskCreateKeyRecordPath,
   withTaskCreateKeyLock,
   writeTaskCreateKey,
+  TASK_CREATE_FINGERPRINT_VERSION,
+  type TaskCreateKeyRecord,
+  type TaskSandboxPurchase,
+  TASK_CREATE_KEY_TTL_MS,
 } from "../store/task-create-keys";
-import { CLI_ERROR_CODES, CliError, cliError } from "../runner/errors";
+import {
+  CLI_ERROR_CODES,
+  CliError,
+  cliError,
+  toCliError,
+} from "../runner/errors";
 import type { CommandFn, CommandResult } from "../runner/runner";
+import {
+  localTaskPlacement,
+  openTaskPlacement,
+  readTaskCloud,
+  readTaskHosts,
+  requestPlacedModelCatalog,
+  selectTaskHost,
+  type TaskPlacement,
+  type TaskCloud,
+} from "../internal/task-placement";
+import {
+  createTaskSandbox,
+  planTaskSandbox,
+  readyTaskSandbox,
+  TaskSandboxNeedsFreshKeyError,
+  TaskSandboxCreatedRefusal,
+} from "../internal/task-sandbox";
 
 /**
- * `traycer task create` - start a Task with one first agent and its first
- * message, as the signed-in person, on this machine's host.
+ * Starts a task as the signed-in person. Without an explicit destination it
+ * uses this machine's host and the personal account. With a destination, the
+ * selected host determines task ownership and first-message billing.
  *
- * It states the whole `epic.create` request the GUI's new-Task composer
- * states: the Task, a folded first chat and its initial message, sent by the
- * person, billed to their personal account. The host owns the rest (title
- * generation, the first turn), so nothing here resolves a catalog default or
- * a worktree; `--harness` and `--model` are required because there is no host
- * default model and a silent one would be a spend surprise. With no
- * `--profile` the account is the host's default one (see
- * `withDefaultAccount`).
- *
- * Exit 0 means the Task and its first agent exist and the host accepted the
- * message. It does not mean the first turn has started.
+ * The host owns title generation and the first turn. Exit 0 means the host
+ * accepted the task, first agent and initial message.
  */
 export interface TaskCreateOptions {
   readonly title: string | null;
@@ -71,6 +93,9 @@ export interface TaskCreateOptions {
   readonly permissionMode: string | null;
   readonly profile: string | null;
   readonly idempotencyKey: string | null;
+  readonly host: string | null;
+  readonly sandbox: boolean;
+  readonly team: string | null;
 }
 
 /**
@@ -101,13 +126,16 @@ interface TaskCreateInput {
   readonly message: string;
   readonly workspaces: readonly string[];
   readonly repos: readonly { readonly owner: string; readonly repo: string }[];
-  readonly settings: RequestSettings;
+  readonly settings: PendingSettings;
 }
 
 type EpicCreateRequest = RequestOfMethod<HostRpcRegistry, "epic.create">;
 type RequestSettings = NonNullable<
   NonNullable<EpicCreateRequest["chat"]>["initialMessage"]
 >["settings"];
+type PendingSettings = Omit<RequestSettings, "model"> & {
+  readonly model: string | null;
+};
 
 interface TaskIds {
   readonly taskId: string;
@@ -125,8 +153,18 @@ type CreateOutcome =
   | { readonly kind: "unknown"; readonly error: unknown };
 
 export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
-  return async () => {
+  return async (ctx) => {
     refuseInAgentSession();
+    if (opts.sandbox && opts.host !== null) {
+      throw invalid(
+        "task create: use `--sandbox` for a new sandbox or `--host <name or id>` for an existing computer.",
+      );
+    }
+    if (opts.team !== null && !opts.sandbox) {
+      throw invalid(
+        "task create: use `--sandbox --team <slug>` to start on a new team sandbox.",
+      );
+    }
     const input = parseTaskCreateInput(opts);
     const auth = await resolveHostAuth();
     if (auth === null) {
@@ -138,137 +176,373 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
         exitCode: 1,
       });
     }
-    // Resolved once, before any record: a host that is not running stops the
-    // command here with nothing written, and the send below goes to exactly
-    // this endpoint rather than a fresh read of it.
-    const endpoint = await resolveEndpoint();
+    const host = opts.host;
+    // A local invocation resolves its endpoint before reading the replay record.
+    const local =
+      host === null && !opts.sandbox
+        ? localTaskPlacement(await resolveEndpoint(), auth, null, auth.userId)
+        : null;
+    const readNamed = async (cloud: TaskCloud) => {
+      if (host === null) return null;
+      return selectTaskHost(await readTaskHosts(cloud), host);
+    };
+    const openPlacement = async (
+      cloud: TaskCloud | null,
+      named: HostListItem | null,
+    ): Promise<TaskPlacement> => {
+      if (local !== null) return local;
+      if (cloud === null || named === null) {
+        throw new Error("Missing task placement");
+      }
+      const row =
+        named.kind === "sandbox"
+          ? await readyTaskSandbox(cloud, named.hostId, null, input.settings)
+          : named;
+      return openTaskPlacement(cloud, row);
+    };
 
-    const profileNamed = opts.profile !== null;
-
-    if (opts.idempotencyKey === null) {
+    if (opts.idempotencyKey === null && !opts.sandbox) {
       const ids = mintIds();
-      const outcome = await sendCreate(
-        await withDefaultAccount(input, profileNamed, endpoint, auth),
-        ids,
-        auth,
-        endpoint,
-      );
-      if (outcome.kind !== "created") throw failureFor(outcome, ids, null);
-      return created(ids, false);
+      const cloud = host === null ? null : await readTaskCloud(auth);
+      const named = cloud === null ? null : await readNamed(cloud);
+      const target = await openPlacement(cloud, named);
+      try {
+        const settings = await resolveTaskSettings(
+          input,
+          opts.profile !== null,
+          target,
+        );
+        const outcome = await sendCreate(input, settings, ids, auth, target);
+        if (outcome.kind !== "created") throw failureFor(outcome, ids, "");
+        return created(
+          ids,
+          false,
+          named?.kind === "sandbox" ? named.displayName : null,
+          input.settings.model === null ? settings.model : null,
+        );
+      } finally {
+        target.close();
+      }
     }
 
+    // The request settings collapse omitted and explicitly selected defaults.
+    const specifiedOptions = [
+      opts.title !== null,
+      opts.permissionMode !== null,
+      opts.profile !== null,
+    ];
+    const fingerprintFor = (
+      hostId: string | null,
+      version: TaskCreateKeyRecord["fingerprintVersion"],
+    ): string =>
+      fingerprintOf(
+        input,
+        opts.sandbox
+          ? ["sandbox", opts.team]
+          : hostId === null
+            ? null
+            : ["host", hostId],
+        version === undefined ? null : specifiedOptions,
+      );
+    const matchesFingerprint = (
+      record: TaskCreateKeyRecord,
+      hostId: string | null,
+    ): boolean =>
+      record.fingerprint === fingerprintFor(hostId, record.fingerprintVersion);
+    const implicitKey = opts.idempotencyKey === null;
+    // Keep the lookup key stable across fingerprint versions so a rerun can
+    // find an unsettled sandbox purchase written by an earlier CLI.
+    const key =
+      opts.idempotencyKey ?? `sandbox:${fingerprintFor(host, undefined)}`;
     const recordPath = taskCreateKeyRecordPath(
       cliTaskCreateKeysDir(config.environment),
       auth.userId,
-      opts.idempotencyKey,
+      key,
     );
-    const fingerprint = fingerprintOf(input);
-    return withTaskCreateKeyLock(recordPath, keyLockWaitMs(), async () => {
-      const existing = await readTaskCreateKey(recordPath, Date.now());
-      if (existing.kind === "damaged") {
-        throw cliError({
-          code: CLI_ERROR_CODES.UNEXPECTED,
-          message: `traycer: the record for this --idempotency-key cannot be read: ${recordPath}. A Task may exist for it; check your Task list, then delete that file to use the key again.`,
-          details: null,
-          exitCode: 1,
-        });
-      }
-      // An unsettled send is reported whatever this run asked for: a Task
-      // may exist, and that is the fact a rerun has to act on.
-      if (existing.kind === "intent") {
-        throw cliError({
-          code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
-          message: `traycer: an earlier run with this --idempotency-key sent Task ${existing.record.taskId} (first agent ${existing.record.agentId}) and never learned whether it was created. Check your Task list before starting it again; delete ${recordPath} to use the key again.`,
-          details: null,
-          exitCode: 1,
-        });
-      }
-      if (existing.kind === "done") {
-        if (existing.record.fingerprint !== fingerprint) {
+    return withTaskCreateKeyLock(
+      recordPath,
+      keyLockWaitMs(),
+      implicitKey,
+      async () => {
+        const existing = await readTaskCreateKey(recordPath, Date.now());
+        const keyDescription = implicitKey
+          ? "sandbox create"
+          : "--idempotency-key";
+        const retryDescription = implicitKey
+          ? "Rerunning the same command"
+          : "A rerun with this --idempotency-key";
+        if (existing.kind === "damaged") {
+          const advice = opts.sandbox
+            ? sandboxRecoveryAdvice(true)
+            : "Check your Task list before deleting the record to retry.";
           throw cliError({
-            code: CLI_ERROR_CODES.INVALID_ARGUMENT,
-            message: `traycer: this --idempotency-key was used with different options. Use a key per Task you mean to start, or delete ${recordPath} to reuse it.`,
+            code: CLI_ERROR_CODES.UNEXPECTED,
+            message: `traycer: the record for this ${keyDescription} cannot be read: ${recordPath}. ${advice}`,
             details: null,
             exitCode: 1,
           });
         }
-        return created(
-          { taskId: existing.record.taskId, agentId: existing.record.agentId },
-          true,
-        );
-      }
+        // An unsettled send is reported whatever this run asked for: a Task
+        // may exist, and that is the fact a rerun has to act on.
+        if (existing.kind === "intent") {
+          const { sandboxPurchase } = existing.record;
+          const advice =
+            sandboxPurchase === undefined
+              ? `Check your Task list before starting it again; delete ${recordPath} to use the key again.`
+              : sandboxRecoveryAdvice(sandboxPurchase);
+          throw cliError({
+            code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
+            message: `traycer: an earlier run with this ${keyDescription} sent Task ${existing.record.taskId} (first agent ${existing.record.agentId}) and never learned whether it was created. ${advice}`,
+            details: null,
+            exitCode: 1,
+          });
+        }
+        const assertFingerprint = (
+          saved: TaskCreateKeyRecord,
+          hostId: string | null,
+        ): void => {
+          if (!matchesFingerprint(saved, hostId)) {
+            throw cliError({
+              code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+              message:
+                saved.state === "sandbox"
+                  ? "traycer: an earlier sandbox command used different options. Rerun it with the original options to recover that sandbox."
+                  : "traycer: this --idempotency-key was used with different options. Use a different key for the Task you want to start.",
+              details: null,
+              exitCode: 1,
+            });
+          }
+        };
+        // Only explicit keys replay completed tasks, using the original destination.
+        if (existing.kind === "done" && !implicitKey) {
+          const destination = existing.record.destination;
+          let replayHostId = host;
+          if (destination !== undefined && host !== null) {
+            if (host !== destination.selector && host !== destination.hostId) {
+              throw invalid(
+                "task create: this --idempotency-key was used with a different destination.",
+              );
+            }
+            replayHostId = destination.hostId;
+          } else if (
+            destination === undefined &&
+            host !== null &&
+            !matchesFingerprint(existing.record, host)
+          ) {
+            // Older records contain only a hash of the resolved host.
+            replayHostId =
+              (await readNamed(await readTaskCloud(auth)))?.hostId ?? null;
+          }
+          assertFingerprint(existing.record, replayHostId);
+          return created(
+            existing.record,
+            true,
+            existing.record.sandboxName ?? null,
+            existing.record.defaultModel ?? null,
+          );
+        }
+        if (existing.kind === "sandbox") {
+          assertFingerprint(existing.record, host);
+          if (
+            existing.record.hostId === null &&
+            Date.now() - existing.record.writtenAt > TASK_CREATE_KEY_TTL_MS
+          ) {
+            throw cliError({
+              code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
+              message: `traycer: an earlier run may have created ${existing.record.plan.name}. Check your sandbox list. To reuse it, ${sandboxReuseCommand(true)} If it was never created, delete ${recordPath} to start a new attempt.`,
+              details: null,
+              exitCode: 1,
+            });
+          }
+        }
 
-      const ids = mintIds();
-      // Durable before the request goes out, so a run that dies after the
-      // send leaves a record the next run refuses on. If this write fails the
-      // command stops here having sent nothing, and removes the record: the
-      // atomic write renames before it flushes the folder, so a late failure
-      // can leave an intent the next run would read as a send.
-      try {
-        await writeTaskCreateKey(recordPath, {
-          state: "intent",
-          ...ids,
-          fingerprint,
-          writtenAt: Date.now(),
-        });
-      } catch (error) {
-        await clearTaskCreateKey(recordPath).catch(() => undefined);
-        throw error;
-      }
-      const outcome = await sendCreate(
-        await withDefaultAccount(input, profileNamed, endpoint, auth),
-        ids,
-        auth,
-        endpoint,
-      );
-      if (outcome.kind === "not-created") {
-        await clearTaskCreateKey(recordPath);
-        throw failureFor(outcome, ids, null);
-      }
-      if (outcome.kind === "unknown") {
-        throw failureFor(outcome, ids, recordPath);
-      }
-      try {
-        await writeTaskCreateKey(recordPath, {
-          state: "done",
-          ...ids,
-          fingerprint,
-          writtenAt: Date.now(),
-        });
-      } catch {
-        // The host answered created, so the ids are the result. The atomic
-        // write renames the record into place before it flushes the folder,
-        // so a write that failed late may already read done: read it back
-        // rather than send the person to delete a record a rerun reports.
-        const after = await readTaskCreateKey(recordPath, Date.now()).catch(
-          () => null,
-        );
-        if (after?.kind === "done") {
-          throw cliError({
-            code: CLI_ERROR_CODES.UNEXPECTED,
-            message: `traycer: Task ${ids.taskId} (first agent ${ids.agentId}) was created; a rerun with this --idempotency-key reports it.`,
-            details: { taskId: ids.taskId, agentId: ids.agentId },
-            exitCode: 1,
-          });
+        const cloud =
+          host === null && !opts.sandbox ? null : await readTaskCloud(auth);
+        const named = cloud === null ? null : await readNamed(cloud);
+        const namedSandbox =
+          named?.kind === "sandbox" ? named.displayName : null;
+        const fingerprint = {
+          fingerprint: fingerprintFor(
+            named?.hostId ?? null,
+            TASK_CREATE_FINGERPRINT_VERSION,
+          ),
+          fingerprintVersion: TASK_CREATE_FINGERPRINT_VERSION,
+        } as const;
+        const ids = existing.kind === "sandbox" ? existing.record : mintIds();
+        let sandboxRecord: Extract<
+          TaskCreateKeyRecord,
+          { state: "sandbox" }
+        > | null = null;
+        let target: TaskPlacement;
+        if (opts.sandbox && cloud !== null) {
+          sandboxRecord =
+            existing.kind === "sandbox"
+              ? existing.record
+              : {
+                  ...ids,
+                  state: "sandbox",
+                  ...fingerprint,
+                  writtenAt: Date.now(),
+                  plan: await planTaskSandbox(cloud, opts.team, input.settings),
+                  hostId: null,
+                };
+          if (existing.kind !== "sandbox") {
+            await writeTaskCreateKey(recordPath, sandboxRecord);
+          }
+          try {
+            const accepted =
+              sandboxRecord.hostId === null
+                ? await createTaskSandbox(
+                    cloud,
+                    sandboxRecord.plan,
+                    ids.taskId,
+                    ctx,
+                  )
+                : null;
+            if (accepted !== null) {
+              sandboxRecord = { ...sandboxRecord, hostId: accepted.hostId };
+              await writeTaskCreateKey(recordPath, sandboxRecord);
+            }
+            const hostId = sandboxRecord.hostId;
+            if (hostId === null) throw new Error("Missing sandbox host");
+            target = await openTaskPlacement(
+              cloud,
+              await readyTaskSandbox(cloud, hostId, accepted, input.settings),
+            );
+          } catch (error) {
+            if (error instanceof TaskSandboxNeedsFreshKeyError) {
+              await clearTaskCreateKey(recordPath);
+            } else if (error instanceof TaskSandboxCreatedRefusal) {
+              await writeTaskCreateKey(recordPath, {
+                ...sandboxRecord,
+                hostId: error.hostId,
+              });
+            }
+            throw error;
+          }
+          if (target.teamId !== sandboxRecord.plan.teamId) {
+            target.close();
+            throw invalid(
+              "task create: the sandbox's owner changed. Use another sandbox.",
+            );
+          }
+        } else {
+          target = await openPlacement(cloud, named);
         }
-        if (after?.kind === "intent") {
-          throw cliError({
-            code: CLI_ERROR_CODES.UNEXPECTED,
-            message: `traycer: Task ${ids.taskId} (first agent ${ids.agentId}) was created, but the record for this --idempotency-key could not be updated. A rerun with this key refuses until you delete ${recordPath}.`,
-            details: { taskId: ids.taskId, agentId: ids.agentId },
-            exitCode: 1,
+        const sandboxPurchase =
+          sandboxRecord === null
+            ? undefined
+            : { hostId: target.hostId, plan: sandboxRecord.plan };
+        try {
+          const settings = await resolveTaskSettings(
+            input,
+            opts.profile !== null,
+            target,
+          ).catch((error: unknown) => {
+            if (sandboxPurchase === undefined) throw error;
+            const failure = toCliError(error);
+            throw cliError({
+              code: failure.code,
+              message: `${failure.message} No Task was sent. Rerun the same command to reuse the sandbox. To change options, ${sandboxReuseCommand(sandboxPurchase)}`,
+              details: failure.details,
+              exitCode: failure.exitCode,
+            });
           });
+          const defaultModel =
+            input.settings.model === null ? settings.model : null;
+          // Durable before the request goes out, so a run that dies after the
+          // send leaves a record the next run refuses on. If this write fails the
+          // command stops here having sent nothing, and removes the record: the
+          // atomic write renames before it flushes the folder, so a late failure
+          // can leave an intent the next run would read as a send.
+          try {
+            await writeTaskCreateKey(recordPath, {
+              state: "intent",
+              ...(sandboxPurchase === undefined ? {} : { sandboxPurchase }),
+              taskId: ids.taskId,
+              agentId: ids.agentId,
+              ...fingerprint,
+              writtenAt: Date.now(),
+            });
+          } catch (error) {
+            await (
+              sandboxRecord === null
+                ? clearTaskCreateKey(recordPath)
+                : writeTaskCreateKey(recordPath, sandboxRecord)
+            ).catch(() => undefined);
+            throw error;
+          }
+          const outcome = await sendCreate(input, settings, ids, auth, target);
+          if (outcome.kind === "not-created") {
+            if (sandboxRecord === null) await clearTaskCreateKey(recordPath);
+            else await writeTaskCreateKey(recordPath, sandboxRecord);
+            throw failureFor(outcome, ids, "");
+          }
+          if (outcome.kind === "unknown") {
+            const advice =
+              sandboxPurchase === undefined
+                ? `${retryDescription} refuses until you check your Task list and delete ${recordPath}.`
+                : sandboxRecoveryAdvice(sandboxPurchase);
+            throw failureFor(outcome, ids, ` ${advice}`);
+          }
+          const sandboxName = sandboxRecord?.plan.name ?? namedSandbox;
+          try {
+            if (implicitKey) {
+              await clearTaskCreateKey(recordPath);
+            } else {
+              await writeTaskCreateKey(recordPath, {
+                taskId: ids.taskId,
+                agentId: ids.agentId,
+                state: "done",
+                ...(named === null || host === null
+                  ? {}
+                  : { destination: { selector: host, hostId: named.hostId } }),
+                ...(sandboxName === null ? {} : { sandboxName }),
+                ...(defaultModel === null ? {} : { defaultModel }),
+                ...fingerprint,
+                writtenAt: Date.now(),
+              });
+            }
+          } catch {
+            // A failed explicit write may have renamed the completed record before
+            // it failed to flush. Read it back before giving retry advice.
+            const after = await readTaskCreateKey(recordPath, Date.now()).catch(
+              () => null,
+            );
+            if (after?.kind === "done" && !implicitKey) {
+              throw cliError({
+                code: CLI_ERROR_CODES.UNEXPECTED,
+                message: `traycer: Task ${ids.taskId} (first agent ${ids.agentId}) was created; a rerun with this --idempotency-key reports it.`,
+                details: { taskId: ids.taskId, agentId: ids.agentId },
+                exitCode: 1,
+              });
+            }
+            if (after?.kind === "intent") {
+              const advice =
+                sandboxPurchase === undefined
+                  ? `${retryDescription} refuses until you check your Task list and delete ${recordPath}.`
+                  : "Keep this record and open the Task using the ID above.";
+              throw cliError({
+                code: CLI_ERROR_CODES.UNEXPECTED,
+                message: `traycer: Task ${ids.taskId} (first agent ${ids.agentId}) was created, but the record for this ${keyDescription} could not be updated. ${advice}`,
+                details: { taskId: ids.taskId, agentId: ids.agentId },
+                exitCode: 1,
+              });
+            }
+            // Unreadable: it may read done, so deleting it is not advice.
+            throw cliError({
+              code: CLI_ERROR_CODES.UNEXPECTED,
+              message: `traycer: Task ${ids.taskId} (first agent ${ids.agentId}) was created, but the record for this ${keyDescription} at ${recordPath} could not be read back. Do not start this Task again.`,
+              details: { taskId: ids.taskId, agentId: ids.agentId },
+              exitCode: 1,
+            });
+          }
+          return created(ids, false, sandboxName, defaultModel);
+        } finally {
+          target.close();
         }
-        // Unreadable: it may read done, so deleting it is not advice.
-        throw cliError({
-          code: CLI_ERROR_CODES.UNEXPECTED,
-          message: `traycer: Task ${ids.taskId} (first agent ${ids.agentId}) was created, but the record for this --idempotency-key at ${recordPath} could not be read back. Do not start this Task again.`,
-          details: { taskId: ids.taskId, agentId: ids.agentId },
-          exitCode: 1,
-        });
-      }
-      return created(ids, false);
-    });
+      },
+    );
   };
 }
 
@@ -290,38 +564,54 @@ function parseTaskCreateInput(opts: TaskCreateOptions): TaskCreateInput {
   if (opts.message.trim().length === 0) {
     throw invalid("task create: --message must not be empty.");
   }
-  if (opts.harness === null || opts.model === null) {
-    throw invalid(
-      "task create: --harness and --model are required. Use 'traycer agent list-harness-models <harness>' to find a model id.",
-    );
+  if (opts.harness === null) {
+    throw invalid("task create: --harness is required.");
   }
-  const settings = parseUserInput(chatRunSettingsSchema, {
-    ultracode: false,
-    harnessId: opts.harness,
-    model: opts.model,
-    permissionMode: opts.permissionMode ?? "full_access",
-    reasoningEffort: opts.reasoningEffort,
-    serviceTier: null,
-    // Epic Mode was removed from the product; the protocol still carries the
-    // field, so every create states the one remaining mode.
-    agentMode: "regular",
-    profileId:
-      opts.profile === null || opts.profile === "ambient" ? null : opts.profile,
-  });
+  const settings = parseUserInput(
+    chatRunSettingsSchema.extend({
+      model: chatRunSettingsSchema.shape.model.nullable(),
+    }),
+    {
+      ultracode: false,
+      harnessId: opts.harness,
+      model: opts.model,
+      permissionMode: opts.permissionMode ?? "full_access",
+      reasoningEffort: opts.reasoningEffort,
+      serviceTier: null,
+      // Epic Mode was removed from the product; the protocol still carries the
+      // field, so every create states the one remaining mode.
+      agentMode: "regular",
+      profileId:
+        opts.profile === null || opts.profile === "ambient"
+          ? null
+          : opts.profile,
+    },
+  );
   return {
     title: opts.title ?? "",
     message: opts.message,
-    workspaces: opts.workspaces.map(requireAbsoluteWorkspace),
+    workspaces: opts.workspaces.map((workspace) =>
+      requireAbsoluteWorkspace(workspace, opts.host !== null || opts.sandbox),
+    ),
     repos: opts.repos.map(parseRepo),
     settings,
   };
 }
 
-// Not trimmed: a folder name may end in whitespace. The host is this
-// machine's, so the path means a folder on this machine. The refusals below
-// name the flag and never echo the value: it is printed and logged as is, and
-// a value carrying a line break would forge a line there.
-function requireAbsoluteWorkspace(rawPath: string): string {
+// A named target may use a different OS; let that host interpret its paths.
+function requireAbsoluteWorkspace(
+  rawPath: string,
+  explicitTarget: boolean,
+): string {
+  if (explicitTarget) {
+    if (/^(?:[A-Za-z]:[\\/]|\\\\)/u.test(rawPath)) {
+      return rawPath;
+    }
+    if (path.posix.isAbsolute(rawPath)) return rawPath;
+    throw invalid(
+      "task create: every --workspace must be an absolute path on the selected computer.",
+    );
+  }
   if (!path.isAbsolute(rawPath)) {
     throw invalid("task create: every --workspace must be an absolute path.");
   }
@@ -349,9 +639,25 @@ function mintIds(): TaskIds {
   return { taskId: randomUUID(), agentId: randomUUID() };
 }
 
+function sandboxRecoveryAdvice(purchase: TaskSandboxPurchase | true): string {
+  return `Check your Task list. If the Task is absent, ${sandboxReuseCommand(purchase)} Keep this recovery record.`;
+}
+
+function sandboxReuseCommand(purchase: TaskSandboxPurchase | true): string {
+  const existing =
+    purchase === true
+      ? "`--host` followed by the sandbox ID from your sandbox list"
+      : `\`--host ${purchase.hostId}\` to reuse ${purchase.plan.name}`;
+  return `omit \`--team\` and replace \`--sandbox\` with ${existing}. Use a fresh \`--idempotency-key\` and reuse that key for any retry.`;
+}
+
 // Of what the person asked for, so a rerun of the same schedule slot matches
 // and a changed one is refused; never of the ids a run mints.
-function fingerprintOf(input: TaskCreateInput): string {
+function fingerprintOf(
+  input: TaskCreateInput,
+  placement: readonly (string | null)[] | null,
+  specifiedOptions: readonly boolean[] | null,
+): string {
   return createHash("sha256")
     .update(
       JSON.stringify([
@@ -360,6 +666,8 @@ function fingerprintOf(input: TaskCreateInput): string {
         input.workspaces,
         input.repos.map((repo) => `${repo.owner}/${repo.repo}`),
         input.settings,
+        ...(placement === null ? [] : [placement]),
+        ...(specifiedOptions === null ? [] : [specifiedOptions]),
       ]),
     )
     .digest("hex");
@@ -371,44 +679,73 @@ function fingerprintOf(input: TaskCreateInput): string {
  * moves. Applied to what is sent, never to the fingerprint.
  */
 async function withDefaultAccount(
-  input: TaskCreateInput,
+  settings: PendingSettings,
   profileNamed: boolean,
-  endpoint: HostTransportEndpoint,
-  auth: HostAuth,
-): Promise<TaskCreateInput> {
-  if (profileNamed) return input;
-  const providerId = providerIdFromHarnessOrProviderName(
-    input.settings.harnessId,
-  );
-  if (providerId === null) return input;
+  target: TaskPlacement,
+): Promise<PendingSettings> {
+  if (profileNamed) return settings;
+  const providerId = providerIdFromHarnessOrProviderName(settings.harnessId);
+  if (providerId === null) return settings;
   let providers: readonly ProviderCliState[];
   try {
-    const response = await callHostRpcAtResolvedEndpoint(
+    const response = await target.request(
       "providers.list",
       { native: null },
-      endpoint,
-      auth,
       PLAIN_DISPATCH,
     );
     providers = response.providers;
   } catch {
-    return input;
+    return settings;
   }
   const provider = providers.find((entry) => entry.providerId === providerId);
   const profileId =
     provider === undefined
       ? null
       : soleSignedInProfileForSignedOutTerminal(provider);
-  return profileId === null
-    ? input
-    : { ...input, settings: { ...input.settings, profileId } };
+  return profileId === null ? settings : { ...settings, profileId };
+}
+
+async function resolveTaskSettings(
+  input: TaskCreateInput,
+  profileNamed: boolean,
+  target: TaskPlacement,
+): Promise<RequestSettings> {
+  const settings = await withDefaultAccount(
+    input.settings,
+    profileNamed,
+    target,
+  );
+  if (settings.model !== null) return { ...settings, model: settings.model };
+  const response = await requestPlacedModelCatalog(
+    target,
+    {
+      epicId: null,
+      senderAgentId: null,
+      harnessId: settings.harnessId,
+      profileId: settings.profileId ?? undefined,
+      defaultModelFor: { workingDirectory: input.workspaces[0] ?? null },
+    },
+    {
+      ...PLAIN_DISPATCH,
+      requiredHostMethodVersion:
+        AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION,
+    },
+  );
+  const selected = parseCanonicalHostResponse(
+    "agent.listHarnessModels",
+    listHarnessModelsResponseSchema,
+    response,
+  );
+  if (selected.defaultModel === undefined) throw invalidHostResponseError();
+  return { ...settings, model: selected.defaultModel };
 }
 
 async function sendCreate(
   input: TaskCreateInput,
+  settings: RequestSettings,
   ids: TaskIds,
   auth: HostAuth,
-  endpoint: HostTransportEndpoint,
+  target: TaskPlacement,
 ): Promise<CreateOutcome> {
   const now = Date.now();
   const request: EpicCreateRequest = {
@@ -423,7 +760,7 @@ async function sendCreate(
       status: "todo",
       createdAt: now,
       updatedAt: now,
-      createdBy: auth.userId,
+      createdBy: target.createdBy,
       version: CURRENT_EPIC_VERSION,
     },
     repoIdentifiers: [...input.repos],
@@ -431,7 +768,7 @@ async function sendCreate(
     chat: {
       chatId: ids.agentId,
       parentId: null,
-      hostId: endpoint.hostId,
+      hostId: target.hostId,
       // Stored untitled, as the composer stores it; the host titles it.
       title: "",
       workspaceMode: input.workspaces.length === 0 ? "folderless" : "inherit",
@@ -441,19 +778,23 @@ async function sendCreate(
         clientActionId: randomUUID(),
         content: plainTextPromptContent(input.message),
         sender: { type: "user", userId: auth.userId },
-        settings: input.settings,
-        accountContext: { type: "PERSONAL" },
-        // The machine this command runs on, which is the host it dials.
-        sentFromHostId: endpoint.hostId,
+        settings,
+        accountContext:
+          target.teamId === null
+            ? { type: "PERSONAL" }
+            : { type: "TEAM", teamId: target.teamId },
+        sentFromHostId: target.sentFromHostId,
       },
     },
-    // The person's own Task. A team Task needs the team's sharing story,
-    // which this command does not have.
-    owner: null,
+    owner:
+      target.teamId === null ? null : { kind: "team", teamId: target.teamId },
   };
   const dispatch: HostRpcDispatch = {
     responseTimeoutMs: null,
-    requiredHostMethodVersion: LOCAL_FIRST_CREATE_FLOOR,
+    requiredHostMethodVersion:
+      target.teamId === null
+        ? LOCAL_FIRST_CREATE_FLOOR
+        : { method: "epic.create", version: { major: 1, minor: 3 } },
     signal: null,
     // One transport attempt. A retry after a send whose answer was lost can
     // come back as the typed refusal, which is DATA, and data carries no
@@ -472,13 +813,7 @@ async function sendCreate(
   };
   let response: unknown;
   try {
-    response = await callHostRpcAtResolvedEndpoint(
-      "epic.create",
-      request,
-      endpoint,
-      auth,
-      dispatch,
-    );
+    response = await target.request("epic.create", request, dispatch);
   } catch (error) {
     return requestFrameNeverWritten(error)
       ? { kind: "not-created", error: hostRpcToCliError(error) }
@@ -534,13 +869,9 @@ function requestFrameNeverWritten(error: unknown): boolean {
 function failureFor(
   outcome: Exclude<CreateOutcome, { kind: "created" }>,
   ids: TaskIds,
-  recordPath: string | null,
+  keyNote: string,
 ): unknown {
   if (outcome.kind === "not-created") return outcome.error;
-  const keyNote =
-    recordPath === null
-      ? ""
-      : ` A rerun with this --idempotency-key refuses until you check your Task list and delete ${recordPath}.`;
   const note = `Task ${ids.taskId} (first agent ${ids.agentId}) may have been created.${keyNote}`;
   if (outcome.error instanceof CliError) {
     return cliError({
@@ -558,10 +889,27 @@ function failureFor(
   });
 }
 
-function created(ids: TaskIds, alreadyCreated: boolean): CommandResult {
+function created(
+  ids: TaskIds,
+  alreadyCreated: boolean,
+  sandboxName: string | null,
+  defaultModel: string | null,
+): CommandResult {
+  const summary = [ids.taskId, ids.agentId, sandboxName]
+    .filter((part) => part !== null)
+    .join(" ");
   return {
-    data: { taskId: ids.taskId, agentId: ids.agentId, alreadyCreated },
-    human: `${ids.taskId} ${ids.agentId}`,
+    data: {
+      taskId: ids.taskId,
+      agentId: ids.agentId,
+      alreadyCreated,
+      ...(sandboxName === null ? {} : { sandboxName }),
+      ...(defaultModel === null ? {} : { model: defaultModel }),
+    },
+    human:
+      defaultModel === null
+        ? summary
+        : `${summary}\nUsing model ${defaultModel}.`,
     exitCode: 0,
   };
 }
