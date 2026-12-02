@@ -423,8 +423,8 @@ function flowState(): string | null {
 function awaitSignalOf(
   awaitLoginImpl: Mock<AwaitLoginImpl>,
   index: number,
-): AbortSignal | undefined {
-  return awaitLoginImpl.mock.calls[index]?.[0].signal;
+): AbortSignal {
+  return awaitLoginImpl.mock.calls[index][0].signal;
 }
 
 afterEach(() => {
@@ -603,16 +603,15 @@ describe("useProviderProfileLoginFlow - the release also detaches the attempt's 
     expect(flowState()).toBe("waiting");
     expect(awaitLoginImpl).toHaveBeenCalledTimes(1);
 
-    // The signal belongs to the live attempt: present, and not yet aborted.
+    // The signal belongs to the live attempt: not yet aborted.
     const signal = awaitSignalOf(awaitLoginImpl, 0);
-    expect(signal).toBeDefined();
-    expect(signal?.aborted).toBe(false);
+    expect(signal.aborted).toBe(false);
 
     await pressCancel();
     await settle();
 
     expect(flowState()).toBe("cancelled");
-    expect(signal?.aborted).toBe(true);
+    expect(signal.aborted).toBe(true);
   });
 
   it("aborts the signal it passed to awaitLogin when the attempt ends in failure", async () => {
@@ -636,8 +635,7 @@ describe("useProviderProfileLoginFlow - the release also detaches the attempt's 
     await answerStart(recorder.calls[0], startedAnswer(EXISTING_PROFILE_ID));
     expect(awaitLoginImpl).toHaveBeenCalledTimes(1);
     const signal = awaitSignalOf(awaitLoginImpl, 0);
-    expect(signal).toBeDefined();
-    expect(signal?.aborted).toBe(false);
+    expect(signal.aborted).toBe(false);
 
     await act(async () => {
       awaitCall.reject(new Error("await failed"));
@@ -647,7 +645,7 @@ describe("useProviderProfileLoginFlow - the release also detaches the attempt's 
     await settle();
 
     // The attempt let go of its claim, so its await no longer has an owner.
-    expect(signal?.aborted).toBe(true);
+    expect(signal.aborted).toBe(true);
   });
 });
 
@@ -677,8 +675,7 @@ describe("useProviderProfileLoginFlow - what an ending attempt does not release"
     expect(flowState()).toBe("waiting");
     expect(awaitLoginImpl).toHaveBeenCalledTimes(1);
     const signal = awaitSignalOf(awaitLoginImpl, 0);
-    expect(signal).toBeDefined();
-    expect(signal?.aborted).toBe(false);
+    expect(signal.aborted).toBe(false);
 
     await act(async () => {
       awaitCall.reject(new Error("await failed"));
@@ -690,7 +687,7 @@ describe("useProviderProfileLoginFlow - what an ending attempt does not release"
     // Guard against a vacuous pass: the start really was sent without a holder.
     expect(holderIdsSent(recorder.requests)).toEqual([]);
     expect(cancelLoginImpl).not.toHaveBeenCalled();
-    expect(signal?.aborted).toBe(true);
+    expect(signal.aborted).toBe(true);
   });
 
   it("a completed sign-in releases nothing and leaves its wait alone", async () => {
@@ -715,7 +712,6 @@ describe("useProviderProfileLoginFlow - what an ending attempt does not release"
     expect(flowState()).toBe("waiting");
     expect(awaitLoginImpl).toHaveBeenCalledTimes(1);
     const signal = awaitSignalOf(awaitLoginImpl, 0);
-    expect(signal).toBeDefined();
 
     await act(async () => {
       awaitCall.resolve(authenticatedAnswer(EXISTING_PROFILE_ID));
@@ -729,6 +725,6 @@ describe("useProviderProfileLoginFlow - what an ending attempt does not release"
     // The sign-in completed, so there is no claim to give up and no login to
     // stop waiting for.
     expect(cancelLoginImpl).not.toHaveBeenCalled();
-    expect(signal?.aborted).toBe(false);
+    expect(signal.aborted).toBe(false);
   });
 });

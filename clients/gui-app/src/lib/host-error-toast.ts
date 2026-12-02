@@ -18,6 +18,10 @@ import { readDoorReason } from "@traycer/protocol/framework/door-reason";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import { isCredentialRefusal } from "@traycer/protocol/host-transport/door-refusal";
 import { hostRefusalOf } from "@traycer-clients/shared/host-transport/host-door-state";
+import {
+  hasEarlierLocalShutdownReceipt,
+  localShutdownRefusalSource,
+} from "@traycer-clients/shared/host-transport/local-shutdown-refusal";
 import { staleWriteOfHostError } from "@/lib/environment/stale-write";
 import { showStaleWriteNotice } from "@/lib/environment/write-outcome";
 import { emitHostErrorNotification } from "@/stores/notifications/app-local-notifications-store";
@@ -178,14 +182,14 @@ export function isUnknownOutcomeTransportFailure(error: HostRpcError): boolean {
  * like a fence and would not be one - the property is not lexically decidable.
  * The helper test is the real coverage; this paragraph is the rest.
  */
-function transportNoticeToast(error: HostRpcError): void {
+function transportNoticeToast(error: HostRpcError, fallback: string): void {
   // The two arms are NOT stylistic variants of one message - they differ on
   // whether the operation may already have happened.
   //
   // `RetryableTransportError` is the pre-send subclass, and its whole reason
   // for existing is the guarantee that the host never dispatched the request:
-  // either the frame never made it onto the wire, or the host attested it was
-  // still waiting for one. That guarantee is what makes `createRetryingMessenger`
+  // either the frame never made it onto the wire, or the host attested it
+  // did not dispatch the request. That guarantee is what makes `createRetryingMessenger`
   // safe to retry a non-idempotent method, and it is equally what makes
   // "didn't go through" a true statement.
   //
@@ -211,6 +215,16 @@ function transportNoticeToast(error: HostRpcError): void {
   // request that WAS sent and whose answer was lost, so the host may have run
   // it. Only the pre-send ground earns "never received it".
   if (error instanceof RetryableTransportError && !error.replaySafetyFromKey) {
+    if (localShutdownRefusalSource(error) !== null) {
+      showPreSendTransportNotice(
+        summarizeHostErrorDetail(error.message) || fallback,
+      );
+      return;
+    }
+    if (hasEarlierLocalShutdownReceipt(error)) {
+      showPreSendTransportNotice(fallback);
+      return;
+    }
     showPreSendTransportNotice(
       "That didn't go through — the Traycer host never received it.",
     );
@@ -340,7 +354,7 @@ export function toastFromHostError(
     return;
   }
   if (isTransportClassFailure(error)) {
-    transportNoticeToast(error);
+    transportNoticeToast(error, fallback);
     return;
   }
   // Failed installs and hub failures carry diagnostic text and stay
@@ -624,7 +638,7 @@ export function toastFromHostErrorWithDetail(
   }
   if (error instanceof HostRequestAbortedError) return;
   if (isTransportClassFailure(error)) {
-    transportNoticeToast(error);
+    transportNoticeToast(error, fallback);
     return;
   }
   const message = hostErrorToastMessageWithDetail(error, fallback);

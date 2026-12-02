@@ -23,6 +23,7 @@ import {
   type ClientRequestFrame,
   type HostFatalErrorFrame,
   type HostOpenAckFrame,
+  type HostResponseFrame,
 } from "@traycer/protocol/framework/ws-protocol";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import { releasedDraftWireCases } from "@traycer-clients/shared/test-fixtures/released-draft-wire";
@@ -2797,6 +2798,55 @@ describe("local unary session", () => {
     expect(echoError.code).toBe("INCOMPATIBLE");
     expect(requestFrames(discovering)).toHaveLength(0);
     expect(sockets).toHaveLength(1);
+  });
+
+  it("retries a pooled restart-coded response carrying a credential reason", async () => {
+    const { factory, sockets } = makeFactory();
+    const client = makeClient(factory, 0);
+    const wrapped = createRetryingMessenger<typeof testRegistry>(client, {
+      ...NO_RETRY_TRANSPORT_POLICY,
+      maxRetries: 1,
+      sleep: () => Promise.resolve(),
+    });
+    const bearer = new MutableBearerLease("token-a", USER_A);
+    const pending = wrapped.request(
+      "host.echo",
+      { message: "retryable" },
+      optionsFor(bearer, new AbortController().signal, null, false, null),
+    );
+    const connection = sockets[0];
+    if (connection === undefined) throw new Error("expected a connection");
+    await classify(connection, sessionAck(true));
+    const first = requestFrames(connection)[0];
+    if (first === undefined) throw new Error("expected the first request");
+    const retryWrite = connection.socket.nextSend();
+    const refusal: HostResponseFrame = {
+      kind: "response",
+      requestId: first.requestId,
+      method: first.method,
+      schemaVersion: first.schemaVersion,
+      result: null,
+      error: {
+        code: HOST_RESTARTING_FATAL_CODE,
+        message: "credential refused",
+        doorReason: "not_admitted",
+        retryable: true,
+      },
+    };
+    connection.socket.fireMessage(refusal);
+    expect(
+      await Promise.race([
+        retryWrite.then(() => "retried"),
+        pending.then(
+          () => "ended",
+          () => "ended",
+        ),
+      ]),
+    ).toBe("retried");
+    const second = requestFrames(connection)[1];
+    if (second === undefined) throw new Error("expected the retried request");
+    respondEcho(connection.socket, second, "retried");
+    await expect(pending).resolves.toEqual({ echoed: "retried" });
   });
 
   it("does not refresh a bearer for a retryable session unauthorized, and does for a permanent one", async () => {

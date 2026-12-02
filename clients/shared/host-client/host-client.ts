@@ -296,6 +296,9 @@ export interface VersionedHostRequester<
   ): Promise<ResponseOfMethodVersion<Registry[Method], Version>>;
 }
 
+/** The request id of a call this client refused before sending it to any host. */
+export const CLIENT_PREFLIGHT_REQUEST_ID = "client-preflight";
+
 /**
  * App-facing host client used by `gui-app`.
  *
@@ -1273,7 +1276,7 @@ export class HostClient<
     return new HostRpcErrorCtor({
       code: decision.code,
       message: decision.message,
-      requestId: "client-preflight",
+      requestId: CLIENT_PREFLIGHT_REQUEST_ID,
       method,
       fatalDetails: null,
     });
@@ -1356,7 +1359,7 @@ export class HostClient<
       return new HostRpcErrorCtor({
         code: "RPC_ERROR",
         message: "Cannot call host RPC without an active host",
-        requestId: "client-preflight",
+        requestId: CLIENT_PREFLIGHT_REQUEST_ID,
         method,
         fatalDetails: null,
       });
@@ -1366,7 +1369,7 @@ export class HostClient<
         code: "RPC_ERROR",
         message:
           "Cannot call host RPC without an authenticated request context",
-        requestId: "client-preflight",
+        requestId: CLIENT_PREFLIGHT_REQUEST_ID,
         method,
         fatalDetails: null,
       });
@@ -1376,7 +1379,7 @@ export class HostClient<
         code: "RPC_ERROR",
         message:
           "Cannot call host RPC with a released authenticated request context",
-        requestId: "client-preflight",
+        requestId: CLIENT_PREFLIGHT_REQUEST_ID,
         method,
         fatalDetails: null,
       });
