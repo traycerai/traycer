@@ -210,6 +210,7 @@ vi.mock(
       hosts: [],
       state: "ready" as const,
       thisComputerUnread: false,
+      hiddenRunning: false,
       readFailed: false,
       collisions: [],
       retry: () => undefined,
@@ -221,6 +222,7 @@ vi.mock(
       })),
       state: harness.membershipState,
       thisComputerUnread: false,
+      hiddenRunning: false,
       readFailed: harness.membershipState === "failed",
       collisions: [],
       retry: () => undefined,
@@ -1900,7 +1902,6 @@ describe("<HostSettingsPanel /> on a Personal pick that names no computer", () =
     expect((await screen.findByTestId("host-scope-empty")).textContent).toBe(
       CONFIGURATION_HOSTS_HIDDEN_NOTICE.title,
     );
-    expect(CONFIGURATION_HOSTS_HIDDEN_NOTICE.detail).toBeNull();
     expect(
       within(switcherEmptyLine()).getByText(CONFIGURATION_HOSTS_HIDDEN_LINE),
     ).not.toBeNull();

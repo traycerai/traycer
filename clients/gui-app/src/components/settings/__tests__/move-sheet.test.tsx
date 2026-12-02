@@ -188,8 +188,7 @@ interface Harness {
 interface MountOptions {
   readonly plans: readonly EnvironmentMovePlanResponseV20[];
   readonly authnAnswer?:
-    | FakeEnvironmentCloudAnswer
-    | FakeEnvironmentCloudResponder;
+    FakeEnvironmentCloudAnswer | FakeEnvironmentCloudResponder;
   readonly firstPlanError?: Error;
   readonly stageError?: Error;
 }
@@ -214,6 +213,7 @@ function mountReaching(
     })),
     state: "ready",
     thisComputerUnread: false,
+    hiddenRunning: false,
     readFailed: false,
     collisions: [],
     retry: runningPersonalMock.retry,
@@ -579,6 +579,7 @@ describe("<MoveSheet />", () => {
         hosts: [],
         state: "loading",
         thisComputerUnread: false,
+        hiddenRunning: false,
         readFailed: false,
         collisions: [],
         retry: () => undefined,
@@ -599,6 +600,7 @@ describe("<MoveSheet />", () => {
         hosts: [],
         state: "failed",
         thisComputerUnread: false,
+        hiddenRunning: false,
         readFailed: false,
         collisions: [],
         retry,

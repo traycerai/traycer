@@ -99,7 +99,7 @@ export function OnboardingHostPickerBar(props: {
             disabled={false}
             isLoading={scope.isLoading}
             listsFailed={scope.listsFailed}
-            accountHasHost={scope.accountHasRegisteredHost}
+            accountHasHost={false}
             onRetryLists={scope.retryLists}
             updateViewForHost={null}
             composer={null}

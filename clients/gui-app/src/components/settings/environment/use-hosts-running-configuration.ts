@@ -122,7 +122,7 @@ export function useHostsRunningConfigurationRead(
   const data = environmentReadData(list);
   const model = hostsRunningConfiguration({
     rows: data?.hosts ?? [],
-    hiddenHostIds: data?.hiddenHostIds ?? [],
+    hidden: data?.hidden ?? [],
     personal: personalTarget,
     localHostIds,
     unreadHostIds,
@@ -140,6 +140,7 @@ export function useHostsRunningConfigurationRead(
     membership: {
       hosts: model.hosts,
       thisComputerUnread: unreadHostIds.size > 0,
+      hiddenRunning: model.hiddenRunning,
       collisions: model.collisions,
       state,
       readFailed: list.isError && !list.isFetching,

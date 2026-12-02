@@ -1081,7 +1081,7 @@ function ResourceMonitorHostPickerRow(props: {
         disabled={false}
         isLoading={scope.isLoading}
         listsFailed={scope.listsFailed}
-        accountHasHost={scope.accountHasRegisteredHost}
+        accountHasHost={false}
         onRetryLists={scope.retryLists}
         updateViewForHost={null}
         composer={null}
@@ -3493,8 +3493,7 @@ function ProcessMetricPair(props: {
 function MetricPair(props: {
   readonly cpuTooltip: boolean;
   readonly cpu:
-    | { readonly perCorePercent: number }
-    | { readonly sharePercent: number };
+    { readonly perCorePercent: number } | { readonly sharePercent: number };
   readonly memoryBytes: number | null;
   readonly className: string;
 }) {

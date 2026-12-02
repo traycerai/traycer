@@ -77,9 +77,9 @@ describe("environment.host.list and environment.history answers", () => {
     const listElsewhere = list.shown("other");
     const listOnC = list.shown(C.hostId);
     expect(idsOf(listElsewhere.hosts)).toEqual([A.hostId]);
-    expect(listElsewhere.hiddenHostIds).toEqual([C.hostId]);
+    expect(listElsewhere.hidden.map((host) => host.hostId)).toEqual([C.hostId]);
     expect(idsOf(listOnC.hosts)).toEqual([A.hostId, C.hostId]);
-    expect(listOnC.hiddenHostIds).toEqual([]);
+    expect(listOnC.hidden.map((host) => host.hostId)).toEqual([]);
     expect(idsOf(history.shown("other").hostStates)).toEqual([A.hostId]);
     expect(idsOf(history.shown(C.hostId).hostStates)).toEqual([
       A.hostId,

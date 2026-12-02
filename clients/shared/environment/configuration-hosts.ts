@@ -77,12 +77,21 @@ export type ConfigurationHostRecord = EnvironmentHostRecordV12 & {
 };
 
 /**
+ * A row this app may not name: what says whether it runs the configuration,
+ * and never its name.
+ */
+export type HiddenConfigurationHost = Pick<
+  EnvironmentHostRecordV12,
+  "hostId" | "kind" | "hasLocalRow" | "lastReportedAt"
+>;
+
+/**
  * The environment's host list as this app may show it: `hosts` the rows it
- * may name (`namedHere`), `hiddenHostIds` the rest, which no reader may add
+ * may name (`namedHere`), `hidden` the rest, which no reader may name or add
  * back from another source.
  */
 export interface ShownConfigurationHostList extends EnvironmentHostListResponseV12 {
-  readonly hiddenHostIds: readonly string[];
+  readonly hidden: readonly HiddenConfigurationHost[];
 }
 
 /**
@@ -100,12 +109,18 @@ export class ConfigurationHostAnswer {
   /** The list with `ownHostId` as this app's own computer, null where it runs on none. */
   shown(ownHostId: string | null): ShownConfigurationHostList {
     const hosts: EnvironmentHostRecordV12[] = [];
-    const hiddenHostIds: string[] = [];
+    const hidden: HiddenConfigurationHost[] = [];
     for (const row of this.#rows) {
       if (namedHere(row.hostId, row.remoteAccess, ownHostId)) hosts.push(row);
-      else hiddenHostIds.push(row.hostId);
+      else
+        hidden.push({
+          hostId: row.hostId,
+          kind: row.kind,
+          hasLocalRow: row.hasLocalRow,
+          lastReportedAt: row.lastReportedAt,
+        });
     }
-    return { hosts, hiddenHostIds };
+    return { hosts, hidden };
   }
 
   /** The environment's sandboxes. */

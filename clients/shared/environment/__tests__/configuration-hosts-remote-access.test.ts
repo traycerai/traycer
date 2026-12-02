@@ -125,11 +125,11 @@ describe("a computer with Remote access off in an environment's hosts", () => {
     const onNoComputer = answer.shown(null);
 
     expect(idsOf(elsewhere.hosts)).toEqual([A.hostId]);
-    expect(elsewhere.hiddenHostIds).toEqual([C.hostId]);
+    expect(elsewhere.hidden.map((host) => host.hostId)).toEqual([C.hostId]);
     expect(idsOf(onItself.hosts)).toEqual([A.hostId, C.hostId]);
-    expect(onItself.hiddenHostIds).toEqual([]);
+    expect(onItself.hidden.map((host) => host.hostId)).toEqual([]);
     expect(idsOf(onNoComputer.hosts)).toEqual([A.hostId]);
-    expect(onNoComputer.hiddenHostIds).toEqual([C.hostId]);
+    expect(onNoComputer.hidden.map((host) => host.hostId)).toEqual([C.hostId]);
   });
 
   it("is not among sandboxes(), which returns the sandbox rows and only those", async () => {

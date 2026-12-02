@@ -113,6 +113,7 @@ vi.mock(
       hosts: [],
       state: "ready",
       thisComputerUnread: false,
+      hiddenRunning: false,
       readFailed: false,
       collisions: [],
       retry: () => undefined,
@@ -145,9 +146,7 @@ vi.mock(
 interface Row {
   readonly name: string;
   readonly failMethod:
-    | "none"
-    | "providers.setEnvOverride"
-    | "providers.deleteEnvOverride";
+    "none" | "providers.setEnvOverride" | "providers.deleteEnvOverride";
   readonly expectedWriteCalls: number;
   readonly expectedDeleteCalls: number;
   readonly unmountWriteCalls: number;

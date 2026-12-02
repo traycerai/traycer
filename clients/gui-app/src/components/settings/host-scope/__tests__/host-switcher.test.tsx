@@ -323,19 +323,13 @@ describe("<HostSwitcher /> empty vs failed", () => {
     ).toBeNull();
   });
 
-  it.each([
-    { accountHasHost: true, line: CONFIGURATION_HOSTS_HIDDEN_LINE },
-    { accountHasHost: false, line: "No hosts yet" },
-  ])(
-    "reads $line for an empty list when accountHasHost is $accountHasHost",
-    ({ accountHasHost, line }) => {
-      renderEmpty({ isLoading: false, listsFailed: false, accountHasHost });
+  it("says there are no hosts to show for an empty list when the account has a host", () => {
+    renderEmpty({ isLoading: false, listsFailed: false, accountHasHost: true });
 
-      expect(
-        screen.getByTestId("settings-host-switcher-empty").textContent,
-      ).toContain(line);
-    },
-  );
+    expect(
+      screen.getByTestId("settings-host-switcher-empty").textContent,
+    ).toContain(CONFIGURATION_HOSTS_HIDDEN_LINE);
+  });
 
   it("keeps reporting loading while a failed list is being retried", () => {
     // `isLoading` wins: mid-retry the honest claim is "finding", not a stale

@@ -80,6 +80,7 @@ vi.mock(
       hosts: [],
       state: "ready" as const,
       thisComputerUnread: false,
+      hiddenRunning: false,
       readFailed: false,
       collisions: [],
       retry: () => undefined,
@@ -97,6 +98,7 @@ vi.mock(
       collisions: [],
       retry: () => undefined,
       thisComputerUnread: false,
+      hiddenRunning: false,
       readFailed: false,
     }),
   }),
@@ -353,8 +355,7 @@ interface EntryOutcome {
   readonly pendingHostId: string | null;
   readonly pick: EnvironmentPick | null;
   readonly hostSelection:
-    | { readonly hostId: string; readonly name: string }
-    | undefined;
+    { readonly hostId: string; readonly name: string } | undefined;
   readonly bindingHostIds: readonly string[];
   readonly retryAvailable: boolean;
 }

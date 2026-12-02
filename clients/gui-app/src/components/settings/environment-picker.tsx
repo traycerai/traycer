@@ -431,7 +431,10 @@ export function EnvironmentPicker(props: {
  */
 function personalRowSubtitle(running: HostsRunningConfiguration): string {
   if (running.state !== "ready") return "your settings";
-  return personalSubtitle(running.hosts.map((host) => host.name));
+  return personalSubtitle(
+    running.hosts.map((host) => host.name),
+    running.hiddenRunning,
+  );
 }
 
 /**
