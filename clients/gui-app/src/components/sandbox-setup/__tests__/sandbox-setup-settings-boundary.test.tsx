@@ -1021,7 +1021,7 @@ describe("sandbox setup Settings boundary", () => {
     ).toEqual([failed]);
     const proposalCard = screen
       .getByText(/^Setup for /)
-      .closest('[data-slot="card"]');
+      .closest<HTMLElement>('[data-slot="card"]');
     if (proposalCard === null)
       throw new Error("Expected the stamped setup card");
     expect(
@@ -1042,7 +1042,7 @@ describe("sandbox setup Settings boundary", () => {
     ).toBeTruthy();
     const repositoriesCard = screen
       .getByText("Repositories")
-      .closest('[data-slot="card"]');
+      .closest<HTMLElement>('[data-slot="card"]');
     if (repositoriesCard === null)
       throw new Error("Expected the setup repositories card");
     expect(within(repositoriesCard).getByText("acme/widget")).toBeTruthy();
@@ -2756,7 +2756,10 @@ describe("sandbox setup Settings boundary", () => {
     renderStampedProposal(client);
     expect(await screen.findByText("Building")).toBeTruthy();
 
-    state.builds = [{ ...rebuilding, state: "built" }, older];
+    state.builds = [
+      { ...rebuilding, state: "built", failedStep: null, failureKind: null },
+      older,
+    ];
     await refetchAndRender(client, {
       queryKey: sandboxSetupQueryKeys.builds(
         state.auth,
