@@ -12,6 +12,7 @@ import {
 } from "@/lib/composer/pending-ingest-image-roots";
 import {
   desktopLandingDraftIsDelivered,
+  desktopLandingSends,
   resolveDeliveredLandingDraftDelete,
   useLandingSendStamps,
 } from "@/lib/persist/landing-sends-port";
@@ -634,12 +635,20 @@ const sink: DraftMirrorSink = {
   },
   applyDelete(draftId) {
     rememberInheritableLandingTab(draftId);
-    // A tombstone can arrive while the first landing upsert awaits its images,
-    // before there is any local row for applyLandingHostDelete to remove.
-    if (knownLandingDraftIds.has(draftId)) retireLandingDraft(draftId, null);
+    // A tombstone can arrive while the first landing upsert awaits its images.
+    const knownLanding = knownLandingDraftIds.has(draftId);
+    if (knownLanding && !desktopLandingSends())
+      retireLandingDraft(draftId, null);
     completeLandingDraftDelete(draftId);
     useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
-    applyLandingHostDelete(draftId);
+    if (
+      !desktopLandingSends() ||
+      knownLanding ||
+      useLandingDraftStore
+        .getState()
+        .drafts.some((draft) => draft.id === draftId)
+    )
+      applyLandingHostDelete(draftId);
     applyComposerHostDelete(draftId);
     applyInterviewHostDelete(draftId);
     applyNewChatHostDelete(draftId);
@@ -1324,6 +1333,7 @@ function routeLocalDelete(draftId: string): void {
     }
     return;
   }
+  if (desktopLandingSends() && explicitHostId === null) return;
   const hostId = explicitHostId ?? hostIdForDraft(draftId);
   if (hostId === null) return;
   const session = sessions.get(hostId)?.session;

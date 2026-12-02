@@ -75,7 +75,8 @@ import {
   emptyLandingDraftWorkspaceSnapshot,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
-import { mintDraftId } from "@/lib/drafts/draft-ids";
+import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
+import { landingDraftAdmission } from "@/lib/drafts/landing-draft-retirement";
 import type { ReturnedSandbox } from "@/lib/sandboxes/returned-sandbox";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
@@ -654,7 +655,14 @@ function returnPendingMessage(
   const { request } = send;
   let returned: ReturnedPendingSandboxSend = { kind: "none" };
   if (request.kind === "chat") {
-    returned = restorePendingMessage(send, request, saveInDrafts, destination);
+    const restored = restorePendingMessage(
+      send,
+      request,
+      saveInDrafts,
+      destination,
+    );
+    if (restored === null) return { kind: "none" };
+    returned = restored;
   } else if (request.kind === "message") {
     void returnBoundMessageOnce(
       id,
@@ -917,8 +925,11 @@ export function pendingSandboxRecoveryDraftId(id: string): string {
 function restoreSavedPendingMessage(
   send: PendingSandboxSend,
   destination: ReturnedSandbox | null,
-): ReturnedPendingSandboxSend {
+): ReturnedPendingSandboxSend | null {
   const draftId = pendingSandboxRecoveryDraftId(send.id);
+  const admission = landingDraftAdmission(draftId);
+  if (admission === "unavailable") return null;
+  if (admission === "retired") return { kind: "none" };
   installReturnedLandingDraft(draftId, send, destination);
   return { kind: "landing-draft", draftId };
 }
@@ -960,7 +971,7 @@ function restorePendingMessage(
   request: Extract<PendingSandboxSendRequest, { kind: "chat" }>,
   saveInDrafts: boolean,
   destination: ReturnedSandbox | null,
-): ReturnedPendingSandboxSend {
+): ReturnedPendingSandboxSend | null {
   if (
     send.ended === true ||
     saveInDrafts ||
@@ -985,7 +996,7 @@ function restorePendingMessage(
     };
   } else {
     // A fresh draft every time: never another draft's text written over.
-    const draftId = mintDraftId();
+    const draftId = allocateLandingDraftId();
     installReturnedLandingDraft(draftId, send, destination);
     returned = { kind: "landing-draft", draftId };
   }

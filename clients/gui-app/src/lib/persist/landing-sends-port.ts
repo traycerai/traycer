@@ -1,3 +1,4 @@
+import { v4 as uuidv4 } from "uuid";
 import { create } from "zustand";
 import type {
   LandingDraftDeleteTarget,
@@ -40,7 +41,6 @@ let bridge: LandingSendsBridge | null = null;
  */
 export function installDesktopLandingSends(next: LandingSendsBridge): void {
   bridge = next;
-  deliveredDraftIds.clear();
   useLandingSendStamps.setState({ view: null });
   next.onChange((view) => {
     if (bridge === next) hearView(view);
@@ -58,11 +58,7 @@ function requireBridge(): LandingSendsBridge {
   return bridge;
 }
 
-const deliveredDraftIds = new Set<string>();
-
 function hearView(view: LandingSendsView): void {
-  for (const draftId of view.retiredDraftIds) deliveredDraftIds.add(draftId);
-  for (const { draftId } of view.deliveries) deliveredDraftIds.add(draftId);
   const current = useLandingSendStamps.getState().view;
   if (current !== null && view.deliveryRevision < current.deliveryRevision)
     return;
@@ -70,7 +66,7 @@ function hearView(view: LandingSendsView): void {
 }
 
 export function desktopLandingDraftIsDelivered(draftId: string): boolean {
-  return deliveredDraftIds.has(draftId);
+  return desktopLandingDraftAdmission(draftId) === "retired";
 }
 
 export type LandingDraftAdmission = "allowed" | "retired" | "unavailable";
@@ -79,13 +75,35 @@ export type LandingDraftAdmission = "allowed" | "retired" | "unavailable";
 export function desktopLandingDraftAdmission(
   draftId: string,
 ): LandingDraftAdmission {
-  if (desktopLandingDraftIsDelivered(draftId)) return "retired";
   if (bridge === null) return "allowed";
   const answer = bridge.call({ kind: "check-draft", draftId });
   if (answer.kind !== "draft-checked") return "unavailable";
-  if (!answer.delivered) return "allowed";
-  deliveredDraftIds.add(draftId);
-  return "retired";
+  return answer.delivered ? "retired" : "allowed";
+}
+
+/** Only a newly minted ID can pass admission while the ledger is unreadable. */
+export function allocateLandingDraftId(): string {
+  if (bridge === null) return uuidv4();
+  const answer = bridge.call({ kind: "allocate-draft" });
+  if (answer.kind !== "draft-allocated")
+    throw new Error("main could not allocate a landing draft ID");
+  return answer.draftId;
+}
+
+export function retireDesktopLandingDraft(
+  draftId: string,
+  deleteTarget: LandingDraftDeleteTarget | null,
+  hostDeleted: boolean,
+): boolean {
+  if (bridge === null) return true;
+  const answer = bridge.call({
+    kind: "retire-draft",
+    draftId,
+    deleteTarget,
+    hostDeleted,
+  });
+  heard(answer);
+  return answer.kind === "draft-retired";
 }
 
 function heard(response: LandingSendsResponse): void {
@@ -191,7 +209,7 @@ export function resolveDeliveredLandingDraftDelete(
 ): void {
   const view = useLandingSendStamps.getState().view;
   if (
-    view?.retiredDraftIds.includes(draftId) !== false ||
+    view === null ||
     !view.deliveries.some(
       (delivery) =>
         delivery.draftId === draftId && delivery.deleteTarget === null,

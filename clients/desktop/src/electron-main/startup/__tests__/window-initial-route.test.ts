@@ -206,13 +206,13 @@ describe("initialRouteForRestoredWindow", () => {
   it("opens no draft held from the window's renderer while main cannot read its retired drafts", async () => {
     const windows = new PerWindowState(null);
     windows.bindDeliveredLandingDrafts({
-      isDeliveredDraft: () => false,
+      retiredState: () => "unknown",
       sentFingerprints: () => new Set(),
-      lastSentAt: () => null,
-      deliveriesAvailable: () => false,
+      latestSendSequence: () => null,
+      retirementReady: () => false,
       deliveryRevision: () => 0,
       removalsWritten: () => undefined,
-      onDeliveriesLoaded: () => () => undefined,
+      onRetirementChange: () => () => undefined,
     });
     await windows.update("window-a", {
       epicTabs: [{ id: "tab-a", epicId: "epic-a", name: "Alpha" }],

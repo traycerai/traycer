@@ -21,6 +21,18 @@ export type LandingSendWindows = Pick<
   "get" | "removeDeliveredLandingDraft"
 >;
 
+export interface LandingSendContents {
+  readonly id: number;
+  on(
+    event: "did-navigate" | "render-process-gone" | "destroyed",
+    listener: () => void,
+  ): unknown;
+  removeListener(
+    event: "did-navigate" | "render-process-gone" | "destroyed",
+    listener: () => void,
+  ): unknown;
+}
+
 export interface LandingSendsIpcBridge {
   readonly disposeFns: Array<() => void>;
   readonly windowRegistry: {
@@ -34,7 +46,7 @@ export interface LandingSendsIpcBridge {
   handleSync(
     channel: string,
     compute: (
-      event: { readonly sender: { readonly id: number } },
+      event: { readonly sender: LandingSendContents },
       ...args: unknown[]
     ) => unknown,
   ): void;
@@ -69,6 +81,27 @@ export function registerLandingSendsIpc(
   store.attachWindows(() =>
     bridge.windowRegistry.records().map(({ windowId }) => windowId),
   );
+  const observedDocuments = new Map<number, () => void>();
+  const observeDocument = (
+    contents: LandingSendContents,
+    windowId: string,
+  ): void => {
+    if (observedDocuments.has(contents.id)) return;
+    const stop = (): void => {
+      contents.removeListener("did-navigate", ended);
+      contents.removeListener("render-process-gone", ended);
+      contents.removeListener("destroyed", ended);
+      observedDocuments.delete(contents.id);
+    };
+    const ended = (): void => {
+      stop();
+      store.documentEnded(windowId);
+    };
+    contents.on("did-navigate", ended);
+    contents.on("render-process-gone", ended);
+    contents.on("destroyed", ended);
+    observedDocuments.set(contents.id, stop);
+  };
   bridge.handleSync(
     RunnerHostSync.landingSends,
     (event, raw): LandingSendsResponse => {
@@ -80,6 +113,7 @@ export function registerLandingSendsIpc(
           ?.windowId ?? null;
       if (windowId === null)
         return { kind: "unavailable", reason: "not a window" };
+      observeDocument(event.sender, windowId);
       const answer = store.call(request.data, windowId, copies);
       if (answer.delivered !== null) {
         const draftId = answer.delivered;
@@ -110,5 +144,6 @@ export function registerLandingSendsIpc(
   bridge.windowRegistry.on("change", windowsChanged);
   bridge.disposeFns.push(() => {
     bridge.windowRegistry.off("change", windowsChanged);
+    for (const stop of observedDocuments.values()) stop();
   });
 }

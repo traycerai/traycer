@@ -1,3 +1,4 @@
+import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import {
   accountPreferencesServedByMainProcess,
   accountWriteLifetimeCurrent,
@@ -26,7 +27,6 @@ import { useShallow } from "zustand/react/shallow";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 
-import { v4 as uuidv4 } from "uuid";
 import { AttachmentStrip } from "@/components/chat/composer/attachments/attachment-strip";
 import { useLandingImageFetcher } from "@/hooks/composer/use-landing-image-fetcher";
 import { useComposerPendingImageIngest } from "@/hooks/composer/use-composer-pending-image-ingest";
@@ -965,7 +965,7 @@ export function LandingComposer(props: LandingComposerProps) {
     // to a fresh id when the caller has not pre-minted one.
     const toolbar = toolbarStore.getState();
     const store = useLandingDraftStore.getState();
-    const id = props.pendingCreateId ?? uuidv4();
+    const id = props.pendingCreateId ?? allocateLandingDraftId();
     const desktop = accountPreferencesServedByMainProcess();
     const createdDraftId = store.createDraftWithId(
       id,

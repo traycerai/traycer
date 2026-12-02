@@ -917,6 +917,9 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   const perWindowState = new PerWindowState(desktopStateStore);
   // Before any window reads its drafts: a delivered draft is never served.
   perWindowState.bindDeliveredLandingDrafts(landingSends);
+  perWindowState.followAcceptedClear(() =>
+    desktopStateService.publishedClearRevision(),
+  );
   desktopStateService.registerLegacyFamily(
     "stash",
     stashLegacyApplier(perWindowState),

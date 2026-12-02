@@ -32,7 +32,8 @@ import {
   importImagesUnder,
 } from "@/lib/composer/landing-image-import";
 import { currentDraftBlobOwnerId } from "@/lib/drafts/draft-blob-transport";
-import { mintDraftId, stashDraftId } from "@/lib/drafts/draft-ids";
+import { stashDraftId } from "@/lib/drafts/draft-ids";
+import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import { flushActiveDesktopPerWindowProjection } from "@/lib/windows/per-window-projection-debounce";
 import {
   startImageWriteUnder,
@@ -121,12 +122,19 @@ function openStashDb(): Promise<StashDbOpen> {
   return new Promise((resolve, reject) => {
     const request = factory.open(STASH_DB_NAME, STASH_DB_VERSION);
     let absent = false;
+    let abandoned = false;
     request.onupgradeneeded = () => {
       if (request.result.objectStoreNames.contains(ENTRIES_STORE)) return;
       absent = true;
       request.transaction?.abort();
     };
     request.onsuccess = () => {
+      // An open this pass gave up on still succeeds once the older connection
+      // goes; nobody holds the result, so it is closed rather than kept.
+      if (abandoned) {
+        request.result.close();
+        return;
+      }
       resolve({ kind: "open", db: request.result });
     };
     request.onerror = () => {
@@ -143,6 +151,7 @@ function openStashDb(): Promise<StashDbOpen> {
     request.onblocked = () => {
       // Another window holds an older version open; leave the database for
       // the next launch rather than hanging this one.
+      abandoned = true;
       resolve({ kind: "blocked" });
     };
   });
@@ -380,7 +389,7 @@ async function runStashConversion(
     // function's own suspension for an entry with no images at all - is a
     // window in which the account could have changed.
     if (!input.stillCurrent()) return { status: "abandoned" };
-    const draftId = mintDraftId();
+    const draftId = allocateLandingDraftId();
     useLandingDraftStore.getState().installLandingDraft({
       id: draftId,
       content,
@@ -554,10 +563,15 @@ async function migrateLocalStashToMain(
     if (opened.kind === "blocked")
       throw new Error("the stash database is blocked");
     db = opened.db;
-    entries = (await readStashEntries(db))
-      .map(parseStashEntry)
-      .filter((entry): entry is StashEntryRecord => entry !== null)
-      .toSorted((left, right) => right.createdAt - left.createdAt);
+    try {
+      entries = (await readStashEntries(db))
+        .map(parseStashEntry)
+        .filter((entry): entry is StashEntryRecord => entry !== null)
+        .toSorted((left, right) => right.createdAt - left.createdAt);
+    } catch (error: unknown) {
+      db.close();
+      throw error;
+    }
   } catch (error: unknown) {
     appLogger.warn("[stash-migration] local stash unreadable", {
       error: describeLogError(error),

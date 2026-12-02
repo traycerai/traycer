@@ -33,6 +33,15 @@ const stampSchema = z.strictObject({
 
 export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("list") }),
+  z.strictObject({ kind: z.literal("allocate-draft") }),
+  z.strictObject({
+    kind: z.literal("retire-draft"),
+    draftId: idSchema,
+    deleteTarget: z
+      .strictObject({ hostId: idSchema, accountId: idSchema })
+      .nullable(),
+    hostDeleted: z.boolean(),
+  }),
   z.strictObject({ kind: z.literal("check-draft"), draftId: idSchema }),
   /**
    * Compare-and-set: only a draft with no stamp is stamped, and only when
@@ -122,6 +131,7 @@ export interface LandingSendsView {
 }
 
 export type LandingSendsResponse =
+  | { readonly kind: "draft-allocated"; readonly draftId: string }
   | { readonly kind: "draft-checked"; readonly delivered: boolean }
   | {
       readonly kind:
@@ -136,6 +146,7 @@ export type LandingSendsResponse =
         | "stale"
         | "held-after-clear"
         | "acknowledged"
+        | "draft-retired"
         | "delete-confirmed"
         | "delete-target-resolved";
       readonly view: LandingSendsView;

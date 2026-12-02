@@ -534,17 +534,22 @@ describe("the local stash on desktop, taken in through main", () => {
       request.onerror = () => reject(request.error ?? new Error("open"));
     });
     const desktop = await openStashWindow(null);
-    try {
-      await desktop.stash.migrateLocalStash();
+    await desktop.stash.migrateLocalStash();
+    expect(
+      desktop.requests
+        .filter(({ family }) => family === "stash")
+        .map(({ scan }) => scan.kind),
+    ).toEqual(["status", "unavailable"]);
 
-      expect(
-        desktop.requests
-          .filter(({ family }) => family === "stash")
-          .map(({ scan }) => scan.kind),
-      ).toEqual(["status", "unavailable"]);
-    } finally {
-      older.close();
-    }
+    // Once the older connection goes, the open this pass gave up on holds
+    // nothing open: the database can be deleted.
+    older.close();
+    const deleted = await new Promise<"deleted" | "blocked">((resolve) => {
+      const request = indexedDB.deleteDatabase(STASH_DB_NAME);
+      request.onsuccess = () => resolve("deleted");
+      request.onblocked = () => resolve("blocked");
+    });
+    expect(deleted).toBe("deleted");
   });
 
   it("takes nothing in, and stores no image, when a Clear lands during the pass", async () => {

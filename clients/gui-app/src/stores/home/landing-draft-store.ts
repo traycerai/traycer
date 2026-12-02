@@ -1,4 +1,8 @@
-import { desktopLandingDraftIsDelivered } from "@/lib/persist/landing-sends-port";
+import {
+  allocateLandingDraftId,
+  desktopLandingDraftIsDelivered,
+  desktopLandingSends,
+} from "@/lib/persist/landing-sends-port";
 import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import {
   applyLandingDraftLineageEdits,
@@ -69,6 +73,7 @@ import {
   isLandingDraftRetirementKey,
   landingDraftIsRetired,
   landingDraftMayRestore,
+  recordDesktopLandingDraftRetirement,
   retireLandingDraft,
 } from "@/lib/drafts/landing-draft-retirement";
 import {
@@ -163,7 +168,9 @@ export interface LandingDraftTab {
   readonly hostRevision: number;
   /** The last content edit made locally, compared with the host's write ACK. */
   readonly localContentGeneration?: number | undefined;
-  readonly localContentEditedAt?: number | undefined;
+  readonly localContentEditId?: string | undefined;
+  /** The edit received from main before this replacement was edited locally. */
+  readonly retainedContentEditId?: string | null | undefined;
   readonly generation: number;
   readonly syncedGeneration: number;
   readonly ownerHostId: string | null;
@@ -669,7 +676,9 @@ function applyRestoredLandingDrafts(
         const current = drafts.get(draft.id);
         if (
           current !== undefined &&
-          (!edits.has(draft.id) || current.lastTouchedAt >= draft.lastTouchedAt)
+          (!edits.has(draft.id) ||
+            current.retainedContentEditId !==
+              (current.localContentEditId ?? null))
         )
           continue;
         drafts.set(draft.id, draft);
@@ -793,7 +802,10 @@ function readProjectedDrafts(
           draft.mirrorHostId,
           draft.localContentEdit === true || draft.retainedEdit === true,
         ),
-        localContentEditedAt: draft.localContentEditedAt,
+        localContentEditId: draft.localContentEditId,
+        ...(draft.retainedEdit === true
+          ? { retainedContentEditId: draft.localContentEditId ?? null }
+          : {}),
         ...(draft.runSettingsKey === undefined
           ? {}
           : { runSettingsKey: draft.runSettingsKey }),
@@ -1035,15 +1047,17 @@ function destroyLandingDraft(
   // and retracts the owner's cloud row on a best-effort basis instead.
   const routeDelete =
     routeHostDelete && closing !== undefined && !landingRowIsForeign(closing);
-  if (closing !== undefined) {
-    retireLandingDraft(
+  if (
+    closing !== undefined &&
+    !retireLandingDraft(
       id,
       routeDelete && closing.adoption.state === "adopted"
         ? closing.adoption.hostId
         : null,
-    );
-  }
-  if (!routeDelete) completeLandingDraftDelete(id);
+    )
+  )
+    return;
+  if (!routeDelete && !desktopLandingSends()) completeLandingDraftDelete(id);
   pruneRecoveryDraft(id);
   if (closing === undefined) return;
   if (routeHostDelete) retireDesktopDraftRunSelection(closing);
@@ -1144,14 +1158,15 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       activeDraftId: null,
       resumeDraftId: null,
 
-      createDraft: (settings) => get().createDraftWithId(uuidv4(), settings),
+      createDraft: (settings) =>
+        get().createDraftWithId(allocateLandingDraftId(), settings),
 
       setResumeDraft: (id) => {
         set({ resumeDraftId: id });
       },
 
       createDraftWithId: (id, settings) => {
-        if (landingDraftIsRetired(id)) return id;
+        if (!landingDraftMayRestore(id)) return id;
         if (get().drafts.some((draft) => draft.id === id)) return id;
         // Workspace and default settings belong to the same placement host,
         // including drafts created through the tab strip or a split pane.
@@ -1226,7 +1241,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       },
 
       forkDraft: (sourceId, nextId) => {
-        if (landingDraftIsRetired(nextId)) return false;
+        if (!landingDraftMayRestore(nextId)) return false;
         if (get().drafts.some((draft) => draft.id === nextId)) return false;
         // The runtime debounces edits; the copy must carry the keystroke
         // that is still in flight, not the last flushed document.
@@ -1281,7 +1296,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       },
 
       installLandingDraft: (input) => {
-        if (landingDraftIsRetired(input.id)) return false;
+        if (!landingDraftMayRestore(input.id)) return false;
         if (get().drafts.some((draft) => draft.id === input.id)) return false;
         const desktop = accountPreferencesServedByMainProcess();
         const initialSettings = copyChatRunSettings(input.settings);
@@ -1498,7 +1513,10 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         if (!contentChanged && sameDraftSelection(draft.selection, selection)) {
           return;
         }
-        const editedAt = Date.now();
+        const localContentEditId =
+          contentChanged && desktopProjectionBridge !== null
+            ? uuidv4()
+            : draft.localContentEditId;
         set((state) => ({
           drafts: state.drafts.map((d) =>
             d.id === id
@@ -1506,10 +1524,8 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
                   ...d,
                   content,
                   selection,
-                  lastTouchedAt: editedAt,
-                  localContentEditedAt: contentChanged
-                    ? editedAt
-                    : d.localContentEditedAt,
+                  lastTouchedAt: Date.now(),
+                  localContentEditId,
                   generation: d.generation + 1,
                   localContentGeneration: contentChanged
                     ? d.generation + 1
@@ -2079,15 +2095,15 @@ function projectLandingMirrorState(
   draft: LandingDraftTab,
 ): Pick<
   DesktopPerWindowLandingDraft,
-  "mirrorHostId" | "localContentEdit" | "localContentEditedAt"
+  "mirrorHostId" | "localContentEdit" | "localContentEditId"
 > {
   const mirrorHostId =
     draft.ownerHostId ??
     (draft.adoption.state === "adopted" ? draft.adoption.hostId : null);
   return {
-    ...(draft.localContentEditedAt === undefined
+    ...(draft.localContentEditId === undefined
       ? {}
-      : { localContentEditedAt: draft.localContentEditedAt }),
+      : { localContentEditId: draft.localContentEditId }),
     ...(mirrorHostId === null ? {} : { mirrorHostId }),
     ...((draft.localContentGeneration ?? 0) > draft.syncedGeneration
       ? { localContentEdit: true }
@@ -2882,7 +2898,7 @@ export function deleteLandingDraftOnHost(
   const { drafts, activeDraftId } = useLandingDraftStore.getState();
   const closing = drafts.find((d) => d.id === draftId);
   if (closing === undefined) return;
-  retireLandingDraft(draftId, hostId);
+  if (!retireLandingDraft(draftId, hostId)) return;
   retireDesktopDraftRunSelection(closing);
   pruneRecoveryDraft(draftId);
   draftRuntimeRegistry.close(draftId);
@@ -3093,10 +3109,11 @@ function landingRowFromHostDocument(
         ? emptyLandingDraftWorkspaceSnapshot()
         : document.workspace,
     adoption: { state: "adopted", hostId: document.adoption.hostId },
-    localContentEditedAt:
+    localContentEditId:
       existing !== undefined && sameJsonContent(existing.content, content)
-        ? existing.localContentEditedAt
+        ? existing.localContentEditId
         : undefined,
+    retainedContentEditId: existing?.retainedContentEditId,
     hostRevision: document.revision,
     generation: existing?.generation ?? 0,
     syncedGeneration: existing?.generation ?? 0,
@@ -3204,6 +3221,11 @@ function rememberHostDocumentRunSettingsSuccessor(
 export function applyLandingHostDelete(draftId: string): void {
   const store = useLandingDraftStore.getState();
   const prior = store.drafts.find((draft) => draft.id === draftId);
+  if (
+    desktopLandingSends() &&
+    !recordDesktopLandingDraftRetirement(draftId, null, true)
+  )
+    return;
   store.applyHostDelete(draftId);
   if (
     (prior !== undefined || landingDraftIsRetired(draftId)) &&

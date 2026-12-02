@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,6 +16,7 @@ import {
 import {
   registerLandingSendsIpc,
   type LandingSendsIpcBridge,
+  type LandingSendContents,
 } from "../../../../../desktop/src/electron-main/ipc/landing-sends-ipc";
 import { DesktopStateStore } from "../../../../../desktop/src/electron-main/windows/desktop-state-store";
 import {
@@ -82,8 +84,14 @@ export class FaultyLandingSendsFs implements UndeliveredSendsFs {
   }
 }
 
+class TestContents extends EventEmitter {
+  constructor(readonly id: number) {
+    super();
+  }
+}
+
 interface TestWindow {
-  readonly webContentsId: number;
+  readonly contents: TestContents;
   readonly stampHandlers: Set<(view: LandingSendsView) => void>;
   readonly snapshotHandlers: Set<(snapshot: DesktopPerWindowSnapshot) => void>;
   /** While false, main's notices to this window wait in transit. */
@@ -102,10 +110,11 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
   readonly disposeFns: Array<() => void> = [];
   private compute:
     | ((
-        event: { readonly sender: { readonly id: number } },
+        event: { readonly sender: LandingSendContents },
         ...args: unknown[]
       ) => unknown)
     | null = null;
+  private nextContentsId = 1;
   private readonly windowsById = new Map<string, TestWindow>();
   private readonly registryListeners = new Set<() => void>();
   readonly windowRegistry = {
@@ -121,7 +130,7 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
       webContentsId: number,
     ): { readonly windowId: string } | null => {
       for (const [windowId, window] of this.windowsById) {
-        if (window.webContentsId === webContentsId) return { windowId };
+        if (window.contents.id === webContentsId) return { windowId };
       }
       return null;
     },
@@ -154,6 +163,7 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
     this.fs = parts.fs;
     this.clock = parts.clock;
     windows.bindDeliveredLandingDrafts(store);
+    windows.followAcceptedClear(() => service.publishedClearRevision());
     registerLandingSendsIpc(this, store, windows);
     const onChange = (change: PerWindowStateChange): void => {
       // A window's own update is not echoed back to it, as in production.
@@ -215,7 +225,7 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
   handleSync(
     channel: string,
     compute: (
-      event: { readonly sender: { readonly id: number } },
+      event: { readonly sender: LandingSendContents },
       ...args: unknown[]
     ) => unknown,
   ): void {
@@ -251,8 +261,10 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
     ) => void;
     readonly firstSnapshot: () => DesktopPerWindowSnapshot;
   } {
+    const previous = this.windowsById.get(windowId);
+    previous?.contents.emit("did-navigate");
     const window: TestWindow = {
-      webContentsId: this.windowsById.size + 1,
+      contents: previous?.contents ?? new TestContents(this.nextContentsId++),
       stampHandlers: new Set(),
       snapshotHandlers: new Set(),
       delivers: true,
@@ -266,7 +278,7 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
         call: (request) => {
           if (this.compute === null) throw new Error("no handler registered");
           const answer: unknown = this.compute(
-            { sender: { id: window.webContentsId } },
+            { sender: window.contents },
             request,
           );
           if (window.loseNextReply) {
@@ -308,8 +320,13 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
   /** The next answer main gives `windowId` is lost on the way. */
   /** The window closes: it leaves the registry, as main's registry says. */
   closeWindow(windowId: string): void {
+    this.windowsById.get(windowId)?.contents.emit("destroyed");
     this.windowsById.delete(windowId);
     for (const listener of [...this.registryListeners]) listener();
+  }
+
+  loseRenderer(windowId: string): void {
+    this.windowsById.get(windowId)?.contents.emit("render-process-gone");
   }
 
   loseNextReply(windowId: string): void {

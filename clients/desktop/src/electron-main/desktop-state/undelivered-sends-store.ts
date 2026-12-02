@@ -364,6 +364,16 @@ export class UndeliveredSendsStore {
     let base: ReadyState;
     switch (parsed.kind) {
       case "ok":
+        // A legacy import's receipt is what lets its stage go: one an earlier
+        // launch left unproven is served, or written over, only once proven.
+        if (parsed.imported) {
+          try {
+            this.options.fs.syncDirectory(this.options.directory);
+          } catch (error) {
+            this.hold("could not prove the file", true, error);
+            return;
+          }
+        }
         this.text = read.text;
         this.replayedJournals = parsed.replayed;
         base = {

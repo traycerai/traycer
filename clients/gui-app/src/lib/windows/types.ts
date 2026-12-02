@@ -111,8 +111,8 @@ export interface DesktopPerWindowLandingDraft {
   readonly mirrorHostId?: string;
   /** This window has edited content the owning host has not acknowledged. */
   readonly localContentEdit?: true;
-  /** When this window authored the current content, including after a host ACK. */
-  readonly localContentEditedAt?: number;
+  /** Identity of the current content edit, kept through a matching host ACK. */
+  readonly localContentEditId?: string;
   /** A window edit saved under a new ID by delivery reconciliation. */
   readonly retainedEdit?: true;
   /** Source for rebuilding a setup log attachment on the receiving sandbox. */

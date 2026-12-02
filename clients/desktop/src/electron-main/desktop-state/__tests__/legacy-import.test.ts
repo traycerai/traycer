@@ -205,6 +205,7 @@ async function launchWithHeldDeliveries(): Promise<HeldDeliveriesLaunch> {
   deliveries.load();
   const perWindow = new PerWindowState(windows);
   perWindow.bindDeliveredLandingDrafts(deliveries);
+  perWindow.followAcceptedClear(() => service.publishedClearRevision());
   deliveries.attachWindows(() => ["w1"]);
   const changes: PerWindowStateChange[] = [];
   perWindow.on("change", (change) => changes.push(change));
@@ -730,7 +731,7 @@ describe("the legacy import's destinations and cutoffs", () => {
     readable();
     await service.clear({ requestId: "clear" });
     await passTime(service);
-    expect(restoredIds(changes).flat()).not.toContain("stash-sent");
+    expect(restoredIds(changes)).toEqual([]);
     expect(shownIds(perWindow)).toEqual([]);
     // The Clear's own write of the window file finishes inside the test.
     await windows.flush();

@@ -395,6 +395,45 @@ describe("UndeliveredSendsStore", () => {
     ).toEqual({ kind: "done" });
   });
 
+  it("serves no legacy sends receipt a relaunch reads until it is proven, while the folder sync still fails", async () => {
+    const first = await launch();
+    const imported = send("s1", {});
+    // The rename lands; its sync fails, and so does the rollback's unlink.
+    fs.failSyncs = 1;
+    fs.failUnlinks = true;
+    expect(await importSends(first, { [sendKey("s1")]: imported })).toEqual({
+      kind: "unsettled",
+    });
+
+    // Main stops, and the next launch's folder sync still fails.
+    fs.failUnlinks = false;
+    fs.failSyncs = Number.MAX_SAFE_INTEGER;
+    const second = await launch();
+    expect(second.call({ kind: "get", key: sendKey("s1") })).toMatchObject({
+      kind: "unavailable",
+    });
+    expect(second.call({ kind: "list", name: SENDS })).toMatchObject({
+      kind: "unavailable",
+    });
+    expect(
+      second.call({
+        kind: "write",
+        clearRevision: 0,
+        writes: [
+          putWrite(sendKey("s1"), send("s1", { ended: true }), imported),
+        ],
+      }),
+    ).toMatchObject({ kind: "unavailable" });
+
+    fs.failSyncs = 0;
+    for (let step = 0; step < 3; step += 1) {
+      second.clock.advance(60_000);
+      await second.service.flush();
+    }
+    expect(read(second, sendKey("s1"))).toBe(imported);
+    expect(await readdir(directory)).not.toContain("legacy-sends.staged.json");
+  });
+
   it("takes in none of a store's legacy sends once a window removed the store whole before the import, even with nothing in it", async () => {
     const first = await launch();
     expect(

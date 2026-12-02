@@ -6667,13 +6667,13 @@ describe("RunnerIpcBridge", () => {
     registry.add("window-a", 101, windowA);
     const perWindowState = new PerWindowState(null);
     perWindowState.bindDeliveredLandingDrafts({
-      isDeliveredDraft: () => false,
+      retiredState: () => "unknown",
       sentFingerprints: () => new Set(),
-      lastSentAt: () => null,
-      deliveriesAvailable: () => false,
+      latestSendSequence: () => null,
+      retirementReady: () => false,
       deliveryRevision: () => 0,
       removalsWritten: () => undefined,
-      onDeliveriesLoaded: () => () => undefined,
+      onRetirementChange: () => () => undefined,
     });
     const row = (id: string): PerWindowLandingDraft => ({
       id,
