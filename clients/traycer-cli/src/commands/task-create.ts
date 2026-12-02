@@ -674,8 +674,8 @@ function fingerprintOf(
 }
 
 /**
- * Nobody chose, so the host's default: its Terminal login, or the provider's one
- * first enabled signed-in profile when that login shows signed out. The CLI
+ * Nobody chose, so the host's default: its Terminal login, or the provider's
+ * first enabled, signed-in profile when that login shows signed out. The CLI
  * has no GUI account-pick memory. `--profile ambient` never
  * moves. Applied to what is sent, never to the fingerprint.
  */
