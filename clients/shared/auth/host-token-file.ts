@@ -197,17 +197,21 @@ export function createHostTokenFilePersistence(options: {
             ) => {
               const select = async (
                 session: HostTokenCredentialSession | null,
-              ): Promise<{ readonly grant: StoredHostToken | null }> => {
+              ): Promise<{
+                readonly epoch: number | null;
+                readonly grant: StoredHostToken | null;
+              }> => {
                 if (
                   session?.userId !== userId ||
                   session.signIn !== expectedSignIn ||
                   session.epoch === null
                 )
-                  return { grant: null };
+                  return { epoch: null, grant: null };
                 if (cached?.credentialEpoch === session.epoch)
-                  return { grant: cached };
+                  return { epoch: session.epoch, grant: cached };
                 const row = (await readTable(path)).get(userId)?.get(hostId);
                 return {
+                  epoch: session.epoch,
                   grant: row?.credentialEpoch === session.epoch ? row : null,
                 };
               };
@@ -215,12 +219,12 @@ export function createHostTokenFilePersistence(options: {
                 paths,
                 select,
               ).catch(() => null);
-              if (committed !== null) return committed.grant;
+              if (committed !== null) return committed;
               // Recovery can settle a prepared credential write. Select from
               // that result before sending a mint.
               return withLock(async () => {
                 const session = await readLockedSession().catch(() => null);
-                return (await select(session)).grant;
+                return select(session);
               });
             },
             capture: (userId: string, expectedSignIn: string) =>

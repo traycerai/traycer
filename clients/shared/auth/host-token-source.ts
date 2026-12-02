@@ -314,7 +314,10 @@ interface HostTokenCredentialTransactions {
     hostId: string,
     expectedSignIn: string,
     cached: StoredHostToken | null,
-  ): Promise<StoredHostToken | null>;
+  ): Promise<{
+    readonly epoch: number | null;
+    readonly grant: StoredHostToken | null;
+  }>;
   capture(
     userId: string,
     expectedSignIn: string,
@@ -983,7 +986,7 @@ export function createHostTokenSource(deps: {
     const signInToken = signIn?.(userId) ?? null;
     const persisted = table.get(userId)?.get(hostId);
     const visibleBeforeCapture = held(userId, hostId);
-    const found =
+    const read =
       !fresh && sessionAuthority !== undefined && signInToken !== null
         ? await sessionAuthority.readCurrentGrant(
             userId,
@@ -994,13 +997,22 @@ export function createHostTokenSource(deps: {
               : null,
           )
         : null;
+    const found = read?.grant ?? null;
+    const installed = table.get(userId)?.get(hostId);
     const cacheHitAt = deps.now();
+    // A concurrent publication can replace the row during the read.
+    // The verified session also authorizes a live row from that same epoch.
+    const useInstalled =
+      installed?.credentialEpoch !== undefined &&
+      installed.credentialEpoch === read?.epoch &&
+      isUsableHostToken(held(userId, hostId), cacheHitAt);
+    const canInstall =
+      installed === persisted && isUsableHostToken(found, cacheHitAt);
     const usingCache =
-      isUsableHostToken(found, cacheHitAt) &&
+      (useInstalled || canInstall) &&
       eraOf(userId) === era &&
-      table.get(userId)?.get(hostId) === persisted &&
       signIn?.(userId) === signInToken;
-    if (usingCache && found !== persisted) {
+    if (usingCache && !useInstalled && canInstall) {
       // A sibling can finish the returned session's mint before our watcher
       // reconciles the file. Use the validated row and publish it to readers.
       const forUser = new Map(table.get(userId));
