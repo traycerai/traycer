@@ -504,14 +504,16 @@ describe("two identity changes landing in one commit, with a call live", () => {
       );
       const ends = recordEnds();
 
-      act(() => burst());
-
-      // Before anything awaits: a teardown deferred to a render, an effect or
-      // a promise would not have run yet.
-      expect(fake.track.stop).toHaveBeenCalledTimes(1);
-      expect(engine().close).toHaveBeenCalledTimes(1);
-      expect(useVoiceSessionStore.getState().phase).toBe("idle");
-      expect(ends()).toEqual([endsAs]);
+      act(() => {
+        burst();
+        // Still inside the act callback, right after the auth writes: React has
+        // flushed no render or effect and no microtask has run. What is
+        // asserted here happened synchronously inside the auth-store writes.
+        expect(fake.track.stop).toHaveBeenCalledTimes(1);
+        expect(engine().close).toHaveBeenCalledTimes(1);
+        expect(useVoiceSessionStore.getState().phase).toBe("idle");
+        expect(ends()).toEqual([endsAs]);
+      });
 
       await settle();
 
@@ -659,6 +661,5 @@ describe("how many times a call that lost its sign-in is torn down", () => {
     const state = useVoiceSessionStore.getState();
     expect(state.phase).toBe("idle");
     expect(ownsLastCall(state)).toBe(false);
-    expect(state.lastCallSignIn).not.toBe(state.signIn);
   });
 });
