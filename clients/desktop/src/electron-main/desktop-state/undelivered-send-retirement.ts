@@ -1,6 +1,7 @@
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import {
   UNDELIVERED_SEND_STORE_NAMES,
+  legacySendHeader,
   undeliveredSendRecordKey,
   undeliveredSendRecordPrefix,
 } from "@traycer-clients/shared/undelivered-sends-operations";
@@ -46,35 +47,6 @@ function sendAccountHashes(key: string, value: string): readonly string[] {
   return hashes;
 }
 
-const LEGACY_SEND_FIELDS: Readonly<Record<string, string>> = {
-  [INITIAL]: "handoffs",
-  [STAGED]: "bySurface",
-  [PENDING]: "sends",
-};
-
-interface LegacySendHeader {
-  readonly field: string;
-  readonly version: number;
-  readonly records: Record<string, unknown>;
-}
-
-function legacySendHeader(
-  key: string,
-  value: string | null,
-): LegacySendHeader | null {
-  const field = LEGACY_SEND_FIELDS[key];
-  if (field === undefined || value === null) return null;
-  const header = readSendEntry(value);
-  if (header?.recordStorage === true || !isRecord(header?.state)) return null;
-  const records = header.state[field];
-  if (!isRecord(records)) return null;
-  return {
-    field,
-    version: typeof header.version === "number" ? header.version : 1,
-    records,
-  };
-}
-
 /** Older Chromium snapshots put the whole map in the header. Existing rows win a fold. */
 export function normalizeLegacySendHeaders(
   entries: Map<string, string>,
@@ -83,6 +55,8 @@ export function normalizeLegacySendHeaders(
   for (const [key, value] of entries) {
     const header = legacySendHeader(key, value);
     if (header === null) continue;
+    if (header.recordStorage && Object.keys(header.records).length === 0)
+      continue;
     for (const [id, record] of Object.entries(header.records)) {
       const recordKey = undeliveredSendRecordKey(key, id);
       if (!entries.has(recordKey))
@@ -99,6 +73,18 @@ export function normalizeLegacySendHeaders(
     changed.push(key);
   }
   return changed;
+}
+
+/** Identify 1.5.x sends which predate the desktop landing-send stamps. */
+export function markImportedInitialChatDeadline(
+  key: string,
+  value: string,
+): string {
+  if (!key.startsWith(INITIAL_PREFIX)) return value;
+  const record = readSendEntry(value);
+  if (record?.status !== "pending" || typeof record.createdAt !== "number")
+    return value;
+  return JSON.stringify({ ...record, importedPending: true });
 }
 
 export function sendEntryOwnedBy(

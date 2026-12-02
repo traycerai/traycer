@@ -18,6 +18,7 @@
  * second time.
  */
 import { toast } from "sonner";
+import { v5 as uuidv5 } from "uuid";
 import type {
   HostRequester,
   VersionedHostRequester,
@@ -34,6 +35,7 @@ import {
   acknowledgeLandingDeliveries,
   confirmDeliveredLandingDraftDelete,
   desktopLandingSends,
+  hasSavedLandingRecovery,
   readLandingSendStamps,
   selectLandingSendStamp,
   settleLandingSend,
@@ -42,10 +44,17 @@ import {
 } from "@/lib/persist/landing-sends-port";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
+import {
+  importedPendingStillSaved,
+  sameImportedPending,
+  selectInitialChatHandoff,
+  useInitialChatHandoffStore,
+  type InitialChatHandoff,
+} from "@/stores/epics/initial-chat-handoff-store";
 import {
   dropRetiredLandingDrafts,
   dropSentLandingDraft,
+  emptyLandingDraftWorkspaceSnapshot,
   flushLandingDraftProjection,
   landingDraftFingerprint,
   useLandingDraftStore,
@@ -55,6 +64,9 @@ import {
   deleteDeliveredLandingDraft,
   drainDeliveredDraftWrites,
 } from "@/lib/drafts/draft-mirror-coordinator";
+import { landingDraftAdmission } from "@/lib/drafts/landing-draft-retirement";
+import { composerClipboardPlainText } from "@/lib/composer/composer-clipboard";
+import { collectImageAtoms } from "@/lib/composer/image-atoms";
 
 /** From Send to the look that settles a send still in flight. */
 const HELD_LANDING_SEND_DEADLINE_MS = 90_000;
@@ -409,15 +421,151 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
   };
 
   const stop = useLandingSendStamps.subscribe(reconcile);
+  const stopImported = followImportedHandoffDeadlines(deps, driver.signal);
   landingsSettled.add(reconcile);
   reconcile();
   return () => {
     driver.abort();
+    stopImported();
     landingsSettled.delete(reconcile);
     stop();
     for (const { controller } of waiting.values()) controller.abort();
     waiting.clear();
   };
+}
+
+function followImportedHandoffDeadlines(
+  deps: HeldLandingSendsDeps,
+  signal: AbortSignal,
+): () => void {
+  const waiting = new Set<string>();
+  const reconcile = (): void => {
+    if (signal.aborted) return;
+    for (const handoff of Object.values(
+      useInitialChatHandoffStore.getState().handoffs,
+    )) {
+      if (
+        handoff.importedPending !== true ||
+        handoff.status !== "pending" ||
+        sendingAccount({ accountId: handoff.userId }) !== "signed-in" ||
+        waiting.has(handoff.key)
+      )
+        continue;
+      waiting.add(handoff.key);
+      void settleImportedHandoff(handoff, deps, signal).finally(() => {
+        waiting.delete(handoff.key);
+        reconcile();
+      });
+    }
+  };
+  const stopHandoffs = useInitialChatHandoffStore.subscribe(reconcile);
+  const stopAuth = useAuthStore.subscribe(reconcile);
+  reconcile();
+  return () => {
+    stopHandoffs();
+    stopAuth();
+  };
+}
+
+async function settleImportedHandoff(
+  handoff: InitialChatHandoff,
+  deps: HeldLandingSendsDeps,
+  signal: AbortSignal,
+): Promise<void> {
+  const deadline = handoff.createdAt + HELD_LANDING_SEND_DEADLINE_MS;
+  const lookupUntil = Math.max(deadline, Date.now()) + DEADLINE_LOOKUP_MS;
+  const store = useInitialChatHandoffStore;
+  const current = (): boolean =>
+    !signal.aborted &&
+    sendingAccount({ accountId: handoff.userId }) === "signed-in" &&
+    sameImportedPending(
+      selectInitialChatHandoff(store.getState(), handoff),
+      handoff,
+    );
+  await waitFor(Math.max(0, deadline - Date.now()), signal);
+  let landed: boolean | null = null;
+  for (let retries = 0; current(); retries += 1) {
+    try {
+      await withLock(
+        `traycer:imported-handoff:${handoff.key}`,
+        signal,
+        async () => {
+          // A sibling may have settled while this window waited for the lock.
+          await store.persist.rehydrate();
+          if (!current() || !importedPendingStillSaved(handoff)) return;
+          if (landed === null) {
+            landed =
+              handoff.hostId !== null &&
+              handoff.userId !== null &&
+              (await decideAtDeadline(
+                {
+                  accountId: handoff.userId,
+                  hostId: handoff.hostId,
+                  epicId: handoff.epicId,
+                },
+                deps,
+                lookupUntil,
+              )) === "landed";
+          }
+          if (!current() || !importedPendingStillSaved(handoff)) return;
+          if (!landed && !(await restoreImportedHandoffDraft(handoff))) return;
+          if (current())
+            store.getState().finishImportedPending(handoff, landed);
+        },
+      );
+    } catch {
+      // Keep the durable handoff when the destination or its retirement is held.
+    }
+    if (!current()) return;
+    await waitFor(settlementRetryDelay(retries), signal);
+  }
+}
+
+async function restoreImportedHandoffDraft(
+  handoff: InitialChatHandoff,
+): Promise<boolean> {
+  const id = uuidv5(
+    `initial-chat-handoff:${handoff.key}:recovered`,
+    uuidv5.URL,
+  );
+  const admission = landingDraftAdmission(id);
+  if (admission === "unavailable") return false;
+  if (admission === "retired") return true;
+  const saved = hasSavedLandingRecovery(id, handoff.content);
+  if (saved === null) return false;
+  if (saved) return true;
+  const drafts = useLandingDraftStore.getState();
+  const text = composerClipboardPlainText(handoff.content);
+  const document = JSON.stringify(handoff.content);
+  const textOnly = collectImageAtoms(handoff.content).length === 0;
+  const existing = drafts.drafts.some(
+    (draft) =>
+      draft.id === id ||
+      ((JSON.stringify(draft.content) === document ||
+        (textOnly &&
+          collectImageAtoms(draft.content).length === 0 &&
+          composerClipboardPlainText(draft.content) === text)) &&
+        landingDraftAdmission(draft.id) === "allowed"),
+  );
+  if (
+    !existing &&
+    !drafts.installLandingDraft({
+      id,
+      content: handoff.content,
+      selection: null,
+      lastTouchedAt: Date.now(),
+      settings: handoff.settings,
+      composerMode: "chat",
+      workspace: emptyLandingDraftWorkspaceSnapshot(),
+      closed: true,
+      returnedSandbox: null,
+      namedHostId: null,
+      durability: "saved",
+    })
+  )
+    return false;
+  await flushLandingDraftProjection();
+  return true;
 }
 
 /**
@@ -482,7 +630,7 @@ async function settleAtDeadline(
 }
 
 async function decideAtDeadline(
-  stamp: LandingSendStamp,
+  stamp: Pick<LandingSendStamp, "accountId" | "hostId" | "epicId">,
   deps: HeldLandingSendsDeps,
   lookupUntil: number,
 ): Promise<Exclude<LandingSendSettlement, "given-up"> | "account-loading"> {
@@ -514,7 +662,9 @@ async function decideAtDeadline(
  */
 function sendingAccount({
   accountId,
-}: Pick<LandingSendStamp, "accountId">): "signed-in" | "elsewhere" | "loading" {
+}: {
+  readonly accountId: string | null;
+}): "signed-in" | "elsewhere" | "loading" {
   const { status, profile } = useAuthStore.getState();
   if (status === "signing-in") return "loading";
   if (status === "signed-out" || profile === null) return "elsewhere";

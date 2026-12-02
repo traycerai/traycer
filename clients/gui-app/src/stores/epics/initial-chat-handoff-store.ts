@@ -64,6 +64,8 @@ export interface InitialChatHandoff {
   readonly failureReason: string | null;
   readonly createdAt: number;
   readonly updatedAt: number;
+  /** Imported from a build that had no main-process landing send stamp. */
+  readonly importedPending?: true;
 }
 
 export interface RegisterInitialChatHandoffInput extends InitialChatHandoffScope {
@@ -114,6 +116,7 @@ interface InitialChatHandoffStore {
     reason: string,
   ) => boolean;
   consume: (scope: InitialChatHandoffScope) => void;
+  finishImportedPending: (handoff: InitialChatHandoff, landed: boolean) => void;
   resetForTests: () => void;
 }
 
@@ -354,6 +357,18 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
           return { handoffs: next };
         });
       },
+      finishImportedPending: (handoff, landed) => {
+        set((state) => {
+          const current = selectInitialChatHandoff(state, handoff);
+          if (!sameImportedPending(current, handoff)) return state;
+          const next = { ...state.handoffs };
+          if (landed) {
+            const { importedPending: _imported, ...confirmed } = current;
+            next[handoff.key] = confirmed;
+          } else delete next[handoff.key];
+          return { handoffs: next };
+        });
+      },
       resetForTests: () => {
         set({ handoffs: {} });
       },
@@ -550,6 +565,29 @@ export function selectInitialChatHandoff(
 ): InitialChatHandoff | null {
   const key = initialChatHandoffKey(scope);
   return Object.hasOwn(state.handoffs, key) ? state.handoffs[key] : null;
+}
+
+export function sameImportedPending(
+  current: InitialChatHandoff | null,
+  original: InitialChatHandoff,
+): current is InitialChatHandoff {
+  return (
+    current?.importedPending === true &&
+    current.status === "pending" &&
+    current.createdAt === original.createdAt &&
+    current.clientActionId === original.clientActionId
+  );
+}
+
+export function importedPendingStillSaved(
+  handoff: InitialChatHandoff,
+): boolean {
+  const raw = readUndeliveredSend(
+    recordMapStorageKey(persistKey(STORE_KEYS.initialChatHandoff), handoff.key),
+  );
+  if (raw === null) return false;
+  const current: unknown = JSON.parse(raw);
+  return isPersistedHandoff(current) && sameImportedPending(current, handoff);
 }
 
 /**

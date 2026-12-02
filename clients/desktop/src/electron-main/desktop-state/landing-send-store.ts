@@ -119,6 +119,7 @@ export interface LandingSendsLedger {
 export interface LandingDraftCopies {
   /** The content fingerprint of `windowId`'s copy; `null` without one. */
   fingerprint(windowId: string, draftId: string): string | null;
+  recovered?(draftId: string, fingerprint: string): boolean | null;
 }
 
 export interface LandingSendsAnswer {
@@ -509,6 +510,17 @@ export class LandingSendStore {
       return state === "unknown"
         ? unchanged({ kind: "unavailable", reason: "the ledger is unread" })
         : unchanged({ kind: "draft-checked", delivered: state === "retired" });
+    }
+    if (request.kind === "check-recovery-draft") {
+      const saved =
+        this.retirementReady() && this.accountEvidenceReady()
+          ? (copies.recovered?.(request.draftId, request.fingerprint) ?? null)
+          : null;
+      return unchanged(
+        saved === null
+          ? { kind: "unavailable", reason: "saved drafts are not ready" }
+          : { kind: "recovery-draft-checked", saved },
+      );
     }
     if (request.kind === "retire-draft")
       return this.retireDraft(request, windowId);

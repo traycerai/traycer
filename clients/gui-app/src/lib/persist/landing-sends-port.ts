@@ -1,5 +1,6 @@
 import { v4 as uuidv4 } from "uuid";
 import { create } from "zustand";
+import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import type {
   LandingDraftDeleteTarget,
   LandingDraftRetirementSnapshot,
@@ -166,6 +167,18 @@ function callLandingRetirement(
 
 export function desktopLandingDraftIsDelivered(draftId: string): boolean {
   return desktopLandingDraftAdmission(draftId) === "retired";
+}
+
+export function hasSavedLandingRecovery(
+  draftId: string,
+  content: unknown,
+): boolean | null {
+  const answer = callLandingRetirement({
+    kind: "check-recovery-draft",
+    draftId,
+    fingerprint: landingDraftContentFingerprint(content),
+  });
+  return answer.kind === "recovery-draft-checked" ? answer.saved : null;
 }
 
 export type LandingDraftAdmission = "allowed" | "retired" | "unavailable";

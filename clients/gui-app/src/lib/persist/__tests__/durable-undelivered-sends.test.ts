@@ -216,6 +216,28 @@ function recordKey(name: string, id: string): string {
   return `${name}:records:${encodeURIComponent(id)}`;
 }
 
+function seedLegacyHandoff(): string {
+  const id = `${USER}\x1fepic-legacy`;
+  localStorage.setItem(
+    HANDOFFS,
+    JSON.stringify({
+      version: 4,
+      state: {
+        handoffs: {
+          [id]: {
+            ...handoffFor("epic-legacy", "legacy"),
+            key: id,
+            status: "pending",
+            failureReason: null,
+            updatedAt: 1,
+          },
+        },
+      },
+    }),
+  );
+  return id;
+}
+
 function stored(
   main: UndeliveredSendsTestMain,
   name: string,
@@ -503,6 +525,80 @@ describe("undelivered sends on the desktop", () => {
     expect(stored(relaunched, SENDS, "legacy-1")).toMatchObject({
       text: "sent before the upgrade",
     });
+  });
+
+  it("imports the old handoff once the import index recovers in the same window", async () => {
+    const initial = await start(null, nodeUndeliveredSendsFs);
+    await initial.close();
+    const index = join(initial.directory, "import.json");
+    await writeFile(index, "{unreadable");
+    const id = seedLegacyHandoff();
+    const main = await start(initial.directory, nodeUndeliveredSendsFs);
+    const renderer = await openWindow(main, "w1");
+    expect(
+      renderer.handoffs.useInitialChatHandoffStore.getState().handoffs,
+    ).toEqual({});
+    expect(main.read(HANDOFFS)).toBeNull();
+    expect(localStorage.getItem(HANDOFFS)).toContain("message-legacy");
+
+    await rm(index);
+    main.clock.advance(30_000);
+    await main.service.flush();
+    await vi.waitFor(
+      () => {
+        expect(
+          renderer.handoffs.useInitialChatHandoffStore.getState().handoffs[id]
+            ?.content,
+        ).toEqual(MESSAGE_CONTENT);
+        expect(localStorage.getItem(HANDOFFS)).toBeNull();
+      },
+      { timeout: 6_000 },
+    );
+    expect(stored(main, HANDOFFS, id)).toMatchObject({
+      content: MESSAGE_CONTENT,
+    });
+  });
+
+  it("leaves an unreadable first-launch Local Storage handoff unmarked and imports it when readable", async () => {
+    const id = seedLegacyHandoff();
+    const main = await start(null, nodeUndeliveredSendsFs);
+    const getItem = localStorage.getItem.bind(localStorage);
+    const read = vi
+      .spyOn(Storage.prototype, "getItem")
+      .mockImplementation((key) => {
+        if (key === HANDOFFS) throw new Error("unreadable source");
+        return getItem(key);
+      });
+    const remove = vi.spyOn(Storage.prototype, "removeItem");
+    try {
+      const renderer = await openWindow(main, "w1");
+      expect(remove).not.toHaveBeenCalledWith(HANDOFFS);
+      expect(
+        await main.service.importLegacy({
+          family: "sends",
+          scan: { kind: "status" },
+        }),
+      ).toMatchObject({ kind: "kept" });
+      expect(main.read(HANDOFFS)).toBeNull();
+      read.mockRestore();
+
+      await vi.waitFor(
+        () => {
+          expect(
+            renderer.handoffs.useInitialChatHandoffStore.getState().handoffs[id]
+              ?.content,
+          ).toEqual(MESSAGE_CONTENT);
+          expect(localStorage.getItem(HANDOFFS)).toBeNull();
+        },
+        { timeout: 6_000 },
+      );
+      expect(stored(main, HANDOFFS, id)).toMatchObject({
+        content: MESSAGE_CONTENT,
+      });
+    } finally {
+      read.mockRestore();
+      remove.mockRestore();
+    }
   });
 
   it("Clear local app state removes them; a refused clear keeps them", async () => {

@@ -601,8 +601,6 @@ async function migrateLocalStashToMain(
     );
     if (pending.length === 0) {
       await scanEmpty();
-      source.close();
-      await deleteStashDb();
       return;
     }
     const owner = currentDraftBlobOwnerId();

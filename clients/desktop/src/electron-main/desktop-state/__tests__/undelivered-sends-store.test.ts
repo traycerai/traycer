@@ -407,6 +407,33 @@ describe("UndeliveredSendsStore", () => {
     expect(read(second, sendKey("s1"))).toBe(claimed);
   });
 
+  it("leaves a header-only legacy scan undecided and merges later records around real edits", async () => {
+    const first = await launch();
+    const header = JSON.stringify({
+      state: { sends: {} },
+      version: 1,
+      recordStorage: true,
+    });
+    const edited = send("edited", { text: "new text" });
+    const legacy = send("original", { text: "old text" });
+    expect(await importSends(first, { [SENDS]: header })).toMatchObject({
+      kind: "kept",
+    });
+    expect(put(first, SENDS, header, null)).toMatchObject({ kind: "written" });
+    expect(put(first, sendKey("edited"), edited, null)).toMatchObject({
+      kind: "written",
+    });
+    expect(
+      await importSends(first, {
+        [SENDS]: header,
+        [sendKey("edited")]: send("edited", { text: "superseded" }),
+        [sendKey("original")]: legacy,
+      }),
+    ).toEqual({ kind: "done" });
+    expect(read(first, sendKey("edited"))).toBe(edited);
+    expect(read(first, sendKey("original"))).toBe(legacy);
+  });
+
   it("takes the legacy sends in once, whichever window asks first", async () => {
     const first = await launch();
     const imported = send("s1", {});

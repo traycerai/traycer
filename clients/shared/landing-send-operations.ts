@@ -46,6 +46,11 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     legacy: z.strictObject({ confirmedAt: z.number().nullable() }).optional(),
   }),
   z.strictObject({ kind: z.literal("check-draft"), draftId: idSchema }),
+  z.strictObject({
+    kind: z.literal("check-recovery-draft"),
+    draftId: idSchema,
+    fingerprint: stampSchema.shape.fingerprint,
+  }),
   /**
    * Compare-and-set: only a draft with no stamp is stamped, and only when
    * the sending window's own copy in main is the content being sent.
@@ -157,6 +162,7 @@ export type LandingSendsResponse =
       readonly snapshot: LandingDraftRetirementSnapshot;
     }
   | { readonly kind: "draft-checked"; readonly delivered: boolean }
+  | { readonly kind: "recovery-draft-checked"; readonly saved: boolean }
   | {
       readonly kind:
         | "listed"

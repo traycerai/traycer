@@ -14,6 +14,12 @@ import { QueryClient } from "@tanstack/react-query";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import type { HostRpcRegistry } from "@/lib/host";
 import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test-main";
+import { UndeliveredSendsTestMain } from "@/lib/persist/__tests__/undelivered-sends-test-main";
+import {
+  nodeUndeliveredSendsFs,
+  UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
+} from "../../../../../desktop/src/electron-main/desktop-state/undelivered-sends-store";
+import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import type { HeldLandingSendClient } from "@/lib/epics/held-landing-sends";
 
@@ -241,6 +247,7 @@ async function openWindow(
     readonly id: string;
     readonly userId: string | null;
     readonly host: FakeHost;
+    readonly legacySends?: UndeliveredSendsTestMain;
   },
 ): Promise<SendWindow> {
   vi.resetModules();
@@ -248,6 +255,18 @@ async function openWindow(
   const port = await import("@/lib/persist/landing-sends-port");
   // The desktop entry installs the channel before the app's stores load.
   port.installDesktopLandingSends(preload.landingSends);
+  if (window.legacySends !== undefined) {
+    const sends = await import("@/lib/persist/undelivered-sends-port");
+    sends.installDesktopUndeliveredSends(
+      window.legacySends.bridgeFor(window.id),
+    );
+    const { importLegacyLocalStorage } =
+      await import("@/lib/persist/desktop-draft-import");
+    await importLegacyLocalStorage(
+      { importLegacy: (request) => main.service.importLegacy(request) },
+      localStorage,
+    );
+  }
   const auth = await import("@/stores/auth/auth-store");
   signIn(auth, window.userId);
   const drafts = await import("@/stores/home/landing-draft-store");
@@ -1021,6 +1040,98 @@ describe("a landing Send on the desktop", () => {
     await after.mirror.applyIncomingDraftDocument(adoptedOffer(DRAFT, HOST));
     expect(shownDrafts(after)).toEqual([]);
   });
+
+  it.each([
+    "no draft",
+    "same window",
+    "different window",
+    "already landed",
+  ] as const)(
+    "settles an imported pending handoff from its original timestamp (%s)",
+    async (existing) => {
+      const host = new FakeHost();
+      const main = await startMain(null);
+      const sends = await UndeliveredSendsTestMain.attach(
+        main,
+        nodeUndeliveredSendsFs,
+        UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
+      );
+      stops.push(() => sends.store.dispose());
+      const epicId = "legacy-epic";
+      const key = `${ALICE}\x1f${epicId}`;
+      const sourceKey = "traycer-gui-app:initial-chat-handoffs";
+      const createdAt = Date.now() - 30_000;
+      localStorage.setItem(
+        sourceKey,
+        JSON.stringify({
+          version: 4,
+          state: {
+            handoffs: {
+              [key]: {
+                key,
+                epicId,
+                createdAt,
+                updatedAt: createdAt,
+                hostId: HOST,
+                userId: ALICE,
+                status: "pending",
+                chatId: "legacy-chat",
+                clientActionId: "legacy-action",
+                messageId: "legacy-message",
+                content: doc("still my words"),
+                settings: PICKED_SETTINGS,
+                placement: null,
+                worktreeIntent: null,
+                failureReason: null,
+              },
+            },
+          },
+        }),
+      );
+      const renderer = await openWindow(main, {
+        id: "w1",
+        userId: ALICE,
+        host,
+        legacySends: sends,
+      });
+      if (existing === "different window") {
+        const sibling = await openWindow(main, {
+          id: "w2",
+          userId: ALICE,
+          host,
+        });
+        await writeDraft(sibling, DRAFT, "still my words");
+      }
+      if (existing === "same window")
+        await writeDraft(renderer, DRAFT, "still my words");
+      if (existing === "already landed") host.epics.add(epicId);
+      const recordKey = `${sourceKey}:records:${encodeURIComponent(key)}`;
+      expect(sends.read(recordKey)).toContain("legacy-message");
+      renderer.drive();
+      await elapse(createdAt + DEADLINE_MS - Date.now() - 1);
+      expect(host.asked).toEqual([]);
+      await elapse(1);
+      if (existing === "already landed") {
+        await vi.waitFor(() => {
+          const saved = sends.read(recordKey);
+          expect(saved).toContain("legacy-message");
+          expect(saved).not.toContain("importedPending");
+        });
+        expect(host.asked).toEqual([epicId]);
+        expect(main.windows.landingProjection("w1").landingDrafts).toEqual([]);
+        return;
+      }
+      await vi.waitFor(() => expect(sends.read(recordKey)).toBe("null"));
+      expect(host.asked).toEqual([epicId]);
+      const restored = ["w1", "w2"].flatMap(
+        (id) => main.windows.landingProjection(id).landingDrafts,
+      );
+      expect(restored.map(({ content }) => content)).toEqual([
+        doc("still my words"),
+      ]);
+      if (existing !== "no draft") expect(restored[0]?.id).toBe(DRAFT);
+    },
+  );
 
   it("drains a released mirror's dispatched upsert before deleting a delivered draft", async () => {
     const host = new FakeHost();
