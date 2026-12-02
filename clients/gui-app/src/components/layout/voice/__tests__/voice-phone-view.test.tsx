@@ -21,6 +21,8 @@ import { toast } from "sonner";
 import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 import type { DirectoryBot } from "@/lib/voice/directory";
 import { setPhoneLayoutOnly } from "@/lib/mobile-app";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { callPlacedFrom } from "../use-composer-call";
 import { useTracySurfaceStore } from "@/stores/bots/tracy-surface-store";
 import {
   useVoiceSessionStore,
@@ -589,5 +591,122 @@ describe("the desktop layout", () => {
 
     expect(screen.queryByTestId("voice-phone-view")).toBeNull();
     expect(screen.queryByTestId("voice-phone-bar")).toBeNull();
+  });
+});
+
+describe("the last call's outcome, under the sign-in it belongs to", () => {
+  const TARGET = { botId: BOT_ID, threadId: null };
+
+  function signInAs(userId: string): void {
+    act(() =>
+      useAuthStore.setState({
+        status: "signed-in",
+        signedOutCause: null,
+        profile: { userId, userName: userId, email: `${userId}@example.com` },
+        contextMetadata: { userId, username: userId },
+      }),
+    );
+  }
+
+  function expectNothingOfTheLastCallDrawn(): void {
+    expect(screen.queryByTestId("voice-outcome")).toBeNull();
+    expect(screen.queryByTestId("voice-phone-view")).toBeNull();
+    expect(screen.queryByTestId("voice-phone-bar")).toBeNull();
+    expect(screen.queryByText(/Tracy/)).toBeNull();
+    expect(callPlacedFrom(useVoiceSessionStore.getState(), TARGET)).toBe(false);
+  }
+
+  afterEach(() => {
+    cleanup();
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
+  });
+
+  it("draws nothing of account A's call for account B, which no call controller saw switch and whose end landed late", () => {
+    signInAs("user-a");
+    markLive(makeDriver());
+    expect(callPlacedFrom(useVoiceSessionStore.getState(), TARGET)).toBe(true);
+
+    signInAs("user-b");
+    act(() => useVoiceSessionStore.getState().sessionEnded("connection"));
+    renderChrome();
+
+    expectNothingOfTheLastCallDrawn();
+  });
+
+  it("draws no bar naming the bot of a live call whose sign-in has been retired", async () => {
+    signInAs("user-a");
+    goLive(makeDriver());
+    await userEvent.click(screen.getByTestId("voice-phone-bot"));
+    expect(
+      (await screen.findByTestId("voice-phone-bar")).textContent,
+    ).toContain("Tracy");
+
+    act(() => useVoiceSessionStore.getState().retireSignIn());
+
+    expect(useVoiceSessionStore.getState().phase).toBe("live");
+    expect(screen.queryByTestId("voice-phone-bar")).toBeNull();
+    expect(screen.queryByText(/Tracy/)).toBeNull();
+  });
+
+  it("draws no line for the same person after a failed attempt's sign-out and a new sign-in", () => {
+    // That `signed-out` follows a dropped bearer: an attempt that fails with
+    // a session held restores it instead.
+    signInAs("user-a");
+    act(() => {
+      useVoiceSessionStore.getState().sessionConnecting(FOCUS, "Tracy");
+      useVoiceSessionStore.getState().sessionEnded("connection");
+    });
+
+    act(() => useAuthStore.getState().setInteractiveAttemptFailed());
+    signInAs("user-a");
+    renderChrome();
+
+    expectNothingOfTheLastCallDrawn();
+  });
+
+  it("draws no line for the same person after a confirmed sign-out and a new sign-in", () => {
+    signInAs("user-a");
+    act(() => {
+      useVoiceSessionStore.getState().sessionConnecting(FOCUS, "Tracy");
+      useVoiceSessionStore.getState().sessionEnded("session-changed");
+    });
+
+    act(() => useAuthStore.getState().setSignedOut());
+    signInAs("user-a");
+    renderChrome();
+
+    expectNothingOfTheLastCallDrawn();
+  });
+
+  it.each<[string, () => void]>([
+    ["a same-account replacement of its credentials", () => signInAs("user-a")],
+    [
+      "a session that went unverified and was recovered",
+      () => {
+        act(() => useAuthStore.setState({ status: "unverified" }));
+        signInAs("user-a");
+      },
+    ],
+    [
+      "a failed sign-in attempt, which restores the session it held",
+      () => {
+        act(() => useAuthStore.getState().setSigningIn("device"));
+        signInAs("user-a");
+      },
+    ],
+  ])("keeps the line through %s", (_label, change) => {
+    signInAs("user-a");
+    act(() => {
+      useVoiceSessionStore.getState().sessionConnecting(FOCUS, "Tracy");
+      useVoiceSessionStore.getState().sessionEnded("connection");
+    });
+
+    change();
+    renderChrome();
+
+    expect(screen.getByTestId("voice-outcome-line").textContent).toBe(
+      "Call ended: connection lost.",
+    );
+    expect(callPlacedFrom(useVoiceSessionStore.getState(), TARGET)).toBe(true);
   });
 });

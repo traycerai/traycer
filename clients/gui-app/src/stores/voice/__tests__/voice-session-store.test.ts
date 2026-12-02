@@ -1,6 +1,11 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { accountBucketHash } from "@traycer-clients/shared/auth/account-bucket-hash";
+import type { RendererAccountRetirement } from "@traycer-clients/shared/auth/account-retirement";
+import { startDesktopAccountRetirements } from "@/providers/desktop-account-retirement";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   callToggleAction,
+  ownsLastCall,
   useVoiceSessionStore,
   type CallFocus,
   type VoiceSessionDriver,
@@ -590,5 +595,192 @@ describe("callToggleAction", () => {
       phase: "ending",
     });
     expect(callToggleAction(useVoiceSessionStore.getState())).toBeNull();
+  });
+});
+
+describe("the sign-in a call's outcome belongs to", () => {
+  it("forgets an idle store's line, title, placement, dial and phone view when the sign-in is retired", () => {
+    const store = useVoiceSessionStore.getState();
+    store.sessionConnecting(FOCUS, "Tracy");
+    store.sessionEnded("connection");
+    store.openDial({ botId: "bot-1", threadId: null }, "Tracy");
+    store.sessionRefused("unavailable", null);
+
+    useVoiceSessionStore.getState().retireSignIn();
+
+    expect(useVoiceSessionStore.getState()).toMatchObject({
+      endReason: null,
+      refusal: null,
+      pausedCopy: null,
+      callTitle: null,
+      placedFrom: null,
+      dial: null,
+      phoneViewOpen: false,
+    });
+  });
+
+  it("leaves a call in progress to its controller, and does not own what it leaves afterwards", () => {
+    const store = useVoiceSessionStore.getState();
+    store.sessionConnecting(FOCUS, "Tracy");
+    expect(ownsLastCall(useVoiceSessionStore.getState())).toBe(true);
+
+    useVoiceSessionStore.getState().retireSignIn();
+
+    expect(useVoiceSessionStore.getState()).toMatchObject({
+      phase: "connecting",
+      callTitle: "Tracy",
+    });
+    expect(ownsLastCall(useVoiceSessionStore.getState())).toBe(false);
+    useVoiceSessionStore.getState().sessionEnded("connection");
+    expect(ownsLastCall(useVoiceSessionStore.getState())).toBe(false);
+  });
+
+  it("gives a call or a dial placed after the retirement the new sign-in, and a claim gives it to the last call", () => {
+    useVoiceSessionStore.getState().retireSignIn();
+    expect(ownsLastCall(useVoiceSessionStore.getState())).toBe(false);
+
+    useVoiceSessionStore
+      .getState()
+      .claimLastCallForSignIn(useVoiceSessionStore.getState().signIn);
+    expect(ownsLastCall(useVoiceSessionStore.getState())).toBe(true);
+
+    useVoiceSessionStore.getState().retireSignIn();
+    useVoiceSessionStore
+      .getState()
+      .openDial({ botId: "bot-1", threadId: null }, "Tracy");
+    expect(ownsLastCall(useVoiceSessionStore.getState())).toBe(true);
+
+    useVoiceSessionStore.getState().retireSignIn();
+    useVoiceSessionStore.getState().sessionConnecting(FOCUS, "Tracy");
+    expect(ownsLastCall(useVoiceSessionStore.getState())).toBe(true);
+  });
+
+  it("claims nothing for a sign-in that a later retirement has moved past", () => {
+    const before = useVoiceSessionStore.getState().signIn;
+    useVoiceSessionStore.getState().retireSignIn();
+
+    useVoiceSessionStore.getState().claimLastCallForSignIn(before);
+
+    expect(ownsLastCall(useVoiceSessionStore.getState())).toBe(false);
+  });
+});
+
+/**
+ * A call belongs to the sign-in it was placed under, which ends when the
+ * window loses its bearer or another account takes it. The auth store is
+ * written as `AuthService` projects each step.
+ */
+describe("the sign-in a call belongs to, as the window's bearer comes and goes", () => {
+  const ACCOUNT = "user-a";
+
+  function signIn(userId: string): void {
+    useAuthStore.setState({
+      ...useAuthStore.getInitialState(),
+      status: "signed-in",
+      profile: { userId, userName: userId, email: `${userId}@example.test` },
+      contextMetadata: { userId, username: userId },
+    });
+  }
+
+  /** A credentials read fault: the bearer goes, and no retirement is named. */
+  function readFault(): void {
+    useAuthStore.getState().setSignedOutUnclassified();
+  }
+
+  function anEndedCall(): void {
+    useVoiceSessionStore.getState().sessionConnecting(FOCUS, "Tracy");
+    useVoiceSessionStore.getState().sessionEnded("connection");
+  }
+
+  function owned(): boolean {
+    return ownsLastCall(useVoiceSessionStore.getState());
+  }
+
+  beforeEach(() => {
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
+    useVoiceSessionStore.setState(useVoiceSessionStore.getInitialState(), true);
+    signIn(ACCOUNT);
+    anEndedCall();
+    expect(owned()).toBe(true);
+  });
+
+  afterEach(() => {
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
+  });
+
+  it("ends the line at a read fault, so the CLI's sign-out and the account's next sign-in show no old line", () => {
+    readFault();
+    expect(owned()).toBe(false);
+
+    signIn(ACCOUNT);
+
+    expect(owned()).toBe(false);
+    expect(useVoiceSessionStore.getState().endReason).toBeNull();
+  });
+
+  it("gives A2 none of A1's call, and lets A2's own call, live or ended, keep A2's sign-in", () => {
+    readFault();
+    signIn(ACCOUNT);
+    expect(owned()).toBe(false);
+
+    useVoiceSessionStore.getState().sessionConnecting(FOCUS, "Tracy");
+    useVoiceSessionStore.getState().sessionLive(RECORD);
+    const placedUnder = useVoiceSessionStore.getState().signIn;
+    // The same account verified again, and its details re-projected.
+    useAuthStore.getState().setCloudVerdictLoss("unreachable");
+    signIn(ACCOUNT);
+
+    expect(useVoiceSessionStore.getState().signIn).toBe(placedUnder);
+    expect(owned()).toBe(true);
+    useVoiceSessionStore.getState().sessionEnded("connection");
+    expect(owned()).toBe(true);
+  });
+
+  it("leaves nothing that hides the next call after a read fault recovers", () => {
+    readFault();
+    signIn(ACCOUNT);
+    expect(owned()).toBe(false);
+
+    anEndedCall();
+
+    expect(owned()).toBe(true);
+    expect(useVoiceSessionStore.getState().endReason).toBe("connection");
+  });
+
+  it("shows A1's line to no later sign-in when the WAL has dropped A's receipt", async () => {
+    const acknowledged =
+      Promise.withResolvers<readonly RendererAccountRetirement[]>();
+    const retirements = startDesktopAccountRetirements({
+      // A's receipt was evicted: only another account's remains.
+      read: () =>
+        Promise.resolve([
+          {
+            accountHash: accountBucketHash("user-b"),
+            id: "22222222-2222-4222-8222-222222222222",
+            emailHashes: [],
+            pending: true,
+          },
+        ]),
+      acknowledge: (receipts) => {
+        acknowledged.resolve(receipts);
+        return Promise.resolve();
+      },
+      failed: () => undefined,
+    });
+    try {
+      readFault();
+      await acknowledged.promise;
+      signIn(ACCOUNT);
+
+      expect(owned()).toBe(false);
+    } finally {
+      retirements.dispose();
+    }
+  });
+
+  it("ends the line when another account takes the window", () => {
+    signIn("user-b");
+
+    expect(owned()).toBe(false);
   });
 });

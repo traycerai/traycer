@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostRequestControlFlowError } from "@traycer-clients/shared/host-client/host-request-coordinator";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostRpcError,
+  RetryableTransportError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import { HOST_RESTARTING_FATAL_CODE } from "@traycer/protocol/framework/index";
+import { markUpdateRestartRefusedBeforeEntry } from "@traycer/protocol/host-transport/remote/rpc-types";
 import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
@@ -974,6 +979,90 @@ describe("createLocalMaintenanceFallbackClient", () => {
     expect(rpcCalls).toEqual(["host.update.check"]);
     expect(served.checkCalls).toEqual([]);
   });
+
+  it.each([
+    { absence: "before dispatch", ipcFails: false, rpcCount: 0 },
+    { absence: "by the catch", ipcFails: false, rpcCount: 1 },
+    { absence: "by the catch", ipcFails: true, rpcCount: 1 },
+    { absence: "after the catch", ipcFails: false, rpcCount: 1 },
+  ])(
+    "uses Install fallback for absence $absence (IPC fails: $ipcFails)",
+    async ({ absence, ipcFails, rpcCount }) => {
+      const served = servingManagement();
+      const ipcFailure = new Error("maintenance IPC failed");
+      if (ipcFails) {
+        vi.spyOn(
+          served.management,
+          "maintenanceInstallVersion",
+        ).mockRejectedValueOnce(ipcFailure);
+      }
+      const fixture = buildOverviewHostFixture({
+        hostId: LOCAL_HOST_ID,
+        isLocalMachine: true,
+      });
+      const refusal = markUpdateRestartRefusedBeforeEntry(
+        new RetryableTransportError({
+          code: "RPC_ERROR",
+          message: "host is restarting",
+          requestId: "install-refused",
+          method: "host.update.install",
+          replaySafetyFromKey: false,
+          fatalDetails: {
+            code: HOST_RESTARTING_FATAL_CODE,
+            reason: "host is restarting",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+            retryable: true,
+            restartIntent: {
+              tombstoneId: "install-refused",
+              expiresAt: null,
+              cause: "update",
+            },
+          },
+        }),
+      );
+      const rpc = vi.fn(() => {
+        if (absence === "by the catch") handshakeAbsent(LOCAL_HOST_ID);
+        return Promise.reject(refusal);
+      });
+      const client = createLocalMaintenanceFallbackClient({
+        client: new Proxy(fixture.client, {
+          get(target, property, receiver): unknown {
+            if (property === "request") return rpc;
+            return Reflect.get(target, property, receiver);
+          },
+        }),
+        localHostId: LOCAL_HOST_ID,
+        management: served.management,
+      });
+      if (absence === "before dispatch") handshakeAbsent(LOCAL_HOST_ID);
+
+      const answer = client.request("host.update.install", {
+        version: "1.2.0",
+        force: false,
+        acceptStoreFormatLoss: false,
+      });
+      if (absence === "after the catch") {
+        await expect(answer).rejects.toBe(refusal);
+        handshakeAbsent(LOCAL_HOST_ID);
+        expect(served.installCalls).toEqual([]);
+      } else if (ipcFails) {
+        await expect(answer).rejects.toBe(ipcFailure);
+        expect(
+          served.management.maintenanceInstallVersion,
+        ).toHaveBeenCalledOnce();
+      } else {
+        await expect(answer).resolves.toEqual({
+          outcome: "accepted",
+          attemptId: null,
+        });
+        expect(served.installCalls).toEqual([
+          { version: "1.2.0", force: false, expectedHostId: LOCAL_HOST_ID },
+        ]);
+      }
+      expect(rpc).toHaveBeenCalledTimes(rpcCount);
+    },
+  );
 
   it("does not re-serve an already-aborted requestWithSignal even if the handshake flips to absent", async () => {
     // Discriminator: without the abort guard, the catch would see
