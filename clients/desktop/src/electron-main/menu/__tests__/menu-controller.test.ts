@@ -1232,6 +1232,11 @@ describe("MenuController", () => {
     const { window, guest, controller } = heldGuestWindows("linux");
     // An agent's key reaches its tab while the person types in the app.
     noteHeldGuestFocus(guest, false);
+    const appFrame = {};
+    window.webContents.focusedFrame = appFrame;
+    electronState.fromFrame.mockImplementation((frame: unknown) =>
+      frame === appFrame ? window.webContents : undefined,
+    );
 
     expect(
       runUnregisteredReloadKey(
