@@ -4,12 +4,15 @@ import {
   parseChatPartBucketName,
   type AccountCacheLeaseRequest,
   type AccountCacheLeaseResult,
+  type IdentityFence,
 } from "@traycer-clients/shared/auth/account-caches";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 
 /** The ledger facts account caches follow (`DesktopStateService`). */
 export interface AccountCacheLedger {
   accountCacheGeneration(accountId: string): number | null;
+  /** `accountCacheGeneration` as it answers now, fixed against later changes. */
+  accountCacheGenerations(): (accountId: string) => number | null;
   provenAccountCacheFloor(hash: string): number | null;
   onCacheAuthorityChanged(listener: () => void): () => void;
 }
@@ -57,6 +60,7 @@ export interface AccountCacheAuthorityOptions {
   readonly files: IdentityFiles;
   readonly notifyRevoked: (windowId: string, leaseId: string) => void;
   readonly broadcastChanged: () => void;
+  /** A new unique id: each lease's, and this process's boot id. */
   readonly newLeaseId: () => string;
   readonly schedule: (delayMs: number, run: () => void) => () => void;
   /** Logged without the error itself: a filesystem error names the account's file. */
@@ -67,6 +71,7 @@ interface ChatPartsLease {
   readonly purpose: "chat-parts";
   readonly leaseId: string;
   readonly windowId: string;
+  readonly documentId: string;
   readonly accountId: string;
   readonly admissionId: number;
   readonly generation: number;
@@ -78,6 +83,7 @@ interface IdentityLease {
   readonly purpose: "identity";
   readonly leaseId: string;
   readonly windowId: string;
+  readonly documentId: string;
   readonly accountId: string;
   readonly hash: string;
   readonly token: string;
@@ -89,13 +95,26 @@ type Lease = ChatPartsLease | IdentityLease;
 
 interface SavedIdentity {
   readonly generation: number;
-  readonly validatedAt: number;
+  /** The fence of the validation that saved it. */
+  readonly boot: string;
+  readonly order: number;
   readonly sealed: string;
 }
 
-const IDENTITY_FORMAT_VERSION = 1;
+/** The documents a window has loaded: the live one, and those it replaced. */
+interface WindowDocuments {
+  current: string;
+  readonly replaced: Set<string>;
+}
+
+const IDENTITY_FORMAT_VERSION = 2;
 const IDENTITY_FILE = /^([0-9a-f]{16})\.json(\.tmp)?$/;
 const SWEEP_RETRY_MS = 30_000;
+/**
+ * A Cache Storage open a replaced document dispatched before it went can still
+ * land after the bucket was deleted; windows sweep again once it has.
+ */
+const LATE_OPEN_SWEEP_MS = 5_000;
 
 function identityFileName(hash: string): string {
   return `${hash}.json`;
@@ -117,34 +136,43 @@ function parseSavedIdentity(raw: string): SavedIdentity | null {
   if (typeof value !== "object" || value === null) return null;
   const formatVersion: unknown = Reflect.get(value, "formatVersion");
   const generation: unknown = Reflect.get(value, "generation");
-  const validatedAt: unknown = Reflect.get(value, "validatedAt");
+  const boot: unknown = Reflect.get(value, "boot");
+  const order: unknown = Reflect.get(value, "order");
   const sealed: unknown = Reflect.get(value, "sealed");
   if (
     formatVersion !== IDENTITY_FORMAT_VERSION ||
     typeof generation !== "number" ||
     !Number.isSafeInteger(generation) ||
-    typeof validatedAt !== "number" ||
-    !Number.isFinite(validatedAt) ||
+    typeof boot !== "string" ||
+    typeof order !== "number" ||
+    !Number.isSafeInteger(order) ||
     typeof sealed !== "string"
   ) {
     return null;
   }
-  return { generation, validatedAt, sealed };
+  return { generation, boot, order, sealed };
 }
 
 /**
  * Main's authority over account caches, under the preference ledger.
  *
- * A window reads or writes an account's caches only under a lease for the
- * account's current cache generation, and main revokes a lease the moment
- * that generation ends. A chat-parts lease is also bound to the admission it
- * was granted under. An identity lease is bound to the credential main holds
- * on disk, checked again at every operation: a launch that has not published
- * its session yet can read what that credential saved, and a sibling's new
- * bearer for the same account ends the old one's reads and writes.
+ * A window reads an account's caches only under a lease for the account's
+ * current cache generation, and main revokes a lease the moment that
+ * generation ends. A chat-parts lease is also bound to the admission it was
+ * granted under. An identity lease is bound to the credential main holds on
+ * disk, checked again at every read: a launch that has not published its
+ * session yet can read what that credential saved, and a sibling's new bearer
+ * for the same account ends the old one's reads.
+ *
+ * A validation saves no lease. It takes a fence before it starts, and main
+ * saves its result only in the generation the account had at the fence,
+ * while the credentials file holds the bearer it validated, and never over a
+ * validation fenced later. Nothing is left in main for a result no one saves.
  *
  * A revoked chat-parts lease opens nothing more, and its window releases it
- * once what it started has settled. A bucket is offered for deletion only
+ * once what it started has settled. A document a window replaced, by a reload
+ * or a crash, holds nothing: its leases end when main hears it went, or when
+ * the document after it first asks. A bucket is offered for deletion only
  * when its generation is below the proven floor and no lease names it, so a
  * retired generation can never be opened again.
  *
@@ -154,15 +182,29 @@ function parseSavedIdentity(raw: string): SavedIdentity | null {
 export class AccountCacheAuthority {
   private readonly options: AccountCacheAuthorityOptions;
   private readonly leases = new Map<string, Lease>();
+  private readonly documents = new Map<string, WindowDocuments>();
+  private readonly boot: string;
+  /** Bumped at every ledger change, so a fence names the state it read. */
+  private ledgerVersion = 0;
+  private readonly generationsAt = new Map<
+    number,
+    (accountId: string) => number | null
+  >();
+  private nextOrder = 0;
   private identityWork: Promise<void> = Promise.resolve();
   private cancelSweepRetry: (() => void) | null = null;
+  private readonly cancelLateSweeps = new Set<() => void>();
   private readonly stops: Array<() => void> = [];
   private disposed = false;
 
   constructor(options: AccountCacheAuthorityOptions) {
     this.options = options;
+    this.boot = options.newLeaseId();
     this.stops.push(
-      options.ledger.onCacheAuthorityChanged(() => this.revalidate()),
+      options.ledger.onCacheAuthorityChanged(() => {
+        this.ledgerVersion += 1;
+        this.revalidate();
+      }),
       options.admissions.onAdmission(() => this.revalidate()),
       options.credentials.onChange(() => this.revalidate()),
     );
@@ -171,14 +213,20 @@ export class AccountCacheAuthority {
 
   async lease(
     windowId: string,
+    documentId: string,
     request: AccountCacheLeaseRequest,
   ): Promise<AccountCacheLeaseResult> {
-    if (this.disposed) return { kind: "held" };
+    if (this.disposed || !this.enter(windowId, documentId))
+      return { kind: "held" };
     if (request.purpose === "chat-parts") {
-      return this.leaseChatParts(windowId, request.accountId);
+      return this.leaseChatParts(windowId, documentId, request.accountId);
     }
     const credential = await this.currentCredential();
-    if (this.disposed || credential?.token !== request.token)
+    if (
+      this.disposed ||
+      credential?.token !== request.token ||
+      !this.isCurrent(windowId, documentId)
+    )
       return { kind: "held" };
     const generation = this.options.ledger.accountCacheGeneration(
       credential.accountId,
@@ -188,6 +236,7 @@ export class AccountCacheAuthority {
       purpose: "identity",
       leaseId: this.options.newLeaseId(),
       windowId,
+      documentId,
       accountId: credential.accountId,
       hash: credentialAccountHash(credential.accountId),
       token: credential.token,
@@ -213,8 +262,20 @@ export class AccountCacheAuthority {
       this.options.broadcastChanged();
   }
 
+  /**
+   * The window's renderer died. A reload needs no call: the next document's
+   * first request replaces the one before it.
+   */
+  documentGone(windowId: string): void {
+    const documents = this.documents.get(windowId);
+    if (documents === undefined) return;
+    documents.replaced.add(documents.current);
+    this.releaseDocument(windowId, documents.current);
+  }
+
   /** A closed window opens nothing more. */
   windowClosed(windowId: string): void {
+    this.documents.delete(windowId);
     let released = false;
     for (const lease of [...this.leases.values()]) {
       if (lease.windowId !== windowId) continue;
@@ -224,7 +285,12 @@ export class AccountCacheAuthority {
     if (released) this.options.broadcastChanged();
   }
 
-  retiredBuckets(names: readonly string[]): readonly string[] {
+  retiredBuckets(
+    windowId: string,
+    documentId: string,
+    names: readonly string[],
+  ): readonly string[] {
+    if (!this.enter(windowId, documentId)) return [];
     const named = new Set<string>();
     for (const lease of this.leases.values()) {
       if (lease.purpose === "chat-parts") named.add(lease.bucket);
@@ -265,31 +331,55 @@ export class AccountCacheAuthority {
     }
   }
 
+  /**
+   * A fence for a validation about to start. It reads the ledger here, before
+   * the validation's request can go out, and orders it after every fence
+   * issued before.
+   */
+  identityFence(): IdentityFence | null {
+    if (this.disposed) return null;
+    if (!this.generationsAt.has(this.ledgerVersion))
+      this.generationsAt.set(
+        this.ledgerVersion,
+        this.options.ledger.accountCacheGenerations(),
+      );
+    const order = this.nextOrder;
+    this.nextOrder += 1;
+    return { boot: this.boot, version: this.ledgerVersion, order };
+  }
+
   async writeIdentity(
-    windowId: string,
-    leaseId: string,
+    fence: IdentityFence,
+    token: string,
+    accountId: string,
     identity: string,
-    validatedAt: number,
   ): Promise<void> {
-    if (!this.options.sealer.available()) return;
+    if (!this.options.sealer.available() || fence.boot !== this.boot) return;
+    if (fence.order >= this.nextOrder) return;
+    const generation = this.generationsAt.get(fence.version)?.(accountId);
+    if (generation === undefined || generation === null) return;
+    const hash = credentialAccountHash(accountId);
     try {
       await this.enqueue(async () => {
-        const lease = await this.liveIdentity(windowId, leaseId);
-        if (lease === null) return;
-        const saved = await this.readSaved(lease.hash);
+        if (!(await this.savable(token, accountId, generation))) return;
+        const saved = await this.readSaved(hash);
+        // Only one main runs at a time, so what an earlier one saved was
+        // fenced before any fence of this one.
         if (
           saved !== null &&
-          saved.generation === lease.generation &&
-          saved.validatedAt > validatedAt
+          saved.generation === generation &&
+          saved.boot === this.boot &&
+          saved.order > fence.order
         )
           return;
-        if ((await this.liveIdentity(windowId, leaseId)) === null) return;
+        if (!(await this.savable(token, accountId, generation))) return;
         await this.options.files.write(
-          identityFileName(lease.hash),
+          identityFileName(hash),
           `${JSON.stringify({
             formatVersion: IDENTITY_FORMAT_VERSION,
-            generation: lease.generation,
-            validatedAt,
+            generation,
+            boot: this.boot,
+            order: fence.order,
             sealed: this.options.sealer.seal(identity),
           })}\n`,
         );
@@ -307,11 +397,59 @@ export class AccountCacheAuthority {
     for (const stop of this.stops.splice(0)) stop();
     this.cancelSweepRetry?.();
     this.cancelSweepRetry = null;
+    for (const cancel of this.cancelLateSweeps) cancel();
+    this.cancelLateSweeps.clear();
     this.leases.clear();
+    this.documents.clear();
+  }
+
+  /**
+   * Whether `documentId` may act for `windowId`. The first request of a new
+   * document means every earlier one went: requests from one renderer arrive
+   * in the order it sent them. A replaced document is refused.
+   */
+  private enter(windowId: string, documentId: string): boolean {
+    const documents = this.documents.get(windowId);
+    if (documents === undefined) {
+      this.documents.set(windowId, {
+        current: documentId,
+        replaced: new Set(),
+      });
+      return true;
+    }
+    if (documents.current === documentId) return true;
+    if (documents.replaced.has(documentId)) return false;
+    const previous = documents.current;
+    documents.replaced.add(previous);
+    documents.current = documentId;
+    this.releaseDocument(windowId, previous);
+    return true;
+  }
+
+  private isCurrent(windowId: string, documentId: string): boolean {
+    return this.documents.get(windowId)?.current === documentId;
+  }
+
+  private releaseDocument(windowId: string, documentId: string): void {
+    let released = false;
+    for (const lease of [...this.leases.values()]) {
+      if (lease.windowId !== windowId || lease.documentId !== documentId)
+        continue;
+      this.leases.delete(lease.leaseId);
+      released ||= lease.purpose === "chat-parts";
+    }
+    if (!released || this.disposed) return;
+    this.options.broadcastChanged();
+    const cancel = this.options.schedule(LATE_OPEN_SWEEP_MS, () => {
+      this.cancelLateSweeps.delete(cancel);
+      this.options.broadcastChanged();
+    });
+    this.cancelLateSweeps.add(cancel);
   }
 
   private leaseChatParts(
     windowId: string,
+    documentId: string,
     accountId: string,
   ): AccountCacheLeaseResult {
     const admission = this.options.admissions.current();
@@ -322,6 +460,7 @@ export class AccountCacheAuthority {
       purpose: "chat-parts",
       leaseId: this.options.newLeaseId(),
       windowId,
+      documentId,
       accountId,
       admissionId: admission.admissionId,
       generation,
@@ -369,6 +508,7 @@ export class AccountCacheAuthority {
     const credential = await this.currentCredential();
     if (
       lease.revoked ||
+      !this.leases.has(leaseId) ||
       credential?.token !== lease.token ||
       credential.accountId !== lease.accountId ||
       this.options.ledger.accountCacheGeneration(lease.accountId) !==
@@ -376,6 +516,21 @@ export class AccountCacheAuthority {
     )
       return null;
     return lease;
+  }
+
+  /** The file holds `token` for `accountId`, and its generation is still `generation`. */
+  private async savable(
+    token: string,
+    accountId: string,
+    generation: number,
+  ): Promise<boolean> {
+    const credential = await this.currentCredential();
+    return (
+      !this.disposed &&
+      credential?.token === token &&
+      credential.accountId === accountId &&
+      this.options.ledger.accountCacheGeneration(accountId) === generation
+    );
   }
 
   private chatPartsHolds(lease: ChatPartsLease): boolean {
@@ -415,6 +570,8 @@ export class AccountCacheAuthority {
 
   private revoke(lease: Lease): void {
     lease.revoked = true;
+    // An identity lease names no bucket: once revoked it holds nothing back.
+    if (lease.purpose === "identity") this.leases.delete(lease.leaseId);
     this.options.notifyRevoked(lease.windowId, lease.leaseId);
   }
 

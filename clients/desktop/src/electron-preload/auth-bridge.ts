@@ -5,6 +5,7 @@ import type {
 import type {
   AccountCacheAuthority,
   AccountCacheLeaseResult,
+  IdentityFence,
 } from "@traycer-clients/shared/auth/account-caches";
 import {
   type SandboxSetupBuildCalls,
@@ -941,11 +942,23 @@ export interface AuthSessionBridgeSurface {
   readonly accountCaches: AccountCacheAuthority;
 }
 
+/**
+ * This document's id, sent with every request that may take or keep a lease,
+ * so main ends what a document it replaced still held.
+ */
+function newDocumentId(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
 function buildAccountCachesBridge(): AccountCacheAuthority {
+  const documentId = newDocumentId();
   return {
     lease: (request) =>
       ipcRenderer.invoke(
         RunnerHostInvoke.accountCachesLease,
+        documentId,
         request,
       ) as Promise<AccountCacheLeaseResult>,
     release: (leaseId) =>
@@ -956,6 +969,7 @@ function buildAccountCachesBridge(): AccountCacheAuthority {
     retiredBuckets: (names) =>
       ipcRenderer.invoke(
         RunnerHostInvoke.accountCachesRetiredBuckets,
+        documentId,
         names,
       ) as Promise<readonly string[]>,
     readIdentity: (leaseId) =>
@@ -963,12 +977,17 @@ function buildAccountCachesBridge(): AccountCacheAuthority {
         RunnerHostInvoke.accountCachesReadIdentity,
         leaseId,
       ) as Promise<string | null>,
-    writeIdentity: (leaseId, identity, validatedAt) =>
+    identityFence: () =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.accountCachesIdentityFence,
+      ) as Promise<IdentityFence | null>,
+    writeIdentity: (fence, token, accountId, identity) =>
       ipcRenderer.invoke(
         RunnerHostInvoke.accountCachesWriteIdentity,
-        leaseId,
+        fence,
+        token,
+        accountId,
         identity,
-        validatedAt,
       ) as Promise<void>,
     onRevoked: (listener) => {
       const subscription = subscribe<string>(

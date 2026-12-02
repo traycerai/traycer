@@ -75,8 +75,11 @@ export interface AccountCacheMain {
   readonly session: DesktopAuthSession;
   readonly authority: AccountCacheAuthority;
   readonly identities: MemoryIdentityFiles;
-  /** The authority as window `windowId`'s renderer reaches it. */
-  window(windowId: string): RendererAccountCacheAuthority;
+  /**
+   * The authority as a document of window `windowId` reaches it; another
+   * `documentId` in the same window is the document a reload put there.
+   */
+  window(windowId: string, documentId: string): RendererAccountCacheAuthority;
   /** A sign-out receipt for `accountId`, applied and proven as main does. */
   retireByReceipt(accountId: string, receiptId: string): Promise<void>;
   /** Quit and launch main again: same folder and saved identities, nothing published. */
@@ -145,16 +148,21 @@ async function launchMain(
     schedule: () => () => undefined,
     warn: () => undefined,
   });
-  const window = (windowId: string): RendererAccountCacheAuthority => ({
-    lease: (request) => authority.lease(windowId, request),
+  const window = (
+    windowId: string,
+    documentId: string,
+  ): RendererAccountCacheAuthority => ({
+    lease: (request) => authority.lease(windowId, documentId, request),
     release: (leaseId) => {
       authority.release(windowId, leaseId);
       return Promise.resolve();
     },
-    retiredBuckets: (names) => Promise.resolve(authority.retiredBuckets(names)),
+    retiredBuckets: (names) =>
+      Promise.resolve(authority.retiredBuckets(windowId, documentId, names)),
     readIdentity: (leaseId) => authority.readIdentity(windowId, leaseId),
-    writeIdentity: (leaseId, identity, validatedAt) =>
-      authority.writeIdentity(windowId, leaseId, identity, validatedAt),
+    identityFence: () => Promise.resolve(authority.identityFence()),
+    writeIdentity: (fence, token, accountId, identity) =>
+      authority.writeIdentity(fence, token, accountId, identity),
     onRevoked: (listener) => {
       const listeners = revokeListeners.get(windowId) ?? new Set();
       listeners.add(listener);

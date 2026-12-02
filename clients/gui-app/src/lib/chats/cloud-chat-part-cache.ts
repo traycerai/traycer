@@ -268,8 +268,14 @@ export async function clearChatPartCache(
 interface ChatPartLeasing {
   readonly authority: AccountCacheAuthority;
   readonly storage: ChatPartCacheDirectory | undefined;
-  /** Leases main revoked before this window heard it grant them. */
+  /**
+   * Leases main revoked before this window heard it grant them. Kept only
+   * while a chat-parts request is out: a revocation heard with none out is
+   * for a lease already heard, or not a chat-parts one.
+   */
   readonly revokedEarly: Set<string>;
+  /** Chat-parts lease requests still out. */
+  requesting: number;
   readonly adapters: Set<LeasedChatPartCache>;
   /** A lease was released: buckets it named may now be retired. */
   sweep(): void;
@@ -338,6 +344,7 @@ export function startChatPartLeases(
     authority,
     storage,
     revokedEarly: new Set(),
+    requesting: 0,
     adapters: new Set(),
     sweep,
   };
@@ -345,7 +352,7 @@ export function startChatPartLeases(
   const stopRevoked = authority.onRevoked((leaseId) => {
     let held = false;
     for (const adapter of current.adapters) held ||= adapter.revoke(leaseId);
-    if (!held) current.revokedEarly.add(leaseId);
+    if (!held && current.requesting > 0) current.revokedEarly.add(leaseId);
   });
   const stopChanged = authority.onAuthorityChanged(() => {
     for (const adapter of current.adapters) adapter.authorityChanged();
@@ -485,6 +492,16 @@ class LeasedChatPartCache implements ChatPartCache {
   }
 
   private async request(): Promise<AccountCacheLease | null> {
+    this.leasing.requesting += 1;
+    try {
+      return await this.requestOnce();
+    } finally {
+      this.leasing.requesting -= 1;
+      if (this.leasing.requesting === 0) this.leasing.revokedEarly.clear();
+    }
+  }
+
+  private async requestOnce(): Promise<AccountCacheLease | null> {
     let result: AccountCacheLeaseResult;
     try {
       result = await this.leasing.authority.lease({

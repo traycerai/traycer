@@ -7,6 +7,7 @@ import {
   LEGACY_CHAT_PART_BUCKET,
   type AccountCacheLeaseRequest,
   type AccountCacheLeaseResult,
+  type IdentityFence,
 } from "@traycer-clients/shared/auth/account-caches";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import type { DesktopAuthSessionSnapshot } from "../../../ipc-contracts/window-types";
@@ -32,6 +33,9 @@ const ACCOUNT_B = "account-b";
 const HASH_A = credentialAccountHash(ACCOUNT_A);
 const HASH_B = credentialAccountHash(ACCOUNT_B);
 const WINDOW = "window-1";
+const DOCUMENT = "document-1";
+/** The document a reload of WINDOW put in place of DOCUMENT. */
+const RELOADED = "document-2";
 
 function signedIn(userId: string, token: string): DesktopAuthSessionSnapshot {
   return {
@@ -120,41 +124,47 @@ async function boot(session: DesktopAuthSessionSnapshot | null) {
   const sealer = { on: true };
   const revoked: string[] = [];
   const warnings: unknown[][] = [];
-  let leases = 0;
-  const authority = new AccountCacheAuthority({
-    ledger: service,
-    admissions,
-    credentials: {
-      current: () => Promise.resolve(file.current),
-      onChange: (listener) => {
-        fileListeners.add(listener);
-        return () => {
-          fileListeners.delete(listener);
-        };
+  let ids = 0;
+  /** Main's authority; called again, the authority of main launched anew. */
+  const launch = (): AccountCacheAuthority => {
+    const authority = new AccountCacheAuthority({
+      ledger: service,
+      admissions,
+      credentials: {
+        current: () => Promise.resolve(file.current),
+        onChange: (listener) => {
+          fileListeners.add(listener);
+          return () => {
+            fileListeners.delete(listener);
+          };
+        },
       },
-    },
-    sealer: {
-      available: () => sealer.on,
-      seal: (plain) => `sealed:${plain}`,
-      open: (sealed) =>
-        sealed.startsWith("sealed:") ? sealed.slice("sealed:".length) : null,
-    },
-    files,
-    notifyRevoked: (_windowId, leaseId) => {
-      revoked.push(leaseId);
-    },
-    broadcastChanged: () => undefined,
-    newLeaseId: () => `lease-${++leases}`,
-    schedule: () => () => undefined,
-    warn: (...args) => {
-      warnings.push(args);
-    },
-  });
-  authorities.push(authority);
+      sealer: {
+        available: () => sealer.on,
+        seal: (plain) => `sealed:${plain}`,
+        open: (sealed) =>
+          sealed.startsWith("sealed:") ? sealed.slice("sealed:".length) : null,
+      },
+      files,
+      notifyRevoked: (_windowId, leaseId) => {
+        revoked.push(leaseId);
+      },
+      broadcastChanged: () => undefined,
+      newLeaseId: () => `id-${++ids}`,
+      schedule: () => () => undefined,
+      warn: (...args) => {
+        warnings.push(args);
+      },
+    });
+    authorities.push(authority);
+    return authority;
+  };
+  const authority = launch();
 
   const lease = (
     request: AccountCacheLeaseRequest,
-  ): Promise<AccountCacheLeaseResult> => authority.lease(WINDOW, request);
+  ): Promise<AccountCacheLeaseResult> =>
+    authority.lease(WINDOW, DOCUMENT, request);
   const granted = async (request: AccountCacheLeaseRequest) => {
     const result = await lease(request);
     if (result.kind !== "granted") throw new Error("lease held");
@@ -163,6 +173,19 @@ async function boot(session: DesktopAuthSessionSnapshot | null) {
   const chatParts = (accountId: string) =>
     granted({ purpose: "chat-parts", accountId });
   const identity = (token: string) => granted({ purpose: "identity", token });
+  const retired = (names: readonly string[]) =>
+    authority.retiredBuckets(WINDOW, DOCUMENT, names);
+  const fence = (): IdentityFence => {
+    const issued = authority.identityFence();
+    if (issued === null) throw new Error("no fence");
+    return issued;
+  };
+  /** What A's validation of `token`, fenced by `fenced`, returned is saved. */
+  const save = (fenced: IdentityFence, token: string, saved: string) =>
+    authority.writeIdentity(fenced, token, ACCOUNT_A, saved);
+  /** A's saved identity, as a launch holding `token` reads it. */
+  const readAs = async (token: string) =>
+    authority.readIdentity(WINDOW, (await identity(token)).leaseId);
   const retireByReceipt = async (accountHash: string, id: string) => {
     await service.observeAccountRetirements([{ accountHash, id, epoch: 1 }]);
     await service.flush();
@@ -172,13 +195,16 @@ async function boot(session: DesktopAuthSessionSnapshot | null) {
     for (const listener of fileListeners) listener();
   };
   /** The CLI rewrote the file; main's watcher has not reported it yet. */
-  const rewriteCredentialUnheard = (accountId: string, token: string) => {
-    file.current = { accountId, token };
+  const rewriteCredentialUnheard = (
+    credential: { accountId: string; token: string } | null,
+  ) => {
+    file.current = credential;
   };
   return {
     service,
     authSession,
     authority,
+    launch,
     files,
     sealer,
     faults,
@@ -187,6 +213,10 @@ async function boot(session: DesktopAuthSessionSnapshot | null) {
     lease,
     chatParts,
     identity,
+    retired,
+    fence,
+    save,
+    readAs,
     retireByReceipt,
     replaceCredential,
     rewriteCredentialUnheard,
@@ -211,7 +241,7 @@ describe("chat part buckets", () => {
     expect(
       await main.lease({ purpose: "chat-parts", accountId: ACCOUNT_A }),
     ).toEqual({ kind: "held" });
-    expect(main.authority.retiredBuckets([before.bucket ?? ""])).toEqual([]);
+    expect(main.retired([before.bucket ?? ""])).toEqual([]);
 
     main.faults.failSync = false;
     await main.service.flush();
@@ -219,10 +249,10 @@ describe("chat part buckets", () => {
     expect(after.bucket).toBe(chatPartBucketName(HASH_A, 1));
     const names = [before.bucket ?? "", after.bucket ?? ""];
     // The revoked lease still names the old bucket until its window lets go.
-    expect(main.authority.retiredBuckets(names)).toEqual([]);
+    expect(main.retired(names)).toEqual([]);
 
     main.authority.release(WINDOW, before.leaseId);
-    expect(main.authority.retiredBuckets(names)).toEqual([before.bucket]);
+    expect(main.retired(names)).toEqual([before.bucket]);
   });
 
   it("retires what a Clear ended for every account, and nothing it cannot prove", async () => {
@@ -238,14 +268,12 @@ describe("chat part buckets", () => {
       bAhead,
       foreign,
     ];
-    expect(main.authority.retiredBuckets(listed)).toEqual([
-      LEGACY_CHAT_PART_BUCKET,
-    ]);
+    expect(main.retired(listed)).toEqual([LEGACY_CHAT_PART_BUCKET]);
 
     await main.service.clear({ requestId: "clear" });
     expect(main.revoked).toEqual([a0.leaseId]);
     main.authority.release(WINDOW, a0.leaseId);
-    expect(main.authority.retiredBuckets(listed)).toEqual([
+    expect(main.retired(listed)).toEqual([
       LEGACY_CHAT_PART_BUCKET,
       a0.bucket,
       b0,
@@ -254,9 +282,9 @@ describe("chat part buckets", () => {
     // A window that listed before another opened A's next bucket deletes
     // only what main names, never by what it does not see.
     const a1 = await main.chatParts(ACCOUNT_A);
-    expect(
-      main.authority.retiredBuckets([a0.bucket ?? "", a1.bucket ?? ""]),
-    ).toEqual([a0.bucket]);
+    expect(main.retired([a0.bucket ?? "", a1.bucket ?? ""])).toEqual([
+      a0.bucket,
+    ]);
   });
 
   it("leaves B's bucket while only A has a pending retirement", async () => {
@@ -265,9 +293,7 @@ describe("chat part buckets", () => {
     const b0 = chatPartBucketName(HASH_B, 0);
     await main.retireByReceipt(HASH_A, "receipt-a");
     main.authority.release(WINDOW, a0.leaseId);
-    expect(main.authority.retiredBuckets([a0.bucket ?? "", b0])).toEqual([
-      a0.bucket,
-    ]);
+    expect(main.retired([a0.bucket ?? "", b0])).toEqual([a0.bucket]);
   });
 
   it("changes nothing when a receipt it already applied is seen again", async () => {
@@ -279,18 +305,42 @@ describe("chat part buckets", () => {
     await main.retireByReceipt(HASH_A, "receipt-a");
     expect(main.revoked).toHaveLength(revokedBefore);
     expect((await main.chatParts(ACCOUNT_A)).bucket).toBe(current.bucket);
-    expect(main.authority.retiredBuckets([current.bucket ?? ""])).toEqual([]);
+    expect(main.retired([current.bucket ?? ""])).toEqual([]);
   });
 
   it("releases a closed window's leases", async () => {
     const main = await boot(signedIn(ACCOUNT_A, "token-a1"));
     const a0 = await main.chatParts(ACCOUNT_A);
     await main.retireByReceipt(HASH_A, "receipt-a");
-    expect(main.authority.retiredBuckets([a0.bucket ?? ""])).toEqual([]);
+    expect(main.retired([a0.bucket ?? ""])).toEqual([]);
     main.authority.windowClosed(WINDOW);
-    expect(main.authority.retiredBuckets([a0.bucket ?? ""])).toEqual([
-      a0.bucket,
-    ]);
+    expect(main.retired([a0.bucket ?? ""])).toEqual([a0.bucket]);
+  });
+
+  it("ends a reloaded document's leases at the next document's first request, and refuses the old one after", async () => {
+    const main = await boot(signedIn(ACCOUNT_A, "token-a1"));
+    const a0 = await main.chatParts(ACCOUNT_A);
+    await main.retireByReceipt(HASH_A, "receipt-a");
+
+    expect(
+      main.authority.retiredBuckets(WINDOW, RELOADED, [a0.bucket ?? ""]),
+    ).toEqual([a0.bucket]);
+    expect(
+      await main.lease({ purpose: "chat-parts", accountId: ACCOUNT_A }),
+    ).toEqual({ kind: "held" });
+    expect(main.retired([a0.bucket ?? ""])).toEqual([]);
+  });
+
+  it("ends a crashed document's leases when its renderer goes", async () => {
+    const main = await boot(signedIn(ACCOUNT_A, "token-a1"));
+    const a0 = await main.chatParts(ACCOUNT_A);
+    await main.retireByReceipt(HASH_A, "receipt-a");
+    const fromAnotherWindow = () =>
+      main.authority.retiredBuckets("window-2", DOCUMENT, [a0.bucket ?? ""]);
+    expect(fromAnotherWindow()).toEqual([]);
+
+    main.authority.documentGone(WINDOW);
+    expect(fromAnotherWindow()).toEqual([a0.bucket]);
   });
 });
 
@@ -300,68 +350,81 @@ describe("the saved identity", () => {
     expect(
       await main.lease({ purpose: "chat-parts", accountId: ACCOUNT_A }),
     ).toEqual({ kind: "held" });
-    const first = await main.identity("token-a1");
-    await main.authority.writeIdentity(WINDOW, first.leaseId, "a1", 100);
+    await main.save(main.fence(), "token-a1", "a1");
 
     // The next launch, still before any window publishes.
-    const next = await main.identity("token-a1");
-    expect(await main.authority.readIdentity(WINDOW, next.leaseId)).toBe("a1");
+    expect(await main.readAs("token-a1")).toBe("a1");
     expect(
       await main.lease({ purpose: "identity", token: "token-old" }),
     ).toEqual({ kind: "held" });
   });
 
+  it("saves a sign-in's validation once the file holds the bearer it validated", async () => {
+    const main = await boot(null);
+    main.rewriteCredentialUnheard(null);
+    const fenced = main.fence();
+
+    await main.save(fenced, "token-new", "early");
+    expect(main.files.saved.size).toBe(0);
+    main.replaceCredential(ACCOUNT_A, "token-new");
+    await main.save(fenced, "token-new", "signed-in");
+    expect(await main.readAs("token-new")).toBe("signed-in");
+  });
+
   it("ends a lease when a sibling replaces the bearer for the same account", async () => {
     const main = await boot(signedIn(ACCOUNT_A, "token-a1"));
+    const fenced = main.fence();
+    await main.save(fenced, "token-a1", "a1");
     const lease = await main.identity("token-a1");
-    await main.authority.writeIdentity(WINDOW, lease.leaseId, "a1", 100);
 
     main.replaceCredential(ACCOUNT_A, "token-a2");
     await vi.waitFor(() => {
       expect(main.revoked).toEqual([lease.leaseId]);
     });
     expect(await main.authority.readIdentity(WINDOW, lease.leaseId)).toBeNull();
-    await main.authority.writeIdentity(WINDOW, lease.leaseId, "a1-late", 200);
-    const current = await main.identity("token-a2");
-    expect(await main.authority.readIdentity(WINDOW, current.leaseId)).toBe(
-      "a1",
-    );
+    await main.save(main.fence(), "token-a1", "a1-late");
+    expect(await main.readAs("token-a2")).toBe("a1");
   });
 
   it("checks the bearer at every operation, before main hears the file changed", async () => {
     const main = await boot(signedIn(ACCOUNT_A, "token-a1"));
+    await main.save(main.fence(), "token-a1", "a1");
     const lease = await main.identity("token-a1");
-    await main.authority.writeIdentity(WINDOW, lease.leaseId, "a1", 100);
 
-    main.rewriteCredentialUnheard(ACCOUNT_A, "token-a2");
+    main.rewriteCredentialUnheard({ accountId: ACCOUNT_A, token: "token-a2" });
     expect(await main.authority.readIdentity(WINDOW, lease.leaseId)).toBeNull();
-    await main.authority.writeIdentity(WINDOW, lease.leaseId, "a1-late", 200);
-    main.rewriteCredentialUnheard(ACCOUNT_A, "token-a1");
+    await main.save(main.fence(), "token-a1", "a1-late");
+    main.rewriteCredentialUnheard({ accountId: ACCOUNT_A, token: "token-a1" });
     expect(await main.authority.readIdentity(WINDOW, lease.leaseId)).toBe("a1");
   });
 
-  it("refuses a chat-parts lease at the identity operations", async () => {
+  it("refuses a chat-parts lease at the identity read", async () => {
     const main = await boot(signedIn(ACCOUNT_A, "token-a1"));
-    const identity = await main.identity("token-a1");
-    await main.authority.writeIdentity(WINDOW, identity.leaseId, "a1", 100);
+    await main.save(main.fence(), "token-a1", "a1");
     const parts = await main.chatParts(ACCOUNT_A);
 
     expect(await main.authority.readIdentity(WINDOW, parts.leaseId)).toBeNull();
-    await main.authority.writeIdentity(WINDOW, parts.leaseId, "parts", 300);
-    expect(await main.authority.readIdentity(WINDOW, identity.leaseId)).toBe(
-      "a1",
-    );
   });
 
-  it("keeps the validation that started later, and saves only through the sealer", async () => {
+  it("saves nothing for a validation fenced before a Clear, and saves one fenced after it", async () => {
     const main = await boot(signedIn(ACCOUNT_A, "token-a1"));
-    const lease = await main.identity("token-a1");
+    const before = main.fence();
+    await main.service.clear({ requestId: "clear" });
 
-    await main.authority.writeIdentity(WINDOW, lease.leaseId, "later", 200);
-    await main.authority.writeIdentity(WINDOW, lease.leaseId, "earlier", 100);
-    expect(await main.authority.readIdentity(WINDOW, lease.leaseId)).toBe(
-      "later",
-    );
+    await main.save(before, "token-a1", "before-clear");
+    expect(main.files.saved.size).toBe(0);
+    await main.save(main.fence(), "token-a1", "after-clear");
+    expect(await main.readAs("token-a1")).toBe("after-clear");
+  });
+
+  it("keeps the validation fenced later when the earlier one returns last", async () => {
+    const main = await boot(signedIn(ACCOUNT_A, "token-a1"));
+    const earlier = main.fence();
+    const later = main.fence();
+
+    await main.save(later, "token-a1", "later");
+    await main.save(earlier, "token-a1", "earlier");
+    expect(await main.readAs("token-a1")).toBe("later");
     expect(
       [...main.files.saved.values()].map((raw) => {
         const parsed: unknown = JSON.parse(raw);
@@ -372,28 +435,50 @@ describe("the saved identity", () => {
     ).toEqual(["sealed:later"]);
   });
 
-  it("ends with the account's retirement: nothing is read or written under the old lease, and the file goes", async () => {
+  it("lets main launched anew save over what the last launch saved, and refuses the last launch's fences", async () => {
     const main = await boot(signedIn(ACCOUNT_A, "token-a1"));
+    const old = main.fence();
+    for (let issued = 0; issued < 5; issued += 1) main.fence();
+    await main.save(main.fence(), "token-a1", "last-launch");
+    main.authority.dispose();
+
+    const relaunched = main.launch();
+    const first = relaunched.identityFence();
+    if (first === null) throw new Error("no fence");
+    await relaunched.writeIdentity(first, "token-a1", ACCOUNT_A, "this-launch");
+    await relaunched.writeIdentity(old, "token-a1", ACCOUNT_A, "stale");
+    const lease = await relaunched.lease(WINDOW, DOCUMENT, {
+      purpose: "identity",
+      token: "token-a1",
+    });
+    if (lease.kind !== "granted") throw new Error("lease held");
+    expect(await relaunched.readIdentity(WINDOW, lease.lease.leaseId)).toBe(
+      "this-launch",
+    );
+  });
+
+  it("ends with the account's retirement: nothing is read or saved from before, and the file goes", async () => {
+    const main = await boot(signedIn(ACCOUNT_A, "token-a1"));
+    const fenced = main.fence();
+    await main.save(fenced, "token-a1", "a1");
     const lease = await main.identity("token-a1");
-    await main.authority.writeIdentity(WINDOW, lease.leaseId, "a1", 100);
 
     await main.retireByReceipt(HASH_A, "receipt-a");
     expect(await main.authority.readIdentity(WINDOW, lease.leaseId)).toBeNull();
-    await main.authority.writeIdentity(WINDOW, lease.leaseId, "a1-late", 300);
+    await main.save(fenced, "token-a1", "a1-late");
     await vi.waitFor(() => {
       expect([...main.files.saved.keys()]).toEqual([]);
     });
 
     // The same account signed in again reads nothing from before.
     main.replaceCredential(ACCOUNT_A, "token-a2");
-    const next = await main.identity("token-a2");
-    expect(await main.authority.readIdentity(WINDOW, next.leaseId)).toBeNull();
+    expect(await main.readAs("token-a2")).toBeNull();
   });
 
   it("answers nothing for a read that straddled a retirement", async () => {
     const main = await boot(signedIn(ACCOUNT_A, "token-a1"));
+    await main.save(main.fence(), "token-a1", "a1");
     const lease = await main.identity("token-a1");
-    await main.authority.writeIdentity(WINDOW, lease.leaseId, "a1", 100);
     const gate = Promise.withResolvers<undefined>();
     main.files.heldRead = gate.promise;
     const reading = main.authority.readIdentity(WINDOW, lease.leaseId);
@@ -417,10 +502,9 @@ describe("the saved identity", () => {
   it("saves nothing where the OS cannot seal it", async () => {
     const main = await boot(signedIn(ACCOUNT_A, "token-a1"));
     main.sealer.on = false;
-    const lease = await main.identity("token-a1");
-    await main.authority.writeIdentity(WINDOW, lease.leaseId, "a1", 100);
+    await main.save(main.fence(), "token-a1", "a1");
     expect(main.files.saved.size).toBe(0);
-    expect(await main.authority.readIdentity(WINDOW, lease.leaseId)).toBeNull();
+    expect(await main.readAs("token-a1")).toBeNull();
   });
 
   it("logs a failed read by its code alone, never the account's file", async () => {

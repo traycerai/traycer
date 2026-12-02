@@ -175,6 +175,7 @@ import type {
 } from "@traycer/protocol/host/sandbox-control";
 import type { AuthIdentityValidationResult } from "@traycer-clients/shared/auth/auth-validation";
 import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
+import type { IdentityFence } from "@traycer-clients/shared/auth/account-caches";
 import {
   DefaultRequestContextProvider,
   type AuthEra,
@@ -243,10 +244,7 @@ import {
   readProvisionalSessionSnapshot,
   writeProvisionalSessionSnapshot,
 } from "./provisional-session-snapshot";
-import {
-  DesktopIdentityCache,
-  type PinnedIdentityLease,
-} from "./desktop-identity-cache";
+import { DesktopIdentityCache } from "./desktop-identity-cache";
 
 // Legacy encrypted-localStorage token slots (the old desktop store). Two
 // separate string slots — NOT one JSON blob — matching the retired
@@ -784,12 +782,12 @@ export class AuthService
   private readonly desktopIdentity: DesktopIdentityCache | null;
   private readonly stopChatPartLeases: (() => void) | null;
   /**
-   * When each validated identity's validation started, so a later one wins,
-   * and on the desktop the identity lease it pinned then.
+   * On the desktop, the bearer each validated identity was validated with and
+   * the fence main gave its validation before it started.
    */
   private readonly validations = new WeakMap<
     AuthenticatedUser,
-    { readonly startedAt: number; readonly pinned: PinnedIdentityLease | null }
+    { readonly token: string; readonly fence: IdentityFence }
   >();
   private readonly tokenStore: AuthTokenStore;
   private readonly contextProvider: DefaultRequestContextProvider;
@@ -6131,17 +6129,16 @@ export class AuthService
    * what used to be the terminal loop lands a sample.
    */
   private async validateToken(token: string): Promise<ValidationOutcome> {
-    const startedAt = Date.now();
-    // Pinned before the round trip: what it validates is saved only under
-    // the bearer and cache generation it started with.
-    const pinned = this.desktopIdentity?.pin(token) ?? null;
+    // Fenced before the request goes out: what it validates is saved only in
+    // the cache generation its account had then.
+    const fence =
+      this.desktopIdentity === null ? null : await this.desktopIdentity.fence();
     const outcome = await this.runnerHost.validateAuthTokenIdentity(token);
     if (outcome.kind !== "network-error") {
       recordAuthServerTime(outcome.serverTime);
     }
-    if (outcome.kind === "valid")
-      this.validations.set(outcome.user, { startedAt, pinned });
-    else if (pinned !== null) this.desktopIdentity?.unpin(pinned);
+    if (outcome.kind === "valid" && fence !== null)
+      this.validations.set(outcome.user, { token, fence });
     return outcome;
   }
 
@@ -6184,19 +6181,15 @@ export class AuthService
    * What a validated identity leaves behind for a later launch: the snapshot
    * the provisional apply paints with, and the picture and name a restored
    * session the file cannot name falls back on. On the desktop main keeps it,
-   * under the lease its validation pinned when it started; an identity no
-   * validation here produced is not saved.
+   * under the fence its validation took; an identity no validation here
+   * produced is not saved.
    */
   private cacheValidatedIdentity(user: AuthenticatedUser): void {
     if (this.desktopIdentity !== null) {
       const validation = this.validations.get(user);
       this.validations.delete(user);
-      if (validation !== undefined && validation.pinned !== null)
-        this.desktopIdentity.remember(
-          user,
-          validation.pinned,
-          validation.startedAt,
-        );
+      if (validation !== undefined)
+        this.desktopIdentity.remember(user, validation.token, validation.fence);
       return;
     }
     void writeProvisionalSessionSnapshot(this.runnerHost.secureStorage, user);

@@ -6,9 +6,12 @@
  * Both follow the preference ledger's retirement rule. A sign-out receipt or a
  * Clear retires an account's caches; an account switch made outside the app
  * keeps them, like the account's picks. Main grants a window a lease for the
- * admitted account's current cache generation, and every read and write goes
- * through one. A lease ends when that generation or admission does, and then
- * nothing read under it may be applied and nothing written under it lands.
+ * admitted account's current cache generation, and every chat-part read and
+ * write and every identity read goes through one. A lease ends when that
+ * generation or admission does, and then nothing read under it may be applied
+ * and nothing written under it lands. A validation's identity is saved under
+ * a fence main issued before the validation started, in the generation its
+ * account had then.
  */
 
 /** The prefix of every Cache Storage bucket that holds published-chat parts. */
@@ -60,11 +63,23 @@ export type AccountCacheLeaseRequest =
   /** The admitted account's chat parts, in its current generation. */
   | { readonly purpose: "chat-parts"; readonly accountId: string }
   /**
-   * The saved identity of the account whose credential main holds on disk,
-   * while that credential's bearer is `token`. A validation takes it when it
-   * starts, so its result cannot be saved under a later bearer or generation.
+   * Reading the saved identity of the account whose credential main holds on
+   * disk, while that credential's bearer is `token`.
    */
   | { readonly purpose: "identity"; readonly token: string };
+
+/**
+ * A validation's place in main's order, taken before it starts. Opaque to a
+ * window: main judges every field when the result is saved.
+ */
+export interface IdentityFence {
+  /** The main process that issued it; a fence from another is refused. */
+  readonly boot: string;
+  /** The ledger state main read when it issued the fence. */
+  readonly version: number;
+  /** Strictly increasing within `boot`, in the order validations started. */
+  readonly order: number;
+}
 
 export interface AccountCacheAuthority {
   lease(request: AccountCacheLeaseRequest): Promise<AccountCacheLeaseResult>;
@@ -78,13 +93,22 @@ export interface AccountCacheAuthority {
   /** The identity saved in this lease's generation, sealed by main; `null` when none. */
   readIdentity(leaseId: string): Promise<string | null>;
   /**
-   * Save `identity` under the lease. `validatedAt` is when its validation
-   * started: a validation that started earlier never replaces a later one.
+   * A fence for a validation about to start; `null` when main issues none.
+   * Awaited before the validation's request goes out, so nothing the request
+   * returns predates it.
+   */
+  identityFence(): Promise<IdentityFence | null>;
+  /**
+   * Save `identity`, which a validation of `token` fenced by `fence` returned
+   * for `accountId`. Main saves it only while its credentials file holds that
+   * bearer for that account, in the cache generation the account had at the
+   * fence, and never over a validation main fenced later.
    */
   writeIdentity(
-    leaseId: string,
+    fence: IdentityFence,
+    token: string,
+    accountId: string,
     identity: string,
-    validatedAt: number,
   ): Promise<void>;
   /** Main ended a lease this window holds. */
   onRevoked(listener: (leaseId: string) => void): () => void;

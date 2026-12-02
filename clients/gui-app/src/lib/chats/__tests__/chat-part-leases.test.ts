@@ -82,7 +82,7 @@ async function launch(storage: FakeCacheStorage): Promise<AccountCacheMain> {
     credentials: () =>
       Promise.resolve({ accountId: ACCOUNT, token: "user-1-token" }),
   });
-  stop = startChatPartLeases(main.window("window-1"), storage);
+  stop = startChatPartLeases(main.window("window-1", "document-1"), storage);
   return main;
 }
 
@@ -158,7 +158,10 @@ describe("desktop chat parts under main's leases", () => {
     });
 
     stop?.();
-    stop = startChatPartLeases(running.window("window-1"), storage);
+    stop = startChatPartLeases(
+      running.window("window-1", "document-1"),
+      storage,
+    );
     await running.retireByReceipt(ACCOUNT, "receipt-1");
     await delivered();
     expect(storage.events).toEqual([]);
@@ -168,6 +171,34 @@ describe("desktop chat parts under main's leases", () => {
     await vi.waitFor(() => {
       expect(storage.events).toEqual([`open ${before}`, `delete ${before}`]);
     });
+  });
+
+  it("deletes a bucket the page held when it reloaded, once the reloaded page sweeps", async () => {
+    const storage = new FakeCacheStorage();
+    const before = chatPartBucketName(HASH, 0);
+    storage.buckets.set(before, new Map());
+    const running = await launch(storage);
+    const openGate = Promise.withResolvers<undefined>();
+    storage.holdNextOpen = openGate.promise;
+    void activeChatPartCache(ACCOUNT).get(DIGEST);
+    await vi.waitFor(() => {
+      expect(storage.openRequests).toEqual([before]);
+    });
+    await running.service.clear({ requestId: "clear" });
+    await delivered();
+    // The page's open never settles: the reload took the page with it.
+    expect(storage.buckets.has(before)).toBe(true);
+
+    stop?.();
+    stop = startChatPartLeases(
+      running.window("window-1", "document-2"),
+      storage,
+    );
+
+    await vi.waitFor(() => {
+      expect(storage.buckets.has(before)).toBe(false);
+    });
+    openGate.resolve(undefined);
   });
 
   it("keeps the account's bucket when only this window signs out", async () => {

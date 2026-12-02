@@ -2,6 +2,7 @@ import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type {
   AccountCacheAuthority,
   AccountCacheLease,
+  IdentityFence,
 } from "@traycer-clients/shared/auth/account-caches";
 import { appLogger } from "@/lib/logger";
 import {
@@ -9,21 +10,20 @@ import {
   parseProvisionalSnapshot,
 } from "./provisional-session-snapshot";
 
-/** An identity lease a validation took when it started; `null` when main held it. */
-export type PinnedIdentityLease = Promise<AccountCacheLease | null>;
-
 /**
  * The desktop's last validated identity, kept by main under the preference
  * ledger and sealed with the OS keychain. It replaces both the provisional
  * snapshot and the verified-profile map there.
  *
- * Every read and write goes through an identity lease, which main grants for
- * the account whose credential it holds on disk, in that account's current
- * cache generation, while that credential's bearer is the one asked for. A
- * validation pins its lease when it starts, so a result that outlived its
- * bearer or a Clear is saved nowhere. Only a sign-out receipt or a Clear
- * retires a saved identity: a sign-out in this window releases the lease and
- * forgets what it read, nothing more.
+ * A read goes through an identity lease, which main grants for the account
+ * whose credential it holds on disk, in that account's current cache
+ * generation, while that credential's bearer is the one asked for. A
+ * validation takes a fence from main before its request goes out, and main
+ * saves what it returns only in the generation the account had then, while
+ * the file holds the bearer it validated: a result that outlived its bearer or
+ * a Clear is saved nowhere, and one never saved leaves nothing behind. Only a
+ * sign-out receipt or a Clear retires a saved identity: a sign-out in this
+ * window releases the lease and forgets what it read, nothing more.
  */
 export class DesktopIdentityCache {
   private readonly authority: AccountCacheAuthority;
@@ -50,7 +50,12 @@ export class DesktopIdentityCache {
     accountId: string,
     token: string,
   ): Promise<AuthenticatedUser | null> {
-    const lease = await this.pin(token);
+    const lease = await this.authority
+      .lease({ purpose: "identity", token })
+      .then(
+        (result) => (result.kind === "granted" ? result.lease : null),
+        () => null,
+      );
     if (lease === null) return null;
     let raw: string | null = null;
     if (lease.accountId === accountId) {
@@ -75,47 +80,23 @@ export class DesktopIdentityCache {
     return this.primed?.accountId === accountId ? this.primed.user : null;
   }
 
-  /** The lease a validation of `token` takes as it starts. */
-  pin(token: string): PinnedIdentityLease {
-    return this.authority.lease({ purpose: "identity", token }).then(
-      (result) => (result.kind === "granted" ? result.lease : null),
-      () => null,
-    );
-  }
-
-  /** A pinned lease no identity will be saved under. */
-  unpin(pinned: PinnedIdentityLease): void {
-    void pinned.then((lease) => {
-      if (lease !== null) this.release(lease);
-    });
+  /** The fence a validation takes before its request goes out; `null` when main gave none. */
+  fence(): Promise<IdentityFence | null> {
+    return this.authority.identityFence().catch(() => null);
   }
 
   /**
-   * Save `user` under the lease its validation pinned when it started at
-   * `validatedAt`. Never throws: a lost write costs one slow launch.
+   * Save `user`, which a validation of `token` fenced by `fence` returned.
+   * Never throws: a lost write costs one slow launch.
    */
-  remember(
-    user: AuthenticatedUser,
-    pinned: PinnedIdentityLease,
-    validatedAt: number,
-  ): void {
-    void (async () => {
-      const lease = await pinned;
-      if (lease === null) return;
-      try {
-        const encoded = encodeProvisionalSnapshot(user);
-        if (encoded !== null && lease.accountId === user.user.id)
-          await this.authority.writeIdentity(
-            lease.leaseId,
-            encoded,
-            validatedAt,
-          );
-      } finally {
-        this.release(lease);
-      }
-    })().catch(() => {
-      appLogger.warn("[auth] saved identity write failed", {});
-    });
+  remember(user: AuthenticatedUser, token: string, fence: IdentityFence): void {
+    const encoded = encodeProvisionalSnapshot(user);
+    if (encoded === null) return;
+    void this.authority
+      .writeIdentity(fence, token, user.user.id, encoded)
+      .catch(() => {
+        appLogger.warn("[auth] saved identity write failed", {});
+      });
   }
 
   /** This window no longer shows the identity it read. */

@@ -43,6 +43,8 @@ const PATHS = [
 ] as const;
 
 let authnAnswers = false;
+/** Every validation request authn has seen. */
+let authnRequests = 0;
 /** While set, authn answers nothing until it resolves. */
 let authnGate: Promise<void> | null = null;
 let main: AccountCacheMain | null = null;
@@ -87,6 +89,7 @@ function userPayload(): unknown {
 
 async function answer(input: unknown): Promise<Response> {
   const url = typeof input === "string" ? input : String(input);
+  if (url === NEGOTIATED_URL) authnRequests += 1;
   if (url === NEGOTIATED_URL && authnGate !== null) await authnGate;
   if (url !== NEGOTIATED_URL || !authnAnswers)
     return new Response(null, { status: 500 });
@@ -157,7 +160,7 @@ async function launch(
   host: MockRunnerHost,
   windowId: string,
 ): Promise<AuthService> {
-  host.accountCaches = running.window(windowId);
+  host.accountCaches = running.window(windowId, "document-1");
   const service = new AuthService({ runnerHost: host });
   services.push(service);
   const started = service.start();
@@ -192,6 +195,7 @@ async function launchOnceVerified(token: string): Promise<{
 beforeEach(() => {
   vi.useFakeTimers();
   authnAnswers = false;
+  authnRequests = 0;
   authnGate = null;
   vi.stubGlobal("fetch", answer);
   useAuthStore.getState().setSignedOut();
@@ -254,7 +258,7 @@ describe("a validation that outlived its cache generation", () => {
     authnAnswers = true;
     const gate = Promise.withResolvers<undefined>();
     authnGate = gate.promise.then(() => undefined);
-    host.accountCaches = running.window("first");
+    host.accountCaches = running.window("first", "document-1");
     const service = new AuthService({ runnerHost: host });
     services.push(service);
     const started = service.start();
@@ -269,5 +273,73 @@ describe("a validation that outlived its cache generation", () => {
 
     expect(useAuthStore.getState().status).toBe("signed-in");
     expect(running.identities.saved.size).toBe(0);
+  });
+});
+
+describe("a validation's fence", () => {
+  it("is answered before the validation's request goes out", async () => {
+    const host = makeHost();
+    await saveCredential(host, "user-1-token");
+    const running = await coldMain(host);
+    authnAnswers = true;
+    const window = running.window("first", "document-1");
+    const fenceGate = Promise.withResolvers<undefined>();
+    // The fence request is still on its way to main.
+    host.accountCaches = {
+      ...window,
+      identityFence: async () => {
+        await fenceGate.promise;
+        return window.identityFence();
+      },
+    };
+    const service = new AuthService({ runnerHost: host });
+    services.push(service);
+    const started = service.start();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(authnRequests).toBe(0);
+
+    vi.useRealTimers();
+    await running.service.clear({ requestId: "clear" });
+    vi.useFakeTimers();
+    fenceGate.resolve(undefined);
+    await started;
+    await vi.advanceTimersByTimeAsync(10);
+
+    // The validation went out after the Clear, so what it returned is kept.
+    expect(authnRequests).toBe(1);
+    await vi.waitFor(() => {
+      expect(running.identities.saved.size).toBe(1);
+    });
+  });
+});
+
+describe("a fresh sign-in in the app", () => {
+  it("leaves the identity it validated for the first restart", async () => {
+    const host = makeHost();
+    const running = await coldMain(host);
+    const service = await launch(running, host, "first");
+    expect(useAuthStore.getState().status).toBe("signed-out");
+
+    authnAnswers = true;
+    await service.signIn();
+    host.deviceFlow.emitResult({
+      kind: "authorized",
+      token: "user-1-token",
+      refreshToken: "user-1-refresh",
+    });
+    await vi.waitFor(() => {
+      expect(useAuthStore.getState().status).toBe("signed-in");
+    });
+    await vi.waitFor(() => {
+      expect(running.identities.saved.size).toBe(1);
+    });
+    service.dispose();
+    useAuthStore.getState().setSignedOut();
+    authnAnswers = false;
+
+    await launch(await restartMain(running), host, "second");
+
+    expect(useAuthStore.getState().status).toBe("signed-in");
+    expect(useAuthStore.getState().profile?.avatarUrl).toBe(PICTURE);
   });
 });

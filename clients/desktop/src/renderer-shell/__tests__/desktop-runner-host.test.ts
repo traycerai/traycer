@@ -700,6 +700,7 @@ function buildFakeBridge(
           release: async () => undefined,
           retiredBuckets: async () => [],
           readIdentity: async () => null,
+          identityFence: async () => null,
           writeIdentity: async () => undefined,
           onRevoked: () => () => undefined,
           onAuthorityChanged: () => () => undefined,

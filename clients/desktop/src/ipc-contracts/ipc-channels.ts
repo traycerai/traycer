@@ -254,6 +254,7 @@ export const RunnerHostInvoke = {
   accountCachesRelease: "runnerHost:accountCaches:release",
   accountCachesRetiredBuckets: "runnerHost:accountCaches:retiredBuckets",
   accountCachesReadIdentity: "runnerHost:accountCaches:readIdentity",
+  accountCachesIdentityFence: "runnerHost:accountCaches:identityFence",
   accountCachesWriteIdentity: "runnerHost:accountCaches:writeIdentity",
   authSessionRestoreLocal: "runnerHost:windows:authSession:restoreLocal",
   authSessionRevoke: "runnerHost:windows:authSession:revoke",

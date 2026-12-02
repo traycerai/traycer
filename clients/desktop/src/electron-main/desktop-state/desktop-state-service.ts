@@ -1534,20 +1534,23 @@ export class DesktopStateService {
   /** A per-account retirement cutoff that survives a global clear. */
   accountChoiceRetirementCutoff(accountId: string): number | null {
     const hash = accountHash(accountId);
-    if (
-      !this.loadDone ||
-      this.ledger.blocked ||
-      this.accountEvidenceUnavailable ||
-      this.accountFences.has(hash) ||
-      (!this.accountEvidenceRead &&
-        this.options.readAccountRetirements !== undefined)
-    ) {
+    if (!this.accountCutoffsReadable() || this.accountFences.has(hash)) {
       return null;
     }
     const { accountChoiceCutoffs, accountRetirements } = this.ledger.cutoffs;
     // Older builds compacted the scoped cutoffs on Clear but kept receipts.
     return (
       accountChoiceCutoffs.get(hash) ?? (accountRetirements.has(hash) ? 1 : 0)
+    );
+  }
+
+  private accountCutoffsReadable(): boolean {
+    return (
+      this.loadDone &&
+      !this.ledger.blocked &&
+      !this.accountEvidenceUnavailable &&
+      (this.accountEvidenceRead ||
+        this.options.readAccountRetirements === undefined)
     );
   }
 
@@ -1575,6 +1578,28 @@ export class DesktopStateService {
     const choice = this.accountChoiceRetirementCutoff(accountId);
     if (choice === null || this.ledger.syncOwed !== null) return null;
     return Math.max(this.ledger.cutoffs.clearCutoff, choice);
+  }
+
+  /**
+   * {@link accountCacheGeneration} for every account as it answers now, fixed:
+   * later ledger changes do not move what it returns.
+   */
+  accountCacheGenerations(): (accountId: string) => number | null {
+    if (!this.accountCutoffsReadable() || this.ledger.syncOwed !== null)
+      return () => null;
+    const { clearCutoff, accountChoiceCutoffs, accountRetirements } =
+      this.ledger.cutoffs;
+    const choices = new Map(accountChoiceCutoffs);
+    const retired = new Set(accountRetirements.keys());
+    const fenced = new Set(this.accountFences.keys());
+    return (accountId) => {
+      const hash = accountHash(accountId);
+      if (fenced.has(hash)) return null;
+      return Math.max(
+        clearCutoff,
+        choices.get(hash) ?? (retired.has(hash) ? 1 : 0),
+      );
+    };
   }
 
   /**
