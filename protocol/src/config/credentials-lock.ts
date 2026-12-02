@@ -75,7 +75,7 @@ const MIN_POLL_MS = 25;
 
 // Release must not leak a live self-owned lock on a transient unlink failure
 // (a Windows sharing violation / AV hold); a few bounded retries before giving
-// up and leaving it for a later release() to retry.
+// up and leaving it for the next acquisition in this process to retry.
 const RELEASE_ATTEMPTS = 3;
 const RELEASE_RETRY_MS = 15;
 
@@ -111,6 +111,11 @@ export async function acquireCredentialsLock(
   const deadline = Date.now() + Math.max(0, opts.waitMs);
   while (true) {
     if (aborted(opts.signal)) return { acquired: false };
+    const unfinished = unfinishedReleases.get(opts.lockPath);
+    if (unfinished !== undefined) {
+      for (const handle of [...unfinished]) await handle.release();
+      if (aborted(opts.signal)) return { acquired: false };
+    }
     if (await tryLink(opts.lockPath, serialized)) {
       return { acquired: true, handle: makeHandle(opts.lockPath, content) };
     }
@@ -324,48 +329,89 @@ export async function breakStaleLock(
   return "contended";
 }
 
+/**
+ * Handles of this process whose release ran out of attempts, by lock path. The
+ * lock they leave names this live process, so no contender here or elsewhere
+ * would ever break it: the next acquisition of the same path in this process
+ * finishes the release first.
+ */
+const unfinishedReleases = new Map<string, Set<CredentialsLockHandle>>();
+
+function settleRelease(
+  lockPath: string,
+  handle: CredentialsLockHandle,
+  finished: boolean,
+): void {
+  const handles = unfinishedReleases.get(lockPath);
+  if (finished) {
+    handles?.delete(handle);
+    if (handles?.size === 0) unfinishedReleases.delete(lockPath);
+    return;
+  }
+  if (handles === undefined)
+    unfinishedReleases.set(lockPath, new Set([handle]));
+  else handles.add(handle);
+}
+
 function makeHandle(
   lockPath: string,
   content: LockContent,
 ): CredentialsLockHandle {
   let released = false;
-  return {
+  let releaseInFlight: Promise<void> | null = null;
+  const handle: CredentialsLockHandle = {
     path: lockPath,
     nonce: content.acquisitionNonce,
-    release: async () => {
-      if (released) return;
-      for (let attempt = 0; attempt < RELEASE_ATTEMPTS; attempt += 1) {
-        try {
-          const holder = await readLock(lockPath);
-          if (
-            holder.kind !== "parsed" ||
-            holder.content.acquisitionNonce !== content.acquisitionNonce ||
-            holder.content.pid !== content.pid
-          ) {
-            // Gone, or re-acquired by someone else after a (false) takeover -
-            // nothing of ours to remove.
-            released = true;
-            return;
-          }
-          await credentialsWrite(() => unlink(lockPath));
-          released = true;
-          return;
-        } catch (err) {
-          if (errorCode(err) === "ENOENT") {
-            released = true;
-            return;
-          }
-          // Transient (Windows sharing violation / AV): back off and retry so a
-          // live self-owned lock is not leaked for the process lifetime, which
-          // would wedge this process's own later mutations against its own pid.
-          if (attempt < RELEASE_ATTEMPTS - 1) {
-            await sleepAbortable(RELEASE_RETRY_MS, null);
-          }
-        }
-      }
-      // Retries exhausted; leave `released` false so a later release() retries.
+    release: () => {
+      if (released) return Promise.resolve();
+      // A retrying acquire and the original holder can both request release.
+      // Only one may perform the owner check and unlink for this nonce.
+      releaseInFlight ??= releaseOwnedLock(lockPath, content).then(
+        (finished) => {
+          released = finished;
+          settleRelease(lockPath, handle, finished);
+          releaseInFlight = null;
+        },
+      );
+      return releaseInFlight;
     },
   };
+  return handle;
+}
+
+/**
+ * Owner-checked unlink with bounded retries. True once nothing of this
+ * holder's is left at `lockPath`; false when the retries ran out.
+ */
+async function releaseOwnedLock(
+  lockPath: string,
+  content: LockContent,
+): Promise<boolean> {
+  for (let attempt = 0; attempt < RELEASE_ATTEMPTS; attempt += 1) {
+    try {
+      const holder = await readLock(lockPath);
+      if (
+        holder.kind !== "parsed" ||
+        holder.content.acquisitionNonce !== content.acquisitionNonce ||
+        holder.content.pid !== content.pid
+      ) {
+        // Gone, or re-acquired by someone else after a (false) takeover -
+        // nothing of ours to remove.
+        return true;
+      }
+      await credentialsWrite(() => unlink(lockPath));
+      return true;
+    } catch (err) {
+      if (errorCode(err) === "ENOENT") return true;
+      // Transient (Windows sharing violation / AV): back off and retry so a
+      // live self-owned lock is not leaked for the process lifetime, which
+      // would wedge this process's own later mutations against its own pid.
+      if (attempt < RELEASE_ATTEMPTS - 1) {
+        await sleepAbortable(RELEASE_RETRY_MS, null);
+      }
+    }
+  }
+  return false;
 }
 
 function parseLockContent(raw: string): LockContent | null {

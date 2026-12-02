@@ -20,10 +20,21 @@ import {
 // The private temp name `tryLink` publishes from, and nothing else, can be made
 // to refuse its removal.
 const tempRemoval = vi.hoisted(() => ({ fault: null as Error | null }));
+// The lock's own name can be made to refuse its next `refusals` unlinks.
+const lockRemoval = vi.hoisted(() => ({ refusals: 0 }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    unlink: (...args: Parameters<typeof actual.unlink>): Promise<void> => {
+      if (lockRemoval.refusals > 0 && String(args[0]).endsWith(".lock")) {
+        lockRemoval.refusals -= 1;
+        return Promise.reject(
+          Object.assign(new Error("unlink refused"), { code: "EPERM" }),
+        );
+      }
+      return actual.unlink(...args);
+    },
     rm: (...args: Parameters<typeof actual.rm>): Promise<void> => {
       if (tempRemoval.fault !== null && String(args[0]).endsWith(".tmp"))
         return Promise.reject(tempRemoval.fault);
@@ -116,6 +127,7 @@ describe("acquireCredentialsLock", () => {
 
   afterEach(() => {
     tempRemoval.fault = null;
+    lockRemoval.refusals = 0;
     vi.restoreAllMocks();
     rmSync(workDir, { recursive: true, force: true });
   });
@@ -149,6 +161,21 @@ describe("acquireCredentialsLock", () => {
     expect(typeof parsed.pid).toBe("number");
     expect(typeof parsed.acquisitionNonce).toBe("string");
     if (result.acquired) await result.handle.release();
+  });
+
+  it("non-waiting acquire recovers after release exhaustion", async () => {
+    const first = await acquireCredentialsLock(opts({ waitMs: 0 }));
+    if (!first.acquired) throw new Error("the lock was not acquired");
+    lockRemoval.refusals = 3;
+    await first.handle.release();
+    expect(JSON.parse(readFileSync(lockPath, "utf8")).acquisitionNonce).toBe(
+      first.handle.nonce,
+    );
+
+    const second = await acquireCredentialsLock(opts({ waitMs: 0 }));
+
+    expect(second.acquired).toBe(true);
+    if (second.acquired) await second.handle.release();
   });
 
   it("release() removes the lock file", async () => {
