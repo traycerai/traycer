@@ -11,6 +11,13 @@ import type {
   ClaimedComputer,
   ClaimedComputersResult,
 } from "@traycer-clients/shared/auth/claimed-computers";
+import type {
+  AuthEra,
+  RequestContextListener,
+  RequestContextProvider,
+} from "@traycer-clients/shared/auth/request-context-provider";
+import type { AuthService } from "@/lib/auth/auth-service";
+import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import type { HostDoorState } from "@traycer-clients/shared/host-transport/host-door-state";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -25,9 +32,58 @@ const mocks = vi.hoisted(() => {
     vi.fn<
       (environmentId: string, signal: AbortSignal | null) => Promise<unknown>
     >();
+  let era: AuthEra = { identity: "user-a", credentialGeneration: 1 };
+  const changes = new Set<RequestContextListener>();
+  const bearerRotations = new Set<() => void>();
+  const sessionVerifications = new Set<(nextEra: AuthEra) => void>();
+  const requestContextProvider: Pick<
+    RequestContextProvider,
+    "onChange" | "onBearerRotated" | "onSessionVerified"
+  > = {
+    onChange: (listener) => {
+      changes.add(listener);
+      return () => changes.delete(listener);
+    },
+    onBearerRotated: (listener) => {
+      bearerRotations.add(listener);
+      return () => bearerRotations.delete(listener);
+    },
+    onSessionVerified: (listener) => {
+      sessionVerifications.add(listener);
+      return () => sessionVerifications.delete(listener);
+    },
+  };
+  const currentAuthEra = vi.fn(() => era);
+  const createAuth = () => ({
+    listClaimedComputers: read,
+    currentAuthEra,
+    getRequestContextProvider: () => requestContextProvider,
+  } satisfies Pick<
+    AuthService,
+    "listClaimedComputers" | "currentAuthEra" | "getRequestContextProvider"
+  >);
+  const auth = {
+    current: createAuth(),
+    resetService: () => {
+      auth.current = createAuth();
+    },
+    setIdentity: (identity: string) => {
+      era = { ...era, identity };
+    },
+    rotateBearer: () => {
+      era = { ...era, credentialGeneration: era.credentialGeneration + 1 };
+      for (const listener of [...bearerRotations]) listener();
+    },
+    resetSignals: () => {
+      changes.clear();
+      bearerRotations.clear();
+      sessionVerifications.clear();
+      era = { identity: "user-a", credentialGeneration: 1 };
+    },
+  };
   return {
     toastInfo: vi.fn(),
-    auth: { current: { listClaimedComputers: read } },
+    auth,
     read,
     hosts: { current: { hosts: [] as unknown[] }, updatedAt: 1 },
     environments: { current: { environments: [] as unknown[] } },
@@ -129,7 +185,16 @@ const ACME: EnvironmentDescriptorV11 = {
   providerHandle: null,
 };
 
+const BETA: EnvironmentDescriptorV11 = {
+  ...ACME,
+  environmentId: "env-b",
+  ownerId: "team-b",
+  roomId: "room-b",
+  label: "Beta",
+};
+
 function signIn(userId: string): void {
+  mocks.auth.setIdentity(userId);
   useAuthStore.setState({
     status: "signed-in",
     contextMetadata: { userId, username: userId },
@@ -153,7 +218,9 @@ function heldUntilAborted(
 
 function newQueryClient(): QueryClient {
   return new QueryClient({
-    defaultOptions: { queries: { retry: false } },
+    defaultOptions: {
+      queries: { retry: false, queryKeyHashFn: hashAppQueryKey },
+    },
   });
 }
 
@@ -187,7 +254,8 @@ beforeEach(() => {
   window.localStorage.clear();
   useClaimNoticesToldStore.setState({ seen: {} });
   useOwnClaimsStore.setState({ byViewer: {} });
-  mocks.auth.current = { listClaimedComputers: mocks.read };
+  mocks.auth.resetSignals();
+  mocks.auth.resetService();
   mocks.hosts.current = { hosts: [] };
   mocks.hosts.updatedAt = 1;
   mocks.environments.current = { environments: [ACME] };
@@ -554,5 +622,167 @@ describe("useClaimedComputerNotice beside a claimed computer's cover", () => {
       }),
     );
     expect(touched).toEqual([]);
+  });
+
+  it("re-reads held unauthorized claims after the same viewer's bearer rotates", async () => {
+    const generations: number[] = [];
+    mocks.read.mockImplementation(() => {
+      generations.push(
+        mocks.auth.current.currentAuthEra().credentialGeneration,
+      );
+      return answer(
+        generations.length === 1
+          ? { kind: "unauthorized" }
+          : { kind: "ok", claims: [CLAIM] },
+      );
+    });
+    const queryClient = newQueryClient();
+    const state: HostDoorState = {
+      hostId: "host-1",
+      kind: "host-claimed",
+      detail: null,
+    };
+    noteHostDoorState(state);
+    const view = renderHook(() => useHostClaim("host-1", state), {
+      wrapper: (props: { readonly children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>
+          {props.children}
+        </QueryClientProvider>
+      ),
+    });
+
+    await waitFor(() => expect(mocks.read).toHaveBeenCalledTimes(1));
+    expect(view.result.current).toBeNull();
+    act(() => mocks.auth.rotateBearer());
+
+    await waitFor(() =>
+      expect(view.result.current).toEqual({ claimantName: "Ada", teamName: "Acme" }),
+    );
+    expect(generations).toEqual([1, 2]);
+  });
+
+  it("re-reads a thrown claim read after the same viewer's bearer rotates", async () => {
+    const generations: number[] = [];
+    mocks.read
+      .mockRejectedValueOnce(new Error("claim read refused"))
+      .mockImplementation(() => {
+        generations.push(
+          mocks.auth.current.currentAuthEra().credentialGeneration,
+        );
+        return answer({ kind: "ok", claims: [CLAIM] });
+      });
+    const queryClient = newQueryClient();
+    const state: HostDoorState = {
+      hostId: "host-1",
+      kind: "host-claimed",
+      detail: null,
+    };
+    noteHostDoorState(state);
+    const view = renderHook(() => useHostClaim("host-1", state), {
+      wrapper: (props: { readonly children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>
+          {props.children}
+        </QueryClientProvider>
+      ),
+    });
+
+    await waitFor(() => expect(mocks.read).toHaveBeenCalledTimes(1));
+    expect(view.result.current).toBeNull();
+    act(() => mocks.auth.rotateBearer());
+
+    await waitFor(() =>
+      expect(view.result.current).toEqual({ claimantName: "Ada", teamName: "Acme" }),
+    );
+    expect(generations).toEqual([2]);
+  });
+
+  it("repeats an in-flight claim refusal under the rotated bearer", async () => {
+    const oldAnswer = Promise.withResolvers<unknown>();
+    const generations: number[] = [];
+    mocks.read.mockImplementation(() => {
+      generations.push(
+        mocks.auth.current.currentAuthEra().credentialGeneration,
+      );
+      return generations.length === 1
+        ? oldAnswer.promise
+        : answer({ kind: "ok", claims: [CLAIM] });
+    });
+    const queryClient = newQueryClient();
+    const state: HostDoorState = {
+      hostId: "host-1",
+      kind: "host-claimed",
+      detail: null,
+    };
+    noteHostDoorState(state);
+    const view = renderHook(() => useHostClaim("host-1", state), {
+      wrapper: (props: { readonly children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>
+          {props.children}
+        </QueryClientProvider>
+      ),
+    });
+    await waitFor(() => expect(generations).toEqual([1]));
+
+    act(() => mocks.auth.rotateBearer());
+    await act(async () => {
+      oldAnswer.resolve({ kind: "unauthorized" });
+      await oldAnswer.promise;
+    });
+
+    await waitFor(() =>
+      expect(view.result.current).toEqual({ claimantName: "Ada", teamName: "Acme" }),
+    );
+    expect(generations).toEqual([1, 2]);
+  });
+
+  it("keeps the settled claimant on the cover while another team's rotated read is out", async () => {
+    const heldAnswer = Promise.withResolvers<ClaimedComputersResult>();
+    const reads: Array<{ environmentId: string; generation: number }> = [];
+    mocks.environments.current = { environments: [ACME, BETA] };
+    mocks.read.mockImplementation((environmentId) => {
+      reads.push({
+        environmentId,
+        generation: mocks.auth.current.currentAuthEra().credentialGeneration,
+      });
+      if (environmentId === "env-a") return answer({ kind: "ok", claims: [CLAIM] });
+      if (reads.filter((read) => read.environmentId === "env-b").length === 1)
+        return answer({ kind: "unauthorized" });
+      return heldAnswer.promise;
+    });
+    const queryClient = newQueryClient();
+    const state: HostDoorState = {
+      hostId: "host-1",
+      kind: "host-claimed",
+      detail: null,
+    };
+    noteHostDoorState(state);
+    const view = renderHook(() => useHostClaim("host-1", state), {
+      wrapper: (props: { readonly children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>
+          {props.children}
+        </QueryClientProvider>
+      ),
+    });
+    await waitFor(() =>
+      expect(view.result.current).toEqual({ claimantName: "Ada", teamName: "Acme" }),
+    );
+    await waitFor(() => expect(mocks.read).toHaveBeenCalledTimes(2));
+    act(() => mocks.auth.rotateBearer());
+    await waitFor(() => expect(mocks.read).toHaveBeenCalledTimes(3));
+    expect(view.result.current).toEqual({ claimantName: "Ada", teamName: "Acme" });
+    expect(reads).toEqual([
+      { environmentId: "env-a", generation: 1 },
+      { environmentId: "env-b", generation: 1 },
+      { environmentId: "env-b", generation: 2 },
+    ]);
+
+    await act(async () => {
+      heldAnswer.resolve({ kind: "ok", claims: [{ ...CLAIM, claimantName: "Bo", claimedAt: "2026-11-14T12:00:00.000Z" }] });
+      await heldAnswer.promise;
+    });
+
+    await waitFor(() =>
+      expect(view.result.current).toEqual({ claimantName: "Bo", teamName: "Beta" }),
+    );
   });
 });

@@ -35,6 +35,7 @@ import type { SettingsSaveCoordinator } from "@/lib/environment/settings-save-co
 import type { PendingSettingsSave } from "@/lib/environment/settings-save-follow";
 import type { SettingsSaveOrigin } from "@/lib/environment/settings-save-origin";
 import { environmentQueryKeys } from "@/lib/query-keys";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useSettingsSaveCoordinator } from "@/providers/settings-save-coordinator-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -104,6 +105,7 @@ function saveHostQuery(base: EditBaseScope, hostId: string) {
       viewerId,
       base.session,
     ),
+    meta: signInReadMeta(viewerId, null),
     queryFn:
       source === null
         ? skipToken
@@ -126,6 +128,7 @@ function saveItemsQuery(base: EditBaseScope, kind: string) {
       viewerId,
       base.session,
     ),
+    meta: signInReadMeta(viewerId, null),
     queryFn:
       source === null
         ? skipToken

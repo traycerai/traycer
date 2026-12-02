@@ -17,6 +17,7 @@ import type {
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type { TeamComputerReleaseResult } from "@traycer-clients/shared/host-client/team-computer-release";
 import type { AuthService } from "@/lib/auth/auth-service";
+import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import {
   ConfigurationSourceContext,
   type ConfigurationRole,
@@ -25,11 +26,13 @@ import {
 import { TeamComputersSection } from "@/components/settings/team/team-computers-section";
 import {
   mountTeamPage,
+  mountVerifiedTeamProvidersPage,
   requireTeamHostClient,
   requireViewingHostClient,
   resetTeamPageHarness,
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { subscribeSignInReadsReask } from "@/lib/auth/sign-in-moves";
 import { dashboardRunnerHost } from "@/components/settings/host-scope/__tests__/host-access-test-support";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
@@ -50,6 +53,7 @@ const previewLocalFacts = vi.hoisted(
   } => ({ answer: () => ({ activeTurns: null, terminals: null }) }),
 );
 const askedHostIds = vi.hoisted((): string[] => []);
+const signInReadSubscriptions: Array<() => void> = [];
 
 vi.mock("@/lib/host/local-admission-invalidation", () => ({
   noteHostMembershipChanged,
@@ -214,6 +218,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  for (const unsubscribe of signInReadSubscriptions.splice(0)) unsubscribe();
   resetTeamPageHarness();
   hostBinding.value = null;
   useAuthStore.setState({
@@ -242,6 +247,91 @@ describe("TeamComputersSection", () => {
 
     expect(await screen.findByText("Ready")).toBeTruthy();
     expect(listTeamComputers).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads the team computer list again under the refreshed bearer", async () => {
+    const environmentRow = environment(ENVIRONMENT_ID, `handle-${ENVIRONMENT_ID}`);
+    const harness = mountVerifiedTeamProvidersPage(sourceFor(ENVIRONMENT_ID, "editor"), {
+      "environment.list": () => ({ environments: [environmentRow] }),
+    });
+    await waitFor(() =>
+      expect(harness.auth.currentAuthEra().identity).toBe("team-test-user"),
+    );
+    const fixture = createAuthenticatedUserFixture(undefined);
+    const user = {
+      ...fixture,
+      user: { ...fixture.user, id: "team-test-user" },
+      userSubscription: {
+        ...fixture.userSubscription,
+        userID: "team-test-user",
+      },
+    };
+    const refreshBearer = (token: string): void =>
+      harness.auth.applyExternalSession({
+        status: "signed-in",
+        token,
+        profile: {
+          userId: "team-test-user",
+          userName: "Team Test User",
+          email: "team-test@example.invalid",
+          avatarUrl: null,
+        },
+        user,
+      });
+    act(() => refreshBearer("token-a"));
+    hostBinding.value = { auth: harness.auth, directory };
+    signInReadSubscriptions.push(
+      subscribeSignInReadsReask({
+        auth: harness.auth,
+        queryClient: harness.queryClient,
+      }),
+    );
+
+    const bearers: string[] = [];
+    const baseFetch = globalThis.fetch;
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      let url: URL;
+      if (typeof input === "string") url = new URL(input);
+      else if (input instanceof URL) url = input;
+      else url = new URL(input.url);
+      if (url.pathname !== `/api/v3/environments/${ENVIRONMENT_ID}/hosts`)
+        return baseFetch(input, init);
+      const authorization = new Headers(init?.headers).get("authorization");
+      bearers.push(authorization ?? "");
+      return Promise.resolve(
+        authorization === "Bearer token-a"
+          ? new Response(null, { status: 401 })
+          : new Response(
+              JSON.stringify({
+                hosts: [computer({ hostName: "Fresh computer" })],
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            ),
+      );
+    });
+
+    render(sectionTree(harness, ENVIRONMENT_ID, "editor", harness.runnerHost));
+
+    expect(
+      await screen.findByText(
+        "Sign in again to manage this team's computers.",
+      ),
+    ).toBeTruthy();
+    act(() => refreshBearer("token-a2"));
+
+    expect(await screen.findByText("Fresh computer")).toBeTruthy();
+    const refreshedRead = bearers.indexOf("Bearer token-a2");
+    expect(refreshedRead).toBeGreaterThan(0);
+    expect(
+      bearers
+        .slice(0, refreshedRead)
+        .every((bearer) => bearer === "Bearer token-a"),
+    ).toBe(true);
+    expect(
+      bearers
+        .slice(refreshedRead)
+        .every((bearer) => bearer === "Bearer token-a2"),
+    ).toBe(true);
   });
 
   it("prints install and use commands with the team's provider handle", async () => {

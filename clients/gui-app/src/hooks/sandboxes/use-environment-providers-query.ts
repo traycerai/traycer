@@ -5,6 +5,7 @@ import {
 } from "@tanstack/react-query";
 import type { EnvironmentProvidersFetchResult } from "@traycer-clients/shared/host-client/sandbox-secrets";
 import type { AuthService } from "@/lib/auth/auth-service";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useHostBinding } from "@/lib/host";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -30,6 +31,10 @@ function environmentProvidersQueryOptions(
       auth,
       userId,
       environmentId,
+    ),
+    meta: signInReadMeta(
+      userId,
+      (answer: EnvironmentProvidersFetchResult) => answer.kind !== "ok",
     ),
     queryFn: () => auth.getEnvironmentProviders(environmentId),
     enabled,

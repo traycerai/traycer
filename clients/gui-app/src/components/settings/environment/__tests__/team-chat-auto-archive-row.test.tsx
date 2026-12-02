@@ -20,6 +20,7 @@ import {
   SupersededAuthEraError,
   type ChosenSignIn,
 } from "@/lib/auth/auth-service";
+import { subscribeSignInReadsReask } from "@/lib/auth/sign-in-moves";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { authQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -102,6 +103,7 @@ const SAVED = {
 
 const services: AuthService[] = [];
 const fetchRestorers: Array<() => void> = [];
+const signInReadUnsubscribers: Array<() => void> = [];
 
 function renderRow(role: "admin" | "editor" | "viewer"): void {
   renderRowWith(
@@ -153,6 +155,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  while (signInReadUnsubscribers.length > 0)
+    signInReadUnsubscribers.pop()?.();
   while (services.length > 0) services.pop()?.dispose();
   while (fetchRestorers.length > 0) fetchRestorers.pop()?.();
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
@@ -244,6 +248,9 @@ async function renderAuthenticatedRow(
       mutations: { retry: false },
     },
   });
+  signInReadUnsubscribers.push(
+    subscribeSignInReadsReask({ auth: service, queryClient }),
+  );
   renderRowWith("editor", queryClient);
   return {
     host,
@@ -448,12 +455,9 @@ describe("TeamChatAutoArchiveRow", () => {
     const firstRotatedRead: { release: (() => void) | null } = {
       release: null,
     };
-    const earlyBearerBReads: Array<() => void> = [];
-    let firstRotatedReadReleased = false;
-    let signalBearerBReadAfterRelease = (): void => {};
-    const bearerBReadAfterRelease = new Promise<void>((resolve) => {
-      signalBearerBReadAfterRelease = resolve;
-    });
+    const secondRotatedRead: { release: (() => void) | null } = {
+      release: null,
+    };
     const row = await renderAuthenticatedRow((readNumber, bearer) => {
       if (readNumber === 1)
         return Promise.resolve({ kind: "ok", record: SAVED });
@@ -463,14 +467,13 @@ describe("TeamChatAutoArchiveRow", () => {
           firstRotatedRead.release = () =>
             resolve({ kind: "ok", record: SAVED });
         });
-      if (bearer !== "token-a3")
-        return Promise.resolve({ kind: "unauthorized" });
-      if (firstRotatedReadReleased) {
-        signalBearerBReadAfterRelease();
-        return Promise.resolve({ kind: "ok", record: SAVED });
-      }
       return new Promise((resolve) => {
-        earlyBearerBReads.push(() => resolve({ kind: "ok", record: SAVED }));
+        secondRotatedRead.release = () =>
+          resolve(
+            bearer === "token-a3"
+              ? { kind: "ok", record: SAVED }
+              : { kind: "unauthorized" },
+          );
       });
     }, false);
 
@@ -500,11 +503,15 @@ describe("TeamChatAutoArchiveRow", () => {
     );
     await vi.waitFor(() => {
       expect(row.service.getCurrentSessionSnapshot().token).toBe("token-a3");
+      expect(row.readBearers()).toEqual([
+        "token-a",
+        "token-a",
+        "token-a2",
+        "token-a3",
+      ]);
     });
-    firstRotatedReadReleased = true;
     firstRotatedRead.release?.();
-    await bearerBReadAfterRelease;
-    for (const release of earlyBearerBReads) release();
+    secondRotatedRead.release?.();
 
     await waitFor(() => {
       expect(row.readBearers()).toEqual([

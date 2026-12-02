@@ -33,6 +33,10 @@ import { useHostQuery } from "@/hooks/host/use-host-query";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { ignoreError } from "@/lib/browser-view/ignore-error";
+import {
+  signInMovedSince,
+  subscribeSignInMoved,
+} from "@/lib/auth/sign-in-moves";
 import { authQueryKeys } from "@/lib/query-keys";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
@@ -275,25 +279,26 @@ function capturedGiveOwnershipReader(
   return async () => {
     if (attempt === null) return "sign_in_changed";
     const { press } = attempt;
-    if (!press.operation.onOriginSignIn()) return "sign_in_changed";
-    const era = press.runtime.auth.currentAuthEra();
-    if (era.identity !== press.userId) return "sign_in_changed";
-    try {
-      const result = await press.runtime.auth.readHostOwnership(
-        press.hostId,
-        era,
-      );
+    const { auth } = press.runtime;
+    // A read that did not get through while the person's sign-in moved under
+    // it is read again under the new one; an answer is final.
+    for (;;) {
       if (!press.operation.onOriginSignIn()) return "sign_in_changed";
-      return result.kind === "ok" &&
-        result.host.hostId === press.hostId &&
-        result.host.owner.kind === "team" &&
-        result.host.owner.id === press.team.ownerId
-        ? "confirmed"
-        : "not_confirmed";
-    } catch {
-      return press.operation.onOriginSignIn()
-        ? "not_confirmed"
-        : "sign_in_changed";
+      const era = auth.currentAuthEra();
+      if (era.identity !== press.userId) return "sign_in_changed";
+      try {
+        const result = await auth.readHostOwnership(press.hostId, era);
+        if (!press.operation.onOriginSignIn()) return "sign_in_changed";
+        if (result.kind === "ok")
+          return result.host.hostId === press.hostId &&
+            result.host.owner.kind === "team" &&
+            result.host.owner.id === press.team.ownerId
+            ? "confirmed"
+            : "not_confirmed";
+      } catch {
+        if (!press.operation.onOriginSignIn()) return "sign_in_changed";
+      }
+      if (!signInMovedSince(auth, era, press.userId)) return "not_confirmed";
     }
   };
 }
@@ -327,6 +332,17 @@ function useGiveOwnership(
       refetchOnWindowFocus: false,
     }),
   );
+  // Read once, so a "not confirmed" read under a sign-in that has since
+  // moved is held with nothing to ask again: it is asked under the new one.
+  const auth = attempt?.press.runtime.auth ?? null;
+  const notConfirmed = ownership.data === "not_confirmed";
+  const { refetch } = ownership;
+  useEffect(() => {
+    if (auth === null || attempt === null || !notConfirmed) return;
+    return subscribeSignInMoved(auth, () => {
+      if (attempt.press.operation.onOriginSignIn()) void refetch();
+    });
+  }, [attempt, auth, notConfirmed, refetch]);
   const givenOnce = useRef(false);
   useEffect(() => {
     if (

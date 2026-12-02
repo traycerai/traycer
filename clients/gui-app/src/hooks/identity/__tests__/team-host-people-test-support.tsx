@@ -36,6 +36,12 @@ export const MEMBER_USER_ID = "member-a";
 export const FORMER_USER_ID = "former-a";
 export const TEAM_ONLY_USER_ID = "team-only-a";
 
+function requestUrl(input: RequestInfo | URL): string {
+  if (typeof input === "string") return input;
+  if (input instanceof URL) return input.href;
+  return input.url;
+}
+
 export const TEAM_MEMBER = {
   userId: MEMBER_USER_ID,
   displayName: "Team Member",
@@ -63,9 +69,23 @@ export interface TeamPeopleHarness {
   readonly memberRequests: Array<{ environmentId: string }>;
   readonly environmentListRequests: number;
   readonly personReads: string[];
+  readonly personReadBearers: string[];
   readonly people: PersonAvatarHarness;
   readonly queryClient: QueryClient;
   readonly setPersonAnswer: (answer: unknown, status: number) => void;
+  readonly setPersonAnswersByBearer: (
+    answers: Readonly<
+      Record<
+        string,
+        {
+          readonly answer: unknown;
+          readonly status: number;
+          readonly beforeResponse?: Promise<void>;
+        }
+      >
+    >,
+  ) => void;
+  readonly rotateBearer: (token: string) => Promise<void>;
   readonly wrap: (children: ReactNode, outer: BotMemberResolver) => ReactNode;
   readonly wrapKeyed: (
     children: ReactNode,
@@ -94,7 +114,18 @@ export async function createTeamPeopleHarness(
     avatarUrl: "https://images.example.test/former.png",
   };
   let personStatus = 200;
+  let personAnswersByBearer: Readonly<Partial<
+    Record<
+      string,
+      {
+        readonly answer: unknown;
+        readonly status: number;
+        readonly beforeResponse?: Promise<void>;
+      }
+    >
+  >> = {};
   const personReads: string[] = [];
+  const personReadBearers: string[] = [];
   const memberRequests: Array<{ environmentId: string }> = [];
   let environmentListRequests = 0;
   let listedEnvironments: EnvironmentListResponseV11["environments"] = [];
@@ -104,15 +135,8 @@ export async function createTeamPeopleHarness(
     legacyRoleNoticeSeenAt: null,
     legacyMembers: [],
   };
-  vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
-    let url: string;
-    if (typeof input === "string") {
-      url = input;
-    } else if (input instanceof URL) {
-      url = input.href;
-    } else {
-      url = input.url;
-    }
+  vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+    const url = requestUrl(input);
     if (url.includes("/api/v3/user/negotiated")) {
       return Promise.resolve(
         new Response(JSON.stringify(authenticatedUser()), {
@@ -159,21 +183,25 @@ export async function createTeamPeopleHarness(
     }
     if (url.includes("/api/v3/environments/") && url.includes("/people/")) {
       personReads.push(url);
-      return Promise.resolve(
-        new Response(
-          personStatus === 404 ? null : JSON.stringify(personAnswer),
-          {
-            status: personStatus,
-            headers: { "Content-Type": "application/json" },
-          },
-        ),
+      const bearer = new Headers(init?.headers).get("Authorization") ?? "";
+      personReadBearers.push(bearer);
+      const selected = personAnswersByBearer[bearer];
+      return Promise.resolve(selected?.beforeResponse).then(
+        () =>
+          new Response(
+            JSON.stringify(selected === undefined ? personAnswer : selected.answer),
+            {
+              status: selected?.status ?? personStatus,
+              headers: { "Content-Type": "application/json" },
+            },
+          ),
       );
     }
     return Promise.resolve(new Response(null, { status: 404 }));
   });
   if (options.cloudSession !== "unverified") {
     await runnerHost.tokenStore.signIn(
-      { token: "test-cloud-bearer", refreshToken: "test-refresh-token" },
+      { token: "token-a", refreshToken: "test-refresh-token" },
       { id: VIEWER_USER_ID, email: "viewer@example.test", name: "Viewer" },
     );
   }
@@ -251,11 +279,21 @@ export async function createTeamPeopleHarness(
       return environmentListRequests;
     },
     personReads,
+    personReadBearers,
     people,
     queryClient,
     setPersonAnswer: (answer, status) => {
       personAnswer = answer;
       personStatus = status;
+    },
+    setPersonAnswersByBearer: (answers) => {
+      personAnswersByBearer = answers;
+    },
+    rotateBearer: async (token) => {
+      await runnerHost.tokenStore.signIn(
+        { token, refreshToken: "test-refresh-token" },
+        { id: VIEWER_USER_ID, email: "viewer@example.test", name: "Viewer" },
+      );
     },
     wrap: (children, outer) => wrapKeyed(children, outer, "team-people"),
     wrapKeyed,

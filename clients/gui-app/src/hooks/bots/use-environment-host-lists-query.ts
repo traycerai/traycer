@@ -1,4 +1,5 @@
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useCallback, useMemo } from "react";
 import {
   queryOptions,
@@ -113,6 +114,7 @@ export function useEnvironmentHostLists(
           viewerUserId,
           [],
         ),
+      meta: signInReadMeta(viewerUserId, null),
         queryFn: () =>
           beginEnvironmentCloudOperation(cloud)(METHOD, { environmentId }),
         enabled:
