@@ -1,7 +1,7 @@
 import { useNavigate } from "@tanstack/react-router";
 import {
   useCallback,
-  useEffect,
+  useLayoutEffect,
   useRef,
   useSyncExternalStore,
   type MouseEvent,
@@ -118,9 +118,12 @@ export function useAgentAddressOpen(args: {
   // A pending click dies with its chip: every click gets its own abort
   // signal, all of them fire when the chip unmounts (a tie, a row gone, a
   // message scrolled away), and the signal is checked right before any open.
-  // A chip that is no longer drawn has nothing left to stand for.
+  // A chip that is no longer drawn has nothing left to stand for. A layout
+  // cleanup, not a passive one: a commit that removes the chip may leave
+  // passive cleanups queued, and a reply that settles in between must
+  // already see its click aborted.
   const pendingClicks = useRef(new Set<AbortController>());
-  useEffect(() => {
+  useLayoutEffect(() => {
     const pending = pendingClicks.current;
     return () => {
       for (const click of pending) click.abort();

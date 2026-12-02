@@ -6,7 +6,13 @@
  * supplied. What a chip draws follows the G/L boundary of the resolver; what a
  * click does follows the re-check with the host.
  */
-import { StrictMode, useSyncExternalStore, type ReactNode } from "react";
+import {
+  StrictMode,
+  startTransition,
+  useLayoutEffect,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import {
   act,
   cleanup,
@@ -1393,6 +1399,15 @@ describe("a click when the serving host's chat.subscribe is below the open expec
   });
 });
 
+/** Stands where the chip was, and reports as the commit that put it there lands. */
+function InTheChipsPlace(props: { readonly onCommitted: () => void }) {
+  const { onCommitted } = props;
+  useLayoutEffect(() => {
+    onCommitted();
+  }, [onCommitted]);
+  return null;
+}
+
 describe("a pending re-check and the chip that asked it", () => {
   const SERVING = [
     { minor: BELOW_EXPECTATION, expectation: "none" },
@@ -1433,6 +1448,33 @@ describe("a pending re-check and the chip that asked it", () => {
       expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
     },
   );
+
+  it("has aborted the click by the time a non-discrete commit that replaces the chip lands, before any passive cleanup", async () => {
+    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    const held = await clickAndHold(
+      handle,
+      CHAT_A_ID,
+      CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR,
+    );
+    const signal = reCheckSignal();
+    const abortedAtCommit: boolean[] = [];
+
+    startTransition(() => {
+      held.view.rerender(
+        <InTheChipsPlace
+          onCommitted={() => abortedAtCommit.push(signal.aborted)}
+        />,
+      );
+    });
+
+    // The first report is the commit's own layout pass, which no passive
+    // cleanup precedes; StrictMode's replay of it comes after them.
+    expect(abortedAtCommit[0]).toBe(true);
+    await held.releaseAndSettle();
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
+    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+  });
 
   it("says nothing for a host refusal that lands after the chip is unmounted", async () => {
     const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
