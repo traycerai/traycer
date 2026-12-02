@@ -8,6 +8,7 @@ import {
   type SignInRequestRecordAnswer,
 } from "@traycer-clients/shared/host-client/provider-sign-in-request";
 import type { ProviderLoginSignInRequest } from "@traycer/protocol/host/provider-schemas";
+import type { EnvironmentWriteTarget } from "@traycer-clients/shared/environment/expected-host";
 import {
   setProfileRecordEnabledViaHttp,
   setProfileRecordColorViaHttp,
@@ -3977,7 +3978,7 @@ export class AuthService
 
   /** The person's own provider-key change, sent only on a verified session. */
   async changeProviderKeyRecord(
-    environmentId: string,
+    target: EnvironmentWriteTarget,
     providerId: ProviderKeyProviderId,
     change: ProviderApiKeyChange,
     callerSignal: AbortSignal | null,
@@ -3987,9 +3988,10 @@ export class AuthService
     return changeProviderKeyRecordViaHttp(
       this.runnerHost.authnBaseUrl,
       bearer,
-      environmentId,
+      target.environmentId,
       providerId,
       change,
+      target.expectedHost,
       callerSignal,
     );
   }
@@ -4009,7 +4011,7 @@ export class AuthService
   }
 
   async signOutProfileRecord(
-    environmentId: string,
+    target: EnvironmentWriteTarget,
     providerId: string,
     profileId: string,
     callerSignal: AbortSignal | null,
@@ -4020,15 +4022,16 @@ export class AuthService
     return signOutProfileRecordViaHttp(
       this.runnerHost.authnBaseUrl,
       bearer,
-      environmentId,
+      target.environmentId,
       providerId,
       profileId,
+      target.expectedHost,
       callerSignal,
     );
   }
 
   async removeProfileRecord(
-    environmentId: string,
+    target: EnvironmentWriteTarget,
     providerId: string,
     profileId: string,
     callerSignal: AbortSignal | null,
@@ -4039,15 +4042,16 @@ export class AuthService
     return removeProfileRecordViaHttp(
       this.runnerHost.authnBaseUrl,
       bearer,
-      environmentId,
+      target.environmentId,
       providerId,
       profileId,
+      target.expectedHost,
       callerSignal,
     );
   }
 
   async nameProfileRecord(
-    environmentId: string,
+    target: EnvironmentWriteTarget,
     providerId: string,
     change: ProfileRecordNameChange,
     callerSignal: AbortSignal | null,
@@ -4058,16 +4062,17 @@ export class AuthService
     return nameProfileRecordViaHttp(
       this.runnerHost.authnBaseUrl,
       bearer,
-      environmentId,
+      target.environmentId,
       providerId,
       change.profileId,
       change.name,
+      target.expectedHost,
       callerSignal,
     );
   }
 
   async setProfileRecordColor(
-    environmentId: string,
+    target: EnvironmentWriteTarget,
     harnessId: string,
     change: ProfileRecordColorChange,
     callerSignal: AbortSignal | null,
@@ -4077,15 +4082,16 @@ export class AuthService
     return setProfileRecordColorViaHttp(
       this.runnerHost.authnBaseUrl,
       bearer,
-      environmentId,
+      target.environmentId,
       harnessId,
       change,
+      target.expectedHost,
       callerSignal,
     );
   }
 
   async setProfileRecordEnabled(
-    environmentId: string,
+    target: EnvironmentWriteTarget,
     harnessId: string,
     change: ProfileRecordEnabledChange,
     callerSignal: AbortSignal | null,
@@ -4095,10 +4101,11 @@ export class AuthService
     const result = await setProfileRecordEnabledViaHttp(
       this.runnerHost.authnBaseUrl,
       bearer,
-      environmentId,
+      target.environmentId,
       harnessId,
       change.profileId,
       change.enabled,
+      target.expectedHost,
       callerSignal,
     );
     return result.kind === "unauthorized" || result.kind === "not-found"

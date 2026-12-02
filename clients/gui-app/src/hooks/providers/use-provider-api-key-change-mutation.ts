@@ -18,6 +18,7 @@ import {
   readProcessHostRpcTierPlan,
 } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useHostClient, useAuthService } from "@/lib/host";
+import { expectedHostOf } from "@/lib/host/expected-host";
 import { withHostMutationLifecycleBoundary } from "@/hooks/host/use-host-query";
 import { withHostQueryErrorBoundary } from "@/lib/query/host-query-error-boundary";
 import { PROVIDER_INVALIDATIONS } from "@/hooks/providers/invalidations";
@@ -83,6 +84,7 @@ export function useProviderApiKeyChangeMutation<Variables>(
             providerId,
             change,
             args.expectedEnvironmentId,
+            expectedHostOf(client, client.getActiveHostId(), queryClient),
           );
           if (
             outcome.result !== null &&

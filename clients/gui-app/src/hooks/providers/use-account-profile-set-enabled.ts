@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   HostRpcError,
@@ -12,6 +12,7 @@ import {
 import { profileUsesRecord } from "@/components/providers/provider-profile-model";
 import { useAuthService, type HostRpcRegistry } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import { expectedHostOf } from "@/lib/host/expected-host";
 import {
   HOST_UNSUPPORTED_MESSAGE,
   toastFromHostError,
@@ -37,6 +38,7 @@ export function useAccountProfileSetEnabledForClient(
 ): { readonly mutate: (variables: SetEnabledRequest) => void } {
   const local = useProvidersSetProfileEnabledForClient(client, providerId);
   const auth = useAuthService();
+  const queryClient = useQueryClient();
   const hostId = useRequesterHostId(client);
   const pinnedClient = useMemo(
     () =>
@@ -70,7 +72,10 @@ export function useAccountProfileSetEnabledForClient(
           (entry) => entry[1] === variables.providerId,
         )?.[0] ?? variables.providerId;
       const result = await auth.setProfileRecordEnabled(
-        variables.environmentId,
+        {
+          environmentId: variables.environmentId,
+          expectedHost: expectedHostOf(pinnedClient, hostId, queryClient),
+        },
         harnessId,
         { profileId: variables.profileId, enabled: variables.enabled },
         context.abortSignal,
