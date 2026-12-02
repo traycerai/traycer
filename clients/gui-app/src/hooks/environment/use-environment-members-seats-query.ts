@@ -9,10 +9,9 @@ import type { EnvironmentMembersSeatsResponse } from "@traycer/protocol/host/env
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
   beginEnvironmentCloudOperation,
-  environmentCloudQueryKey,
+  environmentCloudQuery,
   useEnvironmentCloud,
 } from "@/hooks/environment/use-environment-cloud";
-import { stampHostRpcMethod } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { getConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";
 import {
   authorizesCloudCapability,
@@ -47,15 +46,9 @@ export function useEnvironmentMembersSeatsQuery(
     // eslint-disable-next-line @tanstack/query/exhaustive-deps
     queryOptions<EnvironmentMembersSeatsResponse, HostRpcError>({
       ...tablePolling,
-      queryKey: environmentCloudQueryKey(
-        METHOD,
-        { environmentId },
-        viewerId,
-        [],
-      ),
+      ...environmentCloudQuery(METHOD, { environmentId }, viewerId, []),
       queryFn: () =>
         beginEnvironmentCloudOperation(cloud)(METHOD, { environmentId }),
-      meta: stampHostRpcMethod(undefined, METHOD),
       enabled: enabled && cloud !== null && viewerId.length > 0 && authorized,
       gcTime: 0,
       retry: false,
