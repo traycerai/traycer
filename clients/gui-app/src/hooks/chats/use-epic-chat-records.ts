@@ -17,6 +17,7 @@ import {
 } from "@/hooks/chats/use-record-list-stamp";
 import { useHostQueryWithResponseMap } from "@/hooks/host/use-host-query";
 import { readHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
+import { subscribeNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { hostSupportsPublicationRedirectRevision } from "@/hooks/chats/use-chat-publication-targets";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
@@ -42,9 +43,10 @@ function invalidationKey(hostId: string | null): string {
 }
 
 /**
- * Whether a list answered at this canonical version states `publicId` on its
- * rows. Below the minor the upgraded rows carry `null` for a host that never
- * said anything, which the app reads as absent.
+ * Whether a list asked at the host's negotiated version states `publicId` on
+ * its rows. Below the minor the upgraded rows carry `null` for a host that
+ * never said anything, which the app reads as absent. Read when the request
+ * leaves, so an answer is labelled by the version it was asked at.
  */
 function listStatesPublicIds(hostId: string | null): boolean {
   const version = readHostMethodSchemaVersion(hostId, "epic.listChatRecords");
@@ -52,6 +54,11 @@ function listStatesPublicIds(hostId: string | null): boolean {
     version !== null &&
     (version.major > 1 || version.minor >= CHAT_RECORD_PUBLIC_ID_LIST_MINOR)
   );
+}
+
+function listVersionKey(hostId: string | null): string {
+  const version = readHostMethodSchemaVersion(hostId, "epic.listChatRecords");
+  return version === null ? "none" : `${version.major}.${version.minor}`;
 }
 
 /**
@@ -154,8 +161,10 @@ interface ChatRecordListAnswer {
    * written while it was in flight. `null` when no session existed.
    */
   readonly refsIssuedAtSeq: number | null;
-  /** Whether the rows state `publicId`: the list was answered at its minor or above. */
+  /** Whether the rows state `publicId`: the list was asked at its minor or above. */
   readonly publicIdStated: boolean;
+  /** The viewer the request was asked for; the store drops the rows for anyone else. */
+  readonly askedForViewer: string;
   /**
    * The facts the request left under (mutation invalidations, reconnects, the
    * list's negotiated version). This answer's stamp is sent back only while
@@ -295,7 +304,10 @@ export function useEpicSyncChatRecords(epicId: string): void {
   // ride with each dispatch, and a held stamp is sent back only under the
   // facts it was answered under. A downgrade's unchanged reply would
   // otherwise keep richer public ids the older host never states.
+  // The reconnect and the version change also ask for that snapshot at once,
+  // rather than leaving it to the next poll.
   const reconnects = useRef(0);
+  const refetchOnEdge = useRef<(() => Promise<unknown>) | null>(null);
   useEffect(() => {
     if (store === null) return;
     return store.subscribe((state, previous) => {
@@ -304,17 +316,28 @@ export function useEpicSyncChatRecords(epicId: string): void {
         previous.hostTransportStatus !== "open"
       ) {
         reconnects.current += 1;
+        void refetchOnEdge.current?.();
       }
     });
   }, [store]);
-  const readSnapshotFacts = useCallback((): string => {
-    const version = readHostMethodSchemaVersion(hostId, "epic.listChatRecords");
-    return [
-      invalidationsByHost.get(invalidationKey(hostId)) ?? 0,
-      reconnects.current,
-      version === null ? "none" : `${version.major}.${version.minor}`,
-    ].join(":");
+  useEffect(() => {
+    let seen = listVersionKey(hostId);
+    return subscribeNegotiatedManifests(() => {
+      const now = listVersionKey(hostId);
+      if (now === seen) return;
+      seen = now;
+      void refetchOnEdge.current?.();
+    });
   }, [hostId]);
+  const readSnapshotFacts = useCallback(
+    (): string =>
+      [
+        invalidationsByHost.get(invalidationKey(hostId)) ?? 0,
+        reconnects.current,
+        listVersionKey(hostId),
+      ].join(":"),
+    [hostId],
+  );
   const heldSnapshotFacts = useRef<string | null>(null);
   const stamp = useRecordListStamp({
     epicId,
@@ -332,6 +355,8 @@ export function useEpicSyncChatRecords(epicId: string): void {
       readonly snapshotIncompleteSeq: number;
       readonly refsSeq: number;
       readonly snapshotFacts: string;
+      readonly publicIdStated: boolean;
+      readonly viewerUserId: string;
     } | null
   >({
     cacheKeyIdentity: [viewerUserId, fenceIdentity],
@@ -373,6 +398,8 @@ export function useEpicSyncChatRecords(epicId: string): void {
         snapshotIncompleteSeq: state.chatSnapshotIncompleteSeq,
         refsSeq: state.chatRecordRefs.seq,
         snapshotFacts: readSnapshotFacts(),
+        publicIdStated: listStatesPublicIds(hostId),
+        viewerUserId,
       };
     },
     mapResponse: ({ response, requestContext }) => {
@@ -397,7 +424,8 @@ export function useEpicSyncChatRecords(epicId: string): void {
         snapshotIncompleteSeqAtDispatch:
           context === null ? null : context.snapshotIncompleteSeq,
         refsIssuedAtSeq: context === null ? null : context.refsSeq,
-        publicIdStated: listStatesPublicIds(hostId),
+        publicIdStated: context !== null && context.publicIdStated,
+        askedForViewer: context === null ? viewerUserId : context.viewerUserId,
         snapshotFacts: context === null ? null : context.snapshotFacts,
       };
     },
@@ -407,6 +435,11 @@ export function useEpicSyncChatRecords(epicId: string): void {
   // polls, so an ordinary record change costs one delta instead of one
   // snapshot per open tab. `query.refetch` is what a GAP falls back to - see
   // {@link useRecordListStreamStamp}.
+  const refetchList = query.refetch;
+  useEffect(() => {
+    refetchOnEdge.current = refetchList;
+  }, [refetchList]);
+
   useRecordListStreamStamp(
     epicId,
     stamp,
@@ -492,6 +525,7 @@ export function useEpicSyncChatRecords(epicId: string): void {
             answer.chats,
             answer.refsIssuedAtSeq,
             answer.publicIdStated,
+            answer.askedForViewer,
           );
       } else if (answer.touched.length > 0) {
         // The `unchanged` arm. No fence: this answer carried no rows, so it

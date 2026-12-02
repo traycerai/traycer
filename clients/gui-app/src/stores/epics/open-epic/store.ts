@@ -65,6 +65,7 @@ import {
 import {
   applyChatRecordRefRemoval,
   applyChatRecordRefUpsert,
+  chatRecordRefsForNewViewer,
   chatRecordRefsFromSnapshot,
   EMPTY_CHAT_RECORD_REFS,
   type ChatRecordRefRow,
@@ -801,6 +802,8 @@ export interface OpenEpicState {
     rows: readonly ChatRecordRefRow[],
     issuedAtSeq: number | null,
     publicIdStated: boolean,
+    /** The viewer the list was asked for: a snapshot for anyone but the signed-in viewer is dropped. */
+    askedForViewer: string,
   ) => void;
   /**
    * The chat-record ingest counter as it stands now - the value a list
@@ -843,6 +846,19 @@ export interface OpenEpicState {
    * host-scoped and covers every open epic, and this store is one of them.
    */
   applyChatRecordDelta: (delta: ChatRecordDelta) => void;
+  /**
+   * Folds ONE `host.chatRecords.subscribe` chat delta into
+   * {@link OpenEpicState.chatRecordRefs}, beside
+   * {@link OpenEpicState.applyChatRecordDelta}. Ordered by the stream, not by
+   * revision: an upsert restates its own row, its public id stated when the
+   * frame's minor carries the key, and a removal drops every owner's row
+   * under the chat id. A frame answered for anyone but the signed-in viewer
+   * is dropped; `null` (a host that does not say) is taken.
+   */
+  applyChatRecordRefDelta: (
+    delta: ChatRecordDelta,
+    answeredForViewer: string | null,
+  ) => void;
   /** Reconcile an acknowledged mutation without manufacturing a host-stream event. */
   applyConfirmedChatMutation: (mutation: ConfirmedChatMutation) => void;
   /**
@@ -2372,7 +2388,16 @@ export function createOpenEpicStore(
             const next = evictedChatIdsOfSnapshot(held, rows);
             if (next !== held) set({ evictedChatIds: next });
           },
-          applyChatRecordRefs: (rows, issuedAtSeq, publicIdStated) => {
+          applyChatRecordRefs: (
+            rows,
+            issuedAtSeq,
+            publicIdStated,
+            askedForViewer,
+          ) => {
+            // The same spelling of the viewer the list request is keyed by.
+            const viewer =
+              useAuthStore.getState().contextMetadata?.userId ?? "";
+            if (askedForViewer !== viewer) return;
             const held = get().chatRecordRefs;
             const next = chatRecordRefsFromSnapshot(
               held,
@@ -2449,6 +2474,26 @@ export function createOpenEpicStore(
               payload: { mutation },
             });
           },
+          applyChatRecordRefDelta: (delta, answeredForViewer) => {
+            const viewer =
+              useAuthStore.getState().contextMetadata?.userId ?? "";
+            if (answeredForViewer !== null && answeredForViewer !== viewer) {
+              return;
+            }
+            set({
+              chatRecordRefs:
+                delta.kind === "upsert"
+                  ? applyChatRecordRefUpsert(
+                      get().chatRecordRefs,
+                      delta.record,
+                      Object.hasOwn(delta.record, "publicId"),
+                    )
+                  : applyChatRecordRefRemoval(
+                      get().chatRecordRefs,
+                      delta.chatId,
+                    ),
+            });
+          },
           applyChatRecordDelta: (delta) => {
             // The head plane's push half. An `upsert` folds its stamp in on
             // `publishedAt`, INDEPENDENTLY of the record table's revision
@@ -2473,22 +2518,6 @@ export function createOpenEpicStore(
                 : dropChatRecordEntriesForChat(heldStarters, delta.chatId);
             if (starters !== heldStarters)
               set({ chatRecordStarters: starters });
-            // Ordered by the stream, not by revision: an upsert restates its
-            // own row, its public id stated when the frame's minor carries the
-            // key, and a removal drops every owner's row under the chat id.
-            set({
-              chatRecordRefs:
-                delta.kind === "upsert"
-                  ? applyChatRecordRefUpsert(
-                      get().chatRecordRefs,
-                      delta.record,
-                      Object.hasOwn(delta.record, "publicId"),
-                    )
-                  : applyChatRecordRefRemoval(
-                      get().chatRecordRefs,
-                      delta.chatId,
-                    ),
-            });
             runtime.command({
               kind: "apply-chat-record-delta",
               payload: { delta },
@@ -2944,6 +2973,11 @@ export function createOpenEpicStore(
       chatPublicationTargetCoverage: [],
       chatRecordListAnswerSequence: 0,
       tuiAgentRecordListFailed: false,
+      // Every row the previous viewer's list served, and its public id, goes
+      // now: the next viewer's chips match only what its own list serves.
+      chatRecordRefs: chatRecordRefsForNewViewer(
+        store.getState().chatRecordRefs,
+      ),
     });
     // Re-derive the record slices from the RETAINED raw rows, then re-project.
     // The slices are built for one owner (a `byId` keyed on `chatId` can hold

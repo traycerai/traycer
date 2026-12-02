@@ -40,6 +40,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { ChatRecordsStreamMount } from "@/providers/chat-records-stream-mount";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { subscribeRecordListDeltaStamps } from "@/lib/records/record-list-delta-stamps";
 
 interface OpenedStream {
@@ -730,17 +731,56 @@ describe("<ChatRecordsStreamMount /> reopen lane", () => {
   });
 });
 
-describe("<ChatRecordsStreamMount /> the History edge of a team host's chat", () => {
-  function signedInAs(userId: string): void {
-    useAuthStore
-      .getState()
-      .setSignedIn(
-        { userId, userName: userId, email: `${userId}@example.com` },
-        { userId, username: userId },
-        [],
-      );
+function signedInAs(userId: string): void {
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId, userName: userId, email: `${userId}@example.com` },
+      { userId, username: userId },
+      [],
+    );
+}
+
+describe("<ChatRecordsStreamMount /> the chat references of the viewer it subscribed as", () => {
+  function upsert(chatId: string): ChatRecordsStreamDelta {
+    return {
+      kind: "upsert",
+      epicId: "epic-1",
+      record: record({ chatId, ownerUserId: "user-a" }),
+    };
   }
 
+  it("takes a frame while the viewer it subscribed as is signed in, and drops one it answered for the previous account after the switch", () => {
+    signedInAs("user-a");
+    const handle = openEpic("epic-1", "host-A");
+    render(<ChatRecordsStreamMount />);
+
+    emit(upsert("before"), null);
+    expect(Object.keys(handle.store.getState().chatRecordRefs.byKey)).toEqual([
+      chatRecordKey("user-a", "before"),
+    ]);
+
+    signedInAs("user-b");
+    expect(handle.store.getState().chatRecordRefs.byKey).toEqual({});
+    emit(upsert("after"), null);
+
+    expect(handle.store.getState().chatRecordRefs.byKey).toEqual({});
+  });
+
+  it("takes a frame from a stream that opened with no signed-in viewer, whoever is signed in at delivery", () => {
+    const handle = openEpic("epic-1", "host-A");
+    render(<ChatRecordsStreamMount />);
+    signedInAs("user-b");
+
+    emit(upsert("unattributed"), null);
+
+    expect(Object.keys(handle.store.getState().chatRecordRefs.byKey)).toEqual([
+      chatRecordKey("user-a", "unattributed"),
+    ]);
+  });
+});
+
+describe("<ChatRecordsStreamMount /> the History edge of a team host's chat", () => {
   it("bumps for an environment-owned `own` row, though its owner is not the viewer", () => {
     signedInAs("user-b");
     render(<ChatRecordsStreamMount />);

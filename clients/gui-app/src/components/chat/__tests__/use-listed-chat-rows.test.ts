@@ -4,6 +4,7 @@ import {
   HOST_ID,
   OPEN_TASK_ID,
   OWNER_KEY,
+  answerListWith,
   chatProjection,
   listedRefRow,
   noopStreamClientFactory,
@@ -33,7 +34,7 @@ function store(input: {
     },
     writeCommand: null,
   });
-  handle.store.getState().applyChatRecordRefs(input.rows, null, true);
+  answerListWith(handle, input.rows);
   handle.store.setState({
     chats: {
       allIds: input.chats.map((chat) => chat.id),

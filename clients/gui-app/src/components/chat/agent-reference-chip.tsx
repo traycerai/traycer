@@ -3,7 +3,6 @@ import { useCallback, type MouseEvent } from "react";
 import { toast } from "sonner";
 import {
   resolveAgentReference,
-  resolveLegacyAgentReference,
   type AgentTreeRecord,
   type LegacyAgentReference,
   type ListedChatRow,
@@ -12,7 +11,9 @@ import { AGENT_NOT_IDENTIFIED_NOTICE } from "@/components/chat/located-agent-ope
 import { referenceIdAsWritten } from "@/components/chat/reference-id-as-written";
 import { ThreadReferenceChip } from "@/components/chat/thread-reference-chip";
 import { useAgentAddressOpen } from "@/components/chat/use-agent-address-open";
+import { useAgentRolesEnabled } from "@/hooks/runner/use-runner-feature-settings-query";
 import {
+  legacyWinnerAt,
   listedChatAtClick,
   useListedChatRows,
 } from "@/components/chat/use-listed-chat-rows";
@@ -83,28 +84,15 @@ function ResolvedAgentReferenceChip(props: AgentReferenceChipProps) {
           roleClaimId={resolution.roleClaim?.claimId ?? null}
         />
       );
-    case "listed-chat": {
-      const legacy = resolveLegacyAgentReference({
-        referenceId: props.agentId,
-        records,
-        roleClaimsByAgentId,
-      });
-      const { record } = resolution.chat;
+    case "listed-chat":
       return (
         <ListedChatReferenceButton
           drawn={resolution.chat}
           epicId={epicId}
           askedText={props.agentId}
           label={resolution.label}
-          legacyWinner={
-            legacy !== null &&
-            legacy.roleClaim === null &&
-            legacy.agent.type === "chat" &&
-            legacy.agent.id === record.id
-          }
         />
       );
-    }
   }
 }
 
@@ -184,16 +172,26 @@ function ListedChatReferenceButton(props: {
   readonly epicId: string;
   readonly askedText: string;
   readonly label: string;
-  readonly legacyWinner: boolean;
 }) {
   const { drawn, epicId, askedText } = props;
   const { record } = drawn;
   const handle = useOpenEpicHandle();
+  const roleClaimsEnabled = useAgentRolesEnabled();
+  const readLegacyWinner = useCallback(
+    () =>
+      legacyWinnerAt({
+        state: handle.store.getState(),
+        text: askedText,
+        chatId: record.id,
+        roleClaimsEnabled,
+      }),
+    [handle, askedText, record.id, roleClaimsEnabled],
+  );
   const hostClient = useOptionalHostClient();
   const openDirectly = useDirectAgentOpen(record, epicId);
   const openByAddress = useAgentAddressOpen({
     source: "list",
-    legacyWinner: props.legacyWinner,
+    readLegacyWinner,
     askedTaskId: epicId,
     askedText,
     hostClient,

@@ -172,6 +172,9 @@ export function ChatRecordsStreamMount(): ReactNode {
         handle.store.getState().applyTuiAgentRecordDelta(delta);
       } else {
         handle.store.getState().applyChatRecordDelta(delta);
+        handle.store
+          .getState()
+          .applyChatRecordRefDelta(delta, answeredForViewer);
       }
       // AFTER the rows are dispatched, and only on the paths that dispatched
       // them: the stamp announces "this client now holds the list at that

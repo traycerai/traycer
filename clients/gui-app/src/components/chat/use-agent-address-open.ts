@@ -31,6 +31,7 @@ import {
 } from "@/lib/tab-navigation";
 import { fromTracyTranscript } from "@/lib/tab-navigation/intents";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   AGENT_NOT_CHECKED_NOTICE,
@@ -61,15 +62,25 @@ const METHOD = "agent.resolveReference";
  */
 export function useAgentAddressOpen(args: {
   readonly source: AgentChipSource;
-  /** Whether the app's old lookup names this same chat for the text. */
-  readonly legacyWinner: boolean;
+  /**
+   * Whether the app's old lookup names this same chat for the text, asked
+   * when the open is decided (after a re-check has answered, or at an
+   * offline click), never kept from the draw.
+   */
+  readonly readLegacyWinner: () => boolean;
   readonly askedTaskId: string;
   readonly askedText: string;
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   readonly label: string;
 }): (event: MouseEvent<HTMLButtonElement>, shown: ReferencedAgent) => void {
-  const { source, legacyWinner, askedTaskId, askedText, hostClient, label } =
-    args;
+  const {
+    source,
+    readLegacyWinner,
+    askedTaskId,
+    askedText,
+    hostClient,
+    label,
+  } = args;
   const handle = useMaybeOpenEpicHandle();
   const canvasHostId = useCanvasHostId();
   const { openTile } = useEpicTileNavigation();
@@ -185,7 +196,7 @@ export function useAgentAddressOpen(args: {
           decideOfflineAgentChipClick({
             shown,
             source,
-            legacyWinner,
+            legacyWinner: readLegacyWinner(),
             listed:
               handle === null || canvasHostId === null
                 ? "absent"
@@ -209,14 +220,20 @@ export function useAgentAddressOpen(args: {
           }
           const sameTask =
             handle !== null && handle.epicId === shown.identity.taskId;
+          // The task's host as it stands now, not at the click: the re-check
+          // may have outlasted a move of the session to another host.
+          const taskHostId =
+            handle === null
+              ? null
+              : (getEpicSessionHandleHostId(handle) ?? canvasHostId);
           // The open task's list cannot be read against a host not yet known,
           // and the collision rule needs it.
-          if (sameTask && canvasHostId === null) {
+          if (sameTask && taskHostId === null) {
             toast.error(AGENT_NOT_CHECKED_NOTICE);
             return;
           }
           const openTask: OpenTaskView | null =
-            handle === null || canvasHostId === null
+            handle === null || taskHostId === null
               ? null
               : {
                   epicId: handle.epicId,
@@ -224,7 +241,7 @@ export function useAgentAddressOpen(args: {
                     listedAgentMatch(
                       handle.store.getState(),
                       agent,
-                      canvasHostId,
+                      taskHostId,
                     ),
                   hasOpenChatTile: (chatId, hostId) =>
                     hasOpenChatTileAt(useEpicCanvasStore.getState(), {
@@ -237,7 +254,7 @@ export function useAgentAddressOpen(args: {
             decideAgentChipClick({
               shown,
               source,
-              legacyWinner,
+              legacyWinner: readLegacyWinner(),
               now: reask.kind === "answered" ? reask.response : null,
               openTask,
               servingChatSubscribeVersion: readHostMethodSchemaVersion(
@@ -253,7 +270,7 @@ export function useAgentAddressOpen(args: {
     },
     [
       source,
-      legacyWinner,
+      readLegacyWinner,
       askedTaskId,
       askedText,
       label,

@@ -1,7 +1,14 @@
-import { describe, expect, it } from "vitest";
-import { noopStreamClientFactory } from "@/components/chat/__tests__/agent-reference-chip-support";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  noopStreamClientFactory,
+  signedInViewerId,
+  streamedChatRecord,
+} from "@/components/chat/__tests__/agent-reference-chip-support";
+import { listedChatRows } from "@/components/chat/use-listed-chat-rows";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import { chatRecordKey } from "../chat-record-head";
+import type { OpenEpicStoreHandle } from "../store";
 import { openStoreForTest } from "../test-support/open-store-for-test";
 import {
   EMPTY_CHAT_RECORD_REFS,
@@ -214,7 +221,7 @@ describe("stream deltas", () => {
     ]);
   });
 
-  it("advances the counter on each write and lets a later upsert end a removal's hold", () => {
+  it("advances the counter on each write and leaves a removal's fence to the snapshot that consumes it", () => {
     const removed = applyChatRecordRefRemoval(EMPTY_CHAT_RECORD_REFS, "chat-a");
     const restored = applyChatRecordRefUpsert(
       removed,
@@ -224,7 +231,7 @@ describe("stream deltas", () => {
 
     expect(removed.seq).toBe(1);
     expect(restored.seq).toBe(2);
-    expect(restored.removedAt).toEqual({});
+    expect(restored.removedAt).toEqual({ "chat-a": 1 });
   });
 });
 
@@ -243,41 +250,36 @@ describe("the open-epic store's chat references", () => {
     });
   }
 
-  function streamRecord(
-    chatId: string,
-    ownerUserId: string,
-  ): Extract<ChatRecordDelta, { readonly kind: "upsert" }>["record"] {
-    return {
-      chatId,
-      ownerUserId,
-      originHostId: "host-1",
-      title: `title ${chatId}`,
-      isTitleEditedByUser: false,
-      parentChatId: null,
-      createdAt: 1,
-      updatedAt: 2,
-      archived: false,
-      archivedAt: null,
-      runSettingsSummary: "claude",
-      revision: 1,
-      visibility: "private",
-      origin: "own",
-    };
+  /** One stream frame, folded the way the stream mount folds it: the record plane, then the reference plane. */
+  function streamDelta(
+    store: OpenEpicStoreHandle["store"],
+    delta: ChatRecordDelta,
+  ): void {
+    store.getState().applyChatRecordDelta(delta);
+    store.getState().applyChatRecordRefDelta(delta, null);
   }
 
   it("keeps an upsert delta written after a list request left, and a removal, against that request's older snapshot", () => {
     const { store } = openStore();
     store
       .getState()
-      .applyChatRecordRefs([row("chat-b", "owner-1", "pub-b")], null, true);
+      .applyChatRecordRefs(
+        [row("chat-b", "owner-1", "pub-b")],
+        null,
+        true,
+        signedInViewerId(),
+      );
     const issuedAt = store.getState().chatRecordRefs.seq;
 
-    store.getState().applyChatRecordDelta({
+    streamDelta(store, {
       kind: "upsert",
       epicId: EPIC,
-      record: { ...streamRecord("chat-a", "owner-1"), publicId: "pub-a" },
+      record: {
+        ...streamedChatRecord("chat-a", "owner-1", "title chat-a"),
+        publicId: "pub-a",
+      },
     });
-    store.getState().applyChatRecordDelta({
+    streamDelta(store, {
       kind: "remove",
       epicId: EPIC,
       chatId: "chat-b",
@@ -285,7 +287,12 @@ describe("the open-epic store's chat references", () => {
     });
     store
       .getState()
-      .applyChatRecordRefs([row("chat-b", "owner-1", "pub-b")], issuedAt, true);
+      .applyChatRecordRefs(
+        [row("chat-b", "owner-1", "pub-b")],
+        issuedAt,
+        true,
+        signedInViewerId(),
+      );
 
     expect(publicIdsOf(store.getState().chatRecordRefs)).toEqual({
       [chatRecordKey("owner-1", "chat-a")]: "pub-a",
@@ -295,20 +302,172 @@ describe("the open-epic store's chat references", () => {
   it("states null for an upsert whose frame carried a null public id, and none for a frame with no key", () => {
     const { store } = openStore();
 
-    store.getState().applyChatRecordDelta({
+    streamDelta(store, {
       kind: "upsert",
       epicId: EPIC,
-      record: { ...streamRecord("chat-a", "owner-1"), publicId: null },
+      record: {
+        ...streamedChatRecord("chat-a", "owner-1", "title chat-a"),
+        publicId: null,
+      },
     });
-    store.getState().applyChatRecordDelta({
+    streamDelta(store, {
       kind: "upsert",
       epicId: EPIC,
-      record: streamRecord("chat-b", "owner-1"),
+      record: streamedChatRecord("chat-b", "owner-1", "title chat-b"),
     });
 
     expect(publicIdsOf(store.getState().chatRecordRefs)).toEqual({
       [chatRecordKey("owner-1", "chat-a")]: null,
       [chatRecordKey("owner-1", "chat-b")]: undefined,
+    });
+  });
+
+  afterEach(() => {
+    useAuthStore.getState().setSignedOut();
+  });
+
+  function signInAs(userId: string): void {
+    useAuthStore.setState({
+      contextMetadata: { userId, username: userId },
+      profile: { userId, userName: userId, email: `${userId}@example.com` },
+    });
+  }
+
+  it("holds a recreated chat's row against the older snapshot that still lists its previous owner", () => {
+    const { store } = openStore();
+    const issuedAt = store.getState().chatRecordRefs.seq;
+
+    // The list request has left; its snapshot will hold (owner-1, chat-a).
+    streamDelta(store, {
+      kind: "remove",
+      epicId: EPIC,
+      chatId: "chat-a",
+      reason: "deleted",
+    });
+    streamDelta(store, {
+      kind: "upsert",
+      epicId: EPIC,
+      record: streamedChatRecord("chat-a", "owner-2", "title chat-a"),
+    });
+    store
+      .getState()
+      .applyChatRecordRefs(
+        [row("chat-a", "owner-1", null)],
+        issuedAt,
+        true,
+        signedInViewerId(),
+      );
+
+    const { chatRecordRefs, chats } = store.getState();
+    expect(Object.keys(chatRecordRefs.byKey)).toEqual([
+      chatRecordKey("owner-2", "chat-a"),
+    ]);
+    expect(
+      listedChatRows(chatRecordRefs.byKey, chats.byId, []).map(
+        (listed) => listed.ownerUserId,
+      ),
+    ).toEqual(["owner-2"]);
+  });
+
+  it("lets a snapshot asked after the removal replace the plane, and ends the removal's fence", () => {
+    const { store } = openStore();
+    streamDelta(store, {
+      kind: "remove",
+      epicId: EPIC,
+      chatId: "chat-a",
+      reason: "deleted",
+    });
+    streamDelta(store, {
+      kind: "upsert",
+      epicId: EPIC,
+      record: streamedChatRecord("chat-a", "owner-2", "title chat-a"),
+    });
+    const askedAfter = store.getState().chatRecordRefs.seq;
+
+    store
+      .getState()
+      .applyChatRecordRefs(
+        [row("chat-a", "owner-1", "pub-1")],
+        askedAfter,
+        true,
+        signedInViewerId(),
+      );
+
+    const { chatRecordRefs } = store.getState();
+    expect(publicIdsOf(chatRecordRefs)).toEqual({
+      [chatRecordKey("owner-1", "chat-a")]: "pub-1",
+    });
+    expect(chatRecordRefs.removedAt).toEqual({});
+  });
+
+  describe("when the signed-in viewer changes", () => {
+    it("empties the plane at once and keeps the counter rising, so a snapshot asked before the switch keeps nothing", () => {
+      signInAs("viewer-a");
+      const { store } = openStore();
+      store
+        .getState()
+        .applyChatRecordRefs(
+          [row("chat-a", "owner-1", "pub-a")],
+          null,
+          true,
+          "viewer-a",
+        );
+      const before = store.getState().chatRecordRefs.seq;
+
+      signInAs("viewer-b");
+
+      expect(store.getState().chatRecordRefs.byKey).toEqual({});
+      expect(store.getState().chatRecordRefs.seq).toBeGreaterThan(before);
+    });
+
+    it("drops a snapshot asked for the previous viewer that lands after the switch, and takes one asked for the current viewer", () => {
+      signInAs("viewer-a");
+      const { store } = openStore();
+      const issuedAt = store.getState().chatRecordRefs.seq;
+      signInAs("viewer-b");
+
+      store
+        .getState()
+        .applyChatRecordRefs(
+          [row("chat-a", "owner-1", "pub-a")],
+          issuedAt,
+          true,
+          "viewer-a",
+        );
+      expect(store.getState().chatRecordRefs.byKey).toEqual({});
+
+      store
+        .getState()
+        .applyChatRecordRefs(
+          [row("chat-b", "owner-1", "pub-b")],
+          issuedAt,
+          true,
+          "viewer-b",
+        );
+      expect(Object.keys(store.getState().chatRecordRefs.byKey)).toEqual([
+        chatRecordKey("owner-1", "chat-b"),
+      ]);
+    });
+
+    it("drops a stream frame answered for the previous viewer, and takes one answered for the current viewer or for none", () => {
+      signInAs("viewer-a");
+      const { store } = openStore();
+      signInAs("viewer-b");
+      const upsert = (chatId: string): ChatRecordDelta => ({
+        kind: "upsert",
+        epicId: EPIC,
+        record: streamedChatRecord(chatId, "owner-1", `title ${chatId}`),
+      });
+
+      store.getState().applyChatRecordRefDelta(upsert("chat-a"), "viewer-a");
+      expect(store.getState().chatRecordRefs.byKey).toEqual({});
+
+      store.getState().applyChatRecordRefDelta(upsert("chat-b"), "viewer-b");
+      store.getState().applyChatRecordRefDelta(upsert("chat-c"), null);
+      expect(Object.keys(store.getState().chatRecordRefs.byKey)).toEqual([
+        chatRecordKey("owner-1", "chat-b"),
+        chatRecordKey("owner-1", "chat-c"),
+      ]);
     });
   });
 });

@@ -3771,16 +3771,17 @@ describe("R12 - what forces a snapshot instead of the held stamp, and what an ol
     view.unmount();
   });
 
-  it("sends an unconditional snapshot once the task's host link came back after dropping", async () => {
+  it("asks for an unconditional snapshot at once when the task's host link comes back after dropping", async () => {
     const view = await mountAndAnswerOnce();
 
     act(() => {
       fixture.handle.store.setState({ hostTransportStatus: "reconnecting" });
     });
+    expect(chatCalls(fixture.messenger)).toHaveLength(1);
     act(() => {
       fixture.handle.store.setState({ hostTransportStatus: "open" });
     });
-    repollChatRecords(fixture.queryClient);
+    // No re-read is asked for here: the return itself sends the request.
     await untilApplied(2);
     expect(chatCalls(fixture.messenger)[1]?.knownRevision).toBeNull();
 
@@ -3805,13 +3806,13 @@ describe("R12 - what forces a snapshot instead of the held stamp, and what an ol
     view.unmount();
   });
 
-  it("sends an unconditional snapshot once the negotiated version of the list changed", async () => {
+  it("asks for an unconditional snapshot at once when the negotiated version of the list changes", async () => {
     const view = await mountAndAnswerOnce();
 
     recordNegotiatedHostManifest(HOST_ID, {
       "epic.listChatRecords": { major: 1, minor: 7 },
     });
-    repollChatRecords(fixture.queryClient);
+    // No re-read is asked for here: the version change itself sends the request.
     await untilApplied(2);
     expect(chatCalls(fixture.messenger)[1]?.knownRevision).toBeNull();
 
@@ -3865,7 +3866,6 @@ describe("R12 - what forces a snapshot instead of the held stamp, and what an ol
       recordNegotiatedHostManifest(HOST_ID, {
         "epic.listChatRecords": { major: 1, minor: 6 },
       });
-      repollChatRecords(fixture.queryClient);
 
       await waitFor(() => {
         expect(chatCalls(fixture.messenger)).toHaveLength(2);
@@ -3880,6 +3880,41 @@ describe("R12 - what forces a snapshot instead of the held stamp, and what an ol
         ).toBeUndefined();
       });
       expect(chatCalls(fixture.messenger)[1]?.knownRevision).toBeNull();
+
+      view.unmount();
+    });
+
+    it("states no public id for an answer asked at @1.6 that lands after the list moved to @1.7", async () => {
+      const held = Promise.withResolvers<ChatListResponse>();
+      fixture.chatHandler.impl = () => held.promise;
+      const view = renderHook(useBothRecordSyncHooks, {
+        wrapper: fixture.Wrapper,
+      });
+      await waitFor(() => {
+        expect(chatCalls(fixture.messenger)).toHaveLength(1);
+      });
+
+      recordNegotiatedHostManifest(HOST_ID, {
+        "epic.listChatRecords": { major: 1, minor: 7 },
+      });
+      held.resolve({
+        kind: "snapshot",
+        publicationRedirectRevision: null,
+        listStamp: STAMP,
+        chats: [chatRow({ chatId: "chat-1", publicId: "pub-1" })],
+      });
+
+      await waitFor(() => {
+        expect(
+          Object.hasOwn(
+            fixture.handle.store.getState().chatRecordRefs.byKey,
+            key,
+          ),
+        ).toBe(true);
+      });
+      expect(
+        fixture.handle.store.getState().chatRecordRefs.byKey[key]?.publicId,
+      ).toBeUndefined();
 
       view.unmount();
     });

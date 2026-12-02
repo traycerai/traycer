@@ -160,7 +160,7 @@ export function decideAgentOpen(input: {
     return { kind: "open-here", agent, expected: null };
   }
   if (lineBelowExpectation(input.servingChatSubscribeVersion)) {
-    return input.source === "list" && input.legacyWinner
+    return input.source === "list" && input.legacyWinner && listed === "same"
       ? { kind: "open-here", agent, expected: null }
       : NOT_CHECKED;
   }

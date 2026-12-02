@@ -10,6 +10,8 @@ import type {
   ListTaskLight,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { handleHostIds } from "@/lib/registries/epic-session-registry";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import type { ChatRecordRefRow } from "@/stores/epics/open-epic/chat-record-refs";
 import type {
   EpicStreamClientFactory,
@@ -331,5 +333,36 @@ export function answerListWith(
   handle: OpenEpicStoreHandle,
   rows: ReadonlyArray<ChatRecordRefRow>,
 ): void {
-  handle.store.getState().applyChatRecordRefs(rows, null, true);
+  handle.store
+    .getState()
+    .applyChatRecordRefs(rows, null, true, signedInViewerId());
+}
+
+/** The viewer a list request asked now would be keyed by, which the store checks its answer against. */
+export function signedInViewerId(): string {
+  return useAuthStore.getState().contextMetadata?.userId ?? "";
+}
+
+/** A stream upsert's chat row: `chatId` under `ownerUserId`, served from `HOST_ID`, stating no public id. */
+export function streamedChatRecord(
+  chatId: string,
+  ownerUserId: string,
+  title: string,
+): Extract<ChatRecordDelta, { readonly kind: "upsert" }>["record"] {
+  return {
+    chatId,
+    ownerUserId,
+    originHostId: HOST_ID,
+    title,
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    createdAt: 1,
+    updatedAt: 2,
+    archived: false,
+    archivedAt: null,
+    runSettingsSummary: "claude",
+    revision: 1,
+    visibility: "private",
+    origin: "own",
+  };
 }

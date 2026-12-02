@@ -18,6 +18,7 @@ import {
 } from "@/components/chat/located-agent-open";
 import {
   HOST_ID,
+  answerListWith,
   artifactProjection,
   listedRefRow,
   listedTuiAgent,
@@ -358,6 +359,19 @@ describe("decideAgentChipClick", () => {
       });
     });
 
+    it("opens nothing for the old lookup's winner once the task no longer lists that one row under the chat", () => {
+      expect(
+        decideAgentChipClick({
+          shown: agent({}),
+          source: "list",
+          legacyWinner: true,
+          now: answer(agent({})),
+          openTask: openTask("absent", false),
+          servingChatSubscribeVersion: BELOW,
+        }),
+      ).toEqual({ kind: "not-checked" });
+    });
+
     it("never opens a host chip", () => {
       expect(
         click({
@@ -462,7 +476,7 @@ describe("listedAgentMatch", () => {
 
   function listing(rows: ReadonlyArray<ChatRecordRefRow>) {
     const handle = emptyStore();
-    handle.store.getState().applyChatRecordRefs(rows, null, true);
+    answerListWith(handle, rows);
     return handle;
   }
 

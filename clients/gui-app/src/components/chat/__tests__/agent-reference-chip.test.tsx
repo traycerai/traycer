@@ -20,7 +20,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
+import { CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
+  recordNegotiatedHostManifest,
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -40,6 +42,8 @@ import {
   openEpicListing,
   referencedAgent,
   resolveCalls,
+  signedInViewerId,
+  streamedChatRecord,
 } from "@/components/chat/__tests__/agent-reference-chip-support";
 import {
   BOT_ID,
@@ -53,6 +57,7 @@ import {
   readChatOpenExpectation,
 } from "@/lib/chats/chat-open-expectations";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { AgentRolesEnabledContext } from "@/hooks/runner/use-runner-feature-settings-query";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
@@ -140,7 +145,6 @@ vi.mock("@/lib/tab-navigation", async (importOriginal) => ({
 
 vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
-  useEpicAgentRoleClaimsByAgentId: () => mocks.roleClaims.current,
 }));
 
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
@@ -163,7 +167,9 @@ function Providers(props: { readonly children: ReactNode }): ReactNode {
   return (
     <StrictMode>
       <QueryClientProvider client={queryClient}>
-        <TooltipProvider>{props.children}</TooltipProvider>
+        <AgentRolesEnabledContext value>
+          <TooltipProvider>{props.children}</TooltipProvider>
+        </AgentRolesEnabledContext>
       </QueryClientProvider>
     </StrictMode>
   );
@@ -173,6 +179,11 @@ function renderMarkdown(
   handle: OpenEpicStoreHandle,
   markdown: string,
 ): RenderResult {
+  // The role claims the test names are the store's, which the chip's draw and
+  // the legacy lookup at the click both read.
+  handle.store.setState({
+    agentRoles: { byAgentId: mocks.roleClaims.current },
+  });
   return render(
     <EpicSessionContext value={handle}>
       <TextSegment
@@ -191,7 +202,8 @@ function statePublicIds(
   handle: OpenEpicStoreHandle,
   rows: ReadonlyArray<{ readonly chatId: string; readonly publicId: string }>,
 ): void {
-  handle.store.getState().applyChatRecordRefs(
+  answerListWith(
+    handle,
     rows.map((row) =>
       listedRefRow({
         ...row,
@@ -199,8 +211,6 @@ function statePublicIds(
         title: handle.store.getState().chats.byId[row.chatId].title,
       }),
     ),
-    null,
-    true,
   );
 }
 
@@ -1041,5 +1051,241 @@ describe("a listed chat's tooltip", () => {
 
     const tooltip = await screen.findByRole("tooltip");
     expect(tooltip.textContent).toBe("Fix the build");
+  });
+});
+
+describe("a chip after the signed-in viewer changed", () => {
+  const NEXT_VIEWER = "user-next";
+
+  function signInAs(userId: string): void {
+    act(() => {
+      useAuthStore.setState({
+        contextMetadata: { userId, username: userId },
+        profile: { userId, userName: userId, email: `${userId}@example.com` },
+      });
+    });
+  }
+
+  it("draws the previous viewer's chat as written, by public id and by storage id, and a late snapshot asked for that viewer does not bring it back", async () => {
+    const previousViewer = signedInViewerId();
+    const handle = openEpicListing({ chats: [], tuiAgents: [] });
+    const previousViewersRow = listedRefRow({
+      chatId: CHAT_A_ID,
+      ownerUserId: previousViewer,
+      publicId: PUBLIC_A,
+      title: "Fix the build",
+    });
+    // The chat as the host's list serves it: a record of the signed-in
+    // viewer, which the next viewer's projection does not show.
+    handle.store.getState().applyChatRecords(
+      [
+        {
+          ...streamedChatRecord(CHAT_A_ID, previousViewer, "Fix the build"),
+          docResident: false,
+        },
+      ],
+      null,
+    );
+    answerListWith(handle, [previousViewersRow]);
+    const issuedAt = handle.store.getState().chatRecordRefs.seq;
+    const text = `Ask ${PUBLIC_A} and ${CHAT_A_ID} now.`;
+    const { container } = renderMarkdown(handle, text);
+    expect(
+      await screen.findAllByRole("button", { name: "Fix the build" }),
+    ).toHaveLength(2);
+
+    // The next viewer's list answer is still on its way: nothing of the
+    // previous viewer's rows may be matched until it lands.
+    signInAs(NEXT_VIEWER);
+
+    await waitFor(() => {
+      expect(container.textContent).toBe(text);
+      expect(screen.queryByRole("button")).toBeNull();
+    });
+    // An id the list holds no row for is the host's to answer; it names
+    // nothing for the next viewer, so the text stays as written.
+    await waitFor(() => {
+      expect(askedTexts(mocks.request)).toEqual(
+        expect.arrayContaining([PUBLIC_A, CHAT_A_ID]),
+      );
+    });
+    const askedAtSwitch = resolveCalls(mocks.request);
+
+    act(() => {
+      handle.store
+        .getState()
+        .applyChatRecordRefs(
+          [previousViewersRow],
+          issuedAt,
+          true,
+          previousViewer,
+        );
+    });
+
+    expect(container.textContent).toBe(text);
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(resolveCalls(mocks.request)).toBe(askedAtSwitch);
+  });
+});
+
+describe("a chat recreated under another owner while the list was in flight", () => {
+  const SECOND_OWNER = "owner-key-2";
+
+  it("is one chip for the new owner's row, not a tie with the previous owner's row the older snapshot still lists", async () => {
+    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    const issuedAt = handle.store.getState().chatRecordRefs.seq;
+
+    // The list request has left; its snapshot will hold (OWNER_KEY, chat).
+    handle.store.getState().applyChatRecordRefDelta(
+      {
+        kind: "remove",
+        epicId: OPEN_TASK_ID,
+        chatId: CHAT_A_ID,
+        reason: "deleted",
+      },
+      null,
+    );
+    handle.store.getState().applyChatRecordRefDelta(
+      {
+        kind: "upsert",
+        epicId: OPEN_TASK_ID,
+        record: streamedChatRecord(CHAT_A_ID, SECOND_OWNER, "Fix the build"),
+      },
+      null,
+    );
+    handle.store.getState().applyChatRecordRefs(
+      [
+        listedRefRow({
+          chatId: CHAT_A_ID,
+          ownerUserId: OWNER_KEY,
+          publicId: null,
+          title: "Fix the build",
+        }),
+      ],
+      issuedAt,
+      true,
+      signedInViewerId(),
+    );
+    handle.store.setState({ chats: { allIds: [], byId: {} } });
+
+    renderMarkdown(handle, `Ask ${CHAT_A_ID} now.`);
+
+    expect(await chipOfChatA()).toBeDefined();
+  });
+});
+
+describe("a click when the serving host's chat.subscribe is below the open expectation", () => {
+  const PREFIX = CHAT_A_ID.slice(0, 8);
+
+  function servingAnOlderSubscribe(): void {
+    recordNegotiatedHostManifest(HOST_ID, {
+      "agent.resolveReference": { major: 1, minor: 0 },
+      "chat.subscribe": {
+        major: 1,
+        minor: CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR - 1,
+      },
+    });
+  }
+
+  /** The re-check is asked at once and answered only on `release`. */
+  function holdReCheck(): { readonly release: () => void } {
+    const answer = mocks.request.getMockImplementation();
+    if (answer === undefined) throw new Error("the host answers nothing");
+    const gate = Promise.withResolvers<void>();
+    mocks.request.mockImplementation(async (method, params) => {
+      if (method === "agent.resolveReference") await gate.promise;
+      return answer(method, params);
+    });
+    return { release: () => gate.resolve() };
+  }
+
+  function answerWithPublicId(): void {
+    answerReference(
+      referencedAgent({
+        taskId: OPEN_TASK_ID,
+        chatId: CHAT_A_ID,
+        ownerUserId: OWNER_KEY,
+        publicId: PUBLIC_A,
+      }),
+      {},
+    );
+  }
+
+  async function clickAndHold(
+    handle: OpenEpicStoreHandle,
+    text: string,
+  ): Promise<{ readonly release: () => void }> {
+    servingAnOlderSubscribe();
+    answerWithPublicId();
+    const held = holdReCheck();
+    renderMarkdown(handle, `Ask ${text} now.`);
+    fireEvent.click(await chipOfChatA());
+    await waitFor(() => {
+      expect(resolveCalls(mocks.request)).toBe(1);
+    });
+    return held;
+  }
+
+  it("opens the old lookup's winner unpinned when nothing changed while the re-check was pending", async () => {
+    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    const held = await clickAndHold(handle, CHAT_A_ID);
+
+    held.release();
+
+    await waitFor(() => {
+      expect(mocks.openTile).toHaveBeenCalledTimes(1);
+    });
+    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+  });
+
+  it("opens nothing when the chat was removed and listed again with a public id while the re-check was pending", async () => {
+    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    const held = await clickAndHold(handle, CHAT_A_ID);
+    act(() => {
+      handle.store.setState({ chats: { allIds: [], byId: {} } });
+      handle.store.getState().applyChatRecordRefDelta(
+        {
+          kind: "upsert",
+          epicId: OPEN_TASK_ID,
+          record: {
+            ...streamedChatRecord(CHAT_A_ID, OWNER_KEY, "Fix the build"),
+            publicId: PUBLIC_A,
+          },
+        },
+        null,
+      );
+    });
+
+    held.release();
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+    });
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+  });
+
+  it("opens nothing when a second chat sharing the typed prefix was listed while the re-check was pending", async () => {
+    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    const held = await clickAndHold(handle, PREFIX);
+    act(() => {
+      const second = chatProjection(
+        `${PREFIX}-9999-4888-8777-666655554444`,
+        "Other",
+      );
+      handle.store.setState({
+        chats: {
+          allIds: [CHAT_A_ID, second.id],
+          byId: { [CHAT_A_ID]: CHAT_A, [second.id]: second },
+        },
+      });
+    });
+
+    held.release();
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+    });
+    expect(mocks.openTile).not.toHaveBeenCalled();
   });
 });

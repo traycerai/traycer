@@ -46,6 +46,11 @@ export function LocatedAgentReferenceChip(props: {
   );
 }
 
+/** A chip the host answered never stands on the app's old lookup. */
+function neverLegacyWinner(): boolean {
+  return false;
+}
+
 function HostAnsweredAgentChip(props: {
   readonly agent: ReferencedAgent;
   readonly askedTaskId: string;
@@ -56,7 +61,7 @@ function HostAnsweredAgentChip(props: {
   const label = titleOrUntitled(agent.title);
   const openByAddress = useAgentAddressOpen({
     source: "host",
-    legacyWinner: false,
+    readLegacyWinner: neverLegacyWinner,
     askedTaskId: props.askedTaskId,
     askedText: props.askedText,
     hostClient: props.hostClient,

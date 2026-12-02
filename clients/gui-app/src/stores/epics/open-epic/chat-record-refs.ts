@@ -78,7 +78,8 @@ function sameRef(a: ChatRecordRef, b: ChatRecordRef): boolean {
 /**
  * A snapshot's rows replacing the held entries. `issuedAtSeq` is the counter
  * the request captured when it left; `null` (no store at dispatch) keeps
- * nothing. `publicIdStated` is false when the list was answered below the
+ * nothing, and a snapshot asked before a viewer switch is never applied (the
+ * store checks the viewer it was asked for). `publicIdStated` is false when the list was answered below the
  * minor that carries the field, whatever the upgraded rows say.
  * Identity-preserving when nothing moved.
  */
@@ -117,13 +118,25 @@ export function applyChatRecordRefUpsert(
 ): ChatRecordRefs {
   const seq = held.seq + 1;
   const key = chatRecordKey(row.ownerUserId, row.chatId);
-  const removedAt = { ...held.removedAt };
-  delete removedAt[row.chatId];
+  // A removal's fence stays until a snapshot asked after it consumes it: the
+  // recreated row survives that older snapshot by its own stamp, and every
+  // other row the snapshot holds under the id stays withdrawn.
   return {
     byKey: { ...held.byKey, [key]: refOf(row, publicIdStated, seq) },
-    removedAt,
+    removedAt: held.removedAt,
     seq,
   };
+}
+
+/**
+ * The plane emptied for a new viewer: no row another viewer's list served is
+ * matched or drawn for this one. The counter keeps rising, so a snapshot asked
+ * before the switch can keep nothing.
+ */
+export function chatRecordRefsForNewViewer(
+  held: ChatRecordRefs,
+): ChatRecordRefs {
+  return { byKey: {}, removedAt: {}, seq: held.seq + 1 };
 }
 
 /** A stream removal: every owner's entry under the chat id, as the record table drops it. */

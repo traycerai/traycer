@@ -9,7 +9,10 @@ import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import type { ChatRecordRef } from "@/stores/epics/open-epic/chat-record-refs";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
-import type { ListedChatRow } from "./agent-reference-resolution";
+import {
+  resolveLegacyAgentReference,
+  type ListedChatRow,
+} from "./agent-reference-resolution";
 
 /**
  * The open task's chats as the agent-reference chip matches them, one row per
@@ -134,6 +137,57 @@ export function listedChatAtClick(input: {
   return chatId.startsWith(askedText)
     ? { kind: "ownerless" }
     : { kind: "gone" };
+}
+
+/**
+ * Whether the app's old combined lookup (chats by storage id, terminal agents
+ * and role claims in one pool) names this chat for the text, read from the
+ * store as it stands now. The unpinned open stands on it, so it is asked at
+ * the open, never kept from the draw.
+ */
+export function legacyWinnerAt(input: {
+  readonly state: OpenEpicState;
+  readonly text: string;
+  readonly chatId: string;
+  readonly roleClaimsEnabled: boolean;
+}): boolean {
+  const { state } = input;
+  const records: EpicTreeRecord[] = [];
+  for (const id of state.chats.allIds) {
+    const chat = state.chats.byId[id];
+    records.push({
+      id,
+      parentId: chat.parentId,
+      name: chat.title,
+      type: "chat",
+      status: null,
+      hostId: chat.hostId ?? "",
+    });
+  }
+  for (const id of state.tuiAgents.allIds) {
+    const agent = state.tuiAgents.byId[id];
+    records.push({
+      id,
+      parentId: agent.parentId,
+      name: agent.title,
+      type: "terminal-agent",
+      status: null,
+      hostId: agent.hostId,
+    });
+  }
+  const legacy = resolveLegacyAgentReference({
+    referenceId: input.text,
+    records,
+    roleClaimsByAgentId: input.roleClaimsEnabled
+      ? state.agentRoles.byAgentId
+      : {},
+  });
+  return (
+    legacy !== null &&
+    legacy.roleClaim === null &&
+    legacy.agent.type === "chat" &&
+    legacy.agent.id === input.chatId
+  );
 }
 
 export interface ListedOwner {
