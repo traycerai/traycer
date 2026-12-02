@@ -1,5 +1,10 @@
 import type { BrowserViewCropRect } from "../browser-view-port";
-import { invalidCdpResponse, numberValue, requireRecord } from "../guards";
+import {
+  invalidCdpResponse,
+  numberValue,
+  requireRecord,
+  requireString,
+} from "../guards";
 import type { ResolvedTargetRoute } from "./browser-frame-routes";
 
 export interface CssRect {
@@ -22,6 +27,33 @@ const NO_BOX_MESSAGE = "Could not compute box model";
 const INEXACT_FRAME_MESSAGE =
   "The frame cannot be measured exactly in the tab.";
 
+/** The isolated world the laid-out reads run in, out of the page's reach. */
+const WORLD_NAME = "traycer-frame-geometry";
+
+/**
+ * Chromium lays boxes out in 1/64 CSS px, finer than computed style's
+ * six-figure values can show for a box under 10,000 px.
+ */
+const LAYOUT_UNIT = 1 / 64;
+
+/**
+ * An owner's CSS zoom, relative to its own frame's, and its content box's
+ * laid-out size in its own CSS px, before zoom or transform.
+ */
+const READ_LAID_OUT_BOX = `function () {
+  const style = getComputedStyle(this);
+  const px = (name) => parseFloat(style.getPropertyValue(name));
+  const inset = (a, b) =>
+    style.boxSizing === "border-box"
+      ? px("padding-" + a) + px("padding-" + b) + px("border-" + a + "-width") + px("border-" + b + "-width")
+      : 0;
+  return [
+    this.currentCSSZoom,
+    px("width") - inset("left", "right"),
+    px("height") - inset("top", "bottom"),
+  ];
+}`;
+
 interface FrameGeometryPort {
   /** The recorded parent, null for the tab's own frame; throws for a gone frame. */
   readonly parentOf: (frameId: string) => string | null;
@@ -33,28 +65,47 @@ interface FrameGeometryPort {
   ) => Promise<unknown>;
 }
 
+/**
+ * Where a box Chromium reports in a frame's document shows in the tab
+ * viewport's CSS px: at `(x + scale * x', y + scale * y')`.
+ */
+interface FrameUnits {
+  readonly x: number;
+  readonly y: number;
+  readonly scale: number;
+}
+
 interface Placement {
-  /** The frame's content box origin, in the tab viewport's CSS px; null when drawn scaled. */
-  readonly origin: { readonly x: number; readonly y: number } | null;
+  /**
+   * Null when no exact map exists, as for a frame drawn transformed, and
+   * unread for the frame measured and for one that does not show.
+   */
+  readonly units: FrameUnits | null;
   readonly visible: CssRect | null;
 }
 
 interface OwnerBox {
-  /** The owner's content box, as drawn. */
+  /** The owner's content box as drawn, in its frame's reported px. */
   readonly rect: CssRect;
-  readonly unscaled: boolean;
+  /** Null when not read: nothing is measured inside the frame. */
+  readonly laidOut: {
+    /** The owner's CSS zoom, which the frame it holds is drawn at too. */
+    readonly zoom: number;
+    /** Whether the drawn box is its laid-out box, zoomed and moved only. */
+    readonly untransformed: boolean;
+  } | null;
 }
 
 /**
  * Where a frame's content box shows in the tab: its owner element's box,
  * measured by the session that holds the parent frame, clipped by the
  * viewport and by every frame above it. Chromium reports a box as drawn, with
- * every transform in its session applied, so a box is exact only while it is
- * still an upright rectangle. A session measures in its own top frame's
- * coordinates, so a box measured in an out-of-process frame's session is
- * moved by that frame's own origin, which is exact only while that frame is
- * drawn at its laid-out size. Null when none of the frame shows, which
- * includes an owner with no box at all (`display: none`). Throws
+ * every transform in its session applied, so it is exact while it is still an
+ * upright rectangle. It reports the box in its own frame's px, which a CSS
+ * zoom on that frame's owner scales; and in an out-of-process frame's session,
+ * in that frame's own px, which are where it shows only while nothing but a
+ * zoom or a move transforms that frame. Null when none of the frame shows,
+ * which includes an owner with no box at all (`display: none`). Throws
  * {@link INEXACT_FRAME_MESSAGE} when no exact rectangle gives its place.
  */
 export async function measureFrameInViewport(
@@ -62,54 +113,68 @@ export async function measureFrameInViewport(
   port: FrameGeometryPort,
 ): Promise<ViewportRegion | null> {
   const viewport = readViewport(port);
-  const placements = new Map<string, Promise<Placement>>();
-  const place = (id: string): Promise<Placement> => {
-    let placement = placements.get(id);
-    if (placement === undefined) {
-      placement = placeFrame(id);
-      placements.set(id, placement);
-    }
-    return placement;
+  const memo = <T>(
+    read: (id: string) => Promise<T>,
+  ): ((id: string) => Promise<T>) => {
+    const reads = new Map<string, Promise<T>>();
+    return (id) => {
+      let value = reads.get(id);
+      if (value === undefined) {
+        value = read(id);
+        reads.set(id, value);
+      }
+      return value;
+    };
   };
-  const placeFrame = async (id: string): Promise<Placement> => {
+  const resolve = memo(port.resolve);
+  const place = memo(async (id: string): Promise<Placement> => {
     const parentFrameId = port.parentOf(id);
     if (parentFrameId === null) {
-      return { origin: { x: 0, y: 0 }, visible: (await viewport).rect };
+      return {
+        units: { x: 0, y: 0, scale: 1 },
+        visible: (await viewport).rect,
+      };
     }
+    const measured = id === frameId;
     // Every level of the walk is measured at once; each waits only for its
     // own reads.
-    const [box, { visible }] = await Promise.all([
-      placeOwnerBox(id, parentFrameId),
+    const [box, parent, route] = await Promise.all([
+      resolve(parentFrameId).then(({ sessionId }) =>
+        measureOwnerBox(port, {
+          frameId: id,
+          parentFrameId,
+          sessionId: sessionId ?? undefined,
+          readLaidOut: !measured,
+        }),
+      ),
       place(parentFrameId),
+      measured ? null : resolve(id),
     ]);
-    // The origin goes unread: nothing inside a frame with no box shows.
-    if (box === null) return { origin: { x: 0, y: 0 }, visible: null };
-    const { rect, unscaled } = box;
-    return {
-      origin: unscaled ? { x: rect.x, y: rect.y } : null,
-      visible: visible === null ? null : intersect(rect, visible),
+    if (box === null || parent.visible === null) {
+      return { units: null, visible: null };
+    }
+    if (parent.units === null) throw new Error(INEXACT_FRAME_MESSAGE);
+    const { x, y, scale } = parent.units;
+    const rect = {
+      x: x + scale * box.rect.x,
+      y: y + scale * box.rect.y,
+      width: scale * box.rect.width,
+      height: scale * box.rect.height,
     };
-  };
-  const placeOwnerBox = async (
-    id: string,
-    parentFrameId: string,
-  ): Promise<OwnerBox | null> => {
-    const parent = await port.resolve(parentFrameId);
-    const [local, session] = await Promise.all([
-      measureOwnerBox(port, id, parent.sessionId ?? undefined),
-      parent.childTargetId === null ? null : place(parent.childTargetId),
-    ]);
-    if (local === null || session === null) return local;
-    if (session.origin === null) throw new Error(INEXACT_FRAME_MESSAGE);
+    const visible = intersect(rect, parent.visible);
+    if (box.laidOut === null || route === null) return { units: null, visible };
+    const { zoom, untransformed } = box.laidOut;
+    if (route.childTargetId !== id) {
+      return { units: { x, y, scale: scale * zoom }, visible };
+    }
+    // An out-of-process frame's session reports from its own origin.
     return {
-      ...local,
-      rect: {
-        ...local.rect,
-        x: local.rect.x + session.origin.x,
-        y: local.rect.y + session.origin.y,
-      },
+      units: untransformed
+        ? { x: rect.x, y: rect.y, scale: scale * zoom }
+        : null,
+      visible,
     };
-  };
+  });
 
   const [{ devicePixelsPerCssPixel }, { visible }] = await Promise.all([
     viewport,
@@ -171,24 +236,41 @@ async function readViewport(port: FrameGeometryPort): Promise<ViewportRegion> {
 }
 
 /**
- * A frame owner's content box, in its session's top frame's CSS px. Null
- * when the owner has no box.
+ * A frame owner's content box, in its frame's reported px. Null when the
+ * owner has no box.
  */
 async function measureOwnerBox(
   port: FrameGeometryPort,
-  frameId: string,
-  sessionId: string | undefined,
+  owner: {
+    readonly frameId: string;
+    readonly parentFrameId: string;
+    readonly sessionId: string | undefined;
+    readonly readLaidOut: boolean;
+  },
 ): Promise<OwnerBox | null> {
-  const owner = requireRecord(
-    await port.send("DOM.getFrameOwner", { frameId }, sessionId),
-    "DOM.getFrameOwner",
+  const { frameId, parentFrameId, sessionId } = owner;
+  const [node, world] = await Promise.all([
+    port.send("DOM.getFrameOwner", { frameId }, sessionId),
+    owner.readLaidOut
+      ? port.send(
+          "Page.createIsolatedWorld",
+          { frameId: parentFrameId, worldName: WORLD_NAME },
+          sessionId,
+        )
+      : null,
+  ]);
+  const backendNodeId = requireNumber(
+    requireRecord(node, "DOM.getFrameOwner").backendNodeId,
+    "backendNodeId",
   );
+  const laidOut =
+    world === null
+      ? null
+      : readLaidOutBox(port, backendNodeId, world, sessionId);
+  // An owner with no box has no laid-out size to read either.
+  void laidOut?.catch(() => undefined);
   const boxModel = await port
-    .send(
-      "DOM.getBoxModel",
-      { backendNodeId: requireNumber(owner.backendNodeId, "backendNodeId") },
-      sessionId,
-    )
+    .send("DOM.getBoxModel", { backendNodeId }, sessionId)
     .catch((error: unknown) => {
       if (error instanceof Error && error.message.includes(NO_BOX_MESSAGE)) {
         return null;
@@ -196,20 +278,74 @@ async function measureOwnerBox(
       throw error;
     });
   if (boxModel === null) return null;
-  const model = requireRecord(
-    requireRecord(boxModel, "DOM.getBoxModel").model,
-    "DOM.getBoxModel.model",
+  const { rect, across, down } = uprightQuad(
+    requireRecord(
+      requireRecord(boxModel, "DOM.getBoxModel").model,
+      "DOM.getBoxModel.model",
+    ).content,
   );
-  const border = uprightQuad(model.border, "DOM.getBoxModel.model.border");
-  // The box model's size is laid out, so untransformed, and snapped to whole
-  // px: a drawn border box within a px of it, and not mirrored, is unscaled.
-  const unscaled =
-    Math.abs(border.across - requireNumber(model.width, "width")) < 1 &&
-    Math.abs(border.down - requireNumber(model.height, "height")) < 1;
+  if (laidOut === null) return { rect, laidOut: null };
+  const [zoom, width, height] = await laidOut;
   return {
-    rect: uprightQuad(model.content, "DOM.getBoxModel.model.content").rect,
-    unscaled,
+    rect,
+    laidOut: {
+      zoom,
+      untransformed:
+        Math.abs(across - zoom * width) <= LAYOUT_UNIT &&
+        Math.abs(down - zoom * height) <= LAYOUT_UNIT,
+    },
   };
+}
+
+/**
+ * {@link READ_LAID_OUT_BOX} on the owner, run in `world`, an isolated world
+ * in the owner's frame, where the page cannot replace what it calls.
+ */
+async function readLaidOutBox(
+  port: FrameGeometryPort,
+  backendNodeId: number,
+  world: unknown,
+  sessionId: string | undefined,
+): Promise<readonly [number, number, number]> {
+  const node = requireRecord(
+    await port.send(
+      "DOM.resolveNode",
+      {
+        backendNodeId,
+        executionContextId: requireNumber(
+          requireRecord(world, "Page.createIsolatedWorld").executionContextId,
+          "executionContextId",
+        ),
+      },
+      sessionId,
+    ),
+    "DOM.resolveNode",
+  );
+  const objectId = requireString(
+    requireRecord(node.object, "DOM.resolveNode.object").objectId,
+    "DOM.resolveNode.object.objectId",
+  );
+  const reply = port.send(
+    "Runtime.callFunctionOn",
+    { objectId, functionDeclaration: READ_LAID_OUT_BOX, returnByValue: true },
+    sessionId,
+  );
+  void reply
+    .finally(() => port.send("Runtime.releaseObject", { objectId }, sessionId))
+    .catch(() => undefined);
+  const field = "Runtime.callFunctionOn.result.value";
+  const value = requireRecord(
+    requireRecord(await reply, "Runtime.callFunctionOn").result,
+    field,
+  ).value;
+  if (!Array.isArray(value) || value.length !== 3) {
+    throw invalidCdpResponse(field);
+  }
+  return [
+    requirePositive(value[0], field),
+    requireNumber(value[1], field),
+    requireNumber(value[2], field),
+  ];
 }
 
 function intersect(a: CssRect, b: CssRect): CssRect | null {
@@ -222,33 +358,33 @@ function intersect(a: CssRect, b: CssRect): CssRect | null {
 }
 
 /**
- * A box model quad that is still an upright rectangle as drawn: its points
- * run from the box's own top-left, along its top edge, then down its side.
- * `across` and `down` are those edges, negative where the box is mirrored.
- * Throws {@link INEXACT_FRAME_MESSAGE} for a rotated or skewed quad.
+ * A box model content quad that is still an upright rectangle as drawn: its
+ * points run from the box's own top-left, along its top edge, then down its
+ * side. `across` and `down` are those two edges, negative where the box is
+ * mirrored and zero where it is turned a quarter. Throws
+ * {@link INEXACT_FRAME_MESSAGE} for a rotated or skewed quad.
  */
-function uprightQuad(
-  value: unknown,
-  field: string,
-): { rect: CssRect; across: number; down: number } {
+function uprightQuad(value: unknown): {
+  rect: CssRect;
+  across: number;
+  down: number;
+} {
+  const field = "DOM.getBoxModel.model.content";
   if (!Array.isArray(value) || value.length !== 8) {
     throw invalidCdpResponse(field);
   }
   const [x1, y1, x2, y2, x3, y3, x4, y4] = value.map((point) =>
     requireNumber(point, field),
   );
-  if (y1 !== y2 || x2 !== x3 || y3 !== y4 || x4 !== x1) {
-    throw new Error(INEXACT_FRAME_MESSAGE);
-  }
+  const level = y1 === y2 && x2 === x3 && y3 === y4 && x4 === x1;
+  const turned = x1 === x2 && y2 === y3 && x3 === x4 && y4 === y1;
+  if (!level && !turned) throw new Error(INEXACT_FRAME_MESSAGE);
+  const x = Math.min(x1, x3);
+  const y = Math.min(y1, y3);
   return {
-    rect: {
-      x: Math.min(x1, x2),
-      y: Math.min(y1, y3),
-      width: Math.abs(x2 - x1),
-      height: Math.abs(y3 - y1),
-    },
+    rect: { x, y, width: Math.max(x1, x3) - x, height: Math.max(y1, y3) - y },
     across: x2 - x1,
-    down: y3 - y1,
+    down: y4 - y1,
   };
 }
 

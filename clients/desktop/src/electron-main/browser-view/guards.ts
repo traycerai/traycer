@@ -66,3 +66,8 @@ export function requireRecord(
   if (record === null) throw invalidCdpResponse(field);
   return record;
 }
+
+export function requireString(value: unknown, field: string): string {
+  if (typeof value !== "string") throw invalidCdpResponse(field);
+  return value;
+}

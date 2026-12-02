@@ -7920,11 +7920,14 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     /** A frame's own child frames, from the tree of the session holding it. */
     subframes: Record<string, string[]>;
     /**
-     * Each frame owner's laid-out content box, in CSS px, as the session
-     * holding its parent frame measures it: keyed `<session or "root">:<frame
-     * id>`. The owner has no border or padding.
+     * Each frame owner's content box before any transform, as the session
+     * holding its parent frame reports it, in the parent frame's own CSS px:
+     * keyed `<session or "root">:<frame id>`. The owner has no border or
+     * padding.
      */
     ownerBoxes: Record<string, CssRect>;
+    /** An owner's CSS zoom, which the frame it holds is drawn at too. */
+    ownerZooms: Record<string, number>;
     /**
      * A CSS transform on an owner in `ownerBoxes`, about the box's top-left
      * corner, as `matrix(a, b, c, d, e, f)`.
@@ -7933,6 +7936,8 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     /** When set, `DOM.getFrameOwner` rejects with it. */
     ownerFailure: string | null;
   }
+
+  const IDENTITY = [1, 0, 0, 1, 0, 0];
 
   /** The box's quad as Chromium reports it: drawn, so transformed. */
   function transformedQuad(
@@ -7961,10 +7966,18 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       outOfProcess: [],
       subframes: {},
       ownerBoxes: {},
+      ownerZooms: {},
       ownerTransforms: {},
       ownerFailure: null,
     };
     const owners: string[] = [];
+    const ownerAt = (
+      backendNodeId: number,
+    ): { key: string; box: CssRect } | null => {
+      const key = owners[backendNodeId - 1];
+      const box = key === undefined ? undefined : frames.ownerBoxes[key];
+      return key === undefined || box === undefined ? null : { key, box };
+    };
     const sendCommand = view.debugger.sendCommand.bind(view.debugger);
     vi.spyOn(view.debugger, "sendCommand").mockImplementation(
       (method, params, sessionId) => {
@@ -7995,23 +8008,35 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
             return Promise.resolve({ backendNodeId: owners.length });
           }
           case "DOM.getBoxModel": {
-            const owner = owners[Number(params.backendNodeId) - 1];
-            const box =
-              owner === undefined ? undefined : frames.ownerBoxes[owner];
-            if (box === undefined) {
+            const owner = ownerAt(Number(params.backendNodeId));
+            if (owner === null) {
               return Promise.reject(new Error("Could not compute box model."));
             }
-            // The quads are drawn; the size is laid out, so untransformed.
-            const quad = transformedQuad(
-              box,
-              frames.ownerTransforms[owner] ?? [1, 0, 0, 1, 0, 0],
-            );
             return Promise.resolve({
               model: {
-                content: quad,
-                border: quad,
-                width: box.width,
-                height: box.height,
+                content: transformedQuad(
+                  owner.box,
+                  frames.ownerTransforms[owner.key] ?? IDENTITY,
+                ),
+              },
+            });
+          }
+          case "DOM.resolveNode":
+            return Promise.resolve({
+              object: { objectId: `node:${String(params.backendNodeId)}` },
+            });
+          case "Runtime.callFunctionOn": {
+            const owner = ownerAt(
+              Number(String(params.objectId).slice("node:".length)),
+            );
+            if (owner === null) {
+              return Promise.reject(new Error("Could not find node."));
+            }
+            // The owner's zoom and its laid-out size in its own CSS px.
+            const zoom = frames.ownerZooms[owner.key] ?? 1;
+            return Promise.resolve({
+              result: {
+                value: [zoom, owner.box.width / zoom, owner.box.height / zoom],
               },
             });
           }
@@ -8214,24 +8239,25 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
 
   /**
    * FRAME-3, at `box` in out-of-process FRAME-2's own coordinates, with
-   * FRAME-2's owner at (20, 10) and 100x50 drawn under `transform`.
+   * FRAME-2's owner at (20, 10) and `size`, drawn at `zoom` and under
+   * `transform`.
    */
   async function screenshotInsideOutOfProcessFrame(
     box: CssRect,
-    transform: readonly number[],
+    owner: {
+      size: { width: number; height: number };
+      zoom: number;
+      transform: readonly number[];
+    },
   ): Promise<{ result: BrowserCdpResult; view: FakeWebContents }> {
     const harness = createHarness();
     const { capability, view } = await attach(harness);
     const frames = serveFrameTree(view);
     frames.outOfProcess = ["FRAME-2"];
     frames.subframes["FRAME-2"] = ["FRAME-3"];
-    frames.ownerBoxes["root:FRAME-2"] = {
-      x: 20,
-      y: 10,
-      width: 100,
-      height: 50,
-    };
-    frames.ownerTransforms["root:FRAME-2"] = transform;
+    frames.ownerBoxes["root:FRAME-2"] = { x: 20, y: 10, ...owner.size };
+    frames.ownerZooms["root:FRAME-2"] = owner.zoom;
+    frames.ownerTransforms["root:FRAME-2"] = owner.transform;
     frames.ownerBoxes["oopif:FRAME-2:FRAME-3"] = box;
     await readFrameTree(harness, capability, ROOT_TARGET);
     await readFrameTree(harness, capability, {
@@ -8245,16 +8271,34 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     return { result, view };
   }
 
+  const PLAIN_OWNER = {
+    size: { width: 100, height: 50 },
+    zoom: 1,
+    transform: IDENTITY,
+  };
+
   it("crops a CDP screenshot of a frame inside an out-of-process frame to the part both show", async () => {
     // Runs past FRAME-2's right and bottom edges.
     const { result, view } = await screenshotInsideOutOfProcessFrame(
       { x: 60, y: 30, width: 80, height: 40 },
-      [1, 0, 0, 1, 0, 0],
+      PLAIN_OWNER,
     );
 
     expect(result).toEqual(CROPPED_SCREENSHOT);
     // FRAME-3 shows at CSS (80, 40) to FRAME-2's edge at (120, 60).
     expect(view.crops).toEqual([{ x: 160, y: 80, width: 80, height: 40 }]);
+  });
+
+  it("crops a CDP screenshot of a frame inside a zoomed out-of-process frame to exactly where it shows", async () => {
+    const { result, view } = await screenshotInsideOutOfProcessFrame(
+      { x: 10, y: 5, width: 30, height: 20 },
+      { ...PLAIN_OWNER, zoom: 2 },
+    );
+
+    expect(result).toEqual(CROPPED_SCREENSHOT);
+    // FRAME-2 draws its own px at twice their size, so FRAME-3 shows at CSS
+    // (40, 20) to FRAME-2's edge at (100, 60).
+    expect(view.crops).toEqual([{ x: 80, y: 40, width: 120, height: 80 }]);
   });
 
   const INEXACT_FRAME = {
@@ -8272,7 +8316,14 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       name: "scaled",
       transform: [2, 0, 0, 1.5, 0, 0],
       expected: CROPPED_SCREENSHOT,
-      crops: [{ x: 20, y: 40, width: 200, height: 90 }],
+      crops: [{ x: 80, y: 40, width: 200, height: 90 }],
+    },
+    // Still an upright rectangle, so its bounds are where it shows.
+    {
+      name: "turned a quarter",
+      transform: [0, 1, -1, 0, 0, 0],
+      expected: CROPPED_SCREENSHOT,
+      crops: [{ x: 20, y: 40, width: 60, height: 100 }],
     },
     ...[
       {
@@ -8286,7 +8337,6 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
           0,
         ],
       },
-      { name: "turned a quarter", transform: [0, 1, -1, 0, 0, 0] },
       { name: "skewed", transform: [1, 0, Math.tan(Math.PI / 18), 1, 0, 0] },
     ].map((turn) => ({ ...turn, expected: INEXACT_FRAME, crops: [] })),
   ])(
@@ -8297,7 +8347,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       const frames = serveFrameTree(view);
       frames.outOfProcess = ["FRAME-2"];
       frames.ownerBoxes["root:FRAME-2"] = {
-        x: 10,
+        x: 40,
         y: 20,
         width: 50,
         height: 30,
@@ -8318,15 +8368,32 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
   );
 
   it.each([
-    // The frame lays out at whole px, so its scale can't be read exactly.
-    { name: "scaled", transform: [2, 0, 0, 2, 0, 0] },
-    { name: "mirrored", transform: [-1, 0, 0, 1, 100, 0] },
+    { ...PLAIN_OWNER, name: "scaled", transform: [2, 0, 0, 2, 0, 0] },
+    // Drawn under a px wider than laid out, which a whole-px size hides.
+    {
+      ...PLAIN_OWNER,
+      name: "scaled by under a px",
+      size: { width: 100.5, height: 50.5 },
+      transform: [1.004, 0, 0, 1.004, 0, 0],
+    },
+    {
+      ...PLAIN_OWNER,
+      name: "zoomed and scaled",
+      zoom: 2,
+      transform: [1.5, 0, 0, 1.5, 0, 0],
+    },
+    { ...PLAIN_OWNER, name: "mirrored", transform: [-1, 0, 0, 1, 100, 0] },
+    {
+      ...PLAIN_OWNER,
+      name: "turned a quarter",
+      transform: [0, 1, -1, 0, 50, 0],
+    },
   ])(
     "refuses a CDP screenshot of a frame inside a $name out-of-process frame, and copies nothing",
-    async ({ transform }) => {
+    async (owner) => {
       const { result, view } = await screenshotInsideOutOfProcessFrame(
         { x: 10, y: 5, width: 30, height: 20 },
-        transform,
+        owner,
       );
 
       expect(result).toEqual(INEXACT_FRAME);
@@ -8356,6 +8423,49 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     // FRAME-3 shows at CSS (20, 30) to (60, 50).
     expect(view.crops).toEqual([{ x: 40, y: 60, width: 80, height: 40 }]);
   });
+
+  it.each([
+    {
+      name: "zoomed",
+      transform: IDENTITY,
+      // FRAME-3's owner at (5, 5) and 10x5 in FRAME-2 is drawn at (20, 30)
+      // and 20x10, which Chromium reports in FRAME-2's zoomed px.
+      reported: { x: 10, y: 15, width: 10, height: 5 },
+      crop: { x: 40, y: 60, width: 40, height: 20 },
+    },
+    {
+      name: "zoomed and scaled",
+      transform: [1.5, 0, 0, 1.5, 0, 0],
+      // Drawn at (25, 35) and 30x15, under the scale and the zoom.
+      reported: { x: 12.5, y: 17.5, width: 15, height: 7.5 },
+      crop: { x: 50, y: 70, width: 60, height: 30 },
+    },
+  ])(
+    "crops a CDP screenshot of a frame inside a $name in-process frame to exactly where it shows",
+    async ({ transform, reported, crop }) => {
+      const harness = createHarness();
+      const { capability, view } = await attach(harness);
+      const frames = serveFrameTree(view);
+      frames.subframes["FRAME-2"] = ["FRAME-3"];
+      frames.ownerBoxes["root:FRAME-2"] = {
+        x: 10,
+        y: 20,
+        width: 60,
+        height: 40,
+      };
+      frames.ownerZooms["root:FRAME-2"] = 2;
+      frames.ownerTransforms["root:FRAME-2"] = transform;
+      frames.ownerBoxes["root:FRAME-3"] = reported;
+      await readFrameTree(harness, capability, ROOT_TARGET);
+
+      await expect(
+        harness.manager.dispatchElectronTabCdp(
+          frameScreenshotDispatch(capability, "FRAME-3", "FRAME-2"),
+        ),
+      ).resolves.toEqual(CROPPED_SCREENSHOT);
+      expect(view.crops).toEqual([crop]);
+    },
+  );
 
   it.each([
     {

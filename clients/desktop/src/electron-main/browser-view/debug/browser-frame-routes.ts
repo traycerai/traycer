@@ -9,6 +9,7 @@ import {
   invalidCdpResponse,
   recordValue,
   requireRecord,
+  requireString,
   stringValue,
 } from "../guards";
 import {
@@ -1076,11 +1077,6 @@ function sameRouteBranch(
     }
   }
   return true;
-}
-
-function requireString(value: unknown, field: string): string {
-  if (typeof value !== "string") throw invalidCdpResponse(field);
-  return value;
 }
 
 function requireArray(value: unknown, field: string): readonly unknown[] {
