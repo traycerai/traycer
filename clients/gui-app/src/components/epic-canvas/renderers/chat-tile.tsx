@@ -4797,44 +4797,48 @@ function useChatTileSessionViewModel(
     () => ({ epicId: currentEpicId, chatId: node.id }),
     [currentEpicId, node.id],
   );
-  const accountFollowsDefault = useComposerDraftStore(
+  const savedAccountFollowsDefault = useComposerDraftStore(
     (state) =>
       selectComposerDraft(state.drafts, draftAddress)?.accountFollowsDefault,
   );
   const hasTranscript =
     state.snapshotLoaded &&
     (state.transcriptWindow.rowCount > 0 || state.messages.length > 0);
-  const defaultsSignedOutAccount =
+  const canDefaultAccount =
     !isCopy &&
     state.snapshotLoaded &&
     state.chat !== null &&
     !hasTranscript &&
     pendingUserMessages.length === 0 &&
     projectedQueue.items.length === 0 &&
-    (accountFollowsDefault ?? chatSettingsSeed === null);
+    (savedAccountFollowsDefault !== undefined || chatSettingsSeed === null);
+  const accountFollowsDefault = canDefaultAccount
+    ? (savedAccountFollowsDefault ?? true)
+    : undefined;
   useEffect(() => {
-    if (isCopy || !hasTranscript || accountFollowsDefault === undefined) return;
+    if (isCopy || !hasTranscript || savedAccountFollowsDefault === undefined)
+      return;
     useComposerDraftStore
       .getState()
       .setAccountFollowsDefault(draftAddress, undefined);
-  }, [accountFollowsDefault, draftAddress, hasTranscript, isCopy]);
+  }, [draftAddress, hasTranscript, isCopy, savedAccountFollowsDefault]);
   const onComposerSettingsChange = useCallback(
     (settings: ChatRunSettings, accountChosen: boolean) => {
-      if (defaultsSignedOutAccount) {
+      if (canDefaultAccount) {
         useComposerDraftStore
           .getState()
           .setAccountFollowsDefault(draftAddress, !accountChosen);
       }
       handleComposerSettingsChange(settings);
     },
-    [defaultsSignedOutAccount, draftAddress, handleComposerSettingsChange],
+    [canDefaultAccount, draftAddress, handleComposerSettingsChange],
   );
 
   const lowerComposer = useMemo(
     () => ({
       sessionSettingsSeed: state.currentComposerSettings ?? chatSettingsSeed,
       fallbackSettingsSeed: composerFallbackSettingsSeed,
-      defaultsSignedOutAccount,
+      accountFollowsDefault,
       nodeId: node.id,
       isActive,
       mentionRoots: composerMentionRoots,
@@ -4857,7 +4861,7 @@ function useChatTileSessionViewModel(
       state.currentComposerSettings,
       chatSettingsSeed,
       composerFallbackSettingsSeed,
-      defaultsSignedOutAccount,
+      accountFollowsDefault,
       node.id,
       isActive,
       composerMentionRoots,

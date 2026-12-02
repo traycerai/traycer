@@ -13,6 +13,7 @@ import {
   use,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -224,7 +225,7 @@ interface ChatComposerProps {
   readonly viewTabId: string | null;
   readonly settingsSeed: ChatRunSettings | null;
   readonly fallbackSettingsSeed: ChatRunSettings | null;
-  readonly defaultsSignedOutAccount?: boolean;
+  readonly accountFollowsDefault?: boolean;
   /**
    * This chat's provider-fallback surfaces (the grace card and the switch-back
    * offer). Unrelated to `fallbackSettingsSeed` above, which is "the settings to
@@ -466,7 +467,7 @@ type ChatComposerToolbarInput = Pick<
   ChatComposerProps,
   | "settingsSeed"
   | "fallbackSettingsSeed"
-  | "defaultsSignedOutAccount"
+  | "accountFollowsDefault"
   | "onSettingsChange"
   | "autoPermissionModeProtocolSupported"
   | "ultracodeProtocolSupported"
@@ -509,12 +510,17 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
         input.ultracodeProtocolSupported && settingsWriteSupported,
       stagedSurfaceKey: null,
       sendsToRestingSandbox: input.resting,
-      defaultsSignedOutAccount: input.defaultsSignedOutAccount,
+      defaultsSignedOutAccount: input.accountFollowsDefault !== undefined,
     },
   );
+  const accountFollowsDefault = input.accountFollowsDefault;
+  useLayoutEffect(() => {
+    if (accountFollowsDefault === undefined) return;
+    toolbarStore.getState().setAccountChosen(!accountFollowsDefault);
+  }, [accountFollowsDefault, toolbarStore]);
   useSignedOutTerminalDefaultAccount(
     toolbarStore,
-    input.focused && input.defaultsSignedOutAccount === true,
+    input.focused && accountFollowsDefault !== undefined,
     input.hostClient,
   );
   return { seedSource, toolbarStore };
@@ -738,7 +744,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const { seedSource, toolbarStore } = useChatComposerToolbar({
     settingsSeed,
     fallbackSettingsSeed,
-    defaultsSignedOutAccount: props.defaultsSignedOutAccount,
+    accountFollowsDefault: props.accountFollowsDefault,
     onSettingsChange,
     autoPermissionModeProtocolSupported,
     ultracodeProtocolSupported,

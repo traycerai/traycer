@@ -1141,7 +1141,9 @@ export function LandingComposer(props: LandingComposerProps) {
         permission: toolbar.permission,
         ultracode: toolbar.ultracode,
         accountChosen: toolbar.accountChosen,
-        showsDefaultAccount: showsDefaultAccount(toolbar),
+        profileIdForHistory: showsDefaultAccount(toolbar)
+          ? toolbar.values.selection.profileId
+          : undefined,
       },
       owner,
       teamSandboxHarnessBlocked: teamSandboxHarnessBlockedFor(

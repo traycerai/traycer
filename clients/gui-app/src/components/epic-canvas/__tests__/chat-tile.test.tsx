@@ -1837,19 +1837,43 @@ function signInProfile(
   });
 }
 
+function signedOutTerminalProvider(
+  providerId: "claude-code" | "codex",
+  accountIds: readonly string[],
+): ProviderCliState {
+  return providerState({
+    providerId,
+    authStatus: "unauthenticated",
+    profiles: [
+      signInProfile("ambient", "ambient", "unauthenticated"),
+      ...accountIds.map((profileId) =>
+        signInProfile(profileId, "managed", "authenticated"),
+      ),
+    ],
+  });
+}
+
 function installSignedOutCodexAccounts(): void {
   installResolvedToolbarCatalog();
   composerProvidersTestState.providers = [
-    providerState({
-      providerId: "codex",
-      authStatus: "unauthenticated",
-      profiles: [
-        signInProfile("ambient", "ambient", "unauthenticated"),
-        signInProfile("profile-work", "managed", "authenticated"),
-        signInProfile("profile-home", "managed", "authenticated"),
-      ],
-    }),
+    signedOutTerminalProvider("codex", ["profile-work", "profile-home"]),
   ];
+}
+
+/** Picks a Codex account through the composer's model picker. */
+async function pickCodexAccount(name: string): Promise<void> {
+  fireEvent.click(screen.getByRole("button", { name: /^queued-model/ }));
+  fireEvent.keyDown(await screen.findByRole("button", { name: / profile: / }), {
+    key: "Enter",
+  });
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: new RegExp(`^${name}`) }),
+  );
+  expect(
+    await screen.findByRole("button", {
+      name: new RegExp(` profile: ${name}`),
+    }),
+  ).not.toBeNull();
 }
 
 interface HydratedChat {
@@ -2871,21 +2895,7 @@ describe("<ChatTile />", () => {
             : row,
       );
       const first = await openHydratedChat(BLANK_CHAT);
-      if (picksTerminal) {
-        fireEvent.click(screen.getByRole("button", { name: /^queued-model/ }));
-        fireEvent.keyDown(
-          await screen.findByRole("button", { name: / profile: / }),
-          { key: "Enter" },
-        );
-        fireEvent.click(
-          await screen.findByRole("menuitem", { name: /^Terminal account/ }),
-        );
-        expect(
-          await screen.findByRole("button", {
-            name: / profile: Terminal account/,
-          }),
-        ).not.toBeNull();
-      }
+      if (picksTerminal) await pickCodexAccount("Terminal account");
       const composer = getFocusedComposerControls();
       if (composer === null) {
         throw new Error("expected focused composer controls");
@@ -2916,6 +2926,27 @@ describe("<ChatTile />", () => {
       });
     },
   );
+
+  it("a palette provider switch after an account pick sends the new provider's default account", async () => {
+    installSignedOutCodexAccounts();
+    composerProvidersTestState.providers = [
+      signedOutTerminalProvider("codex", ["profile-work", "profile-home"]),
+      signedOutTerminalProvider("claude-code", ["claude-work", "claude-home"]),
+    ];
+    await openHydratedChat(BLANK_CHAT);
+    await pickCodexAccount("profile-home");
+    const composer = getFocusedComposerControls();
+    if (composer === null)
+      throw new Error("expected focused composer controls");
+
+    act(() => composer.controls.switchHarness("claude"));
+
+    expect(await sendDraft()).toMatchObject({
+      harnessId: "claude",
+      model: "claude-live",
+      profileId: "claude-work",
+    });
+  });
 
   it("renders host chat content and sends through chat.subscribe", async () => {
     renderChatTile();
