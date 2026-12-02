@@ -1937,6 +1937,17 @@ export class DesktopStateService {
       this.pendingGap = null;
   }
 
+  /**
+   * An account main found in its caches alone: a saved identity or a chat
+   * bucket, with no record here. One the WAL can no longer prove was not
+   * signed out is retired under a receipt of its own, like an account with
+   * records, so its caches go once the cutoff is proven.
+   */
+  noteCachedAccount(hash: string): void {
+    if (!this.accountCutoffsReadable() || this.accountFences.has(hash)) return;
+    if (this.accountUnproven(hash)) this.retireUnproven(hash);
+  }
+
   private accountUnproven(hash: string): boolean {
     const proven = this.pendingGap ?? this.ledger.cutoffs.accountsProven;
     return proven !== null && !proven.accounts.has(hash);
