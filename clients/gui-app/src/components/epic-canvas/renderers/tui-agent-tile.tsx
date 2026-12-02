@@ -873,17 +873,12 @@ function TuiAgentTileLive(
     if (!pendingRestartRef.current) return;
     // REVALIDATED HERE, not just where the intent was armed. The arm and the
     // fire are separated by a round trip (`terminal.list` settling), and the
-    // projection can be replaced in between - so an intent recorded while this
-    // row was local must not fire against a row that is now a replica, whose
-    // PTY belongs to another machine.
-    //
-    // Today the ref can only be armed for a non-cloud row and a live
-    // registry row does not become a replica (the list union suppresses a
-    // cloud copy of an id this host holds), so this is unreachable in the
-    // shipped app. It is here because the invariant belongs at the point of
-    // EXECUTION: the arming guard protects the decision, this one protects the
-    // act, and only the second one is still true if a later edit moves the
-    // arming.
+    // row can change in between: a session swap carries it into the successor
+    // as provisional, and a provisional row may not kill or recreate a PTY on
+    // the replaced session's computer. The same holds for a row that is now a
+    // replica, whose PTY belongs to another machine. An intent armed on an
+    // authoritative local row is dropped here once either is true, so the
+    // restart fires only against a row this session still owns.
     if (
       awaitsAuthority ||
       !mayRestartAfterWorkspaceBindingChange(agent?.origin ?? null)
