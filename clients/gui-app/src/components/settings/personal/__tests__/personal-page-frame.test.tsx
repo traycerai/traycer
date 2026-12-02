@@ -236,13 +236,16 @@ describe("<PersonalPageFrame /> on a host with a ready status", () => {
             status: "pending",
           }),
         ],
+        // The pending upload's note appears only once the page has rendered
+        // the status it read.
+        pendingUploads: [
+          pendingUploadFixture({ kind: "variable", key: "WAITING" }),
+        ],
       }),
-      // The override's note appears only once the page has rendered the
-      // status it read.
-      overrides: [variableOverride("LOG_LEVEL")],
+      overrides: [],
       target: VARIABLE_TARGET,
     });
-    await screen.findByText("LOG_LEVEL: dev-box uses: local-value");
+    await screen.findByText("WAITING: Pending");
     expect(screen.queryByText("Applying LOG_LEVEL on dev-box.")).toBeNull();
     expect(
       screen.getByRole("button", { name: "Edit the page" }).closest("[inert]"),
@@ -415,38 +418,79 @@ describe("usePersonalRowNotes (localOverrides and pendingUploads from the fake h
       .sort();
   }
 
-  it("notes a local override on the host that holds it", async () => {
+  const CLAUDE_ENV_TARGET = {
+    kind: "env_override",
+    providerId: "claude-code",
+    keyPrefix: "claude:",
+  } as const;
+
+  it("notes a provider's own variable on the host that holds it", async () => {
+    renderFrame({
+      section: "providers",
+      methods: STATUS_METHODS,
+      status: environmentStatusFixture({
+        items: [
+          itemStatusFixture({
+            kind: "env_override",
+            key: "claude:ANTHROPIC_BASE_URL",
+          }),
+        ],
+      }),
+      overrides: [envOverrideOverride("ANTHROPIC_BASE_URL", "claude-code")],
+      target: CLAUDE_ENV_TARGET,
+    });
+    await vi.waitFor(() => {
+      expect(notes()).toEqual([
+        "ANTHROPIC_BASE_URL: dev-box uses: local-value",
+      ]);
+    });
+  });
+
+  it("notes no own value for a variable: the environment's is used on every host", async () => {
     renderFrame({
       section: "shell",
       methods: STATUS_METHODS,
       status: environmentStatusFixture({
         items: [itemStatusFixture({ kind: "variable", key: "LOG_LEVEL" })],
+        // The pending note proves the page rendered what it read; the
+        // variable's own value beside it must not produce a note.
+        pendingUploads: [
+          pendingUploadFixture({ kind: "variable", key: "WAITING" }),
+        ],
       }),
       overrides: [variableOverride("LOG_LEVEL")],
       target: VARIABLE_TARGET,
     });
     await vi.waitFor(() => {
-      expect(notes()).toEqual(["LOG_LEVEL: dev-box uses: local-value"]);
+      expect(notes()).toEqual(["WAITING: Pending"]);
     });
   });
 
-  it("ignores an override of another target kind", async () => {
+  it("ignores an override of another provider or target kind", async () => {
     renderFrame({
-      section: "shell",
+      section: "providers",
       methods: STATUS_METHODS,
       status: environmentStatusFixture({
-        items: [itemStatusFixture({ kind: "variable", key: "LOG_LEVEL" })],
+        items: [
+          itemStatusFixture({
+            kind: "env_override",
+            key: "claude:ANTHROPIC_BASE_URL",
+          }),
+        ],
       }),
-      // The variable's note appearing proves the overrides were read; the
-      // env override beside it must not produce a row note of its own.
+      // The provider's own note appearing proves the overrides were read;
+      // the other provider's and the variable beside it make no note.
       overrides: [
         envOverrideOverride("ANTHROPIC_BASE_URL", "claude-code"),
+        envOverrideOverride("OPENAI_BASE_URL", "codex"),
         variableOverride("LOG_LEVEL"),
       ],
-      target: VARIABLE_TARGET,
+      target: CLAUDE_ENV_TARGET,
     });
     await vi.waitFor(() => {
-      expect(notes()).toEqual(["LOG_LEVEL: dev-box uses: local-value"]);
+      expect(notes()).toEqual([
+        "ANTHROPIC_BASE_URL: dev-box uses: local-value",
+      ]);
     });
   });
 
@@ -507,20 +551,26 @@ describe("usePersonalRowNotes (localOverrides and pendingUploads from the fake h
 
   it("lets Pending win over Overridden for the same key", async () => {
     renderFrame({
-      section: "shell",
+      section: "providers",
       methods: STATUS_METHODS,
       status: environmentStatusFixture({
         pendingUploads: [
-          pendingUploadFixture({ kind: "variable", key: "LOG_LEVEL" }),
+          pendingUploadFixture({
+            kind: "env_override",
+            key: "claude:ANTHROPIC_BASE_URL",
+          }),
         ],
       }),
-      overrides: [variableOverride("LOG_LEVEL"), variableOverride("OTHER")],
-      target: VARIABLE_TARGET,
+      overrides: [
+        envOverrideOverride("ANTHROPIC_BASE_URL", "claude-code"),
+        envOverrideOverride("OPENAI_BASE_URL", "claude-code"),
+      ],
+      target: CLAUDE_ENV_TARGET,
     });
     await vi.waitFor(() => {
       expect(notes()).toEqual([
-        "LOG_LEVEL: Pending",
-        "OTHER: dev-box uses: local-value",
+        "ANTHROPIC_BASE_URL: Pending",
+        "OPENAI_BASE_URL: dev-box uses: local-value",
       ]);
     });
   });

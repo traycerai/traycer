@@ -229,19 +229,24 @@ export function noticeText(notice: EnvironmentNotice): string {
 
 /**
  * The value the "Keep" action writes on this host, as a local override, or
- * `null` where it is not offered. Offered only for a variable or a provider's
- * variable, only while undo still is, and only on the host the change came
- * from (the window's host).
+ * `null` where it is not offered. Offered only for a provider's variable (a
+ * variable uses the environment's value on every computer), only while undo
+ * still is, and only on the host the change came from (the window's host).
  */
+/** The only own value a computer in an environment keeps: a provider's variable. */
+export type KeptProviderVariable = Extract<
+  LocalOverrideTarget,
+  { readonly kind: "env_override" }
+>;
+
 export function keepLocalTarget(
   notice: EnvironmentNotice,
   windowHostId: string | null,
-): LocalOverrideTarget | null {
+): KeptProviderVariable | null {
   if (!notice.undoAvailable || windowHostId === null) return null;
   if (notice.from.kind !== "host" || notice.from.hostId !== windowHostId) {
     return null;
   }
-  if (notice.kind === "variable") return { kind: "variable", key: notice.key };
   if (notice.kind !== "env_override") return null;
   // An env override's item key is `<providerId>:<variable>`.
   const separator = notice.key.indexOf(":");

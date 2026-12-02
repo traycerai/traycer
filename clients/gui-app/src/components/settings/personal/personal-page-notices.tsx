@@ -5,11 +5,9 @@
 import { useContext, useState, type ReactNode } from "react";
 import type { ReviewHeldEntry } from "@traycer-clients/shared/environment/environment-review";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type {
-  EnvironmentNotice,
-  LocalOverrideTarget,
-} from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentNotice } from "@traycer/protocol/host/environment-schemas";
 import {
+  type KeptProviderVariable,
   keepLocalTarget,
   keepLocalText,
   keptUndoFailedText,
@@ -22,7 +20,6 @@ import { itemLabel } from "@/components/settings/personal/personal-page-status";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useEnvironmentUndoMutation } from "@/hooks/environment/use-environment-undo-mutation";
-import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostScopedMutationForClient } from "@/hooks/host/use-host-scoped-mutation";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import { ignoreError } from "@/lib/browser-view/ignore-error";
@@ -169,7 +166,7 @@ function NoticeRow(props: {
 function KeepLocalButton(props: {
   readonly client: HostClient<HostRpcRegistry>;
   readonly hostName: string;
-  readonly target: LocalOverrideTarget;
+  readonly target: KeptProviderVariable;
   readonly disabled: boolean;
   readonly onKept: () => Promise<void>;
   readonly onRefused: (text: string) => void;
@@ -225,27 +222,14 @@ function KeepLocalButton(props: {
 /** This host's current value for `target`, or `null` until read (or unset). */
 function useCurrentValue(
   client: HostClient<HostRpcRegistry>,
-  target: LocalOverrideTarget,
+  target: KeptProviderVariable,
 ): string | null {
-  const variables = useHostQuery<HostRpcRegistry, "config.env.list">({
-    cacheKeyIdentity: undefined,
-    client,
-    method: "config.env.list",
-    params: {},
-    options: { enabled: target.kind === "variable" },
-  });
   // Subscribed: the row must read the value itself, not rely on the
   // Providers page's own read being mounted beside it.
   const providers = useProvidersListForClient(client, {
-    enabled: target.kind === "env_override",
-    subscribed: target.kind === "env_override",
+    enabled: true,
+    subscribed: true,
   });
-  if (target.kind === "variable") {
-    return (
-      variables.data?.entries.find((entry) => entry.key === target.key)
-        ?.value ?? null
-    );
-  }
   return (
     providers.data?.providers
       .find((provider) => provider.providerId === target.providerId)

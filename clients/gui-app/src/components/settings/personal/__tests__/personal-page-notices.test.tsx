@@ -66,6 +66,7 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type {
+  EnvironmentNotice,
   EnvironmentReviewEntry,
   EnvironmentReviewEntryV12,
   EnvironmentStatusResponse,
@@ -616,16 +617,32 @@ describe("Undo on a notice", () => {
 
 describe("Keep this host's value", () => {
   const KEEP = "Keep dev-box's value on dev-box";
+  const PROVIDER_KEY = "claude-code:ANTHROPIC_BASE_URL";
+
+  function claudeProvider(value: string) {
+    return {
+      ...provider("claude-code", []),
+      envOverrides: [{ key: "ANTHROPIC_BASE_URL", value }],
+    };
+  }
+
+  function providerNotice(
+    from: Partial<EnvironmentNotice>["from"],
+  ): EnvironmentNotice {
+    return noticeFixture({ kind: "env_override", key: PROVIDER_KEY, from });
+  }
+
+  const PROVIDERS_PAGE: FrameOptions = { ...SHELL_PAGE, section: "providers" };
 
   it("keeps the current value on this host FIRST and undoes the change everywhere SECOND", async () => {
     const host = hostWith(
       {},
       {
-        notices: [noticeFixture({ from: FROM_DEV_BOX })],
-        envEntries: [{ key: "LOG_LEVEL", value: "debug" }],
+        notices: [providerNotice(FROM_DEV_BOX)],
+        providers: [claudeProvider("http://proxy")],
       },
     );
-    renderPage(host, SHELL_PAGE);
+    renderPage(host, PROVIDERS_PAGE);
 
     fireEvent.click(await screen.findByRole("button", { name: KEEP }));
 
@@ -639,14 +656,18 @@ describe("Keep this host's value", () => {
       {
         method: "config.env.localOverride.set",
         params: {
-          target: { kind: "variable", key: "LOG_LEVEL" },
-          value: "debug",
+          target: {
+            kind: "env_override",
+            providerId: "claude-code",
+            key: "ANTHROPIC_BASE_URL",
+          },
+          value: "http://proxy",
           executableWriteGrant: null,
         },
       },
       {
         method: "environment.undo",
-        params: { kind: "variable", key: "LOG_LEVEL", os: null },
+        params: { kind: "env_override", key: PROVIDER_KEY, os: null },
       },
     ]);
     expect(screen.queryByTestId("personal-notice-refusal")).toBeNull();
@@ -656,8 +677,8 @@ describe("Keep this host's value", () => {
     const host = hostWith(
       {},
       {
-        notices: [noticeFixture({ from: FROM_DEV_BOX })],
-        envEntries: [{ key: "LOG_LEVEL", value: "debug" }],
+        notices: [providerNotice(FROM_DEV_BOX)],
+        providers: [claudeProvider("http://proxy")],
         undoAnswer: {
           outcome: "stale",
           currentRevision: 5,
@@ -665,14 +686,14 @@ describe("Keep this host's value", () => {
         },
       },
     );
-    renderPage(host, SHELL_PAGE);
+    renderPage(host, PROVIDERS_PAGE);
 
     fireEvent.click(await screen.findByRole("button", { name: KEEP }));
 
     expect(
       (await screen.findByTestId("personal-notice-refusal")).textContent,
     ).toBe(
-      "Kept on dev-box, but couldn't undo the change everywhere: LOG_LEVEL was changed again since.",
+      "Kept on dev-box, but couldn't undo the change everywhere: ANTHROPIC_BASE_URL was changed again since.",
     );
     // The override stays: it was set, and nothing took it back.
     expect(methodsOf(host)).toEqual([
@@ -686,12 +707,12 @@ describe("Keep this host's value", () => {
     const host = hostWith(
       {},
       {
-        notices: [noticeFixture({ from: FROM_DEV_BOX })],
-        envEntries: [{ key: "LOG_LEVEL", value: "debug" }],
+        notices: [providerNotice(FROM_DEV_BOX)],
+        providers: [claudeProvider("http://proxy")],
         localOverrideNeedsGrant: true,
       },
     );
-    renderPage(host, SHELL_PAGE);
+    renderPage(host, PROVIDERS_PAGE);
 
     fireEvent.click(await screen.findByRole("button", { name: KEEP }));
 
@@ -706,17 +727,19 @@ describe("Keep this host's value", () => {
       {},
       {
         notices: [
-          noticeFixture({
-            from: { kind: "host", hostId: "host-b", hostLabel: "laptop" },
+          providerNotice({
+            kind: "host",
+            hostId: "host-b",
+            hostLabel: "laptop",
           }),
         ],
-        envEntries: [{ key: "LOG_LEVEL", value: "debug" }],
+        providers: [claudeProvider("http://proxy")],
       },
     );
-    const log = renderPage(host, SHELL_PAGE);
+    const log = renderPage(host, PROVIDERS_PAGE);
 
     const row = await screen.findByTestId("personal-notice");
-    expect(row.textContent).toContain("LOG_LEVEL from laptop");
+    expect(row.textContent).toContain("ANTHROPIC_BASE_URL from laptop");
     expect(within(row).getByRole("button", { name: "Undo" })).toBeTruthy();
     await settled(log);
     expect(within(row).queryByRole("button", { name: /^Keep / })).toBeNull();
@@ -726,11 +749,11 @@ describe("Keep this host's value", () => {
     const host = hostWith(
       {},
       {
-        notices: [noticeFixture({ from: { kind: "dashboard" } })],
-        envEntries: [{ key: "LOG_LEVEL", value: "debug" }],
+        notices: [providerNotice({ kind: "dashboard" })],
+        providers: [claudeProvider("http://proxy")],
       },
     );
-    const log = renderPage(host, SHELL_PAGE);
+    const log = renderPage(host, PROVIDERS_PAGE);
 
     const row = await screen.findByTestId("personal-notice");
     await settled(log);
@@ -742,8 +765,24 @@ describe("Keep this host's value", () => {
     const host = hostWith(
       {},
       {
+        notices: [providerNotice(FROM_DEV_BOX)],
+        providers: [{ ...provider("claude-code", []), envOverrides: [] }],
+      },
+    );
+    const log = renderPage(host, PROVIDERS_PAGE);
+
+    const row = await screen.findByTestId("personal-notice");
+    await settled(log);
+    expect(within(row).getByRole("button", { name: "Undo" })).toBeTruthy();
+    expect(within(row).queryByRole("button", { name: /^Keep / })).toBeNull();
+  });
+
+  it("is never offered for a variable, which uses the environment's value on every host", async () => {
+    const host = hostWith(
+      {},
+      {
         notices: [noticeFixture({ from: FROM_DEV_BOX })],
-        envEntries: [{ key: "OTHER", value: "x" }],
+        envEntries: [{ key: "LOG_LEVEL", value: "debug" }],
       },
     );
     const log = renderPage(host, SHELL_PAGE);
@@ -751,7 +790,8 @@ describe("Keep this host's value", () => {
     const row = await screen.findByTestId("personal-notice");
     await settled(log);
     expect(within(row).getByRole("button", { name: "Undo" })).toBeTruthy();
-    expect(within(row).queryByRole("button", { name: /^Keep / })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Keep / })).toBeNull();
+    expect(methodsOf(host)).not.toContain("config.env.localOverride.set");
   });
 
   it("draws no row and no Keep for a change authn's list does not carry", async () => {
