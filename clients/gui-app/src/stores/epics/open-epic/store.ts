@@ -2910,7 +2910,8 @@ export function createOpenEpicStore(
      * nothing else a seed must hold (design C §2, §7 row 3). Other content it
      * shows may be older on the seed, as for any display that owes nothing.
      * With no position, or a word past it, the outgoing body must still be
-     * covered by receipt or equality.
+     * covered by receipt or equality. Such a display follows the seed through
+     * `followHeldBody`, which never seals its writer.
      */
     function positionProvesHeldDisplay(
       held: HeldArtifactBody,
@@ -2928,6 +2929,55 @@ export function createOpenEpicStore(
       );
     }
 
+    /** A held display that takes the seed as served, by `followHeldBody`. */
+    interface HeldBodyFollow {
+      readonly kind: "follow";
+      readonly held: HeldArtifactBody;
+      readonly seed: ArtifactBodyTakeoverSeed;
+      readonly isFresh: () => boolean;
+      /** Asked live at adoption: the display may still take the seed. */
+      readonly releasable: () => boolean;
+    }
+
+    /**
+     * The follow for a held display the seed's position proves, or null. Its
+     * archive is proved against this candidate only, and `releasable` asks
+     * the position again against the live archive and display.
+     */
+    function followByPosition({
+      held,
+      owedCuts,
+      archived,
+      seed,
+      isFresh,
+    }: {
+      readonly held: HeldArtifactBody | null;
+      readonly owedCuts: number;
+      readonly archived: readonly AcknowledgedSource[];
+      readonly seed: ArtifactBodyTakeoverSeed;
+      readonly isFresh: () => boolean;
+    }): HeldBodyFollow | null {
+      if (
+        held === null ||
+        !positionProvesHeldDisplay(held, owedCuts, archived, seed) ||
+        !proveArchivedSources(archived, seed, new Map())
+      )
+        return null;
+      return {
+        kind: "follow",
+        held,
+        seed,
+        isFresh,
+        releasable: () =>
+          positionProvesHeldDisplay(
+            held,
+            owedCuts,
+            readAcknowledgedSources(),
+            seed,
+          ),
+      };
+    }
+
     /** The held display, when it has no acknowledged archive and owes nothing. */
     function heldDisplayToFollow(
       held: HeldArtifactBody | null,
@@ -2942,7 +2992,12 @@ export function createOpenEpicStore(
     }
 
     /**
-     * Releases a held display that owes nothing onto the seed, as served.
+     * Releases a held display that owes nothing onto the seed, as served, or
+     * one whose only work is acknowledged words the seed's position holds
+     * (`positionProvesHeldDisplay`). `releasable` is asked again at adoption,
+     * against the live archive and the live display. The archive stays with
+     * the outgoing source and is settled after this, by the unheld path, as
+     * any acknowledged archive is.
      * The check and the adoption run in one synchronous step: with nothing to
      * place, `placeHeldBodyCarry` reaches `adopt` before its first await, so
      * no keystroke can land between them. A word typed before it is owed work
@@ -2963,24 +3018,24 @@ export function createOpenEpicStore(
         held,
         seed,
         isFresh,
+        releasable,
       }: {
         readonly held: HeldArtifactBody;
         readonly seed: ArtifactBodyTakeoverSeed;
         readonly isFresh: () => boolean;
+        readonly releasable: () => boolean;
       },
-      owedCuts: number,
       signal: AbortSignal,
     ): Promise<BodyProgressResult> {
       if (!isFresh()) return { kind: "wait", for: "proof" };
-      if (!heldDisplayOwesNothing(held, owedCuts))
-        return { kind: "wait", for: "capture" };
+      if (!releasable()) return { kind: "wait", for: "capture" };
       const placed = await placeHeldBodyCarry(artifactId, seed, [], {
         signal,
         ownsCut: () =>
           isFresh() &&
           held.ownsBinding() &&
           heldContext.getHeldBody() === held &&
-          heldDisplayOwesNothing(held, owedCuts),
+          releasable(),
         adopt: (publish) => heldContext.adoptHeldBody(held, publish),
       });
       if (!placed) return { kind: "wait", for: "proof" };
@@ -3005,12 +3060,7 @@ export function createOpenEpicStore(
           readonly archives: ReadonlyMap<object, AcknowledgedArchiveProof>;
           readonly isFresh: () => boolean;
         }
-      | {
-          readonly kind: "follow";
-          readonly held: HeldArtifactBody;
-          readonly seed: ArtifactBodyTakeoverSeed;
-          readonly isFresh: () => boolean;
-        }
+      | HeldBodyFollow
       | { readonly kind: "wait"; readonly for: "capture" | "proof" }
       | { readonly kind: "unreadable"; readonly content: string }
     > {
@@ -3040,7 +3090,13 @@ export function createOpenEpicStore(
       // served, whatever it holds.
       const following = heldDisplayToFollow(held, archived.length, owedCuts);
       if (following !== null)
-        return { kind: "follow", held: following, seed, isFresh };
+        return {
+          kind: "follow",
+          held: following,
+          seed,
+          isFresh,
+          releasable: () => heldDisplayOwesNothing(following, owedCuts),
+        };
       // A body holding content the replay schema does not declare can never
       // be proved or placed by this app version. Said here, instead of
       // waiting for a proof that no later seed with the same content gives.
@@ -3052,10 +3108,15 @@ export function createOpenEpicStore(
       ]);
       if (unreadableInput !== null)
         return { kind: "unreadable", content: unreadableInput };
-      if (
-        held !== null &&
-        !positionProvesHeldDisplay(held, owedCuts, archived, seed)
-      ) {
+      const byPosition = followByPosition({
+        held,
+        owedCuts,
+        archived,
+        seed,
+        isFresh,
+      });
+      if (byPosition !== null) return byPosition;
+      if (held !== null) {
         const requirement = await held.readRequirement(isFresh);
         if (!isFresh()) return { kind: "wait", for: "proof" };
         if (requirement === null) return { kind: "wait", for: "capture" };
@@ -3172,7 +3233,7 @@ export function createOpenEpicStore(
           isCurrent,
         );
         if (qualified.kind === "follow")
-          return followHeldBody(qualified, cuts.length, signal);
+          return followHeldBody(qualified, signal);
         if (qualified.kind !== "ready") return qualified;
         const { seed, archives, isFresh } = qualified;
         if (!isFresh()) return { kind: "wait", for: "proof" };

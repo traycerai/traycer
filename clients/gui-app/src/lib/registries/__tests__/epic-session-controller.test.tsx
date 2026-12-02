@@ -20432,10 +20432,13 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
       clientId,
       words,
       publishedSeq,
+      afterDeliver,
     }: {
       readonly clientId: number;
       readonly words: readonly string[];
       readonly publishedSeq: number | undefined;
+      /** Runs synchronously after the seed is delivered, before any flush. */
+      readonly afterDeliver?: () => void;
     },
   ) {
     const epoch = `${name}-pool-epoch`;
@@ -20457,6 +20460,7 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         doc: seed,
         publishedSeq,
       });
+      afterDeliver?.();
       await pool.worker.flush();
     });
     await flushSuccessor(pool);
@@ -20896,6 +20900,160 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         "tk2",
       ]);
     });
+
+    /**
+     * The word is in the successor's body once, sent on its lane once, and,
+     * once the pool acknowledges what it was sent, nothing is kept or held.
+     */
+    async function expectCarriedOnce(
+      rig: DirtyComputerBodyRig,
+      served: {
+        readonly pool: PoolCarrySuccessorRig;
+        readonly epoch: string;
+        readonly guid: string;
+        readonly seed: Y.Doc;
+      },
+      word: string,
+    ): Promise<void> {
+      const { pool, epoch, guid, seed } = served;
+      await flushSuccessor(pool);
+      await waitFor(() =>
+        expect(shownBy(pool.handle, rig.artifactId)).toContain(word),
+      );
+      const placed = new Y.Doc();
+      onTestFinished(() => placed.destroy());
+      Y.applyUpdate(placed, Y.encodeStateAsUpdate(seed));
+      for (const update of pool.firstLane.updates)
+        if (update.docGuid === guid) Y.applyUpdate(placed, update.update);
+      const placedBody = artifactParagraphTexts(
+        placed.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+      );
+      expect(placedBody.filter((text) => text === word)).toHaveLength(1);
+      await act(async () => {
+        deliverPositionedDocAck(pool.firstLane, epoch, {
+          docGuid: guid,
+          coverageStateVectorBase64: encodeDocStateVectorBase64(placed),
+          publishedSeq: 7,
+        });
+        await pool.worker.flush();
+      });
+      await flushSuccessor(pool);
+      await waitFor(() => {
+        expect(
+          rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+        ).toBeNull();
+        expect(rig.registry.bodyCarrySources(rig.epicId)).toEqual([]);
+        expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
+      });
+      expect(
+        shownBy(pool.handle, rig.artifactId).filter((text) => text === word),
+      ).toHaveLength(1);
+    }
+
+    /** The tile's writer registration, recording each suspension. */
+    function registerWriter(rig: DirtyComputerBodyRig) {
+      const suspensions: boolean[] = [];
+      const stop = rig.sourceHandle.registerBodyWriter?.(
+        rig.artifactId,
+        (suspended) => suspensions.push(suspended),
+      );
+      assertTestFixture(stop, "expected the source body writer");
+      return { stop, suspensions };
+    }
+
+    // The word lands while the seed is being qualified: the display then owes
+    // it, the position no longer releases the display, and the word is
+    // carried as owed work onto a seed equal to what the window had.
+    it("carries once a word typed while a positioned seed is qualified", async () => {
+      const name = "positioned-mounted-qualifying";
+      const word = "typed while qualifying";
+      const rig = await openMountedRig(name, 1361);
+      await acknowledgeWords(rig, name, 1361, [
+        { word: null, publishedSeq: 5 },
+      ]);
+      const writer = registerWriter(rig);
+      const fragment = rig.sourceHandle.store
+        .getState()
+        .getArtifactFragment(rig.artifactId);
+      assertTestFixture(fragment, "expected the shown body");
+      const served = await takeOver(rig, name, {
+        clientId: 1362,
+        words: ["tk1"],
+        publishedSeq: 5,
+        afterDeliver: () => appendArtifactParagraph(fragment, word),
+      });
+      const sourceWorker = rig.spy.workers.at(0);
+      assertTestFixture(sourceWorker, "expected the computer's worker");
+      await act(async () => {
+        await sourceWorker.flush();
+      });
+      writer.stop();
+      await expectCarriedOnce(rig, served, word);
+    });
+
+    // After the position releases the display, the editor is still bound to
+    // the outgoing body until it rebinds. It stays typeable (never sealed),
+    // the outgoing source outlives it, and its word is carried once.
+    it.each([
+      { order: "registered from before the swap", early: true },
+      { order: "registered after the seed was qualified", early: false },
+    ])(
+      "carries once a word typed after a positioned release and before the rebind, with the editor $order",
+      async ({ early }) => {
+        const name = `positioned-mounted-rebind-${early ? "early" : "late"}`;
+        const word = "typed before the rebind";
+        const rig = await openMountedRig(name, 1371);
+        await acknowledgeWords(rig, name, 1371, [
+          { word: null, publishedSeq: 5 },
+        ]);
+        let writer = early ? registerWriter(rig) : null;
+        const fragment = rig.sourceHandle.store
+          .getState()
+          .getArtifactFragment(rig.artifactId);
+        assertTestFixture(fragment, "expected the shown body");
+        const served = await takeOver(rig, name, {
+          clientId: 1372,
+          words: ["tk1", "other window"],
+          publishedSeq: 6,
+          afterDeliver: () => {
+            writer ??= registerWriter(rig);
+          },
+        });
+        assertTestFixture(writer, "expected the writer");
+        await waitFor(() =>
+          expect(
+            rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+          ).toBeNull(),
+        );
+        // A full retirement scan opportunity after the release.
+        await flushSuccessor(served.pool);
+        expect(rig.registry.bodyCarrySources(rig.epicId)).toContain(
+          rig.sourceHandle,
+        );
+        expect(rig.sourceHandle.isBodyWriterSealed?.(rig.artifactId)).not.toBe(
+          true,
+        );
+        expect(writer.suspensions).not.toContain(true);
+        appendArtifactParagraph(fragment, word);
+        const sourceWorker = rig.spy.workers.at(0);
+        assertTestFixture(sourceWorker, "expected the computer's worker");
+        await act(async () => {
+          await sourceWorker.flush();
+        });
+        writer.stop();
+        await act(async () => {
+          await sourceWorker.flush();
+        });
+        expect(writer.suspensions).not.toContain(true);
+        await expectCarriedOnce(rig, served, word);
+        expect(shownBy(served.pool.handle, rig.artifactId)).toEqual([
+          PUBLISHED,
+          "tk1",
+          "other window",
+          word,
+        ]);
+      },
+    );
 
     // Venue row 3: the first copy is behind the word, and a refresh brings
     // the word and another window's later one at 6.
