@@ -29,6 +29,7 @@ import {
 import type { HostDoorObserver } from "../host-door-state";
 import type { RowConfirmationAttach } from "../row-confirmation";
 import {
+  hostSignInKey,
   isIssuedHostTokenEra,
   type HostTokenSource,
 } from "@traycer-clients/shared/auth/host-token-source";
@@ -309,17 +310,35 @@ export function createRemoteHostTransport<
       const onState: HostTokenStateSink = (stateHostId, kind) => {
         if (!sessionClosed) options.onState(stateHostId, kind);
       };
-      // `null` when the person signed out or was replaced while authn answered.
+      // `null` when the sign-in or attach retires before mint completion.
       const mintInEra = async (
         signInToken: string,
         era: number,
+        stillAsked: () => boolean,
       ): Promise<RelayPassMintOutcome | null> => {
+        const signIn = hostSignInKey(signInToken);
+        const epoch = await options.hostTokens
+          .captureAdoptionEpoch?.(options.userId, signIn)
+          .catch(() => null);
+        if (!stillAsked() || options.hostTokens.era(options.userId) !== era)
+          return null;
         const outcome = await mintRelayPassWithHostTokenViaHttp(
           options.authnBaseUrl,
           options.hostId,
           signInToken,
         );
-        return options.hostTokens.era(options.userId) === era ? outcome : null;
+        if (options.hostTokens.era(options.userId) !== era) return null;
+        if (outcome.kind === "ok" && stillAsked())
+          await options.hostTokens.adopt(
+            options.userId,
+            options.hostId,
+            epoch === null || epoch === undefined
+              ? outcome.hostToken
+              : { ...outcome.hostToken, credentialEpoch: epoch },
+            era,
+            stillAsked,
+          );
+        return outcome;
       };
       // authn refused the sign-in: refresh, unless the dial sequence this
       // attach belongs to has spent its one or the attach is past, and mint
@@ -340,7 +359,7 @@ export function createRemoteHostTransport<
         if (refreshed !== "rotated" && refreshed !== "adopted") return refused;
         if (!stillAsked()) return refused;
         const signIn = signInNow();
-        return signIn === null ? null : mintInEra(signIn, era);
+        return signIn === null ? null : mintInEra(signIn, era, stillAsked);
       };
       const grantProvider: SignInBudgetedGrantProvider = async (
         sequence,
@@ -373,7 +392,7 @@ export function createRemoteHostTransport<
             detail: "the attach was retired before the relay pass was minted",
             context: "",
           };
-        const first = await mintInEra(signInToken, era);
+        const first = await mintInEra(signInToken, era, stillAsked);
         const minted =
           first?.kind === "sign-in-rejected" && stillAsked()
             ? await mintAfterSignInRefresh(first, era, sequence, stillAsked)
@@ -381,7 +400,9 @@ export function createRemoteHostTransport<
         if (minted === null)
           return {
             kind: "unavailable",
-            detail: "signed out while the relay pass was minted",
+            detail: stillAsked()
+              ? "signed out while the relay pass was minted"
+              : "the attach was retired before the relay pass was minted",
             context: "",
           };
         // The session discards this answer: nothing is stored or reported.
@@ -389,16 +410,7 @@ export function createRemoteHostTransport<
           return minted.kind === "ok"
             ? { kind: "ok", grant: minted.grant }
             : minted.provision;
-        if (minted.kind === "ok") {
-          await options.hostTokens.adopt(
-            options.userId,
-            options.hostId,
-            minted.hostToken,
-            era,
-            stillAsked,
-          );
-          return { kind: "ok", grant: minted.grant };
-        }
+        if (minted.kind === "ok") return { kind: "ok", grant: minted.grant };
         if (minted.kind === "not-admitted" || minted.kind === "not-a-member")
           onState(options.hostId, minted.kind);
         else if (minted.kind === "unreachable")

@@ -1,7 +1,6 @@
 import { existsSync } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { writeJsonFileAtomic } from "@traycer/protocol/config/credentials-fs";
 import {
   readCredentialsFile,
   type StoredCredentials,
@@ -40,7 +39,10 @@ import {
 } from "../../internal/local-stream";
 import { HostRpcError } from "../../../../shared/host-transport/host-messenger";
 import { CliError } from "../../runner/errors";
-import { createCliCredentialsStore } from "../../store/credentials-store";
+import {
+  createCliCredentialsStore,
+  runWithCliStore,
+} from "../../store/credentials-store";
 import { buildBotPostCommand } from "../bot-post";
 import { BOT_ID_A } from "./bot-test-support";
 import {
@@ -49,6 +51,7 @@ import {
   STORED_SIGN_IN,
   claimsOf,
   deferred,
+  fixtureCredentialEpoch,
   jwtToken,
   heldEndingIn,
   openWorld,
@@ -1078,13 +1081,14 @@ async function saveHostToken(
   hostId: string,
   saved: HeldToken,
 ): Promise<void> {
+  const credentialEpoch = await fixtureCredentialEpoch();
   await createHostTokenFilePersistence({
     environment: config.environment,
     lockWaitMs: 2_000,
     lockPollIntervalMs: 10,
   }).update((table) => {
     const users = new Map(table);
-    users.set(userId, new Map([[hostId, saved]]));
+    users.set(userId, new Map([[hostId, { ...saved, credentialEpoch }]]));
     return new Map(users);
   });
 }
@@ -1104,21 +1108,19 @@ async function heldTokenOf(
 
 /** Signs this machine in as `userId`, replacing whoever is signed in. */
 async function signInAs(userId: string, token: string): Promise<void> {
-  const store = createCliCredentialsStore();
-  try {
-    await store.signIn(
-      {
-        token,
-        refreshToken: `rt-${token}`,
-        savedAt: "2026-01-02T00:00:00.000Z",
-        user: { id: userId, email: "other@example.test", name: "Other" },
-      },
-      false,
-      null,
-    );
-  } finally {
-    store.dispose();
-  }
+  await signInFile({
+    token,
+    refreshToken: `rt-${token}`,
+    savedAt: "2026-01-02T00:00:00.000Z",
+    user: { id: userId, email: "other@example.test", name: "Other" },
+  });
+}
+
+async function signInFile(credentials: StoredCredentials): Promise<void> {
+  const outcome = await runWithCliStore((store) =>
+    store.signIn(credentials, false, null),
+  );
+  expect(outcome.outcome).toBe("applied");
 }
 
 /** Settles once `call` has taken its next step: a mint request or an open. */
@@ -1748,7 +1750,7 @@ const ANOTHER_PERSON: StoredCredentials = {
 
 /** Another person's login: their file, and this person's row removed. */
 async function signInAnotherPersonElsewhere(world: World): Promise<void> {
-  await writeJsonFileAtomic(madeUpCredentialsPath(), ANOTHER_PERSON, 0o600);
+  await signInFile(ANOTHER_PERSON);
   await clearHostTokenRow(world);
 }
 
@@ -1831,14 +1833,13 @@ async function readRefusedOnceThePersonIsGone(
       () => world.host.opens.length > 0,
     );
     expect(world.host.opens).toHaveLength(1);
-    await whenDone("the logout", logOut());
-    world.mint.respond("ok");
     // authn answers a token; the other call's save of it is what is dropped.
-    const dropped = await whenDone(
-      "the other call's mint",
-      other.tokens.mintFresh(world.hostId, null),
+    const dropped = await answeredAfter(
+      world,
+      () => other.tokens.mintFresh(world.hostId, null),
+      () => whenDone("the logout", logOut()),
     );
-    expect(dropped.kind).toBe("failed");
+    expect(dropped).toMatchObject({ kind: "failed" });
     // An outage from here, for whatever would ask next.
     world.mint.respond("unavailable");
     refusing.settle();
@@ -1874,13 +1875,18 @@ describe("a command still running when the credentials file no longer holds its 
           arming.take().filter((by) => by === "local-stream.ts"),
         ).toHaveLength(1);
         const secrets = await whenDone("the file read", privateStrings(world));
+        world.mint.hold();
+        await fireRenewalTimer(held.expiresAtMs, 1);
+        await turnsUntil(
+          "the renewal request",
+          () => world.mint.requests.length === 1,
+        );
+        expect(observed.timerRenewals).toHaveLength(1);
         await whenDone("the logout", logOutElsewhere(world));
         loggedLines.length = 0;
         world.output.lines.length = 0;
 
         world.mint.respond("ok");
-        await fireRenewalTimer(held.expiresAtMs, 1);
-        expect(observed.timerRenewals).toHaveLength(1);
         const renewed = await timerRenewal(0);
         // authn answered a token: what follows is the write's own doing.
         expect(world.mint.requests).toHaveLength(1);
@@ -1955,11 +1961,17 @@ describe("a command still running when the credentials file no longer holds its 
           first,
           () => world.host.subscribes.length > 0,
         );
+        world.mint.hold();
+        await fireRenewalTimer(held.expiresAtMs, 1);
+        await untilWhileRunning(
+          "the renewal request",
+          first,
+          () => world.mint.requests.length === 1,
+        );
         await whenDone("the logout", logOutElsewhere(world));
         loggedLines.length = 0;
         world.output.lines.length = 0;
         world.mint.respond("ok");
-        await fireRenewalTimer(held.expiresAtMs, 1);
         expect(await timerRenewal(0)).toBeNull();
         vi.setSystemTime(held.expiresAtMs + 1_000);
         world.host.watchReaches(0, held.expiresAtMs);
@@ -2080,11 +2092,11 @@ describe("a command still running when the credentials file no longer holds its 
       const session = await liveSession(world);
       try {
         const secrets = await privateStrings(world);
-        await signInAnotherPersonElsewhere(world);
-        loggedLines.length = 0;
-        world.mint.respond("ok");
-
-        const answer = await session.tokens.mintFresh(world.hostId, null);
+        const answer = await answeredAfter(
+          world,
+          () => session.tokens.mintFresh(world.hostId, null),
+          () => signInAnotherPersonElsewhere(world),
+        );
 
         expect(world.mint.requests).toHaveLength(1);
         expect(await world.heldToken()).toBeNull();
@@ -2129,9 +2141,15 @@ describe("a waiting command after another program's logout", () => {
           () => world.host.subscribes.length > 0,
         );
         const reports = reportsHeardBySessions();
+        world.mint.hold();
+        await fireRenewalTimer(held.expiresAtMs, 1);
+        await untilWhileRunning(
+          "the renewal request",
+          run,
+          () => world.mint.requests.length === 1,
+        );
         await whenDone("the logout", logOutElsewhere(world));
         world.mint.respond("ok");
-        await fireRenewalTimer(held.expiresAtMs, 1);
         expect(await timerRenewal(0)).toBeNull();
         // The renewal's own save was dropped, and a renewal reports to nobody:
         // the wait goes on, on the connection it has.
@@ -2229,7 +2247,7 @@ describe("a waiting command after another program's logout", () => {
 
       // Nothing was saved, so nothing found the person gone from the file. Had
       // the process marked them, this call would end signed-out, asking nothing.
-      await writeJsonFileAtomic(madeUpCredentialsPath(), signedIn, 0o600);
+      await signInFile(signedIn);
       const unary = invitingDoor(world);
       world.mint.respond("ok");
       const next = await whenDone(
@@ -2482,7 +2500,7 @@ describe("a unary call whose token is answered when the credentials file cannot 
       const call = (): Promise<unknown> =>
         endingOf(callHostRpcAtEndpoint("bot.list", {}, seams.endpoint));
       const first = await answeredAfter(world, call, async () => {
-        await writeJsonFileAtomic(madeUpCredentialsPath(), otherStored, 0o600);
+        await signInFile(otherStored);
         await clearHostTokenRow(world);
       });
       expect(first).toEqual(SIGNED_OUT_ENDING);

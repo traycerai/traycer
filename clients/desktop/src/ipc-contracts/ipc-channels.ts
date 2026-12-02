@@ -47,6 +47,8 @@ export const RunnerHostInvoke = {
   // No channel carries the sign-in token: main mints with its own copy.
   hostTokensObtain: "runnerHost:auth:hostTokens:obtain",
   hostTokensRenew: "runnerHost:auth:hostTokens:renew",
+  hostTokensCaptureAdoptionEpoch:
+    "runnerHost:auth:hostTokens:captureAdoptionEpoch",
   hostTokensAdopt: "runnerHost:auth:hostTokens:adopt",
   hostTokensForgetUser: "runnerHost:auth:hostTokens:forgetUser",
   // The signed-in person's held tokens, read once as a window's copy starts.

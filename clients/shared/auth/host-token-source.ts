@@ -105,6 +105,8 @@ function signInDigest(signInToken: string): string {
  * which matches nothing. Never logged, written to disk or sent off the
  * machine; only this crosses to a window, never the sign-in itself.
  */
+export function hostSignInKey(signInToken: string): string;
+export function hostSignInKey(signInToken: string | null): string | null;
 export function hostSignInKey(signInToken: string | null): string | null {
   return signInToken === null ? null : signInDigest(signInToken);
 }
@@ -116,7 +118,10 @@ interface TableWrite {
   readonly era: number;
   readonly mayWrite: () => boolean;
   readonly replaces: string | null;
-  readonly authority: HostTokenMintAuthority | "adoption" | null;
+  readonly credentialSession: {
+    readonly epoch: number | null;
+    readonly signIn: string | null;
+  } | null;
 }
 
 // How a write ended: kept (`written`: false when the identical token was
@@ -179,7 +184,8 @@ function askerOf(ask: HostTokenAsk): MintAsker {
     : { kind: "known", observed, observedNow: ask.observedNow };
 }
 
-// The process check applies only to a mint for an observed host process.
+// A mint's write check: a renewal, and an owner not yet observed, are no
+// attempt for a known host process, so era and order are their only checks.
 function mayWriteFor(asker: MintAsker): () => boolean {
   if (asker.kind !== "known") return () => true;
   return () => asker.observedNow() === asker.observed;
@@ -257,12 +263,11 @@ export function createHostMintRecords(): HostMintRecords {
   };
 }
 
+// `delayed`: hosts whose mint could not reach authn; each keeps the token it holds.
 export type HostTokenRenewal =
   | {
       readonly kind: "renewed";
-      /** Hosts whose mint could not reach authn. Each keeps its held token. */
       readonly delayed: readonly string[];
-      /** Hosts whose individual mint lost authority in a mixed batch. */
       readonly supersededHosts?: readonly string[];
     }
   | { readonly kind: "already-current" }
@@ -282,41 +287,55 @@ export interface OrderedMintAnswer {
   readonly order: number | null;
 }
 
-interface MintFlight extends OrderedMintAnswer {
-  readonly authority: HostTokenMintAuthority | null;
-}
-
 export type HostTokenMint = (
   hostId: string,
   signInToken: string,
   signal: AbortSignal | null,
+  credentialEpoch: number | null,
 ) => Promise<HostTokenMintOutcome | OrderedMintAnswer>;
 
 export type VerifiedSignIn = (userId: string) => string | null;
 
-export interface HostTokenCredentialSnapshot {
-  readonly currentEpoch: number | null;
-  writtenEpoch(userId: string, hostId: string): number | null;
-  omitWriteStamp(): void;
+export interface HostTokenCredentialSession {
+  readonly userId: string;
+  readonly epoch: number | null;
+  readonly signIn: string;
 }
 
-export interface HostTokenMintAuthority {
-  readonly credentialEpoch: number | null;
+interface HostTokenCredentialCapture {
+  readonly currentUserId: string | null;
+  readonly session: HostTokenCredentialSession | null;
+}
+
+interface HostTokenCredentialTransactions {
+  matchesCurrent(
+    userId: string,
+    expectedSignIn: string,
+    epoch: number,
+  ): Promise<boolean>;
+  capture(
+    userId: string,
+    expectedSignIn: string,
+  ): Promise<HostTokenCredentialCapture>;
+  update(
+    change: (
+      table: HostTokenTable,
+      session: HostTokenCredentialSession | null,
+    ) => HostTokenTable,
+  ): Promise<HostTokenTable>;
+}
+
+export interface HostTokenAdoption extends HostToken {
+  readonly credentialEpoch?: number;
 }
 
 export interface HostTokenPersistence {
   load(): Promise<HostTokenTable>;
-  /** Credential and token write epochs from the same locked update. */
-  readonly credentialSnapshotOf?: (
-    table: HostTokenTable,
-  ) => HostTokenCredentialSnapshot | undefined;
-  readonly mintAuthorityFor?: (
-    signInToken: string,
-  ) => Promise<HostTokenMintAuthority | null>;
   /** Applies `change` to the latest persisted table and returns the result, atomically. */
   update(
     change: (table: HostTokenTable) => HostTokenTable,
   ): Promise<HostTokenTable>;
+  readonly sessionAuthority?: HostTokenCredentialTransactions;
   /** Supplies the current credential owner inside the same transaction. */
   readonly updateForCurrentUser?: (
     change: (table: HostTokenTable, userId: string | null) => HostTokenTable,
@@ -360,6 +379,11 @@ export interface HostTokenSource {
   ): HostTokenMintFailure | null;
   /** One refresh buys at most one token per host, however many windows ask. */
   renew(userId: string, hostIds: readonly string[]): Promise<HostTokenRenewal>;
+  /** Captures the verified sign-in's committed epoch before an external grant request. */
+  readonly captureAdoptionEpoch?: (
+    userId: string,
+    expectedSignIn: string,
+  ) => Promise<number | null>;
   /**
    * Whether the token was kept. Dropped if the person signed out or was
    * replaced since `era`, if the token held for the pair was issued later, or
@@ -369,7 +393,7 @@ export interface HostTokenSource {
   adopt(
     userId: string,
     hostId: string,
-    token: HostToken,
+    token: HostTokenAdoption,
     era: number,
     stillWanted: () => boolean,
   ): Promise<boolean>;
@@ -478,8 +502,9 @@ export function createHostTokenSource(deps: {
   readonly signIn: VerifiedSignIn | null;
   readonly now: () => number;
   /** Read in the step that writes a token: `false` drops it as an era move. */
-  readonly mayStore?: (userId: string) => boolean;
+  readonly mayStore?: (userId: string, currentUserId: string | null) => boolean;
 }): IdentifyingHostTokenSource {
+  const sessionAuthority = deps.persistence.sessionAuthority;
   let signIn = deps.signIn;
   let syncSignIn: (() => Promise<void>) | null = null;
   // A sync that fails leaves the sign-in as this process holds it: the
@@ -513,16 +538,16 @@ export function createHostTokenSource(deps: {
   // started, which only such owners join; and each observed process's own,
   // under `ownerKey`. An observed owner never joins a mint started for an
   // owner not yet observed, nor the reverse.
-  const runningFlights = new Map<string, Promise<MintFlight>[]>();
+  const runningFlights = new Map<string, Promise<OrderedMintAnswer>[]>();
   const newestRunning = (
     flightKey: string,
-  ): Promise<MintFlight> | undefined => {
+  ): Promise<OrderedMintAnswer> | undefined => {
     const running = runningFlights.get(flightKey);
     return running?.[running.length - 1];
   };
-  const renewFlights = new Map<string, Promise<MintFlight>>();
-  const unknownFlights = new Map<string, Promise<MintFlight>>();
-  const observedFlights = new Map<string, Promise<MintFlight>>();
+  const renewFlights = new Map<string, Promise<OrderedMintAnswer>>();
+  const unknownFlights = new Map<string, Promise<OrderedMintAnswer>>();
+  const observedFlights = new Map<string, Promise<OrderedMintAnswer>>();
   // Each pair's minting sign-in (its key, never the token), so a refresh mints
   // once per host; and the sign-in the pair's latest mint was sent with, so a
   // late flight sent with an earlier one never moves it back. Process memory
@@ -560,11 +585,19 @@ export function createHostTokenSource(deps: {
   // every token of that person at once, before the delete lands.
   const storedIn = new Map<string, number>();
   const held = (userId: string, hostId: string): HostToken | null => {
-    const token = table.get(userId)?.get(hostId) ?? null;
-    if (token === null) return null;
-    return (storedIn.get(keyOf(userId, hostId)) ?? 0) === eraOf(userId)
-      ? token
-      : null;
+    const row = table.get(userId)?.get(hostId) ?? null;
+    if (
+      row === null ||
+      (storedIn.get(keyOf(userId, hostId)) ?? 0) !== eraOf(userId)
+    )
+      return null;
+    if (row.credentialEpoch !== undefined)
+      return { token: row.token, expiresAtMs: row.expiresAtMs };
+    if (sessionAuthority !== undefined) {
+      const origin = mintedBy(userId, hostId, row);
+      if (origin === null || origin !== signInKeyOf(userId)) return null;
+    }
+    return row;
   };
   // The key of the person's sign-in as a mint would be sent with it now: a
   // mint's result is recorded and read only under it.
@@ -587,65 +620,138 @@ export function createHostTokenSource(deps: {
   ): Promise<TableWriteResult> => {
     // Set inside the update's step; a holder, so the read after it is not
     // narrowed to the value before it.
-    const decided: { result: TableWriteResult } = {
+    const decided: {
+      result: TableWriteResult;
+      inMemory: { readonly grant: HostToken; readonly signIn: string } | null;
+    } = {
       result: { kind: "era-moved" },
+      inMemory: null,
     };
+    const stillOnDisk = new Map<string, HostToken>();
     const key = keyOf(userId, hostId);
     // Decided here, in the step that writes. A process replaced while the
     // file is written is not fenced: a wait after the decision cannot be
     // fenced by re-checking forever, and the token is this person's for this
     // host id whichever process answers; R1 drops a retired owner's effects
     // at the caller.
-    const change = (latest: HostTokenTable): HostTokenTable => {
-      if (eraOf(userId) !== write.era || deps.mayStore?.(userId) === false) {
+    const change = (
+      latest: HostTokenTable,
+      session: HostTokenCredentialSession | null,
+    ): HostTokenTable => {
+      if (sessionAuthority !== undefined && session?.userId !== userId) {
+        // A command still using a grant it already acquired may finish until
+        // the row is removed. A failed write cannot learn any new old grants.
+        const latestForUser = latest.get(userId);
+        for (const [id, held] of table.get(userId) ?? []) {
+          const row = latestForUser?.get(id);
+          if (row?.token === held.token) stillOnDisk.set(id, held);
+        }
+      }
+      if (
+        eraOf(userId) !== write.era ||
+        deps.mayStore?.(userId, session?.userId ?? null) === false
+      ) {
         decided.result = { kind: "era-moved" };
         return latest;
-      }
-      const credentials = deps.persistence.credentialSnapshotOf?.(latest);
-      if (credentials !== undefined) {
-        if (write.authority === "adoption") credentials.omitWriteStamp();
-        else if (
-          write.authority === null ||
-          write.authority.credentialEpoch !== credentials.currentEpoch
-        ) {
-          decided.result = { kind: "era-moved" };
-          return latest;
-        }
       }
       if (!write.mayWrite()) {
         decided.result = { kind: "not-wanted" };
         return latest;
       }
-      const inFile = latest.get(userId)?.get(hostId) ?? null;
-      // One token, one broadcast: the identical token already held is kept
-      // as it stands, with no second write or announce.
-      if (inFile !== null && inFile.token === token.token) {
-        decided.result = { kind: "kept", replaced: null, written: false };
-        return latest;
-      }
       if (
-        inFile !== null &&
-        inFile.token !== write.replaces &&
-        hostTokenIssuedLater(inFile, token)
+        sessionAuthority !== undefined &&
+        (session?.userId !== userId ||
+          write.credentialSession === null ||
+          session.epoch !== write.credentialSession.epoch ||
+          (session.epoch === null &&
+            session.signIn !== write.credentialSession.signIn))
+      )
+        return latest;
+
+      const existing = latest.get(userId)?.get(hostId) ?? null;
+      const inMemorySession = session?.epoch === null ? session : null;
+      const previous =
+        inMemorySession !== null
+          ? table.get(userId)?.get(hostId)?.credentialEpoch === undefined
+            ? held(userId, hostId)
+            : null
+          : session === null || existing?.credentialEpoch === session.epoch
+            ? existing
+            : null;
+      // An identical token is kept as it stands, with no second write or announce.
+      if (previous !== null && previous.token === token.token) {
+        decided.result = { kind: "kept", replaced: null, written: false };
+      } else if (
+        previous !== null &&
+        previous.token !== write.replaces &&
+        hostTokenIssuedLater(previous, token)
       ) {
-        decided.result = { kind: "older", held: inFile };
+        decided.result = { kind: "older", held: previous };
+      } else {
+        decided.result = {
+          kind: "kept",
+          replaced: previous?.token ?? null,
+          written: true,
+        };
+      }
+      if (inMemorySession !== null) {
+        decided.inMemory = {
+          grant:
+            decided.result.kind === "kept" && decided.result.written
+              ? token
+              : (previous ?? token),
+          signIn: inMemorySession.signIn,
+        };
         return latest;
       }
-      decided.result = {
-        kind: "kept",
-        replaced: inFile?.token ?? null,
-        written: true,
-      };
+      if (decided.result.kind !== "kept" || !decided.result.written)
+        return latest;
       const next = new Map(latest);
       const forUser = new Map(latest.get(userId) ?? []);
-      forUser.set(hostId, token);
+      forUser.set(
+        hostId,
+        session?.epoch === undefined || session.epoch === null
+          ? token
+          : { ...token, credentialEpoch: session.epoch },
+      );
       next.set(userId, forUser);
       return next;
     };
-    table = await deps.persistence.update(change);
+    const persisted = await (sessionAuthority === undefined
+      ? deps.persistence.update((latest) => change(latest, null))
+      : sessionAuthority.update(change));
     // Marked only once the file write has landed: a failed write marks
     // nothing. The token held now, written or later-issued, is this era's.
-    const { result } = decided;
+    const { result, inMemory } = decided;
+    const before = table.get(userId);
+    table = persisted;
+    if (stillOnDisk.size > 0) {
+      const withHeld = new Map(persisted);
+      withHeld.set(userId, stillOnDisk);
+      table = withHeld;
+    }
+    if (inMemory !== null) {
+      if (
+        eraOf(userId) !== write.era ||
+        signInKeyOf(userId) !== inMemory.signIn
+      )
+        return { kind: "era-moved" };
+      // A live verified bearer can use what it just bought without assigning
+      // an unproved epoch to the row on disk.
+      const forUser = new Map(
+        Array.from(before ?? []).filter(
+          ([id, grant]) =>
+            grant.credentialEpoch === undefined &&
+            mintedBy(userId, id, grant) === inMemory.signIn,
+        ),
+      );
+      forUser.set(hostId, inMemory.grant);
+      mintedToken.set(key, {
+        token: inMemory.grant.token,
+        signIn: inMemory.signIn,
+      });
+      table = new Map([[userId, forUser]]);
+    }
     if (result.kind === "kept" || result.kind === "older")
       storedIn.set(key, write.era);
     if (result.kind === "kept" && result.written && eraOf(userId) === write.era)
@@ -675,9 +781,17 @@ export function createHostTokenSource(deps: {
     userId: string,
     hostId: string,
     era: number,
+    signInToken: string | null,
+    capture: HostTokenCredentialCapture | null,
     { signal, asker, owner, replaces }: MintAsk,
   ): MintSent => {
-    if (eraOf(userId) !== era)
+    if (capture !== null && capture.currentUserId !== userId)
+      deps.mayStore?.(userId, capture.currentUserId);
+    const credentialSession = capture?.session ?? null;
+    if (
+      eraOf(userId) !== era ||
+      (capture !== null && credentialSession === null)
+    )
       return {
         sentWith: null,
         outcome: Promise.resolve({
@@ -690,7 +804,6 @@ export function createHostTokenSource(deps: {
           order: null,
         }),
       };
-    const signInToken = signIn?.(userId) ?? null;
     if (signInToken === null)
       return {
         sentWith: null,
@@ -706,10 +819,11 @@ export function createHostTokenSource(deps: {
       };
     const key = keyOf(userId, hostId);
     const mark = signInDigest(signInToken);
-    // Keyed by sign-in and era too: a mint begun before a refresh or a
-    // sign-out must not stand in for a later ask.
-    const flightKey = `${key}\u0000${mark}\u0000${era}`;
-    sentLatest.set(key, mark);
+    const refreshKey = `${mark}\u0000${credentialSession?.epoch ?? ""}`;
+    // A mint begun before a refresh or sign-out cannot serve a later
+    // request. The credential epoch also fences a re-login with the same bearer.
+    const flightKey = `${key}\u0000${refreshKey}\u0000${era}`;
+    sentLatest.set(key, refreshKey);
     const running =
       asker.kind === "none"
         ? newestRunning(flightKey)
@@ -721,8 +835,8 @@ export function createHostTokenSource(deps: {
     // latest mint was sent with: a late flight sent with an earlier one
     // leaves the newer refresh standing.
     const refreshMoved = (written: TableWriteResult): void => {
-      if (written.kind !== "kept" || sentLatest.get(key) !== mark) return;
-      mintedWith.set(key, mark);
+      if (written.kind !== "kept" || sentLatest.get(key) !== refreshKey) return;
+      mintedWith.set(key, refreshKey);
     };
     // A flight shares the request, never the write: authn's answer is shared,
     // and every asker, starter and joiner alike, writes the token itself under
@@ -731,7 +845,9 @@ export function createHostTokenSource(deps: {
     // A refusal stands for the sign-in it was sent with; a token handed back
     // for the sign-in it was minted with. A purchase is read from this
     // asker's own write: kept and written, while its process check holds.
-    const answerFor = async (flight: MintFlight): Promise<MintAnswer> => {
+    const answerFor = async (
+      flight: OrderedMintAnswer,
+    ): Promise<MintAnswer> => {
       const { outcome, order } = flight;
       if (outcome.kind === "sign-in-rejected")
         return {
@@ -752,7 +868,7 @@ export function createHostTokenSource(deps: {
         era,
         mayWrite: mayWriteFor(asker),
         replaces,
-        authority: flight.authority,
+        credentialSession,
       });
       if (written.kind === "kept")
         mintedToken.set(key, { token: outcome.token.token, signIn: mark });
@@ -802,26 +918,20 @@ export function createHostTokenSource(deps: {
     };
     if (running !== undefined)
       return { sentWith: mark, outcome: running.then(answerFor) };
-    const attempt = (async (): Promise<MintFlight> => {
-      const mintAuthorityFor = deps.persistence.mintAuthorityFor;
-      const authority =
-        mintAuthorityFor === undefined
-          ? null
-          : await mintAuthorityFor(signInToken);
-      if (eraOf(userId) !== era)
-        return {
-          outcome: { kind: "superseded" },
-          order: null,
-          authority,
-        };
+    const attempt = (async (): Promise<OrderedMintAnswer> => {
       // Drawn as this source sends, used only if the dependency draws none.
       const drawn = drawHostMintOrder();
-      const answer = await deps.mint(hostId, signInToken, signal);
+      const answer = await deps.mint(
+        hostId,
+        signInToken,
+        signal,
+        credentialSession?.epoch ?? null,
+      );
       const flight: OrderedMintAnswer =
         "kind" in answer ? { outcome: answer, order: drawn } : answer;
       return eraOf(userId) !== era
-        ? { ...flight, authority, outcome: { kind: "superseded" } }
-        : { ...flight, authority };
+        ? { ...flight, outcome: { kind: "superseded" } }
+        : flight;
     })();
     const starterAnswer = attempt.then(answerFor);
     // The flight stays joinable until its starter's own write has settled, so
@@ -868,6 +978,30 @@ export function createHostTokenSource(deps: {
     // window never tie.
     const started = records.start();
     await loaded;
+    const signInToken = signIn?.(userId) ?? null;
+    const persisted = table.get(userId)?.get(hostId);
+    const visibleBeforeCapture = held(userId, hostId);
+    const cacheHit =
+      !fresh &&
+      sessionAuthority !== undefined &&
+      persisted?.credentialEpoch !== undefined &&
+      signInToken !== null &&
+      isUsableHostToken(visibleBeforeCapture, deps.now()) &&
+      (await sessionAuthority.matchesCurrent(
+        userId,
+        signInDigest(signInToken),
+        persisted.credentialEpoch,
+      )) &&
+      table.get(userId)?.get(hostId) === persisted &&
+      signIn?.(userId) === signInToken;
+    const cacheHitAt = cacheHit ? deps.now() : null;
+    const usingCache =
+      cacheHitAt !== null &&
+      isUsableHostToken(held(userId, hostId), cacheHitAt);
+    const capture =
+      usingCache || sessionAuthority === undefined || signInToken === null
+        ? null
+        : await sessionAuthority.capture(userId, signInDigest(signInToken));
     if (eraOf(userId) !== era)
       return {
         outcome: { kind: "superseded" },
@@ -875,7 +1009,14 @@ export function createHostTokenSource(deps: {
         order: null,
         purchase: null,
       };
-    const token = held(userId, hostId);
+    const visible = held(userId, hostId);
+    const token =
+      capture?.currentUserId === userId &&
+      (capture.session === null ||
+        table.get(userId)?.get(hostId)?.credentialEpoch !==
+          (capture.session.epoch ?? undefined))
+        ? null
+        : visible;
     // An answer from an era the person has left, or for a sign-in the
     // person no longer holds, says nothing of the one they hold now:
     // compared as it is written (a refusal after the sign-in is brought up
@@ -902,7 +1043,10 @@ export function createHostTokenSource(deps: {
         return;
       records.record(owner, userId, era, sentWith, started, kind);
     };
-    if (!fresh && isUsableHostToken(token, deps.now())) {
+    if (
+      !fresh &&
+      isUsableHostToken(token, usingCache ? cacheHitAt : deps.now())
+    ) {
       record("ok", signInKeyOf(userId), null);
       return {
         outcome: { kind: "ok", token },
@@ -930,12 +1074,19 @@ export function createHostTokenSource(deps: {
           };
     // The token this ask was sent to replace, refused or unusable: a mint
     // for it replaces it whatever its issue second.
-    const { sentWith, outcome: minting } = mintOnce(userId, hostId, era, {
-      signal,
-      asker,
-      owner,
-      replaces: token?.token ?? null,
-    });
+    const { sentWith, outcome: minting } = mintOnce(
+      userId,
+      hostId,
+      era,
+      signInToken,
+      capture,
+      {
+        signal,
+        asker,
+        owner,
+        replaces: token?.token ?? null,
+      },
+    );
     let answered: MintAnswer;
     try {
       answered = await minting;
@@ -999,15 +1150,22 @@ export function createHostTokenSource(deps: {
       const signInToken = signIn?.(userId) ?? null;
       if (signInToken === null) return { kind: "no-sign-in" };
       const mark = signInDigest(signInToken);
+      const capture =
+        sessionAuthority === undefined
+          ? null
+          : await sessionAuthority.capture(userId, mark);
+      if (eraOf(userId) !== era) return { kind: "superseded" };
+      const refreshKey = `${mark}\u0000${capture?.session?.epoch ?? ""}`;
       const due = Array.from(new Set(hostIds)).filter(
-        (hostId) => mintedWith.get(keyOf(userId, hostId)) !== mark,
+        (hostId) => mintedWith.get(keyOf(userId, hostId)) !== refreshKey,
       );
       if (due.length === 0) return { kind: "already-current" };
       const outcomes = await Promise.all(
-        // Renewal writes are scoped to the sign-in and host id.
+        // A renewal is for a person and host id, not an attempt for a host
+        // process: era and order are its write's only checks.
         due.map(
           (hostId) =>
-            mintOnce(userId, hostId, era, {
+            mintOnce(userId, hostId, era, signInToken, capture, {
               signal: null,
               asker: NO_ASKER,
               owner: null,
@@ -1033,15 +1191,35 @@ export function createHostTokenSource(deps: {
       };
     },
 
-    adopt: async (userId, hostId, token, era, stillWanted) => {
+    ...(sessionAuthority === undefined
+      ? {}
+      : {
+          captureAdoptionEpoch: async (
+            userId: string,
+            expectedSignIn: string,
+          ) =>
+            (await sessionAuthority.capture(userId, expectedSignIn)).session
+              ?.epoch ?? null,
+        }),
+
+    adopt: async (userId, hostId, proposal, era, stillWanted) => {
       if (eraOf(userId) !== era) return false;
       await loaded;
-      const written = await store(userId, hostId, token, {
-        era,
-        mayWrite: stillWanted,
-        replaces: null,
-        authority: "adoption",
-      });
+      const { token, expiresAtMs, credentialEpoch } = proposal;
+      const written = await store(
+        userId,
+        hostId,
+        { token, expiresAtMs },
+        {
+          era,
+          mayWrite: stillWanted,
+          replaces: null,
+          credentialSession:
+            credentialEpoch === undefined
+              ? null
+              : { epoch: credentialEpoch, signIn: null },
+        },
+      );
       // Minted elsewhere: it stands for no sign-in this source knows.
       if (written.kind === "kept") mintedToken.delete(keyOf(userId, hostId));
       return written.kind === "kept" && eraOf(userId) === era;
@@ -1053,6 +1231,7 @@ export function createHostTokenSource(deps: {
       await loaded;
       const previous = table.get(userId);
       const hostIds = new Set(previous?.keys());
+      let returned = false;
       const removeUser = (latest: HostTokenTable): HostTokenTable => {
         if (!latest.has(userId)) return latest;
         const next = new Map(latest);
@@ -1060,22 +1239,15 @@ export function createHostTokenSource(deps: {
         return next;
       };
       const persistence = deps.persistence;
-      const latest = await (persistence.updateForCurrentUser === undefined
+      table = await (persistence.updateForCurrentUser === undefined
         ? persistence.update(removeUser)
-        : persistence.updateForCurrentUser((stored, currentUserId) =>
-            currentUserId === userId ? stored : removeUser(stored),
-          ));
-      if (eraOf(userId) === era) {
-        table = latest;
-        const authority = persistence.credentialSnapshotOf?.(latest);
-        const currentEpoch = authority?.currentEpoch ?? null;
-        for (const [hostId, token] of latest.get(userId) ?? []) {
-          const writtenEpoch = authority?.writtenEpoch(userId, hostId) ?? null;
-          const belongsToReturn =
-            currentEpoch !== null && writtenEpoch !== null
-              ? writtenEpoch === currentEpoch
-              : previous?.get(hostId)?.token !== token.token;
-          if (!belongsToReturn) continue;
+        : persistence.updateForCurrentUser((latest, currentUserId) => {
+            returned = currentUserId === userId;
+            return returned ? latest : removeUser(latest);
+          }));
+      if (returned && eraOf(userId) === era) {
+        // Scoped files return only the current credential session's grants.
+        for (const hostId of table.get(userId)?.keys() ?? []) {
           storedIn.set(keyOf(userId, hostId), era);
           hostIds.add(hostId);
         }
@@ -1100,11 +1272,18 @@ export function createHostTokenSource(deps: {
         retireKnownExcept(readCurrentUserId());
       await loaded;
       const previous = table;
+      const sampled: {
+        active: { readonly userId: string; readonly era: number } | null;
+      } = {
+        active: null,
+      };
       const removeOtherUsers = (
         latest: HostTokenTable,
         activeUserId: string | null,
       ): HostTokenTable => {
         retireKnownExcept(activeUserId);
+        if (sessionAuthority !== undefined && activeUserId !== null)
+          sampled.active = { userId: activeUserId, era: eraOf(activeUserId) };
         const next = new Map(latest);
         for (const userId of latest.keys()) {
           if (userId !== activeUserId) {
@@ -1119,6 +1298,22 @@ export function createHostTokenSource(deps: {
             removeOtherUsers(latest, readCurrentUserId()),
           )
         : persistence.updateForCurrentUser(removeOtherUsers));
+      const active = sampled.active;
+      if (active !== null && eraOf(active.userId) === active.era) {
+        const before = previous.get(active.userId);
+        const after = table.get(active.userId);
+        for (const hostId of after?.keys() ?? [])
+          storedIn.set(keyOf(active.userId, hostId), active.era);
+        const hosts = new Set([
+          ...(before?.keys() ?? []),
+          ...(after?.keys() ?? []),
+        ]);
+        for (const hostId of hosts) {
+          const replaced = before?.get(hostId)?.token ?? null;
+          if (replaced !== (after?.get(hostId)?.token ?? null))
+            announce({ userId: active.userId, hostId, replaced });
+        }
+      }
       for (const userId of retired)
         for (const hostId of previous.get(userId)?.keys() ?? [])
           announce({ userId, hostId, replaced: null });

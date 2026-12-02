@@ -253,12 +253,13 @@ function sharedMint(
   hostId: string,
   signInToken: string,
   signal: AbortSignal | null,
+  credentialEpoch: number | null,
 ): Promise<OrderedMintAnswer> {
   if (signal?.aborted === true) return Promise.resolve(unsentMint(signal));
   const mintFlights = processMintFlights(
     processReleasedHosts.currentInstance(hostId),
   );
-  const key = `${hostId}\u0000${signInToken}`;
+  const key = `${hostId}\u0000${signInToken}\u0000${credentialEpoch ?? ""}`;
   let flight = mintFlights.get(key);
   if (flight === undefined) {
     const gate = signal === null ? undefined : startGates.get(signal);
@@ -581,6 +582,7 @@ const hostTokenFile = (
     environment: config.environment,
     lockWaitMs: CREDENTIALS_LOCK_WAIT_MS,
     lockPollIntervalMs: LOCK_POLL_INTERVAL_MS,
+    scopeToCredentialSession: true,
     beforeChange,
   });
 
@@ -749,21 +751,15 @@ function createPersonTokens(
     };
     for (const listener of Array.from(handle.listeners)) listener(evidence);
   };
-  // Stored only for the person (by id) the locked credentials file holds now.
-  let fileHolds: string | null = null;
   const stored = createHostTokenSource({
-    persistence: hostTokenFile(async () => {
-      const path = cliCredentialsPath(config.environment);
-      const held = await readCredentialsFile(path).catch(() => null);
-      fileHolds = held?.user.id ?? null;
-    }),
-    mint: (hostId, signInToken, signal) =>
-      sharedMint(userId, hostId, signInToken, signal),
+    persistence: hostTokenFile(undefined),
+    mint: (hostId, signInToken, signal, epoch) =>
+      sharedMint(userId, hostId, signInToken, signal, epoch),
     signIn: (id) =>
       id === userId && !leftTheFile.has(id) ? readLeaseBearer(lease) : null,
     now: Date.now,
-    mayStore: (id) => {
-      if (id !== fileHolds) leftTheFile.add(id);
+    mayStore: (id, currentUserId) => {
+      if (id !== currentUserId) leftTheFile.add(id);
       return !leftTheFile.has(id);
     },
   });

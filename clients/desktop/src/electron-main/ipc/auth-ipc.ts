@@ -4,8 +4,8 @@ import {
 } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import { readSandboxCostsForAccount } from "@traycer-clients/shared/host-client/sandbox-cost-list";
 import { readHostOwnershipViaHttp } from "@traycer-clients/shared/host-client/host-ownership";
-import type { HostToken } from "@traycer-clients/shared/auth/host-token-store";
 import type {
+  HostTokenAdoption,
   HostTokenMintOutcome,
   HostTokenRenewal,
 } from "@traycer-clients/shared/auth/host-token-source";
@@ -177,14 +177,17 @@ function obtainOwnerOf(value: unknown): HostTokenObtainOwner | null {
   return value === null ? null : ownerOf(value, "hostTokensObtain.owner");
 }
 
-function hostTokenOf(value: unknown): HostToken {
+function hostTokenOf(value: unknown): HostTokenAdoption {
   if (typeof value !== "object" || value === null)
     throw new Error("hostTokensAdopt.token requires an object argument");
   const token: unknown = Reflect.get(value, "token");
   const expiresAtMs: unknown = Reflect.get(value, "expiresAtMs");
   assertString(token, "hostTokensAdopt.token.token");
   assertNumber(expiresAtMs, "hostTokensAdopt.token.expiresAtMs");
-  return { token, expiresAtMs };
+  const credentialEpoch: unknown = Reflect.get(value, "credentialEpoch");
+  if (credentialEpoch === undefined) return { token, expiresAtMs };
+  assertNumber(credentialEpoch, "hostTokensAdopt.token.credentialEpoch");
+  return { token, expiresAtMs, credentialEpoch };
 }
 
 /**
@@ -339,6 +342,21 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
             : renewal,
         era: tokens.era(userId),
       };
+    },
+  );
+  bridge.handleInvoke(
+    RunnerHostInvoke.hostTokensCaptureAdoptionEpoch,
+    async (
+      _event,
+      userId: unknown,
+      expectedSignIn: unknown,
+    ): Promise<number | null> => {
+      assertString(userId, "hostTokensCaptureAdoptionEpoch.userId");
+      assertString(
+        expectedSignIn,
+        "hostTokensCaptureAdoptionEpoch.expectedSignIn",
+      );
+      return tokens.captureAdoptionEpoch?.(userId, expectedSignIn) ?? null;
     },
   );
   bridge.handleInvoke(

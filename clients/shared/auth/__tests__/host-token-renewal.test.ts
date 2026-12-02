@@ -1587,14 +1587,18 @@ describe("a minted token that the ask which started its mint is still saving", (
     readonly obtainFresh: () => Promise<HostTokenMintOutcome>;
     readonly mints: () => number;
     readonly signInReads: () => number;
+    readonly firstMintReached: Promise<void>;
     readonly firstWriteReached: Promise<void>;
+    readonly secondWriteReached: Promise<void>;
     readonly releaseFirstWrite: () => void;
     readonly answerFirstMint: () => void;
   }
 
   function rig(): Rig {
     const inner = createMemoryHostTokenPersistence();
+    const firstMintReached = deferred<void>();
     const firstWriteReached = deferred<void>();
+    const secondWriteReached = deferred<void>();
     const releaseFirstWrite = deferred<void>();
     const firstMintAnswer = deferred<HostTokenMintOutcome>();
     let writes = 0;
@@ -1604,17 +1608,21 @@ describe("a minted token that the ask which started its mint is still saving", (
       persistence: {
         load: () => inner.load(),
         update: async (change) => {
-          writes += 1;
-          if (writes === 1) {
+          const writeNumber = ++writes;
+          if (writeNumber === 1) {
             firstWriteReached.resolve(undefined);
             await releaseFirstWrite.promise;
           }
+          if (writeNumber === 2) secondWriteReached.resolve(undefined);
           return inner.update(change);
         },
       },
       mint: () => {
         mints += 1;
-        if (mints === 1) return firstMintAnswer.promise;
+        if (mints === 1) {
+          firstMintReached.resolve(undefined);
+          return firstMintAnswer.promise;
+        }
         const outcome: HostTokenMintOutcome = { kind: "ok", token: MINTED };
         return Promise.resolve(outcome);
       },
@@ -1631,38 +1639,35 @@ describe("a minted token that the ask which started its mint is still saving", (
       obtainFresh,
       mints: () => mints,
       signInReads: () => signInReads,
+      firstMintReached: firstMintReached.promise,
       firstWriteReached: firstWriteReached.promise,
+      secondWriteReached: secondWriteReached.promise,
       releaseFirstWrite: () => releaseFirstWrite.resolve(undefined),
       answerFirstMint: () =>
         firstMintAnswer.resolve({ kind: "ok", token: MINTED }),
     };
   }
 
-  // Each ask reads the sign-in token once as it looks for a flight to join
-  // (a renewal reads it once more before): once that read has happened, the
-  // ask has decided between joining and minting.
   it.each([
     {
       name: "a renewal",
-      reads: 3,
       ask: (r: Rig) => r.source.renew(USER_ID, [HOST_ID]),
     },
     {
       name: "an obtain",
-      reads: 2,
       ask: (r: Rig) => r.obtainFresh(),
     },
   ])(
     "is joined by $name asked after authn answered and before the file write ends, which mints nothing again",
-    async ({ reads, ask }) => {
+    async ({ ask }) => {
       const r = rig();
       const starter = r.obtainFresh();
-      await vi.waitFor(() => expect(r.mints()).toBe(1));
+      await r.firstMintReached;
       r.answerFirstMint();
       await r.firstWriteReached;
 
       const joiner = ask(r);
-      await vi.waitFor(() => expect(r.signInReads()).toBe(reads));
+      await r.secondWriteReached;
       r.releaseFirstWrite();
       await Promise.all([starter, joiner]);
 

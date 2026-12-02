@@ -1,20 +1,26 @@
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { readCredentialsFile } from "@traycer/protocol/config/credentials";
 import {
   errorCode,
+  fileMtimeMsOrZero,
   writeJsonFileAtomic,
 } from "@traycer/protocol/config/credentials-fs";
 import { withCredentialsLock } from "@traycer/protocol/config/credentials-lock";
-import { readSidecar } from "@traycer/protocol/config/credentials-wal";
-import { readCredentialsFile } from "@traycer/protocol/config/credentials";
+import {
+  readSidecar,
+  recoverPending,
+  type CommitPaths,
+  type SidecarState,
+} from "@traycer/protocol/config/credentials-wal";
 import {
   cliCredentialsPath,
   type Environment,
 } from "@traycer/protocol/config/paths";
-import type {
-  HostTokenCredentialSnapshot,
-  HostTokenMintAuthority,
-  HostTokenPersistence,
+import {
+  hostSignInKey,
+  type HostTokenCredentialSession,
+  type HostTokenPersistence,
 } from "./host-token-source";
 import {
   parseHostTokenFile,
@@ -28,86 +34,75 @@ export function hostTokensPath(environment: Environment): string {
   return join(dirname(cliCredentialsPath(environment)), "host-tokens");
 }
 
-interface FileSnapshot {
-  readonly table: HostTokenTable;
-  readonly users: unknown;
-}
-
-function ownValue(record: unknown, key: string): unknown {
-  return record !== null &&
-    typeof record === "object" &&
-    Object.hasOwn(record, key)
-    ? Reflect.get(record, key)
-    : undefined;
-}
-
-function writtenEpochOf(
-  users: unknown,
-  userId: string,
-  hostId: string,
-): number | null {
-  const entry = ownValue(ownValue(users, userId), hostId);
-  const epoch = ownValue(entry, "credentialEpoch");
-  return typeof epoch === "number" && Number.isSafeInteger(epoch) && epoch >= 0
-    ? epoch
-    : null;
-}
-
-async function readFileSnapshot(path: string): Promise<FileSnapshot> {
+async function readTable(path: string): Promise<HostTokenTable> {
   let raw: string;
   try {
     raw = await readFile(path, "utf8");
   } catch (error) {
-    if (errorCode(error) === "ENOENT")
-      return { table: new Map(), users: undefined };
+    if (errorCode(error) === "ENOENT") return new Map();
     throw error;
   }
   try {
-    const document: unknown = JSON.parse(raw);
-    return {
-      table: parseHostTokenFile(document),
-      users: ownValue(document, "users"),
-    };
+    return parseHostTokenFile(JSON.parse(raw));
   } catch {
-    return { table: new Map(), users: undefined };
+    return new Map();
   }
 }
 
-interface TokenFileEntry {
-  readonly token: string;
-  readonly expiresAt: number;
-  readonly credentialEpoch?: number;
+async function readSession(
+  credentialsPath: string,
+  state: SidecarState | null,
+): Promise<HostTokenCredentialSession | null> {
+  const credentials = await readCredentialsFile(credentialsPath);
+  if (credentials === null) return null;
+  const { token: bearer, user } = credentials;
+  // A committed write records the observed mtime. A replacement left by an
+  // older writer need not have been recorded in the WAL.
+  const epoch =
+    state !== null &&
+    state.lastMutation !== null &&
+    state.lastMutation !== "signOut" &&
+    (await fileMtimeMsOrZero(credentialsPath)) === state.mtimeFloorMs
+      ? state.epoch
+      : null;
+  return { userId: user.id, epoch, signIn: hostSignInKey(bearer) };
 }
 
-function stampTokenWrites(
-  next: HostTokenTable,
-  previous: FileSnapshot,
-  currentEpoch: number | null,
-): {
-  readonly version: 1;
-  readonly users: Readonly<
-    Record<string, Readonly<Record<string, TokenFileEntry>>>
-  >;
-} {
-  const document = serializeHostTokenFile(next);
-  const users: [string, Readonly<Record<string, TokenFileEntry>>][] = [];
-  for (const [userId, hosts] of Object.entries(document.users)) {
-    const before = previous.table.get(userId);
-    const forUser: [string, TokenFileEntry][] = [];
-    for (const [hostId, token] of Object.entries(hosts)) {
-      // Rewriting the table never moves an unchanged token to a new sign-in.
-      const credentialEpoch =
-        before?.get(hostId)?.token === token.token
-          ? writtenEpochOf(previous.users, userId, hostId)
-          : currentEpoch;
-      forUser.push([
-        hostId,
-        credentialEpoch === null ? token : { ...token, credentialEpoch },
-      ]);
-    }
-    users.push([userId, Object.fromEntries(forUser)]);
-  }
-  return { version: 1, users: Object.fromEntries(users) };
+async function readCommittedSession(
+  paths: CommitPaths,
+): Promise<HostTokenCredentialSession | null> {
+  const before = await readSidecar(paths.metaPath);
+  if (before.kind !== "present" || before.state.pending !== null) return null;
+  const session = await readSession(paths.credentialsPath, before.state);
+  if (session === null || session.epoch === null) return null;
+  // A refresh may hold the lock while authn is unreachable. A cache hit only
+  // needs a stable, committed view; any prepared mutation defers to recovery.
+  const after = await readSidecar(paths.metaPath);
+  if (
+    after.kind !== "present" ||
+    after.state.pending !== null ||
+    after.state.epoch !== before.state.epoch ||
+    after.state.lastMutation !== before.state.lastMutation ||
+    after.state.mtimeFloorMs !== before.state.mtimeFloorMs
+  )
+    return null;
+  return session;
+}
+
+function currentGrants(
+  table: HostTokenTable,
+  session: HostTokenCredentialSession | null,
+): HostTokenTable {
+  const current: HostTokenTable = new Map();
+  if (session === null || session.epoch === null) return current;
+  const hosts = table.get(session.userId);
+  if (hosts === undefined) return current;
+  const matches = new Map(
+    Array.from(hosts).filter(
+      ([, entry]) => entry.credentialEpoch === session.epoch,
+    ),
+  );
+  return new Map([[session.userId, matches]]);
 }
 
 export function createHostTokenFilePersistence(options: {
@@ -116,108 +111,125 @@ export function createHostTokenFilePersistence(options: {
   readonly lockPollIntervalMs: number;
   /** Run under the lock before each change, for a check of the file it guards. */
   readonly beforeChange?: () => Promise<void>;
-  /** A fresh credentials read under the lock, used for bulk retirement. */
-  readonly readCurrentUserId?: () => Promise<string | null>;
+  readonly scopeToCredentialSession?: boolean;
 }): HostTokenPersistence {
   const path = hostTokensPath(options.environment);
   const credentialsPath = cliCredentialsPath(options.environment);
-  const lockPath = `${credentialsPath}.lock`;
-  const readCurrentUserId = options.readCurrentUserId;
-  const tracksCredentials =
-    readCurrentUserId !== undefined || options.beforeChange !== undefined;
-  const authorities = new WeakMap<
-    HostTokenTable,
-    HostTokenCredentialSnapshot
-  >();
-  const readCommittedEpoch = async (): Promise<number | null> => {
-    const sidecar = await readSidecar(`${credentialsPath}.meta.json`).catch(
-      () => null,
-    );
-    return sidecar?.kind === "present" && sidecar.state.pending === null
-      ? sidecar.state.epoch
-      : null;
-  };
-  const update = async (
-    change: (table: HostTokenTable) => HostTokenTable | Promise<HostTokenTable>,
-  ): Promise<HostTokenTable> => {
+  const paths = { credentialsPath, metaPath: `${credentialsPath}.meta.json` };
+  const withLock = async <T>(work: () => Promise<T>): Promise<T> => {
     const result = await withCredentialsLock(
       {
-        lockPath,
+        lockPath: `${credentialsPath}.lock`,
         reason: "host-tokens",
         waitMs: options.lockWaitMs,
         pollIntervalMs: options.lockPollIntervalMs,
         signal: null,
       },
-      async () => {
-        if (options.beforeChange !== undefined) await options.beforeChange();
-        const latest = await readFileSnapshot(path);
-        const currentEpoch = tracksCredentials
-          ? await readCommittedEpoch()
-          : null;
-        let users = latest.users;
-        let stampWrites = true;
-        const snapshot: HostTokenCredentialSnapshot = {
-          currentEpoch,
-          writtenEpoch: (userId, hostId) =>
-            writtenEpochOf(users, userId, hostId),
-          omitWriteStamp: () => {
-            stampWrites = false;
-          },
-        };
-        if (tracksCredentials) authorities.set(latest.table, snapshot);
-        const replacement = change(latest.table);
-        const next =
-          replacement instanceof Promise ? await replacement : replacement;
-        if (next !== latest.table) {
-          const writeEpoch = tracksCredentials
-            ? currentEpoch
-            : await readCommittedEpoch();
-          const document = stampTokenWrites(
-            next,
-            latest,
-            stampWrites ? writeEpoch : null,
-          );
-          await writeJsonFileAtomic(path, document, 0o600);
-          users = document.users;
-        }
-        if (tracksCredentials) authorities.set(next, snapshot);
-        return next;
-      },
+      work,
     );
     if (!result.acquired)
       throw new Error("The credentials lock stayed busy; nothing was saved");
     return result.value;
   };
+  const scoped = options.scopeToCredentialSession === true;
+  const readLockedSession = async () => {
+    const sidecar = await readSidecar(paths.metaPath);
+    const state =
+      sidecar.kind === "present"
+        ? await recoverPending({ paths, state: sidecar.state })
+        : null;
+    return readSession(paths.credentialsPath, state);
+  };
+  const writeTable = (table: HostTokenTable) =>
+    writeJsonFileAtomic(path, serializeHostTokenFile(table), 0o600);
+  const removeUnprovedGrants = (
+    table: HostTokenTable,
+    session: HostTokenCredentialSession | null,
+  ): HostTokenTable => {
+    if (session?.epoch !== null || !table.has(session.userId)) return table;
+    // A recorded rotation must not revive grants we observed under a replaced
+    // credentials file whose original epoch could not be established.
+    const next = new Map(table);
+    next.delete(session.userId);
+    return next;
+  };
+  const transact = (
+    change: (
+      table: HostTokenTable,
+      session: HostTokenCredentialSession | null,
+    ) => HostTokenTable,
+    allowUnavailableCredentials: boolean,
+  ): Promise<HostTokenTable> =>
+    withLock(async () => {
+      if (options.beforeChange !== undefined) await options.beforeChange();
+      let session: HostTokenCredentialSession | null = null;
+      if (scoped) {
+        const read = readLockedSession();
+        session = allowUnavailableCredentials
+          ? await read.catch(() => null)
+          : await read;
+      }
+      const previous = await readTable(path);
+      const next = change(removeUnprovedGrants(previous, session), session);
+      if (next !== previous) await writeTable(next);
+      return scoped ? currentGrants(next, session) : next;
+    });
   return {
-    load: async () => (await readFileSnapshot(path)).table,
-    update,
-    ...(!tracksCredentials
-      ? {}
-      : {
-          credentialSnapshotOf: (table: HostTokenTable) =>
-            authorities.get(table),
-          mintAuthorityFor: async (
-            signInToken: string,
-          ): Promise<HostTokenMintAuthority | null> => {
-            const credentialEpoch = await readCommittedEpoch();
-            if (credentialEpoch === null) return { credentialEpoch };
-            const credentials = await readCredentialsFile(credentialsPath);
-            return credentials?.token === signInToken &&
-              credentialEpoch === (await readCommittedEpoch())
-              ? { credentialEpoch }
-              : null;
+    load: async () => {
+      if (!scoped) return readTable(path);
+      const committed = await readCommittedSession(paths).catch(() => null);
+      if (committed !== null)
+        return currentGrants(await readTable(path), committed);
+      return transact((latest) => latest, false);
+    },
+    update: (change) => transact(change, false),
+    ...(scoped
+      ? {
+          sessionAuthority: {
+            matchesCurrent: async (
+              userId: string,
+              expectedSignIn: string,
+              epoch: number,
+            ) => {
+              const session = await readCommittedSession(paths).catch(
+                () => null,
+              );
+              return (
+                session?.userId === userId &&
+                session.epoch === epoch &&
+                session.signIn === expectedSignIn
+              );
+            },
+            capture: (userId: string, expectedSignIn: string) =>
+              withLock(async () => {
+                const session = await readLockedSession().catch(() => null);
+                if (session?.epoch === null) {
+                  const table = await readTable(path);
+                  const next = removeUnprovedGrants(table, session);
+                  if (next !== table) await writeTable(next);
+                }
+                return {
+                  currentUserId: session?.userId ?? null,
+                  session:
+                    session?.userId === userId &&
+                    session.signIn === expectedSignIn
+                      ? session
+                      : null,
+                };
+              }),
+            update: (change) => transact(change, true),
           },
-        }),
-    ...(readCurrentUserId === undefined
-      ? {}
-      : {
           updateForCurrentUser: (
             change: (
               table: HostTokenTable,
               userId: string | null,
             ) => HostTokenTable,
           ) =>
-            update(async (latest) => change(latest, await readCurrentUserId())),
-        }),
+            transact(
+              (latest, session) => change(latest, session?.userId ?? null),
+              false,
+            ),
+        }
+      : {}),
   };
 }

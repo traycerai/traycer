@@ -33,12 +33,14 @@ import { noopLogger } from "../../logger";
 import type { CommandContext, CommandResult } from "../../runner/runner";
 import type { RuntimeContext } from "../../runner/runtime";
 import { isProcessAlive } from "../../store/cli-lock";
+import { runWithCliStore } from "../../store/credentials-store";
 import { cliChatPartCacheDir, hostPidMetadataPath } from "../../store/paths";
 import {
   createHostTokenFilePersistence,
   hostTokensPath,
 } from "@traycer-clients/shared/auth/host-token-file";
 import type { HostTokenTable } from "@traycer-clients/shared/auth/host-token-store";
+import { createHostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
 import { cliCredentialsPath } from "@traycer/protocol/config/paths";
 import { readCredentialsFile } from "@traycer/protocol/config/credentials";
 
@@ -606,6 +608,60 @@ describe("traycer login credentials a host already running", () => {
       await readCredentialsFile(cliCredentialsPath(config.environment)),
     ).toBeNull();
     expect(existsSync(cliChatPartCacheDir())).toBe(false);
+  });
+
+  it("keeps a sibling's grant when the same account returns before logout cleanup", async () => {
+    await runDeviceLogin();
+    const path = cliCredentialsPath(config.environment);
+    const departed = await readCredentialsFile(path);
+    if (departed === null) throw new Error("the first sign-in did not land");
+    const persistence = createHostTokenFilePersistence({
+      environment: config.environment,
+      lockWaitMs: 1_000,
+      lockPollIntervalMs: 25,
+      scopeToCredentialSession: true,
+    });
+    const cleanup = cliHostTokens.forgetCliHostTokens;
+    const bearer = "return-a";
+    const grant = { token: "fresh-a", expiresAtMs: 50_000 };
+    const delay = vi
+      .spyOn(cliHostTokens, "forgetCliHostTokens")
+      .mockImplementationOnce(async (userId) => {
+        expect(await readCredentialsFile(path)).toBeNull();
+        const returned = await runWithCliStore((store) =>
+          store.signIn({ ...departed, token: bearer }, false, null),
+        );
+        expect(returned.outcome).toBe("applied");
+        const sibling = createHostTokenSource({
+          persistence,
+          now: () => 0,
+          signIn: (id) => (id === userId ? bearer : null),
+          mint: async () => ({ kind: "ok", token: grant }),
+        });
+        await expect(
+          sibling.obtain(userId, "computer", false, {
+            signal: null,
+            owner: null,
+          }),
+        ).resolves.toEqual({ kind: "ok", token: grant });
+        await cleanup(userId);
+      });
+    try {
+      expect((await logoutCommand(makeCtx())).exitCode).toBe(0);
+      expect(delay).toHaveBeenCalledWith(departed.user.id);
+    } finally {
+      delay.mockRestore();
+    }
+    const restarted = createHostTokenSource({
+      persistence,
+      now: () => 0,
+      signIn: () => bearer,
+      mint: async () => {
+        throw new Error("a cold read must not mint");
+      },
+    });
+    await restarted.whenLoaded();
+    expect(restarted.current(departed.user.id, "computer")).toEqual(grant);
   });
 
   it("retries obsolete-token cleanup on same-account login", async () => {

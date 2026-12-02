@@ -38,11 +38,8 @@ import type {
   CredentialsMutationStore,
   MutationResult,
 } from "@traycer/protocol/config/credentials-mutation";
-import {
-  writeCredentialsFile,
-  type StoredCredentials,
-} from "@traycer/protocol/config/credentials";
-import { cliCredentialsPath } from "@traycer/protocol/config/paths";
+import type { StoredCredentials } from "@traycer/protocol/config/credentials";
+import { commitFixtureCredentials } from "@traycer-clients/shared/test-fixtures/commit-fixture-credentials";
 import { CLI_ERROR_CODES, EXPECTED_CLI_ERROR_CODES } from "../../runner/errors";
 import { config } from "../../config";
 import {
@@ -345,6 +342,19 @@ function signedIn(): StoredCredentials {
     user: { id: person.userId, email: "a@b.c", name: "A" },
   };
 }
+
+const INITIAL_EPOCH = 1;
+
+async function commitFixture(
+  credentials: StoredCredentials,
+  op: "signIn" | "rotate",
+): Promise<number> {
+  const committed = await commitFixtureCredentials(config.environment, op, {
+    kind: "write",
+    credentials,
+  });
+  return committed.epoch;
+}
 // When set, the first store read after the call asked the gate is held until `release` settles.
 const readHold: {
   current: {
@@ -364,6 +374,8 @@ const fakeStore: CredentialsMutationStore = {
   }),
   rotate: vi.fn(async (...args: unknown[]): Promise<MutationResult> => {
     const result: MutationResult = await rotateMock(...args);
+    if (result.credentials !== null && result.outcome === "applied")
+      await commitFixture(result.credentials, "rotate");
     landed = result.credentials;
     return result;
   }),
@@ -393,7 +405,16 @@ async function holdRanOutHostToken(): Promise<void> {
     const users = new Map(table);
     users.set(
       person.userId,
-      new Map([["d1", { token: "ran-out", expiresAtMs: Date.now() - 1_000 }]]),
+      new Map([
+        [
+          "d1",
+          {
+            token: "ran-out",
+            expiresAtMs: Date.now() - 1_000,
+            credentialEpoch: INITIAL_EPOCH,
+          },
+        ],
+      ]),
     );
     return users;
   });
@@ -479,11 +500,7 @@ beforeEach(async () => {
   requireCliHostSessionMock.mockReset();
   testHome.path = await mkdtemp(join(tmpdir(), "traycer-cli-host-rpc-"));
   // The CLI stores a host-only token only for the person this file holds.
-  await writeCredentialsFile(
-    cliCredentialsPath(config.environment),
-    signedIn(),
-    0,
-  );
+  expect(await commitFixture(signedIn(), "signIn")).toBe(INITIAL_EPOCH);
   fetchMock.mockImplementation(
     async () =>
       new Response(
@@ -709,7 +726,11 @@ describe("callHostRpc", () => {
         new Map([
           [
             "d1",
-            { token: "held-host-token", expiresAtMs: Date.now() + 10 * 60_000 },
+            {
+              token: "held-host-token",
+              expiresAtMs: Date.now() + 10 * 60_000,
+              credentialEpoch: INITIAL_EPOCH,
+            },
           ],
         ]),
       );
@@ -1010,6 +1031,7 @@ describe("callHostRpc", () => {
         savedAt: "2026-01-01T00:00:01.000Z",
         user: { id: person.userId, email: "a@b.c", name: "A" },
       };
+      await commitFixture(landed, "rotate");
       release();
 
       expect(await settled).toMatchObject({
@@ -1100,6 +1122,7 @@ describe("callHostRpc", () => {
             savedAt: "2026-01-01T00:00:01.000Z",
             user: { id: person.userId, email: "a@b.c", name: "A" },
           };
+          await commitFixture(landed, "rotate");
           storedWhenReleased = (await fakeStore.read())?.token;
           release();
         }
@@ -1148,7 +1171,11 @@ describe("callHostRpc", () => {
         new Map([
           [
             "d1",
-            { token: "held-host-token", expiresAtMs: Date.now() + 10 * 60_000 },
+            {
+              token: "held-host-token",
+              expiresAtMs: Date.now() + 10 * 60_000,
+              credentialEpoch: INITIAL_EPOCH,
+            },
           ],
         ]),
       );
@@ -2121,7 +2148,11 @@ describe("a caller that has given up", () => {
         new Map([
           [
             "d1",
-            { token: "held-host-token", expiresAtMs: Date.now() + 10 * 60_000 },
+            {
+              token: "held-host-token",
+              expiresAtMs: Date.now() + 10 * 60_000,
+              credentialEpoch: INITIAL_EPOCH,
+            },
           ],
         ]),
       );
@@ -2402,11 +2433,12 @@ describe("callHostRpcAtResolvedEndpoint", () => {
       version: { major: 1, minor: 1 },
     };
     // The handed sign-in is another person's: the file holds that person.
-    await writeCredentialsFile(
-      cliCredentialsPath(config.environment),
-      { ...signedIn(), user: { id: "u-p", email: "p@b.c", name: "P" } },
-      0,
-    );
+    landed = {
+      ...signedIn(),
+      token: "tok-p",
+      user: { id: "u-p", email: "p@b.c", name: "P" },
+    };
+    await commitFixture(landed, "signIn");
     await callHostRpcAtResolvedEndpoint(
       METHOD,
       params,

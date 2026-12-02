@@ -1,4 +1,5 @@
 import type { WebSocketLike } from "@traycer/protocol/host-transport/websocket";
+import type { HostTokenTable } from "@traycer-clients/shared/auth/host-token-store";
 import type { StubStreamWebSocket } from "../../../../shared/host-transport/__testing__/stub-stream-socket";
 
 /**
@@ -268,14 +269,25 @@ export function hostTokenFileModule(
     ...actual,
     createHostTokenFilePersistence: (options) => {
       const real = actual.createHostTokenFilePersistence(options);
+      const afterPublish = async (work: Promise<HostTokenTable>) => {
+        const next = await work;
+        publishLag.written?.();
+        if (publishLag.hold !== null) await publishLag.hold;
+        return next;
+      };
+      const sessionAuthority = real.sessionAuthority;
       return {
         ...real,
-        update: async (change) => {
-          const next = await real.update(change);
-          publishLag.written?.();
-          if (publishLag.hold !== null) await publishLag.hold;
-          return next;
-        },
+        update: (change) => afterPublish(real.update(change)),
+        ...(sessionAuthority === undefined
+          ? {}
+          : {
+              sessionAuthority: {
+                ...sessionAuthority,
+                update: (change) =>
+                  afterPublish(sessionAuthority.update(change)),
+              },
+            }),
       };
     },
   };

@@ -237,6 +237,9 @@ export function createDesktopHostTokenSource(
         ? reply.renewal
         : { kind: "superseded" };
     },
+    ...(bridge.captureAdoptionEpoch === undefined
+      ? {}
+      : { captureAdoptionEpoch: bridge.captureAdoptionEpoch }),
     adopt: async (userId, hostId, token, era, stillWanted) => {
       if (forgetting.has(userId) || era === NO_ISSUED_HOST_TOKEN_ERA)
         return false;
@@ -250,7 +253,14 @@ export function createDesktopHostTokenSource(
       learn(userId, reply.era);
       // Taken in only if main wrote it and this window still wants it.
       const kept = reply.kept && stillIn(userId, era, reply.era);
-      if (kept && stillWanted()) apply(userId, hostId, token, era, null);
+      if (kept && stillWanted())
+        apply(
+          userId,
+          hostId,
+          { token: token.token, expiresAtMs: token.expiresAtMs },
+          era,
+          null,
+        );
       return kept;
     },
     forgetUser: async (userId) => {

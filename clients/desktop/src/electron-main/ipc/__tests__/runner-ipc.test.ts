@@ -1244,6 +1244,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.pipCaptureStop,
           RunnerHostInvoke.hostTokensObtain,
           RunnerHostInvoke.hostTokensRenew,
+          RunnerHostInvoke.hostTokensCaptureAdoptionEpoch,
           RunnerHostInvoke.hostTokensAdopt,
           RunnerHostInvoke.hostTokensForgetUser,
           RunnerHostInvoke.hostTokensSnapshot,

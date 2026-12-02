@@ -1,4 +1,5 @@
 import type {
+  HostTokenAdoption,
   HostTokenMintOutcome,
   HostTokenRenewal,
 } from "@traycer-clients/shared/auth/host-token-source";
@@ -98,6 +99,10 @@ export interface HostTokensBridgeSurface {
     hostIds: readonly string[],
     expectedEra: number,
   ): Promise<HostTokenRenewReply>;
+  readonly captureAdoptionEpoch?: (
+    userId: string,
+    expectedSignIn: string,
+  ) => Promise<number | null>;
   /**
    * `owner` is the host process the window holds the token for: main writes
    * it only while that is still the process main observes for the host id.
@@ -105,7 +110,7 @@ export interface HostTokensBridgeSurface {
   adopt(
     userId: string,
     hostId: string,
-    token: HostToken,
+    token: HostTokenAdoption,
     expectedEra: number,
     owner: HostTokenObtainOwner,
   ): Promise<HostTokenAdoptReply>;

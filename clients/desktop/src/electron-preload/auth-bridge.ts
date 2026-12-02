@@ -855,6 +855,12 @@ export function buildHostTokensBridge(): HostTokensBridgeSurface {
         hostIds,
         expectedEra,
       ) as Promise<HostTokenRenewReply>,
+    captureAdoptionEpoch: (userId, expectedSignIn) =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.hostTokensCaptureAdoptionEpoch,
+        userId,
+        expectedSignIn,
+      ) as Promise<number | null>,
     adopt: (userId, hostId, token, expectedEra, owner) =>
       ipcRenderer.invoke(
         RunnerHostInvoke.hostTokensAdopt,

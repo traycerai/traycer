@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { expect, vi } from "vitest";
 import { NO_HOST_TOKEN_PROBE } from "@traycer/protocol/framework/door-reason";
 import { writeJsonFileAtomic } from "@traycer/protocol/config/credentials-fs";
+import { readSidecar } from "@traycer/protocol/config/credentials-wal";
 import { cliCredentialsPath } from "@traycer/protocol/config/paths";
 import type { StoredCredentials } from "@traycer/protocol/config/credentials";
 import type { ConnectionManifest } from "@traycer/protocol/framework/ws-protocol";
@@ -749,6 +750,14 @@ export interface World {
 
 let hostsMade = 0;
 
+export async function fixtureCredentialEpoch(): Promise<number> {
+  const path = cliCredentialsPath(config.environment);
+  const sidecar = await readSidecar(`${path}.meta.json`);
+  if (sidecar.kind !== "present" || sidecar.state.pending !== null)
+    throw new Error("the fixture must have a committed sign-in");
+  return sidecar.state.epoch;
+}
+
 export async function openWorld(
   home: HomeRef,
   heldToken: HeldToken | "none" | null,
@@ -773,11 +782,17 @@ export async function openWorld(
     store.dispose();
   }
   const held = heldToken === "none" ? null : (heldToken ?? expiredHeldToken());
+  const credentialEpoch = await fixtureCredentialEpoch();
   await writeJsonFileAtomic(
     hostTokensPath(config.environment),
     serializeHostTokenFile(
       new Map([
-        [person.userId, new Map(held === null ? [] : [[hostId, held]])],
+        [
+          person.userId,
+          new Map(
+            held === null ? [] : [[hostId, { ...held, credentialEpoch }]],
+          ),
+        ],
       ]),
     ),
     0o600,

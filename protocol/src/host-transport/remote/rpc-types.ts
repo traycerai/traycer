@@ -328,6 +328,9 @@ function holdersRevisionForBusyCode(
   return parsed.data;
 }
 
+/** The request id a caller-closed remote session rejects its pending calls with: none was answered. */
+export const SESSION_CLOSE_REQUEST_ID = "session-close";
+
 export class HostTransportFailureError extends HostRpcError {
   constructor(details: {
     code: RpcErrorCode;
@@ -415,7 +418,7 @@ export class HostRequestAbortedError extends HostTransportFailureError {
  */
 const reachedHostFailures = new WeakSet<HostRpcError>();
 
-/** A typed update refusal for this attempt, before any request write. */
+/** A typed update refusal proving that this attempt did not enter dispatch. */
 const updateRestartRefusalsBeforeEntry = new WeakSet<HostRpcError>();
 
 export function wasUpdateRestartRefusedBeforeEntry(error: unknown): boolean {

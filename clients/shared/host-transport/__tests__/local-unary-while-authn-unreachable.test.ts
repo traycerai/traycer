@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { NO_HOST_TOKEN_PROBE } from "@traycer/protocol/framework/door-reason";
 import {
@@ -6,6 +7,7 @@ import {
 } from "@traycer/protocol/framework/index";
 import { MutableBearerLease } from "@traycer-clients/shared/auth/bearer-source";
 import type { StreamAuthRevalidator } from "@traycer-clients/shared/auth/bearer-revalidator";
+import { createHostTokenFilePersistence } from "@traycer-clients/shared/auth/host-token-file";
 import {
   hostTokenBearerFor,
   trackHostTokenMints,
@@ -15,11 +17,20 @@ import {
   createHostTokenSource,
   createMemoryHostTokenPersistence,
   hostSignInKey,
+  type HostTokenMint,
   type HostTokenMintOutcome,
   type HostTokenPersistence,
   type HostTokenSource,
 } from "@traycer-clients/shared/auth/host-token-source";
+import { cliCredentialsPath } from "@traycer/protocol/config/paths";
+import { withCredentialsLock } from "@traycer/protocol/config/credentials-lock";
+import type { StoredCredentials } from "@traycer/protocol/config/credentials";
+import {
+  type MutationKind,
+  type WalTarget,
+} from "@traycer/protocol/config/credentials-wal";
 import type { TransportEvidenceReporter } from "@traycer-clients/shared/host-selection/transport-evidence";
+import { commitFixtureCredentials } from "@traycer-clients/shared/test-fixtures/commit-fixture-credentials";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import {
@@ -1280,6 +1291,184 @@ describe("local unary while authn cannot mint", () => {
       "token_expired",
     ]);
     expect(driven.sockets).toHaveLength(1);
+  });
+});
+
+describe("returned credential grants at a local team door", () => {
+  it("uses the returned grant offline and mints from the current sign-in online", async () => {
+    const now = Date.now();
+    const hostId = mockLocalHostEntry.hostId;
+    const oldCredentials: StoredCredentials = {
+      token: "signin-a-before",
+      refreshToken: "refresh-a-before",
+      savedAt: "2026-01-01T00:00:00.000Z",
+      user: { id: USER_ID, email: "a@example.test", name: "A" },
+    };
+    const returnedCredentials: StoredCredentials = {
+      token: "signin-a-returned",
+      refreshToken: "refresh-a-returned",
+      savedAt: "2026-01-02T00:00:00.000Z",
+      user: { id: USER_ID, email: "a@example.test", name: "A" },
+    };
+    const oldGrant = { token: "grant-old", expiresAtMs: now + 3_600_000 };
+
+    const prepareReturn = async (mint: HostTokenMint) => {
+      const environment = `team-door-return-${randomUUID()}`;
+      const commitCredentials = (op: MutationKind, target: WalTarget) =>
+        commitFixtureCredentials(environment, op, target);
+      const persistence = () =>
+        createHostTokenFilePersistence({
+          environment,
+          lockWaitMs: 1_000,
+          lockPollIntervalMs: 25,
+          scopeToCredentialSession: true,
+        });
+
+      const firstSignIn = await commitCredentials("signIn", {
+        kind: "write",
+        credentials: oldCredentials,
+      });
+      expect(firstSignIn.epoch).toBe(1);
+      const previousSource = createHostTokenSource({
+        persistence: persistence(),
+        mint: (mintHostId) => {
+          if (mintHostId !== hostId)
+            throw new Error(`unexpected previous mint for ${mintHostId}`);
+          return Promise.resolve({ kind: "ok", token: oldGrant });
+        },
+        signIn: (userId) => (userId === USER_ID ? oldCredentials.token : null),
+        now: () => now,
+      });
+      await previousSource.whenLoaded();
+      await expect(
+        previousSource.obtain(USER_ID, hostId, false, {
+          signal: null,
+          owner: null,
+        }),
+      ).resolves.toEqual({ kind: "ok", token: oldGrant });
+      const signedOut = await commitCredentials("signOut", { kind: "delete" });
+      expect(signedOut.epoch).toBeGreaterThan(firstSignIn.epoch);
+      const signedBackIn = await commitCredentials("signIn", {
+        kind: "write",
+        credentials: returnedCredentials,
+      });
+      expect(signedBackIn.epoch).toBe(signedOut.epoch + 1);
+      const returningSource = createHostTokenSource({
+        persistence: persistence(),
+        mint,
+        signIn: (userId) =>
+          userId === USER_ID ? returnedCredentials.token : null,
+        now: () => now,
+      });
+      await returningSource.whenLoaded();
+      expect(returningSource.heldFor(USER_ID)).toEqual(new Map());
+      return {
+        environment,
+        previousSource,
+        returningSource,
+      };
+    };
+
+    const completeTeamDoorCall = async (
+      tokens: TrackedHostTokens,
+      expectedToken: string,
+    ): Promise<void> => {
+      const driven = driveCall(tokens, TEAM_ROW);
+      clients.push(driven.client);
+      await vi.waitFor(
+        () => expect(driven.sockets.length).toBeGreaterThanOrEqual(1),
+        WAIT,
+      );
+      const socket = driven.sockets[0];
+      if (socket === undefined) throw new Error("team-door dial missing");
+      const open = await openAndRead(socket);
+      expect(open.token).toBe(expectedToken);
+      ackAndEcho(socket, open);
+      await answerEcho(socket);
+      await expect(driven.settled).resolves.toEqual({
+        kind: "fulfilled",
+        value: { echoed: "hi" },
+      });
+    };
+
+    const offlineGrant = {
+      token: "grant-returned-offline",
+      expiresAtMs: now + 3_600_000,
+    };
+    const offline = await prepareReturn(async () => ({
+      kind: "ok",
+      token: offlineGrant,
+    }));
+    await expect(
+      offline.returningSource.obtain(USER_ID, hostId, false, {
+        signal: null,
+        owner: null,
+      }),
+    ).resolves.toEqual({ kind: "ok", token: offlineGrant });
+    await offline.returningSource.forgetOtherUsers(() => USER_ID);
+    await offline.previousSource.forgetUser(USER_ID);
+
+    const offlineMintAttempts: string[] = [];
+    const duringRefresh = await withCredentialsLock(
+      {
+        lockPath: `${cliCredentialsPath(offline.environment)}.lock`,
+        reason: "credential-refresh-fixture",
+        waitMs: 1_000,
+        pollIntervalMs: 25,
+        signal: null,
+      },
+      async () => {
+        const offlineReader = createHostTokenSource({
+          persistence: createHostTokenFilePersistence({
+            environment: offline.environment,
+            lockWaitMs: 1_000,
+            lockPollIntervalMs: 25,
+            scopeToCredentialSession: true,
+          }),
+          mint: (mintHostId) => {
+            offlineMintAttempts.push(mintHostId);
+            return Promise.resolve({
+              kind: "unavailable",
+              detail: "authn offline",
+            });
+          },
+          signIn: (userId) =>
+            userId === USER_ID ? returnedCredentials.token : null,
+          now: () => now,
+        });
+        await offlineReader.whenLoaded();
+        expect(offlineReader.heldFor(USER_ID)).toEqual(
+          new Map([[hostId, offlineGrant]]),
+        );
+        await completeTeamDoorCall(
+          trackHostTokenMints(offlineReader, memory),
+          offlineGrant.token,
+        );
+      },
+    );
+    expect(duringRefresh.acquired).toBe(true);
+    expect(offlineMintAttempts).toEqual([]);
+
+    const onlineGrant = {
+      token: "grant-returned-online",
+      expiresAtMs: now + 3_600_000,
+    };
+    const online = await prepareReturn(async () => ({
+      kind: "ok",
+      token: onlineGrant,
+    }));
+    await online.returningSource.forgetOtherUsers(() => USER_ID);
+    await online.previousSource.forgetUser(USER_ID);
+    await expect(
+      online.returningSource.obtain(USER_ID, hostId, false, {
+        signal: null,
+        owner: null,
+      }),
+    ).resolves.toEqual({ kind: "ok", token: onlineGrant });
+    await completeTeamDoorCall(
+      trackHostTokenMints(online.returningSource, memory),
+      onlineGrant.token,
+    );
   });
 });
 
