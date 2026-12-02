@@ -225,6 +225,84 @@ describe("hostsRunningConfiguration", () => {
   });
 });
 
+describe("hostsRunningConfiguration's hiddenRunning", () => {
+  function hiddenRunning(input: {
+    readonly hidden: readonly EnvironmentHostRecordV12[];
+    readonly localHostIds: ReadonlySet<string>;
+    readonly unreadHostIds: ReadonlySet<string>;
+    readonly runningByStatus: readonly FirsthandHost[];
+  }): boolean {
+    return hostsRunningConfiguration({
+      ...input,
+      rows: [],
+      personal: true,
+      firsthand: [],
+    }).hiddenRunning;
+  }
+  const none = { localHostIds: NO_LOCAL, unreadHostIds: NO_LOCAL };
+
+  it("is true for a hidden computer that reported and has no Local row", () => {
+    expect(
+      hiddenRunning({
+        ...none,
+        hidden: [row("hidden", {})],
+        runningByStatus: [],
+      }),
+    ).toBe(true);
+  });
+
+  it("is false for a hidden computer whose report says it has a Local row", () => {
+    expect(
+      hiddenRunning({
+        ...none,
+        hidden: [row("hidden", { hasLocalRow: true })],
+        runningByStatus: [],
+      }),
+    ).toBe(false);
+  });
+
+  it("is false for a hidden computer that never reported", () => {
+    expect(
+      hiddenRunning({
+        ...none,
+        hidden: [row("hidden", { lastReportedAt: null })],
+        runningByStatus: [],
+      }),
+    ).toBe(false);
+  });
+
+  it("is true for a hidden computer whose own status says it runs Personal, though its row says it has a Local row", () => {
+    expect(
+      hiddenRunning({
+        ...none,
+        hidden: [row("hidden", { hasLocalRow: true })],
+        runningByStatus: [firsthand("hidden", {})],
+      }),
+    ).toBe(true);
+  });
+
+  it("is false while the hidden computer is one this app has not read or holds a Local row for", () => {
+    const hidden = [row("hidden", {})];
+    const runningByStatus = [firsthand("hidden", {})];
+    expect(
+      hiddenRunning({
+        hidden,
+        runningByStatus,
+        localHostIds: new Set(["hidden"]),
+        unreadHostIds: NO_LOCAL,
+      }),
+    ).toBe(false);
+    expect(
+      hiddenRunning({
+        hidden,
+        runningByStatus,
+        localHostIds: NO_LOCAL,
+        unreadHostIds: new Set(["hidden"]),
+      }),
+    ).toBe(false);
+  });
+});
+
 describe("collisionLine", () => {
   it("counts the computers that share a name", () => {
     expect(collisionLine({ hostName: "m", hostIds: ["a", "b"] })).toBe(

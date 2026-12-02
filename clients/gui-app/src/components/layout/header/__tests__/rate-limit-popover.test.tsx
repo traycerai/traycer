@@ -4568,6 +4568,28 @@ describe("<RateLimitPopover /> host picker", () => {
     expect(screen.queryByTestId("rate-limit-popover-panes")).toBeNull();
   });
 
+  it("reads No hosts yet, never No hosts to show, in the host picker though the account lists a computer", () => {
+    renderPopoverWithScope(
+      hostScopeFixture({
+        host: null,
+        hosts: [],
+        activeHost: null,
+        activeHostId: null,
+        vanishedHostId: "host-gone",
+        vanishedSelection: { name: "Bright Meadow", forget: vi.fn() },
+        status: "vanished",
+        isViewingActive: false,
+        accountHasRegisteredHost: true,
+      }),
+      true,
+    );
+
+    expect(
+      screen.getByTestId("settings-host-switcher-empty").textContent,
+    ).toContain("No hosts yet");
+    expect(screen.queryByText("No hosts to show")).toBeNull();
+  });
+
   it("shows Settings mismatch only while Settings is visible and changes usage scope alone", () => {
     const settingsHost = hostScopeOptionFixture({
       hostId: "host-b",

@@ -132,6 +132,37 @@ describe("a computer with Remote access off in an environment's hosts", () => {
     expect(onNoComputer.hidden.map((host) => host.hostId)).toEqual([C.hostId]);
   });
 
+  it("is reported hidden with the facts that say whether it runs the configuration, and never its name", async () => {
+    const cloud = authnHosts({
+      status: 200,
+      text: JSON.stringify({
+        hosts: [
+          hostRow(A, { remoteAccess: { enabled: true, epoch: 1 } }),
+          hostRow(C, {
+            remoteAccess: { enabled: false, epoch: 2 },
+            hasLocalRow: true,
+          }),
+        ],
+      }),
+    });
+    const answer = await readConfigurationHostAnswer(cloud, ENVIRONMENT_ID);
+
+    const [hidden] = answer.shown("host-b").hidden;
+
+    expect(hidden).toEqual({
+      hostId: C.hostId,
+      kind: "personal",
+      hasLocalRow: true,
+      lastReportedAt: 1_700_000_000_000,
+    });
+    expect(Object.keys(hidden).toSorted()).toEqual([
+      "hasLocalRow",
+      "hostId",
+      "kind",
+      "lastReportedAt",
+    ]);
+  });
+
   it("is not among sandboxes(), which returns the sandbox rows and only those", async () => {
     const cloud = authnHosts({
       status: 200,
