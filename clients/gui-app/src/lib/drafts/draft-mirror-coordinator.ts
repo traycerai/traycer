@@ -18,6 +18,7 @@ import {
   desktopLandingDraftAdmission,
   desktopLandingDraftIsDelivered,
   desktopLandingSends,
+  desktopMirroredDraftRevision,
   type DesktopDraftDelivery,
   resolveDeliveredLandingDraftDelete,
   useLandingSendStamps,
@@ -1465,14 +1466,24 @@ export function captureMirroredDraftDelivery(
   draftId: string | null,
   hostId: string | null,
   fingerprint: string | undefined,
-  editRevision: number | undefined,
+  basedOnRevision: number | undefined,
 ): DesktopDraftDelivery | null {
   if (!desktopLandingSends() || draftId === null || hostId === null)
     return null;
   const accountId = currentDraftBlobOwnerId();
   return accountId === null
     ? null
-    : { draftId, target: { hostId, accountId }, fingerprint, editRevision };
+    : {
+        draftId,
+        target: { hostId, accountId },
+        fingerprint,
+        sentRevision:
+          fingerprint === undefined
+            ? undefined
+            : (desktopMirroredDraftRevision(draftId, fingerprint) ??
+              basedOnRevision ??
+              0),
+      };
 }
 
 export function captureComposerDraftDeliveries(
@@ -1484,7 +1495,7 @@ export function captureComposerDraftDeliveries(
     row.draftId,
     row.ownerHostId ?? hostId,
     composerDraftFingerprint(row),
-    row.revision,
+    row.admittedRevision,
   );
   const ancestor = captureMirroredDraftDelivery(
     row.supersedes,

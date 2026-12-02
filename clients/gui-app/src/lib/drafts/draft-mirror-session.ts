@@ -1,3 +1,4 @@
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { anyAbortSignal } from "@traycer-clients/shared/auth/request-abort";
 import { subscribeDraftsClear } from "@/lib/persist/preference-storage";
 import {
@@ -264,6 +265,16 @@ async function placeOnOrdinaryDraftConnection(
   }
 }
 
+function ordinaryDraftDispatchEnded(
+  connection: OrdinaryDraftConnection,
+  lifetime: AbortSignal,
+): boolean {
+  return (
+    currentOrdinaryDraftConnection() !== connection ||
+    !draftMirrorWriteIsCurrent(lifetime)
+  );
+}
+
 async function writeWholeOrdinaryDraft(
   connection: OrdinaryDraftConnection,
   request: OrdinaryDraftUpsert,
@@ -271,7 +282,10 @@ async function writeWholeOrdinaryDraft(
   lifetime: AbortSignal,
 ): Promise<OrdinaryDraftPlacement> {
   const { peer, controller } = connection;
-  const signal = anyAbortSignal([controller.signal, lifetime]);
+  const signal = guardHostDispatch(
+    anyAbortSignal([controller.signal, lifetime]),
+    () => draftMirrorWriteIsCurrent(lifetime),
+  );
   try {
     const current = await peer.readCurrent(request.draft.draftId, signal);
     signal.throwIfAborted();
@@ -312,7 +326,7 @@ async function writeWholeOrdinaryDraft(
       return ordinaryDraftUnsettled;
     }
     signal.throwIfAborted();
-    if (currentOrdinaryDraftConnection() !== connection)
+    if (ordinaryDraftDispatchEnded(connection, lifetime))
       return ordinaryDraftUnsettled;
     unsettledOrdinaryWrites.set(key, request);
     const outcome = await peer.upsert(request, signal);
@@ -702,7 +716,7 @@ export class DraftMirrorSession {
     // that sentinel from a client with nothing pending (the host half is being
     // made a no-op too; both sides stay defensive).
     if (!draftMirrorWriteIsCurrent(signal) || ids.length === 0) return;
-    this.sendFlushFrame(ids);
+    this.sendFlushFrame(ids, signal);
   }
 
   /**
@@ -725,7 +739,7 @@ export class DraftMirrorSession {
     const signal = draftMirrorWriteSignal();
     try {
       const prepared = await this.sink.prepareWrite(this.hostId, write);
-      signal.throwIfAborted();
+      if (!draftMirrorWriteIsCurrent(signal)) return;
       const response = await this.rpc.upsert(prepared, signal);
       signal.throwIfAborted();
       this.held.set(response.draft.draftId, {
@@ -1300,15 +1314,21 @@ export class DraftMirrorSession {
     }, wait);
   }
 
-  private sendFlushFrame(draftIds: ReadonlyArray<string>): void {
+  private sendFlushFrame(
+    draftIds: ReadonlyArray<string>,
+    signal: AbortSignal,
+  ): void {
     const session = this.streamSession;
     if (session === null) return;
     session.sendClientFrame(
-      {
-        kind: "flush",
-        hasBinaryPayload: false,
-        draftIds: [...draftIds],
-      },
+      guardHostDispatch(
+        {
+          kind: "flush",
+          hasBinaryPayload: false,
+          draftIds: [...draftIds],
+        },
+        () => draftMirrorWriteIsCurrent(signal),
+      ),
       null,
     );
   }

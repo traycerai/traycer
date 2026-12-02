@@ -451,54 +451,71 @@ it("publishes a live row again to a renderer opened while the retirement ledger 
   );
 });
 
-it("does not rekey an older prompt merely because a delayed cursor write differs from the sent text", async () => {
-  const { main, ledger, renderer: stale } = await start();
-  stale.composer.useComposerDraftStore
-    .getState()
-    .replaceDraft(address, editedContent, null);
-  const { draftId } = stale.composer.readComposerDraftSnapshot(address);
-  if (draftId === null) throw new Error("expected original draft");
-  await main.flush();
+it.each(["caret movement", "authored edit"])(
+  "requires authorship before a late %s creates a successor",
+  async (change) => {
+    const { main, ledger, renderer: stale } = await start();
+    stale.composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(address, editedContent, null);
+    const { draftId } = stale.composer.readComposerDraftSnapshot(address);
+    if (draftId === null) throw new Error("expected original draft");
+    await main.flush();
 
-  const sending = await openRenderer(main, ledger, "w2");
-  sending.composer.useComposerDraftStore
-    .getState()
-    .replaceDraft(address, MESSAGE_CONTENT, null);
-  await main.flush();
-  expect(stale.composer.readComposerDraftSnapshot(address).content).toEqual(
-    editedContent,
-  );
-  expect(sending.composer.readComposerDraftSnapshot(address)).toMatchObject({
-    draftId,
-    content: MESSAGE_CONTENT,
-  });
-  const messageId = dispatchCaptured(sending);
-  sending.session.callbacks().onMessageDeliveryChanged({
-    ...base,
-    kind: "messageDeliveryChanged",
-    delivery: {
-      messageId,
-      revision: 1,
-      state: {
-        phase: "started",
-        turnId: "turn",
-        assistantMessageId: "assistant-message",
+    const sending = await openRenderer(main, ledger, "w2");
+    sending.composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(address, MESSAGE_CONTENT, null);
+    await main.flush();
+    expect(stale.composer.readComposerDraftSnapshot(address).content).toEqual(
+      editedContent,
+    );
+    expect(sending.composer.readComposerDraftSnapshot(address)).toMatchObject({
+      draftId,
+      content: MESSAGE_CONTENT,
+    });
+    const messageId = dispatchCaptured(sending);
+    sending.session.callbacks().onMessageDeliveryChanged({
+      ...base,
+      kind: "messageDeliveryChanged",
+      delivery: {
+        messageId,
+        revision: 1,
+        state: {
+          phase: "started",
+          turnId: "turn",
+          assistantMessageId: "assistant-message",
+        },
+        worktreeIntent: null,
       },
-      worktreeIntent: null,
-    },
-  });
-  expect(ledger.store.retiredState(draftId)).toBe("retired");
-  // The frozen sibling has not heard the new projection. Moving the caret
-  // does not edit the prompt, but the device record receives its whole row.
-  stale.composer.useComposerDraftStore
-    .getState()
-    .setSelection(address, { from: 2, to: 2 }, target.hostId);
-  await main.flush();
-  const reopened = await openRenderer(main, ledger, "w3");
-  expect(
-    reopened.composer.readComposerDraftSnapshot(address).draftId,
-  ).toBeNull();
-});
+    });
+    expect(ledger.store.retiredState(draftId)).toBe("retired");
+    const lateContent = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "typed after confirmation" }],
+        },
+      ],
+    };
+    const store = stale.composer.useComposerDraftStore.getState();
+    if (change === "caret movement") {
+      store.setSelection(address, { from: 2, to: 2 }, target.hostId);
+    } else {
+      store.replaceDraft(address, lateContent, null);
+    }
+    await main.flush();
+    const reopened = await openRenderer(main, ledger, "w3");
+    const restored = reopened.composer.readComposerDraftSnapshot(address);
+    if (change === "caret movement") {
+      expect(restored.draftId).toBeNull();
+    } else {
+      expect(restored.draftId).not.toBe(draftId);
+      expect(restored.content).toEqual(lateContent);
+    }
+  },
+);
 
 it("keeps the sending window detached when main republishes the record for a different draft", async () => {
   const { main, renderer, ledger } = await start();
@@ -589,3 +606,112 @@ it.each([undefined, "legacy-composer-chat"])(
     ).toBeNull();
   },
 );
+
+it("keeps an authored sibling edit when two windows increment the same starting revision", async () => {
+  const { main, ledger, renderer: sender } = await start();
+  const baseContent = {
+    type: "doc",
+    content: [
+      { type: "paragraph", content: [{ type: "text", text: "shared base" }] },
+    ],
+  };
+  sender.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, baseContent, null);
+  const { draftId } = sender.composer.readComposerDraftSnapshot(address);
+  if (draftId === null) throw new Error("expected shared draft");
+  await main.flush();
+
+  const sibling = await openRenderer(main, ledger, "w2");
+  expect(sibling.composer.readComposerDraftSnapshot(address).content).toEqual(
+    baseContent,
+  );
+  sender.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, MESSAGE_CONTENT, null);
+  await main.flush();
+  const sentRevision =
+    sender.composer.readComposerDraftSnapshot(address).revision;
+  const messageId = dispatchCaptured(sender);
+  sibling.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, editedContent, null);
+  expect(sibling.composer.readComposerDraftSnapshot(address)).toMatchObject({
+    draftId,
+    content: editedContent,
+    revision: sentRevision,
+  });
+  await main.flush();
+  const before = await openRenderer(main, ledger, "w3");
+  expect(before.composer.readComposerDraftSnapshot(address).content).toEqual(
+    editedContent,
+  );
+
+  sender.session.callbacks().onMessageDeliveryChanged({
+    ...base,
+    kind: "messageDeliveryChanged",
+    delivery: {
+      messageId,
+      revision: 1,
+      state: {
+        phase: "started",
+        turnId: "turn",
+        assistantMessageId: "assistant-message",
+      },
+      worktreeIntent: null,
+    },
+  });
+  await main.flush();
+  expect(ledger.store.retiredState(draftId)).toBe("retired");
+  const after = await openRenderer(main, ledger, "w4");
+  expect(after.composer.readComposerDraftSnapshot(address).content).toEqual(
+    editedContent,
+  );
+  expect(after.composer.readComposerDraftSnapshot(address).draftId).not.toBe(
+    draftId,
+  );
+});
+
+it("keeps another admitted payload when a window sends the older version it still shows", async () => {
+  const { main, ledger, renderer: first } = await start();
+  first.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, MESSAGE_CONTENT, null);
+  await main.flush();
+
+  const sending = await openRenderer(main, ledger, "w2");
+  const { draftId } = sending.composer.readComposerDraftSnapshot(address);
+  if (draftId === null) throw new Error("expected the shared draft");
+  first.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, editedContent, null);
+  await main.flush();
+  expect(sending.composer.readComposerDraftSnapshot(address).content).toEqual(
+    MESSAGE_CONTENT,
+  );
+
+  const messageId = dispatchCaptured(sending);
+  sending.session.callbacks().onMessageDeliveryChanged({
+    ...base,
+    kind: "messageDeliveryChanged",
+    delivery: {
+      messageId,
+      revision: 1,
+      state: {
+        phase: "started",
+        turnId: "turn",
+        assistantMessageId: "assistant-message",
+      },
+      worktreeIntent: null,
+    },
+  });
+  await main.flush();
+  expect(ledger.store.retiredState(draftId)).toBe("retired");
+  const reopened = await openRenderer(main, ledger, "w3");
+  expect(reopened.composer.readComposerDraftSnapshot(address)).toMatchObject({
+    content: editedContent,
+  });
+  expect(reopened.composer.readComposerDraftSnapshot(address).draftId).not.toBe(
+    draftId,
+  );
+});

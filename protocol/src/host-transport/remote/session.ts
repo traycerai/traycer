@@ -1,3 +1,4 @@
+import { hostDispatchIsCurrent } from "../dispatch-lifetime";
 import { HOST_RESTARTING_FATAL_CODE } from "../../framework/ws-protocol";
 import {
   CLIENT_CAPABILITY_EPIC_WRITE_PATH_V1,
@@ -948,6 +949,7 @@ interface PendingUnary {
   readonly reject: (error: HostRpcError) => void;
   timer: TimerHandle | null;
   readonly detachAbort: () => void;
+  readonly abortSignal: AbortSignal | null;
   /**
    * Whether any frame of this request has been sealed. While false the request
    * is still in the queue, so whatever ends the wait can prove the host never
@@ -2197,7 +2199,7 @@ export class RemoteSession<
     replayMustBeKeyed: boolean,
     abortSignal: AbortSignal | null,
   ): Promise<unknown> {
-    if (abortSignal?.aborted === true)
+    if (abortSignal?.aborted === true || !hostDispatchIsCurrent(abortSignal))
       return Promise.reject(abortedRequestError(requestId, method));
     const refusal = connection.refusedMethods.get(method);
     if (refusal !== undefined) {
@@ -2290,6 +2292,7 @@ export class RemoteSession<
         abortSignal?.addEventListener("abort", abort, { once: true });
         this.pendingUnary.set(streamId, {
           detachAbort: () => abortSignal?.removeEventListener("abort", abort),
+          abortSignal,
           requestId,
           method,
           clientCanonical,
@@ -2642,6 +2645,7 @@ export class RemoteSession<
       // source overrides >1 MiB bodies to BULK).
       this.enqueueMessage(connection, {
         type: MuxFrameType.STREAM_FRAME,
+        dispatchIsCurrent: () => hostDispatchIsCurrent(envelope),
         streamId,
         qos: stream.qos,
         json: { ...envelope },
@@ -7010,12 +7014,23 @@ export class RemoteSession<
       if (frame.chunked)
         rememberChunkBearer(connection, frame.seq, write.bearer);
     }
+    const pending = this.pendingUnary.get(frame.streamId);
+    if (
+      pending !== undefined &&
+      !pending.sealed &&
+      !hostDispatchIsCurrent(pending.abortSignal)
+    ) {
+      this.rejectUnary(
+        frame.streamId,
+        abortedRequestError(pending.requestId, pending.method),
+      );
+      return;
+    }
     const plaintext = encodeMuxFrame(written);
     // The bytes about to be sealed are appended before the seal, in pull order:
     // the scheduler runs one write at a time, so ring order is wire order, and
     // a write that fails below leaves the frame in the gap rather than nowhere.
     connection.ledger.append(plaintext);
-    const pending = this.pendingUnary.get(frame.streamId);
     if (pending !== undefined && !pending.sealed) {
       pending.detachAbort();
       pending.sealed = true;

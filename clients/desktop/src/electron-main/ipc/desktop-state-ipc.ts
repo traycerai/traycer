@@ -145,6 +145,12 @@ const writeSchema = z.strictObject({
             kind: z.literal("set"),
             path: z.array(z.string()).min(1).max(32),
             value: z.unknown(),
+            draftBase: z
+              .strictObject({
+                revision: revisionSchema,
+                fingerprint: z.string().max(64).nullable(),
+              })
+              .optional(),
           }),
         ]),
       ),
@@ -403,7 +409,12 @@ export function registerDesktopStateIpc(
                 const value = parseJsonValue(field.value);
                 if (value === undefined)
                   throw new Error("invalid preference field value");
-                return { ...field, value };
+                const { draftBase, ...edit } = field;
+                return {
+                  ...edit,
+                  value,
+                  ...(draftBase === undefined ? {} : { draftBase }),
+                };
               }),
             },
           }),

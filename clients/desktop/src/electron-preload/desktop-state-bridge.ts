@@ -37,6 +37,7 @@ import { readSyncNumber } from "./sync-bootstrap";
 export interface DesktopStateBridge {
   /** The clear main had accepted when this document began; `0` if it declined. */
   readonly noticeFrom: number;
+  currentClearRevision(): number;
   open(request: DesktopStateOpenRequest): Promise<DesktopStateSnapshot>;
   setItem(
     request: DesktopStateSetItemRequest & DesktopStateWriteAdmission,
@@ -73,6 +74,8 @@ export interface DesktopStateBridge {
 export function buildDesktopStateBridge(): DesktopStateBridge {
   return {
     noticeFrom: readSyncNumber(RunnerHostSync.desktopStateNoticeFrom, 0),
+    currentClearRevision: () =>
+      readSyncNumber(RunnerHostSync.desktopStateNoticeFrom, -1),
     open: (request) =>
       invokeRunnerHost<DesktopStateSnapshot>(
         RunnerHostInvoke.desktopStateOpen,

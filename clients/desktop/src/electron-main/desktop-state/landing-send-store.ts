@@ -87,7 +87,7 @@ interface PendingRetirement {
   readonly confirmedAt: number | null;
   readonly windowId: string | null;
   readonly fingerprint?: string | undefined;
-  readonly editRevision?: number | undefined;
+  readonly sentRevision?: number | undefined;
 }
 
 type SettleRequest = Extract<LandingSendsRequest, { kind: "settle" }>;
@@ -116,6 +116,7 @@ type StoreStatus =
 export interface LandingSendsLedger {
   unreadIndexRevision?(): number | null;
   unreadIndexAllowsSends?(): boolean;
+  mirroredDraftRevision?(draftId: string, fingerprint: string): number | null;
   clearFence(): {
     readonly revision: number;
     readonly generation: number;
@@ -525,6 +526,15 @@ export class LandingSendStore {
     windowId: string | null,
     copies: LandingDraftCopies,
   ): LandingSendsAnswer {
+    if (request.kind === "mirrored-draft-revision")
+      return unchanged({
+        kind: "mirrored-draft-revision",
+        revision:
+          this.options.ledger.mirroredDraftRevision?.(
+            request.draftId,
+            request.fingerprint,
+          ) ?? null,
+      });
     if (request.kind === "retirement-view")
       return unchanged({
         kind: "retirement-view",
@@ -638,14 +648,34 @@ export class LandingSendStore {
     );
     if (current !== undefined) {
       return unchanged(
-        JSON.stringify(current.drafts) === JSON.stringify(send.drafts)
+        JSON.stringify(
+          current.drafts.map(({ sentRevision: _sent, ...draft }) => draft),
+        ) ===
+          JSON.stringify(
+            send.drafts.map(({ sentRevision: _sent, ...draft }) => draft),
+          )
           ? { kind: "chat-draft-send-tracked" }
           : { kind: "unavailable", reason: "message already tracked" },
       );
     }
+    const captured = {
+      ...send,
+      drafts: send.drafts.map((draft) => ({
+        ...draft,
+        sentRevision:
+          draft.fingerprint === undefined
+            ? undefined
+            : (draft.sentRevision ??
+              this.options.ledger.mirroredDraftRevision?.(
+                draft.draftId,
+                draft.fingerprint,
+              ) ??
+              0),
+      })),
+    };
     return unchanged(
       this.commit(
-        { ...state, chatSends: [...state.chatSends, send] },
+        { ...state, chatSends: [...state.chatSends, captured] },
         "track-chat-send",
       )
         ? { kind: "chat-draft-send-tracked" }
@@ -700,7 +730,7 @@ export class LandingSendStore {
         draftId,
         target,
         fingerprint,
-        editRevision,
+        sentRevision,
       } of send.drafts) {
         const answer = this.retireDraft(
           {
@@ -711,7 +741,7 @@ export class LandingSendStore {
             hostDelivered: true,
             clearRevision: 0,
             fingerprint,
-            editRevision,
+            sentRevision,
           },
           windowId,
         );
@@ -796,7 +826,7 @@ export class LandingSendStore {
         confirmedAt: confirmation,
         windowId,
         fingerprint: request.fingerprint,
-        editRevision: request.editRevision,
+        sentRevision: request.sentRevision,
         delivery: hostDeleted
           ? null
           : {
@@ -829,7 +859,7 @@ export class LandingSendStore {
                 : (intent.delivery ?? pending.delivery),
             confirmedAt: pending.confirmedAt ?? intent.confirmedAt,
             fingerprint: pending.fingerprint ?? intent.fingerprint,
-            editRevision: pending.editRevision ?? intent.editRevision,
+            sentRevision: pending.sentRevision ?? intent.sentRevision,
           };
     const before = this.readyState();
     const wasRetired = before.retirements.entries.has(draftId);
@@ -881,11 +911,11 @@ export class LandingSendStore {
     let retirements = retireLandingDraftId(
       state.retirements,
       draftId,
-      intent.fingerprint === undefined || intent.editRevision === undefined
+      intent.fingerprint === undefined || intent.sentRevision === undefined
         ? undefined
         : {
             fingerprint: intent.fingerprint,
-            editRevision: intent.editRevision,
+            sentRevision: intent.sentRevision,
             successorId: randomUUID(),
           },
     );

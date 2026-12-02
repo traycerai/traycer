@@ -1,3 +1,7 @@
+import {
+  guardHostDispatch,
+  hostDispatchIsCurrent,
+} from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type {
   InstalledSchemaVersion,
   SchemaVersion,
@@ -17,7 +21,10 @@ import type {
   RequiredHostMethodVersion,
   ResponseOfMethod,
 } from "../host-transport/host-messenger";
-import { HostRpcError as HostRpcErrorCtor } from "../host-transport/host-messenger";
+import {
+  HostRequestAbortedError,
+  HostRpcError as HostRpcErrorCtor,
+} from "../host-transport/host-messenger";
 import {
   mergeAvailabilityRecoveryKinds,
   type AvailabilityRecoveryKind,
@@ -1081,8 +1088,20 @@ export class HostClient<
           options.dispatchSignal === undefined
             ? authority.abortSignal
             : anyAbortSignal([authority.abortSignal, options.dispatchSignal]);
-        if (options.dispatchSignal !== undefined && abortSignal.aborted)
-          return Promise.reject(abortSignal.reason);
+        const lifetime = options.dispatchSignal;
+        if (lifetime !== undefined) {
+          if (abortSignal.aborted) return Promise.reject(abortSignal.reason);
+          if (!hostDispatchIsCurrent(lifetime))
+            return Promise.reject(
+              new HostRequestAbortedError({
+                message: "Host write lifetime ended",
+                requestId: "",
+                method,
+                mayHaveDispatched: false,
+              }),
+            );
+          guardHostDispatch(abortSignal, () => hostDispatchIsCurrent(lifetime));
+        }
 
         const requestOptions = {
           idempotencyKey,

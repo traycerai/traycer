@@ -1,3 +1,4 @@
+import { isFieldRecord } from "./preference-field-edits";
 import { z } from "zod";
 
 /**
@@ -30,7 +31,7 @@ const deleteTargetSchema = z.strictObject({
 const fingerprintSchema = z.string().min(1).max(64);
 export interface MirroredDraftRetirement {
   readonly fingerprint: string;
-  readonly editRevision: number;
+  readonly sentRevision: number;
   readonly successorId: string;
 }
 
@@ -38,7 +39,7 @@ export const desktopDraftDeliverySchema = z.strictObject({
   draftId: idSchema,
   target: deleteTargetSchema,
   fingerprint: fingerprintSchema.optional(),
-  editRevision: z.number().int().nonnegative().optional(),
+  sentRevision: z.number().int().nonnegative().optional(),
   sourceChatId: idSchema.optional(),
 });
 
@@ -87,6 +88,11 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     messageId: idSchema,
   }),
   z.strictObject({ kind: z.literal("retirement-view") }),
+  z.strictObject({
+    kind: z.literal("mirrored-draft-revision"),
+    draftId: idSchema,
+    fingerprint: fingerprintSchema,
+  }),
   z.strictObject({ kind: z.literal("allocate-draft") }),
   z.strictObject({
     kind: z.literal("retire-draft"),
@@ -98,7 +104,7 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     /** A confirmed delivery can finish across a device Clear. */
     hostDelivered: z.literal(true).optional(),
     fingerprint: fingerprintSchema.optional(),
-    editRevision: z.number().int().nonnegative().optional(),
+    sentRevision: z.number().int().nonnegative().optional(),
   }),
   z.strictObject({ kind: z.literal("check-draft"), draftId: idSchema }),
   /**
@@ -205,6 +211,10 @@ export interface LandingDraftRetirementSnapshot {
 }
 
 export type LandingSendsResponse =
+  | {
+      readonly kind: "mirrored-draft-revision";
+      readonly revision: number | null;
+    }
   | { readonly kind: "chat-draft-send-tracked" }
   | { readonly kind: "chat-draft-send-settled" }
   | {
@@ -256,6 +266,30 @@ export function landingDraftContentFingerprint(content: unknown): string {
   return `${first.toString(16).padStart(8, "0")}${second
     .toString(16)
     .padStart(8, "0")}:${text.length.toString(16)}`;
+}
+
+export function parseMirroredDraftRow(
+  serialized: unknown,
+): Record<string, unknown> | null {
+  if (typeof serialized !== "string") return null;
+  try {
+    const row: unknown = JSON.parse(serialized);
+    return isFieldRecord(row) ? row : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Compare the renderer payload with a desktop copy that carries an admission stamp. */
+export function serializeUnstampedMirroredDraft(raw: unknown): string | null {
+  const row = parseMirroredDraftRow(raw);
+  if (row === null) return null;
+  const {
+    admittedRevision: _revision,
+    admittedClearGeneration: _clear,
+    ...draft
+  } = row;
+  return JSON.stringify(draft);
 }
 
 /** Include editable payload, excluding cursor movement and mirror bookkeeping. */

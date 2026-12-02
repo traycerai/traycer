@@ -275,6 +275,18 @@ export function importDesktopLandingDraftRetirement(
 
 export type { DesktopDraftDelivery } from "@traycer-clients/shared/landing-send-operations";
 
+export function desktopMirroredDraftRevision(
+  draftId: string,
+  fingerprint: string,
+): number | null {
+  const result = callLandingRetirement({
+    kind: "mirrored-draft-revision",
+    draftId,
+    fingerprint,
+  });
+  return result.kind === "mirrored-draft-revision" ? result.revision : null;
+}
+
 export function trackDesktopChatDraftSend(
   scope: ChatDraftSendScope | null,
   messageId: string,
@@ -324,7 +336,7 @@ export function recordDesktopDraftDelivery({
   draftId,
   target,
   fingerprint,
-  editRevision,
+  sentRevision,
 }: DesktopDraftDelivery): void {
   if (bridge === null) return;
   heard(
@@ -336,7 +348,7 @@ export function recordDesktopDraftDelivery({
       hostDeleted: false,
       hostDelivered: true,
       fingerprint,
-      editRevision,
+      sentRevision,
     }),
   );
 }

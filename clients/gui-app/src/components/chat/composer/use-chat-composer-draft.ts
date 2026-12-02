@@ -122,9 +122,14 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   // content into the editor WITHOUT re-emitting `onDocumentChange` - the store
   // bumped `revision` itself when it recorded this replacement, so an echoed
   // document-change here would double-count the one edit.
+  const appliedClearRef = useRef(mountedClear);
   const appliedResetEpochRef = useRef(draftResetEpoch);
   useEffect(() => {
-    if (draftResetEpoch === appliedResetEpochRef.current) return;
+    if (
+      heardClear !== appliedClearRef.current ||
+      draftResetEpoch === appliedResetEpochRef.current
+    )
+      return;
     const editor = args.editorRef.current;
     if (editor === null || !editor.isReady()) return;
     const current = selectComposerDraft(
@@ -138,13 +143,18 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
       );
     else editor.syncContent(current.content, current.selection);
     appliedResetEpochRef.current = current?.resetEpoch ?? -1;
-  }, [args.editorRef, args.address, args.editorReadyTick, draftResetEpoch]);
+  }, [
+    args.editorRef,
+    args.address,
+    args.editorReadyTick,
+    draftResetEpoch,
+    heardClear,
+  ]);
 
   // A clear in any window empties this composer at once, with no undo back
   // to what it held, so its next keystroke writes nothing the clear removed.
   // A replacement made since the clear is the draft's first content, and the
   // reset epochs start again with that draft.
-  const appliedClearRef = useRef(mountedClear);
   useEffect(() => {
     if (heardClear === appliedClearRef.current) return;
     const editor = args.editorRef.current;

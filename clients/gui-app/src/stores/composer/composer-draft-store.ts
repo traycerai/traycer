@@ -1,5 +1,6 @@
 import {
   desktopDraftDeliverySchema,
+  serializeUnstampedMirroredDraft,
   mirroredDraftFingerprint,
 } from "@traycer-clients/shared/landing-send-operations";
 import { create } from "zustand";
@@ -70,6 +71,7 @@ export interface DraftSelection {
 }
 
 export interface DraftState {
+  readonly admittedRevision?: number | undefined;
   readonly returnedDraftDeliveries?:
     | readonly DesktopDraftDelivery[]
     | undefined;
@@ -606,6 +608,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
               [key]: {
                 ...current,
                 draftId,
+                admittedRevision: undefined,
                 hostRevision: 0,
                 ownerHostId: null,
                 origin: null,
@@ -860,7 +863,11 @@ function rowsServedAsHeld(
   for (const [key, draft] of Object.entries(held)) {
     if (draft === undefined) continue;
     const saved = persistedState.drafts[key];
-    if (saved === JSON.stringify(persistedDraftRow(draft))) kept[key] = draft;
+    if (
+      serializeUnstampedMirroredDraft(saved) ===
+      serializeUnstampedMirroredDraft(JSON.stringify(persistedDraftRow(draft)))
+    )
+      kept[key] = draft;
   }
   return kept;
 }
@@ -928,6 +935,9 @@ function parsePersistedComposerDrafts(
       resetEpoch: normalizedLegacyResetEpoch(value) + 1,
       revision: normalizedLegacyRevision(value),
       draftId: persistedComposerDraftId(value, address.chatId),
+      ...(typeof value.admittedRevision === "number"
+        ? { admittedRevision: normalizedNonNegative(value.admittedRevision) }
+        : {}),
       hostRevision: normalizedNonNegative(value.hostRevision),
       lastTouchedAt: normalizedNonNegative(value.lastTouchedAt),
       generation: 1,

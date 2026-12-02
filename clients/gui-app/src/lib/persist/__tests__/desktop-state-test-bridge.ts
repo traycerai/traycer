@@ -433,6 +433,10 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
    * when its document begins.
    */
   get noticeFrom(): number {
+    return this.currentClearRevision();
+  }
+
+  currentClearRevision(): number {
     return this.service.publishedClearRevision();
   }
 

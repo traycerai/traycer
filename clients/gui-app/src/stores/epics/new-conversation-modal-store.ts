@@ -6,7 +6,10 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { desktopLandingDraftAdmission } from "@/lib/persist/landing-sends-port";
 import type { DraftDocument } from "@traycer/protocol/host";
-import { mirroredDraftFingerprint } from "@traycer-clients/shared/landing-send-operations";
+import {
+  mirroredDraftFingerprint,
+  serializeUnstampedMirroredDraft,
+} from "@traycer-clients/shared/landing-send-operations";
 import { create } from "zustand";
 import { createJSONStorage } from "zustand/middleware";
 import { persistRouted } from "@/lib/persist/routed-persist";
@@ -66,6 +69,7 @@ export interface NewConversationModalSeed {
 }
 
 export interface NewConversationModalDraftPatch {
+  readonly admittedRevision?: number | undefined;
   readonly content: JsonContent | null;
   // The editor caret, persisted alongside `content` so a focus round-trip that
   // unmounts + remounts the composer body restores the selection, not just the
@@ -282,7 +286,9 @@ const mergePatch = (
 };
 
 /** The drafts' record: in Local Storage, and on the desktop routed to the main process. */
-const NEW_CONVERSATION_DRAFTS_KEY = persistKey(STORE_KEYS.newConversationDraft);
+export const NEW_CONVERSATION_DRAFTS_KEY = persistKey(
+  STORE_KEYS.newConversationDraft,
+);
 
 /**
  * On the desktop the main process keeps the drafts, each epic's patch
@@ -539,6 +545,9 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
             workspace: parsePersistedWorkspace(raw.workspace),
             revision: nonNegativeNumber(raw.revision),
             draftId: parseNullableId(raw.draftId),
+            ...(typeof raw.admittedRevision === "number"
+              ? { admittedRevision: nonNegativeNumber(raw.admittedRevision) }
+              : {}),
             hostRevision: nonNegativeNumber(raw.hostRevision),
             lastTouchedAt: nonNegativeNumber(raw.lastTouchedAt),
             generation: nonNegativeNumber(raw.generation),
@@ -618,7 +627,10 @@ function patchesServedAsHeld(
   if (!draftsOnDesktop || !isRecord(saved)) return kept;
   for (const [epicId, patch] of Object.entries(held)) {
     if (patch === undefined) continue;
-    if (saved[epicId] === JSON.stringify(persistedPatch(patch))) {
+    if (
+      serializeUnstampedMirroredDraft(saved[epicId]) ===
+      serializeUnstampedMirroredDraft(JSON.stringify(persistedPatch(patch)))
+    ) {
       kept[epicId] = patch;
     }
   }

@@ -32,6 +32,10 @@ export type PreferenceFieldEdit =
       readonly kind: "set" | "set-if-missing";
       readonly path: readonly string[];
       readonly value: PreferenceFieldValue;
+      readonly draftBase?: {
+        readonly revision: number;
+        readonly fingerprint: string | null;
+      };
     }
   | { readonly kind: "delete"; readonly path: readonly string[] };
 

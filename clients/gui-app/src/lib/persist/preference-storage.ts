@@ -1,3 +1,7 @@
+import {
+  mirroredDraftFingerprint,
+  parseMirroredDraftRow,
+} from "@traycer-clients/shared/landing-send-operations";
 import { appLogger } from "@/lib/logger";
 import {
   DESKTOP_STATE_FAULT_LOG_EVERY,
@@ -100,6 +104,12 @@ interface RoutedBaseline {
   readonly rehydrate: () => void;
 }
 
+let projectingDraftRecord: string | null = null;
+
+export function isProjectingDraftRecord(name: string): boolean {
+  return projectingDraftRecord === name;
+}
+
 const routedBaselines = new Map<string, RoutedBaseline>();
 
 /** A routed store's baseline, so a clear or a late open can reach it. */
@@ -175,6 +185,48 @@ function policedFields(
     console.error(`[preferences] ${message}`);
     return false;
   });
+}
+
+function withDraftEditBases(
+  name: string,
+  edit: PreferenceEdit,
+  previous: unknown,
+  served: unknown,
+): PreferenceEdit {
+  if (!DRAFT_KEYS.has(name)) return edit;
+  return {
+    ...edit,
+    fields: edit.fields.map((field) => {
+      const [collection, address] = field.path;
+      if (
+        field.kind === "delete" ||
+        field.path.length !== 2 ||
+        (collection !== "drafts" && collection !== "draftPatchesByEpicId")
+      )
+        return field;
+      const member = (state: unknown) => {
+        const rows = isFieldRecord(state) ? state[collection] : undefined;
+        return parseMirroredDraftRow(
+          isFieldRecord(rows) ? rows[address] : undefined,
+        );
+      };
+      const before = member(previous);
+      const actual = member(served);
+      const fingerprint =
+        before === null ? null : mirroredDraftFingerprint(before);
+      let revision =
+        typeof before?.admittedRevision === "number"
+          ? before.admittedRevision
+          : 0;
+      if (
+        actual !== null &&
+        typeof actual.admittedRevision === "number" &&
+        mirroredDraftFingerprint(actual) === fingerprint
+      )
+        revision = actual.admittedRevision;
+      return { ...field, draftBase: { revision, fingerprint } };
+    }),
+  };
 }
 
 function projectedEdit(
@@ -349,6 +401,7 @@ export interface DesktopPreferenceBridge {
    * happened during the document's life, whether or not its notice comes.
    */
   readonly noticeFrom: number;
+  currentClearRevision?(): number;
   open(request: {
     readonly requestId: string;
     readonly importReport: PreferenceImportReport;
@@ -697,6 +750,12 @@ let backend: PreferenceBackend = localStorageBackend;
  */
 let desktopBridge: DesktopPreferenceBridge | null = null;
 let desktopPreferences: DesktopPreferences | null = null;
+/** Read main's accepted Clear without consuming either renderer notice. */
+export function currentDesktopClearRevision(): number | null {
+  if (desktopBridge === null) return null;
+  return desktopBridge.currentClearRevision?.() ?? -1;
+}
+
 let observedDesktopAdmission: PreferenceAdmission | null = null;
 const desktopAccountClearListeners = new Set<() => void>();
 const receiptFenceListeners = new Set<(accountId: string) => void>();
@@ -1674,6 +1733,13 @@ class DesktopPreferences implements PreferenceBackend {
         return;
       edit = { ...edit, initialize: parsed.state };
     }
+    if (edit !== undefined)
+      edit = withDraftEditBases(
+        key,
+        edit,
+        preferenceBaseline(key),
+        parseRecordValue(this.copyOf(key).served ?? "")?.state,
+      );
     this.writeDevice(
       key,
       { edit, listener, clearRevision: this.knownClear },
@@ -2813,8 +2879,15 @@ class DesktopPreferences implements PreferenceBackend {
     let value = copy.served;
     for (const write of copy.heldEdits.values()) value = write(value);
     this.show(key, copy, value);
-    if (record.draftProjection === true && this.copies.get(key) === copy)
+    if (record.draftProjection !== true || this.copies.get(key) !== copy)
+      return;
+    const previous = projectingDraftRecord;
+    projectingDraftRecord = key;
+    try {
       routedBaselines.get(key)?.rehydrate();
+    } finally {
+      projectingDraftRecord = previous;
+    }
   }
 
   /** Show `value` for `key`, telling the stores that read it. */

@@ -152,12 +152,12 @@ function readEntry(value: unknown, now: number): LandingDraftRetirement | null {
       hostDeleteConfirmedAt: confirmedAt,
       ...(isRecord(value.mirrored) &&
       typeof value.mirrored.fingerprint === "string" &&
-      typeof value.mirrored.editRevision === "number" &&
+      typeof value.mirrored.sentRevision === "number" &&
       typeof value.mirrored.successorId === "string"
         ? {
             mirrored: {
               fingerprint: value.mirrored.fingerprint,
-              editRevision: value.mirrored.editRevision,
+              sentRevision: value.mirrored.sentRevision,
               successorId: value.mirrored.successorId,
             },
           }

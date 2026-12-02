@@ -141,8 +141,8 @@ import {
   captureMirroredDraftDelivery,
   unbindNewChatDraftHost,
 } from "@/lib/drafts/draft-mirror-coordinator";
+import { isProjectingDraftRecord } from "@/lib/persist/preference-storage";
 import {
-  desktopLandingDraftAdmission,
   settleDesktopChatDraftSend,
   trackDesktopChatDraftSend,
 } from "@/lib/persist/landing-sends-port";
@@ -275,6 +275,7 @@ import {
 import {
   createEmptyNewConversationContent,
   newChatDraftFingerprint,
+  NEW_CONVERSATION_DRAFTS_KEY,
   useNewConversationModalStore,
   type NewConversationModalSeed,
 } from "@/stores/epics/new-conversation-modal-store";
@@ -395,7 +396,7 @@ function captureNewConversationDraft(epicId: string, hostId: string | null) {
     patch?.draftId ?? null,
     patch?.ownerHostId ?? hostId,
     patch === undefined ? undefined : newChatDraftFingerprint(patch),
-    patch?.revision,
+    patch?.admittedRevision,
   );
   return { patch, delivery };
 }
@@ -1498,10 +1499,8 @@ export function NewConversationModalBody(props: {
         const before = previous.draftPatchesByEpicId[epicId];
         const after = state.draftPatchesByEpicId[epicId];
         if (
-          before === undefined ||
-          before.draftId === null ||
-          before.draftId === after?.draftId ||
-          desktopLandingDraftAdmission(before.draftId) === "allowed"
+          !isProjectingDraftRecord(NEW_CONVERSATION_DRAFTS_KEY) ||
+          before === after
         )
           return;
         projectedDraftChanged.current = true;
