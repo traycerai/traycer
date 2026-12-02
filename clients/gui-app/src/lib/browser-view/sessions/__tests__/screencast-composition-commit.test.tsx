@@ -3,6 +3,7 @@ import { fireEvent } from "@testing-library/react";
 import type { ScreencastController } from "@/lib/browser-view/sessions/screencast-controller";
 import {
   FRAME_METADATA,
+  armRequests,
   armViaGesture,
   mountController,
   pageDialog,
@@ -49,6 +50,21 @@ function compose(imeInput: HTMLInputElement, text: string): void {
   composeTo(imeInput, text);
 }
 
+/**
+ * The engine ending the composition when focus leaves `field`, as Blink does
+ * inside the focus move, ahead of the blur: `committed` is what it commits.
+ */
+function endCompositionOnBlur(
+  field: HTMLInputElement,
+  committed: string,
+): void {
+  field.addEventListener(
+    "blur",
+    () => fireEvent.compositionEnd(field, { data: committed }),
+    { once: true },
+  );
+}
+
 describe("a press while the keyboard composes", () => {
   it.each(PRESS_TYPES)(
     "commits the composed text ahead of a %s press, once",
@@ -73,8 +89,8 @@ describe("a press while the keyboard composes", () => {
     },
   );
 
-  // The press lands outside the keyboard's field, so its composition stays
-  // open: what it adds afterwards was typed for the field the press chose.
+  // A keyboard that keeps its composition open across the press anyway: what
+  // it adds afterwards was typed for the field the press chose.
   it.each(PRESS_PATHS)(
     "sends what the keyboard composes after a %s press past what it committed",
     (pointerType) => {
@@ -270,7 +286,8 @@ describe("a press while the keyboard composes", () => {
 
   it("stamps the committed text for the plane it was composed on", () => {
     const mounted = mountController(undefined);
-    const { controller, overlay, imeInput, sent, setVideoPainting } = mounted;
+    const { controller, overlay, imeInput, imeSpareInput, sent } = mounted;
+    const { setVideoPainting } = mounted;
     setVideoPainting(true);
     controller.setCaptureMode("video");
     controller.noteViewportEpoch(4);
@@ -284,9 +301,9 @@ describe("a press while the keyboard composes", () => {
     controller.setCaptureMode("jpeg");
     const run = controller.noteFrameArrived(8, FRAME_METADATA);
     controller.notePresentedFrame({ sequence: 8, run });
-    compose(imeInput, "jpeg");
+    compose(imeSpareInput, "jpeg");
     press(overlay, "touch");
-    fireEvent.compositionEnd(imeInput, { data: "jpeg" });
+    fireEvent.compositionEnd(imeSpareInput, { data: "jpeg" });
 
     expect(pageInput(sent)).toEqual([
       "insertText video",
@@ -364,11 +381,14 @@ describe("a press while the keyboard composes", () => {
     "sends a %s press with no composition open as the press alone",
     (pointerType) => {
       const mounted = mountController(undefined);
-      const { controller, overlay, sent } = mounted;
+      const { controller, overlay, imeInput, sent } = mounted;
       armViaGesture(mounted, 1);
       controller.notePresentedFrame(presentedAt(7));
+      imeInput.focus();
 
       press(overlay, pointerType);
+
+      expect(document.activeElement).toBe(imeInput);
 
       const pointer = {
         kind: "pointer",
@@ -390,4 +410,108 @@ describe("a press while the keyboard composes", () => {
       ]);
     },
   );
+});
+
+describe("a press ends the keyboard's composition", () => {
+  it.each(PRESS_TYPES)(
+    "moves focus to the other input at a %s press and sends the text once",
+    (pointerType) => {
+      const mounted = mountController(undefined);
+      const { controller, overlay, imeInput, imeSpareInput, sent } = mounted;
+      armViaGesture(mounted, 1);
+      controller.notePresentedFrame(presentedAt(7));
+      imeInput.focus();
+
+      compose(imeInput, "t7user5");
+      endCompositionOnBlur(imeInput, "t7user5");
+      press(overlay, pointerType);
+
+      expect(document.activeElement).toBe(imeSpareInput);
+      compose(imeSpareInput, "next");
+      fireEvent.compositionEnd(imeSpareInput, { data: "next" });
+      expect(pageInput(sent)).toEqual([
+        "insertText t7user5",
+        "down",
+        "up",
+        "insertText next",
+      ]);
+    },
+  );
+
+  it("moves focus back at the next press that ends a composition", () => {
+    const mounted = mountController(undefined);
+    const { controller, overlay, imeInput, imeSpareInput, sent } = mounted;
+    armViaGesture(mounted, 1);
+    controller.notePresentedFrame(presentedAt(7));
+    imeInput.focus();
+
+    compose(imeInput, "one");
+    endCompositionOnBlur(imeInput, "one");
+    press(overlay, "touch");
+    compose(imeSpareInput, "two");
+    endCompositionOnBlur(imeSpareInput, "two");
+    press(overlay, "touch");
+
+    expect(document.activeElement).toBe(imeInput);
+    expect(pageInput(sent)).toEqual([
+      "insertText one",
+      "down",
+      "up",
+      "insertText two",
+      "down",
+      "up",
+    ]);
+  });
+
+  it.each([
+    [
+      "a page dialog",
+      (controller: ScreencastController) =>
+        controller.setActiveDialog(pageDialog(1)),
+    ],
+    [
+      "a navigation",
+      (controller: ScreencastController) =>
+        controller.noteNavState("https://second.test", false),
+    ],
+    [
+      "a lost arm",
+      (controller: ScreencastController) => controller.clearLocalArm(false),
+    ],
+  ] as const)(
+    "ends a composition %s took the field of, and sends none of it",
+    (_cause, displace) => {
+      const mounted = mountController(undefined);
+      const { controller, overlay, imeInput, imeSpareInput, sent } = mounted;
+      controller.noteNavState("https://first.test", false);
+      armViaGesture(mounted, 1);
+      controller.notePresentedFrame(presentedAt(7));
+      imeInput.focus();
+
+      compose(imeInput, "abc");
+      endCompositionOnBlur(imeInput, "abc");
+      displace(controller);
+      press(overlay, "touch");
+      controller.noteArmed(2);
+
+      expect(document.activeElement).toBe(imeSpareInput);
+      expect(sent.filter((frame) => frame.kind === "insertText")).toEqual([]);
+    },
+  );
+
+  it("asks for control once at an unarmed press that ends a composition", () => {
+    const { controller, overlay, imeInput, imeSpareInput, sent } =
+      mountController(undefined);
+    controller.notePresentedFrame(presentedAt(7));
+    imeInput.focus();
+
+    compose(imeInput, "t7user5");
+    endCompositionOnBlur(imeInput, "t7user5");
+    press(overlay, "touch");
+    controller.noteArmed(1);
+
+    expect(document.activeElement).toBe(imeSpareInput);
+    expect(armRequests(sent)).toEqual([{ kind: "arm", armEpoch: 1 }]);
+    expect(pageInput(sent)).toEqual(["insertText t7user5", "down", "up"]);
+  });
 });

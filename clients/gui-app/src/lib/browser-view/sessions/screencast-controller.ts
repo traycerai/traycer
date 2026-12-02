@@ -97,6 +97,12 @@ export interface ScreencastSessionRefs {
   /** The video plane's paint surface; null on a tile that never negotiated. */
   readonly videoRef: RefObject<HTMLVideoElement | null>;
   readonly imeInputRef: RefObject<HTMLInputElement | null>;
+  /**
+   * A second hidden input, wired the same as the first. A press during a
+   * composition moves focus to whichever of the two does not hold it, because
+   * a keyboard ends its composition only when a different field takes focus.
+   */
+  readonly imeSpareInputRef: RefObject<HTMLInputElement | null>;
 }
 
 export interface ScreencastOverlayHandlers {
@@ -123,7 +129,9 @@ export interface ScreencastImeHandlers {
   readonly onKeyDown: (event: ReactKeyboardEvent<HTMLInputElement>) => void;
   readonly onKeyUp: (event: ReactKeyboardEvent<HTMLInputElement>) => void;
   readonly onPaste: (event: ReactClipboardEvent<HTMLInputElement>) => void;
-  readonly onCompositionStart: () => void;
+  readonly onCompositionStart: (
+    event: ReactCompositionEvent<HTMLInputElement>,
+  ) => void;
   readonly onCompositionEnd: (
     event: ReactCompositionEvent<HTMLInputElement>,
   ) => void;
@@ -616,11 +624,19 @@ export function createScreencastController(options: {
   let compositionVoidedBy: CompositionVoid | null = null;
   /**
    * What presses committed of the open composition, or `null` when none has;
-   * reset when a composition starts and read only while one is open. The
-   * keyboard keeps composing across a press, which lands outside its field,
-   * so only what it adds past this is still to be sent.
+   * reset when a composition starts and read only while one is open. A
+   * keyboard that keeps composing across a press sends what it adds past this
+   * to the field the press chose.
    */
   let compositionCommitted: string | null = null;
+  /**
+   * The hidden input holding the keyboard's open composition, whoever it was
+   * typed for, or `null` when none is open. Unlike `composing`, a lost arm
+   * does not clear it: nothing here ended the keyboard's composition.
+   */
+  let compositionInput: HTMLInputElement | null = null;
+  /** Which hidden input typing goes to: the one of the two that last took focus. */
+  let spareInputHasKeys = false;
   let frameSize: ScreencastFrameSize | null = null;
   let capturedPointer: CapturedPointer | null = null;
   let activeTouch: ActiveTouch | null = null;
@@ -1309,22 +1325,39 @@ export function createScreencastController(options: {
       : "";
   };
 
+  const keyInput = (): HTMLInputElement | null =>
+    (spareInputHasKeys ? refs.imeSpareInputRef : refs.imeInputRef).current;
+
+  const isKeyInput = (target: EventTarget | null): boolean =>
+    target !== null &&
+    (target === refs.imeInputRef.current ||
+      target === refs.imeSpareInputRef.current);
+
   /**
    * A press commits the open composition, as a tap elsewhere does in a
    * browser: what the input holds of it goes to the field it was typed for,
-   * ahead of the press. The keyboard's own composition stays open, so what it
-   * adds afterwards goes to the field the press chose.
+   * ahead of the press. Then, while that input has focus, focus moves to the
+   * other hidden input, which is what makes the keyboard end its composition:
+   * Android restarts its input connection for a new focused node, and iOS
+   * starts a new input session. Refocusing the same input changes nothing on
+   * either. The engine's own end of the composition, during that move, sends
+   * nothing more: the press has committed it already.
    */
   const commitCompositionForPress = (): void => {
-    if (!composing || compositionVoidedBy !== null) {
+    if (composing && compositionVoidedBy === null) {
+      setPendingKey(null);
+      const composed = compositionInput?.value ?? "";
+      const added = addedToComposition(composed);
+      if (added !== "") commitText(added, typedStamp());
+      compositionCommitted = composed;
+    } else {
       invalidateTextTarget("displaced");
-      return;
     }
-    setPendingKey(null);
-    const composed = refs.imeInputRef.current?.value ?? "";
-    const added = addedToComposition(composed);
-    if (added !== "") commitText(added, typedStamp());
-    compositionCommitted = composed;
+    if (compositionInput === null || compositionInput !== keyInput()) return;
+    const otherKeyInput = spareInputHasKeys
+      ? refs.imeInputRef
+      : refs.imeSpareInputRef;
+    otherKeyInput.current?.focus();
   };
 
   /** A press refused before it reached the page, in the order it was made. */
@@ -1683,7 +1716,7 @@ export function createScreencastController(options: {
         if (unaimed) noteLostPress();
       }
     }
-    refs.imeInputRef.current?.focus();
+    keyInput()?.focus();
   };
 
   const onPointerMove = (event: ReactPointerEvent<HTMLButtonElement>): void => {
@@ -1966,7 +1999,7 @@ export function createScreencastController(options: {
       clientX: touch.startX,
       clientY: touch.startY,
     });
-    if (aimed) refs.imeInputRef.current?.focus();
+    if (aimed) keyInput()?.focus();
     if (activeArmEpoch !== null) {
       logTap(aimed ? "sent" : "stale-frame", downSequence);
       sendPointerClick(pressed, released, press);
@@ -2299,7 +2332,7 @@ export function createScreencastController(options: {
         accept,
         promptText,
       });
-      refs.imeInputRef.current?.focus();
+      keyInput()?.focus();
     },
     handleTileKeyDown: (event) => {
       const tile = refs.tileRef.current;
@@ -2311,7 +2344,7 @@ export function createScreencastController(options: {
         event.preventDefault();
         event.stopPropagation();
         claimedLocalCodes.add(event.code);
-        if (document.activeElement === refs.imeInputRef.current) {
+        if (isKeyInput(document.activeElement)) {
           releaseForwardedPageKeys();
         }
         focusScreencastAddressBar(tile);
@@ -2339,7 +2372,7 @@ export function createScreencastController(options: {
         // does for the address bar above - so the page has to be told about
         // the keys it still believes are down, or the modifier this chord was
         // typed with stays stuck there.
-        if (document.activeElement === refs.imeInputRef.current) {
+        if (isKeyInput(document.activeElement)) {
           releaseForwardedPageKeys();
         }
         requestNewTab();
@@ -2362,7 +2395,7 @@ export function createScreencastController(options: {
         // Before the callback, not after: the close retires the row
         // synchronously, and the frames have to go out while this stream is
         // still up.
-        if (document.activeElement === refs.imeInputRef.current) {
+        if (isKeyInput(document.activeElement)) {
           releaseForwardedPageKeys();
         }
         requestCloseTab();
@@ -2378,14 +2411,14 @@ export function createScreencastController(options: {
     },
     handleDocumentKeyUp: (event) => {
       // The tab's own input forwards its key-ups itself.
-      if (event.target === refs.imeInputRef.current) return;
+      if (isKeyInput(event.target)) return;
       sendOwedKeyUp(event, "outside");
     },
     handleBeforeInput: (event) => {
       // The held key is about to become composed text, which reaches the page
       // when the composition ends.
       if (
-        event.target === refs.imeInputRef.current &&
+        isKeyInput(event.target) &&
         event.inputType === "insertCompositionText"
       ) {
         setPendingKey(null);
@@ -2441,7 +2474,7 @@ export function createScreencastController(options: {
     overlayHandlers: {
       onFocus: (event) => {
         if (isWindowFocusRestore(event.target)) return;
-        refs.imeInputRef.current?.focus();
+        keyInput()?.focus();
       },
       onPointerEnter: preArm,
       // A speculative claim the pointer merely raised is released the moment
@@ -2499,6 +2532,8 @@ export function createScreencastController(options: {
     },
     imeHandlers: {
       onFocus: (event) => {
+        spareInputHasKeys =
+          event.currentTarget === refs.imeSpareInputRef.current;
         // The window handing focus back after an unlock or app switch is not
         // the person reaching for the tab again.
         if (isWindowFocusRestore(event.target)) return;
@@ -2523,10 +2558,11 @@ export function createScreencastController(options: {
         // and is held for the grant.
         commitText(text, typedStamp());
       },
-      onCompositionStart: () => {
+      onCompositionStart: (event) => {
         // The key that started it is part of the composition, not a key.
         setPendingKey(null);
         composing = true;
+        compositionInput = event.currentTarget;
         compositionCommitted = null;
         compositionVoidedBy = null;
         if (activeDialog !== null) compositionVoidedBy = "displaced";
@@ -2549,6 +2585,7 @@ export function createScreencastController(options: {
         // must neither be typed nor ask the new owner for control.
         const ownComposition = composing;
         composing = false;
+        if (event.currentTarget === compositionInput) compositionInput = null;
         listeners.onComposingChange(false);
         event.currentTarget.value = "";
         if (!ownComposition) return;
