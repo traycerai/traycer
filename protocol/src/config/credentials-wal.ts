@@ -16,6 +16,7 @@ import {
   type StoredCredentials,
 } from "./credentials";
 import { withCredentialsLock } from "./credentials-lock";
+import { recordCredentialsSignOut } from "./credentials-sign-out";
 
 /**
  * Write-ahead log for credentials mutations (credentials-file token-store tech
@@ -26,8 +27,8 @@ import { withCredentialsLock } from "./credentials-lock";
  * provably landed) or rolls it back (it did not).
  *
  * The sidecar also carries the sign-out tombstone (`lastMutation: "signOut"`)
- * and the monotonic mtime floor that survives a delete->recreate, so the host's
- * mtime-equality owner cache can never serve a stale owner.
+ * and the mtime floor that keeps writes to the managed credentials file
+ * advancing across deletion and recreation.
  */
 export type MutationKind = "signIn" | "rotate" | "signOut" | "updateProfile";
 
@@ -268,6 +269,7 @@ export async function commitMutation(args: {
         ).mtimeMs;
       } else {
         await deleteCredentialsFile(paths.credentialsPath);
+        await recordCredentialsSignOut(paths.credentialsPath);
         mtimeMs = null;
       }
       // 3. Finalize: the committed state.
@@ -318,7 +320,7 @@ export async function recoverPending(args: {
 
   if (pending.op === "signOut") {
     await deleteCredentialsFile(paths.credentialsPath);
-    return finalize(paths.metaPath, {
+    return finalizeSignOut(paths, {
       epoch: pending.nextEpoch,
       lastMutation: "signOut",
       mtimeFloorMs: pending.floorCandidate,
@@ -351,21 +353,29 @@ export async function recoverPending(args: {
     return recovered;
   }
 
-  // Apply never landed -> roll back to the committed base, dropping the intent.
-  // If that base is a sign-out tombstone, F must be absent: a stale/foreign
-  // writer may have left a *different* valid file that the sidecar-blind host
-  // would otherwise adopt, resurrecting the logged-out session. Restore absence,
-  // carrying the floor above any stray file's mtime so a later sign-in outranks.
+  // A mismatching file over a committed sign-out is not a landed write.
+  // Restore absence before any write. The existing tombstone also makes an
+  // absent-file retry publish the sign-out before it clears the pending write.
   if (state.lastMutation === "signOut") {
-    const strayFloor = await fileMtimeMsOrZero(paths.credentialsPath);
     await deleteCredentialsFile(paths.credentialsPath);
-    return finalize(paths.metaPath, {
+    // The committed sign-out's receipts and watermark stay as they are: the
+    // write that never landed added none.
+    return finalizeSignOut(paths, {
       ...state,
-      mtimeFloorMs: Math.max(state.mtimeFloorMs, strayFloor),
+      mtimeFloorMs: Math.max(state.mtimeFloorMs, pending.floorCandidate),
       pending: null,
     });
   }
   return finalize(paths.metaPath, { ...state, pending: null });
+}
+
+/** Publish the sign-out marker, then commit `signedOut` whole. */
+async function finalizeSignOut(
+  paths: CommitPaths,
+  signedOut: SidecarState,
+): Promise<SidecarState> {
+  await recordCredentialsSignOut(paths.credentialsPath);
+  return finalize(paths.metaPath, signedOut);
 }
 
 /**
