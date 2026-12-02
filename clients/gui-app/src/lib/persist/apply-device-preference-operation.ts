@@ -295,7 +295,6 @@ function isDraftOperation(
   return (
     operation.kind === "bot-box-write" ||
     operation.kind === "bot-box-reply" ||
-    operation.kind === "draft-entries-adopt" ||
     operation.kind === "draft-fences-move"
   );
 }

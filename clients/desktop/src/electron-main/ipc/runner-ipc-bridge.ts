@@ -1664,7 +1664,7 @@ export class RunnerIpcBridge {
     this.safeSendToWindow(
       windowId,
       RunnerHostEvent.perWindowStateChange,
-      this.perWindowState.get(windowId),
+      this.perWindowState.landingProjection(windowId),
     );
     this.safeSendToWindow(
       windowId,

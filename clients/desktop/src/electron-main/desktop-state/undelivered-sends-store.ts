@@ -126,14 +126,6 @@ export interface UndeliveredSendsClearFence {
   readonly cutoff: number;
 }
 
-/**
- * The import ledger's key for the one-time import from Local Storage. The
- * file's own `imported` mark is written in the same rename as the import and
- * puts the key back after a crash before the ledger had it, as a route's
- * envelope mark does.
- */
-export const UNDELIVERED_SENDS_IMPORT_KEY = "undelivered-sends:imported";
-
 /** What the store needs from `DesktopStateService`. */
 export interface UndeliveredSendsLedger {
   clearFence(): UndeliveredSendsClearFence | null;
@@ -141,10 +133,12 @@ export interface UndeliveredSendsLedger {
   removeOnClear(names: () => readonly string[]): () => void;
   /** The live clear revision, known before the ledger is read. */
   liveClearRevision(): number;
+  /** An accepted Clear is not yet proven on disk. */
+  clearAwaitingProof(): boolean;
   /** An accepted clear has yet to remove this file. */
   clearOwes(name: string): boolean;
-  retireImportKey(key: string): void;
-  importKeyRetired(key: string): boolean;
+  /** The sends' legacy import is marked and not yet proven applied. */
+  legacyFamilyPending(family: "sends"): boolean;
   onChange(listener: (change: { readonly kind: string }) => void): () => void;
 }
 
@@ -159,19 +153,30 @@ interface HeldJournal {
   readonly seq: number;
   /** Each key's last value; `null` when it was removed. Replayed as written. */
   readonly writes: ReadonlyMap<string, string | null>;
-  /** Local Storage's copies; taken at replay only into an unimported store. */
-  readonly imported: Readonly<Record<string, string>> | null;
   /**
    * Each store's last delivered cap. Replayed over the whole store: judged
    * on the held view alone it can trim nothing the file holds.
    */
   readonly caps: ReadonlyMap<UndeliveredSendStoreName, number>;
+  /** The stores removed whole before the legacy sends were taken in. */
+  readonly wiped: ReadonlySet<UndeliveredSendStoreName>;
 }
 
 type ReadyState = {
   readonly kind: "ready";
   readonly entries: ReadonlyMap<string, string>;
+  /**
+   * The file's receipt that it took the legacy sends in, written in the same
+   * rename as them and kept by every later write: a replay of their stage
+   * then changes nothing.
+   */
   readonly imported: boolean;
+  /**
+   * Before the receipt: the stores a window removed whole. The legacy
+   * sends of those stores came from before the removal and are not taken
+   * in; the receipt's write drops the list.
+   */
+  readonly wipedBeforeImport: ReadonlySet<UndeliveredSendStoreName>;
 };
 
 type StoreState =
@@ -364,17 +369,25 @@ export class UndeliveredSendsStore {
     let base: ReadyState;
     switch (parsed.kind) {
       case "ok":
+        // A legacy import's receipt is what lets its stage go: one an earlier
+        // launch left unproven is served, or written over, only once proven.
+        if (parsed.imported) {
+          try {
+            this.options.fs.syncDirectory(this.options.directory);
+          } catch (error) {
+            this.hold("could not prove the file", true, error);
+            return;
+          }
+        }
         this.text = read.text;
         this.replayedJournals = parsed.replayed;
-        if (parsed.imported) this.retireImport();
         base = {
           kind: "ready",
           // No window can have seen a record from before this load, so a
           // tombstone has nothing left to fence.
           entries: withoutTombstones(parsed.entries),
-          imported: this.options.ledger.importKeyRetired(
-            UNDELIVERED_SENDS_IMPORT_KEY,
-          ),
+          imported: parsed.imported,
+          wipedBeforeImport: parsed.wipedBeforeImport,
         };
         break;
       case "newer":
@@ -383,9 +396,15 @@ export class UndeliveredSendsStore {
       case "unreadable":
         if (!this.setAside(parsed.reason)) return;
         this.text = null;
-        // The file is written only after the import, so it was imported.
-        this.retireImport();
-        base = { kind: "ready", entries: new Map(), imported: true };
+        // Its receipt cannot be read, which is no proof it is absent: legacy
+        // sends it may have taken in, and that were delivered since, must not
+        // come back.
+        base = {
+          kind: "ready",
+          entries: new Map(),
+          imported: true,
+          wipedBeforeImport: new Set(),
+        };
         break;
     }
     const replayed = this.replayJournals(base, fence);
@@ -448,11 +467,97 @@ export class UndeliveredSendsStore {
     return undeliveredSendImageHashes(this.state.entries);
   }
 
+  /**
+   * The sends' legacy import: each entry put where the store holds nothing
+   * at its key, with the file's receipt, in one proven rename. A file whose
+   * receipt is already there takes nothing, and no store removed whole
+   * before it takes anything. Throws unless the receipt is proven on disk:
+   * only then may the stage that holds the batch go.
+   */
+  applyLegacy(entries: Readonly<Record<string, string>>): void {
+    if (this.state.kind !== "ready") this.load();
+    const fence = this.options.ledger.clearFence();
+    const ready = this.state;
+    if (fence === null || ready.kind !== "ready") {
+      throw new Error("undelivered sends are not readable");
+    }
+    // A receipt read back from the file is not proven by this launch.
+    if (ready.imported) {
+      this.options.fs.syncDirectory(this.options.directory);
+      return;
+    }
+    const next = new Map(ready.entries);
+    const changed: string[] = [];
+    for (const [key, value] of Object.entries(entries)) {
+      const store = undeliveredSendStoreOf(key);
+      if (
+        store === null ||
+        ready.wipedBeforeImport.has(store) ||
+        next.has(key)
+      ) {
+        continue;
+      }
+      next.set(key, value);
+      changed.push(key);
+    }
+    this.commitProven(
+      {
+        kind: "ready",
+        entries: next,
+        imported: true,
+        wipedBeforeImport: new Set(),
+      },
+      fence,
+    );
+    // Local Storage's own record maps carry tombstones too.
+    this.markUnmarkedTombstones();
+    if (changed.length > 0) this.emit(changed);
+  }
+
+  /**
+   * Make `next` the store's state only once it is proven on disk. A rename
+   * whose sync failed is taken back where it can be, and nothing of it is
+   * served or written over: memory keeps what was proven, and the import's
+   * retry writes it again. Throws unless proven.
+   */
+  private commitProven(
+    next: ReadyState,
+    fence: UndeliveredSendsClearFence,
+  ): void {
+    const text = fileText(next, fence.generation, this.replayedJournals);
+    const outcome = this.writeText(text);
+    if (outcome.kind === "committed") {
+      this.state = next;
+      this.text = text;
+      this.settleRewrite();
+      return;
+    }
+    if (outcome.kind === "uncertain") {
+      if (this.text === null) this.unlinkAt(this.path);
+      else this.writeText(this.text);
+    }
+    throw new Error("the legacy sends could not be saved");
+  }
+
   call(
     request: UndeliveredSendsRequest,
     caller: UndeliveredSendsCaller,
   ): UndeliveredSendsAnswer {
     this.forgetClosedWindows(caller.liveWindowIds);
+    // Nothing is read or written under a Clear before its proof, journal
+    // included: the Clear's proven change empties the store and its journal.
+    if (this.options.ledger.clearAwaitingProof()) {
+      return unavailable("a clear is not yet saved");
+    }
+    // Until the legacy sends and the receipt are on disk, nothing changes
+    // the store: a replay of their stage puts back only what is not there.
+    if (
+      request.kind === "write" &&
+      this.options.ledger.legacyFamilyPending("sends") &&
+      !(this.state.kind === "ready" && this.state.imported)
+    ) {
+      return unavailable("earlier sends are still being taken in");
+    }
     if (
       (this.state.kind === "held" || this.state.kind === "journaling") &&
       this.state.retry
@@ -490,35 +595,6 @@ export class UndeliveredSendsStore {
           changedKeys: [],
           evictedKeys: [],
         };
-      case "import": {
-        if (ready.imported)
-          return {
-            response: { kind: "imported" },
-            changedKeys: [],
-            evictedKeys: [],
-          };
-        const entries = new Map(ready.entries);
-        const changed: string[] = [];
-        for (const [key, value] of Object.entries(request.entries)) {
-          if (undeliveredSendStoreOf(key) === null || entries.has(key))
-            continue;
-          entries.set(key, value);
-          changed.push(key);
-        }
-        const committed = this.commit(
-          { kind: "ready", entries, imported: true },
-          fence,
-        );
-        if (committed !== null) return unavailable(committed);
-        // Local Storage's own record maps carry tombstones too.
-        this.markUnmarkedTombstones();
-        this.retireImport();
-        return {
-          response: { kind: "imported" },
-          changedKeys: changed,
-          evictedKeys: [],
-        };
-      }
       case "write": {
         // Synchronous from decision to write in the renderer, so a write
         // from below the live revision began before a clear main accepted.
@@ -544,14 +620,29 @@ export class UndeliveredSendsStore {
           changedKeys: applied.changedKeys,
           evictedKeys: applied.evictedKeys,
         } as const;
-        if (applied.changedKeys.length === 0) return written;
+        // A store removed whole before the receipt is written down even when
+        // it held nothing: the legacy sends it held before are not taken in.
+        const wipedBeforeImport = ready.imported
+          ? ready.wipedBeforeImport
+          : withWiped(ready.wipedBeforeImport, request.writes);
+        if (
+          applied.changedKeys.length === 0 &&
+          wipedBeforeImport === ready.wipedBeforeImport
+        ) {
+          return written;
+        }
         const reclaimed = this.reclaimableTombstones(
           new Set(applied.changedKeys),
         );
         const entries = new Map(applied.entries);
         for (const { key } of reclaimed) entries.delete(key);
         const committed = this.commit(
-          { kind: "ready", entries, imported: ready.imported },
+          {
+            kind: "ready",
+            entries,
+            imported: ready.imported,
+            wipedBeforeImport,
+          },
           fence,
         );
         if (committed !== null) return unavailable(committed);
@@ -622,31 +713,6 @@ export class UndeliveredSendsStore {
           changedKeys: [],
           evictedKeys: [],
         };
-      case "import": {
-        if (held.journal.imported !== null)
-          return {
-            response: { kind: "imported" },
-            changedKeys: [],
-            evictedKeys: [],
-          };
-        // Not served: whether the file already took an import is unknown
-        // until the ledger reads, and copies of an import must not come back.
-        const offered: Record<string, string> = {};
-        for (const [key, value] of Object.entries(request.entries)) {
-          if (undeliveredSendStoreOf(key) !== null) offered[key] = value;
-        }
-        const seq = this.journalSeq(held.journal);
-        if (seq === null) return unavailable("could not order the held sends");
-        const journal = { ...held.journal, seq, imported: offered };
-        const failure = this.writeJournal(held.journal, journal);
-        if (failure !== null) return failure;
-        this.state = { ...held, journal };
-        return {
-          response: { kind: "imported" },
-          changedKeys: [],
-          evictedKeys: [],
-        };
-      }
       case "write": {
         if (request.clearRevision < revision) {
           return {
@@ -675,14 +741,21 @@ export class UndeliveredSendsStore {
         const capsChanged = [...caps].some(
           ([name, keep]) => held.journal.caps.get(name) !== keep,
         );
-        if (applied.changedKeys.length === 0 && !capsChanged) return written;
+        const wiped = withWiped(held.journal.wiped, request.writes);
+        if (
+          applied.changedKeys.length === 0 &&
+          !capsChanged &&
+          wiped === held.journal.wiped
+        ) {
+          return written;
+        }
         const writes = new Map(held.journal.writes);
         for (const key of applied.changedKeys) {
           writes.set(key, applied.entries.get(key) ?? null);
         }
         const seq = this.journalSeq(held.journal);
         if (seq === null) return unavailable("could not order the held sends");
-        const journal = { ...held.journal, seq, writes, caps };
+        const journal = { ...held.journal, seq, writes, caps, wiped };
         const failure = this.writeJournal(held.journal, journal);
         if (failure !== null) return failure;
         this.state = { ...held, entries: applied.entries, journal };
@@ -707,8 +780,8 @@ export class UndeliveredSendsStore {
         name: this.journalName,
         seq: 0,
         writes: new Map(),
-        imported: null,
         caps: new Map(),
+        wiped: new Set(),
       },
       retry: false,
     };
@@ -780,14 +853,7 @@ export class UndeliveredSendsStore {
         left.seq - right.seq || left.name.localeCompare(right.name),
     );
     let entries = new Map(base.entries);
-    let imported = base.imported;
     for (const journal of journals) {
-      if (journal.imported !== null && !imported) {
-        for (const [key, value] of Object.entries(journal.imported)) {
-          if (!entries.has(key)) entries.set(key, value);
-        }
-        imported = true;
-      }
       for (const [key, value] of journal.writes) {
         if (value === null) entries.delete(key);
         else entries.set(key, value);
@@ -804,7 +870,17 @@ export class UndeliveredSendsStore {
         ).entries,
       );
     }
-    const next: ReadyState = { kind: "ready", entries, imported };
+    const next: ReadyState = {
+      kind: "ready",
+      entries,
+      imported: base.imported,
+      wipedBeforeImport: base.imported
+        ? base.wipedBeforeImport
+        : new Set([
+            ...base.wipedBeforeImport,
+            ...journals.flatMap(({ wiped }) => [...wiped]),
+          ]),
+    };
     const replayedAfter = [...replayed, ...journals.map(({ name }) => name)];
     // Proven before any journal goes: one only renamed into place can still
     // be lost with the folder.
@@ -820,7 +896,6 @@ export class UndeliveredSendsStore {
     this.text = text;
     this.replayedJournals = replayedAfter;
     this.settleRewrite();
-    if (imported) this.retireImport();
     this.removeHeldFiles(
       journals.flatMap(({ name }) => withBackup(name)),
       "now",
@@ -1116,6 +1191,7 @@ export class UndeliveredSendsStore {
         kind: "ready",
         entries: parsed.entries,
         imported: parsed.imported,
+        wipedBeforeImport: parsed.wipedBeforeImport,
       };
       // A tombstone reclaimed in memory may be back with the older file.
       this.markUnmarkedTombstones();
@@ -1159,16 +1235,16 @@ export class UndeliveredSendsStore {
   private acceptClear(): void {
     const fence = this.options.ledger.clearFence();
     if (fence === null) return;
-    // A clear also sweeps Local Storage: nothing there may be imported after it.
-    const next = {
+    // The clear retired the legacy sends with every family not yet taken in.
+    const next: ReadyState = {
       kind: "ready",
       entries: new Map<string, string>(),
       imported: true,
-    } as const;
+      wipedBeforeImport: new Set(),
+    };
     cancelTimer(this.retry);
     this.retry = null;
     this.retryAttempt = 0;
-    this.retireImport();
     // The clear owns the journal it was told of, written or not: a later one
     // takes a name no clear has.
     this.journalName = this.newJournalName();
@@ -1347,10 +1423,6 @@ export class UndeliveredSendsStore {
       }
       this.tombstones.set(key, { seq: this.seq, writer: null });
     }
-  }
-
-  private retireImport(): void {
-    this.options.ledger.retireImportKey(UNDELIVERED_SENDS_IMPORT_KEY);
   }
 
   /** Write the store under the clear's generation; until it lands, retry. */
@@ -1535,6 +1607,7 @@ type ParsedFile =
       readonly kind: "ok";
       readonly entries: ReadonlyMap<string, string>;
       readonly imported: boolean;
+      readonly wipedBeforeImport: ReadonlySet<UndeliveredSendStoreName>;
       /** Written before the clear cutoff: its entries are not served. */
       readonly cleared: boolean;
       /** The held journals its entries already hold. */
@@ -1550,6 +1623,7 @@ function parseFile(text: string | null, cutoff: number): ParsedFile {
       kind: "ok",
       entries: new Map(),
       imported: false,
+      wipedBeforeImport: new Set(),
       cleared: false,
       replayed: [],
     };
@@ -1573,6 +1647,7 @@ function parseFile(text: string | null, cutoff: number): ParsedFile {
     return { kind: "unreadable", reason: "bad envelope" };
   }
   const imported = parsed.imported === true;
+  const wipedBeforeImport = storeNames(parsed.wipedBeforeImport);
   const replayed = Array.isArray(parsed.replayedJournals)
     ? parsed.replayedJournals.filter(
         (name): name is string => typeof name === "string",
@@ -1589,6 +1664,7 @@ function parseFile(text: string | null, cutoff: number): ParsedFile {
       kind: "ok",
       entries: new Map(),
       imported,
+      wipedBeforeImport,
       cleared: true,
       replayed,
     };
@@ -1600,7 +1676,14 @@ function parseFile(text: string | null, cutoff: number): ParsedFile {
     }
     entries.set(key, value);
   }
-  return { kind: "ok", entries, imported, cleared: false, replayed };
+  return {
+    kind: "ok",
+    entries,
+    imported,
+    wipedBeforeImport,
+    cleared: false,
+    replayed,
+  };
 }
 
 function fileText(
@@ -1612,6 +1695,9 @@ function fileText(
     formatVersion: FORMAT_VERSION,
     generation,
     imported: state.imported,
+    ...(state.wipedBeforeImport.size === 0
+      ? {}
+      : { wipedBeforeImport: [...state.wipedBeforeImport] }),
     ...(replayedJournals.length === 0 ? {} : { replayedJournals }),
     body: { entries: Object.fromEntries(state.entries) },
   })}\n`;
@@ -1628,8 +1714,8 @@ function journalText(journal: HeldJournal): string {
     body: {
       seq: journal.seq,
       writes: Object.fromEntries(journal.writes),
-      imported: journal.imported,
       caps: Object.fromEntries(journal.caps),
+      ...(journal.wiped.size === 0 ? {} : { wiped: [...journal.wiped] }),
     },
   })}\n`;
 }
@@ -1654,17 +1740,6 @@ function parseJournal(name: string, text: string): HeldJournal | null {
     if (value !== null && typeof value !== "string") return null;
     writes.set(key, value);
   }
-  const rawImported = parsed.body.imported;
-  let imported: Record<string, string> | null = null;
-  if (rawImported !== null) {
-    if (!isRecord(rawImported)) return null;
-    imported = {};
-    for (const [key, value] of Object.entries(rawImported)) {
-      if (typeof value !== "string" || undeliveredSendStoreOf(key) === null)
-        return null;
-      imported[key] = value;
-    }
-  }
   const caps = new Map<UndeliveredSendStoreName, number>();
   const rawCaps = parsed.body.caps;
   if (!isRecord(rawCaps)) return null;
@@ -1677,7 +1752,7 @@ function parseJournal(name: string, text: string): HeldJournal | null {
   const seq = parsed.body.seq;
   if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 1)
     return null;
-  return { name, seq, writes, imported, caps };
+  return { name, seq, writes, caps, wiped: storeNames(parsed.body.wiped) };
 }
 
 function withoutTombstones(
@@ -1712,9 +1787,31 @@ function withBackup(name: string): readonly string[] {
 function isEmptyJournal(journal: HeldJournal): boolean {
   return (
     journal.writes.size === 0 &&
-    journal.imported === null &&
-    journal.caps.size === 0
+    journal.caps.size === 0 &&
+    journal.wiped.size === 0
   );
+}
+
+/** The store names a list holds; anything else in it is dropped. */
+function storeNames(value: unknown): ReadonlySet<UndeliveredSendStoreName> {
+  const names = new Set<UndeliveredSendStoreName>();
+  if (!Array.isArray(value)) return names;
+  for (const item of value) {
+    const name = typeof item === "string" ? undeliveredSendStoreOf(item) : null;
+    if (name !== null && name === item) names.add(name);
+  }
+  return names;
+}
+
+/** `wiped` with every store `writes` removes whole; `wiped` itself when none is new. */
+function withWiped(
+  wiped: ReadonlySet<UndeliveredSendStoreName>,
+  writes: readonly UndeliveredSendWrite[],
+): ReadonlySet<UndeliveredSendStoreName> {
+  const added = writes.flatMap((write) =>
+    write.kind === "remove-store" && !wiped.has(write.name) ? [write.name] : [],
+  );
+  return added.length === 0 ? wiped : new Set([...wiped, ...added]);
 }
 
 function cancelTimer(timer: DesktopStateTimer | null): void {

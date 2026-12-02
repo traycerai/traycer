@@ -44,6 +44,7 @@ import {
 import type { DraftImagesBridge } from "@traycer-clients/shared/platform/draft-images";
 import type { ImageBytes } from "@/lib/attachments/image-bytes";
 import { desktopDraftImages } from "@/lib/composer/draft-images-bridge";
+import { desktopLegacyImport } from "@/lib/persist/legacy-import-bridge";
 import { importLegacyLandingImages } from "@/lib/composer/landing-image-legacy-import";
 import { appLogger } from "@/lib/logger";
 import { PERSIST_PREFIX } from "@/lib/persist/keys";
@@ -407,6 +408,18 @@ function beginLifetime(): WriteLifetime {
  */
 export function startImageWrite(): LandingImageWrite {
   const lifetime = beginLifetime();
+  return { put: (bytes) => putUnder(lifetime, bytes) };
+}
+
+/**
+ * Begin a write under the clear revision `revision`, which an operation that
+ * spans several writes was admitted under: once this window adopts a later
+ * clear, or main has accepted one, every put is refused.
+ */
+export function startImageWriteUnder(revision: number): LandingImageWrite {
+  const desktop = desktopDraftImages();
+  const lifetime: WriteLifetime =
+    desktop === null ? null : { desktop, revision };
   return { put: (bytes) => putUnder(lifetime, bytes) };
 }
 
@@ -1005,6 +1018,7 @@ function legacyImportCompleted(): Promise<boolean> {
 }
 
 const desktopAtLoad = desktopDraftImages();
+const legacyAtLoad = desktopLegacyImport();
 if (desktopAtLoad !== null) {
   const adoptApplied = (): void => {
     const revision = preferencesAppliedClear();
@@ -1012,7 +1026,11 @@ if (desktopAtLoad !== null) {
   };
   subscribeAppliedClear(adoptApplied);
   adoptApplied();
-  const importing: Promise<boolean> = importLegacyLandingImages(desktopAtLoad)
+  const importing: Promise<boolean> = (
+    legacyAtLoad === null
+      ? Promise.resolve()
+      : importLegacyLandingImages(desktopAtLoad, legacyAtLoad)
+  )
     .then(async () => {
       // A clear retired it: what it found is not this window's to publish.
       if (legacyImport === importing) await imageHashKeys();

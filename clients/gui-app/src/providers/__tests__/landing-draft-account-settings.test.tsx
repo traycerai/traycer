@@ -853,6 +853,48 @@ describe("landing draft settings", () => {
     }
   });
 
+  it("keeps a pre-upgrade draft's pick while a Clear is not proven on disk", async () => {
+    let failSync = false;
+    const main = await DesktopStateTestMain.createWithSessionAndFs(
+      new DesktopStateTestAuthSession(),
+      {
+        ...nodeDesktopStateFs,
+        syncDirectory: (path) =>
+          failSync
+            ? Promise.reject(new Error("EIO"))
+            : nodeDesktopStateFs.syncDirectory(path),
+      },
+    );
+    const disk = new DesktopStateStore({
+      filePath: join(main.directory, "desktop-windows.json"),
+      logger: { warn: vi.fn(), error: vi.fn() },
+    });
+    await disk.load();
+    const windows = new PerWindowState(disk);
+    main.attachSavedLandingWindows(windows);
+    const draft = oldWindowDraft("unproven-clear-draft");
+    await windows.update("window-1", {
+      activeLandingDraftId: draft.id,
+      landingDrafts: [draft],
+    });
+    const eligibility = vi.spyOn(main.service, "legacyLandingEligibility");
+    const migration = main.bridge.landingMigration;
+    if (migration === null) throw new Error("no landing migration");
+    try {
+      // The Clear's ledger rename lands; its folder sync fails.
+      failSync = true;
+      void main.service.clear({ requestId: "unproven-clear" });
+      await main.service.flush();
+      // As main does once a window's account load answers.
+      migration.accountBound(ALICE, () => true);
+      await waitFor(() => expect(eligibility).toHaveBeenCalled());
+      await expect(eligibility.mock.results[0]?.value).resolves.toBe("pending");
+      expect(windows.get("window-1").landingDrafts[0].settings).toEqual(TERRA);
+    } finally {
+      await main.close();
+    }
+  });
+
   it("resolves a late host successor through its original pick after Chromium storage is gone", async () => {
     const main = await DesktopStateTestMain.create();
     try {

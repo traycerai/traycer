@@ -5164,7 +5164,6 @@ describe("useLandingComposerActions", () => {
       const read = vi.fn();
       installDesktopUndeliveredSends({
         call: (request) => {
-          if (request.kind === "import") return { kind: "imported" };
           if (request.kind === "get") read(request.key);
           return { kind: "unavailable", reason: "file unreadable" };
         },

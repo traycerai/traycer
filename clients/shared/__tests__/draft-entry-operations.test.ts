@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   applyDraftEntryOperation,
+  withMissingDraftEntries,
+  type DraftEntry,
   type DraftEntryOperation,
 } from "../draft-entry-operations";
-import { devicePreferenceOperationSchema } from "../device-preference-operations";
+import { legacyImportRequestSchema } from "../legacy-import";
 import type { PreferenceFieldRecord } from "../preference-field-edits";
 
 const COMPOSER_KEY = "traycer-gui-app:composer-drafts-by-task";
@@ -30,20 +32,16 @@ const moveLegacyFence: DraftEntryOperation = {
   moves: [{ from: "legacy", to: "derived", fence: FENCE }],
 };
 
-describe("draft entries adopted from Local Storage", () => {
+describe("draft entries taken in from Local Storage", () => {
   it("puts a draft only where the record holds none", () => {
     const record = composerRecord({ drafts: { kept: "held" } });
-    const adopt: DraftEntryOperation = {
-      kind: "draft-entries-adopt",
-      key: COMPOSER_KEY,
-      entries: [
-        { path: ["drafts", "kept"], value: "older build" },
-        { path: ["drafts", "new"], value: "older build" },
-        { path: ["pendingSubmittedDraftDeletes", "sent"], value: FENCE },
-      ],
-    };
+    const entries: DraftEntry[] = [
+      { path: ["drafts", "kept"], value: "older build" },
+      { path: ["drafts", "new"], value: "older build" },
+      { path: ["pendingSubmittedDraftDeletes", "sent"], value: FENCE },
+    ];
 
-    const once = applied(record, [adopt]);
+    const once = withMissingDraftEntries(record, entries);
 
     expect(once).toEqual(
       composerRecord({
@@ -51,30 +49,34 @@ describe("draft entries adopted from Local Storage", () => {
         pendingSubmittedDraftDeletes: { sent: FENCE },
       }),
     );
-    expect(applyDraftEntryOperation(once, adopt)).toBeNull();
+    expect(once && withMissingDraftEntries(once, entries)).toBeNull();
   });
 });
 
-describe("the draft entries an adopt may name", () => {
+describe("the draft entries a legacy import may name", () => {
   it("accepts only the shapes the named record's drafts have", () => {
-    const adopt = (key: string, path: readonly string[]) =>
-      devicePreferenceOperationSchema.safeParse({
-        kind: "draft-entries-adopt",
-        key,
-        entries: [{ path, value: "draft" }],
+    const accepts = (key: string, path: readonly string[]) =>
+      legacyImportRequestSchema.safeParse({
+        family: "drafts",
+        scan: {
+          kind: "complete",
+          batch: {
+            records: [{ key, record: {}, entries: [{ path, value: "draft" }] }],
+          },
+        },
       }).success;
 
-    expect(adopt(COMPOSER_KEY, ["drafts", "epic:chat"])).toBe(true);
-    expect(adopt(COMPOSER_KEY, ["canvasByWindow", "w1", "epic:chat"])).toBe(
+    expect(accepts(COMPOSER_KEY, ["drafts", "epic:chat"])).toBe(true);
+    expect(accepts(COMPOSER_KEY, ["canvasByWindow", "w1", "epic:chat"])).toBe(
       true,
     );
     // Another record's shape, and a field no draft is kept under.
     expect(
-      adopt(COMPOSER_KEY, ["accounts", "a", "threadBoxes", "bot", "box"]),
+      accepts(COMPOSER_KEY, ["accounts", "a", "threadBoxes", "bot", "box"]),
     ).toBe(false);
-    expect(adopt(COMPOSER_KEY, ["version"])).toBe(false);
+    expect(accepts(COMPOSER_KEY, ["version"])).toBe(false);
     expect(
-      adopt("traycer-gui-app:new-conversation-drafts", ["drafts", "epic"]),
+      accepts("traycer-gui-app:new-conversation-drafts", ["drafts", "epic"]),
     ).toBe(false);
   });
 });

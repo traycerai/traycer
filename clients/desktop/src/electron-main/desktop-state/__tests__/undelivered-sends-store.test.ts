@@ -22,12 +22,17 @@ import {
 import {
   nodeUndeliveredSendsFs,
   UNDELIVERED_SENDS_FILE_NAME,
-  UNDELIVERED_SENDS_IMPORT_KEY,
   UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
   UndeliveredSendsStore,
   type UndeliveredSendsFs,
 } from "../undelivered-sends-store";
-import { FakeClock, RecordingLogger } from "./desktop-state-test-support";
+import {
+  FakeClock,
+  RecordingLogger,
+  writeLegacyStage,
+} from "./desktop-state-test-support";
+import type { LegacyImportAnswer } from "@traycer-clients/shared/legacy-import";
+import { sendsLegacyApplier } from "../legacy-appliers";
 
 const SENDS: UndeliveredSendStoreName = "traycer-gui-app:pending-sandbox-sends";
 const HANDOFFS: UndeliveredSendStoreName =
@@ -151,6 +156,8 @@ async function launchAt(now: number): Promise<Launch> {
     staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
   });
   store.load();
+  service.registerLegacyFamily("sends", sendsLegacyApplier(store));
+  await service.recoverLegacy();
   const changes: (readonly string[])[] = [];
   store.onChange((keys) => changes.push(keys));
   const windows = ["w1"];
@@ -170,6 +177,17 @@ async function launchAt(now: number): Promise<Launch> {
   };
   launches.push(started);
   return started;
+}
+
+/** What an earlier build kept in Local Storage, offered to main's legacy import. */
+function importSends(
+  started: Launch,
+  entries: Record<string, string>,
+): Promise<LegacyImportAnswer> {
+  return started.service.importLegacy({
+    family: "sends",
+    scan: { kind: "complete", batch: { entries } },
+  });
 }
 
 function read(started: Launch, key: string): string | null {
@@ -325,90 +343,162 @@ describe("UndeliveredSendsStore", () => {
     expect(read(second, sendKey("s1"))).toBe(claimed);
   });
 
-  it("imports Local Storage once, whichever window asks first", async () => {
+  it("takes the legacy sends in once, whichever window asks first", async () => {
     const first = await launch();
     const imported = send("s1", {});
+    expect(await importSends(first, { [sendKey("s1")]: imported })).toEqual({
+      kind: "done",
+    });
     expect(
-      first.call({ kind: "import", entries: { [sendKey("s1")]: imported } }),
-    ).toEqual({ kind: "imported" });
-    expect(
-      first.call({
-        kind: "import",
-        entries: { [sendKey("s1")]: send("s1", { ended: true }) },
+      await importSends(first, {
+        [sendKey("s1")]: send("s1", { ended: true }),
       }),
-    ).toEqual({ kind: "imported" });
+    ).toEqual({ kind: "done" });
 
     const second = await launch();
-    second.call({
-      kind: "import",
-      entries: { [sendKey("s2")]: send("s2", {}) },
-    });
+    expect(
+      await importSends(second, { [sendKey("s2")]: send("s2", {}) }),
+    ).toEqual({ kind: "done" });
     expect(read(second, sendKey("s1"))).toBe(imported);
     expect(read(second, sendKey("s2"))).toBeNull();
   });
 
+  it("keeps the legacy sends' stage until their receipt is proven, though its rename stays live after its sync and rollback failed", async () => {
+    const first = await launch();
+    const imported = send("s1", {});
+    // The rename lands; its sync fails, the rollback's unlink fails, and so
+    // does the next sync.
+    fs.failSyncs = 2;
+    fs.failUnlinks = true;
+    expect(await importSends(first, { [sendKey("s1")]: imported })).toEqual({
+      kind: "unsettled",
+    });
+    expect(await readdir(directory)).toContain("legacy-sends.staged.json");
+    // Nothing unproven is served or heard.
+    expect(read(first, sendKey("s1"))).toBeNull();
+    expect(first.changes).toEqual([]);
+
+    // The first retry's sync fails too; a later one is proven.
+    fs.failUnlinks = false;
+    for (let step = 0; step < 3; step += 1) {
+      first.clock.advance(60_000);
+      await first.service.flush();
+    }
+    expect(await readdir(directory)).not.toContain("legacy-sends.staged.json");
+    expect(read(first, sendKey("s1"))).toBe(imported);
+    expect(first.changes).toEqual([[sendKey("s1")]]);
+    expect(
+      await first.service.importLegacy({
+        family: "sends",
+        scan: { kind: "status" },
+      }),
+    ).toEqual({ kind: "done" });
+  });
+
+  it("serves no legacy sends receipt a relaunch reads until it is proven, while the folder sync still fails", async () => {
+    const first = await launch();
+    const imported = send("s1", {});
+    // The rename lands; its sync fails, and so does the rollback's unlink.
+    fs.failSyncs = 1;
+    fs.failUnlinks = true;
+    expect(await importSends(first, { [sendKey("s1")]: imported })).toEqual({
+      kind: "unsettled",
+    });
+
+    // Main stops, and the next launch's folder sync still fails.
+    fs.failUnlinks = false;
+    fs.failSyncs = Number.MAX_SAFE_INTEGER;
+    const second = await launch();
+    expect(second.call({ kind: "get", key: sendKey("s1") })).toMatchObject({
+      kind: "unavailable",
+    });
+    expect(second.call({ kind: "list", name: SENDS })).toMatchObject({
+      kind: "unavailable",
+    });
+    expect(
+      second.call({
+        kind: "write",
+        clearRevision: 0,
+        writes: [
+          putWrite(sendKey("s1"), send("s1", { ended: true }), imported),
+        ],
+      }),
+    ).toMatchObject({ kind: "unavailable" });
+
+    fs.failSyncs = 0;
+    for (let step = 0; step < 3; step += 1) {
+      second.clock.advance(60_000);
+      await second.service.flush();
+    }
+    expect(read(second, sendKey("s1"))).toBe(imported);
+    expect(await readdir(directory)).not.toContain("legacy-sends.staged.json");
+  });
+
+  it("takes in none of a store's legacy sends once a window removed the store whole before the import, even with nothing in it", async () => {
+    const first = await launch();
+    expect(
+      first.call({
+        kind: "write",
+        clearRevision: revisionOf(first),
+        writes: [{ kind: "remove-store", name: SENDS }],
+      }),
+    ).toMatchObject({ kind: "written" });
+
+    const second = await launch();
+    expect(
+      await importSends(second, { [sendKey("s1")]: send("s1", {}) }),
+    ).toEqual({ kind: "done" });
+    expect(read(second, sendKey("s1"))).toBeNull();
+  });
+
   it("keeps the import in the ledger, so a lost file imports nothing again", async () => {
     const first = await launch();
-    first.call({
-      kind: "import",
-      entries: { [sendKey("s1")]: send("s1", {}) },
-    });
-    await first.service.flush();
+    await importSends(first, { [sendKey("s1")]: send("s1", {}) });
     await rm(join(directory, UNDELIVERED_SENDS_FILE_NAME));
 
     const second = await launch();
-    second.call({
-      kind: "import",
-      entries: { [sendKey("s2")]: send("s2", {}) },
-    });
+    expect(
+      await importSends(second, { [sendKey("s2")]: send("s2", {}) }),
+    ).toEqual({ kind: "done" });
     expect(read(second, sendKey("s2"))).toBeNull();
   });
 
-  it("takes the import from the file's mark when the ledger missed it", async () => {
+  it("keeps a send delivered after the import gone when main stopped before the stage was removed", async () => {
     const first = await launch();
-    first.store.dispose();
-    // The import lands; main stops before the ledger has the key.
-    const crashing = new UndeliveredSendsStore({
-      directory,
-      fs,
-      clock: first.clock,
-      logger: new RecordingLogger(),
-      ledger: {
-        clearFence: () => first.service.clearFence(),
-        liveClearRevision: () => first.service.liveClearRevision(),
-        clearOwes: (name) => first.service.clearOwes(name),
-        removeOnClear: (names) => first.service.removeOnClear(names),
-        onChange: (listener) => first.service.onChange(listener),
-        retireImportKey: () => undefined,
-        importKeyRetired: (key) => first.service.importKeyRetired(key),
-      },
-      staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
-    });
-    crashing.load();
-    crashing.call(
-      { kind: "import", entries: { [sendKey("s1")]: send("s1", {}) } },
-      { windowId: "w1", liveWindowIds: ["w1"] },
+    const legacy = send("s1", {});
+    const entries = { [sendKey("s1")]: legacy };
+    await importSends(first, entries);
+    // Delivered: its record goes.
+    expect(read(first, sendKey("s1"))).toBe(legacy);
+    expect(
+      first.call({
+        kind: "write",
+        clearRevision: revisionOf(first),
+        writes: [
+          {
+            kind: "put",
+            key: sendKey("s1"),
+            value: UNDELIVERED_TOMBSTONE,
+            expected: legacy,
+          },
+        ],
+      }),
+    ).toMatchObject({ kind: "written" });
+    // Main stopped after the destination's write and before the stage's
+    // removal was proven: the stage is still there, its mark on disk.
+    const ledger = JSON.parse(
+      await readFile(join(directory, "import.json"), "utf8"),
     );
-    crashing.dispose();
-    await first.service.flush();
-    expect(first.service.importKeyRetired(UNDELIVERED_SENDS_IMPORT_KEY)).toBe(
-      false,
+    await writeLegacyStage(
+      directory,
+      "sends",
+      ledger.legacyMarks.sends.generation,
+      { entries },
     );
 
     const second = await launch();
-    second.call({
-      kind: "import",
-      entries: { [sendKey("s2")]: send("s2", {}) },
-    });
-    expect(read(second, sendKey("s2"))).toBeNull();
-    await second.service.flush();
-    await rm(join(directory, UNDELIVERED_SENDS_FILE_NAME));
-    const third = await launch();
-    third.call({
-      kind: "import",
-      entries: { [sendKey("s3")]: send("s3", {}) },
-    });
-    expect(read(third, sendKey("s3"))).toBeNull();
+    expect(read(second, sendKey("s1"))).toBeNull();
+    expect(await readdir(directory)).not.toContain("legacy-sends.staged.json");
   });
 
   it("empties on an accepted clear and fences a write begun before it", async () => {
@@ -441,12 +531,47 @@ describe("UndeliveredSendsStore", () => {
     expect(read(second, sendKey("s1"))).toBeNull();
     expect(read(second, sendKey("s0"))).toBeNull();
     expect(read(second, sendKey("s2"))).not.toBeNull();
-    // Local Storage was swept by that clear: nothing more is imported.
-    second.call({
-      kind: "import",
-      entries: { [sendKey("s3")]: send("s3", {}) },
-    });
+    // The clear retired the legacy sends: nothing more is imported.
+    expect(
+      await importSends(second, { [sendKey("s3")]: send("s3", {}) }),
+    ).toEqual({ kind: "done" });
     expect(read(second, sendKey("s3"))).toBeNull();
+  });
+
+  it("imports nothing after an accepted clear whose rewrite failed before main stopped", async () => {
+    const first = await launch();
+    first.store.dispose();
+    // Nothing was imported yet; main stops after the clear's commit, before
+    // anything else reaches the ledger.
+    const crashing = new UndeliveredSendsStore({
+      directory,
+      fs,
+      clock: first.clock,
+      logger: new RecordingLogger(),
+      ledger: {
+        clearFence: () => first.service.clearFence(),
+        liveClearRevision: () => first.service.liveClearRevision(),
+        clearAwaitingProof: () => first.service.clearAwaitingProof(),
+        clearOwes: (name) => first.service.clearOwes(name),
+        removeOnClear: (names) => first.service.removeOnClear(names),
+        onChange: (listener) => first.service.onChange(listener),
+        legacyFamilyPending: (family) =>
+          first.service.legacyFamilyPending(family),
+      },
+      staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
+    });
+    crashing.load();
+    fs.failWrites = 1;
+    await first.service.clear({ requestId: "clear-1" });
+    crashing.dispose();
+
+    const second = await launch();
+    expect(
+      await importSends(second, {
+        [sendKey("s1")]: send("s1", { text: "from before" }),
+      }),
+    ).toEqual({ kind: "done" });
+    expect(read(second, sendKey("s1"))).toBeNull();
   });
 
   it("reads a file from before an accepted clear as cleared", async () => {
@@ -997,29 +1122,70 @@ describe("UndeliveredSendsStore", () => {
       expect(await heldJournals()).toEqual([]);
     });
 
-    it("answers an import without serving it, and replays none of the copies an earlier import left", async () => {
-      const first = await launch();
-      const copy = send("s1", {});
-      first.call({ kind: "import", entries: { [sendKey("s1")]: copy } });
-      const claimed = send("s1", { dispatch: { input: { chatId: "c" } } });
-      put(first, sendKey("s1"), claimed, copy);
-
-      const ledger = unreadableLedger();
+    it("journals no send under a Clear awaiting its proof", async () => {
+      await launch();
+      let unreadable = true;
+      let failSync = false;
+      serviceFs = {
+        ...nodeDesktopStateFs,
+        readFile: async (path) => {
+          if (unreadable && basename(path) === "import.json")
+            throw ioError("EIO");
+          return nodeDesktopStateFs.readFile(path);
+        },
+        syncDirectory: async (path) => {
+          if (failSync) throw ioError("EIO");
+          return nodeDesktopStateFs.syncDirectory(path);
+        },
+      };
       const second = await launch();
+      // The ledger reads now; the Clear's rename lands and its sync fails.
+      unreadable = false;
+      failSync = true;
+      const clearing = second.service.clear({ requestId: "clear" });
+      await second.service.flush();
+
       expect(
         second.call({
-          kind: "import",
-          entries: {
-            [sendKey("s1")]: copy,
-            [sendKey("s2")]: send("s2", {}),
-          },
+          kind: "write",
+          clearRevision: second.service.liveClearRevision(),
+          writes: [
+            {
+              kind: "put",
+              key: sendKey("s1"),
+              value: send("s1", {}),
+              expected: null,
+            },
+          ],
         }),
-      ).toEqual({ kind: "imported" });
+      ).toMatchObject({ kind: "unavailable" });
+      expect(await heldJournals()).toEqual([]);
+
+      failSync = false;
+      for (let step = 0; step < 5; step += 1) {
+        second.clock.advance(60_000);
+        await second.service.flush();
+      }
+      await clearing;
+      expect(listed(second, SENDS)).toEqual({});
+    });
+
+    it("takes no legacy send in while it reads, and takes them once it does", async () => {
+      await launch();
+      const ledger = unreadableLedger();
+      const second = await launch();
+      const legacy = send("s1", {});
+      expect(await importSends(second, { [sendKey("s1")]: legacy })).toEqual({
+        kind: "unsettled",
+      });
       expect(listed(second, SENDS)).toEqual({});
 
       ledger.recover();
       await second.service.flush();
-      expect(listed(second, SENDS)).toEqual({ [sendKey("s1")]: claimed });
+      expect(await importSends(second, { [sendKey("s1")]: legacy })).toEqual({
+        kind: "done",
+      });
+      expect(listed(second, SENDS)).toEqual({ [sendKey("s1")]: legacy });
     });
 
     it("replays a held send over the value its key held before", async () => {

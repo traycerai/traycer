@@ -2082,6 +2082,33 @@ function emptyForClear(revision: number): void {
   landingDraftClearApplied(revision);
 }
 
+/**
+ * The saved row of a closed start-page draft converted from the retired
+ * prompt stash, as the window's projection writes it: main installs it into
+ * the window's landing drafts, and the window hears it as a restored row.
+ */
+export function legacyStashLandingRow(input: {
+  readonly id: string;
+  readonly content: JsonContent;
+  readonly lastTouchedAt: number;
+}): DesktopPerWindowLandingDraft {
+  return projectLandingDraftForDesktop({
+    id: input.id,
+    content: input.content,
+    selection: null,
+    lastTouchedAt: input.lastTouchedAt,
+    settings: null,
+    composerMode: "chat",
+    workspace: emptyLandingDraftWorkspaceSnapshot(),
+    workspaceSeedPending: false,
+    ...freshLandingMirrorState(),
+    generation: 1,
+    closed: true,
+    returnedSandbox: null,
+    namedHostId: null,
+  });
+}
+
 function projectLandingMirrorState(
   draft: LandingDraftTab,
 ): Pick<

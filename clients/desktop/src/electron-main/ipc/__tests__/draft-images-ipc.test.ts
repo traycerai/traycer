@@ -125,6 +125,7 @@ beforeEach(async () => {
     directory: join(root, "draft-images"),
     logger: { info: vi.fn(), warn: vi.fn() },
     ledger: {
+      legacyImageCollection: () => ({ held: false, pinLegacy: false }),
       clearFence: () => ({
         revision: 0,
         generation: 0,

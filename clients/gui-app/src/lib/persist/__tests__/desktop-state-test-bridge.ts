@@ -1,7 +1,14 @@
 import { LegacyLandingPickMigration } from "../../../../../desktop/src/electron-main/windows/legacy-landing-picks";
 import type { PerWindowState } from "../../../../../desktop/src/electron-main/windows/per-window-state";
 import { reconcileLandingPlacement } from "../../../../../desktop/src/electron-main/windows/landing-staging-shown";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { z } from "zod";
+import type {
+  LegacyFamily,
+  LegacyImportAnswer,
+  LegacyImportRequest,
+} from "@traycer-clients/shared/legacy-import";
+import { stashLegacyApplier } from "../../../../../desktop/src/electron-main/desktop-state/legacy-appliers";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -171,6 +178,8 @@ export class DesktopStateTestMain {
 
   attachSavedLandingWindows(windows: PerWindowState): void {
     this.landingWindows = windows;
+    // As desktop startup registers it, over the same window state.
+    this.service.registerLegacyFamily("stash", stashLegacyApplier(windows));
     for (const window of this.windows) window.landingWindows = windows;
     this.bridge.landingMigration?.dispose();
     this.stopLandingLineage?.();
@@ -424,7 +433,19 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
    * when its document begins.
    */
   get noticeFrom(): number {
-    return this.service.acceptedClearRevision();
+    return this.service.publishedClearRevision();
+  }
+
+  /** As the IPC layer answers it: a stash batch names only its own window. */
+  importLegacy(request: LegacyImportRequest): Promise<LegacyImportAnswer> {
+    if (
+      request.family === "stash" &&
+      request.scan.kind === "complete" &&
+      request.scan.batch.windowId !== this.windowId
+    ) {
+      return Promise.reject(new Error("a stash import names another window"));
+    }
+    return this.service.importLegacy(request);
   }
 
   open(request: {
@@ -910,6 +931,23 @@ function preferenceToJson(value: PreferenceJson): JsonValue {
   for (const [key, item] of Object.entries(value))
     record[key] = preferenceToJson(item);
   return record;
+}
+
+const ledgerMarksSchema = z.object({
+  legacyMarks: z
+    .record(z.string(), z.object({ generation: z.number() }))
+    .optional(),
+});
+
+/** A family's legacy import mark as `directory`'s ledger holds it, if any. */
+export async function readLegacyMark(
+  directory: string,
+  family: LegacyFamily,
+): Promise<{ generation: number } | undefined> {
+  const text = await readFile(join(directory, "import.json"), "utf8").catch(
+    () => "{}",
+  );
+  return ledgerMarksSchema.parse(JSON.parse(text)).legacyMarks?.[family];
 }
 
 export async function seedAllAccountRoutes(

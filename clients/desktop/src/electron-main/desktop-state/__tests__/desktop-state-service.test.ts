@@ -1871,6 +1871,251 @@ describe("DesktopStateService", () => {
     expect(await fileExists(join(dir, "layout.json"))).toBe(false);
   });
 
+  it("tells no window a Clear until the Clear is proven on disk", async () => {
+    const dir = requireDirectory();
+    const control = new FsControl();
+    const { service, clock } = start(dir, control);
+    await service.load();
+    await scanEmpty(service);
+    const value = themeRecord("before-unproven-clear");
+    await service.setItem({ requestId: "seed-unproven", id: layoutId, value });
+    await service.flush();
+    let failLedgerSync = false;
+    control.renameError = (_from, to) => {
+      if (basename(to) === "import.json") failLedgerSync = true;
+      return null;
+    };
+    control.syncDirectoryError = () => (failLedgerSync ? errno("EIO") : null);
+    const clearing = service.clear({ requestId: "unproven-clear" });
+    await service.flush();
+
+    // A window opening now reads only the clears proven on disk: its
+    // records, its revisions and the staging cutoff are from before this one.
+    const opened = await service.open({
+      requestId: "open-before-proof",
+      importReport: { kind: "failed" },
+    });
+    expect(opened.clearRevision).toBe(0);
+    expect(opened.records[LAYOUT_KEY]?.value).toEqual(value);
+    expect(service.publishedClearRevision()).toBe(0);
+    expect(service.stagingCutoffs()?.global).toBe(0);
+
+    failLedgerSync = false;
+    control.renameError = () => null;
+    control.syncDirectoryError = () => null;
+    for (let step = 0; step < 5; step += 1) {
+      clock.advance(60_000);
+      await service.flush();
+    }
+    const { revision } = await clearing;
+    // Newer than every revision served before the proof, so no window has
+    // seen it.
+    expect(revision).toBeGreaterThan(opened.revision);
+    const reopened = await service.open({
+      requestId: "open-after-proof",
+      importReport: { kind: "failed" },
+    });
+    expect(reopened.clearRevision).toBe(revision);
+    expect(reopened.records[LAYOUT_KEY]?.value ?? null).toBeNull();
+    expect(service.publishedClearRevision()).toBe(revision);
+    expect(service.stagingCutoffs()?.global).toBeGreaterThan(0);
+  });
+
+  it("unlinks a record first written while a Clear awaited its proof, before the next launch", async () => {
+    const dir = requireDirectory();
+    const control = new FsControl();
+    const { service, clock } = start(dir, control);
+    await service.load();
+    await scanEmpty(service);
+    let failLedgerSync = false;
+    control.renameError = (_from, to) => {
+      if (basename(to) === "import.json") failLedgerSync = true;
+      return null;
+    };
+    control.syncDirectoryError = () => (failLedgerSync ? errno("EIO") : null);
+    const clearing = service.clear({ requestId: "clear-before-first-write" });
+    await service.flush();
+    await service.setItem({
+      requestId: "first-write-before-proof",
+      id: layoutId,
+      value: themeRecord("written-before-proof"),
+    });
+    await service.flush();
+    expect(await fileExists(join(dir, "layout.json"))).toBe(true);
+
+    failLedgerSync = false;
+    control.renameError = () => null;
+    control.syncDirectoryError = () => null;
+    for (let step = 0; step < 5; step += 1) {
+      clock.advance(60_000);
+      await service.flush();
+    }
+    await clearing;
+    expect(await fileExists(join(dir, "layout.json"))).toBe(false);
+  });
+
+  it("leaves no set-aside copy of a cleared record after a restart between the Clear's proof and its cleanup", async () => {
+    const dir = requireDirectory();
+    await writeFile(join(dir, "layout.json"), "not a record");
+    const control = new FsControl();
+    let failLayoutRead = true;
+    control.readFileError = (path) =>
+      failLayoutRead && basename(path) === "layout.json" ? errno("EIO") : null;
+    const { service, clock } = start(dir, control);
+    await service.load();
+    await scanEmpty(service);
+    let failLedgerSync = false;
+    control.renameError = (_from, to) => {
+      if (basename(to) === "import.json") failLedgerSync = true;
+      return null;
+    };
+    control.syncDirectoryError = () => (failLedgerSync ? errno("EIO") : null);
+    const clearing = service.clear({ requestId: "clear-over-unreadable" });
+    await service.flush();
+    // The record's read retry runs while the Clear awaits its proof, and
+    // finds bytes it cannot read.
+    failLayoutRead = false;
+    clock.advance(60_000);
+    await service.flush();
+    expect(service.clearAwaitingProof()).toBe(true);
+
+    // The proof lands; the cleanup's folder listing fails, and main stops.
+    failLedgerSync = false;
+    control.readdirError = () => errno("EIO");
+    for (let step = 0; step < 5 && service.clearAwaitingProof(); step += 1) {
+      clock.advance(60_000);
+      await service.flush();
+    }
+    await clearing;
+
+    const next = start(dir, new FsControl());
+    await next.service.load();
+    await next.service.flush();
+    const left = (await readdir(dir)).filter((name) =>
+      name.startsWith("layout"),
+    );
+    expect(left).toEqual([]);
+  });
+
+  it("unlinks a confirmed save first written while a Clear awaited its proof, before the next launch", async () => {
+    const dir = requireDirectory();
+    const control = new FsControl();
+    const { service, clock } = start(dir, control);
+    await service.load();
+    await scanEmpty(service);
+    // The syncs after the Clear's ledger rename fail; the confirmed save's
+    // own sync, after its rename, succeeds before the proof's retry runs.
+    let failSync = false;
+    control.renameError = (_from, to) => {
+      if (basename(to) === "import.json") failSync = true;
+      if (basename(to) === "layout.json") failSync = false;
+      return null;
+    };
+    control.syncDirectoryError = () => (failSync ? errno("EIO") : null);
+    const clearing = service.clear({ requestId: "clear-before-confirmed" });
+    const saved = await service.saveConfirmed(
+      confirmPin(
+        "confirmed-before-proof",
+        pinnedOn(themeRecord("confirmed-before-proof"), "pin"),
+      ),
+    );
+    expect(saved.saved).toBe(true);
+    expect(service.clearAwaitingProof()).toBe(true);
+    expect(await fileExists(join(dir, "layout.json"))).toBe(true);
+
+    control.renameError = () => null;
+    for (let step = 0; step < 5; step += 1) {
+      clock.advance(60_000);
+      await service.flush();
+    }
+    await clearing;
+    expect(await fileExists(join(dir, "layout.json"))).toBe(false);
+  });
+
+  it("answers a Clear asked while another awaits its proof with its own proven revision", async () => {
+    const dir = requireDirectory();
+    const control = new FsControl();
+    const { service, clock } = start(dir, control);
+    await service.load();
+    await scanEmpty(service);
+    const cleared: Array<{ requestId: string; revision: number }> = [];
+    service.onChange((change) => {
+      if (change.kind === "cleared") {
+        cleared.push({
+          requestId: change.requestId,
+          revision: change.revision,
+        });
+      }
+    });
+    let failLedgerSync = false;
+    control.renameError = (_from, to) => {
+      if (basename(to) === "import.json") failLedgerSync = true;
+      return null;
+    };
+    control.syncDirectoryError = () => (failLedgerSync ? errno("EIO") : null);
+    const first = service.clear({ requestId: "first-clear" });
+    await service.flush();
+    const second = service.clear({ requestId: "second-clear" });
+    await service.flush();
+    expect(cleared).toEqual([]);
+
+    failLedgerSync = false;
+    control.renameError = () => null;
+    control.syncDirectoryError = () => null;
+    for (let step = 0; step < 5; step += 1) {
+      clock.advance(60_000);
+      await service.flush();
+    }
+    const firstDone = await first;
+    const secondDone = await second;
+    // Each reply authorizes one sweep: the second is a Clear of its own.
+    expect(secondDone.revision).toBeGreaterThan(firstDone.revision);
+    expect(cleared).toEqual([
+      { requestId: "first-clear", revision: firstDone.revision },
+      { requestId: "second-clear", revision: secondDone.revision },
+    ]);
+  });
+
+  it("commits a sign-out heard before a Clear's proof on top of the Clear", async () => {
+    const dir = requireDirectory();
+    const control = new FsControl();
+    const { service, clock } = start(dir, control);
+    await service.load();
+    await scanEmpty(service);
+    let failLedgerSync = false;
+    control.renameError = (_from, to) => {
+      if (basename(to) === "import.json") failLedgerSync = true;
+      return null;
+    };
+    control.syncDirectoryError = () => (failLedgerSync ? errno("EIO") : null);
+    const clearing = service.clear({ requestId: "clear-before-sign-out" });
+    await service.flush();
+    const accountId = "account-a";
+    const retiring = service.retireAccount({
+      requestId: "sign-out-before-proof",
+      accountId,
+      retirementId: "receipt-a",
+      accepted: () => undefined,
+    });
+
+    failLedgerSync = false;
+    control.renameError = () => null;
+    control.syncDirectoryError = () => null;
+    for (let step = 0; step < 5; step += 1) {
+      clock.advance(60_000);
+      await service.flush();
+    }
+    await clearing;
+    await retiring;
+    await service.flush();
+    const ledger: unknown = JSON.parse(
+      await readFile(join(dir, "import.json"), "utf8"),
+    );
+    expect(ledger).toMatchObject({
+      accountRetirements: { [accountHash(accountId)]: "receipt-a" },
+    });
+  });
+
   it.each(["rename", "sync"] as const)(
     "reopens the clear decision after a ledger %s failure",
     async (phase) => {
@@ -1900,13 +2145,21 @@ describe("DesktopStateService", () => {
           /could not save the retired keys/,
         );
       } else {
-        await expect(clearing).resolves.toMatchObject({
-          requestId: "faulted-clear",
-        });
+        // Accepted in main, not proven on disk: no reply yet.
+        let replied = false;
+        void clearing.then(
+          () => {
+            replied = true;
+          },
+          () => {
+            replied = true;
+          },
+        );
+        await service.flush();
+        expect(replied).toBe(false);
       }
-      expect(changes.some((change) => change.kind === "cleared")).toBe(
-        phase === "sync",
-      );
+      // Nothing acts on a Clear before its proof.
+      expect(changes.some((change) => change.kind === "cleared")).toBe(false);
 
       if (phase === "sync") {
         const bootFault = new FsControl();

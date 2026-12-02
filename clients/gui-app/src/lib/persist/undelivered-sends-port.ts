@@ -40,7 +40,6 @@ export class UndeliveredSendsUndecidedError extends UndeliveredSendsUnavailableE
 }
 
 let bridge: UndeliveredSendsBridge | null = null;
-let imported = false;
 const loadedStores = new Set<string>();
 const changeListeners = new Set<(keys: readonly string[]) => void>();
 const reloadListeners = new Set<(name: string) => void>();
@@ -51,8 +50,8 @@ let staleKeys = new Set<string>();
 
 /**
  * Serve the three stores from main in this window. The desktop entry calls
- * it before the app loads, so the import from Local Storage runs before any
- * of them hydrates.
+ * it before the app loads, after the sends an earlier build kept in Local
+ * Storage were offered to main (`importLegacySends`).
  */
 export function installDesktopUndeliveredSends(
   next: UndeliveredSendsBridge,
@@ -61,11 +60,6 @@ export function installDesktopUndeliveredSends(
   next.onChange((keys) => {
     for (const listener of changeListeners) listener(keys);
   });
-  try {
-    ensureImported(next);
-  } catch {
-    // Held in main: the first read retries, and nothing is served meanwhile.
-  }
 }
 
 /** Whether this window keeps the undelivered sends in main (the desktop). */
@@ -73,32 +67,10 @@ export function desktopUndeliveredSends(): boolean {
   return bridge !== null;
 }
 
-/**
- * Move this origin's Local Storage copies into main once per install. Main
- * takes them only while its file has no import mark, and sets the mark in
- * the same rename, so a second window, or a copy left behind, is never
- * imported. Only after main answers are the copies removed.
- */
-function ensureImported(target: UndeliveredSendsBridge): void {
-  if (imported) return;
-  const entries: Record<string, string> = {};
-  for (let index = 0; index < localStorage.length; index += 1) {
-    const key = localStorage.key(index);
-    if (key === null || undeliveredSendStoreOf(key) === null) continue;
-    const value = localStorage.getItem(key);
-    if (value !== null) entries[key] = value;
-  }
-  const answer = target.call({ kind: "import", entries });
-  if (answer.kind !== "imported") throw unavailable(answer);
-  imported = true;
-  for (const key of Object.keys(entries)) localStorage.removeItem(key);
-}
-
 function requireBridge(): UndeliveredSendsBridge {
   if (bridge === null) {
     throw new Error("undelivered sends are kept in Local Storage here");
   }
-  ensureImported(bridge);
   return bridge;
 }
 
@@ -244,7 +216,6 @@ export function takeStaleUndeliveredSendRefusal(key: string): boolean {
 
 export function resetUndeliveredSendsForTests(): void {
   bridge = null;
-  imported = false;
   loadedStores.clear();
   changeListeners.clear();
   reloadListeners.clear();
