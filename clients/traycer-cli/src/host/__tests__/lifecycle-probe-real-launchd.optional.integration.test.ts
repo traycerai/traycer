@@ -204,12 +204,12 @@ describe.skipIf(!ENABLED)(
       );
     });
 
-    it("a CLI-emitted scoped plist pins HOME over launchd's user-domain HOME", async () => {
+    // launchd's user domain hands a job the account's home, and the registering
+    // home here is a temp directory, so the marker is written only when the
+    // job runs with the HOME the plist pins. The domain itself is not touched.
+    it("a CLI-emitted scoped plist runs its job with the registering home, not the account's", async () => {
       const registeringHome = await mkdtemp(
         join(tmpdir(), "launchd-home-registering-"),
-      );
-      const managerHome = await mkdtemp(
-        join(tmpdir(), "launchd-home-manager-"),
       );
       const marker = join(registeringHome, "host-used-registering-home");
       const originalHome = process.env.HOME;
@@ -217,7 +217,6 @@ describe.skipIf(!ENABLED)(
       let plistText = "";
 
       try {
-        await runCommand("launchctl", ["setenv", "HOME", managerHome]);
         await withScopedJob(
           {
             sleepSeconds: "5",
@@ -267,13 +266,9 @@ describe.skipIf(!ENABLED)(
           },
         );
       } finally {
-        await runCommand("launchctl", ["unsetenv", "HOME"]).catch(
-          () => undefined,
-        );
         if (originalHome === undefined) delete process.env.HOME;
         else process.env.HOME = originalHome;
         await rm(registeringHome, { recursive: true, force: true });
-        await rm(managerHome, { recursive: true, force: true });
       }
     });
 
