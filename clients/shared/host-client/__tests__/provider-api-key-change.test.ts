@@ -37,6 +37,8 @@ import {
   type ProviderKeyRecordClient,
 } from "../provider-api-key-change";
 import { createAuthenticatedUserFixture } from "../../test-fixtures/authenticated-user";
+import { RPC_REQUEST_TIMEOUT_FATAL_CODE } from "@traycer/protocol/framework/ws-protocol";
+import { hostFatalError } from "../../host-transport/ws-rpc-client";
 import { hostV115MutationV20Fixtures } from "@traycer/protocol/host/__tests__/__fixtures__/host-v1.1.5-mutation-v20";
 
 const AUTHN_BASE = "https://auth.example.test";
@@ -1087,7 +1089,9 @@ describe("changeProviderApiKey shared flow", () => {
     installFetch(async () => {
       rig.directory.delete(mockLocalHostEntry.hostId);
       return new Response(
-        JSON.stringify(recordBody("cursor", { action: "set", apiKey: API_KEY })),
+        JSON.stringify(
+          recordBody("cursor", { action: "set", apiKey: API_KEY }),
+        ),
         { status: 200 },
       );
     });
@@ -1150,6 +1154,83 @@ describe("changeProviderApiKey shared flow", () => {
     );
 
     expect(failure.code).toBe("UNAUTHORIZED");
+  });
+
+  function remoteRig(
+    details: Parameters<typeof hostFatalError>[0]["details"],
+    phase: "beforeRequest" | "afterRequest",
+  ): Rig {
+    const rig = makeRig(
+      {
+        mode: "record",
+        changeToken: "opaque-change-token",
+        environmentId: ENVIRONMENT_FROM_HOST,
+      },
+      hostFatalError(
+        { kind: "fatalError", details },
+        "request-synthetic",
+        "providers.settleApiKeyChange",
+        phase,
+      ),
+    );
+    installFetch(
+      async () =>
+        new Response(
+          JSON.stringify(
+            recordBody("cursor", { action: "set", apiKey: API_KEY }),
+          ),
+          { status: 200 },
+        ),
+    );
+    return rig;
+  }
+
+  it("keeps a settle a remote host refused at its door a failure", async () => {
+    const rig = remoteRig(
+      {
+        code: "UNAUTHORIZED",
+        reason: "synthetic not admitted",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+        retryable: true,
+        doorReason: "not_admitted",
+      },
+      "beforeRequest",
+    );
+
+    const failure = await failureInfo(
+      changeProviderApiKey(
+        rig.host,
+        recordClient([]),
+        "cursor",
+        { action: "set", apiKey: API_KEY },
+        null,
+      ),
+    );
+
+    expect(failure.code).toBe("RPC_ERROR");
+  });
+
+  it("answers a settle a remote host attests it never ran as unconfirmed", async () => {
+    const rig = remoteRig(
+      {
+        code: RPC_REQUEST_TIMEOUT_FATAL_CODE,
+        reason: "synthetic request timeout",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      },
+      "afterRequest",
+    );
+
+    const outcome = await changeProviderApiKey(
+      rig.host,
+      recordClient([]),
+      "cursor",
+      { action: "set", apiKey: API_KEY },
+      null,
+    );
+
+    expect(outcome).toEqual({ response: null, result: "unavailable" });
   });
 
   it("keeps a settle the host refused a failure", async () => {
