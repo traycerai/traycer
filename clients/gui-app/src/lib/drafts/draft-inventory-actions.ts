@@ -18,7 +18,6 @@ import {
 import {
   isDraftsCapabilityMissing,
   RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-  RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS,
 } from "@/lib/drafts/draft-capability";
 import {
   accountPreferencesServedByMainProcess,
@@ -31,6 +30,7 @@ import {
   hasDraftMirrorSession,
   newChatBoundHostId,
   retrySubmittedDraftDelete,
+  upsertMirroredDraft,
 } from "@/lib/drafts/draft-mirror-coordinator";
 import {
   composerDraftWrite,
@@ -492,14 +492,7 @@ async function publishRestoredDraft(
     });
     // Blob upload yielded: a mounted session may now own this write.
     if (!draftMirrorWriteIsCurrent(signal) || !stillUnmounted()) return;
-    const response = await client.requestAsVersion(
-      "drafts.upsert",
-      { draft: write },
-      {
-        ...RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS,
-        ...draftMirrorRequestLifetime(signal),
-      },
-    );
+    const response = await upsertMirroredDraft(owner, write, signal);
     if (draftMirrorWriteIsCurrent(signal)) apply(response.draft);
   } catch (error: unknown) {
     if (!draftMirrorWriteIsCurrent(signal) || isDraftsCapabilityMissing(error))

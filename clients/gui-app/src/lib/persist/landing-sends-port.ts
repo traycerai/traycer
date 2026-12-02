@@ -290,6 +290,24 @@ export function desktopMirroredDraftRevision(
   return result.kind === "mirrored-draft-revision" ? result : null;
 }
 
+export function saveDesktopSuccessorDraftOwner(
+  draftId: string,
+  hostId: string,
+  accountId: string,
+  clearRevision: number,
+): boolean {
+  if (bridge === null) return true;
+  return (
+    callLandingRetirement({
+      kind: "save-successor-draft-owner",
+      draftId,
+      hostId,
+      accountId,
+      clearRevision,
+    }).kind === "successor-draft-owner-saved"
+  );
+}
+
 export function trackDesktopChatDraftSend(
   scope: ChatDraftSendScope | null,
   messageId: string,

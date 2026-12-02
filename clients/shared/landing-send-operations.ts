@@ -89,6 +89,13 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     scope: z.strictObject(chatScopeFields),
     messageId: idSchema,
   }),
+  z.strictObject({
+    kind: z.literal("save-successor-draft-owner"),
+    draftId: idSchema,
+    hostId: idSchema,
+    accountId: idSchema,
+    clearRevision: z.number().int().nonnegative(),
+  }),
   z.strictObject({ kind: z.literal("retirement-view") }),
   z.strictObject({
     kind: z.literal("mirrored-draft-revision"),
@@ -221,6 +228,7 @@ export type LandingSendsResponse =
     }
   | { readonly kind: "chat-draft-send-tracked" }
   | { readonly kind: "chat-draft-send-settled" }
+  | { readonly kind: "successor-draft-owner-saved" }
   | {
       readonly kind: "draft-allocated";
       readonly draftId: string;

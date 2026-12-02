@@ -1,4 +1,17 @@
 import { afterEach, expect, it, vi } from "vitest";
+import {
+  type DraftsUpsertResponse,
+  type DraftWrite,
+} from "@traycer/protocol/host/drafts/schemas";
+import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
+import { QueryClient } from "@tanstack/react-query";
+import { hostRpcRegistry } from "@traycer/protocol/host";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS } from "@/lib/drafts/draft-capability";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DesktopStateTestMain } from "./desktop-state-test-bridge";
@@ -807,10 +820,91 @@ it("keeps a newer edit on a restored host draft when the old send confirms acros
   );
 });
 
+async function beginSuccessorUpsert(
+  renderer: Renderer,
+  draftId: string,
+  owner: string,
+): Promise<() => Promise<void>> {
+  const sent = Promise.withResolvers<DraftWrite>();
+  const acknowledged = Promise.withResolvers<DraftsUpsertResponse>();
+  const messenger = new MockHostMessenger({
+    registry: hostRpcRegistry,
+    requestId: () => crypto.randomUUID(),
+    handlers: {},
+  });
+  const { callerVersion } = RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS;
+  messenger.setHandlerAtVersion("drafts.list", callerVersion, () => ({
+    drafts: [],
+    tombstones: [],
+    snapshotSeq: 0,
+  }));
+  messenger.setHandlerAtVersion("drafts.upsert", callerVersion, ({ draft }) => {
+    sent.resolve(draft);
+    return acknowledged.promise;
+  });
+  const entry = { ...mockLocalHostEntry, hostId: owner };
+  const host = new HostClient({
+    registry: hostRpcRegistry,
+    invalidator: createHostQueryInvalidator(new QueryClient()),
+    findHostById: (id) => (id === owner ? entry : null),
+    messenger,
+  });
+  host.setRequestContext(
+    createRequestContextFixture({
+      identity: {
+        userId: target.accountId,
+        username: target.accountId,
+        providerHandle: null,
+      },
+      origin: "renderer",
+    }),
+  );
+  cleanup.push(() => host.dispose());
+  const session = renderer.mirror.acquireDraftMirrorSession({
+    hostId: owner,
+    streamClient: fakeDraftStreamClient(),
+    timing: undefined,
+    client: host.createRequester(entry),
+  });
+  cleanup.push(() => renderer.mirror.releaseDraftMirrorSession(owner));
+  renderer.mirror.bindComposerDraftHost(address, owner);
+  const upload = session.flush([draftId]);
+  const write = await Promise.race([
+    sent.promise,
+    upload.then(() => {
+      throw new Error("the successor flush finished without dispatching");
+    }),
+  ]);
+  expect(write.draftId).toBe(draftId);
+  if (write.kind !== "chat-composer")
+    throw new Error("expected a composer upsert");
+  return () => {
+    acknowledged.resolve({
+      draft: {
+        ...write,
+        revision: 1,
+        ownerHostId: owner,
+        supersedes: null,
+        origin: "own",
+        adoption: { state: "adopted", hostId: owner },
+        publication: {
+          status: "unpublished",
+          lastPublishedAt: null,
+          publishedRevision: null,
+          halted: null,
+        },
+      },
+    });
+    return upload;
+  };
+}
+
 it.each([
   "retires the successor after restart",
   "replays delivery after a failed ledger write",
   "keeps a third unsent edit",
+  "keeps a saved owner across Clear and restart",
+  "keeps the dispatch route while the owner ACK is delayed across Clear",
 ])(
   "when a second send confirms after the original version, %s",
   async (outcome) => {
@@ -885,12 +979,19 @@ it.each([
       throw new Error("expected a saved successor");
     expect(successor.draftId).not.toBe(draftId);
     const owner = "successor-owner";
-    before.composer.composerDraftRememberSynced(
-      successor.draftId,
-      1,
-      successor.generation,
-      owner,
-    );
+    const lateAck =
+      outcome ===
+      "keeps the dispatch route while the owner ACK is delayed across Clear";
+    const releaseAck = lateAck
+      ? await beginSuccessorUpsert(before, successor.draftId, owner)
+      : null;
+    if (!lateAck)
+      before.composer.composerDraftRememberSynced(
+        successor.draftId,
+        1,
+        successor.generation,
+        owner,
+      );
     const unsent = {
       type: "doc",
       content: [
@@ -904,7 +1005,16 @@ it.each([
     await main.flush();
     let active = ledger;
     let observer = second;
-    if (outcome === "retires the successor after restart") {
+    const clearWithOwner =
+      outcome === "keeps a saved owner across Clear and restart";
+    if (clearWithOwner || lateAck) {
+      expect(main.service.mirroredDraftOwner(successor.draftId)).toBe(
+        lateAck ? null : owner,
+      );
+      await main.service.clear({ requestId: "sibling-clear" });
+      expect(main.service.mirroredDraftOwner(successor.draftId)).toBeNull();
+    }
+    if (clearWithOwner || outcome === "retires the successor after restart") {
       await ledger.close();
       active = await LandingSendsTestMain.attach(
         main.service,
@@ -915,6 +1025,7 @@ it.each([
       observer = await openRenderer(main, active, "after-restart");
     }
     confirm(observer, secondSend.messageId, 2);
+    if (releaseAck !== null) await releaseAck();
     expect(
       observer.session.handle.store.getState().messageDelivery?.messageId,
     ).toBe(secondSend.messageId);

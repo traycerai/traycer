@@ -123,6 +123,7 @@ export type DesktopStateAdmit = (id: DesktopStateRecordId) => void;
 export interface LandingStagingRetirements {
   retiredState(draftId: string): "retired" | "live" | "unknown";
   retirementReady(): boolean;
+  preserveMirroredDraftOwnersForClear?(): boolean;
   mirroredRetirement?(draftId: string): MirroredDraftRetirement | undefined;
   onRetirementChange(listener: () => void): () => void;
 }
@@ -1970,6 +1971,13 @@ export class DesktopStateService {
       clearedAccounts,
     );
     // A sign-out still held or queued during the commit is retried on top.
+    if (
+      this.landingStagingRetirements?.preserveMirroredDraftOwnersForClear?.() ===
+      false
+    )
+      throw new Error(
+        "desktop state could not save draft deletion routes; not cleared",
+      );
     const outcome = await this.commitClear(
       keys,
       {

@@ -60,6 +60,7 @@ const RETRY_MAX_MS = 30_000;
 
 type LandingSendWrite =
   | "track-chat-send"
+  | "save-successor-draft-owner"
   | "retire-account"
   | "stamp"
   | "settle"
@@ -105,6 +106,7 @@ type RetireDraftRequest = Extract<
 // The original ID identifies the submitted source. Main owns its redirection.
 const trackedDraftSchema = desktopDraftDeliverySchema.extend({
   settlementDraftId: z.string().min(1).max(256).optional(),
+  settlementHostId: z.string().min(1).max(256).optional(),
 });
 const trackedChatSendSchema = chatDraftSendSchema.extend({
   drafts: z.array(trackedDraftSchema).min(1),
@@ -575,6 +577,8 @@ export class LandingSendStore {
         new Set(request.messageIds),
         windowId,
       );
+    if (request.kind === "save-successor-draft-owner")
+      return this.saveSuccessorDraftOwner(request);
     if (request.kind === "retire-draft")
       return this.retireDraft(request, windowId, request.draftId);
     if (
@@ -675,6 +679,7 @@ export class LandingSendStore {
               sentRevision: _sent,
               sentClearGeneration: _generation,
               settlementDraftId: _settlement,
+              settlementHostId: _owner,
               ...draft
             }) => draft,
           ),
@@ -791,6 +796,7 @@ export class LandingSendStore {
       for (const {
         draftId: sourceId,
         settlementDraftId,
+        settlementHostId,
         target,
         fingerprint,
         sentRevision,
@@ -806,7 +812,10 @@ export class LandingSendStore {
           {
             kind: "retire-draft",
             draftId,
-            deleteTarget: target,
+            deleteTarget: {
+              ...target,
+              hostId: settlementHostId ?? target.hostId,
+            },
             hostDeleted: false,
             hostDelivered: true,
             clearRevision: 0,
@@ -825,6 +834,62 @@ export class LandingSendStore {
       changed,
       delivered: null,
     };
+  }
+
+  private saveSuccessorDraftOwner(
+    request: Extract<
+      LandingSendsRequest,
+      { kind: "save-successor-draft-owner" }
+    >,
+  ): LandingSendsAnswer {
+    const { draftId, hostId, accountId, clearRevision } = request;
+    const saved = unchanged({ kind: "successor-draft-owner-saved" });
+    const unavailable = unchanged({
+      kind: "unavailable",
+      reason: "successor owner not saved",
+    });
+    if (this.retiredState(draftId) !== "live") return unavailable;
+    const state = this.readyState();
+    const tracked = state.chatSends
+      .filter((send) => send.accountId === accountId)
+      .flatMap((send) => send.drafts)
+      .filter((draft) => draft.settlementDraftId === draftId);
+    if (tracked.length === 0) return saved;
+    if (
+      this.options.ledger.clearFence()?.revision !== clearRevision ||
+      this.isRetiredAccount(accountId) ||
+      !this.accountEvidenceReady()
+    )
+      return unavailable;
+    if (
+      tracked.some(
+        (draft) =>
+          draft.settlementHostId !== undefined &&
+          draft.settlementHostId !== hostId,
+      )
+    )
+      return unavailable;
+    const chatSends = withSuccessorOwners(state.chatSends, (id, account) =>
+      id === draftId && account === accountId ? hostId : null,
+    );
+    return chatSends === state.chatSends ||
+      this.commit({ ...state, chatSends }, "save-successor-draft-owner")
+      ? saved
+      : unavailable;
+  }
+
+  /** Capture owners already recorded in preferences before their rows are cleared. */
+  preserveMirroredDraftOwnersForClear(): boolean {
+    if (this.status.kind !== "ready") return true;
+    const { state } = this.status;
+    const chatSends = withSuccessorOwners(
+      state.chatSends,
+      (draftId) => this.options.ledger.mirroredDraftOwner?.(draftId) ?? null,
+    );
+    return (
+      chatSends === state.chatSends ||
+      this.commit({ ...state, chatSends }, "save-successor-draft-owner")
+    );
   }
 
   private successorDeleteTarget(
@@ -1796,7 +1861,28 @@ function redirectSentVersion(
     )
   )
     return draft;
-  return { ...draft, settlementDraftId: retirement.successorId };
+  const { settlementHostId: _owner, ...source } = draft;
+  return { ...source, settlementDraftId: retirement.successorId };
+}
+
+function withSuccessorOwners(
+  sends: readonly TrackedChatSend[],
+  ownerOf: (draftId: string, accountId: string) => string | null,
+): readonly TrackedChatSend[] {
+  let changed = false;
+  const updated = sends.map((send) => {
+    const drafts = send.drafts.map((draft) => {
+      if (draft.settlementDraftId === undefined) return draft;
+      const hostId = ownerOf(draft.settlementDraftId, send.accountId);
+      if (hostId === null || hostId === draft.settlementHostId) return draft;
+      return { ...draft, settlementHostId: hostId };
+    });
+    if (drafts.every((draft, index) => draft === send.drafts[index]))
+      return send;
+    changed = true;
+    return { ...send, drafts };
+  });
+  return changed ? updated : sends;
 }
 
 function sameChatDraftScope(

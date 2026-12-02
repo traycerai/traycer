@@ -22,8 +22,10 @@ import {
   desktopMirroredDraftRevision,
   type DesktopDraftDelivery,
   resolveDeliveredLandingDraftDelete,
+  saveDesktopSuccessorDraftOwner,
   useLandingSendStamps,
 } from "@/lib/persist/landing-sends-port";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 import { appLogger, describeLogError } from "@/lib/logger";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
@@ -1580,6 +1582,41 @@ export interface AcquireDraftMirrorArgs {
   readonly timing: Partial<DraftMirrorTiming> | undefined;
 }
 
+export function upsertMirroredDraft(
+  owner: {
+    readonly hostId: string;
+    readonly client: VersionedHostRequester<HostRpcRegistry>;
+  },
+  draft: DraftWrite,
+  signal: AbortSignal,
+) {
+  const accountId = currentDraftBlobOwnerId();
+  // An upsert may land without its acknowledgement reaching the editor.
+  // Record the host's route before sending any tracked successor there.
+  if (
+    draft.kind !== "landing" &&
+    draft.kind !== "stash-entry" &&
+    accountId !== null &&
+    !saveDesktopSuccessorDraftOwner(
+      draft.draftId,
+      owner.hostId,
+      accountId,
+      preferenceStorage.editClearRevision(),
+    )
+  )
+    return Promise.reject(
+      new Error("Successor draft owner could not be saved"),
+    );
+  return owner.client.requestAsVersion(
+    "drafts.upsert",
+    { draft },
+    {
+      ...RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS,
+      ...draftMirrorRequestLifetime(signal),
+    },
+  );
+}
+
 export function acquireDraftMirrorSession(
   args: AcquireDraftMirrorArgs,
 ): DraftMirrorSession {
@@ -1606,15 +1643,7 @@ export function acquireDraftMirrorSession(
         setCloudScopeId(args.hostId, listed.scopeId ?? null);
         return listed;
       },
-      upsert: (draft, signal) =>
-        args.client.requestAsVersion(
-          "drafts.upsert",
-          { draft },
-          {
-            ...RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS,
-            ...draftMirrorRequestLifetime(signal),
-          },
-        ),
+      upsert: (draft, signal) => upsertMirroredDraft(args, draft, signal),
       delete: (draftId, signal) =>
         args.client.requestAsVersion(
           "drafts.delete",
