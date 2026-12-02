@@ -374,12 +374,19 @@ describe("UndeliveredSendsStore", () => {
       kind: "unsettled",
     });
     expect(await readdir(directory)).toContain("legacy-sends.staged.json");
+    // Nothing unproven is served or heard.
+    expect(read(first, sendKey("s1"))).toBeNull();
+    expect(first.changes).toEqual([]);
 
+    // The first retry's sync fails too; a later one is proven.
     fs.failUnlinks = false;
-    first.clock.advance(60_000);
-    await first.service.flush();
+    for (let step = 0; step < 3; step += 1) {
+      first.clock.advance(60_000);
+      await first.service.flush();
+    }
     expect(await readdir(directory)).not.toContain("legacy-sends.staged.json");
     expect(read(first, sendKey("s1"))).toBe(imported);
+    expect(first.changes).toEqual([[sendKey("s1")]]);
     expect(
       await first.service.importLegacy({
         family: "sends",

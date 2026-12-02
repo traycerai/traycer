@@ -523,6 +523,30 @@ describe("the local stash on desktop, taken in through main", () => {
     expect(await databaseNames()).toContain(STASH_DB_NAME);
   });
 
+  it("reports the stash unreadable, never empty, while another connection blocks its open", async () => {
+    // A window still holds the database open at an earlier version.
+    const older = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open(STASH_DB_NAME, 1);
+      request.onupgradeneeded = () => {
+        request.result.createObjectStore("entries", { keyPath: "id" });
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error ?? new Error("open"));
+    });
+    const desktop = await openStashWindow(null);
+    try {
+      await desktop.stash.migrateLocalStash();
+
+      expect(
+        desktop.requests
+          .filter(({ family }) => family === "stash")
+          .map(({ scan }) => scan.kind),
+      ).toEqual(["status", "unavailable"]);
+    } finally {
+      older.close();
+    }
+  });
+
   it("takes nothing in, and stores no image, when a Clear lands during the pass", async () => {
     const bytes = new Uint8Array([5, 6, 7, 8]);
     const hash = await sha256Hex(bytes);

@@ -460,7 +460,7 @@ export class UndeliveredSendsStore {
     if (fence === null || ready.kind !== "ready") {
       throw new Error("undelivered sends are not readable");
     }
-    // A receipt read back or kept after a failed rollback may be unproven.
+    // A receipt read back from the file is not proven by this launch.
     if (ready.imported) {
       this.options.fs.syncDirectory(this.options.directory);
       return;
@@ -479,7 +479,7 @@ export class UndeliveredSendsStore {
       next.set(key, value);
       changed.push(key);
     }
-    const failure = this.commit(
+    this.commitProven(
       {
         kind: "ready",
         entries: next,
@@ -488,12 +488,34 @@ export class UndeliveredSendsStore {
       },
       fence,
     );
-    if (failure !== null) throw new Error(failure);
     // Local Storage's own record maps carry tombstones too.
     this.markUnmarkedTombstones();
     if (changed.length > 0) this.emit(changed);
-    // A rename kept live after its sync and rollback failed is not proven.
-    this.options.fs.syncDirectory(this.options.directory);
+  }
+
+  /**
+   * Make `next` the store's state only once it is proven on disk. A rename
+   * whose sync failed is taken back where it can be, and nothing of it is
+   * served or written over: memory keeps what was proven, and the import's
+   * retry writes it again. Throws unless proven.
+   */
+  private commitProven(
+    next: ReadyState,
+    fence: UndeliveredSendsClearFence,
+  ): void {
+    const text = fileText(next, fence.generation, this.replayedJournals);
+    const outcome = this.writeText(text);
+    if (outcome.kind === "committed") {
+      this.state = next;
+      this.text = text;
+      this.settleRewrite();
+      return;
+    }
+    if (outcome.kind === "uncertain") {
+      if (this.text === null) this.unlinkAt(this.path);
+      else this.writeText(this.text);
+    }
+    throw new Error("the legacy sends could not be saved");
   }
 
   call(

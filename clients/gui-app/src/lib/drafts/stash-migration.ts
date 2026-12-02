@@ -105,11 +105,19 @@ function requestToPromise<T>(request: IDBRequest): Promise<T> {
  * database that is not there (or predates the v2 schema) reaches
  * `upgradeneeded` with no `entries` store: the upgrade transaction is
  * aborted and the empty shell deleted, so a fresh install never grows a
- * stash database just by looking for one. `null` means "nothing to migrate".
+ * stash database just by looking for one. `absent` means "nothing to
+ * migrate"; `blocked`, that a database is there and cannot be read now;
+ * `unsupported`, that there is no IndexedDB to look in.
  */
-function openStashDb(): Promise<IDBDatabase | null> {
+type StashDbOpen =
+  | { readonly kind: "open"; readonly db: IDBDatabase }
+  | { readonly kind: "absent" }
+  | { readonly kind: "blocked" }
+  | { readonly kind: "unsupported" };
+
+function openStashDb(): Promise<StashDbOpen> {
   const factory = rawIndexedDBFactory();
-  if (factory === undefined) return Promise.resolve(null);
+  if (factory === undefined) return Promise.resolve({ kind: "unsupported" });
   return new Promise((resolve, reject) => {
     const request = factory.open(STASH_DB_NAME, STASH_DB_VERSION);
     let absent = false;
@@ -119,7 +127,7 @@ function openStashDb(): Promise<IDBDatabase | null> {
       request.transaction?.abort();
     };
     request.onsuccess = () => {
-      resolve(request.result);
+      resolve({ kind: "open", db: request.result });
     };
     request.onerror = () => {
       if (absent) {
@@ -127,7 +135,7 @@ function openStashDb(): Promise<IDBDatabase | null> {
         // still linger; delete it outright so the enumeration a wipe or a
         // later launch runs sees nothing.
         factory.deleteDatabase(STASH_DB_NAME);
-        resolve(null);
+        resolve({ kind: "absent" });
         return;
       }
       reject(request.error ?? new Error("Could not open the stash database."));
@@ -135,7 +143,7 @@ function openStashDb(): Promise<IDBDatabase | null> {
     request.onblocked = () => {
       // Another window holds an older version open; leave the database for
       // the next launch rather than hanging this one.
-      resolve(null);
+      resolve({ kind: "blocked" });
     };
   });
 }
@@ -443,8 +451,9 @@ export async function migrateLocalStash(): Promise<void> {
       await migrateLocalStashToMain(legacy);
       return;
     }
-    const db = await openStashDb();
-    if (db === null) return;
+    const opened = await openStashDb();
+    if (opened.kind !== "open") return;
+    const { db } = opened;
     try {
       const entries = (await readStashEntries(db))
         .map(parseStashEntry)
@@ -525,7 +534,7 @@ async function migrateLocalStashToMain(
   if (status.kind === "unsettled") return;
   const windowId = desktopWindowId();
   if (windowId === null) return;
-  let db: IDBDatabase | null;
+  let db: IDBDatabase;
   let entries: StashEntryRecord[];
   // An empty source tells main no draft id it held can come back.
   const scanEmpty = (): Promise<unknown> =>
@@ -534,12 +543,17 @@ async function migrateLocalStashToMain(
       scan: { kind: "complete", batch: { windowId, rows: [] } },
     });
   try {
-    db = await openStashDb();
-    if (db === null) {
-      // Without IndexedDB nothing is known of the source.
-      if (rawIndexedDBFactory() !== undefined) await scanEmpty();
+    const opened = await openStashDb();
+    // Without IndexedDB nothing is known of the source.
+    if (opened.kind === "unsupported") return;
+    if (opened.kind === "absent") {
+      await scanEmpty();
       return;
     }
+    // A database another window holds at an older version is there, unread.
+    if (opened.kind === "blocked")
+      throw new Error("the stash database is blocked");
+    db = opened.db;
     entries = (await readStashEntries(db))
       .map(parseStashEntry)
       .filter((entry): entry is StashEntryRecord => entry !== null)
