@@ -46,6 +46,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsSaveMemoryStore } from "@/stores/settings/settings-save-memory-store";
 import {
   createReviewServiceFixture,
+  type ReviewServiceHold,
   type ReviewServiceFixture,
   type ReviewServiceProposal,
 } from "@/lib/environment/__tests__/review-service-fixture";
@@ -100,9 +101,11 @@ function contextFor(accountId: string): SettingsSaveContext {
 
 /** The computer's proposal of the person's own save, or one differing from it in `overrides`. */
 function ownProposal(
+  operationId: string,
   overrides: Partial<ReviewServiceProposal> | undefined,
 ): ReviewServiceProposal {
   return {
+    operationId,
     kind: "variable",
     key: "API_URL",
     os: "linux",
@@ -127,12 +130,14 @@ function signedInServiceCloud(service: ReviewServiceFixture): EnvironmentCloud {
   };
 }
 
-function proposedReceipt(): EnvironmentProposalsResponse {
+function proposedReceipt(
+  proposalId: string,
+): EnvironmentProposalsResponse {
   return {
     proposals: [
       {
         proposal: {
-          proposalId: "proposal-a",
+          proposalId,
           environmentId: ENVIRONMENT_ID,
           hostId: HOST_ID,
           sharingGeneration: SHARING_GENERATION,
@@ -173,6 +178,8 @@ interface BindingHarness {
   /** The directory row of this window's own host, in place of the notified path. */
   readonly hosts: Map<string, HostDirectoryEntry>;
   readonly dispose: () => void;
+  readonly setProposals: (response: EnvironmentProposalsResponse) => void;
+  readonly failProposalReads: (fail: boolean) => void;
 }
 
 /**
@@ -187,6 +194,8 @@ function makeBindingHarness(
   proposalResponse: EnvironmentProposalsResponse,
 ): BindingHarness {
   const proposalReads: string[] = [];
+  let currentProposals = proposalResponse;
+  let failProposals = false;
   const { client, hosts } = buildEnvironmentClient({
     hostId: HOST_ID,
     handlers: {
@@ -194,7 +203,8 @@ function makeBindingHarness(
         proposalReads.push(
           useSettingsSaveMemoryStore.persist.getOptions().name ?? "",
         );
-        return proposalResponse;
+        if (failProposals) throw new Error("The proposal receipt is unreadable");
+        return currentProposals;
       },
     },
   });
@@ -257,6 +267,12 @@ function makeBindingHarness(
       directory.dispose();
       authService.dispose();
       queryClient.clear();
+    },
+    setProposals: (response) => {
+      currentProposals = response;
+    },
+    failProposalReads: (fail) => {
+      failProposals = fail;
     },
   };
 }
@@ -346,6 +362,15 @@ function serviceDown(): ReviewServiceFixture {
   return service;
 }
 
+function proposeHold(
+  service: ReviewServiceFixture,
+  proposal: ReviewServiceProposal,
+): ReviewServiceHold {
+  const hold = service.propose(proposal);
+  if (hold === null) throw new Error("Expected this proposal to create a hold");
+  return hold;
+}
+
 /**
  * A window of the saving person makes the save while the service is down;
  * its computer is read (`connected`) with `proposals`, or not at all.
@@ -357,6 +382,7 @@ async function saveWhileServiceDown(
 ): Promise<{
   readonly probe: CoordinatorProbe;
   readonly applied: Mock<() => void>;
+  readonly proposalId: string;
 }> {
   const probe = coordinatorProbe();
   const harness = bindingHarness(
@@ -367,16 +393,24 @@ async function saveWhileServiceDown(
   render(tree(harness.binding, probe));
   await memoryOf(ACCOUNT_A);
   const applied = vi.fn<() => void>();
-  const saved = await probe.held().begin(
-    VARIABLE_PUT,
-    { ...contextFor(ACCOUNT_A), expectedLiveRevision: null },
-    applied,
-  );
+  const saved = await probe
+    .held()
+    .begin(
+      VARIABLE_PUT,
+      { ...contextFor(ACCOUNT_A), expectedLiveRevision: null },
+      applied,
+    );
   if (saved.kind !== "remembered") {
     throw new Error(`Expected a remembered save, got ${saved.kind}`);
   }
+  harness.setProposals({
+    proposals: proposals.proposals.map((listed) => ({
+      ...listed,
+      proposal: { ...listed.proposal, proposalId: saved.ticket.id },
+    })),
+  });
   await probe.held().settle(saved.ticket, true);
-  return { probe, applied };
+  return { probe, applied, proposalId: saved.ticket.id };
 }
 
 /** A hold that differs from the person's own save in one field. */
@@ -421,12 +455,12 @@ afterEach(() => {
 describe("SettingsSaveCoordinatorProvider", () => {
   it("applies a save in the window that stayed open through the outage", async () => {
     const service = serviceDown();
-    const { applied } = await saveWhileServiceDown(
+    const { applied, proposalId } = await saveWhileServiceDown(
       service,
       false,
       EMPTY_PROPOSALS,
     );
-    const hold = service.propose(ownProposal(undefined));
+    const hold = proposeHold(service, ownProposal(proposalId, undefined));
     service.reachable = true;
     await vi.advanceTimersByTimeAsync(2 * SECOND);
     await service.whenApplied(1);
@@ -438,11 +472,153 @@ describe("SettingsSaveCoordinatorProvider", () => {
     expect(applied).toHaveBeenCalledTimes(1);
   });
 
+  it("does not replay a discarded save id and waits for the computer's new id", async () => {
+    const service = serviceDown();
+    const { probe, proposalId } = await saveWhileServiceDown(
+      service,
+      false,
+      EMPTY_PROPOSALS,
+    );
+    const oldHold = proposeHold(service, ownProposal(proposalId, undefined));
+    expect(service.discard(ACCOUNT_A, oldHold.heldId)).toBe(true);
+    service.reachable = true;
+    await probe.held().reconcile(HOST_ID);
+    expect(service.propose(ownProposal(proposalId, undefined))).toBeNull();
+
+    const next = await probe.held().begin(
+      VARIABLE_PUT,
+      { ...contextFor(ACCOUNT_A), expectedLiveRevision: null },
+      vi.fn<() => void>(),
+    );
+    if (next.kind !== "remembered") {
+      throw new Error("Expected the next press to have a new proposal id");
+    }
+    const newHold = proposeHold(
+      service,
+      ownProposal(next.ticket.id, undefined),
+    );
+    expect(next.ticket.id).not.toBe(proposalId);
+    expect(newHold.proposalIds).toEqual([next.ticket.id]);
+    expect(service.applyAttempts).toEqual([]);
+  });
+
+  it("does not apply a hold with another proposal id even when its receipt is listed", async () => {
+    const service = serviceDown();
+    const { probe, proposalId } = await saveWhileServiceDown(
+      service,
+      true,
+      proposedReceipt("proposal-a"),
+    );
+    const hold = proposeHold(
+      service,
+      ownProposal("6f1c1f0e-3a54-4c3e-9b1d-0d3c5a8f2a11", undefined),
+    );
+    service.reachable = true;
+    await probe.held().reconcile(HOST_ID);
+
+    expect(hold.proposalIds).not.toContain(proposalId);
+    expect(service.applyAttempts).toEqual([]);
+    expect(service.holds()).toEqual([hold]);
+  });
+
+  it("leaves an id-less service hold in Review", async () => {
+    const service = serviceDown();
+    const { probe, proposalId } = await saveWhileServiceDown(
+      service,
+      true,
+      proposedReceipt("proposal-a"),
+    );
+    const hold = proposeHold(service, ownProposal(proposalId, undefined));
+    service.includeProposalIds = false;
+    service.reachable = true;
+    await probe.held().reconcile(HOST_ID);
+
+    expect(service.applyAttempts).toEqual([]);
+    expect(service.holds()).toEqual([hold]);
+  });
+
+  it("does not apply an older computer's proposal made under its own id", async () => {
+    const service = serviceDown();
+    const probe = coordinatorProbe();
+    const hostProposalId = "5a99bdbc-f56c-4e8b-8a7a-9f2992a3b541";
+    const harness = bindingHarness(
+      true,
+      signedInServiceCloud(service),
+      proposedReceipt(hostProposalId),
+    );
+    render(tree(harness.binding, probe));
+    await memoryOf(ACCOUNT_A);
+    const beginning = await probe.held().begin(
+      VARIABLE_PUT,
+      { ...contextFor(ACCOUNT_A), expectedLiveRevision: null },
+      vi.fn<() => void>(),
+    );
+    if (beginning.kind !== "remembered") {
+      throw new Error("Expected the app save to have its own id");
+    }
+    const hold = proposeHold(
+      service,
+      ownProposal(hostProposalId, undefined),
+    );
+
+    await probe.held().settle(beginning.ticket, true);
+    service.reachable = true;
+    await probe.held().reconcile(HOST_ID);
+
+    expect(hostProposalId).not.toBe(beginning.ticket.id);
+    expect(service.applyAttempts).toEqual([]);
+    expect(service.holds()).toEqual([hold]);
+  });
+
+  it("does not remember a cold save after its one receipt read fails", async () => {
+    const service = serviceDown();
+    const probe = coordinatorProbe();
+    const harness = bindingHarness(
+      true,
+      signedInServiceCloud(service),
+      EMPTY_PROPOSALS,
+    );
+    render(tree(harness.binding, probe));
+    await memoryOf(ACCOUNT_A);
+    const beginning = await probe.held().beginUnread(
+      VARIABLE_PUT,
+      {
+        accountId: ACCOUNT_A,
+        environmentId: ENVIRONMENT_ID,
+        hostId: HOST_ID,
+        shownRevision: 7,
+      },
+      vi.fn<() => void>(),
+    );
+    if (beginning.kind !== "remembered_when_answered") {
+      throw new Error("Expected an unread save to wait for its answer");
+    }
+    const hold = proposeHold(
+      service,
+      ownProposal(beginning.proposalId, undefined),
+    );
+    harness.setProposals(proposedReceipt(beginning.proposalId));
+    harness.failProposalReads(true);
+    const readsBeforeAnswer = harness.proposalReads.length;
+
+    await beginning.answered();
+    expect(harness.proposalReads).toHaveLength(readsBeforeAnswer + 1);
+    expect(useSettingsSaveMemoryStore.getState().records).toEqual({});
+
+    harness.failProposalReads(false);
+    service.reachable = true;
+    await probe.held().reconcile(HOST_ID);
+
+    expect(service.applyAttempts).toEqual([]);
+    expect(service.holds()).toEqual([hold]);
+    expect(useSettingsSaveMemoryStore.getState().records).toEqual({});
+  });
+
   it("never applies a save once its person signed out and another signed in before the service returned", async () => {
     const service = serviceDown();
     service.members.add(ACCOUNT_B);
     service.mayChange.add(ACCOUNT_B);
-    const { probe } = await saveWhileServiceDown(
+    const { probe, proposalId } = await saveWhileServiceDown(
       service,
       false,
       EMPTY_PROPOSALS,
@@ -451,7 +627,7 @@ describe("SettingsSaveCoordinatorProvider", () => {
     await recordsGone();
     act(() => setAccount(ACCOUNT_B));
     await memoryOf(ACCOUNT_B);
-    const hold = service.propose(ownProposal(undefined));
+    const hold = proposeHold(service, ownProposal(proposalId, undefined));
     service.reachable = true;
     await probe.held().reconcile(HOST_ID);
     await vi.advanceTimersByTimeAsync(HOUR);
@@ -462,10 +638,10 @@ describe("SettingsSaveCoordinatorProvider", () => {
 
   it("leaves the hold for Review once the person lost the right to change it, and does not try again", async () => {
     const service = serviceDown();
-    await saveWhileServiceDown(service, false, EMPTY_PROPOSALS);
+    const { proposalId } = await saveWhileServiceDown(service, false, EMPTY_PROPOSALS);
     // Still a member, so the review reads; no longer allowed to change it.
     service.mayChange.delete(ACCOUNT_A);
-    const hold = service.propose(ownProposal(undefined));
+    const hold = proposeHold(service, ownProposal(proposalId, undefined));
     service.reachable = true;
     await vi.advanceTimersByTimeAsync(2 * SECOND);
     await recordsGone();
@@ -485,11 +661,11 @@ describe("SettingsSaveCoordinatorProvider", () => {
 
   it("leaves the hold for Review when the setting was changed elsewhere meanwhile", async () => {
     const service = serviceDown();
-    await saveWhileServiceDown(service, false, EMPTY_PROPOSALS);
+    const { proposalId } = await saveWhileServiceDown(service, false, EMPTY_PROPOSALS);
     const address = { kind: "variable", key: "API_URL", os: "linux" } as const;
     service.writeLive(address, { value: "https://other.example" });
     const changedElsewhere = service.live(address);
-    const hold = service.propose(ownProposal(undefined));
+    const hold = proposeHold(service, ownProposal(proposalId, undefined));
     service.reachable = true;
     await vi.advanceTimersByTimeAsync(2 * SECOND);
     await recordsGone();
@@ -510,12 +686,12 @@ describe("SettingsSaveCoordinatorProvider", () => {
     "does not apply a hold with %s that the computer lists as this save's proposal",
     async (_field, mismatch) => {
       const service = serviceDown();
-      const { probe } = await saveWhileServiceDown(
+      const { probe, proposalId } = await saveWhileServiceDown(
         service,
         true,
-        proposedReceipt(),
+        proposedReceipt("proposal-a"),
       );
-      const hold = service.propose(ownProposal(mismatch));
+      const hold = proposeHold(service, ownProposal(proposalId, mismatch));
       service.reachable = true;
       await probe.held().reconcile(HOST_ID);
 
@@ -528,12 +704,12 @@ describe("SettingsSaveCoordinatorProvider", () => {
     "does not apply a hold with %s while the computer cannot be read, and keeps the save",
     async (_field, mismatch) => {
       const service = serviceDown();
-      const { probe } = await saveWhileServiceDown(
+      const { probe, proposalId } = await saveWhileServiceDown(
         service,
         false,
         EMPTY_PROPOSALS,
       );
-      const hold = service.propose(ownProposal(mismatch));
+      const hold = proposeHold(service, ownProposal(proposalId, mismatch));
       service.reachable = true;
       await probe.held().reconcile(HOST_ID);
 
@@ -547,7 +723,7 @@ describe("SettingsSaveCoordinatorProvider", () => {
 
   it("reads again as soon as the sign-in is confirmed, not at the next five-minute follow-up", async () => {
     const service = serviceDown();
-    await saveWhileServiceDown(service, false, EMPTY_PROPOSALS);
+    const { proposalId } = await saveWhileServiceDown(service, false, EMPTY_PROPOSALS);
     act(() =>
       useAuthStore.getState().setUnverifiedSession(
         {
@@ -569,7 +745,7 @@ describe("SettingsSaveCoordinatorProvider", () => {
     const followedUp = service.requestCount();
     expect(followedUp).toBeGreaterThan(before);
 
-    const hold = service.propose(ownProposal(undefined));
+    const hold = proposeHold(service, ownProposal(proposalId, undefined));
     service.reachable = true;
     await vi.advanceTimersByTimeAsync(10 * SECOND);
     expect(service.requestCount()).toBe(followedUp);
@@ -586,21 +762,25 @@ describe("SettingsSaveCoordinatorProvider", () => {
 
   it("applies the person's later save once the computer replaced the earlier one's hold", async () => {
     const service = serviceDown();
-    const { probe } = await saveWhileServiceDown(
+    const { probe, proposalId } = await saveWhileServiceDown(
       service,
       false,
       EMPTY_PROPOSALS,
     );
-    const later = await probe.held().begin(
-      LATER_VARIABLE_PUT,
-      { ...contextFor(ACCOUNT_A), expectedLiveRevision: null },
-      vi.fn<() => void>(),
-    );
+    const later = await probe
+      .held()
+      .begin(
+        LATER_VARIABLE_PUT,
+        { ...contextFor(ACCOUNT_A), expectedLiveRevision: null },
+        vi.fn<() => void>(),
+      );
     if (later.kind !== "remembered") {
       throw new Error(`Expected a remembered save, got ${later.kind}`);
     }
-    const earlier = service.propose(ownProposal(undefined));
-    const replaced = service.propose(ownProposal({ value: LATER_VALUE }));
+    const earlier = proposeHold(service, ownProposal(proposalId, undefined));
+    const replaced = proposeHold(service,
+      ownProposal(later.ticket.id, { value: LATER_VALUE }),
+    );
     expect(replaced.heldId).toBe(earlier.heldId);
     expect(replaced.revision).toBeGreaterThan(earlier.revision);
     service.reachable = true;
@@ -614,7 +794,7 @@ describe("SettingsSaveCoordinatorProvider", () => {
 
   it("takes the replayed answer when two windows apply the same hold", async () => {
     const service = serviceDown();
-    const { probe } = await saveWhileServiceDown(
+    const { probe, proposalId } = await saveWhileServiceDown(
       service,
       false,
       EMPTY_PROPOSALS,
@@ -627,7 +807,7 @@ describe("SettingsSaveCoordinatorProvider", () => {
         otherWindow,
       ),
     );
-    const hold = service.propose(ownProposal(undefined));
+    const hold = proposeHold(service, ownProposal(proposalId, undefined));
     const gate = Promise.withResolvers<void>();
     service.applyGate = gate.promise;
     service.reachable = true;
@@ -700,7 +880,8 @@ describe("SettingsSaveCoordinatorProvider", () => {
     const probe = coordinatorProbe();
     const saving = render(
       tree(
-        bindingHarness(true, service.cloudFor(ACCOUNT_A), EMPTY_PROPOSALS).binding,
+        bindingHarness(true, service.cloudFor(ACCOUNT_A), EMPTY_PROPOSALS)
+          .binding,
         probe,
       ),
     );
@@ -714,7 +895,8 @@ describe("SettingsSaveCoordinatorProvider", () => {
       },
       () => undefined,
     );
-    if (saved.kind !== "remembered") throw new Error("Expected a remembered save");
+    if (saved.kind !== "remembered")
+      throw new Error("Expected a remembered save");
     await probe.held().settle(saved.ticket, true);
     saving.unmount();
     // A new window starts with no memory of its own: the store is pointed away
@@ -728,7 +910,8 @@ describe("SettingsSaveCoordinatorProvider", () => {
     const reopened = coordinatorProbe();
     render(
       tree(
-        bindingHarness(true, service.cloudFor(ACCOUNT_A), EMPTY_PROPOSALS).binding,
+        bindingHarness(true, service.cloudFor(ACCOUNT_A), EMPTY_PROPOSALS)
+          .binding,
         reopened,
       ),
     );
@@ -737,7 +920,10 @@ describe("SettingsSaveCoordinatorProvider", () => {
       Object.values(useSettingsSaveMemoryStore.getState().records),
     ).toEqual([expect.objectContaining({ hostId: SAVED_ON_HOST_ID })]);
     service.reachable = true;
-    const hold = service.propose(ownProposal({ hostId: SAVED_ON_HOST_ID }));
+    const record = Object.values(useSettingsSaveMemoryStore.getState().records)[0];
+    const hold = proposeHold(service,
+      ownProposal(record.editId, { hostId: SAVED_ON_HOST_ID }),
+    );
     await vi.advanceTimersByTimeAsync(10 * MINUTE);
     await service.whenApplied(1);
 

@@ -136,6 +136,12 @@ interface SessionHarness {
   /** The base authn's requests are sent to, as the binding's sign-in has it. */
   readonly authnBaseUrl: string;
   readonly resolveApply: (answer: EnvironmentTransportAnswer) => void;
+  readonly answerReads: () => void;
+  /** What authn holds and its configuration revision, as another device left them. */
+  readonly decideElsewhere: (
+    entries: readonly ReviewHeldEntry[],
+    revision: string,
+  ) => void;
 }
 
 /** A held entry with the facts the review sheet displays. */
@@ -172,11 +178,17 @@ function renderSessionWith(
     readonly onOpenChange: (open: boolean) => void;
     readonly applyAnswer?: EnvironmentTransportAnswer;
     readonly deferApply?: boolean;
-    readonly readFailures?: number;
+    /** Review reads fail until `answerReads` is called. */
+    readonly readsFail?: boolean;
   },
 ): SessionHarness {
+  let currentEntries = entries;
+  let configurationRevision = "1";
   const handlers: MockHandlerMap<HostRpcRegistry> = {
     "environment.status": () => status,
+    "environment.configuration.revision": () => ({
+      revision: configurationRevision,
+    }),
     "environment.list": () => ({
       environments: [
         {
@@ -199,8 +211,7 @@ function renderSessionWith(
   };
   const harness = mountTeamPage(personalPoolSource(), handlers);
   const client = requireTeamHostClient();
-  let remainingReadFailures = session.readFailures ?? 0;
-  let currentEntries = entries;
+  let readsFail = session.readsFail ?? false;
   const requests: CapturedReviewRequest[] = [];
   let applyResolver: ((answer: EnvironmentTransportAnswer) => void) | null =
     null;
@@ -215,8 +226,7 @@ function renderSessionWith(
         body: request.body,
       });
       if (request.method === "GET" && path.endsWith("/review")) {
-        if (remainingReadFailures > 0) {
-          remainingReadFailures -= 1;
+        if (readsFail) {
           return {
             status: 503,
             text: JSON.stringify({ error: "unavailable" }),
@@ -281,6 +291,13 @@ function renderSessionWith(
       const resolve = applyResolver;
       applyResolver = null;
       resolve(answer);
+    },
+    answerReads: () => {
+      readsFail = false;
+    },
+    decideElsewhere: (nextEntries, revision) => {
+      currentEntries = nextEntries;
+      configurationRevision = revision;
     },
   };
 }
@@ -650,7 +667,7 @@ describe("<RetrospectiveSession /> an inventory that cannot be read", () => {
         key: "notify",
       }),
     ];
-    renderSessionWith(
+    const view = renderSessionWith(
       environmentStatusFixture({
         planes: {
           records: "shared_unrecorded",
@@ -662,7 +679,7 @@ describe("<RetrospectiveSession /> an inventory that cannot be read", () => {
       [],
       {
         onOpenChange: vi.fn(),
-        readFailures: 1,
+        readsFail: true,
       },
     );
     const sheet = await screen.findByTestId("retrospective-sheet");
@@ -671,6 +688,7 @@ describe("<RetrospectiveSession /> an inventory that cannot be read", () => {
     );
     expect(screen.queryByTestId("retrospective-held-hook-1")).toBeNull();
 
+    view.answerReads();
     fireEvent.click(within(sheet).getByRole("button", { name: "Retry" }));
 
     expect(await screen.findByTestId("retrospective-held-hook-1")).toBeTruthy();
@@ -820,5 +838,59 @@ describe("<RetrospectiveSession /> a held Approve that conflicts", () => {
           .hasAttribute("disabled"),
       ).toBe(false),
     );
+  });
+});
+
+describe("<RetrospectiveSession /> a hold decided on another device", () => {
+  const SHARED = environmentStatusFixture({
+    planes: { records: "shared_unrecorded", broker: "local", room: "local" },
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it("drops a hold applied elsewhere on the next configuration revision while it stays open and focused", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const [applied, kept] = heldChoiceEntries();
+    const view = renderSessionWith(SHARED, [applied, kept], [], {
+      onOpenChange: vi.fn(),
+    });
+    await screen.findByTestId("retrospective-held-hook-1-approve");
+    const readsBefore = reviewReads(view.requests).length;
+
+    view.decideElsewhere([kept], "2");
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("retrospective-held-hook-1")).toBeNull(),
+    );
+    expect(screen.getByTestId("retrospective-held-hook-2")).toBeTruthy();
+    expect(reviewReads(view.requests).length).toBeGreaterThan(readsBefore);
+  });
+
+  it("drops a hold discarded elsewhere, which moves no revision, at the first press on it", async () => {
+    const [discarded, kept] = heldChoiceEntries();
+    const view = renderSessionWith(SHARED, [discarded, kept], [], {
+      onOpenChange: vi.fn(),
+      applyAnswer: {
+        status: 404,
+        text: JSON.stringify({ code: "held_entry_not_found" }),
+      },
+    });
+    const approve = await screen.findByTestId(
+      "retrospective-held-hook-1-approve",
+    );
+
+    view.decideElsewhere([kept], "1");
+    fireEvent.click(approve);
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("retrospective-held-hook-1")).toBeNull(),
+    );
+    expect(applyRequests(view.requests)).toHaveLength(1);
+    expect(screen.getByTestId("retrospective-held-hook-2")).toBeTruthy();
   });
 });

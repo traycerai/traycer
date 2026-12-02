@@ -82,6 +82,7 @@ import {
   useSettingsSaveMemoryStore,
   type SettingsSaveMemoryRecord,
 } from "@/stores/settings/settings-save-memory-store";
+import { recordsGone } from "@/lib/environment/__tests__/settings-save-test-support";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { ProfileEditDialog } from "@/components/settings/panels/provider-profile-edit-dialog";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -302,6 +303,8 @@ interface MutableAuthnState {
   hostListed: boolean;
   failHosts: boolean;
   failItems: boolean;
+  failProposals: boolean;
+  receivedRevisionAtOpen: number;
   readonly itemsStarted: Deferred<void>;
   itemsGate: Deferred<EnvironmentTransportAnswer> | null;
   ownSettings: boolean;
@@ -317,6 +320,8 @@ interface MutableAuthnState {
   setupLocalOnly: boolean;
   originSignInChecks: number;
   itemReadResponsesReturned: number;
+  lastSaveProposalId: string | null;
+  lastProposalResponse: EnvironmentProposalsResponse | null;
   revisionAfterApply: number | null;
   valueAfterApply: string | null;
 }
@@ -407,6 +412,7 @@ function makeSaveHarness(overrides: {
   readonly hostListed?: boolean;
   readonly failHosts?: boolean;
   readonly failItems?: boolean;
+  readonly receivedRevisionAtOpen?: number;
   readonly itemsGate?: Deferred<EnvironmentTransportAnswer> | null;
   readonly ownSettings?: boolean;
   readonly rowsByKind?: Readonly<Record<string, readonly AuthnItemRow[]>>;
@@ -423,6 +429,8 @@ function makeSaveHarness(overrides: {
     hostListed: overrides.hostListed ?? true,
     failHosts: overrides.failHosts ?? false,
     failItems: overrides.failItems ?? false,
+    failProposals: false,
+    receivedRevisionAtOpen: overrides.receivedRevisionAtOpen ?? 1,
     itemsStarted: deferred<void>(),
     itemsGate: overrides.itemsGate ?? null,
     ownSettings: overrides.ownSettings ?? false,
@@ -446,6 +454,8 @@ function makeSaveHarness(overrides: {
     setupLocalOnly: false,
     originSignInChecks: 0,
     itemReadResponsesReturned: 0,
+    lastSaveProposalId: null,
+    lastProposalResponse: null,
     revisionAfterApply: null,
     valueAfterApply: null,
   };
@@ -455,7 +465,16 @@ function makeSaveHarness(overrides: {
   const saveRequests: string[] = [];
   const savePayloads: SavePayload[] = [];
   const recordsAtSend: (SettingsSaveMemoryRecord | null)[] = [];
+  const bindSaveProposalId = (request: unknown): void => {
+    const proposalId: unknown = Reflect.get(
+      typeof request === "object" && request !== null ? request : {},
+      "proposalId",
+    );
+    if (typeof proposalId !== "string") return;
+    state.lastSaveProposalId = proposalId;
+  };
   const captureSave = (method: string, request: unknown): void => {
+    bindSaveProposalId(request);
     hostRequests.push(method);
     hostEvents.push(`request:${method}`);
     saveRequests.push(method);
@@ -463,6 +482,40 @@ function makeSaveHarness(overrides: {
     recordsAtSend.push(
       Object.values(useSettingsSaveMemoryStore.getState().records)[0] ?? null,
     );
+  };
+  const proposalsForCurrentSave = (): EnvironmentProposalsResponse => {
+    const proposalId = state.lastSaveProposalId;
+    if (proposalId === null) return state.proposals;
+    return {
+      proposals: state.proposals.proposals.map((listed) => ({
+        ...listed,
+        proposal: { ...listed.proposal, proposalId },
+      })),
+    };
+  };
+  const reviewForCurrentSave = (): EnvironmentTransportAnswer => {
+    const proposalId = state.lastSaveProposalId;
+    if (proposalId === null) return state.reviewAnswer;
+    const payload = JSON.parse(state.reviewAnswer.text) as {
+      review?: {
+        hosts?: readonly unknown[];
+        needsYou?: readonly Record<string, unknown>[];
+      } | null;
+    };
+    const review = payload.review;
+    if (review === null || review === undefined) return state.reviewAnswer;
+    return {
+      status: state.reviewAnswer.status,
+      text: JSON.stringify({
+        review: {
+          ...review,
+          needsYou: (review.needsYou ?? []).map((entry) => ({
+            ...entry,
+            proposalIds: [proposalId],
+          })),
+        },
+      }),
+    };
   };
   let bearerToken = "test-token";
   const cloud: EnvironmentCloud = {
@@ -478,7 +531,7 @@ function makeSaveHarness(overrides: {
         return itemListAnswer(request, state);
       }
       if (request.url.includes("/review?include=operation")) {
-        return state.reviewAnswer;
+        return reviewForCurrentSave();
       }
       if (request.method === "POST" && request.url.includes("/review/")) {
         return reviewApplyAnswer(state);
@@ -524,6 +577,8 @@ function makeSaveHarness(overrides: {
         hostRequests.push("environment.status");
         return environmentStatusFixture({
           principal: state.ownSettings ? null : { kind: "personal" },
+          receivedRevision: state.receivedRevisionAtOpen,
+          appliedRevision: state.receivedRevisionAtOpen,
         });
       },
       "environment.host.read": () => {
@@ -533,7 +588,10 @@ function makeSaveHarness(overrides: {
       "environment.proposals": () => {
         hostRequests.push("environment.proposals");
         hostEvents.push("read:environment.proposals");
-        return state.proposals;
+        if (state.failProposals) throw new Error("The proposal receipt is unreadable");
+        const response = proposalsForCurrentSave();
+        state.lastProposalResponse = response;
+        return response;
       },
       "environment.setup.get": () => {
         hostRequests.push("environment.setup.get");
@@ -615,11 +673,11 @@ function makeSaveHarness(overrides: {
   recordNegotiatedHostManifest(HOST_ID, {
     "environment.status": { major: 1, minor: 1 },
     "environment.host.read": { major: 1, minor: 1 },
-    "providers.setEnvOverride": { major: 2, minor: 2 },
+    "providers.setEnvOverride": { major: 2, minor: 3 },
     "providers.deleteEnvOverride": { major: 2, minor: 1 },
     "environment.proposals": { major: 1, minor: 0 },
     "environment.setup.get": { major: 1, minor: 0 },
-    "environment.setup.put": { major: 1, minor: 0 },
+    "environment.setup.put": { major: 1, minor: 2 },
     "config.shell.get": { major: 1, minor: 1 },
     "config.shell.listDetected": { major: 1, minor: 0 },
     "config.env.list": { major: 1, minor: 0 },
@@ -788,7 +846,22 @@ function setTarget(value: string) {
   } as const;
 }
 
-function proposalForEdit(proposalId: string): EnvironmentProposalsResponse {
+function proposalIdFromSave(request: unknown): string {
+  const proposalId: unknown = Reflect.get(
+    typeof request === "object" && request !== null ? request : {},
+    "proposalId",
+  );
+  if (typeof proposalId !== "string") {
+    throw new Error("Expected the save request to carry its proposal id");
+  }
+  return proposalId;
+}
+
+function proposalForEdit(
+  proposalId: string,
+  deliveredRevision: number,
+  sharingGeneration: number,
+): EnvironmentProposalsResponse {
   return {
     proposals: [
       {
@@ -796,7 +869,7 @@ function proposalForEdit(proposalId: string): EnvironmentProposalsResponse {
           proposalId,
           environmentId: ENVIRONMENT_ID,
           hostId: HOST_ID,
-          sharingGeneration: SHARING_GENERATION,
+          sharingGeneration,
           kind: "env_override",
           key: ITEM_KEY,
           os: "macos",
@@ -804,18 +877,28 @@ function proposalForEdit(proposalId: string): EnvironmentProposalsResponse {
           state: "proposed",
         },
         localOverride: false,
-        deliveredRevision: 3,
+        deliveredRevision,
       },
     ],
   };
 }
 
-function reviewAnswerForEdit(
-  heldId: string,
-  value: string,
-  liveRevision: number,
-  liveValue: string,
-): EnvironmentTransportAnswer {
+function reviewAnswerForEdit(options: {
+  readonly heldId: string;
+  readonly value: string;
+  readonly liveRevision: number;
+  readonly liveValue: string;
+  readonly proposalIds: readonly string[];
+  readonly sharingGeneration: number;
+}): EnvironmentTransportAnswer {
+  const {
+    heldId,
+    value,
+    liveRevision,
+    liveValue,
+    proposalIds,
+    sharingGeneration,
+  } = options;
   return {
     status: 200,
     text: JSON.stringify({
@@ -830,12 +913,13 @@ function reviewAnswerForEdit(
             key: ITEM_KEY,
             os: "macos",
             hostId: HOST_ID,
-            sharingGeneration: SHARING_GENERATION,
+            sharingGeneration,
             hostName: "Local host",
             heldAt: 2,
             live: { revision: liveRevision, value: { value: liveValue } },
             op: "put",
             value: { value },
+            proposalIds,
           },
         ],
       },
@@ -1117,7 +1201,10 @@ describe("settings-save callers", () => {
   });
 
   it("keeps the revision read when the editor opened", async () => {
-    const harness = makeSaveHarness({ rows: [row("macos", "old-value", 3)] });
+    const harness = makeSaveHarness({
+      rows: [row("macos", "old-value", 3)],
+      proposals: proposalForEdit("receipt-placeholder", 2, SHARING_GENERATION),
+    });
     const { result } = renderHook(() => useEnvOverrideEditor(), {
       wrapper: harness.wrapper,
     });
@@ -1128,7 +1215,8 @@ describe("settings-save callers", () => {
       await result.current.mutateAsync(setTarget("person-edit"));
     });
 
-    expect(records()[0]?.expectedLiveRevision).toBe(3);
+    expect(harness.recordsAtSend[0]?.expectedLiveRevision).toBe(3);
+    expect(harness.state.lastProposalResponse?.proposals[0]?.deliveredRevision).toBe(2);
   });
 
   it("remembers a save made once the service went down, from an editor whose reads answered before", async () => {
@@ -1157,6 +1245,184 @@ describe("settings-save callers", () => {
         valueDigest: await settingValueDigest({ value: "saved-offline" }),
       }),
     ]);
+  });
+
+  it("applies a cold editor save from its own receipt no newer than the shown copy", async () => {
+    const harness = makeSaveHarness({
+      rows: [row("macos", "old-value", 3)],
+      proposals: proposalForEdit("receipt-placeholder", 3, 17),
+      reviewAnswer: reviewAnswerForEdit({
+        heldId: "held-cold-save",
+        value: "saved-offline",
+        liveRevision: 3,
+        liveValue: "old-value",
+        proposalIds: [],
+        sharingGeneration: 17,
+      }),
+      failHosts: true,
+      failItems: true,
+      receivedRevisionAtOpen: 5,
+    });
+    const { result } = renderHook(() => useEnvOverrideEditor(), {
+      wrapper: harness.wrapper,
+    });
+    await waitForPreparedReads(harness, "env_override");
+
+    await act(async () => {
+      await result.current.mutateAsync(setTarget("saved-offline"));
+    });
+    await waitFor(() =>
+      expect(harness.hostEvents).toContain("read:environment.proposals"),
+    );
+    const answerIndex = harness.hostEvents.indexOf(
+      "answer:providers.setEnvOverride",
+    );
+    const receiptReadIndex = harness.hostEvents.indexOf(
+      "read:environment.proposals",
+      answerIndex + 1,
+    );
+    expect(receiptReadIndex).toBeGreaterThan(answerIndex);
+    const saveRequest = harness.savePayloads[0];
+    const proposalId = proposalIdFromSave(saveRequest.request);
+    expect(harness.state.lastProposalResponse).toMatchObject({
+      proposals: [
+        {
+          proposal: {
+            proposalId,
+            environmentId: ENVIRONMENT_ID,
+            hostId: HOST_ID,
+            sharingGeneration: 17,
+            kind: "env_override",
+            key: ITEM_KEY,
+            os: "macos",
+            operation: "put",
+            state: "proposed",
+          },
+          deliveredRevision: 3,
+        },
+      ],
+    });
+    await waitFor(() => expect(reviewApplyRequests(harness)).toHaveLength(1));
+    await recordsGone();
+
+    expect(requestBody(reviewApplyRequests(harness)[0])).toMatchObject({
+      revision: 9,
+      expectedLiveRevision: 3,
+    });
+    expect(records()).toEqual([]);
+  });
+
+  it("does not remember a cold editor save whose receipt is newer than the shown copy", async () => {
+    const harness = makeSaveHarness({
+      rows: [row("macos", "old-value", 3)],
+      proposals: proposalForEdit("receipt-placeholder", 6, SHARING_GENERATION),
+      reviewAnswer: reviewAnswerForEdit({
+        heldId: "held-newer-receipt",
+        value: "saved-offline",
+        liveRevision: 3,
+        liveValue: "old-value",
+        proposalIds: [],
+        sharingGeneration: SHARING_GENERATION,
+      }),
+      failHosts: true,
+      failItems: true,
+      receivedRevisionAtOpen: 5,
+    });
+    const { result } = renderHook(() => useEnvOverrideEditor(), {
+      wrapper: harness.wrapper,
+    });
+    await waitForPreparedReads(harness, "env_override");
+
+    await act(async () => {
+      await result.current.mutateAsync(setTarget("saved-offline"));
+    });
+
+    expect(harness.savePayloads).toHaveLength(1);
+    expect(records()).toEqual([]);
+    expect(reviewApplyRequests(harness)).toEqual([]);
+  });
+
+  it("keeps the shown base when the service returns after another device changes the setting", async () => {
+    const harness = makeSaveHarness({
+      rows: [row("macos", "old-value", 3)],
+      proposals: proposalForEdit("receipt-placeholder", 6, SHARING_GENERATION),
+      reviewAnswer: reviewAnswerForEdit({
+        heldId: "held-newer-receipt-after-return",
+        value: "saved-offline",
+        liveRevision: 6,
+        liveValue: "changed-elsewhere",
+        proposalIds: [],
+        sharingGeneration: SHARING_GENERATION,
+      }),
+      failHosts: true,
+      failItems: true,
+      receivedRevisionAtOpen: 5,
+    });
+    const { result } = renderHook(() => useEnvOverrideEditor(), {
+      wrapper: harness.wrapper,
+    });
+    await waitForPreparedReads(harness, "env_override");
+    const baseReadsAtOpen = harness.authnRequests.filter(
+      (request) =>
+        request.url.includes("/hosts?include=binding") ||
+        request.url.includes("/items?kind=env_override"),
+    ).length;
+    harness.state.failHosts = false;
+    harness.state.failItems = false;
+    harness.state.rows = [row("macos", "changed-elsewhere", 6)];
+
+    await act(async () => {
+      await result.current.mutateAsync(setTarget("saved-offline"));
+    });
+
+    expect(harness.savePayloads).toHaveLength(1);
+    expect(records()).toEqual([]);
+    expect(reviewApplyRequests(harness)).toEqual([]);
+    expect(
+      harness.authnRequests.filter(
+        (request) =>
+          request.url.includes("/hosts?include=binding") ||
+          request.url.includes("/items?kind=env_override"),
+      ),
+    ).toHaveLength(baseReadsAtOpen);
+  });
+
+  it("keeps a cold save in Review when its receipt base conflicts with a later live revision", async () => {
+    const harness = makeSaveHarness({
+      rows: [row("macos", "old-value", 3)],
+      proposals: proposalForEdit("receipt-placeholder", 3, 17),
+      reviewAnswer: reviewAnswerForEdit({
+        heldId: "held-cold-conflict",
+        value: "saved-offline",
+        liveRevision: 4,
+        liveValue: "changed-elsewhere",
+        proposalIds: [],
+        sharingGeneration: 17,
+      }),
+      failHosts: true,
+      failItems: true,
+      receivedRevisionAtOpen: 5,
+    });
+    harness.state.reviewPostAnswer = {
+      status: 409,
+      text: JSON.stringify({ code: "revision_conflict", current: null }),
+    };
+    const { result } = renderHook(() => useEnvOverrideEditor(), {
+      wrapper: harness.wrapper,
+    });
+    await waitForPreparedReads(harness, "env_override");
+
+    await act(async () => {
+      await result.current.mutateAsync(setTarget("saved-offline"));
+    });
+    await waitFor(() => expect(reviewApplyRequests(harness)).toHaveLength(1));
+
+    expect(requestBody(reviewApplyRequests(harness)[0])).toMatchObject({
+      revision: 9,
+      expectedLiveRevision: 3,
+    });
+    await waitFor(() => expect(records()).toEqual([]));
+    expect(harness.state.reviewAnswer.text).toContain("held-cold-conflict");
   });
 
   it.each([
@@ -1333,13 +1599,15 @@ describe("settings-save callers", () => {
     it("applies the hold of a save to a host the transport serves over the local socket", async () => {
       const harness = makeSaveHarness({
         localHostId: null,
-        proposals: proposalForEdit(PROPOSAL_ID),
-        reviewAnswer: reviewAnswerForEdit(
-          "held-own-save",
-          "new-value",
-          3,
-          "old-value",
-        ),
+        proposals: proposalForEdit(PROPOSAL_ID, 3, SHARING_GENERATION),
+        reviewAnswer: reviewAnswerForEdit({
+          heldId: "held-own-save",
+          value: "new-value",
+          liveRevision: 3,
+          liveValue: "old-value",
+          proposalIds: [],
+          sharingGeneration: SHARING_GENERATION,
+        }),
       });
       const { result } = renderHook(() => useEnvOverrideEditor(), {
         wrapper: harness.wrapper,
@@ -1360,13 +1628,15 @@ describe("settings-save callers", () => {
     it("applies a remembered hold when the window opens, with no save", async () => {
       const harness = makeSaveHarness({
         localHostId: null,
-        proposals: proposalForEdit(PROPOSAL_ID),
-        reviewAnswer: reviewAnswerForEdit(
-          "held-remembered-save",
-          "new-value",
-          3,
-          "old-value",
-        ),
+        proposals: proposalForEdit("edit-remembered", 3, SHARING_GENERATION),
+        reviewAnswer: reviewAnswerForEdit({
+          heldId: "held-remembered-save",
+          value: "new-value",
+          liveRevision: 3,
+          liveValue: "old-value",
+          proposalIds: ["edit-remembered"],
+          sharingGeneration: SHARING_GENERATION,
+        }),
       });
       const remembered: SettingsSaveMemoryRecord = {
         editId: "edit-remembered",
@@ -1534,13 +1804,17 @@ describe("settings-save callers", () => {
     harness.state.reviewPostGate = applyAnswer;
     harness.state.proposals = proposalForEdit(
       "00000000-0000-4000-8000-000000000053",
+      3,
+      SHARING_GENERATION,
     );
-    harness.state.reviewAnswer = reviewAnswerForEdit(
-      "held-account-a-save",
-      "new-value",
-      1,
-      "old-value",
-    );
+    harness.state.reviewAnswer = reviewAnswerForEdit({
+      heldId: "held-account-a-save",
+      value: "new-value",
+      liveRevision: 1,
+      liveValue: "old-value",
+      proposalIds: [],
+      sharingGeneration: SHARING_GENERATION,
+    });
     const { result } = renderHook(() => useEnvOverrideEditor(), {
       wrapper: harness.wrapper,
     });
@@ -2252,13 +2526,17 @@ describe("settings-save callers", () => {
 
     harness.state.proposals = proposalForEdit(
       "00000000-0000-4000-8000-000000000031",
+      3,
+      SHARING_GENERATION,
     );
-    harness.state.reviewAnswer = reviewAnswerForEdit(
-      "held-first-reopen-save",
-      "first-value",
-      1,
-      "old-value",
-    );
+    harness.state.reviewAnswer = reviewAnswerForEdit({
+      heldId: "held-first-reopen-save",
+      value: "first-value",
+      liveRevision: 1,
+      liveValue: "old-value",
+      proposalIds: [],
+      sharingGeneration: SHARING_GENERATION,
+    });
     harness.state.revisionAfterApply = 2;
     harness.state.valueAfterApply = "first-value";
     await act(async () => {
@@ -2274,13 +2552,17 @@ describe("settings-save callers", () => {
     const readsBeforeReopen = itemReadCount();
     harness.state.proposals = proposalForEdit(
       "00000000-0000-4000-8000-000000000032",
+      3,
+      SHARING_GENERATION,
     );
-    harness.state.reviewAnswer = reviewAnswerForEdit(
-      "held-second-reopen-save",
-      "second-value",
-      2,
-      "first-value",
-    );
+    harness.state.reviewAnswer = reviewAnswerForEdit({
+      heldId: "held-second-reopen-save",
+      value: "second-value",
+      liveRevision: 2,
+      liveValue: "first-value",
+      proposalIds: [],
+      sharingGeneration: SHARING_GENERATION,
+    });
     harness.state.revisionAfterApply = 3;
     harness.state.valueAfterApply = "second-value";
     const reopenedEditor = renderHook(() => useEnvOverrideEditor(), {
@@ -2542,6 +2824,8 @@ describe("settings-save callers", () => {
     // The computer has not proposed the save yet: authn holds nothing for it.
     harness.state.proposals = proposalForEdit(
       "00000000-0000-4000-8000-000000000011",
+      3,
+      SHARING_GENERATION,
     );
     harness.state.reviewAnswer = {
       status: 200,
@@ -2558,15 +2842,21 @@ describe("settings-save callers", () => {
     expect(reviewApplyRequests(harness)).toHaveLength(0);
     expect(itemReadCount()).toBe(readsAtOpen);
 
+    const firstSave = harness.savePayloads[0];
+    const firstProposalId = proposalIdFromSave(firstSave.request);
     harness.state.proposals = proposalForEdit(
-      "00000000-0000-4000-8000-000000000012",
-    );
-    harness.state.reviewAnswer = reviewAnswerForEdit(
-      "held-first-edit-after-connect",
-      "first-value",
+      firstProposalId,
       3,
-      "old-value",
+      SHARING_GENERATION,
     );
+    harness.state.reviewAnswer = reviewAnswerForEdit({
+      heldId: "held-first-edit-after-connect",
+      value: "first-value",
+      liveRevision: 3,
+      liveValue: "old-value",
+      proposalIds: [firstProposalId],
+      sharingGeneration: SHARING_GENERATION,
+    });
     const ownRowRead = deferred<EnvironmentTransportAnswer>();
     harness.state.itemReadGates.push(ownRowRead);
     act(() => harness.connectHost());
@@ -2587,13 +2877,17 @@ describe("settings-save callers", () => {
 
     harness.state.proposals = proposalForEdit(
       "00000000-0000-4000-8000-000000000013",
+      3,
+      SHARING_GENERATION,
     );
-    harness.state.reviewAnswer = reviewAnswerForEdit(
-      "held-second-edit",
-      "second-value",
-      4,
-      "first-value",
-    );
+    harness.state.reviewAnswer = reviewAnswerForEdit({
+      heldId: "held-second-edit",
+      value: "second-value",
+      liveRevision: 4,
+      liveValue: "first-value",
+      proposalIds: [],
+      sharingGeneration: SHARING_GENERATION,
+    });
     harness.state.revisionAfterApply = 5;
     harness.state.valueAfterApply = "second-value";
     await act(async () => {
@@ -2631,13 +2925,17 @@ describe("settings-save callers", () => {
     harness.state.itemReadGates.push(ownRowRead);
     harness.state.proposals = proposalForEdit(
       "00000000-0000-4000-8000-000000000051",
+      3,
+      SHARING_GENERATION,
     );
-    harness.state.reviewAnswer = reviewAnswerForEdit(
-      "held-own-edit-before-teammate",
-      "own-value",
-      1,
-      "old-value",
-    );
+    harness.state.reviewAnswer = reviewAnswerForEdit({
+      heldId: "held-own-edit-before-teammate",
+      value: "own-value",
+      liveRevision: 1,
+      liveValue: "old-value",
+      proposalIds: [],
+      sharingGeneration: SHARING_GENERATION,
+    });
     harness.state.revisionAfterApply = 2;
     harness.state.valueAfterApply = "own-value";
 
@@ -2665,13 +2963,17 @@ describe("settings-save callers", () => {
 
     harness.state.proposals = proposalForEdit(
       "00000000-0000-4000-8000-000000000052",
-    );
-    harness.state.reviewAnswer = reviewAnswerForEdit(
-      "held-second-edit-after-teammate",
-      "second-value",
       3,
-      "teammate-value",
+      SHARING_GENERATION,
     );
+    harness.state.reviewAnswer = reviewAnswerForEdit({
+      heldId: "held-second-edit-after-teammate",
+      value: "second-value",
+      liveRevision: 3,
+      liveValue: "teammate-value",
+      proposalIds: [],
+      sharingGeneration: SHARING_GENERATION,
+    });
     harness.state.reviewPostAnswer = {
       status: 409,
       text: JSON.stringify({
@@ -2868,13 +3170,17 @@ describe("settings-save callers", () => {
 
     harness.state.proposals = proposalForEdit(
       "00000000-0000-4000-8000-000000000061",
+      3,
+      SHARING_GENERATION,
     );
-    harness.state.reviewAnswer = reviewAnswerForEdit(
-      "held-first-own-write",
-      "first-value",
-      1,
-      "initial-value",
-    );
+    harness.state.reviewAnswer = reviewAnswerForEdit({
+      heldId: "held-first-own-write",
+      value: "first-value",
+      liveRevision: 1,
+      liveValue: "initial-value",
+      proposalIds: [],
+      sharingGeneration: SHARING_GENERATION,
+    });
     harness.state.revisionAfterApply = 2;
     harness.state.valueAfterApply = "first-value";
     await act(async () => {
@@ -2887,13 +3193,17 @@ describe("settings-save callers", () => {
 
     harness.state.proposals = proposalForEdit(
       "00000000-0000-4000-8000-000000000062",
+      3,
+      SHARING_GENERATION,
     );
-    harness.state.reviewAnswer = reviewAnswerForEdit(
-      "held-second-own-write",
-      "second-value",
-      2,
-      "first-value",
-    );
+    harness.state.reviewAnswer = reviewAnswerForEdit({
+      heldId: "held-second-own-write",
+      value: "second-value",
+      liveRevision: 2,
+      liveValue: "first-value",
+      proposalIds: [],
+      sharingGeneration: SHARING_GENERATION,
+    });
     harness.state.revisionAfterApply = 3;
     harness.state.valueAfterApply = "second-value";
     await act(async () => {
@@ -2931,13 +3241,17 @@ describe("settings-save callers", () => {
 
     harness.state.proposals = proposalForEdit(
       "00000000-0000-4000-8000-000000000063",
-    );
-    harness.state.reviewAnswer = reviewAnswerForEdit(
-      "held-third-own-write",
-      "third-value",
       3,
-      "second-value",
+      SHARING_GENERATION,
     );
+    harness.state.reviewAnswer = reviewAnswerForEdit({
+      heldId: "held-third-own-write",
+      value: "third-value",
+      liveRevision: 3,
+      liveValue: "second-value",
+      proposalIds: [],
+      sharingGeneration: SHARING_GENERATION,
+    });
     harness.state.revisionAfterApply = 4;
     harness.state.valueAfterApply = "third-value";
     await act(async () => {
@@ -2969,13 +3283,17 @@ describe("settings-save callers", () => {
 
     harness.state.proposals = proposalForEdit(
       "00000000-0000-4000-8000-000000000021",
-    );
-    harness.state.reviewAnswer = reviewAnswerForEdit(
-      "held-own-edit",
-      "own-value",
       3,
-      "old-value",
+      SHARING_GENERATION,
     );
+    harness.state.reviewAnswer = reviewAnswerForEdit({
+      heldId: "held-own-edit",
+      value: "own-value",
+      liveRevision: 3,
+      liveValue: "old-value",
+      proposalIds: [],
+      sharingGeneration: SHARING_GENERATION,
+    });
     harness.state.revisionAfterApply = 4;
     harness.state.valueAfterApply = "own-value";
     await act(async () => {
@@ -2990,13 +3308,17 @@ describe("settings-save callers", () => {
     harness.state.rows = [row("macos", "other-device-value", 5)];
     harness.state.proposals = proposalForEdit(
       "00000000-0000-4000-8000-000000000022",
+      3,
+      SHARING_GENERATION,
     );
-    harness.state.reviewAnswer = reviewAnswerForEdit(
-      "held-second-edit",
-      "second-value",
-      5,
-      "other-device-value",
-    );
+    harness.state.reviewAnswer = reviewAnswerForEdit({
+      heldId: "held-second-edit",
+      value: "second-value",
+      liveRevision: 5,
+      liveValue: "other-device-value",
+      proposalIds: [],
+      sharingGeneration: SHARING_GENERATION,
+    });
     harness.state.reviewPostAnswer = {
       status: 409,
       text: JSON.stringify({

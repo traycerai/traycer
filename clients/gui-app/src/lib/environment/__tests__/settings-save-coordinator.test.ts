@@ -68,12 +68,12 @@ const context: SettingsSaveContext = {
   expectedLiveRevision: 7,
 };
 
-function proposals() {
+function proposals(proposalId: string) {
   return {
     proposals: [
       {
         proposal: {
-          proposalId: "proposal-" + KEY,
+          proposalId,
           environmentId: ENVIRONMENT_ID,
           hostId: HOST_ID,
           sharingGeneration: SHARING_GENERATION,
@@ -90,7 +90,10 @@ function proposals() {
   } satisfies EnvironmentProposalsResponse;
 }
 
-function review(value: Value): EnvironmentTransportAnswer {
+function review(
+  value: Value,
+  proposalIds: readonly string[],
+): EnvironmentTransportAnswer {
   return {
     status: 200,
     text: JSON.stringify({
@@ -111,6 +114,7 @@ function review(value: Value): EnvironmentTransportAnswer {
             live: null,
             op: "put",
             value,
+            proposalIds,
           },
         ],
       },
@@ -209,7 +213,7 @@ describe("settings save edit fence", () => {
         makeCloud((request) => {
           sent.push(request);
           if (request.method === "GET") {
-            return Promise.resolve(review({ enabled: false }));
+            return Promise.resolve(review({ enabled: false }, []));
           }
           return Promise.resolve({ status: 200, text: "" });
         }),
@@ -225,7 +229,7 @@ describe("settings save edit fence", () => {
     const reconciling = coordinator.reconcile(HOST_ID);
     await reading.promise;
     await beginTicket(coordinator, { enabled: true });
-    proposalsAnswer.resolve(proposals());
+    proposalsAnswer.resolve(proposals("proposal-" + KEY));
     await reconciling;
 
     expect(sent.filter((request) => request.method === "POST")).toHaveLength(0);
@@ -249,7 +253,7 @@ describe("settings save edit fence", () => {
           }
           return { status: 200, text: "" };
         }),
-      readProposals: () => Promise.resolve(proposals()),
+      readProposals: () => Promise.resolve(proposals("proposal-" + KEY)),
       now: () => 100,
       schedule: noFollowUp,
     });
@@ -258,7 +262,7 @@ describe("settings save edit fence", () => {
     const reconciling = coordinator.reconcile(HOST_ID);
     await reading.promise;
     await beginTicket(coordinator, { enabled: true });
-    holdsAnswer.resolve(review({ enabled: false }));
+    holdsAnswer.resolve(review({ enabled: false }, []));
     await reconciling;
 
     expect(sent.filter((request) => request.method === "POST")).toHaveLength(0);
@@ -270,20 +274,24 @@ describe("settings save edit fence", () => {
   it("keeps B when A's apply answers", async () => {
     const applying = deferred<void>();
     const applyAnswer = deferred<EnvironmentTransportAnswer>();
+    let ticketId = "";
     const coordinator = createSettingsSaveCoordinator({
       accountId: () => ACCOUNT_ID,
       cloud: () =>
         makeCloud(async (request) => {
-          if (request.method === "GET") return review({ enabled: false });
+          if (request.method === "GET") {
+            return review({ enabled: false }, [ticketId]);
+          }
           applying.resolve(undefined);
           return applyAnswer.promise;
         }),
-      readProposals: () => Promise.resolve(proposals()),
+      readProposals: () => Promise.resolve(proposals(ticketId)),
       now: () => 100,
       schedule: noFollowUp,
     });
 
-    await beginTicket(coordinator, { enabled: false });
+    const ticket = await beginTicket(coordinator, { enabled: false });
+    ticketId = ticket.id;
     const reconciling = coordinator.reconcile(HOST_ID);
     await applying.promise;
     await beginTicket(coordinator, { enabled: true });
@@ -299,12 +307,14 @@ describe("settings save edit fence", () => {
     const otherKey = "memory-other";
     const applyStarted = deferred<void>();
     const applyAnswer = deferred<EnvironmentTransportAnswer>();
-    const proposalsForBoth: EnvironmentProposalsResponse = {
+    let firstTicketId = "";
+    let otherTicketId = "";
+    const proposalsForBoth = (): EnvironmentProposalsResponse => ({
       proposals: [
-        ...proposals().proposals,
+        ...proposals(firstTicketId).proposals,
         {
           proposal: {
-            proposalId: "proposal-" + otherKey,
+            proposalId: otherTicketId,
             environmentId: ENVIRONMENT_ID,
             hostId: HOST_ID,
             sharingGeneration: SHARING_GENERATION,
@@ -318,8 +328,8 @@ describe("settings save edit fence", () => {
           deliveredRevision: 7,
         },
       ],
-    };
-    const reviewForBoth: EnvironmentTransportAnswer = {
+    });
+    const reviewForBoth = (): EnvironmentTransportAnswer => ({
       status: 200,
       text: JSON.stringify({
         review: {
@@ -339,6 +349,7 @@ describe("settings save edit fence", () => {
               live: null,
               op: "put",
               value: { enabled: false },
+              proposalIds: [firstTicketId],
             },
             {
               type: "held",
@@ -354,17 +365,18 @@ describe("settings save edit fence", () => {
               live: null,
               op: "put",
               value: { enabled: true },
+              proposalIds: [otherTicketId],
             },
           ],
         },
       }),
-    };
+    });
     let applyCount = 0;
     const coordinator = createSettingsSaveCoordinator({
       accountId: () => ACCOUNT_ID,
       cloud: () =>
         makeCloud(async (request) => {
-          if (request.method === "GET") return reviewForBoth;
+          if (request.method === "GET") return reviewForBoth();
           applyCount += 1;
           if (applyCount === 1) {
             applyStarted.resolve(undefined);
@@ -372,18 +384,21 @@ describe("settings save edit fence", () => {
           }
           return { status: 200, text: "" };
         }),
-      readProposals: () => Promise.resolve(proposalsForBoth),
+      readProposals: () => Promise.resolve(proposalsForBoth()),
       now: () => 100,
       schedule: noFollowUp,
     });
 
-    await beginTicket(coordinator, { enabled: false });
+    firstTicketId = (await beginTicket(coordinator, { enabled: false })).id;
     const otherBeginning = await coordinator.begin(
       mappingAtKey({ enabled: true }, otherKey),
       context,
       () => undefined,
     );
     expect(otherBeginning.kind).toBe("remembered");
+    if (otherBeginning.kind === "remembered") {
+      otherTicketId = otherBeginning.ticket.id;
+    }
 
     const reconciling = coordinator.reconcile(HOST_ID);
     await applyStarted.promise;

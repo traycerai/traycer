@@ -422,7 +422,15 @@ describe("settings save origin through the real AuthService", () => {
       ).resolves.toEqual([{ autoDownload: false }, { autoDownload: false }]);
     });
 
-    expect(harness.hostWrites).toEqual([PACK_POLICY, PACK_POLICY]);
+    expect(harness.hostWrites[0]).toEqual(PACK_POLICY);
+    const remembered = harness.recordsAtSend[1];
+    if (remembered === null) {
+      throw new Error("Expected the signed-in save to be remembered before send");
+    }
+    expect(harness.hostWrites[1]).toEqual({
+      ...PACK_POLICY,
+      proposalId: remembered.editId,
+    });
     expect(harness.recordsAtSend[0]).toBeNull();
     expect(harness.recordsAtSend[1]).toMatchObject({
       kind: "pack_policy",

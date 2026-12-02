@@ -29,6 +29,7 @@ import {
   useEnvironmentCloud,
   useEnvironmentCloudOwnRead,
 } from "@/hooks/environment/use-environment-cloud";
+import { useConfigurationRevision } from "@/hooks/environment/use-configuration-revision";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { environmentCloudHostError } from "@/lib/environment/environment-cloud-calls";
@@ -56,6 +57,8 @@ export function useTeamEnvironmentReviewRead(
   const metadata = useAuthStore((state) => state.contextMetadata);
   const identityGeneration =
     metadata === null ? null : (auth?.getIdentityGeneration() ?? null);
+  // A hold applied on another device moves the revision, with no computer here to report it.
+  useConfigurationRevision(enabled ? environmentId : null);
   return useEnvironmentCloudOwnRead({
     method: READ_METHOD,
     params: { environmentId: environmentId ?? "", identityGeneration },

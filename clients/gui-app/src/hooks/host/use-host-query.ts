@@ -41,6 +41,7 @@ import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import type { EnvironmentCloudSource } from "@traycer-clients/shared/environment/environment-cloud";
 import {
   sendFollowedSave,
+  withSaveProposalId,
   type PendingSettingsSave,
 } from "@/lib/environment/settings-save-follow";
 import {
@@ -669,11 +670,13 @@ export function useHostMutation<
             args.requiredHostMethodVersion?.(variables) ?? null;
           const idempotencyKey = args.idempotencyKey?.(variables) ?? null;
           // A keyed dispatch carries both retry identity and version floor.
-          const dispatch = (): Promise<ResponseOfMethod<Registry, Method>> => {
+          const dispatch = (
+            request: RequestOfMethod<Registry, Method>,
+          ): Promise<ResponseOfMethod<Registry, Method>> => {
             const signal = args.signalFor?.(variables) ?? undefined;
             signal?.throwIfAborted();
             if (idempotencyKey !== null) {
-              return client.requestWithOptions(args.method, params, {
+              return client.requestWithOptions(args.method, request, {
                 idempotencyKey,
                 // The method's own scheduling budget. A keyed create is a small
                 // INTERACTIVE request once its images travel by hash, so there is
@@ -687,13 +690,13 @@ export function useHostMutation<
             if (requirement !== null)
               return client.requestWithSignalRequiringHostMethodVersion(
                 args.method,
-                params,
+                request,
                 signal,
                 requirement,
               );
             return signal === undefined
-              ? client.request(args.method, params)
-              : client.requestWithSignal(args.method, params, signal);
+              ? client.request(args.method, request)
+              : client.requestWithSignal(args.method, request, signal);
           };
           const mapDispatchError = args.mapDispatchError;
           // `.catch` directly on the dispatch, never chained after a `.then`: a
@@ -703,16 +706,23 @@ export function useHostMutation<
           const mappedDispatch =
             mapDispatchError === undefined
               ? dispatch
-              : (): Promise<ResponseOfMethod<Registry, Method>> =>
-                  dispatch().catch((cause: unknown) => {
+              : (
+                  request: RequestOfMethod<Registry, Method>,
+                ): Promise<ResponseOfMethod<Registry, Method>> =>
+                  dispatch(request).catch((cause: unknown) => {
                     throw mapDispatchError(cause);
                   });
+          // A followed save goes out, and any resend with it, under its proposal id.
+          let sent = params;
           const dispatched =
             pressed === null
-              ? await mappedDispatch()
+              ? await mappedDispatch(sent)
               : await sendFollowedSave(
                   await pressed.follow.follow(params, client, pressed.origin),
-                  mappedDispatch,
+                  (proposalId) => {
+                    sent = withSaveProposalId(params, proposalId);
+                    return mappedDispatch(sent);
+                  },
                   pressed.follow.proposes,
                 );
           // Between the dispatch and `onResponse`, so a substituted response is
@@ -722,7 +732,9 @@ export function useHostMutation<
           const response =
             resolveResponse === undefined
               ? dispatched
-              : await resolveResponse(dispatched, variables, mappedDispatch);
+              : await resolveResponse(dispatched, variables, () =>
+                  mappedDispatch(sent),
+                );
           args.onResponse?.(response, variables);
           return response;
         }),

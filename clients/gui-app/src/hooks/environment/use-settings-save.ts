@@ -6,6 +6,7 @@ import {
   useQuery,
   useQueryClient,
   type QueryClient,
+  type QueryKey,
 } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { AuthnItemRow } from "@traycer-clients/shared/environment/authn-environment-schemas";
@@ -23,8 +24,10 @@ import {
   canonicalSettingValue,
   settingsSaveBaseAddress,
   settingsSaveItemEdit,
+  settingsSaveItemEditUnread,
   type SettingsItemEdit,
   type SettingsSave,
+  type SettingsSaveMapping,
 } from "@traycer/protocol/host/environment/settings-save-mapping";
 import { useEnvironmentHostReadQuery } from "@/hooks/bots/use-environment-host-read-query";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
@@ -54,6 +57,7 @@ function signedInViewer(): string {
 
 const NOTHING_TO_FOLLOW: PendingSettingsSave = {
   kind: "send",
+  proposalId: null,
   answered: () => undefined,
   failed: () => undefined,
 };
@@ -136,6 +140,39 @@ function saveItemsQuery(base: EditBaseScope, kind: string) {
   });
 }
 
+/** The revision of the copy the computer held when the editor opened, read once per session. */
+function shownCopyQuery(
+  base: EditBaseScope,
+  hostId: string,
+  client: HostClient<HostRpcRegistry> | null,
+) {
+  const { environmentId, viewerId } = base;
+  // `client` serves the host the key already names.
+  // eslint-disable-next-line @tanstack/query/exhaustive-deps
+  return queryOptions({
+    ...EDIT_BASE_READ,
+    queryKey: environmentQueryKeys.settingsSaveShownCopy(
+      environmentId,
+      hostId,
+      viewerId,
+      base.session,
+    ),
+    queryFn:
+      client === null
+        ? skipToken
+        : async () =>
+            (await client.request("environment.status", {})).receivedRevision,
+  });
+}
+
+/**
+ * A read the editor's opening could not make is not made at the save: its
+ * answer would be newer than what the editor showed.
+ */
+function failedAtOpening(queryClient: QueryClient, queryKey: QueryKey): boolean {
+  return queryClient.getQueryState(queryKey)?.status === "error";
+}
+
 function liveRowAt(
   rows: readonly AuthnItemRow[],
   os: EnvironmentOs | null,
@@ -147,6 +184,7 @@ function liveRowAt(
 
 interface SaveScope {
   readonly coordinator: SettingsSaveCoordinator;
+  readonly client: HostClient<HostRpcRegistry>;
   readonly queryClient: QueryClient;
   readonly source: EnvironmentCloudSource;
   readonly environmentId: string;
@@ -233,21 +271,45 @@ interface SaveOperation {
   readonly order: number;
 }
 
-async function followSave(
+/** The service's base as the editor's opening read it: null when it holds none for this host. */
+interface ServiceBase {
+  readonly sharingGeneration: number;
+  readonly mapping: SettingsSaveMapping;
+  readonly expectedLiveRevision: number | null;
+}
+
+/**
+ * The one place a save's base is chosen: the service's, read when the editor
+ * opened. It throws where that read failed or fails now, and the save's base
+ * is then its own receipt (`followUnread`), never this read made at the save.
+ */
+async function serviceBase(
   scope: SaveScope,
   operation: SaveOperation,
   save: SettingsSave,
-  accountId: string,
-): Promise<PendingSettingsSave> {
-  const { coordinator, queryClient, environmentId, hostId } = scope;
+): Promise<ServiceBase | null> {
+  const { queryClient, hostId } = scope;
   // A base read this save makes goes out on the save's own sign-in.
   const reads: EditBaseScope = { ...scope, source: () => operation.cloud };
-  const rowsOf = async (kind: string, key: string) =>
-    (await queryClient.fetchQuery(saveItemsQuery(reads, kind))).filter(
-      (row) => row.key === key,
+  const shown = <T>(
+    queryKey: QueryKey,
+    fetch: () => Promise<T>,
+  ): Promise<T> =>
+    failedAtOpening(queryClient, queryKey)
+      ? Promise.reject(new Error("The editor opened without this base"))
+      : fetch();
+  const rowsOf = async (kind: string, key: string) => {
+    const query = saveItemsQuery(reads, kind);
+    const rows = await shown(query.queryKey, () =>
+      queryClient.fetchQuery(query),
     );
-  const host = await queryClient.fetchQuery(saveHostQuery(reads, hostId));
-  if (host === null) return NOTHING_TO_FOLLOW;
+    return rows.filter((row) => row.key === key);
+  };
+  const hostQuery = saveHostQuery(reads, hostId);
+  const host = await shown(hostQuery.queryKey, () =>
+    queryClient.fetchQuery(hostQuery),
+  );
+  if (host === null) return null;
   const address = settingsSaveBaseAddress(save);
   const baseRows =
     address === null ? [] : await rowsOf(address.kind, address.key);
@@ -255,12 +317,83 @@ async function followSave(
     rows: baseRows.map((row) => ({ os: row.os, value: row.value })),
     hostOs: host.hostOs,
   });
-  if (mapping.kind !== "proposal") return NOTHING_TO_FOLLOW;
+  if (mapping.kind !== "proposal") {
+    return {
+      sharingGeneration: host.sharingGeneration,
+      mapping,
+      expectedLiveRevision: null,
+    };
+  }
   const { edit } = mapping;
   const editRows =
     address?.kind === edit.kind && address.key === edit.key
       ? baseRows
       : await rowsOf(edit.kind, edit.key);
+  return {
+    sharingGeneration: host.sharingGeneration,
+    mapping,
+    expectedLiveRevision: liveRowAt(editRows, edit.os)?.revision ?? null,
+  };
+}
+
+/**
+ * A save from an editor that opened without the service: its base is the
+ * receipt of its own proposal, no newer than the copy the editor was shown.
+ */
+async function followUnread(
+  scope: SaveScope,
+  operation: SaveOperation,
+  save: SettingsSave,
+  accountId: string,
+): Promise<PendingSettingsSave> {
+  const { coordinator, queryClient, environmentId, hostId, client } = scope;
+  const query = shownCopyQuery(scope, hostId, client);
+  if (failedAtOpening(queryClient, query.queryKey)) return NOTHING_TO_FOLLOW;
+  const shownRevision = await queryClient.fetchQuery(query);
+  // Nothing is remembered for a press whose sign-in has ended.
+  if (!operation.cloud.onOriginSignIn()) {
+    return { kind: "abandoned", method: save.method };
+  }
+  const mapping = settingsSaveItemEditUnread(save);
+  const beginning = await coordinator.beginUnread(
+    mapping,
+    { accountId, environmentId, hostId, shownRevision },
+    () => {
+      if (mapping.kind !== "proposal") return;
+      void keepOwnWrite(scope, operation, mapping.edit).catch(() => undefined);
+    },
+  );
+  if (beginning.kind === "account_changed") {
+    return { kind: "abandoned", method: save.method };
+  }
+  if (beginning.kind === "nothing_to_remember") return NOTHING_TO_FOLLOW;
+  return {
+    kind: "send",
+    proposalId: beginning.proposalId,
+    answered: () => {
+      void beginning.answered();
+    },
+    failed: () => undefined,
+  };
+}
+
+async function followSave(
+  scope: SaveScope,
+  operation: SaveOperation,
+  save: SettingsSave,
+  accountId: string,
+): Promise<PendingSettingsSave> {
+  const { coordinator, environmentId, hostId } = scope;
+  let base: ServiceBase | null;
+  try {
+    base = await serviceBase(scope, operation, save);
+  } catch {
+    return followUnread(scope, operation, save, accountId);
+  }
+  if (base === null) return NOTHING_TO_FOLLOW;
+  const { mapping } = base;
+  if (mapping.kind !== "proposal") return NOTHING_TO_FOLLOW;
+  const { edit } = mapping;
   // Nothing is remembered for a press whose sign-in has ended.
   if (!operation.cloud.onOriginSignIn()) {
     return { kind: "abandoned", method: save.method };
@@ -271,8 +404,8 @@ async function followSave(
       accountId,
       environmentId,
       hostId,
-      sharingGeneration: host.sharingGeneration,
-      expectedLiveRevision: liveRowAt(editRows, edit.os)?.revision ?? null,
+      sharingGeneration: base.sharingGeneration,
+      expectedLiveRevision: base.expectedLiveRevision,
     },
     () => {
       void keepOwnWrite(scope, operation, edit).catch(() => undefined);
@@ -285,6 +418,7 @@ async function followSave(
   const { ticket } = beginning;
   return {
     kind: "send",
+    proposalId: ticket.id,
     answered: () => {
       void coordinator.settle(ticket, true);
     },
@@ -317,6 +451,7 @@ function useSaveScope(
   const scope = useMemo<SaveScope | null>(
     () =>
       coordinator === null ||
+      client === null ||
       source === null ||
       environmentId === null ||
       hostId === null ||
@@ -324,6 +459,7 @@ function useSaveScope(
         ? null
         : {
             coordinator,
+            client,
             queryClient,
             source,
             environmentId,
@@ -334,6 +470,7 @@ function useSaveScope(
           },
     [
       coordinator,
+      client,
       queryClient,
       source,
       environmentId,
@@ -352,6 +489,10 @@ function useSaveScope(
   };
   useQuery({
     ...saveHostQuery(base, hostId ?? ""),
+    enabled: scope !== null,
+  });
+  useQuery({
+    ...shownCopyQuery(base, hostId ?? "", client),
     enabled: scope !== null,
   });
   useQueries({

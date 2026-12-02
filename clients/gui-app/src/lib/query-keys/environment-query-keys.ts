@@ -44,4 +44,20 @@ export const environmentQueryKeys = {
       viewerId,
       session,
     ] as const,
+  /** The revision of the copy `hostId` held when one editor session opened. */
+  settingsSaveShownCopy: (
+    environmentId: string,
+    hostId: string,
+    viewerId: string,
+    session: string,
+  ) =>
+    [
+      "environment",
+      "settings-save",
+      "shown-copy",
+      environmentId,
+      hostId,
+      viewerId,
+      session,
+    ] as const,
 };

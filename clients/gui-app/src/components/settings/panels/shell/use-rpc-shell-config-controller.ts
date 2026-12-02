@@ -38,6 +38,7 @@ import {
 import {
   everyAnswerProposes,
   sendFollowedSave,
+  withSaveProposalId,
   type PendingSettingsSave,
 } from "@/lib/environment/settings-save-follow";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
@@ -273,14 +274,22 @@ export function useRpcShellConfigController(props: {
         };
         await sendFollowedSave(
           await prepare({ method: "config.env.set", request: set }),
-          () => pressedClient.request("config.env.set", set),
+          (proposalId) =>
+            pressedClient.request(
+              "config.env.set",
+              withSaveProposalId(set, proposalId),
+            ),
           everyAnswerProposes,
         );
         if (rename.oldKey.length === 0) return;
         const remove = { key: rename.oldKey };
         await sendFollowedSave(
           await prepare({ method: "config.env.delete", request: remove }),
-          () => pressedClient.request("config.env.delete", remove),
+          (proposalId) =>
+            pressedClient.request(
+              "config.env.delete",
+              withSaveProposalId(remove, proposalId),
+            ),
           everyAnswerProposes,
         );
       },

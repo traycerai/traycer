@@ -241,6 +241,8 @@ export interface HeldChangeForMatch {
   readonly sharingGeneration: number | null;
   /** Null for a delete and for a value that is no item value; either matches no save. */
   readonly valueDigest: string | null;
+  /** The ids of the proposals holding it; none from a service that does not list them, which matches no save. */
+  readonly proposalIds: readonly string[];
 }
 
 /** SHA-256, as lowercase hex, of a value's one canonical text. */
@@ -281,6 +283,7 @@ export async function readHeldChangesForMatch(
       hostId: entry.hostId,
       sharingGeneration: entry.sharingGeneration,
       valueDigest,
+      proposalIds: entry.proposalIds ?? [],
     });
   }
   return holds;

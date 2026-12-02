@@ -8,7 +8,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -83,6 +83,7 @@ function held(input: HeldInput): Record<string, unknown> {
 interface TeamReviewHarness {
   readonly harness: TeamPageHarness;
   readonly setRows: (rows: readonly Record<string, unknown>[]) => void;
+  readonly setRevision: (revision: string) => void;
 }
 
 function createReviewHarness(
@@ -91,6 +92,7 @@ function createReviewHarness(
 ): TeamReviewHarness {
   const role = initialRole;
   let rows = [...initialRows];
+  let revision = "1";
   const handlers: MockHandlerMap<HostRpcRegistry> = {
     "environment.list": () => ({
       environments: [
@@ -114,7 +116,7 @@ function createReviewHarness(
       legacyRoleNoticeSeenAt: null,
       legacyMembers: [],
     }),
-    "environment.configuration.revision": () => ({ revision: "1" }),
+    "environment.configuration.revision": () => ({ revision }),
     "environment.configuration.items": () => ({ items: [] }),
   };
   const harness = mountTeamPage(poolSource(initialRole), handlers);
@@ -153,7 +155,29 @@ function createReviewHarness(
     setRows: (nextRows) => {
       rows = [...nextRows];
     },
+    setRevision: (nextRevision) => {
+      revision = nextRevision;
+    },
   };
+}
+
+function renderEnvironmentSheetsHost(harness: TeamPageHarness): void {
+  const runnerHost = new MockRunnerHost({
+    signInUrl: "https://auth.traycer.invalid/sign-in",
+    authnBaseUrl: "https://authn.test",
+    localHost: null,
+    hosts: [],
+    workspaceFolderPickerPaths: undefined,
+    hasLocalHost: undefined,
+    traycerCli: undefined,
+  });
+  render(
+    <harness.Wrapper>
+      <RunnerHostProvider runnerHost={runnerHost}>
+        <EnvironmentSheetsHost />
+      </RunnerHostProvider>
+    </harness.Wrapper>,
+  );
 }
 
 function renderTeamPage(harness: TeamPageHarness): void {
@@ -196,6 +220,10 @@ function operationReads(harness: TeamPageHarness) {
     (request) =>
       request.method === "GET" && new URL(request.url).pathname === REVIEW_PATH,
   );
+}
+
+function configurationRevisionReads(harness: TeamPageHarness) {
+  return harness.paramsOf("environment.configuration.revision");
 }
 
 function choiceRequests(harness: TeamPageHarness) {
@@ -248,6 +276,8 @@ function holdNextReviewMutation(
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
   cleanup();
   resetTeamPageHarness();
   useSettingsEnvironmentPickStore.getState().setPick(null);
@@ -260,6 +290,51 @@ afterEach(() => {
 });
 
 describe("Team Review through the addressed page", () => {
+  it("drops an applied hold on the revision poll when EnvironmentSheetsHost opens Review alone", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const scenario = createReviewHarness("editor", [
+      held({ id: "applied-elsewhere", kind: "variable", key: "NODE_ENV" }),
+      held({ id: "still-held", kind: "variable", key: "APP_ENV" }),
+    ]);
+    const { harness } = scenario;
+    renderEnvironmentSheetsHost(harness);
+    act(() => {
+      useRetrospectiveSheetStore.getState().openEnvironmentReview({
+        environmentId: ENVIRONMENT_ID,
+        environmentName: "Acme",
+        viewerId: VIEWER_ID,
+      });
+    });
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByTestId(
+      "retrospective-held-applied-elsewhere",
+    );
+    await within(dialog).findByTestId("retrospective-held-still-held");
+    const revisionReadsBefore = configurationRevisionReads(harness).length;
+    const reviewReadsBefore = operationReads(harness).length;
+
+    scenario.setRows([
+      held({ id: "still-held", kind: "variable", key: "APP_ENV" }),
+    ]);
+    scenario.setRevision("2");
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+
+    await waitFor(() => {
+      expect(configurationRevisionReads(harness).length).toBeGreaterThan(
+        revisionReadsBefore,
+      );
+      expect(operationReads(harness).length).toBeGreaterThan(reviewReadsBefore);
+      expect(
+        within(dialog).queryByTestId(
+          "retrospective-held-applied-elsewhere",
+        ),
+      ).toBeNull();
+    });
+    expect(within(dialog).getByTestId("retrospective-held-still-held")).toBeTruthy();
+    expect(choiceRequests(harness)).toEqual([]);
+  });
+
   it("opens from a no-host Team row and excludes Skills and the Guide", async () => {
     const rows = [
       held({

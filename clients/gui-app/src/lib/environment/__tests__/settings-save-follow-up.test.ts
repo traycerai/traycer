@@ -220,10 +220,11 @@ function mappingOf(item: Item): SettingsSaveMapping {
 function proposalsOf(
   item: Item,
   receipt: Receipt,
+  proposalId: string,
 ): EnvironmentProposalsResponse {
   if (receipt === "unlisted") return { proposals: [] };
   const fields = {
-    proposalId: "6f1c1f0e-3a54-4c3e-9b1d-0d3c5a8f2a11",
+    proposalId,
     environmentId: ENVIRONMENT_ID,
     hostId: HOST_ID,
     sharingGeneration: SHARING_GENERATION,
@@ -243,7 +244,7 @@ function proposalsOf(
   };
 }
 
-function heldReview(item: Item): EnvironmentTransportAnswer {
+function heldReview(item: Item, proposalId: string): EnvironmentTransportAnswer {
   const held = {
     type: "held",
     heldId: HELD_ID,
@@ -258,6 +259,7 @@ function heldReview(item: Item): EnvironmentTransportAnswer {
     live: null,
     op: item.operation,
     value: item.operation === "put" ? item.value : null,
+    proposalIds: [proposalId],
   };
   return {
     status: 200,
@@ -276,6 +278,7 @@ interface Outside {
   readGate: Promise<void> | null;
   /** Holds the next held-changes reads until it settles. */
   holdsGate: Promise<void> | null;
+  proposalId: string;
 }
 
 interface World {
@@ -301,6 +304,7 @@ function createWorld(item: Item, receipt: Receipt): World {
     applyStatuses: [],
     readGate: null,
     holdsGate: null,
+    proposalId: "6f1c1f0e-3a54-4c3e-9b1d-0d3c5a8f2a11",
   };
   const reads: number[] = [];
   let holdsReads = 0;
@@ -320,7 +324,7 @@ function createWorld(item: Item, receipt: Receipt): World {
         }
         const answer: EnvironmentTransportAnswer =
           outside.receipt === "proposed"
-            ? heldReview(item)
+            ? heldReview(item, outside.proposalId)
             : { status: 200, text: JSON.stringify({ review: null }) };
         return (outside.holdsGate ?? Promise.resolve()).then(() => answer);
       }
@@ -347,7 +351,9 @@ function createWorld(item: Item, receipt: Receipt): World {
     readProposals: async () => {
       reads.push(Date.now());
       if (outside.readGate !== null) await outside.readGate;
-      return outside.connected ? proposalsOf(item, outside.receipt) : null;
+      return outside.connected
+        ? proposalsOf(item, outside.receipt, outside.proposalId)
+        : null;
     },
     now: () => Date.now(),
     schedule: scheduleFollowUp,
@@ -369,6 +375,7 @@ function createWorld(item: Item, receipt: Receipt): World {
       if (beginning.kind !== "remembered") {
         throw new Error(`Expected a remembered save, got ${beginning.kind}`);
       }
+      outside.proposalId = beginning.ticket.id;
       return beginning.ticket;
     },
     applyPosted: (count) => {

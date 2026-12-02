@@ -25,6 +25,7 @@ import {
 import {
   everyAnswerProposes,
   sendFollowedSave,
+  withSaveProposalId,
 } from "@/lib/environment/settings-save-follow";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import {
@@ -195,7 +196,11 @@ export function useProvidersMcpMutate(
         };
         const response = await sendFollowedSave(
           await pressed.prepare(save, hostId, pressed.origin),
-          () => pressedClient.request("providers.nativeMutate", request),
+          (proposalId) =>
+            pressedClient.request(
+              "providers.nativeMutate",
+              withSaveProposalId(request, proposalId),
+            ),
           everyAnswerProposes,
         );
         return { data: mapNativeMutateToMcpMutate({ response }), snapshot };

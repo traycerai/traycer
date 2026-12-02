@@ -28,6 +28,7 @@ import {
   configurationReadMatches,
 } from "@/hooks/environment/environment-host-list-key";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
+import { useConfigurationRevision } from "@/hooks/environment/use-configuration-revision";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -254,6 +255,8 @@ export function useEnvironmentReviewRead(
 ): EnvironmentRead<EnvironmentReviewSheet> {
   const personal = usePersonalEnvironment(enabled);
   const environmentId = personal.environmentId;
+  // A hold applied on another device moves the revision, with no computer here to report it.
+  useConfigurationRevision(enabled ? environmentId : null);
   const holds = useEnvironmentCloudOwnRead({
     method: "environment.review",
     // The sheet's host is in the key: its revision report re-reads this one.

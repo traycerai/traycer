@@ -13,7 +13,9 @@ import { canonicalSettingValue } from "@traycer/protocol/host/environment/settin
  *   and computer (`proposeHeldEntry`): a new row takes the environment's
  *   revision; the same operation, generation and value again changes nothing;
  *   anything else replaces the row under the same id at a revision no earlier
- *   read showed.
+ *   read showed. A proposal's operation id is answered from its record when it
+ *   comes again (`answeredUpload`), holding nothing anew, and the review lists
+ *   the ids of the proposals holding each change at its revision.
  * - The operation review is read by a member (`read`); anyone else gets 404.
  * - Apply (`applyHeldEntry` and its route) needs a member's sign-in with the
  *   right to change the environment (403 `environment_action_forbidden`
@@ -27,6 +29,8 @@ import { canonicalSettingValue } from "@traycer/protocol/host/environment/settin
  */
 
 export interface ReviewServiceProposal {
+  /** The id the computer proposed it under. */
+  readonly operationId: string;
   readonly kind: string;
   readonly key: string;
   readonly os: string | null;
@@ -36,9 +40,13 @@ export interface ReviewServiceProposal {
   readonly value: SettingValue | null;
 }
 
-export interface ReviewServiceHold extends ReviewServiceProposal {
+export interface ReviewServiceHold extends Omit<
+  ReviewServiceProposal,
+  "operationId"
+> {
   readonly heldId: string;
   readonly revision: number;
+  readonly proposalIds: readonly string[];
 }
 
 export interface ReviewServiceLiveItem {
@@ -64,8 +72,13 @@ export interface ReviewServiceFixture {
   readonly members: Set<string>;
   /** The members with the right to change its settings. */
   readonly mayChange: Set<string>;
-  /** A computer's proposal, held on its own credential. */
-  readonly propose: (proposal: ReviewServiceProposal) => ReviewServiceHold;
+  /** A computer's proposal, held on its own credential; null for an id already answered. */
+  readonly propose: (
+    proposal: ReviewServiceProposal,
+  ) => ReviewServiceHold | null;
+  readonly discard: (userId: string, heldId: string) => boolean;
+  /** Older sign-in services omit proposal IDs from held entries. */
+  includeProposalIds: boolean;
   readonly holds: () => readonly ReviewServiceHold[];
   /** A change made elsewhere, moving the item's revision. */
   readonly writeLive: (address: Address, value: SettingValue) => void;
@@ -149,6 +162,7 @@ export function createReviewServiceFixture(
   let environmentRevision = 1;
   let requests = 0;
   let minted = 0;
+  const answeredOperations = new Set<string>();
   const base = `https://authn.example/api/v3/environments/${environmentId}`;
 
   const itemRow = (
@@ -167,7 +181,10 @@ export function createReviewServiceFixture(
   /** The 409 an Apply of `hold` gets: a moved hold, or a moved live item. */
   const applyConflict = (
     hold: ReviewServiceHold,
-    sent: { readonly revision: number; readonly expectedLiveRevision: number | null },
+    sent: {
+      readonly revision: number;
+      readonly expectedLiveRevision: number | null;
+    },
   ): Record<string, unknown> | null => {
     if (sent.revision !== hold.revision) return { code: "superseded" };
     const current = liveItems.get(addressKey(hold)) ?? null;
@@ -202,6 +219,9 @@ export function createReviewServiceFixture(
                 live: liveItems.get(addressKey(hold)) ?? null,
                 op: hold.op,
                 value: hold.value,
+                ...(fixture.includeProposalIds
+                  ? { proposalIds: hold.proposalIds }
+                  : {}),
               })),
             },
     });
@@ -267,6 +287,11 @@ export function createReviewServiceFixture(
     return attempted(200, false, json(200, { ...answer, replayed: false }));
   };
 
+  const discard = (userId: string, heldId: string): boolean =>
+    fixture.members.has(userId) &&
+    fixture.mayChange.has(userId) &&
+    held.delete(heldId);
+
   const answer = async (
     userId: string,
     request: EnvironmentTransportRequest,
@@ -287,14 +312,29 @@ export function createReviewServiceFixture(
       if (fixture.applyGate !== null) await fixture.applyGate;
       return apply(userId, decodeURIComponent(applied[1]), request.body);
     }
+    const discarded = /\/review\/held\/([^/]+)\/discard$/.exec(request.url);
+    if (
+      request.method === "POST" &&
+      request.url.startsWith(base) &&
+      discarded !== null
+    ) {
+      const heldId = decodeURIComponent(discarded[1]);
+      return fixture.discard(userId, heldId)
+        ? json(200, { discarded: true })
+        : refusal(404, "Not Found", "held_entry_not_found");
+    }
     return refusal(404, "Not Found", "not_found");
   };
 
   const fixture: ReviewServiceFixture = {
     reachable: true,
+    includeProposalIds: true,
     members: new Set(),
     mayChange: new Set(),
-    propose: (proposal) => {
+    propose: ({ operationId, ...proposal }) => {
+      const answered = `${proposal.hostId}\u0000${operationId}`;
+      if (answeredOperations.has(answered)) return null;
+      answeredOperations.add(answered);
       const existing = [...held.values()].find(
         (hold) =>
           addressKey(hold) === addressKey(proposal) &&
@@ -306,6 +346,7 @@ export function createReviewServiceFixture(
           ...proposal,
           heldId: `00000000-0000-4000-8000-${String(minted).padStart(12, "0")}`,
           revision: environmentRevision,
+          proposalIds: [operationId],
         };
         held.set(created.heldId, created);
         return created;
@@ -315,16 +356,23 @@ export function createReviewServiceFixture(
         existing.sharingGeneration === proposal.sharingGeneration &&
         sameValue(existing.value, proposal.value)
       ) {
-        return existing;
+        const repeated: ReviewServiceHold = {
+          ...existing,
+          proposalIds: [...existing.proposalIds, operationId],
+        };
+        held.set(repeated.heldId, repeated);
+        return repeated;
       }
       const replaced: ReviewServiceHold = {
         ...proposal,
         heldId: existing.heldId,
         revision: Math.max(existing.revision + 1, environmentRevision),
+        proposalIds: [operationId],
       };
       held.set(replaced.heldId, replaced);
       return replaced;
     },
+    discard,
     holds: () => [...held.values()],
     writeLive: (address, value) => {
       environmentRevision += 1;

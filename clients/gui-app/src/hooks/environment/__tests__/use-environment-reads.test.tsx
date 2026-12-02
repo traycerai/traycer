@@ -217,7 +217,8 @@ async function otherDeviceFirst(): Promise<OtherDevice> {
   const service = createReviewServiceFixture(PERSONAL.environmentId);
   service.members.add("user-me");
   service.mayChange.add("user-me");
-  const hold = service.propose({
+  const initialHold = service.propose({
+    operationId: "6f1c1f0e-3a54-4c3e-9b1d-0d3c5a8f2a11",
     kind: "variable",
     key: "API_URL",
     os: "linux",
@@ -226,6 +227,7 @@ async function otherDeviceFirst(): Promise<OtherDevice> {
     op: "put",
     value: API_URL_VALUE,
   });
+  if (initialHold === null) throw new Error("Expected the first proposal to hold");
   let status: EnvironmentStatusResponseV13 = environmentStatusFixture({
     principal: { kind: "personal" },
     receivedRevision: 1,
@@ -304,10 +306,19 @@ async function otherDeviceFirst(): Promise<OtherDevice> {
   if (saved.kind !== "remembered") {
     throw new Error(`Expected a remembered save, got ${saved.kind}`);
   }
+  const hold = service.propose({
+    operationId: saved.ticket.id,
+    kind: "variable",
+    key: "API_URL",
+    os: "linux",
+    hostId: HOST_ID,
+    sharingGeneration: 3,
+    op: "put",
+    value: API_URL_VALUE,
+  });
+  if (hold === null) throw new Error("Expected the save proposal to remain held");
   await savingDevice.reconcile(HOST_ID);
-  expect(service.applies).toEqual([
-    { userId: "user-me", heldId: hold.heldId },
-  ]);
+  expect(service.applies).toEqual([{ userId: "user-me", heldId: hold.heldId }]);
   return {
     service,
     heldId: hold.heldId,

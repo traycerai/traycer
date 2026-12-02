@@ -11,10 +11,14 @@ import {
   type HeldChangeForMatch,
 } from "@traycer-clients/shared/environment/environment-review";
 import type {
+  EnvironmentProposal,
   EnvironmentProposalsResponse,
   SettingsProposalReceipt,
 } from "@traycer/protocol/host/environment/settings-proposals";
-import type { SettingsSaveMapping } from "@traycer/protocol/host/environment/settings-save-mapping";
+import type {
+  SettingsItemEdit,
+  SettingsSaveMapping,
+} from "@traycer/protocol/host/environment/settings-save-mapping";
 import { settingsSaveMemoryKey } from "@/lib/persist";
 import {
   SETTINGS_SAVE_MEMORY_TTL_MS,
@@ -23,10 +27,12 @@ import {
   type SettingsSaveMemoryRecord,
 } from "@/stores/settings/settings-save-memory-store";
 
-const NOTHING_TO_REMEMBER: SettingsSaveBeginning = {
+const NOTHING_TO_REMEMBER: { readonly kind: "nothing_to_remember" } = {
   kind: "nothing_to_remember",
 };
-const ACCOUNT_CHANGED: SettingsSaveBeginning = { kind: "account_changed" };
+const ACCOUNT_CHANGED: { readonly kind: "account_changed" } = {
+  kind: "account_changed",
+};
 
 /**
  * An apply authn refused for a reason other than {@link passingFailure} is
@@ -76,6 +82,16 @@ export interface SettingsSaveContext {
   readonly expectedLiveRevision: number | null;
 }
 
+/** A save from an editor that could not read the configuration from the service. */
+export interface SettingsSaveUnreadContext {
+  /** Read before the preparation's first await. */
+  readonly accountId: string;
+  readonly environmentId: string;
+  readonly hostId: string;
+  /** The revision of the copy the computer held when the editor opened; null when it held none. */
+  readonly shownRevision: number | null;
+}
+
 export interface SettingsSaveCoordinatorPorts {
   readonly accountId: () => string | null;
   readonly cloud: () => EnvironmentCloud | null;
@@ -97,6 +113,17 @@ export type SettingsSaveBeginning =
   | { readonly kind: "nothing_to_remember" }
   | { readonly kind: "account_changed" };
 
+export type SettingsSaveUnreadBeginning =
+  | {
+      readonly kind: "remembered_when_answered";
+      /** The id the save is sent under. */
+      readonly proposalId: string;
+      /** Once the computer answers: its receipt for this save, read then and never later, may remember it. */
+      readonly answered: () => Promise<void>;
+    }
+  | { readonly kind: "nothing_to_remember" }
+  | { readonly kind: "account_changed" };
+
 export interface SettingsSaveCoordinator {
   /** A preparation that reads a different answer after any await is for an account no longer here. */
   readonly account: () => string | null;
@@ -106,6 +133,15 @@ export interface SettingsSaveCoordinator {
     context: SettingsSaveContext,
     applied: () => void,
   ) => Promise<SettingsSaveBeginning>;
+  /**
+   * As `begin`, for an editor whose reads of the service failed when it
+   * opened: nothing is remembered until the computer answers.
+   */
+  readonly beginUnread: (
+    mapping: SettingsSaveMapping,
+    context: SettingsSaveUnreadContext,
+    applied: () => void,
+  ) => Promise<SettingsSaveUnreadBeginning>;
   /** A proposed save's host is reconciled through `environment.proposals`; no save answer carries it. */
   readonly settle: (
     ticket: SettingsSaveTicket,
@@ -132,11 +168,13 @@ function receiptMatches(
   );
 }
 
+/** Only the hold proposed under the id its own save was sent under, which no later proposal reuses. */
 function holdMatches(
   record: SettingsSaveMemoryRecord,
   hold: HeldChangeForMatch,
 ): boolean {
   return (
+    hold.proposalIds.includes(record.editId) &&
     hold.hostId === record.hostId &&
     hold.sharingGeneration === record.sharingGeneration &&
     hold.kind === record.kind &&
@@ -145,6 +183,42 @@ function holdMatches(
     hold.op === record.operation &&
     hold.valueDigest === record.valueDigest
   );
+}
+
+/**
+ * The receipt of the save sent under `proposalId` gives its base: the copy the
+ * computer saved over, no newer than the copy the editor was shown.
+ */
+function receiptBase(
+  listed: EnvironmentProposal,
+  edit: SettingsItemEdit,
+  context: SettingsSaveUnreadContext,
+): EnvironmentProposal | null {
+  const receipt = listed.proposal;
+  const delivered = listed.deliveredRevision;
+  const shown = context.shownRevision;
+  const sameItem =
+    receipt.state !== "refused" &&
+    receipt.environmentId === context.environmentId &&
+    receipt.hostId === context.hostId &&
+    receipt.kind === edit.kind &&
+    receipt.key === edit.key &&
+    receipt.operation === edit.operation &&
+    // The edit leaves a per-OS item's OS to its receipt.
+    (edit.os === null) === (receipt.os === null);
+  const shownOrOlder =
+    delivered === null || (shown !== null && delivered <= shown);
+  return sameItem && shownOrOlder ? listed : null;
+}
+
+/** A save sent before anything was remembered for it. */
+interface UnreadSave {
+  readonly edit: SettingsItemEdit;
+  readonly valueDigest: string | null;
+  readonly context: SettingsSaveUnreadContext;
+  readonly proposalId: string;
+  readonly begun: number;
+  readonly applied: () => void;
 }
 
 function isCurrent(id: string): boolean {
@@ -485,6 +559,69 @@ export function createSettingsSaveCoordinator(
     return { kind: "remembered", ticket: { id } };
   };
 
+  const rememberFromReceipt = async (sent: UnreadSave): Promise<void> => {
+    const { edit, context } = sent;
+    if (memoryAccount() !== context.accountId) return;
+    let proposals: EnvironmentProposalsResponse | null;
+    try {
+      proposals = await ports.readProposals(context.hostId);
+    } catch {
+      return;
+    }
+    if (proposals === null || memoryAccount() !== context.accountId) return;
+    const listed = proposals.proposals.find(
+      (row) => row.proposal.proposalId === sent.proposalId,
+    );
+    const base =
+      listed === undefined ? null : receiptBase(listed, edit, context);
+    if (base === null) return;
+    // Every base field from this one receipt: none from the service.
+    const id = store().remember({
+      editId: sent.proposalId,
+      environmentId: context.environmentId,
+      hostId: context.hostId,
+      sharingGeneration: base.proposal.sharingGeneration,
+      kind: edit.kind,
+      key: edit.key,
+      os: base.proposal.os,
+      operation: edit.operation,
+      valueDigest: sent.valueDigest,
+      expectedLiveRevision: base.deliveredRevision,
+      writtenAt: ports.now(),
+      unanswered: null,
+    });
+    dropUnremembered();
+    appliedListeners.set(id, sent.applied);
+    await run(context.hostId, 0, sent.begun, false);
+  };
+
+  const beginUnread = async (
+    mapping: SettingsSaveMapping,
+    context: SettingsSaveUnreadContext,
+    applied: () => void,
+  ): Promise<SettingsSaveUnreadBeginning> => {
+    if (memoryAccount() !== context.accountId) return ACCOUNT_CHANGED;
+    if (mapping.kind !== "proposal") return NOTHING_TO_REMEMBER;
+    const begun = generation;
+    const { edit } = mapping;
+    const valueDigest =
+      edit.operation === "put" ? await settingValueDigest(edit.value) : null;
+    if (memoryAccount() !== context.accountId) return ACCOUNT_CHANGED;
+    const sent: UnreadSave = {
+      edit,
+      valueDigest,
+      context,
+      proposalId: crypto.randomUUID(),
+      begun,
+      applied,
+    };
+    return {
+      kind: "remembered_when_answered",
+      proposalId: sent.proposalId,
+      answered: () => rememberFromReceipt(sent),
+    };
+  };
+
   const settle = async (
     ticket: SettingsSaveTicket,
     hostAnswered: boolean,
@@ -503,5 +640,12 @@ export function createSettingsSaveCoordinator(
     await run(record.hostId, 0, armedIn, false);
   };
 
-  return { account: memoryAccount, begin, settle, reconcile, stop };
+  return {
+    account: memoryAccount,
+    begin,
+    beginUnread,
+    settle,
+    reconcile,
+    stop,
+  };
 }

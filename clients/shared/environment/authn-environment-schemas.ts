@@ -197,6 +197,8 @@ function heldChangeFields() {
     hostName: z.string().max(256),
     heldAt: epochMsSchema,
     live: z.object({ revision: revisionSchema, value: z.json() }).nullable(),
+    /** The proposals holding the change at this revision; absent from a service that does not list them. */
+    proposalIds: z.array(z.string()).optional(),
   };
 }
 
