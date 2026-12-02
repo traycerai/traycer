@@ -148,7 +148,7 @@ function renderShellPanelOverRpc(options: {
   readonly hostId?: string;
   readonly isLocalMachine?: boolean;
   readonly connectable?: boolean;
-  /** Supplies the Personal page context that offers local values for Use everywhere. */
+  /** Supplies the Personal page context with host-kept values (a variable's is never shown). */
   readonly localOverrides?: readonly LocalOverride[];
   /**
    * Recorded via `recordNegotiatedHostMethods`. Defaults to the full shell
@@ -1722,157 +1722,30 @@ describe("<ShellSettingsPanel /> host environment names that look like credentia
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
   });
 
-  it("offers Use everywhere for a password URL shown as dots and saves that URL", async () => {
-    const cli = envCli();
-    cli.envOverrides = [{ key: "REPO_URL", value: "https://example.com/path" }];
-    const { set } = envHandlers(cli);
-    const clear = vi.fn(() =>
-      Promise.resolve({
-        outcome: "saved" as const,
-        overrides: [],
-      }),
-    );
-    renderShellPanelOverRpc({
-      cli,
-      localOverrides: [localVariableOverride("REPO_URL", PASSWORD_URL)],
-      overrideHandlers: {
-        "config.env.set": set,
-        "config.env.localOverride.clear": clear,
-      },
-    });
-
-    const ownValue = await screen.findByTestId("env-row-own-value");
-    expect(ownValue.textContent).toContain("••••••••");
-    expect(ownValue.textContent).toContain("Use everywhere");
-    expect(ownValue.textContent).not.toContain(PASSWORD_URL);
-
-    fireEvent.click(screen.getByRole("button", { name: "Use everywhere" }));
-
-    await waitFor(() => {
-      expect(set).toHaveBeenCalledOnce();
-      expect(clear).toHaveBeenCalledOnce();
-    });
-    expect(set).toHaveBeenCalledWith({
-      key: "REPO_URL",
-      value: PASSWORD_URL,
-      executableWriteGrant: null,
-    });
-    expect(clear).toHaveBeenCalledWith({
-      target: { kind: "variable", key: "REPO_URL" },
-    });
-  });
-
-  it("still moves an ordinary local variable everywhere", async () => {
+  it("shows no own value and offers no Use everywhere for a variable a host still lists as its own", async () => {
     const cli = envCli();
     cli.envOverrides = [{ key: "LOG_LEVEL", value: "info" }];
     const { set } = envHandlers(cli);
-    const clear = vi.fn(() =>
-      Promise.resolve({
-        outcome: "saved" as const,
-        overrides: [],
-      }),
-    );
-    renderShellPanelOverRpc({
-      cli,
-      localOverrides: [localVariableOverride("LOG_LEVEL", "error")],
-      overrideHandlers: {
-        "config.env.set": set,
-        "config.env.localOverride.clear": clear,
-      },
-    });
-
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Use everywhere" }),
-    );
-
-    await waitFor(() => {
-      expect(set).toHaveBeenCalledOnce();
-      expect(clear).toHaveBeenCalledOnce();
-    });
-    expect(set).toHaveBeenCalledWith({
-      key: "LOG_LEVEL",
-      value: "error",
-      executableWriteGrant: null,
-    });
-    expect(clear).toHaveBeenCalledWith({
-      target: { kind: "variable", key: "LOG_LEVEL" },
-    });
-  });
-
-  it("clears a host's own variable after its save resolves, even if the panel unmounts", async () => {
-    let releaseSave: (() => void) | undefined;
-    const cli = envCli();
-    cli.envOverrides = [{ key: "LOG_LEVEL", value: "info" }];
-    const set = vi.fn(
-      async (request: {
-        key: string;
-        value: string | null;
-        executableWriteGrant: string | null;
-      }) => {
-        await new Promise<void>((resolve) => {
-          releaseSave = resolve;
-        });
-        return { key: request.key, value: request.value };
-      },
-    );
-    const clear = vi.fn(() =>
-      Promise.resolve({ outcome: "saved" as const, overrides: [] }),
-    );
-    const panel = renderShellPanelOverRpc({
-      cli,
-      localOverrides: [localVariableOverride("LOG_LEVEL", "error")],
-      overrideHandlers: {
-        "config.env.set": set,
-        "config.env.localOverride.clear": clear,
-      },
-    });
-
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Use everywhere" }),
-    );
-    await waitFor(() => expect(set).toHaveBeenCalledOnce());
-    expect(clear).not.toHaveBeenCalled();
-
-    panel.unmountPanel();
-    if (releaseSave === undefined) throw new Error("save did not start");
-    act(() => releaseSave?.());
-
-    await waitFor(() => expect(clear).toHaveBeenCalledOnce());
-    expect(clear).toHaveBeenCalledWith({
-      target: { kind: "variable", key: "LOG_LEVEL" },
-    });
-  });
-
-  it("keeps a host's own variable when saving it for everyone fails", async () => {
-    let rejectSave: ((error: Error) => void) | undefined;
-    const failedSave = new Promise<never>((_resolve, reject) => {
-      rejectSave = reject;
-    });
-    const cli = envCli();
-    cli.envOverrides = [{ key: "LOG_LEVEL", value: "info" }];
-    const set = vi.fn(() => failedSave);
     const clear = vi.fn(() =>
       Promise.resolve({ outcome: "saved" as const, overrides: [] }),
     );
     renderShellPanelOverRpc({
       cli,
-      localOverrides: [localVariableOverride("LOG_LEVEL", "error")],
+      localOverrides: [
+        localVariableOverride("LOG_LEVEL", "error"),
+        localVariableOverride("REPO_URL", PASSWORD_URL),
+      ],
       overrideHandlers: {
         "config.env.set": set,
         "config.env.localOverride.clear": clear,
       },
     });
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Use everywhere" }),
-    );
-    await waitFor(() => expect(set).toHaveBeenCalledOnce());
-    if (rejectSave === undefined) throw new Error("save did not start");
-    await act(async () => {
-      rejectSave?.(new Error("save failed"));
-      await failedSave.catch(() => undefined);
-    });
-
+    expect(await screen.findByLabelText("Name for LOG_LEVEL")).toBeTruthy();
+    expect(screen.queryByTestId("env-row-own-value")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Use everywhere" })).toBeNull();
+    expect(screen.queryByText(/Use everywhere/)).toBeNull();
+    expect(set).not.toHaveBeenCalled();
     expect(clear).not.toHaveBeenCalled();
   });
 });

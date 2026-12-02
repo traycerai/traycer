@@ -734,78 +734,42 @@ function variableOverride(key: string, value: string): LocalOverride {
   };
 }
 
-describe("a variable this computer keeps its own value for", () => {
+describe("a variable this computer still lists an older own value for", () => {
   const OWN_VALUE_HOST = {
     ...READY_HOST,
     existingVariables: [{ key: "LOG_LEVEL", value: "info" }],
-    localOverrides: [variableOverride("LOG_LEVEL", "error")],
+    localOverrides: [variableOverride("LOG_LEVEL", API_KEY_VALUE)],
   };
 
-  it("reads what the host uses and offers Use everywhere", async () => {
-    renderShellPage(OWN_VALUE_HOST, undefined);
-    await pageIsReady();
-
-    const note = await screen.findByTestId("env-row-own-value");
-    expect(note.textContent).toBe("host-a uses: error · Use everywhere");
-  });
-
-  it("saves the host's value for everyone, and stops the host keeping its own only after the save landed", async () => {
+  it("shows no own value and offers no Use everywhere, and never shows a value that looks like a key", async () => {
     const { set, clear } = renderShellPage(OWN_VALUE_HOST, undefined);
-    let finishSave: () => void = () => {};
-    set.mockImplementationOnce(async (request) => {
-      await new Promise<void>((resolve) => {
-        finishSave = resolve;
-      });
-      return { key: request.key, value: request.value };
-    });
     await pageIsReady();
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Use everywhere" }),
-    );
-
-    await waitFor(() => expect(set).toHaveBeenCalledTimes(1));
-    expect(set).toHaveBeenCalledWith({
-      key: "LOG_LEVEL",
-      value: "error",
-      executableWriteGrant: null,
-    });
+    expect(await screen.findByLabelText("Name for LOG_LEVEL")).toBeTruthy();
+    expect(screen.queryByTestId("env-row-own-value")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Use everywhere" })).toBeNull();
+    expect(document.body.textContent).not.toContain(API_KEY_VALUE);
+    expect(set).not.toHaveBeenCalled();
     expect(clear).not.toHaveBeenCalled();
-
-    finishSave();
-
-    await waitFor(() => expect(clear).toHaveBeenCalledTimes(1));
-    expect(clear).toHaveBeenCalledWith({
-      target: { kind: "variable", key: "LOG_LEVEL" },
-    });
   });
 
-  it("shows dots and Use everywhere for a value that looks like a key, and the click saves that value", async () => {
-    const { set, clear } = renderShellPage(
+  it("shows only Pending on a row whose edit waits for its receipt", async () => {
+    renderShellPage(
       {
         ...OWN_VALUE_HOST,
-        localOverrides: [variableOverride("LOG_LEVEL", API_KEY_VALUE)],
+        status: environmentStatusFixture({
+          pendingUploads: [
+            pendingUploadFixture({ kind: "variable", key: "LOG_LEVEL" }),
+          ],
+        }),
       },
       undefined,
     );
     await pageIsReady();
 
-    const note = await screen.findByTestId("env-row-own-value");
-    expect(note.textContent).toBe("host-a uses: •••••••• · Use everywhere");
-    expect(document.body.textContent).not.toContain(API_KEY_VALUE);
-
-    fireEvent.click(screen.getByRole("button", { name: "Use everywhere" }));
-
-    await waitFor(() => expect(set).toHaveBeenCalledTimes(1));
-    expect(set).toHaveBeenCalledWith({
-      key: "LOG_LEVEL",
-      value: API_KEY_VALUE,
-      executableWriteGrant: null,
-    });
-    await waitFor(() => expect(clear).toHaveBeenCalledTimes(1));
-    expect(clear).toHaveBeenCalledWith({
-      target: { kind: "variable", key: "LOG_LEVEL" },
-    });
+    const note = await screen.findByTestId("env-row-note");
+    expect(note.textContent).toBe("Pending");
+    expect(screen.queryByTestId("env-row-own-value")).toBeNull();
   });
 });
 

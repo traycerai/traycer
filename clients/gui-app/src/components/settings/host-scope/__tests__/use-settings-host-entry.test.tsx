@@ -80,6 +80,7 @@ vi.mock(
       hosts: [],
       state: "ready" as const,
       thisComputerUnread: false,
+      readFailed: false,
       collisions: [],
       retry: () => undefined,
     }),
@@ -96,6 +97,7 @@ vi.mock(
       collisions: [],
       retry: () => undefined,
       thisComputerUnread: false,
+      readFailed: false,
     }),
   }),
 );

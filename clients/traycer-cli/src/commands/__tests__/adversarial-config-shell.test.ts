@@ -1,6 +1,7 @@
 import { chmod, mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { writeCredentialsFile } from "@traycer/protocol/config/credentials";
 import { HostRpcError } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RetryEpisodeOutcomeUnknownError } from "../../../../shared/host-transport/retrying-messenger";
@@ -62,6 +63,8 @@ import {
   setEnvOverride,
   setShell,
 } from "../../store/config-store";
+import { config } from "../../config";
+import { cliCredentialsPath } from "../../store/paths";
 import { CLI_ERROR_CODES } from "../../runner/errors";
 import { PLAIN_DISPATCH } from "../../internal/host-rpc";
 import type { CommandContext, CommandResult } from "../../runner/runner";
@@ -560,31 +563,56 @@ describe("config write commands use the running host", () => {
     );
   });
 
-  it("keeps shell and environment reads file-backed when signed in", async () => {
+  it("reads shell and environment variables from the running host and lists shells from the file", async () => {
     const shellPath = await makeExecutable("file-shell");
     await setShell(shellPath, ["--file"]);
     await setEnvOverride("CONFIG_TEST", "file-value");
     h.resolveHostAuth.mockResolvedValue(HOST_AUTH);
+    // A read asks the host only under a sign-in the command holds.
+    const credentialsPath = cliCredentialsPath(config.environment);
+    await mkdir(dirname(credentialsPath), { recursive: true });
+    await writeCredentialsFile(
+      credentialsPath,
+      {
+        token: HOST_AUTH.token,
+        refreshToken: "test-refresh-token",
+        savedAt: "2026-01-01T00:00:00.000Z",
+        user: {
+          id: HOST_AUTH.userId,
+          email: "test@example.invalid",
+          name: "T",
+        },
+      },
+      0,
+    );
+    const hostShell = {
+      path: "/host/shell",
+      args: ["--host"],
+      synthesised: false,
+    };
+    h.callHostRpcAtResolvedEndpoint.mockImplementation(
+      async (method: string) =>
+        method === "config.shell.get"
+          ? hostShell
+          : { entries: [{ key: "HOST_ONLY", value: "host-value" }] },
+    );
 
     const shell = await configShellGetCommand(makeCtx());
     const shells = await configShellListCommand(makeCtx());
-    const env = await buildConfigEnvGetCommand({ key: "CONFIG_TEST" })(
-      makeCtx(),
-    );
+    const env = await buildConfigEnvGetCommand({ key: "HOST_ONLY" })(makeCtx());
     const environment = await buildConfigEnvListCommand()(makeCtx());
 
-    expect(shell.data).toMatchObject({ path: shellPath, args: ["--file"] });
+    expect(shell.data).toEqual(hostShell);
     expect(shells.data).toContainEqual(
       expect.objectContaining({ path: shellPath }),
     );
-    expect(env.data).toEqual({ key: "CONFIG_TEST", value: "file-value" });
-    expect(environment.data).toContainEqual({
-      key: "CONFIG_TEST",
-      value: "file-value",
-    });
-    expect(h.resolveHostAuth).not.toHaveBeenCalled();
-    expect(h.resolveEndpoint).not.toHaveBeenCalled();
-    expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
+    expect(env.data).toEqual({ key: "HOST_ONLY", value: "host-value" });
+    expect(environment.data).toEqual([
+      { key: "HOST_ONLY", value: "host-value" },
+    ]);
+    expect(
+      h.callHostRpcAtResolvedEndpoint.mock.calls.map((call) => call[0]),
+    ).toEqual(["config.shell.get", "config.env.list", "config.env.list"]);
   });
 
   it("preserves the bare viewer refusal and never falls back to the file", async () => {

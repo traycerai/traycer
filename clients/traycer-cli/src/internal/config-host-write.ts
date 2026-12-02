@@ -35,6 +35,62 @@ export async function writeConfigViaRunningHost<
   params: RequestOfMethod<HostRpcRegistry, Method>,
   signIn: HostAuth | null,
 ): Promise<ResponseOfMethod<HostRpcRegistry, Method> | null> {
+  return askRunningHost(method, params, signIn);
+}
+
+/**
+ * The variables the running host has in force, asked under `signIn`, or null
+ * when no host answers (`readFromRunningHost`).
+ */
+export async function listEnvViaRunningHost(
+  signIn: HostAuth,
+): Promise<ResponseOfMethod<HostRpcRegistry, "config.env.list"> | null> {
+  return readFromRunningHost(() =>
+    askRunningHost("config.env.list", {}, signIn),
+  );
+}
+
+/**
+ * The shell selection the running host has in force, asked under `signIn`,
+ * or null when no host answers (`readFromRunningHost`).
+ */
+export async function getShellViaRunningHost(
+  signIn: HostAuth,
+): Promise<ResponseOfMethod<HostRpcRegistry, "config.shell.get"> | null> {
+  return readFromRunningHost(() =>
+    askRunningHost("config.shell.get", {}, signIn),
+  );
+}
+
+/**
+ * A read changes nothing, so a host that gave no answer, whether the
+ * connection failed before the request went out or the answer was lost, is
+ * no host, and null sends the reader to the shared file. Anything the host
+ * answered, a refusal included, is the command's error.
+ */
+async function readFromRunningHost<T>(
+  read: () => Promise<T | null>,
+): Promise<T | null> {
+  try {
+    return await read();
+  } catch (error) {
+    if (
+      error instanceof CliError &&
+      (error.code === CLI_ERROR_CODES.HOST_UNREACHABLE ||
+        error.code === CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN)
+    )
+      return null;
+    throw error;
+  }
+}
+
+async function askRunningHost<
+  Method extends ConfigWriteMethod | "config.env.list" | "config.shell.get",
+>(
+  method: Method,
+  params: RequestOfMethod<HostRpcRegistry, Method>,
+  signIn: HostAuth | null,
+): Promise<ResponseOfMethod<HostRpcRegistry, Method> | null> {
   // Desktop's local fallback and agent commands still edit the shared file.
   if (isAgentSession(process.env) || runByDesktop()) return null;
   const auth = signIn ?? (await resolveHostAuth());
@@ -59,7 +115,8 @@ export async function writeConfigViaRunningHost<
       PLAIN_DISPATCH,
     );
   } catch (error) {
-    // A refusal or lost answer cannot authorize a second write to the file.
+    // A refusal or lost answer cannot authorize a second write to the file,
+    // nor stand in for the host's answer.
     throw hostRpcToCliError(error);
   }
 }
