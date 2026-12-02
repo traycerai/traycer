@@ -1296,7 +1296,7 @@ describe("useLandingComposerActions", () => {
             ...defaultToolbar().selection,
             profileId: "profile-home",
           },
-          accountChosen: true,
+          accountChosen: false,
           profileIdForHistory: "profile-work",
         },
       });

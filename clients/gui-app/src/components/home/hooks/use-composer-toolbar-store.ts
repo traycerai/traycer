@@ -161,9 +161,13 @@ export interface ComposerToolbarCatalogScope {
 export function useComposerToolbarStore(
   registerAs: FocusedComposerKind | null,
   seedSource: ComposerSeedSource,
-  /** Never carries a default account; `accountChosen` lets a draft keep a person's choice. */
+  /** History receives the underlying profile. The chat can save the displayed one. */
   onSettingsChange:
-    | ((settings: ChatRunSettings, accountChosen: boolean) => void)
+    | ((
+        settings: ChatRunSettings,
+        accountChosen: boolean,
+        displayedProfileId: string | null,
+      ) => void)
     | null,
   catalog: ComposerToolbarCatalogScope,
 ): ComposerToolbarStore {
@@ -261,7 +265,11 @@ export function useComposerToolbarStore(
           memory.record(state.catalog.hostId, settings);
         }
       }
-      onSettingsChange?.(settings, state.accountChosen);
+      onSettingsChange?.(
+        settings,
+        state.accountChosen,
+        state.selection.profileId,
+      );
     },
     [store, onSettingsChange],
   );

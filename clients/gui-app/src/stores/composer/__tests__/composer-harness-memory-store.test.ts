@@ -520,9 +520,11 @@ describe("composer harness memory store", () => {
   });
 
   describe("explicit account picks", () => {
-    it("keeps one pick per harness, apart from the per-host profile memory", () => {
+    it("keeps the last named pick per harness, apart from the per-host profile memory", () => {
       const memory = useComposerHarnessMemoryStore.getState();
       memory.recordExplicitProfilePick("claude", "profile-work");
+      // A Terminal pick names no account.
+      memory.recordExplicitProfilePick("claude", null);
       memory.recordExplicitProfilePick("codex", null);
 
       // Neither settings memory write is a pick.
@@ -531,7 +533,7 @@ describe("composer harness memory store", () => {
 
       expect(
         useComposerHarnessMemoryStore.getState().lastExplicitProfileByHarness,
-      ).toEqual({ claude: "profile-work", codex: null });
+      ).toEqual({ claude: "profile-work" });
     });
 
     it("restores picks from the signed-in user's persisted memory", async () => {

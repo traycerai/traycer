@@ -310,8 +310,17 @@ export interface ChatLowerComposerState {
   readonly onSideChat: (input: ChatComposerSideChatInput) => boolean;
   readonly onClone: () => void;
   readonly onSettingsChange:
-    | ((settings: ChatRunSettings, accountChosen: boolean) => void)
+    | ((
+        settings: ChatRunSettings,
+        accountChosen: boolean,
+        displayedProfileId: string | null,
+      ) => void)
     | null;
+  readonly onAutomaticAccountSettingsChange?: (
+    settings: ChatRunSettings,
+    baseProfileId: string | null,
+    showsAutomaticProfile: boolean,
+  ) => void;
   /** The Location / Mode+branch / Environment chip cluster (+ context usage). */
   readonly workspaceControls: ReactNode;
   readonly workspaceAvailability: WorkspaceComposerAvailability;
@@ -1053,6 +1062,9 @@ function LiveChatComposer(props: {
       onSubmitMessage={model.composer.onSubmitMessage}
       onSideChat={model.composer.onSideChat}
       onSettingsChange={model.composer.onSettingsChange}
+      onAutomaticAccountSettingsChange={
+        model.composer.onAutomaticAccountSettingsChange
+      }
       activeTurnStatus={model.turn.activeTurnStatus}
       steerCapable={model.turn.steerCapable}
       steerProtocolSupported={model.turn.steerProtocolSupported}

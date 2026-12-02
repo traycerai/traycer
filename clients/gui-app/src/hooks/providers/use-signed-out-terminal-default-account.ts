@@ -1,7 +1,11 @@
 import { useLayoutEffect } from "react";
 import { useStore } from "zustand";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { defaultProfileForSignedOutTerminal } from "@traycer-clients/shared/providers/provider-ambient-auth";
+import {
+  defaultProfileForSignedOutTerminal,
+  isProviderAmbientAuthenticated,
+  isProviderAmbientSignedOut,
+} from "@traycer-clients/shared/providers/provider-ambient-auth";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import { providerCliIdForHarness } from "@/lib/provider-ordering";
@@ -16,16 +20,17 @@ export function useSignedOutTerminalDefaultAccount(
   toolbarStore: ComposerToolbarStore,
   active: boolean,
   client: HostClient<HostRpcRegistry> | null,
-): void {
+): boolean {
   const harnessId = useStore(
     toolbarStore,
     (state) => state.values.selection.harnessId,
   );
   const hostId = useStore(toolbarStore, (state) => state.catalog.hostId);
-  const rememberedProfileId = useComposerHarnessMemoryStore((state) =>
-    Object.hasOwn(state.lastExplicitProfileByHarness, harnessId)
-      ? (state.lastExplicitProfileByHarness[harnessId] ?? null)
-      : state.resolveLastProfile(hostId, harnessId),
+  const lastNamedProfileId = useComposerHarnessMemoryStore(
+    (state) => state.lastExplicitProfileByHarness[harnessId] ?? null,
+  );
+  const targetProfileId = useComposerHarnessMemoryStore((state) =>
+    state.resolveLastProfile(hostId, harnessId),
   );
   const accountChosen = useStore(toolbarStore, (state) => state.accountChosen);
   const enabled = active && !accountChosen && client !== null;
@@ -48,7 +53,10 @@ export function useSignedOutTerminalDefaultAccount(
   const profileId =
     provider === undefined
       ? null
-      : defaultProfileForSignedOutTerminal(provider, rememberedProfileId);
+      : defaultProfileForSignedOutTerminal(provider, [
+          lastNamedProfileId,
+          targetProfileId,
+        ]);
   // A layout effect, like the seed's: a Send right after the list lands must
   // read the account the chip shows.
   useLayoutEffect(() => {
@@ -56,4 +64,9 @@ export function useSignedOutTerminalDefaultAccount(
       .getState()
       .setDefaultAccount(profileId === null ? null : { harnessId, profileId });
   }, [harnessId, profileId, toolbarStore]);
+  return (
+    provider !== undefined &&
+    (isProviderAmbientSignedOut(provider) ||
+      isProviderAmbientAuthenticated(provider))
+  );
 }

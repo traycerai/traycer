@@ -4797,9 +4797,9 @@ function useChatTileSessionViewModel(
     () => ({ epicId: currentEpicId, chatId: node.id }),
     [currentEpicId, node.id],
   );
-  const savedAccountFollowsDefault = useComposerDraftStore(
+  const savedAccount = useComposerDraftStore(
     (state) =>
-      selectComposerDraft(state.drafts, draftAddress)?.accountFollowsDefault,
+      selectComposerDraft(state.drafts, draftAddress)?.unstartedAccount,
   );
   const hasTranscript =
     state.snapshotLoaded &&
@@ -4811,32 +4811,108 @@ function useChatTileSessionViewModel(
     !hasTranscript &&
     pendingUserMessages.length === 0 &&
     projectedQueue.items.length === 0 &&
-    (savedAccountFollowsDefault !== undefined || chatSettingsSeed === null);
+    (savedAccount !== undefined || chatSettingsSeed === null);
   const accountFollowsDefault = canDefaultAccount
-    ? (savedAccountFollowsDefault ?? true)
+    ? (savedAccount?.followsDefault ?? true)
     : undefined;
   useEffect(() => {
-    if (isCopy || !hasTranscript || savedAccountFollowsDefault === undefined)
-      return;
+    if (isCopy || !hasTranscript || savedAccount === undefined) return;
     useComposerDraftStore
       .getState()
-      .setAccountFollowsDefault(draftAddress, undefined);
-  }, [draftAddress, hasTranscript, isCopy, savedAccountFollowsDefault]);
-  const onComposerSettingsChange = useCallback(
-    (settings: ChatRunSettings, accountChosen: boolean) => {
-      if (canDefaultAccount) {
-        useComposerDraftStore
-          .getState()
-          .setAccountFollowsDefault(draftAddress, !accountChosen);
+      .setUnstartedAccount(draftAddress, undefined);
+  }, [draftAddress, hasTranscript, isCopy, savedAccount]);
+  const lastAccountWrite = useRef<{
+    readonly chatId: string;
+    readonly harnessId: string;
+    readonly profileId: string | null;
+  } | null>(null);
+  const onAutomaticAccountSettingsChange = useCallback(
+    (
+      settings: ChatRunSettings,
+      baseProfileId: string | null,
+      showsAutomaticProfile: boolean,
+    ) => {
+      if (
+        !canDefaultAccount ||
+        (!showsAutomaticProfile && savedAccount === undefined)
+      )
+        return;
+      const previous = lastAccountWrite.current;
+      const matchesPending =
+        previous?.chatId === node.id &&
+        previous.harnessId === settings.harnessId &&
+        previous.profileId === settings.profileId;
+      if (
+        (previous?.chatId !== node.id || matchesPending) &&
+        chatSettingsSeed?.harnessId === settings.harnessId &&
+        chatSettingsSeed.profileId === settings.profileId
+      ) {
+        lastAccountWrite.current = null;
+        return;
       }
-      handleComposerSettingsChange(settings);
+      if (matchesPending) return;
+      lastAccountWrite.current = {
+        chatId: node.id,
+        harnessId: settings.harnessId,
+        profileId: settings.profileId,
+      };
+      useComposerDraftStore.getState().setUnstartedAccount(draftAddress, {
+        harnessId: settings.harnessId,
+        baseProfileId,
+        followsDefault: true,
+      });
+      persistChatRunSettings(settings);
     },
-    [canDefaultAccount, draftAddress, handleComposerSettingsChange],
+    [
+      canDefaultAccount,
+      chatSettingsSeed,
+      draftAddress,
+      node.id,
+      persistChatRunSettings,
+      savedAccount,
+    ],
   );
+  const onComposerSettingsChange = useCallback(
+    (
+      settings: ChatRunSettings,
+      accountChosen: boolean,
+      displayedProfileId: string | null,
+    ) => {
+      if (canDefaultAccount) {
+        lastAccountWrite.current = {
+          chatId: node.id,
+          harnessId: settings.harnessId,
+          profileId: displayedProfileId,
+        };
+        useComposerDraftStore.getState().setUnstartedAccount(draftAddress, {
+          harnessId: settings.harnessId,
+          baseProfileId: settings.profileId,
+          followsDefault: !accountChosen,
+        });
+      }
+      const effectiveSettings =
+        settings.profileId === displayedProfileId
+          ? settings
+          : { ...settings, profileId: displayedProfileId };
+      handleComposerSettingsChange(effectiveSettings, settings);
+    },
+    [canDefaultAccount, draftAddress, handleComposerSettingsChange, node.id],
+  );
+  const sessionSettings = state.currentComposerSettings ?? chatSettingsSeed;
+  const sessionSettingsSeed = useMemo(() => {
+    if (
+      accountFollowsDefault !== true ||
+      savedAccount === undefined ||
+      sessionSettings?.harnessId !== savedAccount.harnessId ||
+      sessionSettings.profileId === savedAccount.baseProfileId
+    )
+      return sessionSettings;
+    return { ...sessionSettings, profileId: savedAccount.baseProfileId };
+  }, [accountFollowsDefault, savedAccount, sessionSettings]);
 
   const lowerComposer = useMemo(
     () => ({
-      sessionSettingsSeed: state.currentComposerSettings ?? chatSettingsSeed,
+      sessionSettingsSeed,
       fallbackSettingsSeed: composerFallbackSettingsSeed,
       accountFollowsDefault,
       nodeId: node.id,
@@ -4849,6 +4925,7 @@ function useChatTileSessionViewModel(
       onSideChat: startSideChatFromComposer,
       onClone: cloneChat,
       onSettingsChange: onComposerSettingsChange,
+      onAutomaticAccountSettingsChange,
       workspaceControls,
       workspaceAvailability,
       onContinueOnTeamHosts: continueOnTeamHosts,
@@ -4858,8 +4935,7 @@ function useChatTileSessionViewModel(
       ),
     }),
     [
-      state.currentComposerSettings,
-      chatSettingsSeed,
+      sessionSettingsSeed,
       composerFallbackSettingsSeed,
       accountFollowsDefault,
       node.id,
@@ -4872,6 +4948,7 @@ function useChatTileSessionViewModel(
       startSideChatFromComposer,
       cloneChat,
       onComposerSettingsChange,
+      onAutomaticAccountSettingsChange,
       workspaceControls,
       workspaceAvailability,
       continueOnTeamHosts,

@@ -826,7 +826,7 @@ describe("a new conversation seeded on a signed-out Terminal login", () => {
   });
 
   it.each(["this host's", "the legacy"] as const)(
-    "moves to %s remembered profile when it arrives after the list, until an explicit Terminal pick replaces it",
+    "moves to %s remembered profile when it arrives after the list, behind a usable pick from another computer",
     async (tier) => {
       host.providers = claudeListing(["profile-work", "profile-home"]);
       renderModal();
@@ -842,13 +842,24 @@ describe("a new conversation seeded on a signed-out Terminal login", () => {
       );
       expect(toolbar().getState().accountChosen).toBe(false);
 
-      // A newer explicit Terminal pick: unusable here, so the first row.
+      // A pick this host cannot run leaves the target's own.
       act(() => {
-        pickProfileOnHost("host-b", null);
+        pickProfileOnHost("host-b", "profile-elsewhere");
+      });
+      expect(toolbar().getState().selection.profileId).toBe("profile-home");
+
+      act(() => {
+        pickProfileOnHost("host-b", "profile-work");
       });
       await waitFor(() =>
         expect(toolbar().getState().selection.profileId).toBe("profile-work"),
       );
+
+      // A Terminal pick elsewhere names no account: the last named one stands.
+      act(() => {
+        pickProfileOnHost("host-b", null);
+      });
+      expect(toolbar().getState().selection.profileId).toBe("profile-work");
     },
   );
 

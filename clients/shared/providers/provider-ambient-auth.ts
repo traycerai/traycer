@@ -213,21 +213,20 @@ function isUsableNamedAccount(
 /** A new agent's automatic account, in the order of the target's profile list. */
 export function defaultProfileForSignedOutTerminal(
   provider: DefaultAccountSources,
-  rememberedProfileId: string | null,
+  preferredProfileIds: readonly (string | null)[],
 ): string | null {
   if (!isProviderAmbientSignedOut(provider)) return null;
   const usable = provider.profiles.filter(isUsableNamedAccount);
-  const remembered =
-    rememberedProfileId === null
-      ? []
-      : usable.filter(
-          (profile) =>
-            profile.profileId === rememberedProfileId ||
-            profile.aliases?.includes(rememberedProfileId) === true,
-        );
-  return (
-    (remembered.length === 1 ? remembered[0] : usable[0])?.profileId ?? null
-  );
+  for (const profileId of preferredProfileIds) {
+    if (profileId === null) continue;
+    const matches = usable.filter(
+      (profile) =>
+        profile.profileId === profileId ||
+        profile.aliases?.includes(profileId) === true,
+    );
+    if (matches.length === 1) return matches[0].profileId;
+  }
+  return usable[0]?.profileId ?? null;
 }
 
 /**

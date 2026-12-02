@@ -89,6 +89,7 @@ const workspaceRpcTestState = vi.hoisted(() => ({
     readonly chatId: string;
   }>,
   writtenRunSettings: [] as ChatRunSettings[],
+  prestartSettings: [] as ChatRunSettings[],
 }));
 const forkCreateTestState = vi.hoisted(() => ({
   mutate: vi.fn<(input: ForkCreateRequest, options: object) => void>(),
@@ -182,6 +183,9 @@ const MOCK_HOST_CLIENT = {
       | undefined,
   ) => {
     workspaceRpcTestState.methods.push(method);
+    if (method === "chat.prestartRuntime" && params?.settings !== undefined) {
+      workspaceRpcTestState.prestartSettings.push(params.settings);
+    }
     if (
       method === "epic.updateChatRunSettings" &&
       params?.chatId !== undefined
@@ -599,9 +603,22 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importActual) => ({
 
 // The composer's client-scoped `providers.list`. `null` leaves the real query,
 // which `MOCK_HOST_CLIENT` never answers.
-const composerProvidersTestState = vi.hoisted<{
-  providers: ReadonlyArray<ProviderCliState> | null;
-}>(() => ({ providers: null }));
+const composerProvidersTestState = vi.hoisted(() => {
+  const listeners = new Set<() => void>();
+  const state = {
+    providers: null as ReadonlyArray<ProviderCliState> | null,
+    subscribe: (listener: () => void): (() => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    /** A new list answer for tiles already mounted. */
+    publish: (providers: ReadonlyArray<ProviderCliState>): void => {
+      state.providers = providers;
+      listeners.forEach((listener) => listener());
+    },
+  };
+  return state;
+});
 vi.mock(
   "@/hooks/providers/use-providers-list-query",
   async (importOriginal) => {
@@ -609,6 +626,7 @@ vi.mock(
       await importOriginal<
         typeof import("@/hooks/providers/use-providers-list-query")
       >();
+    const { useSyncExternalStore } = await import("react");
     return {
       ...actual,
       useProvidersListForClient: (
@@ -616,7 +634,10 @@ vi.mock(
         activity: Parameters<typeof actual.useProvidersListForClient>[1],
       ) => {
         const query = actual.useProvidersListForClient(client, activity);
-        const providers = composerProvidersTestState.providers;
+        const providers = useSyncExternalStore(
+          composerProvidersTestState.subscribe,
+          () => composerProvidersTestState.providers,
+        );
         if (providers === null) return query;
         return {
           ...query,
@@ -775,6 +796,7 @@ import type { GuiHarnessCatalogEntry } from "@/hooks/harnesses/use-gui-harness-c
 import { guiAgentModelOptionSchema } from "@traycer/protocol/host/agent/gui/unary-schemas";
 import {
   recordNegotiatedHostManifest,
+  recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { agentGuiListHarnessesV91 } from "@traycer/protocol/host/agent/gui/contracts";
@@ -2271,6 +2293,7 @@ describe("<ChatTile />", () => {
     workspaceRpcTestState.methods.length = 0;
     workspaceRpcTestState.settingsWrites.length = 0;
     workspaceRpcTestState.writtenRunSettings.length = 0;
+    workspaceRpcTestState.prestartSettings.length = 0;
     forkCreateTestState.mutate.mockReset();
     forkCreateTestState.reset.mockReset();
     // The composer gates Send on a resolved (non-empty) model slug. Without a
@@ -2946,6 +2969,101 @@ describe("<ChatTile />", () => {
       model: "claude-live",
       profileId: "claude-work",
     });
+  });
+
+  it("a blank chat seeded from a named account saves and pre-starts on the picked one, leaving last-run alone", async () => {
+    installSignedOutCodexAccounts();
+    recordNegotiatedHostMethods(HOST_ID, [
+      "chat.prestartRuntime",
+      "epic.updateChatRunSettings",
+    ]);
+    const lastRun: ChatRunSettings = {
+      ...QUEUED_SETTINGS,
+      reasoningEffort: "high",
+      profileId: "profile-work",
+    };
+    const runSettings = useComposerRunSettingsStore.getState();
+    runSettings.setGlobalRunSettings(HOST_ID, lastRun, 1);
+    runSettings.setEpicRunSettings(EPIC_ID, HOST_ID, lastRun, 1);
+    useComposerHarnessMemoryStore
+      .getState()
+      .recordExplicitProfilePick("codex", "profile-home");
+    await openHydratedChat(BLANK_CHAT);
+    await waitFor(() =>
+      expect(getFocusedComposerControls()?.catalogSelection.profileId).toBe(
+        "profile-home",
+      ),
+    );
+    const composer = getFocusedComposerControls();
+    if (composer === null)
+      throw new Error("expected focused composer controls");
+
+    // The suite's seeded draft holds text, so an edit pre-starts the runtime.
+    act(() => composer.controls.setReasoning("medium"));
+
+    const edited = { reasoningEffort: "medium", profileId: "profile-home" };
+    await waitFor(() => {
+      expect(workspaceRpcTestState.writtenRunSettings.at(-1)).toMatchObject(
+        edited,
+      );
+      expect(workspaceRpcTestState.prestartSettings.at(-1)).toMatchObject(
+        edited,
+      );
+    });
+    const recorded = useComposerRunSettingsStore.getState();
+    expect(recorded.getGlobalRunSettings(HOST_ID)?.profileId).toBe(
+      "profile-work",
+    );
+    expect(recorded.getEpicRunSettings(EPIC_ID, HOST_ID)?.profileId).toBe(
+      "profile-work",
+    );
+  });
+
+  it("a blank chat saved on the default account is saved back to Terminal once Terminal signs in", async () => {
+    installSignedOutCodexAccounts();
+    // A model the catalog lists: a healed one is only shown, never saved.
+    useComposerRunSettingsStore
+      .getState()
+      .setEpicRunSettings(EPIC_ID, HOST_ID, QUEUED_SETTINGS, 1);
+    const first = await openHydratedChat(BLANK_CHAT);
+    await waitFor(() =>
+      expect(workspaceRpcTestState.writtenRunSettings.at(-1)?.profileId).toBe(
+        "profile-work",
+      ),
+    );
+    await waitFor(() => expect(__chainCountForTests()).toBe(0));
+    const saved = workspaceRpcTestState.writtenRunSettings[0];
+    first.unmount();
+    await reloadLocalDrafts();
+    // The host echoes the first write, account included.
+    await openHydratedChat({ ...BLANK_CHAT, settings: saved });
+    await waitFor(() =>
+      expect(getFocusedComposerControls()?.catalogSelection.profileId).toBe(
+        "profile-work",
+      ),
+    );
+
+    act(() => {
+      composerProvidersTestState.publish([
+        providerState({
+          providerId: "codex",
+          authStatus: "authenticated",
+          profiles: [
+            signInProfile("ambient", "ambient", "authenticated"),
+            signInProfile("profile-work", "managed", "authenticated"),
+          ],
+        }),
+      ]);
+    });
+
+    await waitFor(() =>
+      expect(
+        workspaceRpcTestState.writtenRunSettings.at(-1)?.profileId,
+      ).toBeNull(),
+    );
+    expect(chatHarness.sent.filter((frame) => frame.kind === "send")).toEqual(
+      [],
+    );
   });
 
   it("renders host chat content and sends through chat.subscribe", async () => {

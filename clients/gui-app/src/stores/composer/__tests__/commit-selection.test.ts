@@ -382,7 +382,7 @@ function claudeStore(hostId: string | null): ComposerToolbarStore {
 describe("the explicit account pick", () => {
   beforeEach(resetMemory);
 
-  it("keeps the latest profile pick for the harness across hosts, the Terminal login included", () => {
+  it("keeps the latest named pick for the harness across hosts, past a Terminal pick", () => {
     commitProfileSelection(claudeStore(HOST_A), "profile-a");
     commitProfileSelection(claudeStore(HOST_B), "profile-b");
 
@@ -394,7 +394,7 @@ describe("the explicit account pick", () => {
 
     expect(
       useComposerHarnessMemoryStore.getState().lastExplicitProfileByHarness,
-    ).toEqual({ claude: null });
+    ).toEqual({ claude: "profile-b" });
   });
 
   it("is not made by a store that keeps out of composer memory", () => {

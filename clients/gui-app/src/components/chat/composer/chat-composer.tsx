@@ -4,6 +4,7 @@ import { useChatPrestartRuntime } from "@/hooks/chats/use-chat-prestart-runtime"
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import {
   settingsFromDerived,
+  showsDefaultAccount,
   type ComposerToolbarStore,
 } from "@/stores/composer/composer-toolbar-store";
 import { readStagedWorktreeIntent } from "@/stores/worktree/worktree-intent-staging-store";
@@ -21,6 +22,7 @@ import {
 } from "react";
 import { useSignedOutTerminalDefaultAccount } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { useStore } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -249,8 +251,17 @@ interface ChatComposerProps {
    */
   readonly onSideChat: ((input: ChatComposerSideChatInput) => boolean) | null;
   readonly onSettingsChange:
-    | ((settings: ChatRunSettings, accountChosen: boolean) => void)
+    | ((
+        settings: ChatRunSettings,
+        accountChosen: boolean,
+        displayedProfileId: string | null,
+      ) => void)
     | null;
+  readonly onAutomaticAccountSettingsChange?: (
+    settings: ChatRunSettings,
+    baseProfileId: string | null,
+    showsAutomaticProfile: boolean,
+  ) => void;
   readonly activeTurnStatus: ChatActiveTurn["status"] | null;
   /**
    * Whether the running turn's harness supports same-turn steering, projected
@@ -469,6 +480,7 @@ type ChatComposerToolbarInput = Pick<
   | "fallbackSettingsSeed"
   | "accountFollowsDefault"
   | "onSettingsChange"
+  | "onAutomaticAccountSettingsChange"
   | "autoPermissionModeProtocolSupported"
   | "ultracodeProtocolSupported"
 > & {
@@ -518,11 +530,45 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
     if (accountFollowsDefault === undefined) return;
     toolbarStore.getState().setAccountChosen(!accountFollowsDefault);
   }, [accountFollowsDefault, toolbarStore]);
-  useSignedOutTerminalDefaultAccount(
+  const terminalAuthKnown = useSignedOutTerminalDefaultAccount(
     toolbarStore,
     input.focused && accountFollowsDefault !== undefined,
     input.hostClient,
   );
+  const automaticSelection = useStore(
+    toolbarStore,
+    useShallow((state) => {
+      if (
+        !terminalAuthKnown ||
+        !state.selectionCatalogConfirmed ||
+        state.accountChosen
+      )
+        return null;
+      return {
+        harnessId: state.selection.harnessId,
+        profileId: state.selection.profileId,
+        showsAutomaticProfile: showsDefaultAccount(state),
+      };
+    }),
+  );
+  const onAutomaticAccountSettingsChange =
+    input.onAutomaticAccountSettingsChange;
+  useEffect(() => {
+    if (automaticSelection === null) return;
+    const state = toolbarStore.getState();
+    if (
+      state.accountChosen ||
+      !state.selectionCatalogConfirmed ||
+      state.selection.harnessId !== automaticSelection.harnessId ||
+      state.selection.profileId !== automaticSelection.profileId
+    )
+      return;
+    onAutomaticAccountSettingsChange?.(
+      settingsFromDerived(state),
+      state.values.selection.profileId,
+      automaticSelection.showsAutomaticProfile,
+    );
+  }, [automaticSelection, onAutomaticAccountSettingsChange, toolbarStore]);
   return { seedSource, toolbarStore };
 }
 
@@ -746,6 +792,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     fallbackSettingsSeed,
     accountFollowsDefault: props.accountFollowsDefault,
     onSettingsChange,
+    onAutomaticAccountSettingsChange: props.onAutomaticAccountSettingsChange,
     autoPermissionModeProtocolSupported,
     ultracodeProtocolSupported,
     hostClient,
@@ -806,8 +853,9 @@ function ChatComposerImpl(props: ChatComposerProps) {
     [requestPrestart, toolbarStore, draftHasText, draftHasImages],
   );
   useEffect(() => {
-    const onUserSettingsChange = (settings: ChatRunSettings) => {
-      if (draftHasText || draftHasImages) requestPrestart(settings);
+    const onUserSettingsChange = () => {
+      if (draftHasText || draftHasImages)
+        requestPrestart(settingsFromDerived(toolbarStore.getState()));
     };
     toolbarStore.setState({ onUserSettingsChange });
     return () => toolbarStore.setState({ onUserSettingsChange: undefined });
