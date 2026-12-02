@@ -1098,12 +1098,46 @@ describe("sidebar row first-use overlays", () => {
     // it focused: "New child agent" is the first entry, and its handler is
     // the only thing in this test that opens the New Conversation modal.
     expect(useNewConversationModalOpenStore.getState().request).toBeNull();
-    await user.keyboard("{Enter}");
-    await waitFor(() => {
-      expect(
-        useNewConversationModalOpenStore.getState().request,
-      ).not.toBeNull();
+    const describeNode = (node: EventTarget | null): string => {
+      if (node === null) return "null";
+      if (!(node instanceof Element)) return "non-element";
+      return [
+        node.tagName.toLowerCase(),
+        `role=${node.getAttribute("role")}`,
+        `testid=${node.getAttribute("data-testid")}`,
+        `state=${node.getAttribute("data-state")}`,
+        `data-disabled=${node.hasAttribute("data-disabled")}`,
+        `aria-disabled=${node.hasAttribute("aria-disabled")}`,
+        `connected=${node.isConnected}`,
+      ].join(" ");
+    };
+    let secondEnter = "no keydown reached the document";
+    const record = (event: KeyboardEvent): void => {
+      secondEnter = `target=${describeNode(event.target)} active=${describeNode(document.activeElement)} firstItem=${describeNode(firstItem)}`;
+    };
+    document.addEventListener("keydown", record, {
+      capture: true,
+      once: true,
     });
+    try {
+      await user.keyboard("{Enter}");
+      await waitFor(() => {
+        const message =
+          `second Enter did not open the New Conversation modal; ` +
+          `secondEnter: ${secondEnter}; ` +
+          `at failure: active=${describeNode(document.activeElement)} ` +
+          `firstItem=${describeNode(firstItem)} ` +
+          `menus=${document.querySelectorAll('[role="menu"]').length}`;
+        expect(
+          useNewConversationModalOpenStore.getState().request,
+          message,
+        ).not.toBeNull();
+      });
+    } finally {
+      // This file shares a fork with others (isolate: false): a listener left
+      // behind would record keydowns in later files.
+      document.removeEventListener("keydown", record, { capture: true });
+    }
     const request = useNewConversationModalOpenStore.getState().request;
     if (request === null) throw new Error("expected a modal open request");
     expect(request.parentId).toBe(ROW_A);

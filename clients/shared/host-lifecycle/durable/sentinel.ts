@@ -21,6 +21,10 @@
 import type { Evidence } from "../evidence";
 import type { DurableBytes } from "./decoder";
 
+/** The Desktop-owned removal file given to a private activation child. */
+export const DESKTOP_HOST_REMOVAL_STATE_PATH_ENV =
+  "TRAYCER_DESKTOP_HOST_REMOVAL_STATE_PATH";
+
 /**
  * Which sentinel file is being decoded. The decoder needs this: the accepted
  * legacy payload key is per-file, and the *other* file's key appearing here is

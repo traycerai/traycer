@@ -76,6 +76,12 @@ vi.mock("../cli-invocation-record", () => ({
   },
 }));
 
+// The recording service controller runs with outside-cgroup admission.
+vi.mock("../../host/cgroup-relocation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../host/cgroup-relocation")>()),
+  assertNotInsideHostUnit: async () => undefined,
+}));
+
 vi.mock("../../host/stop-intent", () => ({
   writeStopIntent: async () => {
     mocks.order.push("stop-intent");
@@ -142,6 +148,7 @@ describe("withCliInvocationRecord", () => {
       }),
     );
     await controller.install({
+      windowsBootRunLevel: null,
       label,
       cli: { command: "/abs/traycer", args: [] },
       enableLinger: false,
@@ -173,6 +180,7 @@ describe("withCliInvocationRecord", () => {
     );
     await expect(
       controller.install({
+        windowsBootRunLevel: null,
         label,
         cli: { command: "/abs/traycer", args: [] },
         enableLinger: false,
@@ -384,6 +392,7 @@ describe("createServiceController wiring", () => {
     mocks.callRegister = false;
     const controller = createServiceController();
     await controller.install({
+      windowsBootRunLevel: null,
       label,
       cli: { command: "/abs/traycer", args: [] },
       enableLinger: false,
@@ -409,6 +418,7 @@ describe("createServiceController wiring", () => {
     mocks.callUninstall = false;
     const controller = createServiceController();
     await controller.install({
+      windowsBootRunLevel: null,
       label,
       cli: { command: "/abs/traycer", args: [] },
       enableLinger: false,
