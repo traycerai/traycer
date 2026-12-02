@@ -69,14 +69,14 @@ vi.mock("@/hooks/host/use-host-provisioning-progress", () => ({
 }));
 
 /**
- * The binding seam, in the shape the two hooks under this tree narrow it to:
- * `binding?.directory`, and nothing else.
+ * The binding seam, in the shape the hooks under this tree narrow it to:
+ * `binding?.directory`, and a host client that reaches no host.
  *
  * Replacing `useHostBinding` rather than providing a real `HostRuntimeContext`
  * value is what keeps the fixture honest without a cast: a genuine binding
- * carries a client, a messenger and a registry that nothing here touches, and
- * asserting one into existence would be a much larger surface to keep in step
- * than the two methods this actually needs. The hook under test still runs its
+ * carries a messenger and a registry that nothing here touches, and asserting
+ * one into existence would be a much larger surface to keep in step than the
+ * methods this actually needs. The hook under test still runs its
  * OWN logic - the subscribe, the re-read, the null-binding arm.
  */
 const mocks = vi.hoisted(() => ({
@@ -93,7 +93,12 @@ vi.mock("@/lib/host", async (importOriginal) => {
   return {
     ...actual,
     useHostBinding: () =>
-      mocks.directory === null ? null : { directory: mocks.directory },
+      mocks.directory === null
+        ? null
+        : {
+            directory: mocks.directory,
+            hostClient: { createRequesterForHostId: () => null },
+          },
   };
 });
 

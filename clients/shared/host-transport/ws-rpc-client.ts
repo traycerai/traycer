@@ -1,3 +1,4 @@
+import { createLocalOpenAuth } from "./create-local-open-auth";
 import {
   LocalOpenAuth,
   SESSION_GRANT_REQUIRED,
@@ -19,6 +20,7 @@ import {
   upgradeResponseToVersion,
   upgradeResponseToVersionWithContext,
 } from "@traycer/protocol/framework/index";
+import { HOST_RESTARTING_FATAL_CODE } from "@traycer/protocol/framework/ws-protocol";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import { CredentialLeaseReleasedError } from "@traycer/protocol/auth/request-context";
 import {
@@ -258,6 +260,11 @@ export interface WsRpcClientOptions<Registry extends VersionedRpcRegistry> {
    * it is a construction dependency rather than something resolved per call.
    */
   readonly clientIdentity: FirstPartyClientIdentity;
+  /** The sign-in lease only for the process discovered on this machine. */
+  readonly previousAccountAuth?: (
+    authority: HostRequestAuthority,
+  ) => ReleasedUnarySignOn | null;
+  readonly previousAccountAuthnBaseUrl?: string;
   readonly localOpenAuth?: LocalOpenAuth;
   readonly doorFor?: (hostId: string) => HostDoorObserver;
   /**
@@ -449,6 +456,12 @@ export class WsRpcClient<
    */
   private readonly clientIdentity: ClientHandshakeIdentity;
   private readonly sessions = new LocalUnarySessionDirectory<Registry>();
+  private readonly previousAccountAuth: WsRpcClientOptions<Registry>["previousAccountAuth"];
+  private readonly previousAccountAuthnBaseUrl: string | undefined;
+  private readonly previousAccountAuthorities = new WeakMap<
+    HostRequestAuthority,
+    HostRequestAuthority
+  >();
   private readonly localOpenAuth: LocalOpenAuth | undefined;
   /** The only door this client answers to: an answer from a host instance that is no longer current reaches none. */
   private readonly door: InstanceDoor | null;
@@ -498,6 +511,8 @@ export class WsRpcClient<
   private localReleases = 0;
 
   constructor(options: WsRpcClientOptions<Registry>) {
+    this.previousAccountAuth = options.previousAccountAuth;
+    this.previousAccountAuthnBaseUrl = options.previousAccountAuthnBaseUrl;
     this.localOpenAuth = options.localOpenAuth;
     this.hostBearerFor = options.hostBearerFor;
     this.runningHostMintFor = options.runningHostMintFor;
@@ -577,8 +592,14 @@ export class WsRpcClient<
     // call holds no slot to arm. Each claim compares against the one before.
     let releasesSeen = this.localReleases;
     // With no token to look up, the claim stays in the caller's tick.
-    let hostOptions =
-      hostBearerFor === undefined
+    const previousAccount =
+      isPreviousAccountMethod(method) &&
+      this.previousAccountAuth?.(options.authority) != null;
+    let previousAccountGrant = false;
+    let previousAccountProbe = previousAccount;
+    let hostOptions = previousAccount
+      ? this.withProbe(options)
+      : hostBearerFor === undefined
         ? options
         : await this.withHostBearer(
             hostBearerFor,
@@ -621,6 +642,73 @@ export class WsRpcClient<
                   "no-host-token",
                 );
           continue;
+        }
+        if (previousAccount && cause instanceof HostRpcError) {
+          const details = cause.fatalDetails;
+          const instance = this.refusedBy.get(cause);
+          const current =
+            instance !== undefined && this.releasedHosts.isCurrent(instance);
+          if (previousAccountProbe && probing && current && details !== null) {
+            previousAccountProbe = false;
+            const signIn =
+              this.previousAccountAuth?.(options.authority) ?? null;
+            if (
+              readDoorReason(details.doorReason) === "owner_sign_in" &&
+              signIn !== null
+            ) {
+              const authority = this.withSignIn(
+                options.authority,
+                signIn.bearer,
+              );
+              this.previousAccountAuthorities.set(authority, options.authority);
+              this.ownerSignInAuthorities.set(authority, {
+                signIn: {
+                  kind: "invited",
+                  invitation: this.releasedHosts.invitationHeard(instance),
+                },
+                recovery: signIn.recovery,
+                lease: signIn.bearer,
+              });
+              hostOptions = { ...options, authority };
+              continue;
+            }
+            if (details.code === SESSION_GRANT_REQUIRED && signIn !== null) {
+              hostOptions = await this.withPreviousAccountGrant(
+                options,
+                signIn,
+                cause,
+              );
+              previousAccountGrant = true;
+              continue;
+            }
+            if (details.code === HOST_RESTARTING_FATAL_CODE) throw cause;
+            if (hostBearerFor !== undefined) {
+              hostOptions = await this.withHostBearer(
+                hostBearerFor,
+                options,
+                method,
+                "no-host-token",
+              );
+              continue;
+            }
+          }
+          if (
+            previousAccountGrant &&
+            !heldRetried &&
+            (readDoorReason(details?.doorReason) === "token_expired" ||
+              cause.doorRefusal?.doorReason === "token_expired")
+          ) {
+            const signIn =
+              this.previousAccountAuth?.(options.authority) ?? null;
+            if (signIn === null) throw cause;
+            heldRetried = true;
+            hostOptions = await this.withPreviousAccountGrant(
+              options,
+              signIn,
+              cause,
+            );
+            continue;
+          }
         }
         if (cause instanceof HostRpcError && this.releasedRefusals.has(cause)) {
           const signIn = this.askReleasedSignOn(options.authority, "refused");
@@ -923,18 +1011,64 @@ export class WsRpcClient<
       : this.askReleasedSignOn(options.authority, cause);
     // Only a host that answers the probe the released way is then sent the sign-in.
     if (signIn !== null) {
-      const authority: HostRequestAuthority = {
-        ...options.authority,
-        bearer: {
-          identity: options.authority.bearer.identity,
-          getBearerToken: () => NO_HOST_TOKEN_PROBE,
-        },
-      };
-      this.probeAuthorities.add(authority);
-      return { ...options, authority };
+      return this.withProbe(options);
     }
     this.forgetHeldRefusalFor?.(options.authority);
     throw noHostTokenError(this.requestIdProvider(), method);
+  }
+
+  private withProbe(options: HostRequestOptions): HostRequestOptions {
+    const authority: HostRequestAuthority = {
+      ...options.authority,
+      bearer: {
+        identity: options.authority.bearer.identity,
+        getBearerToken: () => NO_HOST_TOKEN_PROBE,
+      },
+    };
+    this.probeAuthorities.add(authority);
+    return { ...options, authority };
+  }
+
+  private async withPreviousAccountGrant(
+    options: HostRequestOptions,
+    signIn: ReleasedUnarySignOn,
+    cause: HostRpcError,
+  ): Promise<HostRequestOptions> {
+    const authnBaseUrl = this.previousAccountAuthnBaseUrl;
+    if (authnBaseUrl === undefined) throw cause;
+    const { authority } = options;
+    const localAuth = createLocalOpenAuth({
+      authnBaseUrl,
+      cloudAuthorized: () => authority.cloudAuthorized?.() ?? true,
+    });
+    const result = await localAuth.mint(
+      authority.endpoint.hostId,
+      signIn.bearer,
+      authority.abortSignal,
+    );
+    if (result.kind !== "ok") {
+      throw hostFatalError(
+        {
+          kind: "fatalError",
+          details:
+            result.kind === "refused"
+              ? result.fatal
+              : (result.retryCause ?? teamMembershipUnavailable()),
+        },
+        cause.requestId,
+        cause.method,
+        "beforeRequest",
+      );
+    }
+    const granted = {
+      ...authority,
+      bearer: {
+        identity: signIn.bearer.identity,
+        getBearerToken: () => result.token,
+      },
+    };
+    this.previousAccountAuthorities.set(granted, authority);
+    return { ...options, authority: granted };
   }
 
   /** A refusal reported once the call has waited: the door drops it unless the instance that gave it is still current. */
@@ -1022,12 +1156,18 @@ export class WsRpcClient<
       this.signInAuthorities.get(authority)?.signIn ??
       this.ownerSignInAuthorities.get(authority)?.signIn;
     if (signIn === undefined) return true;
+    const previousAccount = this.previousAccountAuthorities.get(authority);
     return signInMayBeWritten(
       {
         hosts: this.releasedHosts,
-        rowAllows: () => this.askReleasedSignOn(authority, "refused") !== null,
+        rowAllows: () =>
+          previousAccount !== undefined
+            ? this.previousAccountAuth?.(previousAccount) != null
+            : this.askReleasedSignOn(authority, "refused") !== null,
         ownerSignInEligible: () =>
-          this.askReleasedSignOn(authority, "owner-sign-in") !== null,
+          previousAccount !== undefined
+            ? this.previousAccountAuth?.(previousAccount) != null
+            : this.askReleasedSignOn(authority, "owner-sign-in") !== null,
       },
       signIn,
       atOpen,
@@ -1140,7 +1280,10 @@ export class WsRpcClient<
     // The probe is answered at open, so it dials its own socket: a session
     // another call opened would dispatch it, and the probe catch would take
     // that dispatched call's error for the host's answer to the probe.
-    if (this.probeAuthorities.has(options.authority))
+    if (
+      this.probeAuthorities.has(options.authority) ||
+      this.previousAccountAuthorities.has(options.authority)
+    )
       return this.requestOnFreshSocket(
         method,
         params,
@@ -1395,6 +1538,13 @@ export class WsRpcClient<
       // The sign-in goes only where it still may, asked again at OPEN because
       // the dial can wait for a slot, with nothing awaited before the write:
       // row, owner, mark, invitation, and an invited OPEN's eligibility.
+      const previousAccountAuthority =
+        this.previousAccountAuthorities.get(authority);
+      if (
+        previousAccountAuthority !== undefined &&
+        this.previousAccountAuth?.(previousAccountAuthority) == null
+      )
+        throw new SignInWithdrawnError();
       if (!this.signInMayGoNow(authority, true))
         throw new SignInWithdrawnError();
       // A queued dial must still belong to its bearer lease at OPEN, even
@@ -1547,6 +1697,11 @@ export class WsRpcClient<
         }
         throw error;
       }
+      if (
+        this.probeAuthorities.has(authority) &&
+        isPreviousAccountMethod(method)
+      )
+        throw noHostTokenError(requestId, method);
       if (ackFrame.kind !== "openAck") {
         throw new HostRpcError({
           code: "RPC_ERROR",
@@ -1573,10 +1728,13 @@ export class WsRpcClient<
       if (
         !this.signInAuthorities.has(authority) &&
         !this.probeAuthorities.has(authority) &&
-        !this.ownerSignInAuthorities.has(authority)
+        !this.ownerSignInAuthorities.has(authority) &&
+        !this.previousAccountAuthorities.has(authority)
       )
         this.releasedHosts.hostTokenAdmitted(instance);
-      const release = this.door?.admitted(instance);
+      const release = this.previousAccountAuthorities.has(authority)
+        ? undefined
+        : this.door?.admitted(instance);
       if (release !== undefined) session.whenEnded(release);
       if (usesSessionGrant)
         this.localOpenAuth?.noteAdmitted(selected.hostId, authority.bearer);
@@ -3384,6 +3542,13 @@ function answersWrittenRequest(frame: HostFrame, requestId: string): boolean {
     frame.kind === "response" &&
     frame.requestId === requestId &&
     answersAsRun(frame)
+  );
+}
+
+export function isPreviousAccountMethod(method: string): boolean {
+  return (
+    method === "host.previousAccount.read" ||
+    method === "host.previousAccount.remove"
   );
 }
 

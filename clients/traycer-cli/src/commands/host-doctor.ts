@@ -62,8 +62,8 @@ const LOCAL_ONLY_NOTICE =
 // Any failure to get that list - no host running, not signed in, a refused or
 // unreachable host, a host too old for the method, a host whose own run of
 // this command failed, another run already asking - reports the local
-// verdict with one line saying so.
-// A diagnostic must never fail because the host is broken.
+// verdict with one line saying so. If the host refuses the doctor verb, a
+// follow-up read can add the previous account's hold to that verdict.
 //
 // Exit code is 0 on info-only / warning-only reports and non-zero when at
 // least one issue's severity is `error` or `fatal`, so scripts can branch on
@@ -208,14 +208,14 @@ async function readRunningHostIssues(): Promise<RunningHostIssues> {
   }
 }
 
-/** The held computer's issue, or null when the host holds nothing or cannot say. */
+/** The held computer's issue, when the host reports a hold. */
 async function readPreviousAccountIssue(): Promise<HostDoctorIssue | null> {
-  const counts = await readPreviousAccountHold();
-  if (counts === null) return null;
+  const hold = await readPreviousAccountHold();
+  if (hold.kind !== "held") return null;
   return {
     code: DOCTOR_ISSUE_CODES.PREVIOUS_ACCOUNT_SETTINGS,
     severity: "error",
-    ...previousAccountDoctorIssue(counts),
+    ...previousAccountDoctorIssue(hold.counts),
     fixAction: null,
     details: null,
   };

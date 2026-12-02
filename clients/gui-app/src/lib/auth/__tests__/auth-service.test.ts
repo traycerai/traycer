@@ -2516,6 +2516,35 @@ describe("AuthService", () => {
     expect(await host.tokenStore.get()).toBeNull();
   });
 
+  it("makes no host dial and no network request when the person signs out while offline", async () => {
+    const { service, host } = makeService();
+    await host.tokenStore.signIn(
+      { token: "token", refreshToken: "token-refresh" },
+      { id: "user-1", email: "test@example.com", name: "Test User" },
+    );
+    await service.start();
+    const dials: string[] = [];
+    class RecordingWebSocket {
+      constructor(url: string) {
+        dials.push(url);
+      }
+    }
+    vi.stubGlobal("WebSocket", RecordingWebSocket);
+    const requests = vi.fn<typeof fetch>(() =>
+      Promise.reject(new TypeError("offline")),
+    );
+    vi.stubGlobal("fetch", requests);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+
+    await expect(service.signOut()).resolves.toBe(true);
+
+    expect(dials).toEqual([]);
+    expect(requests).not.toHaveBeenCalled();
+    expect(await host.tokenStore.get()).toBeNull();
+  });
+
   it("does not Stop a create whose id arrives after signOut completes", async () => {
     const { service, host } = makeService();
     await host.tokenStore.signIn(

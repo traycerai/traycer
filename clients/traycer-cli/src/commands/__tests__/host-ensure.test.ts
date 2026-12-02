@@ -112,7 +112,7 @@ const mocks = vi.hoisted(() => ({
   teamTokenPreparationMock: vi.fn(),
   waitForTeamTokenInstallMock: vi.fn(),
   pidMetadata: null as { pid: number; websocketUrl: string } | null,
-  previousAccountHold: null as PreviousAccountHeld | null,
+  previousAccountReadMock: vi.fn(),
 }));
 
 vi.mock("../../store/paths", async (importOriginal) => {
@@ -188,11 +188,8 @@ vi.mock("../../internal/host-rpc", async (importOriginal) => {
     callHostRpcWithDispatch: (
       ...callArgs: Parameters<typeof actual.callHostRpcWithDispatch>
     ) => {
-      if (
-        callArgs[0] === "host.previousAccount.read" &&
-        mocks.previousAccountHold !== null
-      )
-        return Promise.resolve(mocks.previousAccountHold);
+      if (callArgs[0] === "host.previousAccount.read")
+        return mocks.previousAccountReadMock();
       if (mocks.legacyHost === null)
         throw new Error("No legacy host configured");
       return mocks.legacyHost.request(...callArgs);
@@ -293,8 +290,12 @@ vi.mock("../../host/install-auth", async (importOriginal) => {
 });
 
 import { buildHostEnsureCommand, type HostEnsureArgs } from "../host-ensure";
-import type { PreviousAccountHeld } from "@traycer-clients/shared/host-client/previous-account-words";
-import { HELD_PREVIOUS_ACCOUNT } from "@traycer-clients/shared/test-fixtures/previous-account";
+import {
+  HELD_PREVIOUS_ACCOUNT,
+  previousAccountDialFailure,
+  previousAccountRestartRefusal,
+} from "@traycer-clients/shared/test-fixtures/previous-account";
+import { unsupportedHostMethodError } from "@traycer/protocol/host-transport/remote/unavailable-method-degrade";
 import * as installAuthModule from "../../host/install-auth";
 import {
   TEAM_INSTALL_RECEIPT_WAIT_MS,
@@ -365,6 +366,19 @@ function fakeCtx(): CommandContext {
     },
     progress: vi.fn(),
   };
+}
+
+/**
+ * Refuses every previous-account read as a restarting host does. Resolves on
+ * the first read.
+ */
+function refuseReadWhileRestarting(): Promise<void> {
+  const asked = Promise.withResolvers<void>();
+  mocks.previousAccountReadMock.mockImplementation(() => {
+    asked.resolve();
+    return Promise.reject(previousAccountRestartRefusal());
+  });
+  return asked.promise;
 }
 
 function signedInPreflight(): HostInstallAuthPreflight {
@@ -442,6 +456,12 @@ function inlineSignInDeviceFlow(token: string): () => Promise<InlineSignIn> {
   };
 }
 
+// A running host that holds nothing for a previous account, unless a case says
+// otherwise.
+beforeEach(() => {
+  mocks.previousAccountReadMock.mockReset().mockResolvedValue({ held: false });
+});
+
 describe("buildHostEnsureCommand", () => {
   beforeEach(() => {
     mocks.pidMetadata = null;
@@ -472,7 +492,6 @@ describe("buildHostEnsureCommand", () => {
     vi.resetAllMocks();
     vi.unstubAllGlobals();
     mocks.callOrder = [];
-    mocks.previousAccountHold = null;
     rmSync(hostEnrollmentRecordPath("production"), { force: true });
     rmSync(hostTeamInstallTokenPath("production"), { force: true });
     if (originalStdoutIsTTYDescriptor === undefined) {
@@ -487,7 +506,7 @@ describe("buildHostEnsureCommand", () => {
   });
 
   it("fails with the card's line when the running host still holds the previous account's settings", async () => {
-    mocks.previousAccountHold = HELD_PREVIOUS_ACCOUNT;
+    mocks.previousAccountReadMock.mockResolvedValue(HELD_PREVIOUS_ACCOUNT);
 
     const result = await buildHostEnsureCommand(baseArgs({}))(fakeCtx());
 
@@ -495,6 +514,54 @@ describe("buildHostEnsureCommand", () => {
       "✗ Previous account's settings are still here.\n  Remove them: traycer host remove-previous",
     );
     expect(result.exitCode).toBe(1);
+  });
+
+  it.each([
+    {
+      name: "the host predates the previous-account read",
+      failure: () =>
+        unsupportedHostMethodError(
+          "host.previousAccount.read",
+          "previous-account-legacy",
+        ),
+    },
+    {
+      name: "the previous-account read fails",
+      failure: previousAccountDialFailure,
+    },
+  ])("keeps the running host's result when $name", async ({ failure }) => {
+    mocks.ensureHostMock.mockResolvedValue(
+      baseEnsureResult({ action: "noop", installGeneration: null }),
+    );
+    mocks.previousAccountReadMock.mockRejectedValue(failure());
+
+    const result = await buildHostEnsureCommand(baseArgs({}))(fakeCtx());
+
+    expect(mocks.previousAccountReadMock).toHaveBeenCalledTimes(1);
+    expect(result.human).toBe("host already ready (version=1.2.3)");
+    expect(result.exitCode).toBe(0);
+  });
+
+  it("reports the host's restart message when the previous-account read stays refused and no pid is published", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.ensureHostMock.mockResolvedValue(
+        baseEnsureResult({ action: "noop", installGeneration: null }),
+      );
+      const asked = refuseReadWhileRestarting();
+
+      const pending = buildHostEnsureCommand(baseArgs({}))(fakeCtx());
+      await asked;
+      await vi.advanceTimersByTimeAsync(5_000);
+      const result = await pending;
+
+      expect(result.human).toBe(
+        "The host is restarting and expects to be back shortly",
+      );
+      expect(result.data).toMatchObject({ hostResponsive: false });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("runs the sign-in pre-flight inside ensureHost's beforeMutate hook, and provisions the credential only after ensureHost returns", async () => {
@@ -1235,6 +1302,48 @@ describe("host ensure over a running host that does not respond (traycer#1563 D3
       for (const socket of held) socket.destroy();
       await new Promise<void>((resolve) => {
         silent.close(() => resolve());
+      });
+    }
+  });
+
+  it("reports a host that answers the loopback probe but stays restarting as not responding", async () => {
+    const { createServer } = await import("node:http");
+    const server = createServer((_request, response) => {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end('{"busy":false}');
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    const port =
+      typeof address === "object" && address !== null ? address.port : 0;
+    // The probe answers over a real socket; only the read's retry clock is fake.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      mocks.pidMetadata = {
+        pid: 4242,
+        websocketUrl: `ws://127.0.0.1:${port}/rpc`,
+      };
+      mocks.ensureHostMock.mockResolvedValue(
+        baseEnsureResult({ action: "noop", installGeneration: null }),
+      );
+      const asked = refuseReadWhileRestarting();
+
+      const pending = buildHostEnsureCommand(baseArgs({}))(fakeCtx());
+      await asked;
+      await vi.advanceTimersByTimeAsync(5_000);
+      const result = await pending;
+
+      expect(result.data).toMatchObject({ hostResponsive: false });
+      expect(result.human).toBe(
+        "host is installed and running (pid=4242) but not responding - run 'traycer host restart --force' to restart it (running terminal sessions and in-flight agent work will be killed)",
+      );
+    } finally {
+      vi.useRealTimers();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
       });
     }
   });

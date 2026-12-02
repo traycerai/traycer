@@ -44,8 +44,7 @@ function PreviousAccountRemovesKeeps(props: {
 /**
  * The window's cover for a held host: the card, and in its place the Remove…
  * question. Drawn inside the window narrator's own surface, so the question
- * replaces the card rather than opening a second dialog under it. `failed`
- * returns to the card, where Remove… can be pressed again.
+ * replaces the card rather than opening a second dialog under it.
  */
 export function PreviousAccountWindowCover(props: {
   readonly hostId: string;
@@ -124,10 +123,7 @@ export function PreviousAccountWindowCover(props: {
             remove.mutate(
               {},
               {
-                onSuccess: (answer) => {
-                  if (answer.outcome === "failed") setAsking(false);
-                },
-                onError: () => {
+                onSettled: () => {
                   setAsking(false);
                 },
               },

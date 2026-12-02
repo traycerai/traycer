@@ -215,16 +215,27 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
           : null;
         // The desktop's converge shows the hold in its own window; a person at
         // a terminal is told here, as a failure: the host serves nobody yet.
-        const previousAccountHeld =
+        const previousAccount =
           args.lifecycleOrigin === "terminal" &&
           result.running &&
-          result.postSwapError === null &&
-          (await readPreviousAccountHold()) !== null;
+          result.postSwapError === null
+            ? await readPreviousAccountHold()
+            : null;
+        const previousAccountHeld = previousAccount?.kind === "held";
+        const restartMessage =
+          previousAccount?.kind === "restarting"
+            ? previousAccount.message
+            : null;
+        const hostResponsive =
+          restartMessage === null
+            ? (responsiveness?.responsive ?? null)
+            : false;
         const human = buildHuman(
           result,
           responsiveness,
           authPreflight,
           credentialProvision,
+          restartMessage,
         );
         return {
           data: {
@@ -239,9 +250,8 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
             serviceLifecycle: result.serviceLifecycle,
             postSwapError: result.postSwapError,
             installGeneration: result.installGeneration,
-            // `null` unless this run touched nothing and a host is running: then
-            // whether that host answered. Nothing is killed either way.
-            hostResponsive: responsiveness?.responsive ?? null,
+            // The hold read can prove an HTTP-responsive host is still restarting.
+            hostResponsive,
             authPreflight,
             credentialProvision,
           },
@@ -337,11 +347,13 @@ function buildHuman(
   responsiveness: NoopHostResponsiveness | null,
   authPreflight: HostInstallAuthPreflight,
   credentialProvision: HostCredentialProvisionOutcome | null,
+  restartMessage: string | null,
 ): string {
   let base =
-    responsiveness !== null && !responsiveness.responsive
+    responsiveness !== null &&
+    (!responsiveness.responsive || restartMessage !== null)
       ? `host is installed and running (pid=${String(responsiveness.pid)}) but not responding - run 'traycer host restart --force' to restart it (running terminal sessions and in-flight agent work will be killed)`
-      : describeAction(result);
+      : (restartMessage ?? describeAction(result));
   if (result.postSwapError !== null && result.serviceLifecycle !== null) {
     base = `${base}; ${formatServiceLifecycleWarning(result.serviceLifecycle.postSwapAction, result.postSwapError)}`;
   }

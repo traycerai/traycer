@@ -37,7 +37,10 @@ vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
   return {
     ...actual,
-    useHostBinding: () => ({ directory: windowNarrationBinding.directory }),
+    useHostBinding: () => ({
+      directory: windowNarrationBinding.directory,
+      hostClient: { createRequesterForHostId: () => null },
+    }),
   };
 });
 

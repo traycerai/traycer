@@ -78,6 +78,7 @@ vi.mock(
 const hostClient = vi.hoisted(() => ({
   getActiveHostId: () => "host-test",
   getActiveHost: () => null,
+  createRequesterForHostId: () => null,
   getRequestContextUserId: (): string | null => "user-older-host",
   getRequestContext: () => null,
   onChange: () => () => undefined,

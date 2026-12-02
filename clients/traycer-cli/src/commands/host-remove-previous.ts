@@ -1,66 +1,59 @@
 import { createInterface } from "node:readline/promises";
 import {
   previousAccountRemoveLines,
-  readPreviousAccountHold,
+  readPreviousAccountRemovalTarget,
   REMOVE_PREVIOUS_QUESTION,
   removePreviousOutcomeLine,
+  waitForPreviousAccountPurge,
+  type RemovePreviousOutcome,
 } from "../host/previous-account";
-import { callHostRpc, toAgentCliError } from "../internal/host-rpc";
-import type {
-  CommandContext,
-  CommandFn,
-  CommandResult,
-} from "../runner/runner";
+import {
+  callHostRpc,
+  hostRpcToCliError,
+  toAgentCliError,
+} from "../internal/host-rpc";
+import type { CommandFn, CommandResult } from "../runner/runner";
 
-/**
- * Removes the previous account's settings from this computer once the person
- * says yes. On `removed` the host clears and restarts itself. A declined
- * question exits non-zero, as nothing was removed.
- */
 export const hostRemovePreviousCommand: CommandFn = async (
   ctx,
 ): Promise<CommandResult> => {
-  const counts = await readPreviousAccountHold();
-  if (counts === null) {
-    return {
-      data: { outcome: "not_held" },
-      human: removePreviousOutcomeLine("not_held"),
-      exitCode: 0,
-    };
+  const hold = await readPreviousAccountRemovalTarget();
+  if (hold.kind === "unsupported") throw hostRpcToCliError(hold.error);
+  let outcome: RemovePreviousOutcome = "failed";
+  if (hold.kind === "not_held") outcome = "not_held";
+  if (hold.kind === "cleared") outcome = "removed";
+  if (
+    hold.kind === "held" &&
+    !ctx.runtime.json &&
+    !ctx.runtime.nonInteractive &&
+    process.stdin.isTTY === true
+  ) {
+    ctx.output.humanRequired(previousAccountRemoveLines(hold.counts));
+    const confirmed = await confirmRemove();
+    if (confirmed === false) outcome = "declined";
+    if (confirmed === true) {
+      const answer = await toAgentCliError(
+        callHostRpc("host.previousAccount.remove", {}),
+      );
+      if (answer.outcome !== "failed" && (await waitForPreviousAccountPurge()))
+        outcome = "removed";
+    }
   }
-  ctx.output.humanRequired(previousAccountRemoveLines(counts));
-  if (!(await confirmRemove(ctx))) {
-    return {
-      data: { outcome: "declined" },
-      human: removePreviousOutcomeLine("declined"),
-      exitCode: 1,
-    };
-  }
-  const answer = await toAgentCliError(
-    callHostRpc("host.previousAccount.remove", {}),
-  );
   return {
-    data: { outcome: answer.outcome },
-    human: removePreviousOutcomeLine(answer.outcome),
-    exitCode: answer.outcome === "failed" ? 1 : 0,
+    data: { outcome },
+    human: removePreviousOutcomeLine(outcome),
+    exitCode: outcome === "removed" || outcome === "not_held" ? 0 : 1,
   };
 };
 
-async function confirmRemove(ctx: CommandContext): Promise<boolean> {
-  const canPrompt =
-    !ctx.runtime.json &&
-    !ctx.runtime.nonInteractive &&
-    process.stdin.isTTY === true;
-  // Removing is asked of a person only; a script is never taken as yes.
-  if (!canPrompt) return false;
+async function confirmRemove(): Promise<boolean | null> {
   const prompt = createInterface({
     input: process.stdin,
     output: process.stderr,
   });
-  // Ctrl+C or a closed stdin at the question is the person declining.
   const answer = await prompt
     .question(REMOVE_PREVIOUS_QUESTION)
-    .catch(() => "")
+    .catch(() => null)
     .finally(() => prompt.close());
-  return /^y(es)?$/i.test(answer.trim());
+  return answer === null ? null : /^y(es)?$/i.test(answer.trim());
 }

@@ -272,6 +272,7 @@ export function buildRawHostMessengerForTarget<
         localDoorHostTokens(params.hostTokens),
         () => params.target,
         params.auth,
+        params.authnBaseUrl,
       ),
     }),
     remoteTransport: null,
@@ -531,6 +532,7 @@ class RuntimeHostMessenger<
         localDoorHostTokens(this.hostTokens),
         this.resolveTarget,
         this.auth,
+        this.authnBaseUrl,
       ),
     });
     return this.localMessenger;
@@ -1122,9 +1124,12 @@ function localDoorBearers(
   tokens: HostTokenAccess,
   resolveRow: (hostId: string) => HostDirectoryEntry | null,
   recovery: StreamAuthRevalidator | null,
+  authnBaseUrl: string,
 ): Pick<
   WsRpcClientOptions<VersionedRpcRegistry>,
   | "hostBearerFor"
+  | "previousAccountAuth"
+  | "previousAccountAuthnBaseUrl"
   | "releasedSignOnFor"
   | "releasedHosts"
   | "heldTokenRefusedFor"
@@ -1132,6 +1137,18 @@ function localDoorBearers(
 > {
   const tracked = trackHostTokenMints(tokens, processReleasedHosts);
   return {
+    previousAccountAuthnBaseUrl: authnBaseUrl,
+    previousAccountAuth: (authority) => {
+      const { hostId, websocketUrl } = authority.endpoint;
+      const row = resolveRow(hostId);
+      // Only the shell's process snapshot supplies a dialable local URL.
+      // A registry twin can supply the owner or a booting row with no URL.
+      return row?.kind === "local" &&
+        websocketUrl !== null &&
+        row.websocketUrl === websocketUrl
+        ? { bearer: authority.bearer, recovery }
+        : null;
+    },
     hostBearerFor: hostTokenBearerFor(tracked, noteHostTokenRefusal),
     releasedSignOnFor: signInForLocalRow(resolveRow, recovery, tracked),
     releasedHosts: processReleasedHosts,

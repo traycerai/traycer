@@ -55,6 +55,7 @@ vi.mock("sonner", () => ({
 
 import type { ReactNode } from "react";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -79,13 +80,21 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { ManifestMethodEntry } from "@traycer/protocol/framework/index";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
-import { HELD_PREVIOUS_ACCOUNT } from "@traycer-clients/shared/test-fixtures/previous-account";
+import {
+  HELD_PREVIOUS_ACCOUNT,
+  previousAccountRestartRefusal,
+} from "@traycer-clients/shared/test-fixtures/previous-account";
+import { previousAccountReadFailed } from "@/components/host/__tests__/previous-account-read-support";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { previousAccountOverviewLine } from "@/lib/host/previous-account-copy";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type { HostRpcRegistry } from "@/lib/host";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
-import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
+import {
+  hostLeaseFixture,
+  hostScopeOptionFixture,
+} from "@/components/settings/host-scope/host-scope-fixture";
 import {
   buildOverviewHostFixture,
   selectHostOverviewTab,
@@ -1014,9 +1023,14 @@ function makeRunnerHost(): IRunnerHost {
 }
 
 function renderPanel(): RenderResult {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false, gcTime: 0 } },
-  });
+  return renderPanelOver(
+    new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    }),
+  );
+}
+
+function renderPanelOver(queryClient: QueryClient): RenderResult {
   return render(
     <QueryClientProvider client={queryClient}>
       <RunnerHostProvider runnerHost={makeRunnerHost()}>
@@ -2007,14 +2021,27 @@ describe("at rest, the notices strip renders nothing at all", () => {
 });
 
 describe("a second computer that still holds the previous account's settings", () => {
-  it("shows Not started, its line and Remove…, which asks and sends one remove", async () => {
+  afterEach(() => {
+    useSelectionAuthorityStore.getState().reset();
+  });
+
+  it("shows Not started, its line and Remove…, which asks, sends one remove and keeps the line until the computer serves holding nothing", async () => {
     let removes = 0;
+    let reads = 0;
+    const afterReconnect = Promise.withResolvers<{ readonly held: false }>();
     const fixture = buildOverviewHostFixture({
       hostId: "host-b",
       isLocalMachine: false,
       effectiveName: "Studio computer",
       overrideHandlers: {
-        "host.previousAccount.read": () => HELD_PREVIOUS_ACCOUNT,
+        // Held, then refused by the restart the remove started, then
+        // unanswered until the computer serves again.
+        "host.previousAccount.read": () => {
+          reads += 1;
+          if (reads === 1) return HELD_PREVIOUS_ACCOUNT;
+          if (reads === 2) throw previousAccountRestartRefusal();
+          return afterReconnect.promise;
+        },
         "host.previousAccount.remove": () => {
           removes += 1;
           return { outcome: "removed" };
@@ -2032,7 +2059,10 @@ describe("a second computer that still holds the previous account's settings", (
       isLocalMachine: false,
       isActive: false,
     });
-    renderPanel();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    renderPanelOver(queryClient);
 
     const notice = await screen.findByTestId(
       "host-overview-previous-account-notice",
@@ -2067,6 +2097,39 @@ describe("a second computer that still holds the previous account's settings", (
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
 
+    await previousAccountReadFailed(queryClient);
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    const heldLine =
+      "Previous account's settings are still on Studio computer: 4 settings and 1 sign-in.";
+    expect(
+      screen.getByTestId("host-overview-previous-account-notice").textContent,
+    ).toContain(heldLine);
+
+    act(() => {
+      useSelectionAuthorityStore.getState().applyKernelSnapshot({
+        attached: true,
+        preferredHostId: null,
+        targetHostId: null,
+        effectiveHostId: null,
+        leases: [hostLeaseFixture("host-b", null)],
+        selectionRevision: 1,
+      });
+    });
+    await waitFor(() => {
+      expect(reads).toBe(3);
+    });
+    expect(
+      screen.getByTestId("host-overview-previous-account-notice").textContent,
+    ).toContain(heldLine);
+    expect(screen.getByTestId("host-identity-health").textContent).toBe(
+      "Not started",
+    );
+
+    act(() => {
+      afterReconnect.resolve({ held: false });
+    });
     await waitFor(() => {
       expect(
         screen.queryByTestId("host-overview-previous-account-notice"),

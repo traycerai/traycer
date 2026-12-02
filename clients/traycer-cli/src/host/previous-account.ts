@@ -1,3 +1,5 @@
+import { setTimeout as sleep } from "node:timers/promises";
+import { HOST_RESTARTING_FATAL_CODE } from "@traycer/protocol/framework/ws-protocol";
 import { PROVIDER_DISPLAY_NAMES } from "@traycer/protocol/host/provider-schemas";
 import {
   PREVIOUS_ACCOUNT_STILL_HERE as STILL_HERE,
@@ -7,9 +9,19 @@ import {
   signInsCountWords,
   type PreviousAccountCounts,
 } from "@traycer-clients/shared/host-client/previous-account-words";
-import { config } from "../config";
-import { callHostRpcWithDispatch, PLAIN_DISPATCH } from "../internal/host-rpc";
-import { createCliLogger, errorFromUnknown } from "../logger";
+import { hostRefusalOf } from "@traycer-clients/shared/host-transport/host-door-state";
+import {
+  HostRpcError,
+  HostTransportFailureError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import { retryWhileHostNotYet } from "../doctor/host-not-yet";
+import {
+  callHostRpcWithDispatch,
+  PLAIN_DISPATCH,
+  toAgentCliError,
+} from "../internal/host-rpc";
+import { CliError, CLI_ERROR_CODES } from "../runner/errors";
+import { defaultSupervisorRelaunchWaitDeps } from "./service-supervisor-relaunch";
 
 /**
  * The command line's words and calls for a computer that still holds the
@@ -19,31 +31,134 @@ import { createCliLogger, errorFromUnknown } from "../logger";
 export const REMOVE_PREVIOUS_SUBCOMMAND = "remove-previous";
 const REMOVE_PREVIOUS_COMMAND = `traycer host ${REMOVE_PREVIOUS_SUBCOMMAND}`;
 
-/**
- * The hold the running host reports, as counts, or `null` when it holds
- * nothing or cannot say: a host too old for the method, one that is not
- * running, or any failure to ask. Never fails the command that asks.
- */
-export async function readPreviousAccountHold(): Promise<PreviousAccountCounts | null> {
+type PreviousAccountHold =
+  | { readonly kind: "held"; readonly counts: PreviousAccountCounts }
+  | { readonly kind: "not_held" }
+  | { readonly kind: "unsupported"; readonly error: HostRpcError };
+
+type DiagnosticHold =
+  | PreviousAccountHold
+  | { readonly kind: "unavailable" }
+  | { readonly kind: "restarting"; readonly message: string };
+
+export async function readPreviousAccountHold(): Promise<DiagnosticHold> {
+  try {
+    return await retryWhileHostNotYet(async (): Promise<DiagnosticHold> => {
+      try {
+        return await requestPreviousAccountHold(null);
+      } catch (error) {
+        if (isRestartRefusal(error)) throw error;
+        return { kind: "unavailable" };
+      }
+    });
+  } catch (error) {
+    return error instanceof HostRpcError && isRestartRefusal(error)
+      ? { kind: "restarting", message: error.message }
+      : { kind: "unavailable" };
+  }
+}
+
+type RemovalTarget =
+  | PreviousAccountHold
+  | { readonly kind: "cleared" }
+  | { readonly kind: "timed_out" };
+
+export async function readPreviousAccountRemovalTarget(): Promise<RemovalTarget> {
+  const first = await toAgentCliError(
+    requestPreviousAccountHold(null).catch((err: unknown) => {
+      if (isRestartRefusal(err)) return null;
+      throw err;
+    }),
+  );
+  if (first !== null) return first;
+
+  const answer = await waitForPreviousAccountHost();
+  if (answer === null) return { kind: "timed_out" };
+  return answer.kind === "not_held" ? { kind: "cleared" } : answer;
+}
+
+async function requestPreviousAccountHold(
+  signal: AbortSignal | null,
+): Promise<PreviousAccountHold> {
   try {
     const answer = await callHostRpcWithDispatch(
       "host.previousAccount.read",
       {},
-      { ...PLAIN_DISPATCH, failFast: true },
-    );
-    return answer.held
-      ? previousAccountCounts(answer, (id) => PROVIDER_DISPLAY_NAMES[id])
-      : null;
-  } catch (err) {
-    createCliLogger(config.environment).info(
-      "Previous account settings could not be read",
       {
-        environment: config.environment,
-        errorName: errorFromUnknown(err).name,
+        ...PLAIN_DISPATCH,
+        failFast: true,
+        signal,
       },
     );
-    return null;
+    return answer.held
+      ? {
+          kind: "held",
+          counts: previousAccountCounts(
+            answer,
+            (id) => PROVIDER_DISPLAY_NAMES[id],
+          ),
+        }
+      : { kind: "not_held" };
+  } catch (err) {
+    if (err instanceof HostRpcError && err.code === "E_HOST_UNSUPPORTED")
+      return { kind: "unsupported", error: err };
+    throw err;
   }
+}
+
+function isRestartRefusal(error: unknown): boolean {
+  return (
+    error instanceof HostRpcError &&
+    hostRefusalOf(error)?.code === HOST_RESTARTING_FATAL_CODE
+  );
+}
+
+/** A removal acknowledgement precedes the purge and the host's restart. */
+export async function waitForPreviousAccountPurge(): Promise<boolean> {
+  const answer = await waitForPreviousAccountHost();
+  return answer?.kind === "not_held";
+}
+
+async function waitForPreviousAccountHost(): Promise<PreviousAccountHold | null> {
+  const { waitMs, pollIntervalMs } = defaultSupervisorRelaunchWaitDeps;
+  const deadline = new AbortController();
+  try {
+    return await toAgentCliError(
+      Promise.race([
+        readUntilHostAnswers(deadline.signal, pollIntervalMs),
+        sleep(waitMs, null, { signal: deadline.signal }),
+      ]),
+    );
+  } finally {
+    deadline.abort();
+  }
+}
+
+async function readUntilHostAnswers(
+  signal: AbortSignal,
+  pollIntervalMs: number,
+): Promise<PreviousAccountHold | null> {
+  while (!signal.aborted) {
+    try {
+      return await requestPreviousAccountHold(signal);
+    } catch (error) {
+      if (
+        !isRestartRefusal(error) &&
+        !(
+          error instanceof HostTransportFailureError &&
+          hostRefusalOf(error) === null
+        ) &&
+        !(
+          error instanceof CliError &&
+          error.code === CLI_ERROR_CODES.HOST_NOT_RUNNING
+        )
+      ) {
+        throw error;
+      }
+    }
+    if (!signal.aborted) await sleep(pollIntervalMs, undefined, { signal });
+  }
+  return null;
 }
 
 /** `host ensure`'s failure on a held computer. */

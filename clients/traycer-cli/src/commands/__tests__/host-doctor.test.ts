@@ -93,7 +93,10 @@ vi.mock("../../doctor", async () => {
 
 import { hostDoctorCommand } from "../host-doctor";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { HELD_PREVIOUS_ACCOUNT } from "@traycer-clients/shared/test-fixtures/previous-account";
+import {
+  HELD_PREVIOUS_ACCOUNT,
+  previousAccountRestartRefusal,
+} from "@traycer-clients/shared/test-fixtures/previous-account";
 
 function makeRuntime(): RuntimeContext {
   return {
@@ -305,6 +308,23 @@ function hostNotYet(): RetryableTransportError {
   });
 }
 
+/** A held host: refuses `host.doctor` and leaves the previous-account read to `read`. */
+function refuseDoctorVerb(read: () => Promise<unknown>): void {
+  mocks.callHostRpcMock.mockImplementation((method: string) =>
+    method === "host.previousAccount.read"
+      ? read()
+      : Promise.reject(
+          new HostRpcError({
+            code: "VERB_NOT_ALLOWED",
+            message: "not allowed",
+            requestId: "held-doctor",
+            method,
+            fatalDetails: null,
+          }),
+        ),
+  );
+}
+
 const otherHostPid = process.ppid + 1;
 
 describe("hostDoctorCommand asks the running host", () => {
@@ -313,19 +333,7 @@ describe("hostDoctorCommand asks the running host", () => {
   });
 
   it("reports a held host, which refuses host.doctor and answers what it still holds", async () => {
-    mocks.callHostRpcMock.mockImplementation((method: string) =>
-      method === "host.previousAccount.read"
-        ? Promise.resolve(HELD_PREVIOUS_ACCOUNT)
-        : Promise.reject(
-            new HostRpcError({
-              code: "VERB_NOT_ALLOWED",
-              message: "not allowed",
-              requestId: "held-doctor",
-              method,
-              fatalDetails: null,
-            }),
-          ),
-    );
+    refuseDoctorVerb(() => Promise.resolve(HELD_PREVIOUS_ACCOUNT));
 
     const result = await hostDoctorCommand(makeCtx());
 
@@ -416,6 +424,78 @@ describe("hostDoctorCommand asks the running host", () => {
     expect(result.human).not.toContain(LOCAL_ONLY_NOTICE);
     expect(result.exitCode).toBe(0);
   });
+
+  it("asks again while the held host is restarting, and reports the hold it then answers", async () => {
+    vi.useFakeTimers();
+    try {
+      const firstRead = Promise.withResolvers<void>();
+      const read = vi
+        .fn()
+        .mockImplementationOnce(() => {
+          firstRead.resolve();
+          return Promise.reject(previousAccountRestartRefusal());
+        })
+        .mockResolvedValue(HELD_PREVIOUS_ACCOUNT);
+      refuseDoctorVerb(read);
+
+      const pending = hostDoctorCommand(makeCtx());
+      await firstRead.promise;
+      await vi.advanceTimersByTimeAsync(500);
+      const result = await pending;
+
+      expect(result.human).toContain("✗ PREVIOUS_ACCOUNT_SETTINGS");
+      expect(result.exitCode).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    {
+      name: "loses the sign-in",
+      failure: () =>
+        cliError({
+          code: CLI_ERROR_CODES.AUTH_NO_CREDENTIALS,
+          message: "sign in",
+          details: null,
+          exitCode: 1,
+        }),
+    },
+    {
+      name: "stays refused by a restarting host",
+      failure: previousAccountRestartRefusal,
+    },
+  ])(
+    "keeps the local report when the follow-up read $name",
+    async ({ failure }) => {
+      vi.useFakeTimers();
+      try {
+        const localIssue = issue("HOST_NOT_INSTALLED", "warning");
+        mocks.runDoctorMock.mockResolvedValue(
+          doctorResult({ issues: [localIssue] }),
+        );
+        const firstRead = Promise.withResolvers<void>();
+        refuseDoctorVerb(() => {
+          firstRead.resolve();
+          return Promise.reject(failure());
+        });
+
+        const pending = hostDoctorCommand(makeCtx());
+        await firstRead.promise;
+        await vi.advanceTimersByTimeAsync(5_000);
+        const result = await pending;
+
+        expect(firstLine(result.human)).toBe(LOCAL_ONLY_NOTICE);
+        expect(result.data).toEqual({
+          issues: [localIssue],
+          lifecycle: quietLifecycleSnapshot,
+        });
+        expect(result.exitCode).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   const requestFailure = new HostTransportFailureError({
     code: "RPC_ERROR",

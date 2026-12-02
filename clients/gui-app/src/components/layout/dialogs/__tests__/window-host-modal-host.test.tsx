@@ -46,7 +46,11 @@ import {
   USER_A,
 } from "@traycer-clients/shared/test-fixtures/dial-gate-harness";
 import { HostRuntime } from "@traycer-clients/shared/host-client/host-runtime";
-import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import {
+  MockHostMessenger,
+  type MockHandlerMap,
+} from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { unsupportedHostMethodError } from "@traycer/protocol/host-transport/remote/unavailable-method-degrade";
 import {
   isRemoteHostDirectoryEntry,
   type RemoteHostDirectoryEntry,
@@ -72,7 +76,11 @@ import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { HELD_PREVIOUS_ACCOUNT } from "@traycer-clients/shared/test-fixtures/previous-account";
+import {
+  HELD_PREVIOUS_ACCOUNT,
+  previousAccountRestartRefusal,
+} from "@traycer-clients/shared/test-fixtures/previous-account";
+import { previousAccountReadFailed } from "@/components/host/__tests__/previous-account-read-support";
 import type {
   IStreamWebSocketFactory,
   StreamWebSocketLike,
@@ -184,10 +192,19 @@ vi.mock("@/lib/host/runtime", async (load) => {
   // One object, as production builds its auth service once per binding: a new
   // one per call would re-create every revalidator built from it each render.
   const harnessAuthService = { signOut: signOutRound2Harness.signOut };
+  // Stands in where no runtime is mounted: it signs out, holds nobody's request
+  // context, and reaches no host.
+  const unmounted = {
+    auth: harnessAuthService,
+    hostClient: {
+      createRequesterForHostId: () => null,
+      getRequestContextUserId: () => null,
+      onChange: () => () => undefined,
+    },
+  };
   return {
     ...actual,
-    useHostBinding: () =>
-      actual.useHostBinding() ?? { auth: harnessAuthService },
+    useHostBinding: () => actual.useHostBinding() ?? unmounted,
     useAuthService: () => harnessAuthService,
   };
 });
@@ -619,7 +636,7 @@ function renderHostWithRuntime(
   presentation: DefaultHostReadinessPresentation,
   bypassed: boolean,
   readiness: SurfaceReadiness,
-): void {
+): QueryClient {
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { retry: false },
@@ -639,6 +656,7 @@ function renderHostWithRuntime(
       </RunnerHostProvider>
     </QueryClientProvider>,
   );
+  return queryClient;
 }
 
 /** A count of one event, awaited by its ordinal: no wait runs on a clock. */
@@ -4232,17 +4250,38 @@ describe("<WindowHostModalHost />", () => {
       "host.previousAccount.remove",
     ];
 
+    const predatesTheRead = () =>
+      unsupportedHostMethodError(
+        "host.previousAccount.read",
+        "previous-account-legacy",
+      );
+
     afterEach(() => {
       resetNegotiatedManifests();
     });
 
+    function applyComputerLease(
+      leaseStatus: Exclude<HostLeaseSnapshot["status"], "dead">,
+    ): void {
+      applySnapshot({
+        attached: true,
+        effectiveHostId: REMOTE_HOST_ID,
+        targetHostId: REMOTE_HOST_ID,
+        leases: [
+          lease({ hostId: REMOTE_HOST_ID, status: leaseStatus, dead: null }),
+        ],
+      });
+    }
+
     /**
      * A launch on a computer that answers the two previous-account methods as a
-     * held one does. `methods` is what its handshake listed.
+     * held one does, unless `handlers` says otherwise. `methods` is what its
+     * handshake listed, or `null` before any handshake.
      */
     async function launchOnHeldComputer(
-      methods: readonly string[],
+      methods: readonly string[] | null,
       leaseStatus: Exclude<HostLeaseSnapshot["status"], "dead">,
+      handlers: MockHandlerMap<HostRpcRegistry>,
     ) {
       const fixture = await createModalHostRuntimeFixture(
         remoteHostEntry("9.9.9", "current"),
@@ -4255,18 +4294,14 @@ describe("<WindowHostModalHost />", () => {
         handlers: {
           "host.previousAccount.read": () => HELD_PREVIOUS_ACCOUNT,
           "host.previousAccount.remove": () => ({ outcome: "removed" }),
+          ...handlers,
         },
       });
-      recordNegotiatedHostMethods(REMOTE_HOST_ID, methods);
-      applySnapshot({
-        attached: true,
-        effectiveHostId: REMOTE_HOST_ID,
-        targetHostId: REMOTE_HOST_ID,
-        leases: [
-          lease({ hostId: REMOTE_HOST_ID, status: leaseStatus, dead: null }),
-        ],
-      });
-      renderHostWithRuntime(
+      if (methods !== null) {
+        recordNegotiatedHostMethods(REMOTE_HOST_ID, methods);
+      }
+      applyComputerLease(leaseStatus);
+      const queryClient = renderHostWithRuntime(
         { ...fixture, binding: bindingOver(fixture, messenger) },
         { ...EMPTY_PRESENTATION, targetKind: "remote" },
         false,
@@ -4274,11 +4309,11 @@ describe("<WindowHostModalHost />", () => {
       );
       const sent = (method: keyof HostRpcRegistry) =>
         messenger.calls.filter((call) => call.method === method);
-      return { fixture, messenger, sent };
+      return { fixture, messenger, queryClient, sent };
     }
 
     it("draws its card in place of the starting one, with the counts, Sign out and Remove…", async () => {
-      await launchOnHeldComputer(HELD_METHODS, "connecting");
+      await launchOnHeldComputer(HELD_METHODS, "connecting", {});
 
       await screen.findByRole("heading", {
         name: "Previous account's settings are still here",
@@ -4292,8 +4327,23 @@ describe("<WindowHostModalHost />", () => {
       expect(screen.queryByText("Starting Traycer…")).toBeNull();
     });
 
-    it("asks once before removing: Cancel sends nothing, Remove sends one remove", async () => {
-      const { sent } = await launchOnHeldComputer(HELD_METHODS, "connecting");
+    it("asks once before removing, and keeps the card until a serving computer holds nothing", async () => {
+      const afterRestart = Promise.withResolvers<{ readonly held: false }>();
+      let reads = 0;
+      const { queryClient, sent } = await launchOnHeldComputer(
+        HELD_METHODS,
+        "connecting",
+        {
+          // Held, then refused by the restart the remove started, then
+          // unanswered until the computer serves again.
+          "host.previousAccount.read": () => {
+            reads += 1;
+            if (reads === 1) return HELD_PREVIOUS_ACCOUNT;
+            if (reads === 2) throw previousAccountRestartRefusal();
+            return afterRestart.promise;
+          },
+        },
+      );
 
       fireEvent.click(await screen.findByRole("button", { name: "Remove…" }));
 
@@ -4325,17 +4375,52 @@ describe("<WindowHostModalHost />", () => {
 
       fireEvent.click(screen.getByRole("button", { name: "Remove…" }));
       fireEvent.click(screen.getByRole("button", { name: "Remove" }));
-      // `removed` puts the card away at once: the computer is restarting.
+      await previousAccountReadFailed(queryClient);
+      expect(
+        (await screen.findByTestId("previous-account-card-line")).textContent,
+      ).toBe("4 settings and 1 sign-in in Claude Code");
+
+      applyComputerLease("restarting-expected");
+      await waitFor(() => {
+        expect(sent("host.previousAccount.read")).toHaveLength(3);
+      });
+      expect(screen.getByTestId("previous-account-card-line")).toBeTruthy();
+      expect(screen.queryByText("Starting Traycer…")).toBeNull();
+
+      act(() => {
+        afterRestart.resolve({ held: false });
+      });
       expect(
         (await screen.findByTestId("local-host-loading-stage")).textContent,
       ).toBe("Starting Traycer…");
+      expect(screen.queryByTestId("previous-account-card-line")).toBeNull();
       expect(sent("host.previousAccount.remove")).toHaveLength(1);
+    });
+
+    it("asks the computer again when Remove loses its reply", async () => {
+      let removed = false;
+      await launchOnHeldComputer(HELD_METHODS, "connecting", {
+        "host.previousAccount.read": () =>
+          removed ? { held: false } : HELD_PREVIOUS_ACCOUNT,
+        "host.previousAccount.remove": () => {
+          removed = true;
+          throw new Error("the reply was lost");
+        },
+      });
+
+      fireEvent.click(await screen.findByRole("button", { name: "Remove…" }));
+      fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+
+      expect(
+        (await screen.findByTestId("local-host-loading-stage")).textContent,
+      ).toBe("Starting Traycer…");
     });
 
     it("signs this app out on Sign out, and sends the computer nothing", async () => {
       const { fixture, messenger } = await launchOnHeldComputer(
         HELD_METHODS,
         "connecting",
+        {},
       );
       const signOut = await screen.findByRole("button", { name: "Sign out" });
       expect(await fixture.runnerHost.tokenStore.get()).not.toBeNull();
@@ -4354,20 +4439,71 @@ describe("<WindowHostModalHost />", () => {
       const { sent } = await launchOnHeldComputer(
         ["host.status"],
         "restarting-expected",
+        {},
       );
 
       expect(
         (await screen.findByTestId("local-host-loading-stage")).textContent,
       ).toBe("Starting Traycer…");
       expect(screen.queryByTestId("previous-account-card-line")).toBeNull();
+      expect(sent("host.previousAccount.read")).toEqual([]);
 
       act(() => {
         recordNegotiatedHostMethods(REMOTE_HOST_ID, HELD_METHODS);
       });
 
       await screen.findByTestId("previous-account-card-line");
-      // One read in all: none was sent while the handshake did not list it.
       expect(sent("host.previousAccount.read")).toHaveLength(1);
+    });
+
+    it("draws the card of a held computer whose handshake is not in yet", async () => {
+      await launchOnHeldComputer(null, "connecting", {});
+
+      await screen.findByRole("heading", {
+        name: "Previous account's settings are still here",
+      });
+      expect(screen.getByTestId("previous-account-card-line").textContent).toBe(
+        "4 settings and 1 sign-in in Claude Code",
+      );
+    });
+
+    it("shows today's screen for a computer that turns out to predate the read", async () => {
+      const { queryClient, sent } = await launchOnHeldComputer(
+        null,
+        "restarting-expected",
+        {
+          "host.previousAccount.read": () => {
+            throw predatesTheRead();
+          },
+        },
+      );
+
+      await previousAccountReadFailed(queryClient);
+
+      expect(sent("host.previousAccount.read")).toHaveLength(1);
+      expect(screen.getByTestId("local-host-loading-stage").textContent).toBe(
+        "Starting Traycer…",
+      );
+      expect(screen.queryByTestId("previous-account-card-line")).toBeNull();
+    });
+
+    it("drops the card when the computer comes back too old for the read", async () => {
+      let reads = 0;
+      await launchOnHeldComputer(null, "connecting", {
+        "host.previousAccount.read": () => {
+          reads += 1;
+          if (reads === 1) return HELD_PREVIOUS_ACCOUNT;
+          throw predatesTheRead();
+        },
+      });
+      await screen.findByTestId("previous-account-card-line");
+
+      applyComputerLease("restarting-expected");
+
+      expect(
+        (await screen.findByTestId("local-host-loading-stage")).textContent,
+      ).toBe("Starting Traycer…");
+      expect(screen.queryByTestId("previous-account-card-line")).toBeNull();
     });
   });
 });

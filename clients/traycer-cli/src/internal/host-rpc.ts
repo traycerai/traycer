@@ -18,6 +18,7 @@ import {
   processReleasedHosts,
   type ReleasedSignOn,
   type ReleasedUnaryCause,
+  type ReleasedUnarySignOn,
 } from "@traycer-clients/shared/host-transport/released-sign-on";
 import {
   hostDoorRefusalCliError,
@@ -69,6 +70,7 @@ import {
 } from "../../../shared/host-transport/host-messenger";
 import {
   HOST_POST_OPEN_ATTESTATION_WINDOW_MS,
+  isPreviousAccountMethod,
   WsRpcClient,
 } from "../../../shared/host-transport/ws-rpc-client";
 import { createWhatwgWebSocketFactory } from "../../../shared/host-transport/whatwg-ws-factory";
@@ -610,6 +612,15 @@ async function requestAtEndpoint<Method extends keyof HostRpcRegistry & string>(
   retryPolicy: TransportRetryPolicy,
   dispatch: HostRpcDispatch,
 ): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
+  const metadata = isPreviousAccountMethod(method)
+    ? await readHostPidMetadata(config.environment)
+    : null;
+  const isPublishedLocalEndpoint = (): boolean =>
+    metadata !== null &&
+    metadata.hostId === endpoint.hostId &&
+    metadata.websocketUrl === endpoint.websocketUrl &&
+    isValidLocalHostWebsocketUrl(metadata.websocketUrl) &&
+    !publishedHostProcessGone(metadata);
   const session = await requireCliHostSession(
     auth,
     endpoint.hostId,
@@ -653,7 +664,10 @@ async function requestAtEndpoint<Method extends keyof HostRpcRegistry & string>(
     // One race covers the mint and the gate's verdict on it; the clock is
     // read first after it, and past the budget the call goes with what is
     // held.
-    const minted = session.tokens.mintBeforeWork(endpoint.hostId);
+    const previousAccount = isPublishedLocalEndpoint();
+    const minted = previousAccount
+      ? null
+      : session.tokens.mintBeforeWork(endpoint.hostId);
     const budgetMs = dispatch.responseTimeoutMs ?? FRAME_TIMEOUT_MS;
     const budgetEndsAt = Date.now() + budgetMs;
     // Never rejects: a verdict that fails is no verdict. An aborted caller
@@ -661,7 +675,7 @@ async function requestAtEndpoint<Method extends keyof HostRpcRegistry & string>(
     const verdict = async (): Promise<CliRefusalEnding | null> => {
       try {
         const answer = await minted;
-        if (answer === null || answer.kind !== "failed") return null;
+        if (answer == null || answer.kind !== "failed") return null;
         if (dispatch.signal?.aborted === true) return null;
         return await session.tokens.refusalEndingCommandNow(endpoint.hostId);
       } catch {
@@ -677,7 +691,7 @@ async function requestAtEndpoint<Method extends keyof HostRpcRegistry & string>(
     if (ending !== null && Date.now() < budgetEndsAt)
       throw markWroteNoRequest(blockedCallCliError(method, endpoint, ending));
     // That mint is the one the call's first open would have started.
-    let firstOpen = true;
+    let firstOpen = !previousAccount;
     try {
       return await requestWithHostToken(
         method,
@@ -687,6 +701,14 @@ async function requestAtEndpoint<Method extends keyof HostRpcRegistry & string>(
         session.tokens.unaryRecovery(endpoint.hostId),
         {
           releasedSignOn: session.releasedSignOn,
+          previousAccountAuthnBaseUrl: auth.authnBaseUrl,
+          previousAccountAuth: () => {
+            if (!isPublishedLocalEndpoint()) return null;
+            const signIn = session.releasedSignOn.signIn();
+            return signIn === null
+              ? null
+              : { bearer: signIn, recovery: session.releasedSignOn.recovery };
+          },
           // Every later open with no usable token starts the mint through the
           // one starter, as every bearer read did before.
           hostBearerFor: (waitForMint) => {
@@ -758,6 +780,8 @@ const rejectionOfRefusal = new WeakMap<HostRpcError, SignInRejection>();
 /** This machine's host, reached with this CLI's host-only token. */
 interface LocalHostDoor {
   readonly releasedSignOn: ReleasedSignOn;
+  readonly previousAccountAuthnBaseUrl: string;
+  readonly previousAccountAuth: () => ReleasedUnarySignOn | null;
   /** `CliHostTokens.hostBearerFor` of the host. */
   readonly hostBearerFor: (
     waitForMint: boolean,
@@ -818,6 +842,8 @@ async function requestWithHostToken<
             waitForMint: boolean,
           ) => localDoor.hostBearerFor(waitForMint),
           runningHostMintFor: () => localDoor.runningMint(),
+          previousAccountAuth: localDoor.previousAccountAuth,
+          previousAccountAuthnBaseUrl: localDoor.previousAccountAuthnBaseUrl,
           doorFor: () => ({
             refused: () => undefined,
             admitted: localDoor.admitted,
