@@ -3,9 +3,9 @@ import { FirstTaskLandingGuide } from "@/components/onboarding/first-task-guide"
 import { useRouterState } from "@tanstack/react-router";
 import {
   allocateLandingDraftId,
-  useLandingSendStamps,
+  useLandingDraftRetirements,
 } from "@/lib/persist/landing-sends-port";
-import { landingDraftMayRestore } from "@/lib/drafts/landing-draft-retirement";
+import { landingDraftPresentation } from "@/lib/drafts/landing-draft-retirement";
 import { HomeHero } from "@/components/home/home-hero";
 import { LandingComposer } from "@/components/home/composer/landing-composer";
 import { SurfaceActivityProvider } from "@/components/home/composer/surface-activity-context";
@@ -43,8 +43,9 @@ import { MobileDrawerTaskPaintReporter } from "@/components/layout/shell/mobile-
  */
 export function LandingDraftSurface() {
   const boundDraftId = useDraftSurfaceId();
-  const draftId = useLandingSendStamps(() =>
-    boundDraftId !== null && landingDraftMayRestore(boundDraftId)
+  const draftId = useLandingDraftRetirements(() =>
+    boundDraftId !== null &&
+    landingDraftPresentation(boundDraftId, undefined) === "allowed"
       ? boundDraftId
       : null,
   );

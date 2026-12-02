@@ -271,7 +271,12 @@ export function handPendingSandboxSend(
     return null;
   };
   try {
-    restoreStage = handOverStagedSandbox(input.fromSurfaceKey, surfaceKey);
+    const userId = useAuthStore.getState().profile?.userId ?? null;
+    restoreStage = handOverStagedSandbox(
+      input.fromSurfaceKey,
+      surfaceKey,
+      userId,
+    );
     // Publish the stage first: a different window must never see a send with
     // its stage missing, nor mint a different sandbox create key for it.
     store.report(surfaceKey, {
@@ -283,7 +288,7 @@ export function handPendingSandboxSend(
     });
     usePendingSandboxSendStore.getState().add({
       id,
-      userId: useAuthStore.getState().profile?.userId ?? null,
+      userId,
       epicId: input.epicId,
       request: input.request,
       content: input.content,

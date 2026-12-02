@@ -134,6 +134,15 @@ export function registerLandingSendsIpc(
     },
   );
   bridge.disposeFns.push(store.onChange(fanOutView));
+  let publishedRetirementRevision = store.retirementSnapshot().revision;
+  bridge.disposeFns.push(
+    store.onRetirementChange(() => {
+      const snapshot = store.retirementSnapshot();
+      if (snapshot.revision === publishedRetirementRevision) return;
+      publishedRetirementRevision = snapshot.revision;
+      bridge.fanOut(RunnerHostEvent.landingDraftRetirementsChange, snapshot);
+    }),
+  );
   const windowsChanged = (): void => {
     store.windowsChanged();
     fanOutView();

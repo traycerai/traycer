@@ -6,6 +6,7 @@ import type {
   DesktopWindowsBridge,
 } from "@/lib/windows/types";
 import {
+  applyDesktopOrganizationLayout,
   clearDesktopTabsPersistence,
   commitAppliedDesktopTabsSnapshot,
   configureBrowserTabsPersistence,
@@ -209,6 +210,46 @@ describe("desktop tabs persistence", () => {
     expect(updates[1]).toMatchObject({
       activeRoute: "/epics/epic-b/tab-b",
       tabStripLayout: { activeItemId: "tab:epic:tab-b" },
+    });
+  });
+
+  it("keeps a queued projection in its original organization revision", async () => {
+    const tabId = useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId("tab-a", "epic-a", "Alpha");
+    const ref = { kind: "epic", id: tabId } as const;
+    useTabsStore.getState().setStripOrder([ref]);
+    const outgoing = {
+      color: "#ff8bcb",
+      icon: null,
+      groupId: null,
+      organizationOwnerId: "outgoing",
+    };
+    useTabsStore.setState({ customizations: { "epic:tab-a": outgoing } });
+    const updates: DesktopPerWindowStatePatch[] = [];
+    installDesktopTabsPersistence(acknowledgedBridge(updates), 0);
+    updateDesktopTabsActiveRoute("/epics/epic-a/tab-a");
+
+    const queued = flushDesktopTabsPersistence();
+    applyDesktopOrganizationLayout({
+      ...emptySnapshot(),
+      organizationLayoutRevision: 2,
+    });
+    expect(useTabsStore.getState().customizations).toEqual({});
+    expect(flattenLayoutRefs(useTabsStore.getState())).toEqual([ref]);
+    expect(updates).toHaveLength(0);
+    await queued;
+    expect(updates[0]).toMatchObject({
+      tabStripLayout: { customizations: { "epic:tab-a": outgoing } },
+    });
+    expect(updates[0]?.organizationLayoutRevision).toBeUndefined();
+
+    const fresh = { ...outgoing, color: "#8ab4f8" };
+    useTabsStore.setState({ customizations: { "epic:tab-a": fresh } });
+    await flushDesktopTabsPersistence();
+    expect(updates[1]).toMatchObject({
+      organizationLayoutRevision: 2,
+      tabStripLayout: { customizations: { "epic:tab-a": fresh } },
     });
   });
 

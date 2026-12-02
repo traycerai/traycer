@@ -1,3 +1,4 @@
+import { bindDesktopAccountRetirement } from "../desktop-state/desktop-account-retirement";
 import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import {
   imagesLegacyApplier,
@@ -743,10 +744,6 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     logger: log,
     readAccountRetirements: () => authTokenStore.readAccountRetirements(),
   });
-  await desktopStateService.load();
-  // Before any window reads a landing draft: one from before an accepted
-  // clear whose own deletion never reached the window file is not served.
-  desktopStateStore.bindClearFence(desktopStateService);
   const draftImageStore = new DraftImageStore({
     directory: join(
       app.getPath("userData"),
@@ -757,12 +754,6 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     ledger: desktopStateService,
     clock: systemDesktopStateClock,
   });
-  // Until the store loads, every operation waits for it, retried.
-  await draftImageStore.load().catch((error: unknown) => {
-    log.warn("[draft-images] could not load the store", {
-      error: loggableError(error),
-    });
-  });
   const undeliveredSends = new UndeliveredSendsStore({
     directory: join(app.getPath("userData"), DESKTOP_STATE_DIRECTORY_NAME),
     fs: nodeUndeliveredSendsFs,
@@ -771,7 +762,6 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     ledger: desktopStateService,
     staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
   });
-  undeliveredSends.load();
   // Every legacy family's destination takes its apply through the service's
   // one publication; a family a crash left staged is finished before any
   // window is served (`recoverLegacy`, once the windows' state exists).
@@ -790,6 +780,27 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     logger: log,
     ledger: desktopStateService,
   });
+  let livePerWindowState: PerWindowState | null = null;
+  const stopSharedAccountRetirement = bindDesktopAccountRetirement(
+    desktopStateService,
+    authSession,
+    {
+      undelivered: undeliveredSends,
+      landing: landingSends,
+      windows: desktopStateStore,
+      liveWindows: () => livePerWindowState,
+    },
+  );
+  await desktopStateService.load();
+  await desktopStateService.loadAccountRetirements();
+  // Bind the Clear fence before any window can read its landing rows.
+  desktopStateStore.bindClearFence(desktopStateService);
+  await draftImageStore.load().catch((error: unknown) => {
+    log.warn("[draft-images] could not load the store", {
+      error: loggableError(error),
+    });
+  });
+  undeliveredSends.load();
   landingSends.load();
   // A send not yet delivered keeps its images; unread or held, collection holds.
   draftImageStore.registerPersistedImageRootSource(() =>
@@ -918,6 +929,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
 
   const ownership = new EpicWindowOwnership(desktopStateStore);
   const perWindowState = new PerWindowState(desktopStateStore);
+  livePerWindowState = perWindowState;
   // Before any window reads its drafts: a delivered draft is never served.
   perWindowState.bindDeliveredLandingDrafts(landingSends);
   perWindowState.followAcceptedClear(() =>
@@ -1168,6 +1180,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   bridge.installUndeliveredSends(undeliveredSends);
   bridge.installLandingSends(landingSends, perWindowState);
   bridge.disposeFns.push(() => {
+    stopSharedAccountRetirement();
     landingSends.dispose();
     undeliveredSends.dispose();
     draftImageStore.dispose();

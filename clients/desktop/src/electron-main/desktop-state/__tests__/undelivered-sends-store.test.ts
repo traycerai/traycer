@@ -325,6 +325,69 @@ describe("UndeliveredSendsStore", () => {
     expect(read(second, sendKey("s1"))).toBe(claimed);
   });
 
+  it("scrubs a retired account key that survives on disk only as a tombstone", async () => {
+    const first = await launch();
+    const key = undeliveredSendRecordKey(HANDOFFS, "account-aconsumed");
+    const handoff = JSON.stringify({ userId: "account-a", status: "pending" });
+    expect(put(first, key, handoff, null).kind).toBe("written");
+    expect(put(first, key, "null", handoff).kind).toBe("written");
+
+    const reopened = await launch();
+    expect(read(reopened, key)).toBeNull();
+    const path = join(directory, UNDELIVERED_SENDS_FILE_NAME);
+    expect(await readFile(path, "utf8")).toContain(key);
+    const stop = reopened.service.onAccountRetirementCleanup((hash, fence) =>
+      reopened.store.retireAccount(hash, fence),
+    );
+    try {
+      await reopened.service.retireAccount({
+        requestId: "signed-out",
+        accountId: "account-a",
+        accepted: () => undefined,
+      });
+      expect(await readFile(path, "utf8")).not.toContain(key);
+    } finally {
+      stop();
+    }
+  });
+
+  it("expires a given-up handoff after a day without another write or sign-out", async () => {
+    const first = await launch();
+    const failedKey = undeliveredSendRecordKey(HANDOFFS, "account-afailed");
+    const pendingKey = undeliveredSendRecordKey(HANDOFFS, "account-apending");
+    const value = {
+      userId: "account-a",
+      updatedAt: first.clock.now(),
+      content: "failed text",
+    };
+    expect(
+      put(
+        first,
+        pendingKey,
+        JSON.stringify({
+          ...value,
+          status: "pending",
+          content: "pending text",
+        }),
+        null,
+      ).kind,
+    ).toBe("written");
+    expect(
+      put(
+        first,
+        failedKey,
+        JSON.stringify({ ...value, status: "failed" }),
+        null,
+      ).kind,
+    ).toBe("written");
+    first.clock.advance(24 * 60 * 60 * 1_000 - 1);
+    expect(read(first, failedKey)).not.toBeNull();
+    first.clock.advance(1);
+    const reopened = await launch();
+    expect(read(reopened, failedKey)).toBeNull();
+    expect(read(reopened, pendingKey)).toContain("pending text");
+  });
+
   it("refuses a write from a stale copy and keeps the newer record on disk", async () => {
     const first = await launch();
     const original = send("s1", {});

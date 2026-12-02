@@ -75,6 +75,7 @@ import {
   isLandingDraftRetirementKey,
   landingDraftIsRetired,
   landingDraftMayRestore,
+  landingDraftPresentation,
   recordDesktopLandingDraftRetirement,
   retireLandingDraft,
 } from "@/lib/drafts/landing-draft-retirement";
@@ -244,7 +245,9 @@ export const UNADOPTED_LANDING_DRAFT: LandingDraftAdoption = {
 };
 
 export function isOpenLandingDraft(draft: LandingDraftTab): boolean {
-  return !draft.closed && landingDraftMayRestore(draft.id);
+  return (
+    !draft.closed && landingDraftPresentation(draft.id, undefined) === "allowed"
+  );
 }
 
 /** Local persist cap for adopted mirrors; unadopted drafts are never LRU'd. */
@@ -1967,7 +1970,11 @@ function uniqueLandingDrafts(
 ): ReadonlyArray<LandingDraftTab> {
   const seen = new Set<string>();
   return drafts.flatMap((draft) => {
-    if (seen.has(draft.id) || landingDraftIsRetired(draft.id)) return [];
+    if (
+      seen.has(draft.id) ||
+      landingDraftPresentation(draft.id, undefined) === "retired"
+    )
+      return [];
     seen.add(draft.id);
     return [draft];
   });

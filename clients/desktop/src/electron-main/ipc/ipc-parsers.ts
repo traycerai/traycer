@@ -403,6 +403,10 @@ export function parsePerWindowStatePatch(value: unknown): PerWindowStatePatch {
   if ("tabStripLayout" in obj) {
     Object.assign(patch, {
       tabStripLayout: parseJsonValue(obj.tabStripLayout) ?? null,
+      ...(typeof obj.organizationLayoutRevision === "number" &&
+      Number.isSafeInteger(obj.organizationLayoutRevision)
+        ? { organizationLayoutRevision: obj.organizationLayoutRevision }
+        : {}),
     });
   }
   if ("activeRoute" in obj) {

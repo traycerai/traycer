@@ -25,6 +25,7 @@ import {
   type PerWindowStateChange,
 } from "../../../../../desktop/src/electron-main/windows/per-window-state";
 import type {
+  LandingDraftRetirementSnapshot,
   LandingSendStamps,
   LandingSendsRequest,
   LandingSendsResponse,
@@ -32,6 +33,7 @@ import type {
 } from "@traycer-clients/shared/landing-send-operations";
 import { ManualSendsClock } from "@/lib/persist/__tests__/undelivered-sends-test-main";
 import type { LandingSendsBridge } from "@/lib/persist/landing-sends-port";
+import { RunnerHostEvent } from "../../../../../desktop/src/ipc-contracts/ipc-channels";
 import type { DesktopPerWindowSnapshot } from "@/lib/windows/types";
 
 const quietLogger: DesktopStateLogger = {
@@ -94,6 +96,9 @@ class TestContents extends EventEmitter {
 
 interface TestWindow {
   readonly contents: TestContents;
+  readonly retirementHandlers: Set<
+    (snapshot: LandingDraftRetirementSnapshot) => void
+  >;
   readonly stampHandlers: Set<(view: LandingSendsView | null) => void>;
   readonly snapshotHandlers: Set<(snapshot: DesktopPerWindowSnapshot) => void>;
   /** While false, main's notices to this window wait in transit. */
@@ -245,11 +250,15 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
   }
 
   fanOut(channel: string, payload: unknown): void {
-    void channel;
     for (const windowId of this.windowsById.keys()) {
       this.notify(windowId, (window) => {
-        for (const handler of window.stampHandlers)
-          handler(payload as LandingSendsView | null);
+        if (channel === RunnerHostEvent.landingDraftRetirementsChange) {
+          for (const handler of window.retirementHandlers)
+            handler(payload as LandingDraftRetirementSnapshot);
+        } else {
+          for (const handler of window.stampHandlers)
+            handler(payload as LandingSendsView | null);
+        }
       });
     }
   }
@@ -277,6 +286,7 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
     const window: TestWindow = {
       contents: previous?.contents ?? new TestContents(this.nextContentsId++),
       stampHandlers: new Set(),
+      retirementHandlers: new Set(),
       snapshotHandlers: new Set(),
       delivers: true,
       held: [],
@@ -298,6 +308,14 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
             return { kind: "unavailable", reason: "main did not answer" };
           }
           return answer as LandingSendsResponse;
+        },
+        onRetirementsChange: (handler) => {
+          window.retirementHandlers.add(handler);
+          return {
+            dispose: () => {
+              window.retirementHandlers.delete(handler);
+            },
+          };
         },
         onChange: (handler) => {
           window.stampHandlers.add(handler);

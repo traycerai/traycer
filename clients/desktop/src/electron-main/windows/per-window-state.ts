@@ -31,7 +31,8 @@ export interface PerWindowStateChange {
     | "clear"
     | "landing-transfer"
     | "landing-restore"
-    | "landing-delivered";
+    | "landing-delivered"
+    | "account-layout";
 }
 
 /** Durable landing draft admission and the content evidence retained for Send. */
@@ -101,6 +102,7 @@ export class PerWindowState {
   private readonly events = new EventEmitter();
   private readonly store: DesktopStateStore | null;
   private readonly snapshots = new Map<string, PerWindowSnapshot>();
+  private readonly projectedOrganizationWindows = new Set<string>();
   private landingDraftLineage: LandingDraftLineage;
   private readonly transferredDrafts = new Map<string, TransferredDraftOwner>();
   /** The last clear of local app state applied to the landing drafts. */
@@ -143,6 +145,41 @@ export class PerWindowState {
     }
   }
 
+  accountRetirementEvidenceChanged(): void {
+    if (this.store?.accountRetirementEvidenceChanged())
+      this.publishOrganizationLayout();
+  }
+
+  private publishOrganizationLayout(): void {
+    if (this.store === null) return;
+    for (const windowId of this.projectedOrganizationWindows) {
+      const { organizationLayoutRevision, tabStripLayout } =
+        this.store.projectOrganizationLayout(this.storedSnapshot(windowId));
+      this.events.emit("change", {
+        windowId,
+        snapshot: {
+          ...createEmptyPerWindowSnapshot(),
+          organizationLayoutRevision,
+          tabStripLayout,
+          organizationLayoutOnly: true,
+        },
+        origin: "account-layout",
+      });
+    }
+  }
+
+  async retireAccount(hash: string): Promise<void> {
+    if (this.store === null) return;
+    const saved = this.store.retireAccount(hash);
+    for (const [windowId, snapshot] of this.snapshots) {
+      const next = this.store.withoutRetiredOrganizations(snapshot);
+      if (next === snapshot) continue;
+      this.snapshots.set(windowId, next);
+    }
+    await saved;
+    this.publishOrganizationLayout();
+  }
+
   private takeSnapshot(windowId: string, loaded: PerWindowSnapshot): void {
     const snapshot = this.reconcileLandingSnapshot(windowId, loaded, "store");
     this.snapshots.set(windowId, snapshot);
@@ -163,12 +200,19 @@ export class PerWindowState {
     );
   }
 
-  get(windowId: string): PerWindowSnapshot {
+  private servedLandingSnapshot(windowId: string): PerWindowSnapshot {
     return this.reconcileLandingSnapshot(
       windowId,
       this.storedSnapshot(windowId),
       "serve",
     );
+  }
+
+  get(windowId: string): PerWindowSnapshot {
+    const snapshot = this.servedLandingSnapshot(windowId);
+    if (this.store === null) return snapshot;
+    this.projectedOrganizationWindows.add(windowId);
+    return this.store.projectOrganizationLayout(snapshot);
   }
 
   /** Every window's snapshot as main holds it, written to disk or not. */
@@ -389,6 +433,18 @@ export class PerWindowState {
       );
       this.events.emit("landing-lineage");
     }
+    let tabStripLayout = current.tabStripLayout;
+    if ("tabStripLayout" in patch) {
+      const offered = patch.tabStripLayout ?? null;
+      tabStripLayout =
+        this.store === null
+          ? offered
+          : this.store.admitOrganizationLayout(
+              offered,
+              current,
+              patch.organizationLayoutRevision ?? 0,
+            );
+    }
     const proposed: PerWindowSnapshot = {
       revision: (current.revision ?? 0) + 1,
       epicTabs:
@@ -411,16 +467,15 @@ export class PerWindowState {
       )
         ? activeLandingDraftId
         : null,
-      tabStripLayout:
-        "tabStripLayout" in patch
-          ? (patch.tabStripLayout ?? null)
-          : current.tabStripLayout,
+      tabStripLayout,
       activeRoute:
         "activeRoute" in patch
           ? (patch.activeRoute ?? null)
           : current.activeRoute,
     };
-    const next = this.reconcileLandingSnapshot(windowId, proposed, "store");
+    const admitted =
+      this.store?.withoutRetiredOrganizations(proposed) ?? proposed;
+    const next = this.reconcileLandingSnapshot(windowId, admitted, "store");
     this.snapshots.set(windowId, next);
     const acknowledgement: PerWindowStateUpdateAcknowledgement = {
       capabilities: this.capabilities(),
@@ -490,7 +545,7 @@ export class PerWindowState {
   ): Promise<void> {
     const changes: Record<string, PerWindowSnapshot> = {};
     for (const [windowId, rows] of sources) {
-      const current = this.get(windowId);
+      const current = this.servedLandingSnapshot(windowId);
       const selected = new Set(rows);
       const landingDrafts = current.landingDrafts.map((row) =>
         selected.has(row)
@@ -922,7 +977,7 @@ export class PerWindowState {
     destinationWindowId: string,
     draftId: string,
   ): LandingDraftTransfer | null {
-    const source = this.get(sourceWindowId);
+    const source = this.servedLandingSnapshot(sourceWindowId);
     const original = source.landingDrafts.find((draft) => draft.id === draftId);
     if (original === undefined) return null;
     const draft = { ...original, ownershipEpoch: randomUUID() };
@@ -1069,6 +1124,7 @@ export class PerWindowState {
 
   clear(windowId: string): void {
     this.snapshots.delete(windowId);
+    this.projectedOrganizationWindows.delete(windowId);
     this.store?.deleteWindowSnapshot(windowId);
     // Local listeners (e.g. the menu controller) still observe the wipe so they
     // rebuild; the IPC forwarder drops `origin: "clear"` before it can reach a

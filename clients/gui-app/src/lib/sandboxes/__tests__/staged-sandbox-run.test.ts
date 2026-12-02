@@ -263,7 +263,7 @@ describe("replacing a composer sandbox choice", () => {
     await dispatched.promise;
     const key = pendingSendSurfaceKey("adopted");
 
-    store.adopt(surfaceKey, key);
+    store.adopt(surfaceKey, key, null);
     await store.pick(surfaceKey, RESTING, RESTING.hostId);
     response.resolve(created);
     await running;

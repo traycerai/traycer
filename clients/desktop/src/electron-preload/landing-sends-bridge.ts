@@ -1,6 +1,7 @@
 import { ipcRenderer } from "electron";
 import type {
   LandingSendsView,
+  LandingDraftRetirementSnapshot,
   LandingSendsRequest,
   LandingSendsResponse,
 } from "@traycer-clients/shared/landing-send-operations";
@@ -11,6 +12,9 @@ import { subscribe, type Disposable, type Listener } from "./subscribe";
 export interface LandingSendsBridge {
   /** Synchronous: a change is answered once main has it on disk. */
   call(request: LandingSendsRequest): LandingSendsResponse;
+  onRetirementsChange(
+    handler: Listener<LandingDraftRetirementSnapshot>,
+  ): Disposable;
   onChange(handler: Listener<LandingSendsView | null>): Disposable;
 }
 
@@ -26,6 +30,11 @@ export function buildLandingSendsBridge(): LandingSendsBridge {
         ? (answer as LandingSendsResponse)
         : { kind: "unavailable", reason: "main did not answer" };
     },
+    onRetirementsChange: (handler) =>
+      subscribe<LandingDraftRetirementSnapshot>(
+        RunnerHostEvent.landingDraftRetirementsChange,
+        handler,
+      ),
     onChange: (handler) =>
       subscribe<LandingSendsView | null>(
         RunnerHostEvent.landingSendsChange,

@@ -1,4 +1,5 @@
-import { landingDraftMayRestore } from "./landing-draft-retirement";
+import type { LandingDraftRetirementMirror } from "@/lib/persist/landing-sends-port";
+import { landingDraftPresentation } from "./landing-draft-retirement";
 import { chatDraftAddressFromKey } from "@/lib/drafts/chat-draft-address";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
@@ -9,7 +10,6 @@ import { newChatBoundHostId } from "@/lib/drafts/draft-mirror-coordinator";
 import type { DraftState } from "@/stores/composer/composer-draft-store";
 import type { NewConversationModalDraftPatch } from "@/stores/epics/new-conversation-modal-store";
 import {
-  isOpenLandingDraft,
   landingRowIsForeign,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
@@ -79,6 +79,7 @@ export type DraftInventoryFilter = "current" | "all";
 export interface DraftInventoryInput {
   readonly scope: DraftInventoryScope;
   readonly filter: DraftInventoryFilter;
+  readonly landingRetirementView?: LandingDraftRetirementMirror;
   readonly landing: ReadonlyArray<LandingDraftTab>;
   /** Keyed by `chatDraftKey`, as the composer draft store keeps them. */
   readonly composer: Partial<Record<string, DraftState>>;
@@ -152,7 +153,12 @@ function landingRows(
   const activeId = input.scope.activeDraftId;
   const rows: DraftInventoryRow[] = [];
   for (const draft of input.landing) {
-    if (draft.id === activeId || !landingDraftMayRestore(draft.id)) continue;
+    if (
+      draft.id === activeId ||
+      landingDraftPresentation(draft.id, input.landingRetirementView) !==
+        "allowed"
+    )
+      continue;
     if (isEmptyLandingDraftContent(draft.content)) continue;
     rows.push({
       kind: "landing",
@@ -162,7 +168,7 @@ function landingRows(
         draft.lastTouchedAt,
         LANDING_DRAFT_TITLE_FALLBACK,
       ),
-      open: isOpenLandingDraft(draft),
+      open: !draft.closed,
       foreign: landingRowIsForeign(draft),
       ownerHostId: draft.ownerHostId,
     });

@@ -1,7 +1,9 @@
+import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import type {
   LandingDraftDeleteTarget,
+  LandingDraftRetirementSnapshot,
   LandingSendSettlement,
   LandingSendStamp,
   LandingSendsRequest,
@@ -28,7 +30,10 @@ import {
   type LandingDraftRetiredState,
   type LandingDraftRetirements,
 } from "./landing-draft-retirements";
-import type { UndeliveredSendsFs } from "./undelivered-sends-store";
+import type {
+  UndeliveredSendsClearFence,
+  UndeliveredSendsFs,
+} from "./undelivered-sends-store";
 
 export const LANDING_SENDS_FILE_NAME = "landing-sends.json";
 const TMP_FILE_NAME = `${LANDING_SENDS_FILE_NAME}.tmp`;
@@ -45,6 +50,7 @@ const RETRY_BASE_MS = 1_000;
 const RETRY_MAX_MS = 30_000;
 
 type LandingSendWrite =
+  | "retire-account"
   | "stamp"
   | "settle"
   | "retire-draft"
@@ -137,7 +143,13 @@ export class LandingSendStore {
   private readonly tmpPath: string;
   private status: StoreStatus = { kind: "unread" };
   private readonly changeListeners = new Set<() => void>();
+  private readonly retiredAccounts = new Set<string>();
+  private accountEvidenceReady = (): boolean => true;
   private readonly freshDraftIds = new Set<string>();
+  private retirementView: LandingDraftRetirementSnapshot = {
+    revision: 0,
+    retiredIds: null,
+  };
   private readonly retirementListeners = new Set<() => void>();
   private readonly stopLedger: () => void;
   private retry: DesktopStateTimer | null = null;
@@ -173,11 +185,35 @@ export class LandingSendStore {
     });
   }
 
+  accountOwnerHashes(cutoff: number): ReadonlySet<string> | null {
+    let text: string | null;
+    try {
+      text = this.options.fs.readFile(this.path);
+    } catch (error) {
+      if (!isMissing(error)) return null;
+      text = null;
+    }
+    const parsed = parseFile(text, cutoff, this.options.clock.now());
+    if (parsed.kind !== "ok") return null;
+    // A delivery's account route outlives sign-out, including an evicted receipt.
+    return new Set(
+      [...parsed.state.stamps.values()].map(({ accountId }) =>
+        credentialAccountHash(accountId),
+      ),
+    );
+  }
+
   /** Read the file. Called once the service has loaded, and again until it reads. */
   load(): void {
-    if (this.pendingDirectorySync && !this.syncDirectory()) return;
     const fence = this.options.ledger.clearFence();
-    if (fence === null) return;
+    if (fence !== null) this.loadWithFence(fence, true);
+  }
+
+  private loadWithFence(
+    fence: UndeliveredSendsClearFence,
+    publish: boolean,
+  ): void {
+    if (this.pendingDirectorySync && !this.syncDirectory()) return;
     let text: string | null;
     try {
       text = this.options.fs.readFile(this.path);
@@ -208,10 +244,67 @@ export class LandingSendStore {
       kind: "ready",
       state: parsed.kind === "ok" ? parsed.state : EMPTY_STATE,
     };
+    if (!this.removeRetiredSends(fence)) return;
     this.freshDraftIds.clear();
-    this.prune();
+    if (publish) {
+      this.prune();
+      this.emitRetirementChange();
+      this.emit();
+    }
+  }
+
+  /** Remove the account's active stamps. The host still owes deletion of delivered drafts. */
+  retireAccount(hash: string, fence: UndeliveredSendsClearFence): void {
+    this.retiredAccounts.add(hash);
+    if (this.status.kind !== "ready") this.loadWithFence(fence, false);
+    if (!this.removeRetiredSends(fence))
+      throw new Error("landing send retirement is held");
+    // A failed write before rename can leave an older copy in the temp file.
+    try {
+      this.options.fs.unlink(this.tmpPath);
+    } catch (error) {
+      if (!isMissing(error)) throw error;
+    }
+    if (!this.syncDirectory())
+      throw new Error("landing send retirement is not durable");
     this.emitRetirementChange();
     this.emit();
+  }
+
+  resumeAccount(hash: string): void {
+    this.retiredAccounts.delete(hash);
+  }
+
+  private removeRetiredSends(fence: UndeliveredSendsClearFence): boolean {
+    if (this.status.kind !== "ready") return false;
+    if (this.retiredAccounts.size === 0) return true;
+    const { state } = this.status;
+    const stamps = new Map(state.stamps);
+    const clearedStampIds = new Set(state.clearedStampIds);
+    for (const [id, stamp] of state.stamps) {
+      if (!this.isRetiredAccount(stamp.accountId)) continue;
+      stamps.delete(id);
+      clearedStampIds.delete(id);
+      this.createWindows.delete(id);
+    }
+    if (stamps.size === state.stamps.size) return true;
+    if (
+      this.commitAtGeneration(
+        { ...state, stamps, clearedStampIds },
+        "retire-account",
+        fence.generation,
+      )
+    )
+      return true;
+    this.hold("account retirement could not be saved", null);
+    return false;
+  }
+
+  private isRetiredAccount(accountId: string): boolean {
+    return (
+      this.retiredAccounts.size > 0 &&
+      this.retiredAccounts.has(credentialAccountHash(accountId))
+    );
   }
 
   dispose(): void {
@@ -262,6 +355,10 @@ export class LandingSendStore {
       : "live";
   }
 
+  retirementSnapshot(): LandingDraftRetirementSnapshot {
+    return this.retirementView;
+  }
+
   onRetirementChange(listener: () => void): () => void {
     this.retirementListeners.add(listener);
     return () => {
@@ -306,9 +403,18 @@ export class LandingSendStore {
     this.prune();
   }
 
+  setAccountRetirementEvidence(ready: () => boolean): void {
+    this.accountEvidenceReady = ready;
+  }
+
+  accountRetirementEvidenceChanged(): void {
+    this.emit();
+  }
+
   /** What every window hears: the stamps, and the deliveries still kept. */
   view(): LandingSendsView | null {
-    if (this.status.kind !== "ready") return null;
+    if (!this.accountEvidenceReady() || this.status.kind !== "ready")
+      return null;
     return this.viewOf(this.status.state);
   }
 
@@ -317,10 +423,18 @@ export class LandingSendStore {
     windowId: string | null,
     copies: LandingDraftCopies,
   ): LandingSendsAnswer {
+    if (request.kind === "retirement-view")
+      return unchanged({
+        kind: "retirement-view",
+        snapshot: this.retirementView,
+      });
     if (request.kind === "allocate-draft") {
       const draftId = randomUUID();
-      if (!this.retirementReady()) this.freshDraftIds.add(draftId);
-      return unchanged({ kind: "draft-allocated", draftId });
+      const heldRevision = this.retirementReady()
+        ? null
+        : this.retirementView.revision;
+      if (heldRevision !== null) this.freshDraftIds.add(draftId);
+      return unchanged({ kind: "draft-allocated", draftId, heldRevision });
     }
     if (request.kind === "check-draft") {
       const state = this.retiredState(request.draftId);
@@ -328,6 +442,11 @@ export class LandingSendStore {
         ? unchanged({ kind: "unavailable", reason: "the ledger is unread" })
         : unchanged({ kind: "draft-checked", delivered: state === "retired" });
     }
+    if (!this.accountEvidenceReady())
+      return unchanged({
+        kind: "unavailable",
+        reason: "account retirements are unread",
+      });
     // A file that could not be read is tried again on every call.
     if (this.status.kind === "held") this.load();
     const status = this.status;
@@ -377,7 +496,10 @@ export class LandingSendStore {
     state: LandingSendsState,
   ): LandingSendsAnswer {
     const { draftId, deleteTarget, hostDeleted, clearRevision } = request;
-    if (this.options.ledger.clearFence()?.revision !== clearRevision)
+    if (
+      this.options.ledger.clearFence()?.revision !== clearRevision ||
+      (deleteTarget !== null && this.isRetiredAccount(deleteTarget.accountId))
+    )
       return unchanged({ kind: "stale", view: this.viewOf(state) });
     const alreadyRetired = state.retirements.entries.has(draftId);
     let retirements = retireLandingDraftId(state.retirements, draftId);
@@ -433,6 +555,7 @@ export class LandingSendStore {
       return unchanged({ kind: "sending", view: this.viewOf(state) });
     if (
       windowId === null ||
+      this.isRetiredAccount(request.stamp.accountId) ||
       this.retiredState(request.draftId) !== "live" ||
       copies.fingerprint(windowId, request.draftId) !==
         request.stamp.fingerprint
@@ -546,6 +669,7 @@ export class LandingSendStore {
     state: LandingSendsState,
   ): LandingSendsAnswer {
     if (
+      this.isRetiredAccount(accountId) ||
       hostDeleteConfirmed(state, draftId) ||
       !state.deliveries.some(
         (delivery) =>
@@ -684,13 +808,23 @@ export class LandingSendStore {
   /** Publish the new ledger only after rename and directory sync. */
   private commit(proposed: LandingSendsState, what: LandingSendWrite): boolean {
     const fence = this.options.ledger.clearFence();
-    if (fence === null) return false;
+    return (
+      fence !== null &&
+      this.commitAtGeneration(proposed, what, fence.generation)
+    );
+  }
+
+  private commitAtGeneration(
+    proposed: LandingSendsState,
+    what: LandingSendWrite,
+    generation: number,
+  ): boolean {
     const next =
       what === "prune"
         ? proposed
         : boundRetirements(proposed, this.options.clock.now());
     try {
-      this.options.fs.writeFile(this.tmpPath, fileText(next, fence.generation));
+      this.options.fs.writeFile(this.tmpPath, fileText(next, generation));
       this.options.fs.rename(this.tmpPath, this.path);
     } catch (error) {
       const retries = this.writeFailures.get(what);
@@ -778,6 +912,23 @@ export class LandingSendStore {
   }
 
   private emitRetirementChange(): void {
+    const previous = this.retirementView;
+    const entries =
+      this.status.kind === "ready"
+        ? this.status.state.retirements.entries
+        : null;
+    const membershipChanged =
+      entries === null
+        ? previous.retiredIds !== null
+        : previous.retiredIds === null ||
+          previous.retiredIds.length !== entries.size ||
+          previous.retiredIds.some((id) => !entries.has(id));
+    if (membershipChanged) {
+      this.retirementView = {
+        revision: previous.revision + 1,
+        retiredIds: entries === null ? null : [...entries.keys()],
+      };
+    }
     for (const listener of [...this.retirementListeners]) listener();
   }
 

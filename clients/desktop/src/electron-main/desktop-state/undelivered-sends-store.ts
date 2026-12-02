@@ -37,6 +37,13 @@ import {
   loggableError,
 } from "@traycer-clients/shared/platform/desktop-state-fault";
 
+import {
+  accountSendKeys,
+  failedHandoffExpiresAt,
+  sendEntryOwnedBy,
+  undeliveredSendAccountHashes,
+} from "./undelivered-send-retirement";
+
 export const UNDELIVERED_SENDS_FILE_NAME = "undelivered-sends.json";
 const TMP_FILE_NAME = `${UNDELIVERED_SENDS_FILE_NAME}.tmp`;
 /**
@@ -58,6 +65,7 @@ export const UNDELIVERED_SENDS_CLEARED_BY_STORE: ReadonlySet<string> = new Set([
  * created after the clear listed the folder is still the clear's.
  */
 const HELD_JOURNAL_PREFIX = "undelivered-sends.held-";
+const QUARANTINED_FILE_PREFIX = "undelivered-sends.unreadable-";
 /** The record envelope `DesktopStateService` writes, so its clear keeps a current file. */
 const FORMAT_VERSION = 1;
 /**
@@ -231,6 +239,8 @@ export interface UndeliveredSendsAnswer {
   readonly evictedKeys: readonly string[];
 }
 
+const NO_RETIRED_ACCOUNTS: ReadonlySet<string> = new Set();
+
 /**
  * The desktop's only copy of a message a person sent before it was
  * delivered: initial-chat handoffs, staged sandbox creates and pending
@@ -249,6 +259,12 @@ export class UndeliveredSendsStore {
   /** The text this process last saw on disk; `null` when there was no file. */
   private text: string | null = null;
   private retry: DesktopStateTimer | null = null;
+  private expiry: DesktopStateTimer | null = null;
+  private readonly retiredAccounts = new Set<string>();
+  private accountEvidenceReady = (): boolean => true;
+  private legacyRetiredAccounts: (
+    entries: ReadonlyMap<string, string>,
+  ) => ReadonlySet<string> = () => NO_RETIRED_ACCOUNTS;
   private retryAttempt = 0;
   private unreadableJournalReported = false;
   private writeFailures = 0;
@@ -351,65 +367,108 @@ export class UndeliveredSendsStore {
     });
   }
 
+  setAccountRetirementEvidence(
+    ready: () => boolean,
+    retiredAccounts: (
+      entries: ReadonlyMap<string, string>,
+    ) => ReadonlySet<string>,
+  ): void {
+    this.accountEvidenceReady = ready;
+    this.legacyRetiredAccounts = retiredAccounts;
+  }
+
+  accountRetirementEvidenceChanged(): void {
+    if (this.accountEvidenceReady() && this.state.kind !== "ready") this.load();
+    else this.emitAll();
+  }
+
+  /** Read the owners before the account evidence lets the records load. */
+  accountOwnerHashes(cutoff: number): ReadonlySet<string> | null {
+    const live = this.readRecoverableLive(cutoff);
+    if (live === null) return null;
+    const { parsed } = live;
+    const hashes = new Set(undeliveredSendAccountHashes(parsed.entries));
+    if (this.state.kind === "ready") {
+      for (const hash of undeliveredSendAccountHashes(this.state.entries))
+        hashes.add(hash);
+    }
+    let names: readonly string[];
+    try {
+      names = this.sendDirectoryFiles();
+    } catch {
+      return null;
+    }
+    const quarantined = this.quarantinedImportReceipt(parsed.imported, names);
+    if (quarantined === null) return null;
+    // Retirement can rewrite the file from this ready snapshot after discovery.
+    if (quarantined && this.state.kind === "ready" && !this.state.imported)
+      this.state = { ...this.state, imported: true };
+    for (const name of names) {
+      if (
+        !name.startsWith(HELD_JOURNAL_PREFIX) ||
+        !name.endsWith(".json") ||
+        parsed.replayed.includes(name) ||
+        this.options.ledger.clearOwes(name)
+      )
+        continue;
+      const read = this.readJournal(name);
+      if (read.kind === "error") return null;
+      if (read.kind !== "journal") continue;
+      for (const hash of undeliveredSendAccountHashes(read.journal.writes))
+        hashes.add(hash);
+    }
+    return hashes;
+  }
+
   /** Read the file. Called once the service has loaded, before any window exists. */
   load(): void {
+    if (!this.accountEvidenceReady()) return;
     const fence = this.options.ledger.clearFence();
     if (fence === null) {
       if (this.state.kind !== "journaling") this.startJournal();
       return;
     }
+    this.loadWithFence(fence);
+  }
+
+  private loadWithFence(fence: UndeliveredSendsClearFence): void {
     const wasServing = this.state.kind === "ready";
     const wasJournaling = this.state.kind === "journaling";
-    const read = this.readLive();
-    if (read.kind === "error") {
-      this.hold("could not read the file", true, read.error);
+    const live = this.readRecoverableLive(fence.cutoff);
+    if (live === null) return;
+    const { text, parsed } = live;
+    // A prior launch's legacy import receipt is usable once proven on disk.
+    if (parsed.imported) {
+      try {
+        this.options.fs.syncDirectory(this.options.directory);
+      } catch (error) {
+        this.hold("could not prove the file", true, error);
+        return;
+      }
+    }
+    let files: readonly string[];
+    try {
+      files = this.sendDirectoryFiles();
+    } catch (error) {
+      this.keepJournaling("could not list the held sends", error);
       return;
     }
-    const parsed = parseFile(read.text, fence.cutoff);
-    let base: ReadyState;
-    switch (parsed.kind) {
-      case "ok":
-        // A legacy import's receipt is what lets its stage go: one an earlier
-        // launch left unproven is served, or written over, only once proven.
-        if (parsed.imported) {
-          try {
-            this.options.fs.syncDirectory(this.options.directory);
-          } catch (error) {
-            this.hold("could not prove the file", true, error);
-            return;
-          }
-        }
-        this.text = read.text;
-        this.replayedJournals = parsed.replayed;
-        base = {
-          kind: "ready",
-          // No window can have seen a record from before this load, so a
-          // tombstone has nothing left to fence.
-          entries: withoutTombstones(parsed.entries),
-          imported: parsed.imported,
-          wipedBeforeImport: parsed.wipedBeforeImport,
-        };
-        break;
-      case "newer":
-        this.hold("a newer build wrote this file", false, null);
-        return;
-      case "unreadable":
-        if (!this.setAside(parsed.reason)) return;
-        this.text = null;
-        // Its receipt cannot be read, which is no proof it is absent: legacy
-        // sends it may have taken in, and that were delivered since, must not
-        // come back.
-        base = {
-          kind: "ready",
-          entries: new Map(),
-          imported: true,
-          wipedBeforeImport: new Set(),
-        };
-        break;
-    }
-    const replayed = this.replayJournals(base, fence);
+    const quarantined = this.quarantinedImportReceipt(parsed.imported, files);
+    if (quarantined === null) return;
+    this.text = text;
+    this.replayedJournals = parsed.replayed;
+    const base: ReadyState = {
+      kind: "ready",
+      // No window has seen a record from before this load.
+      entries: withoutTombstones(parsed.entries),
+      imported: parsed.imported || quarantined,
+      wipedBeforeImport: parsed.wipedBeforeImport,
+    };
+    const replayed = this.replayJournals(base, fence, files);
     if (replayed === null) return;
     this.state = replayed;
+    if (!this.removeRetiredEntries(fence)) return;
+    this.scheduleFailedHandoffExpiry();
     // A replayed tombstone may mask a record of the file no window saw: it
     // stays until every window has listed again, which the notice below asks.
     this.tombstones.clear();
@@ -425,7 +484,7 @@ export class UndeliveredSendsStore {
       }
     }
     // A clear's rewrite that never landed: the cleared bytes still leave.
-    if (replayed === base && parsed.kind === "ok" && parsed.cleared)
+    if (replayed === base && parsed.cleared)
       this.rewriteCleared(fence.generation);
     cancelTimer(this.retry);
     this.retry = null;
@@ -438,7 +497,111 @@ export class UndeliveredSendsStore {
     if (!wasServing) this.emitAll();
   }
 
+  /** Use the same keys for a live sign-out and for its receipt after restart. */
+  retireAccount(hash: string, fence: UndeliveredSendsClearFence): void {
+    this.retiredAccounts.add(hash);
+    if (this.state.kind !== "ready") this.loadWithFence(fence);
+    if (this.state.kind !== "ready" || !this.removeRetiredEntries(fence))
+      throw new Error("undelivered send retirement is held");
+    this.unlinkIfPresent(this.tmpPath);
+    if (
+      !this.syncFolder() ||
+      this.owedRemovals.size > 0 ||
+      this.owedProof.size > 0
+    )
+      throw new Error("undelivered send retirement is not durable");
+  }
+
+  resumeAccount(hash: string): void {
+    this.retiredAccounts.delete(hash);
+  }
+
+  private removeRetiredEntries(fence: UndeliveredSendsClearFence): boolean {
+    if (this.state.kind !== "ready") return false;
+    const current = this.state;
+    // A restarted renderer has no live tombstones, but the saved file may
+    // still name the account in their initial-chat keys.
+    const disk =
+      this.retiredAccounts.size === 0 ? null : parseFile(this.text, 0);
+    const saved = disk?.kind === "ok" ? disk.entries : current.entries;
+    const keys = accountSendKeys(saved, this.retiredAccounts);
+    const now = this.options.clock.now();
+    for (const [key, value] of current.entries) {
+      const expires = failedHandoffExpiresAt(key, value);
+      if (expires !== null && expires <= now) keys.add(key);
+    }
+    const removed = [...keys].filter(
+      (key) => saved.has(key) || current.entries.has(key),
+    );
+    if (removed.length === 0) return true;
+    const entries = new Map(current.entries);
+    for (const key of removed) entries.delete(key);
+    const next = { ...current, entries };
+    const text = fileText(next, fence.generation, this.replayedJournals);
+    const outcome = this.writeText(text);
+    if (outcome.kind !== "committed") {
+      this.hold(
+        "could not finish undelivered send cleanup",
+        true,
+        outcome.error,
+      );
+      this.emitAll();
+      return false;
+    }
+    this.state = next;
+    this.text = text;
+    this.seq += 1;
+    for (const key of removed) this.tombstones.delete(key);
+    const stores = new Set(removed.map(undeliveredSendStoreOf));
+    for (const windowId of this.observations.keys())
+      for (const name of stores)
+        if (name !== null) this.raiseFloor(windowId, name, this.seq);
+    this.emit(removed);
+    return true;
+  }
+
+  private scheduleFailedHandoffExpiry(): void {
+    this.expiry?.cancel();
+    this.expiry = null;
+    if (this.state.kind !== "ready") return;
+    let next = Infinity;
+    for (const [key, value] of this.state.entries) {
+      const timestamp = failedHandoffExpiresAt(key, value);
+      if (timestamp !== null) next = Math.min(next, timestamp);
+    }
+    if (next === Infinity) return;
+    this.expiry = this.options.clock.schedule(
+      Math.max(0, next - this.options.clock.now()),
+      () => {
+        this.expiry = null;
+        const liveFence = this.options.ledger.clearFence();
+        if (liveFence !== null && this.removeRetiredEntries(liveFence))
+          this.scheduleFailedHandoffExpiry();
+      },
+    );
+  }
+
+  private legacyEntries(
+    offered: Readonly<Record<string, string>>,
+  ): ReadonlyMap<string, string> {
+    const entries = new Map(Object.entries(offered));
+    for (const key of accountSendKeys(
+      entries,
+      this.legacyRetiredAccounts(entries),
+    ))
+      entries.delete(key);
+    return entries;
+  }
+
+  private retiredEntry(key: string, value: string): boolean {
+    for (const hash of this.retiredAccounts)
+      if (sendEntryOwnedBy(key, value, hash)) return true;
+    return false;
+  }
+
   dispose(): void {
+    this.expiry?.cancel();
+    this.expiry = null;
     this.stopLedger();
     this.stopClearNames();
     cancelTimer(this.cleanup);
@@ -461,7 +624,7 @@ export class UndeliveredSendsStore {
    * held, which makes image collection hold.
    */
   rootHashes(): Iterable<string> {
-    if (this.state.kind !== "ready") {
+    if (!this.accountEvidenceReady() || this.state.kind !== "ready") {
       throw new Error("undelivered sends are not readable");
     }
     return undeliveredSendImageHashes(this.state.entries);
@@ -475,6 +638,8 @@ export class UndeliveredSendsStore {
    * only then may the stage that holds the batch go.
    */
   applyLegacy(entries: Readonly<Record<string, string>>): void {
+    if (!this.accountEvidenceReady())
+      throw new Error("account retirements are unread");
     if (this.state.kind !== "ready") this.load();
     const fence = this.options.ledger.clearFence();
     const ready = this.state;
@@ -488,7 +653,7 @@ export class UndeliveredSendsStore {
     }
     const next = new Map(ready.entries);
     const changed: string[] = [];
-    for (const [key, value] of Object.entries(entries)) {
+    for (const [key, value] of this.legacyEntries(entries)) {
       const store = undeliveredSendStoreOf(key);
       if (
         store === null ||
@@ -511,6 +676,7 @@ export class UndeliveredSendsStore {
     );
     // Local Storage's own record maps carry tombstones too.
     this.markUnmarkedTombstones();
+    this.scheduleFailedHandoffExpiry();
     if (changed.length > 0) this.emit(changed);
   }
 
@@ -543,6 +709,8 @@ export class UndeliveredSendsStore {
     request: UndeliveredSendsRequest,
     caller: UndeliveredSendsCaller,
   ): UndeliveredSendsAnswer {
+    if (!this.accountEvidenceReady())
+      return unavailable("account retirements are unread");
     this.forgetClosedWindows(caller.liveWindowIds);
     // Nothing is read or written under a Clear before its proof, journal
     // included: the Clear's proven change empties the store and its journal.
@@ -558,6 +726,17 @@ export class UndeliveredSendsStore {
     ) {
       return unavailable("earlier sends are still being taken in");
     }
+    if (
+      request.kind === "write" &&
+      request.writes.some(
+        (write) =>
+          (write.kind === "put" ||
+            write.kind === "create" ||
+            write.kind === "put-retry") &&
+          this.retiredEntry(write.key, write.value),
+      )
+    )
+      return unavailable("the account was retired");
     if (
       (this.state.kind === "held" || this.state.kind === "journaling") &&
       this.state.retry
@@ -646,6 +825,15 @@ export class UndeliveredSendsStore {
           fence,
         );
         if (committed !== null) return unavailable(committed);
+        if (
+          applied.changedKeys.some((key) => {
+            const value = entries.get(key);
+            return (
+              value !== undefined && failedHandoffExpiresAt(key, value) !== null
+            );
+          })
+        )
+          this.scheduleFailedHandoffExpiry();
         this.seq += 1;
         for (const { key, heldBy } of reclaimed) {
           const mark = this.tombstones.get(key);
@@ -801,17 +989,12 @@ export class UndeliveredSendsStore {
   private replayJournals(
     base: ReadyState,
     fence: UndeliveredSendsClearFence,
+    directoryFiles: readonly string[],
   ): ReadyState | null {
     const own = this.state.kind === "journaling" ? this.state.journal : null;
-    // One listing: what it shows is replayed or cleaned, never lost to a
-    // second listing that fails.
-    let files: readonly string[];
-    try {
-      files = this.heldFileNames();
-    } catch (error) {
-      this.keepJournaling("could not list the held sends", error);
-      return null;
-    }
+    const files = directoryFiles.filter((name) =>
+      name.startsWith(HELD_JOURNAL_PREFIX),
+    );
     const names = files.filter((name) => name.endsWith(".json")).sort();
     if (!this.settleUndecidedJournal()) {
       this.keepJournaling("held sends are not proven saved yet", null);
@@ -870,6 +1053,8 @@ export class UndeliveredSendsStore {
         ).entries,
       );
     }
+    for (const key of accountSendKeys(entries, this.retiredAccounts))
+      entries.delete(key);
     const next: ReadyState = {
       kind: "ready",
       entries,
@@ -987,21 +1172,21 @@ export class UndeliveredSendsStore {
   }
 
   private journalNames(): readonly string[] {
-    return this.heldFileNames()
-      .filter((name) => name.endsWith(".json"))
+    return this.sendDirectoryFiles()
+      .filter(
+        (name) =>
+          name.startsWith(HELD_JOURNAL_PREFIX) && name.endsWith(".json"),
+      )
       .sort();
   }
 
-  /** Every journal and kept copy in the folder. */
-  private heldFileNames(): readonly string[] {
-    let names: readonly string[];
+  private sendDirectoryFiles(): readonly string[] {
     try {
-      names = this.options.fs.readdir(this.options.directory);
+      return this.options.fs.readdir(this.options.directory);
     } catch (error) {
       if (errorCode(error) === "ENOENT") return [];
       throw error;
     }
-    return names.filter((name) => name.startsWith(HELD_JOURNAL_PREFIX));
   }
 
   private readJournal(
@@ -1190,7 +1375,9 @@ export class UndeliveredSendsStore {
       this.state = {
         kind: "ready",
         entries: parsed.entries,
-        imported: parsed.imported,
+        imported:
+          parsed.imported ||
+          (this.state.kind === "ready" && this.state.imported),
         wipedBeforeImport: parsed.wipedBeforeImport,
       };
       // A tombstone reclaimed in memory may be back with the older file.
@@ -1522,11 +1709,60 @@ export class UndeliveredSendsStore {
     }
   }
 
+  private readRecoverableLive(cutoff: number): ReadableSendsFile | null {
+    const read = this.readLive();
+    if (read.kind === "error") {
+      this.hold("could not read the file", true, read.error);
+      return null;
+    }
+    const parsed = parseFile(read.text, cutoff);
+    switch (parsed.kind) {
+      case "ok":
+        return { text: read.text, parsed };
+      case "newer":
+        this.hold("a newer build wrote this file", false, null);
+        return null;
+      case "unreadable":
+        return this.setAside(parsed.reason)
+          ? { text: null, parsed: EMPTY_SENDS_FILE }
+          : null;
+    }
+  }
+
+  /**
+   * A proven quarantine closes legacy import even if a replacement live file
+   * carries an older decision.
+   */
+  private quarantinedImportReceipt(
+    imported: boolean,
+    files: readonly string[],
+  ): boolean | null {
+    if (
+      imported ||
+      !files.some(
+        (name) =>
+          name.startsWith(QUARANTINED_FILE_PREFIX) && name.endsWith(".json"),
+      )
+    )
+      return false;
+    try {
+      this.options.fs.syncDirectory(this.options.directory);
+      return true;
+    } catch (error) {
+      this.hold(
+        "could not prove the unreadable file was set aside",
+        true,
+        error,
+      );
+      return null;
+    }
+  }
+
   /** Move an unreadable file aside so its bytes are kept. Answers whether it moved. */
   private setAside(reason: string): boolean {
     const to = join(
       this.options.directory,
-      `undelivered-sends.unreadable-${this.options.clock.now()}.json`,
+      `${QUARANTINED_FILE_PREFIX}${this.options.clock.now()}.json`,
     );
     try {
       this.options.fs.rename(this.path, to);
@@ -1602,32 +1838,38 @@ export class UndeliveredSendsStore {
   }
 }
 
+interface ValidSendsFile {
+  readonly kind: "ok";
+  readonly entries: ReadonlyMap<string, string>;
+  readonly imported: boolean;
+  readonly wipedBeforeImport: ReadonlySet<UndeliveredSendStoreName>;
+  /** Written before the clear cutoff: its entries are not served. */
+  readonly cleared: boolean;
+  readonly replayed: readonly string[];
+}
+
+interface ReadableSendsFile {
+  readonly text: string | null;
+  readonly parsed: ValidSendsFile;
+}
+
+const EMPTY_SENDS_FILE: ValidSendsFile = {
+  kind: "ok",
+  entries: new Map(),
+  imported: false,
+  wipedBeforeImport: new Set(),
+  cleared: false,
+  replayed: [],
+};
+
 type ParsedFile =
-  | {
-      readonly kind: "ok";
-      readonly entries: ReadonlyMap<string, string>;
-      readonly imported: boolean;
-      readonly wipedBeforeImport: ReadonlySet<UndeliveredSendStoreName>;
-      /** Written before the clear cutoff: its entries are not served. */
-      readonly cleared: boolean;
-      /** The held journals its entries already hold. */
-      readonly replayed: readonly string[];
-    }
+  | ValidSendsFile
   | { readonly kind: "newer" }
   | { readonly kind: "unreadable"; readonly reason: string };
 
 /** A missing file is an empty, unimported store; one below the clear cutoff is cleared. */
 function parseFile(text: string | null, cutoff: number): ParsedFile {
-  if (text === null) {
-    return {
-      kind: "ok",
-      entries: new Map(),
-      imported: false,
-      wipedBeforeImport: new Set(),
-      cleared: false,
-      replayed: [],
-    };
-  }
+  if (text === null) return EMPTY_SENDS_FILE;
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
