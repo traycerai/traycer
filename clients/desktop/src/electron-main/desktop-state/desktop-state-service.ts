@@ -2028,11 +2028,7 @@ export class DesktopStateService {
     };
     try {
       await this.retireStagedLegacySends(hash);
-      const prefix = `${legacyStem("sends")}.`;
-      for (const name of await this.listDirectory()) {
-        if (name.startsWith(prefix) && name.endsWith(".tmp"))
-          await this.unlinkIfPresent(join(this.options.directory, name));
-      }
+      await this.removeAccountFileCopies(hash);
       for (const cleanup of this.accountRetirementCleanups)
         await cleanup(hash, fence);
       return true;
@@ -2042,6 +2038,38 @@ export class DesktopStateService {
         error,
       });
       return false;
+    }
+  }
+
+  private async removeAccountFileCopies(hash: string): Promise<void> {
+    const sendPrefix = `${legacyStem("sends")}.`;
+    const prefixes = [...this.routesByKey.values()]
+      .filter(({ scope }) => scope === "account")
+      .map(({ file }) => `${file}.${hash}.`);
+    let removed = false;
+    for (const name of await this.listDirectory()) {
+      if (
+        (name.startsWith(sendPrefix) && name.endsWith(".tmp")) ||
+        prefixes.some(
+          (prefix) =>
+            name.startsWith(prefix) &&
+            (name.endsWith(".tmp") ||
+              (name.startsWith(`${prefix}unreadable-`) &&
+                name.endsWith(".json"))),
+        )
+      ) {
+        await this.unlinkIfPresent(join(this.options.directory, name));
+        removed = true;
+      }
+    }
+    // The cutoff write syncs this same directory. On retry a missing copy
+    // still precedes the proof of the cutoff.
+    if (removed) {
+      const outcome = await this.syncFolder();
+      if (outcome.kind !== "committed")
+        throw new Error("could not retire account file copies", {
+          cause: outcome.error,
+        });
     }
   }
 
@@ -3492,8 +3520,9 @@ export class DesktopStateService {
       const prefix = `${route.file}.`;
       for (const name of names) {
         if (!name.startsWith(prefix) || !name.endsWith(".json")) continue;
-        const hash = name.slice(prefix.length, -".json".length);
-        if (!ACCOUNT_HASH_PATTERN.test(hash)) continue;
+        const suffix = name.slice(prefix.length, -".json".length);
+        const hash = suffix.split(".unreadable-", 1)[0];
+        if (hash === undefined || !ACCOUNT_HASH_PATTERN.test(hash)) continue;
         const stem = `${route.file}.${hash}`;
         this.records.set(stem, newRecordUnit(route, null, stem));
       }
@@ -5494,7 +5523,12 @@ function withoutRetiredLegacySends(
     Object.entries(legacyBatchSchemas.sends.parse(batch).entries),
   );
   const headers = normalizeLegacySendHeaders(entries);
-  const removed = accountSendKeys(entries, retire(entries), orphanedStages);
+  const removed = accountSendKeys(
+    entries,
+    retire(entries),
+    orphanedStages,
+    undefined,
+  );
   if (headers.length === 0 && removed.size === 0) return batch;
   for (const key of removed) entries.delete(key);
   return { entries: Object.fromEntries(entries) };

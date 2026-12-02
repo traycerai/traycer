@@ -817,6 +817,266 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     }
   });
 
+  it("removes the outgoing account's routed record quarantine before completing sign-out", async () => {
+    const auth = makeStore();
+    const opts = { sharedRecords: true } as const;
+    await auth.signIn(
+      { token: "prefs-owner", refreshToken: "refresh" },
+      IDENTITY,
+    );
+    const app = await registerAccountRetirement(auth, "prefs-owner", opts);
+    await app.dispose();
+    const dir = join(homeDir, "desktop-state");
+    const hash = credentialAccountHash(IDENTITY.id);
+    const stem = "composer-run-settings." + hash;
+    const path = join(dir, stem + ".json");
+    expect(readFileSync(path, "utf8")).toContain("saved-a-pick");
+    writeFileSync(path, readFileSync(path, "utf8").trimEnd().slice(0, -1));
+    const sibling = join(
+      dir,
+      `composer-run-settings.${credentialAccountHash("other-account")}.unreadable-1.json`,
+    );
+    writeFileSync(sibling, "recoverable sibling pick");
+    expect((await auth.deleteIfAccount(IDENTITY.id)).kind).toBe("deleted");
+    const restarted = await registerAccountRetirement(makeStore(), null, {
+      seedPicks: false,
+      sharedRecords: true,
+    });
+    try {
+      expect(restarted.state.sharedAccountRecordsReady()).toBe(true);
+      expect(
+        restarted.state.accountRetirementReceipt(IDENTITY.id),
+      ).not.toBeNull();
+      expect(readdirSync(dir).filter((name) => name.startsWith(stem))).toEqual(
+        [],
+      );
+      expect(readFileSync(sibling, "utf8")).toBe("recoverable sibling pick");
+    } finally {
+      await restarted.dispose();
+    }
+  });
+
+  it.each(["temp", "quarantine"] as const)(
+    "scrubs retired org layout fields in a window file %s",
+    async (kind) => {
+      const auth = makeStore();
+      const opts = { seedPicks: false, sharedRecords: true } as const;
+      await auth.signIn(
+        { token: "layout-owner", refreshToken: "refresh" },
+        IDENTITY,
+      );
+      const app = await registerAccountRetirement(auth, "layout-owner", opts);
+      const path = join(homeDir, "desktop-windows.json");
+      try {
+        await app.shared?.liveWindows.update("w1", {
+          tabStripLayout: {
+            version: 2,
+            items: [],
+            customizations: {
+              old: {
+                organizationOwnerId: IDENTITY.id,
+                color: "outgoing-private-layout",
+              },
+              other: {
+                organizationOwnerId: "other-account",
+                color: "retained-layout",
+              },
+            },
+          },
+        });
+      } finally {
+        await app.dispose();
+      }
+      const saved = readFileSync(path, "utf8");
+      if (kind === "temp") writeFileSync(path + ".12345.1.tmp", saved);
+      else writeFileSync(path, saved.trimEnd().slice(0, -1));
+      expect((await auth.deleteIfAccount(IDENTITY.id)).kind).toBe("deleted");
+      const restarted = await registerAccountRetirement(
+        makeStore(),
+        null,
+        opts,
+      );
+      try {
+        expect(restarted.state.sharedAccountRecordsReady()).toBe(true);
+        const files = readdirSync(homeDir).filter((name) =>
+          name.startsWith("desktop-windows"),
+        );
+        const data = files
+          .map((name) => readFileSync(join(homeDir, name), "utf8"))
+          .join("\n");
+        expect(data).not.toContain("outgoing-private-layout");
+        expect(data).toContain("retained-layout");
+      } finally {
+        await restarted.dispose();
+      }
+    },
+  );
+
+  it("retires outgoing text from an unreadable held sends journal before recording sign-out", async () => {
+    const auth = makeStore();
+    const opts = { seedPicks: false, sharedRecords: true } as const;
+    await auth.signIn(
+      { token: "journal-owner", refreshToken: "refresh" },
+      IDENTITY,
+    );
+    const app = await registerAccountRetirement(auth, "journal-owner", opts);
+    await app.dispose();
+    const [initial] = UNDELIVERED_SEND_STORE_NAMES;
+    const outgoing = undeliveredSendRecordKey(
+      initial,
+      IDENTITY.id + "\u001fprivate",
+    );
+    const keep = undeliveredSendRecordKey(
+      initial,
+      "other-account\u001fprivate",
+    );
+    const dir = join(homeDir, "desktop-state");
+    const journal = join(dir, "undelivered-sends.held-torn-review.json");
+    writeFileSync(
+      journal,
+      JSON.stringify({
+        formatVersion: 1,
+        generation: 0,
+        body: {
+          seq: 1,
+          writes: {
+            [outgoing]: JSON.stringify({
+              userId: IDENTITY.id,
+              content: "outgoing private journal text",
+            }),
+            [keep]: JSON.stringify({
+              userId: "other-account",
+              content: "sibling journal text",
+            }),
+          },
+          caps: {},
+        },
+      }).slice(0, -1),
+    );
+    writeFileSync(
+      `${journal}.prev`,
+      JSON.stringify({
+        formatVersion: 1,
+        generation: 0,
+        body: {
+          seq: 1,
+          writes: {
+            [outgoing]: JSON.stringify({
+              userId: IDENTITY.id,
+              content: "outgoing private backup text",
+            }),
+            [keep]: JSON.stringify({
+              userId: "other-account",
+              content: "sibling backup text",
+            }),
+          },
+          caps: {},
+        },
+      }),
+    );
+    expect((await auth.deleteIfAccount(IDENTITY.id)).kind).toBe("deleted");
+    const restarted = await registerAccountRetirement(makeStore(), null, opts);
+    try {
+      expect(restarted.state.sharedAccountRecordsReady()).toBe(true);
+      expect(
+        restarted.state.accountRetirementReceipt(IDENTITY.id),
+      ).not.toBeNull();
+      const data = readdirSync(dir)
+        .filter((name) => name.startsWith("undelivered-sends"))
+        .map((name) => readFileSync(join(dir, name), "utf8"))
+        .join("\n");
+      expect(data).not.toContain("outgoing private journal text");
+      expect(data).not.toContain("outgoing private backup text");
+      expect(data).toContain("sibling journal text");
+      expect(data).toContain("sibling backup text");
+      expect(
+        restarted.shared?.undelivered.call(
+          { kind: "get", key: keep },
+          { windowId: "w1", liveWindowIds: ["w1"] },
+        ).response,
+      ).toMatchObject({ kind: "value", value: null });
+    } finally {
+      await restarted.dispose();
+    }
+  });
+
+  it("retires old ownerless stages from an archive when their pending send did not survive", async () => {
+    const auth = makeStore();
+    const opts = { seedPicks: false, sharedRecords: true } as const;
+    await auth.signIn(
+      { token: "orphan-owner", refreshToken: "refresh" },
+      IDENTITY,
+    );
+    const app = await registerAccountRetirement(auth, "orphan-owner", opts);
+    await app.dispose();
+    const [initial, staged, pending] = UNDELIVERED_SEND_STORE_NAMES;
+    const dir = join(homeDir, "desktop-state");
+    const path = join(dir, UNDELIVERED_SENDS_FILE_NAME);
+    const orphan = undeliveredSendRecordKey(
+      staged,
+      "pending-send:lost-owner-parent",
+    );
+    const otherStage = undeliveredSendRecordKey(
+      staged,
+      "pending-send:other-parent",
+    );
+    const otherSend = undeliveredSendRecordKey(pending, "other-parent");
+    const outgoingHandoff = undeliveredSendRecordKey(
+      initial,
+      IDENTITY.id + "\u001fprivate",
+    );
+    writeFileSync(
+      path,
+      JSON.stringify({
+        formatVersion: 1,
+        generation: 0,
+        imported: true,
+        body: {
+          entries: {
+            [orphan]: JSON.stringify({
+              target: { kind: "existing", hostId: "outgoing-orphan-pick" },
+            }),
+            [otherStage]: JSON.stringify({
+              target: { kind: "existing", hostId: "healthy-other-pick" },
+            }),
+            [outgoingHandoff]: JSON.stringify({
+              userId: IDENTITY.id,
+              content: "known outgoing row",
+            }),
+          },
+        },
+      }).slice(0, -1),
+    );
+    writeFileSync(
+      join(dir, "undelivered-sends.unreadable-parent.json"),
+      JSON.stringify({
+        formatVersion: 1,
+        body: {
+          entries: {
+            [otherSend]: JSON.stringify({
+              userId: "other-account",
+              content: "healthy other send",
+            }),
+          },
+        },
+      }),
+    );
+    expect((await auth.deleteIfAccount(IDENTITY.id)).kind).toBe("deleted");
+    const restarted = await registerAccountRetirement(makeStore(), null, opts);
+    try {
+      expect(restarted.state.sharedAccountRecordsReady()).toBe(true);
+      const data = readdirSync(dir)
+        .filter((name) => name.startsWith("undelivered-sends.unreadable-"))
+        .map((name) => readFileSync(join(dir, name), "utf8"))
+        .join("\n");
+      expect(data).not.toContain("known outgoing row");
+      expect(data).toContain("healthy-other-pick");
+      expect(data).not.toContain("outgoing-orphan-pick");
+    } finally {
+      await restarted.dispose();
+    }
+  });
+
   it.each(["live", "while quit", "while quit with unread WAL"] as const)(
     "retires shared account records after real sign-out (%s)",
     async (when) => {

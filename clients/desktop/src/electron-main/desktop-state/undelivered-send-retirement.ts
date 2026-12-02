@@ -133,6 +133,7 @@ export function accountSendKeys(
   entries: ReadonlyMap<string, string>,
   hashes: ReadonlySet<string>,
   orphanedStages: "keep" | "remove",
+  otherEntries: ReadonlyMap<string, string> | undefined,
 ): Set<string> {
   const keys = new Set<string>();
   if (hashes.size === 0) return keys;
@@ -152,7 +153,14 @@ export function accountSendKeys(
         PENDING,
         stageId.slice(PENDING_STAGE.length),
       );
-      if (readSendEntry(entries.get(parent) ?? "null") === null) {
+      const parentValue = otherEntries?.get(parent) ?? entries.get(parent);
+      const parentRecord = readSendEntry(parentValue ?? "null");
+      if (
+        parentRecord === null ||
+        (otherEntries !== undefined &&
+          (typeof parentRecord.userId !== "string" ||
+            hashes.has(credentialAccountHash(parentRecord.userId))))
+      ) {
         keys.add(key);
         keys.add(undeliveredSendRecordKey(STAGED, RETRY + stageId));
       }

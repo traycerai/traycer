@@ -1,4 +1,4 @@
-import { findNodeAtLocation, parseTree } from "jsonc-parser";
+import { recoverJsonProperties } from "./recover-json-properties";
 import { randomUUID } from "node:crypto";
 import {
   closeSync,
@@ -68,6 +68,7 @@ export const UNDELIVERED_SENDS_CLEARED_BY_STORE: ReadonlySet<string> = new Set([
  */
 const HELD_JOURNAL_PREFIX = "undelivered-sends.held-";
 const QUARANTINED_FILE_PREFIX = "undelivered-sends.unreadable-";
+const HELD_RECOVERY_PREFIX = "undelivered-sends.recovery-";
 /** The record envelope `DesktopStateService` writes, so its clear keeps a current file. */
 const FORMAT_VERSION = 1;
 /**
@@ -407,7 +408,7 @@ export class UndeliveredSendsStore {
       this.state = { ...this.state, imported: true };
     try {
       for (const name of names) {
-        if (isQuarantinedFile(name)) {
+        if (isSendRecoveryFile(name)) {
           const archive = this.readQuarantinedFile(name);
           if (archive === null) continue;
           for (const hash of undeliveredSendAccountHashes(archive.entries))
@@ -416,15 +417,20 @@ export class UndeliveredSendsStore {
         }
         if (
           !name.startsWith(HELD_JOURNAL_PREFIX) ||
-          !name.endsWith(".json") ||
+          (!name.endsWith(".json") && !name.endsWith(".json.prev")) ||
           parsed.replayed.includes(name) ||
           this.options.ledger.clearOwes(name)
         )
           continue;
         const read = this.readJournal(name);
         if (read.kind === "error") return null;
-        if (read.kind !== "journal") continue;
-        for (const hash of undeliveredSendAccountHashes(read.journal.writes))
+        const entries =
+          read.kind === "journal"
+            ? read.journal.writes
+            : read.text === null
+              ? []
+              : recoverQuarantinedSends(read.text);
+        for (const hash of undeliveredSendAccountHashes(entries))
           hashes.add(hash);
       }
     } catch {
@@ -513,6 +519,7 @@ export class UndeliveredSendsStore {
   /** Use the same keys for a live sign-out and for its receipt after restart. */
   retireAccount(hash: string, fence: UndeliveredSendsClearFence): void {
     this.retiredAccounts.add(hash);
+    this.archiveHeldCopies();
     if (this.state.kind !== "ready") this.loadWithFence(fence);
     if (this.state.kind !== "ready" || !this.removeRetiredEntries(fence))
       throw new Error("undelivered send retirement is held");
@@ -526,20 +533,67 @@ export class UndeliveredSendsStore {
       throw new Error("undelivered send retirement is not durable");
   }
 
+  private archiveHeldCopies(): void {
+    if (!this.settleUndecidedJournal())
+      throw new Error("held sends are not proven saved yet");
+    for (const name of this.sendDirectoryFiles()) {
+      if (
+        !name.startsWith(HELD_JOURNAL_PREFIX) ||
+        this.options.ledger.clearOwes(name)
+      )
+        continue;
+      if (name.endsWith(".json.tmp")) {
+        this.unlinkIfPresent(join(this.options.directory, name));
+        continue;
+      }
+      if (!name.endsWith(".json") && !name.endsWith(".json.prev")) continue;
+      const read = this.readJournal(name);
+      if (read.kind === "error")
+        throw new Error("could not read held sends for retirement", {
+          cause: read.error,
+        });
+      if (name.endsWith(".json") && read.kind === "journal") continue;
+      if (read.kind === "unreadable" && read.text === null) continue;
+      this.options.fs.rename(
+        join(this.options.directory, name),
+        join(
+          this.options.directory,
+          `${HELD_RECOVERY_PREFIX}${randomUUID()}.json`,
+        ),
+      );
+    }
+  }
+
   private retireQuarantinedSends(hash: string): void {
     const accounts = new Set([hash]);
+    const survivors = new Map(
+      this.state.kind === "ready" ? this.state.entries : [],
+    );
+    const copies = new Map<string, QuarantinedSends>();
     for (const name of this.sendDirectoryFiles()) {
       const path = join(this.options.directory, name);
-      if (name.endsWith(".tmp") && isQuarantinedFile(name.slice(0, -4))) {
+      if (name.endsWith(".tmp") && isSendRecoveryFile(name.slice(0, -4))) {
         this.unlinkIfPresent(path);
         continue;
       }
-      if (!isQuarantinedFile(name)) continue;
+      if (!isSendRecoveryFile(name)) continue;
       const archive = this.readQuarantinedFile(name);
       if (archive === null) continue;
-      const { entries, text } = archive;
-      normalizeLegacySendHeaders(entries);
-      for (const key of accountSendKeys(entries, accounts, "keep"))
+      normalizeLegacySendHeaders(archive.entries);
+      for (const key of accountSendKeys(
+        archive.entries,
+        accounts,
+        "keep",
+        undefined,
+      ))
+        archive.entries.delete(key);
+      for (const [key, value] of archive.entries) {
+        if (!survivors.has(key)) survivors.set(key, value);
+      }
+      copies.set(path, archive);
+    }
+    for (const [path, { entries, text }] of copies) {
+      for (const key of accountSendKeys(entries, accounts, "remove", survivors))
         entries.delete(key);
       const next: ReadyState = {
         kind: "ready",
@@ -586,8 +640,18 @@ export class UndeliveredSendsStore {
         ? []
         : normalizeLegacySendHeaders(entries);
     if (this.retiredAccounts.size > 0) normalizeLegacySendHeaders(saved);
-    const keys = accountSendKeys(saved, this.retiredAccounts, "remove");
-    for (const key of accountSendKeys(entries, this.retiredAccounts, "remove"))
+    const keys = accountSendKeys(
+      saved,
+      this.retiredAccounts,
+      "remove",
+      undefined,
+    );
+    for (const key of accountSendKeys(
+      entries,
+      this.retiredAccounts,
+      "remove",
+      undefined,
+    ))
       keys.add(key);
     const now = this.options.clock.now();
     for (const [key, value] of current.entries) {
@@ -654,6 +718,7 @@ export class UndeliveredSendsStore {
       entries,
       this.legacyRetiredAccounts(entries),
       "remove",
+      undefined,
     ))
       entries.delete(key);
     return entries;
@@ -1120,7 +1185,12 @@ export class UndeliveredSendsStore {
       );
     }
     if (this.retiredAccounts.size > 0) normalizeLegacySendHeaders(entries);
-    for (const key of accountSendKeys(entries, this.retiredAccounts, "remove"))
+    for (const key of accountSendKeys(
+      entries,
+      this.retiredAccounts,
+      "remove",
+      undefined,
+    ))
       entries.delete(key);
     const next: ReadyState = {
       kind: "ready",
@@ -1260,13 +1330,14 @@ export class UndeliveredSendsStore {
     name: string,
   ):
     | { readonly kind: "journal"; readonly journal: HeldJournal }
-    | { readonly kind: "unreadable" }
+    | { readonly kind: "unreadable"; readonly text: string | null }
     | { readonly kind: "error"; readonly error: unknown } {
     let text: string;
     try {
       text = this.options.fs.readFile(join(this.options.directory, name));
     } catch (error) {
-      if (errorCode(error) === "ENOENT") return { kind: "unreadable" };
+      if (errorCode(error) === "ENOENT")
+        return { kind: "unreadable", text: null };
       return { kind: "error", error };
     }
     const journal = parseJournal(name, text);
@@ -1279,7 +1350,7 @@ export class UndeliveredSendsStore {
           null,
         );
       }
-      return { kind: "unreadable" };
+      return { kind: "unreadable", text };
     }
     return { kind: "journal", journal };
   }
@@ -1907,41 +1978,31 @@ interface QuarantinedSends {
   readonly text: string;
 }
 
-/** Retain complete send records from a damaged envelope without its raw fragments. */
+function isSendRecoveryFile(name: string): boolean {
+  return (
+    isQuarantinedFile(name) ||
+    (name.startsWith(HELD_RECOVERY_PREFIX) && name.endsWith(".json"))
+  );
+}
+
+/** Retain complete records without replaying a damaged journal's commands. */
 function recoverQuarantinedSends(text: string): Map<string, string> {
   const parsed = parseFile(text, 0);
-  const root = parsed.kind === "ok" ? undefined : parseTree(text);
-  const properties =
-    root === undefined
-      ? []
-      : (findNodeAtLocation(root, ["body", "entries"])?.children ?? []);
+  const rows =
+    parsed.kind === "ok"
+      ? parsed.entries
+      : Object.entries({
+          ...recoverJsonProperties(text, ["body", "writes"]),
+          ...recoverJsonProperties(text, ["body", "entries"]),
+        });
   const entries = new Map<string, string>();
-  if (parsed.kind === "ok") {
-    for (const [key, value] of parsed.entries) {
-      if (isRecoverableSendValue(value)) entries.set(key, value);
-    }
-    return entries;
-  }
-  for (const property of properties) {
-    const [keyNode, valueNode] = property.children ?? [];
-    if (keyNode?.type !== "string" || valueNode?.type !== "string") continue;
-    try {
-      const key: unknown = JSON.parse(
-        text.slice(keyNode.offset, keyNode.offset + keyNode.length),
-      );
-      const value: unknown = JSON.parse(
-        text.slice(valueNode.offset, valueNode.offset + valueNode.length),
-      );
-      if (
-        typeof key === "string" &&
-        undeliveredSendStoreOf(key) !== null &&
-        typeof value === "string" &&
-        isRecoverableSendValue(value)
-      )
-        entries.set(key, value);
-    } catch {
-      // Only complete JSON strings identify a recoverable record.
-    }
+  for (const [key, value] of rows) {
+    if (
+      undeliveredSendStoreOf(key) !== null &&
+      typeof value === "string" &&
+      isRecoverableSendValue(value)
+    )
+      entries.set(key, value);
   }
   return entries;
 }
