@@ -1,4 +1,7 @@
-import { useLandingComposerActions } from "@/components/home/hooks/use-landing-composer-actions";
+import {
+  useLandingComposerActions,
+  type LandingComposerActions,
+} from "@/components/home/hooks/use-landing-composer-actions";
 import type { LandingPlacementTarget } from "@/lib/composer/landing-placement";
 // Type-only, so it is erased before `vi.hoisted` runs and cannot re-enter the
 // module this file mocks.
@@ -9,6 +12,7 @@ import type { ImageBytes } from "@/lib/attachments/image-bytes";
 import { epicDisplayTitle } from "@/lib/display-title";
 import { createEpicName } from "@/lib/epic-name";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { landingDraftIsRetired } from "@/lib/drafts/landing-draft-retirement";
 import {
   LANDING_IMAGE_BUDGET_BYTES,
   registerExtraImageRootSource,
@@ -25,7 +29,11 @@ import {
   selectHasActiveInitialChatHandoffForEpic,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import {
+  applyLandingDraftDesktopProjection,
+  setLandingDraftDesktopProjectionBridge,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -68,7 +76,18 @@ import {
   recordCloudDraftImageSources,
   resetCloudDraftImageRecoveryForTests,
 } from "@/lib/drafts/cloud-draft-image-recovery";
-import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostTransportFailureError,
+  RetryableTransportError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
+import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test-main";
+import { installDesktopLandingSends } from "@/lib/persist/landing-sends-port";
+import {
+  landingSendDeadlineSignal,
+  startHeldLandingSends,
+} from "@/lib/epics/held-landing-sends";
+import { createDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
 import { createOutcomeIsDecidable } from "@/lib/epics/epic-existence-poll";
 
 interface CapturedNavigation {
@@ -4688,6 +4707,532 @@ describe("useLandingComposerActions", () => {
         expect(result.current.isPending).toBe(false);
       });
 
+      queryClient.clear();
+    });
+  });
+
+  // Last in this file: once a window keeps its landing Sends in main, it
+  // keeps them for the rest of its life, as on the desktop.
+  describe("a Send stamped in main (desktop)", () => {
+    let main: LandingSendsTestMain | null = null;
+
+    /** This window's preload over a fresh main, as the desktop entry wires it. */
+    async function openDesktopWindow(): Promise<LandingSendsTestMain> {
+      const started = await LandingSendsTestMain.start(null);
+      main = started;
+      const preload = started.openWindow("w1");
+      installDesktopLandingSends(preload.landingSends);
+      setLandingDraftDesktopProjectionBridge(
+        createDesktopPerWindowProjectionBridge({
+          update: preload.updateWindowState,
+        }),
+      );
+      applyLandingDraftDesktopProjection(preload.firstSnapshot());
+      preload.onSnapshot(applyLandingDraftDesktopProjection);
+      return started;
+    }
+
+    afterEach(async () => {
+      vi.useRealTimers();
+      setLandingDraftDesktopProjectionBridge(null);
+      await main?.remove();
+      main = null;
+    });
+
+    function openDraftTab(draftId: string): void {
+      useLandingDraftStore.getState().createDraftWithId(draftId, null);
+      const draftRef = { kind: "draft" as const, id: draftId };
+      useTabsStore.setState({
+        items: [{ kind: "tab", id: tabItemId(draftRef), ref: draftRef }],
+        activeItemId: tabItemId(draftRef),
+        systemTabs: { history: null, settings: null },
+        stripOrder: [draftRef],
+      });
+    }
+
+    function submitDraft(
+      result: { readonly current: LandingComposerActions },
+      draftId: string,
+    ): void {
+      act(() => {
+        result.current.submit({
+          draftId,
+          editor: editorHandleForPrompt(SUBMITTED_PROMPT),
+          slashCatalog: null,
+          owner: null,
+          teamSandboxHarnessBlocked: false,
+          settled: null,
+          toolbar: defaultToolbar(),
+        });
+      });
+    }
+
+    function createCalls(): unknown[] {
+      return landingMocks.request.mock.calls.filter(
+        (call) => call[0] === "epic.create",
+      );
+    }
+
+    it("keeps a create the host never answered stamped, with its draft, and dispatches it with the deadline's signal", async () => {
+      const desktop = await openDesktopWindow();
+      openDraftTab("draft-held");
+      const createGate = deferred<unknown>();
+      landingMocks.request.mockImplementation((method) =>
+        method === "epic.create" ? createGate.promise : Promise.resolve({}),
+      );
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const { result } = renderHook(
+        () => useLandingComposerActions(useTestPlacementTarget()),
+        { wrapper: queryClientWrapper(queryClient) },
+      );
+
+      submitDraft(result, "draft-held");
+      await waitFor(() => {
+        expect(createCalls()).toHaveLength(1);
+      });
+      const epicId = createdEpicIdFromRequests();
+      expect(desktop.stamps()["draft-held"]).toMatchObject({
+        epicId,
+        accountId: "user-landing",
+      });
+      const dispatched = landingMocks.dispatchOptions.find(
+        ({ method }) => method === "epic.create",
+      )?.options;
+      expect(landingSendDeadlineSignal(epicId)).toBeDefined();
+      expect(dispatched).toHaveProperty(
+        "signal",
+        landingSendDeadlineSignal(epicId),
+      );
+      // The host was never reached in the whole retry episode.
+      createGate.reject(
+        new RetryableTransportError({
+          code: "RPC_ERROR",
+          message: "connection refused",
+          requestId: "dial",
+          method: "epic.create",
+          fatalDetails: null,
+          replaySafetyFromKey: false,
+        }),
+      );
+      await waitFor(() => {
+        expect(result.current.isPending).toBe(false);
+      });
+
+      expect(Object.keys(desktop.stamps())).toEqual(["draft-held"]);
+      expect(desktop.draftIds("w1")).toEqual(["draft-held"]);
+      expect(
+        Object.values(useInitialChatHandoffStore.getState().handoffs)[0],
+      ).toMatchObject({ status: "pending" });
+      expect(toast.error).not.toHaveBeenCalled();
+      queryClient.clear();
+    });
+
+    it("lets the deadline settle a send whose lost-answer look is still out, and that look then decides nothing", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      const desktop = await openDesktopWindow();
+      const lateLook = deferred<"exists">();
+      pollMocks.pollEpicExistence.mockReturnValue(lateLook.promise);
+      const asked: string[] = [];
+      const deadlineAnswer = deferred<unknown>();
+      const deadlineLook = ((
+        _method: string,
+        params: { readonly taskIds: readonly string[] },
+      ) => {
+        asked.push(...params.taskIds);
+        return deadlineAnswer.promise;
+      }) as HostRequester<HostRpcRegistry>["request"];
+      const stop = startHeldLandingSends({
+        clientFor: () => ({ request: deadlineLook }),
+      });
+      openDraftTab("draft-late-look");
+      const createGate = deferred<unknown>();
+      landingMocks.request.mockImplementation((method) =>
+        method === "epic.create" ? createGate.promise : Promise.resolve({}),
+      );
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const { result } = renderHook(
+        () => useLandingComposerActions(useTestPlacementTarget()),
+        { wrapper: queryClientWrapper(queryClient) },
+      );
+      submitDraft(result, "draft-late-look");
+      while (createCalls().length === 0) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(100);
+          await new Promise<void>((resolve) => {
+            setImmediate(resolve);
+          });
+        });
+      }
+      const stamp = desktop.stamps()["draft-late-look"];
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(stamp.sentAt + 89_000 - Date.now());
+      });
+      // The answer is lost at +89 s, and the composer's own look goes out.
+      createGate.reject(
+        new HostTransportFailureError({
+          code: "RPC_ERROR",
+          message: "WebSocket closed before next frame",
+          requestId: "lost",
+          method: "epic.create",
+          fatalDetails: null,
+        }),
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      expect(pollMocks.pollEpicExistence).toHaveBeenCalled();
+      expect(asked).toHaveLength(1);
+
+      // The composer's look comes back late, while the deadline's is out.
+      await act(async () => {
+        lateLook.resolve("exists");
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(desktop.stamps()["draft-late-look"]).toEqual(stamp);
+      await act(async () => {
+        deadlineAnswer.resolve({
+          tasks: { [stamp.epicId]: { status: "confirmed-absent" } },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(desktop.stamps()).toEqual({});
+      expect(landingMocks.navigate).not.toHaveBeenCalled();
+      expect(desktop.draftIds("w1")).toEqual(["draft-late-look"]);
+      expect(
+        useLandingDraftStore.getState().drafts.map(({ id }) => id),
+      ).toEqual(["draft-late-look"]);
+      stop();
+      queryClient.clear();
+    });
+
+    it("sends nothing when another window's Send of the draft is stamped but not yet heard of here", async () => {
+      const desktop = await openDesktopWindow();
+      openDraftTab("draft-sibling");
+      await waitFor(() => {
+        expect(desktop.draftIds("w1")).toEqual(["draft-sibling"]);
+      });
+      // Another window shows the same draft and sends it first; no word of
+      // it reaches this window.
+      desktop.hold("w1");
+      const sibling = desktop.openWindow("w2");
+      const row = desktop.windows
+        .get("w1")
+        .landingDrafts.find(({ id }) => id === "draft-sibling");
+      if (row === undefined) throw new Error("not in main");
+      await sibling.updateWindowState({
+        landingDraftEdits: [{ kind: "create", draft: row, clearRevision: 0 }],
+      });
+      expect(
+        sibling.landingSends.call({
+          kind: "stamp",
+          draftId: "draft-sibling",
+          stamp: {
+            epicId: "epic-sibling",
+            hostId: TEST_HOST_ID,
+            accountId: "user-landing",
+            sentAt: Date.now(),
+            fingerprint: landingDraftContentFingerprint(row.content),
+          },
+        }).kind,
+      ).toBe("stamped");
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const { result } = renderHook(
+        () => useLandingComposerActions(useTestPlacementTarget()),
+        { wrapper: queryClientWrapper(queryClient) },
+      );
+
+      submitDraft(result, "draft-sibling");
+      await waitFor(() => {
+        expect(
+          draftRuntimeRegistry.getOrHydrate("draft-sibling")?.store.getState()
+            .isSubmitting,
+        ).toBe(false);
+      });
+      expect(createCalls()).toEqual([]);
+      expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(
+        Object.values(desktop.stamps()).map(({ epicId }) => epicId),
+      ).toEqual(["epic-sibling"]);
+      queryClient.clear();
+    });
+
+    it("sends nothing, and says so, when main does not save the stamp", async () => {
+      const desktop = await openDesktopWindow();
+      openDraftTab("draft-unsaved");
+      desktop.fs.failNext = "write";
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const { result } = renderHook(
+        () => useLandingComposerActions(useTestPlacementTarget()),
+        { wrapper: queryClientWrapper(queryClient) },
+      );
+
+      submitDraft(result, "draft-unsaved");
+      await waitFor(() => {
+        expect(toast.error).toHaveBeenCalledWith(
+          "Couldn't create epic.",
+          expect.objectContaining({
+            description: "Your message couldn't be saved. Try again.",
+          }),
+        );
+      });
+      expect(createCalls()).toEqual([]);
+      expect(desktop.stamps()).toEqual({});
+      expect(desktop.draftIds("w1")).toEqual(["draft-unsaved"]);
+      queryClient.clear();
+    });
+
+    it("keeps the draft everywhere until main has saved the landing, then places it", async () => {
+      const desktop = await openDesktopWindow();
+      openDraftTab("draft-answered");
+      const reply = deferred<unknown>();
+      landingMocks.request.mockImplementation((method) =>
+        method === "epic.create" ? reply.promise : Promise.resolve({}),
+      );
+      await waitFor(() => {
+        expect(desktop.draftIds("w1")).toEqual(["draft-answered"]);
+      });
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const { result } = renderHook(
+        () => useLandingComposerActions(useTestPlacementTarget()),
+        { wrapper: queryClientWrapper(queryClient) },
+      );
+
+      submitDraft(result, "draft-answered");
+      await waitFor(() => {
+        expect(createCalls()).toHaveLength(1);
+      });
+      desktop.fs.failNext = "rename";
+      await act(async () => {
+        reply.resolve({ roomInfo: null, initialTurnStarted: true });
+        await reply.promise;
+      });
+      await waitFor(() => {
+        expect(desktop.fs.failNext).toBeNull();
+      });
+      expect(desktop.stamps()["draft-answered"]).toBeDefined();
+      expect(desktop.draftIds("w1")).toEqual(["draft-answered"]);
+      expect(
+        useLandingDraftStore.getState().drafts.map(({ id }) => id),
+      ).toEqual(["draft-answered"]);
+
+      // The settlement is retried, saved, and only then is the epic placed.
+      await waitFor(
+        () => {
+          expect(desktop.stamps()).toEqual({});
+        },
+        { timeout: 8_000 },
+      );
+      await waitFor(() => {
+        expect(useLandingDraftStore.getState().drafts).toEqual([]);
+      });
+      await waitFor(() => {
+        expect(desktop.draftIds("w1")).toEqual([]);
+      });
+      // In the draft's own tab: main's notice of the delivery went to the
+      // other windows, not to the one placing it.
+      expect(useTabsStore.getState().items[0]).toMatchObject({
+        kind: "tab",
+        ref: { kind: "epic" },
+      });
+      expect(landingMocks.navigate).toHaveBeenCalledTimes(1);
+      queryClient.clear();
+    }, 15_000);
+
+    it("places the epic when main saved the landing but its answer was lost", async () => {
+      const desktop = await openDesktopWindow();
+      openDraftTab("draft-answered");
+      const reply = deferred<unknown>();
+      landingMocks.request.mockImplementation((method) =>
+        method === "epic.create" ? reply.promise : Promise.resolve({}),
+      );
+      await waitFor(() => {
+        expect(desktop.draftIds("w1")).toEqual(["draft-answered"]);
+      });
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const { result } = renderHook(
+        () => useLandingComposerActions(useTestPlacementTarget()),
+        { wrapper: queryClientWrapper(queryClient) },
+      );
+
+      submitDraft(result, "draft-answered");
+      await waitFor(() => {
+        expect(createCalls()).toHaveLength(1);
+      });
+      desktop.loseNextReply("w1");
+      await act(async () => {
+        reply.resolve({ roomInfo: null, initialTurnStarted: true });
+        await reply.promise;
+      });
+      await waitFor(() => {
+        expect(desktop.stamps()).toEqual({});
+      });
+      expect(
+        useLandingDraftStore.getState().drafts.map(({ id }) => id),
+      ).toEqual(["draft-answered"]);
+
+      // Asked again, main answers the landing it holds.
+      await waitFor(
+        () => {
+          expect(useLandingDraftStore.getState().drafts).toEqual([]);
+        },
+        { timeout: 8_000 },
+      );
+      expect(useTabsStore.getState().items[0]).toMatchObject({
+        kind: "tab",
+        ref: { kind: "epic" },
+      });
+      expect(landingMocks.navigate).toHaveBeenCalledTimes(1);
+      queryClient.clear();
+    }, 15_000);
+
+    it("keeps another window's edited copy when the epic is placed after a lost answer and every window acknowledged", async () => {
+      const desktop = await openDesktopWindow();
+      openDraftTab("draft-answered");
+      const reply = deferred<unknown>();
+      landingMocks.request.mockImplementation((method) =>
+        method === "epic.create" ? reply.promise : Promise.resolve({}),
+      );
+      await waitFor(() => {
+        expect(desktop.draftIds("w1")).toEqual(["draft-answered"]);
+      });
+      const sibling = desktop.openWindow("w2");
+      const row = desktop.windows
+        .get("w1")
+        .landingDrafts.find(({ id }) => id === "draft-answered");
+      if (row === undefined) throw new Error("not in main");
+      await sibling.updateWindowState({
+        landingDraftEdits: [
+          {
+            kind: "create",
+            draft: { ...row, content: { type: "doc", content: [] } },
+            clearRevision: 0,
+          },
+        ],
+      });
+      const stop = startHeldLandingSends({ clientFor: () => null });
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const { result } = renderHook(
+        () => useLandingComposerActions(useTestPlacementTarget()),
+        { wrapper: queryClientWrapper(queryClient) },
+      );
+
+      submitDraft(result, "draft-answered");
+      await waitFor(() => {
+        expect(createCalls()).toHaveLength(1);
+      });
+      desktop.loseNextReply("w1");
+      await act(async () => {
+        reply.resolve({ roomInfo: null, initialTurnStarted: true });
+        await reply.promise;
+      });
+      await waitFor(() => {
+        expect(desktop.stamps()).toEqual({});
+      });
+      // The removal is on disk and the other window acknowledged.
+      await desktop.disk.flush();
+      sibling.landingSends.call({
+        kind: "ack",
+        revision: desktop.view().deliveryRevision,
+      });
+
+      await waitFor(
+        () => {
+          expect(useLandingDraftStore.getState().drafts).toEqual([]);
+        },
+        { timeout: 8_000 },
+      );
+      // Final, and kept: its content as sent stays fenced while w2's lives.
+      await waitFor(() => {
+        expect(desktop.view().deliveries).toMatchObject([
+          { draftId: "draft-answered", kept: true, final: true },
+        ]);
+      });
+      stop();
+      expect(desktop.draftIds("w2")).toEqual(["draft-answered"]);
+      expect(landingDraftIsRetired("draft-answered")).toBe(false);
+      queryClient.clear();
+    }, 15_000);
+
+    it("places the epic without retiring the draft's id while another window keeps an edited copy", async () => {
+      const desktop = await openDesktopWindow();
+      openDraftTab("draft-answered");
+      const sibling = desktop.openWindow("w2");
+      await waitFor(() => {
+        expect(desktop.draftIds("w1")).toEqual(["draft-answered"]);
+      });
+      const row = desktop.windows
+        .get("w1")
+        .landingDrafts.find(({ id }) => id === "draft-answered");
+      if (row === undefined) throw new Error("not in main");
+      const edited = { ...row, content: { type: "doc", content: [] } };
+      await sibling.updateWindowState({
+        landingDraftEdits: [
+          { kind: "create", draft: edited, clearRevision: 0 },
+        ],
+      });
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const { result } = renderHook(
+        () => useLandingComposerActions(useTestPlacementTarget()),
+        { wrapper: queryClientWrapper(queryClient) },
+      );
+
+      submitDraft(result, "draft-answered");
+      await waitFor(() => {
+        expect(useLandingDraftStore.getState().drafts).toEqual([]);
+      });
+      expect(desktop.stamps()).toEqual({});
+      expect(desktop.draftIds("w2")).toEqual(["draft-answered"]);
+      expect(landingDraftIsRetired("draft-answered")).toBe(false);
+      queryClient.clear();
+    });
+
+    it("settles the stamp from the create's answer: landed, every other window's copy as sent goes", async () => {
+      const desktop = await openDesktopWindow();
+      openDraftTab("draft-answered");
+      const sibling = desktop.openWindow("w2");
+      await waitFor(() => {
+        expect(desktop.draftIds("w1")).toEqual(["draft-answered"]);
+      });
+      const row = desktop.windows
+        .get("w1")
+        .landingDrafts.find(({ id }) => id === "draft-answered");
+      if (row === undefined) throw new Error("not in main");
+      await sibling.updateWindowState({
+        landingDraftEdits: [{ kind: "create", draft: row, clearRevision: 0 }],
+      });
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const { result } = renderHook(
+        () => useLandingComposerActions(useTestPlacementTarget()),
+        { wrapper: queryClientWrapper(queryClient) },
+      );
+
+      submitDraft(result, "draft-answered");
+      await waitFor(() => {
+        expect(createCalls()).toHaveLength(1);
+      });
+      await waitFor(() => {
+        expect(desktop.stamps()).toEqual({});
+      });
+      expect(desktop.draftIds("w2")).toEqual([]);
       queryClient.clear();
     });
   });

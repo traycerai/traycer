@@ -714,6 +714,8 @@ export const RunnerHostEvent = {
   desktopStateAdmission: "runnerHost:event:desktopState:admission",
   // Keys of the undelivered sends another window or main changed.
   undeliveredSendsChange: "runnerHost:event:undeliveredSends:change",
+  // Every landing draft's Send in flight, after main changed them.
+  landingSendsChange: "runnerHost:event:landingSends:change",
   // Selection-authority broadcasts. THREE kinds, each emission carrying its
   // own unique authority revision, so one high-water mark per client totally
   // orders all three (see `selection-authority-ipc.ts`).
@@ -767,6 +769,9 @@ export const RunnerHostSync = {
   // (`undelivered-sends-store.ts`): every read and write is one synchronous
   // call, answered once the change is on disk.
   undeliveredSends: "runnerHost:sync:undeliveredSends",
+  // The landing drafts with a Send in flight (`landing-send-store.ts`): a
+  // stamp or a settlement is answered once it is on disk.
+  landingSends: "runnerHost:sync:landingSends",
   // The clear revision main had accepted when this document began, read once
   // by its preload: a clear above it happened during the document's life.
   desktopStateNoticeFrom: "runnerHost:sync:desktopStateNoticeFrom",

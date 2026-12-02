@@ -170,6 +170,10 @@ import { useLandingOwner } from "@/hooks/home/use-landing-owner";
 import { useTeamSandboxHarnessGate } from "@/hooks/sandboxes/use-team-sandbox-harness-blocked";
 import { useLandingReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 import { ComposerUploadProgressNotice } from "@/components/home/composer/composer-upload-progress-notice";
+import {
+  selectLandingSendStamp,
+  useLandingSendStamps,
+} from "@/lib/persist/landing-sends-port";
 import { toggleActiveModelPicker } from "@/lib/commands/active-model-picker-registry";
 import { useComposerHostNotice } from "@/hooks/composer/use-composer-host-notice";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
@@ -198,6 +202,26 @@ function useLandingDraftComposerMode(
       state.drafts.find((draft) => draft.id === draftId)?.composerMode ?? null
     );
   });
+}
+
+/**
+ * A Send of this draft in flight, from this window or another: main's stamp
+ * is the only gate, and the draft is not sent again meanwhile.
+ */
+function useLandingDraftStamped(draftId: string | null): boolean {
+  return useLandingSendStamps(
+    (state) =>
+      draftId !== null && selectLandingSendStamp(state, draftId) !== null,
+  );
+}
+
+/** This window's create, or a Send of the draft stamped in any window. */
+function landingDraftSubmitting(
+  runtimeSubmitting: boolean,
+  createPending: boolean,
+  stamped: boolean,
+): boolean {
+  return runtimeSubmitting || createPending || stamped;
 }
 
 function landingComposerCanSubmit(args: {
@@ -585,7 +609,11 @@ export function LandingComposer(props: LandingComposerProps) {
   // re-pointed: they also cost two live mutation subscriptions for an answer
   // they could not give.
   const actions = useLandingComposerActions(submitTarget);
-  const isSubmitting = runtimeState.isSubmitting || actions.isPending;
+  const isSubmitting = landingDraftSubmitting(
+    runtimeState.isSubmitting,
+    actions.isPending,
+    useLandingDraftStamped(draftId),
+  );
   const mutationsDisabled = isSubmitting;
 
   const hasSubmittableContent = contentIsSubmittable(runtimeState.content);
