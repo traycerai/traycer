@@ -600,6 +600,12 @@ export type RemoteHostFetcher = (
  * (possibly empty) hosts result apart from a legitimate sign-out clear and a
  * transient failure instead of collapsing all three into an empty list:
  *  - `hosts`      — a genuine registry result; replaces `remoteEntries`.
+ *  - `hosts-in-fleet` — the same, for a listing the runner host acknowledged
+ *                   its selection fleet already stands on
+ *                   (`IRunnerHost.fleetHoldsListing`): the directory concludes
+ *                   on it without asking the fleet to read the registry
+ *                   again. The acknowledgement is THIS listing's; the next
+ *                   listing carries its own or none.
  *  - `signed-out` — no bearer (or one the registry rejected); a legitimate
  *                   clear, same as today.
  *  - `failed`     — transport/timeout/non-ok/parse failure; the directory
@@ -614,6 +620,10 @@ export type RemoteHostFetcher = (
  */
 export type RemoteHostFetchOutcome =
   | { readonly kind: "hosts"; readonly entries: readonly HostDirectoryEntry[] }
+  | {
+      readonly kind: "hosts-in-fleet";
+      readonly entries: readonly HostDirectoryEntry[];
+    }
   | { readonly kind: "signed-out" }
   | { readonly kind: "failed" }
   | { readonly kind: "not-asked" };

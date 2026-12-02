@@ -776,6 +776,90 @@ describe("HostDirectoryService - announcing a concluded listing against the flee
     expect(directory.hasConcludedDiscovery()).toBe(true);
   });
 
+  it("a listing the fleet holds ends a known failure without asking the fleet to read again", async () => {
+    const host = makeHost(false, null);
+    const fleet = heldFleetRefresh(host);
+    const { directory } = await rotatingDirectory(host, [
+      { kind: "failed" },
+      { kind: "hosts-in-fleet", entries: [listedHost] },
+    ]);
+    await directory.refresh();
+    expect(directory.hasFailedDiscovery()).toBe(true);
+
+    await directory.refresh();
+
+    expect(directory.hasConcludedDiscovery()).toBe(true);
+    expect(directory.hasFailedDiscovery()).toBe(false);
+    expect(fleet.calls()).toBe(0);
+  });
+
+  it("a held listing retires a fleet refresh still in flight, so its unavailable does not fail the listing", async () => {
+    const host = makeHost(false, null);
+    const fleet = heldFleetRefresh(host);
+    const addedHost: HostDirectoryEntry = {
+      ...listedHost,
+      hostId: "added-host-id",
+    };
+    const { directory } = await rotatingDirectory(host, [
+      { kind: "hosts-in-fleet", entries: [listedHost] },
+      { kind: "hosts", entries: [listedHost, addedHost] },
+      { kind: "hosts-in-fleet", entries: [listedHost, addedHost] },
+      { kind: "hosts", entries: [listedHost, addedHost] },
+    ]);
+    await directory.refresh();
+    await directory.refresh();
+    expect(fleet.calls()).toBe(1);
+    await directory.refresh();
+
+    fleet.settle(0, { kind: "unavailable" });
+    // Queued behind the settled request's continuation, so this listing
+    // commits after whatever that request did - and an unavailable it
+    // applied would have marked the fleet stale and asked again here.
+    await directory.refresh();
+
+    expect(directory.hasFailedDiscovery()).toBe(false);
+    expect(fleet.calls()).toBe(1);
+  });
+
+  it("a held listing clears the stale fleet mark, so the next unchanged listing asks for nothing", async () => {
+    const host = makeHost(false, null);
+    const fleet = heldFleetRefresh(host);
+    const { directory } = await rotatingDirectory(host, [
+      { kind: "hosts", entries: [listedHost] },
+      { kind: "hosts-in-fleet", entries: [listedHost] },
+      { kind: "hosts", entries: [listedHost] },
+    ]);
+    const first = directory.refresh();
+    await vi.waitFor(() => {
+      expect(fleet.calls()).toBe(1);
+    });
+    fleet.settle(0, { kind: "unavailable" });
+    await first;
+    expect(directory.hasFailedDiscovery()).toBe(true);
+
+    await directory.refresh();
+    await directory.refresh();
+
+    expect(fleet.calls()).toBe(1);
+    expect(directory.hasFailedDiscovery()).toBe(false);
+  });
+
+  it("a held listing is no proof for the next one: a later failed read still fails discovery", async () => {
+    const host = makeHost(false, null);
+    const fleet = heldFleetRefresh(host);
+    const { directory } = await rotatingDirectory(host, [
+      { kind: "hosts-in-fleet", entries: [listedHost] },
+      { kind: "failed" },
+    ]);
+    await directory.refresh();
+    expect(directory.hasFailedDiscovery()).toBe(false);
+
+    await directory.refresh();
+
+    expect(directory.hasFailedDiscovery()).toBe(true);
+    expect(fleet.calls()).toBe(0);
+  });
+
   it("a shell with a local host reads the outcome of a membership-change request too", async () => {
     const host = makeHost(true, null);
     const fleet = heldFleetRefresh(host);

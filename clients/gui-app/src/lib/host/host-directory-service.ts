@@ -52,6 +52,9 @@ import { startVisibleInterval } from "@/lib/dom/visible-interval";
 const HOST_DIRECTORY_REFRESH_POLL_MS = 60_000;
 const LAST_LOCAL_HOST_ID_STORAGE_KEY = lastLocalHostIdKey();
 
+/** What one listing commit asks of the fleet; see `fleetStepFor`. */
+type FleetStep = "none" | "request" | "hold-conclusion" | "held";
+
 export interface HostDirectoryServiceOptions {
   readonly runnerHost: IRunnerHost;
   /**
@@ -1193,7 +1196,9 @@ export class HostDirectoryService implements IHostDirectoryService {
     const previousRemoteIds = new Set(
       this.remoteEntries.map((entry) => entry.hostId),
     );
-    this.remoteEntries = outcome.kind === "hosts" ? outcome.entries : [];
+    const listed =
+      outcome.kind === "hosts" || outcome.kind === "hosts-in-fleet";
+    this.remoteEntries = listed ? outcome.entries : [];
     // Tracks BOTH directions. `signed-out` un-observes the listing it once
     // saw: it clears `remoteEntries` without the registry having said a word,
     // so a bearer that rotates out from under a directory holding host A left
@@ -1206,7 +1211,7 @@ export class HostDirectoryService implements IHostDirectoryService {
     // sit at `true` across a transition this commit is the conclusion of.
     const concludedBefore = this.hasConcludedDiscovery();
     const failedBefore = this.hasFailedDiscovery();
-    this.hasObservedRemoteListing = outcome.kind === "hosts";
+    this.hasObservedRemoteListing = listed;
     const fleetStep = this.fleetStepFor(
       outcome,
       previousRemoteIds,
@@ -1217,14 +1222,15 @@ export class HostDirectoryService implements IHostDirectoryService {
     // `signed-out` is the fetcher saying it had no bearer to ask WITH, so
     // nothing was asked and nothing concluded. Only the `failed` arm below
     // makes the two disagree.
-    this.hasConcludedRemoteAttempt =
-      outcome.kind === "hosts" && fleetStep !== "hold-conclusion";
+    this.hasConcludedRemoteAttempt = listed && fleetStep !== "hold-conclusion";
     this.concludedUnderIdentity = this.hasConcludedRemoteAttempt
       ? era.identity
       : null;
     // A known failure stands until a fleet refresh publishes: a listing alone
-    // does not put its hosts in front of the authority.
-    this.concludedAsFailure = this.hasConcludedRemoteAttempt && failedBefore;
+    // does not put its hosts in front of the authority. A listing the fleet
+    // already holds does, so it ends the failure itself.
+    this.concludedAsFailure =
+      this.hasConcludedRemoteAttempt && failedBefore && fleetStep !== "held";
     const observedChanged = observedBefore !== this.hasObservedRemoteListing;
     // A host registered late - from the CLI, or from another machine - reaches
     // this directory through its own poll, while the selection authority's
@@ -1244,11 +1250,7 @@ export class HostDirectoryService implements IHostDirectoryService {
     // noise - main's fleet can be exactly as stale at cold start as at any
     // other moment.
     //
-    if (fleetStep === "hold-conclusion") {
-      await this.requestFleet(era, true);
-    } else if (fleetStep === "request") {
-      void this.requestFleet(era, false);
-    }
+    await this.takeFleetStep(era, fleetStep);
     // The conclusion flag crosses on its own schedule, and the snapshot compare
     // cannot see it. Two empty listings either side of an account switch are
     // byte-identical rows with an identical observed flag, while the SCOPED
@@ -1390,6 +1392,12 @@ export class HostDirectoryService implements IHostDirectoryService {
    * older era's held refresh does not conclude for it (see
    * {@link concludeAfterFleetRefresh}).
    *
+   * A `hosts-in-fleet` listing is `held`: the runner host acknowledged that
+   * the fleet already stands on this very listing, which is the answer a
+   * refresh would bring, so none is asked for and the listing concludes on
+   * its own (see {@link settleFleetOnListing}). The acknowledgement is this
+   * commit's alone; the next listing brings its own or none.
+   *
    * Otherwise a listing requests a refresh when it moves membership, when the
    * last fleet refresh for this identity was `unavailable`, or when discovery
    * stands on a known failure - the last two are what let the 60 s poll and
@@ -1403,7 +1411,8 @@ export class HostDirectoryService implements IHostDirectoryService {
     previousRemoteIds: ReadonlySet<string>,
     concludedBefore: boolean,
     failedBefore: boolean,
-  ): "none" | "request" | "hold-conclusion" {
+  ): FleetStep {
+    if (outcome.kind === "hosts-in-fleet") return "held";
     if (outcome.kind !== "hosts") return "none";
     if (!concludedBefore && !this.hasLocalHost) return "hold-conclusion";
     const fleetStale =
@@ -1414,6 +1423,33 @@ export class HostDirectoryService implements IHostDirectoryService {
       listingMovesMembership(previousRemoteIds, outcome.entries)
       ? "request"
       : "none";
+  }
+
+  /**
+   * Carries out {@link fleetStepFor}'s answer: a held conclusion awaits its
+   * refresh, a plain request runs behind the commit, and a `held` listing
+   * settles the fleet marks on itself.
+   */
+  private async takeFleetStep(era: AuthEra, step: FleetStep): Promise<void> {
+    if (step === "held") {
+      this.settleFleetOnListing();
+    } else if (step === "hold-conclusion") {
+      await this.requestFleet(era, true);
+    } else if (step === "request") {
+      void this.requestFleet(era, false);
+    }
+  }
+
+  /**
+   * What a `held` listing does to the fleet marks, in place of the refresh it
+   * did not need: the fleet is not stale, and any refresh still in flight is
+   * retired, because whatever it brings back - an `unavailable` from a read
+   * that failed included - describes the fleet no better than this listing
+   * already proved it. The conclusion and failure flags are the caller's.
+   */
+  private settleFleetOnListing(): void {
+    this.fleetRequestSequence += 1;
+    this.staleFleet = null;
   }
 
   /**
