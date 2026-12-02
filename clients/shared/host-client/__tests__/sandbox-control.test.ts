@@ -1020,10 +1020,11 @@ describe("the other sandbox routes parse or fail the same way", () => {
     });
   });
 
-  it("create: retains the row identity on a failed provider create", async () => {
+  it("create: retains the failure code and row identity on a failed provider create", async () => {
     stubFetch(async () =>
       jsonResponse(502, {
         code: "provider_failed",
+        failureCode: "firecracker-no-capacity",
         sandboxId: "01jbz8k3m4n5p6q7r8s9t0vwxy",
         hostId: "host-created",
       }),
@@ -1050,6 +1051,7 @@ describe("the other sandbox routes parse or fail the same way", () => {
       kind: "refused",
       status: 502,
       code: "provider_failed",
+      failureCode: "firecracker-no-capacity",
       createdSandbox: {
         sandboxId: "01jbz8k3m4n5p6q7r8s9t0vwxy",
         hostId: "host-created",
