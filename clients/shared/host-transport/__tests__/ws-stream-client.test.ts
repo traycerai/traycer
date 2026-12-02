@@ -2272,8 +2272,8 @@ describe("WsStreamClient", () => {
     browserSessionsSession.close();
 
     // A host that offers both installed majors: the client's own canonical
-    // (major 2, latest minor 2) is what gets declared, since neither side is
-    // older here.
+    // (major 2 at its latest installed minor) is what gets declared, since
+    // neither side is older here.
     let capturedBrowserSessionsBothMajorsVersion: {
       major: number;
       minor: number;
@@ -2290,12 +2290,12 @@ describe("WsStreamClient", () => {
     completeHandshake(sockets[1].socket);
     expect(capturedBrowserSessionsBothMajorsVersion).toMatchObject({
       major: 2,
-      minor: 2,
+      minor: hostStreamRpcRegistry["browser.sessions"][2].latestMinor,
     });
     browserSessionsBothMajorsSession.close();
 
     // Same-major MINOR downgrade: `chat.subscribe`'s client canonical is its
-    // newest installed minor (8), but a host that only installs up through
+    // newest installed minor, but a host that only installs up through
     // minor 5 must have the provider told THAT minor, not the client's own -
     // declaring the client's canonical here is exactly what broke
     // `chat.subscribe@1.1` against a host whose registry had no `@1.1`
