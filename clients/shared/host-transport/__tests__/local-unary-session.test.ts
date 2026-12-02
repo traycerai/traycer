@@ -48,6 +48,10 @@ import {
   type MultiplexSocket,
 } from "../local-unary-session";
 import { resetNegotiatedManifests } from "../negotiated-manifest-registry";
+import {
+  createReleasedHostMemory,
+  type ReleasedHostMemory,
+} from "../released-sign-on";
 import type {
   IWebSocketFactory,
   WebSocketCloseEvent,
@@ -622,6 +626,19 @@ function makeClient(
   factory: IWebSocketFactory,
   hostAttestationWindowMs: number,
 ): WsRpcClient<typeof testRegistry> {
+  return makeClientOn(
+    factory,
+    hostAttestationWindowMs,
+    createReleasedHostMemory(),
+  );
+}
+
+/** A client that reads which process each host id runs from `hosts`. */
+function makeClientOn(
+  factory: IWebSocketFactory,
+  hostAttestationWindowMs: number,
+  hosts: ReleasedHostMemory,
+): WsRpcClient<typeof testRegistry> {
   let issued = 0;
   return new WsRpcClient<typeof testRegistry>({
     clientIdentity: TEST_CLIENT_IDENTITY,
@@ -635,6 +652,7 @@ function makeClient(
     frameTimeoutMs: 5_000,
     hostAttestationWindowMs,
     evidence: NO_TRANSPORT_EVIDENCE,
+    releasedHosts: hosts,
   });
 }
 
@@ -1105,6 +1123,71 @@ describe("local unary session", () => {
     );
     expect(requestFrames(firstSocket)).toHaveLength(1);
     expect(requestFrames(secondSocket)).toHaveLength(1);
+  });
+
+  it("asks a host for a session again once it restarts after its ack omitted the session, and not before", async () => {
+    const { factory, sockets } = makeFactory();
+    const hosts = createReleasedHostMemory();
+    hosts.observeInstance(HOST_ID, "process-a");
+    const client = makeClientOn(factory, 0, hosts);
+    const bearer = new MutableBearerLease("token-a", USER_A);
+    const echoOnNextSocket = async (
+      message: string,
+      ack: HostOpenAckFrame,
+    ): Promise<RecordedSocket> => {
+      const dialed = sockets.length;
+      const pending = client.request(
+        "host.echo",
+        { message },
+        optionsFor(bearer, new AbortController().signal, null, false, null),
+      );
+      await vi.waitFor(() => {
+        expect(sockets).toHaveLength(dialed + 1);
+      });
+      const recorded = sockets[dialed];
+      if (recorded === undefined) {
+        throw new Error("expected the call to dial a socket");
+      }
+      await classify(recorded, ack);
+      const request = requestFrames(recorded)[0];
+      if (request === undefined) {
+        throw new Error("expected the echo request");
+      }
+      respondEcho(recorded.socket, request, message);
+      await expect(pending).resolves.toEqual({ echoed: message });
+      return recorded;
+    };
+    const asksForSession = (recorded: RecordedSocket): boolean =>
+      (openFrames(recorded)[0]?.capabilities ?? []).includes(
+        UNARY_CAPABILITY_PERSISTENT_SESSION,
+      );
+
+    expect(asksForSession(await echoOnNextSocket("one", legacyAck()))).toBe(
+      true,
+    );
+    // The same host process: one socket per call.
+    expect(asksForSession(await echoOnNextSocket("two", legacyAck()))).toBe(
+      false,
+    );
+    hosts.observeInstance(HOST_ID, "process-b");
+    // The restarted process is asked again, and opens a session.
+    const restarted = await echoOnNextSocket("three", sessionAck(false));
+    expect(asksForSession(restarted)).toBe(true);
+    const onSession = client.request(
+      "host.echo",
+      { message: "four" },
+      optionsFor(bearer, new AbortController().signal, null, false, null),
+    );
+    await vi.waitFor(() => {
+      expect(requestFrames(restarted)).toHaveLength(2);
+    });
+    const fourth = requestFrames(restarted)[1];
+    if (fourth === undefined) {
+      throw new Error("expected the fourth call on the session");
+    }
+    respondEcho(restarted.socket, fourth, "four");
+    await expect(onSession).resolves.toEqual({ echoed: "four" });
+    expect(sockets).toHaveLength(3);
   });
 
   it("reads the bearer and cloud verdict at send time on a session request", async () => {

@@ -178,9 +178,9 @@ const LOCAL_UNARY_OPEN_CAPABILITIES: readonly string[] = [
 
 /**
  * A socket this client will use as one-shot. Omitting the session name keeps
- * an upgraded host on one socket per call: the process-lifetime legacy latch
- * does not re-probe, and advertising the name would make that host require a
- * bearer the one-shot request does not send.
+ * an upgraded host on one socket per call: the legacy latch for that host
+ * process does not re-probe, and advertising the name would make that host
+ * require a bearer the one-shot request does not send.
  */
 const LOCAL_UNARY_ONE_SHOT_CAPABILITIES: readonly string[] = [
   CLIENT_CAPABILITY_EPIC_WRITE_PATH_V1,
@@ -517,6 +517,13 @@ export class WsRpcClient<
   >();
   private readonly reprobeErrors = new WeakSet<HostRpcError>();
   private readonly localRevisionByHost = new Map<string, number>();
+  /**
+   * The session keys each host process answered with an ack that omitted
+   * the session. The openAck carries no host version and no instance id, so
+   * the answer holds for that process alone: it stays one socket per call,
+   * and a restarted host is a new instance and is asked again.
+   */
+  private readonly legacySessionKeys = new WeakMap<HostInstance, Set<string>>();
   /** Counts `releaseIdleLocalSessions`, so a call can tell one ran since its previous claim. */
   private localReleases = 0;
   private readonly credentialRenewalProbe:
@@ -1222,8 +1229,14 @@ export class WsRpcClient<
       ) + (this.localOpenAuth === undefined ? "" : `\u0000${revision}`);
     // The probe is answered at open, so it dials its own socket: a session
     // another call opened would dispatch it, and the probe catch would take
-    // that dispatched call's error for the host's answer to the probe.
-    if (this.probeAuthorities.has(options.authority))
+    // that dispatched call's error for the host's answer to the probe. A host
+    // process whose ack omitted the session is one socket per call.
+    if (
+      this.probeAuthorities.has(options.authority) ||
+      this.legacySessionKeys
+        .get(this.releasedHosts.currentInstance(selected.hostId))
+        ?.has(sessionKey) === true
+    )
       return this.requestOnFreshSocket(
         method,
         params,
@@ -1251,17 +1264,6 @@ export class WsRpcClient<
           options,
           boundToDialRelease: false,
         });
-      }
-      if (admission.kind === "legacy") {
-        return this.requestOnFreshSocket(
-          method,
-          params,
-          responseTimeoutMs,
-          options,
-          requestId,
-          null,
-          sessionKey,
-        );
       }
       if (admission.kind === "wait") {
         const hold = this.sessions.acquireDialHold(sessionKey);
@@ -1763,6 +1765,10 @@ export class WsRpcClient<
         });
       }
       if (publish !== null) {
+        const legacy =
+          this.legacySessionKeys.get(instance) ?? new Set<string>();
+        legacy.add(sessionKey);
+        this.legacySessionKeys.set(instance, legacy);
         publish.legacy();
         published = true;
       }

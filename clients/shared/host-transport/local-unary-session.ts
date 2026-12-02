@@ -1006,7 +1006,6 @@ export interface DialHold {
 
 export type SessionAdmission<Registry extends VersionedRpcRegistry> =
   | { readonly kind: "ready"; readonly session: LocalUnarySession<Registry> }
-  | { readonly kind: "legacy" }
   | {
       readonly kind: "wait";
       readonly settled: Promise<SessionGateResult<Registry>>;
@@ -1029,7 +1028,7 @@ export interface SessionPublisher<Registry extends VersionedRpcRegistry> {
 }
 
 interface SessionSlot<Registry extends VersionedRpcRegistry> {
-  phase: "dialing" | "ready" | "legacy" | "retry" | "failed";
+  phase: "dialing" | "ready" | "retry" | "failed";
   session: LocalUnarySession<Registry> | null;
   waiters: Array<(result: SessionGateResult<Registry>) => void>;
   /** Stable for this object. A handed retry matches it; a later slot does not. */
@@ -1072,7 +1071,8 @@ interface SessionSlot<Registry extends VersionedRpcRegistry> {
  * not copy the release. A connection-wide failure is deleted once nothing
  * is waiting and no dial hold remains. A later claim of a failed slot that
  * still has a hold removes it anyway: the failure was already delivered,
- * and waiting would deadlock.
+ * and waiting would deadlock. An ack that omitted the session answers the
+ * dial's waiters and leaves no slot.
  */
 export class LocalUnarySessionDirectory<Registry extends VersionedRpcRegistry> {
   private readonly slots = new Map<string, SessionSlot<Registry>>();
@@ -1112,12 +1112,6 @@ export class LocalUnarySessionDirectory<Registry extends VersionedRpcRegistry> {
         this.slots.delete(key);
       }
       return this.beginDial(key);
-    }
-    // openAck carries no host version and no instance id, so a host whose
-    // ack omitted the session stays one socket per call for this process.
-    // A later upgrade under the same URL is not on an ack we already hold.
-    if (existing.phase === "legacy") {
-      return { kind: "legacy" };
     }
     if (existing.phase === "retry") {
       if (handoff !== null && handoff.identity === existing.identity) {
@@ -1395,8 +1389,10 @@ export class LocalUnarySessionDirectory<Registry extends VersionedRpcRegistry> {
         if (!accept()) {
           return;
         }
-        slot.phase = "legacy";
         finish({ kind: "legacy" });
+        if (this.slots.get(key) === slot) {
+          this.slots.delete(key);
+        }
       },
       failed: (error) => {
         if (!accept()) {
