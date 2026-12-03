@@ -2068,6 +2068,16 @@ export function NewConversationModalBody(props: {
     // before resolution finished, the live check passed and the chat was
     // created from a keystroke the user had every reason to read as a no-op.
     if (!canSubmit) return;
+    const submittedAccount: ComposerSubmitAccount = {
+      ...toolbarStore.getState().selection,
+      hostId: resolvedHostId,
+    };
+    if (
+      reentryAccount !== null &&
+      submitAccountChangedOnHost(reentryAccount, submittedAccount)
+    ) {
+      return;
+    }
     if (sandboxAgentRefusal !== null) {
       raiseSendRefusal();
       return;
@@ -2144,16 +2154,6 @@ export function NewConversationModalBody(props: {
       submitTargetRef.current.resolvedHostId === flightHostId
         ? hostHeldRef.current
         : NO_CONFIRMED_HASHES;
-    const submittedAccount: ComposerSubmitAccount = {
-      ...toolbarStore.getState().selection,
-      hostId: flightHostId,
-    };
-    if (
-      reentryAccount !== null &&
-      submitAccountChangedOnHost(reentryAccount, submittedAccount)
-    ) {
-      return;
-    }
     const pending = draftImageInliningNeeded(captured, NO_HOST_HELD_HASHES);
     const readRequiredHashes = (): ReadonlyArray<string> => {
       const live = editorRef.current;

@@ -14,7 +14,12 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import type { ComposerBodyProps } from "@/components/home/composer/composer-body";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
-import type { StagedChatLaunch } from "@/stores/composer/staged-sandbox-store";
+import {
+  readStagedSandbox,
+  useStagedSandboxStore,
+  type StagedChatLaunch,
+} from "@/stores/composer/staged-sandbox-store";
+import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import { SurfacePresentationBoundary } from "@/components/layout/surface-presentation-boundary";
@@ -42,6 +47,11 @@ import {
   releaseEpicCreateSeed,
 } from "@/lib/worktree/pending-epic-create-seeds";
 import { hostQueryKeys } from "@/lib/query-keys";
+import { newConversationSurfaceKey } from "@/stores/host/surface-host-selection-store";
+import {
+  pendingSendSurfaceKey,
+  usePendingSandboxSendStore,
+} from "@/stores/sandboxes/pending-sandbox-send-store";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { NewConversationModalBody } from "../new-conversation-modal";
 import { NewConversationTransientContext } from "../new-conversation-transient-context";
@@ -70,7 +80,10 @@ vi.mock(
     ...(await importOriginal<
       typeof import("@/components/composer/use-sandbox-staging")
     >()),
-    useInTaskSandboxStagingSurface: () => null,
+    useInTaskSandboxStagingSurface: (_epicId: string, surfaceKey: string) =>
+      testState.sandboxStagingEnabled
+        ? { surfaceKey, task: null, openTerminalInstead: null }
+        : null,
     useSandboxStagingTask: () => ({
       hosts: null,
       groups: [],
@@ -261,6 +274,7 @@ const testState = vi.hoisted(() => ({
   resetToolbar: null as (() => void) | null,
   setNamedSelection: null as ((profileId: string) => void) | null,
   preparationSettled: null as (() => void) | null,
+  sandboxStagingEnabled: false as boolean,
   // Held open by `putBlobResponse` below so a test can drive exactly when the
   // upload settles relative to a mid-await edit.
   putBlobCalls: [] as Array<{
@@ -857,6 +871,9 @@ beforeEach(() => {
   useNewConversationModalStore.getState().setContent(EPIC_ID, DIRTY_CONTENT);
   testState.resetToolbar?.();
   useInitialChatHandoffStore.getState().resetForTests();
+  testState.sandboxStagingEnabled = false;
+  useStagedSandboxStore.setState({ bySurface: {} });
+  usePendingSandboxSendStore.setState({ sends: {} });
   testState.createRequests.length = 0;
   testState.createChat.mockReset();
   testState.createChat.mockResolvedValue({ initialTurnStarted: false });
@@ -881,6 +898,9 @@ afterEach(() => {
   testState.preparationSettled = null;
   useNewConversationModalStore.getState().resetForTests();
   useInitialChatHandoffStore.getState().resetForTests();
+  testState.sandboxStagingEnabled = false;
+  useStagedSandboxStore.setState({ bySurface: {} });
+  usePendingSandboxSendStore.setState({ sends: {} });
   resetNegotiatedManifests();
   resetDraftBlobTransportForTests();
   useWorktreeIntentStagingStore.getState().resetForTests();
@@ -1019,13 +1039,14 @@ describe("new-conversation modal: attachments-by-hash submit gate", () => {
     expect(testState.putBlobCalls).toHaveLength(1);
   });
 
-  it("keeps the edited draft when its named account changes during by-hash preparation", async () => {
+  it("keeps the edited draft when its named account changes during staged by-hash preparation", async () => {
     recordNegotiatedHostManifest(HOST_ID, {
       "epic.createChat": { major: 1, minor: 2 },
     });
+    const surfaceKey = newConversationSurfaceKey(EPIC_ID);
     testState.setNamedSelection?.("profile-work");
     imageStoreMocks.getImageBytes.mockResolvedValue(IMAGE_BYTES);
-    renderModal(byHashImageDoc("send on work"));
+    const view = renderModal(byHashImageDoc("send on work"));
 
     act(() => {
       testState.bodySubmit?.();
@@ -1039,9 +1060,15 @@ describe("new-conversation modal: attachments-by-hash submit gate", () => {
       profileId: "profile-work",
     });
     expect(testState.createRequests).toHaveLength(0);
+    expect(
+      Object.values(usePendingSandboxSendStore.getState().sends),
+    ).toHaveLength(0);
 
     const updatedDraft = byHashImageDoc("keep this after the account changes");
     act(() => {
+      testState.sandboxStagingEnabled = true;
+      useStagedSandboxStore.getState().stage(surfaceKey, STAGED_NEW_TARGET);
+      view.rerender(<Harness />);
       testState.setNamedSelection?.("profile-home");
       useNewConversationModalStore.getState().setContent(EPIC_ID, updatedDraft);
       testState.installEditor?.(updatedDraft);
@@ -1058,11 +1085,42 @@ describe("new-conversation modal: attachments-by-hash submit gate", () => {
     expect(testState.createRequests).toHaveLength(0);
     expect(testState.putBlobCalls).toHaveLength(1);
     expect(testState.onSubmitted).not.toHaveBeenCalled();
+    expect(
+      Object.values(usePendingSandboxSendStore.getState().sends),
+    ).toHaveLength(0);
+    expect(readStagedSandbox(surfaceKey)).toMatchObject({
+      phase: "staged",
+      target: STAGED_NEW_TARGET,
+      sendTaken: false,
+    });
     expect(testState.readToolbarSelection?.().profileId).toBe("profile-home");
     expect(
       useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID]
         ?.content,
     ).toEqual(updatedDraft);
+
+    act(() => {
+      testState.bodySubmit?.();
+    });
+    await waitFor(() => expect(testState.onSubmitted).toHaveBeenCalledTimes(1));
+
+    expect(testState.createRequests).toHaveLength(0);
+    const sends = Object.values(usePendingSandboxSendStore.getState().sends);
+    expect(sends).toHaveLength(1);
+    const handedSend = sends[0];
+    expect(handedSend.request.kind).toBe("chat");
+    expect(handedSend.settings).toMatchObject({
+      harnessId: "codex",
+      model: "shared-model",
+      profileId: "profile-home",
+    });
+    expect(readStagedSandbox(surfaceKey)).toBeNull();
+    expect(
+      readStagedSandbox(pendingSendSurfaceKey(handedSend.id)),
+    ).toMatchObject({
+      target: STAGED_NEW_TARGET,
+      sendTaken: true,
+    });
   });
 
   // G-new-2: a second submit while the upload is in flight is a no-op.
