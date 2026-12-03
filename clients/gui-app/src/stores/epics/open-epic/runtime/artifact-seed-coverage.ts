@@ -252,6 +252,24 @@ export function proveAcknowledgedArchive(
   return { seedSnapshot, cuts };
 }
 
+/**
+ * The proof of an archive whose own computer serves the seed
+ * (`servedByItsConfirmer`): the seed holds every entry. Null while the seed
+ * cannot be read.
+ */
+export function proveArchiveServedAgain(
+  artifactId: string,
+  archive: readonly AcknowledgedBodyCarry[],
+  seed: ArchiveProofSeed,
+): AcknowledgedArchiveProof | null {
+  const destination = decodeArchiveAuthority(artifactId, seed.update);
+  if (destination === null) return null;
+  return {
+    seedSnapshot: Y.encodeSnapshot(destination.snapshot),
+    cuts: new Map(archive.map(({ cutId }) => [cutId, true])),
+  };
+}
+
 function proveArchiveStructure(
   artifactId: string,
   archive: readonly AcknowledgedBodyCarry[],

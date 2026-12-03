@@ -116,10 +116,12 @@ import {
   seedCoversOutgoingBody,
   positionProvesArchive,
   proveAcknowledgedArchive,
+  proveArchiveServedAgain,
   type AcknowledgedArchiveProof,
 } from "./runtime/artifact-seed-coverage";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
+  servedByItsConfirmer,
   servesOnlyTheRoom,
   type DocumentStreamMinor,
 } from "./runtime/judge-successor-body";
@@ -2957,9 +2959,21 @@ export function createOpenEpicStore(
     }
 
     /**
-     * Whether the seed's chain position proves a held display whose only work
-     * is words the host acknowledged: every acknowledged word is at or below
-     * the seed's position, so the seed holds them, and the display owes
+     * Whether this session's computer is the one that confirmed what `origin`
+     * archived, on a document that session knew to be on the chain.
+     */
+    function isServedAgain(origin: OpenEpicStoreHandle): boolean {
+      return servedByItsConfirmer(
+        origin.bodiesOnChain?.().has(artifactId) === true,
+        origin.hostId,
+        hostId,
+      );
+    }
+
+    /**
+     * Whether the seed's chain position, or its being served again by the
+     * computer that confirmed the words, proves a held display whose only work
+     * is words the host acknowledged: the seed holds them, and the display owes
      * nothing else a seed must hold (design C §2, §7 row 3). Other content it
      * shows may be older on the seed, as for any display that owes nothing.
      * With no position, or a word past it, the outgoing body must still be
@@ -2977,8 +2991,10 @@ export function createOpenEpicStore(
         owedCuts === 0 &&
         held.source.mountedBodyOwesUnacknowledgedWork?.(artifactId) === false &&
         archived.length > 0 &&
-        archived.every(({ archive }) =>
-          positionProvesArchive(archive, seed.publishedSeq),
+        archived.every(
+          ({ origin, archive }) =>
+            isServedAgain(origin) ||
+            positionProvesArchive(archive, seed.publishedSeq),
         )
       );
     }
@@ -3211,7 +3227,9 @@ export function createOpenEpicStore(
       archives: Map<object, AcknowledgedArchiveProof>,
     ): boolean {
       for (const { origin, archive } of archived) {
-        const proof = proveAcknowledgedArchive(artifactId, archive, seed);
+        const proof = isServedAgain(origin)
+          ? proveArchiveServedAgain(artifactId, archive, seed)
+          : proveAcknowledgedArchive(artifactId, archive, seed);
         if (
           proof === null ||
           archive.some(({ cutId }) => proof.cuts.get(cutId) !== true)
