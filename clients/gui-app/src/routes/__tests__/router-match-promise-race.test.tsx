@@ -18,17 +18,21 @@
  * a real router and real React rendering, so what it certifies is the code the
  * renderer loads. The patches go when the pins reach router-core 1.171.16 and
  * react-router 1.170.19 (TanStack/router#7805), the first pair on which the
- * race is gone without them.
+ * race is gone without them. Removing them also retires the last case, which
+ * reads `router.getMatch` and `_nonReactive.loadPromise`, and moves the
+ * other cases' load milestones (`onScreenLoadPromise`) to public behaviour:
+ * both are gone from that pair.
  */
 import {
   Activity,
   Component,
   Profiler,
+  useEffect,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -40,7 +44,10 @@ import {
 } from "@tanstack/react-router";
 
 class CatchRecorder extends Component<
-  { readonly caught: unknown[]; readonly children: ReactNode },
+  {
+    readonly onCaught: (error: unknown) => void;
+    readonly children: ReactNode;
+  },
   { readonly failed: boolean }
 > {
   state = { failed: false };
@@ -50,7 +57,7 @@ class CatchRecorder extends Component<
   }
 
   componentDidCatch(error: unknown): void {
-    this.props.caught.push(error);
+    this.props.onCaught(error);
   }
 
   render(): ReactNode {
@@ -75,7 +82,58 @@ function deferred(): Deferred {
   return { promise, resolve };
 }
 
+/**
+ * The screens a test renders, each reporting from its mount effect: a test
+ * waits on `reached(name)` instead of polling the DOM.
+ */
+interface Screens {
+  readonly reached: (name: string) => Promise<void>;
+  readonly mark: (name: string) => void;
+}
+
+function createScreens(): Screens {
+  const marks = new Map<string, Deferred>();
+  const markFor = (name: string): Deferred => {
+    const existing = marks.get(name);
+    if (existing) {
+      return existing;
+    }
+    const created = deferred();
+    marks.set(name, created);
+    return created;
+  };
+  return {
+    reached: (name) => markFor(name).promise,
+    mark: (name) => {
+      markFor(name).resolve();
+    },
+  };
+}
+
+function Screen({
+  name,
+  screens,
+}: {
+  readonly name: string;
+  readonly screens: Screens;
+}): ReactNode {
+  useEffect(() => {
+    screens.mark(name);
+  }, [name, screens]);
+  return <div data-testid={name} />;
+}
+
 const PENDING_MS = 10;
+
+/**
+ * The router arms its pending delay with the global `setTimeout`; a test
+ * advances it instead of waiting. React keeps the timers it loaded with, so
+ * this does not reach React, and Testing Library's own `findBy*`/`waitFor`
+ * (whose drain needs the real `setTimeout`) are not used.
+ */
+function fakeRouterTimers(): void {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+}
 
 /**
  * A loader that never settles on its own: it rejects with an `AbortError` once
@@ -83,25 +141,42 @@ const PENDING_MS = 10;
  */
 function loaderAbortedBySignal(
   abortController: AbortController,
-  onAbort: () => void,
 ): Promise<void> {
   return new Promise<void>((_resolve, reject) => {
     abortController.signal.addEventListener("abort", () => {
-      onAbort();
       reject(new DOMException("aborted", "AbortError"));
     });
   });
 }
 
-function buildRouter(routeTree: AnyRoute): AnyRouter {
+function buildRouter(routeTree: AnyRoute, screens: Screens): AnyRouter {
   return createRouter({
     routeTree,
     history: createMemoryHistory({ initialEntries: ["/"] }),
     defaultPendingMs: PENDING_MS,
     defaultPendingMinMs: 0,
-    defaultPendingComponent: () => <div data-testid="pending" />,
+    defaultPendingComponent: () => <Screen name="pending" screens={screens} />,
     defaultErrorComponent: () => <div data-testid="route-error" />,
   });
+}
+
+/**
+ * The load promise React threw when it suspended on the on-screen match of
+ * `routeId`. The router resolves it at the end of the aborted load, which is
+ * the milestone a test waits on before it lets React's clock run.
+ */
+function onScreenLoadPromise(
+  router: AnyRouter,
+  routeId: string,
+): Promise<void> {
+  const match = router.stores.matches
+    .get()
+    .find((candidate) => candidate.routeId === routeId);
+  const promise = match && router.getMatch(match.id)?._nonReactive.loadPromise;
+  if (!promise) {
+    throw new Error(`no load promise on the pending match of ${routeId}`);
+  }
+  return promise;
 }
 
 /**
@@ -112,11 +187,12 @@ const SUSPENSE_RETRY_THROTTLE_MS = 300;
 
 /**
  * The most commits React makes for the router after a pending match's load has
- * ended while a newer load of it is still pending. With the fix React makes 3,
- * the newer load's own state updates; the bound leaves room for the router to
- * add one. A match that throws an already-settled promise is retried the
- * moment React sees it, and nothing slows the retry once the throttle is
- * spent: the loop commits about 90 times before the first poll of the wait.
+ * ended while a newer load of it is still pending. With the fix React makes at
+ * most 3, the newer load's own state updates; the bound leaves room for the
+ * router to add one. A match that throws an already-settled promise is retried
+ * the moment React sees it, and nothing slows the retry once the throttle is
+ * spent: the loop passes the bound within the window, and the wait ends on the
+ * first commit past it.
  */
 const MAX_COMMITS_AFTER_LOAD_ENDS = 10;
 
@@ -138,7 +214,7 @@ function controlReactClock(): { readonly advance: (ms: number) => void } {
 function createTickStore(): {
   readonly subscribe: (listener: () => void) => () => void;
   readonly getSnapshot: () => number;
-  readonly bump: () => void;
+  readonly bump: () => number;
 } {
   let tick = 0;
   const listeners = new Set<() => void>();
@@ -155,6 +231,7 @@ function createTickStore(): {
       listeners.forEach((listener) => {
         listener();
       });
+      return tick;
     },
   };
 }
@@ -173,25 +250,35 @@ function IdleMarker({
 interface RouterProbe {
   readonly caught: unknown[];
   readonly commits: number[];
-  readonly idleRenders: number[];
+  readonly renderedRequests: number[];
   readonly clock: { readonly advance: (ms: number) => void };
-  readonly requestIdleRender: () => void;
+  /** Asks for an idle render and returns the request's token. */
+  readonly requestIdleRender: () => number;
+  /** Resolves the first time `condition` holds when a probe event fires. */
+  readonly until: (condition: () => boolean) => Promise<void>;
 }
 
 /**
- * The router under a boundary that records what it catches, with two probes on
+ * The router under a boundary that records what it catches, with probes on
  * React's own work. `commits` counts the router subtree's commits. The idle
- * sentinel is a hidden `Activity`: an update inside it renders at the offscreen
+ * marker is a hidden `Activity`: an update inside it renders at the offscreen
  * lane, which React takes up only when nothing else is pending, so its render
  * says React has no retry of the router's boundaries left. Nothing in a hidden
- * tree commits an effect or reports to a `Profiler`, so the render is the event.
+ * tree commits an effect or reports to a `Profiler`, so the render is the
+ * event. Each probe callback wakes the `until` waiters.
  */
 function mountRouter(router: AnyRouter): RouterProbe {
   const caught: unknown[] = [];
   const commits: number[] = [];
-  const idleRenders: number[] = [];
+  const renderedRequests: number[] = [];
   const clock = controlReactClock();
   const idleRequests = createTickStore();
+  const waiters = new Set<() => void>();
+  const notify = (): void => {
+    waiters.forEach((wake) => {
+      wake();
+    });
+  };
 
   function Probed(): ReactNode {
     const request = useSyncExternalStore(
@@ -200,13 +287,22 @@ function mountRouter(router: AnyRouter): RouterProbe {
     );
     return (
       <>
-        <Profiler id="router" onRender={() => commits.push(commits.length)}>
+        <Profiler
+          id="router"
+          onRender={() => {
+            commits.push(commits.length);
+            notify();
+          }}
+        >
           <RouterProvider router={router} />
         </Profiler>
         <Activity mode="hidden">
           <IdleMarker
             request={request}
-            onRender={() => idleRenders.push(idleRenders.length)}
+            onRender={(rendered) => {
+              renderedRequests.push(rendered);
+              notify();
+            }}
           />
         </Activity>
       </>
@@ -214,152 +310,180 @@ function mountRouter(router: AnyRouter): RouterProbe {
   }
 
   render(
-    <CatchRecorder caught={caught}>
+    <CatchRecorder
+      onCaught={(error) => {
+        caught.push(error);
+        notify();
+      }}
+    >
       <Probed />
     </CatchRecorder>,
   );
   return {
     caught,
     commits,
-    idleRenders,
+    renderedRequests,
     clock,
     requestIdleRender: idleRequests.bump,
+    until: (condition) =>
+      new Promise<void>((resolve) => {
+        const wake = (): void => {
+          if (condition()) {
+            waiters.delete(wake);
+            resolve();
+          }
+        };
+        waiters.add(wake);
+        wake();
+      }),
   };
 }
 
-/**
- * Moves React's clock past its retry throttle, then waits for React to finish
- * what the router's load ending set going: the idle sentinel renders, an error
- * reaches the outer boundary, or the commits pass the cap (a loop never lets
- * the offscreen lane render). Returns the router commits made meanwhile.
- */
-async function untilReactSettles(probe: RouterProbe): Promise<number> {
-  const commitsBefore = probe.commits.length;
-  const idleBefore = probe.idleRenders.length;
-  probe.clock.advance(SUSPENSE_RETRY_THROTTLE_MS);
-  probe.requestIdleRender();
-  await vi.waitFor(() => {
-    expect(
-      probe.idleRenders.length > idleBefore ||
-        probe.caught.length > 0 ||
-        probe.commits.length - commitsBefore > MAX_COMMITS_AFTER_LOAD_ENDS,
-    ).toBe(true);
-  });
-  return probe.commits.length - commitsBefore;
+interface LoadEndMilestones {
+  /** The newer load's loader has been called. */
+  readonly newerLoaderEntered: Promise<void>;
+  /** The aborted load's end has reached the match the screen shows. */
+  readonly abortedLoadEnded: Promise<void>;
 }
 
 /**
- * A route whose first load is on screen as pending and aborts on the
- * invalidate that starts its second, which `secondLoad` holds open.
+ * Once both load milestones hold, moves React's clock past its retry throttle
+ * and waits for React to finish what the aborted load's end set going: the
+ * idle marker renders the token requested here, an error reaches the outer
+ * boundary, or the commits pass the cap (a loop never lets the offscreen lane
+ * render). Returns the router commits made meanwhile.
  */
-async function mountSlowFirstLoad(): Promise<{
-  readonly router: AnyRouter;
-  readonly probe: RouterProbe;
-  readonly aborted: Deferred;
-  readonly secondLoad: Deferred;
-}> {
-  const aborted = deferred();
-  const secondLoad = deferred();
-  let loads = 0;
-  const rootRoute = createRootRoute();
-  const indexRoute = createRoute({
-    getParentRoute: () => rootRoute,
-    path: "/",
-    loader: ({ abortController }) => {
-      loads += 1;
-      return loads === 1
-        ? loaderAbortedBySignal(abortController, aborted.resolve)
-        : secondLoad.promise;
-    },
-    component: () => <div data-testid="index" />,
-  });
-  const router = buildRouter(rootRoute.addChildren([indexRoute]));
-  const probe = mountRouter(router);
-  await screen.findByTestId("pending");
-  return { router, probe, aborted, secondLoad };
+async function settleAfterLoadEnds(
+  probe: RouterProbe,
+  milestones: LoadEndMilestones,
+): Promise<number> {
+  await Promise.all([
+    milestones.newerLoaderEntered,
+    milestones.abortedLoadEnded,
+  ]);
+  const commitsBefore = probe.commits.length;
+  probe.clock.advance(SUSPENSE_RETRY_THROTTLE_MS);
+  const token = probe.requestIdleRender();
+  await probe.until(
+    () =>
+      probe.renderedRequests.includes(token) ||
+      probe.caught.length > 0 ||
+      probe.commits.length - commitsBefore > MAX_COMMITS_AFTER_LOAD_ENDS,
+  );
+  return probe.commits.length - commitsBefore;
 }
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
 describe("a match whose load promise the router cleared", () => {
-  it("renders the route when a load on screen is aborted by an invalidate", async () => {
-    const { router, probe, aborted, secondLoad } = await mountSlowFirstLoad();
+  it("renders the route, in a bounded number of commits, when a load on screen is aborted by an invalidate", async () => {
+    fakeRouterTimers();
+    const screens = createScreens();
+    const firstLoaderEntered = deferred();
+    const newerLoaderEntered = deferred();
+    const secondLoad = deferred();
+    let loads = 0;
+    const rootRoute = createRootRoute();
+    const indexRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/",
+      loader: ({ abortController }) => {
+        loads += 1;
+        if (loads === 1) {
+          firstLoaderEntered.resolve();
+          return loaderAbortedBySignal(abortController);
+        }
+        newerLoaderEntered.resolve();
+        return secondLoad.promise;
+      },
+      component: () => <Screen name="index" screens={screens} />,
+    });
+    const router = buildRouter(rootRoute.addChildren([indexRoute]), screens);
+    const probe = mountRouter(router);
+    await firstLoaderEntered.promise;
+    await vi.advanceTimersByTimeAsync(PENDING_MS);
+    await screens.reached("pending");
+    const abortedLoadEnded = onScreenLoadPromise(router, "/");
 
     // An async `act` would not return while the router's suspended transition
     // waits on the held second load, so the invalidate starts in a sync act.
     act(() => {
       void router.invalidate();
     });
-    await aborted.promise;
-    await untilReactSettles(probe);
+    const commitsAfterLoadEnds = await settleAfterLoadEnds(probe, {
+      newerLoaderEntered: newerLoaderEntered.promise,
+      abortedLoadEnded,
+    });
 
     expect(probe.caught).toEqual([]);
+    expect(commitsAfterLoadEnds).toBeLessThanOrEqual(
+      MAX_COMMITS_AFTER_LOAD_ENDS,
+    );
     secondLoad.resolve();
-    await screen.findByTestId("index");
+    await screens.reached("index");
   });
 
   it("renders the superseding route when a pending navigation on screen is aborted", async () => {
-    const aborted = deferred();
+    fakeRouterTimers();
+    const screens = createScreens();
+    const slowLoaderEntered = deferred();
+    const nextLoaderEntered = deferred();
     const gate = deferred();
     const rootRoute = createRootRoute();
     const homeRoute = createRoute({
       getParentRoute: () => rootRoute,
       path: "/",
-      component: () => <div data-testid="home" />,
+      component: () => <Screen name="home" screens={screens} />,
     });
     const slowRoute = createRoute({
       getParentRoute: () => rootRoute,
       path: "/slow",
-      loader: ({ abortController }) =>
-        loaderAbortedBySignal(abortController, aborted.resolve),
-      component: () => <div data-testid="slow" />,
+      loader: ({ abortController }) => {
+        slowLoaderEntered.resolve();
+        return loaderAbortedBySignal(abortController);
+      },
+      component: () => <Screen name="slow" screens={screens} />,
     });
     const nextRoute = createRoute({
       getParentRoute: () => rootRoute,
       path: "/next",
       pendingMs: Infinity,
-      loader: () => gate.promise,
-      component: () => <div data-testid="next" />,
+      loader: () => {
+        nextLoaderEntered.resolve();
+        return gate.promise;
+      },
+      component: () => <Screen name="next" screens={screens} />,
     });
     const router = buildRouter(
       rootRoute.addChildren([homeRoute, slowRoute, nextRoute]),
+      screens,
     );
     const probe = mountRouter(router);
-    await screen.findByTestId("home");
+    await screens.reached("home");
 
     act(() => {
       void router.navigate({ href: "/slow" });
     });
-    await screen.findByTestId("pending");
+    await slowLoaderEntered.promise;
+    await vi.advanceTimersByTimeAsync(PENDING_MS);
+    await screens.reached("pending");
+    const abortedLoadEnded = onScreenLoadPromise(router, "/slow");
 
     act(() => {
       void router.navigate({ href: "/next" });
     });
-    await aborted.promise;
-    await untilReactSettles(probe);
+    await settleAfterLoadEnds(probe, {
+      newerLoaderEntered: nextLoaderEntered.promise,
+      abortedLoadEnded,
+    });
 
     expect(probe.caught).toEqual([]);
     gate.resolve();
-    await screen.findByTestId("next");
-  });
-
-  it("keeps React's retries of a pending match bounded while a newer load of it is pending", async () => {
-    const { router, probe, aborted, secondLoad } = await mountSlowFirstLoad();
-
-    act(() => {
-      void router.invalidate();
-    });
-    await aborted.promise;
-    const commitsAfterLoadEnds = await untilReactSettles(probe);
-
-    expect(commitsAfterLoadEnds).toBeLessThanOrEqual(
-      MAX_COMMITS_AFTER_LOAD_ENDS,
-    );
-    secondLoad.resolve();
-    await screen.findByTestId("index");
+    await screens.reached("next");
   });
 
   it("keeps every finished match's load promise, already resolved", async () => {
