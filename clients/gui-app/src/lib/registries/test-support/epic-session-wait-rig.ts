@@ -294,6 +294,10 @@ export interface WaitRig {
   poolSettles(artifactId: string): Promise<void>;
   /** The computer's runtime dies. */
   computerDies(computer: WaitRigComputer): void;
+  /** The candidate session the controller opened at that index, with no lane opened. */
+  candidateAt(sessionIndex: number): WaitRigComputer;
+  /** The pool's task state changes: a record is revised and the lane sends it. */
+  poolTaskStateChanges(artifactId: string): Promise<void>;
   /** The computer's connection to the cloud is back. */
   computerCloudBack(computer: WaitRigComputer): void;
   /** The window holds a chat the person created, which a move must carry. */
@@ -399,6 +403,7 @@ export async function openWaitRig(options: {
     artifactIds.slice(artifactIds.length - options.deletedOnComputerCount),
   );
   const stateSeqByComputer = new Map<string, number>();
+  let poolStateSeq = 0;
   useAuthStore.setState({
     status: "signed-in",
     profile: {
@@ -750,6 +755,44 @@ export async function openWaitRig(options: {
         epoch: `${name}-computer-${String(sessionIndex)}`,
         index: sessionIndex,
       };
+    },
+    candidateAt: (sessionIndex) => {
+      const session = spy.sessions.at(sessionIndex);
+      const worker = spy.workers.at(sessionIndex);
+      assertTestFixture(session, "expected the candidate session");
+      assertTestFixture(worker, "expected the candidate worker");
+      return {
+        session,
+        worker,
+        epoch: `${name}-computer-${String(sessionIndex)}`,
+        index: sessionIndex,
+      };
+    },
+    poolTaskStateChanges: async (artifactId) => {
+      assertPoolTaskLanes(poolSession, "expected the pool's lanes");
+      poolStateSeq += 1;
+      const frame = epicStateSubscribeServerFrameSchemaV11.parse({
+        kind: "delta",
+        hasBinaryPayload: false,
+        authorityEpoch: poolEpoch,
+        seq: poolStateSeq,
+        artifactUpserts: [
+          {
+            ...specRecord(artifactId),
+            title: `Document revised ${String(poolStateSeq)}`,
+            updatedAt: 1000 + poolStateSeq,
+            revision: 1 + poolStateSeq,
+          },
+        ],
+        artifactTombstones: [],
+        commentThreadUpserts: [],
+        commentThreadRemovals: [],
+        epicMeta: null,
+        roleClaims: null,
+      });
+      if (frame.kind !== "delta") throw new Error("expected a state delta");
+      act(() => poolSession.state.onDelta(frame));
+      await flush();
     },
     computerCloudBack: (computer) => {
       const { session } = computer;
