@@ -724,6 +724,7 @@ export async function runHostUpdate(
         // A dispatcher that named a target still wants it: an interrupted A
         // followed by a request for B completes A and then starts B.
         afterRecovery: "reselect",
+        recoveryConclusions: "any",
         nowIso: () => new Date().toISOString(),
         faults: NO_UPDATE_EXECUTOR_FAULTS,
       },
@@ -3988,6 +3989,24 @@ async function activationArm(
     ) {
       return;
     }
+    const controller = createServiceController();
+    const label = serviceLabelFor(args.environment);
+    // A live host on another version that no registration would start again:
+    // stopping it would leave it down. Asked with the relaunch's own question
+    // (`relaunchRegistration`), not `status`, which reads the registration
+    // file the service manager may still hold loaded without. Refused before
+    // the busy gate and before any stop - `--force` waives the gate, not this.
+    if (
+      readingUnderLock.kind === "debt" &&
+      (await controller.relaunchRegistration(label)).kind === "none"
+    ) {
+      throw cliError({
+        code: CLI_ERROR_CODES.HOST_UPDATE_RESTART_REQUIRED,
+        message: restartRequiredMessage(underLock.version),
+        details: { environment: args.environment, version: underLock.version },
+        exitCode: 1,
+      });
+    }
     const requireCurrentDesktopHost = async (): Promise<void> => {
       if (
         args.desktopActivation !== undefined &&
@@ -4003,8 +4022,6 @@ async function activationArm(
       if (!args.force && readingUnderLock.kind === "debt") {
         await assertHostNotBusy(args.environment);
       }
-      const controller = createServiceController();
-      const label = serviceLabelFor(args.environment);
       const stopped = await stopHostForRestartWithAttempt(
         input.capability,
         contenderOptions,

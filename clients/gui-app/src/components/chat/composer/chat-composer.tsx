@@ -18,6 +18,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { useSignedOutTerminalDefaultAccount } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { useStore } from "zustand";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -223,6 +224,7 @@ interface ChatComposerProps {
   readonly viewTabId: string | null;
   readonly settingsSeed: ChatRunSettings | null;
   readonly fallbackSettingsSeed: ChatRunSettings | null;
+  readonly defaultsSignedOutAccount?: boolean;
   /**
    * This chat's provider-fallback surfaces (the grace card and the switch-back
    * offer). Unrelated to `fallbackSettingsSeed` above, which is "the settings to
@@ -245,7 +247,13 @@ interface ChatComposerProps {
    * a typed one is sent like any other text.
    */
   readonly onSideChat: ((input: ChatComposerSideChatInput) => boolean) | null;
-  readonly onSettingsChange: ((settings: ChatRunSettings) => void) | null;
+  readonly onSettingsChange:
+    | ((
+        settings: ChatRunSettings,
+        accountChosen: boolean,
+        displayedProfileId: string | null,
+      ) => void)
+    | null;
   readonly activeTurnStatus: ChatActiveTurn["status"] | null;
   /**
    * Whether the running turn's harness supports same-turn steering, projected
@@ -462,6 +470,7 @@ type ChatComposerToolbarInput = Pick<
   ChatComposerProps,
   | "settingsSeed"
   | "fallbackSettingsSeed"
+  | "defaultsSignedOutAccount"
   | "onSettingsChange"
   | "autoPermissionModeProtocolSupported"
   | "ultracodeProtocolSupported"
@@ -480,6 +489,7 @@ type ChatComposerToolbarInput = Pick<
 function useChatComposerToolbar(input: ChatComposerToolbarInput): {
   readonly seedSource: ComposerSeedSource;
   readonly toolbarStore: ComposerToolbarStore;
+  readonly defaultAccountReady: boolean;
 } {
   const seedSource = authoritativeOrFallbackSeedSource(
     input.settingsSeed,
@@ -503,9 +513,15 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
         input.ultracodeProtocolSupported && settingsWriteSupported,
       stagedSurfaceKey: null,
       sendsToRestingSandbox: input.resting,
+      defaultsSignedOutAccount: input.defaultsSignedOutAccount,
     },
   );
-  return { seedSource, toolbarStore };
+  const defaultAccountReady = useSignedOutTerminalDefaultAccount(
+    toolbarStore,
+    input.focused && input.defaultsSignedOutAccount === true,
+    input.hostClient,
+  );
+  return { seedSource, toolbarStore, defaultAccountReady };
 }
 
 /**
@@ -723,17 +739,19 @@ function ChatComposerImpl(props: ChatComposerProps) {
   // Toolbar leaves own their subscriptions; this component reads only the
   // slices its editor and gates consume. The hook also returns the identical
   // seed source for reauth, so fallback defaults never become chat pins.
-  const { seedSource, toolbarStore } = useChatComposerToolbar({
-    settingsSeed,
-    fallbackSettingsSeed,
-    onSettingsChange,
-    autoPermissionModeProtocolSupported,
-    ultracodeProtocolSupported,
-    hostClient,
-    hostId: tabHostId,
-    focused,
-    resting,
-  });
+  const { seedSource, toolbarStore, defaultAccountReady } =
+    useChatComposerToolbar({
+      settingsSeed,
+      fallbackSettingsSeed,
+      defaultsSignedOutAccount: props.defaultsSignedOutAccount,
+      onSettingsChange,
+      autoPermissionModeProtocolSupported,
+      ultracodeProtocolSupported,
+      hostClient,
+      hostId: tabHostId,
+      focused,
+      resting,
+    });
   const prestartSupport = useHostMethodSupport(
     tabHostId,
     "chat.prestartRuntime",
@@ -743,6 +761,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     tabHostId,
     taskId,
   );
+  const deferredPrestartChatId = useRef<string | null>(null);
   const requestPrestart = useCallback(
     (settings: ChatRunSettings) => {
       if (
@@ -762,6 +781,11 @@ function ChatComposerImpl(props: ChatComposerProps) {
         }) !== null
       )
         return;
+      if (!defaultAccountReady) {
+        deferredPrestartChatId.current = taskId;
+        return;
+      }
+      deferredPrestartChatId.current = null;
       prestart({
         epicId: currentEpicId,
         chatId: taskId,
@@ -777,8 +801,25 @@ function ChatComposerImpl(props: ChatComposerProps) {
       tabHostId,
       taskId,
       prestart,
+      defaultAccountReady,
     ],
   );
+  useEffect(() => {
+    if (!defaultAccountReady || deferredPrestartChatId.current !== taskId)
+      return;
+    if (!draftHasText && !draftHasImages) {
+      deferredPrestartChatId.current = null;
+      return;
+    }
+    requestPrestart(settingsFromDerived(toolbarStore.getState()));
+  }, [
+    defaultAccountReady,
+    draftHasImages,
+    draftHasText,
+    requestPrestart,
+    taskId,
+    toolbarStore,
+  ]);
   const handleUserInput = useCallback(
     (wasEmpty: boolean) => {
       if (wasEmpty && !draftHasText && !draftHasImages)
@@ -787,8 +828,9 @@ function ChatComposerImpl(props: ChatComposerProps) {
     [requestPrestart, toolbarStore, draftHasText, draftHasImages],
   );
   useEffect(() => {
-    const onUserSettingsChange = (settings: ChatRunSettings) => {
-      if (draftHasText || draftHasImages) requestPrestart(settings);
+    const onUserSettingsChange = () => {
+      if (draftHasText || draftHasImages)
+        requestPrestart(settingsFromDerived(toolbarStore.getState()));
     };
     toolbarStore.setState({ onUserSettingsChange });
     return () => toolbarStore.setState({ onUserSettingsChange: undefined });

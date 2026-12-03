@@ -1424,7 +1424,7 @@ function defaultToolbar() {
     serviceTier: "" as const,
     permission: "supervised" as const,
     accountChosen: false,
-    showsDefaultAccount: false,
+    profileIdForHistory: undefined,
   };
 }
 

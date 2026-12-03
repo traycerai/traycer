@@ -35,9 +35,11 @@ import {
 } from "@/stores/composer/composer-toolbar-store";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import {
+  applyProfileSelection,
   commitProfileSelection,
   commitSelection,
 } from "@/stores/composer/commit-selection";
+import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import {
   harnessCatalogEntryNeedsRefresh,
   useGuiHarnessCatalogForClient,
@@ -1197,7 +1199,14 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       // (provider, model)'s remembered effort/tier, or the model's defaults).
       // Selecting a model keeps the picker open; it only closes on an outside
       // click / escape (handled by Popover's onOpenChange -> closeOnly).
-      commitSelection(store, row.harnessId, row.value, activePanelProfileId);
+      const state = store.getState();
+      const profileId =
+        state.catalog.defaultsSignedOutAccount &&
+        state.selection.harnessId !== row.harnessId &&
+        activePanelProfileId === null
+          ? undefined
+          : activePanelProfileId;
+      commitSelection(store, row.harnessId, row.value, profileId);
     },
     [
       activePanelProfileId,
@@ -1265,7 +1274,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
             resolvedProfileId,
           );
         } else if (resolvedProfileId !== selection.profileId) {
-          commitProfileSelection(store, resolvedProfileId);
+          applyProfileSelection(store, resolvedProfileId);
         }
         setActiveRailEntry(providerId, resolvedProfileId);
         return;
@@ -1318,6 +1327,11 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
           providerSwitchSlug(embedding, providerId),
           profileId,
         );
+        if (store.getState().catalog.hostId !== null) {
+          useComposerHarnessMemoryStore
+            .getState()
+            .recordExplicitProfilePick(providerId, profileId);
+        }
       }
       setActiveRailEntry(providerId, profileId);
     },

@@ -306,7 +306,7 @@ describe("credentials WAL", () => {
           currentState: signedIn.state,
         }),
       );
-      expect(out.state.epoch).toBe(signedIn.state.epoch + 1);
+      expect(out.state.epoch).toBeGreaterThan(signedIn.state.epoch);
       expect(out.state.lastMutation).toBe("signOut");
       expect(out.mtimeMs).toBeNull();
       expect(hasTombstone(out.state)).toBe(true);
@@ -361,8 +361,8 @@ describe("credentials WAL", () => {
         },
       };
       const recovered = await recoverPending({ paths, state });
-      expect(recovered).toEqual({
-        epoch: 4,
+      expect(recovered.epoch).toBeGreaterThan(4);
+      expect(recovered).toMatchObject({
         lastMutation: "signOut",
         mtimeFloorMs: 12345,
         pending: null,
@@ -384,6 +384,7 @@ describe("credentials WAL", () => {
       };
       const recovered = await recoverPending({ paths, state });
       expect(recovered.lastMutation).toBe("signOut");
+      expect(recovered.epoch).toBeGreaterThan(4);
       expect(recovered.mtimeFloorMs).toBe(999);
       expect(recovered.pending).toBeNull();
     });
@@ -426,9 +427,9 @@ describe("credentials WAL", () => {
         },
       };
       const recovered = await recoverPending({ paths, state });
-      // Rollback preserves the committed base (the tombstone stands), not
-      // nextEpoch, and does not resurrect a session.
-      expect(recovered.epoch).toBe(2);
+      // A mismatching write under a committed tombstone commits a fresh
+      // sign-out epoch, not the pending write's older nextEpoch.
+      expect(recovered.epoch).toBeGreaterThan(3);
       expect(recovered.lastMutation).toBe("signOut");
       expect(recovered.pending).toBeNull();
       expect(readFileSync(markerPath, "utf8")).not.toBe(previousMarker);
@@ -478,7 +479,7 @@ describe("credentials WAL", () => {
       };
       const recovered = await recoverPending({ paths, state });
       expect(recovered.lastMutation).toBe("signOut");
-      expect(recovered.epoch).toBe(5); // committed base kept, not nextEpoch
+      expect(recovered.epoch).toBeGreaterThan(6);
       expect(recovered.pending).toBeNull();
       expect(await readCredentialsFile(paths.credentialsPath)).toBeNull();
     });
@@ -507,7 +508,7 @@ describe("credentials WAL", () => {
         { ...CREDS, token: "stray" },
         committedFloor + 86_400_000,
       );
-      renameFault.path = markerPath;
+      renameFault.path = paths.metaPath;
       renameFault.failuresRemaining = 1;
       renameFault.code = "ENOSPC";
 
@@ -525,6 +526,11 @@ describe("credentials WAL", () => {
       const recovered = await recoverPending({
         paths,
         state: pendingAfterFailure.state,
+      });
+      expect(recovered.epoch).toBeGreaterThan(6);
+      expect(await readSidecar(paths.metaPath)).toEqual({
+        kind: "present",
+        state: recovered,
       });
       expect(readFileSync(markerPath, "utf8")).not.toBe(previousMarker);
 

@@ -546,7 +546,11 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
     const controller = createLinuxController(async (command, args) => {
       commands.push([command, ...args]);
       if (args.includes("kill")) pidMetadata.signalled = true;
-      return { stdout: "", stderr: "", exitCode: 0 };
+      return {
+        stdout: args.includes("--property=LoadState") ? "loaded" : "",
+        stderr: "",
+        exitCode: 0,
+      };
     });
     return { controller, commands };
   }
@@ -648,6 +652,7 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
     await started;
     expect(commands.map((call) => call.join(" "))).toEqual([
       "systemctl --user show --property=Version --value",
+      "systemctl --user show --property=LoadState --value ai.traycer.host.dev.service",
     ]);
     releaseClaim({ kind: "busy" });
     await expect(stopping).rejects.toMatchObject({
@@ -674,7 +679,12 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
       forcedRecycle: false,
       shutdownMode: "require-cooperative",
     });
-    expect(commands.map((call) => call[2])).toEqual(["show", "start"]);
+    expect(commands.map((call) => call[2])).toEqual([
+      "show",
+      "show",
+      "show",
+      "start",
+    ]);
     expect(commands.flat()).not.toContain("kill");
     expect(commands.flat()).not.toContain("restart");
     expect(commands.flat()).not.toContain("stop");
@@ -708,12 +718,28 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
       shutdownMode: "require-cooperative",
       cooperativeExit: true,
     });
-    expect(commands.map((call) => call[2])).toEqual(["show"]);
+    expect(commands.map((call) => call[2])).toEqual(["show", "show"]);
 
     await controller.relaunchAfterRestart(label, stopped);
 
     expect(commands).toEqual([
       ["systemctl", "--user", "show", "--property=Version", "--value"],
+      [
+        "systemctl",
+        "--user",
+        "show",
+        "--property=LoadState",
+        "--value",
+        "ai.traycer.host.dev.service",
+      ],
+      [
+        "systemctl",
+        "--user",
+        "show",
+        "--property=LoadState",
+        "--value",
+        "ai.traycer.host.dev.service",
+      ],
       ["systemctl", "--user", "start", "ai.traycer.host.dev.service"],
     ]);
     expect(commands.flat()).not.toContain("kill");
@@ -749,7 +775,12 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
       code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
     });
 
-    expect(commands.map((call) => call[2])).toEqual(["show", "start"]);
+    expect(commands.map((call) => call[2])).toEqual([
+      "show",
+      "show",
+      "show",
+      "start",
+    ]);
     expect(commands.flat()).not.toContain("restart");
     expect(commands.flat()).not.toContain("kill");
   });
@@ -761,7 +792,11 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
     const controller = createLinuxController(async (command, args) => {
       commands.push([command, ...args]);
       return {
-        stdout: args.includes("is-active") ? (unitStates.shift() ?? "") : "",
+        stdout: args.includes("is-active")
+          ? (unitStates.shift() ?? "")
+          : args.includes("--property=LoadState")
+            ? "loaded"
+            : "",
         stderr: "",
         exitCode: 0,
       };
@@ -772,9 +807,10 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
     await controller.relaunchAfterRestart(label, stopped);
 
     expect(stopped).toEqual({ forcedRecycle: false });
-    expect(commands.slice(-3).map((command) => command[2])).toEqual([
+    expect(commands.slice(-4).map((command) => command[2])).toEqual([
       "is-active",
       "is-active",
+      "show",
       "start",
     ]);
     expect(commands.flat()).not.toContain("restart");

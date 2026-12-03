@@ -191,8 +191,8 @@ export interface LandingComposerSubmitArgs {
     readonly permission: PermissionMode;
     readonly ultracode: boolean;
     readonly accountChosen: boolean;
-    /** A default account is nobody's choice: last-run records the Terminal login it stands in for. */
-    readonly showsDefaultAccount: boolean;
+    /** The underlying profile when Send uses a temporary default account. */
+    readonly profileIdForHistory: string | null | undefined;
   };
   /**
    * The owner known to the caller at submit; `null` is Personal. A pending
@@ -785,9 +785,10 @@ export function useLandingComposerActions(
       // until this exact runtime's create reports success. Last-run memory is
       // keyed by the host the chat is created on (`activeHostId`, resolved
       // and null-guarded above).
-      const lastRunSettings = toolbar.showsDefaultAccount
-        ? { ...settings, profileId: null }
-        : settings;
+      const lastRunSettings =
+        toolbar.profileIdForHistory === undefined
+          ? settings
+          : { ...settings, profileId: toolbar.profileIdForHistory };
       useComposerRunSettingsStore
         .getState()
         .setGlobalRunSettings(activeHostId, lastRunSettings, now);

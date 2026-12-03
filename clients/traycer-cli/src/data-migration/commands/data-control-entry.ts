@@ -2,11 +2,16 @@ import { homedir } from "node:os";
 import { createInterface } from "node:readline/promises";
 import { Command, CommanderError } from "commander";
 import { clientProcessIncarnationProbe } from "@traycer-clients/shared/host-lock/data-migration-admission";
+import { evaluateStartupGate } from "@traycer/protocol/config/data-bootstrap-records";
 import {
   sha256DigestSchema,
   type Sha256Digest,
 } from "@traycer/protocol/config/data-migration-contracts";
-import { dataRootPlatformOf } from "@traycer/protocol/config/data-root";
+import {
+  dataRootPlatformOf,
+  resolveDataRoot,
+  validateDataRootSelection,
+} from "@traycer/protocol/config/data-root";
 import { CLI_ERROR_CODES, type CliErrorCode } from "../../runner/errors";
 import { finishAndExit } from "../../runner/exit";
 import { supportsCooperativeStop } from "../../service/cooperative-stop-capability";
@@ -368,6 +373,34 @@ export async function runDataControlEntry(
   // As in the ordinary entry: a reader that closed the pipe (`| head -1`) is
   // not a failure, and must not reach `onFatal` and stop a running move.
   installStdioErrorGuards();
+  if (argv[2] === "data" && argv[3] === "--inspect-image-location") {
+    const profile = argv[4];
+    if (process.platform !== "win32" || argv.length !== 5 || !profile) {
+      await finishAndExit(1);
+      return;
+    }
+    try {
+      const selection = validateDataRootSelection(profile, "win32");
+      if (!selection.ok) throw new Error("Invalid Windows profile path");
+      const homeDir = selection.root;
+      const location = resolveDataRoot(homeDir, "win32");
+      const gate = evaluateStartupGate({
+        homeDir,
+        platform: "win32",
+        processResolution: location,
+      });
+      writeStdout(
+        `${JSON.stringify({
+          root: location.kind === "configured" ? location.root : null,
+          startup: gate.kind === "open" ? "open" : gate.code,
+        })}\n`,
+      );
+      await finishAndExit(0);
+    } catch {
+      await finishAndExit(1);
+    }
+    return;
+  }
   // The data control entry also gives older parsers a read-only rejection.
   const requiresOriginBinding =
     argv.length === 5 && argv[4] === "--require-origin-binding";

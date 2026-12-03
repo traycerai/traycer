@@ -1,5 +1,9 @@
 import type { ReactNode } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useMutation,
+} from "@tanstack/react-query";
 import {
   PROVIDER_DISPLAY_NAMES,
   PROVIDER_PROFILE_ACCENT_COLORS,
@@ -19,13 +23,11 @@ import {
 } from "@/components/providers/__tests__/profile-pin-fixtures";
 import type { ProviderNativeCapabilities } from "@traycer/protocol/host/provider-native-schemas";
 import {
+  HostRpcError,
   HostTransportFailureError,
   RetryableTransportError,
-} from "@traycer-clients/shared/host-transport/host-messenger";
-import type {
-  HostRpcError,
-  ResponseOfMethod,
-  RequestOfMethod,
+  type RequestOfMethod,
+  type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ProfileRecordEnablementResult } from "@traycer-clients/shared/host-client/provider-profile-enablement";
@@ -41,7 +43,8 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { agentGuiListHarnessesV91 } from "@traycer/protocol/host/agent/gui/contracts";
 import type { HostRpcRegistry } from "@/lib/host";
-import { hostQueryKeys } from "@/lib/query-keys";
+import { hostQueryKeys, providersMutationKeys } from "@/lib/query-keys";
+import { HOST_RESTARTING_FATAL_CODE } from "@traycer/protocol/framework/ws-protocol";
 import {
   PROVIDER_SETTINGS_UNREADABLE_COPY,
   PROVIDER_SETTINGS_UNREADABLE_MESSAGE_PREFIX,
@@ -90,6 +93,21 @@ function render(ui: ReactNode): RenderResult {
   });
 }
 
+function PendingAwaitLoginMutation(props: {
+  readonly hostId: string;
+}): ReactNode {
+  const mutation = useMutation<void, Error, void, { readonly hostId: string }>({
+    mutationKey: providersMutationKeys.awaitLogin(),
+    mutationFn: () => new Promise<void>(() => undefined),
+    onMutate: () => ({ hostId: props.hostId }),
+  });
+  return (
+    <button type="button" onClick={() => mutation.mutate()}>
+      Start pending await login
+    </button>
+  );
+}
+
 // Radix Tabs activates on mouseDown (not click). Helper keeps assertions short.
 function selectTab(name: string): void {
   fireEvent.mouseDown(screen.getByRole("tab", { name }));
@@ -124,7 +142,7 @@ type AwaitLoginVariables = {
     readonly providerId: ProviderCliState["providerId"];
     readonly profileId: string | null;
   };
-  readonly signal: AbortSignal | undefined;
+  readonly signal: AbortSignal;
   readonly readsProfileOutcome: boolean;
 };
 type AwaitLoginOptions = {
@@ -405,11 +423,13 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
   useGuiHarnessesQuery: () => ({ data: undefined, isPending: false }),
 }));
 
-// The own-login row reads whether a refresh is in flight through
-// `useIsMutatingOf`; the refresh itself is `useRefreshProviders`, stubbed below.
-vi.mock("@/hooks/use-mutation-state-of", () => ({
-  useIsMutatingOf: () => 0,
-}));
+// Refresh controls use the stubbed count, while sign-in retention needs the
+// real mutation-context reader from this module.
+vi.mock("@/hooks/use-mutation-state-of", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/hooks/use-mutation-state-of")>();
+  return { ...actual, useIsMutatingOf: () => 0 };
+});
 
 // The provider's Limits pick reads the watched host's usage through the layout
 // editor's own scope, which this suite does not stand up, so it is a marker
@@ -3596,6 +3616,264 @@ describe("<ProvidersSettingsPanel />", () => {
 
     expect(screen.getByText("Connecting to the remote host…")).toBeDefined();
     expect(screen.queryByText(/Couldn't reach the host/)).toBeNull();
+    expect(screen.queryByText(/Couldn't load provider state/)).toBeNull();
+  });
+
+  async function openAddProfileWithPendingAwait(listFailure: Error) {
+    const hostId = "host-await-list-retention";
+    let listCalls = 0;
+    const candidate: ProviderCliCandidate = {
+      kind: "bundled",
+      path: "/bundled/claude",
+      version: "1.0.0",
+      available: true,
+      versionPending: false,
+    };
+    const existingProfile = pinProfile({
+      profileId: "existing-profile",
+      label: "Existing",
+      kind: "managed",
+      enabled: true,
+      authStatus: "authenticated",
+      aliases: [],
+      personNotice: null,
+      terminalOnThisComputer: false,
+      otherNames: [],
+    });
+    const listResponse: ResponseOfMethod<HostRpcRegistry, "providers.list"> = {
+      providers: [
+        {
+          ...providerState({
+            providerId: "claude-code",
+            selected: { kind: "bundled" },
+            candidates: [candidate],
+            envOverrides: [],
+            nativeCapabilities: FULL_TABS,
+            profiles: [existingProfile],
+          }),
+          loginCapability: {
+            oauthArgs: ["auth", "login"],
+            token: null,
+            codePaste: null,
+            terminalLogin: null,
+            remoteSafe: {},
+            selfOpensBrowser: null,
+          },
+        },
+      ],
+      native: null,
+      offersSignIns: true,
+      profileRecordsEnvironmentId: "record-environment",
+    };
+    const { client, messenger } = buildEnvironmentClient({
+      hostId,
+      handlers: {
+        "providers.list": () => {
+          listCalls += 1;
+          if (listCalls > 1) throw listFailure;
+          return listResponse;
+        },
+        "providers.awaitLogin": () =>
+          new Promise<
+            ResponseOfMethod<HostRpcRegistry, "providers.awaitLogin">
+          >(() => undefined),
+      },
+    });
+    providerMocks.liveList = true;
+    providerMocks.liveClient = client;
+    hostScopeMocks.hostId = hostId;
+    hostScopeMocks.client = { getActiveHostId: () => hostId };
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "local", hostId, hostName: "dev-box" },
+    });
+    recordNegotiatedHostManifest(hostId, {
+      "providers.list": { major: 10, minor: 14 },
+      "providers.startLogin": { major: 1, minor: 5 },
+      "providers.awaitLogin": { major: 2, minor: 6 },
+    });
+    providerMocks.startLoginMutate.mockImplementation((_variables, options) => {
+      options.onSuccess({
+        url: "https://example.test/sign-in",
+        started: true,
+        profileId: "pending-profile",
+      });
+    });
+
+    const pageQueryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    rtlRender(
+      <QueryClientProvider client={pageQueryClient}>
+        <TooltipProvider>
+          <ProvidersSettingsPanel />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    await screen.findByRole("tab", { name: "Profiles & Limits" });
+    openProfilesTab();
+    expect(railProviderRow(/^Claude Code/, false)).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Add a profile" }));
+    await screen.findByRole("dialog", { name: "Add a profile" });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await waitFor(() => {
+      expect(
+        messenger.calls.filter(
+          (call) => call.method === "providers.awaitLogin",
+        ),
+      ).toHaveLength(1);
+      expect(
+        pageQueryClient.isMutating({
+          mutationKey: providersMutationKeys.awaitLogin(),
+        }),
+      ).toBe(1);
+    });
+
+    const listQuery = pageQueryClient
+      .getQueryCache()
+      .findAll()
+      .find((query) => query.queryKey.includes("providers.list"));
+    if (listQuery === undefined)
+      throw new Error("providers.list query was not cached");
+    const listKey = listQuery.queryKey;
+    return { listKey, listCalls: () => listCalls, messenger, pageQueryClient };
+  }
+
+  async function refetchWaitingPanelList(scenario: {
+    readonly listKey: readonly unknown[];
+    readonly listCalls: () => number;
+    readonly pageQueryClient: QueryClient;
+  }): Promise<void> {
+    await scenario.pageQueryClient.refetchQueries({
+      queryKey: scenario.listKey,
+      exact: true,
+    });
+    await waitFor(() => {
+      expect(scenario.listCalls()).toBeGreaterThan(1);
+    });
+  }
+
+  it.each([
+    [
+      "an ambiguous transport drop",
+      () =>
+        new HostTransportFailureError({
+          code: "RPC_ERROR",
+          message: "The host connection ended.",
+          requestId: "req-list-await-drop",
+          method: "providers.list",
+          fatalDetails: null,
+        }),
+    ],
+    [
+      "a planned host restart",
+      () =>
+        new HostRpcError({
+          code: "RPC_ERROR",
+          message: "The host is restarting.",
+          requestId: "req-list-await-restart",
+          method: "providers.list",
+          fatalDetails: {
+            code: HOST_RESTARTING_FATAL_CODE,
+            reason: "The host is restarting.",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+            retryable: true,
+          },
+        }),
+    ],
+  ])(
+    "keeps the open sign-in dialog after %s while that host's read is lost",
+    async (_shape, makeFailure) => {
+      const scenario = await openAddProfileWithPendingAwait(makeFailure());
+      await refetchWaitingPanelList(scenario);
+
+      expect(
+        scenario.pageQueryClient.getMutationCache().find({
+          mutationKey: providersMutationKeys.awaitLogin(),
+          exact: true,
+        })?.state.context,
+      ).toEqual({ hostId: "host-await-list-retention" });
+      expect(railProviderRow(/^Claude Code/, true)).toBeDefined();
+      expect(
+        screen.getByRole("dialog", { name: "Add a profile" }),
+      ).toBeDefined();
+      expect(screen.queryByText(/Couldn't reach the host/)).toBeNull();
+    },
+  );
+
+  it("shows the generic list error even while a same-host sign-in is pending", async () => {
+    providerMocks.listResult.isError = true;
+    providerMocks.listResult.error = {
+      message: "The provider settings read failed.",
+      code: "RPC_ERROR",
+    };
+    const pageQueryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    rtlRender(
+      <QueryClientProvider client={pageQueryClient}>
+        <PendingAwaitLoginMutation hostId="host-a" />
+        <TooltipProvider>
+          <ProvidersSettingsPanel />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Start pending await login" }),
+    );
+    await waitFor(() => {
+      expect(
+        pageQueryClient.isMutating({
+          mutationKey: providersMutationKeys.awaitLogin(),
+        }),
+      ).toBe(1);
+    });
+
+    expect(screen.getByText(/Couldn't load provider state/)).toBeDefined();
+    expect(screen.queryByText(/Couldn't reach the host/)).toBeNull();
+  });
+
+  it("does not keep a transport-failed list for a sign-in waiting on another host", async () => {
+    providerMocks.listResult.isError = true;
+    providerMocks.listResult.error = new HostTransportFailureError({
+      code: "RPC_ERROR",
+      message: "The host connection ended.",
+      requestId: "req-other-host-list-drop",
+      method: "providers.list",
+      fatalDetails: null,
+    });
+    const pageQueryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    rtlRender(
+      <QueryClientProvider client={pageQueryClient}>
+        <PendingAwaitLoginMutation hostId="host-b" />
+        <TooltipProvider>
+          <ProvidersSettingsPanel />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Start pending await login" }),
+    );
+    await waitFor(() => {
+      expect(
+        pageQueryClient.isMutating({
+          mutationKey: providersMutationKeys.awaitLogin(),
+        }),
+      ).toBe(1);
+    });
+
+    expect(screen.getByText(/Couldn't reach the host/)).toBeDefined();
     expect(screen.queryByText(/Couldn't load provider state/)).toBeNull();
   });
 

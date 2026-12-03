@@ -149,11 +149,13 @@ class SettingsWsSocket implements WebSocketLike {
   }
 }
 
-function makeSettingsWebSocketFactory(): {
+interface SettingsWebSocketDial {
   readonly factory: IWebSocketFactory;
   readonly nextSocket: () => Promise<SettingsWsSocket>;
   readonly createdCount: () => number;
-} {
+}
+
+function makeSettingsWebSocketFactory(): SettingsWebSocketDial {
   const sockets: SettingsWsSocket[] = [];
   const socketWaiters: Array<(socket: SettingsWsSocket) => void> = [];
   let createdCount = 0;
@@ -188,6 +190,134 @@ function settingsRetryPolicy(): TransportRetryPolicy {
   };
 }
 
+async function openSettingsRequest(
+  socket: SettingsWsSocket,
+  method: ClientRequestFrame["method"],
+): Promise<ClientRequestFrame> {
+  const openWritten = socket.nextSend();
+  socket.fireOpen();
+  const open = await openWritten;
+  if (open.kind !== "open") throw new Error("expected OPEN");
+  expect(open.capabilities).toContain(UNARY_CAPABILITY_SHUTDOWN_REFUSAL);
+  const requestWritten = socket.nextSend();
+  const hostManifest = splitConnectionManifest(
+    hostRpcRegistry,
+    RELEASED_FLOOR_METHOD_NAMES,
+    SERVES_EVERY_INSTALLED_MAJOR,
+  );
+  socket.fireMessage({
+    kind: "openAck",
+    manifest: hostManifest.manifest,
+    optionalManifest: hostManifest.optionalManifest,
+    capabilities: [UNARY_CAPABILITY_PERSISTENT_SESSION],
+  });
+  const request = await requestWritten;
+  if (request.kind !== "request")
+    throw new Error("expected the Settings request");
+  expect(request.method).toBe(method);
+  return request;
+}
+
+async function readStatusRequestAfterAck(
+  socket: SettingsWsSocket,
+  firstFrame: ClientFrame,
+  respondToInstall: (frame: ClientFrame) => void,
+): Promise<ClientRequestFrame> {
+  if (firstFrame.kind !== "request")
+    throw new Error("expected a request after OPEN_ACK");
+  if (firstFrame.method === "host.status") return firstFrame;
+  if (firstFrame.method !== "host.update.install")
+    throw new Error("expected the stale Install or the status request on B");
+
+  const statusAlreadyWritten = socket.sentFrames.find(
+    (frame) => frame.kind === "request" && frame.method === "host.status",
+  );
+  if (statusAlreadyWritten?.kind === "request") {
+    respondToInstall(firstFrame);
+    return statusAlreadyWritten;
+  }
+
+  const nextFrame = socket.nextSend();
+  respondToInstall(firstFrame);
+  const statusFrame = await nextFrame;
+  if (statusFrame.kind !== "request" || statusFrame.method !== "host.status")
+    throw new Error("expected host.status on B");
+  return statusFrame;
+}
+
+function refuseSettingsRequestForUpdate(
+  socket: SettingsWsSocket,
+  request: ClientRequestFrame,
+): void {
+  socket.fireMessage({
+    kind: "response",
+    requestId: request.requestId,
+    method: request.method,
+    schemaVersion: request.schemaVersion,
+    result: null,
+    error: {
+      code: "HOST_RESTARTING",
+      message: "Host is restarting for an update",
+      retryable: true,
+      restartIntent: {
+        tombstoneId: "settings-replacement-update-stop",
+        expiresAt: null,
+        cause: "update",
+      },
+    },
+  });
+}
+
+function buildReplacementAwareSettingsRequester(
+  hostId: string,
+  dial: SettingsWebSocketDial,
+  retryPolicy: TransportRetryPolicy,
+  releasedHosts: ReleasedHostMemory,
+): HostClient<HostRpcRegistry> {
+  let requestNumber = 0;
+  const raw = new WsRpcClient<HostRpcRegistry>({
+    clientIdentity: TEST_CLIENT_IDENTITY,
+    registry: hostRpcRegistry,
+    requestId: () => `settings-replacement-${(requestNumber += 1)}`,
+    webSocketFactory: dial.factory,
+    dialTimeoutMs: 1_000,
+    frameTimeoutMs: 1_000,
+    hostAttestationWindowMs: 0,
+    evidence: NO_TRANSPORT_EVIDENCE,
+    releasedHosts,
+  });
+  const messenger = createDoorAwareRetryingMessenger<HostRpcRegistry>(
+    raw,
+    retryPolicy,
+    () => false,
+    new Set([
+      "host.update.install",
+      "host.update.continue",
+      "host.update.activate",
+    ]),
+  );
+  return buildTransportRequester(plainHostEntry(hostId), messenger);
+}
+
+const REPLACEMENT_STATUS_RESPONSE = {
+  ready: true,
+  hostVersion: "1.6.0",
+  protocolVersion: { major: 1, minor: 0 },
+  busy: false,
+  busySessionCount: 0,
+  updateProgress: null,
+  busyBreakdown: null,
+  updateOperation: null,
+  updateTransaction: null,
+  storeFormats: null,
+  install: null,
+  processMemory: null,
+  crossHostMessaging: null,
+  sessions: null,
+  updatesExternallyManaged: null,
+  previousExit: null,
+} satisfies ResponseOfMethod<HostRpcRegistry, "host.status">;
+
 function buildTransportRequester(
   entry: HostDirectoryEntry,
   messenger: IHostMessenger<HostRpcRegistry>,
@@ -204,6 +334,21 @@ function buildTransportRequester(
       bearerToken: "settings-test-bearer",
     }),
   );
+  return spine.createRequester(entry);
+}
+
+function buildTransportRequesterWithContext(
+  entry: HostDirectoryEntry,
+  messenger: IHostMessenger<HostRpcRegistry>,
+  requestContext: RequestContext,
+): HostClient<HostRpcRegistry> {
+  const spine = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    messenger,
+    invalidator: { invalidateHostScope: () => undefined },
+    findHostById: (hostId) => (hostId === entry.hostId ? entry : null),
+  });
+  spine.setRequestContext(requestContext);
   return spine.createRequester(entry);
 }
 
@@ -246,6 +391,175 @@ function renderTransportUpdatesHook(
       ),
     },
   );
+}
+
+interface SettingsContinueHarness {
+  readonly hostId: string;
+  readonly dial: SettingsWebSocketDial;
+  readonly retryPolicy: TransportRetryPolicy;
+  readonly rendered: RenderHookResult<
+    HostOverviewUpdatesState,
+    { readonly children: ReactNode }
+  >;
+}
+
+interface SettingsContinueWireAttempt {
+  readonly socket: SettingsWsSocket;
+  readonly request: ClientRequestFrame;
+}
+
+function makeSettingsContinueHarness(
+  requestContext: RequestContext,
+  auth: AuthorityBoundAuthRevalidator,
+  retryPolicy: TransportRetryPolicy,
+): SettingsContinueHarness {
+  const hostId = "host-a";
+  recordNegotiatedHostMethods(hostId, [
+    ...ALL_OVERVIEW_METHODS,
+    "host.update.activate",
+    "host.update.continue",
+  ]);
+  const dial = makeSettingsWebSocketFactory();
+  let requestNumber = 0;
+  const raw = new WsRpcClient<HostRpcRegistry>({
+    clientIdentity: TEST_CLIENT_IDENTITY,
+    registry: hostRpcRegistry,
+    requestId: () => `settings-continue-${(requestNumber += 1)}`,
+    webSocketFactory: dial.factory,
+    dialTimeoutMs: 1_000,
+    frameTimeoutMs: 1_000,
+    hostAttestationWindowMs: 0,
+    evidence: NO_TRANSPORT_EVIDENCE,
+  });
+  const authAware = createAuthAwareMessenger<HostRpcRegistry>(
+    raw,
+    auth,
+    "always",
+  );
+  const messenger = createDoorAwareRetryingMessenger<HostRpcRegistry>(
+    authAware,
+    retryPolicy,
+    () => false,
+    new Set([
+      "host.update.install",
+      "host.update.continue",
+      "host.update.activate",
+    ]),
+  );
+  const requester = buildTransportRequesterWithContext(
+    plainHostEntry(hostId),
+    messenger,
+    requestContext,
+  );
+  const queryClient = newQueryClient();
+  seedUpdateManifest(queryClient, hostId);
+  const rendered = renderTransportUpdatesHook(requester, hostId, queryClient);
+  useAppLocalNotificationsStore.getState().activateIdentity("user-1");
+  useDesktopDialogStore.setState({ reportIssueAvailable: true });
+  return { hostId, dial, retryPolicy, rendered };
+}
+
+function dispatchSettingsContinue(
+  rendered: SettingsContinueHarness["rendered"],
+  attemptId: string,
+): void {
+  const dispatch = rendered.result.current.continueAttempt;
+  if (dispatch === null) throw new Error("expected a bound Continue method");
+  dispatch({
+    attemptId,
+    force: false,
+    expected: null,
+    targetVersion: null,
+    onSettled: vi.fn(),
+  });
+}
+
+async function beginSettingsContinueAttempt(
+  harness: SettingsContinueHarness,
+  attemptId: string,
+): Promise<SettingsContinueWireAttempt> {
+  const socketReady = harness.dial.nextSocket();
+  const captured: { current: SettingsContinueWireAttempt | null } = {
+    current: null,
+  };
+  await act(async () => {
+    dispatchSettingsContinue(harness.rendered, attemptId);
+    const socket = await socketReady;
+    const openWritten = socket.nextSend();
+    socket.fireOpen();
+    const open = await openWritten;
+    if (open.kind !== "open") throw new Error("expected OPEN");
+    const requestWritten = socket.nextSend();
+    const hostManifest = splitConnectionManifest(
+      hostRpcRegistry,
+      RELEASED_FLOOR_METHOD_NAMES,
+      SERVES_EVERY_INSTALLED_MAJOR,
+    );
+    socket.fireMessage({
+      kind: "openAck",
+      manifest: hostManifest.manifest,
+      optionalManifest: hostManifest.optionalManifest,
+      capabilities: [UNARY_CAPABILITY_PERSISTENT_SESSION],
+    });
+    const request = await requestWritten;
+    if (request.kind !== "request")
+      throw new Error("expected the Continue request");
+    expect(request.method).toBe("host.update.continue");
+    captured.current = { socket, request };
+  });
+  if (captured.current === null)
+    throw new Error("expected the Continue wire attempt");
+  return captured.current;
+}
+
+async function writeSettingsContinueOnSocket(
+  socket: SettingsWsSocket,
+): Promise<ClientRequestFrame> {
+  const openWritten = socket.nextSend();
+  socket.fireOpen();
+  const open = await openWritten;
+  if (open.kind !== "open") throw new Error("expected OPEN");
+  const requestWritten = socket.nextSend();
+  const hostManifest = splitConnectionManifest(
+    hostRpcRegistry,
+    RELEASED_FLOOR_METHOD_NAMES,
+    SERVES_EVERY_INSTALLED_MAJOR,
+  );
+  socket.fireMessage({
+    kind: "openAck",
+    manifest: hostManifest.manifest,
+    optionalManifest: hostManifest.optionalManifest,
+    capabilities: [UNARY_CAPABILITY_PERSISTENT_SESSION],
+  });
+  const request = await requestWritten;
+  if (request.kind !== "request")
+    throw new Error("expected the Continue request");
+  expect(request.method).toBe("host.update.continue");
+  return request;
+}
+
+function respondToSettingsContinue(
+  attempt: SettingsContinueWireAttempt,
+  error: HostResponseFrame["error"],
+): void {
+  attempt.socket.fireMessage({
+    kind: "response",
+    requestId: attempt.request.requestId,
+    method: attempt.request.method,
+    schemaVersion: attempt.request.schemaVersion,
+    result: null,
+    error,
+  });
+}
+
+function settingsRetryableDialPolicy(maxRetries: number): TransportRetryPolicy {
+  return {
+    maxRetries,
+    initialDelayMs: 0,
+    maxDelayMs: 0,
+    sleep: vi.fn(() => Promise.resolve()),
+    random: () => 0.5,
+  };
 }
 
 function observeAnySettingsToast(): Promise<{
@@ -348,7 +662,10 @@ import {
   splitConnectionManifest,
 } from "@traycer/protocol/framework/capability-manifest";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
-import { UNARY_CAPABILITY_PERSISTENT_SESSION } from "@traycer/protocol/framework/ws-protocol";
+import {
+  UNARY_CAPABILITY_PERSISTENT_SESSION,
+  UNARY_CAPABILITY_SHUTDOWN_REFUSAL,
+} from "@traycer/protocol/framework/ws-protocol";
 import {
   hostRpcRegistry,
   hostStreamRpcRegistry,
@@ -356,9 +673,12 @@ import {
 } from "@traycer/protocol/host/registry";
 import type {
   ClientFrame,
+  ClientRequestFrame,
   FatalErrorDetails,
   HostFrame,
+  HostResponseFrame,
 } from "@traycer/protocol/framework/ws-protocol";
+import type { RequestContext } from "@traycer/protocol/auth/request-context";
 import type {
   HostInstallRecord,
   HostStagedRecord,
@@ -366,7 +686,12 @@ import type {
 } from "@traycer/protocol/config/installation-records";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { IHostMessenger } from "@traycer-clients/shared/host-transport/host-messenger";
+import type {
+  IHostMessenger,
+  ResponseOfMethod,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import { createAuthAwareMessenger } from "@traycer-clients/shared/host-transport/auth-aware-messenger";
+import type { AuthorityBoundAuthRevalidator } from "@traycer-clients/shared/auth/bearer-revalidator";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import {
   __resetAppLocalNotificationsStoreForTests,
@@ -380,6 +705,10 @@ import {
   createDoorAwareRetryingMessenger,
   type TransportRetryPolicy,
 } from "@traycer-clients/shared/host-transport/retrying-messenger";
+import {
+  createReleasedHostMemory,
+  type ReleasedHostMemory,
+} from "@traycer-clients/shared/host-transport/released-sign-on";
 import { WsRpcClient } from "@traycer-clients/shared/host-transport/ws-rpc-client";
 import type {
   IWebSocketFactory,
@@ -5307,4 +5636,717 @@ describe("Settings update restart answers", () => {
       expect(retryPolicy.sleep).not.toHaveBeenCalled();
     },
   );
+});
+
+describe("Settings local shutdown response refusals", () => {
+  it.each([
+    ["A's refusal reaches its current session first", "response-first"],
+    ["B is observed before A's refusal arrives", "replacement-first"],
+  ] as const)(
+    "keeps the Settings Install on A while host.status proves B is writable when %s",
+    async (_label, order) => {
+      const hostId = "host-a";
+      const dial = makeSettingsWebSocketFactory();
+      const retryPolicy = settingsRetryPolicy();
+      const releasedHosts = createReleasedHostMemory();
+      releasedHosts.observeInstance(hostId, "process-a");
+      const requester = buildReplacementAwareSettingsRequester(
+        hostId,
+        dial,
+        retryPolicy,
+        releasedHosts,
+      );
+      const queryClient = newQueryClient();
+      seedUpdateManifest(queryClient, hostId);
+      const rendered = renderTransportUpdatesHook(
+        requester,
+        hostId,
+        queryClient,
+      );
+      useAppLocalNotificationsStore.getState().activateIdentity("user-1");
+      useDesktopDialogStore.setState({ reportIssueAvailable: true });
+      vi.mocked(toast).mockClear();
+      vi.mocked(toast.info).mockClear();
+      vi.mocked(toast.error).mockClear();
+      vi.mocked(toast.success).mockClear();
+      const socketAReady = dial.nextSocket();
+      const socketBReady = dial.nextSocket();
+      act(() => rendered.result.current.picker.onInstall("1.6.0", false));
+      const socketA = await socketAReady;
+      const requestA = await openSettingsRequest(
+        socketA,
+        "host.update.install",
+      );
+      const status = Promise.resolve().then(() =>
+        requester.request("host.status", {}),
+      );
+
+      act(() => {
+        if (order === "replacement-first") {
+          releasedHosts.observeInstance(hostId, "process-b");
+        }
+        refuseSettingsRequestForUpdate(socketA, requestA);
+        if (order === "response-first") {
+          releasedHosts.observeInstance(hostId, "process-b");
+        }
+      });
+
+      const socketB = await socketBReady;
+      const handledInstallRequestIds = new Set<string>();
+      const respondToInstallOnB = (frame: ClientFrame): void => {
+        if (frame.kind !== "request" || frame.method !== "host.update.install")
+          return;
+        if (handledInstallRequestIds.has(frame.requestId)) return;
+        handledInstallRequestIds.add(frame.requestId);
+        act(() =>
+          socketB.fireMessage({
+            kind: "response",
+            requestId: frame.requestId,
+            method: frame.method,
+            schemaVersion: frame.schemaVersion,
+            result: { outcome: "accepted", attemptId: null },
+            error: null,
+          }),
+        );
+      };
+      const openWritten = socketB.nextSend();
+      socketB.fireOpen();
+      const open = await openWritten;
+      if (open.kind !== "open") throw new Error("expected OPEN on B");
+      expect(open.capabilities).toContain(UNARY_CAPABILITY_SHUTDOWN_REFUSAL);
+      const firstRequestWritten = socketB.nextSend();
+      const hostManifest = splitConnectionManifest(
+        hostRpcRegistry,
+        RELEASED_FLOOR_METHOD_NAMES,
+        SERVES_EVERY_INSTALLED_MAJOR,
+      );
+      socketB.fireMessage({
+        kind: "openAck",
+        manifest: hostManifest.manifest,
+        optionalManifest: hostManifest.optionalManifest,
+        capabilities: [UNARY_CAPABILITY_PERSISTENT_SESSION],
+      });
+      const firstBFrame = await firstRequestWritten;
+      const requestB = await readStatusRequestAfterAck(
+        socketB,
+        firstBFrame,
+        respondToInstallOnB,
+      );
+      socketB.sentFrames
+        .filter(
+          (frame) =>
+            frame.kind === "request" && frame.requestId !== requestB.requestId,
+        )
+        .forEach(respondToInstallOnB);
+      const laterBFrame = socketB.nextSend();
+      void laterBFrame.then(respondToInstallOnB);
+      act(() =>
+        socketB.fireMessage({
+          kind: "response",
+          requestId: requestB.requestId,
+          method: requestB.method,
+          schemaVersion: requestB.schemaVersion,
+          result: REPLACEMENT_STATUS_RESPONSE,
+          error: null,
+        }),
+      );
+      await expect(status).resolves.toEqual(REPLACEMENT_STATUS_RESPONSE);
+
+      const noticeToast = vi.mocked(toast);
+      const successToast = vi.mocked(toast.success);
+      await waitFor(() => {
+        if (order === "response-first") {
+          expectSettingsErrorToast("host-a is already installing an update.");
+        } else {
+          expect(noticeToast).toHaveBeenCalledWith(
+            "No reply came back from the Traycer host, so this may or may not have gone through.",
+            { id: "host-transport-notice-unknown", description: undefined },
+          );
+        }
+        expect(noticeToast).toHaveBeenCalledOnce();
+        expect(successToast).not.toHaveBeenCalled();
+      });
+      expect(dial.createdCount()).toBe(2);
+      expect(
+        socketA.sentFrames
+          .filter((frame) => frame.kind === "request")
+          .map((frame) => frame.method),
+      ).toEqual(["host.update.install"]);
+      expect(
+        socketB.sentFrames
+          .filter((frame) => frame.kind === "request")
+          .map((frame) => frame.method),
+      ).toEqual(["host.status"]);
+      expect(retryPolicy.sleep).not.toHaveBeenCalled();
+      expect(useAppLocalNotificationsStore.getState().orderedIds).toEqual([]);
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(useDesktopDialogStore.getState().reportIssueAvailable).toBe(true);
+    },
+  );
+
+  it.each([
+    [
+      "HOST_RESTARTING",
+      "The host is restarting and expects to be back shortly",
+      "response",
+    ],
+    [
+      "HOST_SHUTTING_DOWN",
+      "The host is shutting down and cannot start new work.",
+      "response",
+    ],
+    [
+      "HOST_SHUTTING_DOWN",
+      "The host is shutting down and cannot start new work.",
+      "open",
+    ],
+  ] as const)(
+    "uses the terminal %s reason %s from %s",
+    async (code, message, phase) => {
+      const hostId = "host-a";
+      const dial = makeSettingsWebSocketFactory();
+      const retryPolicy = settingsRetryPolicy();
+      const releasedHosts = createReleasedHostMemory();
+      const requester = buildReplacementAwareSettingsRequester(
+        hostId,
+        dial,
+        retryPolicy,
+        releasedHosts,
+      );
+      const queryClient = newQueryClient();
+      seedUpdateManifest(queryClient, hostId);
+      const rendered = renderTransportUpdatesHook(
+        requester,
+        hostId,
+        queryClient,
+      );
+      useAppLocalNotificationsStore.getState().activateIdentity("user-1");
+      useDesktopDialogStore.setState({ reportIssueAvailable: true });
+      vi.mocked(toast).mockClear();
+      vi.mocked(toast.info).mockClear();
+      vi.mocked(toast.error).mockClear();
+      const firstSocketReady = dial.nextSocket();
+      act(() => rendered.result.current.picker.onInstall("1.6.0", false));
+      const firstSocket = await firstSocketReady;
+      const terminalSocketReady = dial.nextSocket();
+      act(() => firstSocket.failDial());
+      const terminalSocket = await terminalSocketReady;
+      if (phase === "open") {
+        const openWritten = terminalSocket.nextSend();
+        act(() => terminalSocket.fireOpen());
+        expect((await openWritten).kind).toBe("open");
+        act(() =>
+          terminalSocket.fireMessage({
+            kind: "fatalError",
+            details: {
+              code,
+              reason: message,
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+              retryable: true,
+            },
+          }),
+        );
+      } else {
+        const terminalRequest = await openSettingsRequest(
+          terminalSocket,
+          "host.update.install",
+        );
+        act(() =>
+          terminalSocket.fireMessage({
+            kind: "response",
+            requestId: terminalRequest.requestId,
+            method: terminalRequest.method,
+            schemaVersion: terminalRequest.schemaVersion,
+            result: null,
+            error: { code, message, retryable: true },
+          }),
+        );
+      }
+
+      await waitFor(() => expectSettingsErrorToast(message));
+      expect(dial.createdCount()).toBe(2);
+      expect(firstSocket.sentFrames).toEqual([]);
+      expect(terminalSocket.sentFrames.map((frame) => frame.kind)).toEqual(
+        phase === "open" ? ["open"] : ["open", "request"],
+      );
+      expect(retryPolicy.sleep).toHaveBeenCalledOnce();
+      expect(toast.info).not.toHaveBeenCalled();
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(useAppLocalNotificationsStore.getState().orderedIds).toEqual([]);
+      expect(useDesktopDialogStore.getState().reportIssueAvailable).toBe(true);
+    },
+  );
+
+  it.each([
+    ["install", "host.update.install"],
+    ["continue", "host.update.continue"],
+    ["activate", "host.update.activate"],
+  ] as const)(
+    "shows the busy outcome for a correlated update restart on %s",
+    async (action, method) => {
+      const hostId = "host-a";
+      recordNegotiatedHostMethods(hostId, [
+        ...ALL_OVERVIEW_METHODS,
+        "host.update.activate",
+        "host.update.continue",
+      ]);
+      const dial = makeSettingsWebSocketFactory();
+      const retryPolicy = settingsRetryPolicy();
+      const raw = new WsRpcClient<HostRpcRegistry>({
+        clientIdentity: TEST_CLIENT_IDENTITY,
+        registry: hostRpcRegistry,
+        requestId: () => `settings-shutdown-${action}`,
+        webSocketFactory: dial.factory,
+        dialTimeoutMs: 1_000,
+        frameTimeoutMs: 1_000,
+        hostAttestationWindowMs: 0,
+        evidence: NO_TRANSPORT_EVIDENCE,
+      });
+      const messenger = createDoorAwareRetryingMessenger<HostRpcRegistry>(
+        raw,
+        retryPolicy,
+        () => false,
+        new Set([
+          "host.update.install",
+          "host.update.continue",
+          "host.update.activate",
+        ]),
+      );
+      const requester = buildTransportRequester(
+        plainHostEntry(hostId),
+        messenger,
+      );
+      const queryClient = newQueryClient();
+      seedUpdateManifest(queryClient, hostId);
+      const rendered = renderTransportUpdatesHook(
+        requester,
+        hostId,
+        queryClient,
+      );
+      useAppLocalNotificationsStore.getState().activateIdentity("user-1");
+      useDesktopDialogStore.setState({ reportIssueAvailable: true });
+      const socketReady = dial.nextSocket();
+
+      await act(async () => {
+        if (action === "install") {
+          rendered.result.current.picker.onInstall("1.6.0", false);
+        } else {
+          const dispatch =
+            action === "activate"
+              ? rendered.result.current.activate
+              : rendered.result.current.continueAttempt;
+          if (dispatch === null)
+            throw new Error("expected a bound update method");
+          dispatch({
+            attemptId: "settings-attempt",
+            force: false,
+            expected: null,
+            targetVersion: null,
+            onSettled: vi.fn(),
+          });
+        }
+        const socket = await socketReady;
+        const openWritten = socket.nextSend();
+        socket.fireOpen();
+        const open = await openWritten;
+        if (open.kind !== "open") throw new Error("expected OPEN");
+        expect(open.capabilities).toContain(UNARY_CAPABILITY_SHUTDOWN_REFUSAL);
+        const requestWritten = socket.nextSend();
+        const hostManifest = splitConnectionManifest(
+          hostRpcRegistry,
+          RELEASED_FLOOR_METHOD_NAMES,
+          SERVES_EVERY_INSTALLED_MAJOR,
+        );
+        socket.fireMessage({
+          kind: "openAck",
+          manifest: hostManifest.manifest,
+          optionalManifest: hostManifest.optionalManifest,
+          capabilities: [UNARY_CAPABILITY_PERSISTENT_SESSION],
+        });
+        const request = await requestWritten;
+        if (request.kind !== "request")
+          throw new Error("expected the update request");
+        expect(request.method).toBe(method);
+        socket.fireMessage({
+          kind: "response",
+          requestId: request.requestId,
+          method: request.method,
+          schemaVersion: request.schemaVersion,
+          result: null,
+          error: {
+            code: "HOST_RESTARTING",
+            message: "Host is restarting for an update",
+            retryable: true,
+            restartIntent: {
+              tombstoneId: `settings-${action}-update-stop`,
+              expiresAt: null,
+              cause: "update",
+            },
+          },
+        });
+        expect(
+          socket.sentFrames.filter((frame) => frame.kind === "request"),
+        ).toHaveLength(1);
+      });
+
+      await waitFor(() => {
+        expect(vi.mocked(toast).mock.calls).toEqual([
+          [
+            "host-a is already installing an update.",
+            { id: "host-transport-notice" },
+          ],
+        ]);
+      });
+      expect(dial.createdCount()).toBe(1);
+      expect(toast.info).not.toHaveBeenCalled();
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(useAppLocalNotificationsStore.getState().orderedIds).toEqual([]);
+      expect(retryPolicy.sleep).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps an ordinary shutdown retrying and shows neutral copy when the next OPEN is lost", async () => {
+    const hostId = "host-a";
+    recordNegotiatedHostMethods(hostId, [
+      ...ALL_OVERVIEW_METHODS,
+      "host.update.activate",
+      "host.update.continue",
+    ]);
+    const dial = makeSettingsWebSocketFactory();
+    const retryPolicy = settingsRetryPolicy();
+    let requestNumber = 0;
+    const raw = new WsRpcClient<HostRpcRegistry>({
+      clientIdentity: TEST_CLIENT_IDENTITY,
+      registry: hostRpcRegistry,
+      requestId: () => `settings-shutdown-retry-${(requestNumber += 1)}`,
+      webSocketFactory: dial.factory,
+      dialTimeoutMs: 1_000,
+      frameTimeoutMs: 1_000,
+      hostAttestationWindowMs: 0,
+      evidence: NO_TRANSPORT_EVIDENCE,
+    });
+    const messenger = createDoorAwareRetryingMessenger<HostRpcRegistry>(
+      raw,
+      retryPolicy,
+      () => false,
+      new Set([
+        "host.update.install",
+        "host.update.continue",
+        "host.update.activate",
+      ]),
+    );
+    const requester = buildTransportRequester(
+      plainHostEntry(hostId),
+      messenger,
+    );
+    const queryClient = newQueryClient();
+    seedUpdateManifest(queryClient, hostId);
+    const rendered = renderTransportUpdatesHook(requester, hostId, queryClient);
+    useAppLocalNotificationsStore.getState().activateIdentity("user-1");
+    useDesktopDialogStore.setState({ reportIssueAvailable: true });
+    const firstSocketReady = dial.nextSocket();
+    act(() => rendered.result.current.picker.onInstall("1.6.0", false));
+    const firstSocket = await firstSocketReady;
+    const retrySocketReady = dial.nextSocket();
+
+    await act(async () => {
+      const openWritten = firstSocket.nextSend();
+      firstSocket.fireOpen();
+      expect((await openWritten).kind).toBe("open");
+      const requestWritten = firstSocket.nextSend();
+      const hostManifest = splitConnectionManifest(
+        hostRpcRegistry,
+        RELEASED_FLOOR_METHOD_NAMES,
+        SERVES_EVERY_INSTALLED_MAJOR,
+      );
+      firstSocket.fireMessage({
+        kind: "openAck",
+        manifest: hostManifest.manifest,
+        optionalManifest: hostManifest.optionalManifest,
+        capabilities: [UNARY_CAPABILITY_PERSISTENT_SESSION],
+      });
+      const request = await requestWritten;
+      if (request.kind !== "request")
+        throw new Error("expected the first update request");
+      firstSocket.fireMessage({
+        kind: "response",
+        requestId: request.requestId,
+        method: request.method,
+        schemaVersion: request.schemaVersion,
+        result: null,
+        error: {
+          code: "HOST_SHUTTING_DOWN",
+          message: "Host is shutting down",
+          retryable: true,
+        },
+      });
+      firstSocket.fireClose(1006, "host stopped after its answer", false);
+    });
+
+    const retrySocket = await retrySocketReady;
+    retrySocket.failDial();
+
+    await waitFor(() => {
+      expect(vi.mocked(toast).mock.calls).toEqual([
+        ["Couldn't start the update.", { id: "host-transport-notice" }],
+      ]);
+    });
+    expect(dial.createdCount()).toBe(2);
+    expect(
+      firstSocket.sentFrames.filter((frame) => frame.kind === "request"),
+    ).toHaveLength(1);
+    expect(retrySocket.sentFrames).toEqual([]);
+    expect(toast.info).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(useAppLocalNotificationsStore.getState().orderedIds).toEqual([]);
+    expect(retryPolicy.sleep).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the matched Continue shutdown receipt through older credential recovery and a later pre-OPEN loss", async () => {
+    const requestContext = createRequestContextFixture({
+      origin: "renderer",
+      bearerToken: "continue-old-bearer",
+    });
+    const revalidateExpectedBearer = vi.fn<
+      AuthorityBoundAuthRevalidator["revalidateExpectedBearer"]
+    >(() => {
+      requestContext.credentials.rotateBearerToken({
+        userId: requestContext.identity.userId,
+        bearerToken: "continue-rotated-bearer",
+      });
+      return Promise.resolve("rotated");
+    });
+    const auth: AuthorityBoundAuthRevalidator = {
+      revalidateExpectedBearer,
+    };
+    const retryPolicy = settingsRetryableDialPolicy(2);
+    const harness = makeSettingsContinueHarness(
+      requestContext,
+      auth,
+      retryPolicy,
+    );
+    const credentialSocketReady = harness.dial.nextSocket();
+    const recoverySocketReady = harness.dial.nextSocket();
+    act(() =>
+      dispatchSettingsContinue(
+        harness.rendered,
+        "continue-credential-recovery",
+      ),
+    );
+    const credentialSocket = await credentialSocketReady;
+    await act(async () => {
+      const openWritten = credentialSocket.nextSend();
+      credentialSocket.fireOpen();
+      const open = await openWritten;
+      if (open.kind !== "open") throw new Error("expected the credential OPEN");
+      credentialSocket.fireMessage({
+        kind: "fatalError",
+        details: {
+          code: "UNAUTHORIZED",
+          reason: "The previous credential was refused",
+          retryable: false,
+          doorReason: "token_expired",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        },
+      });
+    });
+
+    const recoverySocket = await recoverySocketReady;
+    const continueSocketReady = harness.dial.nextSocket();
+    act(() => recoverySocket.failDial());
+    const continueSocket = await continueSocketReady;
+    const finalSocketReady = harness.dial.nextSocket();
+    const request = await writeSettingsContinueOnSocket(continueSocket);
+    act(() => {
+      respondToSettingsContinue(
+        { socket: continueSocket, request },
+        {
+          code: "HOST_SHUTTING_DOWN",
+          message: "Host is shutting down",
+          retryable: true,
+        },
+      );
+      continueSocket.fireClose(1006, "host stopped after its answer", false);
+    });
+    const finalSocket = await finalSocketReady;
+    act(() => finalSocket.failDial());
+
+    await waitFor(() => {
+      expect(vi.mocked(toast).mock.calls).toEqual([
+        ["Couldn't start the update.", { id: "host-transport-notice" }],
+      ]);
+    });
+    expect(revalidateExpectedBearer).toHaveBeenCalledOnce();
+    expect(harness.dial.createdCount()).toBe(4);
+    expect(retryPolicy.sleep).toHaveBeenCalledTimes(2);
+    expect(
+      continueSocket.sentFrames.filter((frame) => frame.kind === "request"),
+    ).toHaveLength(1);
+    expect(finalSocket.sentFrames).toEqual([]);
+    expect(toast.info).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(useAppLocalNotificationsStore.getState().orderedIds).toEqual([]);
+  });
+
+  it.each([
+    ["dial loss then timeout attestation", "dial-first"],
+    ["timeout attestation then dial loss", "timeout-first"],
+  ] as const)(
+    "keeps the neutral Continue outcome across %s after a shutdown answer",
+    async (_order, order) => {
+      const retryPolicy = settingsRetryableDialPolicy(2);
+      const auth: AuthorityBoundAuthRevalidator = {
+        revalidateExpectedBearer: vi
+          .fn<AuthorityBoundAuthRevalidator["revalidateExpectedBearer"]>()
+          .mockResolvedValue("rejected"),
+      };
+      const harness = makeSettingsContinueHarness(
+        createRequestContextFixture({
+          origin: "renderer",
+          bearerToken: "continue-timeout-bearer",
+        }),
+        auth,
+        retryPolicy,
+      );
+      const first = await beginSettingsContinueAttempt(
+        harness,
+        `continue-timeout-${order}`,
+      );
+      const secondSocketReady = harness.dial.nextSocket();
+      act(() => {
+        respondToSettingsContinue(first, {
+          code: "HOST_SHUTTING_DOWN",
+          message: "Host is shutting down",
+          retryable: true,
+        });
+        first.socket.fireClose(1006, "host stopped after its answer", false);
+      });
+      const secondSocket = await secondSocketReady;
+
+      let finalSocket: SettingsWsSocket;
+      if (order === "dial-first") {
+        const finalSocketReady = harness.dial.nextSocket();
+        act(() => secondSocket.failDial());
+        finalSocket = await finalSocketReady;
+        await writeSettingsContinueOnSocket(finalSocket);
+        act(() => {
+          finalSocket.fireMessage({
+            kind: "fatalError",
+            details: {
+              code: "RPC_REQUEST_TIMEOUT",
+              reason: "The host confirmed Continue was not admitted",
+              retryable: true,
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          });
+        });
+      } else {
+        const finalSocketReady = harness.dial.nextSocket();
+        await writeSettingsContinueOnSocket(secondSocket);
+        act(() => {
+          secondSocket.fireMessage({
+            kind: "fatalError",
+            details: {
+              code: "RPC_REQUEST_TIMEOUT",
+              reason: "The host confirmed Continue was not admitted",
+              retryable: true,
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          });
+        });
+        finalSocket = await finalSocketReady;
+        act(() => finalSocket.failDial());
+      }
+
+      await waitFor(() => {
+        expect(vi.mocked(toast).mock.calls).toEqual([
+          ["Couldn't start the update.", { id: "host-transport-notice" }],
+        ]);
+      });
+      expect(harness.dial.createdCount()).toBe(3);
+      expect(
+        [first.socket, secondSocket, finalSocket].flatMap((socket) =>
+          socket.sentFrames.filter((frame) => frame.kind === "request"),
+        ),
+      ).toHaveLength(2);
+      expect(toast.info).not.toHaveBeenCalled();
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(useAppLocalNotificationsStore.getState().orderedIds).toEqual([]);
+      expect(useDesktopDialogStore.getState().reportIssueAvailable).toBe(true);
+      expect(retryPolicy.sleep).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("keeps the neutral Continue outcome across a not-admitted OPEN and a final dial loss", async () => {
+    const retryPolicy = settingsRetryableDialPolicy(2);
+    const revalidateExpectedBearer = vi
+      .fn<AuthorityBoundAuthRevalidator["revalidateExpectedBearer"]>()
+      .mockResolvedValue("rejected");
+    const auth: AuthorityBoundAuthRevalidator = { revalidateExpectedBearer };
+    const harness = makeSettingsContinueHarness(
+      createRequestContextFixture({
+        origin: "renderer",
+        bearerToken: "continue-not-admitted-bearer",
+      }),
+      auth,
+      retryPolicy,
+    );
+    const first = await beginSettingsContinueAttempt(
+      harness,
+      "continue-not-admitted-middle",
+    );
+    const secondSocketReady = harness.dial.nextSocket();
+    act(() => {
+      respondToSettingsContinue(first, {
+        code: "HOST_SHUTTING_DOWN",
+        message: "Host is shutting down",
+        retryable: true,
+      });
+      first.socket.fireClose(1006, "host stopped after its answer", false);
+    });
+    const secondSocket = await secondSocketReady;
+    const finalSocketReady = harness.dial.nextSocket();
+    await act(async () => {
+      const openWritten = secondSocket.nextSend();
+      secondSocket.fireOpen();
+      expect((await openWritten).kind).toBe("open");
+      secondSocket.fireMessage({
+        kind: "fatalError",
+        details: {
+          code: "UNAUTHORIZED",
+          reason: "This host is not admitting requests yet",
+          retryable: true,
+          doorReason: "not_admitted",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        },
+      });
+    });
+    const finalSocket = await finalSocketReady;
+    act(() => finalSocket.failDial());
+
+    await waitFor(() => {
+      expect(vi.mocked(toast).mock.calls).toEqual([
+        ["Couldn't start the update.", { id: "host-transport-notice" }],
+      ]);
+    });
+    expect(harness.dial.createdCount()).toBe(3);
+    expect(
+      first.socket.sentFrames.filter((frame) => frame.kind === "request"),
+    ).toHaveLength(1);
+    expect(secondSocket.sentFrames).toEqual([
+      expect.objectContaining({ kind: "open" }),
+    ]);
+    expect(finalSocket.sentFrames).toEqual([]);
+    expect(revalidateExpectedBearer).not.toHaveBeenCalled();
+    expect(toast.info).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(useAppLocalNotificationsStore.getState().orderedIds).toEqual([]);
+    expect(useDesktopDialogStore.getState().reportIssueAvailable).toBe(true);
+    expect(retryPolicy.sleep).toHaveBeenCalledTimes(2);
+  });
 });

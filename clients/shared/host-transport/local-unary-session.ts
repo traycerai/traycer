@@ -29,6 +29,7 @@ import {
   type ResponseOfMethod,
 } from "./host-messenger";
 import { asHostAnswer } from "./host-door-state";
+import { localShutdownResponseRefusal } from "./local-shutdown-refusal";
 import type { TimerHandle } from "./timer-handle";
 import {
   decodeResponsePayloadWithContext,
@@ -84,6 +85,7 @@ export interface LocalUnarySessionOptions<
   readonly registry: Registry;
   readonly hostId: string;
   readonly directory: LocalUnarySessionDirectory<Registry>;
+  readonly registrationDeadlineExpired?: (signal: AbortSignal) => boolean;
 }
 
 interface QueuedCall {
@@ -168,6 +170,9 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
   private readonly registry: Registry;
   private readonly hostId: string;
   private readonly directory: LocalUnarySessionDirectory<Registry>;
+  private readonly registrationDeadlineExpired:
+    | ((signal: AbortSignal) => boolean)
+    | undefined;
 
   private connection: MultiplexSocket | null = null;
   private clientManifest: ConnectionManifest | null = null;
@@ -199,6 +204,7 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
   private admissionFatal: HostFatalErrorFrame | null = null;
 
   constructor(options: LocalUnarySessionOptions<Registry>) {
+    this.registrationDeadlineExpired = options.registrationDeadlineExpired;
     this.key = options.key;
     this.registry = options.registry;
     this.hostId = options.hostId;
@@ -548,7 +554,11 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
       };
     }
     const abortListener = (): void => {
-      this.cancelSent(call.requestId);
+      if (
+        this.registrationDeadlineExpired?.(call.options.authority.abortSignal)
+      )
+        this.timeoutSent(call.requestId);
+      else this.cancelSent(call.requestId);
     };
     return {
       accepted: true,
@@ -636,6 +646,11 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
       return;
     }
     if (frame.error !== null) {
+      const shutdown = localShutdownResponseRefusal(frame, entry.method);
+      if (shutdown !== null) {
+        this.rejectInFlight(entry, shutdown);
+        return;
+      }
       // A transient bearer check is this call's no-dispatch attestation.
       // It must not read as a host answer that might have run, and it must
       // not send the caller through credential recovery.

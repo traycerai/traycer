@@ -24,11 +24,22 @@ import {
 import {
   createDoorAwareRetryingMessenger,
   createRetryingMessenger,
+  earlierRefusalOf,
   NO_RETRY_TRANSPORT_POLICY,
   RetryEpisodeOutcomeUnknownError,
   type TransportRetryPolicy,
 } from "../retrying-messenger";
+import {
+  hasEarlierLocalShutdownReceipt,
+  localShutdownRefusalSource,
+  localShutdownResponseRefusal,
+  recordLocalShutdownOpenRefusal,
+} from "../local-shutdown-refusal";
 import { jitteredBackoffFor } from "../backoff";
+import type {
+  FatalErrorDetails,
+  HostResponseFrame,
+} from "@traycer/protocol/framework/ws-protocol";
 
 const echoV10 = defineRpcContract({
   method: "host.echo",
@@ -110,6 +121,49 @@ function updateRestartBeforeEntryError(): RetryableTransportError {
       },
     }),
   );
+}
+
+function correlatedUpdateRestartResponse(): RetryableTransportError {
+  const response: HostResponseFrame = {
+    kind: "response",
+    requestId: "req-correlated-update-response",
+    method: "host.echo",
+    schemaVersion: { major: 1, minor: 0 },
+    result: null,
+    error: {
+      code: "HOST_RESTARTING",
+      message: "host is restarting for an update",
+      retryable: true,
+      restartIntent: {
+        tombstoneId: "update-response-receipt",
+        expiresAt: null,
+        cause: "update",
+      },
+    },
+  };
+  const refusal = localShutdownResponseRefusal(response, "host.echo");
+  if (refusal === null) throw new Error("expected a correlated refusal");
+  return refusal;
+}
+
+function transientOpeningRestartRefusal(): RetryableTransportError {
+  const details: FatalErrorDetails = {
+    code: "HOST_RESTARTING",
+    reason: "host is restarting",
+    incompatibleMethods: null,
+    upgradeGuidance: null,
+    retryable: true,
+  };
+  const refusal = new RetryableTransportError({
+    replaySafetyFromKey: false,
+    code: "RPC_ERROR",
+    message: details.reason,
+    requestId: "req-intermediate-open-refusal",
+    method: "host.echo",
+    fatalDetails: details,
+  });
+  recordLocalShutdownOpenRefusal(refusal, details);
+  return refusal;
 }
 
 function restartWithoutUpdateCauseError(): RetryableTransportError {
@@ -431,6 +485,181 @@ describe("createRetryingMessenger", () => {
     expect(calls()).toBe(2);
     expect(delays).toHaveLength(1);
     expect(wasUpdateRestartRefusedBeforeEntry(failure)).toBe(true);
+  });
+
+  it("keeps a matched update receipt for display after a later plain pre-OPEN loss", async () => {
+    const receipt = correlatedUpdateRestartResponse();
+    const finalLoss = retryableError();
+    const { messenger, calls } = fakeInner([receipt, finalLoss]);
+    const { policy, delays } = makeRecordingPolicy(1, 100, 1_000, () => 0.5);
+
+    const failure = await createRetryingMessenger(messenger, policy)
+      .request(
+        "host.echo",
+        { message: "hi" },
+        {
+          idempotencyKey: null,
+          authority: authority(),
+          replayMustBeKeyed: false,
+          requiredHostMethodVersion: null,
+        },
+      )
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
+
+    expect(failure).toBe(finalLoss);
+    expect(calls()).toBe(2);
+    expect(delays).toHaveLength(1);
+    expect(localShutdownRefusalSource(receipt)).toBe("response");
+    expect(failure).toBeInstanceOf(RetryableTransportError);
+    expect(mayHaveReachedHost(failure)).toBe(false);
+    expect(wasUpdateRestartRefusedBeforeEntry(failure)).toBe(false);
+    if (!(failure instanceof RetryableTransportError)) return;
+    expect(failure.replaySafetyFromKey).toBe(false);
+    expect(failure.fatalDetails).toBeNull();
+    expect(hasEarlierLocalShutdownReceipt(failure)).toBe(true);
+    expect(earlierRefusalOf(failure)).toBeNull();
+  });
+
+  it("retains the receipt across an intermediate non-credential OPEN refusal", async () => {
+    const receipt = correlatedUpdateRestartResponse();
+    const intermediate = transientOpeningRestartRefusal();
+    const finalLoss = retryableError();
+    const { messenger, calls } = fakeInner([receipt, intermediate, finalLoss]);
+    const { policy, delays } = makeRecordingPolicy(2, 100, 1_000, () => 0.5);
+
+    const failure = await createRetryingMessenger(messenger, policy)
+      .request(
+        "host.echo",
+        { message: "hi" },
+        {
+          idempotencyKey: null,
+          authority: authority(),
+          replayMustBeKeyed: false,
+          requiredHostMethodVersion: null,
+        },
+      )
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
+
+    expect(failure).toBe(finalLoss);
+    expect(calls()).toBe(3);
+    expect(delays).toHaveLength(2);
+    expect(localShutdownRefusalSource(intermediate)).toBe("open");
+    expect(failure).toBeInstanceOf(RetryableTransportError);
+    expect(wasUpdateRestartRefusedBeforeEntry(failure)).toBe(false);
+    expect(mayHaveReachedHost(failure)).toBe(false);
+    if (!(failure instanceof RetryableTransportError)) return;
+    expect(hasEarlierLocalShutdownReceipt(failure)).toBe(true);
+    expect(earlierRefusalOf(failure)).toBeNull();
+  });
+
+  it("lets a later credential denial supersede an earlier shutdown receipt", async () => {
+    const receipt = correlatedUpdateRestartResponse();
+    const credential = new HostRpcError({
+      code: "UNAUTHORIZED",
+      message: "the credential was refused",
+      requestId: "req-credential-terminal",
+      method: "host.echo",
+      fatalDetails: {
+        code: "UNAUTHORIZED",
+        reason: "the credential was refused",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+        doorReason: "token_expired",
+      },
+    });
+    const { messenger, calls } = fakeInner([receipt, credential]);
+    const { policy, delays } = makeRecordingPolicy(1, 100, 1_000, () => 0.5);
+
+    const failure = await createRetryingMessenger(messenger, policy)
+      .request(
+        "host.echo",
+        { message: "hi" },
+        {
+          idempotencyKey: null,
+          authority: authority(),
+          replayMustBeKeyed: false,
+          requiredHostMethodVersion: null,
+        },
+      )
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
+
+    expect(failure).toBe(credential);
+    expect(calls()).toBe(2);
+    expect(delays).toHaveLength(1);
+    expect(earlierRefusalOf(failure)).toBeNull();
+    expect(wasUpdateRestartRefusedBeforeEntry(failure)).toBe(false);
+  });
+
+  it("lets a later definite success supersede an earlier shutdown receipt", async () => {
+    const receipt = correlatedUpdateRestartResponse();
+    const { messenger, calls } = fakeInner([receipt]);
+    const { policy, delays } = makeRecordingPolicy(1, 100, 1_000, () => 0.5);
+
+    await expect(
+      createRetryingMessenger(messenger, policy).request(
+        "host.echo",
+        { message: "hi" },
+        {
+          idempotencyKey: null,
+          authority: authority(),
+          replayMustBeKeyed: false,
+          requiredHostMethodVersion: null,
+        },
+      ),
+    ).resolves.toEqual({ echoed: "HI" });
+
+    expect(calls()).toBe(2);
+    expect(delays).toHaveLength(1);
+    expect(localShutdownRefusalSource(receipt)).toBe("response");
+  });
+
+  it("keeps an earlier keyed attempt ambiguous when a later attempt gets the typed response", async () => {
+    const receipt = correlatedUpdateRestartResponse();
+    const { messenger, calls } = fakeInner([
+      keyEarnedRetryableError(),
+      receipt,
+    ]);
+    const { policy, delays } = makeRecordingPolicy(1, 100, 1_000, () => 0.5);
+
+    const failure = await createDoorAwareRetryingMessenger(
+      messenger,
+      policy,
+      () => false,
+      new Set(["host.echo"]),
+    )
+      .request(
+        "host.echo",
+        { message: "hi" },
+        {
+          idempotencyKey: "keyed-earlier-attempt",
+          authority: authority(),
+          replayMustBeKeyed: false,
+          requiredHostMethodVersion: null,
+        },
+      )
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
+
+    expect(failure).toBeInstanceOf(RetryableTransportError);
+    expect(calls()).toBe(2);
+    expect(delays).toHaveLength(1);
+    expect(wasUpdateRestartRefusedBeforeEntry(failure)).toBe(false);
+    expect(localShutdownRefusalSource(failure)).toBeNull();
+    expect(mayHaveReachedHost(failure)).toBe(true);
+    if (!(failure instanceof RetryableTransportError)) return;
+    expect(failure.replaySafetyFromKey).toBe(true);
+    expect(hasEarlierLocalShutdownReceipt(failure)).toBe(false);
   });
 
   it("does not stop a keyed replay on a typed refusal after an earlier send", async () => {

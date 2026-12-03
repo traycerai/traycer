@@ -222,16 +222,18 @@ function requireHotEntry(
 
 /**
  * A single-client awareness update naming a distinct, deterministic remote
- * peer. `clientID` is set directly on the scratch doc (not left to Yjs's
- * random assignment) so 40 of these are guaranteed pairwise distinct — load
- * bearing for the frame-bound test, which counts distinct clients after
- * replay.
+ * peer with an editor open: the `user` the caret extension publishes.
+ * `clientID` is set directly on the scratch doc (not left to Yjs's random
+ * assignment) so 40 of these are guaranteed pairwise distinct — load bearing
+ * for the frame-bound test, which counts distinct clients after replay.
  */
 function remoteAwarenessFrame(clientId: number): Uint8Array {
   const scratchDoc = new Y.Doc();
   scratchDoc.clientID = clientId;
   const scratchAwareness = new Awareness(scratchDoc);
-  scratchAwareness.setLocalState({ peer: clientId });
+  scratchAwareness.setLocalState({
+    user: { name: `peer-${String(clientId)}`, color: "#ef4444" },
+  });
   const frame = encodeAwarenessUpdate(scratchAwareness, [clientId]);
   scratchAwareness.destroy();
   scratchDoc.destroy();
@@ -371,16 +373,9 @@ describe("isPinned — three independent arms, verified via demoteIdle()", () =>
 
     tier.applyAwareness("room-peered", remoteAwarenessFrame(999));
     const entry = requireHotEntry(tier, "room-peered");
-    // `Awareness` seeds its OWN clientID into `getStates()` on construction
-    // (with a null state), so the baseline is 1, not 0 - one remote peer
-    // brings it to 2. `hasRemotePeers()` accounts for this by excluding
-    // `entry.awareness.clientID` before deciding, which is exactly what this
-    // arm is pinning.
-    expect(entry.awareness.getStates().size).toBe(2);
-    expect(entry.awareness.getStates().has(999)).toBe(true);
-    expect(entry.awareness.getStates().has(entry.awareness.clientID)).toBe(
-      true,
-    );
+    // The replica announces no state of its own, so the remote editor is the
+    // only state the room holds.
+    expect([...entry.awareness.getStates().keys()]).toEqual([999]);
 
     tier.demoteIdle();
 
@@ -481,7 +476,7 @@ describe("isPinned — three independent arms, verified via demoteIdle()", () =>
   it("does not replay the relayed identity back as a peer after a demote", () => {
     // The GHOST-CURSOR twin, and it has its own ablation: `encodePeerAwareness`
     // filters by the same helper, and reverting THAT call site alone (leaving
-    // `hasRemotePeers` correct) reds only this test.
+    // `hasRemoteEditor` correct) reds only this test.
     //
     // The demote replay exists so a peer who was present before a room cooled
     // is still visible after it comes back. The relayed identity must be
@@ -695,17 +690,12 @@ describe("cold awareness frames", () => {
     const entry = requireHotEntry(tier, "room-frames");
 
     // Only the last-32-window's worth of distinct remote clients survived -
-    // clientIDs 9..40, not all 40. Plus the room's own baseline entry (see
-    // the remote-peer pin test above for why `Awareness` always seeds its
-    // own clientID into `getStates()`).
-    expect(entry.awareness.getStates().size).toBe(33);
+    // clientIDs 9..40, not all 40. The replica announces no state of its own.
+    expect(entry.awareness.getStates().size).toBe(32);
     expect(entry.awareness.getStates().has(1)).toBe(false); // pushed out
     expect(entry.awareness.getStates().has(8)).toBe(false); // pushed out
     expect(entry.awareness.getStates().has(9)).toBe(true); // start of retained window
     expect(entry.awareness.getStates().has(40)).toBe(true); // most recent
-    expect(entry.awareness.getStates().has(entry.awareness.clientID)).toBe(
-      true,
-    );
 
     leaseOf(leaseGrant).release();
   });

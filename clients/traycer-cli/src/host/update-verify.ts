@@ -141,6 +141,7 @@ export async function verifyHostUpdateAttempt(
       // instead of being re-selected against.
       recoveredActivation: "park",
       afterRecovery: "report",
+      recoveryConclusions: "any",
       nowIso: () => new Date().toISOString(),
       faults: NO_UPDATE_EXECUTOR_FAULTS,
     },

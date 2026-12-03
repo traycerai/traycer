@@ -340,6 +340,7 @@ function restampHostRpcError(
     requestId,
     method,
     fatalDetails: cause.fatalDetails,
+    doorRefusal: cause.doorRefusal,
     holders: cause.holders,
     staleWrite: cause.staleWrite,
   };

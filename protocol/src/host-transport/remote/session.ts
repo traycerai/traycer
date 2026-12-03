@@ -70,6 +70,7 @@ import {
   selectUnaryPeerVersion,
   transportFailureBeforeSend,
   RetryableTransportError,
+  SESSION_CLOSE_REQUEST_ID,
   type RequestOfMethod,
   type UnaryRequestVersionSelection,
   type ResponseOfMethod,
@@ -2611,7 +2612,7 @@ export class RemoteSession<
         new HostRpcError({
           code: "RPC_ERROR",
           message: "Remote session closed",
-          requestId: "session-close",
+          requestId: SESSION_CLOSE_REQUEST_ID,
           method: "",
           fatalDetails: null,
         }),

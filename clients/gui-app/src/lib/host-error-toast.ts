@@ -19,6 +19,10 @@ import { readDoorReason } from "@traycer/protocol/framework/door-reason";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import { isCredentialRefusal } from "@traycer/protocol/host-transport/door-refusal";
 import { hostRefusalOf } from "@traycer-clients/shared/host-transport/host-door-state";
+import {
+  hasEarlierLocalShutdownReceipt,
+  localShutdownRefusalSource,
+} from "@traycer-clients/shared/host-transport/local-shutdown-refusal";
 import { staleWriteOfHostError } from "@/lib/environment/stale-write";
 import { showStaleWriteNotice } from "@/lib/environment/write-outcome";
 import { emitHostErrorNotification } from "@/stores/notifications/app-local-notifications-store";
@@ -174,13 +178,13 @@ export function isUnknownOutcomeTransportFailure(error: HostRpcError): boolean {
  * like a fence and would not be one - the property is not lexically decidable.
  * The helper test is the real coverage; this paragraph is the rest.
  */
-function transportNoticeToast(error: HostRpcError): void {
+function transportNoticeToast(error: HostRpcError, fallback: string): void {
   // The two arms are NOT stylistic variants of one message - they differ on
   // whether the operation may already have happened.
   //
   // `mayHaveReachedHost` false is the transport's guarantee that the host never
   // ran the request: the frame never made it onto the wire, or the host
-  // attested it was still waiting for one. That is what makes "didn't go
+  // attested it did not dispatch the request. That is what makes "didn't go
   // through" a true statement.
   //
   // Every other failure here has no such guarantee: the request may have been
@@ -202,6 +206,19 @@ function transportNoticeToast(error: HostRpcError): void {
   // error of the two. Narrating the connection is the session-level
   // affordance's job; this toast's job is the gesture's outcome.
   if (!mayHaveReachedHost(error)) {
+    if (localShutdownRefusalSource(error) !== null) {
+      showPreSendTransportNotice(
+        summarizeHostErrorDetail(error.message) || fallback,
+      );
+      return;
+    }
+    if (
+      error instanceof RetryableTransportError &&
+      hasEarlierLocalShutdownReceipt(error)
+    ) {
+      showPreSendTransportNotice(fallback);
+      return;
+    }
     showPreSendTransportNotice(
       "That didn't go through — the Traycer host never received it.",
     );
@@ -331,7 +348,7 @@ export function toastFromHostError(
     return;
   }
   if (isTransportClassFailure(error)) {
-    transportNoticeToast(error);
+    transportNoticeToast(error, fallback);
     return;
   }
   // Failed installs and hub failures carry diagnostic text and stay
@@ -615,7 +632,7 @@ export function toastFromHostErrorWithDetail(
   }
   if (error instanceof HostRequestAbortedError) return;
   if (isTransportClassFailure(error)) {
-    transportNoticeToast(error);
+    transportNoticeToast(error, fallback);
     return;
   }
   const message = hostErrorToastMessageWithDetail(error, fallback);

@@ -3912,7 +3912,7 @@ describe("createOpenEpicStore", () => {
         // A peer announces itself into the room.
         const peerDoc = new Y.Doc();
         const peer = new PeerAwareness(peerDoc);
-        peer.setLocalState({ userName: "Peer" });
+        peer.setLocalState({ user: { name: "Peer", color: "#ef4444" } });
         handle().callbacks.onArtifactRoomAwareness(
           "artifact-room-0",
           encodeAwarenessUpdate(peer, [peer.clientID]),

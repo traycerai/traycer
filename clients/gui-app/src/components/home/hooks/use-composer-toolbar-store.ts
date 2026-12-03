@@ -112,6 +112,8 @@ export interface ComposerToolbarCatalogScope {
    * own pick, as it does for a staged sandbox.
    */
   readonly sendsToRestingSandbox: boolean;
+  /** This composer lets an unchosen account follow the new-agent default. */
+  readonly defaultsSignedOutAccount?: boolean;
 }
 
 /**
@@ -157,9 +159,13 @@ export interface ComposerToolbarCatalogScope {
 export function useComposerToolbarStore(
   registerAs: FocusedComposerKind | null,
   seedSource: ComposerSeedSource,
-  /** Never carries a default account; `accountChosen` lets a draft keep a person's choice. */
+  /** History receives the underlying profile. The chat can save the displayed one. */
   onSettingsChange:
-    | ((settings: ChatRunSettings, accountChosen: boolean) => void)
+    | ((
+        settings: ChatRunSettings,
+        accountChosen: boolean,
+        displayedProfileId: string | null,
+      ) => void)
     | null,
   catalog: ComposerToolbarCatalogScope,
 ): ComposerToolbarStore {
@@ -170,6 +176,7 @@ export function useComposerToolbarStore(
     ultracodeCarried,
     stagedSurfaceKey,
     sendsToRestingSandbox,
+    defaultsSignedOutAccount,
   } = catalog;
   const activityEnabled = useSurfaceActivity();
   const paneVisible = usePaneVisible();
@@ -247,11 +254,18 @@ export function useComposerToolbarStore(
       // fetched from - so the record can never land in another host's bucket.
       const state = store.getState();
       if (state.selectionCatalogConfirmed) {
-        useComposerHarnessMemoryStore
-          .getState()
-          .record(state.catalog.hostId, settings);
+        const memory = useComposerHarnessMemoryStore.getState();
+        if (state.catalog.defaultsSignedOutAccount && !state.accountChosen) {
+          memory.recordModelSelection(state.catalog.hostId, settings);
+        } else {
+          memory.record(state.catalog.hostId, settings);
+        }
       }
-      onSettingsChange?.(settings, state.accountChosen);
+      onSettingsChange?.(
+        settings,
+        state.accountChosen,
+        state.selection.profileId,
+      );
     },
     [store, onSettingsChange],
   );
@@ -341,6 +355,7 @@ export function useComposerToolbarStore(
       chatLineCarriesAutoMode,
       ultracodeCarried,
       keepsUnavailablePick,
+      defaultsSignedOutAccount,
     });
   }, [
     store,
@@ -354,6 +369,7 @@ export function useComposerToolbarStore(
     chatLineCarriesAutoMode,
     ultracodeCarried,
     keepsUnavailablePick,
+    defaultsSignedOutAccount,
     // The push re-derives a stage's model hold on its own when only this moved.
     sandboxRunTarget,
   ]);
@@ -366,34 +382,22 @@ export function useComposerToolbarStore(
   });
   const registeredControls = useMemo(() => {
     const actions = store.getState();
+    const commitModel = (harnessId: ProviderId, modelSlug: string | null) => {
+      if (teamSandboxHarnessBlocked(harnessId)) return;
+      const current = store.getState().selection;
+      const otherProfileId = defaultsSignedOutAccount ? undefined : null;
+      const profileId =
+        current.harnessId === harnessId ? current.profileId : otherProfileId;
+      commitSelection(store, harnessId, modelSlug, profileId);
+    };
     return {
       setReasoning: actions.setReasoning,
       setServiceTier: actions.setServiceTier,
       setPermission: actions.setPermission,
-      // Within the current provider the palette keeps the account whose
-      // models it lists; a different provider starts on ambient.
-      switchHarness: (harnessId: ProviderId) => {
-        if (teamSandboxHarnessBlocked(harnessId)) return;
-        const current = store.getState().selection;
-        commitSelection(
-          store,
-          harnessId,
-          null,
-          current.harnessId === harnessId ? current.profileId : null,
-        );
-      },
-      selectModel: (harnessId: ProviderId, modelSlug: string) => {
-        if (teamSandboxHarnessBlocked(harnessId)) return;
-        const current = store.getState().selection;
-        commitSelection(
-          store,
-          harnessId,
-          modelSlug,
-          current.harnessId === harnessId ? current.profileId : null,
-        );
-      },
+      switchHarness: (harnessId: ProviderId) => commitModel(harnessId, null),
+      selectModel: commitModel,
     };
-  }, [store, teamSandboxHarnessBlocked]);
+  }, [defaultsSignedOutAccount, store, teamSandboxHarnessBlocked]);
   // The palette's composer subpages list the catalog of the SAME host this
   // store reads it through, so what they offer is what `switchHarness` /
   // `selectModel` can commit against.

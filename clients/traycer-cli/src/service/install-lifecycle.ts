@@ -254,7 +254,15 @@ export function createServiceInstallLifecycle(
       const status = await controller.status(label);
       state.priorState = status.state;
       if (strictUpdate) {
-        if (status.state === "not-installed") {
+        // A host stopped here is started again only by `relaunchAfterRestart`
+        // after the swap, so the stop is skipped only when the relaunch's own
+        // question finds nothing either: the manager may hold a registration
+        // loaded whose file is gone. A file with nothing loaded behind it is
+        // refused by `stopForRestart` before it stops anything.
+        if (
+          status.state === "not-installed" &&
+          (await controller.relaunchRegistration(label)).kind === "none"
+        ) {
           if (options.shutdown?.expectedShutdownHost !== undefined) {
             throw updateShutdownDeferred();
           }
