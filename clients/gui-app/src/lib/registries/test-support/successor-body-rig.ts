@@ -375,10 +375,10 @@ export function paragraphTexts(fragment: Y.XmlFragment): string[] {
     texts.push(
       paragraph
         .toArray()
-        .map((child) => {
+        .map((child: unknown) => {
           if (!(child instanceof Y.XmlText))
             throw new Error("expected paragraph text");
-          return child.toString();
+          return String(child.toJSON());
         })
         .join(""),
     );
