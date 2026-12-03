@@ -177,7 +177,7 @@ export function createEpicSessionReturnWait({
     );
   }
 
-  /** Without its cloud a computer takes in no save, and cannot say what is gone. */
+  /** Without its cloud a computer takes in no save, and its refusals can pass. */
   function computerUp(): boolean {
     return (
       computerConnected() &&
@@ -294,11 +294,12 @@ export function createEpicSessionReturnWait({
   function computerRefused(artifactId: string): boolean {
     const state = successor.store.getState();
     const isKnown = Object.hasOwn(state.artifacts.byId, artifactId);
-    // Before the lease: a session that has no row for it may open none.
+    // Before the lease: a session that has no row for it may open none. A
+    // deletion is final with or without the computer's cloud.
     if (!isKnown && Object.hasOwn(state.deletedArtifacts.byId, artifactId))
       return true;
     const document = documents.get(artifactId);
-    if (document === undefined) return false;
+    if (document === undefined || !computerUp()) return false;
     if (state.artifactRooms.reconnectingByArtifactId?.[artifactId] === true) {
       if (document.refusal === "asked-again") document.refusal = null;
       return false;
@@ -581,11 +582,9 @@ export function createEpicSessionReturnWait({
     if (!poolServes()) return true;
     const open = new Set(outgoing.mountedBodyIds?.() ?? []);
     holdOpenDocuments(open);
-    const up = computerUp();
     const served = [...open].every(
       (artifactId) =>
-        computerCopy(artifactId) !== null ||
-        (up && computerRefused(artifactId)),
+        computerCopy(artifactId) !== null || computerRefused(artifactId),
     );
     const involved = involvedDocuments(open);
     if (

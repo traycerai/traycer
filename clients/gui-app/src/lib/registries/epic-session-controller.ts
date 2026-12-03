@@ -2636,7 +2636,7 @@ function createEpicSessionController(): EpicSessionController {
       returnWait !== null
         ? subscribeRemoteSessionReadiness(() => {
             if (run.cancelled || (settled && !lostReturn)) return;
-            if (returnHeld && isEpicSessionHandleDead(nextHandle)) {
+            if (!settled && returnHeld && isEpicSessionHandleDead(nextHandle)) {
               failPending(false);
               return;
             }
