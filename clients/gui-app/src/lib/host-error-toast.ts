@@ -3,6 +3,7 @@ import {
   HostRpcError,
   HostTransportFailureError,
   isTransientHostRpcFailure,
+  mayHaveReachedHost,
   RetryableTransportError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { NEEDS_PERMISSION_MESSAGE } from "@traycer-clients/shared/environment/environment-cloud";
@@ -137,20 +138,15 @@ function isTransportClassFailure(error: HostRpcError): boolean {
  * vague sentence for silence. This is the seam they attach to.
  *
  * An abort is a caller-owned cancellation, not a network condition, so it is
- * never ambiguous. A `RetryableTransportError` is ambiguous exactly on its
- * keyed sent-and-dropped ground (`replaySafetyFromKey: true`): an attempt of
- * the same keyed request reached the wire, so the host may have run it. That
- * holds even with `fatalDetails` - a raw attestation is minted with the flag
- * false, so the pair is the retrying messenger restoring an earlier attempt's
- * ground, and the attestation proves only that the FINAL attempt did not
- * dispatch. Only the pre-send ground (flag false) means the request did not run.
+ * never ambiguous. Every other failure is ambiguous exactly when
+ * {@link mayHaveReachedHost} says the request may have reached the host, never
+ * by its class: a session its caller closed before the request left ends it in
+ * the class an unattested post-send drop has, and one that ends with a sent
+ * request pending ends it in the class a refusal has.
  */
 export function isUnknownOutcomeTransportFailure(error: HostRpcError): boolean {
   if (error instanceof HostRequestAbortedError) return false;
-  if (error instanceof RetryableTransportError) {
-    return error.replaySafetyFromKey;
-  }
-  return isTransportClassFailure(error);
+  return mayHaveReachedHost(error);
 }
 
 /**
@@ -186,18 +182,16 @@ function transportNoticeToast(error: HostRpcError, fallback: string): void {
   // The two arms are NOT stylistic variants of one message - they differ on
   // whether the operation may already have happened.
   //
-  // `RetryableTransportError` is the pre-send subclass, and its whole reason
-  // for existing is the guarantee that the host never dispatched the request:
-  // either the frame never made it onto the wire, or the host attested it
-  // did not dispatch the request. That guarantee is what makes `createRetryingMessenger`
-  // safe to retry a non-idempotent method, and it is equally what makes
-  // "didn't go through" a true statement.
+  // `mayHaveReachedHost` false is the transport's guarantee that the host never
+  // ran the request: the frame never made it onto the wire, or the host
+  // attested it did not dispatch the request. That is what makes "didn't go
+  // through" a true statement.
   //
-  // A plain `HostTransportFailureError` has no such guarantee. It is the
-  // ambiguous post-send drop: the request may have been dispatched, executed,
-  // and had only its RESPONSE lost. Telling that user it did not go through
-  // invites them to do it again - and at ~158 gesture call sites the set of
-  // things being repeated includes deletes, revokes and archives.
+  // Every other failure here has no such guarantee: the request may have been
+  // dispatched, executed, and had only its RESPONSE lost. Telling that user it
+  // did not go through invites them to do it again - and at ~158 gesture call
+  // sites the set of things being repeated includes deletes, revokes and
+  // archives.
   //
   // Neither arm narrates RECOVERY, and that is a correction rather than an
   // omission. "Reconnecting" was false for two of the errors that reach here:
@@ -211,17 +205,17 @@ function transportNoticeToast(error: HostRpcError, fallback: string): void {
   // telling a user to wait for a recovery that is not coming is the worse
   // error of the two. Narrating the connection is the session-level
   // affordance's job; this toast's job is the gesture's outcome.
-  // `replaySafetyFromKey` is the other ground for the same class: a keyed
-  // request that WAS sent and whose answer was lost, so the host may have run
-  // it. Only the pre-send ground earns "never received it".
-  if (error instanceof RetryableTransportError && !error.replaySafetyFromKey) {
+  if (!mayHaveReachedHost(error)) {
     if (localShutdownRefusalSource(error) !== null) {
       showPreSendTransportNotice(
         summarizeHostErrorDetail(error.message) || fallback,
       );
       return;
     }
-    if (hasEarlierLocalShutdownReceipt(error)) {
+    if (
+      error instanceof RetryableTransportError &&
+      hasEarlierLocalShutdownReceipt(error)
+    ) {
       showPreSendTransportNotice(fallback);
       return;
     }

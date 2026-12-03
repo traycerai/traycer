@@ -40,6 +40,10 @@ import {
   HostTransportFailureError,
   RetryableTransportError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  markMayHaveReachedHost,
+  markNeverSent,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
 
 /**
  * Full-panel coverage for the two failure kinds and the reset path -
@@ -1921,6 +1925,101 @@ describe("FallbackSettingsPanel - F21 an ambiguous transport failure does not cl
     );
     const notice = await screen.findByTestId("fallback-host-error");
     expect(notice.textContent).toContain("nothing was saved");
+    expect(notice.textContent).toContain("still in force");
+    expect(within(notice).queryByTestId("fallback-check-again")).toBeNull();
+    expect(
+      screen
+        .getByRole("switch", { name: "Route automatically" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+  });
+
+  it("a session closed before the save left reverts and says nothing was saved", async () => {
+    const error = new HostTransportFailureError({
+      code: "RPC_ERROR",
+      message: "Remote session is closed",
+      requestId: "req-closed",
+      method: "providers.fallbackPolicy.set",
+      fatalDetails: null,
+    });
+    markNeverSent(error);
+    fallbackMocks.queryData = respond(policy({ enabled: true }));
+    fallbackMocks.setMutateAsync.mockRejectedValueOnce(error);
+    renderPanel();
+
+    fireEvent.click(
+      screen.getByRole("switch", { name: "Route automatically" }),
+    );
+    const notice = await screen.findByTestId("fallback-host-error");
+    expect(notice.textContent).toContain(
+      "Couldn't reach this host, so nothing was saved.",
+    );
+    expect(notice.textContent).toContain("still in force");
+    expect(within(notice).queryByTestId("fallback-check-again")).toBeNull();
+    expect(
+      screen
+        .getByRole("switch", { name: "Route automatically" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+  });
+
+  it("a plain error marked as sent stays unknown", async () => {
+    const error = new HostRpcError({
+      code: "RPC_ERROR",
+      message: "the session ended with the request pending",
+      requestId: "req-sent-plain",
+      method: "providers.fallbackPolicy.set",
+      fatalDetails: null,
+    });
+    markMayHaveReachedHost(error);
+    fallbackMocks.queryData = respond(policy({ enabled: true }));
+    fallbackMocks.setMutateAsync.mockRejectedValueOnce(error);
+    fallbackMocks.refetchMock.mockRejectedValueOnce(
+      new Error("the read-back could not reach the host either"),
+    );
+    renderPanel();
+
+    fireEvent.click(
+      screen.getByRole("switch", { name: "Route automatically" }),
+    );
+    const notice = await screen.findByTestId("fallback-host-error");
+    expect(notice.textContent).toContain(
+      "haven't confirmed whether they were saved",
+    );
+    expect(within(notice).getByTestId("fallback-check-again")).toBeDefined();
+    expect(
+      screen
+        .getByRole("switch", { name: "Route automatically" })
+        .getAttribute("aria-checked"),
+    ).toBe("false");
+  });
+
+  it("a transport failure carrying a verdict is refused with its own message", async () => {
+    fallbackMocks.queryData = respond(policy({ enabled: true }));
+    fallbackMocks.setMutateAsync.mockRejectedValueOnce(
+      new HostTransportFailureError({
+        code: "RPC_ERROR",
+        message: "the host rejected the policy",
+        requestId: "req-verdict",
+        method: "providers.fallbackPolicy.set",
+        fatalDetails: {
+          code: "RPC_ERROR",
+          reason: "the host rejected the policy",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        },
+      }),
+    );
+    renderPanel();
+
+    fireEvent.click(
+      screen.getByRole("switch", { name: "Route automatically" }),
+    );
+    const notice = await screen.findByTestId("fallback-host-error");
+    expect(notice.textContent).toContain(
+      "Couldn't save: the host rejected the policy",
+    );
+    expect(notice.textContent).not.toContain("Couldn't reach this host");
     expect(notice.textContent).toContain("still in force");
     expect(within(notice).queryByTestId("fallback-check-again")).toBeNull();
     expect(

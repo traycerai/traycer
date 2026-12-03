@@ -54,7 +54,6 @@ function input(
     ownerRef: OWNER,
     ownerLabel: "Planner",
     hasActiveTurn: false,
-    ptyLive: false,
     shells: [],
     droppedRunDirectories: [],
     queuedMessageCount: 0,
@@ -89,19 +88,6 @@ describe("snapshotOwnerTeardownHolders", () => {
         activity: "working",
         label:
           "Planner is working. Stopping the agent also stops its background shells and clears queued messages",
-      },
-    ]);
-  });
-
-  it("discloses a live PTY as a restart, not a loss", () => {
-    expect(
-      snapshotOwnerTeardownHolders(input({ ptyLive: true })),
-    ).toMatchObject([
-      {
-        ownerRef: OWNER,
-        holdKind: "terminal-agent-pty",
-        activity: "working",
-        label: "Planner will restart in the new folder",
       },
     ]);
   });

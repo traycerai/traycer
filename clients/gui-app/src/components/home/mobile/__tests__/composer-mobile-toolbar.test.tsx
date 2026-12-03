@@ -60,7 +60,6 @@ function makeStore(modelSlug: string, permission: PermissionMode) {
       serviceTier: "",
     },
     onSettingsChange: null,
-    tuiOnly: false,
     chatLineCarriesAutoMode: null,
     ultracodeCarried: false,
     hostId: null,

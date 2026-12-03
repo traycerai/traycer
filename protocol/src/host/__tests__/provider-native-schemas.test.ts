@@ -48,8 +48,6 @@ import {
   providersSetEnvOverrideResponseSchemaV20,
   providersSetSelectionRequestSchema,
   providersSetSelectionResponseSchemaV20,
-  providersSetTerminalAgentArgsRequestSchema,
-  providersSetTerminalAgentArgsResponseSchemaV20,
   providersStartLoginRequestSchema,
   providersStartLoginResponseSchema,
   providersStartLoginResponseSchemaV12,
@@ -145,10 +143,6 @@ const MUTATION_V20_RESPONSE_SCHEMA_BY_METHOD: Record<
     schema: providersClearApiKeyResponseSchemaV20,
     nullableState: false,
   },
-  "providers.setTerminalAgentArgs": {
-    schema: providersSetTerminalAgentArgsResponseSchemaV20,
-    nullableState: false,
-  },
   "providers.setEnvOverride": {
     schema: providersSetEnvOverrideResponseSchemaV20,
     nullableState: false,
@@ -173,7 +167,6 @@ const MUTATION_V20_REQUEST_PARSER_BY_METHOD: Record<
   "providers.setEnabled": providersSetEnabledRequestSchemaV20,
   "providers.setApiKey": providersSetApiKeyRequestSchema,
   "providers.clearApiKey": providersClearApiKeyRequestSchema,
-  "providers.setTerminalAgentArgs": providersSetTerminalAgentArgsRequestSchema,
   "providers.setEnvOverride": providersSetEnvOverrideRequestSchemaV21,
   "providers.deleteEnvOverride": providersDeleteEnvOverrideRequestSchema,
   "providers.awaitLogin": providersAwaitLoginRequestSchemaV20,
@@ -1061,8 +1054,16 @@ describe("carrier envelopes (object-preserving, no unions)", () => {
 
 describe("B1: mutation@2.0 is amp-inclusive (host-v1.1.5 oracle)", () => {
   const fixtures = hostV115MutationV20Fixtures;
-  const responseMethods = fixtures.mutationResponseMethods;
-  const requestMethods = fixtures.mutationRequestMethods;
+  // host-v1.1.5 shipped `providers.setTerminalAgentArgs`; terminal agents
+  // were retired in 2.0 and the method left the registry, so the live
+  // schemas below have nothing to compare it against.
+  const retired = new Set(["providers.setTerminalAgentArgs"]);
+  const responseMethods = fixtures.mutationResponseMethods.filter(
+    (method) => !retired.has(method),
+  );
+  const requestMethods = fixtures.mutationRequestMethods.filter(
+    (method) => !retired.has(method),
+  );
   // Everything below that reads the tag itself needs this clone to actually
   // have the host-v1.1.5 objects. `actions/checkout` fetches no tags, so the
   // `@traycer/protocol` leg of `test.yml` fetches the one tag explicitly to
@@ -1135,8 +1136,8 @@ describe("B1: mutation@2.0 is amp-inclusive (host-v1.1.5 oracle)", () => {
     30_000,
   );
 
-  it("covers all ten tag-derived @2.0 request samples with amp", () => {
-    expect(requestMethods).toHaveLength(10);
+  it("covers all nine live tag-derived @2.0 request samples with amp", () => {
+    expect(requestMethods).toHaveLength(9);
     for (const method of requestMethods) {
       const sample =
         fixtures.requestSamplesByMethod[
@@ -1150,10 +1151,10 @@ describe("B1: mutation@2.0 is amp-inclusive (host-v1.1.5 oracle)", () => {
     }
   });
 
-  it("accepts amp on all ten state-returning @2.0 mutation responses", () => {
+  it("accepts amp on all nine live state-returning @2.0 mutation responses", () => {
     const ampState = providerMutationCliStateSchemaV20.parse(baseState("amp"));
     expect(ampState.providerId).toBe("amp");
-    expect(responseMethods).toHaveLength(10);
+    expect(responseMethods).toHaveLength(9);
     for (const method of responseMethods) {
       const entry = MUTATION_V20_RESPONSE_SCHEMA_BY_METHOD[method];
       expect(entry, method).toBeDefined();
@@ -1168,7 +1169,7 @@ describe("B1: mutation@2.0 is amp-inclusive (host-v1.1.5 oracle)", () => {
     }
   });
 
-  it("amp-accept matrix: every tag-derived provider × all ten @2.0 responses", () => {
+  it("amp-accept matrix: every tag-derived provider × all nine live @2.0 responses", () => {
     // The tag-derived set is a snapshot of what host-v1.1.5 shipped, so it
     // may be a strict subset of the live enum (which has since grown, e.g.
     // Devin/Pi) - it must never be empty or contain an id the live schema
@@ -1261,9 +1262,9 @@ describe("registry method-name fold", () => {
     expect(Math.max(...listMajors)).toBeGreaterThan(6);
   });
 
-  it("retains every released-floor method name (113)", () => {
-    // host-v1.0.0 / released-method-names fixture freezes 113 unary names as
-    // the released floor - optional capabilities that landed later (e.g.
+  it("retains every released-floor method name (104)", () => {
+    // The released-method-names fixture freezes 104 unary names as the
+    // epoch-4 released floor - optional capabilities that landed later (e.g.
     // host.notifications.*, providers.submitLoginCode) are excluded from
     // this floor by design and legitimately grow hostRpcRegistry beyond it.
     // A subset check (every floor name still present) is the correct
@@ -1273,6 +1274,6 @@ describe("registry method-name fold", () => {
     for (const method of releasedMethodNames) {
       expect(names).toContain(method);
     }
-    expect(releasedMethodNames).toHaveLength(113);
+    expect(releasedMethodNames).toHaveLength(104);
   });
 });

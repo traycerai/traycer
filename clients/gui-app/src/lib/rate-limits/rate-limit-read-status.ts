@@ -1,6 +1,7 @@
 import {
   HostRequestAbortedError,
   HostTransportFailureError,
+  mayHaveReachedHost,
   RetryableTransportError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 
@@ -22,18 +23,17 @@ import {
  * and the retrying messenger already owns that case. `HostRequestAbortedError`
  * means the authority was disposed, so nothing is waiting for the answer.
  *
- * `fatalDetails` excludes a THIRD pre-dispatch case the two subclasses miss.
- * The transport has three states but only two classes for them: never
+ * `mayHaveReachedHost` excludes a THIRD pre-dispatch case the two subclasses
+ * miss. The transport has three states but only two classes for them: never
  * dispatched and retryable is a `RetryableTransportError`; dispatched but
- * unheard is the plain class; and never dispatched but TERMINAL is ALSO the
- * plain class, precisely because it must not be retried.
- * `RemoteSession.notReadyRejection` returns exactly that for a closed session,
- * carrying the terminal `fatalDetails` verbatim - a revoked credential, a plan
- * restriction, an incompatible protocol. Reading those as "still running" would
- * suppress a failure nothing can ever resolve and arm a follow-up with nothing
- * to collect, leaving a stale reading on screen looking healthy. `fatalDetails`
- * is non-null only when the failure arrived via a fatal-error frame, so it
- * names that case and nothing else.
+ * unheard is the plain class; and never dispatched on a CLOSED session is ALSO
+ * the plain class, precisely because it must not be retried.
+ * `RemoteSession.notReadyRejection` returns exactly that, marked never sent -
+ * with no `fatalDetails` when its caller closed the session, and with the
+ * terminal ones verbatim after a revoked credential, a plan restriction or an
+ * incompatible protocol. Reading those as "still running" would suppress a
+ * failure nothing can ever resolve and arm a follow-up with nothing to collect,
+ * leaving a stale reading on screen looking healthy.
  *
  * `fetchProviderRateLimits` uses it to decide whether a failed read gets its
  * one delayed collection from the host's gauge instead of surfacing as an
@@ -44,6 +44,6 @@ export function isRateLimitReadStillRunningOnHost(error: unknown): boolean {
     error instanceof HostTransportFailureError &&
     !(error instanceof RetryableTransportError) &&
     !(error instanceof HostRequestAbortedError) &&
-    error.fatalDetails === null
+    mayHaveReachedHost(error)
   );
 }

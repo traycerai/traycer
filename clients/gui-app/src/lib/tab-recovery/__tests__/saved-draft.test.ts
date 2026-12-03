@@ -251,7 +251,6 @@ function localDraft(draftId: string, content: JsonContent): LandingDraftTab {
     selection: null,
     lastTouchedAt: 10,
     settings: null,
-    composerMode: "chat",
     workspace: emptyLandingDraftWorkspaceSnapshot(),
     ...freshLandingMirrorState(),
     closed: false,

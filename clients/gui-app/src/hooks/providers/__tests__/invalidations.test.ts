@@ -12,28 +12,23 @@ import type { HostRpcRegistry } from "@/lib/host";
  * catalog invalidation on top of `commitAuthoritativeProvidersList`.
  *
  * That was redundant, and these tests are what pin the reason down:
- * `PROVIDER_INVALIDATIONS` already names both catalogs, and the commit helper
+ * `PROVIDER_INVALIDATIONS` already names the catalog, and the commit helper
  * already invalidates every entry in it except the list it just wrote. The
  * extra call only re-stalled queries the helper had just refetched, costing a
- * second pair of RPCs on every sign-in and every refresh.
+ * second RPC on every sign-in and every refresh.
  */
 describe("providers cache invalidation", () => {
   const guiKey = hostQueryKeys.method<
     HostRpcRegistry,
     "agent.gui.listHarnesses"
   >("host-1", "agent.gui.listHarnesses", {});
-  const tuiKey = hostQueryKeys.method<
-    HostRpcRegistry,
-    "agent.tui.listHarnesses"
-  >("host-1", "agent.tui.listHarnesses", {});
 
-  it("PROVIDER_INVALIDATIONS names both harness catalogs", () => {
-    // The single source of truth for both mechanisms. Dropping either entry
-    // here silently un-invalidates the catalogs on every provider mutation AND
+  it("PROVIDER_INVALIDATIONS names the harness catalog", () => {
+    // The single source of truth for both mechanisms. Dropping the entry
+    // here silently un-invalidates the catalog on every provider mutation AND
     // on every direct write, since the commit helper derives its set from this
     // list rather than naming methods itself.
     expect(PROVIDER_INVALIDATIONS).toContain("agent.gui.listHarnesses");
-    expect(PROVIDER_INVALIDATIONS).toContain("agent.tui.listHarnesses");
   });
 
   it("PROVIDER_INVALIDATIONS names autoJudge.get", () => {
@@ -111,10 +106,9 @@ describe("providers cache invalidation", () => {
     );
   });
 
-  it("commitAuthoritativeProvidersList invalidates both harness catalogs for the written host", async () => {
+  it("commitAuthoritativeProvidersList invalidates the harness catalog for the written host", async () => {
     const queryClient = new QueryClient();
     queryClient.setQueryData(guiKey, { harnesses: [] });
-    queryClient.setQueryData(tuiKey, { harnesses: [] });
 
     await commitAuthoritativeProvidersList({
       queryClient,
@@ -123,7 +117,6 @@ describe("providers cache invalidation", () => {
     });
 
     expect(queryClient.getQueryState(guiKey)?.isInvalidated).toBe(true);
-    expect(queryClient.getQueryState(tuiKey)?.isInvalidated).toBe(true);
   });
 
   it("leaves a different host's catalog entries alone", async () => {

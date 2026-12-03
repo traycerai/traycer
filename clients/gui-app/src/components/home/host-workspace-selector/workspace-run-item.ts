@@ -41,9 +41,8 @@ export interface WorkspaceRunItem {
   readonly repoIdentifier: WorktreeFolderIntent["repoIdentifier"];
   readonly isPrimary: boolean;
   // Surface capability (same value for every row in a given surface): true
-  // for every not-yet-created-owner picker (landing, fork dialogs, the
-  // new-conversation modal, the terminal-agent launcher); false for bound
-  // owner rows (chat / terminal-agent), where the primary pin is
+  // for every not-yet-created-owner picker (landing, the fork dialog,
+  // the new-conversation modal); false for bound owner rows, where the primary pin is
   // read-only - there is no atomic set-primary RPC for a live binding.
   readonly canChangePrimary: boolean;
   // True for a row that can't act on "Make primary" yet (unresolved /

@@ -37,11 +37,8 @@ import type {
   ArtifactsSlice,
   ChatProjection,
   ChatsSlice,
-  TerminalAgentsSlice,
-  TuiAgentProjection,
 } from "@/stores/epics/open-epic/types";
 import { isSubsequence } from "@traycer/protocol/utils/text/fuzzy";
-import { canReceiveA2AMessages } from "@traycer/protocol/host/agent/shared";
 import type { EpicMentionArtifactSuggestion } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   epicArtifactMentionId,
@@ -69,10 +66,8 @@ import { displayTitle } from "@/lib/display-title";
 import type {
   BotMentionEntry,
   BrowserTabMentionEntry,
-  EpicAgentMentionEntry,
   EpicChatMentionEntry,
   EpicMentionEntry,
-  EpicTerminalAgentMentionEntry,
   EpicTerminalMentionEntry,
   WorkspaceEntry,
 } from "@/lib/composer/types";
@@ -154,8 +149,8 @@ export function useMentionItems(params: UseMentionItemsParams): void {
   const { active, sessionId, query, step, hasPublishedItems } = slice;
   const debouncedQuery = useDebouncedValue(query, MENTION_QUERY_DEBOUNCE_MS);
 
-  // The @-mention Agent list is the ONLY consumer of the open-epic chat and
-  // TUI-agent records, and only while the picker is open. Source it HERE, gated
+  // The @-mention Agent list is the ONLY consumer of the open-epic chat
+  // records, and only while the picker is open. Source it HERE, gated
   // on `active`, rather than threading it as an eager prop from the chat tile: a
   // record's `updatedAt` bumps on every streaming-throttle tick (~80ms), which
   // re-identified the records array and re-rendered the whole composer + its
@@ -180,14 +175,13 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     return new Set(rows.flatMap((row) => [row.runningDir, row.workspacePath]));
   }, [bindingsQuery.data?.rows]);
   const handle = useMaybeOpenEpicHandle();
-  const epicAgentEntries = useMemo<ReadonlyArray<EpicAgentMentionEntry>>(() => {
+  const epicAgentEntries = useMemo<ReadonlyArray<EpicChatMentionEntry>>(() => {
     if (!active || handle === null || currentEpicId === null) {
       return EMPTY_AGENT_ENTRIES;
     }
     const state = handle.store.getState();
     return epicAgentMentionEntriesFromEpic(
       state.chats,
-      state.tuiAgents,
       currentEpicId,
       state.epic.title,
     );
@@ -949,7 +943,7 @@ export function mentionNoMatchDismissVerdict(
   );
 }
 
-const EMPTY_AGENT_ENTRIES: ReadonlyArray<EpicAgentMentionEntry> = [];
+const EMPTY_AGENT_ENTRIES: ReadonlyArray<EpicChatMentionEntry> = [];
 const EMPTY_TERMINAL_ENTRIES: ReadonlyArray<EpicTerminalMentionEntry> = [];
 const EMPTY_BROWSER_TAB_ENTRIES: ReadonlyArray<BrowserTabMentionEntry> = [];
 const EMPTY_BOT_ENTRIES: ReadonlyArray<BotMentionEntry> = [];
@@ -971,7 +965,7 @@ function buildChatMentionEntry(
     epicTitle,
     chatId: chat.id,
     // The picker addresses the durable Agent, so an untitled record falls back
-    // to "Untitled agent" regardless of interface. A record whose stored title
+    // to "Untitled agent". A record whose stored title
     // literally reads "Untitled chat" keeps that text - it is data, not a
     // fallback, and is indistinguishable from a title the user chose.
     label: displayTitle(chat.title, "agent"),
@@ -979,91 +973,28 @@ function buildChatMentionEntry(
     parentId: chat.parentId,
     updatedAt: chat.updatedAt,
     archived: chat.archivedAt !== null,
-    agentInterface: "chat",
-    // Every GUI-backed Agent's runtime supports A2A (provider-native via the
-    // MCP bridge) - mirrors `canReceiveA2AMessages`'s `surface === "gui"` arm.
-    runtimeSupportsMessageDelivery: true,
   };
 }
 
 /**
- * `null` for an agent this build cannot address: a cross-host replica whose
- * cloud row predates `runSettingsSummary` carries no harness, and a mention
- * entry's whole purpose is to route a message to one. It stays in the roster
- * (the protocol contract keeps it listed) and simply is not offered here.
- */
-function buildTerminalAgentMentionEntry(
-  agent: TuiAgentProjection,
-  epicId: string,
-  epicTitle: string,
-): EpicTerminalAgentMentionEntry | null {
-  const harnessId = agent.harnessId;
-  if (harnessId === null) return null;
-  return {
-    kind: "epic-terminal-agent",
-    id: `terminal-agent:${epicId}:${agent.id}`,
-    token: `terminal-agent:${epicId}/${agent.id}`,
-    epicId,
-    epicTitle,
-    terminalAgentId: agent.id,
-    harnessId,
-    // Same interface-agnostic fallback as the chat arm. Harness identity stays
-    // secondary metadata rather than becoming the Agent's title fallback.
-    label: displayTitle(agent.title, "agent"),
-    description: epicTitle,
-    parentId: agent.parentId,
-    updatedAt: agent.updatedAt,
-    archived: agent.archivedAt !== null,
-    agentInterface: "terminal",
-    // Delivery support is a runtime capability, not a referenceability gate:
-    // Codex and OpenCode Terminal Agents stay listed with `false` here rather
-    // than being filtered out. Single-sourced from the protocol's A2A gate.
-    runtimeSupportsMessageDelivery: canReceiveA2AMessages({
-      surface: "tui",
-      harnessId: agent.harnessId,
-    }),
-  };
-}
-
-/**
- * Pure projection of the open-epic Agent records - GUI chat-interface Agents
- * AND TUI terminal-interface Agents - into one @-mention suggestion list.
+ * Pure projection of the open-epic Agent records into the @-mention suggestion
+ * list.
  * Extracted so the picker can source the list live at query time (see
  * `useMentionItems`) instead of having it threaded in as an eager prop - which
  * re-rendered the whole composer on every streaming `updatedAt` bump.
- *
- * Every projected record is referenceable. Interface and message-delivery
- * capability ride along as secondary metadata so the picker can label a row
- * without dropping it. The one exclusion is Cursor: it is GUI-only in the
- * product today, so a persisted Cursor TUI record (a reserved compatibility
- * value in the released schema) must not surface as a referenceable Terminal
- * Agent until minimal Cursor TUI support ships.
+ * Every projected record is referenceable.
  */
 export function epicAgentMentionEntriesFromEpic(
   chats: ChatsSlice,
-  tuiAgents: TerminalAgentsSlice,
   epicId: string,
   rawEpicTitle: string,
-): ReadonlyArray<EpicAgentMentionEntry> {
-  if (chats.allIds.length === 0 && tuiAgents.allIds.length === 0) {
-    return EMPTY_AGENT_ENTRIES;
-  }
+): ReadonlyArray<EpicChatMentionEntry> {
+  if (chats.allIds.length === 0) return EMPTY_AGENT_ENTRIES;
   const epicTitle = taskMentionTitle(rawEpicTitle);
-  const chatEntries = chats.allIds.flatMap((id) => {
+  const entries = chats.allIds.flatMap((id) => {
     if (!Object.hasOwn(chats.byId, id)) return [];
     return [buildChatMentionEntry(chats.byId[id], epicId, epicTitle)];
   });
-  const terminalEntries = tuiAgents.allIds.flatMap((id) => {
-    if (!Object.hasOwn(tuiAgents.byId, id)) return [];
-    const agent = tuiAgents.byId[id];
-    if (agent.harnessId === "cursor") return [];
-    const entry = buildTerminalAgentMentionEntry(agent, epicId, epicTitle);
-    return entry === null ? [] : [entry];
-  });
-  const entries: ReadonlyArray<EpicAgentMentionEntry> = [
-    ...chatEntries,
-    ...terminalEntries,
-  ];
   return entries.length === 0 ? EMPTY_AGENT_ENTRIES : entries;
 }
 
@@ -1073,9 +1004,8 @@ export function epicAgentMentionEntriesFromEpic(
  *
  * Filtered by `isVisibleEpicTerminalSession` - the same predicate the Terminals
  * panel applies - so the picker lists a terminal exactly while that panel does.
- * That is the whole visibility rule: it also keeps the host's `terminal-agent`
- * backing PTYs out (they are Agents, listed under Agents) and drops sessions
- * belonging to another Task or to the host's landing scope.
+ * That is the whole visibility rule: it drops sessions belonging to another
+ * Task or to the host's landing scope.
  */
 export function epicTerminalMentionEntriesFromSessions(
   sessions: ReadonlyArray<CanonicalTerminalSessionInfo>,

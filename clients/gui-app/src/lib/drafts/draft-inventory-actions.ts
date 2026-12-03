@@ -248,7 +248,6 @@ function restoreLandingDraft(draft: LandingDraftTab): void {
     selection: draft.selection,
     lastTouchedAt: draft.lastTouchedAt,
     settings: draft.settings,
-    composerMode: draft.composerMode,
     workspace: draft.workspace,
     closed: draft.closed,
     // Stored: it keeps the account it was returned under.
@@ -380,7 +379,6 @@ function restoreComposerDraft(
       content: after.content,
       selection: after.selection,
       runSettings: null,
-      composerMode: "chat",
       workspace: null,
       closed: false,
       supersedes: after.supersedes,
@@ -538,9 +536,6 @@ function restoreNewChatDraft(
   const store = useNewConversationModalStore.getState();
   store.setContent(epicId, content);
   if (patch.settings !== null) store.setSettings(epicId, patch.settings);
-  if (patch.composerMode !== null) {
-    store.setComposerMode(epicId, patch.composerMode);
-  }
   if (patch.workspace !== null) {
     store.addResolvedFolders(epicId, patch.workspace, []);
   }
@@ -564,7 +559,6 @@ function restoreNewChatDraft(
       content: after.content,
       selection: after.selection,
       runSettings: after.settings,
-      composerMode: after.composerMode,
       workspace: after.workspace,
       closed: false,
       // New-chat drafts live on the epic's host and are never forked.

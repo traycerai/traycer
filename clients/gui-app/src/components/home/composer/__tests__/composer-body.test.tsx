@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import { ComposerBody } from "@/components/home/composer/composer-body";
-import type { ComposerMode } from "@/components/home/data/landing-options";
 import type { UseComposerPasteResult } from "@/hooks/composer/use-composer-paste";
 import type { FileTransferDragOverlayVariant } from "@/lib/files/file-transfer-paths";
 import { createComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
@@ -61,23 +60,10 @@ vi.mock("@/components/home/composer/composer-workspace-mode-row", () => ({
 }));
 
 const bodyMocks = vi.hoisted(() => ({
-  // Coverage (see "forwards a non-null hostId..." below): `ComposerBody`
-  // forwards its `hostId` prop to the terminal panel's `hostId` and the
-  // toolbar's `createProfileHostId`/`runTargetHostId` - both children are
-  // mocked wholesale here, so a test can only see that forwarding by
-  // recording the props these mocks actually receive.
-  terminalPanelHostIds: [] as (string | null)[],
   toolbarHostIds: [] as {
     readonly createProfileHostId: string | null;
     readonly runTargetHostId: string | null;
   }[],
-}));
-
-vi.mock("@/components/home/composer/terminal-launch-panel", () => ({
-  TerminalLaunchPanel: (props: { readonly hostId: string | null }) => {
-    bodyMocks.terminalPanelHostIds.push(props.hostId);
-    return null;
-  },
 }));
 
 vi.mock("@/components/home/toolbar/composer-toolbar", () => ({
@@ -99,7 +85,6 @@ vi.mock("@/components/home/mobile/composer-mobile-toolbar", () => ({
 
 afterEach(() => {
   cleanup();
-  bodyMocks.terminalPanelHostIds.length = 0;
   bodyMocks.toolbarHostIds.length = 0;
 });
 
@@ -122,7 +107,6 @@ function makePaste(): UseComposerPasteResult {
 }
 
 interface RenderComposerBodyOptions {
-  readonly composerMode: ComposerMode;
   readonly paste: UseComposerPasteResult;
   readonly header?: ReactNode;
   readonly topBanner?: ReactNode;
@@ -133,8 +117,7 @@ interface RenderComposerBodyOptions {
 }
 
 function renderComposerBody(options: RenderComposerBodyOptions) {
-  const { composerMode, paste, header, topBanner, draftsControl, hostId } =
-    options;
+  const { paste, header, topBanner, draftsControl, hostId } = options;
   const toolbarLayout = options.toolbarLayout ?? "full";
   const toolbarStore = createComposerToolbarStore({
     purpose: "run",
@@ -148,7 +131,6 @@ function renderComposerBody(options: RenderComposerBodyOptions) {
       serviceTier: "",
     },
     onSettingsChange: null,
-    tuiOnly: composerMode === "terminal",
     chatLineCarriesAutoMode: null,
     ultracodeCarried: false,
     // Same host the body renders with: production never splits these two, and
@@ -163,8 +145,7 @@ function renderComposerBody(options: RenderComposerBodyOptions) {
       toolbarStore={toolbarStore}
       expansion={null}
       hostId={hostId}
-      composerMode={composerMode}
-      chatEditorIsActive={composerMode === "chat"}
+      chatEditorIsActive
       editorClassName=""
       initialContent={{ type: "doc", content: [] }}
       initialSelection={null}
@@ -173,7 +154,6 @@ function renderComposerBody(options: RenderComposerBodyOptions) {
       editorReadOnly={false}
       attachmentPending={false}
       workspaceDisabledHint={null}
-      stagedAhead={false}
       header={header}
       topBanner={topBanner}
       toolbarLayout={toolbarLayout}
@@ -187,7 +167,6 @@ function renderComposerBody(options: RenderComposerBodyOptions) {
       ingestPastedComposerImages={null}
       onEditorReady={null}
       onSubmit={vi.fn()}
-      onStartTerminal={vi.fn()}
       onDocumentChange={vi.fn()}
       onSelectionChange={vi.fn()}
       terminalLoginSurface={null}
@@ -196,30 +175,9 @@ function renderComposerBody(options: RenderComposerBodyOptions) {
 }
 
 describe("ComposerBody file-transfer routing", () => {
-  it("does not dispatch file transfers to the hidden chat editor in terminal mode", () => {
-    const paste = makePaste();
-    renderComposerBody({ composerMode: "terminal", paste, hostId: null });
-
-    const shell = screen.getByRole("region", { name: "Composer shell" });
-    fireEvent.dragEnter(shell);
-    fireEvent.dragOver(shell);
-    fireEvent.dragLeave(shell);
-    fireEvent.drop(shell);
-    fireEvent.paste(
-      screen.getByRole("textbox", { name: "Prompt editor", hidden: true }),
-    );
-
-    expect(paste.onDragEnter).not.toHaveBeenCalled();
-    expect(paste.onDragOver).not.toHaveBeenCalled();
-    expect(paste.onDragLeave).not.toHaveBeenCalled();
-    expect(paste.onDrop).not.toHaveBeenCalled();
-    expect(paste.onPaste).not.toHaveBeenCalled();
-    expect(shell.getAttribute("data-overlay")).toBe("none");
-  });
-
   it("keeps file-transfer handling active in chat mode", () => {
     const paste = makePaste();
-    renderComposerBody({ composerMode: "chat", paste, hostId: null });
+    renderComposerBody({ paste, hostId: null });
 
     const shell = screen.getByRole("region", { name: "Composer shell" });
     fireEvent.dragEnter(shell);
@@ -240,7 +198,6 @@ describe("ComposerBody file-transfer routing", () => {
 describe("ComposerBody image-attachment caret stabilization", () => {
   it("enables caret stabilization on the underlying prompt editor", () => {
     renderComposerBody({
-      composerMode: "chat",
       paste: makePaste(),
       hostId: null,
     });
@@ -253,7 +210,6 @@ describe("ComposerBody image-attachment caret stabilization", () => {
 describe("ComposerBody topBanner placement", () => {
   it("renders nothing extra when topBanner is null", () => {
     renderComposerBody({
-      composerMode: "chat",
       paste: makePaste(),
       header: <div data-testid="mode-switch-header">header</div>,
       hostId: null,
@@ -266,7 +222,6 @@ describe("ComposerBody topBanner placement", () => {
 
   it("renders the mode-switch header, then topBanner, then the composer card, in that DOM order", () => {
     const { container } = renderComposerBody({
-      composerMode: "chat",
       paste: makePaste(),
       header: <div data-testid="mode-switch-header">header</div>,
       topBanner: <div data-testid="rate-limit-banner">banner</div>,
@@ -299,7 +254,6 @@ describe("ComposerBody topBanner placement", () => {
 describe("ComposerBody toolbar layout", () => {
   it("renders the desktop toolbar for the full layout", () => {
     renderComposerBody({
-      composerMode: "chat",
       paste: makePaste(),
       header: null,
       topBanner: null,
@@ -313,7 +267,6 @@ describe("ComposerBody toolbar layout", () => {
 
   it("renders the collapsed toolbar instead of the desktop one", () => {
     renderComposerBody({
-      composerMode: "chat",
       paste: makePaste(),
       header: null,
       topBanner: null,
@@ -323,24 +276,6 @@ describe("ComposerBody toolbar layout", () => {
 
     expect(screen.getByTestId("mobile-toolbar")).toBeTruthy();
     expect(screen.queryByTestId("desktop-toolbar")).toBeNull();
-  });
-
-  it("keeps the collapsed toolbar out of terminal mode, as the full one is", () => {
-    // Both toolbars live in the chat-only half of the card; terminal mode
-    // hides that half and shows the launch panel instead.
-    renderComposerBody({
-      composerMode: "terminal",
-      paste: makePaste(),
-      header: null,
-      topBanner: null,
-      toolbarLayout: "collapsed",
-      hostId: null,
-    });
-
-    // Its own wrapper, not just any `.hidden` in the card - the editor half
-    // carries the same class and appears first.
-    const toolbar = screen.getByTestId("mobile-toolbar");
-    expect(toolbar.parentElement?.className).toContain("hidden");
   });
 });
 
@@ -353,7 +288,6 @@ describe("ComposerBody overlay utility visibility", () => {
 
   it("shows the drafts control in the chat overlay", () => {
     renderComposerBody({
-      composerMode: "chat",
       paste: makePaste(),
       draftsControl,
       hostId: null,
@@ -366,37 +300,15 @@ describe("ComposerBody overlay utility visibility", () => {
       drafts.closest('[data-testid="composer-attachment-rail"]'),
     ).toBeNull();
   });
-
-  // A terminal-mode start-page draft is still a draft, so the rail is no
-  // longer gated on the composer's mode - only the attachments strip is.
-  it("keeps the drafts control in terminal mode", () => {
-    renderComposerBody({
-      composerMode: "terminal",
-      paste: makePaste(),
-      draftsControl,
-      hostId: null,
-    });
-    expect(
-      screen
-        .getByRole("status", { name: "Drafts" })
-        .closest('[data-testid="composer-utility-overlay"]'),
-    ).not.toBeNull();
-  });
 });
 
-// Coverage: `ComposerBody` forwards its single `hostId` prop to the
-// terminal panel and the toolbar - a regression back to reading the app-wide
-// default anywhere along that path would leave one (or both) of these
-// children pinned to `null` regardless of what the composer is bound to.
 describe("ComposerBody host scoping", () => {
-  it("forwards a non-null hostId to the terminal panel's hostId and the toolbar's createProfileHostId/runTargetHostId", () => {
+  it("forwards a non-null hostId to the toolbar's createProfileHostId and runTargetHostId", () => {
     renderComposerBody({
-      composerMode: "chat",
       paste: makePaste(),
       hostId: "host-b",
     });
 
-    expect(bodyMocks.terminalPanelHostIds).toEqual(["host-b"]);
     expect(bodyMocks.toolbarHostIds).toEqual([
       { createProfileHostId: "host-b", runTargetHostId: "host-b" },
     ]);
@@ -404,12 +316,10 @@ describe("ComposerBody host scoping", () => {
 
   it("forwards a null hostId (app-wide default) unchanged", () => {
     renderComposerBody({
-      composerMode: "chat",
       paste: makePaste(),
       hostId: null,
     });
 
-    expect(bodyMocks.terminalPanelHostIds).toEqual([null]);
     expect(bodyMocks.toolbarHostIds).toEqual([
       { createProfileHostId: null, runTargetHostId: null },
     ]);

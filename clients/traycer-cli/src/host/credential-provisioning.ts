@@ -51,7 +51,7 @@ import { CLI_CLIENT_IDENTITY } from "../cli-version";
 // Post-install host-credential provisioning: the short-lived stream
 // connection that leaves a freshly-installed host holding its own
 // `aud: "host"` credential instead of waiting for the first client with a
-// mint flow (the GUI, `monitor`) to happen to connect.
+// mint flow (the GUI) to happen to connect.
 //
 // Why a stream connection and not an RPC: the delegated-credential handoff is
 // a stream-protocol capability. The host reports `hostCredentialState` on
@@ -84,7 +84,7 @@ import { CLI_CLIENT_IDENTITY } from "../cli-version";
 // `host service install`, `host ensure`, `login`) already did its own work,
 // so callers render failures as warnings, never as a failed command. An
 // unprovisioned host is credentialed by the next client that connects with a
-// mint flow (Desktop, `monitor`) or by a later `traycer login` - but on a
+// mint flow (Desktop) or by a later `traycer login` - but on a
 // machine without Desktop nothing connects on its own, so the warnings point
 // at `traycer host doctor` rather than promising a self-heal.
 
@@ -220,7 +220,7 @@ export async function provisionInstalledHostCredential(
   let inFlightRevalidation: Promise<unknown> | null = null;
 
   // The endpoint provider is synchronous, so a poller keeps a mutable slot
-  // fresh (the monitor's pattern): the freshly-started host writes its pid
+  // fresh: the freshly-started host writes its pid
   // metadata some time after the service start, and dials retry through
   // `null` until it appears. A good endpoint is never overwritten with null -
   // a momentarily-absent pid file keeps the last-known URL.
@@ -398,7 +398,7 @@ export async function provisionInstalledHostCredential(
     // common case, not an edge one. `auth: null` (correct only for a client
     // that has no revalidator) would make that first UNAUTHORIZED terminal,
     // and the host would never be minted for at all. Route reconnect recovery
-    // through the person's one locked, single-flight `rotate`, as the monitor does, so a
+    // through the person's one locked, single-flight `rotate`, so a
     // probe refresh and a concurrent desktop refresh cannot double-spend the
     // refresh token.
     const streamAuth: StreamAuthRevalidator = {

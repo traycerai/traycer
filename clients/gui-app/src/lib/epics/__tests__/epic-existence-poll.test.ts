@@ -6,6 +6,10 @@ import {
   HostTransportFailureError,
   RetryableTransportError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  markMayHaveReachedHost,
+  markNeverSent,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
 import type { HostRpcRegistry } from "@/lib/host";
 import { z } from "zod";
 import {
@@ -440,6 +444,40 @@ describe("createOutcomeIsDecidable", () => {
       requestId: "r1",
       method: "epic.create",
       fatalDetails: null,
+    });
+    expect(createOutcomeIsDecidable(error)).toBe(false);
+  });
+
+  it("is false when the session was closed before the create left", () => {
+    const error = new HostTransportFailureError({
+      code: "RPC_ERROR",
+      message: "Remote session is closed",
+      requestId: "r1",
+      method: "epic.create",
+      fatalDetails: null,
+    });
+    markNeverSent(error);
+    expect(createOutcomeIsDecidable(error)).toBe(false);
+  });
+
+  it("is true for a plain error marked as sent", () => {
+    const error = new HostRpcError({
+      code: "RPC_ERROR",
+      message: "the session ended with the request pending",
+      requestId: "r1",
+      method: "epic.create",
+      fatalDetails: null,
+    });
+    markMayHaveReachedHost(error);
+    expect(createOutcomeIsDecidable(error)).toBe(true);
+  });
+
+  it("is false for an abort after the create was dispatched", () => {
+    const error = new HostRequestAbortedError({
+      message: "aborted after send",
+      requestId: "r1",
+      method: "epic.create",
+      mayHaveDispatched: true,
     });
     expect(createOutcomeIsDecidable(error)).toBe(false);
   });

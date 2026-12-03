@@ -94,7 +94,6 @@ function renderRail(input: {
             ["codex", input.activeProfileId],
           ])
         }
-        lockedHarnessId={null}
         degradedHarnessIds={new Set()}
         preparingByHarnessId={new Map<GuiHarnessId, ProviderPackPreparing>()}
         pending={false}
