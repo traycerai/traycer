@@ -19,6 +19,9 @@ import {
   type ReleaseRig,
 } from "@/lib/registries/test-support/column1-release-rig";
 
+/** Every server agrees on the current minor of `artifact.subscribe`. */
+const CURRENT_MINORS = { pool: 5, computer: 5 };
+
 const A = "vn2a";
 const B = "vn2b";
 const BASE = "published words";
@@ -93,6 +96,7 @@ describe("a held window takes the computer's copy and places its never-sent typi
       const rig = await openReleaseRig({
         name: nextName(),
         paragraphs: line(),
+        minors: CURRENT_MINORS,
         staysOnComputer: false,
       });
       await poolAnsweredBThenLeft(rig, 72);
@@ -110,6 +114,7 @@ describe("a held window takes the computer's copy and places its never-sent typi
     const rig = await openReleaseRig({
       name: nextName(),
       paragraphs: line(),
+      minors: CURRENT_MINORS,
       staysOnComputer: false,
     });
     await poolAnsweredBThenLeft(rig, 72);
@@ -125,6 +130,7 @@ describe("a held window takes the computer's copy and places its never-sent typi
     const rig = await openReleaseRig({
       name: nextName(),
       paragraphs: line(),
+      minors: CURRENT_MINORS,
       staysOnComputer: false,
     });
     await poolAnsweredBThenLeft(rig, 72);
@@ -141,6 +147,7 @@ describe("a held window takes the computer's copy and places its never-sent typi
     const rig = await openReleaseRig({
       name: nextName(),
       paragraphs: line(),
+      minors: CURRENT_MINORS,
       staysOnComputer: false,
     });
     await poolAnsweredBThenLeft(rig, 72);
@@ -156,6 +163,7 @@ describe("a held window takes the computer's copy and places its never-sent typi
     const rig = await openReleaseRig({
       name: nextName(),
       paragraphs: line(),
+      minors: CURRENT_MINORS,
       staysOnComputer: false,
     });
     await poolAnsweredBThenLeft(rig, 72);
@@ -183,6 +191,7 @@ describe("a held window takes the computer's copy and places its never-sent typi
     const rig = await openReleaseRig({
       name: nextName(),
       paragraphs: line(),
+      minors: CURRENT_MINORS,
       staysOnComputer: false,
     });
     await poolAnsweredBThenLeft(rig, 72);
@@ -200,6 +209,7 @@ describe("a held window takes the computer's copy and places its never-sent typi
     const rig = await openReleaseRig({
       name: nextName(),
       paragraphs: line(),
+      minors: CURRENT_MINORS,
       staysOnComputer: false,
     });
     await poolAnsweredBThenLeft(rig, undefined);
@@ -217,6 +227,7 @@ describe("a held window takes the computer's copy and places its never-sent typi
     const rig = await openReleaseRig({
       name: nextName(),
       paragraphs: line(),
+      minors: CURRENT_MINORS,
       staysOnComputer: false,
     });
     await rig.type(edits.append(0, B));
@@ -237,6 +248,7 @@ describe("guards: nothing changes for a window that owes nothing or only confirm
     const rig = await openReleaseRig({
       name: nextName(),
       paragraphs: line(),
+      minors: CURRENT_MINORS,
       staysOnComputer: false,
     });
     await rig.poolLeaves();
@@ -251,6 +263,7 @@ describe("guards: nothing changes for a window that owes nothing or only confirm
     const rig = await openReleaseRig({
       name: nextName(),
       paragraphs: line(),
+      minors: CURRENT_MINORS,
       staysOnComputer: false,
     });
     await poolAnsweredBThenLeft(rig, 72);
@@ -280,6 +293,7 @@ describe("another person changed the paragraph beside the typing", () => {
     const rig = await openReleaseRig({
       name: nextName(),
       paragraphs: OLD,
+      minors: CURRENT_MINORS,
       staysOnComputer: false,
     });
     await rig.type(edits.append(2, "vda"));
@@ -343,6 +357,7 @@ describe("another person changed the paragraph the typing is in", () => {
     const rig = await openReleaseRig({
       name: nextName(),
       paragraphs: ["one", "word old", "two"],
+      minors: CURRENT_MINORS,
       staysOnComputer: false,
     });
     await rig.type(edits.append(2, "vda"));
@@ -412,6 +427,7 @@ describe("readBodyDelivery on the session that served the pool", () => {
     const rig = await openReleaseRig({
       name: nextName(),
       paragraphs: line(),
+      minors: CURRENT_MINORS,
       staysOnComputer: false,
     });
     await rig.type(edits.append(0, B));
@@ -422,6 +438,7 @@ describe("readBodyDelivery on the session that served the pool", () => {
     const rig = await openReleaseRig({
       name: nextName(),
       paragraphs: line(),
+      minors: CURRENT_MINORS,
       staysOnComputer: false,
     });
     expect(rig.poolDelivery()).toEqual({
@@ -532,6 +549,7 @@ describe("guard: the same computer returns without a word it confirmed", () => {
       const rig = await openReleaseRig({
         name: nextName(),
         paragraphs: line(),
+        minors: CURRENT_MINORS,
         staysOnComputer: true,
       });
       await rig.type(edits.append(0, "vda"));
