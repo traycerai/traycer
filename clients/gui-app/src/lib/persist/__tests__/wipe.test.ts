@@ -1490,74 +1490,119 @@ describe("clearAllPersistedStores — preference files", () => {
     expect(sibling.appliedClearRevision()).toBe(proven);
   });
 
-  it("reaches main's clear while a landing draft written with the ledger unreadable is not proven saved", async () => {
-    const fs = new RefusingFs("ledger");
-    const { service, gui, bridge } = await openWindow(
-      directory,
-      fs,
-      systemDesktopStateClock,
-    );
-    const clear = vi.spyOn(bridge, "clear");
-    const { DesktopStateStore } =
-      await import("../../../../../desktop/src/electron-main/windows/desktop-state-store");
-    const { PerWindowState } =
-      await import("../../../../../desktop/src/electron-main/windows/per-window-state");
-    const projection = await vi.importActual<
-      typeof import("@/lib/windows/per-window-projection-debounce")
-    >("@/lib/windows/per-window-projection-debounce");
-    const windowsDirectory = await mkdtemp(join(tmpdir(), "traycer-windows-"));
-    const disk = new DesktopStateStore({
-      filePath: join(windowsDirectory, "desktop-windows.json"),
-      logger: { warn: vi.fn(), error: vi.fn() },
-    });
-    await disk.load();
-    disk.bindClearFence(service);
-    const windows = new PerWindowState(disk);
-    const writer = projection.createDesktopPerWindowProjectionBridge({
-      update: (patch) => windows.update("w1", patch),
-    });
-    projection.setActiveDesktopPerWindowProjectionBridge(writer);
-    drainActiveDesktopPerWindowProjection.mockImplementation(() =>
-      projection.drainActiveDesktopPerWindowProjection(),
-    );
-    try {
-      const sent = writer.update({
-        landingDraftEdits: [
+  it.each(["without Clear", "after Clear"] as const)(
+    "persists a landing draft written with the index unreadable, then applies the Clear cutoff (%s)",
+    async (restart) => {
+      const fs = new RefusingFs("ledger");
+      const { service, gui, bridge } = await openWindow(
+        directory,
+        fs,
+        new FakeClock(1_000),
+      );
+      const clear = vi.spyOn(bridge, "clear");
+      const { DesktopStateStore } =
+        await import("../../../../../desktop/src/electron-main/windows/desktop-state-store");
+      const { PerWindowState } =
+        await import("../../../../../desktop/src/electron-main/windows/per-window-state");
+      const projection = await vi.importActual<
+        typeof import("@/lib/windows/per-window-projection-debounce")
+      >("@/lib/windows/per-window-projection-debounce");
+      const windowsDirectory = await mkdtemp(
+        join(tmpdir(), "traycer-windows-"),
+      );
+      const options = {
+        filePath: join(windowsDirectory, "desktop-windows.json"),
+        logger: { warn: vi.fn(), error: vi.fn() },
+      };
+      const disk = new DesktopStateStore(options);
+      await disk.load();
+      const unbind = disk.bindClearFence(service);
+      const windows = new PerWindowState(disk);
+      const writer = projection.createDesktopPerWindowProjectionBridge({
+        update: (patch) => windows.update("w1", patch),
+      });
+      projection.setActiveDesktopPerWindowProjectionBridge(writer);
+      drainActiveDesktopPerWindowProjection.mockImplementation(() =>
+        projection.drainActiveDesktopPerWindowProjection(),
+      );
+      const content = {
+        type: "doc",
+        content: [
           {
-            kind: "create",
-            clearRevision: 0,
-            draft: {
-              id: "fresh",
-              content: { type: "doc" },
-              selection: null,
-              lastTouchedAt: 0,
-              settings: null,
-              composerMode: null,
-              workspace: null,
-              closed: null,
-            },
+            type: "paragraph",
+            content: [{ type: "text", text: "Saved during the fault" }],
           },
         ],
-      });
+      };
+      try {
+        const sent = writer.update({
+          landingDraftEdits: [
+            {
+              kind: "create",
+              clearRevision: 0,
+              draft: {
+                id: "fresh",
+                content,
+                selection: null,
+                lastTouchedAt: 0,
+                settings: null,
+                composerMode: null,
+                workspace: null,
+                closed: null,
+              },
+            },
+          ],
+        });
 
-      // Main still cannot read the ledger, so it refuses the clear itself.
-      await expectPreferenceClearHidesItsReason(
-        gui.clearAllPersistedStores({ hostClear: null }),
-        "not cleared",
-      );
-      expect(clear).toHaveBeenCalledTimes(1);
-      await expect(sent).rejects.toThrow("not proven saved");
-      expect(windows.get("w1").landingDrafts.map(({ id }) => id)).toEqual([
-        "fresh",
-      ]);
-    } finally {
-      projection.setActiveDesktopPerWindowProjectionBridge(null);
-      fs.recoverLedgerReads();
-      await service.flush();
-      await disk.flush().catch(() => undefined);
-      await rm(windowsDirectory, { recursive: true, force: true });
-    }
-  });
+        if (restart === "after Clear") {
+          // The write can commit while main still refuses a Clear.
+          await expectPreferenceClearHidesItsReason(
+            gui.clearAllPersistedStores({ hostClear: null }),
+            "not cleared",
+          );
+          expect(clear).toHaveBeenCalledTimes(1);
+        }
+        await expect(sent).resolves.toBeUndefined();
+
+        // End the first main lifetime without flushing or recovering its index.
+        unbind();
+        closeBridges();
+        if (restart === "after Clear") {
+          const clearing = await loadedService(
+            directory,
+            nodeDesktopStateFs,
+            new FakeClock(2_000),
+          );
+          // Commit Clear before the separate window store has opened its file.
+          await clearing.clear({ requestId: "clear-after-acknowledged-write" });
+        }
+        const reopened = await loadedService(
+          directory,
+          nodeDesktopStateFs,
+          new FakeClock(3_000),
+        );
+        const reopenedDisk = new DesktopStateStore(options);
+        await reopenedDisk.load();
+        const stopReopened = reopenedDisk.bindClearFence(reopened);
+        try {
+          expect(
+            new PerWindowState(reopenedDisk)
+              .get("w1")
+              .landingDrafts.map(({ id, content }) => ({ id, content })),
+          ).toEqual(
+            restart === "after Clear" ? [] : [{ id: "fresh", content }],
+          );
+        } finally {
+          stopReopened();
+          await reopenedDisk.flush();
+        }
+      } finally {
+        projection.setActiveDesktopPerWindowProjectionBridge(null);
+        unbind();
+        await rm(windowsDirectory, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("drops every routed file and the next launch reads defaults", async () => {
     const { service, gui, bridge } = await openWindow(

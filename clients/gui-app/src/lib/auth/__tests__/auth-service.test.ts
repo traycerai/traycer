@@ -1614,7 +1614,7 @@ describe("AuthService", () => {
     expect(firstWindow.auth.useAuthStore.getState().status).toBe("unverified");
   });
 
-  it("publishes the unclassified default when a window subscribes before reading credentials", async () => {
+  it("distinguishes the launch default from a successful empty credentials read", async () => {
     vi.resetModules();
     const authModule = await import("@/lib/auth/auth-service");
     const authStore = await import("@/stores/auth/auth-store");
@@ -1639,6 +1639,14 @@ describe("AuthService", () => {
     );
     expect(snapshots).toHaveLength(1);
     expect(snapshots[0]?.signedOutCause).toBe("unclassified");
+
+    await service.start();
+    expect(authStore.useAuthStore.getState().signedOutCause).toBe(
+      "no-credentials",
+    );
+    expect(
+      authStore.useAuthStore.getState().namedRetirementAccountId,
+    ).toBeNull();
 
     subscription.dispose();
     service.dispose();

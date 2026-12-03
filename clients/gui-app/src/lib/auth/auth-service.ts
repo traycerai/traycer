@@ -1678,6 +1678,7 @@ export class AuthService
         return;
       }
       if (stored === null || stored.token.length === 0) {
+        useAuthStore.getState().noteNoStoredCredentials();
         return;
       }
       // PAINT BEFORE VALIDATING, when there is a validated identity to paint
@@ -6567,7 +6568,10 @@ export class AuthService
    * explicit `signOut()`'s delete lands after a sign-in began, and a hold when
    * the attempt failed. Only a named retirement retires account caches.
    */
-  private applySignedOut(cause: SignedOutCause, nameRetirement: boolean): void {
+  private applySignedOut(
+    cause: Exclude<SignedOutCause, "no-credentials">,
+    nameRetirement: boolean,
+  ): void {
     if (this.disposed) {
       return;
     }

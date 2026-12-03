@@ -188,12 +188,18 @@ export type SignInAttemptKind = "device" | "link";
  * - `attempt-failed` - an interactive sign-in attempt failed. `applyFailure`
  *   never touches the shared credentials file, so the stored identity is still
  *   on disk and recovery re-admits it. Held.
+ * - `no-credentials` - startup read the credential store successfully and
+ *   found no session. This names no account and retires nothing.
  * - `unclassified` - no retirement was established: the launch default before
  *   any session is read, a credentials store that could not be read, or a
  *   verdict the file is deliberately kept through. Held, and never applied by
  *   a sibling window.
  */
-export type SignedOutCause = "retired" | "attempt-failed" | "unclassified";
+export type SignedOutCause =
+  | "retired"
+  | "attempt-failed"
+  | "no-credentials"
+  | "unclassified";
 
 /**
  * Subset of the AuthnV3 `/api/v3/user` response that the GUI surfaces in the
@@ -396,6 +402,8 @@ export interface AuthState {
    * only caller.
    */
   setInteractiveAttemptFailed(): void;
+  /** Establish that startup found no session, if the window is still unresolved. */
+  noteNoStoredCredentials(): void;
   /**
    * Project `signed-out` with cause `unclassified`: this window holds no
    * session, and nothing established that the identity is gone.
@@ -583,6 +591,13 @@ export const useAuthStore = create<AuthState>()((set) => ({
     // attempt held no verified account, and whatever `unverified` identity
     // recovery re-admits was never `identify`-ed (see `setUnverifiedSession`).
     Analytics.getInstance().reset();
+  },
+  noteNoStoredCredentials: () => {
+    set((state) =>
+      state.status === "signed-out" && state.signedOutCause === "unclassified"
+        ? { signedOutCause: "no-credentials" }
+        : state,
+    );
   },
   setSignedOutUnclassified: () => {
     set({

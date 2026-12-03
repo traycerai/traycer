@@ -1,8 +1,30 @@
 import { useEffect, type ReactNode } from "react";
+import { subscribeRemoteSessionReadiness } from "@traycer-clients/shared/host-transport/remote/index";
 import { startHeldLandingSends } from "@/lib/epics/held-landing-sends";
 import { desktopLandingSends } from "@/lib/persist/landing-sends-port";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
-import { getHostBindingSnapshot } from "@/lib/host/runtime";
+import { dialableHostEndpoint } from "@/lib/host/transport-key";
+import {
+  getHostBindingSnapshot,
+  subscribeHostBindingSnapshot,
+} from "@/lib/host/runtime";
+
+function subscribeClientChanges(listener: () => void): () => void {
+  let directorySubscription =
+    getHostBindingSnapshot()?.directory.onChange(listener);
+  const stop = subscribeHostBindingSnapshot(() => {
+    directorySubscription?.dispose();
+    directorySubscription =
+      getHostBindingSnapshot()?.directory.onChange(listener);
+    listener();
+  });
+  const stopRemoteReadiness = subscribeRemoteSessionReadiness(listener);
+  return () => {
+    stop();
+    stopRemoteReadiness();
+    directorySubscription?.dispose();
+  };
+}
 
 /**
  * Settles the desktop's stamped landing Sends at their deadlines, from load
@@ -12,9 +34,18 @@ import { getHostBindingSnapshot } from "@/lib/host/runtime";
 export function HeldLandingSendsDriver(): ReactNode {
   useEffect(() => {
     if (!desktopLandingSends()) return undefined;
-    const clientFor = (hostId: string) =>
-      resolveNamedHostClient(getHostBindingSnapshot(), hostId);
-    return startHeldLandingSends({ clientFor, deleteClientFor: clientFor });
+    const clientFor = (hostId: string) => {
+      const client = resolveNamedHostClient(getHostBindingSnapshot(), hostId);
+      return dialableHostEndpoint(client?.getActiveHost() ?? null) === null
+        ? null
+        : client;
+    };
+    return startHeldLandingSends({
+      windowStartedAt: performance.timeOrigin,
+      clientFor,
+      deleteClientFor: clientFor,
+      subscribeClientChanges,
+    });
   }, []);
   return null;
 }

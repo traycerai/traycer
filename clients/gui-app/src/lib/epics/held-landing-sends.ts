@@ -11,11 +11,12 @@
  *
  * At the stamp's `sentAt` + {@link HELD_LANDING_SEND_DEADLINE_MS}, or at
  * load for an older stamp, the create still in flight is cancelled and one
- * window settles the send under the draft's Web Lock. The sending account
- * can make one bounded lookup, and a landed result deletes the draft. Not landed,
- * or no look, gives the send up for good: the stamp goes and the text is an
- * ordinary draft again for whoever is signed in. Nothing sends the create a
- * second time.
+ * window settles the send under the draft's Web Lock. A bounded startup wait
+ * lets the sending account and its named host become available. The sending
+ * account can make one bounded lookup, and a landed result deletes the draft.
+ * Not landed, or no look, gives the send up for good: the stamp goes and the
+ * text is an ordinary draft again for whoever is signed in. Nothing sends the
+ * create a second time.
  */
 import { toast } from "sonner";
 import { v5 as uuidv5 } from "uuid";
@@ -25,6 +26,7 @@ import type {
   VersionedHostRequester,
 } from "@traycer-clients/shared/host-client/host-client";
 import type {
+  LandingDelivery,
   LandingSendSettlement,
   LandingSendStamp,
   LandingSendsView,
@@ -74,6 +76,10 @@ import { collectImageAtoms } from "@/lib/composer/image-atoms";
 const HELD_LANDING_SEND_DEADLINE_MS = 90_000;
 /** The lookup must never inherit the host connection's retry budget. */
 const DEADLINE_LOOKUP_MS = 1_000;
+/** A running Send must finish by Send+92 s, including the lookup. */
+const RUNNING_DEADLINE_READINESS_MS = 2_000 - DEADLINE_LOOKUP_MS;
+/** Leave a full lookup inside the ten seconds available on an overdue launch. */
+const OVERDUE_STARTUP_READINESS_MS = 10_000 - DEADLINE_LOOKUP_MS;
 
 /** Starting delay between tries when a read, save or delete needs retrying. */
 const SETTLE_RETRY_MS = 5_000;
@@ -93,8 +99,12 @@ export interface HeldLandingSendClient {
 }
 
 export interface HeldLandingSendsDeps {
+  /** The document's launch time, before the app mounts the driver. */
+  readonly windowStartedAt?: number;
   /** The host's client, or `null` while this window has none for it. */
   readonly clientFor: (hostId: string) => HeldLandingSendClient | null;
+  /** Future changes to which named hosts have a client. */
+  readonly subscribeClientChanges?: (listener: () => void) => () => void;
   readonly deleteClientFor?: (
     hostId: string,
   ) => VersionedHostRequester<HostRpcRegistry> | null;
@@ -302,11 +312,33 @@ function holdLandingAcks(): () => void {
   };
 }
 
+/** Returns a request only when this window can run the account's owed delete. */
+function attemptDeliveryDelete(
+  { draftId, revision, deleteTarget }: LandingDelivery,
+  deps: HeldLandingSendsDeps,
+): Promise<void> | null {
+  if (deleteTarget === null || sendingAccount(deleteTarget) !== "signed-in")
+    return null;
+  const client = deps.deleteClientFor?.(deleteTarget.hostId) ?? null;
+  if (deps.deleteClientFor !== undefined && client === null) return null;
+  return deleteDeliveredLandingDraft(deleteTarget, draftId, client).then(
+    (outcome) => {
+      if (
+        (outcome === "deleted" || outcome === "absent") &&
+        sendingAccount(deleteTarget) === "signed-in"
+      )
+        confirmDeliveredLandingDraftDelete(draftId, revision, deleteTarget);
+    },
+  );
+}
+
 /**
  * Settle this window's share of the stamped Sends until the returned stop
  * is called: each one at its deadline, whichever account sent it.
  */
 export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
+  const startedAt = deps.windowStartedAt ?? Date.now();
+  let recoveryReadyBy: number | null = null;
   const waiting = new Map<
     string,
     { readonly stamp: LandingSendStamp; readonly controller: AbortController }
@@ -329,33 +361,22 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
       return;
     }
     deleting = true;
+    let attempted = false;
     try {
-      for (const { draftId, revision, deleteTarget } of pending) {
+      for (const delivery of pending) {
         if (driver.signal.aborted) return;
-        if (
-          deleteTarget === null ||
-          sendingAccount(deleteTarget) !== "signed-in"
-        )
-          continue;
-        const outcome = await deleteDeliveredLandingDraft(
-          deleteTarget,
-          draftId,
-          deps.deleteClientFor?.(deleteTarget.hostId) ?? null,
-        );
-        if (
-          (outcome === "deleted" || outcome === "absent") &&
-          sendingAccount(deleteTarget) === "signed-in"
-        ) {
-          confirmDeliveredLandingDraftDelete(draftId, revision, deleteTarget);
-        }
+        const request = attemptDeliveryDelete(delivery, deps);
+        if (request === null) continue;
+        attempted = true;
+        await request;
       }
     } finally {
-      if (!driver.signal.aborted) {
+      if (attempted && !driver.signal.aborted) {
         await waitFor(settlementRetryDelay(deleteRetries), driver.signal);
         deleteRetries += 1;
       }
       deleting = false;
-      if (!driver.signal.aborted) queueMicrotask(scheduleDeletes);
+      if (attempted && !driver.signal.aborted) queueMicrotask(scheduleDeletes);
     }
   };
 
@@ -388,10 +409,30 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
     scheduleDeletes();
   };
 
+  const readinessDeadline = (
+    draftId: string,
+    stamp: LandingSendStamp,
+  ): number => {
+    const deadline = deadlineOf(stamp);
+    const readyBy = deadlineReadinessUntil(deadline, startedAt);
+    const { bootstrapRead } = useLandingSendStamps.getState();
+    if (
+      deadline <= startedAt &&
+      bootstrapRead.kind === "recovered" &&
+      sameStamp(bootstrapRead.recoveredStamps[draftId] ?? null, stamp)
+    ) {
+      // Start the recovery budget when the driver can first act on this view.
+      recoveryReadyBy ??= lateReadinessUntil(readyBy);
+      return recoveryReadyBy;
+    }
+    return readyBy;
+  };
+
   const reconcile = (): void => {
     if (driver.signal.aborted) return;
     const state = useLandingSendStamps.getState();
-    if (state.view !== null) followDeliveries(state.view);
+    // An acknowledgement covers every delivery up to the view's revision.
+    if (state.view?.coverage === "complete") followDeliveries(state.view);
     const stamps = { ...state.view?.clearedStamps, ...state.view?.stamps };
     for (const [draftId, entry] of waiting) {
       if (
@@ -409,6 +450,7 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
       const controller = new AbortController();
       waiting.set(draftId, { stamp, controller });
       void settleAtDeadline(draftId, stamp, deps, {
+        readyBy: readinessDeadline(draftId, stamp),
         waiting: controller.signal,
         driver: driver.signal,
       })
@@ -423,11 +465,19 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
   };
 
   const stop = useLandingSendStamps.subscribe(reconcile);
-  const stopImported = followImportedHandoffDeadlines(deps, driver.signal);
+  const stopAuth = useAuthStore.subscribe(scheduleDeletes);
+  const stopClient = deps.subscribeClientChanges?.(scheduleDeletes);
+  const stopImported = followImportedHandoffDeadlines(
+    deps,
+    startedAt,
+    driver.signal,
+  );
   landingsSettled.add(reconcile);
   reconcile();
   return () => {
     driver.abort();
+    stopAuth();
+    stopClient?.();
     stopImported();
     landingsSettled.delete(reconcile);
     stop();
@@ -438,6 +488,7 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
 
 function followImportedHandoffDeadlines(
   deps: HeldLandingSendsDeps,
+  startedAt: number,
   signal: AbortSignal,
 ): () => void {
   const waiting = new Set<string>();
@@ -454,10 +505,12 @@ function followImportedHandoffDeadlines(
       )
         continue;
       waiting.add(handoff.key);
-      void settleImportedHandoff(handoff, deps, signal).finally(() => {
-        waiting.delete(handoff.key);
-        reconcile();
-      });
+      void settleImportedHandoff(handoff, deps, startedAt, signal).finally(
+        () => {
+          waiting.delete(handoff.key);
+          reconcile();
+        },
+      );
     }
   };
   const stopHandoffs = useInitialChatHandoffStore.subscribe(reconcile);
@@ -472,10 +525,24 @@ function followImportedHandoffDeadlines(
 async function settleImportedHandoff(
   handoff: InitialChatHandoff,
   deps: HeldLandingSendsDeps,
+  startedAt: number,
   signal: AbortSignal,
 ): Promise<void> {
   const deadline = handoff.createdAt + HELD_LANDING_SEND_DEADLINE_MS;
-  const lookupUntil = Math.max(deadline, Date.now()) + DEADLINE_LOOKUP_MS;
+  const readyBy = lateReadinessUntil(
+    deadlineReadinessUntil(deadline, startedAt),
+  );
+  const target =
+    handoff.hostId === null ||
+    handoff.userId === null ||
+    handoff.chatId === null
+      ? null
+      : {
+          accountId: handoff.userId,
+          hostId: handoff.hostId,
+          epicId: handoff.epicId,
+          chatId: handoff.chatId,
+        };
   const store = useInitialChatHandoffStore;
   const current = (): boolean =>
     !signal.aborted &&
@@ -488,7 +555,7 @@ async function settleImportedHandoff(
   let landed: boolean | null = null;
   for (let retries = 0; current(); retries += 1) {
     try {
-      await withLock(
+      const waitingFor = await withLock(
         `traycer:imported-handoff:${handoff.key}`,
         signal,
         async () => {
@@ -496,20 +563,12 @@ async function settleImportedHandoff(
           await store.persist.rehydrate();
           if (!current() || !importedPendingStillSaved(handoff)) return;
           if (landed === null) {
-            landed =
-              handoff.hostId !== null &&
-              handoff.userId !== null &&
-              handoff.chatId !== null &&
-              (await decideAtDeadline(
-                {
-                  accountId: handoff.userId,
-                  hostId: handoff.hostId,
-                  epicId: handoff.epicId,
-                  chatId: handoff.chatId,
-                },
-                deps,
-                lookupUntil,
-              )) === "landed";
+            const decision =
+              target === null
+                ? "deadline-given-up"
+                : await decideAtDeadline(target, deps, readyBy);
+            if (decision === "awaiting-readiness") return target;
+            landed = decision === "landed";
           }
           if (!current() || !importedPendingStillSaved(handoff)) return;
           if (
@@ -522,6 +581,10 @@ async function settleImportedHandoff(
             store.getState().finishImportedPending(handoff, landed);
         },
       );
+      if (waitingFor !== undefined && waitingFor !== null) {
+        await waitForDeadlineReadiness(waitingFor, deps, readyBy, signal);
+        continue;
+      }
     } catch {
       // Keep the durable handoff when the destination or its retirement is held.
     }
@@ -609,12 +672,14 @@ async function settleAtDeadline(
   draftId: string,
   stamp: LandingSendStamp,
   deps: HeldLandingSendsDeps,
-  signals: { readonly waiting: AbortSignal; readonly driver: AbortSignal },
+  options: {
+    readonly readyBy: number;
+    readonly waiting: AbortSignal;
+    readonly driver: AbortSignal;
+  },
 ): Promise<void> {
-  const signal = signals.waiting;
-  const deadline = deadlineOf(stamp);
-  const lookupUntil = Math.max(deadline, Date.now()) + DEADLINE_LOOKUP_MS;
-  await waitFor(Math.max(0, deadline - Date.now()), signal);
+  const { readyBy, waiting: signal, driver } = options;
+  await waitFor(Math.max(0, deadlineOf(stamp) - Date.now()), signal);
   for (;;) {
     if (signal.aborted) return;
     const outcome = await withLock(
@@ -626,15 +691,15 @@ async function settleAtDeadline(
         const live =
           view?.stamps[draftId] ?? view?.clearedStamps[draftId] ?? null;
         if (!sameStamp(live, stamp)) return "done";
-        const decided = await decideAtDeadline(stamp, deps, lookupUntil);
-        if (decided === "account-loading") return "account-loading";
+        const decided = await decideAtDeadline(stamp, deps, readyBy);
+        if (decided === "awaiting-readiness") return decided;
         const release = decided === "landed" ? holdLandingAcks() : null;
         try {
           const settled = await settleLandingSendOnce(
             draftId,
             stamp,
             decided,
-            signals.driver,
+            driver,
           );
           if (settled === "settled")
             applySettled(
@@ -649,13 +714,22 @@ async function settleAtDeadline(
       },
     );
     if (outcome === "done") return;
-    await waitFor(
-      outcome === "account-loading"
-        ? Math.max(0, lookupUntil - Date.now())
-        : SETTLE_RETRY_MS,
-      signal,
-    );
+    if (outcome === "awaiting-readiness")
+      await waitForDeadlineReadiness(stamp, deps, readyBy, signal);
+    else await waitFor(SETTLE_RETRY_MS, signal);
   }
+}
+
+function deadlineReadinessUntil(deadline: number, startedAt: number): number {
+  return deadline <= startedAt
+    ? startedAt + OVERDUE_STARTUP_READINESS_MS
+    : deadline + RUNNING_DEADLINE_READINESS_MS;
+}
+
+/** A handoff arriving late or a cold read fault can hide an overdue send. */
+function lateReadinessUntil(readyBy: number): number {
+  const seenAt = Date.now();
+  return seenAt <= readyBy ? readyBy : seenAt + RUNNING_DEADLINE_READINESS_MS;
 }
 
 type DeadlineTarget = Pick<
@@ -692,23 +766,21 @@ async function probeImportedChat(
 async function decideAtDeadline(
   stamp: DeadlineTarget,
   deps: HeldLandingSendsDeps,
-  lookupUntil: number,
-): Promise<Exclude<LandingSendSettlement, "given-up"> | "account-loading"> {
-  const remaining = lookupUntil - Date.now();
-  if (remaining <= 0) return "deadline-given-up";
+  readyBy: number,
+): Promise<Exclude<LandingSendSettlement, "given-up"> | "awaiting-readiness"> {
+  if (Date.now() > readyBy) return "deadline-given-up";
   const before = sendingAccount(stamp);
-  // Let a signed-in sibling take the lock while this window resolves auth.
-  if (before === "loading") return "account-loading";
   if (before === "elsewhere") return "deadline-given-up";
-  const client = deps.clientFor(stamp.hostId);
-  if (client === null) return "deadline-given-up";
+  const client = before === "signed-in" ? deps.clientFor(stamp.hostId) : null;
+  if (client === null)
+    return Date.now() < readyBy ? "awaiting-readiness" : "deadline-given-up";
   const timer = new AbortController();
   try {
     const reading = await Promise.race([
       stamp.chatId === undefined
         ? probeEpicExistence(client, stamp.epicId)
         : probeImportedChat(client, stamp),
-      waitFor(remaining, timer.signal).then(() => "unknown" as const),
+      waitFor(DEADLINE_LOOKUP_MS, timer.signal).then(() => "unknown" as const),
     ]);
     if (sendingAccount(stamp) !== "signed-in") return "deadline-given-up";
     if (reading === "exists") return "landed";
@@ -716,6 +788,39 @@ async function decideAtDeadline(
   } finally {
     timer.abort();
   }
+}
+
+/** A sibling can use the lock while this window is waiting to be able to ask. */
+function waitForDeadlineReadiness(
+  target: DeadlineTarget,
+  deps: HeldLandingSendsDeps,
+  readyBy: number,
+  signal: AbortSignal,
+): Promise<void> {
+  return new Promise((resolve) => {
+    const done = (): void => {
+      clearTimeout(timer);
+      stopAuth();
+      stopClient?.();
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const check = (): void => {
+      const account = sendingAccount(target);
+      if (
+        signal.aborted ||
+        Date.now() >= readyBy ||
+        account === "elsewhere" ||
+        (account === "signed-in" && deps.clientFor(target.hostId) !== null)
+      )
+        done();
+    };
+    const timer = setTimeout(done, Math.max(0, readyBy - Date.now()));
+    const stopAuth = useAuthStore.subscribe(check);
+    const stopClient = deps.subscribeClientChanges?.(check);
+    signal.addEventListener("abort", done, { once: true });
+    check();
+  });
 }
 
 /**
@@ -727,9 +832,14 @@ function sendingAccount({
 }: {
   readonly accountId: string | null;
 }): "signed-in" | "elsewhere" | "loading" {
-  const { status, profile } = useAuthStore.getState();
+  const { status, profile, signedOutCause } = useAuthStore.getState();
   if (status === "signing-in") return "loading";
-  if (status === "signed-out" || profile === null) return "elsewhere";
+  if (status === "signed-out") {
+    return signedOutCause === "retired" || signedOutCause === "no-credentials"
+      ? "elsewhere"
+      : "loading";
+  }
+  if (profile === null) return "loading";
   return profile.userId === accountId ? "signed-in" : "elsewhere";
 }
 
