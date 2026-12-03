@@ -94,20 +94,24 @@ vi.mock("../canvas-comments", () => ({
   CanvasCommentPins: () => null,
   CanvasWholeCommentPin: () => null,
 }));
-// The popover's own behavior is another test's subject; its insertion callback
-// is how the provider learns a comment stamped a tid into the live document.
+// The popover's own behavior is another test's subject. Its insertion callback
+// is how the provider learns a comment stamped a tid into the live document, and
+// its capture is how the popover learns whether that document is still there.
 const popover = vi.hoisted(() => ({
   onTidInserted: null as
     | ((insertion: AnchoredDraftTidInsertion) => Promise<void>)
     | null,
+  captureFrameDocument: null as ((path: string) => () => boolean) | null,
 }));
 vi.mock("@/components/comments/anchored-draft-popover", () => ({
   AnchoredDraftPopover: (props: {
     readonly onTidInserted: (
       insertion: AnchoredDraftTidInsertion,
     ) => Promise<void>;
+    readonly captureFrameDocument: (path: string) => () => boolean;
   }) => {
     popover.onTidInserted = props.onTidInserted;
+    popover.captureFrameDocument = props.captureFrameDocument;
     return null;
   },
 }));
@@ -773,6 +777,24 @@ describe("CanvasSelectionProvider tid adoption", () => {
     });
 
     expect(provider.events().sourceAdopted?.(BOARD, SHA, "sha-2")).toBe(false);
+  });
+});
+
+describe("CanvasSelectionProvider while a comment is being posted", () => {
+  it("still counts a page that was only taken off the list as the one commented on, and no longer once another frame replaced it", () => {
+    const provider = mountProvider("artifact-a");
+    render(<>{provider.events().renderCommentDraft?.()}</>);
+    const capture = popover.captureFrameDocument;
+    if (capture === null) throw new Error("no popover rendered");
+    const isCurrent = capture(BOARD);
+
+    // A card that now shows an older version files its page nowhere.
+    act(() => provider.events().onBridge(BOARD, null));
+    expect(isCurrent()).toBe(true);
+    expect(capture(BOARD)()).toBe(true);
+
+    act(() => provider.events().onBridge(BOARD, bridge()));
+    expect(isCurrent()).toBe(false);
   });
 });
 

@@ -149,6 +149,10 @@ export function CanvasSelectionProvider(
       }
     >(),
   );
+  // The bridge each board last filed, kept when the board is only taken off
+  // the registry: a card that shows an older version files its page nowhere,
+  // but the page is still there.
+  const filedBridges = useRef(new Map<string, SandboxBridgeHost>());
   const adoptInsertedTid = useCallback(
     async (insertion: AnchoredDraftTidInsertion): Promise<void> => {
       const entry = registry.get(insertion.boardPath);
@@ -350,11 +354,11 @@ export function CanvasSelectionProvider(
             onClosed={() => undefined}
             onTidInserted={adoptInsertedTid}
             captureFrameDocument={(path) => {
-              const { bridge } = registry.get(path);
+              const bridge = filedBridges.current.get(path);
               const generation = bridge?.servedDocumentGeneration() ?? null;
               return () =>
                 generation !== null &&
-                registry.get(path).bridge === bridge &&
+                filedBridges.current.get(path) === bridge &&
                 bridge?.servedDocumentGeneration() === generation;
             }}
             sendToChat={{
@@ -417,6 +421,7 @@ export function CanvasSelectionProvider(
         // the same bridge comes back, as it does for an html artifact's next
         // page load.
         if (bridge === null) adoptedRevisions.current.delete(path);
+        else filedBridges.current.set(path, bridge);
         registry.update(path, { bridge });
         parent?.onBridge(path, bridge);
         const current = useCanvasSelectionStore.getState().selection;
