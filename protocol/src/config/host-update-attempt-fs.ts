@@ -561,7 +561,27 @@ export async function readUpdateAttemptRecord(
 export async function readUpdateAttemptRecordAtPath(
   recordPath: string,
 ): Promise<HostUpdateAttemptRead> {
-  const opened = await readRegularFileNoFollow(recordPath);
+  return decodeRecordRead(await readRegularFileNoFollow(recordPath));
+}
+
+/**
+ * {@link readUpdateAttemptRecord} for a decision that needs the record proven
+ * absent: a record that appears between the failed open and the look after it
+ * reads `unreadable`, never `absent`.
+ */
+export async function readUpdateAttemptRecordProvingAbsence(
+  hostHomeDir: string,
+): Promise<HostUpdateAttemptRead> {
+  return decodeRecordRead(
+    await readRegularFileNoFollowProvingAbsence(
+      updateAttemptRecordPath(resolve(hostHomeDir)),
+    ),
+  );
+}
+
+function decodeRecordRead(
+  opened: RegularFileNoFollowRead,
+): HostUpdateAttemptRead {
   if (opened.kind === "absent") {
     return decodeHostUpdateAttempt({ kind: "missing" });
   }
