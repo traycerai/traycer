@@ -17,6 +17,7 @@ import type { EpicRuntimeProjection } from "@/stores/epics/open-epic/runtime/epi
 import { appLogger } from "@/lib/logger";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { ARTIFACT_SUBSCRIBE_METHOD } from "@traycer-clients/shared/host-transport/artifact-stream-client";
 import {
   createOpenEpicStore,
   isProjectionPatch,
@@ -450,6 +451,7 @@ export function createEpicSessionHandle(
         onWorkerLost: () => bodyTarget?.onWorkerLost?.(),
         onBodyCutCoverage: (coverage) =>
           bodyTarget?.onBodyCutCoverage?.(coverage),
+        onBodyOffered: (offered) => bodyTarget?.onBodyOffered?.(offered),
         applyDocUpdate: (docKey, update, docGuid, attachment) => {
           bodyTarget?.applyDocUpdate(docKey, update, docGuid, attachment);
         },
@@ -475,6 +477,9 @@ export function createEpicSessionHandle(
       // whether the activity plane speaks for this session.
       hostId,
       accounting,
+      readDocumentStreamMinor: () =>
+        wsStreamClient.getMethodSchemaVersion(ARTIFACT_SUBSCRIBE_METHOD)
+          ?.minor ?? null,
       // THIS session's socket, never the app-wide one. Every surface owns its
       // own transport - a chat opens one per session, and this opener holds the
       // epic's - so a wake resolved from anywhere else would collapse the

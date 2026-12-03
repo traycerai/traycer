@@ -191,10 +191,12 @@ describe("the bridge vocabulary and its version", () => {
     // to its successor.
     // 21 carries the rows an outgoing session showed into its successor until
     // the successor's first list answer.
-    // 22 since every chat record row carries `pendingMove` and the worker takes
-    // no terminal-agent record commands. A v21 worker would project a row the
+    // 22 says when a body batch is unanswered.
+    // 23 pauses the sending of body batches.
+    // 24 since every chat record row carries `pendingMove` and the worker takes
+    // no terminal-agent record commands. A v23 worker would project a row the
     // host is still converting as an openable chat.
-    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(22);
+    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(24);
     expect(MAIN_TO_WORKER_EVENT_KINDS).toEqual([
       "bootstrap",
       "current-user",
@@ -221,6 +223,7 @@ describe("the bridge vocabulary and its version", () => {
       "accounting/settle",
       "body/doc-in",
       "body/cuts-covered",
+      "body/offered",
       "body/awareness-in",
     ]);
     // CALLS too, which this pin did not cover until `mutation/apply` was added
@@ -243,6 +246,7 @@ describe("the bridge vocabulary and its version", () => {
       "body/accept-carry",
       "body/takeover-seed",
       "body/read-carry",
+      "body/pause-sending",
       "body/update",
       "mutation/apply",
       "command/enqueue",

@@ -101,6 +101,7 @@ export interface EpicRuntimeCorePortSource {
   readBodyCarryManifest?(
     input: RuntimeWorkerCallRequest<"body/read-carry">,
   ): ArtifactBodyCarryManifest;
+  pauseBodySending?(paused: boolean): void;
   readBodyReplaySource(
     docKey: string,
     sourceDocGuid: string | null,
@@ -913,6 +914,7 @@ export function buildEpicRuntimeCorePorts(
           bodies: [],
           complete: false,
         },
+      pauseSending: (paused) => source.pauseBodySending?.(paused),
       materialize: (request) => Promise.resolve(materializeBody(request)),
       settle: (input) => {
         const { docKey, binding: expectedBinding, hold } = input;
@@ -938,13 +940,10 @@ export function buildEpicRuntimeCorePorts(
           input.update,
           input.docGuid,
         );
-        // The refusal REASON now CROSSES. It stopped here while every refusal
-        // meant the same thing to main; `pinned` does not - it says the room
-        // is still in use and will settle later, where `newer-generation` says
-        // these bytes belong to a body that has been replaced. Main's
-        // behaviour is still identical for all three, so nothing branches on
-        // it; it crosses so the seam is readable when one arrives where
-        // another was expected.
+        // The refusal REASON crosses because the reasons differ: `pinned` says
+        // the room is still in use and will settle later, so main keeps the
+        // named room following its proof, where `newer-generation` says these
+        // bytes belong to a body that has been replaced.
         if (settlement.accepted) releaseBodyDemand(docKey);
         return Promise.resolve(
           settlement.accepted

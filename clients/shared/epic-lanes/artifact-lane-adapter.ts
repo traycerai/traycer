@@ -252,6 +252,12 @@ export function createArtifactLaneAdapter(
           ...(frame.seedCoverage === undefined
             ? {}
             : { seedCoverage: frame.seedCoverage }),
+          ...(frame.publishedSeq === undefined
+            ? {}
+            : { publishedSeq: frame.publishedSeq }),
+          ...(frame.servedMinor === undefined
+            ? {}
+            : { servedMinor: frame.servedMinor }),
           // LOAD-BEARING. `seededFromOffer` present means these bytes are a
           // DELTA against the offer this client sent, so they must be merged
           // into the very replica that produced it; installing them wholesale
@@ -274,6 +280,9 @@ export function createArtifactLaneAdapter(
           docId: artifactId,
           docGuid: frame.docGuid,
           update: bytes,
+          ...(frame.publishedSeq === undefined
+            ? {}
+            : { publishedSeq: frame.publishedSeq }),
         });
       },
       onDocAck: (frame: ArtifactDocAckFrame) => {
@@ -283,6 +292,9 @@ export function createArtifactLaneAdapter(
           docId: artifactId,
           docGuid: frame.docGuid,
           coverageStateVectorBase64: frame.coverageStateVectorBase64,
+          ...(frame.publishedSeq === undefined
+            ? {}
+            : { publishedSeq: frame.publishedSeq }),
         });
       },
       onAwareness: (frame: ArtifactAwarenessFrame, bytes: Uint8Array) => {

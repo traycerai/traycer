@@ -181,6 +181,10 @@ export const legacySelectionTestWrites = [
   "src/lib/notifications/__tests__/bot-notification-routing.test.ts",
   // Projects individual leases for session registry tests.
   "src/lib/registries/__tests__/chat-session-registry.test.tsx",
+  // Moves one task between the pool and a computer through the controller projection.
+  "src/lib/registries/test-support/epic-session-held-body-release-rig.ts",
+  // Puts one task on the computer that serves it through the controller projection.
+  "src/lib/registries/test-support/epic-session-connection-blink-rig.ts",
   // Seeds the window host for mobile tab-origin tests.
   "src/lib/tab-navigation/__tests__/mobile-tab-origin.test.tsx",
   // Seeds the host used by rendered Traycer references.

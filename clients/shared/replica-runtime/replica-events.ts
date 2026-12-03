@@ -320,6 +320,14 @@ export interface DocSnapshotEvent {
   /** The authority's state vector at snapshot time, for the reconcile diff. */
   readonly hostStateVectorBase64: string | null;
   readonly seedCoverage?: ArtifactSeedCoverage;
+  /**
+   * The chain position the seeded copy derives from: it holds every revision
+   * at or below it. Absent when the server states none (an older server, a
+   * lane below `artifact.subscribe@1.5`).
+   */
+  readonly publishedSeq?: number;
+  /** The document stream's minor when it served this seed, when it is known. */
+  readonly servedMinor?: number;
   readonly seed: DocSeedMode;
 }
 
@@ -337,6 +345,11 @@ export interface DocUpdateEvent {
    */
   readonly docGuid: string;
   readonly update: Uint8Array;
+  /**
+   * The chain position the server's copy derives from after this update.
+   * Absent when the server states none.
+   */
+  readonly publishedSeq?: number;
 }
 
 /**
@@ -359,6 +372,11 @@ export interface DocCoverageAckEvent {
   readonly docId: string;
   readonly docGuid: string;
   readonly coverageStateVectorBase64: string;
+  /**
+   * The chain position of the revision the acknowledged updates landed in.
+   * Absent when the server states none.
+   */
+  readonly publishedSeq?: number;
 }
 
 /**

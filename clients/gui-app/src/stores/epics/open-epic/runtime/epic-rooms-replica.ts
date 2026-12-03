@@ -24,7 +24,10 @@ import type {
   EpicArtifactRoomAvailability,
 } from "../types";
 import { EMPTY_ARTIFACT_ROOMS_SLICE } from "../types";
-import type { ArtifactBodyTakeoverSeed } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  ArtifactBodyTakeoverSeed,
+  AttachmentId,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { EpicRoomEvent } from "./epic-runtime-events";
 import type { EpicRoomsProjection } from "./epic-runtime-projection";
 import type {
@@ -36,6 +39,16 @@ import type { EpicSessionFacts } from "./session-facts";
 import { deriveClassFreshness } from "./plane-freshness";
 
 export const EPIC_ROOMS_PLANE_ID = "epic-artifact-rooms";
+
+/** What the slice says about each served body beside its availability. */
+const BODY_PROOF_FIELDS = [
+  "docGuidByArtifactId",
+  "attachmentByArtifactId",
+  "bodyGenerationByArtifactId",
+  "bodyPublishedSeqByArtifactId",
+  "bodyServedMinorByArtifactId",
+  "onChainByArtifactId",
+] as const satisfies readonly (keyof ArtifactRoomsSlice)[];
 
 export interface EpicRoomsReplicaSources {
   readonly environment: RuntimeEnvironment;
@@ -123,6 +136,10 @@ export interface EpicRoomsReplica extends Replica<
    * along only becomes VISIBLE when its artifacts do.
    */
   republishAvailability(): void;
+  /** Whether this session has seen the room's body on the revision chain. */
+  isOnChain(artifactRoomId: string): boolean;
+  /** A server moved this artifact's body off its room onto the chain. */
+  noteBodyMoved(artifactRoomId: string): void;
   /**
    * Drop every room's state on a viewer downgrade.
    *
@@ -197,6 +214,23 @@ export function createEpicRoomsReplica(
   const reconnectingByRoom = new Set<string>();
   const bodyGenerationByRoom = new Map<string, number>();
   let nextBodyGeneration = 1;
+  const authorityProofByRoom = new Map<
+    string,
+    {
+      readonly generation: number;
+      readonly docGuid: string;
+      readonly attachment: AttachmentId;
+      readonly receipt: ArtifactSeedCoverage | undefined;
+      readonly servedMinor: number | undefined;
+      /**
+       * The seed's chain position, raised (never lowered) by a refresh on
+       * this same document, attachment and generation.
+       */
+      publishedSeq: number | undefined;
+    }
+  >();
+  /** Rooms seen on the revision chain. A fact of the body, so never cleared. */
+  const roomsOnChain = new Set<string>();
   const takeoverSeeds = new Map<
     string,
     {
@@ -227,11 +261,80 @@ export function createEpicRoomsReplica(
    * artifacts' availability. A room with no artifacts yet contributes nothing
    * and costs nothing.
    */
+  /** One number of each served artifact's proof, while the proof is current. */
+  function deriveFromProofs(
+    field: "publishedSeq" | "servedMinor",
+  ): Record<string, number> {
+    const byArtifactId: Record<string, number> = {};
+    for (const artifactRoomId of availabilityByRoom.keys()) {
+      const value = currentProof(artifactRoomId)?.[field];
+      if (value === undefined) continue;
+      for (const artifactId of artifactIdsForRoom(artifactRoomId))
+        byArtifactId[artifactId] = value;
+    }
+    return byArtifactId;
+  }
+
+  /** The rooms slice with nothing served, keeping what is known of the chain. */
+  function emptyArtifactRooms(): ArtifactRoomsSlice {
+    return { ...EMPTY_ARTIFACT_ROOMS_SLICE, ...deriveOnChain() };
+  }
+
+  function deriveOnChain(): Pick<ArtifactRoomsSlice, "onChainByArtifactId"> {
+    const onChainByArtifactId: Record<string, true> = {};
+    for (const artifactRoomId of roomsOnChain) {
+      for (const artifactId of artifactIdsForRoom(artifactRoomId))
+        onChainByArtifactId[artifactId] = true;
+    }
+    return Object.keys(onChainByArtifactId).length === 0
+      ? {}
+      : { onChainByArtifactId };
+  }
+
+  /**
+   * Only a body on the revision chain has a position or a receipt: a room's
+   * copy derives from no revision.
+   */
+  function noteChainEvidence(event: EpicRoomEvent): void {
+    if (
+      (event.kind === "room-snapshot" && event.seedCoverage !== undefined) ||
+      ((event.kind === "room-snapshot" ||
+        event.kind === "room-update" ||
+        event.kind === "room-coverage") &&
+        event.publishedSeq !== undefined)
+    )
+      noteOnChain(event.artifactRoomId);
+  }
+
+  /** After the frame itself, so an acknowledgement it carries is settled first. */
+  function noteStatedPosition(event: EpicRoomEvent): void {
+    if (
+      (event.kind === "room-snapshot" ||
+        event.kind === "room-update" ||
+        event.kind === "room-coverage") &&
+      event.docGuid !== null &&
+      event.publishedSeq !== undefined
+    )
+      tier.notePublishedPosition(
+        event.artifactRoomId,
+        event.docGuid,
+        event.publishedSeq,
+      );
+  }
+
+  function noteOnChain(artifactRoomId: string): void {
+    if (roomsOnChain.has(artifactRoomId)) return;
+    roomsOnChain.add(artifactRoomId);
+    publishAvailability();
+  }
+
   function deriveArtifactRooms(): ArtifactRoomsSlice {
     const stateByArtifactId: Record<string, EpicArtifactRoomAvailability> = {};
     const docGuidByArtifactId: Record<string, string> = {};
     const attachmentByArtifactId: Record<string, string> = {};
     const bodyGenerationByArtifactId: Record<string, number> = {};
+    const bodyPublishedSeqByArtifactId = deriveFromProofs("publishedSeq");
+    const bodyServedMinorByArtifactId = deriveFromProofs("servedMinor");
     for (const [artifactRoomId, availability] of availabilityByRoom) {
       const docGuid = tier.statedDocGuid(artifactRoomId);
       const attachment = tier.statedAttachment(artifactRoomId);
@@ -263,6 +366,13 @@ export function createEpicRoomsReplica(
         ? {}
         : { attachmentByArtifactId }),
       bodyGenerationByArtifactId,
+      ...(Object.keys(bodyPublishedSeqByArtifactId).length === 0
+        ? {}
+        : { bodyPublishedSeqByArtifactId }),
+      ...(Object.keys(bodyServedMinorByArtifactId).length === 0
+        ? {}
+        : { bodyServedMinorByArtifactId }),
+      ...deriveOnChain(),
       reconnectingByArtifactId: trueByArtifactId(reconnectingByRoom),
       ...(Object.keys(reconnectsByArtifactId).length === 0
         ? {}
@@ -283,19 +393,11 @@ export function createEpicRoomsReplica(
     held: ArtifactRoomsSlice,
     next: ArtifactRoomsSlice,
   ): boolean {
-    return (
-      sameRecord(
-        held.docGuidByArtifactId ?? {},
-        next.docGuidByArtifactId ?? {},
-      ) &&
-      sameRecord(
-        held.attachmentByArtifactId ?? {},
-        next.attachmentByArtifactId ?? {},
-      ) &&
-      sameRecord(
-        held.bodyGenerationByArtifactId ?? {},
-        next.bodyGenerationByArtifactId ?? {},
-      )
+    return BODY_PROOF_FIELDS.every((field) =>
+      sameRecord<string | number | true | undefined>(
+        held[field] ?? {},
+        next[field] ?? {},
+      ),
     );
   }
 
@@ -353,6 +455,41 @@ export function createEpicRoomsReplica(
     bindingEpoch.next();
   }
 
+  /**
+   * The room's authority proof while it still describes the body served now:
+   * the same seed generation, document and attachment it was stored with.
+   */
+  function currentProof(artifactRoomId: string) {
+    const proof = authorityProofByRoom.get(artifactRoomId);
+    return proof !== undefined &&
+      bodyGenerationByRoom.get(artifactRoomId) === proof.generation &&
+      tier.statedDocGuid(artifactRoomId) === proof.docGuid &&
+      tier.statedAttachment(artifactRoomId) === proof.attachment
+      ? proof
+      : undefined;
+  }
+
+  /**
+   * A refresh's position raises the stored seed position, never lowers it,
+   * and only on the display the proof describes: the update names the
+   * proof's document, and the room's attachment and seed generation are still
+   * the proof's. Published so the store re-judges a held body even when the
+   * refresh's bytes change nothing.
+   */
+  function raisePublishedSeq(
+    artifactRoomId: string,
+    docGuid: string | null,
+    publishedSeq: number | undefined,
+  ): void {
+    if (publishedSeq === undefined) return;
+    const proof = currentProof(artifactRoomId);
+    if (proof === undefined || docGuid !== proof.docGuid) return;
+    if (proof.publishedSeq !== undefined && proof.publishedSeq >= publishedSeq)
+      return;
+    proof.publishedSeq = publishedSeq;
+    publishAvailability();
+  }
+
   function resetInternal(
     keepLocalCuts: boolean,
     securityEpochChanged: boolean,
@@ -365,12 +502,13 @@ export function createEpicRoomsReplica(
     readOnlyByRoom.clear();
     reconnectingByRoom.clear();
     bodyGenerationByRoom.clear();
+    authorityProofByRoom.clear();
     for (const seed of takeoverSeeds.values()) seed.latest = null;
     reconnectsByRoom.clear();
     observedAtMs = null;
     invalidateBindings();
     sink.publish({
-      artifactRooms: EMPTY_ARTIFACT_ROOMS_SLICE,
+      artifactRooms: emptyArtifactRooms(),
       bindingEpoch: bindingEpoch.current(),
     });
   }
@@ -392,6 +530,27 @@ export function createEpicRoomsReplica(
     }
     const watch = held ?? { latest: null, resolve: null };
     takeoverSeeds.set(artifactId, watch);
+    const proof = currentProof(artifactId);
+    if (proof !== undefined && proof.generation !== cursor) {
+      const update = tier.encodeCoveredBody(artifactId);
+      if (update !== null) {
+        // The frame's receipt remains a lower bound on this attachment's
+        // authority state. Later covered bytes do not extend that receipt.
+        const seed = {
+          generation: proof.generation,
+          docGuid: proof.docGuid,
+          receipt: proof.receipt,
+          update,
+          ...(proof.publishedSeq === undefined
+            ? {}
+            : { publishedSeq: proof.publishedSeq }),
+        };
+        watch.latest = seed;
+        watch.resolve?.(seed);
+        watch.resolve = null;
+        return Promise.resolve(seed);
+      }
+    }
     if (watch.latest !== null && watch.latest.generation !== cursor) {
       return Promise.resolve(watch.latest);
     }
@@ -407,6 +566,8 @@ export function createEpicRoomsReplica(
     readonly hostStateVectorBase64: string | null;
     readonly seed: DocSeedMode;
     readonly seedCoverage?: ArtifactSeedCoverage;
+    readonly publishedSeq?: number;
+    readonly servedMinor?: number;
     readonly readOnly?: true;
     readonly docGuid: string | null;
   }): void {
@@ -437,7 +598,26 @@ export function createEpicRoomsReplica(
       hostStateVectorBase64: event.hostStateVectorBase64,
       seed: event.seed,
       docGuid: event.docGuid,
+      ...(event.publishedSeq === undefined
+        ? {}
+        : { publishedSeq: event.publishedSeq }),
     });
+    const generation = bodyGenerationByRoom.get(event.artifactRoomId);
+    const attachment = tier.statedAttachment(event.artifactRoomId);
+    if (
+      event.docGuid !== null &&
+      attachment !== null &&
+      generation !== undefined
+    ) {
+      authorityProofByRoom.set(event.artifactRoomId, {
+        generation,
+        attachment,
+        docGuid: event.docGuid,
+        receipt: event.seedCoverage,
+        servedMinor: event.servedMinor,
+        publishedSeq: event.publishedSeq,
+      });
+    }
     const watch = takeoverSeeds.get(event.artifactRoomId);
     if (watch !== undefined && event.docGuid !== null) {
       // A continuation includes the offered base. Read the authority-only
@@ -446,13 +626,15 @@ export function createEpicRoomsReplica(
         event.seed === "full"
           ? event.update
           : tier.encodeCoveredBody(event.artifactRoomId);
-      const generation = bodyGenerationByRoom.get(event.artifactRoomId);
       if (update !== null && generation !== undefined) {
         const seed = {
           generation,
           docGuid: event.docGuid,
           update,
           receipt: event.seedCoverage,
+          ...(event.publishedSeq === undefined
+            ? {}
+            : { publishedSeq: event.publishedSeq }),
         };
         watch.latest = seed;
         watch.resolve?.(seed);
@@ -506,6 +688,7 @@ export function createEpicRoomsReplica(
       bodySyncingByRoom.delete(artifactRoomId);
       readOnlyByRoom.delete(artifactRoomId);
       bodyGenerationByRoom.delete(artifactRoomId);
+      authorityProofByRoom.delete(artifactRoomId);
       const watch = takeoverSeeds.get(artifactRoomId);
       if (watch !== undefined) watch.latest = null;
     }
@@ -529,6 +712,7 @@ export function createEpicRoomsReplica(
     const { artifactRoomId, state } = event;
     if (state === "reset" || state === "released") {
       bodyGenerationByRoom.delete(artifactRoomId);
+      authorityProofByRoom.delete(artifactRoomId);
       const watch = takeoverSeeds.get(artifactRoomId);
       if (watch !== undefined) watch.latest = null;
       tier.abandonPendingReceipt(artifactRoomId);
@@ -569,6 +753,7 @@ export function createEpicRoomsReplica(
     apply(event: EpicRoomEvent): ReplicaApplyOutcome {
       if (isDisposed()) return { kind: "ignored", reason: "disposed" };
       observedAtMs = environment.clock.now();
+      noteChainEvidence(event);
       switch (event.kind) {
         case "room-snapshot":
           applySnapshot(event);
@@ -580,12 +765,18 @@ export function createEpicRoomsReplica(
             event.hostStateVectorBase64,
             event.docGuid,
           );
+          raisePublishedSeq(
+            event.artifactRoomId,
+            event.docGuid,
+            event.publishedSeq,
+          );
           break;
         case "room-coverage":
           tier.applyCoverage(
             event.artifactRoomId,
             event.coverageStateVectorBase64,
             event.docGuid,
+            event.publishedSeq,
           );
           break;
         case "room-awareness":
@@ -612,6 +803,7 @@ export function createEpicRoomsReplica(
           publishAvailability();
           break;
       }
+      noteStatedPosition(event);
       // Doc-class frames on the `@1` line carry no lane cursor - see
       // `plane-freshness.ts` for why that is honest rather than missing.
       return { kind: "applied", cursor: null };
@@ -662,6 +854,8 @@ export function createEpicRoomsReplica(
     invalidateBindings,
     readTakeoverSeed,
     cancelTakeoverSeedReads,
+    isOnChain: (artifactRoomId) => roomsOnChain.has(artifactRoomId),
+    noteBodyMoved: noteOnChain,
 
     scheduleBindingInvalidation(): void {
       if (isDisposed() || bindingBumpScheduled) return;
@@ -703,11 +897,12 @@ export function createEpicRoomsReplica(
       readOnlyByRoom.clear();
       reconnectingByRoom.clear();
       bodyGenerationByRoom.clear();
+      authorityProofByRoom.clear();
       for (const seed of takeoverSeeds.values()) seed.latest = null;
       if (!hadRoomState) return false;
       invalidateBindings();
       sink.publish({
-        artifactRooms: EMPTY_ARTIFACT_ROOMS_SLICE,
+        artifactRooms: emptyArtifactRooms(),
         bindingEpoch: bindingEpoch.current(),
       });
       return true;

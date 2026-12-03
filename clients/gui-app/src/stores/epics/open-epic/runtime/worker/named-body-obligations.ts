@@ -5,7 +5,9 @@ import type {
 import type {
   Admission,
   BodyTarget,
+  BodyCutAcknowledgement,
   BodyCutCoverage,
+  BodyOffered,
   AttachmentId,
   CompletionId,
   HoldId,
@@ -24,10 +26,14 @@ import {
   canApplyBodyEdit,
   deferUntilUnsyncedExitFenceReleased,
 } from "@/lib/windows/unsynced-exit-fence";
+import { joinUpdates } from "./join-updates";
 import type { MainThreadBodyDocStore } from "./main-thread-body-docs";
+import * as Y from "yjs";
+import { findUndeclaredBodyContent } from "./stage-artifact-body-replay";
 import {
   captureRendererBodyCut,
   readArchivedRendererSequences,
+  type CapturedRendererBodyCut,
   type RendererBodyBasis,
   type RendererBodyCutEvent,
   type RendererBodyCutRef,
@@ -68,7 +74,6 @@ interface Attempt {
   readonly cursor: number;
   readonly frames: Frame[];
   completionIds: readonly CompletionId[];
-  deferredSeed: Materialize | null;
 }
 
 interface RendererPlacement {
@@ -87,10 +92,102 @@ interface PendingSettlement extends RendererPlacement {
 
 interface RendererEdit extends OwedRendererEdit {
   readonly cut: RendererBodyCutRef | undefined;
+  readonly basis: RendererBodyBasis | undefined;
+  readonly previousSequence: number | null;
   readonly releaseCut: (() => void) | undefined;
   inFlight: boolean;
   workerAttachment: AttachmentId | null;
   dirtyRevision: number | null;
+}
+
+interface AcknowledgedEdit {
+  readonly binding: WriteBinding;
+  readonly attachment: AttachmentId;
+  readonly docGuid: string;
+  readonly basis: RendererBodyBasis;
+  readonly updates: Uint8Array[];
+  /** The first `count` of `updates` as one, kept from the last read. */
+  joined: { readonly update: Uint8Array; readonly count: number };
+  cutId: string;
+  sequence: number;
+  /**
+   * The highest chain position the entry's acknowledgements named, or null
+   * when any edit in it was acknowledged without one. Only a server whose
+   * positions cover its earlier acknowledgements can end that
+   * (`positionsCoverEarlierAcks`); from any other, a later positioned edit
+   * cannot vouch for an earlier one.
+   */
+  publishedSeq: number | null;
+}
+
+export interface AcknowledgedBodyCarry {
+  readonly artifactId: string;
+  readonly binding: WriteBinding;
+  readonly attachment: AttachmentId;
+  readonly cutId: string;
+  readonly source: CapturedRendererBodyCut;
+  /**
+   * The chain position every edit of this entry is in, at or below; null when
+   * the position is unknown for any of them. A seed whose position is at or
+   * past it holds the entry.
+   */
+  readonly publishedSeq: number | null;
+}
+
+/**
+ * Where this window's edits of one document stand with the session's server.
+ */
+export interface BodyDelivery {
+  /**
+   * The server may have been given an edit it has not answered, a batch its
+   * lane lost included. False only when every edit sent so far was answered.
+   */
+  readonly inFlight: boolean;
+  /** An edit of this document is not answered, whether or not it was sent. */
+  readonly owed: boolean;
+  /**
+   * The edits of this window the server confirmed, or null when it confirmed
+   * none. `publishedSeq` is the chain position that holds them all, or null
+   * when one has no position. `revision` moves with each confirmation.
+   */
+  readonly confirmed: {
+    readonly publishedSeq: number | null;
+    readonly revision: number;
+  } | null;
+}
+
+/**
+ * The position an acknowledgement names for an edit of the same document: only
+ * one delivered on the lane and attachment generation of the display the edit
+ * was typed in, unless the server's positions cover its earlier
+ * acknowledgements (`positionsCoverEarlierAcks`).
+ */
+function acknowledgedPosition(
+  source: BodyProof,
+  acknowledgement: BodyCutAcknowledgement | undefined,
+  coversEarlierAcks: boolean,
+): number | null {
+  if (
+    acknowledgement?.publishedSeq === undefined ||
+    acknowledgement.docGuid !== source.docGuid ||
+    (!coversEarlierAcks && acknowledgement.attachment !== source.attachment)
+  )
+    return null;
+  return acknowledgement.publishedSeq;
+}
+
+/** Everything in an entry as one update. Each edit is joined only once. */
+function joinAcknowledged(edit: AcknowledgedEdit): Uint8Array {
+  const { updates, joined } = edit;
+  if (joined.count < updates.length)
+    edit.joined = {
+      update: joinUpdates([
+        joined.update,
+        joinUpdates(updates.slice(joined.count)),
+      ]),
+      count: updates.length,
+    };
+  return edit.joined.update;
 }
 
 type BindingEnd = "replace" | "revoke" | "dispose";
@@ -104,6 +201,7 @@ interface Room {
     (grant: "granted" | "awaiting-seed" | "unavailable") => void
   >;
   desired: BodyProof | null;
+  lastEditSequence: number | null;
   displayed: BodyTarget | null;
   hold: HoldId | null;
   adoptedHold: HoldId | null;
@@ -116,9 +214,35 @@ interface Room {
   attempted: number;
   rank: number;
   linger: RuntimeTimer | null;
+  /**
+   * The worker answered this room's last end that the body is still needed
+   * elsewhere: a peer is present in it, or the worker holds local edits for
+   * it that the host has not acknowledged. Until an end succeeds, the binding
+   * is fenced or the worker is lost, the room follows its proof like a held
+   * one, so its display is never left behind the proof.
+   */
+  retained: boolean;
+  /**
+   * What the last seed offered to this room holds that this app version
+   * cannot read, when its install was refused for it; null otherwise. The
+   * room waits for the next seed either way. This names the wait.
+   */
+  unreadable: string | null;
+  /**
+   * What this room last told the registry a refused install left unreadable
+   * while owed body work stayed here, or null. The registry keeps an owner
+   * record for that work until an install succeeds or the binding ends.
+   */
+  reportedUnreadable: string | null;
 }
 
 type InstallSeed = NonNullable<Materialize["update"]>;
+
+/**
+ * The worker's answer to ending a grant: it let the grant go, it keeps the
+ * body for someone else (`pinned`), or it refused for any other reason.
+ */
+export type GrantEndAnswer = "ended" | "pinned" | "refused";
 
 interface Options {
   readonly docs: MainThreadBodyDocs &
@@ -130,9 +254,17 @@ interface Options {
   readonly readCarryWork: (
     key: string,
   ) => Pick<BodyWorkHolders, "incomingCarry" | "outgoingCarry">;
-  readonly needsCarryInstall?: (key: string) => boolean;
   readonly retainsProgressDemand?: (key: string) => boolean;
-  readonly beforeInstall: () => Promise<void> | null;
+  /** Whether the worker has said that it starts no batch for this document. */
+  readonly isSendingStopped: (key: string) => boolean;
+  /**
+   * Whether a position this session's server states on a document covers every
+   * edit it acknowledged there before. The pool lands an edit on the chain
+   * before it acknowledges it, and states no position while its copy is only
+   * partly in one. A computer acknowledges an edit it holds on its disk, so
+   * its later position can come from a revision without that edit.
+   */
+  readonly positionsCoverEarlierAcks: boolean;
   readonly readProof: (key: string) => BodyProof | null;
   readonly isRoomUnavailable: (key: string) => boolean;
   readonly materialize: (input: {
@@ -147,7 +279,7 @@ interface Options {
     binding: WriteBinding,
     hold: HoldId,
     displayed: BodyTarget | null,
-  ) => Promise<boolean>;
+  ) => Promise<GrantEndAnswer>;
   readonly send: (input: {
     readonly key: string;
     readonly binding: WriteBinding;
@@ -200,6 +332,12 @@ function hasUnadmittedEdits(room: Room): boolean {
 /** Custody and grant lifetime for named bodies, keyed by canonical artifact ID. */
 export function createNamedBodyObligations(options: Options) {
   const rooms = new Map<string, Room>();
+  const acknowledgedEdits = new Map<string, AcknowledgedEdit[]>();
+  const acknowledgedRevisions = new Map<string, number>();
+  /** The documents whose server holds an unanswered batch, as the worker said. */
+  const offeredKeys = new Set<string>();
+  const deliveryListeners = new Set<() => void>();
+  let acknowledgedRevision = 0;
   const cutObservers = new Set<(event: RendererBodyCutEvent) => void>();
   const progressListeners = new Map<string, Set<() => void>>();
   const bindingListeners = new Set<() => void>();
@@ -219,6 +357,33 @@ export function createNamedBodyObligations(options: Options) {
     for (const listener of bindingListeners) listener();
   }
 
+  function publishDelivery(): void {
+    for (const listener of [...deliveryListeners]) listener();
+  }
+
+  function workChanged(): void {
+    options.onDirtyChange();
+    publishDelivery();
+  }
+
+  function owesDelivery(key: string): boolean {
+    const room = rooms.get(key);
+    return room !== undefined && hasOwedWork(room, undefined);
+  }
+
+  function readConfirmed(key: string): BodyDelivery["confirmed"] {
+    const edits = acknowledgedEdits.get(key);
+    if (edits === undefined) return null;
+    const positions = edits.flatMap(({ publishedSeq }) =>
+      publishedSeq === null ? [] : [publishedSeq],
+    );
+    return {
+      publishedSeq:
+        positions.length === edits.length ? Math.max(...positions) : null,
+      revision: acknowledgedRevisions.get(key) ?? 0,
+    };
+  }
+
   function hasOwedWork(room: Room, seed: Materialize | undefined): boolean {
     return bodyOwesWork({
       rendererTail: room.edits.size > 0,
@@ -228,6 +393,15 @@ export function createNamedBodyObligations(options: Options) {
       workerReadCut: seed?.workerOwesBodyWork === true,
       ...options.readCarryWork(room.key),
     });
+  }
+
+  /** Whether the room materializes its current proof when the proof moves. */
+  function followsProof(room: Room): boolean {
+    return (
+      room.holders.size > 0 ||
+      (room.retained && room.displayed !== null) ||
+      hasOwedWork(room, undefined)
+    );
   }
 
   function canEnd(room: Room): boolean {
@@ -288,10 +462,15 @@ export function createNamedBodyObligations(options: Options) {
     const expected = binding;
     void options
       .endGrant(room.key, expected, hold, display)
-      .then((released) => {
+      .then((answer) => {
         if (!roomIsCurrent(room, expected) || room.ending !== hold) return;
         room.ending = null;
-        if (!released || room.hold !== hold) return;
+        if (answer !== "ended") {
+          handBackGrant(room, hold, display, answer);
+          return;
+        }
+        room.retained = false;
+        if (room.hold !== hold) return;
         room.hold = null;
         // A newer acquire may still be installing. Keep its old display
         // available until that exact acquire decides what to install.
@@ -307,7 +486,57 @@ export function createNamedBodyObligations(options: Options) {
         if (!roomIsCurrent(room, expected) || room.ending !== hold) return;
         room.ending = null;
         options.reportFailure(room.key, error);
+        handBackGrant(room, hold, display, "failed");
       });
+  }
+
+  /**
+   * The worker still holds a grant this room asked to end. A demote refused
+   * because the worker's body moved past its display is followed at once by a
+   * release, which cannot come back here as another demote. Otherwise a room
+   * with no holder asks again after the linger, and a retained one meanwhile
+   * follows its proof: a display that is not usable is re-seeded at the
+   * current proof. Only the answer that starts the retention re-asks at an
+   * unchanged proof; a later one re-seeds only after the proof moves, so a
+   * re-seed that cannot install is not repeated.
+   */
+  function handBackGrant(
+    room: Room,
+    hold: HoldId,
+    demoted: BodyTarget | null,
+    answer: "pinned" | "refused" | "failed",
+  ): void {
+    if (!attached || room.hold !== hold) return;
+    const retaining = answer === "pinned" && !room.retained;
+    if (answer === "pinned") room.retained = true;
+    if (room.holders.size > 0) return;
+    if (
+      answer === "refused" &&
+      demoted !== null &&
+      canEnd(room) &&
+      !canEvict(room)
+    ) {
+      endGrant(room);
+      return;
+    }
+    armLinger(room);
+    if (room.displayed !== null && usableDisplay(room) === null)
+      repairOrDropDisplay(room, retaining);
+  }
+
+  /**
+   * A holderless room's display is not usable. A retained room re-seeds it
+   * at its proof; one that nothing in flight can make usable is dropped: no
+   * window shows it, and it would only keep the body reading as reconnecting
+   * while the grant waits to end.
+   */
+  function repairOrDropDisplay(room: Room, retaining: boolean): void {
+    if (room.retained && room.desired !== null) {
+      if (retaining) room.cursor += 1;
+      drive(room);
+    }
+    if (room.attempt === null && !hasOwedWork(room, undefined))
+      dropDisplay(room);
   }
 
   function enforceCap(): void {
@@ -326,24 +555,18 @@ export function createNamedBodyObligations(options: Options) {
   }
 
   function afterLastHolder(room: Room, retention: ArtifactBodyRetention): void {
-    const deferred = room.attempt?.deferredSeed ?? null;
-    if (
-      deferred !== null &&
-      room.holders.size === 0 &&
-      !hasOwedWork(room, deferred) &&
-      options.retainsProgressDemand?.(room.key) !== true
-    ) {
-      abandonMaterialize(room)?.();
-    }
     removeEmpty(room);
     if (!canEnd(room)) return;
-    // A probe can acquire and release during hand-back. Keep the existing
-    // linger for the adopted grant while the successor editor rebinds.
+    // Keep the adopted grant resident while the successor editor rebinds.
     const adopted = room.adoptedHold === room.hold;
     if (!canEvict(room) || (retention === "immediate" && !adopted)) {
       endGrant(room);
       return;
     }
+    armLinger(room);
+  }
+
+  function armLinger(room: Room): void {
     if (room.linger !== null) return;
     room.linger = options.scheduler.schedule(options.lingerMs, () => {
       room.linger = null;
@@ -371,6 +594,18 @@ export function createNamedBodyObligations(options: Options) {
 
   function wakeCapture(room: Room): void {
     publishCut({ kind: "capture-ready", artifactId: room.key, binding });
+  }
+
+  /**
+   * A refused install leaves the room with no write target. When the room
+   * still owes body work (owed edits, a replay, or the archive the seed was
+   * to prove), the registry must own that work under the body's record. A
+   * null `content` ends the report.
+   */
+  function reportUnreadable(room: Room, content: string | null): void {
+    if (room.reportedUnreadable === content) return;
+    room.reportedUnreadable = content;
+    publishCut({ kind: "unreadable", artifactId: room.key, binding, content });
   }
 
   function replayAttachment(room: Room, sequence: number): AttachmentId | null {
@@ -434,7 +669,7 @@ export function createNamedBodyObligations(options: Options) {
             retire: () => {
               if (room.edits.get(sequence)?.cut === cut) {
                 retireEdit(room, sequence);
-                options.onDirtyChange();
+                workChanged();
                 if (room.holders.size === 0) afterLastHolder(room, "linger");
               } else {
                 held = undefined;
@@ -444,6 +679,8 @@ export function createNamedBodyObligations(options: Options) {
     room.edits.set(edit.sequence, {
       ...edit,
       cut,
+      basis,
+      previousSequence: room.lastEditSequence,
       releaseCut:
         cut === undefined
           ? undefined
@@ -454,7 +691,108 @@ export function createNamedBodyObligations(options: Options) {
       workerAttachment: null,
       dirtyRevision: null,
     });
+    room.lastEditSequence = sequence;
     if (cut !== undefined) publishCut({ kind: "owed", cut });
+  }
+
+  /**
+   * Whether the display in `room` holds work: owed and typed edits, a replay
+   * or transfer not yet observed, or words the host acknowledged that were
+   * typed into this display (its document and attachment). Acknowledged edits
+   * typed into an earlier display of the same artifact are not in this one;
+   * they are proved against the successor's seed on their own. Work the
+   * worker archived replays into the successor, not into this display.
+   */
+  function displayOwesWork(room: Room): boolean {
+    if (displayOwesUnacknowledgedWork(room)) return true;
+    const shown = room.displayed;
+    return (
+      shown !== null &&
+      (acknowledgedEdits.get(room.key) ?? []).some(
+        (edit) =>
+          edit.docGuid === shown.docGuid &&
+          edit.attachment === shown.attachment,
+      )
+    );
+  }
+
+  /**
+   * Whether the display in `room` holds work the host has not acknowledged:
+   * owed and typed edits, or a replay or transfer not yet observed.
+   */
+  function displayOwesUnacknowledgedWork(room: Room): boolean {
+    return (
+      room.edits.size > 0 ||
+      room.pending !== null ||
+      room.transferRevision !== null
+    );
+  }
+
+  /**
+   * Gives the entries acknowledged without a position the one the server has
+   * now stated on the same document. Whether any entry took it.
+   */
+  function coverEarlierAcks(
+    key: string,
+    acknowledgement: BodyCutAcknowledgement | undefined,
+  ): boolean {
+    const publishedSeq = acknowledgement?.publishedSeq;
+    if (!options.positionsCoverEarlierAcks || publishedSeq === undefined)
+      return false;
+    const uncovered = (acknowledgedEdits.get(key) ?? []).filter(
+      (edit) =>
+        edit.publishedSeq === null && edit.docGuid === acknowledgement?.docGuid,
+    );
+    for (const edit of uncovered) edit.publishedSeq = publishedSeq;
+    return uncovered.length > 0;
+  }
+
+  function acknowledgeEdit(
+    room: Room,
+    edit: RendererEdit,
+    acknowledgement: BodyCutAcknowledgement | undefined,
+  ): void {
+    const { basis, cut, sequence, source, update } = edit;
+    if (basis === undefined || cut === undefined) return;
+    const publishedSeq = acknowledgedPosition(
+      source,
+      acknowledgement,
+      options.positionsCoverEarlierAcks,
+    );
+    const retained = acknowledgedEdits.get(room.key) ?? [];
+    const last = retained.at(-1);
+    if (
+      last !== undefined &&
+      last.binding === cut.binding &&
+      last.docGuid === source.docGuid &&
+      last.attachment === source.attachment &&
+      last.sequence === edit.previousSequence &&
+      basis.authority !== undefined &&
+      last.basis.authority === basis.authority
+    ) {
+      last.updates.push(update);
+      last.cutId = cut.cutId;
+      last.sequence = sequence;
+      last.publishedSeq =
+        last.publishedSeq === null || publishedSeq === null
+          ? null
+          : Math.max(last.publishedSeq, publishedSeq);
+    } else {
+      retained.push({
+        binding: cut.binding,
+        attachment: source.attachment,
+        docGuid: source.docGuid,
+        cutId: cut.cutId,
+        sequence,
+        basis,
+        updates: [update],
+        joined: { update, count: 1 },
+        publishedSeq,
+      });
+      acknowledgedEdits.set(room.key, retained);
+    }
+    acknowledgedRevision += 1;
+    acknowledgedRevisions.set(room.key, acknowledgedRevision);
   }
 
   function retireEdit(room: Room, sequence: number): boolean {
@@ -538,7 +876,7 @@ export function createNamedBodyObligations(options: Options) {
         drive(room);
       }
     }
-    options.onDirtyChange();
+    workChanged();
     wakeCapture(room);
     if (room.holders.size === 0) afterLastHolder(room, "linger");
   }
@@ -625,13 +963,34 @@ export function createNamedBodyObligations(options: Options) {
       });
   }
 
-  function abandonMaterialize(room: Room): (() => void) | undefined {
-    const attempt = room.attempt;
-    room.attempt = null;
-    if (attempt === null || attempt.deferredSeed === null) return undefined;
-    const { hold } = attempt.deferredSeed;
-    attempt.deferredSeed = null;
-    return () => releaseOrphan(hold, room, attempt);
+  /**
+   * What a refused install held that this app cannot read: in the seed and
+   * the frames that arrived with it, or else in an archived source it was to
+   * replay. Content in an archived source does not change with a later seed,
+   * so it stays named while that source is owed.
+   */
+  function undeclaredInstallContent(
+    key: string,
+    seed: Materialize & { readonly update: Uint8Array },
+    frames: readonly Frame[],
+  ): string | null {
+    const offered = findUndeclaredBodyContent(
+      key,
+      Y.mergeUpdates([
+        seed.update,
+        ...frames.flatMap((frame) =>
+          frame.kind === "update" ? [frame.bytes] : [],
+        ),
+      ]),
+    );
+    if (offered !== null) return offered;
+    for (const source of seed.sources ?? []) {
+      for (const update of [source.baseUpdate, source.localUpdate]) {
+        const archived = findUndeclaredBodyContent(key, update);
+        if (archived !== null) return archived;
+      }
+    }
+    return null;
   }
 
   function installGrant(
@@ -697,13 +1056,19 @@ export function createNamedBodyObligations(options: Options) {
             };
     } catch (error: unknown) {
       room.displayed = previous;
+      room.unreadable = undeclaredInstallContent(room.key, seed, frames);
       options.reportFailure(room.key, error);
       settleAcquires(room, "awaiting-seed");
+      publishRoomProgress(room.key);
+      if (room.unreadable !== null && hasOwedWork(room, seed))
+        reportUnreadable(room, room.unreadable);
       return;
     } finally {
       room.installing = null;
       if (room.edits.size > 0) wakeCapture(room);
     }
+    room.unreadable = null;
+    reportUnreadable(room, null);
     for (const frame of seed.awarenessFrames)
       options.docs.applyRemoteAwareness(room.key, frame);
     for (const frame of frames) {
@@ -713,7 +1078,7 @@ export function createNamedBodyObligations(options: Options) {
     room.rank = ++rank;
     settleAcquires(room, "granted");
     if (room.pending !== null) submitSettlement(room, room.pending);
-    options.onDirtyChange();
+    workChanged();
     enforceCap();
   }
 
@@ -730,7 +1095,7 @@ export function createNamedBodyObligations(options: Options) {
       attachment === undefined
     )
       return null;
-    if (room.holders.size === 0 && !hasOwedWork(room, undefined)) return null;
+    if (!followsProof(room)) return null;
     const target = { docGuid, hold, attachment };
     if (sameProof(room.desired, target)) return target;
     if (
@@ -766,7 +1131,7 @@ export function createNamedBodyObligations(options: Options) {
   function discardRoom(
     room: Room,
     { continuing, terminal }: { continuing: boolean; terminal: boolean },
-  ): (() => void) | undefined {
+  ): void {
     cancelLinger(room);
     // Handle disposal drops its live replica. The registry may still own
     // the exact cut references for recovery onto its successor.
@@ -779,14 +1144,16 @@ export function createNamedBodyObligations(options: Options) {
     room.transferRevision = null;
     if (!continuing) room.hold = null;
     room.ending = null;
-    const release = abandonMaterialize(room);
+    room.attempt = null;
     room.desired = null;
+    room.retained = false;
+    // The binding's fence ends the registry's record for this report.
+    room.reportedUnreadable = null;
     room.cursor += 1;
     settleAcquires(room, terminal ? "unavailable" : "awaiting-seed");
     dropDisplay(room);
     if (terminal || (!continuing && room.holders.size === 0))
       rooms.delete(room.key);
-    return release;
   }
 
   function finishMaterialize(
@@ -816,7 +1183,7 @@ export function createNamedBodyObligations(options: Options) {
       !attached ||
       room.attempt !== null ||
       room.cursor === room.attempted ||
-      (room.holders.size === 0 && !hasOwedWork(room, undefined))
+      !followsProof(room)
     )
       return;
     const installed = room.displayed;
@@ -830,11 +1197,7 @@ export function createNamedBodyObligations(options: Options) {
           submitSettlement(room, pending);
         return;
       }
-      if (
-        !hasUnadmittedEdits(room) &&
-        options.needsCarryInstall?.(room.key) !== true
-      )
-        return;
+      if (!hasUnadmittedEdits(room)) return;
     }
     const attempt: Attempt = {
       binding,
@@ -843,7 +1206,6 @@ export function createNamedBodyObligations(options: Options) {
       cursor: room.cursor,
       frames: [],
       completionIds: [],
-      deferredSeed: null,
     };
     room.attempt = attempt;
     room.attempted = attempt.cursor;
@@ -864,38 +1226,11 @@ export function createNamedBodyObligations(options: Options) {
         options.reportFailure(room.key, error);
       finishMaterialize(room, attempt, null);
     };
-    function finishWhenDiscovered(seed: Materialize | null): void {
-      const barrier =
-        seed !== null &&
-        seed.update !== null &&
-        roomIsCurrent(room, attempt.binding) &&
-        room.attempt === attempt
-          ? options.beforeInstall()
-          : null;
-      if (barrier === null || seed === null) {
-        finishMaterialize(room, attempt, seed);
-        return;
-      }
-      attempt.deferredSeed = seed;
-      void barrier.then(
-        () => {
-          if (attempt.deferredSeed !== seed) return;
-          attempt.deferredSeed = null;
-          finishWhenDiscovered(seed);
-        },
-        (error: unknown) => {
-          if (attempt.deferredSeed !== seed) return;
-          attempt.deferredSeed = null;
-          releaseOrphan(seed.hold, room, attempt);
-          reportFailure(error);
-        },
-      );
-      if (room.holders.size === 0) afterLastHolder(room, "immediate");
-    }
-    // A cold grant starts the lane even when legacy carry discovery is still
-    // reading another body. Only a resident seed can require carry staging.
     try {
-      void Promise.resolve(request()).then(finishWhenDiscovered, reportFailure);
+      void Promise.resolve(request()).then(
+        (seed) => finishMaterialize(room, attempt, seed),
+        reportFailure,
+      );
     } catch (error: unknown) {
       reportFailure(error);
     }
@@ -915,14 +1250,37 @@ export function createNamedBodyObligations(options: Options) {
     room.desired = proof;
     room.cursor += 1;
     const pendingProof = room.attempt?.proof ?? previous;
-    const releaseDeferred =
-      pendingProof !== null && !sameProof(pendingProof, proof)
-        ? abandonMaterialize(room)
-        : undefined;
+    // A room that does not follow its proof lets an attempt in flight answer:
+    // that grant supersedes the room's hold at the worker, and the room's
+    // last-holder decision then ends the grant the worker actually holds.
+    if (
+      pendingProof !== null &&
+      !sameProof(pendingProof, proof) &&
+      followsProof(room)
+    )
+      room.attempt = null;
     if (proof !== null) drive(room);
-    else if (room.holders.size === 0) afterLastHolder(room, "immediate");
-    releaseDeferred?.();
+    // Every proof move decides a holderless grant again, as its last release
+    // did: one the proof has moved past ends unless the worker retains it.
+    if (room.holders.size === 0) afterLastHolder(room, "linger");
     publishRoomProgress(room.key);
+  }
+
+  function holdRoom(
+    room: Room,
+    retention: ArtifactBodyRetention,
+    cancelAcquire: (() => void) | undefined,
+  ): () => void {
+    const holder = Symbol();
+    room.holders.add(holder);
+    room.rank = ++rank;
+    cancelLinger(room);
+    return () => {
+      if (!room.holders.delete(holder)) return;
+      cancelAcquire?.();
+      if (room.holders.size === 0 && rooms.get(room.key) === room)
+        afterLastHolder(room, retention);
+    };
   }
 
   async function acquire(
@@ -941,6 +1299,7 @@ export function createNamedBodyObligations(options: Options) {
         submissions: new Map(),
         acquires: new Set(),
         desired: options.readProof(key),
+        lastEditSequence: null,
         displayed: null,
         hold: null,
         adoptedHold: null,
@@ -953,24 +1312,20 @@ export function createNamedBodyObligations(options: Options) {
         attempted: -1,
         rank: ++rank,
         linger: null,
+        retained: false,
+        unreadable: null,
+        reportedUnreadable: null,
       };
       rooms.set(key, room);
     }
     const held = room;
-    const holder = Symbol();
     let resolveGrant:
       | ((grant: "granted" | "awaiting-seed" | "unavailable") => void)
       | null = null;
-    held.holders.add(holder);
-    held.rank = ++rank;
-    cancelLinger(held);
-    const release = () => {
-      if (!held.holders.delete(holder)) return;
+    const release = holdRoom(held, retention, () => {
       if (resolveGrant !== null && held.acquires.delete(resolveGrant))
         resolveGrant("unavailable");
-      if (held.holders.size === 0 && rooms.get(key) === held)
-        afterLastHolder(held, retention);
-    };
+    });
     onRelease(release);
     if (usableDisplay(held) !== null)
       return { kind: "granted", docKey: key, release };
@@ -1028,7 +1383,7 @@ export function createNamedBodyObligations(options: Options) {
     const target = room.displayed;
     const expected = binding;
     rememberEdit(room, edit, basis);
-    options.onDirtyChange();
+    workChanged();
     const send = (): void => {
       if (!workerAlive || !roomIsCurrent(room, expected)) return;
       void options
@@ -1040,7 +1395,7 @@ export function createNamedBodyObligations(options: Options) {
             if (retained !== undefined) {
               retained.inFlight = false;
               confirmEdits(room, [edit.sequence], receipt, target.attachment);
-              options.onDirtyChange();
+              workChanged();
             }
             wakeCapture(room);
           },
@@ -1066,6 +1421,40 @@ export function createNamedBodyObligations(options: Options) {
 
   return {
     acquire,
+    retainMountedBody(
+      key: string,
+    ): { target: BodyTarget; release: () => void } | null {
+      if (!workerAlive) return null;
+      const room = rooms.get(key);
+      if (room === undefined) return null;
+      // A display that owes work keeps what it shows, even while its host is
+      // gone: the acknowledged words and the words typed since live in it.
+      const target =
+        (active && attached ? usableDisplay(room) : null) ??
+        (displayOwesWork(room) ? room.displayed : null);
+      if (target === null) return null;
+      // Takeover must retain the grant that produced the visible fragment.
+      // Acquiring demand can instead start a different attachment.
+      return { target, release: holdRoom(room, "immediate", undefined) };
+    },
+    /**
+     * Whether the body this window shows for `key` owes work, decided by
+     * {@link displayOwesWork}. A body with no room, or no display, owes
+     * nothing the window could lose by showing another body.
+     */
+    mountedBodyOwesWork(key: string): boolean {
+      const room = rooms.get(key);
+      return room !== undefined && displayOwesWork(room);
+    },
+    /**
+     * Whether the body this window shows for `key` owes work the host has not
+     * acknowledged. A display that owes only acknowledged words owes nothing
+     * a seed holding those words could lose.
+     */
+    mountedBodyOwesUnacknowledgedWork(key: string): boolean {
+      const room = rooms.get(key);
+      return room !== undefined && displayOwesUnacknowledgedWork(room);
+    },
     sendEdit,
     observeBodyCuts(
       observer: (event: RendererBodyCutEvent) => void,
@@ -1085,15 +1474,84 @@ export function createNamedBodyObligations(options: Options) {
     },
     noteBodyCutCoverage(coverage: BodyCutCoverage): void {
       if (!workerAlive || coverage.binding !== binding) return;
+      const raised = coverEarlierAcks(
+        coverage.docKey,
+        coverage.acknowledgement,
+      );
+      if (raised) publishDelivery();
       const room = rooms.get(coverage.docKey);
       if (room === undefined) return;
-      let retired = false;
+      let retired = raised;
       for (const sequence of coverage.sequences) {
+        const edit = room.edits.get(sequence);
+        // An ACK certifies the serving peer. Its last save can still be
+        // absent at the next authority.
+        if (edit !== undefined)
+          acknowledgeEdit(room, edit, coverage.acknowledgement);
         retired = retireEdit(room, sequence) || retired;
       }
       if (!retired) return;
-      options.onDirtyChange();
+      workChanged();
+      wakeCapture(room);
       if (room.holders.size === 0) afterLastHolder(room, "linger");
+    },
+    noteBodyOffered({ docKey, offered }: BodyOffered): void {
+      if (offered) offeredKeys.add(docKey);
+      else offeredKeys.delete(docKey);
+      publishDelivery();
+    },
+    /**
+     * Synchronous, for a decision that must be one step with what it decides.
+     * An edit posted to the worker can be on the wire before the worker's
+     * `body/offered` arrives here, so while the worker may start a batch,
+     * anything owed counts as in flight, typing that is only queued included.
+     * Once it has said that it starts none for this document, every batch that
+     * did start has been stated, and queued typing is owed and not in flight.
+     */
+    readDelivery(key: string): BodyDelivery {
+      const owed = owesDelivery(key);
+      return {
+        inFlight:
+          offeredKeys.has(key) || (owed && !options.isSendingStopped(key)),
+        owed,
+        confirmed: readConfirmed(key),
+      };
+    },
+    /** Every document with an unanswered edit, its editor open or closed. */
+    undeliveredKeys: (): readonly string[] => [
+      ...new Set([...offeredKeys, ...[...rooms.keys()].filter(owesDelivery)]),
+    ],
+    observeDelivery(listener: () => void): () => void {
+      deliveryListeners.add(listener);
+      return () => {
+        deliveryListeners.delete(listener);
+      };
+    },
+    hasAcknowledgedCarry: () => acknowledgedEdits.size > 0,
+    acknowledgedCarryRevision: (artifactId: string | undefined) =>
+      artifactId === undefined
+        ? acknowledgedRevision
+        : (acknowledgedRevisions.get(artifactId) ?? 0),
+    readAcknowledgedCarry(
+      includes: (artifactId: string) => boolean,
+    ): readonly AcknowledgedBodyCarry[] {
+      return [...acknowledgedEdits].flatMap(([artifactId, edits]) =>
+        includes(artifactId)
+          ? edits.map((edit) => ({
+              binding: edit.binding,
+              attachment: edit.attachment,
+              cutId: edit.cutId,
+              artifactId,
+              publishedSeq: edit.publishedSeq,
+              source: captureRendererBodyCut(
+                edit.docGuid,
+                edit.sequence,
+                edit.basis,
+                joinAcknowledged(edit),
+              ),
+            }))
+          : [],
+      );
     },
     binding: () => binding,
     demandBinding: () => (active && attached && workerAlive ? binding : null),
@@ -1109,6 +1567,8 @@ export function createNamedBodyObligations(options: Options) {
       };
     },
     displayed: (key: string) => rooms.get(key)?.displayed ?? null,
+    /** What refused this room's last seed install, if this app cannot read it. */
+    unreadable: (key: string) => rooms.get(key)?.unreadable ?? null,
     target(key: string): BodyTarget | null {
       const room = rooms.get(key);
       return room === undefined ? null : usableDisplay(room);
@@ -1140,7 +1600,7 @@ export function createNamedBodyObligations(options: Options) {
       const room = rooms.get(key);
       if (room !== undefined && room.holders.size === 0)
         afterLastHolder(room, "linger");
-      options.onDirtyChange();
+      workChanged();
     },
     hasUncapturedRendererWork(inScope: (key: string) => boolean): boolean {
       for (const room of rooms.values()) {
@@ -1156,7 +1616,7 @@ export function createNamedBodyObligations(options: Options) {
       attached = false;
       for (const room of rooms.values()) {
         cancelLinger(room);
-        abandonMaterialize(room)?.();
+        room.attempt = null;
         settleAcquires(room, "unavailable");
       }
       publishBindingProgress();
@@ -1179,6 +1639,15 @@ export function createNamedBodyObligations(options: Options) {
       }
       if (room.attempt !== null) {
         room.attempt.frames.push(frame);
+      } else if (
+        room.unreadable !== null &&
+        frame.kind === "update" &&
+        sameProof(room.desired, frame.source)
+      ) {
+        // The host changed the body whose install was refused. It may no
+        // longer hold what this app cannot read, so read it again.
+        room.cursor += 1;
+        drive(room);
       }
     },
     noteDirtyRevision(revision: number, dirty: boolean): void {
@@ -1197,6 +1666,7 @@ export function createNamedBodyObligations(options: Options) {
         if (transferObserved) afterLastHolder(room, "linger");
         else if (!dirty && room.linger === null) endGrant(room);
       }
+      publishDelivery();
     },
     workerLost(): boolean {
       attached = false;
@@ -1204,10 +1674,11 @@ export function createNamedBodyObligations(options: Options) {
       let unreflectedOwnership = false;
       for (const room of rooms.values()) {
         cancelLinger(room);
-        abandonMaterialize(room);
+        room.attempt = null;
         room.hold = null;
         room.ending = null;
         room.desired = null;
+        room.retained = false;
         unreflectedOwnership ||= room.transferRevision !== null;
         room.transferRevision = null;
         if (room.pending !== null) room.pending.dirtyRevision = null;
@@ -1238,18 +1709,17 @@ export function createNamedBodyObligations(options: Options) {
     ): void {
       const previousBinding = binding;
       binding = crypto.randomUUID();
+      acknowledgedEdits.clear();
+      acknowledgedRevisions.clear();
+      acknowledgedRevision += 1;
       active = false;
       const continuing = reason === "replace";
       if (!continuing) demandContinuity = {};
       const terminal = reason === "dispose";
-      const releases: (() => void)[] = [];
-      for (const room of rooms.values()) {
-        const release = discardRoom(room, { continuing, terminal });
-        if (release !== undefined) releases.push(release);
-      }
+      for (const room of rooms.values())
+        discardRoom(room, { continuing, terminal });
       fence?.({ previousBinding, nextBinding: binding });
       if (!terminal) publishCut({ kind: "fenced", binding: previousBinding });
-      for (const release of releases) release();
       if (continuing) {
         active = true;
         for (const room of rooms.values()) {
@@ -1257,7 +1727,7 @@ export function createNamedBodyObligations(options: Options) {
           else drive(room);
         }
       }
-      options.onDirtyChange();
+      workChanged();
       publishBindingProgress();
     },
   };

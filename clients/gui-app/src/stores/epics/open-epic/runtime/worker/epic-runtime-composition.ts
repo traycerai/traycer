@@ -171,6 +171,7 @@ export interface EpicRuntimeCompositionOptions {
   readonly factories: EpicRuntimeStreamFactories;
   readonly delivery: EpicRuntimeDelivery;
   readonly onBodyCutCoverage?: EpicReplicaRuntimeOptions["onBodyCutCoverage"];
+  readonly onBodyOffered?: EpicReplicaRuntimeOptions["onBodyOffered"];
   /**
    * The signed-in user, read live from the pushed replica.
    *
@@ -215,6 +216,9 @@ export function createEpicRuntimeComposition(
     ...(options.onBodyCutCoverage === undefined
       ? {}
       : { onBodyCutCoverage: options.onBodyCutCoverage }),
+    ...(options.onBodyOffered === undefined
+      ? {}
+      : { onBodyOffered: options.onBodyOffered }),
     accounting: options.accounting,
     getCurrentUserId: options.getCurrentUserId,
     getDocArm: options.getDocArm,

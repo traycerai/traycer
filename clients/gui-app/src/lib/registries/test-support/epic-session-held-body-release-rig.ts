@@ -1,0 +1,995 @@
+/**
+ * The story the held-body release tests tell: a window shows a task on the
+ * server pool, types words there, and the task returns to the person's
+ * computer. Only the servers' frames are scripted (the pool's, then the
+ * computer's); the registry, controller, stores and runtime workers are real.
+ *
+ * The window is "w2". It never saw the other window's word `vn2a`, which sits
+ * at the end of the same paragraph on the pool. Its own word `vn2b` reached the
+ * pool and was answered, and then the pool went away. The computer's copy
+ * holds `a`, and `b` reaches it later as the pool's saved revision.
+ */
+import { act, waitFor } from "@testing-library/react";
+import { z } from "zod";
+import { expect, onTestFinished } from "vitest";
+import * as Y from "yjs";
+import { artifactSubscribeServerFrameSchemaV15 } from "@traycer/protocol/host/epic/artifact-subscribe";
+import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
+import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
+import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { encodeDocStateVectorBase64 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import {
+  __setEpicRuntimeWorkerFactoryForTests,
+  getEpicRuntimeWorkerFactoryOverride,
+} from "@/lib/registries/epic-runtime-worker-factory-slot";
+import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
+import {
+  __resetAgentActivityStoreForTests,
+  __setAgentActivityPlaneAnsweringForTests,
+} from "@/stores/agent-activity-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { setDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
+import {
+  fakeDurableStreamTransports,
+  resetFakeDurableStreamTransports,
+} from "@/lib/host/test-support/fake-durable-stream-transport";
+import {
+  defaultTestEpicSessionEnvironment,
+  installTestEpicSessionEnvironment,
+  openTestEpicTab,
+  setTestEffectiveHost,
+} from "@/lib/registries/test-support/epic-session-controller-test-support";
+import {
+  assertPoolTaskLanes,
+  assertTestFixture,
+  COMPLETE_TEST_LANE_MANIFEST,
+  installPoolTaskTransportSpy,
+  poolStatusLaneSnapshot,
+  type CapturedPoolBodyLane,
+} from "@/lib/registries/test-support/epic-session-pool-test-support";
+
+/** The paragraphs of a server's copy of the document. */
+function paragraphBodyDoc(
+  artifactId: string,
+  texts: readonly string[],
+  clientId: number,
+): Y.Doc {
+  const doc = new Y.Doc();
+  doc.clientID = clientId;
+  doc.getXmlFragment(artifactBodyFragmentName(artifactId)).insert(
+    0,
+    texts.map((text) => paragraphElement(text)),
+  );
+  return doc;
+}
+
+function paragraphElement(text: string): Y.XmlElement {
+  const paragraph = new Y.XmlElement("paragraph");
+  paragraph.insert(0, [new Y.XmlText(text)]);
+  return paragraph;
+}
+
+function contentOf(text: Y.XmlText): string {
+  const content: unknown = text.toJSON();
+  if (typeof content !== "string")
+    throw new Error("expected paragraph text content");
+  return content;
+}
+
+export function paragraphTexts(fragment: Y.XmlFragment): string[] {
+  const paragraphs: string[] = [];
+  for (let index = 0; index < fragment.length; index += 1) {
+    const paragraph: unknown = fragment.get(index);
+    if (!(paragraph instanceof Y.XmlElement)) {
+      throw new Error("expected a body paragraph");
+    }
+    const text: unknown = paragraph.get(0);
+    if (!(text instanceof Y.XmlText))
+      throw new Error("expected paragraph text");
+    paragraphs.push(contentOf(text));
+  }
+  return paragraphs;
+}
+
+function paragraphTextAt(fragment: Y.XmlFragment, index: number): Y.XmlText {
+  const paragraph = fragment.get(index);
+  if (!(paragraph instanceof Y.XmlElement)) {
+    throw new Error(`expected paragraph ${String(index)}`);
+  }
+  const text = paragraph.get(0);
+  if (!(text instanceof Y.XmlText)) {
+    throw new Error(`expected text in paragraph ${String(index)}`);
+  }
+  return text;
+}
+
+/** A change to the body, made where the words it names are found. */
+export type BodyEdit = (fragment: Y.XmlFragment) => void;
+
+function locate(text: Y.XmlText, word: string): number {
+  const at = contentOf(text).indexOf(word);
+  if (at < 0) throw new Error(`expected "${word}" in the paragraph`);
+  return at;
+}
+
+/** Every edit names the paragraph it changes, counting from 0. */
+export const edits = {
+  /** A word at the end of the line. */
+  append:
+    (paragraph: number, word: string): BodyEdit =>
+    (fragment) => {
+      const text = paragraphTextAt(fragment, paragraph);
+      text.insert(text.length, ` ${word}`);
+    },
+  /** A word right after `anchor`, in the middle of the line. */
+  after:
+    (paragraph: number, anchor: string, word: string): BodyEdit =>
+    (fragment) => {
+      const text = paragraphTextAt(fragment, paragraph);
+      text.insert(locate(text, anchor) + anchor.length, ` ${word}`);
+    },
+  /** A word removed, with the space before it. */
+  remove:
+    (paragraph: number, word: string): BodyEdit =>
+    (fragment) => {
+      const text = paragraphTextAt(fragment, paragraph);
+      text.delete(locate(text, word) - 1, word.length + 1);
+    },
+  /** A word typed over. */
+  replace:
+    (paragraph: number, from: string, to: string): BodyEdit =>
+    (fragment) => {
+      const text = paragraphTextAt(fragment, paragraph);
+      const at = locate(text, from);
+      text.delete(at, from.length);
+      text.insert(at, to);
+    },
+  /** A whole paragraph deleted. */
+  removeParagraph:
+    (paragraph: number): BodyEdit =>
+    (fragment) =>
+      fragment.delete(paragraph, 1),
+  /** A new paragraph, so that it is paragraph `paragraph` afterwards. */
+  insertParagraph:
+    (paragraph: number, text: string): BodyEdit =>
+    (fragment) =>
+      fragment.insert(paragraph, [paragraphElement(text)]),
+} as const;
+
+/** What `readBodyDelivery` answers for one document. */
+export interface BodyDeliveryReading {
+  readonly inFlight: boolean;
+  readonly owed: boolean;
+  readonly confirmed: {
+    readonly publishedSeq: number | null;
+    readonly revision: number;
+  } | null;
+}
+
+const bodyDeliverySchema = z.object({
+  inFlight: z.boolean(),
+  owed: z.boolean(),
+  confirmed: z
+    .object({
+      publishedSeq: z.number().nullable(),
+      revision: z.number(),
+    })
+    .nullable(),
+});
+
+/** A method of the session handle that the base does not have, called by name. */
+function callHandle(
+  handle: OpenEpicStoreHandle,
+  method: string,
+  args: readonly unknown[],
+): unknown {
+  const member: unknown = Reflect.get(handle, method);
+  if (typeof member !== "function") {
+    throw new Error(`expected the session handle to offer ${method}`);
+  }
+  const answer: unknown = Reflect.apply(member, handle, args);
+  return answer;
+}
+
+/** The same structured check the n2 rig makes: a state the person could see. */
+export interface ReleaseRigSnapshot {
+  /** What the window shows. */
+  readonly shown: readonly string[] | null;
+  /** What the computer holds. */
+  readonly computer: readonly string[];
+  /** What the pool holds. */
+  readonly pool: readonly string[];
+  /** The host of the body the window keeps showing in place of the new copy. */
+  readonly held: string | null;
+  /** The pill: the window owes something. */
+  readonly unsynced: boolean;
+  readonly poolWrites: number;
+  readonly computerWrites: number;
+  /** The body writer's suspend/resume calls, as `<host>:<suspended>`. */
+  readonly suspensions: readonly string[];
+  /** Handles kept alive for the document beside the current one. */
+  readonly retained: number;
+  readonly carrySources: number;
+}
+
+export interface SeedOptions {
+  /** The paragraphs of the computer's copy. */
+  readonly paragraphs: readonly string[];
+  readonly position?: number;
+  /** The computer's seed states that it holds the pool's document up to now. */
+  readonly receipt?: "pool-document";
+  /** Typed in the window after the computer's handle is installed, before its seed arrives. */
+  readonly typedBeforeSeed?: BodyEdit;
+}
+
+export interface ReleaseRig {
+  readonly artifactId: string;
+  /** The window's edit, made in the editor the tile shows. */
+  readonly type: (edit: BodyEdit) => Promise<void>;
+  /** The same edit, with the worker not yet told: typed and not sent. */
+  readonly typeWithoutSending: (edit: BodyEdit) => void;
+  /** The worker is told, and sends. */
+  readonly send: () => Promise<void>;
+  /** The other window's word, at the end of the line on the pool. */
+  readonly otherWindowTypesOnPool: (word: string) => void;
+  /** The pool takes what w2 sent and answers it. */
+  readonly poolAnswers: (
+    position: number | undefined,
+    /** How many of the window's batches the pool takes first; all by default. */
+    take: number | undefined,
+  ) => Promise<void>;
+  /** What the window's session for the pool says about the document's delivery. */
+  readonly poolDelivery: () => BodyDeliveryReading;
+  readonly poolUndeliveredBodyIds: () => readonly string[];
+  readonly observePoolDelivery: (listener: () => void) => () => void;
+  /** The pool's lane drops: the pool is gone. */
+  readonly poolLeaves: () => Promise<void>;
+  /** The task is served by the computer; its seed arrives. */
+  readonly computerSeeds: (seed: SeedOptions) => Promise<void>;
+  /** The computer the window is on takes what was sent and answers it. */
+  readonly sameComputerAnswers: () => Promise<void>;
+  /** That computer's lane drops. */
+  readonly sameComputerAway: () => void;
+  /**
+   * That computer comes back with `paragraphs`, which may lack words it had
+   * confirmed, on a new document, in a new authority epoch or the same one.
+   */
+  readonly sameComputerReturns: (
+    paragraphs: readonly string[],
+    epoch: "same" | "new",
+  ) => Promise<void>;
+  /** From now on the computer takes what it is sent and never answers. */
+  readonly computerStopsAnswering: () => void;
+  /** That computer's lane drops. */
+  readonly computerAway: () => void;
+  /** The same computer's lane comes back, with what it saved; it answers again. */
+  readonly computerComesBack: (position: number) => Promise<void>;
+  /** What the computer has saved, paragraph by paragraph. */
+  readonly computerSaved: () => readonly string[];
+  /** The person closes the document's tile, or opens it again. */
+  readonly closeTile: () => void;
+  readonly openTile: () => Promise<void>;
+  /**
+   * The task moves to a pool again, with a new session. Its copy of the
+   * document is `paragraphs` at `position`; from here it is the server the
+   * window is served by.
+   */
+  readonly secondPoolSeeds: (
+    paragraphs: readonly string[],
+    position: number | undefined,
+  ) => Promise<void>;
+  /** The computer takes in the pool's saved revision of w2's word. */
+  readonly computerEdits: (
+    edit: BodyEdit,
+    position: number | undefined,
+    delivery: "now" | "frame-only",
+  ) => Promise<void>;
+  /** The computer's frame is processed. */
+  readonly drive: () => Promise<void>;
+  readonly snapshot: () => ReleaseRigSnapshot;
+  /**
+   * Drive the servers until the window reaches `goal`, or fail with the last
+   * difference. Nothing here waits for a time to pass.
+   */
+  readonly reaches: (goal: {
+    readonly text: readonly string[];
+    /** `any`: the same paragraphs, wherever they sit. */
+    readonly order: "exact" | "any";
+  }) => Promise<void>;
+}
+
+export interface ReleaseRigOptions {
+  readonly name: string;
+  /** The document before anyone typed. */
+  readonly paragraphs: readonly string[];
+  /**
+   * The minor each host agreed for `artifact.subscribe` on its connection. A
+   * real server always agrees on one; the app reads it before it decides
+   * whether a new server's copy may be taken. 5 is the current one.
+   */
+  readonly minors: { readonly pool: number; readonly computer: number };
+  /** The window never moves to the pool; only the computer's `sameComputer*` calls apply. */
+  readonly staysOnComputer: boolean;
+}
+
+/** Reset what the registry, workers and stores keep between tests. */
+export function prepareHeldBodyReleaseWorld(): () => void {
+  window.localStorage.clear();
+  __getOpenEpicRegistryForTests().disposeAll();
+  __resetEpicParkingForTests();
+  __setAgentActivityPlaneAnsweringForTests();
+  resetFakeDurableStreamTransports();
+  installTestEpicSessionEnvironment(defaultTestEpicSessionEnvironment());
+  setTestEffectiveHost("host-a", true);
+  const previousWorkerFactory = getEpicRuntimeWorkerFactoryOverride();
+  return () => {
+    __getOpenEpicRegistryForTests().disposeAll();
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    __resetEpicParkingForTests();
+    __resetAgentActivityStoreForTests();
+    useSelectionAuthorityStore.getState().reset();
+    __setEpicRuntimeWorkerFactoryForTests(previousWorkerFactory);
+    setDesktopEpicOwnershipBridge(null);
+    useAuthStore.setState({
+      status: "signed-out",
+      profile: null,
+      contextMetadata: null,
+    });
+  };
+}
+
+export async function openReleaseRig(
+  options: ReleaseRigOptions,
+): Promise<ReleaseRig> {
+  const { name, paragraphs: initialParagraphs } = options;
+  const epicId = `epic-${name}`;
+  const tabId = `tab-${name}`;
+  const artifactId = `spec-${name}`;
+  const base = 3000;
+  useAuthStore.setState({
+    status: "signed-in",
+    profile: {
+      userId: "synthetic-user",
+      userName: "synthetic-user",
+      email: "synthetic-user",
+    },
+    contextMetadata: { userId: "synthetic-user", username: "synthetic-user" },
+  });
+  installTestEpicSessionEnvironment({
+    ...defaultTestEpicSessionEnvironment(),
+    openTransport: (hostId) => {
+      const transport = fakeDurableStreamTransports().opener(hostId);
+      const minor =
+        hostId === POOL_HOST_ID ? options.minors.pool : options.minors.computer;
+      return {
+        ...transport,
+        wsStreamClient: {
+          ...transport.wsStreamClient,
+          getMethodSchemaVersion: (method) =>
+            method === "artifact.subscribe" ? { major: 1, minor } : null,
+        },
+      };
+    },
+  });
+  const controller = getEpicSessionController();
+  const registry = __getOpenEpicRegistryForTests();
+  const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
+
+  const bodyOf = (doc: Y.Doc) =>
+    doc.getXmlFragment(artifactBodyFragmentName(artifactId));
+  const served = (clientId: number, paragraphs: readonly string[]) => {
+    const doc = paragraphBodyDoc(artifactId, paragraphs, clientId);
+    onTestFinished(() => doc.destroy());
+    return doc;
+  };
+  const stateSnapshot = (authorityEpoch: string) => {
+    const frame = epicStateSubscribeServerFrameSchemaV11.parse({
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      basis: "cold",
+      authorityEpoch,
+      position: 0,
+      reconciledWithCloud: false,
+      epicMeta: {
+        revision: 0,
+        meta: { title: "Release task", updatedAt: 1000 },
+      },
+      artifactRecords: [
+        {
+          kind: "spec",
+          id: artifactId,
+          folderName: `${artifactId}-folder`,
+          title: "Synthetic artifact",
+          createdAt: 1000,
+          updatedAt: 1000,
+          createdManually: true,
+          parentId: null,
+          revision: 1,
+        },
+      ],
+      deletedArtifacts: [],
+      roleClaims: { revision: 0, claims: [] },
+      commentThreads: [],
+    });
+    if (frame.kind !== "snapshot") throw new Error("expected state snapshot");
+    return frame;
+  };
+
+  // The frames a server sends on the document stream, with a position where
+  // the server states one.
+  const sendDoc = (
+    lane: CapturedPoolBodyLane,
+    guid: string,
+    doc: Y.Doc,
+    extra: {
+      readonly position: number | undefined;
+      readonly receipt: ArtifactSeedCoverage | undefined;
+    },
+  ) => {
+    const frame = artifactSubscribeServerFrameSchemaV15.parse({
+      kind: "doc",
+      hasBinaryPayload: true,
+      authorityEpoch: lane.authorityEpoch,
+      artifactId,
+      docGuid: guid,
+      stateVectorBase64: encodeDocStateVectorBase64(doc),
+      ...(extra.position === undefined ? {} : { publishedSeq: extra.position }),
+      ...(extra.receipt === undefined ? {} : { seedCoverage: extra.receipt }),
+    });
+    if (frame.kind !== "doc") throw new Error("expected artifact doc frame");
+    lane.callbacks.onDoc(frame, Y.encodeStateAsUpdate(doc));
+  };
+  const sendUpdate = (
+    lane: CapturedPoolBodyLane,
+    guid: string,
+    update: Uint8Array,
+    position: number | undefined,
+  ) => {
+    const frame = artifactSubscribeServerFrameSchemaV15.parse({
+      kind: "docUpdate",
+      hasBinaryPayload: true,
+      authorityEpoch: lane.authorityEpoch,
+      artifactId,
+      docGuid: guid,
+      ...(position === undefined ? {} : { publishedSeq: position }),
+    });
+    if (frame.kind !== "docUpdate") throw new Error("expected update frame");
+    lane.callbacks.onDocUpdate(frame, update);
+  };
+  const sendAck = (
+    lane: CapturedPoolBodyLane,
+    guid: string,
+    doc: Y.Doc,
+    position: number | undefined,
+  ) => {
+    const frame = artifactSubscribeServerFrameSchemaV15.parse({
+      kind: "docAck",
+      hasBinaryPayload: false,
+      authorityEpoch: lane.authorityEpoch,
+      artifactId,
+      docGuid: guid,
+      coverageStateVectorBase64: encodeDocStateVectorBase64(doc),
+      ...(position === undefined ? {} : { publishedSeq: position }),
+    });
+    if (frame.kind !== "docAck") throw new Error("expected ack frame");
+    lane.callbacks.onDocAck(frame);
+  };
+
+  // The tile: it shows and writes the held body while one is held, and the
+  // current handle's otherwise.
+  const tile: {
+    handle: OpenEpicStoreHandle | null;
+    release: () => void;
+    readonly suspensions: string[];
+  } = { handle: null, release: () => {}, suspensions: [] };
+  // The person closed the document's tile: nothing shows or writes the body.
+  const tileClosed = { now: false };
+  const followTile = () => {
+    if (tileClosed.now) return;
+    const current = registry.peek(epicId);
+    const shownBy =
+      registry.heldArtifactBody(epicId, artifactId)?.source ?? current;
+    if (shownBy === null || shownBy === tile.handle) return;
+    const releasePrevious = tile.release;
+    const releaseLease = shownBy.store
+      .getState()
+      .acquireArtifactBodyLease(artifactId);
+    const unmount = shownBy.observeMountedBody?.(artifactId);
+    const stopWriter = shownBy.registerBodyWriter?.(artifactId, (suspended) =>
+      tile.suspensions.push(`${shownBy.hostId}:${String(suspended)}`),
+    );
+    tile.handle = shownBy;
+    tile.release = () => {
+      stopWriter?.();
+      unmount?.();
+      releaseLease();
+    };
+    releasePrevious();
+  };
+  onTestFinished(() => tile.release());
+  const shownFragment = () => {
+    followTile();
+    const fragment = tile.handle?.store
+      .getState()
+      .getArtifactFragment(artifactId);
+    assertTestFixture(fragment, "expected the tile's body");
+    return fragment;
+  };
+  const readShown = (): readonly string[] | null => {
+    followTile();
+    const fragment = tile.handle?.store
+      .getState()
+      .getArtifactFragment(artifactId);
+    return fragment === null || fragment === undefined
+      ? null
+      : paragraphTexts(fragment);
+  };
+
+  const flushAll = async () => {
+    for (let pass = 0; pass < 6; pass += 1)
+      await act(async () => {
+        for (const worker of spy.workers) await worker.flush();
+      });
+    followTile();
+  };
+
+  // The window opens on the person's computer, holds nothing, and is moved to
+  // the pool.
+  setTestEffectiveHost("host-a", true);
+  openTestEpicTab(tabId, epicId, "Release task");
+  controller.attachSurface(epicId, tabId);
+  const openHost = async (hostId: string, index: number, epoch: string) => {
+    const previous = index === 0 ? null : registry.peek(epicId);
+    setTestEffectiveHost(hostId, true);
+    await waitFor(() => expect(spy.sessions).toHaveLength(index + 1));
+    const session = spy.sessions.at(index);
+    assertPoolTaskLanes(session, "expected the host's task lanes");
+    act(() => {
+      session.status.onConnectionStatus("open", null, null, null);
+      session.state.onConnectionStatus("open", null, null, null);
+      session.status.onSnapshot(poolStatusLaneSnapshot(epoch), true);
+      session.state.onSnapshot(stateSnapshot(epoch));
+    });
+    await waitFor(() => {
+      const current = registry.peek(epicId);
+      expect(current).not.toBeNull();
+      expect(current).not.toBe(previous);
+    });
+    const handle = registry.peek(epicId);
+    assertTestFixture(handle, "expected the host's handle");
+    // The first host's body is demanded by a lease alone; later hosts' by the tile.
+    const releaseFirstLease =
+      index === 0
+        ? handle.store.getState().acquireArtifactBodyLease(artifactId)
+        : () => {};
+    if (index > 0) followTile();
+    const liveLane = () =>
+      session.bodyLanes.find(
+        (lane) =>
+          lane.artifactId === artifactId &&
+          lane.authorityEpoch === epoch &&
+          !lane.closed,
+      );
+    await waitFor(() => expect(liveLane()).toBeDefined());
+    const lane = liveLane();
+    assertTestFixture(lane, "expected the host's body lane");
+    const worker = spy.workers.at(index);
+    assertTestFixture(worker, "expected the host's worker");
+    return {
+      session,
+      handle,
+      lane,
+      worker,
+      epoch,
+      guid: `${epoch}-guid`,
+      releaseFirstLease,
+    };
+  };
+
+  const source = await openHost("host-a", 0, `${name}-first-epoch`);
+  const sourceDoc = served(base, initialParagraphs);
+  await act(async () => {
+    sendDoc(source.lane, source.guid, sourceDoc, {
+      position: undefined,
+      receipt: undefined,
+    });
+    await source.worker.flush();
+  });
+  await waitFor(() =>
+    expect(
+      source.handle.store.getState().getArtifactBodyAvailability(artifactId),
+    ).toBe("ready"),
+  );
+  if (options.staysOnComputer) {
+    followTile();
+    source.releaseFirstLease();
+  } else {
+    source.releaseFirstLease();
+  }
+
+  // w2 on the pool.
+  const poolDoc = served(base + 1, initialParagraphs);
+  const poolBeforeOtherWindow = { vector: Y.encodeStateVector(poolDoc) };
+  const openOnPool = async () => {
+    const opened = await openHost(POOL_HOST_ID, 1, `${name}-pool`);
+    await act(async () => {
+      sendDoc(opened.lane, opened.guid, poolDoc, {
+        position: 70,
+        receipt: undefined,
+      });
+      await opened.worker.flush();
+    });
+    await waitFor(() =>
+      expect(
+        opened.handle.store.getState().getArtifactBodyAvailability(artifactId),
+      ).toBe("ready"),
+    );
+    await flushAll();
+    expect(registry.heldArtifactBody(epicId, artifactId)).toBeNull();
+    expect(tile.handle).toBe(opened.handle);
+    return opened;
+  };
+  const poolSession = options.staysOnComputer ? null : await openOnPool();
+  const pool = () => {
+    assertTestFixture(poolSession, "the window never moved to the pool");
+    return poolSession;
+  };
+
+  let poolTaken = 0;
+  let sourceTaken = 0;
+  const computerRef: {
+    doc: Y.Doc | null;
+    lane: CapturedPoolBodyLane | null;
+    worker: { flush: () => Promise<void> } | null;
+    epoch: string;
+    guid: string;
+    taken: number;
+    /** Whether the server acknowledges what it takes. */
+    answers: boolean;
+    /** The position the server's copy stated. */
+    position: number | undefined;
+  } = {
+    answers: true,
+    position: undefined,
+    doc: null,
+    lane: null,
+    worker: null,
+    epoch: "",
+    guid: "",
+    taken: 0,
+  };
+
+  // The computer takes and acknowledges whatever w2 sends it.
+  const serveComputer = async () => {
+    const { lane, doc, worker } = computerRef;
+    if (lane === null || doc === null || worker === null) return;
+    for (;;) {
+      await flushAll();
+      const writes = lane.updates.slice(computerRef.taken);
+      if (writes.length === 0) return;
+      computerRef.taken = lane.updates.length;
+      for (const { update } of writes) Y.applyUpdate(doc, update);
+      if (!computerRef.answers) continue;
+      await act(async () => {
+        sendAck(lane, computerRef.guid, doc, undefined);
+        await worker.flush();
+      });
+    }
+  };
+
+  const snapshot = (): ReleaseRigSnapshot => ({
+    shown: readShown(),
+    computer:
+      computerRef.doc === null ? [] : paragraphTexts(bodyOf(computerRef.doc)),
+    pool: paragraphTexts(bodyOf(poolDoc)),
+    held: registry.heldArtifactBody(epicId, artifactId)?.source.hostId ?? null,
+    unsynced: registry.hasUnsyncedEdits(epicId),
+    poolWrites: poolSession?.lane.updates.length ?? 0,
+    computerWrites: computerRef.lane?.updates.length ?? 0,
+    suspensions: [...tile.suspensions],
+    retained: registry.retainedCountForTests(epicId),
+    carrySources: registry.bodyCarrySources(epicId).length,
+  });
+
+  return {
+    artifactId,
+    type: async (edit) => {
+      edit(shownFragment());
+      await serveComputer();
+      await flushAll();
+    },
+    typeWithoutSending: (edit) => edit(shownFragment()),
+    send: async () => {
+      await flushAll();
+    },
+    otherWindowTypesOnPool: (word) => {
+      const otherWindow = new Y.Doc();
+      otherWindow.clientID = base + 2;
+      onTestFinished(() => otherWindow.destroy());
+      Y.applyUpdate(otherWindow, Y.encodeStateAsUpdate(poolDoc));
+      edits.append(0, word)(bodyOf(otherWindow));
+      Y.applyUpdate(
+        poolDoc,
+        Y.encodeStateAsUpdate(otherWindow, poolBeforeOtherWindow.vector),
+      );
+    },
+    poolAnswers: async (position, take) => {
+      await waitFor(() =>
+        expect(pool().lane.updates.length).toBeGreaterThan(poolTaken),
+      );
+      const writes = pool().lane.updates.slice(
+        poolTaken,
+        take === undefined ? undefined : poolTaken + take,
+      );
+      poolTaken += writes.length;
+      for (const { update } of writes) Y.applyUpdate(poolDoc, update);
+      await act(async () => {
+        sendAck(pool().lane, pool().guid, poolDoc, position);
+        await pool().worker.flush();
+      });
+      await flushAll();
+    },
+    poolDelivery: () =>
+      bodyDeliverySchema.parse(
+        callHandle(pool().handle, "readBodyDelivery", [artifactId]),
+      ),
+    poolUndeliveredBodyIds: () =>
+      z
+        .array(z.string())
+        .parse(callHandle(pool().handle, "undeliveredBodyIds", [])),
+    observePoolDelivery: (listener) => {
+      const stop = callHandle(pool().handle, "observeBodyDelivery", [listener]);
+      if (typeof stop !== "function") {
+        throw new Error(
+          "expected observeBodyDelivery to return a stop function",
+        );
+      }
+      return () => {
+        Reflect.apply(stop, undefined, []);
+      };
+    },
+    computerStopsAnswering: () => {
+      computerRef.answers = false;
+    },
+    computerAway: () => {
+      const { lane } = computerRef;
+      assertTestFixture(lane, "the computer has no lane");
+      act(() =>
+        lane.callbacks.onConnectionStatus("reconnecting", null, null, null),
+      );
+    },
+    computerComesBack: async (position) => {
+      const { lane, doc, worker } = computerRef;
+      assertTestFixture(lane, "the computer has no lane");
+      assertTestFixture(doc, "the computer has not seeded yet");
+      assertTestFixture(worker, "the computer has no worker");
+      computerRef.answers = true;
+      await act(async () => {
+        lane.callbacks.onConnectionStatus("open", null, null, null);
+        sendDoc(lane, computerRef.guid, doc, { position, receipt: undefined });
+        await worker.flush();
+      });
+      await serveComputer();
+    },
+    computerSaved: () => {
+      assertTestFixture(computerRef.doc, "the computer has not seeded yet");
+      return paragraphTexts(bodyOf(computerRef.doc));
+    },
+    closeTile: () => {
+      tileClosed.now = true;
+      tile.release();
+      tile.release = () => {};
+      tile.handle = null;
+    },
+    openTile: async () => {
+      tileClosed.now = false;
+      followTile();
+      // A tile that opens again asks the server for the body again, and the
+      // server answers a new subscription with its copy.
+      const { lane: lastLane, doc, worker } = computerRef;
+      assertTestFixture(lastLane, "the server has no lane");
+      assertTestFixture(doc, "the server has no copy");
+      assertTestFixture(worker, "the server has no worker");
+      const session = spy.sessions.at(3);
+      assertTestFixture(session, "the second pool has no session");
+      const freshLane = () =>
+        session.bodyLanes.find(
+          (lane) =>
+            lane.artifactId === artifactId &&
+            lane.authorityEpoch === computerRef.epoch &&
+            !lane.closed &&
+            lane !== lastLane,
+        );
+      if (lastLane.closed) {
+        await waitFor(() => expect(freshLane()).toBeDefined());
+        const reopened = freshLane();
+        assertTestFixture(reopened, "expected the reopened body lane");
+        computerRef.lane = reopened;
+        computerRef.taken = 0;
+        await act(async () => {
+          sendDoc(reopened, computerRef.guid, doc, {
+            position: computerRef.position,
+            receipt: undefined,
+          });
+          await worker.flush();
+        });
+      }
+      await serveComputer();
+    },
+    secondPoolSeeds: async (paragraphs, position) => {
+      const next = await openHost(POOL_HOST_ID, 3, `${name}-pool-2`);
+      const doc = served(base + 5, paragraphs);
+      computerRef.doc = doc;
+      computerRef.lane = next.lane;
+      computerRef.worker = next.worker;
+      computerRef.epoch = next.epoch;
+      computerRef.guid = next.guid;
+      computerRef.taken = 0;
+      computerRef.answers = true;
+      computerRef.position = position;
+      await act(async () => {
+        sendDoc(next.lane, next.guid, doc, { position, receipt: undefined });
+        await next.worker.flush();
+      });
+      await serveComputer();
+    },
+    sameComputerAnswers: async () => {
+      await waitFor(() =>
+        expect(source.lane.updates.length).toBeGreaterThan(sourceTaken),
+      );
+      for (const { update } of source.lane.updates.slice(sourceTaken))
+        Y.applyUpdate(sourceDoc, update);
+      sourceTaken = source.lane.updates.length;
+      await act(async () => {
+        sendAck(source.lane, source.guid, sourceDoc, undefined);
+        await source.worker.flush();
+      });
+      await flushAll();
+    },
+    sameComputerAway: () =>
+      act(() =>
+        source.lane.callbacks.onConnectionStatus(
+          "reconnecting",
+          null,
+          null,
+          null,
+        ),
+      ),
+    sameComputerReturns: async (paragraphs, epoch) => {
+      const nextEpoch = epoch === "new" ? `${source.epoch}-2` : source.epoch;
+      if (epoch === "new")
+        act(() => {
+          source.session.status.onSnapshot(
+            poolStatusLaneSnapshot(nextEpoch),
+            true,
+          );
+          source.session.state.onSnapshot(stateSnapshot(nextEpoch));
+        });
+      await flushAll();
+      const live = () =>
+        source.session.bodyLanes
+          .filter((lane) => lane.artifactId === artifactId && !lane.closed)
+          .at(-1);
+      await waitFor(() => expect(live()?.authorityEpoch).toBe(nextEpoch));
+      const lane = live();
+      assertTestFixture(lane, "expected the computer's body lane");
+      const returned = served(base + 4, paragraphs);
+      computerRef.doc = returned;
+      computerRef.lane = lane;
+      computerRef.worker = source.worker;
+      computerRef.epoch = nextEpoch;
+      computerRef.guid = `${source.guid}-2`;
+      computerRef.taken = lane.updates.length;
+      act(() => lane.callbacks.onConnectionStatus("open", null, null, null));
+      await act(async () => {
+        sendDoc(lane, computerRef.guid, returned, {
+          position: undefined,
+          receipt: undefined,
+        });
+        await source.worker.flush();
+      });
+      await serveComputer();
+    },
+    poolLeaves: async () => {
+      const { session, lane } = pool();
+      assertPoolTaskLanes(session, "expected the pool's task lanes");
+      act(() => {
+        lane.callbacks.onConnectionStatus("reconnecting", null, null, null);
+        session.status.onConnectionStatus("reconnecting", null, null, null);
+        session.state.onConnectionStatus("reconnecting", null, null, null);
+      });
+      await flushAll();
+    },
+    computerSeeds: async (seed) => {
+      const computer = await openHost("host-a", 2, `${name}-computer`);
+      const doc = served(base + 3, seed.paragraphs);
+      computerRef.doc = doc;
+      computerRef.lane = computer.lane;
+      computerRef.worker = computer.worker;
+      computerRef.epoch = computer.epoch;
+      computerRef.guid = computer.guid;
+      if (seed.typedBeforeSeed !== undefined) {
+        seed.typedBeforeSeed(shownFragment());
+        await flushAll();
+      }
+      const receipt =
+        seed.receipt === undefined
+          ? undefined
+          : {
+              docGuid: pool().guid,
+              snapshotBase64: btoa(
+                Array.from(Y.encodeSnapshot(Y.snapshot(poolDoc)), (byte) =>
+                  String.fromCharCode(byte),
+                ).join(""),
+              ),
+            };
+      await act(async () => {
+        sendDoc(computer.lane, computer.guid, doc, {
+          position: seed.position,
+          receipt,
+        });
+        await computer.worker.flush();
+      });
+      await serveComputer();
+    },
+    computerEdits: async (edit, position, delivery) => {
+      const { doc, lane, worker } = computerRef;
+      assertTestFixture(doc, "the computer has not seeded yet");
+      assertTestFixture(lane, "the computer has no lane");
+      assertTestFixture(worker, "the computer has no worker");
+      const before = Y.encodeStateVector(doc);
+      edit(bodyOf(doc));
+      const update = Y.encodeStateAsUpdate(doc, before);
+      if (delivery === "now") {
+        await act(async () => {
+          sendUpdate(lane, computerRef.guid, update, position);
+          await worker.flush();
+        });
+        await serveComputer();
+      } else {
+        act(() => sendUpdate(lane, computerRef.guid, update, position));
+      }
+    },
+    drive: async () => {
+      await serveComputer();
+    },
+    snapshot,
+    reaches: async (goal) => {
+      await waitFor(
+        async () => {
+          await serveComputer();
+          const now = snapshot();
+          const arranged = (texts: readonly string[] | null) =>
+            goal.order === "exact" || texts === null
+              ? texts
+              : [...texts].sort();
+          const wanted = arranged(goal.text);
+          expect({
+            ...now,
+            shown: arranged(now.shown),
+            computer: arranged(now.computer),
+          }).toMatchObject({
+            shown: wanted,
+            computer: wanted,
+            held: null,
+            unsynced: false,
+            retained: 0,
+            carrySources: 0,
+          });
+        },
+        { timeout: 4000 },
+      );
+    },
+  };
+}
+
+/** How many times `word` appears across the paragraphs. */
+export function occurrences(texts: readonly string[], word: string): number {
+  return texts.join(" ").split(word).length - 1;
+}

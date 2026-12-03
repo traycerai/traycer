@@ -165,15 +165,21 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  * Version 21 adds `carry-provisional-records` and `retire-provisional-records`.
  * A v20 worker throws on either, which is fatal for the runtime.
  *
- * Version 22 carries `pendingMove` on every chat record row and drops the
+ * Version 22 adds `body/offered`. A v21 worker never says that a batch is
+ * unanswered, so main would read "none in flight" while one is.
+ *
+ * Version 23 adds `body/pause-sending`. A v22 worker answers it `unserved` and
+ * goes on sending, so main would never read a pause as in force.
+ *
+ * Version 24 carries `pendingMove` on every chat record row and drops the
  * terminal-agent record commands (`apply-tui-agent-records`,
  * `apply-tui-agent-record-delta`, `apply-tui-agent-record-touches` and the two
  * `mark-tui-agent-records-*`) and the terminal-agent half of version 21's two.
- * A v21 peer would project a row the host is still converting as an openable
- * chat, and a v21 main's terminal-agent command throws in a v22 worker as an
+ * A v23 peer would project a row the host is still converting as an openable
+ * chat, and a v23 main's terminal-agent command throws in a v24 worker as an
  * unknown command.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 22;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 24;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -407,11 +413,42 @@ export type MainToWorkerEvent =
     }
   | { readonly kind: "shutdown" };
 
+/**
+ * The `docAck` or whole copy that covered renderer edits: the document and
+ * attachment of the lane that delivered it, and the chain position it stated,
+ * if any.
+ */
+export interface BodyCutAcknowledgement {
+  readonly docGuid: string | null;
+  readonly attachment: AttachmentId;
+  readonly publishedSeq?: number;
+}
+
 /** Exact renderer edits proven by this worker's authority-only replica. */
 export interface BodyCutCoverage {
   readonly docKey: string;
   readonly binding: WriteBinding;
+  /**
+   * Empty when the server only stated a position, with `acknowledgement`
+   * naming it: after the acknowledgements already delivered for its document,
+   * and before any later one.
+   */
   readonly sequences: readonly number[];
+  /**
+   * Present only when a `docAck` or a whole copy covered them; absent for a
+   * delta seed or a replay.
+   */
+  readonly acknowledgement?: BodyCutAcknowledgement;
+}
+
+/**
+ * Whether the server was given edits of one document that it has not answered.
+ * Posted as it changes, on the port the call replies use: a reply posted after
+ * a batch was sent or answered never overtakes it.
+ */
+export interface BodyOffered {
+  readonly docKey: string;
+  readonly offered: boolean;
 }
 
 export type WorkerToMainEvent =
@@ -485,6 +522,7 @@ export type WorkerToMainEvent =
       readonly update: Uint8Array;
     }
   | ({ readonly kind: "body/cuts-covered" } & BodyCutCoverage)
+  | ({ readonly kind: "body/offered" } & BodyOffered)
   | {
       /** A remote presence frame for one body, for main's `Awareness`. */
       readonly kind: "body/awareness-in";
@@ -875,6 +913,7 @@ const WORKER_TO_MAIN_EVENT_COVERAGE: {
   "accounting/settle": true,
   "body/doc-in": true,
   "body/cuts-covered": true,
+  "body/offered": true,
   "body/awareness-in": true,
 };
 
@@ -1216,9 +1255,9 @@ export interface RuntimeWorkerCallMap {
       /**
        * WHY a demote was refused. `null` when it was accepted.
        *
-       * Main's behaviour is the same for every refusal - keep the live doc,
-       * re-arm the window - so this does not branch anything today. It crosses
-       * because the reasons are not interchangeable to a READER: `pinned` says
+       * Main keeps the live doc on every refusal, and a named body that is
+       * refused as `pinned` keeps following its proof, because the room stays
+       * in use. The reasons are not interchangeable: `pinned` says
        * the room is still in use and will settle later, `newer-generation`
        * says these bytes belong to a body that has been replaced, and
        * `not-held` says the worker has nothing to settle into. A demote
@@ -1244,6 +1283,18 @@ export interface RuntimeWorkerCallMap {
           readonly admission: "prepare" | "commit" | "cancel";
           readonly attemptId: CompletionId;
         }
+      /**
+       * A read check, with no write admission: whether the named lane's
+       * covered copy, as served at this generation and document, is still
+       * `seedSnapshot`. It answers on a read-only lane and before a writable
+       * role alike, and nothing is placed, reserved or sent. For acknowledged
+       * words already proved against that seed.
+       */
+      | {
+          readonly admission: "read";
+          readonly attemptId?: undefined;
+          readonly update: null;
+        }
     );
     readonly response: {
       readonly covered: boolean;
@@ -1265,6 +1316,14 @@ export interface RuntimeWorkerCallMap {
       readonly artifactId?: string;
     };
     readonly response: ArtifactBodyCarryManifest;
+  };
+  /**
+   * Whether document batches may start. Answered once it is in force, so every
+   * batch that started before the reply was reported before it, on this port.
+   */
+  readonly "body/pause-sending": {
+    readonly request: { readonly paused: boolean };
+    readonly response: Readonly<Record<string, never>>;
   };
   /**
    * A local edit leaving the main-thread `Y.Doc` for the body lane.
@@ -1324,6 +1383,12 @@ export interface ArtifactBodyTakeoverSeed {
   readonly docGuid: string;
   readonly update: Uint8Array;
   readonly receipt: ArtifactSeedCoverage | undefined;
+  /**
+   * The chain position this seed derives from, raised by a refresh on the
+   * same document, attachment and generation. Absent when the server stated
+   * none.
+   */
+  readonly publishedSeq?: number;
 }
 
 /** Private renderer/worker evidence. These identities never cross the host wire. */
@@ -1390,6 +1455,10 @@ export interface ArtifactBodyCarryManifest {
     readonly sourceAttachment?: AttachmentId;
     readonly receipt: ArtifactSeedCoverage | null;
     readonly coveredUpdate: Uint8Array | null;
+    /** The server was given edits of this body that it has not answered. */
+    readonly offered: boolean;
+    /** The highest chain position the server stated on this document. */
+    readonly publishedSeq: number | null;
   }[];
 }
 
@@ -1740,6 +1809,7 @@ const RUNTIME_WORKER_CALL_COVERAGE: {
   "body/accept-carry": true,
   "body/takeover-seed": true,
   "body/read-carry": true,
+  "body/pause-sending": true,
   "body/update": true,
   "mutation/apply": true,
   "command/enqueue": true,
@@ -1815,6 +1885,7 @@ const CALL_BUILDERS: {
   "body/accept-carry": (request) => ({ kind: "body/accept-carry", request }),
   "body/takeover-seed": (request) => ({ kind: "body/takeover-seed", request }),
   "body/read-carry": (request) => ({ kind: "body/read-carry", request }),
+  "body/pause-sending": (request) => ({ kind: "body/pause-sending", request }),
   "body/update": (request) => ({ kind: "body/update", request }),
   "mutation/apply": (request) => ({ kind: "mutation/apply", request }),
   "command/enqueue": (request) => ({ kind: "command/enqueue", request }),
@@ -1930,15 +2001,23 @@ export function isWorkerToMainFrame(
     if (!isRecord(value.event)) return false;
     const { kind, docGuid, attachment } = value.event;
     if (kind === "body/cuts-covered") {
-      const { docKey, binding, sequences } = value.event;
+      const { docKey, binding, sequences, acknowledgement } = value.event;
       return (
         isBodyIdentity(docKey) &&
         isBodyIdentity(binding) &&
         Array.isArray(sequences) &&
-        sequences.length > 0 &&
-        sequences.every(isBodySequence)
+        sequences.every(isBodySequence) &&
+        (acknowledgement === undefined
+          ? sequences.length > 0
+          : isBodyCutAcknowledgement(acknowledgement) &&
+            (sequences.length > 0 || statesPosition(acknowledgement)))
       );
     }
+    if (kind === "body/offered")
+      return (
+        isBodyIdentity(value.event.docKey) &&
+        typeof value.event.offered === "boolean"
+      );
     if (
       (kind === "body/doc-in" || kind === "body/awareness-in") &&
       attachment !== undefined
@@ -2223,15 +2302,22 @@ export const CALL_RESPONSE_PARSERS: {
       return null;
     }
     const receipt = artifactSeedCoverageSchema.safeParse(value.seed.receipt);
+    const { publishedSeq } = value.seed;
+    // A malformed position reads as absent, as on the wire: the seed stays
+    // usable and is proved as if the server stated none.
+    const positioned =
+      isBodySequence(publishedSeq) && publishedSeq > 0 ? publishedSeq : null;
     return {
       seed: {
         generation,
         docGuid,
         update,
         receipt: receipt.success ? receipt.data : undefined,
+        ...(positioned === null ? {} : { publishedSeq: positioned }),
       },
     };
   },
+  "body/pause-sending": (value) => (isRecord(value) ? {} : null),
   "body/read-carry": (value) => {
     if (!isRecord(value) || typeof value.complete !== "boolean") return null;
     if (!Array.isArray(value.bodies)) return null;
@@ -2268,6 +2354,12 @@ export const CALL_RESPONSE_PARSERS: {
       if (sourceAttachment !== undefined && !isBodyIdentity(sourceAttachment))
         return null;
       if (coveredUpdate !== null && !isUint8Array(coveredUpdate)) return null;
+      if (typeof cut.offered !== "boolean") return null;
+      if (
+        cut.publishedSeq !== null &&
+        !(isBodySequence(cut.publishedSeq) && cut.publishedSeq > 0)
+      )
+        return null;
       const receipt = artifactSeedCoverageSchema.safeParse(cut.receipt);
       seedRequirements.push({
         artifactId,
@@ -2275,6 +2367,8 @@ export const CALL_RESPONSE_PARSERS: {
         ...(sourceAttachment === undefined ? {} : { sourceAttachment }),
         coveredUpdate,
         receipt: receipt.success ? receipt.data : null,
+        offered: cut.offered,
+        publishedSeq: cut.publishedSeq,
       });
     }
     return { ...manifest, seedRequirements };
@@ -2328,6 +2422,23 @@ function isBodyIdentity(value: unknown): value is string {
 
 function isBodySequence(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isBodyCutAcknowledgement(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  const { docGuid, attachment, publishedSeq } = value;
+  return (
+    (docGuid === null || isBodyIdentity(docGuid)) &&
+    isBodyIdentity(attachment) &&
+    (publishedSeq === undefined ||
+      (isBodySequence(publishedSeq) && publishedSeq > 0))
+  );
+}
+
+function statesPosition(acknowledgement: unknown): boolean {
+  return (
+    isRecord(acknowledgement) && acknowledgement.publishedSeq !== undefined
+  );
 }
 
 /** Check the body evidence before a worker handler can consume a grant or cut. */

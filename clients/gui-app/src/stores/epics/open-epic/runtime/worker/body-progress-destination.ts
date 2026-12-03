@@ -16,6 +16,8 @@ type Destination<Cut, Origin> = BodyProgressDestination<
 interface DestinationOptions<Cut, Origin> {
   readonly readBinding: () => WriteBinding | null;
   readonly readTarget: () => BodyTarget | null;
+  /** What refused the room's last seed install, when this app cannot read it. */
+  readonly readUnreadable: () => string | null;
   readonly observeNamedRoom: (listener: () => void) => () => void;
   readonly observePlacement: (
     listener: (producer: BodyProgressProducer) => void,
@@ -72,22 +74,29 @@ export function createBodyProgressDestination<Cut, Origin>(
     subscribe(wake) {
       let demand: object | null = null;
       let proof: BodyTarget | null = null;
+      let unreadable: string | null = null;
       const stopNamedRoom = options.observeNamedRoom(() => {
         const current = read();
+        const refused = options.readUnreadable();
         const demandChanged = demand !== current.demand;
-        const proofChanged = proof !== current.proof;
+        // A refused seed is a seed edge too: the room answered, and the
+        // answer is that this app cannot read it.
+        const proofChanged = proof !== current.proof || unreadable !== refused;
         ({ demand, proof } = current);
+        unreadable = refused;
         if (demandChanged) wake("demand");
         if (proofChanged) wake("proof");
       });
       const stopPlacement = options.observePlacement(wake);
       ({ demand, proof } = read());
+      unreadable = options.readUnreadable();
       return () => {
         stopNamedRoom();
         stopPlacement();
       };
     },
     read,
+    readUnreadable: options.readUnreadable,
     acquire: options.acquire,
     place: options.place,
   };
