@@ -176,7 +176,7 @@ export const PROVIDERS = defineSettingsSection("providers", {
     kind: "group",
     search: { anchor: null },
     label: "Claude artifacts",
-    description: "Whether Claude may publish its own artifacts.",
+    description: "Whether agents can also make Claude artifacts.",
     breadcrumb: "Providers",
     availableWhen: alwaysAvailable,
     keywords: ["artifacts", "publish", "pages"],
@@ -186,8 +186,7 @@ export const PROVIDERS = defineSettingsSection("providers", {
     group: "claudeArtifacts",
     search: { contributesTo: "claudeArtifacts" },
     label: "Allow Claude artifacts",
-    description:
-      "When off, Claude makes Traycer artifacts instead of publishing its own.",
+    description: "When off, agents make Traycer artifacts only.",
     availableWhen: alwaysAvailable,
     keywords: ["artifacts", "publish"],
   },

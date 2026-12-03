@@ -3439,7 +3439,9 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     of a flip until the host's read-back lands, like the switch above.
 
   - **Claude artifacts** (`claude-artifacts-group.tsx`), Claude Code only: one
-    switch, "Allow Claude artifacts", off by default. Off puts
+    switch, "Allow Claude artifacts", off by default. On gives agents Claude's
+    own artifacts on top of Traycer's, never in place of them; off leaves them
+    Traycer artifacts only. Off puts
     `CLAUDE_CODE_DISABLE_ARTIFACT=1` last in the spawn environment of every
     Claude Code chat session the host starts, so neither the shell nor the
     provider's env overrides can undo it; on adds nothing. The auto-mode judge

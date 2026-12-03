@@ -20,8 +20,9 @@ const READ = "providers.claudeArtifacts.get";
 const WRITE = "providers.claudeArtifacts.set";
 
 /**
- * Whether the Claude Code sessions the scoped host starts may use Claude's
- * own artifacts. Claude Code only; off unless the person turns it on.
+ * Whether the Claude Code sessions the scoped host starts may also use
+ * Claude's own artifacts, beside Traycer's. Claude Code only; off unless the
+ * person turns it on.
  */
 export function ClaudeArtifactsGroup(props: {
   readonly providerId: ProviderId;
