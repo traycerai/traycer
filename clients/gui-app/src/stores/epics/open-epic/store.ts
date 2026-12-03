@@ -2028,6 +2028,9 @@ export function createOpenEpicStore(
     if (hasBody(api.getState())) {
       return Promise.resolve();
     }
+    if (servesRetiredRoom(artifactId)) {
+      return Promise.reject(new ArtifactBodyUnavailableError(artifactId));
+    }
     return new Promise<void>((resolve, reject) => {
       let unsubscribe: (() => void) | null = null;
       /**
@@ -2052,6 +2055,10 @@ export function createOpenEpicStore(
       // can never arrive afterwards.
       sessionEndedSettlers.add(abandon);
       unsubscribe = api.subscribe(() => {
+        if (servesRetiredRoom(artifactId)) {
+          abandon();
+          return;
+        }
         if (!hasBody(api.getState())) return;
         unsubscribe?.();
         sessionEndedSettlers.delete(abandon);
@@ -2885,6 +2892,20 @@ export function createOpenEpicStore(
     return state?.installedArm === "legacy" ? "unsupported" : "unknown";
   }
 
+  /**
+   * Whether this session's server serves a document on the revision chain from
+   * the room it left: old text, and a place where typing is acknowledged and
+   * never reaches the document. Asked at every read, so the document is there
+   * again with the first copy of a server that is new enough.
+   */
+  function servesRetiredRoom(artifactId: string): boolean {
+    const isOnChain =
+      inheritedBodiesOnChain.has(artifactId) ||
+      storeApi?.getState().artifactRooms.onChainByArtifactId?.[artifactId] ===
+        true;
+    return isOnChain && servesOnlyTheRoom(documentStreamMinor(artifactId));
+  }
+
   function bodyProgressDestination(
     artifactId: string,
     heldContext: BodyProgressHeldContext,
@@ -2908,14 +2929,7 @@ export function createOpenEpicStore(
         artifactId
       ];
     function readTarget(): BodyTarget | null {
-      // A server that serves only the document's old room has no copy a held
-      // display may take and no document to place an edit in. Its later seeds
-      // change nothing; a new attachment at a newer minor does.
-      if (
-        bodiesOnChain().has(artifactId) &&
-        servesOnlyTheRoom(documentStreamMinor(artifactId))
-      )
-        return null;
+      if (servesRetiredRoom(artifactId)) return null;
       const target = getBodyTarget(artifactId);
       const rooms = storeApi?.getState().artifactRooms;
       if (
@@ -5075,12 +5089,14 @@ export function createOpenEpicStore(
           hasAttachmentBytes: (hash) =>
             get().heldAttachmentHashes.includes(hash),
           getArtifactFragment: (artifactId) => {
+            if (servesRetiredRoom(artifactId)) return null;
             const docKey = get().getArtifactBodyDocKey(artifactId);
             return docKey === null
               ? null
               : bodyDocs.fragment(docKey, artifactId);
           },
           getArtifactBodyAwareness: (artifactId) => {
+            if (servesRetiredRoom(artifactId)) return null;
             const docKey = get().getArtifactBodyDocKey(artifactId);
             return docKey === null ? null : bodyDocs.awareness(docKey);
           },
@@ -5089,8 +5105,12 @@ export function createOpenEpicStore(
             // projection read - `sink.read().artifactRooms.stateByArtifactId[id]
             // ?? "unavailable"` (`epic-rooms-replica.ts:411`). This is the same
             // expression against the same slice, one layer up, so the value and
-            // its default are identical rather than merely equivalent.
-            get().artifactRooms.stateByArtifactId[artifactId] ?? "unavailable",
+            // its default are identical rather than merely equivalent. A retired
+            // room is ready there, and is not this document.
+            servesRetiredRoom(artifactId)
+              ? "unavailable"
+              : (get().artifactRooms.stateByArtifactId[artifactId] ??
+                "unavailable"),
           retryArtifactBody: (artifactId) => {
             if (sessionEndedReason !== null) return;
             runtime.command({
