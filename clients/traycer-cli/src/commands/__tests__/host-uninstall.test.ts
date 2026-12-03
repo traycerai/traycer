@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   SHUTDOWN_FORCE_EXIT_MS,
@@ -14,6 +17,7 @@ import type { PublishedProcessIdentityVerdict } from "../../store/process-identi
 import type { UninstallHostOptions } from "../../installer";
 import {
   runHostUninstall as runHostUninstallCommand,
+  runHostUninstallWithAttempt,
   stopServiceBeforeRuntimePurge,
   type HostUninstallActuators,
   type HostUninstallArgs,
@@ -21,6 +25,57 @@ import {
   type RunHostUninstallDeps,
 } from "../host-uninstall";
 import type { CommandResult } from "../../runner/runner";
+import { withUpdateContender } from "@traycer-clients/shared/host-update";
+import { supervisorRecordPath } from "@traycer/protocol/config/supervisor-record";
+import {
+  writeParkedAttempt,
+  writeSupervisorFixture,
+} from "../../host/__tests__/fixtures/parked-attempt-and-supervisor";
+
+const hostHomeState = vi.hoisted(() => ({ current: "" }));
+vi.mock("../../store/paths", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../store/paths")>();
+  return {
+    ...actual,
+    hostHomeDir: (environment: "dev" | "production") =>
+      hostHomeState.current || actual.hostHomeDir(environment),
+  };
+});
+
+const supervisorOpenGap = vi.hoisted(() => ({
+  path: null as string | null,
+  step: null as (() => Promise<void>) | null,
+}));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    open: async (...args: Parameters<typeof actual.open>) => {
+      try {
+        return await actual.open(...args);
+      } catch (error) {
+        if (
+          String(args[0]) === supervisorOpenGap.path &&
+          (error as NodeJS.ErrnoException).code === "ENOENT"
+        ) {
+          const step = supervisorOpenGap.step;
+          supervisorOpenGap.path = null;
+          supervisorOpenGap.step = null;
+          await step?.();
+        }
+        throw error;
+      }
+    },
+  };
+});
+
+const hostHomeRoots: string[] = [];
+
+async function freshHostHome(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), "cli-host-uninstall-gap-"));
+  hostHomeRoots.push(root);
+  return join(root, "host-home");
+}
 
 // The host's own shutdown budget: how long a host that is still exiting after
 // the stop is waited on, and no longer.
@@ -32,8 +87,16 @@ beforeEach(() => {
   vi.useFakeTimers();
 });
 
-afterEach(() => {
+afterEach(async () => {
   vi.useRealTimers();
+  hostHomeState.current = "";
+  supervisorOpenGap.path = null;
+  supervisorOpenGap.step = null;
+  await Promise.all(
+    hostHomeRoots
+      .splice(0)
+      .map((root) => rm(root, { recursive: true, force: true })),
+  );
 });
 
 // The command polls a live host on timers: run them to the end, then settle
@@ -171,6 +234,52 @@ describe("stopServiceBeforeRuntimePurge", () => {
 });
 
 describe("runHostUninstall", () => {
+  // Windows has no open gap: without O_NOFOLLOW the reader looks first and
+  // answers absent before it opens.
+  it.skipIf(process.platform === "win32")(
+    "refuses an over-park uninstall when a supervisor record lands after ENOENT",
+    async () => {
+      const hostHomeDir = await freshHostHome();
+      hostHomeState.current = hostHomeDir;
+      await writeParkedAttempt(hostHomeDir);
+      const receivedOptions: UninstallHostOptions[] = [];
+      const deps = commandDeps({
+        stop: async () => undefined,
+        receivedOptions,
+        status: async () => NOT_INSTALLED_STATUS,
+        liveness: "unpublished",
+        successorAfterTeardown: null,
+        publishedPid: null,
+      });
+      supervisorOpenGap.path = supervisorRecordPath(hostHomeDir);
+      supervisorOpenGap.step = () => writeSupervisorFixture("dev");
+
+      await expect(
+        withUpdateContender(
+          {
+            hostHomeDir,
+            reason: "host-uninstall",
+            waitMs: 0,
+            pollIntervalMs: 10,
+            admission: "host-uninstall-maintenance",
+          },
+          (capability) =>
+            runHostUninstallWithAttempt(
+              { all: false, force: false },
+              COMMAND_CONTEXT,
+              deps,
+              capability,
+            ),
+        ),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+      });
+
+      expect(supervisorOpenGap.path).toBeNull();
+      expect(receivedOptions).toEqual([]);
+    },
+  );
+
   // The runtime purge is withheld UNCONDITIONALLY, even on the cleanest
   // possible teardown. Proving the captured child is dead does not prove
   // nothing is writing: `host start`'s supervisor outlives its child, writes
