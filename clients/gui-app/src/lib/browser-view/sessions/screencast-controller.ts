@@ -629,12 +629,19 @@ export function createScreencastController(options: {
   let composing = false;
   /**
    * What took the keyboard's composition target away, so that its text is not
-   * sent when it commits: a press or page dialog, or a navigation, after which
-   * the commit still takes control (`claimControl`). `composing` is
-   * left alone: the input still has to hold the text until the keyboard ends
-   * the composition.
+   * sent when it commits: a page dialog, the toolbar, or a navigation of the
+   * page, after which the commit still takes control (`claimControl`).
+   * `composing` is left alone: the input still has to hold the text until the
+   * keyboard ends the composition.
    */
   let compositionVoidedBy: CompositionVoid | null = null;
+  /**
+   * What presses committed of the open composition, or `null` when none has;
+   * reset when a composition starts and read only while one is open. The
+   * keyboard keeps composing across a press, which lands outside its field,
+   * so only what it adds past this is still to be sent.
+   */
+  let compositionCommitted: string | null = null;
   let frameSize: ScreencastFrameSize | null = null;
   let capturedPointer: CapturedPointer | null = null;
   let activeTouch: ActiveTouch | null = null;
@@ -1367,6 +1374,35 @@ export function createScreencastController(options: {
     pendingInput.push({ kind: "text", text: kept, stamp });
   };
 
+  /**
+   * The open composition's text past what a press already committed of it. A
+   * conversion that rewrote that part (kana to kanji) adds nothing.
+   */
+  const addedToComposition = (composed: string): string => {
+    const committed = compositionCommitted ?? "";
+    return composed.startsWith(committed)
+      ? composed.slice(committed.length)
+      : "";
+  };
+
+  /**
+   * A press commits the open composition, as a tap elsewhere does in a
+   * browser: what the input holds of it goes to the field it was typed for,
+   * ahead of the press. The keyboard's own composition stays open, so what it
+   * adds afterwards goes to the field the press chose.
+   */
+  const commitCompositionForPress = (): void => {
+    if (!composing || compositionVoidedBy !== null) {
+      invalidateTextTarget("displaced");
+      return;
+    }
+    setPendingKey(null);
+    const composed = refs.imeInputRef.current?.value ?? "";
+    const added = addedToComposition(composed);
+    if (added !== "") commitText(added);
+    compositionCommitted = composed;
+  };
+
   /** A press refused before it reached the page, in the order it was made. */
   const noteLostPress = (): void => {
     // A press the page never received breaks its multi-click chain.
@@ -1587,7 +1623,7 @@ export function createScreencastController(options: {
 
   const onPointerDown = (event: ReactPointerEvent<HTMLButtonElement>): void => {
     event.preventDefault();
-    invalidateTextTarget("displaced");
+    commitCompositionForPress();
     if (suppressPointerId === event.pointerId) suppressPointerId = null;
     if (activeArmEpoch === null) armForGesture();
     else engageControl();
@@ -1885,7 +1921,7 @@ export function createScreencastController(options: {
       );
       return;
     }
-    invalidateTextTarget("displaced");
+    commitCompositionForPress();
     const downSequence = touch.downSurface.token;
     // A tap belongs to the page as it stood under the press. Once that has
     // moved (`pressStillAimed`), the coordinates describe content that has
@@ -2472,6 +2508,7 @@ export function createScreencastController(options: {
         // The key that started it is part of the composition, not a key.
         setPendingKey(null);
         composing = true;
+        compositionCommitted = null;
         compositionVoidedBy = null;
         if (activeDialog !== null) compositionVoidedBy = "displaced";
         else if (activeArmEpoch === null && navLoading) {
@@ -2495,8 +2532,10 @@ export function createScreencastController(options: {
         composing = false;
         listeners.onComposingChange(false);
         event.currentTarget.value = "";
-        if (!ownComposition || event.data === "") return;
-        if (compositionVoidedBy === null) commitText(event.data);
+        if (!ownComposition) return;
+        const added = addedToComposition(event.data);
+        if (added === "") return;
+        if (compositionVoidedBy === null) commitText(added);
         else if (compositionVoidedBy === "navigated") claimControl();
       },
       onInput: (event) => {
