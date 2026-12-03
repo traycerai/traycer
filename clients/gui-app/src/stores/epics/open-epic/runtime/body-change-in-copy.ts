@@ -16,6 +16,8 @@ interface Stretch {
   readonly past: readonly string[];
   /** How it reads now. */
   readonly is: readonly string[];
+  /** How many paragraphs it had at most at one time. */
+  readonly most: number;
   readonly own: boolean;
 }
 
@@ -25,6 +27,8 @@ export interface BodyChanges {
   readonly stretches: readonly Stretch[];
   /** {@link Outline.shared} of the whole body. */
   readonly shared: readonly number[];
+  /** Every paragraph that stood more than once in the body at one time. */
+  readonly repeated: ReadonlySet<string>;
 }
 
 /** A body before and after an edit of this window. */
@@ -265,6 +269,10 @@ function afterReplacement(
             was: touched.flatMap(({ was }) => was),
             past: touched.flatMap(({ past, is: until }) => [...past, ...until]),
             is,
+            most: Math.max(
+              is.length,
+              touched.reduce((sum, { most }) => sum + most, 0),
+            ),
             own: true,
           },
         ]
@@ -272,6 +280,7 @@ function afterReplacement(
           was: [paragraph],
           past: [],
           is: [paragraph],
+          most: 1,
           own: false,
         }));
   return [...stretches.slice(0, index), ...replaced, ...stretches.slice(next)];
@@ -308,6 +317,12 @@ export function changesOfEdits(
 ): BodyChanges {
   let stretches: readonly Stretch[] = [];
   let current: Outline = { paragraphs: [], shared: [] };
+  const repeated = new Set<string>();
+  const noteRepeated = ({ paragraphs }: Outline) => {
+    const count = countOf(paragraphs);
+    for (const paragraph of paragraphs)
+      if (count(paragraph) > 1) repeated.add(paragraph);
+  };
   const takeFromOthers = (next: Outline) => {
     stretches = afterEdit(
       stretches,
@@ -315,6 +330,7 @@ export function changesOfEdits(
       next,
       false,
     );
+    noteRepeated(next);
     current = next;
   };
   for (const edit of edits) {
@@ -327,10 +343,15 @@ export function changesOfEdits(
       after,
       true,
     );
+    noteRepeated(after);
     current = after;
   }
   takeFromOthers(outlineOf(whole));
-  return { stretches: joinDeletions(stretches), shared: current.shared };
+  return {
+    stretches: joinDeletions(stretches),
+    shared: current.shared,
+    repeated,
+  };
 }
 
 function countOf(paragraphs: readonly string[]): (paragraph: string) => number {
@@ -396,15 +417,66 @@ function wordsOf(paragraph: string): readonly string[] {
 /** A whole body, with its two ends as paragraphs to stand next to. */
 interface BoundedBody extends Outline {
   readonly count: (paragraph: string) => number;
+  /** The words of each paragraph, the two ends left out. */
+  readonly words: readonly (readonly string[])[];
+  /** {@link BodyChanges.repeated}, and nothing for the copy. */
+  readonly repeated: ReadonlySet<string>;
 }
 
-function bounded({ paragraphs, shared }: Outline): BoundedBody {
+function bounded(
+  { paragraphs, shared }: Outline,
+  repeated: ReadonlySet<string>,
+): BoundedBody {
   const withEnds = [DOCUMENT_START, ...paragraphs, DOCUMENT_END];
   return {
     paragraphs: withEnds,
     shared: [0, ...shared, 0],
     count: countOf(withEnds),
+    words: paragraphs.map(wordsOf),
+    repeated,
   };
+}
+
+/** What `words` has in one place beyond all of `kept`, or null. */
+function addedWords(
+  words: readonly string[],
+  kept: readonly string[],
+): readonly string[] | null {
+  const added = words.length - kept.length;
+  if (kept.length === 0 || added < 0) return null;
+  let head = 0;
+  while (head < kept.length && words[head] === kept[head]) head += 1;
+  return kept.slice(head).every((word, at) => words[head + added + at] === word)
+    ? words.slice(head, head + added)
+    : null;
+}
+
+function hasGrownFrom(kept: readonly string[], body: BoundedBody): boolean {
+  return body.words.some(
+    (words) => words.length > kept.length && addedWords(words, kept) !== null,
+  );
+}
+
+/**
+ * Whether a paragraph is the same one in the body and in the copy: it is in
+ * both once, it is not blank, and it never stood in the body twice. Of two that
+ * read the same, either can have been changed since. So none may read as this
+ * one with words added.
+ */
+function isSameOne(
+  paragraph: string,
+  body: BoundedBody,
+  copy: BoundedBody,
+): boolean {
+  if (paragraph === DOCUMENT_START || paragraph === DOCUMENT_END) return true;
+  return (
+    body.count(paragraph) === 1 &&
+    copy.count(paragraph) === 1 &&
+    !body.repeated.has(paragraph) &&
+    !isEmptyParagraph(paragraph) &&
+    !hasGrownFrom(wordsOf(paragraph), body) &&
+    !hasGrownFrom(wordsOf(paragraph), copy)
+  );
 }
 
 /** One stretch of this window, and where it stands in the body it belongs to. */
@@ -454,8 +526,8 @@ interface Landmarks {
 }
 
 /**
- * The nearest paragraph on each side of a stretch that the body and the copy
- * both have exactly once, or null when the copy has them in another order. One
+ * The nearest paragraph on each side of a stretch that is the same one in the
+ * body and the copy, or null when the copy has them in another order. One
  * that reads as a paragraph of the stretch once did is none: the other can have
  * been the one that changed.
  */
@@ -465,9 +537,7 @@ function landmarksAround(
   copy: BoundedBody,
 ): Landmarks | null {
   const isLandmark = (paragraph: string) =>
-    body.count(paragraph) === 1 &&
-    copy.count(paragraph) === 1 &&
-    !past.includes(paragraph);
+    isSameOne(paragraph, body, copy) && !past.includes(paragraph);
   let left = from - 1;
   let right = to;
   while (!isLandmark(body.paragraphs[left])) left -= 1;
@@ -486,11 +556,15 @@ function landmarksAround(
 }
 
 /**
- * Whether the window deleted a paragraph here: fewer stand here than did, or
- * one of them has no word in a paragraph of its own that stands here now.
+ * Whether the window deleted a paragraph here: fewer stand here than once did,
+ * or one of them has no word in a paragraph of its own that stands here now.
  */
-function deletesParagraph({ was, is }: Pick<Stretch, "was" | "is">): boolean {
-  if (is.length < Math.max(was.length, 1)) return true;
+function deletesParagraph({
+  was,
+  is,
+  most,
+}: Pick<Stretch, "was" | "is" | "most">): boolean {
+  if (is.length < Math.max(most, 1)) return true;
   const left = is.map(wordsOf);
   return was.some((paragraph) => {
     if (isEmptyParagraph(paragraph)) return false;
@@ -521,6 +595,7 @@ function joinDeletions(stretches: readonly Stretch[]): readonly Stretch[] {
         was: [...last.was, ...stretch.was],
         past: [...last.past, ...stretch.past],
         is: [...last.is, ...stretch.is],
+        most: last.most + stretch.most,
         own: true,
       });
     else joined.push(stretch);
@@ -535,21 +610,13 @@ function joinDeletions(stretches: readonly Stretch[]): readonly Stretch[] {
  * then, so the deletion is there either way.
  */
 function reads(now: string, once: string, gone: ReadonlySet<string>): boolean {
-  const words = wordsOf(now);
-  const kept = wordsOf(once);
-  const added = words.length - kept.length;
   const isText = [now, once].every((paragraph) =>
     readParagraph(paragraph).content?.every(
       ({ content }) => content === undefined,
     ),
   );
-  if (!isText || kept.length === 0 || added < 0) return false;
-  let head = 0;
-  while (head < kept.length && words[head] === kept[head]) head += 1;
-  return (
-    kept.slice(head).every((word, at) => words[head + added + at] === word) &&
-    !words.slice(head, head + added).some((word) => gone.has(word))
-  );
+  const added = isText ? addedWords(wordsOf(now), wordsOf(once)) : null;
+  return added !== null && !added.some((word) => gone.has(word));
 }
 
 /**
@@ -602,11 +669,9 @@ function holdsDeletion(
   copy: BoundedBody,
 ): boolean {
   const { past, from, to } = stretch;
-  const standsOnce = (paragraph: string) =>
-    body.count(paragraph) === 1 && copy.count(paragraph) === 1;
   if (
-    standsOnce(body.paragraphs[from - 1]) &&
-    standsOnce(body.paragraphs[to]) &&
+    isSameOne(body.paragraphs[from - 1], body, copy) &&
+    isSameOne(body.paragraphs[to], body, copy) &&
     holdsRun(sliceOutline(body, from - 1, to + 1), body, copy)
   )
     return true;
@@ -673,7 +738,8 @@ function canBeMistaken(
     [...past, ...is].some(
       (paragraph) =>
         !isEmptyParagraph(paragraph) &&
-        (body.count(paragraph) > inStretch(paragraph) ||
+        (body.repeated.has(paragraph) ||
+          body.count(paragraph) > inStretch(paragraph) ||
           copy.count(paragraph) > inStretch(paragraph)),
     )
   );
@@ -734,14 +800,17 @@ export function copyHoldsChanges(
   changes: BodyChanges,
   copy: ProseMirrorNode,
 ): boolean {
-  const body = bounded({
-    paragraphs: changes.stretches.flatMap(({ is }) => is),
-    shared: changes.shared,
-  });
-  const held = bounded(outlineOf(copy));
+  const body = bounded(
+    {
+      paragraphs: changes.stretches.flatMap(({ is }) => is),
+      shared: changes.shared,
+    },
+    changes.repeated,
+  );
+  const held = bounded(outlineOf(copy), new Set());
   let from = 1;
-  return changes.stretches.every(({ was, past, is, own }) => {
-    const stretch = { was, past, is, from, to: from + is.length };
+  return changes.stretches.every(({ was, past, is, most, own }) => {
+    const stretch = { was, past, is, most, from, to: from + is.length };
     from = stretch.to;
     return !own || holdsStretch(stretch, body, held);
   });
