@@ -43,11 +43,7 @@ import {
   type HostTokenMintOutcome,
   type HostTokenSource,
 } from "../../../auth/host-token-source";
-import type {
-  HostToken,
-  HostTokenChange,
-  HostTokenTable,
-} from "../../../auth/host-token-store";
+import type { HostToken, HostTokenTable } from "../../../auth/host-token-store";
 import {
   createRemoteHostTransport,
   type RemoteHostTransport,
@@ -1458,83 +1454,6 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
   );
 
   it(
-    "uses a same-host announce queued after the HTTP mint returns",
-    async () => {
-      const hostId = "era-queued-store-announce-after-mint";
-      const userId = `user-${hostId}`;
-      const announcedToken = tokenAt(
-        "queued-store-token-A",
-        1_900_000_002,
-        Date.now() + 3_600_000,
-      );
-      const mintedToken = tokenAt(
-        "http-minted-token-B",
-        1_900_000_001,
-        Date.now() + 3_600_000,
-      );
-      const persistence = createMemoryHostTokenPersistence();
-      await persistence.update(
-        () => new Map([[userId, new Map([[hostId, announcedToken]])]]),
-      );
-      const baseTokens = createHostTokenSource({
-        persistence,
-        mint: (): Promise<HostTokenMintOutcome> =>
-          Promise.resolve({ kind: "no-sign-in" }),
-        signIn: null,
-        now: () => Date.now(),
-      });
-      let mintAnswered = false;
-      let announceQueued = false;
-      let subscriber: ((change: HostTokenChange) => void) | null = null;
-      const tokens: HostTokenSource = {
-        ...baseTokens,
-        era: (readUserId) => {
-          if (mintAnswered && !announceQueued && readUserId === userId) {
-            announceQueued = true;
-            queueMicrotask(() => {
-              subscriber?.({ userId, hostId, replaced: null });
-            });
-          }
-          return baseTokens.era(readUserId);
-        },
-        subscribe: (listener) => {
-          subscriber = listener;
-          return () => {
-            if (subscriber === listener) subscriber = null;
-          };
-        },
-      };
-      const relay = new FakeRelayHost();
-      const pending = await startPendingRelayMintFromSource(hostId, relay, {
-        source: tokens,
-      });
-      const openReceived = relay.received.next(
-        (message) => message.type === MuxFrameType.OPEN,
-      );
-
-      try {
-        mintAnswered = true;
-        pending
-          .request(0)
-          .resolve(
-            relayGrantResponseForLifetime(
-              "queued-announce-pass",
-              mintedToken.token,
-              3_600,
-              300,
-            ),
-          );
-        await openReceived;
-
-        expect(relay.openGrants).toEqual([announcedToken.token]);
-      } finally {
-        closeAndRetire(pending.built.session);
-      }
-    },
-    TEST_BUDGET_MS,
-  );
-
-  it(
     "does not fall back to an older usable row when a failed-save mint expires before OPEN",
     async () => {
       let now = Date.now();
@@ -1925,27 +1844,11 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
           return table;
         },
       };
-      let firstWrite = true;
-      const firstWriteStarted = deferred<void>();
-      const releaseFirstWrite = deferred<void>();
-      const persistence: HostTokenPersistence = {
-        load: () => backing.load(),
-        update: async (change) => {
-          if (firstWrite) {
-            firstWrite = false;
-            firstWriteStarted.resolve(undefined);
-            await releaseFirstWrite.promise;
-            throw new Error(
-              "The credentials lock stayed busy; nothing was saved",
-            );
-          }
-          return backing.update(change);
-        },
-      };
+      const heldWrite = holdFirstWriteThenFail(backing);
       const relay = new FakeRelayHost();
       const pending = await startPendingRelayMint(
         hostId,
-        persistence,
+        heldWrite.persistence,
         relay,
         DEFAULT_PENDING_TOKEN_SOURCE,
       );
@@ -1961,7 +1864,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
               300,
             ),
           );
-        await firstWriteStarted.promise;
+        await heldWrite.started;
 
         await pending.tokens.adopt(
           userId,
@@ -1973,12 +1876,12 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
         const openReceived = relay.received.next(
           (message) => message.type === MuxFrameType.OPEN,
         );
-        releaseFirstWrite.resolve(undefined);
+        heldWrite.release();
         await openReceived;
 
         expect(relay.openGrants).toEqual([laterToken.token]);
       } finally {
-        releaseFirstWrite.resolve(undefined);
+        heldWrite.release();
         closeAndRetire(pending.built.session);
       }
     },

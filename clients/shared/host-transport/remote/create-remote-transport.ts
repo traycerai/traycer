@@ -333,8 +333,7 @@ export function createRemoteHostTransport<
         if (!sessionClosed) options.onState(stateHostId, kind);
       };
       // `null` when the person's era moves before authn answers or before the
-      // save settles. A host token it brings while the attach still asks is
-      // the session's the moment it returns, pushed then, and only then saved.
+      // save settles.
       const mintInEra = async (
         signInToken: string,
         era: number,

@@ -123,11 +123,7 @@ interface TableWrite {
 // the era moved, or because the writer's own check failed; or declined
 // because the token held for the pair was issued later (`held`).
 type TableWriteResult =
-  | {
-      readonly kind: "kept";
-      readonly replaced: string | null;
-      readonly written: boolean;
-    }
+  | { readonly kind: "kept"; readonly written: boolean }
   | { readonly kind: "era-moved" }
   | { readonly kind: "not-wanted" }
   | { readonly kind: "older"; readonly held: HostToken };
@@ -543,6 +539,14 @@ export function createHostTokenSource(deps: {
       ? token
       : null;
   };
+  const heldFor = (userId: string): ReadonlyMap<string, HostToken> => {
+    const tokens = new Map<string, HostToken>();
+    for (const hostId of table.get(userId)?.keys() ?? []) {
+      const token = held(userId, hostId);
+      if (token !== null) tokens.set(hostId, token);
+    }
+    return tokens;
+  };
   // The key of the person's sign-in as a mint would be sent with it now: a
   // mint's result is recorded and read only under it.
   const signInKeyOf = (userId: string): string | null =>
@@ -583,10 +587,10 @@ export function createHostTokenSource(deps: {
         return latest;
       }
       const inFile = latest.get(userId)?.get(hostId) ?? null;
-      // One token, one broadcast: the identical token already held is kept
-      // as it stands, with no second write or announce.
+      // The identical token already in the file is kept as it stands, with no
+      // second write.
       if (inFile !== null && inFile.token === token.token) {
-        decided.result = { kind: "kept", replaced: null, written: false };
+        decided.result = { kind: "kept", written: false };
         return latest;
       }
       if (
@@ -597,11 +601,7 @@ export function createHostTokenSource(deps: {
         decided.result = { kind: "older", held: inFile };
         return latest;
       }
-      decided.result = {
-        kind: "kept",
-        replaced: inFile?.token ?? null,
-        written: true,
-      };
+      decided.result = { kind: "kept", written: true };
       const next = new Map(latest);
       const forUser = new Map(latest.get(userId) ?? []);
       forUser.set(hostId, token);
@@ -609,35 +609,19 @@ export function createHostTokenSource(deps: {
       return next;
     });
     const { result } = decided;
-    const previous = table;
-    const heldBefore = held(userId, hostId);
+    const before = heldFor(userId);
     table = reloaded;
     // Marked only once the file write has landed: a failed write marks
     // nothing. The token held now, written or later-issued, is this era's.
     if (result.kind === "kept" || result.kind === "older")
       storedIn.set(key, write.era);
-    // Tokens another process wrote, held from here on: an open connection told
-    // nothing would keep the one before until the host ends it. Collected
-    // before any listener runs, since one may move an era.
-    const changes: HostTokenChange[] = [];
-    for (const [user, byHost] of table)
-      for (const host of byHost.keys()) {
-        const own = keyOf(user, host) === key;
-        if (own && result.kind === "kept" && result.written) continue;
-        const before = own
-          ? heldBefore
-          : (previous.get(user)?.get(host) ?? null);
-        const now = held(user, host);
-        if (now !== null && now.token !== before?.token)
-          changes.push({
-            userId: user,
-            hostId: host,
-            replaced: before?.token ?? null,
-          });
-      }
-    if (result.kind === "kept" && result.written && eraOf(userId) === write.era)
-      announce({ userId, hostId, replaced: result.replaced });
-    for (const change of changes) announce(change);
+    // Another process's token for this person is announced as this write's own
+    // is: an open connection told nothing would keep the one before until the
+    // host ends it. Nobody else's is: a window is sent every announced token.
+    for (const [changed, { token: now }] of heldFor(userId)) {
+      const replaced = before.get(changed)?.token ?? null;
+      if (now !== replaced) announce({ userId, hostId: changed, replaced });
+    }
     return result;
   };
 
@@ -951,14 +935,7 @@ export function createHostTokenSource(deps: {
     current: held,
     loaded: () => isLoaded,
     whenLoaded: () => loaded,
-    heldFor: (userId) => {
-      const tokens = new Map<string, HostToken>();
-      for (const hostId of table.get(userId)?.keys() ?? []) {
-        const token = held(userId, hostId);
-        if (token !== null) tokens.set(hostId, token);
-      }
-      return tokens;
-    },
+    heldFor,
 
     obtain: (userId, hostId, fresh, ask) =>
       obtainIdentified(userId, hostId, fresh, ask).then(
