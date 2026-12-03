@@ -935,18 +935,16 @@ export function useLandingComposerActions(
       const placeLandedEpic = (settlement: DraftSubmissionSettlement): void => {
         // The draft goes with the epic only while it holds what was sent,
         // its text and its marker: one marked anew since is still a new task
-        // or factory, and stays a draft with its newer marker. Read before
-        // the landing clears the marker it was sent under.
+        // or factory, and stays a draft with its newer marker. A draft that
+        // goes goes still marked, so it is never stored as a shared draft.
         const asSent =
           settlement.kind === "current" &&
           introDraftMarkedAs(attempt.draftId, introAtSend);
         landIntroDraft({
           intro: introAtSend,
-          draftId: attempt.draftId,
           epicId,
           chatId,
           hostId: activeHostId,
-          settlement,
         });
         args.onCreated?.(epicId);
         if (asSent) {

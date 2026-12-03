@@ -18,7 +18,6 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
-import type { DraftSubmissionSettlement } from "@/stores/home/draft-runtime-registry";
 import {
   landingDraftIntroShown,
   sameLandingDraftIntro,
@@ -357,17 +356,16 @@ export function introDraftNames(
  * The task a marked draft was sent as now exists. `intro` is the marker the
  * draft had when its text was sent: its first chat keeps that greeting above
  * its first message, and a factory draft makes it a factory, whatever the
- * draft has become since. The draft keeps its marker unless it still holds
- * what was sent, the text (`settlement` current) and that very marker: a
- * draft edited or marked anew since is still a new task or factory.
+ * draft has become since. The draft itself is left as it is, marker and all:
+ * the landing removes it while it still holds what was sent, so it never
+ * stands unmarked with that text (which would put it in the shared drafts),
+ * and keeps it, still a new task or factory, when it has changed since.
  */
 export function landIntroDraft(input: {
   readonly intro: LandingDraftIntro | null;
-  readonly draftId: string;
   readonly epicId: string;
   readonly chatId: string;
   readonly hostId: string;
-  readonly settlement: DraftSubmissionSettlement;
 }): void {
   const { intro } = input;
   if (intro === null) return;
@@ -378,12 +376,6 @@ export function landIntroDraft(input: {
     at: intro.openedAt,
     opensInTabId: null,
   });
-  if (
-    input.settlement.kind === "current" &&
-    introDraftMarkedAs(input.draftId, intro)
-  ) {
-    useLandingDraftStore.getState().setDraftIntro(input.draftId, null);
-  }
   if (intro.kind !== "factory") return;
   landFactory({
     hostId: input.hostId,

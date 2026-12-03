@@ -3841,6 +3841,49 @@ describe("useLandingComposerActions", () => {
       queryClient.clear();
     });
 
+    it("never stores a landed draft, or its text, among the shared drafts", async () => {
+      const prompt = "Plan the private launch";
+      const draftId = markedDraft("draft-private-landing", TASK_INTRO, prompt);
+      const sharedWrites: string[] = [];
+      const setItem = Storage.prototype.setItem.bind(window.localStorage);
+      const spy = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation((key, value) => {
+          if (key === LANDING_DRAFT_PERSIST_KEY) sharedWrites.push(value);
+          setItem(key, value);
+        });
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      try {
+        const { result } = renderActions(draftId, queryClient);
+        submitDraft(result.current, draftId, prompt);
+        await waitFor(() => {
+          expect(createPayload()).toBeDefined();
+        });
+        await waitFor(() => {
+          expect(hasDraft(draftId)).toBe(false);
+        });
+      } finally {
+        spy.mockRestore();
+        queryClient.clear();
+      }
+
+      // The row went, so the shared key was written at least that once.
+      expect(sharedWrites.length).toBeGreaterThan(0);
+      for (const written of sharedWrites) {
+        const stored: unknown = JSON.parse(written);
+        const rows: unknown =
+          isRecord(stored) && isRecord(stored.state) ? stored.state.drafts : [];
+        expect(
+          Array.isArray(rows)
+            ? rows.map((row: unknown) => (isRecord(row) ? row.id : null))
+            : [],
+        ).not.toContain(draftId);
+        expect(written).not.toContain(prompt);
+      }
+    });
+
     it("keeps the draft and its marker when the create is refused", async () => {
       const draftId = markedDraft("draft-refused", TASK_INTRO, "Plan it");
       landingMocks.request.mockImplementation((method) =>

@@ -218,18 +218,17 @@ describe("the list's New task and New factory draft", () => {
     );
   });
 
-  it("lands its task with the greeting and leaves no marker when the draft still holds what was sent", () => {
+  it("lands its task with the greeting and leaves the draft, marker and all, to the landing", () => {
     signIn("user-1");
     const draftId = openPersonal("task");
+    const intro = introDraftMarker(draftId);
     const openedAt = rowOf(draftId)?.intro?.openedAt;
 
     landIntroDraft({
-      intro: introDraftMarker(draftId),
-      draftId,
+      intro,
       epicId: "epic-1",
       chatId: "chat-1",
       hostId: "host-a",
-      settlement: { kind: "current" },
     });
 
     expect(readChatGreeting("chat-1")).toMatchObject({
@@ -237,24 +236,7 @@ describe("the list's New task and New factory draft", () => {
       script: "task",
       at: openedAt,
     });
-    expect(rowOf(draftId)?.intro).toBeUndefined();
-  });
-
-  it("lands its task with the greeting but keeps the marker on newer text the draft took since", () => {
-    signIn("user-1");
-    const draftId = openPersonal("task");
-
-    landIntroDraft({
-      intro: introDraftMarker(draftId),
-      draftId,
-      epicId: "epic-1",
-      chatId: "chat-1",
-      hostId: "host-a",
-      settlement: { kind: "content-changed" },
-    });
-
-    expect(readChatGreeting("chat-1")?.taskId).toBe("epic-1");
-    expect(rowOf(draftId)?.intro?.kind).toBe("task");
+    expect(rowOf(draftId)?.intro).toEqual(intro);
   });
 
   it("lands as what was sent though the draft was marked anew since, and keeps the new marker", () => {
@@ -270,11 +252,9 @@ describe("the list's New task and New factory draft", () => {
 
     landIntroDraft({
       intro: sent,
-      draftId,
       epicId: "epic-1",
       chatId: "chat-1",
       hostId: "host-a",
-      settlement: { kind: "current" },
     });
 
     expect(readChatGreeting("chat-1")?.script).toBe("task");
@@ -289,11 +269,9 @@ describe("the list's New task and New factory draft", () => {
 
     landIntroDraft({
       intro: sent,
-      draftId,
       epicId: "epic-1",
       chatId: "chat-1",
       hostId: "host-a",
-      settlement: { kind: "current" },
     });
 
     expect(readChatGreeting("chat-1")).toMatchObject({
