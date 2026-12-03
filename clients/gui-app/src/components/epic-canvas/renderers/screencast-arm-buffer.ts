@@ -47,29 +47,37 @@ export interface ScreencastArmBuffer<T, S> {
   readonly take: () => ScreencastArmGesture<T, S> | null;
   readonly drop: () => void;
   readonly hasPending: () => boolean;
+  /**
+   * Starts the held gesture's time limit, when the claim it waits on can only
+   * go out now. Nothing with no gesture held, or one already on its limit.
+   */
+  readonly startDeadline: () => void;
 }
 
 interface PendingArmGesture<T, S> {
   readonly down: ScreencastArmGestureDown<T, S>;
   readonly moves: T[];
   up: T | null;
-  readonly timeoutId: number;
+  /** `null` while the claim it waits on cannot go out yet. */
+  timeoutId: number | null;
 }
 
 /**
- * `readTimeoutMs` is read when a press is stored, not captured once: the
+ * `readTimeoutMs` is read when a press's limit starts, not captured once: the
  * timeout is derived from the measured control-plane RTT, which
- * arrives after the buffer is built and refines while the tile lives.
+ * arrives after the buffer is built and refines while the tile lives. `null`
+ * while a claim cannot reach the host: a press stored then is held without a
+ * limit until `startDeadline`.
  */
 export function createScreencastArmBuffer<T, S>(
   onDropped: () => void,
-  readTimeoutMs: () => number,
+  readTimeoutMs: () => number | null,
 ): ScreencastArmBuffer<T, S> {
   let pending: PendingArmGesture<T, S> | null = null;
 
   const clearPending = (): void => {
     if (pending === null) return;
-    window.clearTimeout(pending.timeoutId);
+    if (pending.timeoutId !== null) window.clearTimeout(pending.timeoutId);
     pending = null;
   };
 
@@ -79,6 +87,13 @@ export function createScreencastArmBuffer<T, S>(
     onDropped();
   };
 
+  const startDeadline = (): void => {
+    if (pending === null || pending.timeoutId !== null) return;
+    const timeoutMs = readTimeoutMs();
+    if (timeoutMs === null) return;
+    pending.timeoutId = window.setTimeout(drop, timeoutMs);
+  };
+
   return {
     storeDown: (down) => {
       if (pending !== null || !down.isPrimary) return;
@@ -86,8 +101,9 @@ export function createScreencastArmBuffer<T, S>(
         down,
         moves: [],
         up: null,
-        timeoutId: window.setTimeout(drop, readTimeoutMs()),
+        timeoutId: null,
       };
+      startDeadline();
     },
     storeMatchingUp: (up) => {
       if (pending === null) return;
@@ -116,5 +132,6 @@ export function createScreencastArmBuffer<T, S>(
     },
     drop,
     hasPending: () => pending !== null,
+    startDeadline,
   };
 }

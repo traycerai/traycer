@@ -332,6 +332,7 @@ describe("screencast input correlation", () => {
       const mounted = mountController(undefined);
       const { controller, sent } = mounted;
       controller.setVisible(true);
+      controller.noteNavState("https://first.test", false);
       holdVideoKeyAcrossSwitch(mounted);
       expect(typingFrames(sent)).toEqual([]);
 
@@ -507,7 +508,7 @@ describe("screencast input correlation", () => {
         fireEvent.pointerDown(overlay, { ...rejected, button: 0, buttons: 1 });
         controller.noteArmed(1);
       } else {
-        controller.startArmEpoch();
+        controller.noteStreamOpened(true);
         controller.noteArmed(1);
       }
       fireEvent.pointerDown(overlay, { ...accepted, button: 0, buttons: 1 });

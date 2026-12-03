@@ -204,6 +204,13 @@ export function buildScreencastPointerFrame(
   });
 }
 
+const NO_AIM = {
+  castSequence: null,
+  viewportEpoch: null,
+  normalizedX: 0,
+  normalizedY: 0,
+} as const;
+
 /**
  * A press, or its release, with no point on a painted frame to aim at. It names
  * neither plane's token, so a host serving `browser.screencast@2.2` maps none
@@ -216,11 +223,28 @@ export function buildUnaimedPointerFrame(
 ): ScreencastPointerInput {
   return pointerFrame(
     { event, type, clickCount: 0, deltaX: 0, deltaY: 0 },
-    { castSequence: null, viewportEpoch: null, normalizedX: 0, normalizedY: 0 },
+    NO_AIM,
   );
 }
 
-/** Whether a pointer frame names neither plane's surface, as an unaimed press does. */
+/**
+ * A scroll by nothing, aimed at nothing. A host serving `browser.screencast@2.2`
+ * gives the viewer control for it and lands none of it, and unlike an unaimed
+ * press it leaves the typing that follows alone.
+ */
+export const UNAIMED_WHEEL: ScreencastPointerInput = {
+  kind: "pointer",
+  type: "wheel",
+  ...NO_AIM,
+  button: "none",
+  buttons: 0,
+  modifiers: 0,
+  clickCount: 0,
+  deltaX: 0,
+  deltaY: 0,
+};
+
+/** Whether a pointer frame names neither plane's surface, as an unaimed one does. */
 export function namesNoSurface(frame: ScreencastPointerInput): boolean {
   return frame.castSequence === null && frame.viewportEpoch === null;
 }

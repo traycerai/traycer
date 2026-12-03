@@ -227,4 +227,27 @@ describe("createScreencastArmBuffer", () => {
     // roundTrips 2.5 * 400ms rtt = 1000ms, exactly the floor.
     expect(setTimeoutSpy).toHaveBeenLastCalledWith(expect.any(Function), 1_000);
   });
+
+  it("holds a press without a limit until its claim can go out, then starts one", () => {
+    const onDropped = vi.fn();
+    let claimCanGoOut = false;
+    const buffer = createScreencastArmBuffer<string, number>(onDropped, () =>
+      claimCanGoOut ? SCREENCAST_ARM_BUFFER_TIMEOUT_MS : null,
+    );
+
+    buffer.storeDown(downAt("down", 7));
+    vi.advanceTimersByTime(10 * SCREENCAST_ARM_BUFFER_TIMEOUT_MS);
+    expect(buffer.hasPending()).toBe(true);
+
+    claimCanGoOut = true;
+    buffer.startDeadline();
+    vi.advanceTimersByTime(SCREENCAST_ARM_BUFFER_TIMEOUT_MS - 1);
+    // A limit already running is not extended.
+    buffer.startDeadline();
+    expect(onDropped).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(1);
+    expect(onDropped).toHaveBeenCalledTimes(1);
+    expect(buffer.hasPending()).toBe(false);
+  });
 });

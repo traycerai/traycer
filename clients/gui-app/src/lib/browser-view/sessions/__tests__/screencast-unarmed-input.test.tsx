@@ -16,6 +16,7 @@ import {
   typeText,
   type MountedController,
 } from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
+import { UNAIMED_WHEEL } from "@/lib/browser-view/sessions/screencast-input-encoding";
 
 /**
  * Any input from a viewer takes control of the tab (the host's
@@ -122,6 +123,18 @@ describe("input from a tile without control", () => {
     ]);
   });
 
+  it("sends a held wheel on the frame it was made on when nothing is painted at the grant", () => {
+    const mounted = unarmedTile();
+    wheel(mounted, 40);
+
+    mounted.controller.retirePresentedFrame();
+    mounted.controller.noteArmed(1);
+
+    expect(pointerFrames(mounted.sent)).toMatchObject([
+      { type: "wheel", deltaY: 40, castSequence: 7 },
+    ]);
+  });
+
   it("engages control on a pre-armed tile's wheel, as a press does", () => {
     const mounted = unarmedTile();
     fireEvent.pointerEnter(mounted.overlay);
@@ -159,17 +172,6 @@ describe("input from a tile without control", () => {
     mounted.controller.noteArmed(2);
 
     expect(inputKinds(mounted.sent)).toEqual(["pointer:down", "pointer:up"]);
-  });
-
-  it("holds nothing it was given across a navigation", () => {
-    const mounted = unarmedTile();
-    mounted.controller.noteNavState("https://example.com/a", false);
-    holdEveryKind(mounted);
-
-    mounted.controller.noteNavState("https://example.com/b", true);
-    mounted.controller.noteArmed(1);
-
-    expect(inputKinds(mounted.sent)).toEqual([]);
   });
 
   it("arms on a paste and sends it, stamped when it was pasted, once granted", () => {
@@ -377,6 +379,415 @@ describe("input from a tile without control", () => {
   });
 });
 
+const PAGE = "https://example.com/a";
+const NEXT_PAGE = "https://example.com/b";
+
+/** The reports a host sends while the tab goes to another page, or reloads. */
+const NAVIGATIONS = [
+  ["another page", NEXT_PAGE],
+  ["a reload of the same page", PAGE],
+] as const;
+
+function navigateTo(mounted: MountedController, url: string): void {
+  mounted.controller.noteNavState(PAGE, true);
+  mounted.controller.noteNavState(url, true);
+  mounted.controller.noteNavState(url, false);
+}
+
+const PLANES = [
+  ["the JPEG picture", unarmedTile, [7, null]],
+  ["the video picture", unarmedVideoTile, [null, 4]],
+] as const;
+
+/** An unarmed tile painting video whose viewport epoch is 4. */
+function unarmedVideoTile(): MountedController {
+  const mounted = mountController(undefined);
+  mounted.controller.setVisible(true);
+  mounted.setVideoPainting(true);
+  mounted.controller.setCaptureMode("video");
+  mounted.controller.noteViewportEpoch(4);
+  return mounted;
+}
+
+function swipe(mounted: MountedController): void {
+  const finger = { pointerId: 2, pointerType: "touch", ...POINT };
+  fireEvent.pointerDown(mounted.overlay, { ...finger, button: 0, buttons: 1 });
+  fireEvent.pointerUp(mounted.overlay, {
+    ...finger,
+    clientY: 260,
+    button: 0,
+    buttons: 0,
+  });
+}
+
+function pressEnter(mounted: MountedController): void {
+  fireEvent.keyDown(mounted.imeInput, { key: "Enter", code: "Enter" });
+  fireEvent.keyUp(mounted.imeInput, { key: "Enter", code: "Enter" });
+}
+
+function composeText(mounted: MountedController): void {
+  fireEvent.compositionStart(mounted.imeInput);
+  fireEvent.compositionEnd(mounted.imeInput, { data: "composed" });
+}
+
+const TYPING = [
+  ["typed text", (mounted: MountedController) => typeText(mounted, "held")],
+  ["a paste", (mounted: MountedController) => paste(mounted, "held")],
+  ["a composition", composeText],
+  ["an Enter", pressEnter],
+  [
+    "an Enter still held down",
+    (mounted: MountedController) => {
+      fireEvent.keyDown(mounted.imeInput, { key: "Enter", code: "Enter" });
+    },
+  ],
+] as const;
+
+/** Every input frame sent, without the claim and sequence it was counted by. */
+function inputFrames(
+  sent: readonly BrowserScreencastClientFrame[],
+): Array<Record<string, unknown>> {
+  return sent.flatMap((frame) => {
+    if (
+      frame.kind !== "pointer" &&
+      frame.kind !== "keyboard" &&
+      frame.kind !== "insertText"
+    ) {
+      return [];
+    }
+    const { armEpoch: _armEpoch, seq: _seq, ...input } = frame;
+    return [input];
+  });
+}
+
+/** What goes out in place of input that must not land: it only takes control. */
+const CLAIM = { ...UNAIMED_WHEEL, hasBinaryPayload: false };
+
+/**
+ * A page that navigates before the grant. What was aimed at a picture goes as
+ * it was made, and the host refuses it if that page is gone. Typing names no
+ * place the host can always judge, so it is never sent: one unaimed wheel takes
+ * control in its place.
+ */
+describe("input held for its grant while the page navigates", () => {
+  describe.each(PLANES)("on %s", (_plane, mountTile, [frame, epoch]) => {
+    it.each(
+      TYPING.flatMap(([typing, type]) =>
+        NAVIGATIONS.map(([to, url]) => [typing, to, type, url] as const),
+      ),
+    )(
+      "sends no held %s into %s, takes control, and sends the typing after it",
+      (_typing, _to, type, url) => {
+        const mounted = mountTile();
+        mounted.controller.noteNavState(PAGE, false);
+        type(mounted);
+
+        navigateTo(mounted, url);
+        mounted.controller.noteArmed(1);
+
+        expect(mounted.engaged).toEqual([1]);
+        expect(inputFrames(mounted.sent)).toEqual([CLAIM]);
+
+        typeText(mounted, "next");
+        expect(inputFrames(mounted.sent).slice(1)).toMatchObject([
+          { kind: "insertText", text: "next" },
+        ]);
+      },
+    );
+
+    it.each(TYPING)(
+      "takes control with %s made while the page loads, and sends none of it",
+      (_typing, type) => {
+        const mounted = mountTile();
+        mounted.controller.noteNavState(PAGE, true);
+
+        type(mounted);
+        mounted.controller.noteNavState(PAGE, false);
+        mounted.controller.noteArmed(1);
+
+        expect(inputFrames(mounted.sent)).toEqual([CLAIM]);
+      },
+    );
+
+    it.each([
+      [
+        "a click",
+        (held: MountedController) => firePointerPress(held.overlay, POINT),
+        ["down", "up"],
+      ],
+      [
+        "a tap",
+        (held: MountedController) => fireTap(held.overlay, POINT),
+        ["down", "up"],
+      ],
+      ["a swipe", swipe, ["wheel"]],
+      ["a wheel", (held: MountedController) => wheel(held, 40), ["wheel"]],
+    ] as const)(
+      "sends %s as it was made, on the picture it was made on",
+      (_name, act, types) => {
+        const mounted = mountTile();
+        mounted.controller.noteNavState(PAGE, false);
+        act(mounted);
+
+        navigateTo(mounted, NEXT_PAGE);
+        const run = mounted.controller.noteFrameArrived(9, FRAME_METADATA);
+        mounted.controller.notePresentedFrame({ sequence: 9, run });
+        mounted.controller.noteViewportEpoch(5);
+        mounted.controller.noteArmed(1);
+
+        expect(aimedAt(mounted.sent)).toEqual(
+          types.map((type) => [type, frame, epoch]),
+        );
+      },
+    );
+
+    it("sends one claim for all the typing, and keeps the click and the scroll in their places", () => {
+      const mounted = mountTile();
+      mounted.controller.noteNavState(PAGE, false);
+      holdEveryKind(mounted);
+      paste(mounted, "more");
+
+      navigateTo(mounted, NEXT_PAGE);
+      paste(mounted, "for the next page");
+      mounted.controller.noteArmed(1);
+
+      expect(
+        inputFrames(mounted.sent).map((sent) => [sent.type, sent.deltaY]),
+      ).toEqual([
+        ["wheel", 40],
+        ["wheel", 0],
+        ["down", 0],
+        ["move", 0],
+        ["up", 0],
+        [undefined, undefined],
+      ]);
+      expect(inputFrames(mounted.sent).at(-1)).toMatchObject({
+        text: "for the next page",
+      });
+    });
+
+    it("sends none of it but a tap to a host older than @2.2", () => {
+      const mounted = mountTile();
+      mounted.setHostJudgesStalePress(false);
+      mounted.controller.noteNavState(PAGE, false);
+      holdEveryKind(mounted);
+      fireTap(mounted.overlay, POINT);
+
+      navigateTo(mounted, NEXT_PAGE);
+      mounted.controller.noteArmed(1);
+
+      expect(aimedAt(mounted.sent)).toEqual([
+        ["down", frame, epoch],
+        ["up", frame, epoch],
+      ]);
+      expect(inputKinds(mounted.sent)).toEqual(["pointer:down", "pointer:up"]);
+    });
+
+    it.each([
+      ...TYPING,
+      ["a wheel", (held: MountedController) => wheel(held, 40)] as const,
+      ["a swipe", swipe] as const,
+    ])(
+      "sends a host older than @2.2 nothing of %s made while the page loads",
+      (_name, make) => {
+        const mounted = mountTile();
+        mounted.setHostJudgesStalePress(false);
+        mounted.controller.noteNavState(PAGE, true);
+
+        make(mounted);
+        mounted.controller.noteNavState(PAGE, false);
+        mounted.controller.noteArmed(1);
+
+        expect(inputFrames(mounted.sent)).toEqual([]);
+      },
+    );
+
+    it("still releases a key the page already holds", () => {
+      const mounted = mountTile();
+      mounted.controller.noteNavState(PAGE, false);
+      mounted.controller.noteArmed(1);
+      fireEvent.keyDown(mounted.imeInput, { key: "Enter", code: "Enter" });
+
+      navigateTo(mounted, NEXT_PAGE);
+      fireEvent.keyUp(mounted.imeInput, { key: "Enter", code: "Enter" });
+
+      expect(inputKinds(mounted.sent)).toEqual([
+        "keyboard:rawKeyDown",
+        "keyboard:keyUp",
+      ]);
+    });
+
+    it("takes control with text composed across the navigation on a tile that only holds the claim", () => {
+      const mounted = mountTile();
+      mounted.controller.noteNavState(PAGE, false);
+      mounted.controller.noteArmed(1);
+      fireEvent.compositionStart(mounted.imeInput);
+
+      navigateTo(mounted, NEXT_PAGE);
+      fireEvent.compositionEnd(mounted.imeInput, { data: "composed" });
+
+      expect(inputFrames(mounted.sent)).toEqual([CLAIM]);
+    });
+  });
+
+  // The host judges no typing while it is on video, so this is the case it
+  // would land in the new page. It cannot judge it either until it hears the
+  // page's navigations, which looks no different from here.
+  it.each(TYPING)(
+    "sends no %s from the JPEG picture once the picture has switched to video",
+    (_typing, type) => {
+      const mounted = unarmedTile();
+      mounted.controller.noteNavState(PAGE, false);
+      type(mounted);
+
+      mounted.setVideoPainting(true);
+      mounted.controller.setCaptureMode("video");
+      mounted.controller.noteViewportEpoch(4);
+      navigateTo(mounted, NEXT_PAGE);
+      mounted.controller.noteArmed(1);
+
+      expect(inputFrames(mounted.sent)).toEqual([CLAIM]);
+
+      typeText(mounted, "next");
+      expect(inputFrames(mounted.sent).slice(1)).toMatchObject([
+        { kind: "insertText", text: "next" },
+      ]);
+    },
+  );
+
+  it("folds the scrolls made on each page apart", () => {
+    const mounted = unarmedTile();
+    mounted.controller.noteNavState(PAGE, false);
+    wheel(mounted, 40);
+    wheel(mounted, 20);
+
+    navigateTo(mounted, NEXT_PAGE);
+    repaintInPlace(mounted);
+    wheel(mounted, 5);
+    wheel(mounted, 3);
+    mounted.controller.noteArmed(1);
+
+    expect(
+      pointerFrames(mounted.sent).map((sent) => [
+        sent.castSequence,
+        sent.deltaY,
+      ]),
+    ).toEqual([
+      [7, 60],
+      [8, 8],
+    ]);
+  });
+
+  it("folds the scrolls made while a page loads only on the frame they were made on", () => {
+    const mounted = unarmedTile();
+    mounted.controller.noteNavState(PAGE, true);
+    wheel(mounted, 40);
+    wheel(mounted, 20);
+    repaintInPlace(mounted);
+    wheel(mounted, 5);
+    mounted.controller.noteArmed(1);
+
+    expect(
+      pointerFrames(mounted.sent).map((sent) => [
+        sent.castSequence,
+        sent.deltaY,
+      ]),
+    ).toEqual([
+      [7, 60],
+      [8, 5],
+    ]);
+  });
+});
+
+/**
+ * A scroll on a tile with nothing painted has nothing to scroll. It still takes
+ * control, as a press does, and the typing after it is not a lost press's.
+ */
+describe("a scroll with nothing painted", () => {
+  const turnWheel = (mounted: MountedController): void => wheel(mounted, 40);
+  const SCROLLS = [
+    ["a wheel, queued for the grant", turnWheel, false],
+    ["a wheel, on an armed tile", turnWheel, true],
+    ["a swipe, queued for the grant", swipe, false],
+    ["a swipe, on an armed tile", swipe, true],
+  ] as const;
+
+  function blankTile(): MountedController {
+    const mounted = mountController(undefined);
+    mounted.controller.setVisible(true);
+    return mounted;
+  }
+
+  /** The next press sends a wheel still waiting for its frame ahead of it. */
+  function scrollsSent(mounted: MountedController): unknown[] {
+    firePointerPress(mounted.overlay, POINT);
+    return inputFrames(mounted.sent).filter(({ type }) => type === "wheel");
+  }
+
+  it.each(SCROLLS)(
+    "takes control with %s, and sends the text after it",
+    (_name, scroll, armed) => {
+      const mounted = blankTile();
+      if (armed) mounted.controller.noteArmed(1);
+
+      scroll(mounted);
+      if (!armed) mounted.controller.noteArmed(1);
+      typeText(mounted, "after the scroll");
+
+      expect(inputFrames(mounted.sent)).toMatchObject([
+        CLAIM,
+        { kind: "insertText", text: "after the scroll" },
+      ]);
+    },
+  );
+
+  it.each(SCROLLS)(
+    "keeps %s here on a host older than @2.2",
+    (_name, scroll, armed) => {
+      const mounted = blankTile();
+      mounted.setHostJudgesStalePress(false);
+      if (armed) mounted.controller.noteArmed(1);
+
+      scroll(mounted);
+      if (!armed) mounted.controller.noteArmed(1);
+
+      expect(scrollsSent(mounted)).toEqual([]);
+    },
+  );
+
+  it("scrolls nothing by a wheel made before the page painted, though it has by the grant", () => {
+    const mounted = blankTile();
+
+    wheel(mounted, 40);
+    repaintInPlace(mounted);
+    wheel(mounted, 20);
+    mounted.controller.noteArmed(1);
+
+    expect(
+      pointerFrames(mounted.sent).map((sent) => [
+        sent.castSequence,
+        sent.deltaY,
+      ]),
+    ).toEqual([
+      [null, 0],
+      [8, 20],
+    ]);
+  });
+
+  it("keeps the whole of a scroll that leaves the picture within one animation frame", () => {
+    const mounted = unarmedTile();
+    mounted.controller.noteArmed(1);
+
+    wheel(mounted, 40);
+    mounted.controller.setFrameSize(null);
+    wheel(mounted, 20);
+
+    expect(scrollsSent(mounted)).toMatchObject([
+      { castSequence: 7, deltaY: 40 },
+    ]);
+  });
+});
+
 /**
  * A press on a tile with nothing painted has nothing to aim at. It still takes
  * control: it goes naming no surface, and here it is a lost press.
@@ -397,6 +808,16 @@ describe("a press with nothing painted", () => {
 
     expect(armRequests(mounted.sent)).toEqual([{ kind: "arm", armEpoch: 1 }]);
     expect(inputKinds(mounted.sent)).toEqual(["pointer:down", "pointer:up"]);
+  });
+
+  it("raises no keyboard for a tap", () => {
+    const mounted = blankTile();
+
+    fireTap(mounted.overlay, POINT);
+    mounted.controller.noteArmed(1);
+
+    expect(aimedAt(mounted.sent)).toEqual(UNAIMED_CLICK);
+    expect(document.activeElement).not.toBe(mounted.imeInput);
   });
 
   it("keeps an armed press's drag naming no surface after a frame paints mid-drag, and drops the text after it", () => {

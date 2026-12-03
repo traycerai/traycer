@@ -188,6 +188,7 @@ export function mountController(
   if (overlay === null) throw new Error("no overlay button");
   if (captured.current === null) throw new Error("controller not created");
   const controller: ScreencastController = captured.current;
+  controller.noteStreamOpened(false);
   controller.setFrameSize({ ...FRAME_SIZE });
   const video = view.container.querySelector("video");
   if (video === null) throw new Error("no video surface");

@@ -1107,7 +1107,7 @@ describe("BrowserPeekTile input capture", () => {
     expect(frames.pendingCount()).toBe(0);
   });
 
-  it("normalizes armed wheel deltas and drops wheels outside the image", () => {
+  it("normalizes armed wheel deltas and scrolls nothing by a wheel outside the image", () => {
     const frames = installAnimationFrameQueue();
     renderPeekTile(
       <BrowserPeekTile
@@ -1170,6 +1170,7 @@ describe("BrowserPeekTile input capture", () => {
         cancelable: true,
       }),
     );
+    frames.runNextFrame();
 
     expect(framesOfKind(stream, "pointer")).toEqual([
       expect.objectContaining({
@@ -1185,6 +1186,15 @@ describe("BrowserPeekTile input capture", () => {
         deltaY: 600,
         clickCount: 0,
         seq: 1,
+      }),
+      // It names no surface: it only takes control.
+      expect.objectContaining({
+        type: "wheel",
+        castSequence: null,
+        viewportEpoch: null,
+        deltaX: 0,
+        deltaY: 0,
+        seq: 2,
       }),
     ]);
     expect(frames.pendingCount()).toBe(0);
