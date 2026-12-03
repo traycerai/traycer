@@ -1,3 +1,5 @@
+import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
+import { supportsAntigravityUsage } from "@/lib/rate-limits/antigravity-usage-capability";
 import { useCallback } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
@@ -18,7 +20,6 @@ import {
   type ProfileRateLimitSeverity,
 } from "@/lib/rate-limits/rate-limit-scope-match";
 import { providerCliIdForHarness } from "@/lib/provider-ordering";
-import { isProviderUsageAllowed } from "@/lib/rate-limit-providers";
 import {
   useProfileRoutedModels,
   type ModelForProfile,
@@ -367,11 +368,13 @@ export function useProfileRateLimitSwitchPrompt(input: {
   const dismissPromptKey = useRateLimitSwitchPromptDismissalsStore(
     (state) => state.dismiss,
   );
-  const harnessProviderId = providerCliIdForHarness(harnessId);
-  const providerId =
-    harnessProviderId !== null && isProviderUsageAllowed(harnessProviderId)
-      ? harnessProviderId
-      : null;
+  const providerId = providerCliIdForHarness(harnessId);
+  const version = useHostNegotiatedMethodVersion(
+    client,
+    "host.getRateLimitUsage",
+  );
+  const usageAllowed =
+    providerId !== "antigravity" || supportsAntigravityUsage(version);
   const enabled = active && providerId !== null;
   const query = useProvidersListForClient(client, {
     enabled,
@@ -392,7 +395,7 @@ export function useProfileRateLimitSwitchPrompt(input: {
   });
   const projection = warningProjection({
     harnessId,
-    providerId,
+    providerId: usageAllowed ? providerId : null,
     profiles,
     profileId,
     modelFor,

@@ -67,6 +67,7 @@ interface TeamLoginProps {
   readonly profile: ProviderProfile | null;
   readonly switchSourceProfileId: string | null;
   readonly environmentId: string;
+  readonly targetHostId: string | null;
   readonly onClose: () => void;
   readonly onSelect: (profileId: string) => void;
   readonly onCompletedUnlisted: (
@@ -78,7 +79,9 @@ interface TeamLoginProps {
 
 export function TeamProfileLoginDialog(props: TeamLoginProps): ReactNode {
   const caller = useHostClient();
-  const [loginHostId] = useState(() => caller.getActiveHostId());
+  const [loginHostId] = useState(
+    () => props.targetHostId ?? caller.getActiveHostId(),
+  );
   const client = useHostClientForHostId(loginHostId);
   const localHostId = useReactiveLocalHostId();
   const isLocalHost = loginHostId !== null && loginHostId === localHostId;

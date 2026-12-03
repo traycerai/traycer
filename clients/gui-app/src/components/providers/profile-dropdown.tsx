@@ -1,3 +1,4 @@
+import { ProfileUsageSignInMenuItem } from "@/components/providers/profile-usage-sign-in-menu-item";
 import { CheckIcon, ChevronDown, Plus } from "lucide-react";
 import {
   DropdownMenu,
@@ -40,6 +41,7 @@ import { ProfileUsageCompactMeter } from "@/components/providers/profile-usage-c
 import { cn } from "@/lib/utils";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import {
+  Fragment,
   useId,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -314,18 +316,24 @@ function ProfileDropdownView({
         }}
       >
         {profiles.map((profile, index) => (
-          <ProfileDropdownRow
-            key={profile.profileId}
-            profile={profile}
-            index={index}
-            shortcutIndex={
-              profiles
-                .slice(0, index)
-                .filter((candidate) => shortcutProfiles.includes(candidate))
-                .length
-            }
-            context={rowContext}
-          />
+          <Fragment key={profile.profileId}>
+            <ProfileDropdownRow
+              profile={profile}
+              index={index}
+              shortcutIndex={
+                profiles
+                  .slice(0, index)
+                  .filter((candidate) => shortcutProfiles.includes(candidate))
+                  .length
+              }
+              context={rowContext}
+            />
+            <ProfileUsageSignInMenuItem
+              profile={profile}
+              entry={usagePresentation?.entries.get(profileCommitId(profile))}
+              isHostReady={usagePresentation?.isHostReady === true}
+            />
+          </Fragment>
         ))}
         {onCreateProfile !== null ? (
           <>
