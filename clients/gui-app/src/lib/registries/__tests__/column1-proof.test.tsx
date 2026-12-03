@@ -10,6 +10,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup } from "@testing-library/react";
+import { assertTestFixture } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
@@ -29,6 +30,7 @@ import {
   setBoldFirst,
   textOf,
   typeAtEnd,
+  type OpenedCopy,
   type ProofHost,
   type ProofScenario,
   type ProofServer,
@@ -71,12 +73,23 @@ function open(
   hosts: readonly ProofHost[],
   seedPosition: number | undefined,
 ): Promise<ProofScenario> {
+  return openWithAppSessions(label, hosts, seedPosition, new Map());
+}
+
+/** The same, with sessions the app opens by itself and the copy each serves. */
+function openWithAppSessions(
+  label: string,
+  hosts: readonly ProofHost[],
+  seedPosition: number | undefined,
+  openedByApp: ReadonlyMap<number, OpenedCopy>,
+): Promise<ProofScenario> {
   ordinal += 1;
   return openProofScenario({
     name: `${label}-${String(ordinal)}`,
     hosts,
     seed: [SEED],
     seedPosition,
+    openedByApp,
   });
 }
 
@@ -137,6 +150,14 @@ describe("column 1, proof: the successor holds what the old server confirmed", (
     }
   }
 
+  /** Every batch any computer of the scenario was sent. */
+  function sentToComputers(scenario: ProofScenario): readonly unknown[] {
+    return scenario
+      .servers()
+      .filter((server) => server.hostId !== POOL_HOST_ID)
+      .flatMap((server) => server.received());
+  }
+
   describe("never: the document is on the chain and the computer is below minor 2", () => {
     it("a window that owes nothing does not follow the computer's old text, and what is typed is saved by the pool", async () => {
       const scenario = await open(
@@ -192,7 +213,7 @@ describe("column 1, proof: the successor holds what the old server confirmed", (
       expect(textOf(old.doc, artifactId)).toEqual([`${SEED} vb`]);
     });
 
-    it("when the pool is lost, the document stays on screen from the pool's copy and the typed words stay in the window", async () => {
+    it("while the pool is reconnecting, the document stays on screen from the pool's copy and the typed words stay in the window", async () => {
       const scenario = await open(
         "never-pool-lost",
         [pool(5), computer(1)],
@@ -218,6 +239,37 @@ describe("column 1, proof: the successor holds what the old server confirmed", (
       expect(scenario.unsynced()).toBe(true);
       expect(scenario.first.received()).toHaveLength(1);
       expect(textOf(scenario.first.doc, artifactId)).toEqual([`${SEED} vb`]);
+    });
+  });
+
+  describe("never: the pool is replaced while the document is open", () => {
+    it("a typed word with no answer stays with the pool's copy, the computer is sent nothing, and the window reads unsynced", async () => {
+      const scenario = await openWithAppSessions(
+        "never-replaced",
+        [pool(5), computer(1), computer(1)],
+        10,
+        new Map([[2, { paragraphs: [`${SEED} vb`], seedPosition: undefined }]]),
+      );
+      const { artifactId } = scenario;
+      await confirmWords(scenario, scenario.first, [
+        { word: "vb", position: 11 },
+      ]);
+      // The pool takes the next word and the window never gets its answer.
+      scenario.first.answers = false;
+      scenario.type("vc");
+      await scenario.settle();
+      expect(scenario.first.received()).toHaveLength(2);
+
+      await scenario.moveToNext({
+        seed: bodyDoc(artifactId, [`${SEED} vb`], 7021),
+        seedPosition: undefined,
+      });
+      scenario.replace(scenario.first);
+      await scenario.settle();
+
+      expect(sentToComputers(scenario)).toHaveLength(0);
+      expect(scenario.shown()).toEqual([`${SEED} vb vc`]);
+      expect(scenario.unsynced()).toBe(true);
     });
   });
 
@@ -352,31 +404,45 @@ describe("column 1, proof: the successor holds what the old server confirmed", (
 
   describe("never: a chain document that is closed when the pool is lost", () => {
     it("the old room's text is not the document and takes nothing; the same computer at minor 5 opens it and takes typing", async () => {
-      const scenario = await open("never-closed", [pool(5), computer(1)], 10);
+      const scenario = await openWithAppSessions(
+        "never-closed",
+        [pool(5), computer(1), computer(1)],
+        10,
+        // The pool is replaced and the window opens a fresh session on the computer.
+        new Map([
+          [2, { paragraphs: ["old room words"], seedPosition: undefined }],
+        ]),
+      );
       const { artifactId } = scenario;
       scenario.closeTile();
-      // The computer comes back at minor 1, then the pool stops serving.
-      const old = await scenario.moveToNext({
+      // The computer comes back at minor 1, then the pool is replaced.
+      await scenario.moveToNext({
         seed: bodyDoc(artifactId, ["old room words"], 7018),
         seedPosition: undefined,
       });
-      scenario.lose(scenario.first);
+      scenario.replace(scenario.first);
       await scenario.settle();
 
       // The person opens the document again.
       scenario.openTile();
       await scenario.settle();
 
-      expect(scenario.shown()).not.toContainEqual("old room words");
+      // The window is on the computer's session and asked it for the document.
+      const served = scenario.servers().at(-1);
+      assertTestFixture(served, "expected a computer session");
+      expect(served.hostId).toBe(COMPUTER_HOST_ID);
+      expect(scenario.shownBy()).toBe(COMPUTER_HOST_ID);
+      expect(served.stream()).not.toBeNull();
+      // Nothing shown is a right outcome; the old room's text is not.
+      expect(scenario.shown() ?? []).not.toContainEqual("old room words");
       scenario.tryType("vq1");
       await scenario.settle();
-      expect(old.received()).toHaveLength(0);
-      expect(textOf(old.doc, artifactId)).toEqual(["old room words"]);
+      expect(sentToComputers(scenario)).toHaveLength(0);
+      expect(textOf(served.doc, artifactId)).toEqual(["old room words"]);
 
       // The same computer comes back with a current build and a copy from the chain.
-      const sent = old.received().length;
-      scenario.lose(old);
-      scenario.restart(old, {
+      scenario.lose(served);
+      scenario.restart(served, {
         minor: 5,
         seed: bodyDoc(artifactId, [SEED], 7019),
         seedPosition: 12,
@@ -387,8 +453,8 @@ describe("column 1, proof: the successor holds what the old server confirmed", (
       expect(scenario.shownBy()).toBe(COMPUTER_HOST_ID);
       scenario.type("vq2");
       await scenario.settle();
-      expect(old.received()).toHaveLength(sent + 1);
-      expect(textOf(old.doc, artifactId)).toEqual([`${SEED} vq2`]);
+      expect(sentToComputers(scenario)).toHaveLength(1);
+      expect(textOf(served.doc, artifactId)).toEqual([`${SEED} vq2`]);
     });
   });
 
