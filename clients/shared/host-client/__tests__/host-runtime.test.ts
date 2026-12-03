@@ -30,14 +30,20 @@ import {
   DEFAULT_REFRESH_LEAD_MS,
   DEFAULT_REFRESH_MIN_DELAY_MS,
 } from "../../auth/token-refresh-scheduler";
-import { readAccessTokenExpiryMs } from "../../auth/jwt-exp";
+import {
+  readAccessTokenExpiryMs,
+  readHostTokenOrderClaims,
+} from "../../auth/jwt-exp";
 import {
   hostRpcRegistry,
   hostStreamRpcRegistry,
 } from "@traycer/protocol/host/registry";
 import { SESSION_CAPABILITY_CREDENTIAL_UPDATE } from "@traycer/protocol/host-transport/mux";
 import { RemoteMuxTestPeer } from "../../host-transport/__tests__/remote-mux-test-peer";
-import { createRemoteHostTransport } from "../../host-transport/remote/create-remote-transport";
+import {
+  createRemoteHostTransport,
+  type CreateRemoteTransportOptions,
+} from "../../host-transport/remote/create-remote-transport";
 import { retireAllRemoteSessions } from "../../host-transport/remote/active-remote-sessions";
 import { NO_TRANSPORT_EVIDENCE } from "../../host-selection/transport-evidence";
 import { TEST_CLIENT_IDENTITY } from "../../test-fixtures/client-identity";
@@ -779,7 +785,14 @@ describe("HostRuntime host-token renewal across a sign-in rotation", () => {
     });
   }
 
-  it("mints each live host once, with the new sign-in, when its renewal falls due as the sign-in refreshes, and the relay session carries the long token past the old end", async () => {
+  // `heldSecond`: authn issues the renewal's first mint in the second it
+  // issued the held token, so the two differ only in when they end.
+  // `offersUpdate`: the host offers `credentialUpdate` to a session opened on
+  // a host-only token, as staging does; production (`host-v1.5.4`) does not.
+  async function carriesTheRenewal(
+    heldSecond: boolean,
+    offersUpdate: boolean,
+  ): Promise<void> {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     retireAllRemoteSessions();
     // Authn caps a host-only token at the sign-in's end, so the held token
@@ -793,17 +806,21 @@ describe("HostRuntime host-token renewal across a sign-in rotation", () => {
       jti: "incoming",
     });
     let currentSignIn = outgoingSignIn;
-    const issueHostToken = (signIn: string, jti: string): string => {
-      const nowSeconds = Math.floor(Date.now() / 1000);
+    const issueHostToken = (
+      signIn: string,
+      jti: string,
+      issuedAt: number,
+    ): string => {
       const signInEnd = (readAccessTokenExpiryMs(signIn) ?? 0) / 1000;
       return unsignedJwt({
-        iat: nowSeconds,
-        exp: Math.min(signInEnd, nowSeconds + 3600),
+        iat: issuedAt,
+        exp: Math.min(signInEnd, Math.floor(Date.now() / 1000) + 3600),
         jti,
       });
     };
-    const heldToken = issueHostToken(outgoingSignIn, "held");
+    const heldToken = issueHostToken(outgoingSignIn, "held", startSeconds);
     const mints: string[] = [];
+    const attachGrants: string[] = [];
     vi.stubGlobal(
       "fetch",
       vi.fn<typeof fetch>(async (input, init) => {
@@ -813,18 +830,35 @@ describe("HostRuntime host-token renewal across a sign-in rotation", () => {
           "Bearer ",
           "",
         );
-        if (url.endsWith(`/${RELAY_HOST_ID}/attach-grant`))
+        if (url.endsWith(`/${RELAY_HOST_ID}/attach-grant`)) {
+          const grant =
+            attachGrants.length === 0
+              ? heldToken
+              : issueHostToken(
+                  signIn,
+                  `attach-${attachGrants.length + 1}`,
+                  Math.floor(Date.now() / 1000),
+                );
+          attachGrants.push(grant);
           return jsonResponse({
             grant: "relay-pass",
             role: "client",
             expires_in: 300,
-            session_grant: heldToken,
-            session_grant_expires_in: outgoingEnd - Date.now() / 1000,
+            session_grant: grant,
+            session_grant_expires_in:
+              (readAccessTokenExpiryMs(grant) ?? 0) / 1000 - Date.now() / 1000,
           });
+        }
         if (!url.endsWith(`/${RELAY_HOST_ID}/session-grant`))
           return new Response("unexpected", { status: 503 });
         mints.push(signIn);
-        const token = issueHostToken(signIn, `minted-${mints.length}`);
+        const token = issueHostToken(
+          signIn,
+          `minted-${mints.length}`,
+          heldSecond && mints.length === 1
+            ? startSeconds
+            : Math.floor(Date.now() / 1000),
+        );
         return jsonResponse({
           session_grant: token,
           session_grant_expires_in:
@@ -845,8 +879,13 @@ describe("HostRuntime host-token renewal across a sign-in rotation", () => {
       () => true,
     );
     const relayPeer = new RemoteMuxTestPeer();
-    relayPeer.openAckCapabilities = [SESSION_CAPABILITY_CREDENTIAL_UPDATE];
-    const remote = createRemoteHostTransport({
+    relayPeer.openAckCapabilities = offersUpdate
+      ? [SESSION_CAPABILITY_CREDENTIAL_UPDATE]
+      : [];
+    const transportOptions: CreateRemoteTransportOptions<
+      typeof hostRpcRegistry,
+      typeof hostStreamRpcRegistry
+    > = {
       opensReleasedWay: () => false,
       confirmRowBeforeSignIn: null,
       hostId: RELAY_HOST_ID,
@@ -869,7 +908,8 @@ describe("HostRuntime host-token renewal across a sign-in rotation", () => {
       evidence: NO_TRANSPORT_EVIDENCE,
       clientIdentity: TEST_CLIENT_IDENTITY,
       proactiveWakeEligible: false,
-    });
+    };
+    const remote = createRemoteHostTransport(transportOptions);
     if (remote === null) throw new Error("relay transport did not build");
     // The sign-in refresh is in flight for a while, as a refresh against
     // authn is, before it rotates the bearer the way the auth service does.
@@ -900,17 +940,46 @@ describe("HostRuntime host-token renewal across a sign-in rotation", () => {
       refreshes.start();
 
       await vi.advanceTimersByTimeAsync(130_000);
-      await vi.waitFor(() =>
-        expect(relayPeer.credentialUpdates).toHaveLength(1),
-      );
-      expect(mints).toEqual([incomingSignIn]);
+      // A token every host keeps over the held one: a later issue second.
+      const minted = heldSecond
+        ? [incomingSignIn, incomingSignIn]
+        : [incomingSignIn];
+      await vi.waitFor(() => expect(mints).toEqual(minted));
       const renewed = tokens.current(USER_ID, RELAY_HOST_ID)?.token ?? "";
       expect(readAccessTokenExpiryMs(renewed)).toBeGreaterThan(
         Date.now() + 50 * 60_000,
       );
-      // The host took the renewed token over the one the session opened on.
-      expect(relayPeer.credentialUpdates).toEqual([{ bearer: renewed }]);
-      expect(relayPeer.heldCredential).toBe(renewed);
+      // A host that offers an update took the renewed token over the one the
+      // session opened on; one that offers none holds that one until it ends.
+      await vi.waitFor(() =>
+        expect(relayPeer.credentialUpdates).toEqual(
+          offersUpdate ? [{ bearer: renewed }] : [],
+        ),
+      );
+      expect(relayPeer.heldCredential).toBe(offersUpdate ? renewed : heldToken);
+      // Issued a later second than the opening token, the renewal wins the
+      // ordering used by hosts that accept live updates.
+      expect(
+        readHostTokenOrderClaims(renewed)?.issuedAtSeconds ?? 0,
+      ).toBeGreaterThan(
+        readHostTokenOrderClaims(heldToken)?.issuedAtSeconds ?? 0,
+      );
+      if (!offersUpdate) {
+        // A host without updates admits the next session on its own grant.
+        remote.session.close();
+        retireAllRemoteSessions();
+        const reopened = createRemoteHostTransport(transportOptions);
+        if (reopened === null) throw new Error("relay transport did not build");
+        reopened.session.start();
+        await vi.waitFor(() => expect(reopened.session.isReady()).toBe(true));
+        expect(relayPeer.openCount).toBe(2);
+        expect(attachGrants).toHaveLength(2);
+        expect(relayPeer.heldCredential).toBe(attachGrants[1]);
+        expect(relayPeer.heldCredential).not.toBe(heldToken);
+        expect(relayPeer.heldCredential).not.toBe(renewed);
+        reopened.session.close();
+        return;
+      }
 
       // Past the outgoing sign-in's end, and short of the renewed token's
       // own due time, the host ends the session once the credential it holds
@@ -949,7 +1018,7 @@ describe("HostRuntime host-token renewal across a sign-in rotation", () => {
       expect(relayPeer.servedOn.length).toBeGreaterThan(5);
       expect(new Set(relayPeer.servedOn)).toEqual(new Set([renewed]));
       expect(remote.session.isReady()).toBe(true);
-      expect(mints).toEqual([incomingSignIn]);
+      expect(mints).toEqual(minted);
       expect(relayPeer.credentialUpdates).toHaveLength(1);
       expect(relayPeer.openCount).toBe(1);
       expect(relayPeer.closeReasons).toEqual([]);
@@ -962,5 +1031,17 @@ describe("HostRuntime host-token renewal across a sign-in rotation", () => {
       vi.unstubAllGlobals();
       vi.useRealTimers();
     }
+  }
+
+  it("mints each live host once, with the new sign-in, when its renewal falls due as the sign-in refreshes, and the relay session carries the long token past the old end", async () => {
+    await carriesTheRenewal(false, true);
+  });
+
+  it("mints once more, a second on, when authn issues the renewal in the held token's second, so a staging host that never orders by the end keeps the long token past the old end", async () => {
+    await carriesTheRenewal(true, true);
+  });
+
+  it("retains the later-second renewal and mints a new grant for the next open when a production host offers no updates", async () => {
+    await carriesTheRenewal(true, false);
   });
 });

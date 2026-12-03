@@ -1,7 +1,11 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { drawHostMintOrder } from "./host-mint-order";
-import { readAccessTokenExpiryMs, readHostTokenOrderClaims } from "./jwt-exp";
+import {
+  readAccessTokenExpiryMs,
+  readHostTokenOrderClaims,
+  type HostTokenOrderClaims,
+} from "./jwt-exp";
 import {
   isUsableHostToken,
   type HostToken,
@@ -119,45 +123,91 @@ interface TableWrite {
 }
 
 // How a write ended: kept (`written`: false when the identical token was
-// already held, so nothing was written or announced again); dropped because
-// the era moved, or because the writer's own check failed; or declined
-// because the token held for the pair is not superseded by it (`held`, see
-// {@link hostTokenSupersedes}).
+// already held, so nothing was written or announced again; `above`: it
+// supersedes the token it replaced, or none was held); dropped because the
+// era moved, or because the writer's own check failed; or declined because
+// the token held for the pair stays (`held`, see {@link hostTokenWrite}).
 type TableWriteResult =
   | {
       readonly kind: "kept";
       readonly replaced: string | null;
       readonly written: boolean;
+      readonly above: boolean;
     }
   | { readonly kind: "era-moved" }
   | { readonly kind: "not-wanted" }
   | { readonly kind: "older"; readonly held: HostToken };
 
 /**
- * Whether `writing` replaces `held`, in the order the host keeps a person's
- * host-only tokens by (claims read unverified): `tokenVersion`, then `iat`,
- * then `team.accessRevision`, then `exp`, the higher winning at the first
- * claim both carry and differ on; a higher access revision wins whatever the
- * ends. A full tie keeps `held`, as the host does. A token with no readable
- * `iat` on either side supersedes whatever is held.
+ * The claim at which a token is ordered above the one held, or `null` when it
+ * is not, in the order a host keeps a person's host-only tokens by:
+ * `tokenVersion`; then `sharingGeneration`, since a fresh open is admitted
+ * only at the host's own generation, which only rises; then `iat`; then
+ * `team.accessRevision`. The higher wins at the first claim both carry and
+ * differ on. No released host orders by `exp`, so two that differ only in
+ * when they end tie, and a tie keeps the held one.
  */
-export function hostTokenSupersedes(
+function orderedAboveAt(
+  next: HostTokenOrderClaims,
+  current: HostTokenOrderClaims,
+): keyof HostTokenOrderClaims | null {
+  for (const claim of [
+    "tokenVersion",
+    "sharingGeneration",
+    "issuedAtSeconds",
+    "accessRevision",
+  ] as const) {
+    const ours = next[claim];
+    const theirs = current[claim];
+    if (ours !== null && theirs !== null && ours !== theirs)
+      return ours > theirs ? claim : null;
+  }
+  return null;
+}
+
+/**
+ * How a write of `writing` stands against `held`, the write being asked to
+ * replace `replaces` (`null`: none). `"supersedes"` when it is ordered above
+ * it ({@link orderedAboveAt}), or when either has no readable `iat`;
+ * `"named"` when it is not, but the ask named `held`, refused or unusable;
+ * `null` when the held one stays. Never a token bought with a sign-in that
+ * ends earlier than the one `held` was bought with, from before a rotation:
+ * one ordered above only by a later issue second, with no higher access
+ * revision, that ends earlier. One sign-in buys no earlier end for a later
+ * issue, and a recovery's own sign-in, or a newer one, never does either.
+ * Read from the two tokens alone (unverified), so every process sharing the
+ * file, and every window, decides alike.
+ */
+export function hostTokenWrite(
   writing: HostToken,
   held: HostToken,
-): boolean {
+  replaces: string | null,
+): "supersedes" | "named" | null {
   const next = readHostTokenOrderClaims(writing.token);
   const current = readHostTokenOrderClaims(held.token);
-  if (next === null || current === null) return true;
-  for (const [ours, theirs] of [
-    [next.tokenVersion, current.tokenVersion],
-    [next.issuedAtSeconds, current.issuedAtSeconds],
-    [next.accessRevision, current.accessRevision],
-    [next.expiresAtSeconds, current.expiresAtSeconds],
-  ] as const)
-    if (ours !== null && theirs !== null && ours !== theirs)
-      return ours > theirs;
-  return false;
+  if (next === null || current === null) return "supersedes";
+  const above = orderedAboveAt(next, current);
+  if (above === "issuedAtSeconds") {
+    if (
+      next.accessRevision !== null &&
+      current.accessRevision !== null &&
+      next.accessRevision > current.accessRevision
+    )
+      return "supersedes";
+    const writingEnd = readAccessTokenExpiryMs(writing.token);
+    const heldEnd = readAccessTokenExpiryMs(held.token);
+    if (writingEnd !== null && heldEnd !== null && writingEnd < heldEnd)
+      return null;
+  }
+  if (above !== null) return "supersedes";
+  return held.token === replaces ? "named" : null;
 }
+
+/**
+ * Authn issues `iat` in whole seconds: a request sent this long after an
+ * answer is issued in a later second than it, whatever either clock reads.
+ */
+const ISSUE_SECOND_MS = 1_000;
 
 /**
  * Whether a mint with the sign-in ending at `signInEndsAt` (`null`: unknown)
@@ -363,8 +413,8 @@ export interface HostTokenSource {
   renew(userId: string, hostIds: readonly string[]): Promise<HostTokenRenewal>;
   /**
    * Whether the token was kept. Dropped if the person signed out or was
-   * replaced since `era`, if the token held for the pair is not superseded
-   * by it ({@link hostTokenSupersedes}), or
+   * replaced since `era`, if the token held for the pair stays
+   * ({@link hostTokenWrite}), or
    * if `stillWanted` is false when the token would be written: it is read in
    * the same step as the write.
    */
@@ -617,14 +667,19 @@ export function createHostTokenSource(deps: {
       // One token, one broadcast: the identical token already held is kept
       // as it stands, with no second write or announce.
       if (inFile !== null && inFile.token === token.token) {
-        decided.result = { kind: "kept", replaced: null, written: false };
+        decided.result = {
+          kind: "kept",
+          replaced: null,
+          written: false,
+          above: false,
+        };
         return latest;
       }
-      if (
-        inFile !== null &&
-        inFile.token !== write.replaces &&
-        !hostTokenSupersedes(token, inFile)
-      ) {
+      const verdict =
+        inFile === null
+          ? "supersedes"
+          : hostTokenWrite(token, inFile, write.replaces);
+      if (inFile !== null && verdict === null) {
         decided.result = { kind: "older", held: inFile };
         return latest;
       }
@@ -632,6 +687,7 @@ export function createHostTokenSource(deps: {
         kind: "kept",
         replaced: inFile?.token ?? null,
         written: true,
+        above: verdict === "supersedes",
       };
       const next = new Map(latest);
       const forUser = new Map(latest.get(userId) ?? []);
@@ -713,11 +769,16 @@ export function createHostTokenSource(deps: {
           ? (unknownFlights.get(flightKey) ?? renewFlights.get(flightKey))
           : (observedFlights.get(ownerKey(flightKey, asker.observed)) ??
             renewFlights.get(flightKey));
-    // Only a kept write moves the pair's refresh, and only to the sign-in its
-    // latest mint was sent with: a late flight sent with an earlier one
-    // leaves the newer refresh standing.
+    // Only a kept write a host keeps too moves the pair's refresh, and only
+    // to the sign-in its latest mint was sent with: a late flight sent with an
+    // earlier one leaves the newer refresh standing.
     const refreshMoved = (written: TableWriteResult): void => {
-      if (written.kind !== "kept" || sentLatest.get(key) !== mark) return;
+      if (
+        written.kind !== "kept" ||
+        !written.above ||
+        sentLatest.get(key) !== mark
+      )
+        return;
       mintedWith.set(key, mark);
     };
     // A flight shares the request, never the write: authn's answer is shared,
@@ -989,18 +1050,34 @@ export function createHostTokenSource(deps: {
         (hostId) => mintedWith.get(keyOf(userId, hostId)) !== mark,
       );
       if (due.length === 0) return { kind: "already-current" };
+      // A renewal is for a person and host id, not an attempt for a host
+      // process: era and order are its write's only checks.
+      const renewOnce = (hostId: string): Promise<MintAnswer> =>
+        mintOnce(userId, hostId, era, {
+          signal: null,
+          asker: NO_ASKER,
+          owner: null,
+          replaces: null,
+        }).outcome;
+      // A token the held one is ordered at or above records no renewal: a
+      // host keeps the held one. Unless one is recorded for the pair
+      // meanwhile, or a mint with a later sign-in has taken it over, it is
+      // asked for once more once authn's issue second has moved on, and that
+      // one every host keeps over the held one.
+      const settled = (hostId: string): boolean => {
+        const key = keyOf(userId, hostId);
+        return mintedWith.get(key) === mark || sentLatest.get(key) !== mark;
+      };
       const outcomes = await Promise.all(
-        // A renewal is for a person and host id, not an attempt for a host
-        // process: era and order are its write's only checks.
-        due.map(
-          (hostId) =>
-            mintOnce(userId, hostId, era, {
-              signal: null,
-              asker: NO_ASKER,
-              owner: null,
-              replaces: null,
-            }).outcome,
-        ),
+        due.map(async (hostId) => {
+          const first = await renewOnce(hostId);
+          if (first.identified.outcome.kind !== "ok" || settled(hostId))
+            return first;
+          await new Promise((resolve) => setTimeout(resolve, ISSUE_SECOND_MS));
+          return eraOf(userId) !== era || settled(hostId)
+            ? first
+            : renewOnce(hostId);
+        }),
       );
       if (eraOf(userId) !== era) return { kind: "superseded" };
       return {

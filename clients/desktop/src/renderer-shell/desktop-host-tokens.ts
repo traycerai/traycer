@@ -1,6 +1,6 @@
 import {
   createHostMintRecords,
-  hostTokenSupersedes,
+  hostTokenWrite,
   isIssuedHostTokenEra,
   type HostTokenSource,
 } from "@traycer-clients/shared/auth/host-token-source";
@@ -68,11 +68,10 @@ export function createDesktopHostTokenSource(
   // The one way a token enters this window's copy: main's change events, its
   // snapshot, and the replies to an obtain or an adoption main kept. Each is
   // what main held when it was sent, and they can arrive out of order, so a
-  // token never replaces one this copy holds that it does not supersede
-  // ({@link hostTokenSupersedes}), unless
-  // the copy still holds exactly the token it replaces (`replaces`: what
-  // main's write replaced, for a change event; what an obtain was sent to
-  // replace, for its reply), as main's store does. It is the only place this
+  // token replaces one this copy holds only as main's store decides it
+  // ({@link hostTokenWrite}), with `replaces` what main's write
+  // replaced, for a change event, and what an obtain was sent to replace, for
+  // its reply. It is the only place this
   // window announces a token, and it announces only when its copy changed: a
   // change event and a reply carrying the token the copy already holds, in
   // the same era, announce it once between them.
@@ -99,8 +98,7 @@ export function createDesktopHostTokenSource(
       token !== null &&
       holding !== undefined &&
       holding.era === era &&
-      holding.token.token !== replaces &&
-      !hostTokenSupersedes(token, holding.token)
+      hostTokenWrite(token, holding.token, replaces) === null
     )
       return;
     if (token === null) copy.delete(key);

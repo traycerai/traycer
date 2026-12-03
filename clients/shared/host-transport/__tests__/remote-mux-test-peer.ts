@@ -44,9 +44,9 @@ import type {
   WebSocketErrorEvent,
   WebSocketOpenEvent,
 } from "../ws-factory";
-import { hostTokenSupersedes } from "../../auth/host-token-source";
 import { readAccessTokenExpiryMs } from "../../auth/jwt-exp";
 import { presentedGrant } from "../remote/__tests__/fake-relay-host";
+import { stagingKeepsUpdate } from "./released-host-credential-order";
 
 const EMPTY_AD = new Uint8Array(0);
 const FLOOR_RPC_MANIFEST = splitConnectionManifest(
@@ -96,6 +96,13 @@ class RelaySocket implements StreamWebSocketLike {
   }
 }
 
+const SPENT_GRANT: FatalErrorDetails = {
+  code: "UNAUTHORIZED",
+  reason: "the session grant was already used",
+  incompatibleMethods: null,
+  upgradeGuidance: null,
+};
+
 const CREDENTIAL_ENDED: FatalErrorDetails = {
   code: "UNAUTHORIZED",
   reason: "the host says the token expired",
@@ -113,6 +120,8 @@ export class RemoteMuxTestPeer {
     readonly reason: string;
   }> = [];
   openAckCapabilities: readonly string[] = [];
+  refuseSpentGrants = false;
+  private readonly spentGrants = new Set<string>();
   private readonly hostKeys: NoiseKeyPair = generateStaticKeyPair();
   private readonly connections: RelayConnection[] = [];
   private readonly openRefusals: FatalErrorDetails[] = [];
@@ -120,8 +129,8 @@ export class RemoteMuxTestPeer {
   refuseEveryOpen: FatalErrorDetails | null = null;
   /**
    * The credential this host holds for the session it admitted last: the
-   * host-only token its open presented, replaced by an update only when that
-   * supersedes it in the host's order.
+   * host-only token its open presented, replaced by an update only when a
+   * released host keeps it ({@link stagingKeepsUpdate}).
    */
   heldCredential: string | null = null;
   /** The result a unary request for `method` is answered with; `undefined` answers none. */
@@ -243,10 +252,7 @@ export class RemoteMuxTestPeer {
       if (
         typeof bearer === "string" &&
         (this.heldCredential === null ||
-          hostTokenSupersedes(
-            { token: bearer, expiresAtMs: 0 },
-            { token: this.heldCredential, expiresAtMs: 0 },
-          ))
+          stagingKeepsUpdate(bearer, this.heldCredential))
       )
         this.heldCredential = bearer;
       return;
@@ -254,13 +260,19 @@ export class RemoteMuxTestPeer {
     if (message.type !== MuxFrameType.OPEN) return;
     const open = message.json ?? {};
     this.opens.push(open);
+    const presented = presentedGrant(open.authz);
     const refusal =
-      this.openRefusals.shift() ?? this.refuseEveryOpen ?? undefined;
-    if (refusal !== undefined) {
+      this.openRefusals.shift() ??
+      this.refuseEveryOpen ??
+      (this.refuseSpentGrants && this.spentGrants.has(presented)
+        ? SPENT_GRANT
+        : null);
+    if (refusal !== null) {
       await this.sendFatal(connection, refusal);
       return;
     }
-    const presented = presentedGrant(open.authz);
+    if (this.refuseSpentGrants && presented.length > 0)
+      this.spentGrants.add(presented);
     this.heldCredential = presented.length > 0 ? presented : null;
     await this.sendMessage(connection, {
       type: MuxFrameType.OPEN_ACK,
