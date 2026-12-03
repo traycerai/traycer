@@ -141,6 +141,12 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       reason:
         "Electron browser-view bookkeeping (partitions, windows, requests), not a host or mint answer",
     },
+  "desktop/src/electron-main/browser-view/debug/browser-debug-session.ts::claimedSessionIds":
+    {
+      class: "NOT-AN-ANSWER",
+      reason:
+        "Electron browser-view bookkeeping (partitions, windows, requests), not a host or mint answer",
+    },
   "desktop/src/electron-main/browser-view/manager/browser-view-entry-factory.ts::sessionsByElectronRequestId":
     {
       class: "NOT-AN-ANSWER",
@@ -244,6 +250,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
   "gui-app/src/stores/host/host-door-state-store.ts::byHost": {
     class: "RULING",
     ruling: "G1",
+  },
+  "shared/auth/host-token-renewals.ts::at": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Each renewable host id's due time, rebuilt from the held tokens on every call and dropped when it returns",
   },
   "shared/auth/host-token-source.ts::mintedWith": {
     class: "RULING",
