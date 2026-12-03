@@ -317,12 +317,89 @@ describe("judgeSuccessorBody: the confirmed changes of mine are in the copy", ()
     /** The ownChanges the old server's confirmation gives, or null for none. */
     readonly reads: boolean;
     /** The document before my change, my change on it, and what the copy holds besides. */
-    readonly paragraphs: readonly string[];
+    readonly base: () => Y.Doc;
     readonly edit: (doc: Y.Doc) => void;
     /** The copy: from the base, with my change when `withMine`, then by `others`. */
     readonly withMine: boolean;
     readonly others: (doc: Y.Doc) => void;
   }
+
+  const paragraphOf = (text: string) => {
+    const paragraph = new Y.XmlElement("paragraph");
+    paragraph.insert(0, [new Y.XmlText(text)]);
+    return paragraph;
+  };
+  const listItemOf = (texts: readonly string[]) => {
+    const item = new Y.XmlElement("listItem");
+    item.insert(0, texts.map(paragraphOf));
+    return item;
+  };
+  const bulletList = (items: readonly (readonly string[])[]) => {
+    const list = new Y.XmlElement("bulletList");
+    list.insert(0, items.map(listItemOf));
+    return list;
+  };
+  /** A body of one bullet list and then one paragraph, `gamma`. */
+  const listDocument = (items: readonly (readonly string[])[]) => {
+    const doc = new Y.Doc();
+    doc.clientID = 1;
+    const gamma = new Y.XmlElement("paragraph");
+    gamma.insert(0, [new Y.XmlText("gamma")]);
+    fragmentOf(doc).insert(0, [bulletList(items), gamma]);
+    return doc;
+  };
+  const element = (doc: Y.Doc, path: readonly number[]): Y.XmlElement => {
+    let node: Y.XmlFragment | Y.XmlElement = fragmentOf(doc);
+    for (const index of path) {
+      const child: unknown = node.get(index);
+      if (!(child instanceof Y.XmlElement))
+        throw new Error("expected an element");
+      node = child;
+    }
+    if (!(node instanceof Y.XmlElement)) throw new Error("expected an element");
+    return node;
+  };
+  /** Somebody else's words in the paragraph `gamma`, wherever it stands. */
+  const changeGamma = (doc: Y.Doc) => {
+    const gamma = fragmentOf(doc).toArray().at(-1);
+    if (!(gamma instanceof Y.XmlElement)) throw new Error("expected gamma");
+    const text = gamma.get(0);
+    if (!(text instanceof Y.XmlText)) throw new Error("expected gamma text");
+    text.insert(text.length, " vx");
+  };
+  const listRow = {
+    confirmedSeq: null,
+    successorSeq: null,
+    reads: true,
+    others: changeGamma,
+  } as const;
+  const splitItem = {
+    ...listRow,
+    // One item of two paragraphs, split before the second: two items.
+    base: () => listDocument([["alpha", "beta"]]),
+    edit: (doc: Y.Doc) => {
+      element(doc, [0, 0]).delete(1, 1);
+      element(doc, [0]).insert(1, [listItemOf(["beta"])]);
+    },
+  };
+  const joinItems = {
+    ...listRow,
+    // Two items joined to one item of two paragraphs.
+    base: () => listDocument([["alpha"], ["beta"]]),
+    edit: (doc: Y.Doc) => {
+      element(doc, [0]).delete(1, 1);
+      element(doc, [0, 0]).insert(1, [paragraphOf("beta")]);
+    },
+  };
+  const splitList = {
+    ...listRow,
+    // One list of two items, split into two lists of one item each.
+    base: () => listDocument([["alpha"], ["beta"]]),
+    edit: (doc: Y.Doc) => {
+      element(doc, [0]).delete(1, 1);
+      fragmentOf(doc).insert(1, [bulletList([["beta"]])]);
+    },
+  };
 
   const THREE = ["alpha", "beta", "gamma"];
   const typeInSecond = (doc: Y.Doc) => type(doc, 1, "vm");
@@ -333,7 +410,7 @@ describe("judgeSuccessorBody: the confirmed changes of mine are in the copy", ()
       confirmedSeq: null,
       successorSeq: null,
       reads: true,
-      paragraphs: THREE,
+      base: () => documentOf(THREE, 1),
       edit: typeInSecond,
       withMine: true,
       others: (doc) => type(doc, 0, "vx"),
@@ -344,7 +421,7 @@ describe("judgeSuccessorBody: the confirmed changes of mine are in the copy", ()
       confirmedSeq: null,
       successorSeq: null,
       reads: true,
-      paragraphs: THREE,
+      base: () => documentOf(THREE, 1),
       edit: (doc) => {
         const paragraph = new Y.XmlElement("paragraph");
         paragraph.insert(0, [new Y.XmlText("delta")]);
@@ -359,7 +436,7 @@ describe("judgeSuccessorBody: the confirmed changes of mine are in the copy", ()
       confirmedSeq: null,
       successorSeq: null,
       reads: true,
-      paragraphs: THREE,
+      base: () => documentOf(THREE, 1),
       edit: (doc) => fragmentOf(doc).delete(1, 1),
       withMine: true,
       others: (doc) => type(doc, 1, "vz"),
@@ -370,7 +447,7 @@ describe("judgeSuccessorBody: the confirmed changes of mine are in the copy", ()
       confirmedSeq: null,
       successorSeq: null,
       reads: true,
-      paragraphs: THREE,
+      base: () => documentOf(THREE, 1),
       edit: (doc) => fragmentOf(doc).delete(1, 1),
       withMine: false,
       others: (doc) => type(doc, 2, "vz"),
@@ -381,7 +458,7 @@ describe("judgeSuccessorBody: the confirmed changes of mine are in the copy", ()
       confirmedSeq: null,
       successorSeq: null,
       reads: true,
-      paragraphs: THREE,
+      base: () => documentOf(THREE, 1),
       edit: typeInSecond,
       withMine: true,
       others: (doc) => textAt(doc, 1).format(0, 4, { bold: true }),
@@ -392,7 +469,7 @@ describe("judgeSuccessorBody: the confirmed changes of mine are in the copy", ()
       confirmedSeq: null,
       successorSeq: null,
       reads: true,
-      paragraphs: THREE,
+      base: () => documentOf(THREE, 1),
       edit: typeInSecond,
       withMine: true,
       others: (doc) => type(doc, 1, "vo"),
@@ -403,7 +480,7 @@ describe("judgeSuccessorBody: the confirmed changes of mine are in the copy", ()
       confirmedSeq: null,
       successorSeq: null,
       reads: true,
-      paragraphs: THREE,
+      base: () => documentOf(THREE, 1),
       edit: typeInSecond,
       withMine: false,
       others: (doc) => type(doc, 0, "vm"),
@@ -414,7 +491,7 @@ describe("judgeSuccessorBody: the confirmed changes of mine are in the copy", ()
       confirmedSeq: null,
       successorSeq: null,
       reads: true,
-      paragraphs: ["same", "same", "tail"],
+      base: () => documentOf(["same", "same", "tail"], 1),
       edit: typeInSecond,
       withMine: true,
       others: (doc) => type(doc, 2, "vx"),
@@ -425,7 +502,7 @@ describe("judgeSuccessorBody: the confirmed changes of mine are in the copy", ()
       confirmedSeq: null,
       successorSeq: null,
       reads: true,
-      paragraphs: ["same", "same", "tail"],
+      base: () => documentOf(["same", "same", "tail"], 1),
       edit: typeInSecond,
       withMine: false,
       others: (doc) => type(doc, 0, "vm"),
@@ -436,7 +513,7 @@ describe("judgeSuccessorBody: the confirmed changes of mine are in the copy", ()
       confirmedSeq: 12,
       successorSeq: 11,
       reads: true,
-      paragraphs: THREE,
+      base: () => documentOf(THREE, 1),
       edit: typeInSecond,
       withMine: true,
       others: (doc) => type(doc, 0, "vx"),
@@ -447,15 +524,91 @@ describe("judgeSuccessorBody: the confirmed changes of mine are in the copy", ()
       confirmedSeq: null,
       successorSeq: null,
       reads: false,
-      paragraphs: THREE,
+      base: () => documentOf(THREE, 1),
       edit: typeInSecond,
       withMine: true,
       others: (doc) => type(doc, 0, "vx"),
     },
+    // A deletion next to a paragraph somebody else rewrote.
+    {
+      name: "my deletion is not in the copy, where somebody else replaced the whole text of that paragraph and deleted the next: behind",
+      answer: "behind",
+      confirmedSeq: null,
+      successorSeq: null,
+      reads: true,
+      base: () => documentOf(["alpha", "beta", "gamma", "omega"], 1),
+      edit: (doc) => fragmentOf(doc).delete(1, 1),
+      withMine: false,
+      others: (doc) => {
+        const text = textAt(doc, 1);
+        text.delete(0, text.length);
+        text.insert(0, "delta");
+        fragmentOf(doc).delete(2, 1);
+      },
+    },
+    {
+      name: "control: my deletion is in the copy and somebody else deleted the next paragraph: holds",
+      answer: "holds",
+      confirmedSeq: null,
+      successorSeq: null,
+      reads: true,
+      base: () => documentOf(["alpha", "beta", "gamma", "omega"], 1),
+      edit: (doc) => fragmentOf(doc).delete(1, 1),
+      withMine: true,
+      others: (doc) => fragmentOf(doc).delete(1, 1),
+    },
+    {
+      name: "guard: my deletion is in the copy and somebody else added words to the next paragraph: holds",
+      answer: "holds",
+      confirmedSeq: null,
+      successorSeq: null,
+      reads: true,
+      base: () => documentOf(["alpha", "beta", "gamma", "omega"], 1),
+      edit: (doc) => fragmentOf(doc).delete(1, 1),
+      withMine: true,
+      others: (doc) => type(doc, 1, "more"),
+    },
+    // A list item that I split, joined, or a list that I split.
+    {
+      name: "my split of a list item is not in the copy, where somebody else changed the paragraph after the list: behind",
+      answer: "behind",
+      ...splitItem,
+      withMine: false,
+    },
+    {
+      name: "control: the copy has my split of the item and the changed paragraph: holds",
+      answer: "holds",
+      ...splitItem,
+      withMine: true,
+    },
+    {
+      name: "my join of two items is not in the copy: behind",
+      answer: "behind",
+      ...joinItems,
+      withMine: false,
+    },
+    {
+      name: "control: the copy has my join of two items: holds",
+      answer: "holds",
+      ...joinItems,
+      withMine: true,
+    },
+    {
+      name: "my split of a list into two lists is not in the copy: behind",
+      answer: "behind",
+      ...splitList,
+      withMine: false,
+    },
+    {
+      name: "control: the copy has my split of the list into two lists: holds",
+      answer: "holds",
+      ...splitList,
+      withMine: true,
+    },
   ];
 
   it.each(rows)("$name", (row) => {
-    const base = documentOf(row.paragraphs, 1);
+    const base = row.base();
     const mine = fork(base, 2);
     row.edit(mine);
     const copy = fork(base, 3);

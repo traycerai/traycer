@@ -379,18 +379,64 @@ export function bodyDoc(
   return doc;
 }
 
+/** The text of every paragraph of a body, in order, also inside lists. */
 export function paragraphTexts(fragment: Y.XmlFragment): string[] {
   const texts: string[] = [];
-  for (let index = 0; index < fragment.length; index += 1) {
-    const paragraph: unknown = fragment.get(index);
-    if (!(paragraph instanceof Y.XmlElement))
-      throw new Error("expected a body paragraph");
-    const text: unknown = paragraph.get(0);
-    if (!(text instanceof Y.XmlText))
-      throw new Error("expected paragraph text");
-    texts.push(String(text.toJSON()));
-  }
+  const collect = (parent: Y.XmlFragment | Y.XmlElement): void => {
+    for (const child of parent.toArray()) {
+      if (!(child instanceof Y.XmlElement))
+        throw new Error("expected a body block");
+      if (child.nodeName !== "paragraph") {
+        collect(child);
+        continue;
+      }
+      const text: unknown = child.get(0);
+      if (!(text instanceof Y.XmlText))
+        throw new Error("expected paragraph text");
+      texts.push(String(text.toJSON()));
+    }
+  };
+  collect(fragment);
   return texts;
+}
+
+/** A paragraph element with its text. */
+export function paragraphElement(text: string): Y.XmlElement {
+  const paragraph = new Y.XmlElement("paragraph");
+  paragraph.insert(0, [new Y.XmlText(text)]);
+  return paragraph;
+}
+
+/** A list item of paragraphs. */
+export function listItemElement(texts: readonly string[]): Y.XmlElement {
+  const item = new Y.XmlElement("listItem");
+  item.insert(0, texts.map(paragraphElement));
+  return item;
+}
+
+/** A bullet list of items, each of paragraphs. */
+export function bulletListElement(
+  items: readonly (readonly string[])[],
+): Y.XmlElement {
+  const list = new Y.XmlElement("bulletList");
+  list.insert(0, items.map(listItemElement));
+  return list;
+}
+
+/** A body of one bullet list and then plain paragraphs, destroyed when the test ends. */
+export function listBodyDoc(
+  artifactId: string,
+  items: readonly (readonly string[])[],
+  after: readonly string[],
+  clientId: number,
+): Y.Doc {
+  const doc = new Y.Doc();
+  doc.clientID = clientId;
+  doc
+    .getXmlFragment(artifactBodyFragmentName(artifactId))
+    .insert(0, [bulletListElement(items), ...after.map(paragraphElement)]);
+  onTestFinished(() => doc.destroy());
+  return doc;
 }
 
 function paragraphTextAt(fragment: Y.XmlFragment, index: number): Y.XmlText {
@@ -567,7 +613,7 @@ export interface ProofScenarioOptions {
   readonly openedByApp: ReadonlyMap<number, OpenedCopy>;
   readonly hosts: readonly ProofHost[];
   /** Paragraphs of the first server's seed. */
-  readonly seed: readonly string[];
+  readonly seed: readonly string[] | ((artifactId: string) => Y.Doc);
   /** The position the first server states on its seed, or none. */
   readonly seedPosition: number | undefined;
 }
@@ -898,7 +944,10 @@ export async function openProofScenario(
   };
 
   const firstRecord = await openSession(0, {
-    seed: bodyDoc(artifactId, options.seed, 6001),
+    seed:
+      typeof options.seed === "function"
+        ? options.seed(artifactId)
+        : bodyDoc(artifactId, options.seed, 6001),
     seedPosition: options.seedPosition,
     sameAs: undefined,
     receiptFrom: undefined,
