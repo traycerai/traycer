@@ -235,9 +235,10 @@ function callAnchor(
  * drawn bot turn when none of the loaded turns opened one, or of the newest
  * drawn row when no bot turn is drawn. While the conversation draws no row
  * at all, as a thread another agent started and the bot answered only in its
- * own prose does not, every card is drawn on its own, where the first row
- * would be; the first drawn row then places them as above. A card never
- * depends on the agent's prose being drawn.
+ * own prose does not, every card is drawn on its own (`standalone`), even
+ * while placeholders of history not loaded yet stand in the list; the first
+ * drawn row then places them as above. A card never depends on the agent's
+ * prose being drawn.
  */
 function pullRequestAnchors(
   sourceRows: ReadonlyArray<ChatMessage>,

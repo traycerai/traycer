@@ -424,6 +424,8 @@ export const ChatTimeline = memo(function ChatTimeline({
         {setupRows === null ? null : (
           <SandboxSetupSwitchRows switches={setupRows.footer} />
         )}
+        {/* While every row is a placeholder no row carries the cards. */}
+        <CourierStandalonePullRequestCards />
         {courierSkin ? null : CHAT_TIMELINE_LIST_FOOTER}
       </>
     ),
@@ -1173,29 +1175,48 @@ function ChatTimelineWithoutRows(props: {
   readonly listHeader: ReactNode;
 }) {
   const pullRequestCards = use(CourierPullRequestCardsContext);
-  const readingWidth = useReadingWidthStyle();
-  const cards =
-    pullRequestCards === null || pullRequestCards.standalone.length === 0
-      ? null
-      : {
-          pullRequests: pullRequestCards.standalone,
-          open: pullRequestCards.open,
-        };
-  if (props.header === null && cards === null) return <ChatEmptyState />;
+  if (
+    props.header === null &&
+    (pullRequestCards === null || pullRequestCards.standalone.length === 0)
+  ) {
+    return <ChatEmptyState />;
+  }
   return (
     <div className="flex h-full flex-col overflow-y-auto overscroll-y-contain">
       {props.listHeader}
-      {cards === null ? null : (
-        <div
-          className={cn(
-            "mx-auto box-content w-[calc(100%-2rem)] px-4",
-            readingWidth.className,
-          )}
-          style={{ maxWidth: readingWidth.maxWidth }}
-        >
-          <CourierPullRequestCardList cards={cards} className="pb-4.5" />
-        </div>
+      <CourierStandalonePullRequestCards />
+    </div>
+  );
+}
+
+/**
+ * A bot conversation's pull request cards while it draws no row, which the
+ * provider decides (`standalone`): after the header and every row, so after
+ * the placeholders of history not loaded yet, which keep their place as they
+ * load. Nothing once a row is drawn, when each card goes with its row.
+ */
+function CourierStandalonePullRequestCards() {
+  const pullRequestCards = use(CourierPullRequestCardsContext);
+  const readingWidth = useReadingWidthStyle();
+  if (pullRequestCards === null || pullRequestCards.standalone.length === 0) {
+    return null;
+  }
+  return (
+    <div
+      data-testid="courier-standalone-pull-requests"
+      className={cn(
+        "mx-auto box-content w-[calc(100%-2rem)] px-4",
+        readingWidth.className,
       )}
+      style={{ maxWidth: readingWidth.maxWidth }}
+    >
+      <CourierPullRequestCardList
+        cards={{
+          pullRequests: pullRequestCards.standalone,
+          open: pullRequestCards.open,
+        }}
+        className="pb-4.5"
+      />
     </div>
   );
 }

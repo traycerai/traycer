@@ -31,8 +31,9 @@ export interface CourierPullRequestCards {
    */
   readonly aboveMessageId: ReadonlyMap<string, ReadonlyArray<PrLightItem>>;
   /**
-   * Every card, while the conversation draws no row at all: drawn on their
-   * own where the first row would be. Empty once a row is drawn.
+   * Every card, while the conversation draws no row at all, placeholders of
+   * history not loaded yet aside: drawn on their own, after the header and
+   * every row. Empty once a row is drawn.
    */
   readonly standalone: ReadonlyArray<PrLightItem>;
   /** Shows the task's changes, where the pull requests are. */
