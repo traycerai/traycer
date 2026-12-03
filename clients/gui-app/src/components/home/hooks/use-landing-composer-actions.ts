@@ -897,6 +897,9 @@ export function useLandingComposerActions(
         attempt.draftId,
         text,
       );
+      // The marker this text is sent under: what the task lands as, however
+      // the draft is marked by the time the create answers.
+      const introAtSend = introDraftMarker(attempt.draftId);
       const tabId = uuidv4();
       // Spinner anchor is the pre-generation title (empty here); it clears once
       // a non-empty title is projected or the backstop fires.
@@ -930,6 +933,7 @@ export function useLandingComposerActions(
       // lost a tab.
       const placeLandedEpic = (settlement: DraftSubmissionSettlement): void => {
         landIntroDraft({
+          intro: introAtSend,
           draftId: attempt.draftId,
           epicId,
           chatId,

@@ -3787,6 +3787,37 @@ describe("useLandingComposerActions", () => {
       queryClient.clear();
     });
 
+    it("lands a create as the draft was marked when sent, though it is marked a factory before the reply", async () => {
+      const draftId = markedDraft("draft-remarked", TASK_INTRO, "Plan it");
+      const createGate = deferred<unknown>();
+      landingMocks.request.mockImplementation((method) =>
+        method === "epic.create" ? createGate.promise : Promise.resolve({}),
+      );
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const { result } = renderActions(draftId, queryClient);
+      submitDraft(result.current, draftId, "Plan it");
+      await waitFor(() => {
+        expect(createPayload()).toBeDefined();
+      });
+      const payload = createPayload();
+      const epicId = epicIdFromCreateEpicPayload(payload);
+      const chatId = foldedChatIdFromCreateEpicPayload(payload);
+      if (epicId === null || chatId === null) {
+        throw new Error("expected epic and chat ids");
+      }
+
+      useLandingDraftStore.getState().setDraftIntro(draftId, FACTORY_INTRO);
+      createGate.resolve({ roomInfo: null });
+
+      await waitFor(() => {
+        expect(readChatGreeting(chatId)?.script).toBe("task");
+      });
+      expect(persistedFactoryColor(epicId)).toBeNull();
+      queryClient.clear();
+    });
+
     it("keeps the draft and its marker when the create is refused", async () => {
       const draftId = markedDraft("draft-refused", TASK_INTRO, "Plan it");
       landingMocks.request.mockImplementation((method) =>

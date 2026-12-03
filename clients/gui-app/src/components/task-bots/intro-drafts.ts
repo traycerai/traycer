@@ -353,20 +353,22 @@ export function introDraftNames(
 }
 
 /**
- * The task a marked draft was sent as now exists. Its first chat keeps the
- * greeting above its first message, from a copy of the marker; a factory
- * draft makes it a factory. The draft keeps its marker unless it still holds
- * the text that was sent (`settlement` current): a draft edited since, or
- * reopened with newer text, is still a new task or factory.
+ * The task a marked draft was sent as now exists. `intro` is the marker the
+ * draft had when its text was sent: its first chat keeps that greeting above
+ * its first message, and a factory draft makes it a factory, whatever the
+ * draft has become since. The draft keeps its marker unless it still holds
+ * what was sent, the text (`settlement` current) and that very marker: a
+ * draft edited or marked anew since is still a new task or factory.
  */
 export function landIntroDraft(input: {
+  readonly intro: LandingDraftIntro | null;
   readonly draftId: string;
   readonly epicId: string;
   readonly chatId: string;
   readonly hostId: string;
   readonly settlement: DraftSubmissionSettlement;
 }): void {
-  const intro = introDraftMarker(input.draftId);
+  const { intro } = input;
   if (intro === null) return;
   recordChatGreeting({
     chatId: input.chatId,
@@ -375,7 +377,12 @@ export function landIntroDraft(input: {
     at: intro.openedAt,
     opensInTabId: null,
   });
-  if (input.settlement.kind === "current") {
+  const held = introDraftMarker(input.draftId);
+  if (
+    input.settlement.kind === "current" &&
+    held !== null &&
+    sameIntro(held, intro)
+  ) {
     useLandingDraftStore.getState().setDraftIntro(input.draftId, null);
   }
   if (intro.kind !== "factory") return;
@@ -386,9 +393,23 @@ export function landIntroDraft(input: {
   });
 }
 
+function sameIntro(left: LandingDraftIntro, right: LandingDraftIntro): boolean {
+  return (
+    left.kind === right.kind &&
+    left.badgeColor === right.badgeColor &&
+    left.openedAt === right.openedAt &&
+    left.accountId === right.accountId &&
+    left.hostId === right.hostId &&
+    left.environment.id === right.environment.id &&
+    left.environment.bucket === right.environment.bucket &&
+    left.environment.ownerId === right.environment.ownerId &&
+    left.environment.hostId === right.environment.hostId
+  );
+}
+
 /**
  * A marked draft's marker as it stands now, to carry with its text: a send
- * that hands the text over (and with it the draft's row) takes this first.
+ * takes this as it goes, and lands from it.
  */
 export function introDraftMarker(
   draftId: string | null,

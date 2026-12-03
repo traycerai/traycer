@@ -224,6 +224,7 @@ describe("the list's New task and New factory draft", () => {
     const openedAt = rowOf(draftId)?.intro?.openedAt;
 
     landIntroDraft({
+      intro: introDraftMarker(draftId),
       draftId,
       epicId: "epic-1",
       chatId: "chat-1",
@@ -244,6 +245,7 @@ describe("the list's New task and New factory draft", () => {
     const draftId = openPersonal("task");
 
     landIntroDraft({
+      intro: introDraftMarker(draftId),
       draftId,
       epicId: "epic-1",
       chatId: "chat-1",
@@ -253,6 +255,51 @@ describe("the list's New task and New factory draft", () => {
 
     expect(readChatGreeting("chat-1")?.taskId).toBe("epic-1");
     expect(rowOf(draftId)?.intro?.kind).toBe("task");
+  });
+
+  it("lands as what was sent though the draft was marked anew since, and keeps the new marker", () => {
+    signIn("user-1");
+    const draftId = openPersonal("task");
+    const sent = introDraftMarker(draftId);
+    if (sent === null) throw new Error("expected a marker");
+    useLandingDraftStore.getState().setDraftIntro(draftId, {
+      ...sent,
+      kind: "factory",
+      badgeColor: "green",
+    });
+
+    landIntroDraft({
+      intro: sent,
+      draftId,
+      epicId: "epic-1",
+      chatId: "chat-1",
+      hostId: "host-a",
+      settlement: { kind: "current" },
+    });
+
+    expect(readChatGreeting("chat-1")?.script).toBe("task");
+    expect(rowOf(draftId)?.intro?.kind).toBe("factory");
+  });
+
+  it("greets from the marker taken at send though the draft has none by the time the task lands", () => {
+    signIn("user-1");
+    const draftId = openPersonal("task");
+    const sent = introDraftMarker(draftId);
+    useLandingDraftStore.getState().setDraftIntro(draftId, null);
+
+    landIntroDraft({
+      intro: sent,
+      draftId,
+      epicId: "epic-1",
+      chatId: "chat-1",
+      hostId: "host-a",
+      settlement: { kind: "current" },
+    });
+
+    expect(readChatGreeting("chat-1")).toMatchObject({
+      taskId: "epic-1",
+      script: "task",
+    });
   });
 
   it("greets a sandbox's first chat when it arrives, from the marker taken as the text was handed over", () => {
