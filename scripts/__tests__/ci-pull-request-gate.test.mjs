@@ -449,7 +449,13 @@ describe("a job that narrows a push run compares against the last green push", (
       });
 
       it("may list the workflow's runs, and checks out the history it tests ancestry against", () => {
-        expect(job.permissions).toEqual({ contents: "read", actions: "read" });
+        expect(job.permissions).toEqual({
+          contents: "read",
+          actions: "read",
+          ...(file === "pre-commit.yml" && jobId === "workspace-checks"
+            ? { "id-token": "write" }
+            : {}),
+        });
         const checkout = steps.find((step) =>
           String(step.uses ?? "").startsWith("actions/checkout@"),
         );
