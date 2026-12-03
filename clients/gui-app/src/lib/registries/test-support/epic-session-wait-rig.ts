@@ -535,7 +535,16 @@ export async function openWaitRig(options: {
       await act(async () => {
         for (const worker of spy.workers) {
           if (poolReadsParked && worker === spy.workers.at(1)) continue;
-          await worker.flush();
+          const pending = { done: false };
+          const flushed = worker.flush().finally(() => {
+            pending.done = true;
+          });
+          // A round of the pipe ends on a timer, which a fake clock must be
+          // moved to; a real clock would wait for it instead.
+          while (vi.isFakeTimers() && !pending.done) {
+            await vi.advanceTimersByTimeAsync(0);
+          }
+          await flushed;
         }
       });
     }
