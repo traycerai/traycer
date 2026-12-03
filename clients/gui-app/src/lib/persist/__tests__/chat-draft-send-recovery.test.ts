@@ -1024,6 +1024,45 @@ it.each(["signed-in", "unverified", "signing-in", "signed-out"])(
   },
 );
 
+async function payDisplacedInSibling({
+  main,
+  ledger,
+  renderer,
+  actionId,
+  windowId,
+  holdNotice,
+}: {
+  readonly main: DesktopStateTestMain;
+  readonly ledger: LandingSendsTestMain;
+  readonly renderer: Renderer;
+  readonly actionId: string;
+  readonly windowId: string;
+  readonly holdNotice: boolean;
+}): Promise<void> {
+  if (holdNotice) ledger.hold(windowId);
+  const sibling = await openRenderer(main, ledger, "w4");
+  const state = sibling.session.handle.store.getState();
+  const notice = state.errorNotices.find(
+    (entry) => entry.clientActionId === actionId,
+  );
+  if (notice === undefined)
+    throw new Error("expected sibling's recovery notice");
+  expect(state.lastCopyPrompts[actionId]?.content).toEqual(MESSAGE_CONTENT);
+  state.markNoticeDelivered(notice);
+  expect(ledger.view().deliveries).toHaveLength(1);
+  const first = renderer.session.handle.store;
+  if (!holdNotice) {
+    await vi.waitFor(() =>
+      expect(first.getState().lastCopyPrompts[actionId]).toBeUndefined(),
+    );
+  } else {
+    expect(first.getState().lastCopyPrompts[actionId]?.content).toEqual(
+      MESSAGE_CONTENT,
+    );
+  }
+  Reflect.set(globalThis, "runnerHost", { windows: { windowId } });
+}
+
 async function checkDisplacedClose({
   scenario,
   main,
@@ -1031,8 +1070,15 @@ async function checkDisplacedClose({
   renderer,
   actionId,
   cropHash,
+  windowId,
 }: {
-  readonly scenario: "clear" | "sidecar";
+  readonly scenario:
+    | "clear"
+    | "sidecar"
+    | "unread on close"
+    | "sibling paid"
+    | "sibling paid before notice";
+  readonly windowId: string;
   readonly main: DesktopStateTestMain;
   readonly ledger: LandingSendsTestMain;
   readonly renderer: Renderer;
@@ -1042,26 +1088,46 @@ async function checkDisplacedClose({
   const landing = await import("@/stores/home/landing-draft-store");
   const { createDesktopPerWindowProjectionBridge } =
     await import("@/lib/windows/per-window-projection-debounce");
-  const window = ledger.openWindow("w3");
+  const handoff = await import("@/lib/drafts/unrecorded-prompt-handoff");
+  const build = vi.spyOn(handoff, "buildUnrecordedPromptHandoff");
+  harness.cleanup.push(() => build.mockRestore());
+  if (scenario === "sibling paid" || scenario === "sibling paid before notice")
+    await payDisplacedInSibling({
+      main,
+      ledger,
+      renderer,
+      actionId,
+      windowId,
+      holdNotice: scenario === "sibling paid before notice",
+    });
+  const window = ledger.openWindow(windowId);
   const bridge = createDesktopPerWindowProjectionBridge({
     update: window.updateWindowState,
   });
   landing.setLandingDraftDesktopProjectionBridge(bridge);
   landing.applyLandingDraftDesktopProjection(window.firstSnapshot());
   harness.cleanup.push(() => bridge.dispose());
-  const handoff = await import("@/lib/drafts/unrecorded-prompt-handoff");
-  const build = vi.spyOn(handoff, "buildUnrecordedPromptHandoff");
-  harness.cleanup.push(() => build.mockRestore());
   if (scenario === "clear") {
     await main.service.clear({
       requestId: "clear-after-reading-displaced-return",
     });
-  } else {
+  } else if (scenario === "sidecar") {
     expect(
       renderer.session.handle.store.getState().lastCopyPrompts[actionId]
         ?.browserAnnotations,
     ).toEqual([annotationRecord(cropHash)]);
     expect(ledger.store.chatDraftRootHashes().has(cropHash)).toBe(true);
+  }
+  const file = join(main.directory, "landing-sends.json");
+  const parked = join(main.directory, "landing-sends-parked-on-close.json");
+  if (scenario === "unread on close") {
+    await rename(file, parked);
+    await mkdir(file);
+    ledger.store.load();
+    expect(
+      renderer.session.handle.store.getState().lastCopyPrompts[actionId]
+        ?.content,
+    ).toEqual(MESSAGE_CONTENT);
   }
   renderer.session.handle.dispose();
   await Promise.all(
@@ -1070,7 +1136,7 @@ async function checkDisplacedClose({
     ),
   );
   await bridge.flush();
-  if (scenario === "clear") {
+  if (scenario !== "sidecar") {
     expect(build).not.toHaveBeenCalled();
     expect(window.firstSnapshot().landingDrafts).toEqual([]);
   } else {
@@ -1080,6 +1146,31 @@ async function checkDisplacedClose({
     expect(ledger.store.chatDraftRootHashes().has(cropHash)).toBe(true);
     expect(ledger.view().deliveries).toEqual([]);
   }
+  if (scenario === "unread on close") {
+    await rmdir(file);
+    await rename(parked, file);
+    ledger.store.load();
+    const reopened = await openRenderer(main, ledger, "w5");
+    expect(
+      reopened.session.handle.store.getState().lastCopyPrompts[actionId]
+        ?.content,
+    ).toEqual(MESSAGE_CONTENT);
+    expect(ledger.view().deliveries).toEqual([]);
+  }
+}
+
+function rejectTaskSend(renderer: Renderer, clientActionId: string): void {
+  renderer.session.callbacks().onActionAck({
+    ...base,
+    kind: "actionAck",
+    action: "send",
+    status: "rejected",
+    clientActionId,
+    code: "INTERNAL",
+    reason: "Refused",
+    backgroundStopTaskIds: [],
+    token: null,
+  });
 }
 
 it.each([
@@ -1087,7 +1178,11 @@ it.each([
   "occupied slot",
   "late ledger",
   "clear",
+  "local clear",
+  "sibling paid",
+  "sibling paid before notice",
   "sidecar",
+  "unread on close",
 ] as const)(
   "holds a late refusal for its originating account across a restart with %s",
   async (scenario) => {
@@ -1128,6 +1223,26 @@ it.each([
       renderer.composer.recordComposerAuthoredEdit(address);
       await main.flush();
     }
+    if (scenario === "local clear") {
+      rejectTaskSend(renderer, wire.clientActionId);
+      const state = renderer.session.handle.store.getState();
+      state.stateFailedSendRestoration(wire.clientActionId);
+      expect(
+        renderer.session.handle.store.getState().lastCopyPrompts[
+          wire.clientActionId
+        ]?.content,
+      ).toEqual(MESSAGE_CONTENT);
+      await checkDisplacedClose({
+        scenario: "clear",
+        main,
+        ledger,
+        renderer,
+        windowId: "w1",
+        actionId: wire.clientActionId,
+        cropHash,
+      });
+      return;
+    }
     main.setSignedIn("account-b", "b@example.test");
     const replacement = await harness.openRenderer(main, ledger, "w2");
     const { useAuthStore } = await import("@/stores/auth/auth-store");
@@ -1147,17 +1262,7 @@ it.each([
     expect(
       replacement.composer.readComposerDraftSnapshot(address).content,
     ).toEqual(expectedDuringSwitch);
-    renderer.session.callbacks().onActionAck({
-      ...base,
-      kind: "actionAck",
-      action: "send",
-      status: "rejected",
-      clientActionId: wire.clientActionId,
-      code: "INTERNAL",
-      reason: "Refused",
-      backgroundStopTaskIds: [],
-      token: null,
-    });
+    rejectTaskSend(renderer, wire.clientActionId);
     await main.flush();
     expect(useAuthStore.getState().profile?.userId).toBe("account-b");
     expect(
@@ -1215,12 +1320,17 @@ it.each([
         ).toEqual(MESSAGE_CONTENT),
       );
       expect(reopened.view().deliveries).toEqual([]);
-      if (scenario === "clear" || scenario === "sidecar")
+      if (
+        scenario !== "empty slot" &&
+        scenario !== "occupied slot" &&
+        scenario !== "late ledger"
+      )
         await checkDisplacedClose({
           scenario,
           main: restarted,
           ledger: reopened,
           renderer: original,
+          windowId: "w3",
           actionId: wire.clientActionId,
           cropHash,
         });

@@ -523,11 +523,11 @@ export function settleDesktopChatDraftSend(
   scope: ChatDraftSendScope | null,
   messageId: string,
   delivered: boolean,
-): void {
-  if (bridge === null || scope === null) return;
+): boolean {
+  if (bridge === null || scope === null) return false;
   if (delivered) {
     observeDesktopChatDraftSends(scope, [messageId]);
-    return;
+    return false;
   }
   const answer = callLandingRetirement({
     kind: "refuse-chat-draft-send",
@@ -542,6 +542,9 @@ export function settleDesktopChatDraftSend(
   )
     mainDraftHandBacks.add(messageId);
   heard(answer);
+  return (
+    answer.kind === "chat-draft-send-settled" && answer.returned === "displaced"
+  );
 }
 
 export function prepareDesktopChatImageRetry(
@@ -568,7 +571,7 @@ export function readDesktopDisplacedChatDrafts(
     kind: "read-displaced-chat-drafts",
     scope,
   });
-  return answer.kind === "displaced-chat-drafts" ? answer.drafts : [];
+  return answer.kind === "displaced-chat-drafts" ? answer.drafts : null;
 }
 
 export function finishDesktopDisplacedDraftReturn(

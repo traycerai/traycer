@@ -1139,6 +1139,11 @@ export class LandingSendStore {
   private readDisplacedChatDrafts(
     scope: ChatDraftSendScope,
   ): LandingSendsAnswer {
+    if (!this.retirementReady() || !this.accountEvidenceReady())
+      return unchanged({
+        kind: "unavailable",
+        reason: "draft returns are not ready",
+      });
     const drafts =
       this.isCurrentDraftAccount(scope.accountId) &&
       !this.isRetiredAccount(scope.accountId)
@@ -1166,10 +1171,9 @@ export class LandingSendStore {
   private finishDisplacedDraftReturn(
     request: DisplacedDraftReturn,
   ): LandingSendsAnswer {
-    const send = [
-      ...[...this.heldChatSends.values()].map(({ send }) => send),
-      ...this.knownChatSends,
-    ].find(
+    if (!this.isCurrentDraftAccount(request.scope.accountId))
+      return unchanged(ACCOUNT_EVIDENCE_UNAVAILABLE);
+    const send = this.chatSendsWithHeldChanges().find(
       (row) =>
         row.returned === "displaced" &&
         (row.clientActionId ?? row.messageId) === request.actionId &&
@@ -1322,7 +1326,7 @@ export class LandingSendStore {
       this.commit({ ...state, chatSends }, "track-chat-send");
     if (!saved && returned === "retry-preparing") return false;
     if (!saved) this.holdChatSend(held?.[0], next, "pending");
-    if (returned === "displaced" && send.returned !== returned)
+    if ((returned === "displaced") !== (send.returned === "displaced"))
       this.displacedDraftRevision++;
     return saved;
   }
