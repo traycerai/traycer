@@ -846,47 +846,58 @@ describe("a relaunch", () => {
     expect(a.quitQuestions).toHaveLength(1);
   });
 
-  it("a direct installUpdate request asks in the window that asked, and installs nothing once the person cancels", async () => {
-    const { a, b } = await bootTwoWindows([UNSYNCABLE_WORDS], []);
-    b.installAnswer = "userCancelled";
+  // The owner's rule: Restart to update asks Quit's question of every window
+  // that holds work no server has confirmed - syncable work included - and
+  // nothing else. (Old: one special confirmation in the window that asked,
+  // for work that can never sync only.)
+  it("a direct installUpdate request asks Quit's question of the window that holds words, and installs nothing once the person cancels", async () => {
+    const { a, b } = await bootTwoWindows([WORDS], []);
+    a.answer = "userCancelled";
 
     await invoke(RunnerHostInvoke.appUpdateInstall, b.window);
 
-    // The update confirmation reaches the initiating window (B), carrying the
-    // app-wide rows - A's retained Epic included - and nobody else is asked.
-    expect(b.installPrompts).toEqual([
-      { epics: [UNSYNCABLE_WORDS], otherWindowsUnknown: false },
-    ]);
-    expect(
-      a.window.messagesOn(RunnerHostEvent.appUpdateInstallRequested),
-    ).toHaveLength(0);
-    expect(a.quitQuestions).toHaveLength(0);
-    // Cancelled: nothing was handed to the updater and the app is still open.
-    // The app-wide check below is a round trip through every window, so by the
-    // time it answers the cancelled install has had its say.
     await vi.waitFor(
       () => {
-        expect(b.answers).toEqual(["userCancelled"]);
+        expect(a.answers).toEqual(["userCancelled"]);
       },
       { timeout: 3_000 },
     );
+    // The window that holds the words is asked the ordinary question; the
+    // window that asked, holding nothing, is asked nothing, and no special
+    // update confirmation exists.
+    expect(a.quitQuestions).toHaveLength(1);
+    expect(b.quitQuestions).toHaveLength(0);
+    expect(b.installPrompts).toHaveLength(0);
+    expect(a.installPrompts).toHaveLength(0);
     expect(
-      await invoke(RunnerHostInvoke.unsyncableWorkAcrossWindows, b.window),
-    ).toEqual({ epics: [UNSYNCABLE_WORDS], otherWindowsUnknown: false });
+      b.window.messagesOn(RunnerHostEvent.appUpdateInstallRequested),
+    ).toHaveLength(0);
     expect(shell.installing).toBe(false);
     expect(shell.quitRequests).toBe(0);
     expect(shell.quitCompleted).toBe(0);
   });
 
-  // GUARD: today's rule - the update door asks only for work that can never
-  // sync; a dirty session that can still drain installs with no prompt.
-  it("GUARD: a direct installUpdate request with only work that can still sync installs without asking", async () => {
+  // Changed contract (old: the same work installed with no question).
+  it("a direct installUpdate request installs once the person discards the words it asked about", async () => {
     const { a, b } = await bootTwoWindows([WORDS], []);
+    a.answer = "userConfirmedDiscard";
+
+    await invoke(RunnerHostInvoke.appUpdateInstall, b.window);
+
+    expect(await quitOutcome()).toBe("app quit");
+    expect(a.quitQuestions).toHaveLength(1);
+    expect(b.installPrompts).toHaveLength(0);
+  });
+
+  // GUARD: everything saved, so the update installs and nothing is asked.
+  it("GUARD: a direct installUpdate request with everything saved installs without asking", async () => {
+    const { a, b } = await bootTwoWindows([], []);
 
     await invoke(RunnerHostInvoke.appUpdateInstall, b.window);
 
     expect(await quitOutcome()).toBe("app quit");
     expect(a.quitQuestions).toHaveLength(0);
+    expect(b.quitQuestions).toHaveLength(0);
     expect(b.installPrompts).toHaveLength(0);
   });
 
