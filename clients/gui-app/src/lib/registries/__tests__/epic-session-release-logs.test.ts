@@ -105,7 +105,7 @@ describe("epic session release lines", () => {
   });
 
   it("a park deferred past a backward clock step still names the time spent hidden", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.useFakeTimers();
     const info = vi.spyOn(appLogger, "info");
     openWarmSession("epic-log-clock", "tab-log-clock");
     setEpicDraftHeld("epic-log-clock", "draft-log-clock", true);
@@ -117,12 +117,10 @@ describe("epic session release lines", () => {
     vi.setSystemTime(Date.now() - 60 * 60_000);
     setEpicDraftHeld("epic-log-clock", "draft-log-clock", false);
 
-    const parked = info.mock.calls.find(
-      ([message]) => message === "[epic-parking] parked a hidden epic",
-    );
-    expect(parked?.[1].hiddenForMs).toBeGreaterThanOrEqual(
-      PARK_HIDDEN_EPIC_AFTER_MS,
-    );
+    expect(info).toHaveBeenCalledWith("[epic-parking] parked a hidden epic", {
+      epicId: "epic-log-clock",
+      hiddenForMs: PARK_HIDDEN_EPIC_AFTER_MS,
+    });
   });
 
   it("a cap prune of a warm session names prune", () => {
