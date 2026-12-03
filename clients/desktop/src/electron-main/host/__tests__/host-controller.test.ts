@@ -8656,6 +8656,52 @@ describe("parked update teardown fences", () => {
     expect(await parkedSequence()).toBe(10);
   });
 
+  it("Disable refuses under a park before unregistering when the launchd job cannot be read", async () => {
+    const { rootDir } = getHostFsLayout("production");
+    vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+    const guardAnswers: boolean[] = [];
+    vi.mocked(unregisterHostLoginItemGuarded).mockImplementation(
+      async (guard) => {
+        const allowed = await guard();
+        guardAnswers.push(allowed);
+        return allowed;
+      },
+    );
+    seedParkAndHost();
+    await seedReadableTerminalSupervisor();
+    vi.mocked(readHostLaunchdJobTarget).mockResolvedValue({
+      kind: "unreadable",
+    });
+
+    await expect(
+      newController("production").deregisterService(),
+    ).resolves.toMatchObject({ kind: "deferred" });
+    expect(guardAnswers).toEqual([false]);
+    expect(await readHostTeardownProcesses(rootDir)).toEqual([]);
+    expect(existsSync(hostStopIntentPath(rootDir))).toBe(false);
+    expect(await parkedSequence()).toBe(9);
+  });
+
+  it("Disable under a park is not confirmed when the launchd job cannot be read after the unregister", async () => {
+    vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+    vi.mocked(unregisterHostLoginItemGuarded).mockImplementation((guard) =>
+      guard(),
+    );
+    seedParkAndHost();
+    await seedReadableTerminalSupervisor();
+    vi.mocked(readHostLaunchdJobTarget)
+      .mockResolvedValueOnce({
+        kind: "published",
+        pid: 30_418,
+        startIdentity: "linux:boot-a 4243",
+      })
+      .mockResolvedValueOnce({ kind: "unreadable" });
+
+    await expect(
+      newController("production").deregisterService(),
+    ).resolves.toMatchObject({ kind: "deferred" });
+  });
+
   it("Disable without a park still unregisters a readable terminal run", async () => {
     vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
     vi.mocked(unregisterHostLoginItemGuarded).mockImplementation((guard) =>

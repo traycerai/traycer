@@ -357,16 +357,21 @@ async function readLaunchdJobProcess(
 /**
  * The process the login item's launchd job runs, as teardown evidence for
  * a removal that leaves a terminal run's host alone: `published` with its
- * pid and start identity, or `absent` when there is none to record - no job,
- * an idle one, or one whose pid or identity could not be read.
+ * pid and start identity; `absent` only when launchd answered that there is
+ * no job or an idle one; `unreadable` when launchd could not be asked, or
+ * named a running job whose pid or identity could not be read, so the
+ * teardown keeps no false proof that nothing runs.
  */
 export async function readHostLaunchdJobTarget(): Promise<RestartTargetPublished> {
   const job = await readLaunchdJobProcess(HOST_AGENT_LABEL);
-  if (job.kind !== "running" || job.pid === null) return { kind: "absent" };
+  if (job.kind !== "running") {
+    return job.kind === "none" ? { kind: "absent" } : { kind: "unreadable" };
+  }
+  if (job.pid === null) return { kind: "unreadable" };
   const observed = await observeProcessStartAsync(job.pid, null);
   return observed?.kind === "identity"
     ? { kind: "published", pid: job.pid, startIdentity: observed.identity }
-    : { kind: "absent" };
+    : { kind: "unreadable" };
 }
 
 /**
