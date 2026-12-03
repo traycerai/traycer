@@ -27,6 +27,7 @@ import {
   buildProfileRenameCommand,
   buildProfileSetEnabledCommand,
 } from "../profile-mutations";
+import { withNoShownRows } from "@traycer/protocol/host/environment/settings-shown-copy";
 
 const loggerMock = vi.hoisted(() => ({
   debug: vi.fn(),
@@ -1265,11 +1266,13 @@ function upgradedV1010List(): ProvidersListResponse {
       }),
     ]),
   );
-  return providersListUpgradeV1010ToV1011.upgradeResponse(
-    providersListResponseSchemaV1010Preimage.parse({
-      providers: [provider],
-      native: null,
-    }),
+  return withNoShownRows(
+    providersListUpgradeV1010ToV1011.upgradeResponse(
+      providersListResponseSchemaV1010Preimage.parse({
+        providers: [provider],
+        native: null,
+      }),
+    ),
   );
 }
 

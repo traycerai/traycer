@@ -100,7 +100,12 @@ function providerState(enabled: boolean): ProviderCliState {
 }
 
 function providersList(enabled: boolean): ProvidersListResponse {
-  return { providers: [providerState(enabled)], native: null };
+  return {
+    providers: [providerState(enabled)],
+    native: null,
+    shownCopy: null,
+    shownRows: null,
+  };
 }
 
 function providersListWithPersonalProfile(

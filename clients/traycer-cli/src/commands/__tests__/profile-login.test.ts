@@ -51,6 +51,7 @@ import {
   type ProfileLoginIo,
   type ProfileLoginTarget,
 } from "../profile-login";
+import { withNoShownRows } from "@traycer/protocol/host/environment/settings-shown-copy";
 
 const loggerMock = vi.hoisted(() => ({
   debug: vi.fn(),
@@ -3227,7 +3228,7 @@ describe("profile login with --switch-account", () => {
     if (legacyProvider === undefined)
       throw new Error("unreachable: no provider");
     scenario.listState = legacyProvider;
-    scenario.listEnvelope = legacy;
+    scenario.listEnvelope = withNoShownRows(legacy);
     scenario.startAnswers = [startAnswer({ profileId: "prof_work" })];
     scenario.awaitLogin = () =>
       Promise.resolve(awaitResult({ state: signedInState([WORK_PROFILE]) }));

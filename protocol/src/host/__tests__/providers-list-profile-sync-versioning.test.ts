@@ -293,7 +293,14 @@ describe("providers.list@10.12 offersSignIns", () => {
 
 describe("providers.list downgrade from major 10", () => {
   it("strips the profile-sync keys and offersSignIns for every older major", () => {
-    const canonical = headResponse.parse(host1012Answer);
+    const canonical = headResponse.parse(
+      upgradeResponseToVersion(
+        listRegistry,
+        { major: 10, minor: 12 },
+        { major: 10, minor: listLine.latestMinor },
+        response1012.parse(host1012Answer),
+      ),
+    );
     expect(canonical.offersSignIns).toBe(true);
     const toMajors = providersListDowngradeMajors();
     expect(toMajors).toHaveLength(

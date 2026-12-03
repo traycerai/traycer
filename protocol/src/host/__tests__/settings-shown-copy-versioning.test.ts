@@ -15,7 +15,7 @@ import {
   environmentAgentDefinitionsListResponseSchema,
   environmentSetupGetResponseSchema,
 } from "@traycer/protocol/host/environment-schemas";
-import { providersListResponseSchema } from "@traycer/protocol/host/provider-schemas";
+import { providersListResponseSchemaV1014Preimage } from "@traycer/protocol/host/provider-schemas";
 
 interface CopyVersionCase {
   readonly name: string;
@@ -100,7 +100,10 @@ function shownCopyCases(): readonly CopyVersionCase[] {
           hostRpcRegistry["providers.list"],
           { major: 10, minor: 14 },
           { major: 10, minor: 15 },
-          providersListResponseSchema.parse({ providers: [], native: null }),
+          providersListResponseSchemaV1014Preimage.parse({
+            providers: [],
+            native: null,
+          }),
         ),
       previousMinor: providers.versions[14].contract.responseSchema,
     },

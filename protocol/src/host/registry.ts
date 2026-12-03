@@ -72,10 +72,7 @@ import {
 } from "@traycer/protocol/framework/index";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { withSettingsSaveProposalId } from "@traycer/protocol/host/environment/settings-save-proposal-id";
-import {
-  withNoShownRows,
-  withSettingsShownRows,
-} from "@traycer/protocol/host/environment/settings-shown-copy";
+import { withNoShownRows } from "@traycer/protocol/host/environment/settings-shown-copy";
 import {
   defineVersionedStreamRpcRegistry,
   type UncheckedStreamMethodVersionRegistry,
@@ -1754,6 +1751,7 @@ import {
   providersListResponseSchemaV1011Preimage,
   providersListResponseSchemaV1012Preimage,
   providersListResponseSchemaV1013Preimage,
+  providersListResponseSchemaV1014Preimage,
   providersListResponseSchemaV80,
   providersListResponseSchemaV90,
   providersListResponseSchemaV91,
@@ -3464,7 +3462,7 @@ export const providersListV1014 = defineRpcContract({
   method: "providers.list",
   schemaVersion: { major: 10, minor: 14 } as const,
   requestSchema: providersListRequestSchema,
-  responseSchema: providersListResponseSchema,
+  responseSchema: providersListResponseSchemaV1014Preimage,
 });
 export const providersListUpgradeV1013ToV1014 = defineUpgradePath<
   typeof providersListV1013,
@@ -3481,9 +3479,7 @@ export const providersListV1015 = defineRpcContract({
   method: "providers.list",
   schemaVersion: { major: 10, minor: 15 } as const,
   requestSchema: providersListRequestSchema,
-  responseSchema: lazySchema(() =>
-    withSettingsShownRows(providersListResponseSchema),
-  ),
+  responseSchema: providersListResponseSchema,
 });
 export const providersListUpgradeV1014ToV1015 = defineUpgradePath<
   typeof providersListV1014,

@@ -227,6 +227,8 @@ function listResponse(
   return {
     providers: [],
     native: { ok: true, kind: "mcp", servers: [...servers] },
+    shownCopy: null,
+    shownRows: null,
   };
 }
 
@@ -242,6 +244,8 @@ function discoverResponse(
   return {
     providers: [],
     native: { ok: true, kind: "mcpDiscover", server: serverValue },
+    shownCopy: null,
+    shownRows: null,
   };
 }
 

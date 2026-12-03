@@ -79,6 +79,10 @@ import {
   type ProviderNativeCapabilitiesV70Preimage,
 } from "./provider-native-schemas";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import {
+  settingsShownCopySchema,
+  settingsShownRowsSchema,
+} from "@traycer/protocol/host/environment/settings-shown-copy";
 import { opencodeLineSchema } from "@traycer/protocol/common/opencode-line";
 import { releasedExecutableWriteGrantSchema } from "@traycer/protocol/host/released-executable-write-grant";
 
@@ -2831,10 +2835,17 @@ export const providersListResponseSchemaV1013Preimage = lazySchema(() =>
     ),
   }),
 );
-/** Carries the list’s mirror environment even if the mirror has no records. */
-export const providersListResponseSchema = lazySchema(() =>
+/** Frozen 10.14 list, before the copy it was answered from. Carries the list’s mirror environment even if the mirror has no records. */
+export const providersListResponseSchemaV1014Preimage = lazySchema(() =>
   providersListResponseSchemaV1013Preimage.extend({
     profileRecordsEnvironmentId: z.string().min(1).optional(),
+  }),
+);
+/** Names the copy its values came from, and the row each environment override came from (`settings-shown-copy.ts`). */
+export const providersListResponseSchema = lazySchema(() =>
+  providersListResponseSchemaV1014Preimage.extend({
+    shownCopy: settingsShownCopySchema,
+    shownRows: settingsShownRowsSchema,
   }),
 );
 export type ProvidersListResponse = z.infer<typeof providersListResponseSchema>;
