@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildProtocolSurface } from "@traycer/protocol/framework/surface-build";
 import {
-  checkSurfaceCompatibility,
+  checkBaselineSurfaceCompatibility,
   parseCompatExceptionsFile,
   protocolSurfaceSchema,
 } from "@traycer/protocol/framework/surface-compat";
@@ -11,7 +11,10 @@ import {
   hostRpcRegistry,
   hostStreamRpcRegistry,
 } from "@traycer/protocol/host/index";
-import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
+import {
+  RELEASED_FLOOR_METHOD_NAMES,
+  RELEASED_FLOOR_MINIMUM_EPOCH,
+} from "@traycer/protocol/host/released-floor";
 
 /**
  * Released baseline surface guard for host→client enum/union growth.
@@ -23,10 +26,10 @@ import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-flo
  * artifact releases publish as `protocol-surface.json` (regenerate with
  * `protocol/scripts/compat/snapshot-released-baseline.ts`).
  *
- * With direction-aware severity + the static catalog-gated policy in
- * `compat-exceptions.json`, this fails in plain `bun run test` when ids are
- * added on a released line (the Devin/Pi ids-on-v3.0 incident class). A
- * correctly opened new major line stays green with zero policy edits.
+ * For baselines admitted to the full surface, additions to released
+ * enum/union lines fail unless covered by the catalog-gated policy in
+ * `compat-exceptions.json`. Below-floor baselines are checked against
+ * `host.status`, which is the only method the host serves to them.
  *
  * ROLE: this test is a FAST LOCAL TRIPWIRE only. The authoritative gate is the
  * `protocol-compat` CI workflow, which dumps every released baseline's surface
@@ -75,11 +78,17 @@ describe("released baseline surface (newest release) is wire-compatible", () => 
       stream: hostStreamRpcRegistry,
     });
 
-    const result = checkSurfaceCompatibility({
+    // The cli-v1.5.1 fixture predates the epoch field and its tag declares
+    // epoch 2. Releases at or above epoch 4 record their epoch in the dump.
+    const result = checkBaselineSurfaceCompatibility({
       mine,
       theirs,
       theirsLabel: "released-baseline-surface.json",
       exceptions,
+      admission: {
+        theirsClientEpoch: theirs.clientCompatibilityEpoch ?? 2,
+        releasedFloorMinimumEpoch: RELEASED_FLOOR_MINIMUM_EPOCH,
+      },
     });
 
     if (result.blocking.length > 0) {

@@ -35,6 +35,7 @@ import type { SettingsSaveCoordinator } from "@/lib/environment/settings-save-co
 import type { PendingSettingsSave } from "@/lib/environment/settings-save-follow";
 import type { SettingsSaveOrigin } from "@/lib/environment/settings-save-origin";
 import { environmentQueryKeys } from "@/lib/query-keys";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useSettingsSaveCoordinator } from "@/providers/settings-save-coordinator-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -104,6 +105,7 @@ function saveHostQuery(base: EditBaseScope, hostId: string) {
       viewerId,
       base.session,
     ),
+    meta: signInReadMeta(viewerId, null),
     queryFn:
       source === null
         ? skipToken
@@ -126,6 +128,7 @@ function saveItemsQuery(base: EditBaseScope, kind: string) {
       viewerId,
       base.session,
     ),
+    meta: signInReadMeta(viewerId, null),
     queryFn:
       source === null
         ? skipToken
@@ -223,7 +226,13 @@ async function keepOwnWrite(
     ) ?? null;
   if (!isOwnWrite(row, edit) || !cloud.onOriginSignIn()) return;
   if (!ledger.publish(rowAddress(edit), order)) return;
-  queryClient.setQueryData(saveItemsQuery(scope, edit.kind).queryKey, (held) =>
+  const { queryKey } = saveItemsQuery(scope, edit.kind);
+  // A read already out was sent before this save, so its answer must not
+  // replace the base the save moves. With no base held yet, it is the only
+  // read there is, and it lands.
+  if (queryClient.getQueryData(queryKey) !== undefined)
+    void queryClient.cancelQueries({ queryKey, exact: true });
+  queryClient.setQueryData(queryKey, (held) =>
     held === undefined ? held : withOwnWrite(held, edit, row),
   );
 }

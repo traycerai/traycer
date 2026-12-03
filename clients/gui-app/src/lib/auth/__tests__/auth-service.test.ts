@@ -59,6 +59,7 @@ import {
   AUTH_ERROR_SIGN_IN_FAILED,
   AUTH_ERROR_STORE_UNAVAILABLE,
 } from "@/lib/auth/auth-service";
+import { createAuthServiceTestFixture } from "@/lib/auth/__tests__/auth-service-test-support";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { composerSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import {
@@ -124,17 +125,8 @@ function collapseConsecutiveCalls(calls: readonly string[]): string[] {
 const trackedServices: AuthService[] = [];
 
 function makeService(): { service: AuthService; host: MockRunnerHost } {
-  const host = new MockRunnerHost({
-    signInUrl:
-      "https://auth.traycer.ai/sign-in?redirect_uri=traycer%3A%2F%2Fauth",
-    authnBaseUrl: "http://localhost:5005",
-    localHost: null,
-    hosts: [],
-    workspaceFolderPickerPaths: undefined,
-    hasLocalHost: undefined,
-    traycerCli: undefined,
-  });
-  const service = trackService(new AuthService({ runnerHost: host }));
+  const { service: fixtureService, host } = createAuthServiceTestFixture();
+  const service = trackService(fixtureService);
   return { service, host };
 }
 

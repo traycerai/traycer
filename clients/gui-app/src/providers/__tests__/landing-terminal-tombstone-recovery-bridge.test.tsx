@@ -183,7 +183,7 @@ const offlineHost: HostDirectoryEntry = {
   label: "Host B",
   kind: "remote",
   websocketUrl: null,
-  version: "1.0.0",
+  version: "2.0.0",
   transportDialability: "not-dialable",
 };
 
@@ -197,7 +197,7 @@ const localHost: HostDirectoryEntry = {
   label: "This Mac",
   kind: "local",
   websocketUrl: null,
-  version: "1.0.0",
+  version: "2.0.0",
   transportDialability: "dialable",
 };
 
@@ -1160,7 +1160,7 @@ describe("<LandingTerminalTombstoneRecoveryBridge />", () => {
         viewerReachability: "unknown",
         clientCloud: "ok",
         updateState: "current",
-        appVersion: "1.0.0",
+        appVersion: "2.0.0",
         lastSeenAt,
       },
     });
@@ -1239,7 +1239,7 @@ describe("<LandingTerminalTombstoneRecoveryBridge />", () => {
           viewerReachability: "unknown",
           clientCloud: "ok",
           updateState: "current",
-          appVersion: "1.0.0",
+          appVersion: "2.0.0",
           lastSeenAt,
         },
       });

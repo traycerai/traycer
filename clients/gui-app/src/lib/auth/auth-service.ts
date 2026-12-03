@@ -139,7 +139,6 @@ import type {
 import type {
   EnvironmentApiKeyReplaceRequest,
   EnvironmentApiKeyReplaceResult,
-  EnvironmentProvidersFetchResult,
   SandboxGrantsFetchResult,
   TeamEnvironmentFetchResult,
   SecretRequestDecideFetchResult,
@@ -4074,17 +4073,6 @@ export class AuthService
     } catch {
       return { kind: "failed" };
     }
-  }
-
-  /** An environment's provider counts: its API keys and linked plans. */
-  async getEnvironmentProviders(
-    environmentId: string,
-  ): Promise<EnvironmentProvidersFetchResult> {
-    const bearer = this.cloudBearer();
-    if (bearer === null) {
-      return { kind: "unauthorized" };
-    }
-    return this.runnerHost.getEnvironmentProviders(bearer, environmentId);
   }
 
   /** The person's own provider-key change, sent only on a verified session. */

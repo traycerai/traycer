@@ -1093,7 +1093,9 @@ describe("AuthService cloudAuthorized verdict propagation on in-place transition
         : okWithProfileFor("user-2");
     });
 
-    const pending = queryClient.fetchQuery(authUserQueryOptions(service, true));
+    const pending = queryClient.fetchQuery(
+      authUserQueryOptions(service, true, "user-1"),
+    );
     await vi.advanceTimersByTimeAsync(0);
     // Non-vacuity: the check really is in flight and unanswered.
     expect(validationRequests).toBe(1);
