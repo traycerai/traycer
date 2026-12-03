@@ -26,10 +26,10 @@ import {
  * artifact releases publish as `protocol-surface.json` (regenerate with
  * `protocol/scripts/compat/snapshot-released-baseline.ts`).
  *
- * With direction-aware severity + the static catalog-gated policy in
- * `compat-exceptions.json`, this fails in plain `bun run test` when ids are
- * added on a released line (the Devin/Pi ids-on-v3.0 incident class). A
- * correctly opened new major line stays green with zero policy edits.
+ * For baselines admitted to the full surface, additions to released
+ * enum/union lines fail unless covered by the catalog-gated policy in
+ * `compat-exceptions.json`. Below-floor baselines are checked against
+ * `host.status`, which is the only method the host serves to them.
  *
  * ROLE: this test is a FAST LOCAL TRIPWIRE only. The authoritative gate is the
  * `protocol-compat` CI workflow, which dumps every released baseline's surface
