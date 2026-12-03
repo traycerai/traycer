@@ -9182,6 +9182,28 @@ describe("RM: Remove Traycer and uninstall --all refuse first over a terminal-st
     });
   });
 
+  it.each([
+    ["uninstallHost(true)", (c: HostController) => c.uninstallHost(true)],
+    ["removeTraycer", (c: HostController) => c.removeTraycer()],
+  ] as const)(
+    "%s does not say nothing changed when the login item was unregistered and the CLI then cannot tell the run",
+    async (_name, remove) => {
+      vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+      vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
+        new TraycerCliError("E_HOST_RUN_UNCONFIRMED", "unconfirmed"),
+      );
+
+      const outcome = await remove(newController("production"));
+
+      expect(unregisterHostLoginItemGuarded).toHaveBeenCalledTimes(1);
+      expect(outcome).toEqual({
+        kind: "deferred",
+        message:
+          "Traycer was not fully removed: its automatic start was turned off. Traycer couldn't tell whether a host you started in a terminal is running. Try again in a moment.",
+      });
+    },
+  );
+
   // The control: off packaged macOS nothing precedes the CLI, and a lock-busy
   // refusal changed nothing, so the message is not prefixed and the sentinel
   // this call wrote is taken back (the old behaviour).

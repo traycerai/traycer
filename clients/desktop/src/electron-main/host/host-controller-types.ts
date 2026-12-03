@@ -238,8 +238,9 @@ export const HOST_NOT_SERVICE_RUN_MESSAGE =
 // cannot tell a terminal run from the service's and refuses before it touches
 // anything: Disable, Uninstall or Remove on packaged macOS reading it itself,
 // or any lane job the CLI refused with `E_HOST_RUN_UNCONFIRMED`.
-export const HOST_RUN_UNCONFIRMED_MESSAGE =
-  "Nothing changed. Traycer couldn't tell whether a host you started in a terminal is running. Try again in a moment.";
+export const HOST_RUN_UNCONFIRMED_DETAIL =
+  "Traycer couldn't tell whether a host you started in a terminal is running. Try again in a moment.";
+export const HOST_RUN_UNCONFIRMED_MESSAGE = `Nothing changed. ${HOST_RUN_UNCONFIRMED_DETAIL}`;
 
 // `host uninstall --all` kept the install because it could not confirm the
 // host stopped: the stop failed, the host is still running, or its pid record

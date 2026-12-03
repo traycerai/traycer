@@ -98,11 +98,11 @@ function claimsAmong(
  * record being absent:
  *
  * - `claim-held` - a claim of the record whose claimer is not provably dead,
- *   a claim that appeared after the first listing, or a directory that could
- *   not be listed. A claim is stale only when the store lock would break a
- *   holder recorded the same way (`holderProvablyDead`): its pid is gone, or
- *   it runs a process with another start fingerprint. A claim with no
- *   fingerprint and a live pid is held.
+ *   or a claim that appeared after the first listing. A claim is stale only
+ *   when the store lock would break a holder recorded the same way
+ *   (`holderProvablyDead`): its pid is gone, or it runs a process with
+ *   another start fingerprint. A claim with no fingerprint and a live pid is
+ *   held.
  * - `record-listed` - the record under its own name in a listing, and no
  *   claim held.
  * - `neither`.
@@ -114,12 +114,21 @@ function claimsAmong(
  */
 export type RecordListing = "claim-held" | "record-listed" | "neither";
 
-/** The directory's entries; `[]` when it is missing, `null` when unlistable. */
-async function readEntries(recordPath: string): Promise<string[] | null> {
+/** A directory that could not be listed, with the error's code. */
+interface UnlistableDirectory {
+  readonly unlistable: string;
+}
+
+/** The directory's entries; `[]` when it is missing. */
+async function readEntries(
+  recordPath: string,
+): Promise<readonly string[] | UnlistableDirectory> {
   try {
     return await readdir(dirname(recordPath));
   } catch (cause) {
-    return isMissingDirectory(cause) ? [] : null;
+    return isMissingDirectory(cause)
+      ? []
+      : { unlistable: errorCode(cause) ?? String(cause) };
   }
 }
 
@@ -136,12 +145,11 @@ function settleListing(
   recordName: string,
   first: readonly string[],
   firstClaims: readonly { entry: string }[],
-  second: readonly string[] | null,
+  second: readonly string[],
 ): RecordListing {
   if (firstClaims.length === 0) {
     return first.includes(recordName) ? "record-listed" : "neither";
   }
-  if (second === null) return "claim-held";
   const judged = new Set(firstClaims.map(({ entry }) => entry));
   if (claimsAmong(recordName, second).some(({ entry }) => !judged.has(entry))) {
     return "claim-held";
@@ -151,9 +159,11 @@ function settleListing(
     : "neither";
 }
 
-async function listRecord(recordPath: string): Promise<RecordListing> {
+async function listRecord(
+  recordPath: string,
+): Promise<RecordListing | UnlistableDirectory> {
   const first = await readEntries(recordPath);
-  if (first === null) return "claim-held";
+  if ("unlistable" in first) return first;
   const recordName = basename(recordPath);
   const claims = claimsAmong(recordName, first);
   for (const { holder } of claims) {
@@ -162,6 +172,7 @@ async function listRecord(recordPath: string): Promise<RecordListing> {
     }
   }
   const second = claims.length === 0 ? first : await readEntries(recordPath);
+  if ("unlistable" in second) return second;
   return settleListing(recordName, first, claims, second);
 }
 
@@ -173,7 +184,8 @@ async function listRecord(recordPath: string): Promise<RecordListing> {
  * read once more. A record claimed aside reads `unreadable`
  * (`record-claimed-aside`), and so does one the listing showed but the last
  * read did not (`record-moved-during-read`): a claimer put it back before the
- * listing, and another claimed it again after.
+ * listing, and another claimed it again after. A directory that cannot be
+ * listed proves nothing either way: `unreadable` with that error's code.
  *
  * Every put-back links the record to its name before it removes its claim,
  * so a record that is there throughout - under its name or a held claim - is
@@ -188,6 +200,9 @@ export async function readRecordProvingAbsence(
   const read = await readRegularFileNoFollowProvingAbsence(recordPath);
   if (read.kind !== "absent") return read;
   const listing = await listRecord(recordPath);
+  if (typeof listing === "object") {
+    return { kind: "unreadable", cause: listing.unlistable };
+  }
   if (listing === "claim-held") {
     return { kind: "unreadable", cause: "record-claimed-aside" };
   }
@@ -266,9 +281,10 @@ export function unreadableRecordVerdict(
  * {@link listRecord} for a synchronous actuator, with the caller's spawn-free
  * existence probe standing in for the lock's asynchronous one; the decision
  * is the same {@link isHolderProvablyDead}. A caller follows it as
- * {@link readRecordProvingAbsence} does: `claim-held` is presence, and
- * otherwise the record is read once more, `record-listed` with that read
- * absent being presence too.
+ * {@link readRecordProvingAbsence} does: `claim-held` is presence, which a
+ * directory that cannot be listed answers here too, and otherwise the record
+ * is read once more, `record-listed` with that read absent being presence
+ * too.
  */
 export function listRecordSync(
   recordPath: string,
@@ -288,6 +304,7 @@ export function listRecordSync(
   );
   if (held) return "claim-held";
   const second = claims.length === 0 ? first : readEntriesSync(recordPath);
+  if (second === null) return "claim-held";
   return settleListing(recordName, first, claims, second);
 }
 
@@ -326,7 +343,7 @@ async function readClaims(recordPath: string): Promise<{
   }>;
 } | null> {
   const entries = await readEntries(recordPath);
-  if (entries === null) return null;
+  if ("unlistable" in entries) return null;
   const directory = dirname(recordPath);
   let anyHeld = false;
   const stale: Array<{ readonly path: string; readonly text: string | null }> =

@@ -137,6 +137,7 @@ import {
   AUTOMATIC_INTENTS_QUIESCED_MESSAGE,
   HOST_NOT_SERVICE_RUN_MESSAGE,
   HOST_REMOVED_BY_USER_MESSAGE,
+  HOST_RUN_UNCONFIRMED_DETAIL,
   HOST_RUN_UNCONFIRMED_MESSAGE,
   HOST_RESTART_TARGET_CHANGED_MESSAGE,
   HOST_STARTUP_TURNED_OFF_NOTE,
@@ -7752,8 +7753,13 @@ function withStartupTurnedOff<T>(
   ) {
     return outcome;
   }
+  // Automatic start was turned off, so "Nothing changed." would be false.
+  const reason =
+    outcome.message === HOST_RUN_UNCONFIRMED_MESSAGE
+      ? HOST_RUN_UNCONFIRMED_DETAIL
+      : outcome.message;
   return {
     ...outcome,
-    message: `${HOST_STARTUP_TURNED_OFF_NOTE} ${outcome.message}`,
+    message: `${HOST_STARTUP_TURNED_OFF_NOTE} ${reason}`,
   };
 }

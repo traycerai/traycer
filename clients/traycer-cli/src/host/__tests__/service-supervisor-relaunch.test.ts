@@ -41,6 +41,9 @@ const homeRef = vi.hoisted(() => ({ current: "" }));
 vi.mock("../../store/paths", () => ({
   hostHomeDir: () => homeRef.current,
 }));
+vi.mock("../incumbent-check", () => ({
+  findLiveIncumbentHost: async () => null,
+}));
 
 import { readProcessStartIdentity } from "../../store/process-identity";
 import {
@@ -51,6 +54,7 @@ import { readLiveSupervisorRun } from "../live-supervisor-run";
 import {
   findLiveServiceSupervisor,
   SUPERVISOR_RELAUNCH_WAIT_MS,
+  waitForSupervisorRelaunch,
 } from "../service-supervisor-relaunch";
 
 const roots: string[] = [];
@@ -211,5 +215,40 @@ describe("findLiveServiceSupervisor", () => {
 
     await expect(pending).resolves.toBeNull();
     vi.useRealTimers();
+  });
+});
+
+describe("waitForSupervisorRelaunch", () => {
+  it("times out within its own deadline over a record that stays in motion, and never calls that supervisor gone", async () => {
+    const hostHomeDir = await freshHome();
+    await writePairedRecords(
+      hostHomeDir,
+      process.pid,
+      "granted",
+      readProcessStartIdentity(process.pid),
+    );
+    const recordPath = join(hostHomeDir, "supervisor.json");
+    await rename(
+      recordPath,
+      recordClaimPath(recordPath, "release", {
+        pid: process.pid,
+        fingerprint: await ownPidStartFingerprintAsync(),
+      }),
+    );
+    let now = 0;
+    const slept: number[] = [];
+
+    await expect(
+      waitForSupervisorRelaunch("production", {
+        now: () => now,
+        sleep: async (ms) => {
+          slept.push(ms);
+          now += ms;
+        },
+        waitMs: 1_000,
+        pollIntervalMs: 500,
+      }),
+    ).resolves.toEqual({ kind: "timed-out" });
+    expect(slept).toEqual([500, 500]);
   });
 });

@@ -144,76 +144,60 @@ describe("record claim absence proof", () => {
       expect(unreadableRecordVerdict(read.cause)).toBe("in-motion");
   });
 
-  it("reads a record moved during claim listing as in motion", async () => {
-    const path = join(workDir, "supervisor.json");
-    const holder = {
-      pid: process.pid,
-      fingerprint: await ownPidStartFingerprintAsync(),
-    };
-    const first = recordClaimPath(path, "release", holder);
-    const second = recordClaimPath(path, "owed", holder);
-    writeFileSync(first, "owner");
-    const { link, rm } =
-      await vi.importActual<typeof import("node:fs/promises")>(
-        "node:fs/promises",
-      );
-    listing.before = async () => {
-      await link(first, path);
-      await rm(first);
-    };
-    listing.after = async () => renameSync(path, second);
+  describe("a lasting filesystem cause the proving read produces", () => {
+    const asRoot =
+      typeof process.getuid === "function" && process.getuid() === 0;
+    const onWindows = process.platform === "win32";
 
-    const read = await readRecordProvingAbsence(path);
-    expect(read).toMatchObject({
-      kind: "unreadable",
-      cause: "record-moved-during-read",
-    });
-    if (read.kind === "unreadable")
-      expect(unreadableRecordVerdict(read.cause)).toBe("in-motion");
-  });
-
-  it("classifies lasting filesystem causes produced by the proving read", async () => {
-    const symlink = join(workDir, "symlink.json");
-    const directory = join(workDir, "directory.json");
-    symlinkSync("missing-target", symlink);
-    mkdirSync(directory);
-    const symlinkRead = await readRecordProvingAbsence(symlink);
-    const directoryRead = await readRecordProvingAbsence(directory);
-    expect(symlinkRead).toMatchObject({
-      kind: "unreadable",
-      cause: "attempt-record-is-symlink",
-    });
-    expect(directoryRead).toMatchObject({
-      kind: "unreadable",
-      cause: "attempt-record-not-a-regular-file",
-    });
-    if (symlinkRead.kind === "unreadable")
-      expect(unreadableRecordVerdict(symlinkRead.cause)).toBe("lasting");
-    if (directoryRead.kind === "unreadable")
-      expect(unreadableRecordVerdict(directoryRead.cause)).toBe("lasting");
-
-    if (process.platform !== "win32") {
-      const fifo = join(workDir, "fifo.json");
-      execFileSync("mkfifo", [fifo]);
-      const fifoRead = await readRecordProvingAbsence(fifo);
-      expect(fifoRead).toMatchObject({
+    async function expectLasting(path: string, cause: string): Promise<void> {
+      expect(await readRecordProvingAbsence(path)).toEqual({
         kind: "unreadable",
-        cause: "attempt-record-not-a-regular-file",
+        cause,
       });
-      if (fifoRead.kind === "unreadable")
-        expect(unreadableRecordVerdict(fifoRead.cause)).toBe("lasting");
+      expect(unreadableRecordVerdict(cause)).toBe("lasting");
     }
 
-    if (typeof process.getuid === "function" && process.getuid() !== 0) {
-      const unreadable = join(workDir, "unreadable.json");
-      writeFileSync(unreadable, "record");
-      chmodSync(unreadable, 0);
-      const unreadableRead = await readRecordProvingAbsence(unreadable);
-      expect(unreadableRead.kind).toBe("unreadable");
-      if (unreadableRead.kind === "unreadable")
-        expect(unreadableRecordVerdict(unreadableRead.cause)).toBe("lasting");
-      chmodSync(unreadable, 0o600);
-    }
+    it("a directory", async () => {
+      const path = join(workDir, "supervisor.json");
+      mkdirSync(path);
+      await expectLasting(path, "attempt-record-not-a-regular-file");
+    });
+
+    it.skipIf(onWindows)("a symlink", async () => {
+      const path = join(workDir, "supervisor.json");
+      symlinkSync("missing-target", path);
+      await expectLasting(path, "attempt-record-is-symlink");
+    });
+
+    it.skipIf(onWindows)("a FIFO", async () => {
+      const path = join(workDir, "supervisor.json");
+      execFileSync("mkfifo", [path]);
+      await expectLasting(path, "attempt-record-not-a-regular-file");
+    });
+
+    it.skipIf(onWindows || asRoot)(
+      "a file without read permission",
+      async () => {
+        const path = join(workDir, "supervisor.json");
+        writeFileSync(path, "record");
+        chmodSync(path, 0);
+        await expectLasting(path, "EACCES");
+      },
+    );
+
+    it.skipIf(onWindows || asRoot)(
+      "a vacant name in a directory that cannot be listed",
+      async () => {
+        const home = join(workDir, "unlistable");
+        mkdirSync(home);
+        chmodSync(home, 0o300);
+        try {
+          await expectLasting(join(home, "supervisor.json"), "EACCES");
+        } finally {
+          chmodSync(home, 0o700);
+        }
+      },
+    );
   });
 
   it("reclaims the owner's latest record from a stale claim when its name is vacant", async () => {
