@@ -1,12 +1,28 @@
 import "../../../__tests__/test-browser-apis";
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { useEffect, type ReactNode } from "react";
+import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { HostRuntime } from "@traycer-clients/shared/host-client/host-runtime";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
+import type {
+  EnvironmentCloud,
+  EnvironmentTransportAnswer,
+  EnvironmentTransportRequest,
+} from "@traycer-clients/shared/environment/environment-cloud";
+import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
+import type { VersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
+import {
+  acquireRemoteSession,
+  remoteSessionBorrowCountForTest,
+  remoteSessionRefCountForTest,
+  retireAllRemoteSessions,
+  type RemoteSessionIdentity,
+} from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
+import type { IRemoteSession } from "@traycer-clients/shared/host-transport/remote/remote-session";
+import type { EnvironmentProposalsResponse } from "@traycer/protocol/host/environment/settings-proposals";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
@@ -100,7 +116,16 @@ interface BindingHarness {
  * address, so the reconcile effect sees no connection until the row is put
  * back without a notification.
  */
-function makeBindingHarness(connected: boolean): BindingHarness {
+interface BindingOptions {
+  /** The directory row routes through the relay, not the local socket. */
+  readonly remote: boolean;
+  readonly cloud: EnvironmentCloud;
+}
+
+function makeBindingHarness(
+  connected: boolean,
+  options: BindingOptions,
+): BindingHarness {
   const proposalReads: string[] = [];
   const { client, hosts } = buildEnvironmentClient({
     hostId: HOST_ID,
@@ -116,6 +141,9 @@ function makeBindingHarness(connected: boolean): BindingHarness {
   if (!connected) {
     hosts.set(HOST_ID, { ...hostEntryFixture(HOST_ID), websocketUrl: null });
   }
+  if (options.remote) {
+    hosts.set(HOST_ID, { ...hostEntryFixture(HOST_ID), kind: "remote" });
+  }
   const queryClient = new QueryClient();
   const runnerHost = new MockRunnerHost({
     signInUrl: "https://auth.test/sign-in",
@@ -127,7 +155,9 @@ function makeBindingHarness(connected: boolean): BindingHarness {
     traycerCli: undefined,
   });
   const authService = new AuthService({ runnerHost });
-  const auth = Object.assign(authService, { environmentCloud: () => CLOUD });
+  const auth = Object.assign(authService, {
+    environmentCloud: () => options.cloud,
+  });
   const directoryService = createAuthBoundHostDirectory({
     auth: authService,
     runnerHost,
@@ -179,7 +209,10 @@ function makeBindingHarness(connected: boolean): BindingHarness {
 const harnesses: BindingHarness[] = [];
 
 function bindingHarness(connected: boolean): BindingHarness {
-  const harness = makeBindingHarness(connected);
+  const harness = makeBindingHarness(connected, {
+    remote: false,
+    cloud: CLOUD,
+  });
   harnesses.push(harness);
   return harness;
 }
@@ -265,6 +298,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  retireAllRemoteSessions();
+  vi.restoreAllMocks();
   vi.useRealTimers();
   for (const harness of harnesses.splice(0)) harness.dispose();
   resetNegotiatedManifests();
@@ -317,5 +352,249 @@ describe("SettingsSaveCoordinatorProvider", () => {
 
     expect(harness.proposalReads.length).toBeGreaterThan(readsBefore);
     expect(harness.proposalReads.at(-1)).toBe(settingsSaveMemoryKey(ACCOUNT_B));
+  });
+});
+
+const REMOTE_IDENTITY: RemoteSessionIdentity = {
+  hostId: HOST_ID,
+  userId: ACCOUNT_A,
+  hostPublicKey: "host-public-key",
+  relayAttachUrl: "wss://relay.test/attach",
+  authRecovery: "revalidate",
+  authEpoch: "lease-1",
+  openAuth: "session-grant-or-sign-in",
+};
+
+const HELD_REVISION = 4;
+
+const PROPOSED: EnvironmentProposalsResponse = {
+  proposals: [
+    {
+      proposal: {
+        proposalId: "proposal-api-url",
+        environmentId: ENVIRONMENT_ID,
+        hostId: HOST_ID,
+        sharingGeneration: SHARING_GENERATION,
+        kind: "variable",
+        key: "API_URL",
+        os: "linux",
+        operation: "put",
+        state: "proposed",
+      },
+      localOverride: false,
+      deliveredRevision: 7,
+    },
+  ],
+};
+
+interface HeldCloud {
+  readonly cloud: EnvironmentCloud;
+  readonly sent: EnvironmentTransportRequest[];
+}
+
+/** An authn that holds the save's change and takes its apply. */
+function cloudHolding(): HeldCloud {
+  const sent: EnvironmentTransportRequest[] = [];
+  const held: EnvironmentTransportAnswer = {
+    status: 200,
+    text: JSON.stringify({
+      review: {
+        hosts: [],
+        needsYou: [
+          {
+            type: "held",
+            heldId: "held-api-url",
+            revision: HELD_REVISION,
+            kind: "variable",
+            key: "API_URL",
+            os: "linux",
+            hostId: HOST_ID,
+            sharingGeneration: SHARING_GENERATION,
+            hostName: "Host",
+            heldAt: 100,
+            live: null,
+            op: "put",
+            value: VARIABLE_VALUE,
+          },
+        ],
+      },
+    }),
+  };
+  return {
+    sent,
+    cloud: {
+      ...CLOUD,
+      transport: (request) => {
+        sent.push(request);
+        return Promise.resolve(
+          request.method === "GET" ? held : { status: 200, text: "" },
+        );
+      },
+    },
+  };
+}
+
+interface HeldSession {
+  readonly session: IRemoteSession<
+    VersionedRpcRegistry,
+    VersionedStreamRpcRegistry
+  >;
+  /** The methods sent over it. */
+  readonly sent: string[];
+  readonly closeCalls: () => number;
+}
+
+/** A ready connection that answers `environment.proposals` with the host's proposal. */
+function readySession(): HeldSession {
+  const sent: string[] = [];
+  let closeCalls = 0;
+  const session: HeldSession["session"] = {
+    start: vi.fn(),
+    isClosed: () => closeCalls > 0,
+    isReady: () => true,
+    isSilentFor: () => false,
+    sendUnary: vi.fn((method: string) => {
+      sent.push(method);
+      return Promise.resolve(PROPOSED as never);
+    }),
+    forceReconnect: vi.fn(),
+    redialIfWaiting: vi.fn(),
+    subscribe: vi.fn(() => {
+      throw new Error("not exercised");
+    }),
+    subscribeAtVersion: vi.fn(() => {
+      throw new Error("not exercised");
+    }),
+    subscribeWithParamsProvider: vi.fn(() => {
+      throw new Error("not exercised");
+    }),
+    notifyBearerRotated: vi.fn(),
+    notifyCloudVerdictChanged: vi.fn(),
+    wake: vi.fn(),
+    onClosed: () => () => undefined,
+    subscribeAvailabilityRecovered: () => () => undefined,
+    subscribeReadinessLost: () => () => undefined,
+    getMethodSupport: () => "supported",
+    getMethodSchemaVersion: () => ({ major: 1, minor: 0 }),
+    subscribeMethodSupport: () => () => undefined,
+    terminalFatal: () => null,
+    close: () => {
+      closeCalls += 1;
+    },
+  };
+  return { session, sent, closeCalls: () => closeCalls };
+}
+
+/** Another surface's hold on the connection to the computer. */
+function holdFromAnotherSurface(held: HeldSession): void {
+  acquireRemoteSession(
+    REMOTE_IDENTITY,
+    { proactiveWakeEligible: false },
+    () => held.session,
+  );
+}
+
+function appliedPosts(
+  sent: readonly EnvironmentTransportRequest[],
+): readonly unknown[] {
+  return sent
+    .filter((request) => request.method === "POST")
+    .map((request) => request.body);
+}
+
+function noPromptOrToast(): void {
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  for (const notify of [
+    toast.message,
+    toast.success,
+    toast.error,
+    toast.info,
+    toast.warning,
+  ]) {
+    expect(notify).not.toHaveBeenCalled();
+  }
+}
+
+describe("SettingsSaveCoordinatorProvider on a computer reached through the relay", () => {
+  function watchToasts(): void {
+    for (const name of [
+      "message",
+      "success",
+      "error",
+      "info",
+      "warning",
+    ] as const) {
+      vi.spyOn(toast, name);
+    }
+  }
+
+  async function renderRemote(cloud: EnvironmentCloud) {
+    const harness = makeBindingHarness(true, { remote: true, cloud });
+    harnesses.push(harness);
+    const probe = coordinatorProbe();
+    render(tree(harness.binding, probe));
+    await memoryOf(ACCOUNT_A);
+    return { coordinator: probe.held(), harness };
+  }
+
+  it("reads the proposal over a connection another surface holds, applies it at the revision it names, and gives the connection back", async () => {
+    watchToasts();
+    const held = readySession();
+    holdFromAnotherSurface(held);
+    const { cloud, sent } = cloudHolding();
+    const { coordinator, harness } = await renderRemote(cloud);
+    const applied = vi.fn();
+
+    const beginning = await coordinator.begin(
+      VARIABLE_PUT,
+      contextFor(ACCOUNT_A),
+      applied,
+    );
+    if (beginning.kind !== "remembered") throw new Error(beginning.kind);
+    await coordinator.settle(beginning.ticket, true);
+    await vi.waitFor(() => expect(appliedPosts(sent)).toHaveLength(1));
+
+    expect(held.sent).toContain("environment.proposals");
+    expect(harness.proposalReads).toEqual([]);
+    expect(appliedPosts(sent)).toEqual([
+      { revision: HELD_REVISION, expectedLiveRevision: 7 },
+    ]);
+    expect(applied).toHaveBeenCalledTimes(1);
+    expect(remoteSessionBorrowCountForTest(REMOTE_IDENTITY)).toBe(0);
+    expect(remoteSessionRefCountForTest(REMOTE_IDENTITY)).toBe(1);
+    expect(held.closeCalls()).toBe(0);
+    noPromptOrToast();
+  });
+
+  it("reads and opens nothing while no connection is held, then applies the proposal when one becomes ready", async () => {
+    watchToasts();
+    const held = readySession();
+    const { cloud, sent } = cloudHolding();
+    const { coordinator } = await renderRemote(cloud);
+
+    const beginning = await coordinator.begin(
+      VARIABLE_PUT,
+      contextFor(ACCOUNT_A),
+      () => undefined,
+    );
+    if (beginning.kind !== "remembered") throw new Error(beginning.kind);
+    await coordinator.settle(beginning.ticket, true);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(held.sent).toEqual([]);
+    expect(sent).toEqual([]);
+    expect(remoteSessionRefCountForTest(REMOTE_IDENTITY)).toBe(0);
+
+    // Inside the first follow-up's wait: only the connection can have caused it.
+    act(() => holdFromAnotherSurface(held));
+    await vi.waitFor(() => expect(appliedPosts(sent)).toHaveLength(1));
+
+    expect(held.sent).toContain("environment.proposals");
+    expect(appliedPosts(sent)).toEqual([
+      { revision: HELD_REVISION, expectedLiveRevision: 7 },
+    ]);
+    expect(remoteSessionBorrowCountForTest(REMOTE_IDENTITY)).toBe(0);
+    noPromptOrToast();
   });
 });

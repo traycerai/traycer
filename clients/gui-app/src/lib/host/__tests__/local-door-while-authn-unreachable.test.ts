@@ -1292,6 +1292,49 @@ describe("local stream while authn cannot mint", () => {
     });
   });
 
+  it("takes the cover away by itself within a minute of authn's return, with no token held and nothing pressed", async () => {
+    const hostId = "local-no-token-authn-returns";
+    clearHostDoorState(hostId);
+    let authnAnswers = false;
+    const source = sourceWithMint(() =>
+      Promise.resolve(
+        authnAnswers
+          ? {
+              kind: "ok",
+              token: {
+                token: "minted-after-return",
+                expiresAtMs: Date.now() + 60 * 60_000,
+              },
+            }
+          : { kind: "unavailable", detail: "authn offline" },
+      ),
+    );
+    const { client, session } = openClient(hostId, source, {
+      kind: "user",
+      id: USER_A,
+    });
+    const probe = await socketAt(1);
+    expect((await readOpen(probe)).token).toBe(NO_HOST_TOKEN_PROBE);
+    await settle();
+    expect(hostDoorStateFor(hostId)?.kind).toBe("token-unavailable");
+
+    authnAnswers = true;
+    probe.fireMessage(retryableProbeFatal());
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(hostDoorStateFor(hostId)?.kind).toBe("token-unavailable");
+    const admitted = FakeNativeWebSocket.instances.at(-1);
+    if (admitted === undefined) throw new Error("no dial after authn's return");
+    expect(admitted).not.toBe(probe);
+    expect((await readOpen(admitted)).token).toBe("minted-after-return");
+    admitted.fireMessage(openAckFrame([], null));
+    await settle();
+    expect(hostDoorStateFor(hostId)).toBeNull();
+    session.close();
+    client.close("test complete");
+    clearHostDoorState(hostId);
+  });
+
   describe("a mint's report belongs to the subscriptions that asked for it", () => {
     /** A subscription that starts the pair's background mint, then probes with the placeholder. */
     async function startMintFrom(hostId: string, mints: HeldMints) {
