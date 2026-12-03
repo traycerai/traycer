@@ -28,6 +28,7 @@ import { DesktopAuthSession } from "../../auth/desktop-auth-session";
 import { DesktopStateAdmissions } from "../../desktop-state/desktop-state-admissions";
 import { DesktopStateService } from "../../desktop-state/desktop-state-service";
 import { DESKTOP_STATE_ROUTES } from "../../desktop-state/desktop-state-routes";
+import { drainQuitState } from "../../desktop-state/quit-state-drain";
 import {
   createTrackedFs,
   FakeClock,
@@ -251,6 +252,12 @@ interface Harness {
   readonly bridge: RecordingBridge;
 }
 
+const NO_WINDOW_FILE = {
+  flush: () => Promise.resolve(),
+  isDrained: () => true,
+  changeCount: () => 0,
+};
+
 async function withHarness(
   control: FsControl,
   run: (harness: Harness) => Promise<void>,
@@ -302,7 +309,7 @@ async function withHarnessUsingRoutes(
     session,
     disk === null ? null : new PerWindowState(disk),
   );
-  registerDesktopStateIpc(bridge, service, accounts, {
+  const endPicksCopy = registerDesktopStateIpc(bridge, service, accounts, {
     retiredState: () => "live",
     retirementReady: () => true,
     onRetirementChange: () => () => undefined,
@@ -311,9 +318,13 @@ async function withHarnessUsingRoutes(
     await service.load();
     await run({ directory, clock, fs, session, accounts, service, bridge });
   } finally {
+    await drainQuitState({
+      endPicksCopy,
+      windows: disk ?? NO_WINDOW_FILE,
+      service,
+    });
     accounts.dispose();
     for (const dispose of bridge.disposeFns) dispose();
-    await fs.settled();
     await rm(directory, { recursive: true, force: true });
   }
 }

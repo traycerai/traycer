@@ -11,16 +11,13 @@ type LegacyLandingWindows = Pick<
   | "legacyLandingAccount"
   | "claimLegacyLandingAccount"
   | "clearLegacyLandingSources"
+  | "retiredLandingPickKeys"
 >;
 
 export type LandingPreferenceWindows = LegacyLandingWindows &
   Pick<
     PerWindowState,
-    | "onDurableLandingLineage"
-    | "retiredLandingPickKeys"
-    | "clearLandingDrafts"
-    | "on"
-    | "off"
+    "onDurableLandingLineage" | "clearLandingDrafts" | "on" | "off"
   >;
 
 const RETRY_DELAY_MS = 250;
@@ -69,7 +66,7 @@ function importFields(
 /** Runs in main so the first admitted account owns old copies in all saved windows. */
 export class LegacyLandingPickMigration {
   private current: BoundLegacyLandingAccount | null = null;
-  private running = false;
+  private running: Promise<void> | null = null;
   private retry: NodeJS.Timeout | null = null;
   private disposed = false;
 
@@ -83,23 +80,30 @@ export class LegacyLandingPickMigration {
     this.start();
   }
 
-  dispose(): void {
+  /**
+   * Starts no further step, and resolves once the running copy has ended. A
+   * step under way finishes; the next launch repeats whatever is left.
+   */
+  dispose(): Promise<void> {
     this.disposed = true;
     if (this.retry !== null) clearTimeout(this.retry);
+    return this.running ?? Promise.resolve();
   }
 
   private start(): void {
-    if (this.disposed || this.running || this.current === null) return;
+    if (this.disposed || this.running !== null || this.current === null) return;
     const account = this.current;
-    this.running = true;
-    void this.copy(account).then(
+    this.running = this.copy({
+      accountId: account.accountId,
+      admitted: () => !this.disposed && account.admitted(),
+    }).then(
       (again) => this.finish(account, again),
       () => this.finish(account, true),
     );
   }
 
   private finish(account: BoundLegacyLandingAccount, again: boolean): void {
-    this.running = false;
+    this.running = null;
     if (this.disposed) return;
     if (this.current !== account) {
       this.start();
@@ -115,6 +119,7 @@ export class LegacyLandingPickMigration {
 
   private async copy(account: BoundLegacyLandingAccount): Promise<boolean> {
     await this.windows.prepareLegacyLandingSnapshots();
+    if (this.disposed) return false;
     const sources = legacySources(this.windows);
     if (sources.size === 0) {
       await this.windows.clearLegacyLandingSources(sources);
@@ -138,6 +143,7 @@ export class LegacyLandingPickMigration {
     const result = await this.preferences.importLegacyLandingPicks(
       account.accountId,
       { version: 2, fields: importFields(sources) },
+      () => this.windows.retiredLandingPickKeys(),
       account.admitted,
     );
     if (!account.admitted() || result === "stale") return false;

@@ -211,12 +211,13 @@ const rendererReceiptsSchema = z.array(
     id: z.uuid(),
   }),
 );
+/** Answers with what ends the copy of old landing picks (`LegacyLandingPickMigration.dispose`). */
 export function registerDesktopStateIpc(
   bridge: DesktopStateIpcBridge,
   service: DesktopStateService,
   accounts: DesktopStateAdmissions,
   retirements: LandingStagingRetirements | null,
-): void {
+): () => Promise<void> {
   const windows = bridge.perWindowState;
   const landingMigration =
     windows === undefined
@@ -224,7 +225,7 @@ export function registerDesktopStateIpc(
       : new LegacyLandingPickMigration(windows, service);
   if (landingMigration !== null && windows !== undefined) {
     bridge.disposeFns.push(
-      () => landingMigration.dispose(),
+      () => void landingMigration.dispose(),
       windows.onDurableLandingLineage(() => {
         service.pruneRetiredLandingPicks(() =>
           windows.retiredLandingPickKeys(),
@@ -616,6 +617,7 @@ export function registerDesktopStateIpc(
       bridge.fanOut(RunnerHostEvent.desktopStateAdmission, admission);
     }),
   );
+  return () => landingMigration?.dispose() ?? Promise.resolve();
 }
 
 function publishChange(

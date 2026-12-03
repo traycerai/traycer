@@ -54,6 +54,7 @@ import { registerAuthTokenStoreIpc } from "../../ipc/auth-token-store-ipc";
 import { registerDesktopStateIpc } from "../../ipc/desktop-state-ipc";
 import { DesktopStateAdmissions } from "../../desktop-state/desktop-state-admissions";
 import { DESKTOP_STATE_ROUTES } from "../../desktop-state/desktop-state-routes";
+import { drainQuitState } from "../../desktop-state/quit-state-drain";
 import {
   DesktopStateService,
   nodeDesktopStateFs,
@@ -451,6 +452,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     return {
       undelivered,
       landing,
+      windows,
       liveWindows,
       load() {
         undelivered.load();
@@ -596,7 +598,13 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       async dispose() {
         for (const dispose of disposeFns) dispose();
         admissions.dispose();
-        await state.flush();
+        if (shared === null) await state.flush();
+        else
+          await drainQuitState({
+            endPicksCopy: () => Promise.resolve(),
+            windows: shared.windows,
+            service: state,
+          });
         shared?.dispose();
       },
     };

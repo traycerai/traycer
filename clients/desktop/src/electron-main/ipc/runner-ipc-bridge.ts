@@ -915,6 +915,7 @@ export class RunnerIpcBridge {
   private browserSessions: BrowserSessionsRegistry | null = null;
   private browserPreparation: BrowserDesktopControl | null = null;
   private finishRecordings: FinishSoundtrackRecordings | null = null;
+  private endLandingPickCopy: (() => Promise<void>) | null = null;
 
   readonly sandboxArtifacts: SandboxArtifactServer;
 
@@ -983,7 +984,12 @@ export class RunnerIpcBridge {
     accounts: DesktopStateAdmissions,
     retirements: LandingStagingRetirements | null,
   ): void {
-    registerDesktopStateIpc(this, service, accounts, retirements);
+    this.endLandingPickCopy = registerDesktopStateIpc(
+      this,
+      service,
+      accounts,
+      retirements,
+    );
   }
 
   /**
@@ -1328,6 +1334,11 @@ export class RunnerIpcBridge {
    */
   finishSoundtrackRecordings(deadlineMs: number): Promise<void> {
     return this.finishRecordings?.(deadlineMs) ?? Promise.resolve();
+  }
+
+  /** Ends the copy of old landing picks; resolves once it writes nothing more. */
+  endLegacyLandingPicks(): Promise<void> {
+    return this.endLandingPickCopy?.() ?? Promise.resolve();
   }
 
   notifySystemResumed(): void {

@@ -171,7 +171,7 @@ async function attachDraftWindow(main: DesktopStateTestMain) {
   });
   await disk.load();
   const windows = new PerWindowState(disk);
-  main.attachSavedLandingWindows(windows);
+  main.attachSavedLandingWindows(windows, disk);
   const projection = createDesktopPerWindowProjectionBridge({
     update: (patch) => windows.update("window-1", patch),
   });
@@ -469,7 +469,7 @@ describe("landing draft settings", () => {
       const disk = new DesktopStateStore({ filePath, logger });
       await disk.load();
       const windows = new PerWindowState(disk);
-      main.attachSavedLandingWindows(windows);
+      main.attachSavedLandingWindows(windows, disk);
       const projection = createDesktopPerWindowProjectionBridge({
         update: (patch) => windows.update("window-1", patch),
       });
@@ -509,7 +509,7 @@ describe("landing draft settings", () => {
         const restarted = new DesktopStateStore({ filePath, logger });
         await restarted.load();
         const reopenedWindows = new PerWindowState(restarted);
-        running.attachSavedLandingWindows(reopenedWindows);
+        running.attachSavedLandingWindows(reopenedWindows, restarted);
         await openDesktopPreferences(running.bridge);
         const reopened = reopenedWindows.landingProjection("window-1");
         // The window row holds no pick: it comes back from the account.
@@ -540,7 +540,7 @@ describe("landing draft settings", () => {
     const disk = new DesktopStateStore({ filePath, logger });
     await disk.load();
     const windows = new PerWindowState(disk);
-    main.attachSavedLandingWindows(windows);
+    main.attachSavedLandingWindows(windows, disk);
     const projection = createDesktopPerWindowProjectionBridge({
       update: (patch) => windows.update("window-1", patch),
     });
@@ -650,7 +650,7 @@ describe("landing draft settings", () => {
     const disk = new DesktopStateStore({ filePath, logger });
     await disk.load();
     const windows = new PerWindowState(disk);
-    main.attachSavedLandingWindows(windows);
+    main.attachSavedLandingWindows(windows, disk);
     const draft = oldWindowDraft("shared-old-draft");
     for (const windowId of ["window-1", "window-2"]) {
       await windows.update(windowId, {
@@ -706,7 +706,7 @@ describe("landing draft settings", () => {
     const disk = new DesktopStateStore({ filePath, logger });
     await disk.load();
     const windows = new PerWindowState(disk);
-    main.attachSavedLandingWindows(windows);
+    main.attachSavedLandingWindows(windows, disk);
     const draft = oldWindowDraft("upgrade-after-claim");
     await windows.update("window-1", { landingDrafts: [draft] });
     const copyStarted = Promise.withResolvers<void>();
@@ -730,7 +730,7 @@ describe("landing draft settings", () => {
       const restarted = new DesktopStateStore({ filePath, logger });
       await restarted.load();
       const reopened = new PerWindowState(restarted);
-      main.attachSavedLandingWindows(reopened);
+      main.attachSavedLandingWindows(reopened, restarted);
       stoppedCopy.resolve("stale");
 
       await switchAccount(main, BOB);
@@ -758,7 +758,7 @@ describe("landing draft settings", () => {
     });
     await disk.load();
     const windows = new PerWindowState(disk);
-    main.attachSavedLandingWindows(windows);
+    main.attachSavedLandingWindows(windows, disk);
     const draft = oldWindowDraft("upgrade-during-edit");
     await windows.update("window-1", { landingDrafts: [draft] });
     const cleanupStarted = Promise.withResolvers<void>();
@@ -814,7 +814,7 @@ describe("landing draft settings", () => {
     const disk = new DesktopStateStore({ filePath, logger });
     await disk.load();
     const windows = new PerWindowState(disk);
-    main.attachSavedLandingWindows(windows);
+    main.attachSavedLandingWindows(windows, disk);
     const draft = oldWindowDraft("stale-old-draft");
     await windows.update("window-1", {
       activeLandingDraftId: draft.id,
@@ -871,7 +871,7 @@ describe("landing draft settings", () => {
     });
     await disk.load();
     const windows = new PerWindowState(disk);
-    main.attachSavedLandingWindows(windows);
+    main.attachSavedLandingWindows(windows, disk);
     const draft = oldWindowDraft("unproven-clear-draft");
     await windows.update("window-1", {
       activeLandingDraftId: draft.id,
@@ -950,7 +950,7 @@ describe("landing draft settings", () => {
     const disk = new DesktopStateStore({ filePath, logger });
     await disk.load();
     const windows = new PerWindowState(disk);
-    main.attachSavedLandingWindows(windows);
+    main.attachSavedLandingWindows(windows, disk);
     const draft = oldWindowDraft("old-draft-retry");
     await windows.update("window-1", {
       activeLandingDraftId: draft.id,

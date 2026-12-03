@@ -124,6 +124,7 @@ async function launchWithWindowsIn(
     filePath: join(windowsFolder, "desktop-windows.json"),
     logger: new RecordingLogger(),
   });
+  openedWindowFiles.push({ folder: windowsFolder, file: windows });
   await windows.load();
   const perWindow = new PerWindowState(windows);
   service.registerLegacyFamily("stash", stashLegacyApplier(perWindow));
@@ -167,6 +168,10 @@ interface HeldDeliveriesLaunch extends WindowsLaunch {
 }
 
 const openedDeliveries: LandingSendStore[] = [];
+const openedWindowFiles: Array<{
+  readonly folder: string;
+  readonly file: DesktopStateStore;
+}> = [];
 
 /**
  * As desktop startup builds it, the landing deliveries bound before the
@@ -177,6 +182,7 @@ async function launchWithHeldDeliveries(): Promise<HeldDeliveriesLaunch> {
     filePath: join(windowsDirectory, "desktop-windows.json"),
     logger: new RecordingLogger(),
   });
+  openedWindowFiles.push({ folder: windowsDirectory, file: windows });
   await windows.load();
   const service = new DesktopStateService({
     directory,
@@ -377,6 +383,11 @@ beforeEach(async () => {
 afterEach(async () => {
   for (const deliveries of openedDeliveries.splice(0)) deliveries.dispose();
   await chmod(windowsDirectory, 0o700);
+  // A window file retries an unsaved write on a real timer: let it save.
+  for (const { folder, file } of openedWindowFiles.splice(0)) {
+    await chmod(folder, 0o700);
+    await file.flush();
+  }
   await rm(directory, { recursive: true, force: true });
 });
 

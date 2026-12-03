@@ -104,6 +104,6 @@ export async function openSavedLandingWindows(
   await disk.load();
   disk.bindClearFence(main.service);
   const windows = new PerWindowState(disk);
-  main.attachSavedLandingWindows(windows);
+  main.attachSavedLandingWindows(windows, disk);
   return { disk, windows, filePath };
 }

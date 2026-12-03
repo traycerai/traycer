@@ -174,6 +174,7 @@ import {
 import { LandingSendStore } from "../desktop-state/landing-send-store";
 import { draftRecordImageRoots } from "../desktop-state/draft-record-image-roots";
 import { QUIT_STATE_FLUSH_TIMEOUT_MS, QuitGate } from "./quit-gate";
+import { quitStateFlushes } from "./quit-state-flushes";
 import { DesktopStateAdmissions } from "../desktop-state/desktop-state-admissions";
 import {
   createWindowZoomController,
@@ -1796,35 +1797,24 @@ function wireAppLifecycle(state: BootState, services: LifecycleServices): void {
     openWindowWithoutLiveWindow(services);
   });
 
-  const flushShellState = async (): Promise<void> => {
-    await Promise.all([
-      services.desktopStateStore.flush().catch((err) => {
-        log.warn("[desktop] per-window state flush failed", {
-          error: loggableError(err),
-        });
-      }),
-      services.windowGeometryPersistence.flushLatest().catch((err) => {
-        log.warn("[desktop] window-geometry flush failed", {
-          error: loggableError(err),
-        });
-      }),
-    ]);
-  };
-
   // Once the gate has let the quit through, later `before-quit` passes
   // short-circuit so `app.quit()` can complete.
   const quitGate = new QuitGate({
-    flushState: flushShellState,
-    flushDesktopState: async () => {
-      await services.desktopStateService.flush().catch((err) => {
-        log.error("[desktop] desktop state flush failed", {
-          error: loggableError(err),
-        });
-      });
-      await services.landingSends.flushChatDraftsAtQuit((drafts) =>
-        services.desktopStateService.removeSubmittedDraftVersions(drafts),
-      );
-    },
+    ...quitStateFlushes({
+      windows: services.desktopStateStore,
+      service: {
+        flush: async () => {
+          await services.desktopStateService.flush();
+          await services.landingSends.flushChatDraftsAtQuit((drafts) =>
+            services.desktopStateService.removeSubmittedDraftVersions(drafts),
+          );
+        },
+        isDrained: () => services.desktopStateService.isDrained(),
+        unsavedStores: () => services.desktopStateService.unsavedStores(),
+      },
+      geometry: services.windowGeometryPersistence,
+      endPicksCopy: () => services.bridge.endLegacyLandingPicks(),
+    }),
     flushTimeoutMs: QUIT_STATE_FLUSH_TIMEOUT_MS,
     schedule: (delayMs, callback) => {
       const handle = setTimeout(callback, delayMs);
@@ -1833,15 +1823,6 @@ function wireAppLifecycle(state: BootState, services: LifecycleServices): void {
           clearTimeout(handle);
         },
       };
-    },
-    onFlushTimeout: () => {
-      log.error(
-        "[desktop] desktop state flush did not finish - quitting anyway",
-        {
-          desktopStateDrained: services.desktopStateService.isDrained(),
-          desktopStateUnsaved: services.desktopStateService.unsavedStores(),
-        },
-      );
     },
     quit: () => {
       app.quit();

@@ -1110,9 +1110,15 @@ export class DesktopStateService {
       : "eligible";
   }
 
+  /**
+   * Import old landing picks where the account has none. `retiredKeys` is
+   * read in the import's own turn: a draft removed since `edit` was built has
+   * had its pick pruned, and nothing would prune it again.
+   */
   async importLegacyLandingPicks(
     accountId: string,
     edit: PreferenceEdit,
+    retiredKeys: () => ReadonlySet<string>,
     admitted: () => boolean,
   ): Promise<"durable" | "pending" | "stale" | "retired"> {
     await this.load();
@@ -1127,10 +1133,14 @@ export class DesktopStateService {
       });
       if (this.holdsEdits(unit) || unit.blocked)
         return { kind: "pending" } as const;
+      const retired = retiredKeys();
+      const fields = edit.fields.filter(({ path }) => !retired.has(path[1]));
+      if (fields.length === 0) return { kind: "durable" } as const;
       const requestId = crypto.randomUUID();
       this.editRecord(
         unit,
-        (record) => recordEditResult(this.editOutcome(unit, record, edit)),
+        (record) =>
+          recordEditResult(this.editOutcome(unit, record, { ...edit, fields })),
         requestId,
         () => {
           if (!admitted() || this.legacyLandingCutoff(accountId) !== "eligible")
@@ -1138,13 +1148,13 @@ export class DesktopStateService {
         },
       );
       await this.writeRecord(unit);
-      return { kind: "applied", requestId } as const;
+      return { kind: "applied", requestId, fields } as const;
     });
     if (attempt.kind !== "applied") return attempt.kind;
     const result = await this.awaitDurable({ requestId: attempt.requestId });
     if (!admitted()) return "stale";
     return result.outcome === "durable" &&
-      edit.fields.every(
+      attempt.fields.every(
         (field) =>
           field.kind === "set-if-missing" &&
           landingDraftPickExists(result.record.value, field.path[1]),
