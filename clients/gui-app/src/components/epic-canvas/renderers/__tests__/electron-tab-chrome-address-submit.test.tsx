@@ -226,7 +226,7 @@ describe("address bar submit routes through the real chrome hook", () => {
 
     await held.acceptNavigate(0);
 
-    expect(focusPage).toHaveBeenCalledOnce();
+    expect(focusPage).toHaveBeenCalledExactlyOnceWith(addressField());
     expect(held.control.mock.invocationCallOrder[0]).toBeLessThan(
       focusPage.mock.invocationCallOrder[0],
     );

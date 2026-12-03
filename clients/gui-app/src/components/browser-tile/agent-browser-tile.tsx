@@ -44,7 +44,10 @@ import { PRIMARY_TILE_CHROME_CAPABILITIES } from "@/components/epic-canvas/rende
 import { useBrowserAnnotationSession } from "@/hooks/browser/use-browser-annotation-session";
 import { useElectronTabChrome } from "@/components/epic-canvas/renderers/use-electron-tile-chrome";
 import { isSameBrowserViewTile } from "@/lib/browser-view/tiles/browser-view-keys";
-import { focusBrowserGuest } from "@/lib/browser-view/guest/persistent-browser-guest-host";
+import {
+  focusBrowserGuest,
+  focusBrowserGuestOnceShown,
+} from "@/lib/browser-view/guest/persistent-browser-guest-host";
 import { resolveTileOverlay } from "@/components/epic-canvas/renderers/resolve-tile-overlay";
 import type { TileOverlaySurface } from "@/components/epic-canvas/renderers/resolve-tile-overlay";
 import type {
@@ -507,6 +510,15 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
   const focusPage = useCallback((): void => {
     focusBrowserGuest(registrationId);
   }, [registrationId]);
+  // Enter in the address waits for the page to come on screen: a tile that
+  // goes, or comes to show another guest, drops the wait.
+  const cancelAddressHandOff = useRef<() => void>(() => undefined);
+  useEffect(() => {
+    const handOff = cancelAddressHandOff;
+    return () => {
+      handOff.current();
+    };
+  }, [registrationId]);
   const chrome = useElectronTabChrome({
     profile: sessionProfile,
     control,
@@ -521,8 +533,12 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     canGoForward,
     zoomPercent,
     onAttemptedUrl: latchAttemptedUrl,
-    focusPage: () => {
-      focusPage();
+    focusPage: (from) => {
+      cancelAddressHandOff.current();
+      cancelAddressHandOff.current = focusBrowserGuestOnceShown(
+        registrationId,
+        from,
+      );
     },
   });
 

@@ -126,13 +126,51 @@ export function browserGuestTileOf(element: Element): HTMLElement | null {
  * the `<webview>` element is what moves keys into an embedded guest; a
  * `webContents.focus()` from main on the guest moves nothing. While its input
  * is held, the keys go to its catcher instead: focusing the `<webview>` raises
- * no focus event in the app page that would move them there.
+ * no focus event in the app page that would move them there. A page off
+ * screen takes nothing: keys typed at it would go where the person cannot see.
  */
 export function focusBrowserGuest(registrationId: string): void {
   const guest = guests.get(registrationId);
-  if (guest === undefined) return;
+  if (guest === undefined || !isPresented(guest.wrapper)) return;
   if (guest.inputHeld) catchKeys(guest);
   else guest.webview.focus();
+}
+
+/**
+ * Hand the keyboard from `from` to a guest's page once the page is on screen,
+ * as Enter in its address does. It goes only if `from` keeps focus until
+ * then: a person who puts focus elsewhere meanwhile keeps it there. Returns
+ * what cancels the wait.
+ */
+export function focusBrowserGuestOnceShown(
+  registrationId: string,
+  from: Element,
+): () => void {
+  const deliver = (): void => {
+    if (document.activeElement === from) focusBrowserGuest(registrationId);
+  };
+  const guest = guests.get(registrationId);
+  if (guest !== undefined && isPresented(guest.wrapper)) {
+    deliver();
+    return () => undefined;
+  }
+  const cancel = (): void => {
+    document.removeEventListener("focusin", leave, true);
+    handOffs.delete(handOff);
+  };
+  const leave = (event: FocusEvent): void => {
+    if (event.target !== from) cancel();
+  };
+  const handOff: HandOff = {
+    registrationId,
+    run: () => {
+      cancel();
+      deliver();
+    },
+  };
+  handOffs.add(handOff);
+  document.addEventListener("focusin", leave, true);
+  return cancel;
 }
 
 /**
@@ -278,6 +316,13 @@ const guests = new Map<string, GuestRecord>();
 const placements = new Map<string, PlacementRecord>();
 const viewportListeners = new Set<() => void>();
 const overlayListeners = new Set<() => void>();
+interface HandOff {
+  readonly registrationId: string;
+  readonly run: () => void;
+}
+
+/** Keyboard hand-offs waiting for their guest's page to come on screen. */
+const handOffs = new Set<HandOff>();
 let running: RunningHost | null = null;
 let onActivate: BrowserGuestActivate | null = null;
 
@@ -482,6 +527,18 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
     request.registrationId,
   );
   const webview = createGuestWebview(request.registrationId, request.partition);
+  // Electron's own `focus()` moves keys into the guest even through an inert
+  // wrapper. A page off screen takes none, whoever asks, a menu putting saved
+  // focus back included.
+  webview.focus = (options) => {
+    if (!isPresented(wrapper)) return;
+    const ownFocus: unknown = Reflect.get(
+      Object.getPrototypeOf(webview),
+      "focus",
+    );
+    if (typeof ownFocus === "function")
+      Reflect.apply(ownFocus, webview, [options]);
+  };
   wrapper.appendChild(webview);
   const clipper = createGuestClipper(request.registrationId);
   clipper.appendChild(wrapper);
@@ -517,8 +574,7 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
     // By the time a hide reaches this host the tile has already left layout,
     // so a read then finds no anchor and measures the bare 300x150 webview.
     sizeObserver: new ResizeObserver(() => {
-      if (wrapper.getAttribute(BROWSER_GUEST_STATE_ATTRIBUTE) !== "presented")
-        return;
+      if (!isPresented(guest.wrapper)) return;
       guest.retainedSize = {
         width: webview.offsetWidth,
         height: webview.offsetHeight,
@@ -949,12 +1005,7 @@ function applyGuestPresentation(
   guest.overlay.style.cssText = nextPresented
     ? OVERLAY_CSS_TEXT
     : "display: none";
-  if (
-    guest.wrapper.getAttribute(BROWSER_GUEST_STATE_ATTRIBUTE) === "presented" &&
-    !nextPresented
-  ) {
-    relinquishGuestFocus(guest);
-  }
+  if (isPresented(guest.wrapper) && !nextPresented) relinquishGuestFocus(guest);
   if (placement !== null && placement.presented) {
     applyGuestPosture(
       guest.wrapper,
@@ -963,6 +1014,9 @@ function applyGuestPresentation(
       placement,
     );
     applyGuestViewport(guest, placement);
+    for (const handOff of handOffs) {
+      if (handOff.registrationId === guest.registrationId) handOff.run();
+    }
     return;
   }
   // A guest's surface is copied only while the compositor draws it.
@@ -1085,14 +1139,13 @@ export function sameBrowserGuest(a: Element, b: Element): boolean {
   return registrationId !== null && presentedGuestOf(b) === registrationId;
 }
 
+function isPresented(wrapper: Element): boolean {
+  return wrapper.getAttribute(BROWSER_GUEST_STATE_ATTRIBUTE) === "presented";
+}
+
 /** The registration of the presented guest `element` is inside, if any. */
-function presentedGuestOf(element: Element): string | null {
+export function presentedGuestOf(element: Element): string | null {
   const wrapper = element.closest(`[${BROWSER_GUEST_REGISTRATION_ATTRIBUTE}]`);
-  if (
-    wrapper === null ||
-    wrapper.getAttribute(BROWSER_GUEST_STATE_ATTRIBUTE) !== "presented"
-  ) {
-    return null;
-  }
+  if (wrapper === null || !isPresented(wrapper)) return null;
   return wrapper.getAttribute(BROWSER_GUEST_REGISTRATION_ATTRIBUTE);
 }

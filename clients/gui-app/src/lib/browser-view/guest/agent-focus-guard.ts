@@ -3,7 +3,10 @@ import type {
   BrowserViewAgentFocusSignal,
   BrowserViewBridge,
 } from "@traycer-clients/shared/platform/browser-view";
-import { browserGuestRegistrationOf } from "./persistent-browser-guest-host";
+import {
+  browserGuestRegistrationOf,
+  presentedGuestOf,
+} from "./persistent-browser-guest-host";
 
 type Focusable = HTMLElement | SVGElement;
 
@@ -160,10 +163,11 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
   // App code focusing a tile's page, a menu or dialog putting focus back
   // included, makes the person's move, as their press there does. Main hears
   // it ahead of the move, on its channel, and the window blur it makes is not
-  // the agent's.
+  // the agent's. A page off screen is nobody's choice: focus moved into one
+  // is taken back as an agent's move.
   const appFocusing = (element: Focusable): void => {
     const registrationId = browserGuestRegistrationOf(element);
-    if (registrationId === null) return;
+    if (registrationId === null || presentedGuestOf(element) === null) return;
     tell({ kind: "appFocusesTile", registrationId });
     if (bracketOpenFor(registrationId)) personPressed.add(registrationId);
     setIntent(null);
