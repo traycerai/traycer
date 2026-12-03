@@ -213,6 +213,8 @@ interface Scenario {
   readonly serverPosition?: number;
   /** The new server serves its first copy without taking edits to it. */
   readonly serverReadOnly?: boolean;
+  /** The new server takes nothing of what the window sends it, and answers nothing, until another copy is served. */
+  readonly serverAnswers?: boolean;
 }
 
 let nextClientBase = 7000;
@@ -345,6 +347,7 @@ async function leaveComputerOwingBatch(scenario: Scenario): Promise<LeftOwing> {
       ? {}
       : { position: scenario.serverPosition }),
     ...(scenario.serverReadOnly === true ? { readOnly: true } : {}),
+    ...(scenario.serverAnswers === false ? { answers: false } : {}),
     ...(scenario.serverSays === undefined
       ? {}
       : { bodySync: scenario.serverSays }),
@@ -1639,6 +1642,71 @@ describe("a batch in flight to a lost computer stays with it", () => {
         expect(words.map((one) => timesIn(shown, one))).toEqual(
           words.map(() => 1),
         );
+        expect(bodyOf(rig, second)).toEqual(shown);
+        expect(rig.held()).toBeNull();
+      },
+    );
+  });
+
+  describe("a write that is still on its way when the document is served again", () => {
+    const word: Edit = inParagraph(0, (text) =>
+      text.insert(text.length, " vda"),
+    );
+    const typedOn: Edit = inParagraph(0, (text) =>
+      text.insert(text.length, " vdb"),
+    );
+    const theirs: Edit = inParagraph(0, (text) => text.insert(0, "other "));
+    const rows = [
+      { second: "an older copy that never had the word", deleted: false, other: false },
+      { second: "a later copy in which somebody deleted the word", deleted: true, other: false },
+      { second: "an older copy, with somebody else's word in the paragraph", deleted: false, other: true },
+      { second: "a later copy in which somebody deleted the word, with somebody else's word in the paragraph", deleted: true, other: true },
+    ];
+
+    it.each(rows)(
+      "the lost computer took the word and did not answer; the person typed on before the next server's copy, which shows the word and does not answer the write; the same document is served again as $second: each word is once and the window reads synced",
+      async ({ deleted, other }) => {
+        const shape: Shape = { label: "the word, then more", first: word, then: typedOn };
+        const name = `hold-write-on-its-way-${deleted ? "deleted" : "older"}-${other ? "other" : "alone"}`;
+        const scenario: Scenario = {
+          name,
+          shape,
+          tookBatch: true,
+          poolHasBatch: true,
+          typeBeforeCopy: true,
+          movesTo: "host-b",
+          serverSays: "synced",
+          serverAnswers: false,
+        };
+        const owing = await leaveComputerOwingBatch(scenario);
+        const { rig } = owing;
+        const second = rig.own(
+          deleted
+            ? copyOf(owing.poolDoc, rig.clientIds.pool + 7)
+            : copyOf(rig.seed, rig.clientIds.pool + 7),
+        );
+        const secondBody = second.getXmlFragment(
+          artifactBodyFragmentName(rig.artifactId),
+        );
+        if (deleted)
+          inParagraph(0, (text) => text.delete(text.length - " vda".length, " vda".length))(secondBody);
+        if (other) theirs(secondBody);
+        const take = await rig.serve(owing.pool, {
+          docGuid: `${name}-pool-guid`,
+          doc: second,
+          receipt: null,
+          bodySync: "synced",
+        });
+        await take();
+        await waitFor(() => expect(rig.unsynced()).toBe(false));
+        const shown = rig.shown();
+        assertTestFixture(shown, "expected the window to show the document");
+        // Counted over the whole document, not per paragraph.
+        expect({
+          word: timesIn(shown, "vda"),
+          typedOn: timesIn(shown, "vdb"),
+          others: timesIn(shown, "other"),
+        }).toEqual({ word: 1, typedOn: 1, others: other ? 1 : 0 });
         expect(bodyOf(rig, second)).toEqual(shown);
         expect(rig.held()).toBeNull();
       },

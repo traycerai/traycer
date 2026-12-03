@@ -661,6 +661,8 @@ export interface HoldRig {
       readonly bodySync?: BodySyncState;
       /** The copy is served without taking edits to it. */
       readonly readOnly?: boolean;
+      /** False: the server does not take or answer what the window sends it, until another copy of the document is served. */
+      readonly answers?: boolean;
     },
   ) => Promise<() => Promise<void>>;
 }
@@ -847,6 +849,10 @@ export async function openHoldRig(options: {
   const serve: HoldRig["serve"] = async (host, frame) => {
     let taken = 0;
     const turn = async () => {
+      if (frame.answers === false) {
+        await flush();
+        return;
+      }
       for (let pass = 0; pass < 4; pass += 1) {
         await flush();
         const writes = host.lane.updates.slice(taken);

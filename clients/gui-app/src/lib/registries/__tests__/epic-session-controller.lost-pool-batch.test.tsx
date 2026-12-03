@@ -82,6 +82,14 @@ const KINDS: readonly {
   },
 ];
 
+/** How many times `word` is a word of the document, across its paragraphs. */
+function timesIn(texts: readonly string[], word: string): number {
+  return texts
+    .join(" ")
+    .split(/\s+/u)
+    .filter((candidate) => candidate === word).length;
+}
+
 const bodyOf = (rig: HoldRig, doc: Y.Doc) =>
   paragraphTexts(doc.getXmlFragment(artifactBodyFragmentName(rig.artifactId)));
 
@@ -556,6 +564,67 @@ describe("a pool that never answered a batch, and the next server's copy", () =>
         expect(rig.held()).toBeNull();
         expect(rig.shown()).toEqual(typed);
         expect(bodyOf(rig, second)).toEqual(typed);
+      },
+    );
+  });
+
+  describe("a write that is still on its way when the document is served again", () => {
+    const word = typeAtEnd(0, " vda");
+    const typedOn = typeAtEnd(0, " vdb");
+    const theirs = inParagraph(0, (text) => text.insert(0, "other "));
+    it.each([
+      { second: "an older copy that never had the word", deleted: false, other: false },
+      { second: "a later copy in which somebody deleted the word", deleted: true, other: false },
+      { second: "an older copy, with somebody else's word in the paragraph", deleted: false, other: true },
+      { second: "a later copy in which somebody deleted the word, with somebody else's word in the paragraph", deleted: true, other: true },
+    ])(
+      "the lost pool took the word and did not answer; the person typed on before the next server's copy, which shows the word and does not answer the write; the same document is served again as $second: each word is once and the window reads synced",
+      async ({ deleted, other }) => {
+        const name = `lost-pool-write-on-its-way-${deleted ? "deleted" : "older"}-${other ? "other" : "alone"}`;
+        const lost = await losePool({ name, batches: [word] });
+        const { rig } = lost;
+        const next = await openNext(lost, "a computer");
+        rig.edit(typedOn);
+        const first = copyWith(lost, 1, null, false);
+        const guid = `${name}-next-guid`;
+        await rig.serve(next, {
+          docGuid: guid,
+          doc: first,
+          receipt: null,
+          bodySync: "synced",
+          answers: false,
+        });
+        const second = rig.own(
+          deleted
+            ? copyOf(first, rig.clientIds.pool + 7)
+            : copyOf(rig.seed, rig.clientIds.pool + 7),
+        );
+        const secondBody = second.getXmlFragment(
+          artifactBodyFragmentName(rig.artifactId),
+        );
+        if (deleted)
+          inParagraph(0, (text) =>
+            text.delete(text.length - " vda".length, " vda".length),
+          )(secondBody);
+        if (other) theirs(secondBody);
+        const take = await rig.serve(next, {
+          docGuid: guid,
+          doc: second,
+          receipt: null,
+          bodySync: "synced",
+        });
+        await take();
+        await waitFor(() => expect(rig.unsynced()).toBe(false));
+        const shown = rig.shown();
+        assertTestFixture(shown, "expected the window to show the document");
+        // Counted over the whole document, not per paragraph.
+        expect({
+          word: timesIn(shown, "vda"),
+          typedOn: timesIn(shown, "vdb"),
+          others: timesIn(shown, "other"),
+        }).toEqual({ word: 1, typedOn: 1, others: other ? 1 : 0 });
+        expect(bodyOf(rig, second)).toEqual(shown);
+        expect(rig.held()).toBeNull();
       },
     );
   });
