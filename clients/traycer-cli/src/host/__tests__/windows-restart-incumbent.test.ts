@@ -252,6 +252,7 @@ it("keeps the restart slot closed when a listed supervisor claimer puts the reco
   expect(
     windowsRestartSlotIsEmpty(ENVIRONMENT, { runtime: null, supervisor: null }),
   ).toBe(false);
+  expect(actualFs.existsSync(next)).toBe(true);
 });
 
 it("keeps the restart slot closed when a running supervisor puts its run state back after the gone one there was read", async () => {
