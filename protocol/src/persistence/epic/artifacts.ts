@@ -422,6 +422,15 @@ export const ARTIFACT_ARTIFACT_ROOM_FIELD = "artifactRoomId";
  * ignores such a fragment.
  */
 export const MARKDOWN_BODY_EPOCH_FIELD = "markdownBodyEpoch";
+
+/**
+ * Top-level artifact-room map from a fresh move UUID to an artifact id. The
+ * migrating host writes a marker before switching the body and deletes it
+ * after the switch or an abandoned move. A cloud-confirmed writer waits for
+ * the marker to clear or expire before answering a concurrent body edit.
+ * Older readers ignore this map.
+ */
+export const MARKDOWN_BODY_MOVES_MAP = "markdownBodyMoves";
 /** The epoch at which a markdown entry's head is its body's authority. */
 export const MARKDOWN_BODY_EPOCH_HEADS = 1;
 
