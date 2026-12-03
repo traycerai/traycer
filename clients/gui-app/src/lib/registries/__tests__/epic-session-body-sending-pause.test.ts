@@ -16,6 +16,7 @@ describe("a pause in sending a session's document batches", () => {
       deletedOnComputerCount: 0,
       withUnchangedParagraph: false,
       statesPositions: { pool: true, computer: true },
+      withoutPositionCount: 0,
     });
     const [{ artifactId }] = rig.documents;
     const { poolHandle } = rig;
