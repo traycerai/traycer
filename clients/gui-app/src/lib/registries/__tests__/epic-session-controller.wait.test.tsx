@@ -557,6 +557,143 @@ describe("the wait before a pool returns to a computer", () => {
     await waitFor(() => expect(rig.hasUnsyncedEdits()).toBe(false));
   });
 
+  describe("a document closed and opened again during the wait, with another person's deletion between", () => {
+    const reopenedAfterDeletion = async (name: string) => {
+      const rig = await openWaitRig({
+        name,
+        documentCount: 2,
+        openDocumentCount: 2,
+        newOnPoolCount: 0,
+        deletedOnComputerCount: 0,
+        withUnchangedParagraph: true,
+      });
+      const [a, b] = rig.documents;
+      const word = keyWords();
+      await sendFirstBatch(rig, word);
+      const computer = await rig.beginReturn({
+        sessionIndex: 2,
+        explicit: false,
+      });
+      await rig.computerSeeds(computer, a.artifactId);
+      await rig.computerSeeds(computer, b.artifactId);
+      return { rig, a, b, computer };
+    };
+
+    /** The deletion reaches the pool's copy of A and not this window; no word of the window is in it. */
+    const expectMovesOnceTheComputerHasTheDeletion = async (
+      rig: WaitRig,
+      computer: WaitRigComputer,
+      ids: { readonly a: string; readonly b: string },
+    ): Promise<void> => {
+      await rig.poolAnswers(ids.b);
+      await rig.computerTakesPoolSave(computer, ids.b);
+      expect(
+        rig.servingHostId(),
+        "the computer's copy of A still has the deleted paragraph",
+      ).toBe(POOL_HOST_ID);
+      await rig.computerTakesPoolSave(computer, ids.a);
+      await waitFor(() => expect(rig.servingHostId()).toBe(COMPUTER));
+      await rig.computerServes(computer, ids.a);
+      await rig.computerServes(computer, ids.b);
+      const da = rig.doc(ids.a);
+      const db = rig.doc(ids.b);
+      const afterDeletion = [`${WAIT_RIG_BASE_TEXT}${da.typed}`];
+      expect(rig.shown(ids.a), "the window shows A without it").toEqual(
+        afterDeletion,
+      );
+      expect(
+        documentParagraphs(ids.a, da.computerDoc),
+        "the computer's A",
+      ).toEqual(afterDeletion);
+      const untouched = [
+        `${WAIT_RIG_BASE_TEXT}${db.typed}`,
+        WAIT_RIG_UNCHANGED_TEXT,
+      ];
+      expect(rig.shown(ids.b), "the window shows B").toEqual(untouched);
+      expect(
+        documentParagraphs(ids.b, db.computerDoc),
+        "the computer's B",
+      ).toEqual(untouched);
+      expect(rig.hasUnsyncedEdits()).toBe(false);
+    };
+
+    it("the window does not move while the computer's copy has the deleted paragraph, moves when it has taken in the deletion, and shows the paragraph never again", async () => {
+      const { rig, a, b, computer } =
+        await reopenedAfterDeletion("reopened-deleted");
+      // A is answered and compared once; B's batch is still unanswered.
+      await rig.poolAnswers(a.artifactId);
+      await rig.computerTakesPoolSave(computer, a.artifactId);
+      expect(rig.servingHostId(), "B is unanswered").toBe(POOL_HOST_ID);
+      await rig.closeDocument(a.artifactId);
+      await rig.otherPersonDeletesOnPool(a.artifactId, 1);
+      await rig.openDocument(a.artifactId);
+      expect(rig.shown(a.artifactId)).toEqual([
+        `${WAIT_RIG_BASE_TEXT}${a.typed}`,
+      ]);
+      await expectMovesOnceTheComputerHasTheDeletion(rig, computer, {
+        a: a.artifactId,
+        b: b.artifactId,
+      });
+    });
+
+    it("the same when A is closed while the window still reads its confirmed text from the worker, and the read ends after A is open again", async () => {
+      const { rig, a, b, computer } = await reopenedAfterDeletion(
+        "reopened-deleted-reading",
+      );
+      rig.parkPoolReads();
+      await rig.poolAnswers(a.artifactId);
+      await rig.computerTakesPoolSave(computer, a.artifactId);
+      await rig.closeDocument(a.artifactId);
+      await rig.otherPersonDeletesOnPool(a.artifactId, 1);
+      const reopened = rig.openDocument(a.artifactId);
+      await rig.releasePoolReads();
+      await reopened;
+      expect(rig.servingHostId(), "B is unanswered").toBe(POOL_HOST_ID);
+      await expectMovesOnceTheComputerHasTheDeletion(rig, computer, {
+        a: a.artifactId,
+        b: b.artifactId,
+      });
+    });
+  });
+
+  it("a pool's answer alone brings the two copies of a document together, and typing without a pause in another one still ends the wait with every key once", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const rig = await open("answer-brings-together", 2);
+    const [a, b] = rig.documents;
+    const word = keyWords();
+    await sendFirstBatch(rig, word);
+    const computer = await rig.beginReturn({
+      sessionIndex: 2,
+      explicit: false,
+    });
+    // The computer's copy of A has a word the pool has not confirmed.
+    rig.computerAlreadyHolds(a.artifactId);
+    await rig.computerSeeds(computer, a.artifactId);
+    await rig.computerSeeds(computer, b.artifactId);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(31_000);
+    });
+
+    // The pool answers A with no change of its text.
+    await rig.poolAnswers(a.artifactId);
+    await rig.flush();
+    // The person types in B without a pause: each answer finds another word.
+    for (let batch = 0; batch < 3; batch += 1) {
+      rig.type(b.artifactId, word());
+      await rig.flush();
+      rig.poolTakes(b.artifactId);
+      await rig.poolAnswers(b.artifactId);
+      rig.type(b.artifactId, word());
+    }
+    await rig.computerTakesPoolSave(computer, b.artifactId);
+    await waitFor(() => expect(rig.servingHostId()).toBe(COMPUTER));
+    await rig.computerServes(computer, a.artifactId);
+    await rig.computerServes(computer, b.artifactId);
+    expectKeysOnce(rig, a.artifactId);
+    expectKeysOnce(rig, b.artifactId);
+  });
+
   describe("a document the computer will not serve does not keep the task from moving", () => {
     const refusals: readonly [
       string,

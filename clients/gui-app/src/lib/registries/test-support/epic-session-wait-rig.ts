@@ -271,6 +271,14 @@ export interface WaitRig {
   poolAnswers(artifactId: string): Promise<void>;
   /** Another person's paragraph, in the pool's copy and sent to the window. */
   otherPersonTypesOnPool(artifactId: string, words: string): Promise<void>;
+  /**
+   * Another person deletes a paragraph of the pool's copy; the pool sends the
+   * change to the window, if the document is open on it.
+   */
+  otherPersonDeletesOnPool(
+    artifactId: string,
+    paragraphIndex: number,
+  ): Promise<void>;
   /** The return starts: the computer's candidate session opens its task. */
   beginReturn(options: {
     readonly sessionIndex: number;
@@ -795,6 +803,21 @@ export async function openWaitRig(options: {
       paragraph.insert(0, [new Y.XmlText(words)]);
       const fragment = bodyOf(artifactId, d.poolDoc);
       fragment.insert(fragment.length, [paragraph]);
+      await act(async () => {
+        deliverDocUpdate(
+          poolLaneOf(artifactId),
+          poolEpoch,
+          d.poolGuid,
+          Y.encodeStateAsUpdate(d.poolDoc, before),
+        );
+        await Promise.resolve();
+      });
+      await flush();
+    },
+    otherPersonDeletesOnPool: async (artifactId, paragraphIndex) => {
+      const d = document(artifactId);
+      const before = Y.encodeStateVector(d.poolDoc);
+      bodyOf(artifactId, d.poolDoc).delete(paragraphIndex, 1);
       await act(async () => {
         deliverDocUpdate(
           poolLaneOf(artifactId),
