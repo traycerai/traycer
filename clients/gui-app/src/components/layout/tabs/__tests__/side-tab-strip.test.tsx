@@ -3650,9 +3650,23 @@ describe("<SideTabStrip />", () => {
   });
 
   describe("the task list's state marks, as a screen reader hears them", () => {
+    /** No notification and no agent at work, as a case starts. */
+    function quiet(): void {
+      act(() => {
+        useHostNotificationsStore.getState().applySnapshot({
+          attention: { entries: [], nextCursor: null },
+          recent: { entries: [], nextCursor: null },
+          summary: { unreadCount: 0, attentionCount: 0 },
+        });
+      });
+      __setAgentActivityStateForTests({}, "local", "connected");
+      indicatorState.value = { epics: {}, chats: {} };
+    }
+
     afterEach(() => {
       drawer.value = false;
       useSideTabStripStore.setState({ tasksFolded: false, collapsed: false });
+      quiet();
     });
 
     function approvalOn(
@@ -3772,24 +3786,91 @@ describe("<SideTabStrip />", () => {
       expect(descriptionOf("button", toggle)).toBe("3 open tasks Needs you");
     });
 
-    it("in the phone's drawer, keeps the card opener's name and describes it by the row's dot", async () => {
-      drawer.value = true;
-      openEpicTabs(["Alpha", "Beta", "Gamma"]);
-      markTasks(false);
-      await renderStrip("/elsewhere", LEFT_STRIP);
-
-      const opener = within(tab("e-beta")).getByRole("button", {
+    /** The card opener in `id`'s drawer row: its name and description. */
+    function openerOf(id: string): {
+      readonly name: string;
+      readonly description: string;
+    } {
+      const opener = within(tab(id)).getByRole("button", {
         name: "Show its card",
       });
-      expect(descriptionOf("button", opener)).toBe("Needs you");
-      expect(
-        descriptionOf(
-          "button",
-          within(tab("e-gamma")).getByRole("button", { name: "Show its card" }),
-        ),
-      ).toBe("Working");
+      return {
+        name: "Show its card",
+        description: descriptionOf("button", opener),
+      };
+    }
+
+    it("in the phone's drawer, describes each unselected row's card opener by the state it shows, keeping its name", async () => {
+      drawer.value = true;
+      openEpicTabs(["Alpha", "Beta", "Gamma", "Delta"]);
+      markTasks(false);
+      indicatorState.value = {
+        epics: { "e-delta": { ...NO_FLAGS, unreadFailure: true } },
+        chats: {},
+      };
+      await renderStrip("/elsewhere", LEFT_STRIP);
+
+      expect(openerOf("e-beta").description).toBe("Needs you");
+      expect(openerOf("e-gamma").description).toBe("Working");
+      expect(openerOf("e-delta").description).toBe("Failed");
       // The opener says it; the tab around it does not say it again.
-      expect(descriptionOf("tab", tab("e-beta"))).toBe("");
+      for (const id of ["e-beta", "e-gamma", "e-delta"]) {
+        expect(descriptionOf("tab", tab(id))).toBe("");
+      }
+    });
+
+    it("in the phone's drawer, describes the selected row's card opener by its words, whatever its state", async () => {
+      drawer.value = true;
+      openEpicTabs(["Alpha", "Beta"]);
+      act(() => {
+        const entries = [approvalOn("e-alpha", "c-alpha")];
+        useHostNotificationsStore.getState().applySnapshot({
+          attention: { entries, nextCursor: null },
+          recent: { entries, nextCursor: null },
+          summary: { unreadCount: 1, attentionCount: 0 },
+        });
+      });
+      await renderStrip("/elsewhere", LEFT_STRIP);
+      expect(tab("e-alpha").getAttribute("aria-selected")).toBe("true");
+      expect(openerOf("e-alpha").description).toBe("1 needs you");
+      cleanup();
+      quiet();
+
+      openEpicTabs(["Alpha", "Beta"]);
+      __setAgentActivityStateForTests(
+        { "e-alpha": { working: ["c-alpha"], turn: ["c-alpha"] } },
+        "local",
+        "connected",
+      );
+      await renderStrip("/elsewhere", LEFT_STRIP);
+      // Its dots have no count yet, so the words are a screen reader's.
+      expect(openerOf("e-alpha").description).toBe("Working");
+      cleanup();
+      quiet();
+
+      openEpicTabs(["Alpha", "Beta"]);
+      indicatorState.value = {
+        epics: { "e-alpha": { ...NO_FLAGS, unreadFailure: true } },
+        chats: {},
+      };
+      await renderStrip("/elsewhere", LEFT_STRIP);
+      expect(openerOf("e-alpha").description).toBe("Failed");
+    });
+
+    it("on the desktop, reads Working in the selected row's name while its working dots have no count", async () => {
+      openEpicTabs(["Alpha", "Beta"]);
+      __setAgentActivityStateForTests(
+        { "e-alpha": { working: ["c-alpha"], turn: ["c-alpha"] } },
+        "local",
+        "connected",
+      );
+      await renderStrip("/elsewhere", LEFT_STRIP);
+
+      const alpha = tab("e-alpha");
+      expect(alpha.querySelector(".working-dots")).not.toBeNull();
+      const name = tabNames().get("tab-epic-e-alpha") ?? "";
+      expect(name.match(/working/gi)).toHaveLength(1);
+      expect(descriptionOf("tab", alpha)).toBe("");
     });
 
     it("leaves the collapsed strip's tabs undescribed", async () => {

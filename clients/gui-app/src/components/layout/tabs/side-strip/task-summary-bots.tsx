@@ -91,14 +91,15 @@ function BotLine(props: {
 
 /**
  * How many agents the selected task's working bots are running, in the
- * panel's words; nothing while a bot or a thread works on its own turn, or
- * without an open session to tell them apart.
+ * panel's words, beside its working dots. While a bot or a thread works on
+ * its own turn, or without an open session to tell them apart, the dots have
+ * no words to show, and a screen reader hears "Working".
  */
 export function TaskSummaryAgentCount(props: {
   readonly taskId: string;
 }): ReactNode {
   const handle = useOpenTaskHandle(props.taskId);
-  if (handle === null) return null;
+  if (handle === null) return <WorkingWords />;
   return (
     <EpicSessionContext.Provider value={handle}>
       <AgentCount taskId={props.taskId} />
@@ -112,8 +113,13 @@ function AgentCount(props: { readonly taskId: string }): ReactNode {
   for (const bot of bots) {
     if (bot.state.kind === "working") agents += bot.state.agents;
   }
-  if (agents === 0) return null;
+  if (agents === 0) return <WorkingWords />;
   return <span>{agentCountWords(agents)}</span>;
+}
+
+/** The working dots' state, for a screen reader alone. */
+function WorkingWords(): ReactNode {
+  return <span className="sr-only">Working</span>;
 }
 
 function lastMoved(bots: ReadonlyArray<TaskBotSummary>): TaskBotSummary | null {

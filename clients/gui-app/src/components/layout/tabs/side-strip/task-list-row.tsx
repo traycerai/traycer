@@ -161,7 +161,10 @@ export function TaskListRow(props: {
                   setCardOpen(true);
                 }}
               >
-                {markNode}
+                {/* What the opener holds, which its own name leaves out. */}
+                <span id={described.contentId} className="flex items-center">
+                  {markNode}
+                </span>
               </CardOpener>
             ) : (
               markNode
@@ -429,10 +432,13 @@ function rowMark(
 }
 
 /**
- * How an unselected row's dot is read: the words it stands for, hidden, and
- * which control they describe, the tab or, in the drawer, the card opener
- * that holds the dot. The selected row's own words say its state, so it has
- * none.
+ * How a row's state is read, once. An unselected row's dot stands for words
+ * kept hidden ("Needs you", "Working"), which describe the tab, or in the
+ * drawer the card opener that holds the dot. On the desktop the selected
+ * row's words and the Failed chip's text are in the tab's name already. In
+ * the drawer they are inside the card opener, whose own name ("Show its
+ * card") leaves them out, so the opener is described by what it holds
+ * (`contentId`): the selected row's words, or the chip.
  */
 function useRowStateDescription(
   mark: RowMarkKind,
@@ -442,19 +448,47 @@ function useRowStateDescription(
   readonly words: ReactNode;
   readonly tab: string | undefined;
   readonly opener: string | null;
+  readonly contentId: string;
 } {
   const id = useId();
+  const contentId = useId();
   const words = selected ? null : markWords(mark);
-  if (words === null) return { words: null, tab: undefined, opener: null };
-  return {
-    words: (
+  const hidden =
+    words === null ? null : (
       <span id={id} hidden>
         {words}
       </span>
-    ),
-    tab: inDrawer ? undefined : id,
-    opener: inDrawer ? id : null,
+    );
+  if (!inDrawer) {
+    return {
+      words: hidden,
+      tab: words === null ? undefined : id,
+      opener: null,
+      contentId,
+    };
+  }
+  return {
+    words: hidden,
+    tab: undefined,
+    opener: openerDescribedBy({
+      selected,
+      mark,
+      wordsId: words === null ? null : id,
+      contentId,
+    }),
+    contentId,
   };
+}
+
+/** What describes the drawer's card opener: its own content where that says the state, else the dot's words. */
+function openerDescribedBy(input: {
+  readonly selected: boolean;
+  readonly mark: RowMarkKind;
+  readonly wordsId: string | null;
+  readonly contentId: string;
+}): string | null {
+  if (input.selected || input.mark.kind === "failed") return input.contentId;
+  return input.wordsId;
 }
 
 /**

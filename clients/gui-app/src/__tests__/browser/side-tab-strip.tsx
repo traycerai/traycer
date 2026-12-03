@@ -46,6 +46,7 @@ import {
   seedSideStripWaitingAgents,
   type SeededSection,
 } from "./side-tab-strip-seed";
+import { TaskListInDrawerContext } from "@/components/layout/tabs/side-strip/task-list-in-drawer";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -146,6 +147,9 @@ const PAIRS =
   new URLSearchParams(window.location.search).get("tasks") === "pairs";
 const WAITING_AGENTS =
   new URLSearchParams(window.location.search).get("agents") === "waiting";
+/** `?drawer=1`: the list as the phone's drawer draws it, each row's mark in its card opener. */
+const DRAWER =
+  new URLSearchParams(window.location.search).get("drawer") === "1";
 
 function seedScene(): void {
   if (SECTIONS_SCENE) {
@@ -284,7 +288,9 @@ export function StripFixture(): ReactNode {
       <FixtureOrganizationContext>
         <RootDndProvider>
           {EDGE === "left" ? margin : content}
-          <SideTabStrip edge={EDGE} ownsTitleBar={false} />
+          <TaskListInDrawerContext value={DRAWER}>
+            <SideTabStrip edge={EDGE} ownsTitleBar={false} />
+          </TaskListInDrawerContext>
           {EDGE === "left" ? content : margin}
         </RootDndProvider>
       </FixtureOrganizationContext>
