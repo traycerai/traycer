@@ -914,11 +914,17 @@ export function createArtifactRoomTier(
   }
 
   /**
-   * Another client has an editor open on this body: its presence carries the
-   * caret's `user` or a published `canvasCursor`. An empty state is a replica
-   * with no editor, which an older build announces for every body it has
-   * loaded; counting it would let two idle windows keep each other's copy
+   * Another client has this body open on screen: its presence carries a
+   * `user`, which a text editor's caret and an open canvas publish for as long
+   * as they are mounted, editable or view-only. A `canvasCursor` counts too,
+   * because an older canvas announces only its pointer. An empty state is a
+   * replica with no editor, which an older build announces for every body it
+   * has loaded; counting it would let two idle windows keep each other's copy
    * loaded for as long as both stay open.
+   *
+   * Presence only reaches this room from a client whose role may write: a
+   * read-only window sends none (see the outbound awareness handler), so it
+   * never keeps another window's copy loaded.
    */
   function hasRemoteEditor(entry: ArtifactRoomReplicaEntry): boolean {
     for (const [clientId, state] of entry.awareness.getStates()) {
