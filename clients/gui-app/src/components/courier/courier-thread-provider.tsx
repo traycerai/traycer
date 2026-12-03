@@ -151,11 +151,14 @@ interface WaitingCall {
 }
 
 /**
- * One place per call that opened a pull request, in order: the first drawn
- * bubble after the call, or, when no bubble follows it, the end of the first
- * drawn turn at or after its own. A call no drawn turn follows, which a turn
- * that ends on the agent's own prose leaves undrawn, goes after the last row
- * drawn before it; a call with no drawn row before it either has none.
+ * One place per call that opened a pull request, in order, within the
+ * exchange that made the call (the person's message and the turns up to
+ * their next): the first drawn bubble after the call, or, when no bubble
+ * follows it, the end of the first drawn turn at or after its own. A call no
+ * drawn turn of its exchange follows, which a turn that ends on the agent's
+ * own prose leaves undrawn, goes after the last row drawn before it, the
+ * person's message most often; a call with no drawn row before it has none.
+ * A card never moves past the person's next message.
  */
 function callAnchors(
   sourceRows: ReadonlyArray<ChatMessage>,
@@ -164,8 +167,19 @@ function callAnchors(
   const anchors: PullRequestAnchor[] = [];
   let waiting: WaitingCall[] = [];
   let lastDrawn: string | null = null;
+  const settle = (): void => {
+    for (const call of waiting) {
+      const key = call.turn ?? call.before;
+      if (key !== null) anchors.push({ under: "turn", key });
+    }
+    waiting = [];
+  };
   for (const message of sourceRows) {
     if (message.role !== "assistant") {
+      // The person's next message closes the exchange: its calls stay in it.
+      if (message.role === "user" && message.agentSenderInfo === null) {
+        settle();
+      }
       if (drawn.rows.has(message.id)) lastDrawn = message.id;
       continue;
     }
@@ -188,10 +202,7 @@ function callAnchors(
     }));
     lastDrawn = message.id;
   }
-  for (const call of waiting) {
-    const key = call.turn ?? call.before;
-    if (key !== null) anchors.push({ under: "turn", key });
-  }
+  settle();
   return anchors;
 }
 

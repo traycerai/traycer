@@ -1,5 +1,5 @@
 import { use, type ReactNode } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type { PrLightItem } from "@traycer/protocol/host/pr-schemas";
@@ -46,13 +46,65 @@ const PULL_REQUEST: PrLightItem = {
   owners: [],
 };
 
-vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
-  useOwnerPrItems: () => [PULL_REQUEST],
+/** What the chat's pull request query answers, per case. */
+const query = vi.hoisted(() => ({
+  items: new Array<PrLightItem>(),
 }));
+
+vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
+  useOwnerPrItems: () => query.items,
+}));
+
+beforeEach(() => {
+  query.items = [PULL_REQUEST];
+});
 
 afterEach(() => {
   cleanup();
 });
+
+function pullRequest(prNumber: number): PrLightItem {
+  return {
+    ...PULL_REQUEST,
+    base: { owner: "acme", repo: "app", prNumber },
+    prUrl: `https://github.com/acme/app/pull/${String(prNumber)}`,
+  };
+}
+
+function send(id: string, message: string): ToolSegment {
+  return tool({
+    id,
+    toolName: "mcp__traycer_a2a__traycer_send_message",
+    command: null,
+    send: message,
+  });
+}
+
+function openPr(id: string): ToolSegment {
+  return tool({
+    id,
+    toolName: "Bash",
+    command: "gh pr create --fill",
+    send: null,
+  });
+}
+
+function person(index: number, content: string): ChatMessage {
+  return { ...makeMessage(index, "user"), content };
+}
+
+function bot(
+  index: number,
+  segments: ReadonlyArray<MessageSegment>,
+  running: boolean,
+): ChatMessage {
+  return {
+    ...makeMessage(index, "assistant"),
+    segments: [...segments],
+    runState: running ? "running" : null,
+    completedAt: running ? null : index + 1,
+  };
+}
 
 function tool(input: {
   readonly id: string;
@@ -195,5 +247,45 @@ describe("a bot chat's pull request card", () => {
     expect(cardsBy(placementFor(rows))).toEqual([
       ["bubble", `${rows[1].id}:send`, 1],
     ]);
+  });
+
+  it("keeps each card in the exchange that made it, though only the later exchange has a send", () => {
+    query.items = [pullRequest(42), pullRequest(43)];
+    const rows = [
+      person(0, "open a PR for the fix"),
+      bot(1, [openPr("open-42"), PROSE], false),
+      person(2, "and one for the docs"),
+      bot(
+        3,
+        [openPr("open-43"), PROSE, send("send-43", "PR 43 is up.")],
+        false,
+      ),
+    ];
+    expect(cardsBy(placementFor(rows))).toEqual([
+      ["bubble", `${rows[3].id}:send-43`, 1],
+      ["row", rows[0].id, 1],
+    ]);
+  });
+
+  it("draws one card for a pull request a send reports and the query finds", () => {
+    query.items = [pullRequest(42)];
+    const rows = [
+      person(0, "open a PR"),
+      bot(1, [openPr("open-42"), send("send-42", "PR 42 is up.")], false),
+    ];
+    expect(cardsBy(placementFor(rows))).toEqual([
+      ["bubble", `${rows[1].id}:send-42`, 1],
+    ]);
+  });
+
+  it("keeps an earlier turn's card in its exchange while a later turn runs", () => {
+    query.items = [pullRequest(42)];
+    const rows = [
+      person(0, "open a PR"),
+      bot(1, [openPr("open-42"), PROSE], false),
+      person(2, "now check the tests"),
+      bot(3, [send("send-running", "On it.")], true),
+    ];
+    expect(cardsBy(placementFor(rows))).toEqual([["row", rows[0].id, 1]]);
   });
 });
