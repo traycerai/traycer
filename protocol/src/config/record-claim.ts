@@ -322,8 +322,16 @@ export async function removeStaleRecordClaims(
  *   the owner takes nothing until that record's owner takes it back or is
  *   gone.
  *
- * A record written to the name meanwhile wins: `link` refuses an existing
- * name, and the claim is left where it is. Best-effort.
+ * The claims are listed again just before the link, and a claim that
+ * appeared since stops it. A record written to the name meanwhile wins:
+ * `link` refuses an existing name, and the claim is left where it is.
+ *
+ * What remains is a writer that publishes and a claimer that claims its
+ * record aside between that second listing and the link. The claimer's
+ * put-back then finds the name taken by the owner's record and keeps the
+ * other record under its claim: nothing is lost, but the name holds the
+ * owner's record rather than that one until its owner writes again.
+ * Best-effort.
  */
 export async function reclaimOwnRecord(
   recordPath: string,
@@ -341,6 +349,15 @@ export async function reclaimOwnRecord(
     if (verdict === "own-latest") own ??= claim.path;
   }
   if (own === null) return;
+  const again = await readClaims(recordPath);
+  const listed = new Set(claims.stale.map((claim) => claim.path));
+  if (
+    again === null ||
+    again.anyHeld ||
+    again.stale.some((claim) => !listed.has(claim.path))
+  ) {
+    return;
+  }
   try {
     await link(own, recordPath);
   } catch {

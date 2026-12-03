@@ -347,12 +347,21 @@ describe("writeSupervisorRecords / removeSupervisorRecords", () => {
     ).resolves.toBeUndefined();
   });
 
-  it.each(["supervisor-run.json", "supervisor.json"] as const)(
-    "a %s that a successor replaces in the rename window reads as claimed aside, and a writer at the put-back keeps the name",
-    async (recordName) => {
+  it.each([
+    ["supervisor-run.json", "gone"],
+    ["supervisor.json", "gone"],
+    ["supervisor-run.json", "may still run"],
+    ["supervisor.json", "may still run"],
+  ] as const)(
+    "a %s that a successor replaces in the rename window reads as claimed aside, and a writer at the put-back keeps the name (successor %s)",
+    async (recordName, successor) => {
+      // A pid that has exited is gone; this process's parent may still run,
+      // and with no start identity recorded nothing proves it gone.
+      const successorPid =
+        successor === "gone" ? await exitedPid() : process.ppid;
       const successorRunState = {
         v: 1 as const,
-        supervisorPid: process.pid + 2,
+        supervisorPid: successorPid,
         supervisorStartIdentity: null,
         admission: "foreground" as const,
         origin: null,
@@ -373,7 +382,7 @@ describe("writeSupervisorRecords / removeSupervisorRecords", () => {
       const { supervisorRecordPath, serializeSupervisorRecord } =
         await import("@traycer/protocol/config/supervisor-record");
       const successorRecordText = serializeSupervisorRecord({
-        ...buildRecords(process.pid + 2).record,
+        ...buildRecords(successorPid).record,
         startIdentity: null,
         admittedAs: "foreground",
       });
@@ -438,11 +447,17 @@ describe("writeSupervisorRecords / removeSupervisorRecords", () => {
         cause: "record-claimed-aside",
       });
       expect(await fs.readFile(target, "utf8")).toBe(thirdText);
-      expect(
-        (await fs.readdir(dirname(target))).filter((name) =>
-          name.startsWith(`${recordName}.`),
-        ),
-      ).toEqual([]);
+      const claims = (await fs.readdir(dirname(target))).filter((name) =>
+        name.startsWith(`${recordName}.`),
+      );
+      if (successor === "gone") {
+        expect(claims).toEqual([]);
+      } else {
+        expect(claims).toHaveLength(1);
+        expect(
+          await fs.readFile(join(dirname(target), claims[0] ?? ""), "utf8"),
+        ).toBe(successorText);
+      }
     },
   );
 });

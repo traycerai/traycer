@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { access } from "node:fs/promises";
+import { access, link } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -210,6 +210,34 @@ describe("record claim absence proof", () => {
     await expect(access(path)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(access(stale)).resolves.toBeUndefined();
     await expect(access(held)).resolves.toBeUndefined();
+  });
+
+  it("takes nothing when a record is published and claimed aside after its listing, and that claimer's put-back keeps it", async () => {
+    const path = join(workDir, "desktop-presence.json");
+    const deadPid = await exitedPid();
+    const own = recordClaimPath(path, "release", {
+      pid: deadPid,
+      fingerprint: null,
+    });
+    const othersClaim = recordClaimPath(path, "release", {
+      pid: process.pid,
+      fingerprint: await ownPidStartFingerprintAsync(),
+    });
+    writeFileSync(own, "latest");
+    listing.after = async () => {
+      writeFileSync(path, "theirs");
+      renameSync(path, othersClaim);
+    };
+
+    await reclaimOwnRecord(path, classifyAs({ latest: "own-latest" }));
+
+    await expect(access(path)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(access(own)).resolves.toBeUndefined();
+    await link(othersClaim, path);
+    expect(await readRecordProvingAbsence(path)).toEqual({
+      kind: "text",
+      text: "theirs",
+    });
   });
 
   it("leaves its claim when a record takes the name before the link", async () => {

@@ -440,8 +440,9 @@ export class HostLifecyclePolicyStore {
    * name, check the owner again, and put back a record that is not ours - one
    * that replaced ours between the read and the rename - only while the
    * canonical name is still vacant, so a record written in between is never
-   * overwritten. A reader that acts on `absent` counts the claim as the record
-   * while it is aside. Best-effort: a failure leaves our record, which the
+   * overwritten; when it is taken, the claimed record is kept under its claim
+   * unless its desktop is provably gone. A reader that acts on `absent` counts
+   * the claim as the record while it is aside. Best-effort: a failure leaves our record, which the
    * supervisor reads by pid + identity once this process is gone.
    */
   async removeOwnPresence(): Promise<void> {
@@ -476,7 +477,16 @@ export class HostLifecyclePolicyStore {
     try {
       await link(claimed, this.presencePath);
     } catch {
-      // The canonical name was taken in between: that newer record wins.
+      // The name was taken in between, by a record not proven newer - an
+      // older one its owner took back, perhaps. The claimed presence goes
+      // only when its desktop is provably gone; otherwise it stays under
+      // this claim, which is stale once this process has exited.
+      if (
+        text === null ||
+        (await this.classifyPresenceClaim(identity)(text)) !== "superseded"
+      ) {
+        return;
+      }
     }
     await rm(claimed, { force: true }).catch(() => undefined);
   }

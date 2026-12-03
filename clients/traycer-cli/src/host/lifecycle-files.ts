@@ -538,7 +538,7 @@ export async function readInheritableRunOwnership(
     inherited = null;
   }
   if (inherited === null) {
-    await restoreWhileVacant(claimed, path);
+    await restoreWhileVacant(claimed, path, runStateSupervisor);
   } else {
     await rm(claimed, { force: true }).catch(() => undefined);
   }
@@ -599,20 +599,44 @@ async function claimPath(
 
 /**
  * Put a privately claimed record back at `path` only while that name is
- * vacant: `link` fails with EEXIST when it is taken, so a record written in
- * between wins, and the claim is removed. Any other failure keeps the claim
- * under its private name rather than deleting the only copy of the record.
+ * vacant: `link` fails with EEXIST when it is taken, so a record put there in
+ * between keeps the name. That record is not proven newer - it may be an
+ * older one its owner took back (`reclaimOwnRecord`) - so the claimed record
+ * is removed then only when its own process is provably gone
+ * (`recordedProcessGone`). Otherwise, and on any other failure, it stays
+ * under its private name rather than losing the only copy: this claimer is
+ * on its way out, and the claim, once stale, is its record's owner's to take
+ * back or the sweep's once that owner is gone.
  */
 async function restoreWhileVacant(
   claimed: string,
   path: string,
+  recorded: (text: string) => RecordedSupervisor | null,
 ): Promise<void> {
   try {
     await link(claimed, path);
   } catch (cause) {
     if (!isExistingFile(cause)) return;
+    const read = await readRegularFileNoFollow(claimed).catch(() => null);
+    if (read?.kind !== "text") return;
+    if (!(await recordedProcessGone(recorded(read.text)))) return;
   }
   await rm(claimed, { force: true }).catch(() => undefined);
+}
+
+/**
+ * Whether the supervisor a record names is provably gone: no record at all,
+ * or a pid that is dead or now another process.
+ */
+async function recordedProcessGone(
+  recorded: RecordedSupervisor | null,
+): Promise<boolean> {
+  if (recorded === null) return true;
+  const verdict = await getPublishedProcessIdentityVerdict(
+    recorded.pid,
+    recorded.startIdentity,
+  );
+  return verdict === "dead" || verdict === "mismatch";
 }
 
 /**
@@ -677,7 +701,7 @@ export async function markSupervisorRunOwed(
   } catch {
     // Left as it was: restored below unmarked.
   }
-  await restoreWhileVacant(claimed, path);
+  await restoreWhileVacant(claimed, path, runStateSupervisor);
 }
 
 // ---- the supervisor's own records -------------------------------------------
@@ -744,13 +768,7 @@ function classifySupervisorClaim(
         ? "own-latest"
         : "superseded";
     }
-    const verdict = await getPublishedProcessIdentityVerdict(
-      recorded.pid,
-      recorded.startIdentity,
-    );
-    return verdict === "dead" || verdict === "mismatch"
-      ? "superseded"
-      : "other";
+    return (await recordedProcessGone(recorded)) ? "superseded" : "other";
   };
 }
 
@@ -898,12 +916,14 @@ export async function removeSupervisorRecords(
       supervisorRunStatePath(environment),
       (text) =>
         parseSupervisorRunStateText(text)?.supervisorPid === supervisorPid,
+      runStateSupervisor,
     );
     if (runState === "left") return;
   }
   await removeIfOwned(
     supervisorRecordPath(hostHomeDir(environment)),
     (text) => parseSupervisorRecordText(text)?.pid === supervisorPid,
+    recordSupervisor,
   );
 }
 
@@ -917,6 +937,7 @@ type OwnedRecordRemoval = "cleared" | "left";
 async function removeIfOwned(
   path: string,
   owned: (text: string) => boolean,
+  recorded: (text: string) => RecordedSupervisor | null,
 ): Promise<OwnedRecordRemoval> {
   const before = await readRegularFileNoFollow(path).catch(() => null);
   if (before === null || before.kind === "unreadable") return "left";
@@ -934,7 +955,7 @@ async function removeIfOwned(
     await rm(claimed, { force: true }).catch(() => undefined);
     return "cleared";
   }
-  await restoreWhileVacant(claimed, path);
+  await restoreWhileVacant(claimed, path, recorded);
   return "cleared";
 }
 
