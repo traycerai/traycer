@@ -188,8 +188,13 @@ export interface ArtifactRoomReplicaEntry {
   pendingReconcileUpdate: Uint8Array | null;
   /** The one named-lane batch waiting for its own docAck. */
   inFlightUpdate: Uint8Array | null;
-  /** Offered before attachment loss and still awaiting authority proof. */
-  offeredUpdate: Uint8Array | null;
+  /**
+   * Each batch offered before an attachment loss and still awaiting authority
+   * proof, oldest first. Kept apart: the server takes a batch whole or not at
+   * all, and the batch sent after a reconnect repeats the one before it, so
+   * the server can hold the first and not the second.
+   */
+  offeredBatches: readonly Uint8Array[];
   /** Covered content at the same document lineage as outstanding local work. */
   coveredDoc: Y.Doc | null;
   lastLocalSequence: number;
@@ -1021,8 +1026,17 @@ export function createArtifactRoomTier(
     entry.carryWaiters.clear();
   }
 
+  /** Every batch the server was given and has not answered, oldest first. */
+  function unansweredBatches(
+    entry: ArtifactRoomReplicaEntry,
+  ): readonly Uint8Array[] {
+    return entry.inFlightUpdate === null
+      ? entry.offeredBatches
+      : [...entry.offeredBatches, entry.inFlightUpdate];
+  }
+
   function holdsUnansweredOffer(entry: ArtifactRoomReplicaEntry): boolean {
-    return entry.inFlightUpdate !== null || entry.offeredUpdate !== null;
+    return unansweredBatches(entry).length > 0;
   }
 
   /**
@@ -1047,12 +1061,11 @@ export function createArtifactRoomTier(
     entry: ArtifactRoomReplicaEntry,
     coveredDoc: Y.Doc,
   ): void {
-    if (
-      entry.offeredUpdate !== null &&
-      Y.snapshotContainsUpdate(Y.snapshot(coveredDoc), entry.offeredUpdate)
-    ) {
-      entry.offeredUpdate = null;
-    }
+    if (entry.offeredBatches.length === 0) return;
+    const covered = Y.snapshot(coveredDoc);
+    entry.offeredBatches = entry.offeredBatches.filter(
+      (batch) => !Y.snapshotContainsUpdate(covered, batch),
+    );
   }
 
   function coverAcknowledgedCarries(entry: ArtifactRoomReplicaEntry): void {
@@ -1406,6 +1419,7 @@ export function createArtifactRoomTier(
         sourceDocGuid === null
           ? null
           : (statedPositions.get(sourceDocGuid) ?? null),
+      sentBatches: unansweredBatches(entry),
     };
     const covered =
       entry.coveredDoc ?? (hasLocalWork(entry) ? null : entry.doc);
@@ -1416,15 +1430,14 @@ export function createArtifactRoomTier(
     }
 
     let receipt: ArtifactSeedCoverage | null;
-    const { inFlightUpdate, offeredUpdate } = entry;
-    if (inFlightUpdate === null && offeredUpdate === null) {
+    const { sentBatches } = lineage;
+    if (sentBatches.length === 0) {
       receipt = encodeSeedCoverage(sourceDocGuid, covered);
     } else {
       const observed = new Y.Doc();
       try {
         Y.applyUpdate(observed, coveredUpdate);
-        if (offeredUpdate !== null) Y.applyUpdate(observed, offeredUpdate);
-        if (inFlightUpdate !== null) Y.applyUpdate(observed, inFlightUpdate);
+        for (const batch of sentBatches) Y.applyUpdate(observed, batch);
         receipt = encodeSeedCoverage(sourceDocGuid, observed);
       } finally {
         observed.destroy();
@@ -1727,7 +1740,7 @@ export function createArtifactRoomTier(
     releaseCarryBaseline(entry);
     entry.carryAdmission = null;
     entry.needsReadOnlyEditBasis = false;
-    entry.offeredUpdate = null;
+    entry.offeredBatches = [];
     entry.pendingReplays.clear();
     entry.rendererCutCoverage.clear();
     clearPendingRoomUpdates(entry);
@@ -1899,7 +1912,7 @@ export function createArtifactRoomTier(
       pendingBytesSinceCollapse: 0,
       pendingReconcileUpdate: null,
       inFlightUpdate: null,
-      offeredUpdate: null,
+      offeredBatches: [],
       coveredDoc: null,
       lastLocalSequence: 0,
       localWriteRevision: 0,
@@ -3237,7 +3250,7 @@ export function createArtifactRoomTier(
         ...(bodyOwesWork({
           dirtyWatermark: entry.dirtyWatermarkStateVectorBase64 !== null,
           sentBatch: entry.inFlightUpdate !== null,
-          reconnectOffer: entry.offeredUpdate !== null,
+          reconnectOffer: entry.offeredBatches.length > 0,
           queuedBytes: entry.pendingUpdates.length > 0,
           reconcileBytes: entry.pendingReconcileUpdate !== null,
           replayMembership: entry.pendingReplays.size > 0,
@@ -3718,10 +3731,7 @@ export function createArtifactRoomTier(
       // A reconnect snapshot will compute a single reconcile from the full
       // room. Retain the old batch through the gap even if its vector matches.
       const offered = entry.inFlightUpdate;
-      entry.offeredUpdate =
-        entry.offeredUpdate === null
-          ? offered
-          : Y.mergeUpdates([entry.offeredUpdate, offered]);
+      entry.offeredBatches = [...entry.offeredBatches, offered];
       const pending = [offered, ...takePendingRoomUpdates(entry)];
       entry.inFlightUpdate = null;
       for (const update of pending) pushPendingRoomUpdate(entry, update);

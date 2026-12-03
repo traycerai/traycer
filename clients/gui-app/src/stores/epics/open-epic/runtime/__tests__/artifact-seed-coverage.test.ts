@@ -56,6 +56,7 @@ describe("outgoing body seed coverage", () => {
         coveredUpdate: Y.encodeStateAsUpdate(source),
         offered: false,
         publishedSeq: null,
+        sentBatches: [],
       };
 
       expect(compareArtifactSeedCoverage(candidate, required)).toBe(
@@ -100,6 +101,7 @@ describe("outgoing body seed coverage", () => {
           coveredUpdate: Y.encodeStateAsUpdate(outgoing),
           offered: false,
           publishedSeq: null,
+          sentBatches: [],
         };
         const candidate =
           receipt === "foreign" ? coverage("foreign-guid", seed) : undefined;
@@ -148,6 +150,7 @@ describe("outgoing body seed coverage", () => {
         coveredUpdate: Y.encodeStateAsUpdate(covered),
         offered: false,
         publishedSeq: null,
+        sentBatches: [],
       };
       expect(
         seedCoversOutgoingBody(
