@@ -13,7 +13,6 @@ import type { AuthService } from "@/lib/auth/auth-service";
 import {
   markSignIn,
   signInMovedSince,
-  signInSwitchedSince,
   subscribeSignInMoved,
   type SignInMark,
 } from "@/lib/auth/sign-in-moves";
@@ -100,22 +99,32 @@ function claimedComputersOptions(
     staleTime: Number.POSITIVE_INFINITY,
     gcTime: Number.POSITIVE_INFINITY,
     retry: false,
-    // Sent only under `userId`'s own sign-in. An answer to a read that was
-    // out while the sign-in was someone else's is nobody's, so it is
-    // discarded as a read that did not get through, and the state that sent
-    // it reads again once the sign-in is theirs (`rereadIfMoved`).
-    queryFn: async ({ signal }): Promise<ClaimedComputersResult> => {
+    // Sent only under `userId`'s own sign-in. A read still out when the
+    // sign-in becomes someone else's is abandoned, so it answers as one that
+    // did not get through, never with their claims, and the state that sent
+    // it reads again once the sign-in is theirs (`rereadIfMoved`). The
+    // answer is handed on as the service gives it: a step added after it
+    // lets an earlier state's answer draw before a later one lands.
+    queryFn: ({ signal }): Promise<ClaimedComputersResult> => {
       if (
         auth === null ||
         userId === null ||
         auth.currentAuthEra().identity !== userId
       )
-        return { kind: "unauthorized" };
-      const mark = markSignIn(auth);
-      const answer = await auth.listClaimedComputers(environmentId, signal);
-      return signInSwitchedSince(auth, mark)
-        ? { kind: "unauthorized" }
-        : answer;
+        return Promise.resolve({ kind: "unauthorized" });
+      const out = new AbortController();
+      const abandon = (): void => out.abort();
+      signal.addEventListener("abort", abandon, { once: true });
+      const stopWatching = subscribeSignInMoved(auth, () => {
+        if (auth.currentAuthEra().identity !== userId) abandon();
+      });
+      const read = auth.listClaimedComputers(environmentId, out.signal);
+      const settled = (): void => {
+        stopWatching();
+        signal.removeEventListener("abort", abandon);
+      };
+      void read.then(settled, settled);
+      return read;
     },
   });
 }

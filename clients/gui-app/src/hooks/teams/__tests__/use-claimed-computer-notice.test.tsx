@@ -224,14 +224,41 @@ function answer(
   return Promise.resolve(result);
 }
 
+function failedWhenAborted(
+  signal: AbortSignal | null,
+  pending: Promise<ClaimedComputersResult>,
+): Promise<ClaimedComputersResult> {
+  if (signal === null) return pending;
+  if (signal.aborted) return answer({ kind: "failed" });
+  return new Promise((resolve) => {
+    let finished = false;
+    const abort = (): void => {
+      if (finished) return;
+      finished = true;
+      resolve({ kind: "failed" });
+    };
+    signal.addEventListener("abort", abort, { once: true });
+    void pending.then((result) => {
+      if (finished) return;
+      finished = true;
+      signal.removeEventListener("abort", abort);
+      resolve(result);
+    });
+  });
+}
+
 function heldUntilAborted(
   _environmentId: string,
   signal: AbortSignal | null,
 ): Promise<ClaimedComputersResult> {
-  return new Promise<ClaimedComputersResult>((_resolve, reject) => {
-    signal?.addEventListener("abort", () => {
-      reject(new Error("aborted"));
-    });
+  return new Promise((resolve) => {
+    const fail = (): void => resolve({ kind: "failed" });
+    if (signal === null) return;
+    if (signal.aborted) {
+      fail();
+      return;
+    }
+    signal.addEventListener("abort", fail, { once: true });
   });
 }
 
@@ -374,18 +401,24 @@ describe("useClaimedComputerNotice", () => {
     let finishSignIn: (result: ClaimedComputersResult) => void = () =>
       undefined;
     mocks.read.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          finishSignIn = resolve;
-        }),
+      (_environmentId, signal) =>
+        failedWhenAborted(
+          signal,
+          new Promise((resolve) => {
+            finishSignIn = resolve;
+          }),
+        ),
     );
     let finishDeparture: (result: ClaimedComputersResult) => void = () =>
       undefined;
     mocks.read.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          finishDeparture = resolve;
-        }),
+      (_environmentId, signal) =>
+        failedWhenAborted(
+          signal,
+          new Promise((resolve) => {
+            finishDeparture = resolve;
+          }),
+        ),
     );
     const view = mount();
     await waitFor(() => expect(mocks.read).toHaveBeenCalledTimes(1));
@@ -412,10 +445,13 @@ describe("useClaimedComputerNotice", () => {
   it("leaves another reader's first read of the team to finish, and reads after it", async () => {
     let finishOther: (result: ClaimedComputersResult) => void = () => undefined;
     mocks.read.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          finishOther = resolve;
-        }),
+      (_environmentId, signal) =>
+        failedWhenAborted(
+          signal,
+          new Promise((resolve) => {
+            finishOther = resolve;
+          }),
+        ),
     );
     mocks.read.mockImplementationOnce(() =>
       answer({ kind: "ok", claims: [CLAIM] }),
@@ -502,17 +538,23 @@ describe("useClaimedComputerNotice", () => {
   it("tells nothing, and records nothing, when the account switches while the read waits", async () => {
     let finish: (result: ClaimedComputersResult) => void = () => undefined;
     mocks.read.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          finish = resolve;
-        }),
+      (_environmentId, signal) =>
+        failedWhenAborted(
+          signal,
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+        ),
     );
     let finishB: (result: ClaimedComputersResult) => void = () => undefined;
     mocks.read.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          finishB = resolve;
-        }),
+      (_environmentId, signal) =>
+        failedWhenAborted(
+          signal,
+          new Promise((resolve) => {
+            finishB = resolve;
+          }),
+        ),
     );
     const view = mount();
     await waitFor(() => expect(mocks.read).toHaveBeenCalledTimes(1));
@@ -725,12 +767,12 @@ describe("useClaimedComputerNotice beside a claimed computer's cover", () => {
   it("repeats an in-flight claim refusal under the rotated bearer", async () => {
     const oldAnswer = Promise.withResolvers<ClaimedComputersResult>();
     const generations: number[] = [];
-    mocks.read.mockImplementation(() => {
+    mocks.read.mockImplementation((_environmentId, signal) => {
       generations.push(
         mocks.auth.current.currentAuthEra().credentialGeneration,
       );
       return generations.length === 1
-        ? oldAnswer.promise
+        ? failedWhenAborted(signal, oldAnswer.promise)
         : answer({ kind: "ok", claims: [CLAIM] });
     });
     const queryClient = newQueryClient();
@@ -767,12 +809,12 @@ describe("useClaimedComputerNotice beside a claimed computer's cover", () => {
   it("does not re-ask A2 after the claim query already retried under A2", async () => {
     const oldAnswer = Promise.withResolvers<ClaimedComputersResult>();
     const generations: number[] = [];
-    mocks.read.mockImplementation(() => {
+    mocks.read.mockImplementation((_environmentId, signal) => {
       const generation =
         mocks.auth.current.currentAuthEra().credentialGeneration;
       generations.push(generation);
       return generations.length === 1
-        ? oldAnswer.promise
+        ? failedWhenAborted(signal, oldAnswer.promise)
         : answer({ kind: "unauthorized" });
     });
     const queryClient = newQueryClient();
@@ -818,12 +860,14 @@ describe("useClaimedComputerNotice beside a claimed computer's cover", () => {
       const firstRead = Promise.withResolvers<ClaimedComputersResult>();
       const joinedRead = Promise.withResolvers<ClaimedComputersResult>();
       const generations: number[] = [];
-      mocks.read.mockImplementation(() => {
+      mocks.read.mockImplementation((_environmentId, signal) => {
         const generation =
           mocks.auth.current.currentAuthEra().credentialGeneration;
         generations.push(generation);
-        if (generations.length === 1) return firstRead.promise;
-        if (generations.length === 2) return joinedRead.promise;
+        if (generations.length === 1)
+          return failedWhenAborted(signal, firstRead.promise);
+        if (generations.length === 2)
+          return failedWhenAborted(signal, joinedRead.promise);
         return answer({ kind: "ok", claims: [CLAIM] });
       });
       const queryClient = newQueryClient();
@@ -936,14 +980,16 @@ describe("useClaimedComputerNotice beside a claimed computer's cover", () => {
       readonly identity: string | null;
       readonly generation: number;
     }> = [];
-    mocks.read.mockImplementation(() => {
+    mocks.read.mockImplementation((_environmentId, signal) => {
       const era = mocks.auth.current.currentAuthEra();
       dispatches.push({
         identity: era.identity,
         generation: era.credentialGeneration,
       });
-      if (dispatches.length === 1) return a1Read.promise;
-      if (dispatches.length === 2) return a2Read.promise;
+      if (dispatches.length === 1)
+        return failedWhenAborted(signal, a1Read.promise);
+      if (dispatches.length === 2)
+        return failedWhenAborted(signal, a2Read.promise);
       if (era.credentialGeneration === 3) {
         return answer({ kind: "ok", claims: [CLAIM] });
       }
@@ -981,6 +1027,7 @@ describe("useClaimedComputerNotice beside a claimed computer's cover", () => {
       });
       await a1Read.promise;
     });
+    expect(view.result.current).toBeNull();
     await waitFor(() =>
       expect(dispatches).toEqual([
         { identity: "user-a", generation: 1 },
@@ -1014,6 +1061,44 @@ describe("useClaimedComputerNotice beside a claimed computer's cover", () => {
       { identity: "user-a", generation: 2 },
       { identity: "user-a", generation: 3 },
     ]);
+  });
+
+  it("abandons a claims read for another person, but not for a bearer refresh", async () => {
+    const readSignal: { current: AbortSignal | null } = { current: null };
+    mocks.read.mockImplementation((environmentId, signal) => {
+      readSignal.current = signal;
+      return heldUntilAborted(environmentId, signal);
+    });
+    const queryClient = newQueryClient();
+    const state: HostDoorState = {
+      hostId: "host-1",
+      kind: "host-claimed",
+      detail: null,
+    };
+    noteHostDoorState(state);
+    const view = renderHook(() => useHostClaim("host-1", state), {
+      wrapper: (props: { readonly children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>
+          {props.children}
+        </QueryClientProvider>
+      ),
+    });
+    await waitFor(() => expect(mocks.read).toHaveBeenCalledTimes(1));
+    const signal = readSignal.current;
+    if (signal === null) throw new Error("Expected a claims read signal");
+
+    act(() => mocks.auth.rotateBearer());
+    expect(signal.aborted).toBe(false);
+    expect(mocks.read).toHaveBeenCalledTimes(1);
+
+    act(() => mocks.auth.switchIdentity("user-b"));
+    expect(signal.aborted).toBe(true);
+    await waitFor(() =>
+      expect(queryClient.getQueryData(claimedEntryKey())).toEqual({
+        kind: "failed",
+      }),
+    );
+    expect(view.result.current).toBeNull();
   });
 
   it("does not re-read A's held claim after B signs in", async () => {
@@ -1051,9 +1136,9 @@ describe("useClaimedComputerNotice beside a claimed computer's cover", () => {
   it("does not dispatch a delayed A cover read with B's sign-in or cache B's answer under A", async () => {
     const oldRead = Promise.withResolvers<ClaimedComputersResult>();
     const readIdentities: (string | null)[] = [];
-    mocks.read.mockImplementation(() => {
+    mocks.read.mockImplementation((_environmentId, signal) => {
       readIdentities.push(mocks.auth.current.currentAuthEra().identity);
-      return oldRead.promise;
+      return failedWhenAborted(signal, oldRead.promise);
     });
     const queryClient = newQueryClient();
     const firstState: HostDoorState = {
@@ -1104,11 +1189,12 @@ describe("useClaimedComputerNotice beside a claimed computer's cover", () => {
     const verificationAtRead: number[] = [];
     const heldRecoveryRead = Promise.withResolvers<ClaimedComputersResult>();
     let verified = 0;
-    mocks.read.mockImplementation(() => {
+    mocks.read.mockImplementation((_environmentId, signal) => {
       verificationAtRead.push(verified);
       if (verificationAtRead.length === 1)
         return answer({ kind: "unauthorized" });
-      if (verificationAtRead.length === 2) return heldRecoveryRead.promise;
+      if (verificationAtRead.length === 2)
+        return failedWhenAborted(signal, heldRecoveryRead.promise);
       return answer({ kind: "ok", claims: [CLAIM] });
     });
     useAuthStore.setState({ status: "unverified" });
@@ -1154,7 +1240,7 @@ describe("useClaimedComputerNotice beside a claimed computer's cover", () => {
     const heldAnswer = Promise.withResolvers<ClaimedComputersResult>();
     const reads: Array<{ environmentId: string; generation: number }> = [];
     mocks.environments.current = { environments: [ACME, BETA] };
-    mocks.read.mockImplementation((environmentId) => {
+    mocks.read.mockImplementation((environmentId, signal) => {
       reads.push({
         environmentId,
         generation: mocks.auth.current.currentAuthEra().credentialGeneration,
@@ -1163,7 +1249,7 @@ describe("useClaimedComputerNotice beside a claimed computer's cover", () => {
         return answer({ kind: "ok", claims: [CLAIM] });
       if (reads.filter((read) => read.environmentId === "env-b").length === 1)
         return answer({ kind: "unauthorized" });
-      return heldAnswer.promise;
+      return failedWhenAborted(signal, heldAnswer.promise);
     });
     const queryClient = newQueryClient();
     const state: HostDoorState = {

@@ -29,30 +29,15 @@ function onEveryMove(
   };
 }
 
-interface MovesSeen {
-  count: number;
-  /** Moves that changed whose sign-in it is. */
-  switches: number;
-  identity: string | null;
-}
-
 /** Moves of each sign-in, counted before any listener here hears one. */
-const movesSeen = new WeakMap<SignInEras, MovesSeen>();
+const movesSeen = new WeakMap<SignInEras, { count: number }>();
 
-function movesOf(auth: SignInEras): MovesSeen {
+function movesOf(auth: SignInEras): { count: number } {
   let moves = movesSeen.get(auth);
   if (moves === undefined) {
-    const counted: MovesSeen = {
-      count: 0,
-      switches: 0,
-      identity: auth.currentAuthEra().identity,
-    };
+    const counted = { count: 0 };
     onEveryMove(auth.getRequestContextProvider(), () => {
       counted.count += 1;
-      const identity = auth.currentAuthEra().identity;
-      if (identity === counted.identity) return;
-      counted.switches += 1;
-      counted.identity = identity;
     });
     movesSeen.set(auth, counted);
     moves = counted;
@@ -75,32 +60,11 @@ export function subscribeSignInMoved(
 
 /** Where the person's sign-in stood when a read was sent. */
 export interface SignInMark {
-  readonly identity: string | null;
   readonly moves: number;
-  readonly switches: number;
 }
 
 export function markSignIn(auth: SignInEras): SignInMark {
-  const moves = movesOf(auth);
-  return {
-    identity: auth.currentAuthEra().identity,
-    moves: moves.count,
-    switches: moves.switches,
-  };
-}
-
-/**
- * Whether the sign-in was someone else's at any moment since `mark`: a read
- * sent then may have gone out with their bearer, so its answer is nobody's.
- */
-export function signInSwitchedSince(
-  auth: SignInEras,
-  mark: SignInMark,
-): boolean {
-  return (
-    movesOf(auth).switches !== mark.switches ||
-    auth.currentAuthEra().identity !== mark.identity
-  );
+  return { moves: movesOf(auth).count };
 }
 
 /**
