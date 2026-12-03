@@ -9,6 +9,7 @@ import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/hos
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
+  type CreatePoolTransportOptions,
   type CreateRemoteTransportOptions,
   type IRemoteSession,
 } from "@traycer-clients/shared/host-transport/remote/index";
@@ -23,7 +24,15 @@ import { buildRuntimeHostMessenger } from "../host-messenger";
 
 const mocks = vi.hoisted(() => ({
   createRemoteHostTransport: vi.fn(),
-  createPoolHostTransport: vi.fn(),
+  createPoolHostTransport:
+    vi.fn<
+      (
+        options: CreatePoolTransportOptions<
+          HostRpcRegistry,
+          HostStreamRpcRegistry
+        >,
+      ) => unknown
+    >(),
 }));
 
 vi.mock(
@@ -239,6 +248,14 @@ function harness() {
   };
 }
 
+function parseLineage(value: string): { id: string; number: number } {
+  const separator = value.lastIndexOf(".");
+  return {
+    id: value.slice(0, separator),
+    number: Number(value.slice(separator + 1)),
+  };
+}
+
 function sessionFor(
   sessions: readonly CountingSession[],
   label: string,
@@ -255,19 +272,25 @@ afterEach(() => {
 });
 
 describe("RuntimeHostMessenger binding map", () => {
-  it("passes the page lineage to both pool and computer mux transport compositions", async () => {
+  it("sends the page's own number on a computer's OPEN, and a higher one on each OPEN to the pool", async () => {
     const h = harness();
-    const windowLineageId = getWindowLineageId();
 
     await h.request(poolEntry);
     await h.request(h.physicalHost());
 
     expect(mocks.createPoolHostTransport).toHaveBeenCalledTimes(1);
-    expect(mocks.createPoolHostTransport.mock.calls[0]?.[0]).toEqual(
-      expect.objectContaining({ windowLineageId }),
-    );
+    const poolSource =
+      mocks.createPoolHostTransport.mock.calls.at(0)?.[0].windowLineageId;
+    if (poolSource === undefined)
+      throw new Error("expected pool window lineage");
+    const first = parseLineage(poolSource());
+    const second = parseLineage(poolSource());
+    expect(first.id).toBe(second.id);
+    expect(second.number).toBeGreaterThan(first.number);
+    expect(`${first.id}.${first.number}`).toBe(getWindowLineageId());
+
     expect(h.opened).toHaveLength(1);
-    expect(h.opened[0]?.windowLineageId).toBe(windowLineageId);
+    expect(h.opened.at(0)?.windowLineageId?.()).toBe(getWindowLineageId());
     h.dispose();
   });
 
