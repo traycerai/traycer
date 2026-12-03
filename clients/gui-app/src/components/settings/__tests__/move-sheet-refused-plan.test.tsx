@@ -30,6 +30,7 @@ import type {
   EnvironmentMoveStageResponse,
   EnvironmentMoveStartRequest,
 } from "@traycer/protocol/host/environment/move-contracts";
+import { TEAM_TRANSFER_DISCLOSURE_VERSION } from "@traycer/protocol/host/environment/team-transfer-disclosure";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
@@ -311,26 +312,25 @@ function mountComputer(computer: Computer, queryClient: QueryClient): Harness {
           sourceHostId: HOST_ID,
           sharingGeneration: 1,
         };
+        if (target.kind === "team")
+          return {
+            evidence: {
+              ...commonEvidence,
+              targetKind: "team",
+              environmentId: target.environmentId,
+              teamId: target.teamId,
+              disclosureVersion: TEAM_TRANSFER_DISCLOSURE_VERSION,
+            },
+            authorization: { disclosureHash: GIVE_DISCLOSURE_HASH },
+          } satisfies EnvironmentMoveStageResponse;
         return {
-          evidence:
-            target.kind === "team"
-              ? {
-                  ...commonEvidence,
-                  targetKind: "team",
-                  environmentId: target.environmentId,
-                  teamId: target.teamId,
-                  disclosureVersion: answered.disclosureVersion,
-                }
-              : {
-                  ...commonEvidence,
-                  targetKind: "personal",
-                  environmentId: target.environmentId,
-                  disclosureVersion: answered.disclosureVersion,
-                },
-          authorization:
-            target.kind === "team"
-              ? { disclosureHash: GIVE_DISCLOSURE_HASH }
-              : { manifestHash: MANIFEST_HASH },
+          evidence: {
+            ...commonEvidence,
+            targetKind: "personal",
+            environmentId: target.environmentId,
+            disclosureVersion: answered.disclosureVersion,
+          },
+          authorization: { manifestHash: MANIFEST_HASH },
         } satisfies EnvironmentMoveStageResponse;
       },
       "environment.move.start": (request) => {
