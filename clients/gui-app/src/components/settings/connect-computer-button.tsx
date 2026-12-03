@@ -11,25 +11,24 @@ export function ConnectComputerButton(props: {
   const binding = useHostBinding();
   const { openSettings } = useSystemTabModalActions();
   return (
-      <Button
-        type="button"
-        size={props.size}
-        variant="outline"
-        onClick={() => {
-          if (props.releaseNamedHost?.() === false) return;
-          const knownHostIds = binding?.directory.knownHostIds() ?? [];
-          useAddHostDialogStore.getState().openDialog(knownHostIds);
-          openSettings({
-            section: null,
-            resetToGeneral: false,
-            tab: null,
-            draft: null,
-            hostId: null,
-          });
-        }}
-      >
-        Connect a computer
-      </Button>
+    <Button
+      type="button"
+      size={props.size}
+      variant="outline"
+      onClick={() => {
+        if (props.releaseNamedHost?.() === false) return;
+        const knownHostIds = binding?.directory.knownHostIds() ?? [];
+        useAddHostDialogStore.getState().openDialog(knownHostIds);
+        openSettings({
+          section: null,
+          resetToGeneral: false,
+          tab: null,
+          draft: null,
+          hostId: null,
+        });
+      }}
+    >
+      Connect a computer
+    </Button>
   );
 }
-

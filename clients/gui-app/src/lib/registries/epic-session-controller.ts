@@ -1018,6 +1018,8 @@ function createEpicSessionController(): EpicSessionController {
       entry.requestedHostId = null;
       entry.seededCreateHost = false;
       entry.poolRetry = null;
+      if (entry.presentation.kind === "failed" && entry.presentation.tooLarge)
+        present(entry, NO_SESSION_PRESENTATION);
       resetDesktopMemberships(entry, true);
       if (surfaceCount(entry.epicId) === 0) suspend(entry);
       publishSnapshots(entry);
@@ -1187,6 +1189,9 @@ function createEpicSessionController(): EpicSessionController {
     return (
       entry.requestedHostId ??
       servingPeerHostIdOf(selection.servingPeer) ??
+      (entry.presentation.kind === "failed" && entry.presentation.tooLarge
+        ? POOL_HOST_ID
+        : null) ??
       // T2 temporarily publishes no serving peer while the pool reconnects.
       // A task already establishing on it owns the remainder of its deadline.
       (selection.attached &&
