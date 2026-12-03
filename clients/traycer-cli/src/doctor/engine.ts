@@ -1340,9 +1340,8 @@ function layer0GuaranteeIssue(
     message:
       `Host pid=${pidMetadata.pid} started without Layer 0's single-writer ` +
       `lock on its data directory: ${detail}. The host is serving normally - ` +
-      "this is a deliberate degradation, not a failure - but a second host " +
-      "started against the same data directory would not be refused, so " +
-      "quote this in any report of duplicated or corrupted host state.",
+      "this is a deliberate degradation, not a failure. Quote this in any " +
+      "report of duplicated or corrupted host state.",
     // No CLI fix exists: the remedy depends on the cause (a reinstall for a
     // missing native addon, relocating the data directory off a network
     // filesystem for fs-unsupported). Offering `host restart` would just
