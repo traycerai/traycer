@@ -269,6 +269,11 @@ export interface WaitRig {
   poolTakes(artifactId: string): number;
   /** The pool answers: its copy covers everything it took. */
   poolAnswers(artifactId: string): Promise<void>;
+  /**
+   * The same answer, with no position stated. The pool's position still moves
+   * on by one, so the next `poolAnswers` states the one after it.
+   */
+  poolAnswersWithoutPosition(artifactId: string): Promise<void>;
   /** Another person's paragraph, in the pool's copy and sent to the window. */
   otherPersonTypesOnPool(artifactId: string, words: string): Promise<void>;
   /**
@@ -398,6 +403,15 @@ export interface WaitRig {
   computerTakesPoolSave(
     computer: WaitRigComputer,
     artifactId: string,
+  ): Promise<void>;
+  /**
+   * The same save, stating exactly `position`; the computer's copy then stands
+   * there.
+   */
+  computerTakesPoolSaveAt(
+    computer: WaitRigComputer,
+    artifactId: string,
+    position: number,
   ): Promise<void>;
   /** The computer takes every write its lane was sent, and answers it. */
   computerServes(
@@ -642,6 +656,19 @@ export async function openWaitRig(options: {
   };
 
   /** The pool serves a document the window has just opened. */
+  const deliverPoolDoc = (
+    lane: CapturedPoolBodyLane,
+    d: WaitRigDocument,
+  ): void => {
+    deliverPositionedDoc(lane, poolEpoch, {
+      docGuid: d.poolGuid,
+      doc: d.poolDoc,
+      publishedSeq: statesPositions.pool
+        ? poolStandsAt(d.artifactId)
+        : undefined,
+      readOnly: undefined,
+    });
+  };
   const poolServes = async (d: WaitRigDocument): Promise<void> => {
     followTiles();
     const live = (): CapturedPoolBodyLane | undefined =>
@@ -685,19 +712,6 @@ export async function openWaitRig(options: {
   });
   onTestFinished(stopRecording);
 
-  const deliverPoolDoc = (
-    lane: CapturedPoolBodyLane,
-    d: WaitRigDocument,
-  ): void => {
-    deliverPositionedDoc(lane, poolEpoch, {
-      docGuid: d.poolGuid,
-      doc: d.poolDoc,
-      publishedSeq: statesPositions.pool
-        ? poolStandsAt(d.artifactId)
-        : undefined,
-      readOnly: undefined,
-    });
-  };
   const insertAtEnd = (artifactId: string, characters: string): void => {
     const text = paragraphTextOf(shownFragment(artifactId), 0);
     text.insert(text.length, characters);
@@ -781,6 +795,34 @@ export async function openWaitRig(options: {
     await flush();
   };
 
+  /**
+   * The computer's copy takes the diff of the pool's copy so far, and the
+   * save states the position `positionOfSave` returns.
+   */
+  const takesPoolSave = async (
+    computer: WaitRigComputer,
+    artifactId: string,
+    positionOfSave: () => number | undefined,
+  ): Promise<void> => {
+    const lane = await rig.computerLane(computer, artifactId);
+    const d = document(artifactId);
+    const save = Y.encodeStateAsUpdate(
+      d.poolDoc,
+      Y.encodeStateVector(d.computerDoc),
+    );
+    Y.applyUpdate(d.computerDoc, save);
+    const position = positionOfSave();
+    await act(async () => {
+      deliverPositionedDocUpdate(lane, computer.epoch, {
+        docGuid: computerGuid(computer, d),
+        update: save,
+        publishedSeq: position,
+      });
+      await Promise.resolve();
+    });
+    await flush();
+  };
+
   const rig: WaitRig = {
     epicId,
     tabId,
@@ -833,6 +875,16 @@ export async function openWaitRig(options: {
         guid: d.poolGuid,
         doc: d.poolDoc,
         publishedSeq: position,
+      });
+    },
+    poolAnswersWithoutPosition: (artifactId) => {
+      const d = document(artifactId);
+      d.poolAnsweredTook = d.poolTook;
+      poolPosition.set(artifactId, poolStandsAt(artifactId) + 1);
+      return laneAnswer(poolLaneOf(artifactId), poolEpoch, {
+        guid: d.poolGuid,
+        doc: d.poolDoc,
+        publishedSeq: undefined,
       });
     },
     otherPersonTypesOnPool: async (artifactId, words) => {
@@ -1237,25 +1289,13 @@ export async function openWaitRig(options: {
       });
       await flush();
     },
-    computerTakesPoolSave: async (computer, artifactId) => {
-      const lane = await rig.computerLane(computer, artifactId);
-      const d = document(artifactId);
-      const save = Y.encodeStateAsUpdate(
-        d.poolDoc,
-        Y.encodeStateVector(d.computerDoc),
-      );
-      Y.applyUpdate(d.computerDoc, save);
-      const position = takesInPoolText(artifactId);
-      await act(async () => {
-        deliverPositionedDocUpdate(lane, computer.epoch, {
-          docGuid: computerGuid(computer, d),
-          update: save,
-          publishedSeq: position,
-        });
-        await Promise.resolve();
-      });
-      await flush();
-    },
+    computerTakesPoolSave: (computer, artifactId) =>
+      takesPoolSave(computer, artifactId, () => takesInPoolText(artifactId)),
+    computerTakesPoolSaveAt: (computer, artifactId, position) =>
+      takesPoolSave(computer, artifactId, () => {
+        computerPosition.set(artifactId, position);
+        return position;
+      }),
     computerServes: async (computer, artifactId) => {
       const lane = await rig.computerLane(computer, artifactId);
       const d = document(artifactId);
