@@ -66,8 +66,16 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
     await import("@/components/settings/host-scope/host-scope-fixture");
   const { mockLocalHostEntry: entry } =
     await import("@traycer-clients/shared/host-client/mock/mock-host-directory");
-  const { remoteEntry } =
+  const { remoteEntry: fixtureRemoteEntry } =
     await import("@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures");
+  const remoteEntry = (hostId: string, sandbox: null) => {
+    const entry = fixtureRemoteEntry(hostId, sandbox);
+    return {
+      ...entry,
+      version: "2.0.0",
+      remoteStatus: { ...entry.remoteStatus, appVersion: "2.0.0" },
+    };
+  };
   const hostNames: Record<string, string> = {
     [entry.hostId]: "Studio Mac",
     "host-a": "Host A",
@@ -313,7 +321,7 @@ describe("<WorktreesSettingsPanel /> shared scope actions", () => {
   it("sends refresh to X after the shared scope moves from A to X", async () => {
     const listCalls = new Map<string, number>();
     const clientFor = (hostId: string): HostClient<HostRpcRegistry> => {
-      const entry = { ...mockLocalHostEntry, hostId };
+      const entry = { ...mockLocalHostEntry, hostId, version: "2.0.0" };
       const spine = new HostClient<HostRpcRegistry>({
         registry: hostRpcRegistry,
         invalidator: createHostQueryInvalidator(queryClient),

@@ -2,12 +2,16 @@ import { homedir } from "node:os";
 import { createInterface } from "node:readline/promises";
 import { Command, CommanderError } from "commander";
 import { clientProcessIncarnationProbe } from "@traycer-clients/shared/host-lock/data-migration-admission";
+import { evaluateStartupGate } from "@traycer/protocol/config/data-bootstrap-records";
 import {
   sha256DigestSchema,
   type Sha256Digest,
 } from "@traycer/protocol/config/data-migration-contracts";
-import { dataRootPlatformOf } from "@traycer/protocol/config/data-root";
-import { resolveAgentCliSurface } from "../../agent-surface";
+import {
+  dataRootPlatformOf,
+  resolveDataRoot,
+  validateDataRootSelection,
+} from "@traycer/protocol/config/data-root";
 import { CLI_ERROR_CODES, type CliErrorCode } from "../../runner/errors";
 import { finishAndExit } from "../../runner/exit";
 import { supportsCooperativeStop } from "../../service/cooperative-stop-capability";
@@ -148,9 +152,6 @@ function digestOption(value: unknown): Sha256Digest | null | "invalid" {
   return parsed.success ? parsed.data : "invalid";
 }
 
-const READONLY_REFUSAL =
-  "this session can read Traycer's data location but cannot change it - run this from your own terminal.";
-
 /**
  * The `data` program. Each action stores its outcome in `settle`; the caller
  * renders it. Under `--json`, what Commander would print on stdout (help)
@@ -179,18 +180,6 @@ export function buildDataProgram(
         if (!deps.io.json) writeStderr(text);
       },
     });
-  const readonly = resolveAgentCliSurface(process.env) === "readonly";
-  // A read-only agent session may look, never change (the CLI-019 rail the
-  // ordinary program applies through READONLY_REFUSED_COMMANDS).
-  const mutating = async (
-    run: () => Promise<DataCommandOutcome>,
-  ): Promise<void> => {
-    settle(
-      readonly
-        ? failed(CLI_ERROR_CODES.FORBIDDEN, READONLY_REFUSAL, null, [])
-        : await run(),
-    );
-  };
   const data = program
     .command("data")
     .description(
@@ -224,8 +213,8 @@ export function buildDataProgram(
       )
       .option("--yes", "Do not ask for confirmation"),
   ).action(async (opts: Record<string, unknown>) => {
-    await mutating(() =>
-      dataInit(deps, {
+    settle(
+      await dataInit(deps, {
         to: typeof opts.to === "string" ? opts.to : null,
         yes: opts.yes === true,
       }),
@@ -270,8 +259,7 @@ export function buildDataProgram(
       yes: opts.yes === true,
       acceptSessionImpact: accept,
     };
-    if (input.dryRun) settle(await dataMigrate(deps, input));
-    else await mutating(() => dataMigrate(deps, input));
+    settle(await dataMigrate(deps, input));
   });
 
   leaf(
@@ -306,8 +294,8 @@ export function buildDataProgram(
       );
       return;
     }
-    await mutating(() =>
-      dataRecover(deps, {
+    settle(
+      await dataRecover(deps, {
         rollback: opts.rollback === true,
         restoreRecord: opts.restoreRecord === true,
         yes: opts.yes === true,
@@ -328,9 +316,7 @@ export function buildDataProgram(
       )
       .option("--yes", "Do not ask for confirmation"),
   ).action(async (migrationId: string, opts: Record<string, unknown>) => {
-    await mutating(() =>
-      dataCleanup(deps, { migrationId, yes: opts.yes === true }),
-    );
+    settle(await dataCleanup(deps, { migrationId, yes: opts.yes === true }));
   });
   return program;
 }
@@ -387,6 +373,34 @@ export async function runDataControlEntry(
   // As in the ordinary entry: a reader that closed the pipe (`| head -1`) is
   // not a failure, and must not reach `onFatal` and stop a running move.
   installStdioErrorGuards();
+  if (argv[2] === "data" && argv[3] === "--inspect-image-location") {
+    const profile = argv[4];
+    if (process.platform !== "win32" || argv.length !== 5 || !profile) {
+      await finishAndExit(1);
+      return;
+    }
+    try {
+      const selection = validateDataRootSelection(profile, "win32");
+      if (!selection.ok) throw new Error("Invalid Windows profile path");
+      const homeDir = selection.root;
+      const location = resolveDataRoot(homeDir, "win32");
+      const gate = evaluateStartupGate({
+        homeDir,
+        platform: "win32",
+        processResolution: location,
+      });
+      writeStdout(
+        `${JSON.stringify({
+          root: location.kind === "configured" ? location.root : null,
+          startup: gate.kind === "open" ? "open" : gate.code,
+        })}\n`,
+      );
+      await finishAndExit(0);
+    } catch {
+      await finishAndExit(1);
+    }
+    return;
+  }
   // The data control entry also gives older parsers a read-only rejection.
   const requiresOriginBinding =
     argv.length === 5 && argv[4] === "--require-origin-binding";

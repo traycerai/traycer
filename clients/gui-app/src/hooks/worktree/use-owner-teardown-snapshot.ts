@@ -14,7 +14,6 @@ export type OwnerTeardownSnapshotArgs = {
   readonly ownerId: string;
   readonly ownerLabel: string;
   readonly hasActiveTurn: boolean;
-  readonly ptyLive: boolean;
 };
 
 /**
@@ -25,22 +24,14 @@ export type OwnerTeardownSnapshotArgs = {
 export function useOwnerTeardownSnapshot(
   args: OwnerTeardownSnapshotArgs,
 ): (droppedRunDirectories: readonly string[]) => OwnerTeardownSnapshot {
-  const {
-    epicId,
-    hostId,
-    ownerKind,
-    ownerId,
-    ownerLabel,
-    hasActiveTurn,
-    ptyLive,
-  } = args;
+  const { epicId, hostId, ownerKind, ownerId, ownerLabel, hasActiveTurn } =
+    args;
   return useCallback(
     (droppedRunDirectories: readonly string[]) =>
       snapshotOwnerTeardown({
         ownerRef: { epicId, ownerKind, ownerId },
         ownerLabel,
         hasActiveTurn,
-        ptyLive,
         shells: collectOwnerShells({
           epicId,
           hostId,
@@ -48,7 +39,6 @@ export function useOwnerTeardownSnapshot(
           ownerId,
           ownerLabel,
           hasActiveTurn,
-          ptyLive,
         }),
         droppedRunDirectories,
         ...collectOwnerAgentStopEvidence({
@@ -58,10 +48,9 @@ export function useOwnerTeardownSnapshot(
           ownerId,
           ownerLabel,
           hasActiveTurn,
-          ptyLive,
         }),
       }),
-    [epicId, hasActiveTurn, hostId, ownerId, ownerKind, ownerLabel, ptyLive],
+    [epicId, hasActiveTurn, hostId, ownerId, ownerKind, ownerLabel],
   );
 }
 

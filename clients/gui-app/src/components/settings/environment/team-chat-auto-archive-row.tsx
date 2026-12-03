@@ -86,7 +86,6 @@ function TeamChatAutoArchiveRowBody(props: {
       disabled={record === undefined || !props.canEdit}
       pending={setPolicy.isPending}
       includeLabel="Include chats members started"
-      includeHint="Terminal agent chats count as started by a member"
       save={save}
     />
   );

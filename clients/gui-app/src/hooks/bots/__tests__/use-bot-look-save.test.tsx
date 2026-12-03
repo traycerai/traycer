@@ -29,6 +29,7 @@ import {
   HostTransportFailureError,
   mayHaveReachedHost,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import { markNeverSent } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
@@ -122,6 +123,8 @@ interface HeldWrite {
   readonly fail: (message: string) => void;
   /** The answer is lost after the write left: it may yet be kept. */
   readonly lose: (message: string) => void;
+  /** The session was closed by its caller before this write left. */
+  readonly closeBeforeSend: () => void;
   /** Whether the host still holds the write, neither answered nor ended. */
   readonly open: () => boolean;
 }
@@ -133,6 +136,8 @@ interface FakeHost {
   readonly writes: HeldWrite[];
   /** Holds this host's `bot.list` reads until the returned release is called. */
   readonly holdLists: () => () => void;
+  /** How many `bot.list` reads this host has been asked for. */
+  readonly listReads: () => number;
 }
 
 /** Every host a test made, so its held writes can be ended when it is over. */
@@ -159,6 +164,7 @@ function userContext(userId: string) {
 function fakeHost(userId: string): FakeHost {
   const writes: HeldWrite[] = [];
   let listGate: Promise<void> | null = null;
+  let listReads = 0;
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: { invalidateHostScope: () => {} },
@@ -207,9 +213,22 @@ function fakeHost(userId: string): FakeHost {
                 expect(mayHaveReachedHost(lost)).toBe(true);
                 reject(lost);
               },
+              closeBeforeSend: () => {
+                open = false;
+                const closed = new HostTransportFailureError({
+                  code: "RPC_ERROR",
+                  message: "Remote session is closed",
+                  requestId: "req-1",
+                  method: "bot.updateAppearance",
+                  fatalDetails: null,
+                });
+                markNeverSent(closed);
+                reject(closed);
+              },
             });
           }),
         "bot.list": async () => {
+          listReads += 1;
           await listGate;
           return { bots: [botRow(listed)], mainBotIds: null };
         },
@@ -226,6 +245,7 @@ function fakeHost(userId: string): FakeHost {
       listGate = gate.promise;
       return gate.resolve;
     },
+    listReads: () => listReads,
   };
   hosts.push(host);
   return host;
@@ -966,6 +986,31 @@ describe("the reset of a bot's avatar", () => {
       expect(refusalUnder(section), section).toBeNull();
     }
     expect(avatarFills()).toEqual(fillsFor(AS_CREATED));
+  });
+
+  it("shows a session closed before the write left as a certain refusal, drops the choice, and does not read the list to decide", async () => {
+    const host = await panelOver(STYLED);
+    await reset();
+    const held = await writeAt(host, 0);
+    const listsAtSend = host.listReads();
+    const release = host.holdLists();
+
+    act(() => {
+      held.closeBeforeSend();
+    });
+
+    await waitFor(() => {
+      expect(refusalUnder("colour")).toBe("Remote session is closed");
+    });
+    expect(host.writes).toHaveLength(1);
+    // The finished run refreshes the lists once. That read is still
+    // unanswered here, and the refusal is already the session's message.
+    await waitFor(() => {
+      expect(host.listReads()).toBe(listsAtSend + 1);
+    });
+    expect(avatarFills()).toEqual(fillsFor(STYLED));
+    expect(pressedIn("eyewear")).toBe("Shades");
+    release();
   });
 
   it("says it may not have been saved when the host's save ends unknown and the lists hold another colour", async () => {

@@ -65,11 +65,11 @@ describe("<TerminalDeadTileBanner />", () => {
         ownerKind="agent"
         destroyedLine={null}
         onClose={() => undefined}
-        testId="terminal-agent-tile-1"
+        testId="agent-tile-1"
       />,
     );
 
-    const text = screen.getByTestId("terminal-agent-tile-1").textContent;
+    const text = screen.getByTestId("agent-tile-1").textContent;
     // Unavailable until the Host returns - not destroyed.
     expect(text).toContain("unavailable until that host is back");
     expect(text).toContain("agent and its transcript are kept");
@@ -78,7 +78,7 @@ describe("<TerminalDeadTileBanner />", () => {
     expect(text).not.toContain("permanently closed");
   });
 
-  it("reports a terminal agent with no record without naming a host or a cause", () => {
+  it("reports an agent with no record without naming a host or a cause", () => {
     render(
       <TerminalDeadTileBanner
         reason="record-unavailable"
@@ -86,7 +86,7 @@ describe("<TerminalDeadTileBanner />", () => {
         ownerKind="agent"
         destroyedLine={null}
         onClose={() => undefined}
-        testId="terminal-agent-tile-1"
+        testId="agent-tile-1"
       />,
     );
 
@@ -97,7 +97,7 @@ describe("<TerminalDeadTileBanner />", () => {
     );
   });
 
-  it("says who destroyed the sandbox and when, for a terminal or a terminal agent, never a fault", () => {
+  it("says who destroyed the sandbox and when, for a terminal or an agent", () => {
     for (const ownerKind of ["terminal", "agent"] as const) {
       render(
         <TerminalDeadTileBanner
@@ -117,7 +117,7 @@ describe("<TerminalDeadTileBanner />", () => {
     }
   });
 
-  it("tells a terminal agent on a stopped sandbox the same, not that the host is unreachable", () => {
+  it("tells an agent on a stopped sandbox to start it", () => {
     render(
       <TerminalDeadTileBanner
         reason="sandbox-stopped"
@@ -125,11 +125,11 @@ describe("<TerminalDeadTileBanner />", () => {
         ownerKind="agent"
         destroyedLine={null}
         onClose={() => undefined}
-        testId="tui-agent-tile-1"
+        testId="agent-tile-stopped"
       />,
     );
 
-    const text = screen.getByTestId("tui-agent-tile-1").textContent;
+    const text = screen.getByTestId("agent-tile-stopped").textContent;
     expect(text).toContain(
       "e2e-sbx-p1 is stopped. Start it to use this terminal again.",
     );

@@ -41,7 +41,6 @@ type TileSchemaRegistry = {
 
 const TILE_SCHEMAS: TileSchemaRegistry = {
   chat: recordBackedArtifactTileSchema,
-  "terminal-agent": recordBackedArtifactTileSchema,
   spec: recordBackedArtifactTileSchema,
   ticket: recordBackedArtifactTileSchema,
   story: recordBackedArtifactTileSchema,
@@ -82,9 +81,18 @@ function serializeWithSchema<K extends TileKindId>(
   return TILE_SCHEMAS[kind].serialize(ref);
 }
 
+/**
+ * The kind a tile persisted for a terminal agent carries. A terminal agent
+ * becomes a chat with the same id, so such a tile reopens as that chat.
+ */
+const LEGACY_TERMINAL_AGENT_TILE_KIND = "terminal-agent";
+
 /** Rehydrate any persisted tile ref; unknown kinds yield `null`. */
 export function parseTileRef(value: unknown): EpicCanvasTileRef | null {
   if (!isRecord(value)) return null;
+  if (value.type === LEGACY_TERMINAL_AGENT_TILE_KIND) {
+    return parseWithSchema("chat", { ...value, type: "chat" });
+  }
   if (!isTileKind(value.type)) return null;
   return parseWithSchema(value.type, value);
 }
@@ -125,7 +133,6 @@ type RecordBackedTileKindId = {
  */
 const EPIC_NODE_TILE_KINDS: { readonly [K in EpicNodeTileKindId]: true } = {
   chat: true,
-  "terminal-agent": true,
   spec: true,
   ticket: true,
   story: true,

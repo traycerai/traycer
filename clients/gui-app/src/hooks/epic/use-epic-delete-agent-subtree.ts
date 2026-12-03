@@ -1,7 +1,6 @@
 import { useRef } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { useEpicDeleteChatInBatch } from "@/hooks/epic/use-epic-chat-mutations";
-import { useEpicDeleteTuiAgentInBatch } from "@/hooks/epic/use-epic-tui-agent-mutations";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { agentSubtreeDeleteIds } from "@/lib/epic-tree-cascade";
 import {
@@ -25,7 +24,6 @@ export function useEpicDeleteAgentSubtree() {
   const handle = useOpenEpicHandle();
   const sessionHostId = useEpicSessionHostId();
   const deleteChat = useEpicDeleteChatInBatch();
-  const deleteTuiAgent = useEpicDeleteTuiAgentInBatch();
   const running = useRef(false);
   const mutation = useMutation<void, Error, SubtreeDeleteInput>({
     mutationKey: epicMutationKeys.deleteAgentSubtree(),
@@ -64,29 +62,23 @@ export function useEpicDeleteAgentSubtree() {
             `Deleted ${deletedCount} of ${targets.length} agents; stopped at “${target.name}”: ${reason}`,
           );
         }
-        const rollback = prepareAgentDelete(target.id, target.kind);
+        const rollback = prepareAgentDelete(target.id);
         const progress = `Deleted ${deletedCount} of ${targets.length} agents; stopped at “${target.name}”: `;
         // Results are dependent: never delete a parent after a child's refusal.
-        const response = await (
-          target.kind === "chat"
-            ? deleteChat.mutateAsync({
-                epicId: handle.epicId,
-                chatId: target.id,
-                hostId: target.hostId,
-              })
-            : deleteTuiAgent.mutateAsync({
-                epicId: handle.epicId,
-                tuiAgentId: target.id,
-                hostId: target.hostId,
-              })
-        ).catch((error: unknown) => {
-          rollback();
-          const reason =
-            error instanceof Error
-              ? error.message
-              : "Couldn't confirm deletion.";
-          throw new Error(`${progress}${reason}`);
-        });
+        const response = await deleteChat
+          .mutateAsync({
+            epicId: handle.epicId,
+            chatId: target.id,
+            hostId: target.hostId,
+          })
+          .catch((error: unknown) => {
+            rollback();
+            const reason =
+              error instanceof Error
+                ? error.message
+                : "Couldn't confirm deletion.";
+            throw new Error(`${progress}${reason}`);
+          });
         if (response.outcome === "requested") {
           if (!response.deleted) rollback();
           throw new Error(

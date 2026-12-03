@@ -43,14 +43,6 @@ import {
  * a box with five escape hatches through it. `home-focus-row-style.ts` is the
  * same shape for the same reason.
  *
- * **Not only the dock.** `AgentStopList` is ONE list drawn on two surfaces -
- * the Active agents panel and the TUI agent tile's popover - and both take
- * this metric deliberately: a list does not change its row height
- * because of what is mounted around it, and keying the class off that list's
- * `surface` prop would mean two metrics for one list. The popover's rows grew
- * from 26.25px to 30px with the dock's, which is the point.
- * `chat-dock-panel-row-metric.test.tsx` pins that surface too, so the shared
- * metric cannot quietly become dock-only again.
  */
 
 /**

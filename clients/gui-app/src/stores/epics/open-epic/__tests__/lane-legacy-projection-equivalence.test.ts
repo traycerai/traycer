@@ -54,7 +54,7 @@ import {
   ensureMap,
   getEpicMap,
   readEpicRawProjectionSources,
-  RECORD_PLANE_COVERS_BOTH,
+  RECORD_PLANE_COVERS_CHATS,
   type ProjectionInputs,
 } from "@/stores/epics/open-epic/projection-helpers";
 import { createEpicStateLaneAdapter } from "@traycer-clients/shared/epic-lanes";
@@ -67,7 +67,6 @@ import {
 import { EMPTY_PENDING_OVERLAY } from "@/stores/epics/open-epic/pending-metadata-overlay";
 import {
   EMPTY_CHATS_SLICE,
-  EMPTY_TERMINAL_AGENTS_SLICE,
   type ArtifactsSlice,
   type EpicProjectedSlices,
 } from "@/stores/epics/open-epic/types";
@@ -342,17 +341,16 @@ function laneSnapshotRows(
 /**
  * The composition inputs, identical for both heads.
  *
- * `RECORD_PLANE_COVERS_BOTH` is the post-cutover configuration and the only one
+ * `RECORD_PLANE_COVERS_CHATS` is the post-cutover configuration and the only one
  * in which the comparison means anything: with the doc arms live, head A would
  * carry chats and terminal agents head B structurally cannot have, and the
  * difference would be the configuration rather than the decode.
  */
 const INPUTS: ProjectionInputs = {
   chatRecords: EMPTY_CHATS_SLICE,
-  tuiAgentRecords: EMPTY_TERMINAL_AGENTS_SLICE,
   pendingOverlay: EMPTY_PENDING_OVERLAY,
   reportDeadMutations: null,
-  docArm: RECORD_PLANE_COVERS_BOTH,
+  docArm: RECORD_PLANE_COVERS_CHATS,
 };
 
 /** The one field the lane cannot carry, zeroed so the rest can be compared. */

@@ -16,6 +16,7 @@ import {
   type SandboxSetupTarget,
 } from "@/components/sandbox-setup/sandbox-setup-account";
 import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 
 /**
  * Whether an answer from the account service says setup is on. A setup
@@ -143,6 +144,7 @@ export function useSandboxSetupSettings(target: SandboxSetupTarget | null) {
   return useQuery(
     queryOptions({
       queryKey: sandboxSetupQueryKeys.settings(auth, userId, target),
+      meta: signInReadMeta(userId, null),
       queryFn: () =>
         auth === null || target === null
           ? null
@@ -165,6 +167,7 @@ export function useSandboxSetupBuilds(
   return useQuery(
     queryOptions({
       queryKey: sandboxSetupQueryKeys.builds(auth, userId, environmentId),
+      meta: signInReadMeta(userId, null),
       queryFn: async () => {
         if (auth === null || environmentId === null) return null;
         const result = await auth.listSandboxSetupBuilds(environmentId);
@@ -255,6 +258,7 @@ export function useSandboxSetupVersion(
         environmentId,
         versionId,
       ),
+      meta: signInReadMeta(userId, null),
       queryFn: () =>
         auth === null || versionId === null
           ? null
@@ -297,6 +301,7 @@ export function useSandboxSetupDecline(
         repository,
         turnOnCount,
       }),
+      meta: signInReadMeta(userId, null),
       queryFn: () =>
         auth === null
           ? null

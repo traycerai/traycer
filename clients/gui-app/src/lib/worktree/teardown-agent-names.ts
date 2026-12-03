@@ -9,8 +9,8 @@ import {
 const EMPTY_NAMES: ReadonlyMap<string, string> = new Map();
 
 /**
- * Resolves holder `ownerRef`s to the live chat / terminal-agent titles the
- * GUI already shows in the tab strip. Open epic sessions are the source;
+ * Resolves holder `ownerRef`s to the live chat titles the GUI
+ * already shows in the tab strip. Open epic sessions are the source;
  * unnamed owners stay absent so the formatter falls back to "This agent"
  * instead of a hold-kind label.
  *
@@ -80,13 +80,6 @@ export function collectTeardownAgentNames(
         : undefined;
       if (chat === undefined || chat.title.length === 0) continue;
       names.set(`chat:${chat.id}`, chat.title);
-    }
-    for (const agentId of state.tuiAgents.allIds) {
-      const agent = Object.hasOwn(state.tuiAgents.byId, agentId)
-        ? state.tuiAgents.byId[agentId]
-        : undefined;
-      if (agent === undefined || agent.title.length === 0) continue;
-      names.set(`terminal-agent:${agent.id}`, agent.title);
     }
   }
   return names.size === 0 ? EMPTY_NAMES : names;

@@ -51,14 +51,6 @@ const TERMINAL: EpicCanvasTileRef = {
   cwd: "/work/repo",
 };
 
-const TERMINAL_AGENT: EpicCanvasTileRef = {
-  id: "agent-1",
-  instanceId: "inst-agent-1",
-  type: "terminal-agent",
-  name: "Codex",
-  hostId: "host-A",
-};
-
 interface HookProps {
   readonly activeTabId: string | null;
   readonly tabs: ReadonlyArray<EpicCanvasTileRef>;
@@ -157,14 +149,7 @@ describe("useMountedPaneTabs", () => {
   });
 
   it("pins terminal surfaces: always mounted, never evicted, never costing an LRU slot", () => {
-    const tabs = [
-      TERMINAL,
-      TERMINAL_AGENT,
-      specTab(1),
-      specTab(2),
-      specTab(3),
-      specTab(4),
-    ];
+    const tabs = [TERMINAL, specTab(1), specTab(2), specTab(3), specTab(4)];
     const { result, rerender } = renderMounted({
       activeTabId: "inst-spec-1",
       tabs,
@@ -172,10 +157,9 @@ describe("useMountedPaneTabs", () => {
     });
     // Terminals are mounted even though they were never active.
     expect(result.current.has("inst-term-1")).toBe(true);
-    expect(result.current.has("inst-agent-1")).toBe(true);
 
     // Churn through every spec - the cap applies to specs only and the
-    // terminals survive the whole cycle.
+    // terminal survives the whole cycle.
     for (const active of [
       "inst-spec-2",
       "inst-spec-3",
@@ -185,7 +169,6 @@ describe("useMountedPaneTabs", () => {
     ]) {
       rerender({ activeTabId: active, tabs, paneVisible: true });
       expect(result.current.has("inst-term-1")).toBe(true);
-      expect(result.current.has("inst-agent-1")).toBe(true);
     }
     const mountedSpecs = [...result.current].filter((id) =>
       id.startsWith("inst-spec-"),
