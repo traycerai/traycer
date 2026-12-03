@@ -11,14 +11,19 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
 });
 
-const listing = vi.hoisted(() => ({ before: null as (() => void) | null }));
+const listing = vi.hoisted(() => ({
+  before: null as (() => void) | null,
+  after: null as (() => void) | null,
+}));
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   return {
     ...actual,
     readdirSync: (...args: Parameters<typeof actual.readdirSync>) => {
       listing.before?.();
-      return actual.readdirSync(...args);
+      const entries = actual.readdirSync(...args);
+      listing.after?.();
+      return entries;
     },
   };
 });
@@ -42,6 +47,7 @@ afterEach(() => {
   if (ORIGINAL_USERPROFILE === undefined) delete process.env.USERPROFILE;
   else process.env.USERPROFILE = ORIGINAL_USERPROFILE;
   listing.before = null;
+  listing.after = null;
   rmSync(workHome, { recursive: true, force: true });
   vi.restoreAllMocks();
 });
@@ -138,6 +144,56 @@ it("keeps the restart slot closed for a supervisor its claimer puts back between
     if (listings !== 2) return;
     actualFs.linkSync(claim, supervisorPath);
     actualFs.rmSync(claim);
+  };
+
+  expect(
+    windowsRestartSlotIsEmpty(ENVIRONMENT, { runtime: null, supervisor: null }),
+  ).toBe(false);
+  expect(listings).toBe(2);
+});
+
+it("keeps the restart slot closed for a supervisor one claimer puts back before the listing and another claims after", async () => {
+  const { hostHomeDir } = await import("../../store/paths");
+  const { supervisorRecordPath, serializeSupervisorRecord } =
+    await import("@traycer/protocol/config/supervisor-record");
+  const { windowsRestartSlotIsEmpty } =
+    await import("../windows-restart-incumbent");
+  const { ownPidStartFingerprintAsync } =
+    await import("@traycer/protocol/config/credentials-lock");
+  const actualFs = await vi.importActual<typeof import("node:fs")>("node:fs");
+  const home = hostHomeDir(ENVIRONMENT);
+  const supervisorPath = supervisorRecordPath(home);
+  mkdirSync(home, { recursive: true });
+  const holder = {
+    pid: process.pid,
+    fingerprint: await ownPidStartFingerprintAsync(),
+  };
+  const first = recordClaimPath(supervisorPath, "release", holder);
+  const second = recordClaimPath(supervisorPath, "owed", holder);
+  writeFileSync(
+    first,
+    serializeSupervisorRecord({
+      v: 1,
+      pid: process.pid,
+      cliVersion: "0.0.0-test",
+      capabilities: [],
+      startedAt: "2026-09-24T00:00:00.000Z",
+      startIdentity: null,
+      admittedAs: "service",
+    }),
+  );
+  // The run state's listing comes first; both claimers act around the
+  // supervisor record's.
+  let listings = 0;
+  listing.before = () => {
+    listings += 1;
+    if (listings !== 2) return;
+    actualFs.linkSync(first, supervisorPath);
+    actualFs.rmSync(first);
+  };
+  listing.after = () => {
+    if (listings !== 2) return;
+    actualFs.renameSync(supervisorPath, second);
   };
 
   expect(

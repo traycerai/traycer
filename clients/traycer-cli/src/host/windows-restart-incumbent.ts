@@ -1,6 +1,6 @@
 import { probeProcessExistenceWithoutSpawn } from "@traycer-clients/shared/host-lock/process-identity";
 import { readRegularFileBytesNoFollowSync } from "@traycer/protocol/config/host-update-attempt-fs";
-import { recordClaimedAsideSync } from "@traycer/protocol/config/record-claim";
+import { listRecordSync } from "@traycer/protocol/config/record-claim";
 import {
   parseSupervisorRecordText,
   supervisorRecordPath,
@@ -128,16 +128,18 @@ export function windowsRestartSlotIsEmpty(
     if (record.kind === "not-regular") throw new Error();
     return record.bytes.toString("utf8");
   };
-  // A lifecycle record that is absent here and claimed aside is held: not
-  // empty. With no claim held it is read once more, because a claimer links
-  // the record back before it removes its claim.
+  // A lifecycle record absent here is read as `readRecordProvingAbsence`
+  // reads it: a held claim is presence; otherwise it is read once more, and
+  // a record the listing showed but that read did not is presence too. Each
+  // presence throws into the catch below: not empty.
   const readLifecycleRecord = (path: string): string | null => {
     const first = read(path);
     if (first !== null) return first;
-    if (recordClaimedAsideSync(path, probeProcessExistenceWithoutSpawn)) {
-      throw new Error();
-    }
-    return read(path);
+    const listing = listRecordSync(path, probeProcessExistenceWithoutSpawn);
+    if (listing === "claim-held") throw new Error();
+    const again = read(path);
+    if (again === null && listing === "record-listed") throw new Error();
+    return again;
   };
   for (const record of [incumbent.runtime, incumbent.supervisor]) {
     // A converged stop accounts for unrecorded processes in its sweep.

@@ -16,6 +16,7 @@ import {
 
 const listing = vi.hoisted(() => ({
   before: null as (() => Promise<void>) | null,
+  after: null as (() => Promise<void>) | null,
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -23,10 +24,13 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return {
     ...actual,
     readdir: async (...args: Parameters<typeof actual.readdir>) => {
-      const before = listing.before;
+      const { before, after } = listing;
       listing.before = null;
+      listing.after = null;
       if (before !== null) await before();
-      return actual.readdir(...args);
+      const entries = await actual.readdir(...args);
+      if (after !== null) await after();
+      return entries;
     },
   };
 });
@@ -39,6 +43,7 @@ beforeEach(() => {
 
 afterEach(() => {
   listing.before = null;
+  listing.after = null;
   rmSync(workDir, { recursive: true, force: true });
 });
 
@@ -143,6 +148,33 @@ describe("record claim absence proof", () => {
     expect(await readRecordProvingAbsence(path)).toEqual({
       kind: "text",
       text: "successor",
+    });
+  });
+
+  it("does not read a record as absent when one claimer puts it back before the listing and another claims it after", async () => {
+    const path = join(workDir, "supervisor.json");
+    const holder = {
+      pid: process.pid,
+      fingerprint: await ownPidStartFingerprintAsync(),
+    };
+    const first = recordClaimPath(path, "release", holder);
+    const second = recordClaimPath(path, "owed", holder);
+    writeFileSync(first, "successor");
+    const { link, rename, rm } =
+      await vi.importActual<typeof import("node:fs/promises")>(
+        "node:fs/promises",
+      );
+    listing.before = async () => {
+      await link(first, path);
+      await rm(first);
+    };
+    listing.after = async () => {
+      await rename(path, second);
+    };
+
+    expect(await readRecordProvingAbsence(path)).toEqual({
+      kind: "unreadable",
+      cause: "record-moved-during-read",
     });
   });
 });

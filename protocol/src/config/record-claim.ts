@@ -102,65 +102,89 @@ function claimsAmong(
 }
 
 /**
- * Whether `recordPath` may be claimed aside right now: a claim of it is there
- * whose claimer is not provably dead, or its directory could not be listed.
- * A claim is stale only when the store lock would break a holder recorded the
- * same way (`holderProvablyDead`): its pid is gone, or it runs a process with
- * another start fingerprint. A claim with no fingerprint and a live pid is
- * held.
+ * What one listing of a record's directory shows, read for a decision on the
+ * record being absent:
+ *
+ * - `claim-held` - a claim of the record whose claimer is not provably dead,
+ *   or a directory that could not be listed. A claim is stale only when the
+ *   store lock would break a holder recorded the same way
+ *   (`holderProvablyDead`): its pid is gone, or it runs a process with
+ *   another start fingerprint. A claim with no fingerprint and a live pid is
+ *   held.
+ * - `record-listed` - the record under its own name, and no claim held.
+ * - `neither`.
  */
-async function recordClaimedAside(recordPath: string): Promise<boolean> {
-  const claims = await listRecordClaims(recordPath);
-  if (claims === null) return true;
-  for (const { holder } of claims) {
+export type RecordListing = "claim-held" | "record-listed" | "neither";
+
+async function listRecord(recordPath: string): Promise<RecordListing> {
+  let entries: string[];
+  try {
+    entries = await readdir(dirname(recordPath));
+  } catch (cause) {
+    return isMissingDirectory(cause) ? "neither" : "claim-held";
+  }
+  const recordName = basename(recordPath);
+  for (const { holder } of claimsAmong(recordName, entries)) {
     if (!(await holderProvablyDead(holder.pid, holder.fingerprint))) {
-      return true;
+      return "claim-held";
     }
   }
-  return false;
+  return entries.includes(recordName) ? "record-listed" : "neither";
 }
 
 /**
  * The read for a decision that acts on a host-lifecycle record being absent:
  * {@link readRegularFileNoFollowProvingAbsence}, and an `absent` answer only
- * when no claim of the record is held either. A record claimed aside reads
- * `unreadable` (`record-claimed-aside`).
+ * when the record's directory, listed after that read, shows neither the
+ * record nor a held claim of it, and the record's name is still vacant when
+ * read once more. A record claimed aside reads `unreadable`
+ * (`record-claimed-aside`), and so does one the listing showed but the last
+ * read did not (`record-moved-during-read`): a claimer put it back before the
+ * listing, and another claimed it again after.
  *
- * The canonical name is read again after the claims are listed, and that read
- * is the answer. A claimer puts a record back by linking it to the canonical
- * name before it removes the claim, so a record that was aside at the first
- * read and whose claim was gone by the listing is back by the second read.
+ * Every put-back links the record to its name before it removes its claim,
+ * so a record that is there throughout - under its name or a held claim - is
+ * in the listing under one of the two, unless the listing itself misses an
+ * entry renamed while it runs. On Linux a directory that fits in one
+ * directory read, as the host home does, is listed under the lock a rename
+ * in it takes; a larger directory, or another system, has no such promise.
  */
 export async function readRecordProvingAbsence(
   recordPath: string,
 ): Promise<RegularFileNoFollowRead> {
   const read = await readRegularFileNoFollowProvingAbsence(recordPath);
   if (read.kind !== "absent") return read;
-  if (await recordClaimedAside(recordPath)) {
+  const listing = await listRecord(recordPath);
+  if (listing === "claim-held") {
     return { kind: "unreadable", cause: "record-claimed-aside" };
   }
-  return readRegularFileNoFollowProvingAbsence(recordPath);
+  const again = await readRegularFileNoFollowProvingAbsence(recordPath);
+  if (again.kind === "absent" && listing === "record-listed") {
+    return { kind: "unreadable", cause: "record-moved-during-read" };
+  }
+  return again;
 }
 
 /**
- * {@link recordClaimedAside} for a synchronous actuator, with the caller's
- * spawn-free existence probe standing in for the lock's asynchronous one; the
- * decision is the same {@link isHolderProvablyDead}. As in
- * {@link readRecordProvingAbsence}, a caller that finds no held claim reads
- * the canonical name again before it takes the record as absent.
+ * {@link listRecord} for a synchronous actuator, with the caller's spawn-free
+ * existence probe standing in for the lock's asynchronous one; the decision
+ * is the same {@link isHolderProvablyDead}. A caller follows it as
+ * {@link readRecordProvingAbsence} does: `claim-held` is presence, and
+ * otherwise the record is read once more, `record-listed` with that read
+ * absent being presence too.
  */
-export function recordClaimedAsideSync(
+export function listRecordSync(
   recordPath: string,
   processExists: (pid: number) => "exists" | "gone" | "unknown",
-): boolean {
+): RecordListing {
   let entries: string[];
   try {
     entries = readdirSync(dirname(recordPath));
   } catch (cause) {
-    if (isMissingDirectory(cause)) return false;
-    return true;
+    return isMissingDirectory(cause) ? "neither" : "claim-held";
   }
-  return claimsAmong(basename(recordPath), entries).some(
+  const recordName = basename(recordPath);
+  const held = claimsAmong(recordName, entries).some(
     ({ holder }) =>
       !isHolderProvablyDead({
         alive: processExists(holder.pid) !== "gone",
@@ -168,6 +192,8 @@ export function recordClaimedAsideSync(
         currentFingerprint: queryPidStartFingerprint(holder.pid),
       }),
   );
+  if (held) return "claim-held";
+  return entries.includes(recordName) ? "record-listed" : "neither";
 }
 
 /**
