@@ -114,7 +114,7 @@ describe("the wait with an old computer and a pool that lost only its connection
       seedPosition: undefined,
     });
     await scenario.settle();
-    scenario.first.stream()?.setStatus("reconnecting");
+    scenario.lose(scenario.first);
     await scenario.settle();
     scenario.type("vd");
     await scenario.settle();
@@ -123,7 +123,7 @@ describe("the wait with an old computer and a pool that lost only its connection
 
   function presentation(name: string): {
     readonly kind: string;
-    readonly targetHostId: string;
+    readonly targetHostId: string | null;
   } {
     return getEpicSessionController().readTabSnapshot(
       `epic-${name}`,
@@ -172,15 +172,10 @@ describe("the wait with an old computer and a pool that lost only its connection
   it("when the connection comes back instead, the pool saves the words and the window stays there", async () => {
     const { scenario, old, name } = await inTheBreak("old-then-back");
 
-    // The pool is back on the same session with the copy it had: it took no
-    // word the window still holds.
+    // The pool is back on the same session with the document it had.
     scenario.first.answers = true;
     scenario.first.answerPosition = CONFIRMED_POSITION + 1;
-    scenario.restart(scenario.first, {
-      minor: 5,
-      seed: scenario.first.doc,
-      seedPosition: CONFIRMED_POSITION,
-    });
+    scenario.reconnect(scenario.first);
     await scenario.settle();
 
     expect(textOf(scenario.first.doc, scenario.artifactId)).toEqual([
