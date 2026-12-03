@@ -780,7 +780,9 @@ export function useScreencastSession(
         sequence: frame.sequence,
         run,
       };
-      freshJpegReceipts.current ??= new WeakSet<ScreencastImage>();
+      if (freshJpegReceipts.current === null) {
+        freshJpegReceipts.current = new WeakSet<ScreencastImage>();
+      }
       freshJpegReceipts.current.add(image);
       hostSilence.noteJpegReceived(image);
       patchStreamState({ image });
