@@ -663,8 +663,8 @@ export class LandingSendStore {
 
   landingRecoveryUpgrades(
     windowId: string,
-  ): Readonly<Record<string, LandingRecoveryUpgrade>> {
-    if (!this.retirementReady() || !this.accountEvidenceReady()) return {};
+  ): Readonly<Record<string, LandingRecoveryUpgrade>> | null {
+    if (!this.retirementReady() || !this.accountEvidenceReady()) return null;
     return Object.fromEntries(
       this.knownChatSends.flatMap((send) => {
         const write = send.recoveryWrite;

@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { createDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
+import {
+  createDesktopPerWindowProjectionBridge,
+  drainActiveDesktopPerWindowProjection,
+  setActiveDesktopPerWindowProjectionBridge,
+} from "@/lib/windows/per-window-projection-debounce";
 import type { DesktopPerWindowStatePatch } from "@/lib/windows/types";
 
 /**
@@ -157,6 +161,73 @@ describe("createDesktopPerWindowProjectionBridge", () => {
       { landingDraftEdits: [confirm] },
       { landingDraftEdits: [confirm] },
     ]);
+    bridge.dispose();
+  });
+
+  it.each([false, true])(
+    "blocks Clear only if ordinary changes remain unapplied (%s)",
+    async (withOrdinaryChange) => {
+      const bridge = createDesktopPerWindowProjectionBridge({
+        update: () => Promise.resolve(undefined),
+      });
+      setActiveDesktopPerWindowProjectionBridge(bridge);
+      try {
+        await expect(
+          bridge.update({
+            ...(withOrdinaryChange ? { activeTabId: "tab-a" } : {}),
+            landingDraftEdits: [
+              {
+                kind: "confirm-recovery",
+                draftId: "draft-a",
+                token: "token-a",
+                clearRevision: 0,
+              },
+            ],
+          }),
+        ).rejects.toThrow("main did not apply the projection");
+        await expect(bridge.flush()).rejects.toThrow(
+          "main did not apply the projection",
+        );
+        if (withOrdinaryChange)
+          await expect(drainActiveDesktopPerWindowProjection()).rejects.toThrow(
+            "main did not apply the projection",
+          );
+        else
+          await expect(
+            drainActiveDesktopPerWindowProjection(),
+          ).resolves.toBeUndefined();
+      } finally {
+        setActiveDesktopPerWindowProjectionBridge(null);
+        bridge.dispose();
+      }
+    },
+  );
+
+  it("retains recovery confirmation on an unwritten acknowledgment", async () => {
+    const sent: DesktopPerWindowStatePatch[] = [];
+    const bridge = createDesktopPerWindowProjectionBridge({
+      update: (patch) => {
+        sent.push(patch);
+        return Promise.resolve(
+          sent.length === 1
+            ? { unwritten: true, reason: "window state file is unreadable" }
+            : { revision: 1 },
+        );
+      },
+    });
+    const patch: DesktopPerWindowStatePatch = {
+      landingDraftEdits: [
+        {
+          kind: "confirm-recovery",
+          draftId: "draft-a",
+          token: "token-a",
+          clearRevision: 0,
+        },
+      ],
+    };
+    await expect(bridge.update(patch)).rejects.toThrow("was not saved");
+    await bridge.flush();
+    expect(sent).toEqual([patch, patch]);
     bridge.dispose();
   });
 

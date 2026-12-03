@@ -636,14 +636,20 @@ export class DesktopStateStore {
    */
   acknowledgeLandingRecoveryWrites(
     candidates: readonly LandingRecoveryReceiptCandidate[],
-  ): void {
+  ): boolean {
+    let accepted = true;
     for (const candidate of candidates) {
+      if (this.durableRecoveryWrites.has(candidate.token)) continue;
       if (
         this.offeredRecoveryUpgrades.has(candidate.token) ||
         containsLandingRecovery(this.durableWindows, candidate)
-      )
+      ) {
         this.acknowledgedRecoveryUpgrades.add(candidate.token);
+      } else {
+        accepted = false;
+      }
     }
+    return accepted;
   }
 
   hasDurableLandingRecoveryWrite(token: string): boolean | null {

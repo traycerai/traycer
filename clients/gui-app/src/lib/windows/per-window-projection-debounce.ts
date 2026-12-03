@@ -14,8 +14,8 @@ interface DesktopPerWindowProjectionTarget {
 }
 
 let activeProjectionBridge: DesktopPerWindowProjectionBridge | null = null;
-/** Whether a bridge still holds a value main has not applied. */
-const owesByBridge = new WeakMap<
+/** Whether a bridge owes anything the accepted Clear cannot supersede. */
+const blocksClearByBridge = new WeakMap<
   DesktopPerWindowProjectionBridge,
   () => boolean
 >();
@@ -73,34 +73,42 @@ export function createDesktopPerWindowProjectionBridge(
         if (entry.send === sent) owed.delete(id);
       }
     };
-    const attempt = target.update(patch).then(
-      (acknowledgement) => {
-        if (!acknowledgement)
-          throw new Error("main did not apply the projection");
-        settle();
-        if (unwrittenSend !== null && unwrittenSend < sent) {
-          unwrittenSend = null;
-        }
-      },
-      (error: unknown) => {
-        // Ordinary changes may already be applied in main. Replaying them
-        // could undo a later change, but a confirmation can safely be sent
-        // again even if the failure happened before main received it.
-        settle();
-        const confirmations = patch.landingDraftEdits?.filter(
-          ({ kind }) => kind === "confirm-recovery",
-        );
-        if (confirmations !== undefined && confirmations.length > 0) {
-          const value = {
-            key: "landingDraftEdits",
-            patch: { landingDraftEdits: confirmations },
-          } as const;
-          owed.set(projectedId(value, sent), { value, send: sent });
-        }
-        unwrittenSend = Math.max(unwrittenSend ?? 0, sent);
-        throw error;
-      },
+    const retainConfirmation = (error: unknown): never => {
+      // Ordinary changes may already be applied in main. Replaying them
+      // could undo a later change, but a confirmation can safely be sent
+      // again even if the failure happened before main received it.
+      settle();
+      if (confirmations !== undefined && confirmations.length > 0) {
+        const value = {
+          key: "landingDraftEdits",
+          patch: { landingDraftEdits: confirmations },
+        } as const;
+        owed.set(projectedId(value, sent), { value, send: sent });
+      }
+      unwrittenSend = Math.max(unwrittenSend ?? 0, sent);
+      throw error;
+    };
+    const confirmations = patch.landingDraftEdits?.filter(
+      ({ kind }) => kind === "confirm-recovery",
     );
+    const attempt = target.update(patch).then((acknowledgement) => {
+      if (!acknowledgement)
+        throw new Error("main did not apply the projection");
+      if (
+        confirmations !== undefined &&
+        confirmations.length > 0 &&
+        typeof acknowledgement === "object" &&
+        "unwritten" in acknowledgement &&
+        acknowledgement.unwritten === true
+      )
+        retainConfirmation(
+          new Error("landing recovery confirmation was not saved"),
+        );
+      settle();
+      if (unwrittenSend !== null && unwrittenSend < sent) {
+        unwrittenSend = null;
+      }
+    }, retainConfirmation);
     const finished = attempt.catch(() => undefined);
     inFlight.add(finished);
     void finished.then(() => inFlight.delete(finished));
@@ -149,8 +157,23 @@ export function createDesktopPerWindowProjectionBridge(
       disposed = true;
     },
   };
-  owesByBridge.set(bridge, () => pendingPatch !== null || owed.size > 0);
+  blocksClearByBridge.set(
+    bridge,
+    () =>
+      (pendingPatch !== null &&
+        projectedValues(pendingPatch).some(blocksClear)) ||
+      [...owed.values()].some(({ value }) => blocksClear(value)),
+  );
   return bridge;
+}
+
+function blocksClear(value: ProjectedValue): boolean {
+  return (
+    value.key !== "landingDraftEdits" ||
+    value.patch.landingDraftEdits?.some(
+      ({ kind }) => kind !== "confirm-recovery",
+    ) === true
+  );
 }
 
 function projectedId(value: ProjectedValue, send: number): string {
@@ -211,9 +234,8 @@ export function flushActiveDesktopPerWindowProjection(): Promise<void> {
 }
 
 /**
- * Resolves once main has applied everything this window projected, written
- * or not. A send main applied is never sent again, so only a value it has
- * not applied could be pushed again later; this rejects while one is owed.
+ * Drain ordinary changes before Clear. Recovery confirmations may remain
+ * owed because an accepted Clear makes their original revision obsolete.
  */
 export async function drainActiveDesktopPerWindowProjection(): Promise<void> {
   const bridge = activeProjectionBridge;
@@ -221,7 +243,7 @@ export async function drainActiveDesktopPerWindowProjection(): Promise<void> {
   try {
     await bridge.flush();
   } catch (error) {
-    if (owesByBridge.get(bridge)?.() !== false) throw error;
+    if (blocksClearByBridge.get(bridge)?.() !== false) throw error;
   }
 }
 

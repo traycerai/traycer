@@ -1309,6 +1309,8 @@ function isAppliedRecoveryMutation(
 const lostRecoveryTransitions = [
   "move after lost recovery confirmation",
   "send after lost recovery confirmation",
+  "move while recovery ledger is held",
+  "send while recovery ledger is held",
 ] as const;
 type LostRecoveryTransition = (typeof lostRecoveryTransitions)[number];
 function isLostRecoveryTransition(
@@ -1320,6 +1322,7 @@ function isLostRecoveryTransition(
 const partialRecoveryScenarios = [
   ...appliedRecoveryMutations,
   ...lostRecoveryTransitions,
+  "clear with unwritten recovery confirmation",
   "sidecar",
   "recover image",
   "recover image after edit",
@@ -1375,6 +1378,37 @@ const heldOwnerEdit = {
   ],
 };
 
+async function confirmWithUnreadSendLedger({
+  main,
+  ledger,
+  apply,
+}: {
+  readonly main: DesktopStateTestMain;
+  readonly ledger: LandingSendsTestMain;
+  readonly apply: () => Promise<unknown>;
+}): Promise<unknown> {
+  const read = ledger.fs.readFile.bind(ledger.fs);
+  const unavailable = vi
+    .spyOn(ledger.fs, "readFile")
+    .mockImplementation((path) => {
+      if (path === join(main.directory, "landing-sends.json"))
+        throw Object.assign(new Error("send ledger is unreadable"), {
+          code: "EACCES",
+        });
+      return read(path);
+    });
+  try {
+    ledger.store.load();
+    expect(ledger.store.retirementReady()).toBe(false);
+    return await apply();
+  } finally {
+    unavailable.mockRestore();
+    ledger.store.load();
+    expect(ledger.store.retirementReady()).toBe(true);
+    expect(ledger.view().deliveries).toEqual([]);
+  }
+}
+
 interface MountedRecoveryOwner {
   readonly window: { readonly firstSnapshot: () => DesktopPerWindowSnapshot };
   readonly runtime: DraftRuntime;
@@ -1384,6 +1418,7 @@ interface MountedRecoveryOwner {
   readonly confirmationSent: Promise<void>;
   readonly releaseConfirmation: () => void;
   readonly mutationSaved: Promise<void>;
+  readonly clearLocal: () => Promise<void>;
   readonly flushBeforeMove: () => Promise<void>;
   readonly flushBeforeSend: () => Promise<void>;
   readonly beginLandingSend: typeof import("@/lib/epics/held-landing-sends").beginLandingSend;
@@ -1409,6 +1444,7 @@ async function mountRecoveryOwner({
     setActiveDesktopPerWindowProjectionBridge,
     flushActiveDesktopPerWindowProjection,
   } = await import("@/lib/windows/per-window-projection-debounce");
+  const { clearAllPersistedStores } = await import("@/lib/persist/wipe");
   const { beginLandingSend } = await import("@/lib/epics/held-landing-sends");
   const { draftRuntimeRegistry } =
     await import("@/stores/home/draft-runtime-registry");
@@ -1437,6 +1473,15 @@ async function mountRecoveryOwner({
         confirmationSent.resolve();
         if (loseConfirmation) {
           loseConfirmation = false;
+          if (
+            scenario === "move while recovery ledger is held" ||
+            scenario === "send while recovery ledger is held"
+          )
+            return confirmWithUnreadSendLedger({
+              main: restarted,
+              ledger: reopened,
+              apply: () => window.updateWindowState(patch),
+            });
           throw new Error("recovery confirmation did not reach main");
         }
         if (isAppliedRecoveryMutation(scenario))
@@ -1491,6 +1536,7 @@ async function mountRecoveryOwner({
     confirmationSent: confirmationSent.promise,
     releaseConfirmation: releaseConfirmation.resolve,
     mutationSaved: mutationSaved.promise,
+    clearLocal: () => clearAllPersistedStores({ hostClear: null }),
     flushBeforeMove: flushActiveDesktopPerWindowProjection,
     flushBeforeSend: landing.flushLandingDraftProjection,
     beginLandingSend,
@@ -1584,7 +1630,10 @@ async function checkLostRecoveryTransition({
   await owner.confirmationSent;
   Reflect.set(globalThis, "runnerHost", { windows: { windowId } });
 
-  if (scenario === "move after lost recovery confirmation") {
+  const moving =
+    scenario === "move after lost recovery confirmation" ||
+    scenario === "move while recovery ledger is held";
+  if (moving) {
     await owner.flushBeforeMove();
     ledger.openWindow("w6");
     const transfer = ledger.windows.moveLandingDraft(
@@ -1611,7 +1660,7 @@ async function checkLostRecoveryTransition({
   await ledger.disk.flush();
   expect(owner.window.firstSnapshot().landingDrafts).toEqual([]);
   const next = await restartImageLedger(main, ledger);
-  if (scenario === "move after lost recovery confirmation") {
+  if (moving) {
     const moved = next.reopened.openWindow("w6").firstSnapshot().landingDrafts;
     expect(moved.map(({ id }) => id)).toEqual([recovered.id]);
     expect(JSON.stringify(moved)).toContain(cropHash);
@@ -1632,6 +1681,51 @@ async function checkLostRecoveryTransition({
   expect(
     next.reopened.view().deliveries.filter(({ taken }) => taken),
   ).toHaveLength(1);
+}
+
+async function checkClearWithUnwrittenConfirmation(
+  owner: MountedRecoveryOwner,
+  main: DesktopStateTestMain,
+): Promise<void> {
+  const disk = join(main.directory, "desktop-windows.json");
+  const parked = join(main.directory, "desktop-windows-before-clear.json");
+  await rename(disk, parked);
+  await mkdir(disk);
+  let parkedOnDisk = true;
+  const restoreDisk = async (): Promise<void> => {
+    await rmdir(disk);
+    await rename(parked, disk);
+  };
+  try {
+    owner.runtime.confirmRecoveryUpgrade(
+      owner.runtime.store.getState().contentRevision,
+    );
+    await expect(owner.flushBeforeMove()).rejects.toThrow(/rename/);
+    const generation = main.service.clearFence()?.generation ?? 0;
+    const diskRestored = Promise.withResolvers<void>();
+    const stop = main.service.onChange((change) => {
+      if (change.kind !== "cleared") return;
+      diskRestored.resolve();
+    });
+    try {
+      const clear = owner.clearLocal();
+      // The main Clear is already accepted when it emits this notice, even
+      // if the failed window write still needs the next drain.
+      const accepted = await Promise.race([
+        diskRestored.promise.then(() => true),
+        clear.then(() => false),
+      ]);
+      expect(accepted).toBe(true);
+      await restoreDisk();
+      parkedOnDisk = false;
+      await clear;
+      expect(main.service.clearFence()?.generation).toBeGreaterThan(generation);
+    } finally {
+      stop();
+    }
+  } finally {
+    if (parkedOnDisk) await restoreDisk();
+  }
 }
 
 async function checkSiblingPartialRecovery({
@@ -1713,6 +1807,11 @@ async function checkSiblingPartialRecovery({
     expect(await readFile(disk, "utf8")).not.toContain(cropHash);
   owner.release();
   await owner.bridge.flush();
+  if (scenario === "clear with unwritten recovery confirmation") {
+    Reflect.set(globalThis, "runnerHost", { windows: { windowId } });
+    await checkClearWithUnwrittenConfirmation(owner, restarted);
+    return;
+  }
   if (isLostRecoveryTransition(scenario)) {
     await checkLostRecoveryTransition({
       scenario,

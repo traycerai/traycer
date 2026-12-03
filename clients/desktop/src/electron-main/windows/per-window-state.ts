@@ -63,7 +63,7 @@ export interface DeliveredLandingDrafts {
   ): void;
   landingRecoveryUpgrades?(
     windowId: string,
-  ): Readonly<Record<string, LandingRecoveryUpgrade>>;
+  ): Readonly<Record<string, LandingRecoveryUpgrade>> | null;
   checkLandingRecoveryWrites?(): void;
   activeLandingRecoveryClaims?(): ReadonlySet<string> | null;
   claimLandingRecoveryWrite?(
@@ -597,9 +597,10 @@ export class PerWindowState {
         }),
       ),
     );
-    this.store.acknowledgeLandingRecoveryWrites(
-      this.confirmedLandingRecoveries(windowId, patch),
-    );
+    const confirmations = this.confirmedLandingRecoveries(windowId, patch);
+    const confirmed =
+      confirmations !== null &&
+      this.store.acknowledgeLandingRecoveryWrites(confirmations);
     // Equal updates still inherit the record's pending durability.
     const durableWrite = this.store.setWindowSnapshots(
       entries,
@@ -623,6 +624,8 @@ export class PerWindowState {
           });
         }
       }
+      if (!confirmed)
+        throw new Error("landing recovery confirmation is pending");
       return acknowledgement;
     });
   }
@@ -648,25 +651,19 @@ export class PerWindowState {
   private confirmedLandingRecoveries(
     windowId: string,
     patch: PerWindowStatePatch,
-  ): readonly LandingRecoveryReceiptCandidate[] {
+  ): readonly LandingRecoveryReceiptCandidate[] | null {
+    const confirmations = (patch.landingDraftEdits ?? [])
+      .filter((edit) => edit.kind === "confirm-recovery")
+      .filter(
+        ({ clearRevision }) => clearRevision === this.landingClearRevision,
+      );
+    if (confirmations.length === 0) return [];
     const claims = this.delivered?.landingRecoveryUpgrades?.(windowId);
-    if (claims === undefined) return [];
-    return (patch.landingDraftEdits ?? []).flatMap((edit) => {
-      if (
-        edit.kind !== "confirm-recovery" ||
-        edit.clearRevision !== this.landingClearRevision
-      )
-        return [];
-      const claim = claims[edit.draftId];
-      return claim?.token === edit.token
-        ? [
-            {
-              windowId,
-              draftId: edit.draftId,
-              token: edit.token,
-              fingerprint: claim.fingerprint,
-            },
-          ]
+    if (claims === null) return null;
+    return confirmations.flatMap(({ draftId, token }) => {
+      const claim = claims?.[draftId];
+      return claim?.token === token
+        ? [{ windowId, draftId, token, fingerprint: claim.fingerprint }]
         : [];
     });
   }
