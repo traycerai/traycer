@@ -49,7 +49,7 @@ describe("PromotableModalFrame", () => {
           onPromote={() => {}}
           onClose={() => {}}
           onEscapeKeyDown={() => {}}
-          onOpenAutoFocus={undefined}
+          focusOnOpen
         >
           <div data-testid="modal-body">body</div>
         </PromotableModalFrame>
