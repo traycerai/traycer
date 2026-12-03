@@ -680,7 +680,7 @@ function createRig(): Rig {
     },
     async peerEnters(artifactId, authorityEpoch): Promise<void> {
       const peer = peerOf(artifactId);
-      peer.setLocalState({ user: "peer" });
+      peer.setLocalState({ user: { name: "peer", color: "#336699" } });
       newestBody(artifactId).onAwareness(
         awarenessFrame(artifactId, authorityEpoch),
         encodeAwarenessUpdate(peer, [peer.clientID]),
