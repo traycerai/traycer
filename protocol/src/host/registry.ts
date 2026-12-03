@@ -828,6 +828,8 @@ import {
   hostGetRateLimitUsageV40,
   hostGetRateLimitUsageV50,
   hostGetRateLimitUsageV60,
+  hostGetRateLimitUsageV61,
+  hostGetRateLimitUsageUpgradeV60ToV61,
   hostGetRateLimitUsageUpgradeV10ToV11,
   hostGetRateLimitUsageUpgradeV11ToV12,
   hostGetRateLimitUsageUpgradeV12ToV20,
@@ -15092,11 +15094,15 @@ const HOST_RPC_RATE_LIMIT_REGISTRY_DEFINITION = {
       },
     },
     6: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostGetRateLimitUsageV60,
           upgradeFromPreviousVersion: hostGetRateLimitUsageUpgradeV50ToV60,
+        },
+        1: {
+          contract: hostGetRateLimitUsageV61,
+          upgradeFromPreviousVersion: hostGetRateLimitUsageUpgradeV60ToV61,
         },
       },
       downgradePathsFromLatest: {

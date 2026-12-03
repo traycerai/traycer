@@ -2736,6 +2736,7 @@ function RateLimitProviderProfileRow({
   };
 }): ReactNode {
   const client = useHostClient();
+  const { openSettings } = useSystemTabModalActions();
   const refreshProfileStatus =
     useProvidersRefreshProfileStatusForClient(client);
   const cardRef = useRevealedProfileCard(
@@ -2812,16 +2813,42 @@ function RateLimitProviderProfileRow({
           onSetProfileEnabled={onSetProfileEnabled}
         />
       </div>
-      <ProfileInventoryUsage
-        profile={profile}
-        isFetching={query.isFetching}
-        disabledWithoutUsage={disabledWithoutUsage}
-        signedOutWithoutUsage={signedOutWithoutUsage}
-        state={state}
-        variant={variant}
-        profileId={profileId}
-        openOpenCodeModelProviders={openOpenCodeModelProviders}
-      />
+      {state.kind === "unavailable" &&
+      state.provider === "antigravity" &&
+      state.reason === "not_signed_in" ? (
+        <button
+          type="button"
+          className="text-left text-ui-xs text-muted-foreground underline"
+          onClick={() => {
+            useProvidersFocusStore.getState().setProfileFocus({
+              harnessId: providerIdToGuiHarnessId(providerId),
+              hostId: client.getActiveHostId(),
+              profileId: profile.profileId,
+              startSignIn: true,
+            });
+            openSettings({
+              section: "providers",
+              resetToGeneral: false,
+              tab: null,
+              draft: null,
+              hostId: null,
+            });
+          }}
+        >
+          Sign in to see usage
+        </button>
+      ) : (
+        <ProfileInventoryUsage
+          profile={profile}
+          isFetching={query.isFetching}
+          disabledWithoutUsage={disabledWithoutUsage}
+          signedOutWithoutUsage={signedOutWithoutUsage}
+          state={state}
+          variant={variant}
+          profileId={profileId}
+          openOpenCodeModelProviders={openOpenCodeModelProviders}
+        />
+      )}
     </div>
   );
 }

@@ -323,8 +323,14 @@ export function rateLimitFamilyAffectsModel(
   modelTokens: ReadonlySet<string>,
 ): boolean {
   if (family === null) return true;
-  const familyTokens = rateLimitMatchTokens(family).filter(
-    (token) => /[a-z]/.test(token) && !PROVIDER_GENERIC_TOKENS.has(token),
+  const tokens = rateLimitMatchTokens(family);
+  // Claude/GPT is a shared third-party pool, not a Claude model family.
+  const thirdPartyPool = tokens.includes("claude") && tokens.includes("gpt");
+  const familyTokens = tokens.filter(
+    (token) =>
+      /[a-z]/.test(token) &&
+      (!PROVIDER_GENERIC_TOKENS.has(token) ||
+        (thirdPartyPool && token === "claude")),
   );
   if (familyTokens.length === 0) return true;
   if (![...modelTokens].some(isInformativeModelToken)) return true;
