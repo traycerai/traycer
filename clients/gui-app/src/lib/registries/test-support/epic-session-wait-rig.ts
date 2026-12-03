@@ -19,7 +19,10 @@
 import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
 import { act, cleanup, waitFor } from "@testing-library/react";
 import * as Y from "yjs";
-import { artifactSubscribeServerFrameSchemaV13 } from "@traycer/protocol/host/epic/artifact-subscribe";
+import {
+  artifactSubscribeServerFrameSchemaV13,
+  artifactSubscribeServerFrameSchemaV15,
+} from "@traycer/protocol/host/epic/artifact-subscribe";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
@@ -71,6 +74,8 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 const COMPUTER_HOST_ID = "host-a";
+const POOL_FIRST_POSITION = 10;
+const COMPUTER_FIRST_POSITION = 5;
 
 /** What every document says before anyone types. */
 export const WAIT_RIG_BASE_TEXT = "published words";
@@ -301,6 +306,13 @@ export interface WaitRig {
   candidateAt(sessionIndex: number): WaitRigComputer;
   /** The pool's task state changes: a record is revised and the lane sends it. */
   poolTaskStateChanges(artifactId: string): Promise<void>;
+  /**
+   * From now on both servers state positions on the chain: the pool on each
+   * answer, the computer on its seed and on the save it takes in. A computer's
+   * copy of a document it never takes the save of stays at its first position,
+   * which is below the pool's.
+   */
+  statePositions(): void;
   /** The computer goes away: the pool serves the task again. */
   computerGoesAway(): void;
   /**
@@ -422,6 +434,11 @@ export async function openWaitRig(options: {
   );
   const stateSeqByComputer = new Map<string, number>();
   let poolStateSeq = 0;
+  // Once servers state positions: the pool's last answered position per
+  // document, and the position the computer's copy stands at.
+  let positioned = false;
+  const poolPosition = new Map<string, number>();
+  const computerPosition = new Map<string, number>();
   useAuthStore.setState({
     status: "signed-in",
     profile: {
@@ -617,11 +634,18 @@ export async function openWaitRig(options: {
   const laneAnswer = async (
     lane: CapturedPoolBodyLane,
     epoch: string,
-    guid: string,
-    doc: Y.Doc,
+    answer: {
+      readonly guid: string;
+      readonly doc: Y.Doc;
+      readonly publishedSeq: number | undefined;
+    },
   ): Promise<void> => {
     await act(async () => {
-      deliverDocAck(lane, epoch, guid, encodeDocStateVectorBase64(doc));
+      deliverPositionedDocAck(lane, epoch, {
+        docGuid: answer.guid,
+        coverageStateVectorBase64: encodeDocStateVectorBase64(answer.doc),
+        publishedSeq: answer.publishedSeq,
+      });
       await Promise.resolve();
     });
     await flush();
@@ -728,12 +752,16 @@ export async function openWaitRig(options: {
     poolAnswers: (artifactId) => {
       const d = document(artifactId);
       d.poolAnsweredTook = d.poolTook;
-      return laneAnswer(
-        poolLaneOf(artifactId),
-        poolEpoch,
-        d.poolGuid,
-        d.poolDoc,
-      );
+      let position: number | undefined;
+      if (positioned) {
+        position = (poolPosition.get(artifactId) ?? POOL_FIRST_POSITION) + 1;
+        poolPosition.set(artifactId, position);
+      }
+      return laneAnswer(poolLaneOf(artifactId), poolEpoch, {
+        guid: d.poolGuid,
+        doc: d.poolDoc,
+        publishedSeq: position,
+      });
     },
     otherPersonTypesOnPool: async (artifactId, words) => {
       const d = document(artifactId);
@@ -816,6 +844,9 @@ export async function openWaitRig(options: {
       if (frame.kind !== "delta") throw new Error("expected a state delta");
       act(() => poolSession.state.onDelta(frame));
       await flush();
+    },
+    statePositions: () => {
+      positioned = true;
     },
     computerGoesAway: () => {
       authority.goCold(COMPUTER_HOST_ID);
@@ -1097,12 +1128,13 @@ export async function openWaitRig(options: {
       const lane = await rig.computerLane(computer, artifactId);
       const d = document(artifactId);
       await act(async () => {
-        deliverDoc(
-          lane,
-          computer.epoch,
-          computerGuid(computer, d),
-          d.computerDoc,
-        );
+        deliverPositionedDoc(lane, computer.epoch, {
+          docGuid: computerGuid(computer, d),
+          doc: d.computerDoc,
+          publishedSeq: positioned
+            ? (computerPosition.get(artifactId) ?? COMPUTER_FIRST_POSITION)
+            : undefined,
+        });
         await Promise.resolve();
       });
       await flush();
@@ -1115,8 +1147,18 @@ export async function openWaitRig(options: {
         Y.encodeStateVector(d.computerDoc),
       );
       Y.applyUpdate(d.computerDoc, save);
+      let position: number | undefined;
+      if (positioned) {
+        // The computer's copy stands where the pool's last answer was.
+        position = poolPosition.get(artifactId) ?? POOL_FIRST_POSITION;
+        computerPosition.set(artifactId, position);
+      }
       await act(async () => {
-        deliverDocUpdate(lane, computer.epoch, computerGuid(computer, d), save);
+        deliverPositionedDocUpdate(lane, computer.epoch, {
+          docGuid: computerGuid(computer, d),
+          update: save,
+          publishedSeq: position,
+        });
         await Promise.resolve();
       });
       await flush();
@@ -1133,12 +1175,11 @@ export async function openWaitRig(options: {
         computerTookByLane.set(lane, lane.updates.length);
         taken += fresh.length;
         for (const { update } of fresh) Y.applyUpdate(d.computerDoc, update);
-        await laneAnswer(
-          lane,
-          computer.epoch,
-          computerGuid(computer, d),
-          d.computerDoc,
-        );
+        await laneAnswer(lane, computer.epoch, {
+          guid: computerGuid(computer, d),
+          doc: d.computerDoc,
+          publishedSeq: undefined,
+        });
       }
       return taken;
     },
@@ -1156,16 +1197,63 @@ function deliverDoc(
   docGuid: string,
   doc: Y.Doc,
 ): void {
-  const frame = artifactSubscribeServerFrameSchemaV13.parse({
+  deliverPositionedDoc(lane, authorityEpoch, {
+    docGuid,
+    doc,
+    publishedSeq: undefined,
+  });
+}
+
+function deliverPositionedDoc(
+  lane: CapturedPoolBodyLane,
+  authorityEpoch: string,
+  {
+    docGuid,
+    doc,
+    publishedSeq,
+  }: {
+    readonly docGuid: string;
+    readonly doc: Y.Doc;
+    readonly publishedSeq: number | undefined;
+  },
+): void {
+  const frame = artifactSubscribeServerFrameSchemaV15.parse({
     kind: "doc",
     hasBinaryPayload: true,
     authorityEpoch,
     artifactId: lane.artifactId,
     docGuid,
     stateVectorBase64: encodeDocStateVectorBase64(doc),
+    ...(publishedSeq === undefined ? {} : { publishedSeq }),
   });
   if (frame.kind !== "doc") throw new Error("expected artifact doc frame");
   lane.callbacks.onDoc(frame, Y.encodeStateAsUpdate(doc));
+}
+
+function deliverPositionedDocAck(
+  lane: CapturedPoolBodyLane,
+  authorityEpoch: string,
+  {
+    docGuid,
+    coverageStateVectorBase64,
+    publishedSeq,
+  }: {
+    readonly docGuid: string;
+    readonly coverageStateVectorBase64: string;
+    readonly publishedSeq: number | undefined;
+  },
+): void {
+  const frame = artifactSubscribeServerFrameSchemaV15.parse({
+    kind: "docAck",
+    hasBinaryPayload: false,
+    authorityEpoch,
+    artifactId: lane.artifactId,
+    docGuid,
+    coverageStateVectorBase64,
+    ...(publishedSeq === undefined ? {} : { publishedSeq }),
+  });
+  if (frame.kind !== "docAck") throw new Error("expected coverage frame");
+  lane.callbacks.onDocAck(frame);
 }
 
 function deliverDocAck(
@@ -1174,16 +1262,36 @@ function deliverDocAck(
   docGuid: string,
   coverageStateVectorBase64: string,
 ): void {
-  const frame = artifactSubscribeServerFrameSchemaV13.parse({
-    kind: "docAck",
-    hasBinaryPayload: false,
+  deliverPositionedDocAck(lane, authorityEpoch, {
+    docGuid,
+    coverageStateVectorBase64,
+    publishedSeq: undefined,
+  });
+}
+
+function deliverPositionedDocUpdate(
+  lane: CapturedPoolBodyLane,
+  authorityEpoch: string,
+  {
+    docGuid,
+    update,
+    publishedSeq,
+  }: {
+    readonly docGuid: string;
+    readonly update: Uint8Array;
+    readonly publishedSeq: number | undefined;
+  },
+): void {
+  const frame = artifactSubscribeServerFrameSchemaV15.parse({
+    kind: "docUpdate",
+    hasBinaryPayload: true,
     authorityEpoch,
     artifactId: lane.artifactId,
     docGuid,
-    coverageStateVectorBase64,
+    ...(publishedSeq === undefined ? {} : { publishedSeq }),
   });
-  if (frame.kind !== "docAck") throw new Error("expected coverage frame");
-  lane.callbacks.onDocAck(frame);
+  if (frame.kind !== "docUpdate") throw new Error("expected update frame");
+  lane.callbacks.onDocUpdate(frame, update);
 }
 
 function deliverDocUpdate(
@@ -1192,13 +1300,9 @@ function deliverDocUpdate(
   docGuid: string,
   update: Uint8Array,
 ): void {
-  const frame = artifactSubscribeServerFrameSchemaV13.parse({
-    kind: "docUpdate",
-    hasBinaryPayload: true,
-    authorityEpoch,
-    artifactId: lane.artifactId,
+  deliverPositionedDocUpdate(lane, authorityEpoch, {
     docGuid,
+    update,
+    publishedSeq: undefined,
   });
-  if (frame.kind !== "docUpdate") throw new Error("expected update frame");
-  lane.callbacks.onDocUpdate(frame, update);
 }
