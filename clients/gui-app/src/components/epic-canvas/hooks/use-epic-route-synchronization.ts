@@ -48,6 +48,7 @@ import {
   useCloudChatDeletions,
 } from "@/lib/chats/cloud-chat-deletions";
 import {
+  cloudRowIsViewersOwn,
   cloudRowKeepsChatTileLive,
   landingCloudChat,
 } from "@/lib/chats/unified-chat-list";
@@ -186,7 +187,7 @@ export function useEpicRouteSynchronization(
         intent.poolChats !== undefined &&
         (armChatsSettled ||
           records.some((record) => record.type === "chat") ||
-          landingCloudChat(poolRows) !== null),
+          poolRows.some(cloudRowIsViewersOwn)),
     };
   }, [
     poolServesTask,

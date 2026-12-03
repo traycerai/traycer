@@ -1938,61 +1938,68 @@ describe("useEpicRouteSynchronization", () => {
     });
   });
 
-  it("waits for a private team chat in a sleeping sandbox after the pool answers empty", async () => {
-    await withRealCanvas(
-      "Pool-served task with a team sandbox",
-      async ({ tabId, mount }) => {
-        const owner = remoteEntry("team-sandbox", {
-          ...sandboxFacts("team-1"),
-          state: "suspended",
-        });
-        testState.useRealResolver = true;
-        testState.sessionHostId = POOL_HOST_ID;
-        testState.cloudChatListAnswered = false;
-        testState.records = [landingRecord("spec-1", "spec")];
-        const sleepingOwner: RemoteHostDirectoryEntry = {
-          ...owner,
-          transportDialability: "not-dialable",
-          remoteStatus: { ...owner.remoteStatus, connectivity: "offline" },
-        };
-        testState.hostDirectory = { [owner.hostId]: sleepingOwner };
-        testState.cloudArmSettled = false;
-        testState.servingWitness = {
-          verdictFor: () => "at-rest",
-          subscribe: () => () => undefined,
-          retain: () => () => undefined,
-          reopen: () => undefined,
-          servingFor: () => null,
-        };
+  it.each([{ olderPoolChat: false }, { olderPoolChat: true }])(
+    "waits for a private team chat in a sleeping sandbox (older pool chat: $olderPoolChat)",
+    async ({ olderPoolChat }) => {
+      await withRealCanvas(
+        "Pool-served task with a team sandbox",
+        async ({ tabId, mount }) => {
+          const owner = remoteEntry("team-sandbox", {
+            ...sandboxFacts("team-1"),
+            state: "suspended",
+          });
+          testState.useRealResolver = true;
+          testState.sessionHostId = POOL_HOST_ID;
+          testState.cloudChatListAnswered = false;
+          testState.records = [landingRecord("spec-1", "spec")];
+          const sleepingOwner: RemoteHostDirectoryEntry = {
+            ...owner,
+            transportDialability: "not-dialable",
+            remoteStatus: { ...owner.remoteStatus, connectivity: "offline" },
+          };
+          testState.hostDirectory = { [owner.hostId]: sleepingOwner };
+          testState.cloudArmSettled = false;
+          testState.servingWitness = {
+            verdictFor: () => "at-rest",
+            subscribe: () => () => undefined,
+            retain: () => () => undefined,
+            reopen: () => undefined,
+            servingFor: () => null,
+          };
 
-        const intent = routeIntent(tabId, undefined, undefined);
-        const hook = mount(intent);
-        hook.rerender({ ...intent, poolChats: [] });
-        expect(openedTileIds()).toEqual([]);
+          const intent = routeIntent(tabId, undefined, undefined);
+          const hook = mount(intent);
+          const poolChats = olderPoolChat
+            ? [cloudRow("older-collaborator", false)]
+            : [];
+          hook.rerender({ ...intent, poolChats });
+          expect(openedTileIds()).toEqual([]);
 
-        testState.cloudArmRows = [
-          {
-            ...cloudRow("team-chat", false),
-            ownerHostId: owner.hostId,
-            identity: {
-              taskId: EPIC_ID,
-              chatId: "team-chat",
-              ownerUserId: "team-1",
+          testState.cloudArmRows = [
+            {
+              ...cloudRow("team-chat", false),
+              ownerHostId: owner.hostId,
+              identity: {
+                taskId: EPIC_ID,
+                chatId: "team-chat",
+                ownerUserId: "team-1",
+              },
+              visibility: "private",
+              metadataUpdatedAt: 2,
             },
-            visibility: "private",
-          },
-        ];
-        testState.cloudArmSettled = true;
-        hook.rerender({ ...intent, poolChats: [] });
+          ];
+          testState.cloudArmSettled = true;
+          hook.rerender({ ...intent, poolChats });
 
-        await waitFor(() => {
-          expect(openedTileRefs()).toMatchObject([
-            { id: "team-chat", type: "chat", hostId: owner.hostId },
-          ]);
-        });
-      },
-    );
-  });
+          await waitFor(() => {
+            expect(openedTileRefs()).toMatchObject([
+              { id: "team-chat", type: "chat", hostId: owner.hostId },
+            ]);
+          });
+        },
+      );
+    },
+  );
 
   it("opens the chat that follows a first batch of html on a canvas with no layout", async () => {
     await withRealCanvas("No layout", async ({ store, tabId, mount }) => {
