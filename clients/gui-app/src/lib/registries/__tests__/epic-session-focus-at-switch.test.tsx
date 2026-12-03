@@ -292,7 +292,8 @@ describe("the document stays typeable while the window moves from the pool to th
 it("a pool rollout keeps the focus and caret for the first key after the new pool's document appears", async () => {
   const rig = await open([BASE], undefined);
   await rig.clickInto(0, "published".length);
-  await typedAndAnswered(rig, " vda");
+  await rig.press(" vda");
+  await rig.poolAnswersAll(72);
   expect(rig.servers.snapshot().pool).toEqual(["published vda words"]);
 
   await rig.servers.newPoolSeeds({

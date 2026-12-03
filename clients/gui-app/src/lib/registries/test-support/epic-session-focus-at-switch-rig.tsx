@@ -202,13 +202,6 @@ export async function openFocusRig(
     if (active === chatInput()) return "chat-input";
     return "elsewhere";
   };
-  const settleSelection = async () => {
-    // The selection change reaches the editor on a later task.
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-  };
   const placeSelection = async (
     paragraph: number,
     from: number,
@@ -221,12 +214,14 @@ export async function openFocusRig(
     act(() => root.focus());
     const start = textNodeAt(line, from);
     const end = textNodeAt(line, to);
-    act(() => {
-      window
-        .getSelection()
-        ?.setBaseAndExtent(start.node, start.offset, end.node, end.offset);
+    await act(async () => {
+      const selection = window.getSelection();
+      if (selection === null) throw new Error("expected the DOM selection");
+      selection.setBaseAndExtent(start.node, start.offset, end.node, end.offset);
+      // Deliver the user's DOM selection before jsdom's deferred event races
+      // with the editor's focus synchronization.
+      document.dispatchEvent(new Event("selectionchange"));
     });
-    await settleSelection();
   };
 
   let poolAnswered = 0;
@@ -239,8 +234,9 @@ export async function openFocusRig(
     clickInto: (paragraph, offset) => placeSelection(paragraph, offset, offset),
     selectRange: placeSelection,
     clickIntoChatInput: async () => {
-      act(() => chatInput().focus());
-      await settleSelection();
+      await act(async () => {
+        await user.click(chatInput());
+      });
     },
     press: async (keys) => {
       await act(async () => {
