@@ -90,10 +90,10 @@ function mirrorTransport(base) {
   if (header && isStagingToolsMirror(base)) {
     return {
       base: "https://storage.googleapis.com/traycer-releases-dev",
-      options: ["--max-redirs", "0", "--header", `@${header}`],
+      privateReadOptions: ["--max-redirs", "0", "--header", `@${header}`],
     };
   }
-  return { base: base?.replace(/\/$/, ""), options: [] };
+  return { base: base?.replace(/\/$/, ""), privateReadOptions: [] };
 }
 
 function download(entry, destination, mirror) {
@@ -122,7 +122,7 @@ function download(entry, destination, mirror) {
           String(seconds),
           "--output",
           stage,
-          ...(origin === "mirror" ? transport.options : []),
+          ...(origin === "mirror" ? transport.privateReadOptions : []),
           "--url",
           url,
         ],
@@ -136,6 +136,11 @@ function download(entry, destination, mirror) {
       return url;
     } catch (error) {
       fs.rmSync(stage, { force: true });
+      // The trusted outage check must prove that the private mirror supplied the bytes.
+      if (origin === "mirror" && transport.privateReadOptions.length > 0)
+        throw new Error(
+          `Private staging mirror failed for ${objectKey(entry)}`,
+        );
       // Never forward curl stderr: a transport's response may include credentials.
       console.log(
         `[ci-tools] ${entry.name}: ${origin} failed verification or transport`,
@@ -190,7 +195,7 @@ function downloadHookArchive(hook, destination, mirror) {
         "180",
         "--output",
         stage,
-        ...transport.options,
+        ...transport.privateReadOptions,
         "--url",
         `${transport.base}/${hook.objectKey}`,
       ],

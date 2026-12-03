@@ -62,8 +62,13 @@ async function main() {
     throw new Error("Cold setup is restricted to GitHub Actions runners");
   const [operation, cold, blackhole, mirror] = process.argv.slice(2);
   if (operation === "restore") {
-    if (process.env.CI_TOOLS_STAGING_HEADER_FILE)
+    if (process.env.CI_TOOLS_STAGING_HEADER_FILE) {
       fs.rmSync(process.env.CI_TOOLS_STAGING_HEADER_FILE, { force: true });
+      fs.appendFileSync(
+        process.env.GITHUB_ENV,
+        "CI_TOOLS_STAGING_HEADER_FILE=\n",
+      );
+    }
     if (!fs.existsSync(stateFile)) return;
     const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
     if (process.platform === "linux") {
