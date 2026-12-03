@@ -308,6 +308,25 @@ export function cloudRowIsViewersOwn(chat: CloudChatSummary): boolean {
   return chat.isOwnedByViewer;
 }
 
+/**
+ * Whether this cloud row proves a live chat tile bound to `tileHostId` still
+ * names an existing chat: the record-liveness question, never the
+ * published-copy fallback's, which stays on the viewer's own rows.
+ *
+ * The viewer's own row with the tile's id does, as before. So does a
+ * collaborator's row OWNED by the tile's host: a host mints its chat ids, so
+ * the same id on the same host is the same chat. That is the tile a
+ * collaborator's chat opens when its owner is the host serving this task. A
+ * collaborator's row on another host is a different chat that happens to share
+ * the id, and proves nothing.
+ */
+export function cloudRowKeepsChatTileLive(
+  chat: CloudChatSummary,
+  tileHostId: string,
+): boolean {
+  return cloudRowIsViewersOwn(chat) || chat.ownerHostId === tileHostId;
+}
+
 /** The cloud's content-activity clock for one chat row. */
 export function cloudChatLastActiveAt(chat: CloudChatSummary): number {
   return chat.publishedAt ?? chat.metadataUpdatedAt;

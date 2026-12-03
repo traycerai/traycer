@@ -2705,6 +2705,69 @@ describe("useEpicRouteSynchronization", () => {
     );
   });
 
+  // The other half of the same rule: a collaborator's chat owned by THIS host
+  // is the chat a same-host tile names, because a host mints its chat ids. A
+  // landing opens exactly that tile, and the sweep must not close it.
+  it("keeps a record-less chat tile whose collaborator row is owned by the tile's host", async () => {
+    testState.autoOpenTarget = null;
+    testState.records = [{ id: "live-artifact" }];
+    testState.cloudCollaboratorChatIds = new Set(["collaborator-chat"]);
+    testState.cloudOwnerHostId = "host-1";
+    const collaboratorChat: EpicCanvasTileRef = {
+      id: "collaborator-chat",
+      instanceId: "inst-collaborator-chat",
+      type: "chat",
+      name: "Collaborator's chat on this host",
+      hostId: "host-1",
+    };
+    const removedArtifact = specTile(
+      "removed-artifact",
+      "inst-removed-artifact",
+      "Removed artifact",
+    );
+    testState.canvasRoot = {
+      kind: "pane",
+      id: "group-1",
+      tabInstanceIds: [collaboratorChat.instanceId, removedArtifact.instanceId],
+      activeTabId: collaboratorChat.instanceId,
+      previewTabId: null,
+      activationHistory: [collaboratorChat.instanceId],
+    };
+    testState.canvasTiles = {
+      [collaboratorChat.instanceId]: collaboratorChat,
+      [removedArtifact.instanceId]: removedArtifact,
+    };
+
+    renderHook(
+      (intent: EpicRouteFocusIntent) => useEpicRouteSynchronization(intent),
+      {
+        initialProps: {
+          epicId: EPIC_ID,
+          tabId: TAB_ID,
+          focusedAt: undefined,
+          focusArtifactId: undefined,
+          focusThreadId: undefined,
+          focusPaneId: undefined,
+          focusTileInstanceId: undefined,
+        },
+      },
+    );
+
+    // The removed artifact closing proves the sweep ran with authority.
+    await waitFor(() => {
+      expect(testState.canvasStore.closeCanvasTab).toHaveBeenCalledWith(
+        TAB_ID,
+        "group-1",
+        removedArtifact.instanceId,
+      );
+    });
+    expect(testState.canvasStore.closeCanvasTab).not.toHaveBeenCalledWith(
+      TAB_ID,
+      "group-1",
+      collaboratorChat.instanceId,
+    );
+  });
+
   it("keeps editor focus when a canvas mutation re-runs an already-applied nested focus target", async () => {
     testState.nestedFocusEnabled = true;
     setSinglePaneCanvas(

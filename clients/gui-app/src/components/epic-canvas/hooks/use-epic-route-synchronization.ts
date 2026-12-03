@@ -41,7 +41,7 @@ import {
 import { useEnvironmentArmChats } from "@/hooks/environment/use-environment-arms";
 import { armRowNamesHeldChat } from "@/lib/chats/compose-task-chat-list";
 import {
-  cloudRowIsViewersOwn,
+  cloudRowKeepsChatTileLive,
   landingCloudChat,
 } from "@/lib/chats/unified-chat-list";
 import {
@@ -790,16 +790,18 @@ export function useEpicRouteSynchronization(
     if (!recordSweepRuns) return;
     const liveIds = new Set(records.map((record) => record.id));
     const hasLiveRecord = (id: string) => liveIds.has(id);
-    // VIEWER-OWNED rows only, matching `usePublishedChatFallbackRef`'s own
-    // filter: `chatId` is host-minted and the list carries collaborators'
-    // rows too, so an id-only set could keep a deleted viewer-owned tab open
-    // on the strength of a collaborator's row - a row the substitution
-    // resolver would then (correctly) refuse to serve, leaving the tab
-    // permanently loading instead of closed.
+    // Only rows that prove a same-host tile's chat, the predicate
+    // `usePublishedChatFallbackRef` gates on too: `chatId` is host-minted and
+    // the list carries collaborators' rows, so an id-only set could keep a
+    // deleted viewer-owned tab open on the strength of another host's chat
+    // that shares its id. Tiles bound to another host returned above in
+    // `isTileRefRecordLive`, so the projection host is the tile's host here.
     const cloudKnownIds = new Set(
-      (cloudChats.data?.chats ?? [])
-        .filter(cloudRowIsViewersOwn)
-        .map((chat) => chat.identity.chatId),
+      activeHostId === null
+        ? []
+        : (cloudChats.data?.chats ?? [])
+            .filter((chat) => cloudRowKeepsChatTileLive(chat, activeHostId))
+            .map((chat) => chat.identity.chatId),
     );
     const isCloudKnown = (id: string) => cloudKnownIds.has(id);
     const recordContext = {
