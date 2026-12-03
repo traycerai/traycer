@@ -16,10 +16,10 @@ import {
   openWaitRig,
   useWaitRigHooks,
   WAIT_RIG_BASE_TEXT,
-  type WaitRig,
 } from "@/lib/registries/test-support/epic-session-wait-rig";
 import {
   computerHoldsItsOwnHistory,
+  expectNeverReadOnly,
   expectTypedWordsOnce,
 } from "@/lib/registries/test-support/epic-session-wait-rig-more";
 
@@ -27,13 +27,6 @@ const COMPUTER = "host-a";
 
 describe("documents the pool's copy states no position for", () => {
   useWaitRigHooks();
-
-  const expectNeverReadOnly = (rig: WaitRig): void => {
-    expect(rig.presentations.length).toBeGreaterThan(0);
-    for (const seen of rig.presentations) {
-      expect(seen).not.toMatch(/^(establishing|failed):/);
-    }
-  };
 
   it("a room document with a batch the pool has not answered, and a computer that is ready on the copy from before it with a history of its own: the batch is carried once and the window reads synced", async () => {
     const rig = await openWaitRig({
