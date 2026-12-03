@@ -10,6 +10,11 @@ import {
   type ArtifactSeedCoverage,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import * as Y from "yjs";
+import {
+  bodyHoldsChanges,
+  readBodyChanges,
+  type BodyChanges,
+} from "./body-change-in-copy";
 import { snapshotContainsSnapshot } from "./body-update-coverage";
 import type { AcknowledgedBodyCarry } from "./worker/named-body-obligations";
 import { artifactProofSchema } from "./worker/artifact-replay-schema";
@@ -235,6 +240,65 @@ export function proveAcknowledgedArchive(
     ]),
   );
   return { seedSnapshot: Y.encodeSnapshot(destination.snapshot), cuts };
+}
+
+/**
+ * The changes last read from a confirmed copy, and the cuts they came from.
+ * Reading them decodes every entry's history twice, and a seed is proved again
+ * at each of its updates.
+ */
+const changesByConfirmedUpdate = new WeakMap<
+  Uint8Array,
+  { readonly cuts: string; readonly changes: BodyChanges | null }
+>();
+
+function readArchiveChanges(
+  artifactId: string,
+  archive: readonly AcknowledgedBodyCarry[],
+  confirmedUpdate: Uint8Array,
+): BodyChanges | null {
+  const cuts = JSON.stringify(archive.map(({ cutId }) => cutId));
+  const known = changesByConfirmedUpdate.get(confirmedUpdate);
+  if (known?.cuts === cuts) return known.changes;
+  const changes = readBodyChanges({
+    artifactId,
+    edits: archive.map(({ source }) => source),
+    whole: confirmedUpdate,
+  });
+  changesByConfirmedUpdate.set(confirmedUpdate, { cuts, changes });
+  return changes;
+}
+
+/**
+ * The proof of an archive by this window's own changes: each paragraph they
+ * touched reads in the seed as it does in `confirmedUpdate`, the whole copy the
+ * old server confirmed. An entry whose position and the seed's are both stated
+ * is decided by them alone. Null where the seed does not show every entry.
+ */
+export function proveArchiveByOwnChanges(
+  artifactId: string,
+  archive: readonly AcknowledgedBodyCarry[],
+  seed: ArchiveProofSeed,
+  confirmedUpdate: Uint8Array,
+): AcknowledgedArchiveProof | null {
+  const destination = decodeArchiveAuthority(artifactId, seed.update);
+  if (destination === null) return null;
+  const positioned = positionCoveredCuts(archive, seed.publishedSeq);
+  const rest = archive.filter(({ cutId }) => !positioned.has(cutId));
+  if (
+    rest.some(
+      ({ publishedSeq }) =>
+        publishedSeq !== null && seed.publishedSeq !== undefined,
+    )
+  )
+    return null;
+  const changes = readArchiveChanges(artifactId, rest, confirmedUpdate);
+  if (changes === null || !bodyHoldsChanges(artifactId, changes, seed.update))
+    return null;
+  return {
+    seedSnapshot: Y.encodeSnapshot(destination.snapshot),
+    cuts: new Map(archive.map(({ cutId }) => [cutId, true])),
+  };
 }
 
 /**

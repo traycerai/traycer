@@ -1,5 +1,6 @@
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { sameBodyContent } from "./artifact-seed-coverage";
+import { bodyHoldsChanges, type BodyChanges } from "./body-change-in-copy";
 
 /**
  * The first minor of `artifact.subscribe` whose servers serve a document from
@@ -40,6 +41,12 @@ export interface SuccessorBodyInput {
     readonly publishedSeq: number | null;
     /** A whole Yjs history, or null while it cannot be read. */
     readonly body: Uint8Array | null;
+    /**
+     * What this window changed in `body`, for a copy that need hold no more
+     * than that ({@link readBodyChanges}). Null where it must hold all of
+     * `body`: typing that was never sent was made on the whole of it.
+     */
+    readonly ownChanges: BodyChanges | null;
   } | null;
   readonly successor: {
     readonly hostId: string;
@@ -53,7 +60,8 @@ export interface SuccessorBodyInput {
 
 /**
  * - `holds`: the new server's copy has taken in every edit the old one
- *   confirmed, by position or by the same content.
+ *   confirmed, by position, by the same content, or because each paragraph
+ *   this window changed reads there as it does in the confirmed copy.
  * - `holds-own-copy`: neither shows it, and the copy is served by the computer
  *   that confirmed the edits ({@link servedByItsConfirmer}). The display may
  *   take it and no confirmed edit is placed, but the text can lack the words,
@@ -95,7 +103,11 @@ export function servedByItsConfirmer(
   return onChain && confirmedBy === servedBy && servedBy !== POOL_HOST_ID;
 }
 
-/** What the new copy itself shows: its position, or else its content. */
+/**
+ * What the new copy itself shows: its position, or else its content. Without a
+ * position two whole texts need never be equal at one moment, as long as
+ * somebody writes on either server, so this window's own changes are enough.
+ */
 function copyShowsConfirmed(
   artifactId: string,
   confirmed: NonNullable<SuccessorBodyInput["confirmed"]>,
@@ -103,10 +115,11 @@ function copyShowsConfirmed(
 ): boolean {
   if (confirmed.publishedSeq !== null && successor.publishedSeq !== null)
     return successor.publishedSeq >= confirmed.publishedSeq;
+  if (confirmed.body === null || successor.body === null) return false;
   return (
-    confirmed.body !== null &&
-    successor.body !== null &&
-    sameBodyContent(artifactId, confirmed.body, successor.body)
+    sameBodyContent(artifactId, confirmed.body, successor.body) ||
+    (confirmed.ownChanges !== null &&
+      bodyHoldsChanges(artifactId, confirmed.ownChanges, successor.body))
   );
 }
 
@@ -114,8 +127,9 @@ function copyShowsConfirmed(
  * Whether the new server's copy of one document holds what the old server
  * confirmed. Where both positions are stated they decide alone: the same text
  * at an earlier position is a copy that has not taken in the confirmed edit.
- * Where one is missing, the same content is the proof. A computer that serves
- * its own confirmed edits again needs neither.
+ * Where one is missing, the content is the proof: the same whole, or this
+ * window's changes each at its own place. A computer that serves its own
+ * confirmed edits again needs neither.
  */
 export function judgeSuccessorBody({
   artifactId,
