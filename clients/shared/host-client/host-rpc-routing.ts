@@ -523,6 +523,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "environment.previewLocalFacts": "target-host",
   "environment.proposals": "target-host",
   "environment.reachDiagnostics": "target-host",
+  "environment.readNow": "target-host",
   "environment.review": "target-host",
   "environment.review.heldApply": "target-host",
   "environment.review.record": "target-host",
