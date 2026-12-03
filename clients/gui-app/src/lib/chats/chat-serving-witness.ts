@@ -262,6 +262,54 @@ export type ChatServingForOpen =
   | { readonly kind: "unserved" }
   | { readonly kind: "aborted" };
 
+function servingArmOf(
+  chat: ChatServingKey,
+  facts: ChatServingFacts,
+): ChatServingWitnessArm | null {
+  return chatServingWitnessArmOf({
+    chat,
+    chatHost: facts.chatHost,
+    listedInEpic: facts.listedStore !== null,
+    listHostId: facts.listHostId,
+    listedEvicted:
+      facts.listedStore?.getState().evictedChatIds.has(chat.chatId) ?? false,
+  });
+}
+
+/**
+ * The peer a tile opened now would serve `chat` from, read synchronously from
+ * the witness and the facts as they stand, or null where the tile would
+ * still wait for the server's first state. A caller that has awaited
+ * anything reads this again in the continuation that acts on the peer.
+ */
+export function readChatServingNow(input: {
+  readonly chat: ChatServingKey;
+  readonly witness: RetainingChatServingWitness | null;
+  readonly readFacts: () => ChatServingFacts;
+}): ChatServingForOpen | null {
+  const { chat, witness } = input;
+  const plan = readProcessHostRpcTierPlan();
+  if (witness === null || plan.pool === null) {
+    return { kind: "served", hostId: chat.hostId };
+  }
+  const arm = servingArmOf(chat, input.readFacts());
+  if (arm === null) return { kind: "served", hostId: chat.hostId };
+  const continuing = isChatContinuingOnItsHost(chat) && isMachineArm(arm);
+  if (
+    arm !== "cross-host" &&
+    !continuing &&
+    witness.servingFor(chat) === null
+  ) {
+    return witness.endedUnservedFor(chat) ? { kind: "unserved" } : null;
+  }
+  const raw = witness.verdictFor(chat);
+  const witnessVerdict = arm === "cross-host" && raw === "unknown" ? null : raw;
+  return {
+    kind: "served",
+    hostId: chatServingHostId(chat, continuing ? "live" : witnessVerdict, plan),
+  };
+}
+
 /**
  * The peer a tile opened now would serve `chat` from, read for a click's open
  * decision by the same rules as {@link useChatServingHostId}. Where the tile
@@ -288,47 +336,15 @@ export async function readChatServingForOpen(input: {
   readonly retainUntil: AbortSignal;
 }): Promise<ChatServingForOpen> {
   const { chat, witness, signal } = input;
-  const plan = readProcessHostRpcTierPlan();
-  const armNow = (): ChatServingWitnessArm | null => {
-    const facts = input.readFacts();
-    return chatServingWitnessArmOf({
-      chat,
-      chatHost: facts.chatHost,
-      listedInEpic: facts.listedStore !== null,
-      listHostId: facts.listHostId,
-      listedEvicted:
-        facts.listedStore?.getState().evictedChatIds.has(chat.chatId) ?? false,
-    });
-  };
   if (signal.aborted) return { kind: "aborted" };
-  if (witness === null || plan.pool === null) {
+  if (witness === null || readProcessHostRpcTierPlan().pool === null) {
     return { kind: "served", hostId: chat.hostId };
   }
-  // Settled: the answer as the tile would read it now, or null to wait.
-  const settledNow = (): ChatServingForOpen | null => {
-    const arm = armNow();
-    if (arm === null) return { kind: "served", hostId: chat.hostId };
-    const continuing = isChatContinuingOnItsHost(chat) && isMachineArm(arm);
-    if (
-      arm !== "cross-host" &&
-      !continuing &&
-      witness.servingFor(chat) === null
-    ) {
-      return witness.endedUnservedFor(chat) ? { kind: "unserved" } : null;
-    }
-    const raw = witness.verdictFor(chat);
-    const witnessVerdict =
-      arm === "cross-host" && raw === "unknown" ? null : raw;
-    return {
-      kind: "served",
-      hostId: chatServingHostId(
-        chat,
-        continuing ? "live" : witnessVerdict,
-        plan,
-      ),
-    };
-  };
-  if (armNow() === null) return { kind: "served", hostId: chat.hostId };
+  const settledNow = (): ChatServingForOpen | null =>
+    readChatServingNow({ chat, witness, readFacts: input.readFacts });
+  if (servingArmOf(chat, input.readFacts()) === null) {
+    return { kind: "served", hostId: chat.hostId };
+  }
   const release = witness.retain(chat);
   const releaseWhenDone = (): void => {
     if (input.retainUntil.aborted) release();

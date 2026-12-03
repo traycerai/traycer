@@ -6,6 +6,7 @@
  * supplied. What a chip draws follows the G/L boundary of the resolver; what a
  * click does follows the re-check with the host.
  */
+import { holdChatOnItsHost } from "@/lib/chats/chat-continuing-on-host";
 import {
   StrictMode,
   startTransition,
@@ -2052,6 +2053,36 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
     expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).not.toBeNull();
   });
 
+  it("acts on the peer serving the chat when it acts, not on the one it waited for: a list chip whose chat goes live on its owner at the line as the wait ends opens with the expectation", async () => {
+    const client = serveChat(AT_THE_LINE - 1);
+    const held = await clickAndHold(listedReady(), CHAT_A_ID, AT_THE_LINE);
+    await answered(client, held);
+    // Published once the click has been told the pool serves the chat, and
+    // before the click carries on with it.
+    let published = false;
+    const stopWatching = serving.witness?.subscribe(() => {
+      if (published) return;
+      published = true;
+      queueMicrotask(() => {
+        state(client, "live");
+      });
+    });
+
+    state(client, "at-rest");
+
+    await waitFor(() => {
+      expect(mocks.openTile).toHaveBeenCalledTimes(1);
+    });
+    stopWatching?.();
+    expect(published).toBe(true);
+    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toMatchObject({
+      expected: { ownerUserId: OWNER_KEY, publicId: PUBLIC_A },
+      checked: false,
+    });
+    expect(mocks.settleAttempt).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
   it("opens nothing, and says it could not check, for a list chip named by its public id, which the old lookup does not win, with the chat at rest on a pool below the line", async () => {
     const client = serveChat(AT_THE_LINE - 1);
     const handle = openEpicListing({ chats: [CHAT_A] });
@@ -2342,6 +2373,7 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
 
       // The owner takes the chat back, at the line, while the pool's
       // handshake is still being recorded.
+      servingChatSubscribe(AT_THE_LINE, HOST_ID);
       state(client, "live");
       await act(async () => {
         gate.resolve();
@@ -2354,6 +2386,84 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       expect(mocks.openTile).not.toHaveBeenCalled();
       expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
       expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
+    });
+
+    it("says it could not check, and opens nothing, when the chat ends up served by no peer while the attempt runs on its own host, whatever line the attempt records", async () => {
+      const client = serveChat(AT_THE_LINE - 1);
+      serving.entry = remoteEntry(HOST_ID, null);
+      const handle = listedReady();
+      act(() => {
+        handle.store
+          .getState()
+          .applyChatRecordEvictions([{ chatId: CHAT_A_ID, evicted: true }]);
+      });
+      // The tile is continuing the evicted chat on its own host, so the
+      // witness answers with that host before any state is heard.
+      const releaseHold = holdChatOnItsHost({
+        hostId: HOST_ID,
+        epicId: OPEN_TASK_ID,
+        chatId: CHAT_A_ID,
+      });
+      const held = await clickAndHold(handle, CHAT_A_ID, AT_THE_LINE);
+      resetNegotiatedStreamVersions();
+      const gate = Promise.withResolvers<void>();
+      mocks.settleAttempt.mockImplementation(async (hostId) => {
+        await gate.promise;
+        servingChatSubscribe(AT_THE_LINE, hostId);
+        return "settled";
+      });
+      await answered(client, held);
+      await waitFor(() => {
+        expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
+      });
+      expect(mocks.settleAttempt.mock.calls[0]?.[0]).toBe(HOST_ID);
+
+      // The pool ends the chat's stream before any state, and the tile
+      // stops continuing the chat on its own host: nothing serves it now.
+      act(() => {
+        client.sessions[0]?.emitFatalWithCode(
+          "CHAT_NOT_VISIBLE",
+          "chat is not published yet",
+        );
+      });
+      act(() => {
+        releaseHold();
+      });
+      await act(async () => {
+        gate.resolve();
+        await gate.promise;
+      });
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+      });
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+      expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
+    });
+
+    it("says it could not check, and opens nothing, when the chat goes live on its owner at the line as the attempt settles, before the click carries on", async () => {
+      const client = serveChat(AT_THE_LINE - 1);
+      resetNegotiatedStreamVersions();
+      mocks.settleAttempt.mockImplementation((hostId) => {
+        servingChatSubscribe(AT_THE_LINE - 1, hostId);
+        servingChatSubscribe(AT_THE_LINE, HOST_ID);
+        queueMicrotask(() => {
+          state(client, "live");
+        });
+        return Promise.resolve("settled");
+      });
+      await clickWinner(client);
+
+      state(client, "at-rest");
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+      });
+      expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
+      expect(mocks.settleAttempt.mock.calls[0]?.[0]).toBe(POOL_HOST_ID);
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
     });
 
     it("keeps the chat's state retained while the attempt runs, and lets it go once the open is decided", async () => {
@@ -2603,6 +2713,7 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
     });
     expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(mocks.settleAttempt).not.toHaveBeenCalled();
     expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
     expect(
       serving.witness?.endedUnservedFor({
