@@ -925,7 +925,12 @@ export function createArtifactRoomTier(
    */
   const docGuidByRoom = new Map<string, string>();
   const attachmentByRoom = new Map<string, AttachmentId>();
-  /** The last acknowledgement of a room's edits, while it has no position. */
+  /**
+   * The last acknowledgement of a room's edits, while it has no position. One
+   * entry per room, kept until the tier is disposed: the edits are archived
+   * outside it and outlive a discarded or re-seeded room, so a position stated
+   * after that still counts for them.
+   */
   const unpositionedAcks = new Map<
     string,
     { readonly docGuid: string; readonly binding: WriteBinding }
@@ -3775,6 +3780,7 @@ export function createArtifactRoomTier(
       lastHotBytes.clear();
       docGuidByRoom.clear();
       attachmentByRoom.clear();
+      unpositionedAcks.clear();
       for (const id of hotIds) {
         unchargeHot(id);
       }

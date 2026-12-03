@@ -209,11 +209,10 @@ export type ArchiveProofSeed = Pick<
 >;
 
 /**
- * Which archived cuts `seed` holds. Any one proof suffices: the seed's
- * receipt, the seed's position at or past the position an entry's
- * acknowledgement named, or the archive's structure. Structure is the proof
- * only where a position is missing: a seed at an earlier position than the
- * entry's has not taken it in, even when its content is the same by now.
+ * Which archived cuts `seed` holds. Where the seed and an entry's
+ * acknowledgement both state a position, the positions alone decide: a seed at
+ * an earlier one has not taken the entry in, whatever its receipt or content
+ * shows. Otherwise the seed's receipt or the archive's structure proves it.
  */
 export function proveAcknowledgedArchive(
   artifactId: string,
@@ -221,35 +220,21 @@ export function proveAcknowledgedArchive(
   seed: ArchiveProofSeed,
 ): AcknowledgedArchiveProof | null {
   const destination = decodeArchiveAuthority(artifactId, seed.update);
-  const first = archive.at(0);
-  if (destination === null || first === undefined) return null;
+  if (destination === null || archive.length === 0) return null;
   const receipted = receiptCoveredCuts(artifactId, archive, seed.receipt);
   const positioned = positionCoveredCuts(archive, seed.publishedSeq);
   const structural = proveArchiveStructure(artifactId, archive, destination);
-  const seedSnapshot = Y.encodeSnapshot(destination.snapshot);
-  const provedElsewhere = (cutId: string) =>
-    receipted.has(cutId) || positioned.has(cutId);
-  if (structural !== null) {
-    const comparesPositions = new Set(
-      seed.publishedSeq === undefined
-        ? []
-        : archive
-            .filter(({ publishedSeq }) => publishedSeq !== null)
-            .map(({ cutId }) => cutId),
-    );
-    const cuts = new Map(
-      [...structural].map(([cutId, inSeed]) => [
-        cutId,
-        (inSeed && !comparesPositions.has(cutId)) || provedElsewhere(cutId),
-      ]),
-    );
-    return { seedSnapshot, cuts };
-  }
-  if (receipted.size === 0 && positioned.size === 0) return null;
+  if (structural === null && receipted.size === 0 && positioned.size === 0)
+    return null;
   const cuts = new Map(
-    archive.map(({ cutId }) => [cutId, provedElsewhere(cutId)]),
+    archive.map(({ cutId, publishedSeq }) => [
+      cutId,
+      publishedSeq !== null && seed.publishedSeq !== undefined
+        ? positioned.has(cutId)
+        : receipted.has(cutId) || structural?.get(cutId) === true,
+    ]),
   );
-  return { seedSnapshot, cuts };
+  return { seedSnapshot: Y.encodeSnapshot(destination.snapshot), cuts };
 }
 
 /**
