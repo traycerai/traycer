@@ -1,3 +1,4 @@
+import { recordTabReloadKey } from "../../menu/tab-reload-key";
 import type {
   Event,
   Input,
@@ -530,9 +531,10 @@ export class BrowserViewEntryFactory {
     }
     // The person's own, or one a DevTools client sent (an agent's), which
     // runs no menu item.
-    entry.webContents.setIgnoreMenuShortcuts(
-      !this.agentFocus.takePersonsKey(entry.webContents, input),
-    );
+    const persons = this.agentFocus.takePersonsKey(entry.webContents, input);
+    entry.webContents.setIgnoreMenuShortcuts(!persons);
+    if (persons)
+      recordTabReloadKey(input, entry.webContents.id, process.platform);
   }
 
   /**

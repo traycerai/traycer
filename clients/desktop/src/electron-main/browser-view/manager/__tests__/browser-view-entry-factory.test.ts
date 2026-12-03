@@ -1,3 +1,4 @@
+import { takeTabReloadKey } from "../../../menu/tab-reload-key";
 import { describe, expect, it, vi } from "vitest";
 import type { Input, InputEvent, MouseInputEvent } from "electron";
 import { BrowserViewDrawHolds } from "../browser-view-draw-holds";
@@ -157,6 +158,26 @@ describe("BrowserViewEntryFactory", () => {
 
     expect(contents.menuShortcutsIgnored).toEqual([false, true]);
     expect(pass.preventDefault).not.toHaveBeenCalled();
+  });
+
+  it("records the person's Force Reload for its receiving tab off macOS", () => {
+    const { contents } = createHarness({ now: 0 }, false);
+    const event = { preventDefault: vi.fn() };
+    const modifiers = { control: true, shift: true };
+
+    contents.emit("before-input-event", event, {
+      ...debuggerKey("R", "KeyR"),
+      ...modifiers,
+    });
+    expect(takeTabReloadKey("view.forceReload")).toBeUndefined();
+
+    contents.emit("before-input-event", event, {
+      ...personKey("R", "KeyR"),
+      ...modifiers,
+    });
+    expect(takeTabReloadKey("view.forceReload")).toBe(
+      process.platform === "darwin" ? undefined : contents.id,
+    );
   });
 
   it("passes on as the person's a marked key the agent focus guard vouches it is sending on for them", () => {
