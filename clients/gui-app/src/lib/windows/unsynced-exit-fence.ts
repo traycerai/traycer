@@ -11,6 +11,7 @@ const events = [
 ] as const;
 let release: (() => void) | undefined;
 let released: Promise<void> | undefined;
+let rollingBackAdmittedBodyWrite = false;
 
 function blockInput(event: Event): void {
   event.preventDefault();
@@ -40,6 +41,21 @@ export function releaseUnsyncedExitFence(fenceId: string): void {
 
 export function isUnsyncedExitFenceHeld(): boolean {
   return released !== undefined;
+}
+
+export function canApplyBodyEdit(): boolean {
+  return !isUnsyncedExitFenceHeld() || rollingBackAdmittedBodyWrite;
+}
+
+/** Rollback is synchronous and part of the admitted write the seal awaits. */
+export function rollbackAdmittedBodyWrite(rollback: () => void): void {
+  const wasRollingBack = rollingBackAdmittedBodyWrite;
+  rollingBackAdmittedBodyWrite = true;
+  try {
+    rollback();
+  } finally {
+    rollingBackAdmittedBodyWrite = wasRollingBack;
+  }
 }
 
 /** A body update or demote may resume if the exit attempt releases its seal. */

@@ -755,6 +755,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
       if (!(await attempt.run(() => true))) return;
       const sealed = await attempt.seal();
       if (sealed === undefined) return;
+      let closeRequested = false;
       try {
         if (
           shellQuitState.isQuitting() ||
@@ -783,10 +784,13 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
         if (
           windowRegistry?.getWindowById(windowId) === window &&
           !window.isDestroyed()
-        )
+        ) {
           close(sealed.nativeClose);
+          closeRequested = true;
+        }
       } finally {
-        sealed.release();
+        // Native close can return before the renderer actually unloads.
+        if (!closeRequested) sealed.release();
       }
     } finally {
       if (!closing) attempt.restorePresentation();

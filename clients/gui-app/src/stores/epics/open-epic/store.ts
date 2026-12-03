@@ -1,4 +1,5 @@
 import {
+  canApplyBodyEdit,
   deferUntilUnsyncedExitFenceReleased,
   runEpicWrite,
 } from "@/lib/windows/unsynced-exit-fence";
@@ -2061,7 +2062,11 @@ export function createOpenEpicStore(
       const dispatch = (): void => {
         if (bodyDocGenerationByDocKey.get(docKey) !== dispatchedGeneration)
           return;
-        if (deferUntilUnsyncedExitFenceReleased(dispatch)) return;
+        if (
+          !canApplyBodyEdit() &&
+          deferUntilUnsyncedExitFenceReleased(dispatch)
+        )
+          return;
 
         // Latched BEFORE the call, synchronously - see
         // `pendingBodyUpdateCallCountByGeneration`'s own doc for the window
