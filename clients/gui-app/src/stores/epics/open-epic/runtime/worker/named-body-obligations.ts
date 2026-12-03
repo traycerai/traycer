@@ -322,6 +322,20 @@ function usableDisplay(room: Room): BodyTarget | null {
     : null;
 }
 
+/**
+ * The connection is away, and the display's grant still takes what is typed.
+ * A new grant could bring no body yet, and it would end that one, so the
+ * worker would refuse the words. The next proof asks for a new grant.
+ */
+function showsSuspendedGrant(room: Room): boolean {
+  return (
+    room.desired === null &&
+    room.displayed !== null &&
+    room.displayed.hold === room.hold &&
+    room.ending === null
+  );
+}
+
 function hasUnadmittedEdits(room: Room): boolean {
   for (const edit of room.edits.values()) {
     if (edit.dirtyRevision === null) return true;
@@ -1331,7 +1345,10 @@ export function createNamedBodyObligations(options: Options) {
       return { kind: "granted", docKey: key, release };
     if (held.attempt === null && (held.hold === null || held.ending !== null))
       held.cursor += 1;
-    if (held.cursor === held.attempted && held.attempt === null) {
+    if (
+      held.attempt === null &&
+      (held.cursor === held.attempted || showsSuspendedGrant(held))
+    ) {
       return { kind: "awaiting-seed", docKey: key, release };
     }
     const granted = await new Promise<

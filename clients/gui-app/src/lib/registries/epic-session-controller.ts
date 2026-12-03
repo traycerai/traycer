@@ -2120,9 +2120,7 @@ function createEpicSessionController(): EpicSessionController {
             successor: nextHandle,
             successorHostId: targetHostId,
             needsCloud: automaticPoolReturn,
-            poolServes: () =>
-              poolSessionServes(current) &&
-              current.handle.store.getState().hostTransportStatus === "open",
+            poolServes: () => poolSessionServes(current),
             computerTooOld: leavesChainBodyBehind,
             onChange: () => {
               commitReplacement();

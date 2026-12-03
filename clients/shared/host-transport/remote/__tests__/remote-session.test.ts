@@ -1029,20 +1029,23 @@ describe("RemoteSession client identity", () => {
   );
 
   it(
-    "emits one configured window lineage on reconnect and on independent transports from the same page",
+    "asks for a new window lineage for every OPEN: a reconnect, and a second session of the same page",
     async () => {
-      const windowLineageId = "11111111-1111-4111-8111-111111111111.8";
+      const windowId = "11111111-1111-4111-8111-111111111111";
+      let number = 7;
+      const windowLineageId = (): string => `${windowId}.${(number += 1)}`;
       const firstRelay = new FakeRelayHost();
       const firstLease = new MutableBearerLease("valid-token", "user-1");
-      const firstOptions = buildSessionOptions(firstRelay, firstLease, null);
-      Object.assign(firstOptions, { windowLineageId });
-      const firstSession = new RemoteSession(firstOptions);
-
+      const firstSession = new RemoteSession({
+        ...buildSessionOptions(firstRelay, firstLease, null),
+        windowLineageId,
+      });
       const secondRelay = new FakeRelayHost();
       const secondLease = new MutableBearerLease("valid-token", "user-1");
-      const secondOptions = buildSessionOptions(secondRelay, secondLease, null);
-      Object.assign(secondOptions, { windowLineageId });
-      const secondSession = new RemoteSession(secondOptions);
+      const secondSession = new RemoteSession({
+        ...buildSessionOptions(secondRelay, secondLease, null),
+        windowLineageId,
+      });
       try {
         firstSession.start();
         await vi.waitFor(() => expect(firstSession.isReady()).toBe(true), WAIT);
@@ -1060,13 +1063,48 @@ describe("RemoteSession client identity", () => {
         );
 
         expect(firstRelay.openLineageIds).toEqual([
-          windowLineageId,
-          windowLineageId,
+          `${windowId}.8`,
+          `${windowId}.9`,
         ]);
-        expect(secondRelay.openLineageIds).toEqual([windowLineageId]);
+        expect(secondRelay.openLineageIds).toEqual([`${windowId}.10`]);
       } finally {
         firstSession.close();
         secondSession.close();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it(
+    "uses up the window lineage of an OPEN that failed, so the retry sends a higher one",
+    async () => {
+      const windowId = "11111111-1111-4111-8111-111111111111";
+      let number = 0;
+      const relay = new FakeRelayHost();
+      const lease = new MutableBearerLease("valid-token", "user-1");
+      relay.decideOpen = (_bearer, openIndex) =>
+        openIndex === 0
+          ? {
+              kind: "fatal",
+              details: { ...unauthorizedDetails(), retryable: true },
+            }
+          : { kind: "ack" };
+      const session = new RemoteSession({
+        ...buildSessionOptions(relay, lease, {
+          revalidateForReconnect: () => Promise.resolve("rotated" as const),
+        }),
+        windowLineageId: () => `${windowId}.${(number += 1)}`,
+      });
+      try {
+        session.start();
+        await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
+
+        expect(relay.openLineageIds.slice(0, 2)).toEqual([
+          `${windowId}.1`,
+          `${windowId}.2`,
+        ]);
+      } finally {
+        session.close();
       }
     },
     TEST_BUDGET_MS,

@@ -203,8 +203,8 @@ export interface CreateRemoteTransportOptions<
    * inheriting the only value any consumer could have passed.
    */
   readonly clientIdentity: FirstPartyClientIdentity;
-  /** Immutable across all sessions and redials opened by this renderer page. */
-  readonly windowLineageId?: string;
+  /** See {@link RemoteSessionOptions.windowLineageId}. */
+  readonly windowLineageId?: () => string;
   /**
    * Whether the process-wide wake sweep may proactively poke or force-drop
    * the session this consumer acquires - the consumer's statement that a
@@ -518,8 +518,12 @@ export interface CreatePoolTransportOptions<
   readonly requestId: () => string;
   /** See {@link CreateRemoteTransportOptions.clientIdentity}. */
   readonly clientIdentity: FirstPartyClientIdentity;
-  /** See {@link CreateRemoteTransportOptions.windowLineageId}. */
-  readonly windowLineageId?: string;
+  /**
+   * See {@link RemoteSessionOptions.windowLineageId}. The server pool refuses
+   * a save from a connection whose number a newer connection has passed, so
+   * each call must return a higher number than the one before.
+   */
+  readonly windowLineageId?: () => string;
   /** See {@link CreateRemoteTransportOptions.proactiveWakeEligible}. */
   readonly proactiveWakeEligible: boolean;
 }
