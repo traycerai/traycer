@@ -67,14 +67,6 @@ function providerState(providerId: string) {
 // exists to catch, and a derived expectation would stay green through the
 // leak it is supposed to detect.
 
-function latestProvidersListResponse(input: unknown) {
-  return {
-    ...providersListResponseSchema.parse(input),
-    shownCopy: null,
-    shownRows: null,
-  };
-}
-
 const EXPECTED_PROVIDER_CLI_STATE_V70_KEYS = [
   "providerId",
   "enabled",
@@ -207,33 +199,9 @@ describe("the v7-era schemas are distinct objects from the canonical live ones",
     const v91 = majorNine.versions[1].contract;
     const v92 = majorNine.versions[majorNine.latestMinor].contract;
     const head = majorTen.versions[majorTen.latestMinor].contract;
-    const stateLine = majorTen.versions[14].contract;
 
-    // The head names live, whichever minor the head happens to be: 10.15 adds
-    // the shown copy and row OSes to the 10.14 response, which names live.
-    expect(stateLine.responseSchema).toBe(providersListResponseSchema);
-    expect(
-      head.responseSchema.parse({
-        providers: [],
-        native: null,
-        shownCopy: {
-          environmentId: "env-fixture",
-          bindingGeneration: 1,
-          sharingGeneration: 2,
-          revision: 3,
-        },
-        shownRows: null,
-      }),
-    ).toEqual({
-      ...providersListResponseSchema.parse({ providers: [], native: null }),
-      shownCopy: {
-        environmentId: "env-fixture",
-        bindingGeneration: 1,
-        sharingGeneration: 2,
-        revision: 3,
-      },
-      shownRows: null,
-    });
+    // The head names live, whichever minor the head happens to be.
+    expect(head.responseSchema).toBe(providersListResponseSchema);
     // ...and nothing below it does, on any major. 9.1 is listed explicitly
     // because it is the line this guard was written too late for: it held the
     // head row while pointing at live, two login-capability markers were added
@@ -606,12 +574,9 @@ describe("downgrade bridges v7.0 -> v6.0..v1.0 still work through the real regis
         hostRpcRegistry["providers.list"],
         10,
         target,
-        latestProvidersListResponse({
+        providersListResponseSchema.parse({
           providers: [state],
           native: null,
-          shownCopy: null,
-
-          shownRows: null,
         }),
       );
       expect(downgraded.ok).toBe(true);
@@ -646,12 +611,9 @@ describe("downgrade bridges v7.0 -> v6.0..v1.0 still work through the real regis
         hostRpcRegistry["providers.list"],
         10,
         target,
-        latestProvidersListResponse({
+        providersListResponseSchema.parse({
           providers: [huggingfaceState],
           native: null,
-          shownCopy: null,
-
-          shownRows: null,
         }),
       );
       expect(downgraded.ok).toBe(true);
@@ -676,12 +638,9 @@ describe("downgrade bridge v9.0 -> v8.0 works through the real registry", () => 
       hostRpcRegistry["providers.list"],
       10,
       8,
-      latestProvidersListResponse({
+      providersListResponseSchema.parse({
         providers: [antigravityState],
         native: null,
-        shownCopy: null,
-
-        shownRows: null,
       }),
     );
     expect(downgraded.ok).toBe(true);

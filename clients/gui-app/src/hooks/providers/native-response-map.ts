@@ -132,14 +132,16 @@ export function mapProvidersListToMcpServers(args: {
 }): McpListData {
   const native = args.response.native;
   throwIfNativeError(native, "providers.list");
+  // An answer naming no copy has none to show.
+  const shownCopy = args.response.shownCopy ?? null;
   if (native === null || native.kind !== "mcp") {
-    return completeMcpList([], [], null, args.response.shownCopy);
+    return completeMcpList([], [], null, shownCopy);
   }
   return completeMcpList(
     native.servers,
     native.notices ?? [],
     native.coverage ?? null,
-    args.response.shownCopy,
+    shownCopy,
   );
 }
 

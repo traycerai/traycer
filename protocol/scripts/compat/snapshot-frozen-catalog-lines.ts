@@ -61,6 +61,7 @@ import {
   providersListRequestSchemaBeforeV70,
   providersListResponseSchema,
   providersListResponseSchemaV1013Preimage,
+  providersListResponseSchemaV1014Preimage,
   providersListResponseSchemaV100Preimage,
   providersListResponseSchemaV101Preimage,
   providersListResponseSchemaV102Preimage,
@@ -256,7 +257,8 @@ const FIXTURES = {
   "providers.list@10.12": dump(providersListResponseSchemaV1012Preimage),
   // 10.13 froze when the list began carrying its mirror environment.
   "providers.list@10.13": dump(providersListResponseSchemaV1013Preimage),
-  "providers.list@10.14": dump(providersListResponseSchema),
+  "providers.list@10.14": dump(providersListResponseSchemaV1014Preimage),
+  "providers.list@10.15": dump(providersListResponseSchema),
   "providers.usePackVersion@1.0": dump(providersUsePackVersionResponseSchemaV10),
   "providers.usePackVersion@1.1": dump(providersUsePackVersionResponseSchema),
   // The REQUEST lines carry their own freeze history (`native` grew the

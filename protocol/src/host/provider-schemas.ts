@@ -2844,8 +2844,10 @@ export const providersListResponseSchemaV1014Preimage = lazySchema(() =>
 /** Names the copy its values came from, and the row each environment override came from (`settings-shown-copy.ts`). */
 export const providersListResponseSchema = lazySchema(() =>
   providersListResponseSchemaV1014Preimage.extend({
-    shownCopy: settingsShownCopySchema,
-    shownRows: settingsShownRowsSchema,
+    // Optional, like `offersSignIns`, so no default is inserted; an answer
+    // naming no copy is read as one, and its saves go to Review.
+    shownCopy: settingsShownCopySchema.optional(),
+    shownRows: settingsShownRowsSchema.optional(),
   }),
 );
 export type ProvidersListResponse = z.infer<typeof providersListResponseSchema>;

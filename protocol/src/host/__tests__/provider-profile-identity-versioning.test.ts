@@ -4,6 +4,7 @@ import {
   providersListResponseSchema as liveProvidersListResponseSchema,
   providersListResponseSchemaV1012Preimage,
   providersListResponseSchemaV1013Preimage,
+  providersListResponseSchemaV1014Preimage,
 } from "@traycer/protocol/host/provider-schemas";
 
 const providersList = hostRpcRegistry["providers.list"][10];
@@ -443,6 +444,9 @@ describe("providers.list@10.9 additive response projection", () => {
       providersListResponseSchemaV1013Preimage,
     );
     expect(providersList.versions[14].contract.responseSchema).toBe(
+      providersListResponseSchemaV1014Preimage,
+    );
+    expect(providersList.versions[15].contract.responseSchema).toBe(
       liveProvidersListResponseSchema,
     );
     const usageReporting = { ...provider, usageReporting: true };
@@ -454,7 +458,7 @@ describe("providers.list@10.9 additive response projection", () => {
     // And on the LIVE line, not only the frozen 10.9 one: every other check
     // here reads a frozen row, so dropping the field from the live row would
     // otherwise pass this suite.
-    const live = providersList.versions[14].contract.responseSchema;
+    const live = providersList.versions[15].contract.responseSchema;
     const onLive = live.parse({ providers: [usageReporting] });
     expect(onLive.providers[0]).toHaveProperty("usageReporting", true);
 

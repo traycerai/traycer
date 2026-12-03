@@ -22,6 +22,7 @@ import {
   providersListResponseSchemaV1011Preimage,
   providersListResponseSchemaV1012Preimage,
   providersListResponseSchemaV1013Preimage,
+  providersListResponseSchemaV1014Preimage,
   providersUsePackVersionResponseSchema,
 } from "@traycer/protocol/host/provider-schemas";
 
@@ -50,14 +51,6 @@ function providerState(providerId: string) {
     envOverrides: [],
     loginCapability: null,
     profiles: [],
-  };
-}
-
-function latestProvidersListResponse(input: unknown) {
-  return {
-    ...providersListResponseSchema.parse(input),
-    shownCopy: null,
-    shownRows: null,
   };
 }
 
@@ -137,12 +130,9 @@ describe("providers.list@10.2 carries macosRequirement", () => {
       ...providerState("antigravity"),
       macosRequirement: REQUIREMENT,
     };
-    const head = latestProvidersListResponse({
+    const head = providersListResponseSchema.parse({
       providers: [row],
       native: null,
-      shownCopy: null,
-
-      shownRows: null,
     });
     expect(head.providers[0]).toHaveProperty("macosRequirement");
 
@@ -169,7 +159,7 @@ describe("providers.list@10.2 carries macosRequirement", () => {
     expect(echo).not.toHaveProperty("macosRequirement");
   });
 
-  it("binds 10.1 through 10.13 to their own preimages and 10.14 to the live response", () => {
+  it("binds 10.1 through 10.14 to their own preimages and 10.15 to the live response", () => {
     const line = hostRpcRegistry["providers.list"][10];
     const frozen = [
       [1, providersListResponseSchemaV101Preimage],
@@ -185,13 +175,14 @@ describe("providers.list@10.2 carries macosRequirement", () => {
       [11, providersListResponseSchemaV1011Preimage],
       [12, providersListResponseSchemaV1012Preimage],
       [13, providersListResponseSchemaV1013Preimage],
+      [14, providersListResponseSchemaV1014Preimage],
     ] as const;
     for (const [minor, schema] of frozen) {
       expect(line.versions[minor].contract.responseSchema, `10.${minor}`).toBe(
         schema,
       );
     }
-    expect(line.versions[14].contract.responseSchema).toBe(
+    expect(line.versions[15].contract.responseSchema).toBe(
       providersListResponseSchema,
     );
   });
@@ -202,9 +193,6 @@ describe("providers.list@10.2 carries macosRequirement", () => {
     ][10].versions[1].contract.responseSchema.parse({
       providers: [providerState("antigravity"), providerState("codex")],
       native: null,
-      shownCopy: null,
-
-      shownRows: null,
     });
     const upgraded = upgradeResponseToVersion(
       hostRpcRegistry["providers.list"],
@@ -221,14 +209,11 @@ describe("providers.list@10.2 carries macosRequirement", () => {
   });
 
   it("strips the field when the head response is downgraded across majors", () => {
-    const response = latestProvidersListResponse({
+    const response = providersListResponseSchema.parse({
       providers: [
         { ...providerState("antigravity"), macosRequirement: REQUIREMENT },
       ],
       native: null,
-      shownCopy: null,
-
-      shownRows: null,
     });
     const downgraded = downgradeResponseAcrossMajors(
       hostRpcRegistry["providers.list"],
