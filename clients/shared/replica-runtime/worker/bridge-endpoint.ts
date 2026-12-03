@@ -578,6 +578,13 @@ async function serve(
           transfer: reply.transfer,
         };
       }
+      case "body/pause-sending": {
+        const reply = await handlers["body/pause-sending"](call.request);
+        return {
+          result: { outcome: "ok", value: reply.value },
+          transfer: reply.transfer,
+        };
+      }
       case "body/read-carry": {
         const reply = await handlers["body/read-carry"](call.request);
         return {

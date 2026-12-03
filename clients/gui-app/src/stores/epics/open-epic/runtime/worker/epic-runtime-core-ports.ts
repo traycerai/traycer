@@ -99,6 +99,7 @@ export interface EpicRuntimeCorePortSource {
   readBodyCarryManifest?(
     input: RuntimeWorkerCallRequest<"body/read-carry">,
   ): ArtifactBodyCarryManifest;
+  pauseBodySending?(paused: boolean): void;
   readBodyReplaySource(
     docKey: string,
     sourceDocGuid: string | null,
@@ -875,6 +876,7 @@ export function buildEpicRuntimeCorePorts(
           bodies: [],
           complete: false,
         },
+      pauseSending: (paused) => source.pauseBodySending?.(paused),
       materialize: (request) => Promise.resolve(materializeBody(request)),
       settle: (input) => {
         const { docKey, binding: expectedBinding, hold } = input;
