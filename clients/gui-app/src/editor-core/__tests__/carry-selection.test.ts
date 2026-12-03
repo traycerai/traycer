@@ -160,4 +160,27 @@ describe("carrySelection", () => {
       after.marks[0],
     ]);
   });
+
+  it("collapses to a caret when the match is inside a different word", () => {
+    const before = read(`${"aaa ".repeat(600)}|target| ${"bbb ".repeat(600)}`);
+    const after = read(
+      `|${"ccc ".repeat(600)}retargeted ${"ddd ".repeat(600)}`,
+    );
+    const [from, to] = before.marks;
+    const range = carrySelection(
+      TextSelection.create(before.doc, from, to),
+      before.doc,
+      after.doc,
+    );
+    const caret = carrySelection(
+      TextSelection.create(before.doc, from + 2),
+      before.doc,
+      after.doc,
+    );
+    expect([range.anchor, range.head, caret.head]).toEqual([
+      after.marks[0],
+      after.marks[0],
+      after.marks[0],
+    ]);
+  });
 });

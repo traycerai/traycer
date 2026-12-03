@@ -9,6 +9,8 @@ const LEAF_NODE = "￼";
 /** Limit the diff work done synchronously before returning focus. */
 const MAX_EDIT_LENGTH = 512;
 const SELECTION_CONTEXT_LENGTH = 24;
+const STARTS_WITH_WORD_CHARACTER = /^[\p{L}\p{M}\p{N}_]/u;
+const ENDS_WITH_WORD_CHARACTER = /[\p{L}\p{M}\p{N}_]$/u;
 
 interface SelectionMapping {
   readonly selection: Selection;
@@ -30,6 +32,16 @@ function flatten(parent: ProseMirrorNode): string {
     else flat += NODE_OPEN + flatten(node) + NODE_CLOSE;
   });
   return flat;
+}
+
+function hasWordBefore(text: string, offset: number): boolean {
+  return ENDS_WITH_WORD_CHARACTER.test(
+    text.slice(Math.max(0, offset - 2), offset),
+  );
+}
+
+function hasWordAfter(text: string, offset: number): boolean {
+  return STARTS_WITH_WORD_CHARACTER.test(text.slice(offset, offset + 2));
 }
 
 function findSelectionContext(
@@ -60,7 +72,10 @@ function findSelectionContext(
       newOffset >= 0 &&
       newOffset === after.lastIndexOf(text) &&
       oldOffset === before.indexOf(text) &&
-      oldOffset === before.lastIndexOf(text)
+      oldOffset === before.lastIndexOf(text) &&
+      hasWordBefore(before, oldOffset) === hasWordBefore(after, newOffset) &&
+      hasWordAfter(before, oldOffset + text.length) ===
+        hasWordAfter(after, newOffset + text.length)
     ) {
       return { oldOffset, newOffset, length: text.length };
     }
