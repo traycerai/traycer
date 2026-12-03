@@ -49,7 +49,7 @@ describe("BrowserDebugSession attachment renewal", () => {
     lease.release();
   });
 
-  it("rejects an in-flight input command after attachment renewal", async () => {
+  it("sends an abandoned input before the renewal detaches and reattaches, and delivers nothing for its late answer", async () => {
     const { session, webContents } = createHarness();
     const lease = session.acquire();
     await lease.ready();
@@ -123,15 +123,18 @@ describe("BrowserDebugSession attachment renewal", () => {
       },
     ]);
 
+    // The renewal alone ends the abandoned command; no answer has arrived.
+    await expect(abandonedWheel).rejects.toThrow(
+      "Browser debugger detached during command",
+    );
     const deliveriesBeforeLateAnswer = [...deliveries];
     webContents.debugger.resolveResponse(
       "Input.dispatchMouseEvent",
       undefined,
       {},
     );
-    await expect(abandonedWheel).rejects.toThrow(
-      "Browser debugger detached during command",
-    );
+    // Anything the late answer set off is queued ahead of this round trip.
+    await session.sendCommand("Page.getFrameTree", {}, undefined);
     expect(deliveries).toEqual(deliveriesBeforeLateAnswer);
     lease.release();
   });

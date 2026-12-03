@@ -24,17 +24,42 @@ export function readAccessTokenExpiryMs(token: string): number | null {
   return expSeconds === null ? null : Math.trunc(expSeconds * 1000);
 }
 
+/** The claims a host orders two host-only tokens of one person by. */
+export interface HostTokenOrderClaims {
+  readonly tokenVersion: number | null;
+  readonly issuedAtSeconds: number;
+  readonly accessRevision: number | null;
+  readonly expiresAtSeconds: number | null;
+}
+
 /**
- * Epoch seconds at which authn issued `token` (its `iat` claim, read without
- * verifying it), or `null` when it is not a decodable JWT with a finite
- * numeric `iat`. Used only to order two tokens of one person for one host.
+ * `token`'s {@link HostTokenOrderClaims}, read without verifying them:
+ * `tokenVersion`, `iat`, `team.accessRevision` (`null` without a `team`) and
+ * `exp`. `null` when `token` is not a decodable JWT with a finite numeric
+ * `iat`; any other claim missing or not a finite number reads as `null`.
  */
-export function readTokenIssuedAtSeconds(token: string): number | null {
+export function readHostTokenOrderClaims(
+  token: string,
+): HostTokenOrderClaims | null {
   const segments = token.split(".");
   if (segments.length < 2) {
     return null;
   }
-  return readNumericClaim(decodeJwtSegment(segments[1]), "iat");
+  const payload = decodeJwtSegment(segments[1]);
+  const issuedAtSeconds = readNumericClaim(payload, "iat");
+  if (issuedAtSeconds === null) {
+    return null;
+  }
+  const team: unknown =
+    typeof payload === "object" && payload !== null
+      ? Reflect.get(payload, "team")
+      : null;
+  return {
+    tokenVersion: readNumericClaim(payload, "tokenVersion"),
+    issuedAtSeconds,
+    accessRevision: readNumericClaim(team, "accessRevision"),
+    expiresAtSeconds: readNumericClaim(payload, "exp"),
+  };
 }
 
 /**
@@ -85,7 +110,7 @@ function readExpSeconds(value: unknown): number | null {
   return readNumericClaim(value, "exp");
 }
 
-function readNumericClaim(value: unknown, claim: "exp" | "iat"): number | null {
+function readNumericClaim(value: unknown, claim: string): number | null {
   if (typeof value !== "object" || value === null || !(claim in value)) {
     return null;
   }

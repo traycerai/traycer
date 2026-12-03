@@ -6,12 +6,15 @@
  * only when the sign-in rotates leaves it to expire on an open connection,
  * which the host then closes. Each open host's token is due
  * `DEFAULT_REFRESH_LEAD_MS` before its end, and is renewed then through the
- * same single-flight `obtain` every other ask uses. The source writes it and
+ * same single-flight `obtain` every other ask uses, unless the sign-in ends
+ * with it: then the sign-in's own rotation renews it. The source writes it and
  * announces the change, and each open connection's owner pushes it in place;
  * nothing here touches a connection.
  *
  * The due time is the wall-clock `exp` minus the lead, read afresh on every
- * change, so an unrelated change never pushes it back. A host is tried again
+ * change, so an unrelated change never pushes back a host the sign-in
+ * outlives; one held back for the sign-in is due a floor after each look,
+ * until the sign-in moves. A host is tried again
  * no sooner than `DEFAULT_REFRESH_MIN_DELAY_MS` after its own last attempt,
  * counted by a timer (elapsed time), so a wall clock set back does not
  * stretch it, and for as long as the token's end has not moved, whatever
@@ -23,7 +26,10 @@ import {
   liveRemoteSessionHostIds,
   subscribeRemoteSessionReadiness,
 } from "../host-transport/remote/active-remote-sessions";
-import type { HostTokenSource } from "./host-token-source";
+import {
+  signInOutlivesHostToken,
+  type HostTokenSource,
+} from "./host-token-source";
 import {
   DEFAULT_REFRESH_LEAD_MS,
   DEFAULT_REFRESH_MIN_DELAY_MS,
@@ -58,12 +64,17 @@ export function startHostTokenRenewals(deps: HostTokenRenewalDeps): () => void {
   const keyOf = (userId: string, hostId: string): string =>
     `${userId}\u0000${hostId}`;
   // Each open host with a live held token that is not cooling down, and its
-  // due time.
+  // due time. A held token the sign-in does not outlive
+  // ({@link signInOutlivesHostToken}) is renewed by the rotation's renewal,
+  // once, with the next sign-in: due meanwhile, it is looked at again a floor
+  // later, and no attempt is made, so nothing cools.
   const renewableAt = (userId: string, now: number): Map<string, number> => {
     const hostIds = [...liveRemoteSessionHostIds(userId)];
     const localHostId = deps.localHostId();
     if (localHostId !== null) hostIds.push(localHostId);
     const at = new Map<string, number>();
+    if (hostIds.length === 0) return at;
+    const signInEndsAt = tokens.signInEndsAt(userId);
     for (const hostId of hostIds) {
       const held = tokens.current(userId, hostId);
       if (
@@ -72,7 +83,17 @@ export function startHostTokenRenewals(deps: HostTokenRenewalDeps): () => void {
         held.expiresAtMs <= (cooling.get(keyOf(userId, hostId))?.end ?? -1)
       )
         continue;
-      at.set(hostId, held.expiresAtMs - DEFAULT_REFRESH_LEAD_MS);
+      const due = held.expiresAtMs - DEFAULT_REFRESH_LEAD_MS;
+      at.set(
+        hostId,
+        signInOutlivesHostToken(
+          signInEndsAt,
+          held,
+          DEFAULT_REFRESH_MIN_DELAY_MS,
+        )
+          ? due
+          : Math.max(due, now + DEFAULT_REFRESH_MIN_DELAY_MS),
+      );
     }
     return at;
   };

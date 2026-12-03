@@ -10,6 +10,7 @@ import type {
   BrowserAnnotationSetTargetChatLabelInput,
   BrowserAnnotationStartInput,
 } from "../../ipc-contracts/browser-annotation-types";
+import type { GuestPageKeyReport } from "../../ipc-contracts/guest-page-channels";
 import type {
   BrowserSessionsStreamKey,
   BrowserSessionsStreamSend,
@@ -22,6 +23,7 @@ import type {
   BrowserViewGuestDrawHoldApplied,
   BrowserViewGuestFrameRehideResult,
   BrowserViewGuestHeldInputReport,
+  BrowserViewGuestHeldKey,
   BrowserViewPagePromptAnswer,
   BrowserViewGuestViewportResult,
   BrowserViewFindRequest,
@@ -115,6 +117,20 @@ const guestFrameRehideResultSchema: z.ZodType<BrowserViewGuestFrameRehideResult>
       rehidden: z.boolean(),
     })
     .strict();
+const guestKeySchema: z.ZodType<BrowserViewGuestHeldKey> = z
+  .object({
+    key: z.string(),
+    code: z.string(),
+    control: z.boolean(),
+    meta: z.boolean(),
+    shift: z.boolean(),
+    alt: z.boolean(),
+    isAutoRepeat: z.boolean(),
+  })
+  .strict();
+const guestKeyReportSchema: z.ZodType<GuestPageKeyReport> = z
+  .object({ key: guestKeySchema, prevented: z.boolean() })
+  .strict();
 const guestHeldInputReportSchema: z.ZodType<BrowserViewGuestHeldInputReport> =
   z.discriminatedUnion("kind", [
     z
@@ -127,17 +143,7 @@ const guestHeldInputReportSchema: z.ZodType<BrowserViewGuestHeldInputReport> =
       .object({
         kind: z.literal("key"),
         registrationId: nonEmptyStringSchema,
-        input: z
-          .object({
-            key: z.string(),
-            code: z.string(),
-            control: z.boolean(),
-            meta: z.boolean(),
-            shift: z.boolean(),
-            alt: z.boolean(),
-            isAutoRepeat: z.boolean(),
-          })
-          .strict(),
+        input: guestKeySchema,
       })
       .strict(),
   ]);
@@ -355,6 +361,7 @@ export const browserViewIpcPayload = {
   guestDrawHoldApplied: guestDrawHoldAppliedSchema,
   guestFrameRehideResult: guestFrameRehideResultSchema,
   guestHeldInputReport: guestHeldInputReportSchema,
+  guestKeyReport: guestKeyReportSchema,
   pagePromptAnswer: pagePromptAnswerSchema,
   agentFocusReport: agentFocusReportSchema,
   guestViewportResult: guestViewportResultSchema,

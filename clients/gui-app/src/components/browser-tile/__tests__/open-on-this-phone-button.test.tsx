@@ -11,7 +11,15 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { ExternalToast } from "sonner";
 import type { ReactNode } from "react";
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
@@ -520,6 +528,10 @@ function whenButtonDisabled(
       attributes: true,
       attributeFilter: ["disabled"],
     });
+    // A case that times out never sees the change: its observer ends with it.
+    onTestFinished(() => {
+      observer.disconnect();
+    });
   });
 }
 
@@ -659,7 +671,6 @@ describe("OpenOnThisPhoneButton", () => {
       port: 5173,
       address: "localhost",
     };
-    await whenOpenSettles(queryClient);
     expect(requestMethods(requireRig().messenger.phases)).toEqual([
       LOOPBACK_GRANT_CREATE_METHOD,
       LOOPBACK_GRANT_RELEASE_METHOD,
@@ -689,8 +700,7 @@ describe("OpenOnThisPhoneButton", () => {
       url: PAGE,
       streamClient,
     });
-    support.resolve(WITHOUT_SUBDOMAINS);
-    await whenSupportSettles(queryClient);
+    await resolveSupportAndCommit(queryClient, support, WITHOUT_SUBDOMAINS);
     fireEvent.click(screen.getByRole("button", { name: LABEL }));
     await connected.promise;
 

@@ -304,6 +304,7 @@ function buildFakeBridge(
     hostTokens: {
       era: (_userId: string) => 0,
       signIn: (_userId: string) => FIXED_SIGN_IN_KEY,
+      signInEndsAt: (_userId: string) => null,
       obtain: async () => ({
         outcome: { kind: "no-sign-in" },
         era: 0,

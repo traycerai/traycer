@@ -91,10 +91,14 @@ interface BrowserViewEntryFactoryOptions {
   /** `isRemoteDebuggingOn` in `app/remote-debugging-port.ts`. */
   readonly isRemoteDebuggingOn: () => boolean;
   /**
-   * Runs a guest's key that is a View menu reload item the native menu
-   * leaves unregistered (`menu/reload-keys.ts`); true when it was one.
+   * A key-down that reaches the guest's page: the person's own, or one a
+   * DevTools client sent (an agent's). `menu/reload-keys.ts`.
    */
-  readonly runReloadKey: (entry: BrowserViewEntry, input: Input) => boolean;
+  readonly noteGuestKey: (
+    entry: BrowserViewEntry,
+    input: Input,
+    byPerson: boolean,
+  ) => void;
   /** The guest's top frame changing documents, for its captures. */
   readonly observeNavigation: (
     entry: BrowserViewEntry,
@@ -143,10 +147,11 @@ export class BrowserViewEntryFactory {
     phase: BrowserViewGuestScrollPhase,
   ) => void;
   private readonly isRemoteDebuggingOn: () => boolean;
-  private readonly runReloadKey: (
+  private readonly noteGuestKey: (
     entry: BrowserViewEntry,
     input: Input,
-  ) => boolean;
+    byPerson: boolean,
+  ) => void;
   private readonly observeNavigation: (
     entry: BrowserViewEntry,
     event: NativeCaptureNavigationEvent,
@@ -170,8 +175,8 @@ export class BrowserViewEntryFactory {
     this.observeDesktopInput = options.observeDesktopInput;
     this.observeGuestScroll = options.observeGuestScroll;
     this.observeNavigation = options.observeNavigation;
+    this.noteGuestKey = options.noteGuestKey;
     this.isRemoteDebuggingOn = options.isRemoteDebuggingOn;
-    this.runReloadKey = options.runReloadKey;
     this.userActivation = options.userActivation;
   }
 
@@ -534,11 +539,15 @@ export class BrowserViewEntryFactory {
       if (!input.isAutoRepeat) this.chords.dispatch(entry.surface, reserved);
       return;
     }
-    if (this.runReloadKey(entry, input)) {
+    if (this.zoomForKey(entry, input)) {
       event.preventDefault();
       return;
     }
-    if (this.zoomForKey(entry, input)) event.preventDefault();
+    this.noteGuestKey(
+      entry,
+      input,
+      this.agentFocus.takePersonsKey(entry.webContents, input),
+    );
   }
 
   /**

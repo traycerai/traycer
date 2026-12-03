@@ -1,9 +1,13 @@
 import { useRef } from "react";
 import { fireEvent, render } from "@testing-library/react";
-import type { BrowserScreencastClientFrame } from "@traycer/protocol/host/browser/contracts";
+import type {
+  BrowserScreencastClientFrame,
+  BrowserScreencastServerFrame,
+} from "@traycer/protocol/host/browser/contracts";
 import {
   createScreencastController,
   type ScreencastController,
+  type ScreencastDialog,
   type ScreencastPresentedFrame,
 } from "@/lib/browser-view/sessions/screencast-controller";
 
@@ -12,6 +16,22 @@ export const FRAME_SIZE = { width: 800, height: 600 } as const;
 /** A painted frame of the run the controller starts in (no frame received yet). */
 export function presentedAt(sequence: number): ScreencastPresentedFrame {
   return { sequence, run: 0 };
+}
+
+/** An alert the page opened under `armEpoch`. */
+export function pageDialog(armEpoch: number): ScreencastDialog {
+  const frame: Extract<
+    BrowserScreencastServerFrame,
+    { readonly kind: "dialogOpened" }
+  > = {
+    kind: "dialogOpened",
+    hasBinaryPayload: false,
+    generation: 1,
+    type: "alert",
+    message: "Continue?",
+    defaultValue: "",
+  };
+  return { ...frame, armEpoch };
 }
 
 export type PointerFrame = Extract<

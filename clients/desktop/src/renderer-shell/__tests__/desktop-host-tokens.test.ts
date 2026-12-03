@@ -21,6 +21,7 @@ import type {
 import { NO_ISSUED_HOST_TOKEN_ERA } from "../../ipc-contracts/host-token-types";
 import type { HostToken } from "@traycer-clients/shared/auth/host-token-store";
 import { createDesktopHostTokenSource } from "../desktop-host-tokens";
+import { unsignedJwt } from "@traycer-clients/shared/test-fixtures/unsigned-jwt";
 
 /** A sign-in key as main reports it: the lowercase hex SHA-256 of a sign-in. */
 const FIXED_SIGN_IN_KEY = "a".repeat(64);
@@ -60,6 +61,7 @@ function bridgeFixture(): {
   const bridge: HostTokensBridgeSurface = {
     era: () => mainEra,
     signIn: () => FIXED_SIGN_IN_KEY,
+    signInEndsAt: () => null,
     obtain: async () => ({
       outcome: { kind: "ok", token: HOST_TOKEN },
       era: mainEra,
@@ -109,6 +111,7 @@ describe("desktop host-token source eras", () => {
     const bridge: HostTokensBridgeSurface = {
       era: () => mainEra,
       signIn: () => FIXED_SIGN_IN_KEY,
+      signInEndsAt: () => null,
       obtain: () => {
         obtainCalls += 1;
         return answer.promise;
@@ -155,6 +158,7 @@ describe("desktop host-token source eras", () => {
     const bridge: HostTokensBridgeSurface = {
       era: () => mainEra,
       signIn: () => FIXED_SIGN_IN_KEY,
+      signInEndsAt: () => null,
       obtain: async () => ({
         outcome: { kind: "no-sign-in" },
         era: mainEra,
@@ -653,6 +657,7 @@ describe("desktop host-token source across windows asking for different host pro
     return {
       era: (userId) => main.era(userId),
       signIn: (userId) => main.signInKey(userId),
+      signInEndsAt: (userId) => main.signInEndsAt(userId),
       obtain: async (userId, hostId, fresh, expectedEra, owner) => {
         const asked: unknown = owner;
         const observed =
@@ -773,7 +778,7 @@ describe("desktop host-token source across windows asking for different host pro
   });
 });
 
-describe("desktop host-token source ordering by the second authn issued each token", () => {
+describe("desktop host-token source ordering of two tokens for one pair", () => {
   /** A host-only token shaped as authn issues it: a JWT whose `iat` says when. */
   function issuedAt(label: string, issuedAtSeconds: number): HostToken {
     const payload = Buffer.from(
@@ -894,6 +899,32 @@ describe("desktop host-token source ordering by the second authn issued each tok
 
     expect(tokens.current(USER_ID, HOST_ID)).toEqual(NEWER);
     expect(announced).toEqual([]);
+  });
+
+  it("keeps the token that ends later of two issued in the same second, whichever change event arrives last", () => {
+    const sameSecond = (label: string, exp: number): HostToken => ({
+      token: unsignedJwt({ iat: 1_000, exp, jti: label }),
+      expiresAtMs: 10_000_000_000,
+    });
+    const long = sameSecond("long", 4_600);
+    const short = sameSecond("short", 1_600);
+    for (const [first, second] of [
+      [long, short],
+      [short, long],
+    ]) {
+      const { bridge, emit } = bridgeFixture();
+      const tokens = createDesktopHostTokenSource(bridge);
+      for (const token of [first, second])
+        emit({
+          userId: USER_ID,
+          hostId: HOST_ID,
+          token,
+          era: 0,
+          replaced: null,
+        });
+
+      expect(tokens.current(USER_ID, HOST_ID)).toEqual(long);
+    }
   });
 
   it("does not install a token main answered but did not hold", async () => {
