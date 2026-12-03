@@ -1450,7 +1450,7 @@ describe("a batch in flight to a lost computer stays with it", () => {
       { copy: "has both words", lacksMine: false },
       { copy: "lacks the word the pool confirmed", lacksMine: true },
     ])(
-      "a word a pool confirmed, somebody else wrote in the same paragraph, and a computer's copy that $copy: it says synced and the window ends",
+      "a word a pool confirmed, somebody else wrote in the same paragraph, and a computer's copy that $copy: it says synced; the window ends when it has both words and waits when it lacks the confirmed word",
       async ({ lacksMine }) => {
         nextClientBase += 10;
         const name = `hold-pool-confirmed-${lacksMine ? "lacks" : "has"}`;
@@ -1490,11 +1490,11 @@ describe("a batch in flight to a lost computer stays with it", () => {
         await take();
         const sentToComputer = computer.addedTexts;
         if (lacksMine) {
-          // It cannot be found: it is placed once and the window ends.
-          await waitFor(() => expect(rig.unsynced()).toBe(false));
-          expect(rig.held()).toBeNull();
-          expect(timesIn(bodyOf(rig, copy), "vda")).toBe(1);
-          expect(rig.shown()).toEqual(bodyOf(rig, copy));
+          // A computer's copy is looked at for my word, which is not there:
+          // the window waits, and nothing is placed.
+          expect(sentToComputer).toEqual([]);
+          expect(rig.unsynced()).toBe(true);
+          expect(rig.held()).not.toBeNull();
         } else {
           await waitFor(() => expect(rig.unsynced()).toBe(false));
           expect(sentToComputer).toEqual([]);

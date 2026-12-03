@@ -644,15 +644,23 @@ describe("a pool that never answered a batch, and the next server's copy", () =>
   describe("a word the lost pool had confirmed, in a document in its room", () => {
     const mine = typeAtEnd(0, " vda");
     const NEXT: readonly NextServer[] = ["a computer", "a pool that replaces it"];
+    const NEW_POOL: NextServer = "a pool that replaces it";
+    const unmine: Edit = inParagraph(0, (text) =>
+      text.delete(text.length - " vda".length, " vda".length),
+    );
 
     /** The pool confirmed the word and was lost; the next server serves a copy and says `synced` or `syncing`. */
     async function confirmedWordNextCopy(
       name: string,
       copy: {
         readonly has: boolean;
+        /** Somebody deleted my word after the copy had it. */
+        readonly deleted: boolean;
         readonly other: Edit | null;
         readonly says: "synced" | "syncing" | null;
         readonly position: number | null;
+        /** Typing that was never sent, in the same paragraph, before the copy arrives. */
+        readonly typedBefore: Edit | null;
       },
       next: NextServer,
     ) {
@@ -664,7 +672,11 @@ describe("a pool that never answered a batch, and the next server's copy", () =>
       });
       const { rig } = lost;
       const server = await openNext(lost, next);
-      const doc = copyWith(lost, copy.has ? 1 : 0, copy.other, false);
+      if (copy.typedBefore !== null) rig.edit(copy.typedBefore);
+      const doc = copyWith(lost, copy.has ? 1 : 0, null, false);
+      const body = doc.getXmlFragment(artifactBodyFragmentName(rig.artifactId));
+      if (copy.deleted) unmine(body);
+      copy.other?.(body);
       const take = await rig.serve(server, {
         docGuid: `${name}-next-guid`,
         doc,
@@ -675,6 +687,12 @@ describe("a pool that never answered a batch, and the next server's copy", () =>
       await take();
       return { lost, rig, server, doc, take };
     }
+    const synced = {
+      deleted: false,
+      says: "synced",
+      position: null,
+      typedBefore: null,
+    } as const;
 
     it.each(
       NEXT.flatMap((next) =>
@@ -694,7 +712,7 @@ describe("a pool that never answered a batch, and the next server's copy", () =>
       async ({ next, other, where }) => {
         const { rig, server, doc } = await confirmedWordNextCopy(
           `lost-pool-confirmed-found-${next.replaceAll(" ", "-")}-${where.replaceAll(" ", "-")}`,
-          { has: true, other, says: "synced", position: null },
+          { ...synced, has: true, other },
           next,
         );
         await waitFor(() => expect(rig.unsynced()).toBe(false));
@@ -708,68 +726,203 @@ describe("a pool that never answered a batch, and the next server's copy", () =>
       },
     );
 
-    it.each(NEXT)(
-      "%s says synced and the copy lacks my word: it is placed once, nothing is held and the window reads synced",
-      async (next) => {
-        const { rig, server, doc } = await confirmedWordNextCopy(
-          `lost-pool-confirmed-lacks-${next.replaceAll(" ", "-")}`,
-          { has: false, other: typeAtEnd(1, " other"), says: "synced", position: null },
-          next,
-        );
-        await waitFor(() => expect(rig.unsynced()).toBe(false));
-        expect(server.addedTexts).not.toEqual([]);
-        expect(rig.held()).toBeNull();
-        const shown = rig.shown();
-        assertTestFixture(shown, "expected the window to show the document");
-        expect(timesIn(shown, "vda")).toBe(1);
-        expect(timesIn(shown, "other")).toBe(1);
-        expect(bodyOf(rig, doc)).toEqual(shown);
-      },
-    );
-
-    it.each(NEXT)(
-      "%s says synced and somebody wrote right beside my word: the window ends, nothing is held, reads synced, and my word may be there twice",
-      async (next) => {
-        const { rig, doc } = await confirmedWordNextCopy(
-          `lost-pool-confirmed-beside-${next.replaceAll(" ", "-")}`,
-          { has: true, other: typeAtEnd(0, " other"), says: "synced", position: null },
-          next,
-        );
-        await waitFor(() => expect(rig.unsynced()).toBe(false));
-        expect(rig.held()).toBeNull();
-        const shown = rig.shown();
-        assertTestFixture(shown, "expected the window to show the document");
-        expect(timesIn(shown, "vda")).toBeGreaterThanOrEqual(1);
-        expect(timesIn(shown, "vda")).toBeLessThanOrEqual(2);
-        expect(timesIn(shown, "other")).toBe(1);
-        expect(bodyOf(rig, doc)).toEqual(shown);
-      },
-    );
-
-    it("the next server still says syncing and my word cannot be found: the window waits, and places it once when the server says synced", async () => {
-      const { rig, server, doc, take } = await confirmedWordNextCopy(
-        "lost-pool-confirmed-syncing",
-        { has: false, other: typeAtEnd(1, " other"), says: "syncing", position: null },
-        "a computer",
+    // A new pool answers only after the cloud's room has the word, so a copy
+    // that has caught up with the room has the word or somebody removed it:
+    // the window lets go and writes nothing, and the copy stands as it is.
+    describe("the next server is a new pool: its first copy always ends it", () => {
+      it.each([
+        {
+          copy: "lacks my word",
+          has: false,
+          deleted: false,
+          other: typeAtEnd(1, " other"),
+          vda: 0,
+        },
+        {
+          copy: "has it with somebody's word right beside it",
+          has: true,
+          deleted: false,
+          other: typeAtEnd(0, " other"),
+          vda: 1,
+        },
+        {
+          copy: "has it deleted by somebody",
+          has: true,
+          deleted: true,
+          other: typeAtEnd(1, " other"),
+          vda: 0,
+        },
+      ])(
+        "the copy $copy: it stands as it is, nothing is sent, nothing is held and the window reads synced",
+        async ({ has, deleted, other, vda }) => {
+          const { rig, server, doc } = await confirmedWordNextCopy(
+            `lost-pool-confirmed-new-pool-${has ? (deleted ? "deleted" : "beside") : "lacks"}`,
+            { ...synced, has, deleted, other },
+            NEW_POOL,
+          );
+          await waitFor(() => expect(rig.unsynced()).toBe(false));
+          expect(server.addedTexts).toEqual([]);
+          expect(rig.held()).toBeNull();
+          const shown = rig.shown();
+          assertTestFixture(shown, "expected the window to show the document");
+          expect(timesIn(shown, "vda")).toBe(vda);
+          expect(timesIn(shown, "other")).toBe(1);
+          expect(bodyOf(rig, doc)).toEqual(shown);
+        },
       );
-      expect({
-        sent: server.addedTexts,
-        unsynced: rig.unsynced(),
-        held: rig.held() !== null,
-      }).toEqual({ sent: [], unsynced: true, held: true });
-      await rig.says(server, "synced");
-      await take();
-      await waitFor(() => expect(rig.unsynced()).toBe(false));
-      const shown = rig.shown();
-      assertTestFixture(shown, "expected the window to show the document");
-      expect(timesIn(shown, "vda")).toBe(1);
-      expect(bodyOf(rig, doc)).toEqual(shown);
+
+      it("typing that was never sent goes in once on top of the copy, and nothing else is sent", async () => {
+        const typed = typeAtEnd(0, " vdb");
+        const { rig, server, doc } = await confirmedWordNextCopy(
+          "lost-pool-confirmed-new-pool-typed-on",
+          {
+            ...synced,
+            has: false,
+            other: typeAtEnd(1, " other"),
+            typedBefore: typed,
+          },
+          NEW_POOL,
+        );
+        await waitFor(() => expect(rig.unsynced()).toBe(false));
+        expect(rig.held()).toBeNull();
+        const shown = rig.shown();
+        assertTestFixture(shown, "expected the window to show the document");
+        expect(timesIn(shown, "vdb")).toBe(1);
+        expect(timesIn(shown, "vda")).toBe(0);
+        expect(timesIn(shown, "other")).toBe(1);
+        expect(bodyOf(rig, doc)).toEqual(shown);
+        // Only the typing is sent: one frame, and the confirmed word is not in it.
+        expect(server.addedTexts).toHaveLength(1);
+        expect(timesIn(server.addedTexts.join(" "), "vda")).toBe(0);
+      });
+    });
+
+    // Recorded, not ruled on: the new pool's first copy lacks my confirmed
+    // word, which arrives a moment later as an update, and the person has typing
+    // that was never sent in the same paragraph.
+    describe("records: the confirmed word arrives after the new pool's first copy, with typing that was never sent in the same paragraph", () => {
+      it.each([
+        {
+          what: "a confirmed word",
+          confirmed: mine,
+          typed: typeAtEnd(0, " vdb"),
+          ends: [
+            "published words vda vdb",
+            "second paragraph",
+            "third paragraph",
+          ],
+        },
+        {
+          what: "a confirmed new paragraph",
+          confirmed: (fragment: Y.XmlFragment) =>
+            appendParagraph(fragment, "vda"),
+          typed: typeAtEnd(3, " vdb"),
+          ends: [
+            "published words",
+            "second paragraph",
+            "third paragraph",
+            "vda vdb",
+          ],
+        },
+      ])(
+        "$what",
+        async ({ what, confirmed, typed, ends }) => {
+          const name = `lost-pool-confirmed-arrives-${what.replaceAll(" ", "-")}`;
+          const lost = await losePool({
+            name,
+            seedParagraphs: THREE_PARAGRAPHS,
+            confirmed,
+            batches: [],
+          });
+          const { rig } = lost;
+          const server = await openNext(lost, NEW_POOL);
+          rig.edit(typed);
+          const doc = copyWith(lost, 0, null, false);
+          const guid = `${name}-next-guid`;
+          const take = await rig.serve(server, {
+            docGuid: guid,
+            doc,
+            receipt: null,
+            bodySync: "synced",
+          });
+          await take();
+          const [confirmedUpdate] = lost.sent;
+          assertTestFixture(confirmedUpdate, "expected the confirmed update");
+          await rig.learns(server, guid, doc, confirmedUpdate);
+          await take();
+          expect({
+            shown: rig.shown(),
+            atServer: bodyOf(rig, doc),
+            sentToServer: server.addedTexts,
+            unsynced: rig.unsynced(),
+            held: rig.held(),
+          }).toEqual({
+            shown: ends,
+            atServer: ends,
+            sentToServer: [ends.join(" | ")],
+            unsynced: false,
+            held: null,
+          });
+        },
+      );
+    });
+
+    describe("the next server is a computer: my word is looked for in the text", () => {
+      it("it says synced and the copy lacks my word: the window waits and nothing is placed", async () => {
+        const { rig, server, take } = await confirmedWordNextCopy(
+          "lost-pool-confirmed-computer-lacks",
+          { ...synced, has: false, other: typeAtEnd(1, " other") },
+          "a computer",
+        );
+        await take();
+        expect({
+          sent: server.addedTexts,
+          unsynced: rig.unsynced(),
+          held: rig.held() !== null,
+        }).toEqual({ sent: [], unsynced: true, held: true });
+      });
+
+      it("it still says syncing and the copy lacks my word: the window waits, and still waits when the server says synced", async () => {
+        const { rig, server, take } = await confirmedWordNextCopy(
+          "lost-pool-confirmed-computer-syncing",
+          {
+            ...synced,
+            says: "syncing",
+            has: false,
+            other: typeAtEnd(1, " other"),
+          },
+          "a computer",
+        );
+        const waiting = {
+          sent: [] as string[],
+          unsynced: true,
+          held: true,
+        };
+        expect({
+          sent: server.addedTexts,
+          unsynced: rig.unsynced(),
+          held: rig.held() !== null,
+        }).toEqual(waiting);
+        await rig.says(server, "synced");
+        await take();
+        expect({
+          sent: server.addedTexts,
+          unsynced: rig.unsynced(),
+          held: rig.held() !== null,
+        }).toEqual(waiting);
+      });
     });
 
     it("on the chain nothing changes: a copy that lacks my word and says nothing is waited on, with nothing sent", async () => {
       const { rig, server } = await confirmedWordNextCopy(
         "lost-pool-confirmed-chain",
-        { has: false, other: typeAtEnd(1, " other"), says: null, position: 74 },
+        {
+          ...synced,
+          says: null,
+          position: 74,
+          has: false,
+          other: typeAtEnd(1, " other"),
+        },
         "a computer",
       );
       expect({
