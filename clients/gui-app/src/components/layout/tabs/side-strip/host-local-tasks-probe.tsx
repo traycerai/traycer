@@ -1,12 +1,7 @@
-import { useEffect, useMemo, type ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { useCachedHostTaskReads } from "@/hooks/epic/use-cached-host-task-reads";
 import { useEpicGetTaskContextsForClient } from "@/hooks/epic/use-epic-get-task-contexts-query";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
-import {
-  hostTaskReadOf,
-  type HostTaskRead,
-  type HostTaskReads,
-} from "@/lib/epics/host-task-reads";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -35,12 +30,19 @@ export function HostLocalTasksProbes(props: {
 }
 
 /**
+ * How many mounted probes read each host (two task lists can be mounted): a
+ * host's entries go when its last probe does.
+ */
+const probesByHost = new Map<string, number>();
+
+/**
  * One host's reads: through that host's own client, with the same cloud
  * admission and dispatch-time verdict as every other read of these contexts.
- * What it reports is the newest word the host gave this account on each of
- * its tasks among every answer the query cache holds, the mounted read's
- * included, so a batch that answered later wins whichever batch is mounted
- * now, and while the host is away the cache still answers.
+ * It reports the word the host last gave this account on each task among
+ * every answer the query cache holds, the mounted read's included, so the
+ * answer received last wins whichever batch is mounted now, and while the
+ * host is away the cache still answers. Its host's entries go with the
+ * host's last probe.
  */
 function HostLocalTasksProbe(props: {
   readonly hostId: string;
@@ -56,17 +58,22 @@ function HostLocalTasksProbe(props: {
     enabled: cloudAuthorized,
   });
   const cached = useCachedHostTaskReads(hostId, userId);
-  const reads = useMemo<HostTaskReads>(() => {
-    const picked: Record<string, HostTaskRead> = {};
-    for (const taskId of taskIds) {
-      const read = hostTaskReadOf(cached, taskId);
-      if (read !== undefined) picked[taskId] = read;
-    }
-    return picked;
-  }, [cached, taskIds]);
   const report = useHostLocalTasksStore((state) => state.report);
+  const forgetHost = useHostLocalTasksStore((state) => state.forgetHost);
   useEffect(() => {
-    if (userId !== null) report(userId, hostId, reads);
-  }, [hostId, reads, report, userId]);
+    if (userId !== null) report(userId, hostId, cached, taskIds);
+  }, [cached, hostId, report, taskIds, userId]);
+  useEffect(() => {
+    probesByHost.set(hostId, (probesByHost.get(hostId) ?? 0) + 1);
+    return () => {
+      const left = (probesByHost.get(hostId) ?? 1) - 1;
+      if (left > 0) {
+        probesByHost.set(hostId, left);
+        return;
+      }
+      probesByHost.delete(hostId);
+      if (userId !== null) forgetHost(userId, hostId);
+    };
+  }, [forgetHost, hostId, userId]);
   return null;
 }

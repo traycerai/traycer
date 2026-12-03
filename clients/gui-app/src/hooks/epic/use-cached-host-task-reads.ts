@@ -4,13 +4,15 @@ import {
   hostTaskReadsCacheKey,
   hostTaskReadsFromCache,
   isHostTaskContextsKey,
+  sequenceTaskContextAnswers,
   type HostTaskReads,
 } from "@/lib/epics/host-task-reads";
 
 /**
- * The newest word host `hostId` gave account `userId` on each task, across
+ * The word host `hostId` last gave account `userId` on each task, across
  * every task-contexts answer the query cache holds for them
- * (`hostTaskReadsFromCache`). Watches only that host's entries.
+ * (`hostTaskReadsFromCache`), in the order this window received them.
+ * Watches only that host's entries.
  */
 export function useCachedHostTaskReads(
   hostId: string | null,
@@ -23,6 +25,7 @@ export function useCachedHostTaskReads(
   } | null>(null);
   const subscribe = useCallback(
     (onChange: () => void) => {
+      sequenceTaskContextAnswers(cache);
       if (hostId === null) return () => undefined;
       return cache.subscribe((event) => {
         const queryKey: unknown = event.query.queryKey;

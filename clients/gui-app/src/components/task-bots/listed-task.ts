@@ -11,7 +11,7 @@ import {
 import { useCachedHostTaskReads } from "@/hooks/epic/use-cached-host-task-reads";
 import { useEpicGetTaskContextsForClient } from "@/hooks/epic/use-epic-get-task-contexts-query";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
-import { hostTaskReadOf, newerHostTaskRead } from "@/lib/epics/host-task-reads";
+import { hostTaskReadOf, laterHostTaskRead } from "@/lib/epics/host-task-reads";
 import {
   getEpicSessionHostId,
   getOpenEpicRegistry,
@@ -21,7 +21,8 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import {
-  readsOfAccount,
+  cloudTaskIdsForAccount,
+  readsForAccount,
   readsOfHost,
   useHostLocalTasksStore,
 } from "@/stores/layout/host-local-tasks-store";
@@ -81,14 +82,21 @@ export function useListedTask(taskId: string): ListedTask {
   );
   const remembered = useHostLocalTasksStore((state) =>
     hostTaskReadOf(
-      readsOfHost(readsOfAccount(state.byAccount, viewerId), hostId),
+      readsOfHost(readsForAccount(state, viewerId), hostId),
       taskId,
     ),
   );
-  const newest =
-    cached === undefined ? remembered : newerHostTaskRead(remembered, cached);
+  const cloudTaskIds = useHostLocalTasksStore((state) =>
+    cloudTaskIdsForAccount(state, viewerId),
+  );
   return {
-    row: placedOpenTask({ id: taskId, hostId, listing, read: newest }).row,
+    row: placedOpenTask({
+      id: taskId,
+      hostId,
+      listing,
+      read: laterHostTaskRead(remembered, cached),
+      cloudTaskIds,
+    }).row,
     reading: read.pendingTaskIds.has(taskId),
   };
 }

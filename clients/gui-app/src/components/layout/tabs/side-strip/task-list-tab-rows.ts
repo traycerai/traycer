@@ -4,9 +4,11 @@ import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query
 import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
 import { hostTaskReadOf, type HostTaskRead } from "@/lib/epics/host-task-reads";
 import {
-  readsOfAccount,
+  cloudTaskIdsForAccount,
+  readsForAccount,
   readsOfHost,
   useHostLocalTasksStore,
+  type TaskIdSet,
 } from "@/stores/layout/host-local-tasks-store";
 import type { HeaderTab } from "@/stores/tabs/types";
 import type { HeaderStripItem } from "@/stores/tabs/use-header-tabs";
@@ -79,9 +81,11 @@ export function useTaskListing(): TaskListing {
 /**
  * The listing's row for a task `hostId` serves, where the listing may speak
  * for it: always for the list's own host, and for another host only when it
- * shows the task kept in the cloud, which is the same task wherever it is
- * served. Otherwise the listing's row is the list host's task of that id, and
- * says nothing about this one.
+ * shows the task kept in the cloud. That is the same task wherever it is
+ * served: task ids are minted once (a UUID at create) and promotion keeps
+ * the id, so a cloud row of id X is the task any host knows as X. Otherwise
+ * the listing's row is the list host's task of that id, and says nothing
+ * about this one.
  */
 function listingRowFor(
   listing: TaskListing,
@@ -115,16 +119,18 @@ export function readsOnServingHost(
  * its tab, never another host's row of the same id.
  *
  * Its row: the listing's, with a kind the host names filling a listed row
- * that has none; else the host's own row. Where it is kept, highest first: a
- * listing that shows it in the cloud; then the host's newest word; then, for
- * the list's own host, its listing's "local"; and with none of those, not on
- * a computer (Personal).
+ * that has none; else the host's own row. Where it is kept, highest first:
+ * in the cloud once anything trusted has said so (`cloudTaskIds`, or the
+ * listing now), for good; then the host's last word; then, for the list's
+ * own host, its listing's "local"; and with none of those, not on a computer
+ * (Personal).
  */
 export function placedOpenTask(input: {
   readonly id: string;
   readonly hostId: string | null;
   readonly listing: TaskListing;
   readonly read: HostTaskRead | undefined;
+  readonly cloudTaskIds: TaskIdSet;
 }): {
   readonly row: TaskListGroupInput | null;
   readonly localHostId: string | null;
@@ -132,15 +138,17 @@ export function placedOpenTask(input: {
   const { id, hostId, listing, read } = input;
   const listedRow = listingRowFor(listing, id, hostId);
   const hostRow =
-    read?.row === undefined || read.row === null
+    read === undefined || read.row === null
       ? null
-      : groupInputFromTask(read.row.task);
+      : groupInputFromTask(read.row);
   const row =
     listedRow === undefined ? hostRow : kindFilled(listedRow, hostRow);
+  const cloud =
+    listing.cloudHomedIds.has(id) || Object.hasOwn(input.cloudTaskIds, id);
   const local =
     hostId !== null &&
-    !listing.cloudHomedIds.has(id) &&
-    (read?.home?.local ??
+    !cloud &&
+    (read?.local ??
       (hostId === listing.listHostId && listedRow?.homeLocal === true));
   const localHostId = local ? hostId : null;
   return {
@@ -194,8 +202,12 @@ export function useOpenTaskFacts(
   const listing = useTaskListing();
   const { listHostId, viewerId } = listing;
   const reads = useHostLocalTasksStore((state) =>
-    readsOfAccount(state.byAccount, viewerId),
+    readsForAccount(state, viewerId),
   );
+  const cloudTaskIds = useHostLocalTasksStore((state) =>
+    cloudTaskIdsForAccount(state, viewerId),
+  );
+  useListedCloudTasks(listing, openEpicIds);
   const servingHostOf = (id: string): string | null =>
     servingHostById.get(id) ?? listHostId;
   // Encoded so a new listing that asks the same leaves the probes alone.
@@ -226,12 +238,13 @@ export function useOpenTaskFacts(
         hostId,
         listing,
         read: hostTaskReadOf(readsOfHost(reads, hostId), id),
+        cloudTaskIds,
       });
       if (placement.row !== null) rows.set(id, placement.row);
       if (placement.localHostId !== null) local.set(id, placement.localHostId);
     }
     return { byId: rows, localHostById: local };
-  }, [listHostId, listing, openEpicIds, reads, servingHostById]);
+  }, [cloudTaskIds, listHostId, listing, openEpicIds, reads, servingHostById]);
   return {
     openEpicIds,
     byId,
@@ -240,6 +253,26 @@ export function useOpenTaskFacts(
     viewerId,
     listHostId,
   };
+}
+
+/**
+ * Keeps, for the window's life, that the listing showed open tasks kept in
+ * the cloud, so one that later drops out of the listing is not filed under a
+ * computer again on an older word (`cloudTaskIds`).
+ */
+function useListedCloudTasks(
+  listing: TaskListing,
+  openEpicIds: readonly string[],
+): void {
+  const markCloud = useHostLocalTasksStore((state) => state.markCloud);
+  const { cloudHomedIds, viewerId } = listing;
+  useEffect(() => {
+    if (viewerId === null) return;
+    markCloud(
+      viewerId,
+      openEpicIds.filter((id) => cloudHomedIds.has(id)),
+    );
+  }, [cloudHomedIds, markCloud, openEpicIds, viewerId]);
 }
 
 /** The `[hostId, taskId]` pairs `useOpenTaskFacts` encoded. */

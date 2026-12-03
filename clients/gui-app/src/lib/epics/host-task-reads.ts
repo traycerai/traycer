@@ -10,14 +10,20 @@ import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 const TASK_CONTEXTS_METHOD = "epic.getTaskContexts";
 
 /**
- * One host's word on one task, for one account, each part with when the host
- * gave it (`dataUpdatedAt` of the answer that carried it).
+ * One host's whole word on one task, for one account: what the last answer
+ * this window received about the task said. A later answer replaces all of
+ * it, row and home together.
  */
 export interface HostTaskRead {
-  /** The task's row as the host last found it. */
-  readonly row: { readonly at: number; readonly task: ListTaskLight } | null;
-  /** Whether the host keeps it only on itself, as the host last said. */
-  readonly home: { readonly at: number; readonly local: boolean } | null;
+  /** When this window received the answer: a later one has a larger number. */
+  readonly seq: number;
+  /**
+   * The task's row, when that answer found it; `null` when it named the task
+   * but would not or could not give its row (denied, not found).
+   */
+  readonly row: ListTaskLight | null;
+  /** Whether the host keeps it only on itself; `null` from an answer with no home marker. */
+  readonly local: boolean | null;
 }
 
 /** One host's word on each task, by task id. */
@@ -32,25 +38,14 @@ export function hostTaskReadOf(
   return Object.hasOwn(reads, taskId) ? reads[taskId] : undefined;
 }
 
-/**
- * Each part of `held` replaced by `next`'s only where `next`'s is newer, so
- * an older answer never replaces a newer one, whichever arrives last; `held`
- * itself when nothing in `next` is newer.
- */
-export function newerHostTaskRead(
+/** The later-received of two words on a task. */
+export function laterHostTaskRead(
   held: HostTaskRead | undefined,
-  next: HostTaskRead,
-): HostTaskRead {
+  next: HostTaskRead | undefined,
+): HostTaskRead | undefined {
   if (held === undefined) return next;
-  const row =
-    next.row !== null && (held.row === null || next.row.at > held.row.at)
-      ? next.row
-      : held.row;
-  const home =
-    next.home !== null && (held.home === null || next.home.at > held.home.at)
-      ? next.home
-      : held.home;
-  return row === held.row && home === held.home ? held : { row, home };
+  if (next === undefined) return held;
+  return next.seq > held.seq ? next : held;
 }
 
 /**
@@ -105,6 +100,50 @@ export function isHostTaskContextsKey(
     .every((part, index) => key[index] === part);
 }
 
+// Receipt order, one counter for the window: never the answers' wall-clock
+// stamps, which can tie within a millisecond or run backwards.
+const answerSeqs = new WeakMap<
+  Query,
+  { readonly count: number; readonly seq: number }
+>();
+let lastAnswerSeq = 0;
+const sequencedCaches = new WeakSet<QueryCache>();
+
+/** `query`'s current answer's place in receipt order, numbering it on first sight. */
+function answerSeqOf(query: Query): number {
+  const held = answerSeqs.get(query);
+  if (held?.count === query.state.dataUpdateCount) return held.seq;
+  lastAnswerSeq += 1;
+  answerSeqs.set(query, {
+    count: query.state.dataUpdateCount,
+    seq: lastAnswerSeq,
+  });
+  return lastAnswerSeq;
+}
+
+/**
+ * Numbers every task-contexts answer `cache` receives, as it receives it, so
+ * receipt order holds even for answers no reader looked at in between. One
+ * listener per cache; an answer that arrived before it is numbered when
+ * first read.
+ */
+export function sequenceTaskContextAnswers(cache: QueryCache): void {
+  if (sequencedCaches.has(cache)) return;
+  sequencedCaches.add(cache);
+  cache.subscribe((event) => {
+    if (event.type !== "updated" || event.action.type !== "success") return;
+    const queryKey: unknown = event.query.queryKey;
+    if (
+      !Array.isArray(queryKey) ||
+      !hostQueryKeys.matchesMethodOnAnyHost(queryKey, TASK_CONTEXTS_METHOD)
+    ) {
+      return;
+    }
+    const query = cache.get(event.query.queryHash);
+    if (query !== undefined) answerSeqOf(query);
+  });
+}
+
 /**
  * The cached task-contexts answers of `hostId` for `userId`: entries under
  * the host's own scope (never a client's, which a host with no client does
@@ -137,15 +176,16 @@ export function hostTaskReadsCacheKey(
     userId,
     ...answersInCache(cache, hostId, userId).map((query) => [
       query.queryHash,
-      query.state.dataUpdatedAt,
+      answerSeqOf(query),
     ]),
   ]);
 }
 
 /**
- * The newest word `hostId` gave `userId` on each task, across every answer
- * the query cache still holds, the mounted read's included: a batch that
- * answered later wins over one that answered earlier, whichever is mounted.
+ * The word `hostId` last gave `userId` on each task, across every answer the
+ * query cache still holds, the mounted read's included: the answer received
+ * last wins, whichever batch is mounted. An answer speaks for each id in its
+ * `tasks` (found or not); an id it left out (undecided) it says nothing of.
  */
 export function hostTaskReadsFromCache(
   cache: QueryCache,
@@ -157,20 +197,19 @@ export function hostTaskReadsFromCache(
   for (const query of answersInCache(cache, hostId, userId)) {
     const parsed = getTaskContextsResponseSchema.safeParse(query.state.data);
     if (!parsed.success) continue;
-    const at = query.state.dataUpdatedAt;
+    const seq = answerSeqOf(query);
     const rows = foundTaskContextRows(parsed.data);
     const homes = taskContextHomeAnswers(
       parsed.data.tasks,
       parsed.data.localHomedTaskIds,
     );
-    const taskIds = new Set([...rows.keys(), ...(homes?.keys() ?? [])]);
-    for (const taskId of taskIds) {
-      const task = rows.get(taskId);
-      const local = homes?.get(taskId);
-      reads[taskId] = newerHostTaskRead(hostTaskReadOf(reads, taskId), {
-        row: task === undefined ? null : { at, task },
-        home: local === undefined ? null : { at, local },
+    for (const taskId of Object.keys(parsed.data.tasks)) {
+      const read = laterHostTaskRead(hostTaskReadOf(reads, taskId), {
+        seq,
+        row: rows.get(taskId) ?? null,
+        local: homes?.get(taskId) ?? null,
       });
+      if (read !== undefined) reads[taskId] = read;
     }
   }
   return reads;
