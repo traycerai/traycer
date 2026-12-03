@@ -23,7 +23,7 @@ export type ArtifactSeedCoverageVerdict =
   | "insufficient"
   | "unknown";
 
-function decodeReceiptSnapshot(base64: string): Y.Snapshot | null {
+export function decodeReceiptSnapshot(base64: string): Y.Snapshot | null {
   try {
     const decoded = atob(base64);
     if (btoa(decoded) !== base64) return null;

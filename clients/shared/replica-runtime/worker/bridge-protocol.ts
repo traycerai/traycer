@@ -168,8 +168,11 @@ import type {
  *
  * Version 21 adds `body/offered`. A v20 worker never says that a batch is
  * unanswered, so main would read "none in flight" while one is.
+ *
+ * Version 22 adds `sentBatches` to the seed requirements. A v21 worker omits
+ * it, and main refuses the whole answer.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 21;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 22;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -1442,6 +1445,8 @@ export interface ArtifactBodyCarryManifest {
     readonly offered: boolean;
     /** The highest chain position the server stated on this document. */
     readonly publishedSeq: number | null;
+    /** Those edits as they were sent, one update for each batch, oldest first. */
+    readonly sentBatches: readonly Uint8Array[];
   }[];
 }
 
@@ -2340,6 +2345,9 @@ export const CALL_RESPONSE_PARSERS: {
         !(isBodySequence(cut.publishedSeq) && cut.publishedSeq > 0)
       )
         return null;
+      const { sentBatches } = cut;
+      if (!Array.isArray(sentBatches) || !sentBatches.every(isUint8Array))
+        return null;
       const receipt = artifactSeedCoverageSchema.safeParse(cut.receipt);
       seedRequirements.push({
         artifactId,
@@ -2349,6 +2357,7 @@ export const CALL_RESPONSE_PARSERS: {
         receipt: receipt.success ? receipt.data : null,
         offered: cut.offered,
         publishedSeq: cut.publishedSeq,
+        sentBatches,
       });
     }
     return { ...manifest, seedRequirements };
