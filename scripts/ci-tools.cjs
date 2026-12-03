@@ -80,6 +80,23 @@ function sha256(filename) {
     .digest("hex");
 }
 
+function toolRequest(url) {
+  const header = process.env.CI_TOOLS_STAGING_HEADER_FILE;
+  const staging = "https://releases.dev.traycer.ai/tools/";
+  if (header && url.startsWith(staging)) {
+    // The Google OAuth token is valid only for the tools origin. A redirect
+    // from storage must never carry the header to another server.
+    return [
+      "--max-redirs",
+      "0",
+      "--header",
+      `@${header}`,
+      `https://storage.googleapis.com/traycer-releases-dev/tools/${url.slice(staging.length)}`,
+    ];
+  }
+  return [url];
+}
+
 function download(entry, destination, mirror) {
   if (mirror !== null && !secureOrigin(mirror))
     throw new Error("Unsafe CI mirror origin");
@@ -105,7 +122,7 @@ function download(entry, destination, mirror) {
           String(seconds),
           "--output",
           stage,
-          url,
+          ...(origin === "mirror" ? toolRequest(url) : [url]),
         ],
         { stdio: ["ignore", "ignore", "pipe"], timeout: (seconds + 5) * 1000 },
       );
@@ -170,7 +187,7 @@ function downloadHookArchive(hook, destination, mirror) {
         "180",
         "--output",
         stage,
-        `${mirror.replace(/\/$/, "")}/${hook.objectKey}`,
+        ...toolRequest(`${mirror.replace(/\/$/, "")}/${hook.objectKey}`),
       ],
       { stdio: ["ignore", "ignore", "pipe"], timeout: 185000 },
     );

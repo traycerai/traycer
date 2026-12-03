@@ -1,0 +1,31 @@
+name: Authenticate the staging tools mirror
+description: Give a manual GitHub outage check temporary read access to staged CI tools
+inputs:
+  mirror-base-url:
+    description: Mirror selected for this run
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: auth
+      if: inputs.mirror-base-url == 'https://releases.dev.traycer.ai'
+      uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2.1.13
+      with:
+        workload_identity_provider: projects/985975675177/locations/global/workloadIdentityPools/staging-ci-tools/providers/github
+        service_account: staging-ci-tools@vivid-spot-418405.iam.gserviceaccount.com
+        token_format: access_token
+        access_token_scopes: https://www.googleapis.com/auth/devstorage.read_only
+        create_credentials_file: false
+        export_environment_variables: false
+    - if: steps.auth.outcome == 'success'
+      shell: bash
+      env:
+        GCS_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+      run: |
+        node - <<'NODE'
+        const { appendFileSync, writeFileSync, mkdtempSync } = require('node:fs');
+        const { join } = require('node:path');
+        const file = join(mkdtempSync(join(process.env.RUNNER_TEMP, 'staging-tools-')), 'header');
+        writeFileSync(file, 'Authorization: Bearer ' + process.env.GCS_ACCESS_TOKEN + '\n', {mode: 0o600});
+        appendFileSync(process.env.GITHUB_ENV, 'CI_TOOLS_STAGING_HEADER_FILE=' + file + '\n');
+        NODE
