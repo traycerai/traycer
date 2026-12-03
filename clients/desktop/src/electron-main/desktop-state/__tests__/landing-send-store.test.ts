@@ -1,3 +1,4 @@
+import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -969,7 +970,7 @@ it.each([
   const store = create();
   const scope = {
     hostId: "host",
-    accountId: "owner",
+    accountId: "taken-draft-account",
     epicId: "epic",
     chatId: "chat",
   };
@@ -1023,10 +1024,28 @@ it.each([
     ...target,
     hostRevision: 21,
   };
-  if (order === "after its previous delete answer")
+  if (order === "after its previous delete answer") {
     expect(store.call(confirm, "w1", NO_COPIES).response.kind).toBe(
       "delete-confirmed",
     );
+    const path = join(directory, LANDING_SENDS_FILE_NAME);
+    expect(await readFile(path, "utf8")).not.toContain(scope.accountId);
+    const fence = ledger.clearFence();
+    if (fence === null) throw new Error("expected a readable Clear fence");
+    const account = credentialAccountHash(scope.accountId);
+    store.retireAccount(account, fence);
+    store.load();
+    expect(await readFile(path, "utf8")).not.toContain(scope.accountId);
+    expect(store.retiredState(draftId)).toBe("retired");
+    store.resumeAccount(account);
+    expect(
+      store.call(
+        { ...offer, accountId: "another", hostRevision: 22 },
+        "w2",
+        NO_COPIES,
+      ).response.kind,
+    ).toBe("stale");
+  }
   store.call(offer, "w2", NO_COPIES);
   if (order === "before its previous delete answer")
     expect(store.call(confirm, "w1", NO_COPIES).response.kind).toBe("stale");
@@ -1056,3 +1075,65 @@ it.each([
     restarted.dispose();
   }
 });
+
+it.each([
+  { count: 10_001, age: 31, remaining: 10_000 },
+  { count: 10_001, age: 29, remaining: 10_001 },
+  { count: 20_001, age: 0, remaining: 20_000 },
+])(
+  "retains $remaining taken IDs from $count confirmed deletions aged $age days",
+  async ({ count, age, remaining }) => {
+    const day = 24 * 60 * 60 * 1_000;
+    const clock = new FakeClock(40 * day);
+    const logger = new LinesLogger();
+    service = new DesktopStateService({
+      directory,
+      routes: DESKTOP_STATE_ROUTES,
+      fs: nodeDesktopStateFs,
+      clock,
+      logger,
+    });
+    await service.load();
+    const entries = Object.fromEntries(
+      Array.from({ length: count }, (_, index) => [
+        `taken-${index}`,
+        {
+          sequence: index + 1,
+          hostDeleteConfirmedAt: clock.now() - age * day,
+          taken: { scopeHash: "a".repeat(64), observedRevision: 2 },
+        },
+      ]),
+    );
+    const path = join(directory, LANDING_SENDS_FILE_NAME);
+    await writeFile(
+      path,
+      JSON.stringify({
+        formatVersion: 2,
+        body: {
+          stamps: {},
+          deliveries: [],
+          retirements: { sequence: count, entries },
+        },
+      }),
+    );
+    const store = new LandingSendStore({
+      directory,
+      fs: nodeUndeliveredSendsFs,
+      logger,
+      clock,
+      ledger: service,
+    });
+    try {
+      store.load();
+      expect(store.view()?.retiredDraftIds).toHaveLength(remaining);
+      expect(store.retiredState("taken-0")).toBe(
+        remaining < count ? "live" : "retired",
+      );
+      store.load();
+      expect(store.view()?.retiredDraftIds).toHaveLength(remaining);
+      expect(store.retiredState(`taken-${count - 1}`)).toBe("retired");
+    } finally {
+      store.dispose();
+    }
+  },
+);

@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
 import {
@@ -10,7 +12,10 @@ import {
   LandingSendsTestMain,
 } from "./landing-sends-test-main";
 import { ManualSendsClock } from "./undelivered-sends-test-main";
-import { MESSAGE_CONTENT } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import {
+  MESSAGE_CONTENT,
+  PICKED_SETTINGS,
+} from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import {
   address,
   base,
@@ -569,3 +574,379 @@ it.each([
     ).toBeNull();
   },
 );
+
+it.each([
+  "after showing the last-copy notice",
+  "after Clear",
+  "cleared while displaced",
+])(
+  "removes the refused prompt from the persisted send ledger %s",
+  async (outcome) => {
+    const { main, ledger, renderer } = await start();
+    const path = join(main.directory, "landing-sends.json");
+    const store = renderer.session.handle.store;
+    renderer.composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(address, MESSAGE_CONTENT, null);
+    await main.flush();
+    const { draftId } = renderer.composer.readComposerDraftSnapshot(address);
+    if (draftId === null) throw new Error("expected a draft");
+    const messageId = dispatchCaptured(renderer);
+    const action = Object.values(store.getState().pendingActions).find(
+      (pending) => pending.messageId === messageId,
+    );
+    if (action === undefined) throw new Error("expected a pending send");
+    await main.flush();
+
+    const newer = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "another task" }],
+        },
+      ],
+    };
+    if (outcome !== "after Clear") {
+      renderer.composer.useComposerDraftStore
+        .getState()
+        .replaceDraft(address, newer, null);
+      renderer.composer.recordComposerAuthoredEdit(address);
+      await main.flush();
+    } else {
+      await main.service.clear({ requestId: "clear-before-refusal" });
+      expect(await readFile(path, "utf8")).toContain(messageId);
+    }
+    renderer.session.callbacks().onActionAck({
+      ...base,
+      kind: "actionAck",
+      clientActionId: action.clientActionId,
+      action: "send",
+      status: "rejected",
+      reason: "host refused the message",
+      code: "SEND_REFUSED",
+      backgroundStopTaskIds: [],
+      token: null,
+    });
+    if (outcome === "after showing the last-copy notice") {
+      expect(await readFile(path, "utf8")).toContain(messageId);
+      store.getState().stateFailedSendRestoration(action.clientActionId);
+      const notice = store
+        .getState()
+        .errorNotices.find(
+          (notice) =>
+            notice.clientActionId === action.clientActionId &&
+            notice.message.includes("fix the login bug"),
+        );
+      if (notice === undefined)
+        throw new Error("expected the displaced prompt notice");
+      store.getState().markNoticeDelivered(notice);
+    } else if (outcome === "cleared while displaced") {
+      expect(await readFile(path, "utf8")).toContain(messageId);
+      await main.service.clear({ requestId: "clear-after-refusal" });
+    }
+    await main.flush();
+    await ledger.close();
+    const reopened = await LandingSendsTestMain.attach(
+      main.service,
+      main.directory,
+      new ManualSendsClock(),
+    );
+    harness.retirements = reopened;
+    expect(reopened.store.retiredState(draftId)).toBe("retired");
+    expect(reopened.view().deliveries).toMatchObject([{ draftId }]);
+    const file = await readFile(path, "utf8");
+    expect(file).not.toContain(messageId);
+    expect(file).not.toContain("fix the login bug");
+    const fresh = await openRenderer(main, reopened, "w2");
+    const draft = fresh.composer.readComposerDraftSnapshot(address);
+    if (outcome === "after showing the last-copy notice") {
+      expect(draft.content).toEqual(newer);
+    } else {
+      expect(draft.draftId).toBeNull();
+    }
+  },
+);
+
+it("keeps Send eligible for a restored draft that main served before a later send-ledger read fault", async () => {
+  const { main, ledger, renderer } = await harness.start();
+  renderer.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, MESSAGE_CONTENT, null);
+  renderer.composer.recordComposerAuthoredEdit(address);
+  const { draftId } = renderer.composer.readComposerDraftSnapshot(address);
+  if (draftId === null) throw new Error("expected original draft");
+  await main.flush();
+  renderer.session.handle.dispose();
+  ledger.closeWindow("w1");
+  await ledger.close();
+  await main.quit();
+
+  const restarted = await DesktopStateTestMain.createIn(
+    main.directory,
+    new DesktopStateTestAuthSession(),
+    nodeDesktopStateFs,
+  );
+  harness.preferences = restarted;
+  const sends = await LandingSendsTestMain.attach(
+    restarted.service,
+    main.directory,
+    new ManualSendsClock(),
+  );
+  harness.retirements = sends;
+  const replacement = await harness.openRenderer(restarted, sends, "w2");
+  expect(replacement.composer.readComposerDraftSnapshot(address)).toMatchObject(
+    { draftId, content: MESSAGE_CONTENT },
+  );
+  expect(sends.store.retiredState(draftId)).toBe("live");
+  const readFile = sends.fs.readFile.bind(sends.fs);
+  const read = vi.spyOn(sends.fs, "readFile").mockImplementation((path) => {
+    if (path.endsWith("/landing-sends.json"))
+      throw Object.assign(new Error("unreadable"), { code: "EACCES" });
+    return readFile(path);
+  });
+  try {
+    sends.store.load();
+    expect(sends.store.retirementReady()).toBe(false);
+    const messageId = dispatchCaptured(replacement);
+    expect(replacement.session.sent).toContainEqual(
+      expect.objectContaining({
+        kind: "send",
+        messageId,
+        content: MESSAGE_CONTENT,
+      }),
+    );
+  } finally {
+    read.mockRestore();
+  }
+});
+
+it("preserves the independently authored row when a refused take has separate saved hand-back", async () => {
+  let composerWritesRefused = false;
+  const main = await DesktopStateTestMain.createWithSessionAndFs(
+    new DesktopStateTestAuthSession(),
+    {
+      ...nodeDesktopStateFs,
+      writeFile: (path, data) =>
+        composerWritesRefused && path.includes("/composer-drafts-by-task.")
+          ? Promise.reject(
+              Object.assign(new Error("composer file write refused"), {
+                code: "EACCES",
+              }),
+            )
+          : nodeDesktopStateFs.writeFile(path, data),
+    },
+  );
+  harness.preferences = main;
+  const sends = await LandingSendsTestMain.attach(
+    main.service,
+    main.directory,
+    new ManualSendsClock(),
+  );
+  harness.retirements = sends;
+  const sender = await harness.openRenderer(main, sends, "w1");
+  sender.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, MESSAGE_CONTENT, null);
+  sender.composer.recordComposerAuthoredEdit(address);
+  await main.flush();
+  const { draftId } = sender.composer.readComposerDraftSnapshot(address);
+  if (draftId === null) throw new Error("expected a sent draft");
+  const submitted = sender.mirror.captureComposerDraftDeliveries(
+    address,
+    "host-a",
+  ).draftDeliveries;
+  expect(submitted?.[0]?.source).toBeDefined();
+  const messageId = "sandbox-take-with-sibling-edit";
+  const scope = {
+    epicId: address.epicId,
+    chatId: messageId,
+    accountId: "account-a",
+    hostId: "host-a",
+  };
+  const sibling = await harness.openRenderer(main, sends, "w2");
+  composerWritesRefused = true;
+  const later = {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [{ type: "text", text: "unsent sibling typing" }],
+      },
+    ],
+  };
+  sibling.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, later, null);
+  sibling.composer.recordComposerAuthoredEdit(address);
+  await main.flush();
+  const bridge = sends.openWindow("w1").landingSends;
+  expect(
+    bridge.call({
+      kind: "track-chat-draft-send",
+      send: {
+        ...scope,
+        messageId,
+        sandboxReservation: messageId,
+        drafts: [...(submitted ?? [])],
+      },
+    }),
+  ).toMatchObject({ kind: "chat-draft-send-tracked" });
+  await main.flush();
+  const before = await harness.openRenderer(main, sends, "w3");
+  expect(before.composer.readComposerDraftSnapshot(address)).toMatchObject({
+    content: later,
+  });
+  expect(before.composer.readComposerDraftSnapshot(address).draftId).not.toBe(
+    draftId,
+  );
+  expect(
+    bridge.call({
+      kind: "finish-sandbox-draft-return",
+      sandboxSendId: messageId,
+      accountId: scope.accountId,
+    }),
+  ).toMatchObject({ kind: "chat-draft-send-settled", returned: "saved" });
+  await sends.close();
+  await main.quit();
+
+  const restarted = await DesktopStateTestMain.createIn(
+    main.directory,
+    new DesktopStateTestAuthSession(),
+    nodeDesktopStateFs,
+  );
+  harness.preferences = restarted;
+  const active = await LandingSendsTestMain.attach(
+    restarted.service,
+    main.directory,
+    new ManualSendsClock(),
+  );
+  harness.retirements = active;
+  const reopened = await harness.openRenderer(restarted, active, "w4");
+  expect(reopened.composer.readComposerDraftSnapshot(address).content).toEqual(
+    later,
+  );
+});
+
+it("does not hand back a late refusal into the newly signed-in account's composer", async () => {
+  const { main, ledger, renderer } = await harness.start();
+  main.setSignedIn("account-a", "a@example.test");
+  renderer.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, MESSAGE_CONTENT, null);
+  renderer.composer.recordComposerAuthoredEdit(address);
+  await main.flush();
+  const messageId = dispatchCaptured(renderer);
+  const wire = renderer.session.sent.find((item) => item.kind === "send");
+  if (wire?.kind !== "send") throw new Error("expected first account's Send");
+  expect(wire.messageId).toBe(messageId);
+  renderer.composer.detachComposerDraftAfterDispatch(address);
+  await main.flush();
+
+  let activeAccount = "account-a";
+  ledger.store.setDraftAccountAdmission(
+    (accountId) => accountId === activeAccount,
+  );
+  main.setSignedIn("account-b", "b@example.test");
+  activeAccount = "account-b";
+  const replacement = await harness.openRenderer(main, ledger, "w2");
+  const { useAuthStore } = await import("@/stores/auth/auth-store");
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "account-b", username: "tester-b" },
+    profile: {
+      userId: "account-b",
+      userName: "tester-b",
+      email: "b@example.test",
+    },
+  });
+  expect(
+    replacement.composer.readComposerDraftSnapshot(address).draftId,
+  ).toBeNull();
+  renderer.session.callbacks().onActionAck({
+    ...base,
+    kind: "actionAck",
+    action: "send",
+    status: "rejected",
+    clientActionId: wire.clientActionId,
+    code: "INTERNAL",
+    reason: "Refused",
+    backgroundStopTaskIds: [],
+    token: null,
+  });
+  await main.flush();
+  expect(useAuthStore.getState().profile?.userId).toBe("account-b");
+  expect(
+    replacement.composer.readComposerDraftSnapshot(address).draftId,
+  ).toBeNull();
+});
+
+it("rejects a changed payload reused with the already taken action", async () => {
+  const { main, renderer } = await harness.start();
+  const ids = { messageId: "handoff-id", clientActionId: "handoff-action-id" };
+  const args = {
+    ...ids,
+    sender: { type: "user" as const, userId: "account-a" },
+    settings: PICKED_SETTINGS,
+    worktreeIntent: null,
+  };
+  renderer.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, MESSAGE_CONTENT, null);
+  renderer.composer.recordComposerAuthoredEdit(address);
+  await main.flush();
+  const original = {
+    ...args,
+    content: MESSAGE_CONTENT,
+    ...renderer.mirror.captureComposerDraftDeliveries(address, "host-a"),
+  };
+  const session = renderer.session.handle.store.getState();
+  expect(session.sendSeededUserMessage(original)).not.toBeNull();
+  expect(session.sendSeededUserMessage(original)).not.toBeNull();
+  renderer.composer.detachComposerDraftAfterDispatch(address);
+  await main.flush();
+  const later = {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [{ type: "text", text: "different second payload" }],
+      },
+    ],
+  };
+  renderer.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, later, null);
+  renderer.composer.recordComposerAuthoredEdit(address);
+  await main.flush();
+  const repeated = renderer.session.handle.store
+    .getState()
+    .sendSeededUserMessage({
+      ...args,
+      content: later,
+      ...renderer.mirror.captureComposerDraftDeliveries(address, "host-a"),
+    });
+  const frames = renderer.session.sent.filter((frame) => frame.kind === "send");
+  expect(frames).toMatchObject([
+    { messageId: ids.messageId, content: MESSAGE_CONTENT },
+    { messageId: ids.messageId, content: MESSAGE_CONTENT },
+  ]);
+  expect(repeated).toBeNull();
+  expect(renderer.composer.readComposerDraftSnapshot(address).content).toEqual(
+    later,
+  );
+  renderer.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, MESSAGE_CONTENT, null);
+  renderer.composer.recordComposerAuthoredEdit(address);
+  await main.flush();
+  expect(
+    session.sendSeededUserMessage({
+      ...original,
+      messageId: "new-message",
+      clientActionId: "new-action",
+      content: MESSAGE_CONTENT,
+      ...renderer.mirror.captureComposerDraftDeliveries(address, "host-a"),
+    }),
+  ).not.toBeNull();
+});

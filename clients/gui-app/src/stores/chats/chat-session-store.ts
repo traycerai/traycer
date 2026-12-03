@@ -12,6 +12,8 @@ import {
   trackDesktopQueueEditDraft,
   settleDesktopQueueEditDraft,
   settleDesktopChatDraftSend,
+  finishDesktopDisplacedDraftReturn,
+  hasSavedLandingRecovery,
   type DesktopDraftDelivery,
 } from "@/lib/persist/landing-sends-port";
 import type { QueueEditDraftProof } from "@traycer-clients/shared/landing-send-operations";
@@ -329,7 +331,15 @@ import {
 import { REMOVED_PROFILE_PIN_TEXT } from "@/components/providers/profile-sync-copy";
 import { resolveDraftImageBytes } from "@/lib/drafts/resolve-draft-image-bytes";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
-import { hashOnlyImageHashes } from "@/lib/composer/image-atoms";
+import {
+  containsImageAtoms,
+  hashOnlyImageHashes,
+} from "@/lib/composer/image-atoms";
+import { containsFileAttachments } from "@/lib/composer/file-attachments";
+import {
+  flushLandingDraftProjection,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
 import {
   invalidateDraftBlobConfirmations,
   markDraftBlobUnbridgeable,
@@ -4089,6 +4099,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           chatDraftScope,
           input.frame.messageId,
           input.pending.restore?.draftDeliveries,
+          input.frame,
         )
       )
         return null;
@@ -7684,7 +7695,26 @@ export function createChatSessionStoreWithNotificationDependencies(
           )
           // The roots outlive the INSTALL, not just the call: see
           // `releaseCaptureRoots` above.
-          .then((outcome) => outcome.readsSettled)
+          .then(async (outcome) => {
+            const draft = useLandingDraftStore
+              .getState()
+              .drafts.find(({ id }) => id === outcome.draftId);
+            try {
+              if (draft !== undefined && chatDraftScope !== null) {
+                await flushLandingDraftProjection();
+                if (
+                  stillCurrent() &&
+                  hasSavedLandingRecovery(draft.id, draft.content) === true
+                )
+                  finishDesktopDisplacedDraftReturn(
+                    chatDraftScope,
+                    source.clientActionId,
+                  );
+              }
+            } finally {
+              await outcome.readsSettled;
+            }
+          })
           // Swallowed to match this store's own fire-and-forget convention,
           // and because there is nothing left to fall back to: the session is
           // already torn down by the time this settles. A draft that cannot be
@@ -12527,6 +12557,17 @@ export function createChatSessionStoreWithNotificationDependencies(
       markNoticeDelivered: (notice) => {
         const clientActionId = notice.clientActionId;
         if (clientActionId === null) return;
+        const copies = get().lastCopyPrompts;
+        const shown = Object.hasOwn(copies, clientActionId)
+          ? copies[clientActionId]
+          : null;
+        const quoted = noticeCarriesOnlyCopy(notice);
+        const handedBack =
+          quoted &&
+          shown !== null &&
+          shown.browserAnnotations.length === 0 &&
+          !containsImageAtoms(shown.content) &&
+          !containsFileAttachments(shown.content);
         set((state) => {
           let deliveredNoticeActionIds = state.deliveredNoticeActionIds;
           if (!deliveredNoticeActionIds.has(clientActionId)) {
@@ -12571,13 +12612,9 @@ export function createChatSessionStoreWithNotificationDependencies(
           // means eviction comes sooner and disposal stashes the prompt on
           // its way out. The words have genuinely been shown, so the hold is
           // right to release.
-          const shown = Object.hasOwn(state.lastCopyPrompts, clientActionId)
-            ? state.lastCopyPrompts[clientActionId]
-            : null;
-          const lastCopyPrompts =
-            shown !== null && shown.browserAnnotations.length === 0
-              ? withoutLastCopyPrompt(state.lastCopyPrompts, clientActionId)
-              : state.lastCopyPrompts;
+          const lastCopyPrompts = handedBack
+            ? withoutLastCopyPrompt(state.lastCopyPrompts, clientActionId)
+            : state.lastCopyPrompts;
           if (
             deliveredNoticeActionIds === state.deliveredNoticeActionIds &&
             deliveredLastCopyActionIds === state.deliveredLastCopyActionIds &&
@@ -12591,6 +12628,8 @@ export function createChatSessionStoreWithNotificationDependencies(
             lastCopyPrompts,
           };
         });
+        if (quoted && shown !== null && shown.browserAnnotations.length === 0)
+          finishDesktopDisplacedDraftReturn(chatDraftScope, clientActionId);
       },
       stateFailedSendRestoration: (clientActionId) => {
         // The prompt is NOT going to the composer, so the binding its

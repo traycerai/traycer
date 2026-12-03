@@ -1,6 +1,7 @@
 import { v4 as uuidv4 } from "uuid";
 import { create } from "zustand";
 import {
+  chatDraftContentFingerprint,
   desktopDraftDeliverySchema,
   landingDraftContentFingerprint,
 } from "@traycer-clients/shared/landing-send-operations";
@@ -414,8 +415,13 @@ export function trackDesktopChatDraftSend(
   scope: ChatDraftSendScope | null,
   messageId: string,
   drafts: readonly DesktopDraftDelivery[] | undefined,
+  submission: { readonly clientActionId: string; readonly content: unknown },
 ): boolean {
-  return trackChatDraft(scope, messageId, drafts, {});
+  if (bridge === null) return true;
+  return trackChatDraft(scope, messageId, drafts, {
+    clientActionId: submission.clientActionId,
+    contentFingerprint: chatDraftContentFingerprint(submission.content),
+  });
 }
 
 export function reserveDesktopSandboxDraft(
@@ -475,15 +481,16 @@ function trackChatDraft(
   drafts: readonly DesktopDraftDelivery[] | undefined,
   evidence: {
     readonly queueEdit?: true;
+    readonly clientActionId?: string;
+    readonly contentFingerprint?: string;
     readonly queueEditProof?: QueueEditDraftProof | undefined;
   },
 ): boolean {
-  if (bridge === null || drafts === undefined || drafts.length === 0)
-    return true;
-  if (scope === null) return false;
+  if (bridge === null) return true;
+  if (scope === null) return drafts === undefined || drafts.length === 0;
   const answer = callLandingRetirement({
     kind: "track-chat-draft-send",
-    send: { ...scope, messageId, ...evidence, drafts: [...drafts] },
+    send: { ...scope, messageId, ...evidence, drafts: [...(drafts ?? [])] },
   });
   return answer.kind === "chat-draft-send-tracked";
 }
@@ -503,9 +510,28 @@ export function settleDesktopChatDraftSend(
     scope,
     messageId,
   });
-  if (answer.kind === "chat-draft-send-settled" && answer.returned === "slot")
+  if (
+    answer.kind === "chat-draft-send-settled" &&
+    (answer.returned === "slot" ||
+      answer.returned === "cleared" ||
+      answer.returned === "held")
+  )
     mainDraftHandBacks.add(messageId);
   heard(answer);
+}
+
+export function finishDesktopDisplacedDraftReturn(
+  scope: ChatDraftSendScope | null,
+  actionId: string,
+): void {
+  if (bridge === null || scope === null) return;
+  heard(
+    callLandingRetirement({
+      kind: "finish-displaced-draft-return",
+      scope,
+      actionId,
+    }),
+  );
 }
 
 export function consumeMainDraftHandBack(
@@ -539,7 +565,12 @@ export function settleDesktopQueueEditDraft(
           queueEdit: true,
         },
   );
-  if (answer.kind === "chat-draft-send-settled" && answer.returned === "slot")
+  if (
+    answer.kind === "chat-draft-send-settled" &&
+    (answer.returned === "slot" ||
+      answer.returned === "cleared" ||
+      answer.returned === "held")
+  )
     mainDraftHandBacks.add(actionId);
   heard(answer);
 }

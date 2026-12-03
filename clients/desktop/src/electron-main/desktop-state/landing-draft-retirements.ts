@@ -1,4 +1,3 @@
-import type { LandingDraftDeleteTarget } from "@traycer-clients/shared/landing-send-operations";
 import { isRecord } from "../browser-view/guards";
 
 export type LandingDraftRetiredState = "retired" | "live" | "unknown";
@@ -10,8 +9,8 @@ interface LandingDraftRetirement {
 }
 
 export interface TakenDraftHostFence {
-  readonly target: LandingDraftDeleteTarget;
-  readonly mayDelete: boolean;
+  readonly scopeHash: string;
+  readonly retract?: true;
   readonly observedRevision: number;
 }
 
@@ -77,12 +76,9 @@ export function trimLandingDraftRetirements(
   now: number,
 ): LandingDraftRetirements {
   if (ledger.entries.size <= SOFT_CAP) return ledger;
-  const ordinary = [...ledger.entries].filter(
-    ([, entry]) => entry.taken === undefined,
-  );
-  if (ordinary.length <= SOFT_CAP) return ledger;
+  const rows = [...ledger.entries];
   const cutoff = now - MIN_AGE_MS;
-  const eligible = ordinary.flatMap(([id, entry]) => {
+  const eligible = rows.flatMap(([id, entry]) => {
     const confirmedAt = entry.hostDeleteConfirmedAt;
     return confirmedAt === null || confirmedAt >= cutoff
       ? []
@@ -91,21 +87,21 @@ export function trimLandingDraftRetirements(
   eligible.sort(
     (a, b) => a.confirmedAt - b.confirmedAt || a.sequence - b.sequence,
   );
-  const softDrops = eligible.slice(0, ordinary.length - SOFT_CAP);
-  if (softDrops.length === 0 && ordinary.length <= HARD_CAP) return ledger;
+  const softDrops = eligible.slice(0, rows.length - SOFT_CAP);
+  if (softDrops.length === 0 && rows.length <= HARD_CAP) return ledger;
   const entries = new Map(ledger.entries);
   for (const { id } of softDrops) entries.delete(id);
 
-  const excess = ordinary.length - softDrops.length - HARD_CAP;
+  const excess = rows.length - softDrops.length - HARD_CAP;
   if (excess > 0) {
-    const oldest = ordinary
+    const oldest = rows
       .filter(([id]) => entries.has(id))
       .sort(([, left], [, right]) => left.sequence - right.sequence);
     for (const [id] of oldest.slice(0, excess)) entries.delete(id);
   }
   const hardCapActive =
     excess > 0 ||
-    (ledger.hardCapActive && ordinary.length - softDrops.length === HARD_CAP);
+    (ledger.hardCapActive && rows.length - softDrops.length === HARD_CAP);
   return { ...ledger, entries, hardCapActive };
 }
 
@@ -189,24 +185,20 @@ function readEntry(value: unknown, now: number): LandingDraftRetirement | null {
 function readTakenFence(value: unknown): {
   readonly taken?: TakenDraftHostFence;
 } {
-  if (!isRecord(value) || !isRecord(value.target)) return {};
-  const { hostId, accountId, retract } = value.target;
   if (
-    typeof hostId !== "string" ||
-    typeof accountId !== "string" ||
-    typeof value.mayDelete !== "boolean" ||
-    typeof value.observedRevision !== "number"
+    !isRecord(value) ||
+    typeof value.scopeHash !== "string" ||
+    !/^[a-f0-9]{64}$/.test(value.scopeHash) ||
+    typeof value.observedRevision !== "number" ||
+    !Number.isSafeInteger(value.observedRevision) ||
+    value.observedRevision < 0
   )
     return {};
   return {
     taken: {
-      target: {
-        hostId,
-        accountId,
-        ...(retract === true ? { retract: true } : {}),
-      },
-      mayDelete: value.mayDelete,
+      scopeHash: value.scopeHash,
       observedRevision: value.observedRevision,
+      ...(value.retract === true ? { retract: true } : {}),
     },
   };
 }

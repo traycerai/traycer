@@ -61,14 +61,20 @@ export function queueEditDraftFingerprint(canonicalContent: string): string {
   return bytesToHex(sha256(utf8ToBytes(canonicalContent)));
 }
 
+export function chatDraftContentFingerprint(content: unknown): string {
+  return queueEditDraftFingerprint(canonicalJson(content));
+}
+
 export const chatDraftSendSchema = z.strictObject({
   ...chatScopeFields,
   /** The edit action ID when queueEdit is set, otherwise the new message ID. */
   messageId: idSchema,
+  clientActionId: idSchema.optional(),
+  contentFingerprint: queueEditDraftProofSchema.shape.fingerprint.optional(),
   queueEdit: z.literal(true).optional(),
   queueEditProof: queueEditDraftProofSchema.optional(),
   sandboxReservation: idSchema.optional(),
-  drafts: z.array(desktopDraftDeliverySchema).min(1),
+  drafts: z.array(desktopDraftDeliverySchema),
 });
 export type ChatDraftSend = z.infer<typeof chatDraftSendSchema>;
 export type ChatDraftSendScope = Pick<
@@ -118,6 +124,11 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("queue-edit-proof-targets"),
     scope: z.strictObject(chatScopeFields),
+  }),
+  z.strictObject({
+    kind: z.literal("finish-displaced-draft-return"),
+    scope: z.strictObject(chatScopeFields),
+    actionId: idSchema,
   }),
   z.strictObject({
     kind: z.literal("finish-sandbox-draft-return"),
@@ -271,7 +282,7 @@ export type LandingSendsResponse =
   | { readonly kind: "chat-draft-send-tracked" }
   | {
       readonly kind: "chat-draft-send-settled";
-      readonly returned?: "slot" | "displaced" | "saved";
+      readonly returned?: "slot" | "displaced" | "saved" | "cleared" | "held";
     }
   | {
       readonly kind: "queue-edit-proof-targets";

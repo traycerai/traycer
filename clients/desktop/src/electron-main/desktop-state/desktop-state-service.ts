@@ -137,6 +137,7 @@ export type DesktopStateAdmit = (id: DesktopStateRecordId) => void;
 export interface LandingStagingRetirements {
   retiredState(draftId: string): "retired" | "live" | "unknown";
   retirementReady(): boolean;
+  noteServedMirroredDraft?(draftId: string): void;
   onRetirementChange(listener: () => void): () => void;
 }
 
@@ -5538,6 +5539,8 @@ export class DesktopStateService {
       const row = serializedDraftRow(raw, chatId);
       if (row === null) return [[key, raw] as const];
       const admission = retirements.retiredState(row.draftId);
+      if (purpose === "serve" && admission === "live")
+        retirements.noteServedMirroredDraft?.(row.draftId);
       if (
         admission === "live" ||
         (admission === "unknown" && purpose === "persist")

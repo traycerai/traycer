@@ -141,7 +141,10 @@ export function startSideChat(args: StartSideChatArgs): CancelFn | null {
     });
     if (!saved) return null;
     if (
-      !trackDesktopChatDraftSend(draftScope, messageId, args.draftDeliveries)
+      !trackDesktopChatDraftSend(draftScope, messageId, args.draftDeliveries, {
+        clientActionId,
+        content: args.content,
+      })
     ) {
       useInitialChatHandoffStore.getState().consume(scope);
       return null;

@@ -417,7 +417,8 @@ function registerModalFirstMessage(handoff: RegisterInitialChatHandoffInput) {
       : { hostId, accountId: userId, epicId, chatId };
   const saved = registerFirstMessageHandoff(handoff);
   const registered =
-    saved && trackDesktopChatDraftSend(scope, messageId, draftDeliveries);
+    saved &&
+    trackDesktopChatDraftSend(scope, messageId, draftDeliveries, handoff);
   if (saved && !registered)
     useInitialChatHandoffStore.getState().consume(handoff);
   return { scope, registered };
