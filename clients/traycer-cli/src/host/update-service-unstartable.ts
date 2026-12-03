@@ -77,8 +77,21 @@ export function isUnstartableServiceRefusal(err: CliError): boolean {
   return err.exitCode === HOST_UPDATE_SERVICE_UNSTARTABLE_EXIT_CODE;
 }
 
+/** The guarded dispatcher has already checked the originating service. */
+export function unstartableOriginServiceError(
+  reason: "refused-origin-service-unstartable",
+): CliError {
+  return cliError({
+    code: CLI_ERROR_CODES.SERVICE_REGISTRATION_DISABLED,
+    message:
+      "The host update is still waiting because the background service cannot start.",
+    details: { reason },
+    exitCode: HOST_UPDATE_SERVICE_UNSTARTABLE_EXIT_CODE,
+  });
+}
+
 /**
- * THE refusal: an update whose stop and restart go through a service this
+ * The legacy check: an update whose stop and restart go through a service this
  * account cannot start again is refused before it claims an attempt,
  * downloads, stops, swaps or writes anything. Windows only - the host's
  * Scheduled Task - from ONE read-only definition read, the ownership read every
@@ -111,8 +124,8 @@ export function isUnstartableServiceRefusal(err: CliError): boolean {
  * leaving the machine as it is.
  *
  * An automatic park keeps the stage and exits
- * `HOST_UPDATE_SERVICE_UNSTARTABLE_EXIT_CODE`, which only this refusal
- * returns and on which the host's reconciler latches; the code says which
+ * `HOST_UPDATE_SERVICE_UNSTARTABLE_EXIT_CODE`, which this module issues
+ * and on which the host's reconciler latches; the code says which
  * state it is. The first automatic run that finds the service startable again
  * applies the stage.
  */

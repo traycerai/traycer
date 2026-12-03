@@ -12,6 +12,7 @@ import {
   agentListHarnessModelsV20,
   agentListHarnessModelsV21,
   agentListHarnessModelsV22,
+  agentListHarnessModelsV23,
   agentListHarnessModelsUpgradeV21ToV22,
 } from "../contracts";
 import {
@@ -86,7 +87,10 @@ describe("per-account speed protocol versions", () => {
     expect(hostRpcRegistry["agent.fork"][1].versions[1].contract).toBe(
       agentForkV11,
     );
-    expect(hostRpcRegistry["agent.listHarnessModels"][2].latestMinor).toBe(2);
+    expect(hostRpcRegistry["agent.listHarnessModels"][2].latestMinor).toBe(3);
+    expect(
+      hostRpcRegistry["agent.listHarnessModels"][2].versions[3].contract,
+    ).toBe(agentListHarnessModelsV23);
     expect(
       hostRpcRegistry["agent.listHarnessModels"][2].versions[2].contract,
     ).toBe(agentListHarnessModelsV22);

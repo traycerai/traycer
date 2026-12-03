@@ -1,3 +1,4 @@
+import { managedAccountNote } from "../internal/managed-host-auth";
 import {
   withStagedTeamToken,
   withTeamTokenInstall,
@@ -230,13 +231,16 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
           restartMessage === null
             ? (responsiveness?.responsive ?? null)
             : false;
-        const human = buildHuman(
+        let human = buildHuman(
           result,
           responsiveness,
           authPreflight,
           credentialProvision,
           restartMessage,
         );
+        if (authPreflight.state === "managed" && !ctx.runtime.json) {
+          human = `${human}\n${await managedAccountNote()}`;
+        }
         return {
           data: {
             teamBinding,

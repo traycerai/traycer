@@ -6,6 +6,7 @@
 // later module's outbound request depends on, Sentry's transport included.
 import "@traycer-clients/shared/platform/install-socket-tos-guard";
 import "./net/install-env-proxy";
+import "./store/windows-cli-entry-image";
 import "./sentry";
 import * as Sentry from "@sentry/node";
 import {
@@ -34,8 +35,11 @@ import {
   runDataControlEntry,
   selectsDataControlCommand,
 } from "./data-migration/commands/data-control-entry";
-import { cliFinalizeUpgradeCommand } from "./commands/cli-finalize-upgrade";
-import { buildCliMarkSourceCommand } from "./commands/cli-mark-source";
+import { buildCliFinalizeUpgradeCommand } from "./commands/cli-finalize-upgrade";
+import {
+  buildCliMarkSourceCommand,
+  buildPublishDesktopSlotCommand,
+} from "./commands/cli-mark-source";
 import { buildCliReAnchorCommand } from "./commands/cli-re-anchor";
 import { buildCliUpgradeCommand } from "./commands/cli-upgrade";
 import { buildAgentArchiveCommand } from "./commands/agent-archive";
@@ -114,6 +118,10 @@ import { REMOVE_PREVIOUS_SUBCOMMAND } from "./host/previous-account";
 import { buildHostFreePortCommand } from "./commands/host-free-port";
 import { buildHostFreePortAndRestartCommand } from "./commands/host-free-port-and-restart";
 import { buildHostInstallCommand } from "./commands/host-install";
+import {
+  assertFreshWindowsInstallSlot,
+  windowsFreshInstallRequired,
+} from "./installer/fresh-windows-slot";
 import { buildHostLogsCommand } from "./commands/host-logs";
 import {
   buildHostLifecycleSetCommand,
@@ -146,6 +154,10 @@ import {
   resolveForegroundStartMode,
 } from "./host/foreground-console";
 import { hostStatusCommand } from "./commands/host-status";
+import {
+  buildHostActivationDeferCommand,
+  buildHostActivationHandoffCommand,
+} from "./commands/host-activation-handoff";
 import { buildHostStopCommand } from "./commands/host-stop";
 import { buildHostUninstallCommand } from "./commands/host-uninstall";
 import { buildHostUpdateVerifyCommand } from "./commands/host-update-verify";
@@ -162,7 +174,7 @@ import {
   serviceRefreshCommand,
 } from "./commands/service-refresh";
 import { buildWhoamiCommand } from "./commands/whoami";
-import { CLI_ERROR_CODES, cliError } from "./runner/errors";
+import { CLI_ERROR_CODES, CliError, cliError } from "./runner/errors";
 import {
   createCliLogger,
   describeErrorOrigin,
@@ -696,6 +708,53 @@ function argvCommandPath(
   };
 }
 
+function selectsWindowsBytesOnlyInstall(
+  program: Command,
+  argv: readonly string[],
+): boolean {
+  const { commandPath, beforeSeparator } = argvCommandPath(argv, 2);
+  if (commandPath[0] !== "host" || commandPath[1] !== "install") return false;
+  const install = program.commands
+    .find((cmd) => cmd.name() === "host")
+    ?.commands.find((cmd) => cmd.name() === "install");
+  let bytesOnly = false;
+  for (let i = 0; i < beforeSeparator.length; i++) {
+    const arg = beforeSeparator[i];
+    if (
+      install?.options.some(
+        (option) =>
+          option.required && (arg === option.long || arg === option.short),
+      )
+    ) {
+      i++;
+    } else if (
+      arg === "--help" ||
+      arg === "-h" ||
+      arg === "--version" ||
+      arg === "-V"
+    ) {
+      return false;
+    } else if (arg === "--no-service-register") {
+      bytesOnly = true;
+    }
+  }
+  return bytesOnly;
+}
+
+function skipWindowsPreparseSlotRefresh(argv: readonly string[]): boolean {
+  const { commandPath } = argvCommandPath(argv, 2);
+  const [group, command] = commandPath;
+  if (group === "host" && command === "restart") return true;
+  return (
+    group === "cli" &&
+    (command === "mark-source" ||
+      command === "re-anchor" ||
+      command === "publish-desktop-slot" ||
+      command === "upgrade" ||
+      command === "finalize-upgrade")
+  );
+}
+
 // Whether this argv selects the long-lived supervised entry, `host start`.
 //
 // Against a Node-style argv (offset 2), which is what the script entry below
@@ -1032,6 +1091,9 @@ function registerAuthCommands(program: Command): void {
           "--local skips all of it and reports what is on disk. That answer is",
           "weaker: it cannot see a revoked or expired session (`data.status` is",
           "'stored', not 'valid').",
+          "",
+          "A managed personal account reports 'valid'. A team reports 'valid-team'.",
+          "With --local, a stored managed account reports 'stored-managed'.",
           "",
           "Exit codes:",
           "  0  default: validated with Traycer. --local: a credential is stored",
@@ -1430,7 +1492,7 @@ function registerHostCommands(program: Command): void {
       // would be the same false-status defect this PR removes elsewhere; the
       // human result already reports which of those actually happened.
       .description(
-        "Restart the host service. If a CLI self-upgrade is waiting to be applied, this also attempts to finalize it, which may replace the 'traycer' binary.",
+        "Restart the host service when it has no work in progress. This also tries to apply a waiting CLI upgrade.",
       )
       // Hidden: the CLI-owned activation mode (desktop controller's
       // idle-gated restart cycle), not a user-facing switch - see
@@ -1443,7 +1505,7 @@ function registerHostCommands(program: Command): void {
       )
       .option(
         "--force",
-        "Restart even if the host has work in progress: skip the cooperative shutdown claim and kill the host process. Running terminal sessions and in-flight agent work are killed.",
+        "Restart even if the host has work in progress. This ends running terminal sessions and interrupts agent work.",
       )
       // Hidden: the Desktop force-restart path, which must never leave the
       // host stopped without a relaunch - see commands/host-restart.ts.
@@ -1469,7 +1531,7 @@ function registerHostCommands(program: Command): void {
   withRunner(
     host
       .command("stop")
-      .description("Stop the host service")
+      .description("Stop the host service when it has no work in progress.")
       // Hidden: the desktop's automatic idle-only quit stop, not a
       // user-facing switch - see commands/host-stop.ts.
       .addOption(
@@ -1480,7 +1542,7 @@ function registerHostCommands(program: Command): void {
       )
       .option(
         "--force",
-        "Stop even if the host has work in progress: skip the cooperative shutdown claim and kill the host process (SIGTERM, then SIGKILL after the exit grace). Running terminal sessions and in-flight agent work are killed.",
+        "Stop even if the host has work in progress. This ends running terminal sessions and interrupts agent work.",
       )
       .addOption(lifecycleOriginOption()),
     (opts) =>
@@ -1535,7 +1597,7 @@ function registerHostCommands(program: Command): void {
       )
       .option(
         "--no-service-register",
-        "Bytes only (not supported on Windows): install the host without registering, starting, or stopping any OS service, and skip the sign-in prompt. No new host is started - and because nothing is stopped either, a host that was already running keeps serving the OLD bytes until it exits or you stop it. The actor that later starts the service owns the sign-in question.",
+        "Install the host without registering or starting it. On Windows, this needs an empty host slot.",
       )
       .option(
         "--force",
@@ -1550,6 +1612,7 @@ function registerHostCommands(program: Command): void {
         ).hideHelp(),
       )
       .option("--accept-store-format-loss", ACCEPT_STORE_FORMAT_LOSS_HELP)
+      .addOption(new Option("--desktop-replace-park").hideHelp())
       .addOption(attemptAdoptionOption())
       .addOption(lifecycleOriginOption())
       .addHelpText(
@@ -1614,6 +1677,7 @@ function registerHostCommands(program: Command): void {
           ifIdle: opts.ifIdle === true,
           force: opts.force === true,
           acceptStoreFormatLoss: opts.acceptStoreFormatLoss === true,
+          desktopReplacePark: opts.desktopReplacePark === true,
         })(ctx);
       };
     },
@@ -1752,6 +1816,12 @@ function registerHostCommands(program: Command): void {
           "Internal: expected staged archive handoff identity",
         ).hideHelp(),
       )
+      .addOption(
+        new Option(
+          "--desktop-staged-target <version>",
+          "Internal: apply this exact Desktop-selected stage and leave an update attempt if busy",
+        ).hideHelp(),
+      )
       // Hidden: the desktop-owned packaged-macOS path, which drives its own
       // locked SMAppService activation cycle after this non-disruptive
       // bytes-only apply - see commands/host-apply.ts.
@@ -1800,6 +1870,9 @@ function registerHostCommands(program: Command): void {
           typeof opts.expectedStageFingerprint === "string"
             ? opts.expectedStageFingerprint
             : null,
+        ...(typeof opts.desktopStagedTarget === "string"
+          ? { desktopStagedTarget: opts.desktopStagedTarget }
+          : {}),
         respectHold: opts.respectHold === true,
         attemptAdoption: attemptAdoptionNonce(opts),
         lifecycleOrigin: hostStartOriginFromOption(opts.lifecycleOrigin),
@@ -1863,6 +1936,45 @@ function registerHostCommands(program: Command): void {
             ? opts.expectedStageFingerprint
             : null,
       }),
+  );
+
+  withRunner(
+    host
+      .command("activation-handoff", { hidden: true })
+      .requiredOption("--target-version <version>")
+      .requiredOption("--expected-install-generation <identity>")
+      .addOption(new Option("--require-cooperative-stop").hideHelp()),
+    (opts) =>
+      buildHostActivationHandoffCommand(
+        String(opts.targetVersion),
+        String(opts.expectedInstallGeneration),
+        opts.requireCooperativeStop === true,
+      ),
+  );
+
+  withRunner(
+    host
+      .command("activation-defer", { hidden: true })
+      .requiredOption("--attempt <id>")
+      .requiredOption("--generation <generation>")
+      .requiredOption("--sequence <sequence>")
+      .requiredOption("--expected-install-generation <identity>"),
+    (opts) => (ctx) => {
+      const generation = parsePositiveIntegerArg(String(opts.generation));
+      const sequence = parsePositiveIntegerArg(String(opts.sequence));
+      if (generation === null || sequence === null || opts.attempt === "") {
+        throw cliError({
+          code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+          message: "host activation-defer: invalid attempt identity",
+          details: null,
+          exitCode: 1,
+        });
+      }
+      return buildHostActivationDeferCommand(
+        { attemptId: String(opts.attempt), generation, sequence },
+        String(opts.expectedInstallGeneration),
+      )(ctx);
+    },
   );
 
   withRunner(
@@ -2004,6 +2116,24 @@ function registerHostCommands(program: Command): void {
           "Internal: the attempt sequence the dispatcher observed",
         ).hideHelp(),
       )
+      .addOption(
+        new Option(
+          "--require-cooperative-stop",
+          "Internal: require a cooperative, exact bound activation",
+        ).hideHelp(),
+      )
+      .addOption(
+        new Option(
+          "--expect-origin-pid <pid>",
+          "Internal: the PID of the host that requested the update",
+        ).hideHelp(),
+      )
+      .addOption(
+        new Option(
+          "--expect-origin-start-identity <identity>",
+          "Internal: the process start identity of the host that requested the update",
+        ).hideHelp(),
+      )
       .addHelpText(
         "after",
         [
@@ -2031,6 +2161,9 @@ function registerHostCommands(program: Command): void {
       const release = typeof opts.release === "string" ? opts.release : null;
       return async (ctx) => {
         return buildHostUpdateCommand({
+          ...(opts.requireCooperativeStop === true
+            ? { requireCooperativeStop: true as const }
+            : {}),
           force: opts.force === true,
           allowDowngrade: opts.allowDowngrade === true,
           acceptStoreFormatLoss: opts.acceptStoreFormatLoss === true,
@@ -2064,6 +2197,16 @@ function registerHostCommands(program: Command): void {
             typeof opts.expectSequence === "string"
               ? opts.expectSequence
               : null,
+          originBindingArgs: {
+            pid:
+              typeof opts.expectOriginPid === "string"
+                ? opts.expectOriginPid
+                : null,
+            startIdentity:
+              typeof opts.expectOriginStartIdentity === "string"
+                ? opts.expectOriginStartIdentity
+                : null,
+          },
         })(ctx);
       };
     },
@@ -2435,6 +2578,15 @@ function registerServiceCommands(host: Command): void {
         "--takeover",
         "macOS only: move host management from the Traycer Desktop app to the CLI (stops the Desktop-managed host cooperatively, deregisters its agent, then registers the CLI-owned service)",
       )
+      .option(
+        "--start-at-boot",
+        "Start the host when Windows starts, with no one logged on to Windows. Run this from an administrator terminal.",
+      )
+      .option(
+        "--run-as-administrator",
+        "Run the host with administrator rights. Needs --start-at-boot.",
+      )
+      .addOption(new Option("--desktop-register-over-park").hideHelp())
       .addOption(attemptAdoptionOption())
       .addOption(expectHostPidOption())
       .addOption(expectHostStartIdentityOption())
@@ -2446,6 +2598,9 @@ function registerServiceCommands(host: Command): void {
         enableLinger: opts.linger !== false,
         allowSelfInvocation: opts.allowSelfInvocation === true,
         takeover: opts.takeover === true,
+        startAtBoot: opts.startAtBoot === true,
+        runAsAdministrator: opts.runAsAdministrator === true,
+        desktopRegisterOverPark: opts.desktopRegisterOverPark === true,
         expectedHost: expectedRestartHostArg("host service install", opts),
       })(ctx),
   );
@@ -2627,11 +2782,41 @@ function registerCliCommands(program: Command): void {
 
   withRunner(
     cli
+      .command("publish-desktop-slot", { hidden: true })
+      .requiredOption("--source <source>", "Desktop or manual install source"),
+    (opts) =>
+      buildPublishDesktopSlotCommand(
+        typeof opts.source === "string" ? opts.source : "",
+      ),
+  );
+
+  withRunner(
+    cli
       .command("finalize-upgrade", { hidden: true })
       .description(
-        "Internal: complete a pending self-upgrade (binary swap + service start) under cli-lock. Invoked by the detached Windows/POSIX finalize-helper script via the staged CLI binary, never by a human.",
-      ),
-    () => cliFinalizeUpgradeCommand,
+        "Internal: complete a pending self-upgrade (binary swap + service start) under cli-lock. Invoked by the detached finalize helper.",
+      )
+      .option("--legacy-windows-handoff")
+      .option("--expected-staged-path <path>")
+      .option("--expected-staged-sha256 <digest>")
+      .option("--windows-worker-receipt-id <uuid>")
+      .option("--previous-windows-task-instances <instances>"),
+    (opts) =>
+      buildCliFinalizeUpgradeCommand({
+        legacyDetached: opts.legacyWindowsHandoff === true,
+        expectedStagedPath:
+          typeof opts.expectedStagedPath === "string"
+            ? opts.expectedStagedPath
+            : undefined,
+        expectedStagedSha256:
+          typeof opts.expectedStagedSha256 === "string"
+            ? opts.expectedStagedSha256
+            : undefined,
+        windowsWorkerReceiptId:
+          typeof opts.windowsWorkerReceiptId === "string"
+            ? opts.windowsWorkerReceiptId
+            : undefined,
+      }),
   );
 
   withRunner(
@@ -3210,9 +3395,9 @@ function registerTaskCommands(program: Command): void {
         "--harness <id>",
         `Harness for the first agent: ${AGENT_FACING_HARNESS_ID_LIST}`,
       )
-      .requiredOption(
+      .option(
         "--model <id>",
-        "Model for the first agent. Use 'traycer agent list-harness-models <harness>' to find one.",
+        "Model for the first agent. Omit to use the selected computer's default. Use 'traycer agent list-harness-models <harness> --host <name-or-id>' to find models on another computer.",
       )
       .option("--host <name-or-id>", "Run on an existing computer or sandbox.")
       .option("--sandbox", "Create a sandbox and run the Task on it.")
@@ -3514,6 +3699,10 @@ function registerAgentCommands(
       .description("List available models (and params) for one harness.")
       .argument("<harness>", harnessHelp)
       .option(
+        "--host <name-or-id>",
+        "List models on an existing computer or sandbox.",
+      )
+      .option(
         "--profile <ambient|id>",
         "Provider profile whose models and service tiers to list. Omit to use the ambient login.",
       ),
@@ -3523,6 +3712,7 @@ function registerAgentCommands(
         senderAgentId: null,
         harnessId: expectRequiredPositional(args[0], "harness"),
         profileId: typeof opts.profile === "string" ? opts.profile : null,
+        host: typeof opts.host === "string" ? opts.host : null,
       }),
   );
 
@@ -4116,7 +4306,6 @@ if (dataControl) {
 }
 if (isTraycerCliEntrypoint(entryArgv) && !dataControl) {
   const entryLogger = createCliLogger(config.environment);
-  installProcessFailureHandlers(entryLogger);
   // Before any command runs, so every writer is covered - including the ones
   // that bypass std-write (bare `process.stdout.write`, `console.error`). A
   // reader that closed the pipe is not a CLI fault; see std-write.ts.
@@ -4140,8 +4329,9 @@ if (isTraycerCliEntrypoint(entryArgv) && !dataControl) {
   // confirm a winget upgrade landed. The real executable would report the
   // new version while the slot stayed on the old one - and a command
   // launched FROM that stale slot cannot repair it, because with no manifest
-  // the slot is its own authority. Running before `parseAsync` covers every
-  // invocation, informational exits included.
+  // the slot is its own authority. Running before `parseAsync` covers
+  // informational exits too. Windows bytes-only install and explicit slot
+  // writers must reach their own admission checks first.
   //
   // Affordable there because the refresh self-guards: an interpreter run
   // (dev, tests) returns before touching the filesystem, and an unchanged
@@ -4160,6 +4350,41 @@ if (isTraycerCliEntrypoint(entryArgv) && !dataControl) {
   const supervisedStart = argvSelectsSupervisedHostStart(process.argv);
   const runEntry = async (): Promise<void> => {
     try {
+      const windowsBytesOnly =
+        process.platform === "win32" &&
+        selectsWindowsBytesOnlyInstall(program, process.argv);
+      if (windowsBytesOnly) {
+        try {
+          // Admission can register a participant on disk. A nonfresh slot
+          // must refuse before even that registration or any CLI log.
+          await assertFreshWindowsInstallSlot(config.environment);
+        } catch (error) {
+          const refusal =
+            error instanceof CliError &&
+            error.code === CLI_ERROR_CODES.INVALID_ARGUMENT
+              ? error
+              : windowsFreshInstallRequired("slot-evidence");
+          if (argvRequestsJson(program)) {
+            writeStdout(
+              `${JSON.stringify({
+                type: "result",
+                status: "error",
+                error: {
+                  code: refusal.code,
+                  message: refusal.message,
+                  details: refusal.details,
+                },
+                timestamp: new Date().toISOString(),
+              })}\n`,
+            );
+          } else {
+            writeStderr(`error: ${refusal.message} [code=${refusal.code}]\n`);
+          }
+          await finishAndExit(refusal.exitCode);
+          return;
+        }
+      }
+      installProcessFailureHandlers(entryLogger);
       // Before the slot refresh and before Commander: the slot, the CLI log and
       // every command write under the data root, and none of that may happen
       // while a data migration holds its startup barrier. A refusal writes
@@ -4200,7 +4425,10 @@ if (isTraycerCliEntrypoint(entryArgv) && !dataControl) {
         argvLength: process.argv.length,
       });
       const replacedRunningBinary =
-        await refreshCliSlotBeforeCommand(supervisedStart);
+        process.platform === "win32" &&
+        (windowsBytesOnly || skipWindowsPreparseSlotRefresh(process.argv))
+          ? false
+          : await refreshCliSlotBeforeCommand(supervisedStart);
       // The refresh repaired the slot for everything that launches from it
       // NEXT, but this process is still executing the bytes it started with:
       // a rename leaves the running image on its old inode. For a short

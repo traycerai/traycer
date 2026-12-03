@@ -1,18 +1,23 @@
 import { rmSync } from "node:fs";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import {
   afterAll,
   afterEach,
   beforeAll,
   describe,
+  beforeEach,
   expect,
   it,
   vi,
 } from "vitest";
 import {
+  readUpdateAttemptRecord,
+  updateAttemptLockPath,
   updateAttemptRecordPath,
   type HostUpdateAttemptRecord,
 } from "@traycer-clients/shared/host-update";
+import { readHostTeardownProcesses } from "@traycer-clients/shared/host-lifecycle";
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import type { HostInstallRecord } from "@traycer/protocol/config/installation-records";
 
@@ -54,7 +59,38 @@ vi.mock("node:os", async (importOriginal) => {
 
 const mocks = vi.hoisted(() => ({
   readHostInstallRecordMock: vi.fn(),
+  probeCliScopedFileLockMock: vi.fn(),
+  pid: vi.fn(),
+  pidEvidence: vi.fn(),
+  probeIdentity: vi.fn(),
+  asyncIdentity: vi.fn(),
+  guardedClaim: vi.fn(),
+  shutdownRpc: vi.fn(),
+  refuseReceiptRename: false,
 }));
+
+vi.mock("@traycer/protocol/config/credentials-fs", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@traycer/protocol/config/credentials-fs")
+    >();
+  return {
+    ...actual,
+    renameWithWindowsRetry: (
+      ...args: Parameters<typeof actual.renameWithWindowsRetry>
+    ) => {
+      if (
+        mocks.refuseReceiptRename &&
+        args[1].endsWith("teardown-processes.json")
+      ) {
+        return Promise.reject(
+          new Error("fixture filesystem details must not be logged"),
+        );
+      }
+      return actual.renameWithWindowsRetry(...args);
+    },
+  };
+});
 
 // Same seam `cli-finalize-upgrade-over-update-attempt.test.ts` mocks: the
 // CLI-side reader `readSupervisorRelaunchInstalledIdentity`
@@ -65,14 +101,56 @@ vi.mock("../../manifest/host-install", () => ({
   readHostInstallRecord: mocks.readHostInstallRecordMock,
 }));
 
+vi.mock("../../store/cli-lock", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../store/cli-lock")>()),
+  probeCliScopedFileLock: mocks.probeCliScopedFileLockMock,
+}));
+
+vi.mock("../pid-metadata", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../pid-metadata")>()),
+  readHostPidMetadata: mocks.pid,
+  readHostPidMetadataEvidence: mocks.pidEvidence,
+}));
+vi.mock("../../store/process-identity", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../store/process-identity")>()),
+  getPublishedProcessIdentityVerdict: mocks.probeIdentity,
+  verifyProcessIdentityAsync: mocks.asyncIdentity,
+}));
+vi.mock("../../internal/host-rpc", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../internal/host-rpc")>()),
+  callHostRpcAtEndpoint: mocks.shutdownRpc,
+  callHostRpcAtEndpointRequiringCapability: mocks.guardedClaim,
+}));
+
 import { createLifecycleTeardownPlatform } from "../update-mutation";
-import type { TeardownAttemptResult } from "../lifecycle-teardown";
+import {
+  createLifecycleTeardown,
+  TEARDOWN_SUCCESSOR_EVIDENCE_UNAVAILABLE,
+  type TeardownAttemptResult,
+} from "../lifecycle-teardown";
+import { createCliLogger } from "../../logger";
+import type { HostPidMetadata } from "../pid-metadata";
 import { CLI_ERROR_CODES, type CliError } from "../../runner/errors";
-import { hostHomeDir } from "../../store/paths";
+import {
+  cliLogPath,
+  cliLockPath,
+  hostHomeDir,
+  hostStopIntentPath,
+} from "../../store/paths";
+import type { CliScopedFileLockProbe } from "../../store/cli-lock";
 
 beforeAll(() => {
   expect(osHome.current).not.toBe("");
   expect(hostHomeDir("production").startsWith(osHome.current)).toBe(true);
+});
+beforeEach(() => {
+  mocks.pid.mockReset().mockResolvedValue(null);
+  mocks.pidEvidence.mockReset().mockResolvedValue({ kind: "absent" });
+  mocks.probeIdentity.mockReset().mockResolvedValue("indeterminate");
+  mocks.asyncIdentity.mockReset().mockResolvedValue("indeterminate");
+  mocks.guardedClaim.mockReset();
+  mocks.shutdownRpc.mockReset();
+  mocks.refuseReceiptRename = false;
 });
 
 afterAll(() => {
@@ -85,6 +163,73 @@ afterEach(async () => {
 });
 
 const INSTALLED_VERSION = "2.0.0";
+
+it.each([
+  { mismatch: "none", expected: true },
+  { mismatch: "reason", expected: false },
+  { mismatch: "start-identity", expected: false },
+  { mismatch: "intent", expected: false },
+  { mismatch: "acquired-after-intent", expected: false },
+] as const)(
+  "checks native teardown ownership before yielding ($mismatch)",
+  async ({ mismatch, expected }) => {
+    const environment = "production";
+    const hostHome = hostHomeDir(environment);
+    const pid = process.pid + 1;
+    const now = Date.now();
+    const holder = {
+      pid,
+      reason: "host-controller-deregister",
+      startedAt: new Date(now - 2).toISOString(),
+      processStartedAtMs: now - 100,
+      processStartIdentity: "darwin:fixture-start",
+      hostname: null,
+      token: "fixture-lock",
+    };
+    const cliLock = {
+      kind: "held",
+      liveness: "alive-same",
+      holder,
+    } satisfies CliScopedFileLockProbe;
+    const attemptLock = {
+      ...cliLock,
+      holder: {
+        ...holder,
+        reason:
+          mismatch === "reason" ? "host-controller-remove" : holder.reason,
+        startedAt:
+          mismatch === "acquired-after-intent"
+            ? new Date(now + 1).toISOString()
+            : holder.startedAt,
+        processStartIdentity:
+          mismatch === "start-identity"
+            ? "darwin:other-start"
+            : holder.processStartIdentity,
+      },
+    };
+    const locks = new Map([
+      [cliLockPath(environment), cliLock],
+      [updateAttemptLockPath(hostHome), attemptLock],
+    ]);
+    mocks.probeCliScopedFileLockMock.mockImplementation(async (path: string) =>
+      locks.get(path),
+    );
+    await mkdir(hostHome, { recursive: true });
+    await writeFile(
+      hostStopIntentPath(environment),
+      JSON.stringify({
+        v: 1,
+        requestedAt: new Date(now).toISOString(),
+        requestedByPid: pid,
+        reason: mismatch === "intent" ? "restart" : "uninstall",
+      }),
+    );
+
+    await expect(
+      createLifecycleTeardownPlatform().enclosingStop(environment),
+    ).resolves.toBe(expected);
+  },
+);
 
 function sampleInstallRecord(version: string): HostInstallRecord {
   return {
@@ -158,6 +303,164 @@ async function runTeardown(): Promise<{
     return { ran, error: cause as CliError };
   }
 }
+
+it.each([
+  "already retained",
+  "seen before purge",
+  "seen before fence",
+  "receipt write failed",
+] as const)(
+  "requires a guarded supervisor retry to prove an unpublished process gone (%s)",
+  async (source) => {
+    const environment = "production";
+    const home = hostHomeDir(environment);
+    await writeAttemptRecord(home, {
+      phase: "waiting-for-work",
+      execution: "parked",
+      continuation: "resume-apply",
+    });
+    const host: HostPidMetadata = {
+      pid: 4429,
+      hostId: "test-host",
+      version: INSTALLED_VERSION,
+      websocketUrl: "ws://127.0.0.1:51110/rpc",
+      startedAt: "2026-11-29T10:00:00.000Z",
+      processStartIdentity: "linux:fixture-boot 6",
+      processStartIdentityRead: "present",
+      layer0: null,
+      layer0Slot: null,
+    };
+    const old = { pid: 4430, startIdentity: "linux:fixture-boot 4" };
+    const foreign: HostPidMetadata = {
+      ...host,
+      pid: old.pid,
+      processStartIdentity: old.startIdentity,
+    };
+    if (source === "already retained") {
+      await writeFile(
+        join(home, "teardown-processes.json"),
+        JSON.stringify({ v: 1, processes: [old] }),
+      );
+    }
+    const first = await readUpdateAttemptRecord(home);
+    if (first.kind !== "valid") throw new Error("missing test park");
+    mocks.pid.mockResolvedValue(host);
+    mocks.pidEvidence.mockResolvedValue({ kind: "read", metadata: host });
+    mocks.guardedClaim.mockResolvedValue({
+      granted: { token: "fixture-token" },
+    });
+    let ended = false;
+    let retiredOld = false;
+    const observing = Promise.withResolvers<void>();
+    const observed = Promise.withResolvers<void>();
+    mocks.asyncIdentity.mockImplementation(async () =>
+      ended ? "dead" : "alive-same",
+    );
+    mocks.probeIdentity.mockImplementation(async (pid: number) => {
+      if (pid === old.pid && source === "seen before purge") {
+        observing.resolve();
+        await observed.promise;
+      }
+      if (pid === old.pid) return retiredOld ? "mismatch" : "current";
+      return ended ? "dead" : "current";
+    });
+    mocks.shutdownRpc.mockImplementation(async (method: string) => {
+      expect(method).toBe("lifecycle.commitShutdown");
+      expect(await readHostTeardownProcesses(home)).toContainEqual({
+        pid: host.pid,
+        startIdentity: host.processStartIdentity,
+      });
+      ended = true;
+      mocks.pid.mockResolvedValue(
+        source === "seen before purge" ? foreign : null,
+      );
+      mocks.pidEvidence.mockResolvedValue({ kind: "absent" });
+      if (source === "seen before fence" || source === "receipt write failed") {
+        mocks.pidEvidence
+          .mockImplementationOnce(async () => {
+            observing.resolve();
+            await observed.promise;
+            return { kind: "absent" };
+          })
+          .mockResolvedValueOnce({ kind: "read", metadata: foreign });
+      }
+      return { committed: true };
+    });
+    const child = {
+      pid: host.pid,
+      ended: () => ended,
+      waitForEnd: async () => ended,
+      signal: vi.fn(),
+    };
+    const teardown = createLifecycleTeardown({
+      environment,
+      logger: createCliLogger(environment),
+      platform: createLifecycleTeardownPlatform(),
+      ownChild: () => child,
+      commit: vi.fn(),
+    });
+
+    const attempt = () =>
+      teardown.attempt(
+        async () => true,
+        () => false,
+      );
+    const firstTeardown = attempt();
+    if (source !== "already retained") {
+      await observing.promise;
+      mocks.pid.mockResolvedValue(null);
+      mocks.refuseReceiptRename = source === "receipt write failed";
+      observed.resolve();
+    }
+    await expect(firstTeardown).resolves.toEqual({
+      kind: "retry",
+      reason:
+        source === "receipt write failed"
+          ? TEARDOWN_SUCCESSOR_EVIDENCE_UNAVAILABLE
+          : "park-fence-unconfirmed",
+    });
+    expect(await readUpdateAttemptRecord(home)).toEqual(first);
+    if (source === "receipt write failed") {
+      expect(await readHostTeardownProcesses(home)).toEqual([
+        { pid: host.pid, startIdentity: host.processStartIdentity },
+      ]);
+      const rows = (await readFile(cliLogPath(environment), "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(rows.filter((row) => row.level === "warn")).toEqual([
+        {
+          timestamp: expect.any(String),
+          level: "warn",
+          message:
+            "Traycer couldn't confirm an earlier host stop finished. Run 'traycer host restart', then try again.",
+          fields: {
+            slot: environment,
+            errorClass: "HostTeardownProcessEvidenceError",
+          },
+          error: null,
+        },
+      ]);
+      return;
+    }
+    expect(await readHostTeardownProcesses(home)).toContainEqual(old);
+
+    await expect(attempt()).resolves.toEqual({
+      kind: "retry",
+      reason: "park-fence-unconfirmed",
+    });
+    expect(await readUpdateAttemptRecord(home)).toEqual(first);
+    retiredOld = true;
+    await expect(attempt()).resolves.toEqual({ kind: "complete" });
+    expect(await readHostTeardownProcesses(home)).toEqual([]);
+    expect(await readUpdateAttemptRecord(home)).toMatchObject({
+      kind: "valid",
+      value: { sequence: first.value.sequence + 1 },
+    });
+    expect(mocks.guardedClaim).toHaveBeenCalledTimes(1);
+    expect(child.signal).not.toHaveBeenCalled();
+  },
+);
 
 describe("createLifecycleTeardownPlatform().withLock - admission over a standing update-attempt record", () => {
   it("(b1) waiting-to-activate with NO claim: refused, run never called", async () => {

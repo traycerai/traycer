@@ -30,7 +30,10 @@ interface BytesReaderVariant {
 
 const variants: readonly BytesReaderVariant[] = [
   { name: "async", read: readRegularFileBytesNoFollow },
-  { name: "sync", read: async (p) => readRegularFileBytesNoFollowSync(p) },
+  {
+    name: "sync",
+    read: async (p) => readRegularFileBytesNoFollowSync(p, undefined),
+  },
 ];
 
 const isWindows = process.platform === "win32";

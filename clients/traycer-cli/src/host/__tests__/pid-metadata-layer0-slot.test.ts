@@ -1,7 +1,8 @@
+import { mkdtempSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 
 /**
  * The pid.json cross-version contract for `layer0Slot` (chat-sync-v2 ticket
@@ -26,16 +27,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
  * `homedir` is mocked because `HOST_HOME` is computed at module load from it,
  * so the temp dir has to be in place before `store/paths` is imported.
  */
-// Composed from `process` - a global needing no import - rather than
-// `join(tmpdir(), ...)`: `vi.hoisted` runs BEFORE this file's imports are
-// initialised, so referencing them here is a TDZ error.
-const { FAKE_HOME } = vi.hoisted(() => ({
-  FAKE_HOME: `${process.env["TMPDIR"] ?? "/tmp"}/traycer-cli-pid-layer0slot-test-home`,
-}));
+const fakeHome = mkdtempSync(join(tmpdir(), "pid-layer0-"));
 
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
-  return { ...actual, homedir: () => FAKE_HOME };
+  return { ...actual, homedir: () => fakeHome };
 });
 
 const { readHostPidMetadata } = await import("../pid-metadata");
@@ -56,12 +52,8 @@ async function writeRecord(record: Record<string, unknown>): Promise<void> {
 }
 
 describe("pid.json layer0Slot cross-version tolerance", () => {
-  beforeEach(async () => {
-    await rm(FAKE_HOME, { recursive: true, force: true });
-  });
-
-  afterEach(async () => {
-    await rm(FAKE_HOME, { recursive: true, force: true });
+  afterAll(async () => {
+    await rm(fakeHome, { recursive: true, force: true });
   });
 
   it("OLD RECORD: an absent layer0Slot reads as not-recorded, never guaranteed", async () => {

@@ -152,6 +152,8 @@ interface World {
   sessionImport: boolean;
   /** Hosts besides the tour's own that the host picker offers. */
   otherHosts: RemoteHostDirectoryEntry[];
+  /** Whose settings the host runs, as its `environment.status` answers. */
+  principal: { kind: "personal" } | { kind: "team"; teamName: string };
 }
 
 export function defaultProviders(): ProviderSpec[] {
@@ -190,6 +192,7 @@ function freshWorld(): World {
     nativeGate: null,
     sessionImport: true,
     otherHosts: [],
+    principal: { kind: "personal" },
   };
 }
 
@@ -249,7 +252,7 @@ function hostFailure(method: string): HostRpcError {
 
 function statusAnswer() {
   return environmentStatusResponseSchemaV13.parse({
-    principal: { kind: "personal" },
+    principal: world.principal,
     reachability: "connected",
     bindingGeneration: 1,
     desiredRevision: 1,

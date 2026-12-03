@@ -18,15 +18,11 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 // `process.stderr.write`, which is the only stream vitest's reporter can
 // see), so this suite runs the real production functions in a real Bun
 // SUBPROCESS and captures THAT subprocess's stderr from the outside, via
-// `spawnSync`. A fake `ps` on PATH stands in for the real one: it writes a
-// unique marker to its own stderr and exits 1, so the production function's
-// `execFileSync` call is guaranteed to fail and (pre-fix) would have leaked
-// exactly that marker.
+// `spawnSync`. A fake `ps` on PATH writes a unique marker to stderr and
+// exits 1. It exercises stderr capture for the credentials reader, which
+// still uses PATH, and proves the shared reader bypasses the PATH entry.
 //
 // POSIX only - `describe.skipIf(process.platform === "win32")` below.
-// Windows is proven on a real host separately (this repo's CI has no
-// Windows sandbox for a suite that needs to fabricate a fake `ps`/`tasklist`
-// on PATH and inspect real subprocess stderr).
 const STDERR_MARKER = "FAKE-PS-STDERR-MARKER";
 const RESULT_PREFIX = "RESULT:";
 
@@ -81,8 +77,7 @@ function runWorker(
     timeout: 15_000,
     env: {
       ...process.env,
-      // Fake `ps` first on PATH: whatever the worker (or the production code
-      // it calls) resolves as `ps` is this script, never the real binary.
+      // The fake runs if the worker looks up `ps` on PATH.
       PATH: `${sandboxDir}:${process.env.PATH ?? ""}`,
       FAKE_PS_INVOKED_LOG: fakePsLogPath,
       ...extraEnv,
@@ -123,7 +118,7 @@ function fakePsInvocationCount(): number {
 }
 
 describe.skipIf(process.platform === "win32")(
-  "a stderr-writing ps that execFileSync spawns reaches nothing on the parent's stderr",
+  "process readers with a stderr-writing ps on PATH",
   () => {
     beforeAll(() => {
       const result = spawnSync("bun", ["--version"]);
@@ -134,26 +129,20 @@ describe.skipIf(process.platform === "win32")(
       }
     });
 
-    it("clients/shared/host-lock/process-identity.ts: readProcessStartTimeMs never forwards the child's stderr", () => {
+    it("the shared process-age reader uses the system ps instead of the PATH shim", () => {
       const { status, stdout, stderr } = runWorker(PRODUCTION_WORKER, {
         WORKER_TARGET: "shared",
       });
       expect(status).toBe(0);
       expect(stderr).not.toContain(STDERR_MARKER);
-      // The function really ran the fake `ps`, got its exit-1 failure, and
-      // returned the documented failure value - never a stale/mocked result.
-      expect(readResultLine(stdout)).toBeNull();
-      expect(fakePsInvocationCount()).toBeGreaterThan(0);
+      expect(readResultLine(stdout)).toEqual(expect.any(Number));
+      expect(fakePsInvocationCount()).toBe(0);
     });
 
     // `queryPidStartFingerprint` (protocol/src/config/credentials-lock.ts)
     // shells out to `ps` via `psLstart` only on a POSIX platform that is NOT
     // Linux - Linux reads `/proc/<pid>/stat` directly and never spawns
     // anything, so this fake-`ps`-on-PATH harness cannot observe it there.
-    // Proven on darwin/BSD instead of skipped outright; the case above
-    // already proves the shared-package function on every POSIX platform
-    // including Linux, since `readPosixProcessStartTimeMs` shells out to
-    // `ps` unconditionally on every non-Windows platform.
     it.skipIf(process.platform === "linux")(
       "protocol/src/config/credentials-lock.ts: ownPidStartFingerprint never forwards the child's stderr",
       () => {
