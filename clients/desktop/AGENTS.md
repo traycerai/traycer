@@ -120,11 +120,12 @@ local checks and watch automatic CI.
   focus. A DevTools client's key that carries a native key code comes back
   the same way, so each key-down going to a page sets whether that page
   ignores menu shortcuts (the entry factory's `before-input-event` for a
-  tile, agent-focus's `onAppKey` for the app page): no menu item runs on
-  it. The app's own agent key commands carry no native key code, so
-  Chromium never hands them up. Only with the DevTools port opted in can a
-  tool's key and the person's into one page race, the person's clearing the
-  setting before the tool's comes back. While a guest's focus is held,
+  tile, agent-focus's `onAppKey` for the app page): a DevTools client's key
+  sets it, and the person's clears it. The setting belongs to the page, not
+  the key, so a DevTools client's key and the person's into one page can
+  race, the person's clearing it before the client's key comes back. The
+  app's own agent key commands carry no native key code, so Chromium never
+  hands them up. While a guest's focus is held,
   `MenuController` runs Reload for that key itself. Editing
   roles (cut/copy/paste, select-all) remain native.
   Help → Toggle Developer Tools is app-scoped and resolves a registered
