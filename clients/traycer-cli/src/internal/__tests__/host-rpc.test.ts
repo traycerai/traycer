@@ -145,6 +145,7 @@ const gateEntry = vi.hoisted(() => ({ entered: false }));
  * attached, so a case can report evidence of a refusal.
  */
 const gateHooks = vi.hoisted(() => ({
+  preWorkMints: 0,
   refusalEnding: {
     calls: 0,
     hold: null as Promise<void> | null,
@@ -187,6 +188,10 @@ vi.mock("../cli-host-tokens", async (importOriginal) => {
         ...opened,
         tokens: {
           ...opened.tokens,
+          mintBeforeWork: (hostId: string) => {
+            gateHooks.preWorkMints += 1;
+            return opened.tokens.mintBeforeWork(hostId);
+          },
           refusalEndingCommandNow: async (hostId: string) => {
             gateEntry.entered = true;
             const hooks = gateHooks.refusalEnding;
@@ -489,6 +494,7 @@ beforeEach(async () => {
     hooks.hold = null;
     hooks.answer = undefined;
   }
+  gateHooks.preWorkMints = 0;
   gateHooks.refusalEnding.afterAnswer = null;
   gateHooks.listeners.length = 0;
   person = nextCasePerson();
@@ -2417,6 +2423,7 @@ describe("a caller that has given up", () => {
 
     expect(outcome?.error).toMatchObject(ABORT_ENDING);
     expect(gateHooks.refusalEnding.calls).toBe(0);
+    expect(gateHooks.preWorkMints).toBe(0);
   });
 });
 

@@ -768,7 +768,10 @@ async function requestAtEndpoint<Method extends keyof HostRpcRegistry & string>(
     // One race covers the mint and the gate's verdict on it; the clock is
     // read first after it, and past the budget the call goes with what is
     // held.
-    const minted = session.tokens.mintBeforeWork(endpoint.hostId);
+    const minted =
+      dispatch.signal?.aborted === true
+        ? Promise.resolve(null)
+        : session.tokens.mintBeforeWork(endpoint.hostId);
     const budgetMs = dispatch.responseTimeoutMs ?? FRAME_TIMEOUT_MS;
     const budgetEndsAt = Date.now() + budgetMs;
     // Never rejects: a verdict that fails is no verdict. An aborted caller
