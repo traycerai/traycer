@@ -1,8 +1,5 @@
 import { EventEmitter } from "node:events";
-import {
-  GUEST_PAGE_KEY_CHANNEL,
-  GUEST_PROMPT_RELAYED_CHANNEL,
-} from "../../../ipc-contracts/guest-page-channels";
+import { GUEST_PROMPT_RELAYED_CHANNEL } from "../../../ipc-contracts/guest-prompt-channel";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6275,8 +6272,10 @@ describe("RunnerIpcBridge", () => {
     expect(() => invokeSync(GUEST_PROMPT_RELAYED_CHANNEL)).toThrow();
   });
 
-  it("hears a guest page's key reports, a malformed one without throwing, until disposed", async () => {
+  it("tells only a relayed guest's main frame that its prompts have somewhere to go", async () => {
     const mod = await import("../register-runner-ipc");
+    const { NativeDialogRelay } =
+      await import("../../browser-view/capture/native-dialog-relay");
     const bridge = new mod.RunnerIpcBridge({
       host: new FakeHost(),
       hostController: new FakeHostController(),
@@ -6288,10 +6287,45 @@ describe("RunnerIpcBridge", () => {
       window: buildWindow(),
     });
     bridge.install();
+    // A guest's webContents, with Electron's own dialog listener on it.
+    const guest = Object.assign(new EventEmitter(), {
+      id: 78,
+      isDestroyed: () => false,
+    });
+    guest.on("-run-dialog", () => undefined);
+    const relay = new NativeDialogRelay(
+      guest,
+      {
+        opened: () => undefined,
+        closed: () => undefined,
+        present: () => new Promise(() => undefined),
+        remoteHeldChanged: () => undefined,
+      },
+      () => "",
+    );
+    expect(relay.install()).toBe(true);
+    const ask = (parent: object | null): unknown => {
+      const event: {
+        returnValue: unknown;
+        sender: typeof guest;
+        senderFrame: { parent: object | null };
+      } = {
+        returnValue: undefined,
+        sender: guest,
+        senderFrame: { parent },
+      };
+      for (const listener of ipcMainState.syncListeners.get(
+        GUEST_PROMPT_RELAYED_CHANNEL,
+      ) ?? []) {
+        listener(event);
+      }
+      return event.returnValue;
+    };
 
-    invokeSyncWithSenderAndArgs(GUEST_PAGE_KEY_CHANNEL, 77, null);
+    expect(ask(null)).toBe(true);
+    expect(ask({})).toBe(false);
+    relay.dispose();
     bridge.dispose();
-    expect(() => invokeSync(GUEST_PAGE_KEY_CHANNEL)).toThrow();
   });
 
   it("serves windowId synchronously and replays current bridge state to that window", async () => {

@@ -7,6 +7,20 @@ import {
 import { isHeldGuestFocused } from "../app/held-guest-focus";
 import { log } from "../app/logger";
 
+/**
+ * The page holding the keyboard focus of the window whose page is `host`: a
+ * guest's, or `host` itself, as for its DevTools. Guest `isFocused()` reflects
+ * the root view's focus, so Electron's global `getFocusedWebContents()` can
+ * choose an unrelated, even retained, webview. Chromium's focused frame
+ * identifies the actual keyboard recipient.
+ */
+export function focusedPageIn(host: WebContents): WebContents {
+  const frame = host.focusedFrame;
+  return host.isDevToolsFocused() || frame === null
+    ? host
+    : (webContents.fromFrame(frame) ?? host);
+}
+
 /** Reload the page owning keyboard focus in this window, including a guest. */
 export function reloadFocusedPage(
   window: BaseWindow | undefined,
@@ -22,15 +36,8 @@ export function reloadFocusedPage(
     if (!(owner instanceof BrowserWindow) || owner.isDestroyed()) return;
     const host = owner.webContents;
     if (host.isDestroyed()) return;
-    // Guest isFocused() reflects the root view's focus, so Electron's global
-    // getFocusedWebContents() can choose an unrelated, even retained, webview.
-    // Chromium's focused frame identifies the actual keyboard recipient.
-    const frame = host.focusedFrame;
     const devTools = host.isDevToolsFocused();
-    const focused =
-      devTools || frame === null
-        ? host
-        : (webContents.fromFrame(frame) ?? host);
+    const focused = focusedPageIn(host);
     const heldGuest =
       devTools || focused !== host ? undefined : heldGuestIn(host);
     const target = heldGuest ?? focused;

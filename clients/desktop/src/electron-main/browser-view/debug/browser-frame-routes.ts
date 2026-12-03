@@ -1,3 +1,4 @@
+import { ELECTRON_ISOLATED_WORLD_NAME } from "../../../ipc-contracts/guest-frame-watch";
 import type {
   BrowserCdpFrameInfo,
   BrowserCdpTarget,
@@ -14,6 +15,10 @@ import {
 } from "../guards";
 import {
   measureFrameInViewport,
+  settleFrameDocuments,
+  watchFrameOwners,
+  type FrameGeometryPort,
+  type FrameWatch,
   type ViewportRegion,
 } from "./browser-frame-geometry";
 import { FileChooserInterception } from "./file-chooser-interception";
@@ -29,6 +34,28 @@ type FrameRoute =
       readonly parentFrameId: null;
     }
   | ChildFrameRoute;
+
+/**
+ * How many frame attachments the routes remember; a watch that spans more
+ * cannot tell where they all were.
+ */
+export const FRAME_ATTACH_LOG_SIZE = 256;
+
+/** One of a document's worlds: its execution context in a session. */
+interface DocumentWorld {
+  readonly sessionId: string | undefined;
+  readonly contextId: number;
+}
+
+/** A world's context, if it was reported in the session it is read in. */
+function worldIn(
+  world: DocumentWorld | undefined,
+  sessionId: string | undefined,
+): number | null {
+  return world !== undefined && world.sessionId === sessionId
+    ? world.contextId
+    : null;
+}
 
 interface ChildSession {
   readonly attachmentGeneration: number;
@@ -93,6 +120,13 @@ export class BrowserFrameRoutes {
   private readonly frameRouteById = new Map<string, FrameRoute>();
   private readonly detachedChildSessionIds = new Set<string>();
   private topologyRevision = 0;
+  /** The parents of the latest frames attached, oldest first, numbered. */
+  private readonly attachedParents: string[] = [];
+  private framesAttached = 0;
+  /** Each document's main world, by frame, with the session it is in. */
+  private readonly mainWorldByFrameId = new Map<string, DocumentWorld>();
+  /** Each document's world the guests' preloads run in, the same way. */
+  private readonly preloadWorldByFrameId = new Map<string, DocumentWorld>();
   private targetDiscovery: {
     readonly revision: number;
     readonly promise: Promise<ReadonlySet<string>>;
@@ -130,15 +164,44 @@ export class BrowserFrameRoutes {
     frameId: string,
     route: ResolvedTargetRoute,
   ): Promise<ViewportRegion | null> {
-    const { attachmentGeneration } = route;
+    return measureFrameInViewport(frameId, this.geometryPort(route));
+  }
+
+  /**
+   * Settles once every document a resolved frame is measured in has drawn
+   * past the call; see `settleFrameDocuments`.
+   */
+  settleFrame(frameId: string, route: ResolvedTargetRoute): Promise<void> {
+    return settleFrameDocuments(frameId, this.geometryPort(route));
+  }
+
+  /** Watches a resolved frame's owners; see `watchFrameOwners`. */
+  watchFrame(frameId: string, route: ResolvedTargetRoute): Promise<FrameWatch> {
+    return watchFrameOwners(frameId, this.geometryPort(route));
+  }
+
+  private geometryPort({
+    attachmentGeneration,
+  }: ResolvedTargetRoute): FrameGeometryPort {
     const current = (id: string): FrameRoute =>
       this.requireCurrentFrameRoute(id, null, attachmentGeneration);
-    return measureFrameInViewport(frameId, {
+    return {
       parentOf: (id) => current(id).parentFrameId,
       resolve: (id) =>
         this.resolveRecordedFrameRoute(id, current(id), attachmentGeneration),
       send: this.port.send,
-    });
+      framesAttached: () => this.framesAttached,
+      parentsAttachedSince: (count) =>
+        this.framesAttached - count > this.attachedParents.length
+          ? null
+          : this.attachedParents.slice(
+              this.attachedParents.length - (this.framesAttached - count),
+            ),
+      mainWorldOf: (id, sessionId) =>
+        worldIn(this.mainWorldByFrameId.get(id), sessionId),
+      preloadWorldOf: (id, sessionId) =>
+        worldIn(this.preloadWorldByFrameId.get(id), sessionId),
+    };
   }
 
   requireCurrentTargetRoute(
@@ -219,6 +282,13 @@ export class BrowserFrameRoutes {
   ): void {
     const frameId = stringValue(params.frameId);
     const parentFrameId = stringValue(params.parentFrameId);
+    if (parentFrameId !== null) {
+      this.framesAttached += 1;
+      this.attachedParents.push(parentFrameId);
+      if (this.attachedParents.length > FRAME_ATTACH_LOG_SIZE) {
+        this.attachedParents.shift();
+      }
+    }
     if (
       frameId === null ||
       parentFrameId === null ||
@@ -296,10 +366,59 @@ export class BrowserFrameRoutes {
     }
   }
 
+  handleExecutionContextCreated(
+    params: Record<string, unknown>,
+    sessionId: string | undefined,
+  ): void {
+    const context = recordValue(params.context);
+    const auxData = recordValue(context?.auxData);
+    const frameId = stringValue(auxData?.frameId);
+    const contextId = context?.id;
+    if (frameId === null || typeof contextId !== "number") return;
+    if (auxData?.isDefault === true) {
+      this.mainWorldByFrameId.set(frameId, { sessionId, contextId });
+    } else if (
+      auxData?.type === "isolated" &&
+      context?.name === ELECTRON_ISOLATED_WORLD_NAME
+    ) {
+      this.preloadWorldByFrameId.set(frameId, { sessionId, contextId });
+    }
+  }
+
+  handleExecutionContextDestroyed(
+    params: Record<string, unknown>,
+    sessionId: string | undefined,
+  ): void {
+    this.forgetDocumentWorlds(
+      (world) =>
+        world.sessionId === sessionId &&
+        world.contextId === params.executionContextId,
+    );
+  }
+
+  handleExecutionContextsCleared(sessionId: string | undefined): void {
+    this.forgetDocumentWorlds((world) => world.sessionId === sessionId);
+  }
+
+  private forgetDocumentWorlds(
+    matches: (world: DocumentWorld) => boolean,
+  ): void {
+    for (const worlds of [
+      this.mainWorldByFrameId,
+      this.preloadWorldByFrameId,
+    ]) {
+      for (const [frameId, world] of worlds) {
+        if (matches(world)) worlds.delete(frameId);
+      }
+    }
+  }
+
   /** Drops every recorded route and retires the child sessions under them. */
   clear(): void {
     this.topologyRevision += 1;
     this.frameRouteById.clear();
+    this.mainWorldByFrameId.clear();
+    this.preloadWorldByFrameId.clear();
     for (const [targetId, childSession] of this.childSessionByTargetId) {
       this.retireChildSessionRecord(targetId, childSession);
     }

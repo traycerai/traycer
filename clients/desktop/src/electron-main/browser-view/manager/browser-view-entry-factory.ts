@@ -90,15 +90,6 @@ interface BrowserViewEntryFactoryOptions {
   ) => void;
   /** `isRemoteDebuggingOn` in `app/remote-debugging-port.ts`. */
   readonly isRemoteDebuggingOn: () => boolean;
-  /**
-   * A key-down that reaches the guest's page: the person's own, or one a
-   * DevTools client sent (an agent's). `menu/reload-keys.ts`.
-   */
-  readonly noteGuestKey: (
-    entry: BrowserViewEntry,
-    input: Input,
-    byPerson: boolean,
-  ) => void;
   /** The guest's top frame changing documents, for its captures. */
   readonly observeNavigation: (
     entry: BrowserViewEntry,
@@ -147,11 +138,6 @@ export class BrowserViewEntryFactory {
     phase: BrowserViewGuestScrollPhase,
   ) => void;
   private readonly isRemoteDebuggingOn: () => boolean;
-  private readonly noteGuestKey: (
-    entry: BrowserViewEntry,
-    input: Input,
-    byPerson: boolean,
-  ) => void;
   private readonly observeNavigation: (
     entry: BrowserViewEntry,
     event: NativeCaptureNavigationEvent,
@@ -175,7 +161,6 @@ export class BrowserViewEntryFactory {
     this.observeDesktopInput = options.observeDesktopInput;
     this.observeGuestScroll = options.observeGuestScroll;
     this.observeNavigation = options.observeNavigation;
-    this.noteGuestKey = options.noteGuestKey;
     this.isRemoteDebuggingOn = options.isRemoteDebuggingOn;
     this.userActivation = options.userActivation;
   }
@@ -543,10 +528,10 @@ export class BrowserViewEntryFactory {
       event.preventDefault();
       return;
     }
-    this.noteGuestKey(
-      entry,
-      input,
-      this.agentFocus.takePersonsKey(entry.webContents, input),
+    // The person's own, or one a DevTools client sent (an agent's), which
+    // runs no menu item.
+    entry.webContents.setIgnoreMenuShortcuts(
+      !this.agentFocus.takePersonsKey(entry.webContents, input),
     );
   }
 

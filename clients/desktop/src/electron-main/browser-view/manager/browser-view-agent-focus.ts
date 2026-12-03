@@ -78,6 +78,8 @@ export interface BrowserViewFocusHostWebContents {
   /** The frame holding the window's keyboard focus, in this page or a tile. */
   readonly focusedFrame: BrowserViewFocusedFrame | null;
   isDestroyed(): boolean;
+  /** Whether a key the page leaves runs the window's menu items: Electron's. */
+  setIgnoreMenuShortcuts(ignore: boolean): void;
   on: NodeJS.EventEmitter["on"];
   off: NodeJS.EventEmitter["off"];
 }
@@ -2139,12 +2141,11 @@ export class BrowserViewAgentFocus {
     if (at === "app" && !guarded) {
       this.syncThenReleaseIfIdle(window, Promise.resolve());
     }
+    const page = at === "app" ? window.app : at.webContents;
     // The frame Chromium sends them to.
-    const into = liveFrameKey(
-      (at === "app" ? window.app : at.webContents).focusedFrame,
-    );
+    const into = liveFrameKey(page.focusedFrame);
     if (into === null) return;
-    const sentOn = at === "app" ? null : this.sendingOnTo(at.webContents);
+    const sentOn = this.sendingOnTo(page);
     for (const key of sending) {
       if (key.frame !== into) continue;
       // Before it goes: Chromium may hand it to the page while it is sent.
@@ -2308,6 +2309,10 @@ export class BrowserViewAgentFocus {
       input: Input,
     ): void => {
       if (input.type !== "keyDown" && input.type !== "keyUp") return;
+      // An agent's key runs no menu item.
+      if (input.type === "keyDown") {
+        app.setIgnoreMenuShortcuts(!this.takePersonsKey(app, input));
+      }
       if (isFromDebugger(input)) return;
       if (!isHolding()) {
         // Typed where focus is the person's or app code's: a take-back
