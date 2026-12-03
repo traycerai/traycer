@@ -2306,6 +2306,35 @@ describe("<EpicsListPanel />", () => {
     expect(router.state.location.pathname).toBe("/");
   });
 
+  it("drops the row of a task that left the refreshed list, with no toast and no tab", async () => {
+    renderPanelView("page", "/");
+    await screen.findByRole("link", { name: "Open task Open from landing" });
+
+    // The list refetch lands: the host no longer lists the task.
+    testState.items = [
+      historyItem({
+        id: "history-epic-2",
+        epicId: "epic-two",
+        title: "Second history item",
+      }),
+    ];
+    act(() => {
+      useHistorySearchStore.setState({
+        search: { ...DEFAULT_HISTORY_SEARCH },
+      });
+    });
+    await screen.findByRole("link", { name: "Open task Second history item" });
+
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("link", { name: "Open task Open from landing" }),
+        "the row of the task that left the list is still listed",
+      ).toBeNull(),
+    );
+    expect(document.querySelector("[data-sonner-toast]")).toBeNull();
+    expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]);
+  });
+
   it("shows a neutral toast instead of opening a duplicate tab when middle-clicking an already-open task", async () => {
     // Foreground-open first, exactly like a real "already open" task: this
     // also pins down the tab as the active one so the assertions below can
