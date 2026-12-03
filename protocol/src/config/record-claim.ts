@@ -391,7 +391,10 @@ export interface OwnRecord {
  * - The name is vacant and no claim is held: the latest is linked in, so a
  *   record written meanwhile wins. A held claim's claimer is at work, and
  *   will put its record back or remove its own.
- * - The name holds a superseded record: replaced as every publish replaces.
+ * - The name holds a superseded record: replaced as every publish replaces,
+ *   once a second read shows the same record. The process it names may have
+ *   written once more and exited while it was being judged; a process proven
+ *   gone cannot write after that.
  * - Anything else - a record of another process that may still run, or one
  *   that cannot be read - is left. The owner's returns once that process is
  *   gone.
@@ -405,6 +408,8 @@ export async function republishOwnRecord(own: OwnRecord): Promise<boolean> {
   if (current.kind === "text") {
     if (current.text === own.latest) return true;
     if (!(await own.isSuperseded(current.text))) return false;
+    const judged = await readRegularFileNoFollow(own.path);
+    if (judged.kind !== "text" || judged.text !== current.text) return false;
     await own.replace(own.path, own.latest);
   } else if (
     (await claimHeld(own.path)) ||

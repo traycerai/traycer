@@ -138,6 +138,24 @@ describe("republishOwnRecord", () => {
     expectNoTemporaryFiles();
   });
 
+  it("leaves a record its process wrote again before it was found gone", async () => {
+    const path = join(workDir, "record.json");
+    writeFileSync(path, "running");
+
+    const published = await republishOwnRecord({
+      path,
+      latest: "latest",
+      isSuperseded: async () => {
+        writeFileSync(path, "last write");
+        return true;
+      },
+      replace: async (target, text) => writeFileSync(target, text),
+    });
+
+    expect(published).toBe(false);
+    expect(readFileSync(path, "utf8")).toBe("last write");
+  });
+
   it("leaves another live process's record byte for byte", async () => {
     const path = join(workDir, "record.json");
     writeFileSync(path, "another live record\n");
