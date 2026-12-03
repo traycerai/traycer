@@ -10,7 +10,7 @@ import {
   type TaskChatRole,
 } from "@/lib/bots-in-tasks";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
-import type { MergedNotificationRow } from "@/stores/notifications/merged-notifications";
+import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
 import type { NeedsYouReason } from "@/stores/notifications/needs-you-items";
 import type { NeedsYouPrompt } from "@/stores/task-bots/needs-you-prompts";
 
@@ -60,8 +60,11 @@ export interface BotGroup {
 export type TaskBotState =
   | { readonly kind: "needs-you"; readonly reason: NeedsYouReason }
   | { readonly kind: "working"; readonly agents: number }
-  /** Its last turn failed, at `at`, and nothing has run since. */
-  | { readonly kind: "stopped"; readonly at: number }
+  /**
+   * Its chat or a thread shows the classic per-chat failure: an unread
+   * failed turn, or an unread app-local failure.
+   */
+  | { readonly kind: "failed" }
   | { readonly kind: "idle" };
 
 export interface TaskThreadSummary {
@@ -112,37 +115,6 @@ export function needsYouByChat(
 }
 
 /**
- * Each chat of the task whose last turn failed, and when it failed.
- *
- * The host files a row for every turn that ends: a failure as a row of its
- * own, a completion as the agent's one latest row. So a chat's newest
- * agent-stopped row is the outcome of its last turn, and only an errored one
- * is kept.
- */
-export function stoppedAtByChat(
-  rows: ReadonlyArray<MergedNotificationRow>,
-  taskId: string,
-): ReadonlyMap<string, number> {
-  const newest = new Map<string, MergedNotificationRow>();
-  for (const row of rows) {
-    if (row.hostKind !== "agent.stopped") continue;
-    const payload = row.payload;
-    if (payload?.kind !== "chat" || payload.epicId !== taskId) continue;
-    const chatId = payload.chatId;
-    if (chatId === undefined) continue;
-    const seen = newest.get(chatId);
-    if (seen === undefined || row.createdAt > seen.createdAt) {
-      newest.set(chatId, row);
-    }
-  }
-  const stoppedAt = new Map<string, number>();
-  for (const [chatId, row] of newest) {
-    if (row.outcome === "errored") stoppedAt.set(chatId, row.createdAt);
-  }
-  return stoppedAt;
-}
-
-/**
  * The task's bots, in the order they were added, each with its state and the
  * threads branched from it.
  *
@@ -158,8 +130,11 @@ export function summarizeTaskBots(input: {
   readonly artifactIds: ReadonlyArray<string> | null;
   readonly activity: EpicAgentActivity;
   readonly needsYou: ReadonlyMap<string, NeedsYouReason>;
-  /** {@link stoppedAtByChat} of the task. */
-  readonly stoppedAt: ReadonlyMap<string, number>;
+  /**
+   * The classic per-chat failure of the task's chats, by `chatFailureKey`
+   * of each chat's host and id (`useChatFailures`).
+   */
+  readonly failures: ReadonlyMap<string, boolean>;
 }): ReadonlyArray<TaskBotSummary> {
   const census = censusOf({
     chatIds: input.chats.map((chat) => chat.id),
@@ -186,6 +161,16 @@ export function summarizeTaskBots(input: {
     census,
   );
   const archivedThreadIds = archivedThreadIdsByBot(input.chats);
+  // Read under each chat's own host; a chat with no host shows none.
+  const failedIds = new Set(
+    input.chats
+      .filter(
+        (chat) =>
+          chat.hostId !== null &&
+          input.failures.get(chatFailureKey(chat.hostId, chat.id)) === true,
+      )
+      .map((chat) => chat.id),
+  );
   const threadsByBot = new Map<string, TaskChatRow[]>();
   for (const thread of input.chats) {
     if (
@@ -221,7 +206,7 @@ export function summarizeTaskBots(input: {
       state: botState(
         { id: chat.id, agentIds: subtreeOf(chat.id) },
         threads.map((thread) => thread.run),
-        input,
+        { ...input, failedIds },
       ),
       threads: threads.map((thread) => thread.summary),
       archivedThreadIds: archivedThreadIds.get(chat.id) ?? [],
@@ -377,7 +362,7 @@ interface BotRun {
  * A bot's state across its own chat and its threads: it needs the person
  * when any of them or their agents does, its own chat first, and works while
  * any of them does. Each working agent counts once, wherever it runs. Resting,
- * it has stopped when the last turn of its chat or of a thread failed.
+ * it has failed while its chat or a thread shows the classic failure.
  */
 function botState(
   bot: BotRun,
@@ -385,7 +370,7 @@ function botState(
   input: {
     readonly activity: EpicAgentActivity;
     readonly needsYou: ReadonlyMap<string, NeedsYouReason>;
-    readonly stoppedAt: ReadonlyMap<string, number>;
+    readonly failedIds: ReadonlySet<string>;
   },
 ): TaskBotState {
   const runs = [bot, ...threads];
@@ -403,11 +388,8 @@ function botState(
   if (agents > 0 || runs.some((run) => input.activity.working.has(run.id))) {
     return { kind: "working", agents };
   }
-  const stops = runs.flatMap((run) => {
-    const at = input.stoppedAt.get(run.id);
-    return at === undefined ? [] : [at];
-  });
-  if (stops.length > 0) return { kind: "stopped", at: Math.max(...stops) };
+  if (runs.some((run) => input.failedIds.has(run.id)))
+    return { kind: "failed" };
   return { kind: "idle" };
 }
 

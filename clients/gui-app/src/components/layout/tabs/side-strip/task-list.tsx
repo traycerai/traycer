@@ -17,7 +17,6 @@ import { TaskCardDialogsHost } from "./task-card-status";
 import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import { showTaskPanel } from "@/components/task-bots/task-panel/task-panel-open";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { stoppedAtByChat } from "@/components/task-bots/task-panel/task-bots-model";
 import {
   botsForPane,
   censusOf,
@@ -47,10 +46,6 @@ import {
   useSideTabStripStore,
   type TaskListCategoryId,
 } from "@/stores/layout/side-tab-strip-store";
-import {
-  useTurnOutcomeRows,
-  type MergedNotificationRow,
-} from "@/stores/notifications/merged-notifications";
 import {
   useNeedsYouPrompts,
   type NeedsYouPrompt,
@@ -102,8 +97,6 @@ interface RowContext {
   readonly handlers: SideStripHandlers;
   readonly needsYouByEpic: ReadonlyMap<string, number>;
   readonly workingById: ReadonlyMap<string, number>;
-  /** When each task's last finished turn failed, for a task whose last one did. */
-  readonly stoppedAtByEpic: ReadonlyMap<string, number>;
   /** Tabs drawn before each item, for its Alt-digit badge. */
   readonly memberOffsets: ReadonlyMap<string, number>;
   /** The computer the list was read from, which serves a task it opens. */
@@ -211,12 +204,6 @@ export function TaskList(props: {
     () => needsYouConversationsByEpic(needsYouPrompts, selectedAncestry),
     [needsYouPrompts, selectedAncestry],
   );
-  const turnOutcomeRows = useTurnOutcomeRows();
-  const stoppedAtByEpic = useMemo(
-    () =>
-      lastTurnFailedAtByEpic(turnOutcomeRows, openEpicIds, selectedAncestry),
-    [turnOutcomeRows, openEpicIds, selectedAncestry],
-  );
   const workingLookups = useMemo(
     () =>
       new Map(
@@ -286,7 +273,6 @@ export function TaskList(props: {
     handlers,
     needsYouByEpic,
     workingById,
-    stoppedAtByEpic,
     memberOffsets: offsets,
     listHostId: facts.listHostId,
     panelExpanded: activeTabId !== null && panelShown,
@@ -681,7 +667,6 @@ function TaskListRowItem(props: {
       handlers={context.handlers}
       needsYouCount={context.needsYouByEpic.get(row.id) ?? 0}
       workingCount={context.workingById.get(row.id) ?? 0}
-      stoppedAt={context.stoppedAtByEpic.get(row.id) ?? null}
       panelExpanded={isActive ? context.panelExpanded : false}
       onTogglePanel={isActive ? context.onTogglePanel : null}
       listHostId={context.listHostId}
@@ -764,38 +749,6 @@ function needsYouConversationsByEpic(
     counts.set(epicId, conversations.size);
   }
   return counts;
-}
-
-/**
- * When each task's row reads Stopped: the latest failure among its chats whose
- * last turn failed, as the panel shows each such bot Stopped. Where the task
- * is open, only a listed bot's or thread's own turns count, as in the panel's
- * bot state: an agent's turn ends inside the turn that started it.
- */
-function lastTurnFailedAtByEpic(
-  rows: ReadonlyArray<MergedNotificationRow>,
-  epicIds: ReadonlyArray<string>,
-  selected: TaskAncestry | null,
-): ReadonlyMap<string, number> {
-  const failedAt = new Map<string, number>();
-  for (const epicId of epicIds) {
-    const lookup = conversationLookupOf(epicId, selected);
-    for (const [chatId, at] of stoppedAtByChat(rows, epicId)) {
-      if (!isConversationTurn(chatId, lookup)) continue;
-      failedAt.set(epicId, Math.max(failedAt.get(epicId) ?? at, at));
-    }
-  }
-  return failedAt;
-}
-
-/** Whether a chat's turn is a listed bot's or thread's own; any chat, where the task is not open. */
-function isConversationTurn(
-  chatId: string,
-  lookup: ConversationLookup,
-): boolean {
-  if (lookup.ancestry === null) return true;
-  const place = placeOf(chatId, lookup);
-  return place.kind === "conversation" && place.id === chatId;
 }
 
 /** Where a chat of a task stands in its panel. */

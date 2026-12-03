@@ -8,11 +8,13 @@ import {
 } from "@/components/ui/hover-card";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
+import { FAILURE_TONE } from "@/components/notifications/notification-indicator-tones";
 import { FactoryBadge } from "@/components/task-bots/factory-badge";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import type { TaskListGroupInput } from "./task-list-grouping";
 import { useTaskListInDrawer } from "./task-list-in-drawer";
+import { SideTabFailedChip } from "./side-tab-failed-chip";
 import {
   SIDE_TAB_ACTIVE_CLASS,
   SIDE_TAB_CARD_OPEN_CLASS,
@@ -56,8 +58,11 @@ export function TaskListRow(props: {
   readonly draft: boolean;
   readonly needsYouCount: number;
   readonly workingCount: number;
-  /** When the task's last finished turn failed; `null` while it did not. */
-  readonly stoppedAt: number | null;
+  /**
+   * The task has an unread failure: the classic tab chip's reading of the
+   * task (`hasUnreadNonTerminalFailure` on its indicator).
+   */
+  readonly failed: boolean;
   readonly panelExpanded: boolean;
   readonly onTogglePanel: (() => void) | null;
   /**
@@ -83,11 +88,7 @@ export function TaskListRow(props: {
   readonly cardEnabled: boolean;
 }): ReactNode {
   const { frame } = props;
-  const mark = rowMark(
-    props.needsYouCount,
-    props.workingCount,
-    props.stoppedAt,
-  );
+  const mark = rowMark(props.needsYouCount, props.workingCount, props.failed);
   const inDrawer = useTaskListInDrawer();
   const box = rowBox(inDrawer, props.selected);
   const toggle = props.selected ? props.onTogglePanel : null;
@@ -382,18 +383,19 @@ export function TaskListFoldMark(props: {
 
 type RowMarkKind =
   | { readonly kind: "needs-you"; readonly count: number }
+  | { readonly kind: "failed" }
   | { readonly kind: "working" }
-  | { readonly kind: "stopped"; readonly at: number }
   | { readonly kind: "time" };
 
+/** In the classic tab's order: needs you, then the Failed chip, then working, then time. */
 function rowMark(
   needsYouCount: number,
   workingCount: number,
-  stoppedAt: number | null,
+  failed: boolean,
 ): RowMarkKind {
   if (needsYouCount > 0) return { kind: "needs-you", count: needsYouCount };
+  if (failed) return { kind: "failed" };
   if (workingCount > 0) return { kind: "working" };
-  if (stoppedAt !== null) return { kind: "stopped", at: stoppedAt };
   return { kind: "time" };
 }
 
@@ -408,8 +410,8 @@ function RowMark(props: {
   readonly draft: boolean;
 }): ReactNode {
   if (props.mark.kind === "needs-you") return <NeedsYouDot />;
+  if (props.mark.kind === "failed") return <SideTabFailedChip />;
   if (props.mark.kind === "working") return <WorkingDots />;
-  if (props.mark.kind === "stopped") return <StoppedDot />;
   if (props.draft) return <DraftMark />;
   if (!knownTime(props.recentAt)) return null;
   return <TaskListWhen at={props.recentAt} />;
@@ -417,7 +419,7 @@ function RowMark(props: {
 
 /**
  * The selected row's state in short words, at its trailing edge: who waits on
- * the person, how many agents run, Stopped, or the idle line.
+ * the person, the Failed chip, how many agents run, or the idle line.
  */
 function SelectedRowState(props: {
   readonly mark: RowMarkKind;
@@ -434,19 +436,12 @@ function SelectedRowState(props: {
       </span>
     );
   }
+  if (props.mark.kind === "failed") return <SideTabFailedChip />;
   if (props.mark.kind === "working") {
     return (
       <span className="flex items-center gap-1.5 text-ui-xs whitespace-nowrap text-muted-foreground">
         <WorkingDots />
         {props.agentCount}
-      </span>
-    );
-  }
-  if (props.mark.kind === "stopped") {
-    return (
-      <span className="flex items-center gap-1.5 text-ui-xs whitespace-nowrap text-destructive">
-        <StoppedDot />
-        Stopped
       </span>
     );
   }
@@ -499,13 +494,10 @@ function PanelToggle(props: {
   );
 }
 
-function StoppedDot(): ReactNode {
-  return (
-    <span
-      aria-hidden
-      className="size-1.5 shrink-0 rounded-full bg-destructive"
-    />
-  );
+/** The classic failure icon, as a chat that failed shows it. */
+export function FailedIcon(): ReactNode {
+  const { Icon, className } = FAILURE_TONE;
+  return <Icon aria-hidden className={cn("size-3.5 shrink-0", className)} />;
 }
 
 export function NeedsYouDot(): ReactNode {

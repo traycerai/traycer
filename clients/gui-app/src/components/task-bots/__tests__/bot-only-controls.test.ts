@@ -28,7 +28,7 @@ describe("a chat whose role rests on a parent the task has not shown", () => {
       artifactIds: [],
       activity: EMPTY_EPIC_AGENT_ACTIVITY,
       needsYou: new Map(),
-      stoppedAt: new Map(),
+      failures: new Map(),
     });
     expect(bots.map((summary) => summary.chat.id)).toEqual(["bot"]);
   });

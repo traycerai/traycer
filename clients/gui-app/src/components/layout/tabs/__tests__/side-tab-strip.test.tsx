@@ -3695,36 +3695,6 @@ describe("<SideTabStrip />", () => {
       };
     }
 
-    function stoppedEntry(input: {
-      readonly id: string;
-      readonly chatId: string;
-      readonly outcome: "errored" | "completed";
-      readonly updatedAt: number;
-      readonly automaticRecovery: boolean;
-    }): HostNotificationEntryV23 {
-      const { id, chatId, outcome, updatedAt, automaticRecovery } = input;
-      return {
-        id,
-        updatedAt,
-        readAt: automaticRecovery ? updatedAt : null,
-        kind: "agent.stopped",
-        sourceRef: id,
-        severity: outcome === "errored" ? "failure" : "done",
-        outcome,
-        epicId: "e-alpha",
-        chatId,
-        payload: {
-          kind: "chat",
-          epicId: "e-alpha",
-          chatId,
-          agentName: "Chat",
-          taskTitle: "Task",
-          outcome,
-          ...(automaticRecovery ? { automaticRecovery: true } : {}),
-        },
-      };
-    }
-
     function seedNotifications(
       entries: ReadonlyArray<HostNotificationEntryV23>,
     ): void {
@@ -3737,53 +3707,87 @@ describe("<SideTabStrip />", () => {
       });
     }
 
-    function failure(
-      chatId: string,
-      updatedAt: number,
-    ): HostNotificationEntryV23 {
-      return stoppedEntry({
-        id: `agent.failed:${chatId}:1`,
-        chatId,
-        outcome: "errored",
-        updatedAt,
-        automaticRecovery: false,
-      });
-    }
-
-    /**
-     * The row's own Stopped mark. The idle line beside it reads
-     * "Stopped · <time>" from the panel's model, so only an exact match is
-     * the mark.
-     */
-    function stoppedMark(row: HTMLElement): HTMLElement | null {
-      return within(row).queryByText("Stopped");
-    }
-
     async function selectedRow(): Promise<HTMLElement> {
       await renderStrip("/elsewhere", LEFT_STRIP);
       return screen.getByTestId("tab-epic-e-alpha");
     }
 
-    it("stops reading Stopped once the bot's next turn, run without the person, completes", async () => {
+    /** The host's answer for the task, with an unread failure or not. */
+    function taskFailure(unread: boolean): void {
+      indicatorState.value = {
+        epics: { "e-alpha": { ...NO_FLAGS, unreadFailure: unread } },
+        chats: {},
+      };
+    }
+
+    it("shows the classic Failed chip while the task's failure is unread, and not once it is read", async () => {
       openEpicTabs(["Alpha"]);
       warmEpic("e-alpha", [BOT]);
-      const failed = failure("c-bot", 10);
-      seedNotifications([failed]);
+      taskFailure(true);
       const row = await selectedRow();
-      expect(stoppedMark(row)).not.toBeNull();
+      expect(within(row).getByTestId("side-tab-failed-chip").textContent).toBe(
+        "Failed",
+      );
+      expect(row.textContent).not.toContain("Stopped");
+      cleanup();
 
-      seedNotifications([
-        failed,
-        stoppedEntry({
-          id: "agent.recovered:c-bot",
-          chatId: "c-bot",
-          outcome: "completed",
-          updatedAt: 20,
-          automaticRecovery: true,
-        }),
-      ]);
+      taskFailure(false);
+      const read = await selectedRow();
+      expect(within(read).queryByTestId("side-tab-failed-chip")).toBeNull();
+      expect(read.textContent).not.toContain("Stopped");
+    });
 
-      expect(stoppedMark(row)).toBeNull();
+    it("shows the Failed chip, not the working mark, while an agent works and the failure is unread", async () => {
+      openEpicTabs(["Alpha"]);
+      warmEpic("e-alpha", [BOT]);
+      __setAgentActivityStateForTests(
+        { "e-alpha": { working: ["c-bot"], turn: ["c-bot"] } },
+        "local",
+        "connected",
+      );
+      taskFailure(true);
+
+      const row = await selectedRow();
+
+      expect(within(row).getByTestId("side-tab-failed-chip")).toBeTruthy();
+      expect(row.querySelector(".working-dots")).toBeNull();
+      expect(row.textContent).not.toContain("Stopped");
+    });
+
+    it("says who needs the person over both the Failed chip and the working mark", async () => {
+      openEpicTabs(["Alpha"]);
+      warmEpic("e-alpha", [BOT]);
+      __setAgentActivityStateForTests(
+        { "e-alpha": { working: ["c-bot"], turn: ["c-bot"] } },
+        "local",
+        "connected",
+      );
+      seedNotifications([approvalEntry("approval-1", "c-bot")]);
+      taskFailure(true);
+
+      const row = await selectedRow();
+
+      expect(row.textContent).toContain("1 needs you");
+      expect(within(row).queryByTestId("side-tab-failed-chip")).toBeNull();
+      expect(row.querySelector(".working-dots")).toBeNull();
+    });
+
+    it("shows the Failed chip on a row that is not selected", async () => {
+      openEpicTabs(["Alpha", "Beta"]);
+      indicatorState.value = {
+        epics: { "e-beta": { ...NO_FLAGS, unreadFailure: true } },
+        chats: {},
+      };
+      await renderStrip("/elsewhere", LEFT_STRIP);
+
+      const beta = screen.getByTestId("tab-epic-e-beta");
+      expect(beta.getAttribute("aria-selected")).not.toBe("true");
+      expect(within(beta).getByTestId("side-tab-failed-chip")).toBeTruthy();
+      expect(
+        within(screen.getByTestId("tab-epic-e-alpha")).queryByTestId(
+          "side-tab-failed-chip",
+        ),
+      ).toBeNull();
     });
 
     it("counts no request from an agent of an archived bot", async () => {
@@ -3808,35 +3812,6 @@ describe("<SideTabStrip />", () => {
       const row = await selectedRow();
 
       expect(row.querySelector(".working-dots")).toBeNull();
-    });
-
-    it("does not read Stopped for an archived bot's failed turn", async () => {
-      openEpicTabs(["Alpha"]);
-      warmEpic("e-alpha", [ARCHIVED_BOT, OTHER_BOT]);
-      seedNotifications([failure("c-bot", 10)]);
-
-      const row = await selectedRow();
-
-      expect(stoppedMark(row)).toBeNull();
-    });
-
-    it("reads Stopped while one bot's last turn failed, though another bot finished after it", async () => {
-      openEpicTabs(["Alpha"]);
-      warmEpic("e-alpha", [BOT, OTHER_BOT]);
-      seedNotifications([
-        failure("c-bot", 10),
-        stoppedEntry({
-          id: "agent.stopped:c-other",
-          chatId: "c-other",
-          outcome: "completed",
-          updatedAt: 20,
-          automaticRecovery: false,
-        }),
-      ]);
-
-      const row = await selectedRow();
-
-      expect(stoppedMark(row)).not.toBeNull();
     });
 
     it("counts a bot and its waiting agent once before the task's chats load", async () => {

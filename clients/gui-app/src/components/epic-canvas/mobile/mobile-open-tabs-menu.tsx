@@ -10,6 +10,7 @@ import {
 } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { useMobileEpicTiles } from "@/components/epic-canvas/mobile/use-mobile-epic-tiles";
 import {
+  FailedIcon,
   NeedsYouDot,
   WorkingDots,
 } from "@/components/layout/tabs/side-strip/task-list-row";
@@ -266,7 +267,7 @@ function TaskTabState(props: {
   if (state === null) return null;
   if (state.kind === "needs-you") {
     return (
-      <StateText warning>
+      <StateText tone="warning">
         <NeedsYouDot />
         Needs you
       </StateText>
@@ -274,7 +275,7 @@ function TaskTabState(props: {
   }
   if (state.kind === "working") {
     return (
-      <StateText warning={false}>
+      <StateText tone="muted">
         <WorkingDots />
         {state.agents === 0 ? "Working" : agentCountWords(state.agents)}
       </StateText>
@@ -286,22 +287,36 @@ function TaskTabState(props: {
     { byChatId },
     now,
   );
+  if (state.state.kind === "failed") {
+    return (
+      <StateText tone="destructive">
+        <FailedIcon />
+        {word}
+      </StateText>
+    );
+  }
   return (
-    <StateText warning={false}>
+    <StateText tone="muted">
       {detail === null ? word : `${word} · ${detail}`}
     </StateText>
   );
 }
 
+const STATE_TEXT_TONE = {
+  warning: "text-warning-foreground",
+  muted: "text-muted-foreground",
+  destructive: "text-destructive",
+} as const;
+
 function StateText(props: {
-  readonly warning: boolean;
+  readonly tone: keyof typeof STATE_TEXT_TONE;
   readonly children: ReactNode;
 }): ReactNode {
   return (
     <span
       className={cn(
         "flex shrink-0 items-center gap-1.5 text-ui-xs",
-        props.warning ? "text-warning-foreground" : "text-muted-foreground",
+        STATE_TEXT_TONE[props.tone],
       )}
     >
       {props.children}

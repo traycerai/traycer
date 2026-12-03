@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Plus, Settings } from "lucide-react";
 import {
+  FailedIcon,
   NeedsYouDot,
   WorkingDots,
 } from "@/components/layout/tabs/side-strip/task-list-row";
@@ -437,11 +438,12 @@ function TaskBotRow(props: {
             className={cn(
               "flex min-w-0 items-center gap-1.5 truncate text-ui-xs",
               bot.state.kind === "needs-you" && "text-warning-foreground",
-              bot.state.kind === "stopped" && "text-destructive",
+              bot.state.kind === "failed" && "text-destructive",
               bot.state.kind === "idle" && "text-muted-foreground",
             )}
           >
             {bot.state.kind === "needs-you" ? <NeedsYouDot /> : null}
+            {bot.state.kind === "failed" ? <FailedIcon /> : null}
             <span className="truncate">{line}</span>
           </span>
         )}

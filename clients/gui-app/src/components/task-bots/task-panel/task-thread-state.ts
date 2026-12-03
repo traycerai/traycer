@@ -82,9 +82,8 @@ export function botStateParts(
     if (state.agents === 0) return { word: "Working", detail: null };
     return { word: "Working", detail: agentCountWords(state.agents) };
   }
-  if (state.kind === "stopped") {
-    return { word: "Stopped", detail: panelTimeLabel(state.at, now) };
-  }
+  // The classic failure carries no time of its own.
+  if (state.kind === "failed") return { word: "Failed", detail: null };
   return {
     word: botReplied(readState, bot) ? "Replied" : "Idle",
     detail: panelTimeLabel(bot.updatedAt, now),
@@ -104,9 +103,7 @@ export function botStateWord(
 ): string {
   if (state.kind === "needs-you") return "Needs you";
   if (state.kind === "working") return "Working";
-  if (state.kind === "stopped") {
-    return `Stopped · ${panelTimeLabel(state.at, now)}`;
-  }
+  if (state.kind === "failed") return "Failed";
   if (!botReplied(readState, bot)) return "Idle";
   return `Replied · ${panelTimeLabel(bot.updatedAt, now)}`;
 }

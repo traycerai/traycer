@@ -6,7 +6,6 @@ import {
 } from "@/components/task-bots/task-panel/task-thread-state";
 import { useOpenTaskBots } from "@/components/task-bots/task-panel/use-task-bots";
 import { useCompactRelativeTime, useSampledNow } from "@/lib/relative-time";
-import { cn } from "@/lib/utils";
 import {
   EpicSessionContext,
   getOpenEpicRegistry,
@@ -14,6 +13,7 @@ import {
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { TASK_ROW_STATE_WORD_CLASS } from "./side-strip-tokens";
+import { FailedIcon } from "./task-list-row";
 
 /**
  * The selected task's words while nothing needs the person and nothing runs:
@@ -50,13 +50,16 @@ function BotLine(props: {
     { byChatId },
     now,
   );
+  if (bot.state.kind === "failed") {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-destructive">
+        <FailedIcon />
+        {word}
+      </span>
+    );
+  }
   return (
-    <span
-      className={cn(
-        "tabular-nums",
-        bot.state.kind === "stopped" && "text-destructive",
-      )}
-    >
+    <span className="tabular-nums">
       {detail === null ? (
         word
       ) : (

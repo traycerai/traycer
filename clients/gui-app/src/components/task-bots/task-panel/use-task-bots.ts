@@ -5,6 +5,10 @@ import {
   type MobileTileSelection,
 } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
+import {
+  useChatFailures,
+  type ChatFailureEntity,
+} from "@/components/notifications/notification-indicator-context";
 import { useInstalledAppTileForm } from "@/hooks/ui/use-installed-app-level2-form";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useEpicStore } from "@/hooks/use-epic-store";
@@ -17,14 +21,12 @@ import {
   type EpicCanvasState,
   type MobileSecondaryTile,
 } from "@/stores/epics/canvas/types";
-import { useTurnOutcomeRows } from "@/stores/notifications/merged-notifications";
 import { useNeedsYouPrompts } from "@/stores/task-bots/needs-you-prompts";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import {
   archivedTaskBots,
   botGroup,
   needsYouByChat,
-  stoppedAtByChat,
   summarizeTaskBots,
   taskChatRowOf,
   type ArchivedTaskBot,
@@ -58,10 +60,24 @@ export function useMeetThreads(bots: ReadonlyArray<TaskBotSummary>): void {
   }, [bots, meetThreads]);
 }
 
-/** {@link stoppedAtByChat} of a task, from the notifications this window holds. */
-export function useTaskStoppedAt(taskId: string): ReadonlyMap<string, number> {
-  const rows = useTurnOutcomeRows();
-  return useMemo(() => stoppedAtByChat(rows, taskId), [rows, taskId]);
+/**
+ * The classic per-chat failure of each of a task's chats, each read under its
+ * own host; a chat with no host is not read. Keyed by `chatFailureKey`.
+ */
+export function useTaskChatFailures(
+  taskId: string,
+  chats: ReadonlyArray<TaskChatRow>,
+): ReadonlyMap<string, boolean> {
+  const entities = useMemo(
+    () =>
+      chats.flatMap((chat): ChatFailureEntity[] =>
+        chat.hostId === null
+          ? []
+          : [{ epicId: taskId, chatId: chat.id, originHostId: chat.hostId }],
+      ),
+    [chats, taskId],
+  );
+  return useChatFailures(entities);
 }
 
 /** The open task's bots, with their states and the threads written in. */
@@ -73,7 +89,7 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
   const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
   const activity = useEpicAgentActivity(epicId);
   const needsYouPrompts = useNeedsYouPrompts();
-  const stoppedAt = useTaskStoppedAt(epicId);
+  const failures = useTaskChatFailures(epicId, rows);
   const bots = useMemo(() => {
     const links: TaskAgentLink[] = [];
     for (const id of terminalAgents.allIds) {
@@ -94,7 +110,7 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
       artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
       activity,
       needsYou: needsYouByChat(needsYouPrompts, epicId),
-      stoppedAt,
+      failures,
     });
     return writtenThreadsOnly(summaries, anchoredIds);
   }, [
@@ -103,9 +119,9 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
     chats,
     deletedArtifacts,
     epicId,
+    failures,
     needsYouPrompts,
     rows,
-    stoppedAt,
     terminalAgents,
   ]);
   useMeetThreads(bots);

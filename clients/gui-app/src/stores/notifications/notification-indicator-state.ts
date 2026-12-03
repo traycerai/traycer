@@ -174,6 +174,14 @@ const LOCAL_FAILURES_BOTH: UnreadLocalFailures = {
 };
 
 /**
+ * One chat on the host it is served from, as a key: two hosts can serve a
+ * chat of the same id, and each has its own failures.
+ */
+export function chatFailureKey(originHostId: string, chatId: string): string {
+  return JSON.stringify([originHostId, chatId]);
+}
+
+/**
  * An entity's unread app-local failures. Equal answers are the same object,
  * so a subscriber (or a shallow compare of several) re-renders only when the
  * answer changes.

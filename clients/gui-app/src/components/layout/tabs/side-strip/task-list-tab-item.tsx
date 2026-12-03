@@ -4,6 +4,7 @@ import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import { ContextMenuItem } from "@/components/ui/context-menu";
 import { LeaderDigitBadge } from "@/components/ui/leader-digit-badge";
 import { leaderDigitFor } from "@/components/ui/leader-digit-shortcuts";
+import { hasUnreadNonTerminalFailure } from "@/components/notifications/notification-indicator-tones";
 import { makeTaskAFactoryAction } from "@/components/task-bots/new-conversation-actions";
 import type { HeaderTab } from "@/stores/tabs/types";
 import { useAppearanceHeaderStripItem } from "@/stores/tabs/use-header-tabs";
@@ -53,8 +54,6 @@ export function TaskListTabItem(props: {
   readonly handlers: SideStripHandlers;
   readonly needsYouCount: number;
   readonly workingCount: number;
-  /** When the task's last finished turn failed; `null` while it did not. */
-  readonly stoppedAt: number | null;
   readonly panelExpanded: boolean;
   readonly onTogglePanel: (() => void) | null;
   /** The computer the list was read from, which serves a task it opens. */
@@ -158,7 +157,8 @@ export function TaskListTabItem(props: {
             draft={row.draft}
             needsYouCount={props.needsYouCount}
             workingCount={props.workingCount}
-            stoppedAt={props.stoppedAt}
+            // The classic tab's Failed chip, from the same reading.
+            failed={hasUnreadNonTerminalFailure(item.indicatorState)}
             panelExpanded={props.panelExpanded}
             onTogglePanel={props.onTogglePanel}
             idleLine={summary.idleLine}

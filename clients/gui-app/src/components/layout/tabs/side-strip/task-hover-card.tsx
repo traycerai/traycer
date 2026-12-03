@@ -11,7 +11,7 @@ import { useStore } from "zustand";
 import { TaskCardStatus } from "./task-card-status";
 import type { TaskListBadgeColor } from "./task-list-grouping";
 import { useTaskListInDrawer } from "./task-list-in-drawer";
-import { NeedsYouDot, WorkingDots } from "./task-list-row";
+import { FailedIcon, NeedsYouDot, WorkingDots } from "./task-list-row";
 import type { SideTabRowClose } from "./side-tab-row";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { FactoryBadge } from "@/components/task-bots/factory-badge";
@@ -35,7 +35,7 @@ import {
 import { PanelIconButton } from "@/components/task-bots/task-panel/task-panel-parts";
 import {
   useMeetThreads,
-  useTaskStoppedAt,
+  useTaskChatFailures,
 } from "@/components/task-bots/task-panel/use-task-bots";
 import { whenTaskChatReady } from "@/components/task-bots/task-panel/when-task-chat-ready";
 import { botStateWord } from "@/components/task-bots/task-panel/task-thread-state";
@@ -65,7 +65,7 @@ import {
 /** The most bots the card lists before "N more bots". */
 const CARD_BOT_LIMIT = 4;
 
-const STATE_RANK = { "needs-you": 0, working: 1, stopped: 2, idle: 3 } as const;
+const STATE_RANK = { "needs-you": 0, working: 1, failed: 2, idle: 3 } as const;
 
 const NO_AGENTS: ReadonlyArray<TaskAgentLink> = [];
 
@@ -309,7 +309,7 @@ function TaskCardView(props: {
   const { task } = props;
   const activity = useEpicAgentActivity(task.id);
   const needsYouPrompts = useNeedsYouPrompts();
-  const stoppedAt = useTaskStoppedAt(task.id);
+  const failures = useTaskChatFailures(task.id, props.chats);
   const byChatId = useThreadReadStore((state) => state.byChatId);
   const readState = { byChatId };
   const now = useSampledNow();
@@ -321,7 +321,7 @@ function TaskCardView(props: {
         artifactIds: props.artifactIds,
         activity,
         needsYou: needsYouByChat(needsYouPrompts, task.id),
-        stoppedAt,
+        failures,
       }),
     [
       activity,
@@ -329,7 +329,7 @@ function TaskCardView(props: {
       props.artifactIds,
       props.chats,
       props.terminalAgents,
-      stoppedAt,
+      failures,
       task.id,
     ],
   );
@@ -506,13 +506,14 @@ function CardBotRow(props: {
           className={cn(
             "flex shrink-0 items-center gap-1.5 text-ui-xs",
             bot.state.kind === "needs-you" && "text-warning-foreground",
-            bot.state.kind === "stopped" && "text-destructive",
+            bot.state.kind === "failed" && "text-destructive",
             (bot.state.kind === "working" || bot.state.kind === "idle") &&
               "text-muted-foreground",
           )}
         >
           {bot.state.kind === "needs-you" ? <NeedsYouDot /> : null}
           {bot.state.kind === "working" ? <WorkingDots /> : null}
+          {bot.state.kind === "failed" ? <FailedIcon /> : null}
           {props.word}
         </span>
       </button>

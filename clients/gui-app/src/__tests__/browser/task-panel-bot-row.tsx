@@ -35,8 +35,9 @@ import "@/index.css";
 /**
  * THE TASK PANEL'S BOT ROW, in real Chrome with real mouse and keyboard input.
  *
- * The real `TaskPanelBotsTab` in a phone-width column over two bots, one idle
- * and one working with three agents, on a host that negotiated
+ * The real `TaskPanelBotsTab` in a phone-width column over three bots, one
+ * idle, one working with three agents and one whose last turn failed, on a
+ * host that negotiated
  * `epic.createChat` at the version that shows each row's New thread. The
  * stores a click lands in are the product's own: the task's canvas (a bot
  * opened is a chat tile of its id), the bot settings dialog store and the
@@ -71,6 +72,7 @@ const HOST_ID = "bot-row-host";
 const VIEW_TAB_ID = "bot-row-tab";
 const IDLE_BOT_ID = "bot-row-idle";
 const WORKING_BOT_ID = "bot-row-working";
+const FAILED_BOT_ID = "bot-row-failed";
 const NOW = Date.now();
 
 function botRow(id: string, title: string): TaskChatRow {
@@ -100,6 +102,12 @@ const BOTS: ReadonlyArray<TaskBotSummary> = [
   {
     chat: botRow(WORKING_BOT_ID, "Build runner"),
     state: { kind: "working", agents: 3 },
+    threads: [],
+    archivedThreadIds: [],
+  },
+  {
+    chat: botRow(FAILED_BOT_ID, "Deploy checker"),
+    state: { kind: "failed" },
     threads: [],
     archivedThreadIds: [],
   },
