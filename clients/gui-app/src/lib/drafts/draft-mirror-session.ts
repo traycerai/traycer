@@ -515,6 +515,7 @@ export interface DraftMirrorSessionOptions {
   readonly sink: DraftMirrorSink;
   readonly timing: Partial<DraftMirrorTiming> | undefined;
   readonly now: (() => number) | undefined;
+  readonly onStopped?: () => void;
 }
 
 type PendingFlush = {
@@ -585,6 +586,7 @@ export class DraftMirrorSession {
   private capabilityMissing = false;
   /** See {@link hasStopped}. */
   private stopped = false;
+  private readonly onStopped: (() => void) | undefined;
   private bootGeneration = 0;
   private bootPromise: Promise<void> | null = null;
   private sawSubscribeOpen = false;
@@ -599,6 +601,7 @@ export class DraftMirrorSession {
       ...(options.timing ?? {}),
     };
     this.now = options.now ?? Date.now;
+    this.onStopped = options.onStopped;
   }
 
   start(): void {
@@ -646,6 +649,12 @@ export class DraftMirrorSession {
    */
   hasStopped(): boolean {
     return this.stopped;
+  }
+
+  private markStopped(): void {
+    if (this.stopped) return;
+    this.stopped = true;
+    this.onStopped?.();
   }
 
   noteDirty(draftId: string): void {
@@ -884,7 +893,7 @@ export class DraftMirrorSession {
         this.markUnsupported();
         return;
       }
-      if (this.streamSession === null) this.stopped = true;
+      if (this.streamSession === null) this.markStopped();
       appLogger.warn("[draft-mirror] drafts.list failed; staying local", {
         error: describeLogError(error),
       });
@@ -908,7 +917,7 @@ export class DraftMirrorSession {
     });
     session.onStatusChange((status) => {
       if (this.closed) return;
-      if (status === "closed") this.stopped = true;
+      if (status === "closed") this.markStopped();
       if (status !== "open") return;
       // The session re-declares on reconnect; we only re-list, never
       // re-subscribe. Skip the first open — start() already listed.
@@ -1215,7 +1224,7 @@ export class DraftMirrorSession {
 
   private markUnsupported(): void {
     this.capabilityMissing = true;
-    this.stopped = true;
+    this.markStopped();
     this.clearAllTimers();
     this.streamSession?.close();
     this.streamSession = null;

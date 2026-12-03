@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useReducer,
   useRef,
   useState,
   type Dispatch,
@@ -108,6 +109,7 @@ export function usePipOwnedFrame(
   );
   const [meta, setMeta] = useState<PipFrameMeta | null>(null);
   const headlessStoppedRef = useRef(false);
+  const [, renderStoppedChange] = useReducer((count: number) => count + 1, 0);
   const hostUpdateRetries = useRetryOnHostUpdate(
     hostId,
     () => headlessStoppedRef.current,
@@ -118,6 +120,7 @@ export function usePipOwnedFrame(
   // stream-client cache), so this is the real capture identity rather than a
   // string proxy for it.
   useEffect(() => {
+    headlessStoppedRef.current = false;
     if (!enabled || selectionId === null) return;
     const onUrl = (src: string): void => {
       setOwned((previous) => {
@@ -169,7 +172,9 @@ export function usePipOwnedFrame(
       selectionId,
       onMeta,
       onStopped: (stopped) => {
+        if (headlessStoppedRef.current === stopped) return;
         headlessStoppedRef.current = stopped;
+        renderStoppedChange();
       },
       onUrl,
       sessionId,

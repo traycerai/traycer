@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostDirectoryEntryForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
@@ -10,6 +10,7 @@ import {
   acquireDraftMirrorSession,
   hasDraftMirrorStopped,
   releaseDraftMirrorSession,
+  subscribeDraftMirrorStopped,
 } from "@/lib/drafts/draft-mirror-coordinator";
 
 /**
@@ -24,10 +25,12 @@ export function useDraftMirrorForHost(hostId: string | null): void {
   const streamBinding = useHostStreamClientBindingFor(entry, auth);
   const unarySupport = useHostMethodSupport(hostId, "drafts.upsert");
   const readiness = useReactiveHostReadiness(client);
-  const hostUpdateRetries = useRetryOnHostUpdate(
-    hostId,
+  const stopped = useSyncExternalStore(
+    subscribeDraftMirrorStopped,
     () => hostId !== null && hasDraftMirrorStopped(hostId),
+    () => false,
   );
+  const hostUpdateRetries = useRetryOnHostUpdate(hostId, () => stopped);
 
   useEffect(() => {
     void hostUpdateRetries;

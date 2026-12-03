@@ -182,6 +182,17 @@ export function subscribeDraftMirrorSessions(listener: () => void): () => void {
   };
 }
 
+const stoppedSessionListeners = new Set<() => void>();
+
+export function subscribeDraftMirrorStopped(listener: () => void): () => void {
+  const unsubscribe = subscribeDraftMirrorSessions(listener);
+  stoppedSessionListeners.add(listener);
+  return () => {
+    unsubscribe();
+    stoppedSessionListeners.delete(listener);
+  };
+}
+
 function notifySessionListeners(): void {
   for (const listener of sessionListeners) listener();
 }
@@ -1546,6 +1557,9 @@ export function acquireDraftMirrorSession(
     sink,
     timing: args.timing,
     now: undefined,
+    onStopped: () => {
+      for (const listener of stoppedSessionListeners) listener();
+    },
   });
   sessions.set(args.hostId, { session, refCount: 1 });
   sessionClients.set(args.hostId, args.client);

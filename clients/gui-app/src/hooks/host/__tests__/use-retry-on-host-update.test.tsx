@@ -314,6 +314,42 @@ describe("useRetryOnHostUpdate, through the streams that keep their client acros
     expect(reader.sessions[1].closed).toBe(false);
   });
 
+  it.each(["application completion", "terminal close"])(
+    "retries picture in picture after a version change followed by %s",
+    async (stop) => {
+      const reader = await mount(PictureInPicture, 1);
+      const session = reader.sessions[0];
+      act(() => session.emitStatus("open"));
+      reader.hostReports("2.0.0");
+      act(() => session.emitStatus("reconnecting"));
+      expect(reader.sessions).toEqual([session]);
+
+      if (stop === "application completion") {
+        act(() =>
+          session.emit({ kind: "complete", hasBinaryPayload: false }, null),
+        );
+      } else {
+        reader.refuse();
+      }
+
+      expect(reader.sessions).toHaveLength(2);
+      expect(reader.sessions[1].closed).toBe(false);
+    },
+  );
+
+  it("retries a draft mirror shared by two readers when it stops after a version change", async () => {
+    const reader = await mount(DraftMirror, 2);
+    const session = reader.sessions[0];
+    act(() => session.emitStatus("open"));
+    reader.hostReports("2.0.0");
+    expect(reader.sessions).toEqual([session]);
+
+    await act(() => Promise.resolve().then(reader.refuse));
+
+    expect(reader.sessions).toHaveLength(2);
+    expect(reader.sessions[1].closed).toBe(false);
+  });
+
   it.each(READERS)(
     "leaves a live stream of $name alone when the host reports another version",
     async ({ Reader, readers }) => {
