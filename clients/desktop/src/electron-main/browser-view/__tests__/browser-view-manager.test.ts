@@ -8669,11 +8669,21 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
             return sent;
           }
           case "DOMDebugger.getEventListeners": {
-            const world = String(params.objectId).slice("window:".length);
+            // A window lists the listeners of its own world only.
+            const objectId = String(params.objectId);
+            const listeners = objectId.startsWith("isolated:")
+              ? [
+                  ...(frames.inputListeners
+                    .get(objectId.slice("isolated:".length))
+                    ?.keys() ?? []),
+                ].map((type) => ({ type, useCapture: true }))
+              : (frames.pageListeners[objectId.slice("window:".length)] ?? []);
             return Promise.resolve({
-              listeners: (frames.pageListeners[world] ?? []).map(
-                (listener) => ({ ...listener, passive: true, once: false }),
-              ),
+              listeners: listeners.map((listener) => ({
+                ...listener,
+                passive: true,
+                once: false,
+              })),
             });
           }
           case "Target.getTargets":
@@ -8695,15 +8705,33 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
           case "Page.createIsolatedWorld": {
             const contextId = 100 + worlds.size;
             worlds.set(contextId, `${session}:${String(params.frameId)}`);
+            // Chromium reports every world it makes, not only main ones.
+            frames.emit(
+              "Runtime.executionContextCreated",
+              {
+                context: {
+                  id: contextId,
+                  auxData: { frameId: params.frameId, isDefault: false },
+                },
+              },
+              sessionId,
+            );
             return Promise.resolve({ executionContextId: contextId });
           }
           case "Runtime.evaluate": {
             if (params.contextId === undefined) return sent;
             const expression = String(params.expression);
             const mainWorld = mainWorlds.get(Number(params.contextId));
-            if (mainWorld !== undefined && expression === "window") {
+            const isolated = worlds.get(Number(params.contextId));
+            if (expression === "window") {
               return Promise.resolve({
-                result: { type: "object", objectId: `window:${mainWorld}` },
+                result: {
+                  type: "object",
+                  objectId:
+                    mainWorld === undefined
+                      ? `isolated:${String(isolated)}`
+                      : `window:${mainWorld}`,
+                },
               });
             }
             if (expression.includes("addEventListener")) {
@@ -10841,6 +10869,19 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       expect(result).toEqual(HIDDEN);
     },
   );
+
+  it("refuses a CDP screenshot of a frame in a cross-site frame whose holder's main world was last reported in another session", async () => {
+    const { result } = await screenshotNestedFrameOnceRead(
+      nestInCrossSiteFrame,
+      (frames) => {
+        frames.emit("Runtime.executionContextsCleared", {}, "oopif:FRAME-2");
+        frames.announceMainWorld("FRAME-3", "oopif:FRAME-2");
+        frames.announceMainWorld("FRAME-2", undefined);
+      },
+    );
+
+    expect(result).toEqual(HIDDEN);
+  });
 
   it("refuses a CDP screenshot of a frame in a cross-site frame that adds a frame and removes it while its documents are being found", async () => {
     const { result } = await screenshotNestedFrameOnceRead(
