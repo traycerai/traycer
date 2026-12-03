@@ -854,18 +854,19 @@ describe("a stream still open as its held token nears its end", () => {
         await vi.advanceTimersByTimeAsync(
           untilLeadBefore(held.expiresAtMs) - 2,
         );
-        // Only the later-issued of the two ends soon enough for the case to
-        // reach its renewal: a timer armed on the other one's end stays quiet.
+        // The later-issued token also expires later. A timer armed on the
+        // earlier expiry would mint before the expected renewal.
         const savedIsLater = savedIssuedAgoMs < mintedIssuedAgoMs;
         const keptEndsInMs = LEAD_MS + 8_000;
+        const otherEndsInMs = LEAD_MS + 4_000;
         const saved = mintedEndingIn(
           "another-program",
-          savedIsLater ? keptEndsInMs : 3_600_000,
+          savedIsLater ? keptEndsInMs : otherEndsInMs,
           savedIssuedAgoMs,
         );
         const minted = mintedEndingIn(
           "own",
-          savedIsLater ? 3_600_000 : keptEndsInMs,
+          savedIsLater ? otherEndsInMs : keptEndsInMs,
           mintedIssuedAgoMs,
         );
         const kept = savedIsLater ? saved : minted;
