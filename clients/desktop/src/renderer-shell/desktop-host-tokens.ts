@@ -153,7 +153,7 @@ export function createDesktopHostTokenSource(
   const current = (userId: string, hostId: string): HostToken | null => {
     const entry = copy.get(keyOf(userId, hostId));
     if (entry === undefined) return null;
-    return entry.era === eraOf(userId) ? entry.token : null;
+    return entry.era === reported.get(userId) ? entry.token : null;
   };
   return {
     current,
@@ -161,7 +161,7 @@ export function createDesktopHostTokenSource(
     whenLoaded: () => loaded,
     heldFor: (userId) => {
       const held = new Map<string, HostToken>();
-      const era = eraOf(userId);
+      const era = reported.get(userId);
       for (const [key, entry] of copy) {
         if (entry.era === era && key.startsWith(`${userId}\u0000`))
           held.set(key.slice(userId.length + 1), entry.token);
