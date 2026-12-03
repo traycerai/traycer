@@ -9,7 +9,10 @@ import type {
   LegacyBatch,
   LegacyImportAnswer,
 } from "@traycer-clients/shared/legacy-import";
-import { undeliveredSendStoreOf } from "@traycer-clients/shared/undelivered-sends-operations";
+import {
+  hasLegacySendPayload,
+  undeliveredSendStoreOf,
+} from "@traycer-clients/shared/undelivered-sends-operations";
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import type { LegacyImportBridge } from "@/lib/persist/legacy-import-bridge";
 import { serializedEntries } from "@/lib/persist/serialized-entries";
@@ -56,21 +59,27 @@ type FoldedRecord = DraftsBatch["records"][number];
  * Hand main what an earlier desktop build kept in Local Storage, the drafts
  * and the undelivered sends, before the app loads. Each family is taken in
  * once: main answers `done` once its mark is on disk (or a clear retired it),
- * and only then are the family's keys deleted, unread. A family main holds
- * no mark for is read whole, in memory; a read that fails reports the source
- * unavailable, and its keys stay for a later launch. Never rejects.
+ * and only then are the family's keys deleted. A held index or a source
+ * awaiting its first successful read is retried while the app starts.
  */
 export async function importLegacyLocalStorage(
   bridge: LegacyImportBridge,
-  local: Storage,
+  local: Storage | (() => Storage),
 ): Promise<void> {
   await Promise.all([
-    importFamily(local, isDraftSourceKey, foldDrafts, (scan) =>
-      bridge.importLegacy({ family: "drafts", scan }),
-    ),
-    importFamily(local, isSendSourceKey, readSends, (scan) =>
-      bridge.importLegacy({ family: "sends", scan }),
-    ),
+    importFamily(local, {
+      isSource: isDraftSourceKey,
+      read: foldDrafts,
+      empty: ({ records }) =>
+        records.every(({ entries }) => entries.length === 0),
+      ask: (scan) => bridge.importLegacy({ family: "drafts", scan }),
+    }),
+    importFamily(local, {
+      isSource: isSendSourceKey,
+      read: readSends,
+      empty: ({ entries }) => !hasLegacySendPayload(entries),
+      ask: (scan) => bridge.importLegacy({ family: "sends", scan }),
+    }),
   ]);
 }
 
@@ -80,32 +89,47 @@ type LegacyScan<B> =
   | { readonly kind: "complete"; readonly batch: B };
 
 async function importFamily<B>(
-  local: Storage,
-  isSource: (key: string) => boolean,
-  read: (local: Storage) => B,
-  ask: (scan: LegacyScan<B>) => Promise<LegacyImportAnswer>,
+  source: Storage | (() => Storage),
+  {
+    isSource,
+    read,
+    empty,
+    ask,
+  }: {
+    readonly isSource: (key: string) => boolean;
+    readonly read: (local: Storage) => B;
+    readonly empty: (batch: B) => boolean;
+    readonly ask: (scan: LegacyScan<B>) => Promise<LegacyImportAnswer>;
+  },
 ): Promise<void> {
-  try {
-    // After the mark, nothing reads a source except to delete it.
+  const attempt = async (): Promise<boolean> => {
     const status = await ask({ kind: "status" });
-    if (status.kind === "done") {
-      removeKeys(local, isSource);
-      return;
-    }
-    if (status.kind === "unsettled") return;
-    let batch: B;
+    if (status.kind === "unsettled") return false;
     try {
-      batch = read(local);
+      const local = typeof source === "function" ? source() : source;
+      const keys = storageKeys(local).filter(isSource);
+      if (status.kind === "kept") {
+        const batch = read(local);
+        if (empty(batch)) return true;
+        if ((await ask({ kind: "complete", batch })).kind !== "done")
+          return false;
+      }
+      // A previous proven import or Clear also answers done. In that case
+      // only sweep the old keys, including any leftover from a downgrade.
+      for (const key of keys) local.removeItem(key);
+      return true;
     } catch {
       await ask({ kind: "unavailable" });
-      return;
+      return false;
     }
-    if ((await ask({ kind: "complete", batch })).kind === "done") {
-      removeKeys(local, isSource);
-    }
-  } catch {
-    // Main could not be asked: every source stays for the next launch.
-  }
+  };
+  const retry = async (delay: number): Promise<void> => {
+    if (await attempt().catch(() => false)) return;
+    window.setTimeout(() => {
+      void retry(Math.min(delay * 2, 30_000));
+    }, delay);
+  };
+  await retry(1_000);
 }
 
 function isSendSourceKey(key: string): boolean {
@@ -217,16 +241,6 @@ function storageKeys(local: Storage): readonly string[] {
     if (key !== null) keys.push(key);
   }
   return keys;
-}
-
-function removeKeys(local: Storage, isSource: (key: string) => boolean): void {
-  try {
-    for (const key of storageKeys(local)) {
-      if (isSource(key)) local.removeItem(key);
-    }
-  } catch {
-    // What stays is deleted, unread, at a later launch.
-  }
 }
 
 function foldComposerDrafts(local: Storage): FoldedRecord {

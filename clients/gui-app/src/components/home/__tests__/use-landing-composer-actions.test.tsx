@@ -5195,7 +5195,7 @@ describe("useLandingComposerActions", () => {
       }
     });
 
-    it("keeps the draft everywhere until main has saved the landing, then places it", async () => {
+    it("holds the draft while main retries the landing, then places the epic", async () => {
       const desktop = await openDesktopWindow();
       openDraftTab("draft-answered");
       const reply = deferred<unknown>();
@@ -5226,7 +5226,14 @@ describe("useLandingComposerActions", () => {
         expect(desktop.fs.failNext).toBeNull();
       });
       expect(desktop.stamps()["draft-answered"]).toBeDefined();
-      expect(desktop.draftIds("w1")).toEqual(["draft-answered"]);
+      expect(desktop.draftIds("w1")).toEqual([]);
+      const savedBeforeRetry = await readFile(
+        join(desktop.directory, "desktop-windows.json"),
+        "utf8",
+      );
+      expect(JSON.parse(savedBeforeRetry)).toMatchObject({
+        windows: { w1: { landingDrafts: [{ id: "draft-answered" }] } },
+      });
       expect(
         useLandingDraftStore.getState().drafts.map(({ id }) => id),
       ).toEqual(["draft-answered"]);

@@ -11,13 +11,15 @@
  *
  * At the stamp's `sentAt` + {@link HELD_LANDING_SEND_DEADLINE_MS}, or at
  * load for an older stamp, the create still in flight is cancelled and one
- * window settles the send under the draft's Web Lock: one look if the
- * sending account is signed in, and landed deletes the draft. Not landed,
+ * window settles the send under the draft's Web Lock. The sending account
+ * can make one bounded lookup, and a landed result deletes the draft. Not landed,
  * or no look, gives the send up for good: the stamp goes and the text is an
  * ordinary draft again for whoever is signed in. Nothing sends the create a
  * second time.
  */
 import { toast } from "sonner";
+import { v5 as uuidv5 } from "uuid";
+import { desktopDraftDeliverySchema } from "@traycer-clients/shared/landing-send-operations";
 import type {
   HostRequester,
   VersionedHostRequester,
@@ -34,7 +36,9 @@ import {
   acknowledgeLandingDeliveries,
   confirmDeliveredLandingDraftDelete,
   desktopLandingSends,
+  hasSavedLandingRecovery,
   readLandingSendStamps,
+  recordDesktopDraftDelivery,
   selectLandingSendStamp,
   settleLandingSend,
   stampLandingSend,
@@ -42,10 +46,17 @@ import {
 } from "@/lib/persist/landing-sends-port";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
+import {
+  importedPendingStillSaved,
+  sameImportedPending,
+  selectInitialChatHandoff,
+  useInitialChatHandoffStore,
+  type InitialChatHandoff,
+} from "@/stores/epics/initial-chat-handoff-store";
 import {
   dropRetiredLandingDrafts,
   dropSentLandingDraft,
+  emptyLandingDraftWorkspaceSnapshot,
   flushLandingDraftProjection,
   landingDraftFingerprint,
   useLandingDraftStore,
@@ -55,11 +66,16 @@ import {
   deleteDeliveredLandingDraft,
   drainDeliveredDraftWrites,
 } from "@/lib/drafts/draft-mirror-coordinator";
+import { landingDraftAdmission } from "@/lib/drafts/landing-draft-retirement";
+import { composerClipboardPlainText } from "@/lib/composer/composer-clipboard";
+import { collectImageAtoms } from "@/lib/composer/image-atoms";
 
 /** From Send to the look that settles a send still in flight. */
 const HELD_LANDING_SEND_DEADLINE_MS = 90_000;
+/** The lookup must never inherit the host connection's retry budget. */
+const DEADLINE_LOOKUP_MS = 1_000;
 
-/** Between tries main did not save, or while the account is still loading. */
+/** Starting delay between tries when a read, save or delete needs retrying. */
 const SETTLE_RETRY_MS = 5_000;
 const SETTLE_RETRY_MAX_MS = 30_000;
 
@@ -233,14 +249,15 @@ function armLandingSendDeadline(
     if (deadlines.get(stamp.epicId) === controller)
       deadlines.delete(stamp.epicId);
   };
-  // Settled by another window, which happens only at the deadline: the
-  // create is cancelled now, though this window's timer has not run. Before
-  // the deadline only a Clear can take the stamp, and the create in flight
-  // is then delivered once.
   const stop = useLandingSendStamps.subscribe((state) => {
-    if (sameStamp(selectLandingSendStamp(state, draftId), stamp)) return;
+    if (state.view === null) return;
+    const { clearedStamps } = state.view;
+    const current =
+      selectLandingSendStamp(state, draftId) ??
+      (Object.hasOwn(clearedStamps, draftId) ? clearedStamps[draftId] : null);
+    if (sameStamp(current, stamp)) return;
     if (Date.now() >= deadlineOf(stamp)) cancel();
-    else disarm();
+    disarm();
   });
   return disarm;
 }
@@ -258,7 +275,7 @@ export async function settleLandingSendOnce(
   stamp: LandingSendStamp,
   outcome: LandingSendSettlement,
   signal: AbortSignal | null,
-): Promise<"settled" | "stale" | "held-after-clear" | "stopped"> {
+): Promise<"settled" | "stale" | "stopped"> {
   for (let retries = 0; ; retries += 1) {
     if (signal?.aborted === true) return "stopped";
     const result = settleLandingSend({ draftId, stamp, outcome });
@@ -406,15 +423,178 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
   };
 
   const stop = useLandingSendStamps.subscribe(reconcile);
+  const stopImported = followImportedHandoffDeadlines(deps, driver.signal);
   landingsSettled.add(reconcile);
   reconcile();
   return () => {
     driver.abort();
+    stopImported();
     landingsSettled.delete(reconcile);
     stop();
     for (const { controller } of waiting.values()) controller.abort();
     waiting.clear();
   };
+}
+
+function followImportedHandoffDeadlines(
+  deps: HeldLandingSendsDeps,
+  signal: AbortSignal,
+): () => void {
+  const waiting = new Set<string>();
+  const reconcile = (): void => {
+    if (signal.aborted) return;
+    for (const handoff of Object.values(
+      useInitialChatHandoffStore.getState().handoffs,
+    )) {
+      if (
+        handoff.importedPending !== true ||
+        handoff.status !== "pending" ||
+        sendingAccount({ accountId: handoff.userId }) !== "signed-in" ||
+        waiting.has(handoff.key)
+      )
+        continue;
+      waiting.add(handoff.key);
+      void settleImportedHandoff(handoff, deps, signal).finally(() => {
+        waiting.delete(handoff.key);
+        reconcile();
+      });
+    }
+  };
+  const stopHandoffs = useInitialChatHandoffStore.subscribe(reconcile);
+  const stopAuth = useAuthStore.subscribe(reconcile);
+  reconcile();
+  return () => {
+    stopHandoffs();
+    stopAuth();
+  };
+}
+
+async function settleImportedHandoff(
+  handoff: InitialChatHandoff,
+  deps: HeldLandingSendsDeps,
+  signal: AbortSignal,
+): Promise<void> {
+  const deadline = handoff.createdAt + HELD_LANDING_SEND_DEADLINE_MS;
+  const lookupUntil = Math.max(deadline, Date.now()) + DEADLINE_LOOKUP_MS;
+  const store = useInitialChatHandoffStore;
+  const current = (): boolean =>
+    !signal.aborted &&
+    sendingAccount({ accountId: handoff.userId }) === "signed-in" &&
+    sameImportedPending(
+      selectInitialChatHandoff(store.getState(), handoff),
+      handoff,
+    );
+  await waitFor(Math.max(0, deadline - Date.now()), signal);
+  let landed: boolean | null = null;
+  for (let retries = 0; current(); retries += 1) {
+    try {
+      await withLock(
+        `traycer:imported-handoff:${handoff.key}`,
+        signal,
+        async () => {
+          // A sibling may have settled while this window waited for the lock.
+          await store.persist.rehydrate();
+          if (!current() || !importedPendingStillSaved(handoff)) return;
+          if (landed === null) {
+            landed =
+              handoff.hostId !== null &&
+              handoff.userId !== null &&
+              handoff.chatId !== null &&
+              (await decideAtDeadline(
+                {
+                  accountId: handoff.userId,
+                  hostId: handoff.hostId,
+                  epicId: handoff.epicId,
+                  chatId: handoff.chatId,
+                },
+                deps,
+                lookupUntil,
+              )) === "landed";
+          }
+          if (!current() || !importedPendingStillSaved(handoff)) return;
+          if (
+            landed
+              ? !retireImportedHandoffDrafts(handoff)
+              : !(await restoreImportedHandoffDraft(handoff))
+          )
+            return;
+          if (current())
+            store.getState().finishImportedPending(handoff, landed);
+        },
+      );
+    } catch {
+      // Keep the durable handoff when the destination or its retirement is held.
+    }
+    if (!current()) return;
+    await waitFor(settlementRetryDelay(retries), signal);
+  }
+}
+
+function retireImportedHandoffDrafts(handoff: InitialChatHandoff): boolean {
+  if (!Array.isArray(handoff.draftDeliveries)) return true;
+  for (const entry of handoff.draftDeliveries) {
+    const proof = desktopDraftDeliverySchema.safeParse(entry);
+    if (!proof.success) continue;
+    const delivery = proof.data;
+    // The old handoff format predates this identity and version evidence.
+    // A positive lookup alone cannot name a draft to retire.
+    if (
+      delivery.target.accountId !== handoff.userId ||
+      delivery.fingerprint === undefined ||
+      delivery.sentRevision === undefined ||
+      delivery.sentClearGeneration === undefined
+    )
+      continue;
+    if (!recordDesktopDraftDelivery(delivery)) return false;
+  }
+  return true;
+}
+
+async function restoreImportedHandoffDraft(
+  handoff: InitialChatHandoff,
+): Promise<boolean> {
+  const id = uuidv5(
+    `initial-chat-handoff:${handoff.key}:recovered`,
+    uuidv5.URL,
+  );
+  const admission = landingDraftAdmission(id);
+  if (admission === "unavailable") return false;
+  if (admission === "retired") return true;
+  const saved = hasSavedLandingRecovery(id, handoff.content);
+  if (saved === null) return false;
+  if (saved) return true;
+  const drafts = useLandingDraftStore.getState();
+  const text = composerClipboardPlainText(handoff.content);
+  const document = JSON.stringify(handoff.content);
+  const textOnly = collectImageAtoms(handoff.content).length === 0;
+  const existing = drafts.drafts.some(
+    (draft) =>
+      draft.id === id ||
+      ((JSON.stringify(draft.content) === document ||
+        (textOnly &&
+          collectImageAtoms(draft.content).length === 0 &&
+          composerClipboardPlainText(draft.content) === text)) &&
+        landingDraftAdmission(draft.id) === "allowed"),
+  );
+  if (
+    !existing &&
+    !drafts.installLandingDraft({
+      id,
+      content: handoff.content,
+      selection: null,
+      lastTouchedAt: Date.now(),
+      settings: handoff.settings,
+      composerMode: "chat",
+      workspace: emptyLandingDraftWorkspaceSnapshot(),
+      closed: true,
+      returnedSandbox: null,
+      namedHostId: null,
+      durability: "saved",
+    })
+  )
+    return false;
+  await flushLandingDraftProjection();
+  return true;
 }
 
 /**
@@ -432,7 +612,9 @@ async function settleAtDeadline(
   signals: { readonly waiting: AbortSignal; readonly driver: AbortSignal },
 ): Promise<void> {
   const signal = signals.waiting;
-  await waitFor(Math.max(0, deadlineOf(stamp) - Date.now()), signal);
+  const deadline = deadlineOf(stamp);
+  const lookupUntil = Math.max(deadline, Date.now()) + DEADLINE_LOOKUP_MS;
+  await waitFor(Math.max(0, deadline - Date.now()), signal);
   for (;;) {
     if (signal.aborted) return;
     const outcome = await withLock(
@@ -441,11 +623,11 @@ async function settleAtDeadline(
       async () => {
         if (readLandingSendStamps() === null) return "retry";
         const view = useLandingSendStamps.getState().view;
-        const cleared = view?.clearedStamps[draftId] ?? null;
-        const live = view?.stamps[draftId] ?? cleared;
+        const live =
+          view?.stamps[draftId] ?? view?.clearedStamps[draftId] ?? null;
         if (!sameStamp(live, stamp)) return "done";
-        const decided = await decideAtDeadline(stamp, deps, cleared !== null);
-        if (decided === "retry") return "retry";
+        const decided = await decideAtDeadline(stamp, deps, lookupUntil);
+        if (decided === "account-loading") return "account-loading";
         const release = decided === "landed" ? holdLandingAcks() : null;
         try {
           const settled = await settleLandingSendOnce(
@@ -454,7 +636,6 @@ async function settleAtDeadline(
             decided,
             signals.driver,
           );
-          if (settled === "held-after-clear") return "retry";
           if (settled === "settled")
             applySettled(
               draftId,
@@ -468,26 +649,73 @@ async function settleAtDeadline(
       },
     );
     if (outcome === "done") return;
-    await waitFor(SETTLE_RETRY_MS, signal);
+    await waitFor(
+      outcome === "account-loading"
+        ? Math.max(0, lookupUntil - Date.now())
+        : SETTLE_RETRY_MS,
+      signal,
+    );
+  }
+}
+
+type DeadlineTarget = Pick<
+  LandingSendStamp,
+  "accountId" | "hostId" | "epicId"
+> & {
+  readonly chatId?: string;
+};
+
+/** An imported handoff can be a new chat inside an already existing epic. */
+async function probeImportedChat(
+  client: HeldLandingSendClient,
+  target: DeadlineTarget,
+): Promise<"exists" | "absent" | "unknown"> {
+  try {
+    const answer = await client.request("epic.listChatRecords", {
+      epicId: target.epicId,
+      hasDocReplica: false,
+      knownRevision: null,
+    });
+    if (answer.kind !== "snapshot") return "unknown";
+    const exists = answer.chats.some(
+      ({ chatId, ownerUserId, originHostId }) =>
+        chatId === target.chatId &&
+        ownerUserId === target.accountId &&
+        originHostId === target.hostId,
+    );
+    return exists ? "exists" : "absent";
+  } catch {
+    return "unknown";
   }
 }
 
 async function decideAtDeadline(
-  stamp: LandingSendStamp,
+  stamp: DeadlineTarget,
   deps: HeldLandingSendsDeps,
-  cleared: boolean,
-): Promise<Exclude<LandingSendSettlement, "given-up"> | "retry"> {
+  lookupUntil: number,
+): Promise<Exclude<LandingSendSettlement, "given-up"> | "account-loading"> {
+  const remaining = lookupUntil - Date.now();
+  if (remaining <= 0) return "deadline-given-up";
   const before = sendingAccount(stamp);
-  const unavailable = cleared ? "retry" : "deadline-given-up";
-  if (before === "loading") return "retry";
-  if (before === "elsewhere") return unavailable;
+  // Let a signed-in sibling take the lock while this window resolves auth.
+  if (before === "loading") return "account-loading";
+  if (before === "elsewhere") return "deadline-given-up";
   const client = deps.clientFor(stamp.hostId);
-  if (client === null) return unavailable;
-  const reading = await probeEpicExistence(client, stamp.epicId);
-  if (sendingAccount(stamp) !== "signed-in") return unavailable;
-  if (reading === "exists") return "landed";
-  // Main decides whether a negative verdict can settle the current stamp.
-  return reading === "absent" ? "deadline-absent" : unavailable;
+  if (client === null) return "deadline-given-up";
+  const timer = new AbortController();
+  try {
+    const reading = await Promise.race([
+      stamp.chatId === undefined
+        ? probeEpicExistence(client, stamp.epicId)
+        : probeImportedChat(client, stamp),
+      waitFor(remaining, timer.signal).then(() => "unknown" as const),
+    ]);
+    if (sendingAccount(stamp) !== "signed-in") return "deadline-given-up";
+    if (reading === "exists") return "landed";
+    return reading === "absent" ? "deadline-absent" : "deadline-given-up";
+  } finally {
+    timer.abort();
+  }
 }
 
 /**
@@ -496,7 +724,9 @@ async function decideAtDeadline(
  */
 function sendingAccount({
   accountId,
-}: Pick<LandingSendStamp, "accountId">): "signed-in" | "elsewhere" | "loading" {
+}: {
+  readonly accountId: string | null;
+}): "signed-in" | "elsewhere" | "loading" {
   const { status, profile } = useAuthStore.getState();
   if (status === "signing-in") return "loading";
   if (status === "signed-out" || profile === null) return "elsewhere";

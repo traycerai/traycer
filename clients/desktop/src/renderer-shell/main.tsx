@@ -35,7 +35,10 @@ async function start(): Promise<void> {
     // Storage reach main first, so the open serves them.
     installDesktopUndeliveredSends(bridge.undeliveredSends);
     installDesktopLandingSends(bridge.landingSends);
-    await importLegacyLocalStorage(bridge.desktopState, window.localStorage);
+    await importLegacyLocalStorage(
+      bridge.desktopState,
+      () => window.localStorage,
+    );
     await openDesktopPreferences(bridge.desktopState);
   }
   const app = await import("./renderer-app");

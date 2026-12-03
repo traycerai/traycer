@@ -5,6 +5,7 @@ import {
   normalizeLegacySendHeaders,
   undeliveredSendAccountHashes,
 } from "./undelivered-send-retirement";
+import { hasLegacySendPayload } from "@traycer-clients/shared/undelivered-sends-operations";
 import {
   draftVersionAfter,
   mirroredDraftFingerprint,
@@ -582,7 +583,7 @@ function legacyBatchEmpty(request: LegacyImportRequest): boolean {
         ({ entries }) => entries.length === 0,
       );
     case "sends":
-      return Object.keys(request.scan.batch.entries).length === 0;
+      return !hasLegacySendPayload(request.scan.batch.entries);
     case "images":
       return request.scan.batch.hashes.length === 0;
     case "stash":
@@ -785,7 +786,7 @@ export class DesktopStateService {
     failing: false,
   };
   /** A legacy source this launch could not be read whole: image collection holds. */
-  private legacyScanUnavailable = false;
+  private readonly unavailableLegacyScans = new Set<LegacyFamily>();
 
   constructor(options: DesktopStateServiceOptions) {
     this.options = options;
@@ -3186,7 +3187,7 @@ export class DesktopStateService {
           ? { kind: "done" }
           : { kind: "unsettled" };
       }
-      if (scan.kind === "unavailable") this.legacyScanUnavailable = true;
+      if (scan.kind === "unavailable") this.unavailableLegacyScans.add(family);
       if (scan.kind !== "complete" || legacyBatchEmpty(request)) return kept;
       const batch = parseJsonValue(scan.batch) ?? null;
       const applier = this.legacyAppliers.get(family);
@@ -3572,7 +3573,9 @@ export class DesktopStateService {
   } {
     const marks = this.ledger.cutoffs.legacyMarks;
     return {
-      held: this.legacyScanUnavailable,
+      held: [...this.unavailableLegacyScans].some(
+        (family) => !this.legacyDone(family),
+      ),
       pinLegacy: LEGACY_IMAGE_NAMERS.some(
         (family) => !marks.has(family) || this.legacyPending.has(family),
       ),

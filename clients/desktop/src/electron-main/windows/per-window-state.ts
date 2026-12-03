@@ -587,6 +587,29 @@ export class PerWindowState {
     ]);
   }
 
+  hasDurableRecoveryDraft(
+    draftId: string,
+    fingerprint: string,
+  ): boolean | null {
+    this.followClear();
+    const snapshots = this.store?.durableWindowSnapshots();
+    if (snapshots === null || snapshots === undefined) return null;
+    let held = false;
+    for (const { landingDrafts } of Object.values(snapshots)) {
+      for (const draft of landingDrafts) {
+        if (
+          draft.id !== draftId &&
+          landingDraftContentFingerprint(draft.content) !== fingerprint
+        )
+          continue;
+        const state = this.delivered?.retiredState(draft.id) ?? "unknown";
+        if (state === "live") return true;
+        if (state === "unknown") held = true;
+      }
+    }
+    return held ? null : false;
+  }
+
   async clearLegacyLandingSources(
     sources: ReadonlyMap<string, readonly PerWindowLandingDraft[]>,
   ): Promise<void> {

@@ -471,7 +471,7 @@ describe("the local stash on desktop, taken in through main", () => {
     expect(await databaseNames()).not.toContain(STASH_DB_NAME);
   });
 
-  it("converts no entry an earlier build recorded as converted", async () => {
+  it("keeps a previously converted stash while main has no import receipt", async () => {
     await seedStashDb([textEntry("stash-converted", 100)], []);
     window.localStorage.setItem(
       "traycer-gui-app:stash-migration",
@@ -482,7 +482,13 @@ describe("the local stash on desktop, taken in through main", () => {
     await desktop.stash.migrateLocalStash();
 
     expect(desktop.windows.get("w1").landingDrafts).toEqual([]);
-    expect(await databaseNames()).not.toContain(STASH_DB_NAME);
+    expect(await databaseNames()).toContain(STASH_DB_NAME);
+    expect(
+      await desktop.main.service.importLegacy({
+        family: "stash",
+        scan: { kind: "status" },
+      }),
+    ).toMatchObject({ kind: "kept" });
   });
 
   it("offers nothing, stores no image, and keeps the stash when its record of earlier conversions cannot be read", async () => {

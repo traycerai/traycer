@@ -100,8 +100,7 @@ export function createDesktopRecordMapStorage(
 
   const fold = (name: string, raw: string | null, at: number): void => {
     // A whole-map value from Local Storage: one record per entry, written
-    // only where none is, so two windows folding at once agree. With no
-    // value it writes only the header, as the Local Storage map does.
+    // only where none is, so two windows folding at once agree.
     const snapshot = parseSnapshot(raw, field);
     const writes: UndeliveredSendWrite[] = Object.entries(snapshot.records).map(
       ([id, record]) => ({
@@ -126,13 +125,8 @@ export function createDesktopRecordMapStorage(
       const raw = Object.hasOwn(listing.entries, name)
         ? listing.entries[name]
         : null;
-      if (raw === null || !isRecordStorageHeader(raw)) {
-        try {
-          fold(name, raw, listing.revision);
-        } catch (error) {
-          // Nothing to fold: the header is written again by the next change.
-          if (raw !== null) throw error;
-        }
+      if (raw !== null && !isRecordStorageHeader(raw)) {
+        fold(name, raw, listing.revision);
         listing = listUndeliveredSends(name);
       }
       const prefix = recordMapStoragePrefix(name);
@@ -188,6 +182,9 @@ export function createDesktopRecordMapStorage(
         });
         ids.push(id);
       }
+      // A header describes an edited record map. An empty hydration or
+      // migration must leave no default behind while the first scan is held.
+      if (writes.length === 0) return;
       const nextHeader = headerText(field, snapshot.version);
       if (header !== nextHeader) {
         writes.push({
@@ -198,7 +195,6 @@ export function createDesktopRecordMapStorage(
         });
         ids.push(null);
       }
-      if (writes.length === 0) return;
       writes.push(...extraWrites(storeName(name)));
       let result: UndeliveredSendsWriteResult;
       try {
