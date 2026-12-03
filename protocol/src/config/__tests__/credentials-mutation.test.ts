@@ -44,6 +44,9 @@ const lockContention = vi.hoisted(() => ({
 const markerRenameFault = vi.hoisted(() => ({
   path: "",
   active: false,
+  hold: false,
+  entered: null as (() => void) | null,
+  release: null as (() => void) | null,
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -64,7 +67,17 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         throw error;
       }),
     ),
-    rename: vi.fn((...args: Parameters<typeof actual.rename>) => {
+    rename: vi.fn(async (...args: Parameters<typeof actual.rename>) => {
+      if (
+        markerRenameFault.hold &&
+        String(args[1]) === markerRenameFault.path
+      ) {
+        markerRenameFault.entered?.();
+        await new Promise<void>((resolve) => {
+          markerRenameFault.release = resolve;
+        });
+        markerRenameFault.hold = false;
+      }
       if (
         markerRenameFault.active &&
         String(args[1]) === markerRenameFault.path
@@ -291,6 +304,135 @@ describe("credentials mutation store", () => {
         stillNeeded: () => true,
       });
 
+      expect(result.outcome).toBe("applied");
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(existsSync(spentBaseMarkerPath(credentialsPath))).toBe(false);
+    });
+
+    it("does not spend refresh when demand retires while arming the spent-base marker", async () => {
+      const refresh = vi.fn(async ({ token }: Parameters<RefreshFn>[0]) =>
+        rotateOk(token),
+      );
+      const store = makeStore(refresh);
+      await seedSignedIn(store);
+      markerRenameFault.path = spentBaseMarkerPath(credentialsPath);
+      markerRenameFault.hold = true;
+      const previousMarker = {
+        spentTokenDigest: createHash("sha256")
+          .update(CREDS.token, "utf8")
+          .digest("hex"),
+        rotationCode: "A".repeat(43),
+        at: new Date(Date.now() - 61_000).toISOString(),
+        ownerPid: process.ppid,
+        ownerFingerprint: queryPidStartFingerprint(process.ppid),
+      };
+      writeFileSync(markerRenameFault.path, JSON.stringify(previousMarker), {
+        mode: 0o600,
+      });
+      let entered: () => void = () => undefined;
+      const enteredPromise = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      markerRenameFault.entered = entered;
+      let release: () => void = () => undefined;
+      let needed = true;
+      const rotate = store.rotate({
+        expectedUserId: CREDS.user.id,
+        expectedToken: CREDS.token,
+        refreshTokenOverride: null,
+        signal: null,
+        stillNeeded: () => needed,
+      });
+      await enteredPromise;
+      needed = false;
+      const releaseMarker = markerRenameFault.release;
+      if (releaseMarker === null) throw new Error("marker rename was not held");
+      releaseMarker();
+
+      const result = await rotate;
+      expect(result.outcome).toBe("refresh-network");
+      expect(refresh).not.toHaveBeenCalled();
+      expect(JSON.parse(readFileSync(markerRenameFault.path, "utf8"))).toEqual(
+        previousMarker,
+      );
+    });
+
+    it("spends once when a live successor joins while the spent-base marker is being armed", async () => {
+      const refresh = vi.fn(async ({ token }: Parameters<RefreshFn>[0]) =>
+        rotateOk(token),
+      );
+      const store = makeStore(refresh);
+      await seedSignedIn(store);
+      markerRenameFault.path = spentBaseMarkerPath(credentialsPath);
+      markerRenameFault.hold = true;
+      let entered: () => void = () => undefined;
+      const enteredPromise = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      markerRenameFault.entered = entered;
+      let needed = true;
+      const rotate = store.rotate({
+        expectedUserId: CREDS.user.id,
+        expectedToken: CREDS.token,
+        refreshTokenOverride: null,
+        signal: null,
+        stillNeeded: () => needed,
+      });
+      await enteredPromise;
+
+      needed = false;
+      needed = true;
+      const releaseMarker = markerRenameFault.release;
+      if (releaseMarker === null) throw new Error("marker rename was not held");
+      releaseMarker();
+
+      const result = await rotate;
+      expect(result.outcome).toBe("applied");
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(existsSync(spentBaseMarkerPath(credentialsPath))).toBe(false);
+    });
+
+    it("refreshes once when a live successor replaces demand while arming the marker", async () => {
+      const refresh = vi.fn(async ({ token }: Parameters<RefreshFn>[0]) =>
+        rotateOk(token),
+      );
+      const store = makeStore(refresh);
+      await seedSignedIn(store);
+      markerRenameFault.path = spentBaseMarkerPath(credentialsPath);
+      markerRenameFault.hold = true;
+      const previousMarker = {
+        spentTokenDigest: createHash("sha256")
+          .update(CREDS.token, "utf8")
+          .digest("hex"),
+        rotationCode: "A".repeat(43),
+        at: new Date(Date.now() - 61_000).toISOString(),
+        ownerPid: process.ppid,
+        ownerFingerprint: queryPidStartFingerprint(process.ppid),
+      };
+      writeFileSync(markerRenameFault.path, JSON.stringify(previousMarker), {
+        mode: 0o600,
+      });
+      let entered: () => void = () => undefined;
+      const enteredPromise = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      markerRenameFault.entered = entered;
+      const demands = new Set(["starter"]);
+      const rotate = store.rotate({
+        expectedUserId: CREDS.user.id,
+        expectedToken: CREDS.token,
+        refreshTokenOverride: null,
+        signal: null,
+        stillNeeded: () => demands.size > 0,
+      });
+      await enteredPromise;
+      demands.delete("starter");
+      demands.add("successor");
+      const releaseMarker = markerRenameFault.release;
+      if (releaseMarker === null) throw new Error("marker rename was not held");
+      releaseMarker();
+
+      const result = await rotate;
       expect(result.outcome).toBe("applied");
       expect(refresh).toHaveBeenCalledTimes(1);
       expect(existsSync(spentBaseMarkerPath(credentialsPath))).toBe(false);

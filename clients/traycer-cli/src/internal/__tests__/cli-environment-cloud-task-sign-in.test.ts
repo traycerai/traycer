@@ -91,6 +91,32 @@ function scriptCredentialRotations(results: readonly MutationResult[]): void {
   );
 }
 
+function scriptLossThenRestoreRotations(
+  outcome: "deleted" | "tombstoned" | "user-mismatch",
+): void {
+  vi.spyOn(credentialsStore, "createCliCredentialsStore").mockImplementation(
+    () => {
+      const store = originalCreateCliCredentialsStore();
+      return {
+        ...store,
+        rotate: async () => {
+          const result: MutationResult = {
+            outcome,
+            credentials:
+              outcome === "user-mismatch"
+                ? credentials("foreign-user", "foreign-token")
+                : null,
+            rejection: null,
+            diskPressure: null,
+          };
+          await storeCredentials(USER_ID, ROTATED_TOKEN);
+          return result;
+        },
+      };
+    },
+  );
+}
+
 beforeEach(async () => {
   environmentTransport.fetch.mockReset();
   refreshCalls.values.length = 0;
@@ -128,6 +154,66 @@ describe("task placement sign-in boundary", () => {
 
     await expect(service.synchronizeSignIn()).resolves.toBe(true);
     expect(service.cloud.bearer.getBearerToken()).toBe(ROTATED_TOKEN);
+    expect(service.accountStable()).toBe(true);
+  });
+
+  it("reports transient when the same-account snapshot cannot be read", async () => {
+    const service = cloud();
+    await expect(service.synchronizeTask()).resolves.toBe("valid");
+    const spy = vi
+      .spyOn(credentialsStore, "createCliCredentialsStore")
+      .mockImplementation(() => {
+        const store = originalCreateCliCredentialsStore();
+        return { ...store, read: async () => null };
+      });
+    try {
+      await expect(service.synchronizeTask()).resolves.toBe("transient");
+      expect(service.accountPresent()).toBe(true);
+      expect(service.accountStable()).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("does not publish a stale snapshot when the same account rotates during sync", async () => {
+    const service = cloud();
+    const disk = originalCreateCliCredentialsStore();
+    const snapshot = await disk.read();
+    disk.dispose();
+    if (snapshot === null) throw new Error("expected stored credentials");
+    let announceRead: () => void = () => undefined;
+    const readStarted = new Promise<void>((resolve) => {
+      announceRead = resolve;
+    });
+    let finishRead: () => void = () => undefined;
+    const readGate = new Promise<void>((resolve) => {
+      finishRead = resolve;
+    });
+    const spy = vi
+      .spyOn(credentialsStore, "createCliCredentialsStore")
+      .mockImplementation(() => {
+        const store = originalCreateCliCredentialsStore();
+        return {
+          ...store,
+          read: async () => {
+            announceRead();
+            await readGate;
+            return snapshot;
+          },
+        };
+      });
+    try {
+      const syncing = service.synchronizeTask();
+      await readStarted;
+      await storeCredentials(USER_ID, ROTATED_TOKEN);
+      finishRead();
+
+      await expect(syncing).resolves.toBe("transient");
+      expect(service.cloud.bearer.getBearerToken()).toBe(ORIGINAL_TOKEN);
+    } finally {
+      finishRead();
+      spy.mockRestore();
+    }
   });
 
   it("retries an environment 401 with a same-user token installed while the request was in flight", async () => {
@@ -202,6 +288,7 @@ describe("task placement sign-in boundary", () => {
 
     await expect(environment.synchronizeSignIn()).resolves.toBe(false);
     expect(environment.cloud.bearer.getBearerToken()).toBe(ORIGINAL_TOKEN);
+    expect(environment.accountStable()).toBe(false);
   });
 
   it("rejects a sign-out instead of retaining the original sign-in", async () => {
@@ -210,6 +297,7 @@ describe("task placement sign-in boundary", () => {
 
     await expect(environment.synchronizeSignIn()).resolves.toBe(false);
     expect(environment.cloud.bearer.getBearerToken()).toBe(ORIGINAL_TOKEN);
+    expect(environment.accountStable()).toBe(false);
   });
 
   it("does not adopt a same-user token still named by credential quarantine", async () => {
@@ -222,6 +310,7 @@ describe("task placement sign-in boundary", () => {
 
     await expect(environment.synchronizeSignIn()).resolves.toBe(false);
     expect(environment.cloud.bearer.getBearerToken()).toBe(ORIGINAL_TOKEN);
+    expect(environment.accountStable()).toBe(false);
   });
 
   it("keeps a strict Give sign-in when an accepted refresh commit retry hits the lock", async () => {
@@ -287,4 +376,21 @@ describe("task placement sign-in boundary", () => {
     expect(environment.cloud.bearer.getBearerToken()).toBe(ORIGINAL_TOKEN);
     expect(environment.signInRejected()).toBe(false);
   });
+
+  it.each(["deleted", "tombstoned", "user-mismatch"] as const)(
+    "keeps a definitive %s rotate result even when the original account returns before reread",
+    async (outcome) => {
+      const environment = cloud();
+      scriptLossThenRestoreRotations(outcome);
+
+      await expect(
+        environment.refreshSignIn(
+          ORIGINAL_TOKEN,
+          new AbortController().signal,
+          () => true,
+        ),
+      ).resolves.toBe("not-own");
+      expect(environment.cloud.bearer.getBearerToken()).toBe(ORIGINAL_TOKEN);
+    },
+  );
 });

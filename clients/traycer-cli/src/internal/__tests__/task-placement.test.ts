@@ -183,6 +183,93 @@ describe("readTaskHosts", () => {
     expect(error.code).toBe(CLI_ERROR_CODES.AUTH_NETWORK);
   });
 
+  it.each(["rotation", "account loss"] as const)(
+    "fences the first directory send when bearer state changes after synchronization (%s)",
+    async (change) => {
+      const base = taskCloud(TASK_CLOUD_EMAIL);
+      let reads = 0;
+      const cloud = {
+        ...base,
+        bearerState: () => {
+          reads += 1;
+          if (reads === 1) return { kind: "valid" as const, token: "old" };
+          return change === "rotation"
+            ? { kind: "transient" as const }
+            : { kind: "lost" as const };
+        },
+      };
+
+      const error = await rejection(() => readTaskHosts(cloud));
+      expect(error.code).toBe(
+        change === "rotation"
+          ? CLI_ERROR_CODES.AUTH_NETWORK
+          : CLI_ERROR_CODES.AUTH_REJECTED,
+      );
+      expect(reads).toBe(2);
+      expect(hostsMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not retry an old bearer when refresh rejection is followed by transient verification", async () => {
+    let syncs = 0;
+    const refreshSignIn = vi.fn(async () => "rejected" as const);
+    hostsMock.mockResolvedValue({ kind: "unauthorized", status: 401 });
+    const base = taskCloudWithState(
+      TASK_CLOUD_EMAIL,
+      () => "old-token",
+      async () => {
+        syncs += 1;
+        return syncs < 3 ? "valid" : "transient";
+      },
+      () => true,
+      refreshSignIn,
+      () => undefined,
+    );
+    const cloud = {
+      ...base,
+      bearerState: () =>
+        syncs < 3
+          ? { kind: "valid" as const, token: "old-token" }
+          : { kind: "transient" as const },
+    };
+
+    const error = await rejection(() => readTaskHosts(cloud));
+    expect(error.code).toBe(CLI_ERROR_CODES.AUTH_NETWORK);
+    expect(refreshSignIn).toHaveBeenCalledTimes(1);
+    expect(hostsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries once with a same-account bearer installed after rejected refresh verification", async () => {
+    let token = "sign-in-A";
+    const refreshSignIn = vi.fn(async () => {
+      token = "sign-in-B";
+      return "rejected" as const;
+    });
+    hostsMock
+      .mockResolvedValueOnce({ kind: "unauthorized", status: 401 })
+      .mockResolvedValueOnce({
+        kind: "ok",
+        response: { hosts: [hostRow("host-after-refresh", "fresh", {})] },
+      });
+    const cloud = taskCloudWithState(
+      TASK_CLOUD_EMAIL,
+      () => token,
+      async () => "valid",
+      () => true,
+      refreshSignIn,
+      () => undefined,
+    );
+
+    await expect(readTaskHosts(cloud)).resolves.toEqual([
+      hostRow("host-after-refresh", "fresh", {}),
+    ]);
+    expect(refreshSignIn).toHaveBeenCalledTimes(1);
+    expect(hostsMock.mock.calls).toEqual([
+      ["https://authn.test", "sign-in-A"],
+      ["https://authn.test", "sign-in-B"],
+    ]);
+  });
+
   it("adopts a same-user token rotation after one 401 and retries once", async () => {
     const rows = [hostRow("host-rotated", "rotated", {})];
     let token = "old-token";
@@ -196,7 +283,7 @@ describe("readTaskHosts", () => {
     const rotatingCloud = taskCloudWithState(
       TASK_CLOUD_EMAIL,
       () => token,
-      async () => true,
+      async () => "valid",
       () => true,
       refreshSignIn,
       () => undefined,
@@ -216,7 +303,7 @@ describe("readTaskHosts", () => {
     const changedCloud = taskCloudWithState(
       TASK_CLOUD_EMAIL,
       () => "original-token",
-      async () => true,
+      async () => "valid",
       () => true,
       refreshSignIn,
       () => undefined,
@@ -234,7 +321,7 @@ describe("readTaskHosts", () => {
     const cloud = taskCloudWithState(
       TASK_CLOUD_EMAIL,
       () => "current-token",
-      async () => true,
+      async () => "valid",
       () => true,
       refreshSignIn,
       () => undefined,
@@ -252,7 +339,7 @@ describe("readTaskHosts", () => {
     const cloud = taskCloudWithState(
       TASK_CLOUD_EMAIL,
       () => "current-token",
-      async () => true,
+      async () => "valid",
       () => true,
       refreshSignIn,
       () => undefined,
@@ -279,7 +366,7 @@ describe("readTaskHosts", () => {
     const cloud = taskCloudWithState(
       TASK_CLOUD_EMAIL,
       () => "current-token",
-      async () => true,
+      async () => "valid",
       () => true,
       refreshSignIn,
       () => undefined,
@@ -289,22 +376,25 @@ describe("readTaskHosts", () => {
     expect(error.code).toBe(CLI_ERROR_CODES.AUTH_NETWORK);
     expect(hostsMock).toHaveBeenCalledTimes(1);
     expect(refreshSignIn).toHaveBeenCalledTimes(1);
-    expect(await cloud.synchronize()).toBe(true);
+    expect(await cloud.synchronize()).toBe("valid");
     expect(cloud.accountPresent()).toBe(true);
     expect(cloud.bearer()).toBe("current-token");
   });
 
   it("retries an in-flight 401 with a same-account bearer rotation without refreshing again", async () => {
     const rows = [hostRow("host-raced", "raced", {})];
-    let bearerReads = 0;
+    let token = "before-request";
     const refreshSignIn = vi.fn(async () => "refreshed" as const);
     hostsMock
-      .mockResolvedValueOnce({ kind: "unauthorized", status: 401 })
+      .mockImplementationOnce(async () => {
+        token = "rotated-in-flight";
+        return { kind: "unauthorized", status: 401 };
+      })
       .mockResolvedValueOnce({ kind: "ok", response: { hosts: rows } });
     const cloud = taskCloudWithState(
       TASK_CLOUD_EMAIL,
-      () => (bearerReads++ === 0 ? "before-request" : "rotated-in-flight"),
-      async () => true,
+      () => token,
+      async () => "valid",
       () => true,
       refreshSignIn,
       () => undefined,
@@ -330,7 +420,7 @@ describe("readTaskHosts", () => {
     const rotatingCloud = taskCloudWithState(
       TASK_CLOUD_EMAIL,
       () => token,
-      async () => true,
+      async () => "valid",
       () => true,
       refreshSignIn,
       () => undefined,
@@ -360,7 +450,7 @@ describe("readTaskHosts", () => {
     const cloud = taskCloudWithState(
       TASK_CLOUD_EMAIL,
       () => token,
-      async () => true,
+      async () => "valid",
       () => true,
       refreshSignIn,
       () => undefined,
@@ -397,7 +487,7 @@ describe("waitForTaskHost deadline", () => {
     const cloud = taskCloudWithState(
       TASK_CLOUD_EMAIL,
       () => token,
-      async () => true,
+      async () => "valid",
       () => true,
       refreshSignIn,
       () => undefined,

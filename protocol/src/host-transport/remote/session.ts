@@ -2805,12 +2805,26 @@ export class RemoteSession<
     if (generation !== this.connectGeneration || this.isClosed()) {
       return;
     }
+    if (provision.stillAuthorized?.() === false) {
+      this.onGrantNotIssued(generation, {
+        kind: "unavailable",
+        detail: "signed out while the relay pass was minted",
+        context: "",
+      });
+      return;
+    }
 
     const relaySocket: RelaySocket = new RelaySocket({
       attachBaseUrl: dial.attachBaseUrl,
       grantJws: grant.grant,
       previousLeg: this.replacedLeg,
       resumeClaim: null,
+      ...(provision.stillAuthorized === undefined
+        ? {}
+        : {
+            dialCurrent: () =>
+              attachCurrent() && provision.stillAuthorized?.() === true,
+          }),
       webSocketFactory: this.options.webSocketFactory,
       handlers: this.socketHandlers((): RelaySocket => relaySocket),
     });
@@ -2922,11 +2936,23 @@ export class RemoteSession<
         return;
       }
       if (provision.kind === "ok") {
+        if (provision.stillAuthorized?.() === false) {
+          connection.activeClaimDial = null;
+          this.onGrantNotIssued(generation, {
+            kind: "unavailable",
+            detail: "signed out while the relay pass was minted",
+            context: "",
+          });
+          return;
+        }
         this.dialClaim(
           connection,
           attachBaseUrl,
           provision.grant,
           grantRequestedAt,
+          provision.stillAuthorized === undefined
+            ? undefined
+            : () => ownsSession() && provision.stillAuthorized?.() === true,
         );
         return;
       }
@@ -2951,12 +2977,14 @@ export class RemoteSession<
     attachBaseUrl: string,
     grant: AttachGrant,
     grantRequestedAt: number,
+    dialCurrent: (() => boolean) | undefined,
   ): void {
     const relaySocket: RelaySocket = new RelaySocket({
       attachBaseUrl,
       grantJws: grant.grant,
       previousLeg: this.replacedLeg,
       resumeClaim: connection.relayClaim,
+      ...(dialCurrent === undefined ? {} : { dialCurrent }),
       webSocketFactory: this.options.webSocketFactory,
       handlers: this.socketHandlers((): RelaySocket => relaySocket),
     });
@@ -3039,6 +3067,14 @@ export class RemoteSession<
           adopting.legEnd = { code: info.code, reason: info.reason };
         }
         deliver((generation) => {
+          if (info.localDialCancelled === true) {
+            this.handleLegLost(
+              generation,
+              "signed out while the relay pass was minted",
+              "not-host-evidence",
+            );
+            return;
+          }
           // The socket's own verdict on the current wake-probe arm, read at
           // the one moment it matters: this close IS the arm's negative
           // ending, whatever delivered it - the arm's own deadline, an
@@ -6862,7 +6898,12 @@ export class RemoteSession<
       return;
     }
     if (provision.kind === "ok") {
-      connection.socket.sendReauth(provision.grant.grant);
+      try {
+        if (provision.stillAuthorized?.() !== false)
+          connection.socket.sendReauth(provision.grant.grant);
+      } catch {
+        // A failed local authority check sends no relay credential.
+      }
     }
     // Re-arm regardless. A failed mint (`unavailable`) retries at the next
     // cadence, which lands PAST the relay's 60-min client-leg deadline: the

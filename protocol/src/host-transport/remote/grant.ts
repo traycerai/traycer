@@ -21,7 +21,11 @@ export interface AttachGrantFailure {
  *                    session ends on `fatal`, exactly as on a host fatal.
  */
 export type AttachGrantProvision =
-  | { readonly kind: "ok"; readonly grant: AttachGrant }
+  | {
+      readonly kind: "ok";
+      readonly grant: AttachGrant;
+      readonly stillAuthorized?: () => boolean;
+    }
   | ({
       readonly kind: "unavailable";
       readonly retryCause?: FatalErrorDetails;

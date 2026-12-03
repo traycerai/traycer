@@ -1035,6 +1035,8 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     built.session.start();
     return {
       built,
+      tokens,
+      userId,
       fetchMock,
       preflightStarted: preflightStarted.promise,
       preflightSettled: preflightSettled.promise,
@@ -1119,6 +1121,87 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
           { status: 200, headers: { "Content-Type": "application/json" } },
         ),
       );
+    } finally {
+      closeAndRetire(pending.built.session);
+    }
+  });
+
+  it("adopts a successful grant when the same user's sign-in rotates in flight", async () => {
+    const pending = startGrantCallbackHarness(
+      "same-user-rotation-during-successful-mint",
+      async () => true,
+      async () => "rejected",
+      null,
+      null,
+    );
+    try {
+      await vi.waitFor(() => expect(pending.requests).toHaveLength(1));
+      expect(pending.requests[0]?.authorization).toBe("Bearer sign-in-A");
+      pending.rotateTo("sign-in-B");
+      pending.answerAt(
+        0,
+        new Response(
+          JSON.stringify({
+            grant: "same-account-grant",
+            role: "client",
+            expires_in: 300,
+            session_grant: "same-account-host-token",
+            session_grant_expires_in: 3_600,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+      await vi.waitFor(() =>
+        expect(
+          pending.tokens.current(
+            pending.userId,
+            "same-user-rotation-during-successful-mint",
+          )?.token,
+        ).toBe("same-account-host-token"),
+      );
+    } finally {
+      closeAndRetire(pending.built.session);
+    }
+  });
+
+  it("does not persist a grant after account stability is lost during mint", async () => {
+    let stable = true;
+    let preflightCount = 0;
+    const pending = startGrantCallbackHarness(
+      "grant-persistence-account-quarantined",
+      async () => {
+        preflightCount += 1;
+        return stable;
+      },
+      async () => "rejected",
+      null,
+      null,
+    );
+    try {
+      await vi.waitFor(() => expect(pending.requests).toHaveLength(1));
+      stable = false;
+      pending.answerAt(
+        0,
+        new Response(
+          JSON.stringify({
+            grant: "quarantined-grant",
+            role: "client",
+            expires_in: 300,
+            session_grant: "must-not-persist-host-token",
+            session_grant_expires_in: 3_600,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+      await vi.waitFor(() => expect(preflightCount).toBeGreaterThan(1));
+      expect(
+        pending.tokens.current(
+          pending.userId,
+          "grant-persistence-account-quarantined",
+        ),
+      ).toBeNull();
     } finally {
       closeAndRetire(pending.built.session);
     }

@@ -24,6 +24,7 @@ import {
 import { RemoteHostMessenger } from "./remote-host-messenger";
 import { RemoteStreamClient } from "./remote-stream-client";
 import {
+  mintRelayPassWithHostTokenViaHttp,
   mintRelayPassWithHostTokenViaHttpWithSignal,
   type RelayPassMintOutcome,
 } from "./grant-client";
@@ -81,6 +82,9 @@ export interface CreateRemoteTransportOptions<
   /** Serves the in-channel bearer AND (derived) the grant-mint user bearer. */
   readonly bearer: BearerSourceProvider;
   readonly mintSignal?: AbortSignal;
+  /** Account authority for an issued host grant, including persistence. */
+  readonly grantAuthority?: () => boolean;
+  readonly requireCurrentSignIn?: boolean;
   /** Optional caller-owned authority check immediately before a relay mint. */
   readonly beforeGrant?: (stillAsked: () => boolean) => Promise<boolean>;
   /** Revalidate the exact sign-in used by a refused relay mint. */
@@ -342,7 +346,10 @@ export function createRemoteHostTransport<
           options.mintSignal?.aborted !== true &&
           options.hostTokens.era(options.userId) === era;
         const authorityCurrent = (): boolean =>
-          eraCurrent() && bearer() !== null && canProvideBearer(source);
+          eraCurrent() &&
+          (options.grantAuthority !== undefined
+            ? options.grantAuthority()
+            : bearer() !== null && canProvideBearer(source));
         const current = (): boolean => stillAsked() && eraCurrent();
         const live = signInNow();
         if (
@@ -354,12 +361,18 @@ export function createRemoteHostTransport<
           deriveBearerToken(source) !== token
         )
           return null;
-        const outcome = await mintRelayPassWithHostTokenViaHttpWithSignal(
-          options.authnBaseUrl,
-          options.hostId,
-          token,
-          options.mintSignal ?? null,
-        );
+        const outcome = await (options.mintSignal === undefined
+          ? mintRelayPassWithHostTokenViaHttp(
+              options.authnBaseUrl,
+              options.hostId,
+              token,
+            )
+          : mintRelayPassWithHostTokenViaHttpWithSignal(
+              options.authnBaseUrl,
+              options.hostId,
+              token,
+              options.mintSignal,
+            ));
         if (options.beforeGrant !== undefined) {
           const stillCurrent = (): boolean => !sessionClosed && current();
           if (!stillCurrent()) return null;
@@ -369,18 +382,10 @@ export function createRemoteHostTransport<
           if (!allowed || !stillCurrent()) return null;
         }
         if (!current() || !authorityCurrent()) return null;
-        if (
-          outcome.kind === "ok" &&
-          (bearer() === null ||
-            !canProvideBearer(source) ||
-            deriveBearerToken(source) !== token)
-        )
-          return null;
         if (outcome.kind === "ok")
           openingTokens.set(outcome.grant, {
             token: outcome.hostToken.token,
-            current: () =>
-              authorityCurrent() && deriveBearerToken(source) === token,
+            current: authorityCurrent,
           });
         return outcome;
       };
@@ -436,6 +441,7 @@ export function createRemoteHostTransport<
           return mintInEra(signIn, era, stillAsked);
         if (refreshed === "rotated" && options.revalidateGrant === undefined)
           return mintInEra(signIn, era, stillAsked);
+        if (refreshed === "rotated") return null;
         if (refreshed === "adopted" && stillEligible()) {
           await spend();
           signIn = await readReplacement();
@@ -490,7 +496,8 @@ export function createRemoteHostTransport<
         const stillEligible = (): boolean =>
           stillAsked() &&
           options.mintSignal?.aborted !== true &&
-          options.hostTokens.era(options.userId) === era;
+          options.hostTokens.era(options.userId) === era &&
+          (options.grantAuthority?.() ?? true);
         if (!stillAsked())
           return {
             kind: "unavailable",
@@ -539,7 +546,14 @@ export function createRemoteHostTransport<
               detail: "signed out while the relay pass was minted",
               context: "",
             };
-          return { kind: "ok", grant: minted.grant };
+          const opening = openingTokens.get(minted.grant);
+          return opening === undefined || options.grantAuthority === undefined
+            ? { kind: "ok", grant: minted.grant }
+            : {
+                kind: "ok",
+                grant: minted.grant,
+                stillAuthorized: opening.current,
+              };
         }
         if (minted.kind === "not-admitted" || minted.kind === "not-a-member")
           onState(options.hostId, minted.kind);
@@ -561,6 +575,7 @@ export function createRemoteHostTransport<
           options.hostTokens.current(options.userId, options.hostId)?.token ??
           null,
         releasedSignOn: {
+          requireCurrentSignIn: options.requireCurrentSignIn,
           signIn: bearer,
           mayPresentSignIn: options.opensReleasedWay,
           recovery: options.auth,

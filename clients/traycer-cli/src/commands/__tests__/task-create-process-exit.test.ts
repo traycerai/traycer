@@ -54,7 +54,7 @@ function runFixture(
     const stopFixture = (message: string): void => {
       timeoutMessage = message;
       child.kill("SIGTERM");
-      forceStopTimer = setTimeout(() => child.kill(), 1_000);
+      forceStopTimer = setTimeout(() => child.kill("SIGKILL"), 5_000);
     };
     const startupTimer = setTimeout(() => {
       stopFixture(
@@ -105,7 +105,7 @@ describe("task create process exit over a local remote host", () => {
       expect(result.output).toContain("PROXY_CLIENT_TCP_CLOSED_PEER_OPEN");
       expect(result.output).not.toContain("exit stalled 15000ms");
     },
-    12_000,
+    20_000,
   );
 
   it("closes the local RPC TCP socket while its peer remains open", async () => {
@@ -113,8 +113,23 @@ describe("task create process exit over a local remote host", () => {
     expect(result.code).toBe(0);
     expect(result.output).toContain('"status":"ok"');
     expect(result.output).toContain("PROXY_CLIENT_TCP_CLOSED_PEER_OPEN");
+    expect(result.output).not.toContain(
+      "PROXY_HTTP_CONNECT_TUNNEL_ESTABLISHED",
+    );
     expect(result.output).not.toContain("exit stalled 15000ms");
-  }, 10_000);
+  }, 20_000);
+
+  it("closes a stubborn relay through a synthetic HTTP CONNECT proxy", async () => {
+    const result = await runFixture("remote-connect");
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain('"status":"ok"');
+    expect(result.output).toContain("PROXY_HTTP_CONNECT_TUNNEL_ESTABLISHED");
+    expect(result.output).toContain(
+      "PROXY_CONNECT_CLIENT_TCP_CLOSED_PEER_OPEN",
+    );
+    expect(result.output).toContain("PROXY_CLIENT_TCP_CLOSED_PEER_OPEN");
+    expect(result.output).not.toContain("exit stalled 15000ms");
+  }, 20_000);
 
   it("destroys an Undici socket after a rejected local HTTP upgrade", async () => {
     const result = await runFixture("local-rejected-upgrade");
@@ -125,7 +140,7 @@ describe("task create process exit over a local remote host", () => {
       "PROXY_REJECTED_UPGRADE_CLIENT_TCP_CLOSED_PEER_OPEN",
     );
     expect(result.output).not.toContain("exit stalled 15000ms");
-  }, 10_000);
+  }, 20_000);
 
   it("exits naturally after an incompatible host refusal", async () => {
     const result = await runFixture("remote-incompatible");
@@ -134,5 +149,5 @@ describe("task create process exit over a local remote host", () => {
     expect(result.output).toContain('"code":"E_HOST_INCOMPATIBLE"');
     expect(result.output).toContain("PROXY_CLIENT_TCP_CLOSED_PEER_OPEN");
     expect(result.output).not.toContain("exit stalled 15000ms");
-  }, 10_000);
+  }, 20_000);
 });

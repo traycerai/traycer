@@ -211,6 +211,8 @@ export interface RemoteSessionOptions<
 
 /** A remote row's released sign-in. */
 export interface RemoteReleasedSignOn extends ReleasedSignOn {
+  /** Require the sealed sign-in to remain the current verified bearer. */
+  readonly requireCurrentSignIn?: boolean;
   /**
    * `opensReleasedWay` of this host's row in the in-memory directory, read on
    * every open and every credential push, never from the cloud. A row that has
@@ -837,9 +839,24 @@ function createReleasedSignOnSessionAuth(
     // sign-in goes only while the row, its authority and the host still allow
     // it. A rotation within a kind is sent as sealed.
     sealedStillWritable: (bearer) => {
-      const writable = !signInsGiven.has(bearer) || signInGoesNow();
+      const isSignIn = signInsGiven.has(bearer);
       signInsGiven.clear();
-      return writable;
+      if (!isSignIn) return true;
+      if (!signInGoesNow()) return false;
+      try {
+        const liveSignIn = releasedSignOn.signIn();
+        const current =
+          liveSignIn === null ? null : extractBearerForOpenFrame(liveSignIn);
+        return (
+          liveSignIn !== null &&
+          liveSignIn.identity.userId === signInUserId &&
+          current !== null &&
+          current.length > 0 &&
+          (releasedSignOn.requireCurrentSignIn !== true || current === bearer)
+        );
+      } catch {
+        return false;
+      }
     },
     // Once a host names a reason, no transport in this process hands it the
     // released-way sign-in again, until this process sees that host's local

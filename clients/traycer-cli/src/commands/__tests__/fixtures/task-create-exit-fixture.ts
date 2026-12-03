@@ -60,6 +60,7 @@ if (
   ![
     "remote-no-close",
     "remote-ping",
+    "remote-connect",
     "local-no-close",
     "local-rejected-upgrade",
     "remote-incompatible",
@@ -299,6 +300,7 @@ const proxy = createServer((client) => {
   const upstream = connect(server.port, "127.0.0.1");
   sockets.add(upstream);
   let closeWasSuppressed = false;
+  let proxyTunnel = false;
   let rejectedUpgrade = false;
   let upstreamHandshaking = true;
   let responseHeader = Buffer.alloc(0);
@@ -340,6 +342,8 @@ const proxy = createServer((client) => {
     if (ticker) clearInterval(ticker);
     if (rejectedUpgrade && !upstream.destroyed)
       console.error("PROXY_REJECTED_UPGRADE_CLIENT_TCP_CLOSED_PEER_OPEN");
+    if (proxyTunnel && closeWasSuppressed && !upstream.destroyed)
+      console.error("PROXY_CONNECT_CLIENT_TCP_CLOSED_PEER_OPEN");
     if (closeWasSuppressed && !upstream.destroyed)
       console.error("PROXY_CLIENT_TCP_CLOSED_PEER_OPEN");
     upstream.destroy();
@@ -349,11 +353,22 @@ const proxy = createServer((client) => {
     const chunk = typeof data === "string" ? Buffer.from(data) : data;
     buffered = Buffer.concat([buffered, chunk]);
     if (handshaking) {
-      const headerEnd = buffered.indexOf("\r\n\r\n");
-      if (headerEnd < 0) return;
-      upstream.write(buffered.subarray(0, headerEnd + 4));
-      buffered = buffered.subarray(headerEnd + 4);
-      handshaking = false;
+      while (handshaking) {
+        const headerEnd = buffered.indexOf("\r\n\r\n");
+        if (headerEnd < 0) return;
+        const header = buffered.subarray(0, headerEnd + 4);
+        buffered = buffered.subarray(headerEnd + 4);
+        if (header.toString("latin1").startsWith("CONNECT ")) {
+          proxyTunnel = true;
+          client.write(
+            "HTTP/1.1 200 Connection Established\r\nProxy-Agent: synthetic-fixture\r\n\r\n",
+          );
+          console.error("PROXY_HTTP_CONNECT_TUNNEL_ESTABLISHED");
+        } else {
+          upstream.write(header);
+          handshaking = false;
+        }
+      }
     }
     while (buffered.length >= 2) {
       const opcode = buffered[0] & 15;
@@ -375,7 +390,7 @@ const proxy = createServer((client) => {
       buffered = buffered.subarray(frameEnd);
       if (opcode === 8) {
         closeWasSuppressed = true;
-        if (mode === "remote-ping")
+        if (mode === "remote-ping" || mode === "remote-connect")
           ticker = setInterval(() => client.write(Buffer.from([0x89, 0])), 250);
       } else {
         upstream.write(frame);
@@ -413,7 +428,20 @@ const environment = {
   TRAYCER_DEV_AUTHN_BASE_URL: baseUrl,
   TRAYCER_DEV_SERVER_BASE_URL: baseUrl,
   TRAYCER_DEV_CLOUD_UI_BASE_URL: baseUrl,
-  TRAYCER_DEV_RELAY_BASE_URL: `ws://127.0.0.1:${proxyPort}/attach`,
+  TRAYCER_DEV_RELAY_BASE_URL:
+    mode === "remote-connect"
+      ? `ws://localhost:${server.port}/attach`
+      : `ws://127.0.0.1:${proxyPort}/attach`,
+  ...(mode === "remote-connect" || mode === "local-no-close"
+    ? {
+        HTTP_PROXY: `http://127.0.0.1:${proxyPort}`,
+        http_proxy: `http://127.0.0.1:${proxyPort}`,
+        HTTPS_PROXY: `http://127.0.0.1:${proxyPort}`,
+        https_proxy: `http://127.0.0.1:${proxyPort}`,
+        NO_PROXY: "127.0.0.1",
+        no_proxy: "127.0.0.1",
+      }
+    : {}),
 };
 const args = [
   "task",
@@ -431,11 +459,11 @@ const child = spawn(nodeBinary, [bundlePath, ...args], {
   env: environment,
   stdio: ["ignore", "pipe", "pipe"],
 });
-const childSafetyTimer = setTimeout(() => child.kill(), 12_000);
+const childSafetyTimer = setTimeout(() => child.kill("SIGKILL"), 12_000);
 childSafetyTimer.unref();
 process.once("SIGTERM", () => {
   child.kill("SIGTERM");
-  const forceChildStop = setTimeout(() => child.kill(), 1_000);
+  const forceChildStop = setTimeout(() => child.kill("SIGKILL"), 1_000);
   child.once("close", () => clearTimeout(forceChildStop));
 });
 child.stdout.pipe(process.stdout);

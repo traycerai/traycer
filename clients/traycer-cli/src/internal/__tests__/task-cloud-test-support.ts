@@ -63,7 +63,7 @@ export function taskCloud(email: string | null): TaskCloud {
   return taskCloudWithState(
     email,
     () => "tok",
-    async () => true,
+    async () => "valid",
     () => true,
     async (_refused, _signal, _stillNeeded) => "not-own",
     () => undefined,
@@ -88,8 +88,10 @@ export function taskCloudWithState(
     },
     environment: unusedEnvironmentCloud(),
     bearer,
+    bearerState: () => ({ kind: "valid", token: bearer() }),
     synchronize,
     accountPresent,
+    accountStable: () => true,
     bindLease,
     refreshSignIn,
   };

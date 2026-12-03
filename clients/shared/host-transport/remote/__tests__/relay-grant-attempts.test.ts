@@ -765,6 +765,28 @@ describe("a relay session's grant mints, each for the attempt that asked", () =>
     expect(relay.openBearers).toEqual(["", SIGN_IN]);
   });
 
+  it("does not send a released sign-in after sign-out while its credential update is being sealed", async () => {
+    let signIn = SIGN_IN;
+    const seals = holdCredentialSeals();
+    const session = releasedSession(
+      `${RELEASED_HOST_ID}-signout-in-seal`,
+      () => true,
+      () => Promise.resolve(),
+      () => signIn,
+    );
+    session.start();
+    await advanceUntil(() => session.isReady(), 15_000);
+
+    seals.arm();
+    session.notifyBearerRotated();
+    await advanceUntil(() => seals.held() === 1, 5_000);
+    signIn = "";
+    seals.release();
+    await advanceUntil(() => !session.isReady(), 5_000);
+
+    expect(sentCredentialBearers()).not.toContain(SIGN_IN);
+  });
+
   /** The bearer of every credential update the fake host has received. */
   function sentCredentialBearers(): string[] {
     const bearers: string[] = [];

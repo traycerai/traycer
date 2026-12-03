@@ -47,6 +47,8 @@ class WhatwgStreamWebSocket implements StreamWebSocketLike {
   readonly dialStarted: Promise<void>;
   private native: WebSocket | null = null;
   private readonly makeSocket: (url: string) => WebSocket;
+  private readonly stillAuthorized: () => boolean;
+  private readonly markDialStarted: () => void;
   /**
    * Guards against emitting a second close for a socket already given up on,
    * and - since a mid-dial close now aborts rather than deferring - marks the
@@ -58,6 +60,7 @@ class WhatwgStreamWebSocket implements StreamWebSocketLike {
     url: string,
     priority: DialPriority,
     makeSocket: (url: string) => WebSocket,
+    stillAuthorized: () => boolean,
   ) {
     // Checked BEFORE queueing so a runtime without the global still fails
     // synchronously out of `create()`, as it did before the gate existed.
@@ -68,13 +71,38 @@ class WhatwgStreamWebSocket implements StreamWebSocketLike {
     }
     this.url = url;
     this.makeSocket = makeSocket;
+    this.stillAuthorized = stillAuthorized;
+    let markStarted = (): void => undefined;
+    this.dialStarted = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    this.markDialStarted = markStarted;
     this.ticket = hostDialGate.acquire(priority, () => {
       this.dial();
     });
-    this.dialStarted = this.ticket.granted;
   }
 
   private dial(): void {
+    let allowed = false;
+    try {
+      allowed = this.stillAuthorized();
+    } catch {
+      // A failed local authority check must not start a native socket.
+    }
+    if (!allowed || this.closeRequested) {
+      this.closeRequested = true;
+      this.ticket.release();
+      queueMicrotask(() =>
+        this.onclose?.({
+          code: 1000,
+          reason: "",
+          wasClean: true,
+          localDialCancelled: true,
+        }),
+      );
+      return;
+    }
+    this.markDialStarted();
     let native: WebSocket;
     try {
       native = this.makeSocket(this.url);
@@ -193,7 +221,19 @@ export function createWhatwgStreamWebSocketFactoryWith(
 ): IStreamWebSocketFactory {
   return {
     create(url: string, priority: DialPriority): StreamWebSocketLike {
-      return new WhatwgStreamWebSocket(url, priority, makeSocket);
+      return new WhatwgStreamWebSocket(url, priority, makeSocket, () => true);
+    },
+    createGuarded(
+      url: string,
+      priority: DialPriority,
+      stillAuthorized: () => boolean,
+    ): StreamWebSocketLike {
+      return new WhatwgStreamWebSocket(
+        url,
+        priority,
+        makeSocket,
+        stillAuthorized,
+      );
     },
   };
 }

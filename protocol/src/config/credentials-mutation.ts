@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { readFile, unlink } from "node:fs/promises";
 import { readCredentialsFile, type StoredCredentials } from "./credentials";
 import {
@@ -391,6 +392,10 @@ async function readQuarantinedDigests(qPath: string): Promise<Set<string>> {
     if (errorCode(err) === "ENOENT") return new Set();
     throw err;
   }
+  return decodeQuarantinedDigests(raw);
+}
+
+function decodeQuarantinedDigests(raw: string): Set<string> {
   try {
     const parsed: unknown = JSON.parse(raw);
     const digests = (parsed as { tokenDigests?: unknown }).tokenDigests;
@@ -403,6 +408,21 @@ async function readQuarantinedDigests(qPath: string): Promise<Set<string>> {
     // Malformed — treated as empty per the contract above.
   }
   return new Set();
+}
+
+/** Synchronous write-boundary check; non-ENOENT I/O failures deny use. */
+export function isCredentialQuarantinedSync(
+  credentialsPath: string,
+  token: string,
+): boolean {
+  try {
+    return decodeQuarantinedDigests(
+      readFileSync(quarantinePath(credentialsPath), "utf8"),
+    ).has(digestToken(token));
+  } catch (err) {
+    if (errorCode(err) === "ENOENT") return false;
+    throw err;
+  }
 }
 
 async function writeQuarantinedDigests(
@@ -1057,6 +1077,26 @@ export function createCredentialsMutationStore(
           file.token,
           marker,
         );
+        if (
+          args.signal?.aborted === true ||
+          (args.stillNeeded !== undefined && !args.stillNeeded())
+        ) {
+          const markerPath = spentBaseMarkerPath(paths.credentialsPath);
+          if (marker === null) {
+            try {
+              await credentialsWrite(() => unlink(markerPath));
+            } catch (err) {
+              if (errorCode(err) !== "ENOENT") throw err;
+            }
+          } else {
+            await writeJsonFileAtomic(markerPath, marker, 0o600);
+          }
+          return {
+            outcome: "refresh-network",
+            credentials: null,
+            rejection: null,
+          };
+        }
         const refreshToken = args.refreshTokenOverride ?? file.refreshToken;
         markRefreshStarted();
         const refreshed = await refresh({
