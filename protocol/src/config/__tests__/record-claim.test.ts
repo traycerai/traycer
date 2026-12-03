@@ -146,6 +146,7 @@ describe("republishOwnRecord", () => {
     ).toBe(false);
     await expect(access(path)).rejects.toMatchObject({ code: "ENOENT" });
     expect(readFileSync(next, "utf8")).toBe("successor");
+    await expect(access(departed)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("replaces a superseded record at the name", async () => {
@@ -388,6 +389,8 @@ describe("record absence proof", () => {
       kind: "unreadable",
       cause: "record-moved-during-read",
     });
+    expect(readFileSync(second, "utf8")).toBe("successor");
+    await expect(access(first)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("does not read a record as absent when its listed claimer puts it back and exits and another claims it before the claimer is judged", async () => {
@@ -412,6 +415,8 @@ describe("record absence proof", () => {
       kind: "unreadable",
       cause: "record-claimed-aside",
     });
+    expect(readFileSync(next, "utf8")).toBe("successor");
+    await expect(access(departed)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it.skipIf(process.platform === "win32")(

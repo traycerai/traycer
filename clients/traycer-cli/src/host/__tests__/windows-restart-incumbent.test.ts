@@ -1,5 +1,11 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -152,6 +158,8 @@ it("keeps the restart slot closed for a supervisor its claimer puts back between
     windowsRestartSlotIsEmpty(ENVIRONMENT, { runtime: null, supervisor: null }),
   ).toBe(false);
   expect(listings).toBe(2);
+  expect(actualFs.existsSync(supervisorPath)).toBe(true);
+  expect(actualFs.existsSync(claim)).toBe(false);
 });
 
 it("keeps the restart slot closed for a supervisor one claimer puts back before the listing and another claims after", async () => {
@@ -202,6 +210,8 @@ it("keeps the restart slot closed for a supervisor one claimer puts back before 
     windowsRestartSlotIsEmpty(ENVIRONMENT, { runtime: null, supervisor: null }),
   ).toBe(false);
   expect(listings).toBe(2);
+  expect(actualFs.existsSync(second)).toBe(true);
+  expect(actualFs.existsSync(first)).toBe(false);
 });
 
 it("keeps the restart slot closed when a listed supervisor claimer puts the record back and exits and another claims it before the claimer is judged", async () => {
@@ -253,6 +263,7 @@ it("keeps the restart slot closed when a listed supervisor claimer puts the reco
     windowsRestartSlotIsEmpty(ENVIRONMENT, { runtime: null, supervisor: null }),
   ).toBe(false);
   expect(actualFs.existsSync(next)).toBe(true);
+  expect(actualFs.existsSync(departed)).toBe(false);
 });
 
 it("keeps the restart slot closed when a running supervisor puts its run state back after the gone one there was read", async () => {
@@ -282,6 +293,7 @@ it("keeps the restart slot closed when a running supervisor puts its run state b
   listing.before = () => writeFileSync(runPath, runState(process.pid));
 
   expect(windowsRestartSlotIsEmpty(ENVIRONMENT, incumbent)).toBe(false);
+  expect(readFileSync(runPath, "utf8")).toBe(runState(process.pid));
 });
 
 it("counts a dead claimer's live owner's records as presence until the owner exits", async () => {
