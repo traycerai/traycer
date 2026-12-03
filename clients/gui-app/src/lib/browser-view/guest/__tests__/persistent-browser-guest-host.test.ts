@@ -13,6 +13,7 @@ import type {
   BrowserGuestTilePlacement,
 } from "@/lib/browser-view/guest/persistent-browser-guest-host";
 import { startAgentFocusGuard } from "@/lib/browser-view/guest/agent-focus-guard";
+import { defineElectronWebview } from "./electron-webview-definition";
 import {
   browserGuestCssAnchorName,
   browserGuestCssSheetAnchorName,
@@ -369,7 +370,7 @@ describe("a guest whose input is held", () => {
     bridge.emitGuestInputHeld({ registrationId: REGISTRATION_A, held });
   }
 
-  it("restores a menu's held-guest focus into its bracket without reporting an agent move", async () => {
+  it("restores a menu's held-guest focus into its bracket without reporting an agent move", () => {
     const bridge = new FakeBrowserViewBridge({});
     const nativeFocus = Reflect.get(HTMLElement.prototype, "focus");
     const guardHandlers = new Map<string, EventListener>();
@@ -408,14 +409,11 @@ describe("a guest whose input is held", () => {
         blur(trustedBlur);
       }
     }
-    const whenDefined = vi
-      .spyOn(customElements, "whenDefined")
-      .mockResolvedValue(TestWebviewElement);
+    defineElectronWebview(TestWebviewElement);
     const stopGuard = startAgentFocusGuard(bridge);
     captureGuard.mockRestore();
     let menu: HTMLInputElement | null = null;
     try {
-      await customElements.whenDefined("webview");
       startHost(bridge, NOOP_ACTIVATE);
       bridge.emitGuestMountRequested(mountRequest(REGISTRATION_A, PARTITION_A));
       const webview = focusableGuestWebview(REGISTRATION_A);
@@ -468,7 +466,6 @@ describe("a guest whose input is held", () => {
     } finally {
       menu?.remove();
       stopGuard();
-      whenDefined.mockRestore();
     }
   });
 
