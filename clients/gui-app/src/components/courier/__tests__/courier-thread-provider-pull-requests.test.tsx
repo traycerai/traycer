@@ -106,6 +106,45 @@ function bot(
   };
 }
 
+/** Another agent's message into the chat, which the bot view does not draw. */
+function fromAgent(index: number, content: string): ChatMessage {
+  return {
+    ...makeMessage(index, "user"),
+    content,
+    agentSenderInfo: {
+      agentId: "agent-other",
+      senderTitle: "Another agent",
+      expectReply: false,
+      responseId: null,
+    },
+  };
+}
+
+/** The person's steer, between two rows of the turn it steered. */
+function steer(index: number, content: string): ChatMessage {
+  return {
+    ...person(index, content),
+    steerBadge: { status: "steered", mode: null },
+  };
+}
+
+/**
+ * One row of a turn a steer split, which all share the host's turn id; only
+ * the last carries the turn's end.
+ */
+function slice(
+  index: number,
+  segments: ReadonlyArray<MessageSegment>,
+  last: boolean,
+): ChatMessage {
+  return {
+    ...makeMessage(index, "assistant"),
+    segments: [...segments],
+    turnId: "steered-turn",
+    completedAt: last ? index + 1 : null,
+  };
+}
+
 function tool(input: {
   readonly id: string;
   readonly toolName: string;
@@ -218,6 +257,9 @@ function cardsBy(
     ...[...cards.byMessageId].map(
       ([key, prs]) => ["row", key, prs.length] as const,
     ),
+    ...[...cards.aboveMessageId].map(
+      ([key, prs]) => ["above", key, prs.length] as const,
+    ),
   ];
 }
 
@@ -287,5 +329,60 @@ describe("a bot chat's pull request card", () => {
       bot(3, [send("send-running", "On it.")], true),
     ];
     expect(cardsBy(placementFor(rows))).toEqual([["row", rows[0].id, 1]]);
+  });
+
+  it("keeps the place of a pull request opened before any drawn row, above the first row, not under a later reply", () => {
+    query.items = [pullRequest(42), pullRequest(43)];
+    const rows = [
+      fromAgent(0, "Open a PR for the flaky test."),
+      bot(1, [openPr("open-42"), PROSE], false),
+      person(2, "and one for the docs"),
+      bot(3, [openPr("open-43"), send("send-43", "PR 43 is up.")], false),
+    ];
+    expect(cardsBy(placementFor(rows))).toEqual([
+      ["bubble", `${rows[3].id}:send-43`, 1],
+      ["above", rows[2].id, 1],
+    ]);
+  });
+
+  it("keeps a card with its own turn's send across a steer, when the bot view draws nothing of the turn before the steer", () => {
+    query.items = [pullRequest(42)];
+    const rows = [
+      person(0, "open a PR"),
+      slice(1, [openPr("open-42"), PROSE], false),
+      steer(2, "and mention the docs"),
+      slice(3, [send("send-42", "PR 42 is up.")], true),
+    ];
+    expect(cardsBy(placementFor(rows))).toEqual([
+      ["bubble", `${rows[3].id}:send-42`, 1],
+    ]);
+  });
+
+  it("ends the drawn row of its turn that holds the call, though the turn's send after a steer is in the next one", () => {
+    query.items = [pullRequest(42)];
+    const rows = [
+      person(0, "open a PR"),
+      slice(
+        1,
+        [send("send-start", "Opening it now."), openPr("open-42"), PROSE],
+        false,
+      ),
+      steer(2, "and mention the docs"),
+      slice(3, [send("send-42", "PR 42 is up.")], true),
+    ];
+    expect(cardsBy(placementFor(rows))).toEqual([["row", rows[1].id, 1]]);
+  });
+
+  it("puts a call after a steer that the bot view does not draw at its turn's last drawn row, not after the steer or under a later turn", () => {
+    query.items = [pullRequest(42)];
+    const rows = [
+      person(0, "open a PR"),
+      slice(1, [send("send-start", "Opening it now.")], false),
+      steer(2, "and mention the docs"),
+      slice(3, [openPr("open-42"), PROSE], true),
+      person(4, "thanks, now check the tests"),
+      bot(5, [send("send-next", "Tests pass.")], false),
+    ];
+    expect(cardsBy(placementFor(rows))).toEqual([["row", rows[1].id, 1]]);
   });
 });

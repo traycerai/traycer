@@ -25,6 +25,7 @@ import {
   type MaintainVisibleContentPositionConfig,
   type OnViewableItemsChangedInfo,
 } from "@legendapp/list/react";
+import type { PrLightItem } from "@traycer/protocol/host/pr-schemas";
 import { appLogger } from "@/lib/logger";
 import { cn } from "@/lib/utils";
 import { ChatEmptyState } from "@/components/chat/chat-empty-state";
@@ -35,6 +36,7 @@ import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import {
   CourierPullRequestCardsContext,
   useCourierThreadMarks,
+  type CourierPullRequestCards,
 } from "@/components/courier/courier-thread-context";
 import {
   courierSegmentKey,
@@ -1187,7 +1189,9 @@ const COURIER_CARD_RUN_TIME_CLASSNAME =
  * One row of a bot's conversation: the reading column, the day separator that
  * opens a day, the pull requests its turn opened that no bubble followed, and
  * the time under a run of cards it ends, at the gap below it that
- * {@link courierRowBottomPaddingClassName} gives.
+ * {@link courierRowBottomPaddingClassName} gives. The first drawn row also
+ * carries, above it, the pull requests of turns before it the view draws
+ * nothing of.
  *
  * The column is the message box's: the reading width caps the row's content
  * box, inside the same 1rem gutter the box keeps from the pane's edges, so
@@ -1216,13 +1220,10 @@ function CourierTimelineRow({
   }
   const day = marks.dayBefore.get(rowKey);
   const cardRunTime = marks.cardRunTime.get(rowKey) ?? null;
-  const midTurn = part !== null && part.index < part.count - 1;
-  const pullRequests = midTurn
-    ? undefined
-    : pullRequestCards?.byMessageId.get(message.id);
+  const cards = rowPullRequestCards(pullRequestCards, message.id, part);
   const actions = ctx.getMessageActions(message);
   const ending =
-    pullRequests === undefined && cardRunTime === null
+    cards.below === null && cardRunTime === null
       ? courierRowEnding({ message, part, marks, actions })
       : "other";
   return (
@@ -1248,6 +1249,10 @@ function CourierTimelineRow({
           {day}
         </span>
       )}
+      {cards.above === null ? null : (
+        // Earlier than the row: the gap under them is a run's end.
+        <CourierPullRequestCardList cards={cards.above} className="pb-4.5" />
+      )}
       {marks.unreadFrom === rowKey ? <CourierNewDivider /> : null}
       <ChatMessage
         message={message}
@@ -1256,20 +1261,68 @@ function CourierTimelineRow({
         nextStepActions={ctx.nextStepActions}
         part={part}
       />
-      {pullRequests === undefined || pullRequestCards === null ? null : (
-        <div className="flex flex-col gap-2 pt-2">
-          {pullRequests.map((pr) => (
-            <CourierPullRequestCard
-              key={pr.prUrl}
-              pr={pr}
-              onOpen={pullRequestCards.open}
-            />
-          ))}
-        </div>
+      {cards.below === null ? null : (
+        <CourierPullRequestCardList cards={cards.below} className="pt-2" />
       )}
       {cardRunTime === null ? null : (
         <span className={COURIER_CARD_RUN_TIME_CLASSNAME}>{cardRunTime}</span>
       )}
+    </div>
+  );
+}
+
+/** Pull request cards in one place, and what their Open does. */
+interface PullRequestCardsHere {
+  readonly pullRequests: ReadonlyArray<PrLightItem>;
+  readonly open: () => void;
+}
+
+/**
+ * The cards a row draws above its message, on its first part only, and at
+ * its end, on its last part only; `null` where it draws none.
+ */
+function rowPullRequestCards(
+  cards: CourierPullRequestCards | null,
+  messageId: string,
+  part: TranscriptRowPart | null,
+): {
+  readonly above: PullRequestCardsHere | null;
+  readonly below: PullRequestCardsHere | null;
+} {
+  if (cards === null) return { above: null, below: null };
+  const here = (
+    pullRequests: ReadonlyArray<PrLightItem> | undefined,
+    drawn: boolean,
+  ): PullRequestCardsHere | null =>
+    pullRequests === undefined || !drawn
+      ? null
+      : { pullRequests, open: cards.open };
+  return {
+    above: here(
+      cards.aboveMessageId.get(messageId),
+      part === null || part.index === 0,
+    ),
+    below: here(
+      cards.byMessageId.get(messageId),
+      part === null || part.index === part.count - 1,
+    ),
+  };
+}
+
+/** A row's pull request cards, above or below it. */
+function CourierPullRequestCardList(props: {
+  readonly cards: PullRequestCardsHere;
+  readonly className: string;
+}) {
+  return (
+    <div className={cn("flex flex-col gap-2", props.className)}>
+      {props.cards.pullRequests.map((pr) => (
+        <CourierPullRequestCard
+          key={pr.prUrl}
+          pr={pr}
+          onOpen={props.cards.open}
+        />
+      ))}
     </div>
   );
 }

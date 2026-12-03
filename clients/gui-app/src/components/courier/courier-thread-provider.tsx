@@ -20,15 +20,17 @@ import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
 
 type PullRequestsByAnchor = ReadonlyMap<string, ReadonlyArray<PrLightItem>>;
 
-/** Where the chat's pull request cards go, by bubble or by turn. */
+/** Where the chat's pull request cards go: by bubble, by row, or above a row. */
 interface PullRequestPlacement {
   readonly byBubble: PullRequestsByAnchor;
   readonly byMessageId: PullRequestsByAnchor;
+  readonly aboveMessageId: PullRequestsByAnchor;
 }
 
 const NO_PULL_REQUEST_CARDS: PullRequestPlacement = {
   byBubble: new Map(),
   byMessageId: new Map(),
+  aboveMessageId: new Map(),
 };
 
 /**
@@ -111,9 +113,12 @@ function opensPullRequest(segment: MessageSegment): boolean {
   return OPENS_PULL_REQUEST.test(command);
 }
 
-/** A card's place: after a bubble, by its segment key, or at a turn's end. */
+/**
+ * A card's place: after a bubble, by its segment key, at a row's end, or
+ * above the first drawn row, by their message ids.
+ */
 interface PullRequestAnchor {
-  readonly under: "bubble" | "turn";
+  readonly under: "bubble" | "turn" | "above";
   readonly key: string;
 }
 
@@ -142,78 +147,89 @@ function drawnTurns(rows: ReadonlyArray<TranscriptListRow>): DrawnTurns {
   return { rows: drawnRows, turns, bubbles };
 }
 
-/** A call no bubble has followed yet. */
-interface WaitingCall {
-  /** The first drawn turn at or after the call's own, once there is one. */
-  readonly turn: string | null;
-  /** The last row drawn before the call: the person's message, most often. */
-  readonly before: string | null;
+/**
+ * The turn a bot row belongs to: the host's turn id, which every row of a
+ * turn a steer split shares, or the row itself on a record from before turns
+ * had ids.
+ */
+function turnOf(message: ChatMessage): string {
+  return message.turnId ?? message.id;
 }
 
 /**
- * One place per call that opened a pull request, in order, within the
- * exchange that made the call (the person's message and the turns up to
- * their next): the first drawn bubble after the call, or, when no bubble
- * follows it, the end of the first drawn turn at or after its own. A call no
- * drawn turn of its exchange follows, which a turn that ends on the agent's
- * own prose leaves undrawn, goes after the last row drawn before it, the
- * person's message most often; a call with no drawn row before it has none.
- * A card never moves past the person's next message.
+ * One place per call that opened a pull request, in order, so a call's slot
+ * is never dropped. A call's card stays with its own turn, across a steer
+ * inside it: the first drawn row of that turn at or after the call, after the
+ * first bubble that row draws after the call, or at its end when it draws
+ * none; else that turn's last drawn row. A turn the bot view draws nothing
+ * of, which one that ends on the agent's own prose is, puts it after the last
+ * row drawn before the call, the person's message most often, and with no
+ * row drawn before it, above the first row drawn. A card never goes under a
+ * later row of another turn.
  */
 function callAnchors(
   sourceRows: ReadonlyArray<ChatMessage>,
   drawn: DrawnTurns,
 ): PullRequestAnchor[] {
+  const first = sourceRows.find((message) => drawn.rows.has(message.id));
+  if (first === undefined) return [];
   const anchors: PullRequestAnchor[] = [];
-  let waiting: WaitingCall[] = [];
-  let lastDrawn: string | null = null;
-  const settle = (): void => {
-    for (const call of waiting) {
-      const key = call.turn ?? call.before;
-      if (key !== null) anchors.push({ under: "turn", key });
-    }
-    waiting = [];
-  };
-  for (const message of sourceRows) {
-    if (message.role !== "assistant") {
-      // The person's next message closes the exchange: its calls stay in it.
-      if (message.role === "user" && message.agentSenderInfo === null) {
-        settle();
-      }
-      if (drawn.rows.has(message.id)) lastDrawn = message.id;
-      continue;
-    }
-    const shown = drawn.turns.has(message.id);
-    for (const segment of message.segments) {
-      if (opensPullRequest(segment)) {
-        waiting.push({ turn: shown ? message.id : null, before: lastDrawn });
-        continue;
-      }
-      const key = courierSegmentKey(message.id, segment.id);
-      if (waiting.length === 0 || !drawn.bubbles.has(key)) continue;
-      const bubble: PullRequestAnchor = { under: "bubble", key };
-      anchors.push(...waiting.map(() => bubble));
-      waiting = [];
-    }
-    if (!shown) continue;
-    waiting = waiting.map((call) => ({
-      ...call,
-      turn: call.turn ?? message.id,
-    }));
-    lastDrawn = message.id;
-  }
-  settle();
+  sourceRows.forEach((message, index) => {
+    if (message.role !== "assistant") return;
+    message.segments.forEach((segment, at) => {
+      if (!opensPullRequest(segment)) return;
+      anchors.push(
+        callAnchor(sourceRows, drawn, { index, at }) ?? {
+          under: "above",
+          key: first.id,
+        },
+      );
+    });
+  });
   return anchors;
 }
 
 /**
- * Where each pull request's card goes: after the bubble that follows the call
- * that opened it, matching calls to pull requests in order of their numbers.
- * A pull request with no such call loaded, or more than there are calls, goes
- * where the newest call's card does, or at the end of the newest drawn bot
- * turn when none of the loaded turns opened one, or of the newest drawn row
- * when no bot turn is drawn. A card never depends on the agent's prose being
- * drawn.
+ * Where the call at segment `at` of row `index` puts its card, or `null`
+ * when no row is drawn before it and its turn draws none.
+ */
+function callAnchor(
+  sourceRows: ReadonlyArray<ChatMessage>,
+  drawn: DrawnTurns,
+  call: { readonly index: number; readonly at: number },
+): PullRequestAnchor | null {
+  const turn = turnOf(sourceRows[call.index]);
+  const ofTurn = (message: ChatMessage): boolean =>
+    message.role === "assistant" &&
+    turnOf(message) === turn &&
+    drawn.turns.has(message.id);
+  for (let index = call.index; index < sourceRows.length; index += 1) {
+    const row = sourceRows[index];
+    if (!ofTurn(row)) continue;
+    const after =
+      index === call.index ? row.segments.slice(call.at + 1) : row.segments;
+    const bubble = after
+      .map((segment) => courierSegmentKey(row.id, segment.id))
+      .find((key) => drawn.bubbles.has(key));
+    return bubble === undefined
+      ? { under: "turn", key: row.id }
+      : { under: "bubble", key: bubble };
+  }
+  const before = sourceRows.slice(0, call.index);
+  const row =
+    before.findLast(ofTurn) ??
+    before.findLast((message) => drawn.rows.has(message.id));
+  return row === undefined ? null : { under: "turn", key: row.id };
+}
+
+/**
+ * Where each pull request's card goes: where the call that opened it puts it
+ * ({@link callAnchors}), matching calls to pull requests in order of their
+ * numbers. A pull request with no such call loaded, or more than there are
+ * calls, goes where the newest call's card does, or at the end of the newest
+ * drawn bot turn when none of the loaded turns opened one, or of the newest
+ * drawn row when no bot turn is drawn. A card never depends on the agent's
+ * prose being drawn.
  */
 function pullRequestAnchors(
   sourceRows: ReadonlyArray<ChatMessage>,
@@ -232,14 +248,21 @@ function pullRequestAnchors(
   const ordered = pullRequests.toSorted(
     (a, b) => (a.base?.prNumber ?? 0) - (b.base?.prNumber ?? 0),
   );
-  const byBubble = new Map<string, PrLightItem[]>();
-  const byMessageId = new Map<string, PrLightItem[]>();
+  const maps = {
+    bubble: new Map<string, PrLightItem[]>(),
+    turn: new Map<string, PrLightItem[]>(),
+    above: new Map<string, PrLightItem[]>(),
+  };
   ordered.forEach((pr, index) => {
     const anchor = anchors.at(Math.min(index, anchors.length - 1)) ?? fallback;
-    const map = anchor.under === "bubble" ? byBubble : byMessageId;
+    const map = maps[anchor.under];
     const list = map.get(anchor.key);
     if (list === undefined) map.set(anchor.key, [pr]);
     else list.push(pr);
   });
-  return { byBubble, byMessageId };
+  return {
+    byBubble: maps.bubble,
+    byMessageId: maps.turn,
+    aboveMessageId: maps.above,
+  };
 }

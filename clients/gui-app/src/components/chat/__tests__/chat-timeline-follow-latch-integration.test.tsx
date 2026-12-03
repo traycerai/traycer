@@ -19,7 +19,7 @@
  * Do not duplicate the hook-level numeric sequences; only real-library wiring
  * proofs belong here.
  */
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { createRef, type ReactNode, type RefObject } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LegendListRef } from "@legendapp/list/react";
@@ -41,7 +41,12 @@ import {
 } from "@/stores/chats/transcript-list-rows";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import type { ChatMessageUserActions } from "@/components/chat/chat-message";
-import { CourierThreadContext } from "@/components/courier/courier-thread-context";
+import {
+  CourierPullRequestCardsContext,
+  CourierThreadContext,
+  type CourierPullRequestCards,
+} from "@/components/courier/courier-thread-context";
+import type { PrLightItem } from "@traycer/protocol/host/pr-schemas";
 import type { CourierThreadMarks } from "@/components/courier/courier-thread-marks";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { makeMessage, makeMessages } from "./chat-message-fixtures";
@@ -261,6 +266,8 @@ interface RenderTimelineOptions {
   readonly userMessageActions: ChatMessageUserActions | null | undefined;
   /** The conversation's runs and separators, which draw its rows as bubbles. */
   readonly courierMarks: CourierThreadMarks | null | undefined;
+  /** Where the conversation's pull request cards go. */
+  readonly pullRequestCards: CourierPullRequestCards | null | undefined;
   readonly onFollowIntentChange: ((isFollowing: boolean) => void) | undefined;
   readonly followLatchRef:
     | RefObject<ChatTimelineFollowLatch | null>
@@ -297,40 +304,44 @@ function renderTimeline(
     <CourierSkinContext value={options.courierSkin ?? false}>
       <CourierChatScopeContext value={options.courierScope ?? null}>
         <CourierThreadContext value={options.courierMarks ?? null}>
-          <ChatTimelineHeaderContext value={options.header ?? null}>
-            <div
-              style={{
-                height: VIEWPORT_HEIGHT_PX,
-                width: VIEWPORT_WIDTH_PX,
-              }}
-            >
-              <ChatTimeline
-                rows={transcriptListRows({
-                  window: null,
-                  rendered: messages,
-                  splitLongTurns: true,
-                })}
-                taskTitle="follow-latch integration"
-                backgroundToolBlockIds={new Set()}
-                getMessageActions={(message) =>
-                  message.role === "user"
-                    ? (options.userMessageActions ?? null)
-                    : null
-                }
-                nextStepActions={null}
-                listRef={listRef}
-                isTranscriptWindowInvalidated={false}
-                className="h-full"
-                initialScrollAtEnd={initialScrollAtEnd}
-                contentInsetEndAdjustment={contentInsetEndAdjustment}
-                onItemSizeChanged={options.onItemSizeChanged}
-                onListMetricsChange={options.onListMetricsChange}
-                onFollowIntentChange={options.onFollowIntentChange}
-                followLatchRef={options.followLatchRef}
-                isReattachSuppressed={options.isReattachSuppressed}
-              />
-            </div>
-          </ChatTimelineHeaderContext>
+          <CourierPullRequestCardsContext
+            value={options.pullRequestCards ?? null}
+          >
+            <ChatTimelineHeaderContext value={options.header ?? null}>
+              <div
+                style={{
+                  height: VIEWPORT_HEIGHT_PX,
+                  width: VIEWPORT_WIDTH_PX,
+                }}
+              >
+                <ChatTimeline
+                  rows={transcriptListRows({
+                    window: null,
+                    rendered: messages,
+                    splitLongTurns: true,
+                  })}
+                  taskTitle="follow-latch integration"
+                  backgroundToolBlockIds={new Set()}
+                  getMessageActions={(message) =>
+                    message.role === "user"
+                      ? (options.userMessageActions ?? null)
+                      : null
+                  }
+                  nextStepActions={null}
+                  listRef={listRef}
+                  isTranscriptWindowInvalidated={false}
+                  className="h-full"
+                  initialScrollAtEnd={initialScrollAtEnd}
+                  contentInsetEndAdjustment={contentInsetEndAdjustment}
+                  onItemSizeChanged={options.onItemSizeChanged}
+                  onListMetricsChange={options.onListMetricsChange}
+                  onFollowIntentChange={options.onFollowIntentChange}
+                  followLatchRef={options.followLatchRef}
+                  isReattachSuppressed={options.isReattachSuppressed}
+                />
+              </div>
+            </ChatTimelineHeaderContext>
+          </CourierPullRequestCardsContext>
         </CourierThreadContext>
       </CourierChatScopeContext>
     </CourierSkinContext>
@@ -855,6 +866,75 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
     const header = screen.getByTestId("timeline-header-probe");
     expect(header.nextElementSibling?.getAttribute("data-message-id")).toBe(
       messages[0].id,
+    );
+  });
+
+  it("draws a pull request card placed above the first row before that row's message, and one placed at a row's end after its message", async () => {
+    setLegendListScrollContainerScrollHeightOverride(VIEWPORT_HEIGHT_PX);
+    const pullRequest = (prNumber: number): PrLightItem => ({
+      githubHost: "github.com",
+      base: { owner: "acme", repo: "app", prNumber },
+      prUrl: `https://github.com/acme/app/pull/${String(prNumber)}`,
+      state: "open",
+      liveness: "live",
+      observedAt: 1_000,
+      isDraft: false,
+      title: `Pull request ${String(prNumber)}`,
+      baseRefName: "main",
+      headRefName: "feature",
+      additions: 1,
+      deletions: 0,
+      checksRollup: null,
+      reviewDecision: null,
+      commentCount: 0,
+      updatedAt: null,
+      repoIdentifier: { owner: "acme", repo: "app" },
+      repoRole: "superproject",
+      linkGroupKey: null,
+      owners: [],
+    });
+    const messages = [makeMessage(0, "user"), makeMessage(1, "user")];
+    renderTimeline({
+      messages,
+      courierSkin: true,
+      courierMarks: {
+        dayBefore: new Map(),
+        botBubbleTime: new Map(),
+        runEnd: new Set(),
+        cardRunTime: new Map(),
+        unreadFrom: null,
+      },
+      pullRequestCards: {
+        byBubble: new Map(),
+        byMessageId: new Map([[messages[1].id, [pullRequest(43)]]]),
+        aboveMessageId: new Map([[messages[0].id, [pullRequest(42)]]]),
+        open: () => undefined,
+      },
+    });
+    await settleLegendList();
+
+    const placed = (title: string, messageId: string, text: string) => {
+      const card = screen
+        .getAllByTestId("courier-pull-request")
+        .find((node) => node.textContent.includes(title));
+      const row = document.querySelector<HTMLElement>(
+        `[data-message-id="${messageId}"][data-row-key]`,
+      );
+      const body = within(row ?? document.body).getByText(text);
+      if (card === undefined || row === null) return null;
+      return {
+        inRow: row.contains(card),
+        before:
+          (card.compareDocumentPosition(body) &
+            Node.DOCUMENT_POSITION_FOLLOWING) !==
+          0,
+      };
+    };
+    expect(placed("Pull request 42", messages[0].id, "User message 0")).toEqual(
+      { inRow: true, before: true },
+    );
+    expect(placed("Pull request 43", messages[1].id, "User message 1")).toEqual(
+      { inRow: true, before: false },
     );
   });
 
