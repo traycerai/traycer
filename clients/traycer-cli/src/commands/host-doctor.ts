@@ -11,7 +11,6 @@ import {
 } from "../doctor";
 import { retryWhileHostNotYet } from "../doctor/host-not-yet";
 import { lifecycleSnapshotRows } from "../host/lifecycle-snapshot";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { readHostPidMetadata } from "../host/pid-metadata";
 import {
   previousAccountDoctorIssue,
@@ -62,8 +61,8 @@ const LOCAL_ONLY_NOTICE =
 // Any failure to get that list - no host running, not signed in, a refused or
 // unreachable host, a host too old for the method, a host whose own run of
 // this command failed, another run already asking - reports the local
-// verdict with one line saying so. If the host refuses the doctor verb, a
-// follow-up read can add the previous account's hold to that verdict.
+// verdict with one line saying so. A failed doctor call can also be followed
+// by a read through the previous-account recovery door.
 //
 // Exit code is 0 on info-only / warning-only reports and non-zero when at
 // least one issue's severity is `error` or `fatal`, so scripts can branch on
@@ -79,9 +78,8 @@ export const hostDoctorCommand: CommandFn = async (
     readRunningHostIssues(),
   ]);
   const hostIssues = running.issues;
-  // A held host refuses `host.doctor` with every other verb but answers what
-  // it still holds for the previous account.
-  const previousAccount = running.verbRefused
+  // The ordinary doctor call can fail before the recovery door is reached.
+  const previousAccount = running.shouldReadHold
     ? await readPreviousAccountIssue()
     : null;
   const issues =
@@ -123,15 +121,17 @@ function withThisProcessPathIssue(
 
 /**
  * `issues`: the host's list, or null when there is none to have.
- * `verbRefused`: the host refused `host.doctor` as a verb it does not take
- * from this sign-in now.
+ * `shouldReadHold`: the doctor call failed and the recovery door may answer.
  */
 interface RunningHostIssues {
   readonly issues: readonly HostDoctorIssue[] | null;
-  readonly verbRefused: boolean;
+  readonly shouldReadHold: boolean;
 }
 
-const NO_HOST_ISSUES: RunningHostIssues = { issues: null, verbRefused: false };
+const NO_HOST_ISSUES: RunningHostIssues = {
+  issues: null,
+  shouldReadHold: false,
+};
 
 /**
  * The running host's issue list, or null when there is none to have.
@@ -190,7 +190,7 @@ async function readRunningHostIssues(): Promise<RunningHostIssues> {
     // command reads the host it shares a machine with and prints every issue.
     return {
       issues: response.status === "ok" ? response.issues : null,
-      verbRefused: false,
+      shouldReadHold: response.status !== "ok",
     };
   } catch (err) {
     createCliLogger(config.environment).info(
@@ -202,8 +202,7 @@ async function readRunningHostIssues(): Promise<RunningHostIssues> {
     );
     return {
       issues: null,
-      verbRefused:
-        err instanceof HostRpcError && err.code === "VERB_NOT_ALLOWED",
+      shouldReadHold: true,
     };
   }
 }

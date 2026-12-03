@@ -308,21 +308,24 @@ function hostNotYet(): RetryableTransportError {
   });
 }
 
-/** A held host: refuses `host.doctor` and leaves the previous-account read to `read`. */
-function refuseDoctorVerb(read: () => Promise<unknown>): void {
+/** A held host: the ordinary Doctor call fails before the recovery read. */
+function failDoctorBeforeDispatch(
+  failure: () => Error,
+  read: () => Promise<unknown>,
+): void {
   mocks.callHostRpcMock.mockImplementation((method: string) =>
-    method === "host.previousAccount.read"
-      ? read()
-      : Promise.reject(
-          new HostRpcError({
-            code: "VERB_NOT_ALLOWED",
-            message: "not allowed",
-            requestId: "held-doctor",
-            method,
-            fatalDetails: null,
-          }),
-        ),
+    method === "host.previousAccount.read" ? read() : Promise.reject(failure()),
   );
+}
+
+function doctorVerbRefusal(): HostRpcError {
+  return new HostRpcError({
+    code: "VERB_NOT_ALLOWED",
+    message: "not allowed",
+    requestId: "held-doctor",
+    method: "host.doctor",
+    fatalDetails: null,
+  });
 }
 
 const otherHostPid = process.ppid + 1;
@@ -332,24 +335,56 @@ describe("hostDoctorCommand asks the running host", () => {
     mocks.readHostPidMetadataMock.mockResolvedValue(hostMetadata(otherHostPid));
   });
 
-  it("reports a held host, which refuses host.doctor and answers what it still holds", async () => {
-    refuseDoctorVerb(() => Promise.resolve(HELD_PREVIOUS_ACCOUNT));
+  it.each([
+    {
+      name: "cannot mint the ordinary host grant",
+      expectedDoctorAttempts: 1,
+      failure: () =>
+        cliError({
+          code: CLI_ERROR_CODES.AUTH_NO_CREDENTIALS,
+          message: "sign in",
+          details: null,
+          exitCode: 1,
+        }),
+    },
+    {
+      name: "is refused while the host restarts",
+      expectedDoctorAttempts: 10,
+      failure: previousAccountRestartRefusal,
+    },
+    {
+      name: "loses transport before dispatch",
+      expectedDoctorAttempts: 1,
+      failure: () => requestFailure,
+    },
+  ])(
+    "reports a held host when Doctor $name",
+    async ({ failure, expectedDoctorAttempts }) => {
+      failDoctorBeforeDispatch(failure, () =>
+        Promise.resolve(HELD_PREVIOUS_ACCOUNT),
+      );
 
-    const result = await hostDoctorCommand(makeCtx());
+      const result = await hostDoctorCommand(makeCtx());
 
-    expect(result.human).toContain(
-      [
-        "Doctor found 1 issue.",
-        "",
-        "✗ PREVIOUS_ACCOUNT_SETTINGS Previous account's settings are still here: 4 settings and 1 sign-in in Claude Code.",
-        "  Fix: traycer host remove-previous",
-        "",
-        "Lifecycle:",
-      ].join("\n"),
-    );
-    expect(result.human).toContain("Lifecycle mode");
-    expect(result.exitCode).toBe(1);
-  });
+      expect(result.human).toContain(
+        [
+          "Doctor found 1 issue.",
+          "",
+          "✗ PREVIOUS_ACCOUNT_SETTINGS Previous account's settings are still here: 4 settings and 1 sign-in in Claude Code.",
+          "  Fix: traycer host remove-previous",
+          "",
+          "Lifecycle:",
+        ].join("\n"),
+      );
+      expect(result.human).toContain("Lifecycle mode");
+      expect(result.exitCode).toBe(1);
+      const calls = mocks.callHostRpcMock.mock.calls.map(([method]) => method);
+      expect(calls.filter((method) => method === "host.doctor")).toHaveLength(
+        expectedDoctorAttempts,
+      );
+      expect(calls.at(-1)).toBe("host.previousAccount.read");
+    },
+  );
 
   it("reports an error only the host knows, with the local lifecycle and no notice", async () => {
     const lifecycle: HostLifecycleSnapshot = {
@@ -378,6 +413,9 @@ describe("hostDoctorCommand asks the running host", () => {
     expect(result.human).toContain("HOST_CREDENTIAL_SAVE_FAILED");
     expect(result.human).not.toContain(LOCAL_ONLY_NOTICE);
     expect(result.exitCode).toBe(1);
+    expect(mocks.callHostRpcMock.mock.calls.map(([method]) => method)).toEqual([
+      "host.doctor",
+    ]);
   });
 
   it("reports this process's PATH check, not the host's", async () => {
@@ -436,7 +474,7 @@ describe("hostDoctorCommand asks the running host", () => {
           return Promise.reject(previousAccountRestartRefusal());
         })
         .mockResolvedValue(HELD_PREVIOUS_ACCOUNT);
-      refuseDoctorVerb(read);
+      failDoctorBeforeDispatch(doctorVerbRefusal, read);
 
       const pending = hostDoctorCommand(makeCtx());
       await firstRead.promise;
@@ -475,7 +513,7 @@ describe("hostDoctorCommand asks the running host", () => {
           doctorResult({ issues: [localIssue] }),
         );
         const firstRead = Promise.withResolvers<void>();
-        refuseDoctorVerb(() => {
+        failDoctorBeforeDispatch(doctorVerbRefusal, () => {
           firstRead.resolve();
           return Promise.reject(failure());
         });
@@ -766,7 +804,7 @@ describe("hostDoctorCommand lease", () => {
       await vi.advanceTimersByTimeAsync(5_000);
       const result = await pending;
 
-      expect(mocks.callHostRpcMock).toHaveBeenCalledTimes(10);
+      expect(mocks.callHostRpcMock).toHaveBeenCalledTimes(11);
       expect(firstLine(result.human)).toBe(LOCAL_ONLY_NOTICE);
       expect(result.data).toEqual({
         issues: [localIssue],
