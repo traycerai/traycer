@@ -37,49 +37,66 @@ const DOCUMENT_START = "start";
 const DOCUMENT_END = "end";
 
 /**
- * A body as the list of its paragraphs. Each is written with the containers it
- * stands in and whether it starts the innermost one, so a list item, a table
- * cell and a plain paragraph are each one, and a change to one of them is told
- * apart from a change to the next.
+ * A body as the list of its paragraphs. One in a list item is written with the
+ * item and the list it stands in, and whether it is the first of the item. A
+ * block that is no paragraph and no plain list, such as a table, a quote or a
+ * list in a list, is one paragraph here: it must read the same as a whole.
  */
 interface Outline {
   readonly paragraphs: readonly string[];
   /**
-   * How many containers each paragraph has in common with the one before it.
-   * Two items of one list and one item in each of two lists differ only here.
+   * How many containers each paragraph has in common with the one before it: 2
+   * in one list item, 1 in one list. Two items of one list and one item in each
+   * of two lists differ only here.
    */
   readonly shared: readonly number[];
+}
+
+const LISTS: ReadonlySet<string> = new Set([
+  "bulletList",
+  "orderedList",
+  "taskList",
+]);
+
+/** A list whose items hold nothing but paragraphs and other blocks of text. */
+function isPlainList(block: ProseMirrorNode): boolean {
+  return (
+    LISTS.has(block.type.name) &&
+    block.childCount > 0 &&
+    block.children.every(
+      ({ children }) =>
+        children.length > 0 && children.every(({ isTextblock }) => isTextblock),
+    )
+  );
 }
 
 function outlineOf(body: ProseMirrorNode): Outline {
   const paragraphs: string[] = [];
   const shared: number[] = [];
-  let previous: readonly object[] = [];
-  const visit = (
-    node: ProseMirrorNode,
+  const add = (
+    paragraph: ProseMirrorNode,
     containers: readonly unknown[],
-    path: readonly object[],
+    common: number,
   ) => {
-    if (node.isTextblock || node.isAtom || node.childCount === 0) {
-      const apart = path.findIndex((step, depth) => previous[depth] !== step);
-      const common = apart === -1 ? path.length : apart;
-      const startsContainer = common < path.length;
-      paragraphs.push(
-        JSON.stringify([[...containers, startsContainer], node.toJSON()]),
-      );
-      shared.push(common);
-      previous = path;
-      return;
-    }
-    const within = [...containers, node.type.name, node.attrs];
-    const inside = [...path, {}];
-    node.forEach((child) => {
-      visit(child, within, inside);
-    });
+    paragraphs.push(JSON.stringify([containers, paragraph.toJSON()]));
+    shared.push(common);
   };
-  body.forEach((child) => {
-    visit(child, [], []);
-  });
+  for (const block of body.children) {
+    if (!isPlainList(block)) {
+      add(block, [], 0);
+      continue;
+    }
+    for (const [index, item] of block.children.entries())
+      for (const [at, paragraph] of item.children.entries()) {
+        const list = [block.type.name, block.attrs];
+        const inList = index === 0 ? 0 : 1;
+        add(
+          paragraph,
+          [...list, item.type.name, item.attrs, at === 0],
+          at === 0 ? inList : 2,
+        );
+      }
+  }
   return { paragraphs, shared };
 }
 
@@ -367,8 +384,8 @@ function isEmptyParagraph(paragraph: string): boolean {
 }
 
 function wordsOf(paragraph: string): readonly string[] {
-  const textOf = ({ text, content }: ParagraphJson): string =>
-    text ?? (content ?? []).map(textOf).join("");
+  const textOf = ({ content }: ParagraphJson): string =>
+    (content ?? []).map((child) => child.text ?? ` ${textOf(child)} `).join("");
   return (
     textOf(readParagraph(paragraph))
       .toLowerCase()
@@ -512,15 +529,21 @@ function joinDeletions(stretches: readonly Stretch[]): readonly Stretch[] {
 }
 
 /**
- * Whether `now` is `once` with words of somebody else in one place, and with
- * none of `gone` among them. All of `once` has to be in it: a paragraph that
- * was rewritten can be any of those that stood there.
+ * Whether `now` is the paragraph `once` with words of somebody else in one
+ * place, and with none of `gone` among them. The text cannot rule out that a
+ * deleted paragraph was rewritten to read so, but none of its own text is left
+ * then, so the deletion is there either way.
  */
 function reads(now: string, once: string, gone: ReadonlySet<string>): boolean {
   const words = wordsOf(now);
   const kept = wordsOf(once);
   const added = words.length - kept.length;
-  if (kept.length === 0 || added < 0) return false;
+  const isText = [now, once].every((paragraph) =>
+    readParagraph(paragraph).content?.every(
+      ({ content }) => content === undefined,
+    ),
+  );
+  if (!isText || kept.length === 0 || added < 0) return false;
   let head = 0;
   while (head < kept.length && words[head] === kept[head]) head += 1;
   return (
@@ -566,9 +589,7 @@ function isGroupedAlike(
 
 /**
  * Nothing else stands where the window deleted: the paragraphs around it are
- * next to what it left there, or to each other. One that reads as the deleted
- * one did cannot tell which of them is gone, so the next one that reads
- * differently is taken.
+ * next to what it left there, or to each other.
  *
  * Where others changed those too, whatever is between the next paragraphs that
  * are still there must have stood there after the deletion. One that did not
@@ -581,11 +602,14 @@ function holdsDeletion(
   copy: BoundedBody,
 ): boolean {
   const { past, from, to } = stretch;
-  let left = from - 1;
-  let right = to;
-  while (past.includes(body.paragraphs[left])) left -= 1;
-  while (past.includes(body.paragraphs[right])) right += 1;
-  if (holdsRun(sliceOutline(body, left, right + 1), body, copy)) return true;
+  const standsOnce = (paragraph: string) =>
+    body.count(paragraph) === 1 && copy.count(paragraph) === 1;
+  if (
+    standsOnce(body.paragraphs[from - 1]) &&
+    standsOnce(body.paragraphs[to]) &&
+    holdsRun(sliceOutline(body, from - 1, to + 1), body, copy)
+  )
+    return true;
   const around = landmarksAround(stretch, body, copy);
   if (around === null || !around.hasParagraph) return false;
   const [wanted, found] = around.between;
@@ -618,12 +642,9 @@ function holdsBetweenSameParagraphs(
 ): boolean {
   const { was, is, from, to } = stretch;
   const run = sliceOutline(body, from, to);
-  if (
-    is.every(isEmptyParagraph) ||
-    placesOf(run, body).length !== 1 ||
-    placesOf(run, copy).length !== 1
-  )
-    return false;
+  const places = placesOf(run, copy);
+  if (places.length !== 1 || placesOf(run, body).length !== 1) return false;
+  const [at] = places;
   const replaced = was.filter((paragraph) => !isEmptyParagraph(paragraph));
   const before = countOf(was);
   const after = countOf(is);
@@ -631,13 +652,46 @@ function holdsBetweenSameParagraphs(
     body.count(paragraph) - after(paragraph) + before(paragraph) === 1;
   if (!replaced.every(stoodOnce)) return false;
   const around = landmarksAround(stretch, body, copy);
+  if (around === null || (replaced.length === 0 && !around.hasParagraph))
+    return false;
+  const [, found] = around.between;
+  return at >= found.from && at + to - from <= found.to;
+}
+
+/**
+ * Whether a paragraph of the stretch is blank, or reads as one that stands
+ * elsewhere in the body or the copy. Then it is not sure which of them is gone.
+ */
+function canBeMistaken(
+  { was, past, is }: OwnStretch,
+  body: BoundedBody,
+  copy: BoundedBody,
+): boolean {
+  const inStretch = countOf(is);
   return (
-    around !== null &&
-    (replaced.length > 0 || around.hasParagraph) &&
-    placesOf(run, copy).every(
-      (at) =>
-        at >= around.between[1].from && at + to - from <= around.between[1].to,
+    [...was, ...is].some(isEmptyParagraph) ||
+    [...past, ...is].some(
+      (paragraph) =>
+        !isEmptyParagraph(paragraph) &&
+        (body.count(paragraph) > inStretch(paragraph) ||
+          copy.count(paragraph) > inStretch(paragraph)),
     )
+  );
+}
+
+/** Everything reads the same from one landmark to the other. */
+function isSameBetweenLandmarks(
+  stretch: OwnStretch,
+  body: BoundedBody,
+  copy: BoundedBody,
+): boolean {
+  const around = landmarksAround(stretch, body, copy);
+  if (around === null) return false;
+  const [wanted, found] = around.between;
+  const run = sliceOutline(body, wanted.from - 1, wanted.to + 1);
+  return (
+    wanted.to - wanted.from === found.to - found.from &&
+    placesOf(run, copy).includes(found.from - 1)
   );
 }
 
@@ -648,7 +702,13 @@ function holdsStretch(
 ): boolean {
   const { from, to } = stretch;
   if (!holdsOutcome(stretch, body, copy)) return false;
-  if (deletesParagraph(stretch)) return holdsDeletion(stretch, body, copy);
+  const deletes = deletesParagraph(stretch);
+  if (
+    stretch.is.some(isEmptyParagraph) ||
+    (deletes && canBeMistaken(stretch, body, copy))
+  )
+    return isSameBetweenLandmarks(stretch, body, copy);
+  if (deletes) return holdsDeletion(stretch, body, copy);
   const standsAtSameIndex =
     copy.paragraphs.length === body.paragraphs.length &&
     placesOf(sliceOutline(body, from, to), copy).includes(from);
@@ -663,8 +723,8 @@ function holdsStretch(
 /**
  * Whether `copy` holds every change this window made, each at its own place:
  * the paragraphs it changed read there as they do in the body the changes were
- * read from, marks and containers included, and those it deleted are gone. What else differs
- * does not matter. Somebody else's change in one of its paragraphs makes the
+ * read from, marks and containers included, and those it deleted are gone.
+ * What else differs does not matter. Somebody else's change in one of its paragraphs makes the
  * answer false, and a word elsewhere in the copy is never taken for it.
  *
  * A wrong "false" waits, or writes the change again, which a person can see. A
