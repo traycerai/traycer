@@ -22,7 +22,11 @@ import {
   hostRpcRegistry,
   hostStreamRpcRegistry,
 } from "@traycer/protocol/host/index";
-import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
+import { CURRENT_CLIENT_COMPATIBILITY_EPOCH } from "@traycer/protocol/framework/client-identity";
+import {
+  RELEASED_FLOOR_METHOD_NAMES,
+  RELEASED_FLOOR_MINIMUM_EPOCH,
+} from "@traycer/protocol/host/released-floor";
 import { buildProtocolSurface } from "@traycer/protocol/framework/surface-build";
 import {
   checkSurfaceCompatibility,
@@ -208,7 +212,7 @@ function statusRegistry(response: z.ZodType): UncheckedVersionedRpcRegistry {
   };
 }
 
-describe("below-floor surface admission", () => {
+describe("released baseline surface admission", () => {
   it("reports missing non-status methods as advisory", () => {
     const mine = surfaceOfUnary(
       statusRegistry(z.object({ ready: z.boolean() })),
@@ -254,7 +258,7 @@ describe("below-floor surface admission", () => {
     ).toBe(true);
   });
 
-  it("keeps a missing method fatal for a baseline at the floor", () => {
+  it("keeps a missing method fatal for a baseline from the current epoch", () => {
     const mine = surfaceOfUnary(
       statusRegistry(z.object({ ready: z.boolean() })),
     );
@@ -267,7 +271,10 @@ describe("below-floor surface admission", () => {
       theirs: baseline,
       theirsLabel: "current-client",
       exceptions: [],
-      admission: { theirsClientEpoch: 4, releasedFloorMinimumEpoch: 4 },
+      admission: {
+        theirsClientEpoch: CURRENT_CLIENT_COMPATIBILITY_EPOCH,
+        releasedFloorMinimumEpoch: RELEASED_FLOOR_MINIMUM_EPOCH,
+      },
     });
     expect(
       result.blocking.some((finding) => finding.method === "host.optional"),
