@@ -4562,11 +4562,13 @@ export class AuthService
   }
 
   /**
-   * Whether `bearer` is still the live one, which an adoption or an account
-   * switch can replace while its renewal is in flight, and inside the refresh
-   * scheduler's lead window.
+   * Whether the refresh scheduler is retrying `bearer`'s renewal: it runs for a
+   * confirmed session only, and inside its lead window. `bearer` must still be
+   * the live one, which an adoption or an account switch can replace while its
+   * renewal is in flight.
    */
   private isLiveRenewalDue(bearer: string): boolean {
+    if (useAuthStore.getState().status !== "signed-in") return false;
     if (this.currentBearer !== bearer) return false;
     const expiresAtMs = readAccessTokenExpiryMs(bearer);
     return (

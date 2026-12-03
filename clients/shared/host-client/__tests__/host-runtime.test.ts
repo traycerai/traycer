@@ -866,6 +866,107 @@ describe("HostRuntime host-token era lifecycle", () => {
     }
   });
 
+  const LOCAL = "era-runtime-local";
+
+  it("keeps a computer delayed by its own renewal through a failed and then renewed sign-in, until its own next renewal answers", async () => {
+    const { runtime, provider, runnerHost, hostTokenRenewals } = buildRuntime({
+      initialSignedIn: { userId: "user-1", bearer: "tok-1" },
+    });
+    const first = deferred<HostTokenRenewal>();
+    const next = deferred<HostTokenRenewal>();
+    vi.spyOn(runnerHost.hostTokens, "renew")
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(next.promise);
+    try {
+      runtime.start();
+      useLocalHost(runnerHost);
+      provider.rotateCurrentBearer({ userId: "user-1", bearerToken: "tok-2" });
+      first.resolve({ kind: "renewed", delayed: [LOCAL] });
+      await first.promise;
+      provider.announceBearerRenewalDelayed();
+      provider.rotateCurrentBearer({ userId: "user-1", bearerToken: "tok-3" });
+
+      expect(hostTokenRenewals).toEqual([
+        { hostId: LOCAL, delayed: true },
+        { hostId: LOCAL, delayed: true },
+      ]);
+
+      next.resolve({ kind: "renewed", delayed: [] });
+      await next.promise;
+
+      expect(hostTokenRenewals).toEqual([
+        { hostId: LOCAL, delayed: true },
+        { hostId: LOCAL, delayed: true },
+        { hostId: LOCAL, delayed: false },
+      ]);
+    } finally {
+      runtime.dispose();
+    }
+  });
+
+  it("keeps a computer whose own renewal answers delayed during a failed sign-in renewal delayed after the sign-in is renewed, until its next own renewal answers", async () => {
+    const { runtime, provider, runnerHost, hostTokenRenewals } = buildRuntime({
+      initialSignedIn: { userId: "user-1", bearer: "tok-1" },
+    });
+    const pending = deferred<HostTokenRenewal>();
+    const next = deferred<HostTokenRenewal>();
+    vi.spyOn(runnerHost.hostTokens, "renew")
+      .mockReturnValueOnce(pending.promise)
+      .mockReturnValueOnce(next.promise);
+    try {
+      runtime.start();
+      useLocalHost(runnerHost);
+      provider.rotateCurrentBearer({ userId: "user-1", bearerToken: "tok-2" });
+      provider.announceBearerRenewalDelayed();
+      pending.resolve({ kind: "renewed", delayed: [LOCAL] });
+      await pending.promise;
+      provider.rotateCurrentBearer({ userId: "user-1", bearerToken: "tok-3" });
+
+      expect(hostTokenRenewals).toEqual([{ hostId: LOCAL, delayed: true }]);
+
+      next.resolve({ kind: "renewed", delayed: [] });
+      await next.promise;
+
+      expect(hostTokenRenewals).toEqual([
+        { hostId: LOCAL, delayed: true },
+        { hostId: LOCAL, delayed: false },
+      ]);
+    } finally {
+      runtime.dispose();
+    }
+  });
+
+  it("starts a person who signs in again with no delay of their own: the renewed sign-in ends the one it caused", async () => {
+    const { runtime, provider, runnerHost, hostTokenRenewals } = buildRuntime({
+      initialSignedIn: { userId: "user-1", bearer: "tok-1" },
+    });
+    const earlier = deferred<HostTokenRenewal>();
+    const unanswered = deferred<HostTokenRenewal>();
+    vi.spyOn(runnerHost.hostTokens, "renew")
+      .mockReturnValueOnce(earlier.promise)
+      .mockReturnValueOnce(unanswered.promise);
+    try {
+      runtime.start();
+      useLocalHost(runnerHost);
+      provider.rotateCurrentBearer({ userId: "user-1", bearerToken: "tok-2" });
+      earlier.resolve({ kind: "renewed", delayed: [LOCAL] });
+      await earlier.promise;
+      provider.signOut();
+      signInProvider(provider, "user-1", "tok-3");
+
+      provider.announceBearerRenewalDelayed();
+      provider.rotateCurrentBearer({ userId: "user-1", bearerToken: "tok-4" });
+
+      expect(hostTokenRenewals).toEqual([
+        { hostId: LOCAL, delayed: true },
+        { hostId: LOCAL, delayed: true },
+        { hostId: LOCAL, delayed: false },
+      ]);
+    } finally {
+      runtime.dispose();
+    }
+  });
+
   it("keeps the delay when a computer-token renewal that began before the failed sign-in renewal answers after it", async () => {
     const { runtime, provider, runnerHost, hostTokenRenewals } = buildRuntime({
       initialSignedIn: { userId: "user-1", bearer: "tok-1" },

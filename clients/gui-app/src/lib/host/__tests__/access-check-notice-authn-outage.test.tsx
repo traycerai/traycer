@@ -71,8 +71,9 @@ async function settle(): Promise<void> {
 /** Signed in, the computer's host-token held, the clock faked, the notice not shown. */
 async function startSignedInHoldingToken(
   signInLifeMs: number,
+  bootService: Service,
 ): Promise<Harness> {
-  let service: Service = "answering";
+  let service: Service = bootService;
   let refreshCalls = 0;
   let refreshAttempts = 0;
   let sessionListAnswers = 0;
@@ -150,18 +151,23 @@ async function startSignedInHoldingToken(
     displayName: "outage-mac",
     availability: "available",
   });
-  await env.auth.start();
+  const starting = env.auth.start();
+  // The identity checks of a start with the service away are retried on the clock.
+  if (bootService !== "answering") await vi.advanceTimersByTimeAsync(MINUTE_MS);
+  await starting;
   env.binding.runtime.start();
   await settle();
 
-  const minted = await env.runnerHost.hostTokens.obtain(
-    USER_ID,
-    COMPUTER,
-    false,
-    { signal: null, owner: null },
-  );
-  expect(minted.kind).toBe("ok");
-  expect(env.runnerHost.hostTokens.current(USER_ID, COMPUTER)).not.toBeNull();
+  if (bootService === "answering") {
+    const minted = await env.runnerHost.hostTokens.obtain(
+      USER_ID,
+      COMPUTER,
+      false,
+      { signal: null, owner: null },
+    );
+    expect(minted.kind).toBe("ok");
+    expect(env.runnerHost.hostTokens.current(USER_ID, COMPUTER)).not.toBeNull();
+  }
 
   act(() => {
     useSelectionAuthorityStore.getState().applyKernelSnapshot({
@@ -234,7 +240,7 @@ describe("the access-check line while the sign-in service cannot be reached", ()
   });
 
   it("shows the line, and signs nobody out, once the clock passes the sign-in's renewal while the service is unreachable", async () => {
-    harness = await startSignedInHoldingToken(THIRTY_MINUTES_MS);
+    harness = await startSignedInHoldingToken(THIRTY_MINUTES_MS, "answering");
     harness.setService("unreachable");
 
     // Past the 20 minutes at which the 30-minute sign-in is renewed, and past
@@ -249,7 +255,7 @@ describe("the access-check line while the sign-in service cannot be reached", ()
   });
 
   it("takes the line away by itself when the service returns and the next renewal succeeds", async () => {
-    harness = await startSignedInHoldingToken(THIRTY_MINUTES_MS);
+    harness = await startSignedInHoldingToken(THIRTY_MINUTES_MS, "answering");
     harness.setService("unreachable");
     // Past the 30-minute sign-in's own expiry.
     await advance(40 * MINUTE_MS);
@@ -264,7 +270,7 @@ describe("the access-check line while the sign-in service cannot be reached", ()
   });
 
   it("leaves a computer that cannot be used under its blocking state through the renewal's failing retries", async () => {
-    harness = await startSignedInHoldingToken(THIRTY_MINUTES_MS);
+    harness = await startSignedInHoldingToken(THIRTY_MINUTES_MS, "answering");
     harness.setService("unreachable");
     noteHostTokenRefusal(COMPUTER, "token-unavailable");
 
@@ -276,7 +282,7 @@ describe("the access-check line while the sign-in service cannot be reached", ()
   });
 
   it("shows no line when a repair that renews a sign-in with hours left cannot reach the service", async () => {
-    harness = await startSignedInHoldingToken(4 * 60 * MINUTE_MS);
+    harness = await startSignedInHoldingToken(4 * 60 * MINUTE_MS, "answering");
     harness.setService("unreachable");
     harness.answerNextSessionsList();
 
@@ -289,7 +295,7 @@ describe("the access-check line while the sign-in service cannot be reached", ()
   });
 
   it("takes the line away when this window's sign-in renewal succeeds, though the computer's own renewal is left to another window", async () => {
-    harness = await startSignedInHoldingToken(THIRTY_MINUTES_MS);
+    harness = await startSignedInHoldingToken(THIRTY_MINUTES_MS, "answering");
     vi.spyOn(harness.env.runnerHost.hostTokens, "renew").mockReturnValue(
       new Promise(() => undefined),
     );
@@ -304,7 +310,7 @@ describe("the access-check line while the sign-in service cannot be reached", ()
   });
 
   it("raises nothing for a renewal that fails after the live sign-in was replaced by another account's", async () => {
-    harness = await startSignedInHoldingToken(5 * MINUTE_MS);
+    harness = await startSignedInHoldingToken(5 * MINUTE_MS, "answering");
     const replacement = jwtLivingFor(5 * MINUTE_MS, OTHER_USER_ID);
     harness.refuseSignIn(harness.signInToken);
     harness.knowSignInAs(replacement, OTHER_USER_ID);
@@ -333,8 +339,25 @@ describe("the access-check line while the sign-in service cannot be reached", ()
     expect(screen.queryByTestId("access-check-notice")).toBeNull();
   });
 
+  it("shows no line for a session that is not confirmed, whose renewal nothing will retry", async () => {
+    harness = await startSignedInHoldingToken(5 * MINUTE_MS, "unreachable");
+    expect(useAuthStore.getState().status).toBe("unverified");
+    harness.refuseSignIn(harness.signInToken);
+    harness.setService("answering");
+    harness.holdNextRefresh();
+
+    const checking = harness.env.auth.revalidateCurrentContext();
+    await vi.waitFor(() => expect(harness?.refreshAttempts()).toBe(1));
+    expect(useAuthStore.getState().status).toBe("unverified");
+    harness.failHeldRefresh();
+    await checking;
+
+    expect(useAuthStore.getState().status).toBe("unverified");
+    expect(screen.queryByTestId("access-check-notice")).toBeNull();
+  });
+
   it("control: shows the line while only the computer's host token is refused, and takes it away once it is granted again", async () => {
-    harness = await startSignedInHoldingToken(THIRTY_MINUTES_MS);
+    harness = await startSignedInHoldingToken(THIRTY_MINUTES_MS, "answering");
     harness.setService("host-token-refused");
 
     await advance(25 * MINUTE_MS);

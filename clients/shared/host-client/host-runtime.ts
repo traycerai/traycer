@@ -104,7 +104,22 @@ export interface HostRuntimeOptions<Registry extends VersionedRpcRegistry> {
   readonly selectedHostId: () => string | null;
 }
 
-/** One person's place for one host id in the order of renewals. */
+/** Why one person's access check of one host is delayed, if it is. */
+interface HostRenewalRecord {
+  /** The latest host-token renewal's place in the order of renewals. */
+  readonly place: number;
+  /** The last host-token renewal that answered was delayed. */
+  readonly tokenDelay: boolean;
+  /** A sign-in renewal failed, and none has succeeded since. */
+  readonly signInDelay: boolean;
+}
+
+const NO_RENEWAL: HostRenewalRecord = {
+  place: 0,
+  tokenDelay: false,
+  signInDelay: false,
+};
+
 function keyOf(userId: string, hostId: string): string {
   return `${userId}\u0000${hostId}`;
 }
@@ -222,6 +237,7 @@ export class HostRuntime<Registry extends VersionedRpcRegistry> {
 
     this.contextUnsubscribe = this.requestContextProvider.onChange(
       (ctx, era) => {
+        this.latestRenewal.clear();
         this.hostClient.setRequestContext(ctx);
         // The era comes FROM the emission and is passed through untouched -
         // not rebuilt here out of `ctx` plus a generation read, and not left
@@ -270,9 +286,13 @@ export class HostRuntime<Registry extends VersionedRpcRegistry> {
       this.requestContextProvider.onBearerRenewalDelayed(() => {
         const userId = this.requestContextProvider.current()?.identity.userId;
         if (userId === undefined) return;
-        const hostIds = this.hostsInUse(userId);
-        this.startRenewal(userId, hostIds);
-        for (const hostId of hostIds) this.onHostTokenRenewal(hostId, true);
+        for (const hostId of this.hostsInUse(userId)) {
+          this.latestRenewal.set(keyOf(userId, hostId), {
+            ...this.renewalOf(userId, hostId),
+            signInDelay: true,
+          });
+          this.onHostTokenRenewal(hostId, true);
+        }
       });
 
     // A session that has just been CONFIRMED by the account's servers, with the
@@ -326,17 +346,10 @@ export class HostRuntime<Registry extends VersionedRpcRegistry> {
   // replaces a newer renewal's verdict. A renewal is for a person and host id,
   // not for a host process, so no process is compared.
   private renewalsStarted = 0;
-  private readonly latestRenewal = new Map<string, number>();
-  // The place the last sign-in rotation's renewals took. Until the next one,
-  // only a sign-in renewal that could not reach authn takes a later place.
-  private lastRotation = 0;
+  private readonly latestRenewal = new Map<string, HostRenewalRecord>();
 
-  /** Takes the next place in the order for `hostIds`. */
-  private startRenewal(userId: string, hostIds: readonly string[]): number {
-    this.renewalsStarted += 1;
-    for (const hostId of hostIds)
-      this.latestRenewal.set(keyOf(userId, hostId), this.renewalsStarted);
-    return this.renewalsStarted;
+  private renewalOf(userId: string, hostId: string): HostRenewalRecord {
+    return this.latestRenewal.get(keyOf(userId, hostId)) ?? NO_RENEWAL;
   }
 
   // Only this computer's host and hosts with a live connection; any other host's
@@ -348,17 +361,18 @@ export class HostRuntime<Registry extends VersionedRpcRegistry> {
   }
 
   /**
-   * Ends the delay of every host the sign-in's own failed renewals delayed,
-   * also one no longer in use. It does not wait for the host's renewal, which
-   * may not answer until the next sign-in: another window renewed it first. A
-   * host delayed by its own renewal alone stays so until that succeeds.
+   * Ends the delay the sign-in's failed renewals caused, also for a host no
+   * longer in use. It does not wait for the host's renewal, which may not
+   * answer until the next sign-in: another window renewed it first. A host
+   * whose own renewal was delayed stays so until that succeeds.
    */
   private endSignInDelay(userId: string): void {
     const prefix = keyOf(userId, "");
-    for (const [key, place] of Array.from(this.latestRenewal)) {
-      if (place <= this.lastRotation || !key.startsWith(prefix)) continue;
-      this.latestRenewal.delete(key);
-      this.onHostTokenRenewal(key.slice(prefix.length), false);
+    for (const [key, record] of Array.from(this.latestRenewal)) {
+      if (!record.signInDelay || !key.startsWith(prefix)) continue;
+      this.latestRenewal.set(key, { ...record, signInDelay: false });
+      if (!record.tokenDelay)
+        this.onHostTokenRenewal(key.slice(prefix.length), false);
     }
   }
 
@@ -367,19 +381,32 @@ export class HostRuntime<Registry extends VersionedRpcRegistry> {
     if (userId === undefined) return;
     this.endSignInDelay(userId);
     const hostIds = this.hostsInUse(userId);
-    const started = this.startRenewal(userId, hostIds);
-    this.lastRotation = started;
     if (hostIds.length === 0) return;
     const tokens = this.runnerHost.hostTokens;
     const era = tokens.era(userId);
+    this.renewalsStarted += 1;
+    const started = this.renewalsStarted;
+    for (const hostId of hostIds)
+      this.latestRenewal.set(keyOf(userId, hostId), {
+        ...this.renewalOf(userId, hostId),
+        place: started,
+      });
     void tokens.renew(userId, hostIds).then(
       (renewal) => {
         // A renewal answered after this person left raises nothing for the
         // next one.
         if (renewal.kind !== "renewed" || tokens.era(userId) !== era) return;
-        for (const hostId of hostIds)
-          if (this.latestRenewal.get(keyOf(userId, hostId)) === started)
-            this.onHostTokenRenewal(hostId, renewal.delayed.includes(hostId));
+        for (const hostId of hostIds) {
+          const record = this.renewalOf(userId, hostId);
+          if (record.place !== started) continue;
+          const tokenDelay = renewal.delayed.includes(hostId);
+          this.latestRenewal.set(keyOf(userId, hostId), {
+            ...record,
+            tokenDelay,
+          });
+          // The sign-in's own delay stays until the sign-in is renewed.
+          if (!record.signInDelay) this.onHostTokenRenewal(hostId, tokenDelay);
+        }
       },
       () => undefined,
     );
