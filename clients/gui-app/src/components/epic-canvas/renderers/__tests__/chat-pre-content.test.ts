@@ -7,6 +7,7 @@ import type {
   HostReachabilityStatus,
 } from "@/hooks/agent/use-host-reachability";
 import { LINK_DOWN_ESCALATION_MS } from "@/lib/link-down-escalation";
+import { taskVerdictCopy } from "@/lib/chats/fatal-close-copy";
 import {
   CHAT_LOAD_DEADLINE_MS,
   chatLoadAttemptsThisWait,
@@ -717,6 +718,30 @@ describe("arms 1 and 2: the host's verdict", () => {
       code: "EPIC_ACCESS_DENIED",
     });
   });
+
+  it.each(["TASK_TOO_LARGE", "TASK_REPLICA_FULL"])(
+    "never says the task was deleted for the pool's size answer %s",
+    (code) => {
+      const details = {
+        code,
+        reason: `${code}: the pool could not hold this task`,
+        upgradeGuidance: null,
+      };
+      expect(taskVerdictCopy(details)).toBeNull();
+      const view = failed(details, false);
+      expect(view.headline).not.toMatch(/deleted/i);
+      expect(view.headline).not.toMatch(/access/i);
+      expect(view.code).toBe(code);
+      expect(
+        chatPreContentReport(
+          input({
+            session: { ...stream("closed", 0), fatalClose: details },
+          }),
+          5_000,
+        ).title,
+      ).not.toMatch(/deleted/i);
+    },
+  );
 
   it("words a verdict as a verdict under a dead lease and past the deadline", () => {
     const view = describeChatPreContent(

@@ -961,6 +961,14 @@ const NODE_A: EpicNodeRef = {
 
 const COMMENT_NODE_A: EpicNodeRef = { ...NODE_A, type: "spec" };
 
+const TICKET_NODE: EpicNodeRef = {
+  id: "artifact-ticket",
+  type: "ticket",
+  name: "Ticket",
+  instanceId: "instance-ticket",
+  hostId: "host-1",
+};
+
 const NODE_B: EpicNodeRef = {
   id: "artifact-b",
   type: "workspace-file",
@@ -2312,5 +2320,68 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     expect(JSON.stringify(retainedBody?.toJSON())).toContain(
       "outgoing local edit",
     );
+  });
+
+  describe("an open ticket the pool turns read-only (row 39)", () => {
+    async function typeUnsentText(rig: BodyRig): Promise<Editor> {
+      const editor = latestBodyEditor();
+      if (editor === undefined) {
+        throw new Error("the ticket body editor must be mounted to type in");
+      }
+      const writesBefore = rig.outboundWrites.length;
+      act(() => {
+        editor.chain().focus("end").insertContent(" unsent words").run();
+      });
+      await settleLeaseAttach(rig.handle);
+      await waitFor(() =>
+        expect(
+          rig.outboundWrites.length,
+          "typing in the ticket never reached the body lane",
+        ).toBeGreaterThan(writesBefore),
+      );
+      expect(editor.getText()).toContain("unsent words");
+      return editor;
+    }
+
+    it("keeps the unsent text on screen when the same document comes back read-only", async () => {
+      const rig = rigUnderTest();
+      await rig.announceEpoch("editor");
+      await mountTile(rig.handle, TICKET_NODE);
+      await rig.seedDoc(TICKET_NODE.id, "guid-ticket-same", false);
+      await typeUnsentText(rig);
+      const writesBeforeLock = rig.outboundWrites.length;
+
+      await rig.seedDoc(TICKET_NODE.id, "guid-ticket-same", true);
+
+      const content = screen.getByTestId("editor-content");
+      expect(content.dataset.editable).toBe("false");
+      expect(
+        content.textContent,
+        "the unsent text left the screen when the ticket turned read-only",
+      ).toContain("unsent words");
+      expect(rig.handle.store.getState().isDirty).toBe(true);
+      expect(rig.outboundWrites).toHaveLength(writesBeforeLock);
+    });
+
+    it("keeps the unsent text on screen when a replacement document arrives read-only", async () => {
+      const rig = rigUnderTest();
+      await rig.announceEpoch("editor");
+      await mountTile(rig.handle, TICKET_NODE);
+      await rig.seedDoc(TICKET_NODE.id, "guid-ticket-before", false);
+      await typeUnsentText(rig);
+      const writesBeforeLock = rig.outboundWrites.length;
+
+      await rig.seedDoc(TICKET_NODE.id, "guid-ticket-after", true);
+
+      const content = screen.getByTestId("editor-content");
+      expect(content.dataset.editorReady).toBe("true");
+      expect(content.dataset.editable).toBe("false");
+      expect(
+        content.textContent,
+        "the unsent text left the screen when the ticket was re-read read-only",
+      ).toContain("unsent words");
+      expect(rig.handle.store.getState().isDirty).toBe(true);
+      expect(rig.outboundWrites).toHaveLength(writesBeforeLock);
+    });
   });
 });

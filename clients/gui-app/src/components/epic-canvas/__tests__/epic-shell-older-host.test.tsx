@@ -53,6 +53,8 @@ import type { ConnectionManifest } from "@traycer/protocol/framework/index";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
 import {
   installHostConnectionRegistrySource,
   resetHostConnectionRegistryForTest,
@@ -104,6 +106,8 @@ import {
   assertTestFixture,
   FakePoolEndpoint,
   sendPoolTaskSnapshots,
+  type PoolEndpointSocket,
+  type PoolTaskSubscription,
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import { ESTABLISHING_DEADLINE_MS } from "@/lib/host/bounded-load-budgets";
 
@@ -1639,6 +1643,270 @@ describe("a task tab whose computer falls below the minimum host version", () =>
       });
       expect(screen.queryByTestId("epic-repoint-failure")).toBeNull();
       expect(screen.queryByTestId("tile-canvas-loading")).toBeNull();
+    });
+  });
+
+  describe("when the pool answers that it cannot hold the task (row 39)", () => {
+    const POOL_TITLE = "Pool task";
+
+    interface OpenedPoolTask {
+      readonly endpoint: FakePoolEndpoint;
+      readonly socket: PoolEndpointSocket;
+      readonly status: PoolTaskSubscription;
+      readonly state: PoolTaskSubscription;
+    }
+
+    function subscriptionTotal(endpoint: FakePoolEndpoint): number {
+      return endpoint.sockets.reduce(
+        (count, socket) => count + socket.subscriptions.length,
+        0,
+      );
+    }
+
+    /** The pool refuses to hold the task: both of its streams say so. */
+    function refuseTask(
+      opened: OpenedPoolTask,
+      code: string,
+      retryable: boolean,
+    ): void {
+      act(() => {
+        for (const { streamId } of [opened.status, opened.state]) {
+          opened.socket.sendFatal(streamId, {
+            code,
+            reason: `${code}: the pool cannot hold this task`,
+            retryable,
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+          });
+        }
+      });
+    }
+
+    async function openPoolTask(
+      kind: "fresh" | "held",
+      endpoint: FakePoolEndpoint,
+      beforeRender: () => void,
+    ): Promise<OpenedPoolTask> {
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      if (kind === "held") {
+        seams.effectiveHostId = WINDOW_HOST_ID;
+        const computerStreams = installStreams();
+        const view = renderFollowingTab(queryClient);
+        await waitFor(() => expect(computerStreams.opened()).toBe(1));
+        computerStreams.deliverSnapshot(0);
+        await waitForTaskShown();
+        installPoolEndpoint(endpoint);
+        beforeRender();
+        view.moveTo(POOL_HOST_ID);
+      } else {
+        seams.effectiveHostId = POOL_HOST_ID;
+        installPoolEndpoint(endpoint);
+        beforeRender();
+        renderFollowingTab(queryClient);
+      }
+      return waitFor(() => {
+        const socket = endpoint.sockets.at(0);
+        assertTestFixture(socket, "expected the pool to be dialled");
+        const status = socket.subscriptions.find(
+          ({ method }) => method === "epic.status.subscribe",
+        );
+        const state = socket.subscriptions.find(
+          ({ method }) => method === "epic.state.subscribe",
+        );
+        assertTestFixture(status, "expected the status subscription");
+        assertTestFixture(state, "expected the state subscription");
+        return { endpoint, socket, status, state };
+      });
+    }
+
+    function buttonLabels(card: HTMLElement): string[] {
+      return within(card)
+        .getAllByRole("button")
+        .map((button) => button.textContent);
+    }
+
+    it.each([
+      { kind: "fresh" as const, original: [] as string[] },
+      { kind: "held" as const, original: ["Open on original host"] },
+    ])(
+      "TASK_TOO_LARGE on open ($kind) says it can't load, offers no Retry, and never retries by itself",
+      async ({ kind, original }) => {
+        const endpoint = new FakePoolEndpoint(
+          `wss://pool.test/too-large-${kind}`,
+          { omittedStreamMethods: [], acknowledgeOpen: true },
+        );
+        const opened = await openPoolTask(kind, endpoint, () => undefined);
+
+        refuseTask(opened, "TASK_TOO_LARGE", false);
+
+        const card = await screen.findByTestId("epic-repoint-failure");
+        expect(
+          within(card).getByText("Couldn't load this task from Traycer cloud."),
+        ).toBeTruthy();
+        expect(
+          within(card).queryByRole("button", { name: "Retry" }),
+          "a Retry that can never work at this size is offered",
+        ).toBeNull();
+        expect(buttonLabels(card)).toEqual(["Connect a computer", ...original]);
+        expect(card.textContent).not.toMatch(/deleted/i);
+
+        const subscriptionsAtFailure = subscriptionTotal(endpoint);
+        const socketsAtFailure = endpoint.sockets.length;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS);
+        });
+        expect(
+          subscriptionTotal(endpoint),
+          "the app asked the pool for this task again on its own",
+        ).toBe(subscriptionsAtFailure);
+        expect(endpoint.sockets).toHaveLength(socketsAtFailure);
+        expect(screen.getByTestId("epic-repoint-failure")).toBe(card);
+      },
+    );
+
+    it("TASK_REPLICA_FULL on open keeps today's card with Retry, and Retry asks again", async () => {
+      const endpoint = new FakePoolEndpoint("wss://pool.test/replica-full", {
+        omittedStreamMethods: [],
+        acknowledgeOpen: true,
+      });
+      const opened = await openPoolTask("fresh", endpoint, () => undefined);
+
+      refuseTask(opened, "TASK_REPLICA_FULL", false);
+
+      const card = await screen.findByTestId("epic-repoint-failure");
+      expect(
+        within(card).getByText("Couldn't load this task from Traycer cloud."),
+      ).toBeTruthy();
+      expect(buttonLabels(card)).toEqual(["Retry"]);
+      expect(card.textContent).not.toMatch(/deleted/i);
+
+      const subscriptionsAtFailure = subscriptionTotal(endpoint);
+      fireEvent.click(within(card).getByRole("button", { name: "Retry" }));
+      await waitFor(() =>
+        expect(
+          subscriptionTotal(endpoint),
+          "Retry did not ask the pool for the task again",
+        ).toBeGreaterThan(subscriptionsAtFailure),
+      );
+    });
+
+    it("an unknown non-retryable pool code still shows today's card with Retry, as an older app does", async () => {
+      const endpoint = new FakePoolEndpoint("wss://pool.test/unknown-code", {
+        omittedStreamMethods: [],
+        acknowledgeOpen: true,
+      });
+      const opened = await openPoolTask("fresh", endpoint, () => undefined);
+
+      refuseTask(opened, "TASK_SOMETHING_NEWER", false);
+
+      const card = await screen.findByTestId("epic-repoint-failure");
+      expect(
+        within(card).getByText("Couldn't load this task from Traycer cloud."),
+      ).toBeTruthy();
+      expect(buttonLabels(card)).toEqual(["Retry"]);
+    });
+
+    it.each(["TASK_TOO_LARGE", "TASK_REPLICA_FULL"])(
+      "%s turning up on a task already open draws the card over it, which stays visible and read-only",
+      async (code) => {
+        const endpoint = new FakePoolEndpoint(
+          `wss://pool.test/open-then-${code}`,
+          { omittedStreamMethods: [], acknowledgeOpen: true },
+        );
+        const opened = await openPoolTask("fresh", endpoint, () => undefined);
+        sendPoolTaskSnapshots(opened.socket, "before-refusal", POOL_TITLE);
+        await waitForTaskShown();
+
+        refuseTask(opened, code, false);
+
+        const card = await screen.findByTestId("epic-repoint-failure");
+        const pane = screen.getByTestId("tile-canvas-stub");
+        const paneGate = pane.parentElement;
+        assertTestFixture(paneGate, "expected the task pane gate");
+        expect(paneGate.getAttribute("data-epic-repoint-read-only")).toBe(
+          "true",
+        );
+        expect(paneGate.hasAttribute("inert")).toBe(true);
+        expect(
+          (paneGate.compareDocumentPosition(card) &
+            Node.DOCUMENT_POSITION_FOLLOWING) !==
+            0,
+        ).toBe(true);
+        expect(card.parentElement?.classList.contains("z-50")).toBe(true);
+        expect(card.textContent).not.toMatch(/deleted/i);
+        expect(
+          within(card).queryByRole("button", { name: "Retry" }) === null,
+          "the card's Retry follows the code: none for too large, one for a full replica",
+        ).toBe(code === "TASK_TOO_LARGE");
+      },
+    );
+
+    it("a rename the pool refuses for size rolls the title back under the card, which has no Retry", async () => {
+      const endpoint = new FakePoolEndpoint(
+        "wss://pool.test/rename-refused-for-size",
+        { omittedStreamMethods: [], acknowledgeOpen: true },
+      );
+      let refuseRename: () => void = () => undefined;
+      const renameAnswered = new Promise<void>((resolve) => {
+        refuseRename = resolve;
+      });
+      const opened = await openPoolTask("fresh", endpoint, () => {
+        const installed = sessionHostClients.get(POOL_HOST_ID);
+        assertTestFixture(installed, "expected the pool session client");
+        sessionHostClients.set(POOL_HOST_ID, {
+          ...installed,
+          requestWithIdempotencyKey: async (method: string) => {
+            await renameAnswered;
+            const error = HostRpcError.fromWireEnvelope(
+              {
+                code: "E_WRITE_NOT_STARTED",
+                message: "The authoritative write did not start.",
+              },
+              "rename-refused-for-size",
+              method,
+            );
+            markTargetAnswer(error);
+            throw error;
+          },
+        });
+      });
+      sendPoolTaskSnapshots(opened.socket, "before-rename", POOL_TITLE);
+      await waitForTaskShown();
+      const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+      assertTestFixture(handle, "expected the open pool task");
+      await waitFor(() =>
+        expect(handle.store.getState().epic.title).toBe(POOL_TITLE),
+      );
+
+      const state = handle.store.getState();
+      const submission = state.submitWriteCommand({
+        kind: "update-epic-title",
+        title: "Renamed too large",
+        updatedAt: 2000,
+      });
+      if (submission === "busy") throw new Error("the rename was busy");
+      const commandId = await submission;
+      assertTestFixture(commandId, "the rename was not queued");
+      const settled = state.waitForWriteCommand(commandId);
+
+      refuseTask(opened, "TASK_TOO_LARGE", false);
+      refuseRename();
+
+      expect(await settled).toMatchObject({
+        state: "rejected",
+        resolution: { kind: "rejected", code: "E_WRITE_NOT_STARTED" },
+      });
+      await waitFor(() =>
+        expect(
+          handle.store.getState().epic.title,
+          "the refused rename's title stayed on screen",
+        ).toBe(POOL_TITLE),
+      );
+      const card = await screen.findByTestId("epic-repoint-failure");
+      expect(within(card).queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(screen.getByTestId("tile-canvas-stub")).toBeTruthy();
     });
   });
 });
