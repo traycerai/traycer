@@ -6,6 +6,7 @@ import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
 import type { DesktopPublishedHostSnapshot } from "../../../ipc-contracts/host-types";
 import type {
   DesktopAuthSessionSnapshot,
+  DesktopMenuSnapshot,
   MenuCommandId,
   WindowSummary,
 } from "../../../ipc-contracts/window-types";
@@ -27,6 +28,7 @@ import type {
 
 interface CapturedMenuItem {
   readonly id?: string;
+  readonly type?: string;
   readonly label?: string;
   readonly enabled?: boolean;
   readonly accelerator?: string;
@@ -45,6 +47,7 @@ const electronState = vi.hoisted(() => {
   const fromFrame = vi.fn();
   const getAllWebContents = vi.fn();
   const showMessageBox = vi.fn();
+  const pagesById = new Map<number, unknown>();
   type RendererListener = (event: unknown, payload: unknown) => void;
   let menuSync: ((...args: unknown[]) => unknown) | null = null;
   let menuInvoke: ((...args: unknown[]) => unknown) | null = null;
@@ -66,6 +69,7 @@ const electronState = vi.hoisted(() => {
     menuSync = sync;
     menuInvoke = invoke;
   };
+  const windowsByPage = new Map<unknown, unknown>();
   // A real class so `instanceof BrowserWindow` narrowing in the controller
   // works against the fake app windows below.
   class MockBrowserWindow {
@@ -75,18 +79,71 @@ const electronState = vi.hoisted(() => {
     static getFocusedWindow(): unknown {
       return getFocusedWindow();
     }
-    // No fake page is an app window's, so a guest reloads itself.
-    static fromWebContents(_contents: unknown): unknown {
-      return null;
+    // An app window's own page; a guest is no window's, so it reloads itself.
+    static fromWebContents(contents: unknown): unknown {
+      return windowsByPage.get(contents) ?? null;
     }
   }
+  // The application menu as the renderer menubar reads and runs it: Electron's
+  // `MenuItem.click(event, window, contents)` runs a template's
+  // `click(menuItem, window, event)`.
+  class MenuModel {
+    private readonly listeners = new Map<string, () => void>();
+    constructor(readonly items: readonly MenuItemModel[]) {}
+    on(event: string, listener: () => void): void {
+      this.listeners.set(event, listener);
+    }
+    emit(event: string): void {
+      this.listeners.get(event)?.();
+    }
+  }
+  interface MenuItemModel {
+    readonly id: string | undefined;
+    readonly label: string;
+    readonly type: string;
+    readonly visible: boolean;
+    readonly enabled: boolean;
+    readonly checked: boolean;
+    readonly accelerator: string | null;
+    readonly submenu: MenuModel | null;
+    readonly click: (event: unknown, window: unknown) => void;
+  }
+  const modelItem = (item: CapturedMenuItem): MenuItemModel => {
+    const model: MenuItemModel = {
+      id: item.id,
+      label: item.label ?? "",
+      type: item.type ?? (item.submenu === undefined ? "normal" : "submenu"),
+      visible: true,
+      enabled: item.enabled ?? true,
+      checked: false,
+      accelerator: item.accelerator ?? null,
+      submenu:
+        item.submenu === undefined
+          ? null
+          : new MenuModel(item.submenu.map(modelItem)),
+      click: (event, window) => {
+        item.click?.(model, window, {
+          triggeredByAccelerator:
+            Reflect.get(Object(event), "triggeredByAccelerator") === true,
+        });
+      },
+    };
+    return model;
+  };
+  let applicationMenu: { items: readonly MenuItemModel[] } | null = null;
   return {
-    setApplicationMenu: vi.fn(),
+    setApplicationMenu: vi.fn((menu: typeof applicationMenu) => {
+      applicationMenu = menu;
+    }),
+    getApplicationMenu: () => applicationMenu,
+    modelItem,
+    windowsByPage,
     getAllWindows,
     getFocusedWindow,
     fromFrame,
     getAllWebContents,
     showMessageBox,
+    pagesById,
     ipcRenderer: {
       on: (channel: string, listener: RendererListener): void => {
         const listeners =
@@ -127,9 +184,16 @@ vi.mock("electron", () => ({
   Menu: {
     buildFromTemplate: (template: readonly CapturedMenuItem[]) => {
       electronState.lastTemplate = template;
-      return { template };
+      const items = template.map(electronState.modelItem);
+      return {
+        template,
+        items,
+        getMenuItemById: (id: string) =>
+          items.find((item) => item.id === id) ?? null,
+      };
     },
     setApplicationMenu: electronState.setApplicationMenu,
+    getApplicationMenu: () => electronState.getApplicationMenu(),
   },
   BrowserWindow: electronState.MockBrowserWindow,
   app: {
@@ -148,6 +212,7 @@ vi.mock("electron", () => ({
     fromFrame: (...args: unknown[]) => electronState.fromFrame(...args),
     getAllWebContents: (...args: unknown[]) =>
       electronState.getAllWebContents(...args),
+    fromId: (id: number) => electronState.pagesById.get(id),
   },
 }));
 
@@ -168,6 +233,7 @@ import { app } from "electron";
 import log from "electron-log";
 import { buildMenuBridge } from "../../../electron-preload/menu-bridge";
 import { MenuController } from "../menu-controller";
+import { noteTabKey } from "../menu-reload-target";
 import {
   noteAppKeyHolder,
   noteHeldGuestFocus,
@@ -511,17 +577,25 @@ class MultiWindowRegistry extends EventEmitter implements MenuWindowRegistry {
   }
 }
 
+let nextPageId = 1;
+
 class FakeAppContents {
   private readonly emitter = new EventEmitter();
+  readonly id = nextPageId++;
   destroyed = false;
   devToolsFocused = false;
   focusedFrame: object | null = null;
   readonly toggleDevTools = vi.fn<() => void>();
+  readonly setIgnoreMenuShortcuts = vi.fn<(ignore: boolean) => void>();
   readonly reload = vi.fn<() => void>();
   readonly reloadIgnoringCache = vi.fn<() => void>();
   readonly send = vi.fn((channel: string, payload: unknown) => {
     electronState.dispatchRendererEvent(channel, payload);
   });
+
+  constructor() {
+    electronState.pagesById.set(this.id, this);
+  }
 
   on(event: string, listener: (...args: unknown[]) => void): this {
     this.emitter.on(event, listener);
@@ -566,6 +640,11 @@ class FakeAppWindow
   destroyed = false;
   parent: FakeAppWindow | null = null;
   readonly webContents = new FakeAppContents();
+
+  constructor() {
+    super();
+    electronState.windowsByPage.set(this.webContents, this);
+  }
 
   isDestroyed(): boolean {
     return this.destroyed;
@@ -782,7 +861,7 @@ function heldGuestWindows(platform: NodeJS.Platform): {
   return { ...first, controller, addWindow };
 }
 
-type Modifier = "control" | "meta" | "shift";
+type Modifier = "alt" | "control" | "meta" | "shift";
 
 /** A key-down reaching the app page; true when main claimed it. */
 function pressOnAppPage(
@@ -808,6 +887,7 @@ function keyDown(
 ): Input {
   return {
     ...personKey(key, code),
+    alt: modifiers.includes("alt"),
     control: modifiers.includes("control"),
     meta: modifiers.includes("meta"),
     shift: modifiers.includes("shift"),
@@ -816,34 +896,104 @@ function keyDown(
 
 /**
  * `heldGuestWindows`' guest as a tile no longer held, whose page has the
- * window's keyboard focus until `focusAppPage` moves it to the app page.
+ * window's keyboard focus until `focus` moves it to the app page or to
+ * `other`, a second tab in the window.
  */
 function focusedTile(platform: NodeJS.Platform): {
   readonly window: FakeAppWindow;
   readonly guest: FakeGuestContents;
+  readonly other: FakeGuestContents;
   readonly controller: MenuController;
-  readonly focusAppPage: () => void;
+  readonly focus: (page: FakeAppContents) => void;
 } {
   const { window, guest, controller } = heldGuestWindows(platform);
   noteHeldGuestFocus(guest, false);
-  const guestFrame = {};
-  const appFrame = {};
-  window.webContents.focusedFrame = guestFrame;
-  electronState.fromFrame.mockImplementation((frame: unknown) =>
-    frame === guestFrame
-      ? guest
-      : frame === appFrame
-        ? window.webContents
-        : undefined,
+  const other = new FakeGuestContents(window.webContents);
+  const frames = new Map<object, FakeAppContents>([
+    [{}, guest],
+    [{}, other],
+    [{}, window.webContents],
+  ]);
+  const focus = (page: FakeAppContents): void => {
+    window.webContents.focusedFrame =
+      [...frames].find(([, framePage]) => framePage === page)?.[0] ?? null;
+  };
+  electronState.fromFrame.mockImplementation((frame: object) =>
+    frames.get(frame),
   );
+  focus(guest);
+  return { window, guest, other, controller, focus };
+}
+
+/** The person's key-down reaching a tab's page, as the entry factory hears it. */
+function pressOnTab(
+  platform: NodeJS.Platform,
+  tab: FakeGuestContents,
+  key: string,
+  modifiers: readonly Modifier[],
+): void {
+  noteTabKey(tab, keyDown(key, `Key${key.toUpperCase()}`, modifiers), platform);
+}
+
+/**
+ * The renderer menubar of `window`, over the menu IPC: `open` reads the
+ * snapshot it reads as it opens, `choose` runs one of its items.
+ */
+function menubar(window: FakeAppWindow): {
+  readonly open: () => DesktopMenuSnapshot;
+  readonly choose: (
+    snapshot: DesktopMenuSnapshot,
+    menu: string,
+    label: string,
+  ) => void;
+} {
+  type InvokeHandler = Parameters<RunnerIpcBridge["handleInvoke"]>[1];
+  const handlers = new Map<string, InvokeHandler>();
+  const bridge: Pick<
+    RunnerIpcBridge,
+    "handleSync" | "handleInvoke" | "resolveSenderWindowId"
+  > = {
+    handleSync: () => undefined,
+    handleInvoke: (channel, handler) => {
+      handlers.set(channel, handler);
+    },
+    resolveSenderWindowId: () => "window-a",
+  };
+  registerMenuIpc(bridge as never);
+  const invoke = (channel: string, ...args: unknown[]): unknown => {
+    const handler = handlers.get(channel);
+    if (handler === undefined) throw new Error(`${channel} missing`);
+    return handler({ sender: window.webContents } as never, ...args);
+  };
   return {
-    window,
-    guest,
-    controller,
-    focusAppPage: () => {
-      window.webContents.focusedFrame = appFrame;
+    open: () => {
+      const snapshot = invoke(RunnerHostInvoke.menuGetSnapshot);
+      if (
+        typeof snapshot !== "object" ||
+        snapshot === null ||
+        !("menus" in snapshot)
+      ) {
+        throw new Error("menu snapshot missing");
+      }
+      return snapshot as DesktopMenuSnapshot;
+    },
+    choose: (snapshot, menu, label) => {
+      const item = snapshot.menus
+        .find((section) => section.label === menu)
+        ?.items.find((entry) => entry.label === label);
+      if (item === undefined) throw new Error(`${menu}/${label} missing`);
+      invoke(RunnerHostInvoke.menuExecuteItem, snapshot.revision, item.id);
     },
   };
+}
+
+/** The person's press on `window`'s app page, before Chromium moves focus for it. */
+function pressAppPage(window: FakeAppWindow): void {
+  window.webContents.emit(
+    "before-mouse-event",
+    { preventDefault: () => undefined },
+    { type: "mouseDown", x: 0, y: 0, button: "left" },
+  );
 }
 
 /**
@@ -883,6 +1033,9 @@ describe("MenuController", () => {
     electronState.fromFrame.mockReturnValue(undefined);
     electronState.getAllWebContents.mockReset();
     electronState.getAllWebContents.mockReturnValue([]);
+    // Pages of earlier tests are gone, with any reload key they took.
+    electronState.pagesById.clear();
+    electronState.windowsByPage.clear();
     configState.canOpenDevTools = true;
     electronState.lastTemplate = null;
     electronState.showMessageBox.mockReset();
@@ -1254,9 +1407,10 @@ describe("MenuController", () => {
     controller.dispose();
   });
 
-  it("runs Reload for a tab's Ctrl+R its page left", () => {
+  it("runs Reload for a tab's Ctrl+R its page left, on that tab", () => {
     const { window, guest, controller } = focusedTile("linux");
 
+    pressOnTab("linux", guest, "r", ["control"]);
     fireAccelerator("View", "Reload", window);
 
     expect(guest.reload).toHaveBeenCalledOnce();
@@ -1265,10 +1419,14 @@ describe("MenuController", () => {
   });
 
   it("runs Reload for nothing on the app page's Ctrl+R with a tab open, and Force Reload on the app page's key", () => {
-    const { window, guest, controller, focusAppPage } = focusedTile("linux");
-    focusAppPage();
+    const { window, guest, controller, focus } = focusedTile("linux");
+    focus(window.webContents);
 
+    expect(pressOnAppPage(window, "r", "KeyR", ["control"])).toBe(false);
     fireAccelerator("View", "Reload", window);
+    expect(pressOnAppPage(window, "R", "KeyR", ["control", "shift"])).toBe(
+      false,
+    );
     fireAccelerator("View", "Force Reload", window);
 
     expect(guest.reload).not.toHaveBeenCalled();
@@ -1277,15 +1435,158 @@ describe("MenuController", () => {
     controller.dispose();
   });
 
+  // The native menu runs a key's item only once the page that received it
+  // left it, and a busy page answers late: the person may have clicked
+  // another tab by then.
+  it.each([
+    ["linux", "Reload", "r", ["control"]],
+    ["linux", "Force Reload", "R", ["control", "shift"]],
+    ["darwin", "Reload", "r", ["meta"]],
+    ["darwin", "Force Reload", "R", ["meta", "shift"]],
+  ] as const)(
+    "on %s, runs %s for a tab's key on that tab after focus moved to another",
+    (platform, label, key, modifiers) => {
+      const { window, guest, other, controller, focus } = focusedTile(platform);
+
+      pressOnTab(platform, guest, key, modifiers);
+      focus(other);
+      fireAccelerator("View", label, window);
+
+      const ran = label === "Reload" ? guest.reload : guest.reloadIgnoringCache;
+      expect(ran).toHaveBeenCalledOnce();
+      expect(other.reload).not.toHaveBeenCalled();
+      expect(other.reloadIgnoringCache).not.toHaveBeenCalled();
+      expect(window.webContents.reload).not.toHaveBeenCalled();
+      expect(window.webContents.reloadIgnoringCache).not.toHaveBeenCalled();
+      controller.dispose();
+    },
+  );
+
+  it("runs the app page's Force Reload key on its window after focus moved to a tab", () => {
+    const { window, guest, controller, focus } = focusedTile("linux");
+    focus(window.webContents);
+
+    pressOnAppPage(window, "R", "KeyR", ["control", "shift"]);
+    focus(guest);
+    fireAccelerator("View", "Force Reload", window);
+
+    expect(window.webContents.reloadIgnoringCache).toHaveBeenCalledOnce();
+    expect(guest.reloadIgnoringCache).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("runs the app page's Ctrl+R off macOS for nothing after focus moved to a tab", () => {
+    const { window, guest, controller, focus } = focusedTile("linux");
+    focus(window.webContents);
+
+    pressOnAppPage(window, "r", "KeyR", ["control"]);
+    focus(guest);
+    fireAccelerator("View", "Reload", window);
+
+    expect(guest.reload).not.toHaveBeenCalled();
+    expect(window.webContents.reload).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("runs a later tab's Ctrl+R on that tab after an earlier tab took its own", () => {
+    const { window, guest, other, controller, focus } = focusedTile("linux");
+
+    pressOnTab("linux", guest, "r", ["control"]);
+    focus(other);
+    pressOnTab("linux", other, "r", ["control"]);
+    fireAccelerator("View", "Reload", window);
+
+    expect(guest.setIgnoreMenuShortcuts).toHaveBeenCalledExactlyOnceWith(true);
+    expect(other.reload).toHaveBeenCalledOnce();
+    expect(guest.reload).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
   it("runs Reload clicked in the menu with the app page focused", () => {
-    const { window, controller, focusAppPage } = focusedTile("linux");
-    focusAppPage();
+    const { window, controller, focus } = focusedTile("linux");
+    focus(window.webContents);
 
     menuItemInTopLevel("View", "Reload").click?.({}, window, {
       triggeredByAccelerator: false,
     });
 
     expect(window.webContents.reload).toHaveBeenCalledOnce();
+    controller.dispose();
+  });
+
+  // Chromium moves the focus out of the tab for the person's press on the
+  // menubar before the app page hears it, so the menubar may find nothing
+  // focused to restore before it runs the item.
+  it.each(["Reload", "Force Reload"] as const)(
+    "runs %s chosen in the menubar on the tab focus was in at the press that opened it",
+    (label) => {
+      const { window, guest, controller, focus } = focusedTile("linux");
+      const bar = menubar(window);
+
+      pressAppPage(window);
+      focus(window.webContents);
+      bar.choose(bar.open(), "View", label);
+
+      const ran = label === "Reload" ? guest.reload : guest.reloadIgnoringCache;
+      expect(ran).toHaveBeenCalledOnce();
+      expect(window.webContents.reload).not.toHaveBeenCalled();
+      expect(window.webContents.reloadIgnoringCache).not.toHaveBeenCalled();
+      controller.dispose();
+    },
+  );
+
+  it("runs a macOS View menu click on the page focused when the native menu opened", () => {
+    const { window, guest, other, controller, focus } = focusedTile("darwin");
+    electronState.getFocusedWindow.mockReturnValue(window);
+    const viewMenu = electronState
+      .getApplicationMenu()
+      ?.items.find((item) => item.label === "View")?.submenu;
+    if (viewMenu === undefined || viewMenu === null)
+      throw new Error("Missing native View menu");
+
+    viewMenu.emit("menu-will-show");
+    focus(other);
+    menuItemInTopLevel("View", "Force Reload").click?.({}, window, {
+      triggeredByAccelerator: false,
+    });
+
+    expect(guest.reloadIgnoringCache).toHaveBeenCalledOnce();
+    expect(other.reloadIgnoringCache).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("keeps consecutive menubar reloads on the tab when the first leaves focus in the menu", () => {
+    const { window, guest, controller, focus } = focusedTile("linux");
+    const bar = menubar(window);
+
+    pressAppPage(window);
+    focus(window.webContents);
+    const first = bar.open();
+    pressAppPage(window);
+    bar.choose(first, "View", "Reload");
+
+    pressAppPage(window);
+    const second = bar.open();
+    pressAppPage(window);
+    bar.choose(second, "View", "Force Reload");
+
+    expect(guest.reload).toHaveBeenCalledOnce();
+    expect(guest.reloadIgnoringCache).toHaveBeenCalledOnce();
+    expect(window.webContents.reloadIgnoringCache).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("runs Force Reload chosen in a menubar opened from the keyboard on the page with the focus", () => {
+    const { window, guest, controller, focus } = focusedTile("linux");
+    const bar = menubar(window);
+
+    pressAppPage(window);
+    focus(window.webContents);
+    pressOnAppPage(window, "v", "KeyV", ["alt"]);
+    bar.choose(bar.open(), "View", "Force Reload");
+
+    expect(window.webContents.reloadIgnoringCache).toHaveBeenCalledOnce();
+    expect(guest.reloadIgnoringCache).not.toHaveBeenCalled();
     controller.dispose();
   });
 

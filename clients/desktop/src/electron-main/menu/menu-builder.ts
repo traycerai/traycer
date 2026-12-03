@@ -16,8 +16,15 @@ import type { MenuState } from "./menu-state";
 
 export interface MenuBuildActions {
   command(command: MenuCommandId, senderWindow: BaseWindow | null): void;
-  /** Whether a browser tab's page holds `senderWindow`'s keyboard focus. */
-  tabHasFocus(senderWindow: BaseWindow | undefined): boolean;
+  /**
+   * Run a View reload item: for its key once the page that received the key
+   * left it (`byKey`), or as the person chose it in the menu.
+   */
+  reload(
+    item: ViewReloadItem,
+    senderWindow: BaseWindow | null,
+    byKey: boolean,
+  ): void;
   toggleAppDevTools(senderWindow: BaseWindow | undefined): void;
   focusWindow(windowId: string): void;
   openExternal(url: string): void;
@@ -242,14 +249,11 @@ function buildViewMenu(
         label: item.label,
         accelerator: item.accelerator,
         click: (_item, window, event) => {
-          if (
-            event.triggeredByAccelerator === true &&
-            !item.runsForAppPage &&
-            !actions.tabHasFocus(window)
-          ) {
-            return;
-          }
-          actions.command(item.command, window ?? null);
+          actions.reload(
+            item,
+            window ?? null,
+            event.triggeredByAccelerator === true,
+          );
         },
       }),
     ),

@@ -1,10 +1,4 @@
-import {
-  BrowserWindow,
-  Menu,
-  webContents,
-  type MenuItem,
-  type WebContents,
-} from "electron";
+import { BrowserWindow, Menu, type MenuItem, type WebContents } from "electron";
 import {
   DESKTOP_TOP_LEVEL_MENU_IDS,
   desktopTopLevelMenuItemId,
@@ -12,6 +6,7 @@ import {
   type DesktopMenuSection,
   type DesktopMenuSnapshot,
 } from "../../ipc-contracts/window-types";
+import { menubarPage, runMenubarItem } from "./menu-reload-target";
 
 interface MenuAction {
   readonly item: MenuItem;
@@ -21,6 +16,11 @@ interface MenuSnapshotBinding {
   readonly menu: Menu;
   readonly revision: number;
   readonly actions: ReadonlyMap<string, MenuAction>;
+  /**
+   * The page its items act on, read when the menubar read this snapshot: it
+   * reads one each time it opens.
+   */
+  readonly page: WebContents;
 }
 const revisions = new WeakMap<Menu, number>();
 const snapshots = new WeakMap<WebContents, MenuSnapshotBinding>();
@@ -53,7 +53,12 @@ export function readApplicationMenuSnapshot(
       items: projectItems(top.submenu?.items ?? [], id, [top], actions),
     });
   }
-  snapshots.set(sender, { menu, revision, actions });
+  snapshots.set(sender, {
+    menu,
+    revision,
+    actions,
+    page: menubarPage(sender),
+  });
   return { revision, menus };
 }
 
@@ -121,13 +126,10 @@ export function executeApplicationMenuItem(
   ) {
     throw new Error("This application menu action is unavailable.");
   }
-  // The renderer restores its original editor before invoking. Electron's
-  // documented click method handles native roles and checkbox/radio changes.
-  const focused = webContents.getFocusedWebContents();
-  const target =
-    focused !== null &&
-    BrowserWindow.fromWebContents(focused.hostWebContents ?? focused) === window
-      ? focused
-      : sender;
-  action.item.click({}, window, target);
+  // Electron's documented click method handles native roles and
+  // checkbox/radio changes.
+  const page = binding.page.isDestroyed() ? sender : binding.page;
+  runMenubarItem(binding.page, () => {
+    action.item.click({}, window, page);
+  });
 }

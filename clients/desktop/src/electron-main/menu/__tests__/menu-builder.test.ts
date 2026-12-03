@@ -24,7 +24,7 @@ const MENU_CLICK = { triggeredByAccelerator: false };
 /** Menu actions that do nothing, which a test spreads and overrides. */
 const NO_ACTIONS: MenuBuildActions = {
   command: () => undefined,
-  tabHasFocus: () => true,
+  reload: () => undefined,
   focusWindow: () => undefined,
   openExternal: () => undefined,
   toggleAppDevTools: () => undefined,
@@ -322,34 +322,33 @@ describe("buildApplicationMenu", () => {
     }
   });
 
-  it("registers Reload's key everywhere, and off macOS runs Reload for it only while a tab's page has the focus", () => {
+  it("registers Reload's key everywhere, and hands a key's run of each reload item to the reload action", () => {
     const senderWindow = { id: 7 };
     for (const platform of ["darwin", "win32", "linux"] as const) {
-      for (const tabHasFocus of [false, true]) {
-        const command = vi.fn();
-        const items = template(
-          buildApplicationMenu(buildState(platform), {
-            ...NO_ACTIONS,
-            command,
-            tabHasFocus: () => tabHasFocus,
-          }),
-        );
-        const viewMenu = menuByLabel(items, "View").submenu ?? [];
-        const reload = menuByLabel(viewMenu, "Reload");
+      const reload = vi.fn<MenuBuildActions["reload"]>();
+      const items = template(
+        buildApplicationMenu(buildState(platform), { ...NO_ACTIONS, reload }),
+      );
+      const viewMenu = menuByLabel(items, "View").submenu ?? [];
+      const reloadItem = menuByLabel(viewMenu, "Reload");
 
-        reload.click?.(null, senderWindow, { triggeredByAccelerator: true });
-        menuByLabel(viewMenu, "Force Reload").click?.(null, senderWindow, {
-          triggeredByAccelerator: true,
-        });
+      reloadItem.click?.(null, senderWindow, { triggeredByAccelerator: true });
+      menuByLabel(viewMenu, "Force Reload").click?.(null, senderWindow, {
+        triggeredByAccelerator: true,
+      });
 
-        expect(reload.registerAccelerator).toBeUndefined();
-        expect(command.mock.calls).toEqual([
-          ...(platform === "darwin" || tabHasFocus
-            ? [["view.reload", senderWindow]]
-            : []),
-          ["view.forceReload", senderWindow],
-        ]);
-      }
+      expect(reloadItem.registerAccelerator).toBeUndefined();
+      expect(
+        reload.mock.calls.map(([item, window, byKey]) => [
+          item.command,
+          item.runsForAppPage,
+          window,
+          byKey,
+        ]),
+      ).toEqual([
+        ["view.reload", platform === "darwin", senderWindow, true],
+        ["view.forceReload", true, senderWindow, true],
+      ]);
     }
   });
 
@@ -565,11 +564,11 @@ describe("buildApplicationMenu", () => {
   it("routes View Reload and Force Reload to the owning renderer instead of native roles", () => {
     const senderWindow = { id: 7 };
     for (const platform of ["darwin", "win32", "linux"] as const) {
-      const command = vi.fn();
+      const runReload = vi.fn<MenuBuildActions["reload"]>();
       const items = template(
         buildApplicationMenu(buildState(platform), {
           ...NO_ACTIONS,
-          command,
+          reload: runReload,
         }),
       );
       const viewMenu = menuByLabel(items, "View").submenu ?? [];
@@ -582,17 +581,17 @@ describe("buildApplicationMenu", () => {
       expect(forceReload.accelerator).toBe("Shift+CmdOrCtrl+R");
 
       reload.click?.(null, senderWindow, MENU_CLICK);
-      expect(command).toHaveBeenCalledExactlyOnceWith(
-        "view.reload",
-        senderWindow,
-      );
-
-      command.mockClear();
       forceReload.click?.(null, senderWindow, MENU_CLICK);
-      expect(command).toHaveBeenCalledExactlyOnceWith(
-        "view.forceReload",
-        senderWindow,
-      );
+      expect(
+        runReload.mock.calls.map(([item, window, byKey]) => [
+          item.command,
+          window,
+          byKey,
+        ]),
+      ).toEqual([
+        ["view.reload", senderWindow, false],
+        ["view.forceReload", senderWindow, false],
+      ]);
     }
   });
 

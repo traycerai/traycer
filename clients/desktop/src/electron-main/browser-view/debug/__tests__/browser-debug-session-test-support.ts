@@ -207,7 +207,8 @@ export class FakeWebContents
   extends EventEmitter
   implements BrowserViewWebContents
 {
-  readonly id = 1;
+  private static nextId = 1;
+  readonly id = FakeWebContents.nextId++;
   readonly focusedFrame = null;
   private readonly debuggerImpl = new FakeDebugger();
   /** Electron's native getter throws once the WebContents is destroyed. */

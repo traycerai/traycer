@@ -21,13 +21,32 @@ export function focusedPageIn(host: WebContents): WebContents {
     : (webContents.fromFrame(frame) ?? host);
 }
 
+/**
+ * The page the person is using in the window whose page is `host`: the guest
+ * its app page holds focus for, the page holding focus, or, with an inspector
+ * focused, the page it inspects.
+ */
+export function pageInUse(host: WebContents): WebContents {
+  const devTools = host.isDevToolsFocused();
+  const focused = focusedPageIn(host);
+  const heldGuest =
+    devTools || focused !== host ? undefined : heldGuestIn(host);
+  const target = heldGuest ?? focused;
+  return inspectedPage(target) ?? target;
+}
+
+/** A detached inspector's own page refers to the contents it inspects. */
+export function inspectedPage(inspector: WebContents): WebContents | undefined {
+  return webContents
+    .getAllWebContents()
+    .find((contents) => contents.devToolsWebContents === inspector);
+}
+
 /** Reload the page owning keyboard focus in this window, including a guest. */
 export function reloadFocusedPage(
   window: BaseWindow | undefined,
   ignoreCache: boolean,
-  requestWindowReload:
-    | ((owner: BrowserWindow, ignoreCache: boolean) => boolean | void)
-    | undefined,
+  requestWindowReload: RequestWindowReload | undefined,
 ): void {
   try {
     // Built-in detached DevTools has no BaseWindow; this lookup also recognizes
@@ -36,36 +55,43 @@ export function reloadFocusedPage(
     if (!(owner instanceof BrowserWindow) || owner.isDestroyed()) return;
     const host = owner.webContents;
     if (host.isDestroyed()) return;
-    const devTools = host.isDevToolsFocused();
-    const focused = focusedPageIn(host);
-    const heldGuest =
-      devTools || focused !== host ? undefined : heldGuestIn(host);
-    const target = heldGuest ?? focused;
-    if (target.isDestroyed()) return;
-    // Preserve Electron's reload-role behavior when a detached inspector owns
-    // the window: reload its inspected page, not the DevTools UI itself.
-    const page =
-      webContents
-        .getAllWebContents()
-        .find((contents) => contents.devToolsWebContents === target) ?? target;
-    if (page.isDestroyed()) return;
-    if (requestWindowReload !== undefined) {
-      // A detached DevTools window can own focus while inspecting a separate
-      // app renderer. Guests have no BrowserWindow whose root is that page.
-      const pageOwner =
-        page === host ? owner : BrowserWindow.fromWebContents(page);
-      if (
-        pageOwner !== null &&
-        pageOwner.webContents === page &&
-        requestWindowReload(pageOwner, ignoreCache) !== false
-      )
-        return;
-    }
-    if (ignoreCache) page.reloadIgnoringCache();
-    else page.reload();
+    reloadPage(owner, pageInUse(host), ignoreCache, requestWindowReload);
   } catch (error) {
     log.warn("[menu] reloadFocusedPage failed", error);
   }
+}
+
+type RequestWindowReload = (
+  owner: BrowserWindow,
+  ignoreCache: boolean,
+) => boolean | void;
+
+/**
+ * Reload `page`: a tab's or an inspected page itself, a window's own page
+ * through `requestWindowReload`. `owner` is the window the reload was asked
+ * in, if any, whose own page `page` may be.
+ */
+export function reloadPage(
+  owner: BrowserWindow | null,
+  page: WebContents,
+  ignoreCache: boolean,
+  requestWindowReload: RequestWindowReload | undefined,
+): void {
+  if (page.isDestroyed()) return;
+  if (requestWindowReload !== undefined) {
+    // A detached DevTools window can own focus while inspecting a separate
+    // app renderer. Guests have no BrowserWindow whose root is that page.
+    const pageOwner =
+      page === owner?.webContents ? owner : BrowserWindow.fromWebContents(page);
+    if (
+      pageOwner !== null &&
+      pageOwner.webContents === page &&
+      requestWindowReload(pageOwner, ignoreCache) !== false
+    )
+      return;
+  }
+  if (ignoreCache) page.reloadIgnoringCache();
+  else page.reload();
 }
 
 /** The guest whose keyboard focus `host`'s app page holds, if any. */

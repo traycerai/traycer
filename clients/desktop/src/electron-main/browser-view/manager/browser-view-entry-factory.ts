@@ -11,6 +11,7 @@ import {
   type BrowserViewStatus,
 } from "@traycer-clients/shared/platform/browser-view";
 import { log } from "../../app/logger";
+import { noteTabKey } from "../../menu/menu-reload-target";
 import { guestNavigationGuards } from "../browser-guest-navigation";
 import type { BrowserViewWebContents } from "../browser-view-port";
 import type { BrowserSessionProfile } from "../browser-session";
@@ -530,9 +531,9 @@ export class BrowserViewEntryFactory {
     }
     // The person's own, or one a DevTools client sent (an agent's), which
     // runs no menu item.
-    entry.webContents.setIgnoreMenuShortcuts(
-      !this.agentFocus.takePersonsKey(entry.webContents, input),
-    );
+    const persons = this.agentFocus.takePersonsKey(entry.webContents, input);
+    entry.webContents.setIgnoreMenuShortcuts(!persons);
+    if (persons) noteTabKey(entry.webContents, input, process.platform);
   }
 
   /**

@@ -19,7 +19,7 @@ interface FakeMenu {
 
 const electronState = vi.hoisted(() => ({
   applicationMenu: null as FakeMenu | null,
-  focusedWebContents: null as object | null,
+  pagesByFrame: new Map<object, object>(),
   windowsByWebContents: new Map<object, object>(),
   browserWindow: {
     isDestroyed: () => false,
@@ -35,7 +35,8 @@ vi.mock("electron", () => ({
     getApplicationMenu: () => electronState.applicationMenu,
   },
   webContents: {
-    getFocusedWebContents: () => electronState.focusedWebContents,
+    fromFrame: (frame: object) => electronState.pagesByFrame.get(frame),
+    getAllWebContents: () => [],
   },
 }));
 
@@ -43,6 +44,23 @@ import {
   executeApplicationMenuItem,
   readApplicationMenuSnapshot,
 } from "../application-menu-snapshot";
+import { notePress, noteTyped } from "../menu-reload-target";
+
+/** A page whose frame holds its window's focus while it is `focusedFrame`. */
+class FakePage {
+  focusedFrame: object | null = null;
+  readonly frame = {};
+
+  constructor() {
+    electronState.pagesByFrame.set(this.frame, this);
+  }
+  isDevToolsFocused(): boolean {
+    return false;
+  }
+  isDestroyed(): boolean {
+    return false;
+  }
+}
 
 function menuItem(
   label: string,
@@ -144,11 +162,14 @@ function buildApplicationMenu(click: (...args: readonly unknown[]) => void): {
   };
 }
 
-const sender = {} as WebContents;
+const app = new FakePage();
+const tab = new FakePage();
+const sender = app as WebContents;
 
 beforeEach(() => {
   electronState.applicationMenu = null;
-  electronState.focusedWebContents = sender;
+  app.focusedFrame = app.frame;
+  noteTyped(sender);
   electronState.windowsByWebContents.clear();
   electronState.windowsByWebContents.set(sender, electronState.browserWindow);
 });
@@ -229,7 +250,7 @@ describe("application menu snapshots", () => {
     expect(click).not.toHaveBeenCalled();
   });
 
-  it("executes a current item against the focused contents in the owning window", () => {
+  it("executes a current item against the app page holding its window's focus", () => {
     const click = vi.fn();
     const application = buildApplicationMenu(click);
     electronState.applicationMenu = application.menu;
@@ -240,43 +261,33 @@ describe("application menu snapshots", () => {
     expect(click).toHaveBeenCalledWith({}, electronState.browserWindow, sender);
   });
 
-  it("uses a focused guest's host contents when it belongs to the sender window", () => {
+  it("executes an item against the tab whose page held the focus as the menubar opened", () => {
     const click = vi.fn();
     const application = buildApplicationMenu(click);
     electronState.applicationMenu = application.menu;
-    const guestHostContents = {} as WebContents;
-    const focusedGuest = { hostWebContents: guestHostContents } as WebContents;
-    electronState.windowsByWebContents.set(
-      guestHostContents,
-      electronState.browserWindow,
-    );
-    electronState.focusedWebContents = focusedGuest;
+    app.focusedFrame = tab.frame;
     const snapshot = readApplicationMenuSnapshot(sender);
+    // The open menu holds the focus once it is open.
+    app.focusedFrame = app.frame;
 
     executeApplicationMenuItem(sender, snapshot.revision, "file/0");
 
-    expect(click).toHaveBeenCalledWith(
-      {},
-      electronState.browserWindow,
-      focusedGuest,
-    );
+    expect(click).toHaveBeenCalledWith({}, electronState.browserWindow, tab);
   });
 
-  it("keeps the sender as the click target for a focused guest in another window", () => {
+  // Chromium moves the focus out of the tab for the press on the menubar
+  // before the app page hears the press that opens the menubar.
+  it("executes an item against the tab focus was in at the press that opened the menubar", () => {
     const click = vi.fn();
     const application = buildApplicationMenu(click);
     electronState.applicationMenu = application.menu;
-    const foreignWindow = { isDestroyed: () => false };
-    const foreignHostContents = {} as WebContents;
-    const focusedGuest = {
-      hostWebContents: foreignHostContents,
-    } as WebContents;
-    electronState.windowsByWebContents.set(foreignHostContents, foreignWindow);
-    electronState.focusedWebContents = focusedGuest;
+    app.focusedFrame = tab.frame;
+    notePress(sender);
+    app.focusedFrame = app.frame;
     const snapshot = readApplicationMenuSnapshot(sender);
 
     executeApplicationMenuItem(sender, snapshot.revision, "file/0");
 
-    expect(click).toHaveBeenCalledWith({}, electronState.browserWindow, sender);
+    expect(click).toHaveBeenCalledWith({}, electronState.browserWindow, tab);
   });
 });

@@ -77,7 +77,6 @@ import type {
   BrowserSessionProfileRequest,
 } from "../browser-session";
 import {
-  debuggerKey,
   FROM_DEBUGGER,
   personKey,
 } from "../manager/__tests__/input-event-fixtures";
@@ -12522,50 +12521,6 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     expect(view.lifecycle).not.toContain("drawHoldRequested");
     expect(view.backgroundThrottlingStates).toEqual([]);
     expect(harness.heldDrawingWindowIds).toEqual([]);
-  });
-
-  it("sends an agent's Ctrl+R to its page as the agent sent it, and lets it through", async () => {
-    const harness = createHarness();
-    const { capability, view } = await attach(harness);
-    const prevented = vi.fn();
-    onDispatchedKeyDown(view, () => {
-      view.emit(
-        "before-input-event",
-        { preventDefault: prevented },
-        { ...debuggerKey("r", "KeyR"), control: true },
-      );
-    });
-
-    await expect(
-      harness.manager.dispatchElectronTabCdp(
-        screenshotDispatch(capability, {
-          kind: "cdpDispatchKeyEvent",
-          type: "keyDown",
-          key: "r",
-          code: "KeyR",
-          text: null,
-          modifiers: 2,
-          unmodifiedText: null,
-          windowsVirtualKeyCode: null,
-          location: null,
-          isKeypad: null,
-          autoRepeat: null,
-          commands: null,
-        }),
-      ),
-    ).resolves.toMatchObject({ ok: true });
-
-    expect(view.debugger.commands).toContainEqual(
-      expect.objectContaining({
-        method: "Input.dispatchKeyEvent",
-        params: expect.objectContaining({
-          type: "keyDown",
-          key: "r",
-          modifiers: 2,
-        }),
-      }),
-    );
-    expect(prevented).not.toHaveBeenCalled();
   });
 
   it("leaves the person's key to the menu while an agent's key command is out", async () => {

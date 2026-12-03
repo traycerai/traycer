@@ -1,19 +1,31 @@
 import { requestWindowReload } from "./window-reload-controller";
 import {
-  focusedPageIn,
   heldGuestIn,
+  inspectedPage,
   reloadFocusedPage,
+  reloadPage,
 } from "./reload-focused-page";
+import {
+  menubarItemPage,
+  menubarPage,
+  noteKeySource,
+  notePress,
+  noteReloadKey,
+  noteTyped,
+  rememberMenuReload,
+  takeReloadKey,
+  viewReloadItemFor,
+} from "./menu-reload-target";
 import { holdsAppKey } from "../app/held-guest-focus";
 import {
-  hostPlatformFromProcessPlatform,
-  keyTypesChord,
-  type BrowserViewKeyInput,
-} from "../browser-view/manager/browser-view-chords";
+  isButtonless,
+  isFromDebugger,
+} from "../browser-view/manager/browser-view-agent-focus";
 import { BrowserWindow, Menu, app, type BaseWindow } from "electron";
 import { RunnerHostEvent } from "../../ipc-contracts/ipc-channels";
 import { canOpenDevTools, isDevBuild } from "../../config";
 import { safelyOpenExternal } from "../app/security";
+import { desktopTopLevelMenuItemId } from "../../ipc-contracts/window-types";
 import type {
   DesktopAuthSessionSnapshot,
   MenuCommandId,
@@ -30,29 +42,9 @@ import type {
   IpcDesktopAuthSession,
   IpcPerWindowState,
 } from "../ipc/runner-ipc-bridge";
-import {
-  buildApplicationMenu,
-  viewReloadItems,
-  type ViewReloadItem,
-} from "./menu-builder";
+import { buildApplicationMenu, type ViewReloadItem } from "./menu-builder";
 import { toMenuHostPresentation, type MenuState } from "./menu-state";
 import { log } from "../app/logger";
-
-/**
- * The View reload item a key is, when its accelerator does not run it for the
- * app page's own key (Ctrl+R off macOS): main runs it while the app page
- * holds a guest's focus.
- */
-function heldReloadItemFor(
-  input: BrowserViewKeyInput,
-  platform: NodeJS.Platform,
-): ViewReloadItem | undefined {
-  const chordPlatform = hostPlatformFromProcessPlatform(platform);
-  return viewReloadItems(platform).find(
-    (item) =>
-      !item.runsForAppPage && keyTypesChord(input, item.chord, chordPlatform),
-  );
-}
 
 export interface MenuManagedWindow {
   isDestroyed(): boolean;
@@ -124,17 +116,11 @@ export class MenuController {
   private readonly options: MenuControllerOptions;
   private readonly disposers: Array<() => void> = [];
   private hostUpdateAvailableVersion: string | null = null;
-  private readonly routesReloadKeys: boolean;
-  private readonly reloadKeyListeners = new Map<
-    Electron.WebContents,
-    (event: Electron.Event, input: Electron.Input) => void
-  >();
+  /** Each app page's listeners, removed with `dispose`. */
+  private readonly watchedPages = new Map<Electron.WebContents, () => void>();
 
   constructor(options: MenuControllerOptions) {
     this.options = options;
-    this.routesReloadKeys = viewReloadItems(options.platform).some(
-      (item) => !item.runsForAppPage,
-    );
   }
 
   install(): void {
@@ -182,10 +168,10 @@ export class MenuController {
       dispose();
     }
     this.disposers.length = 0;
-    for (const [host, onKey] of this.reloadKeyListeners) {
-      if (!host.isDestroyed()) host.off("before-input-event", onKey);
+    for (const [host, unwatch] of this.watchedPages) {
+      if (!host.isDestroyed()) unwatch();
     }
-    this.reloadKeyListeners.clear();
+    this.watchedPages.clear();
     this.options.tray?.setCommandHandler(null);
     Menu.setApplicationMenu(null);
   }
@@ -201,14 +187,18 @@ export class MenuController {
 
   rebuild(): void {
     const state = this.buildState();
+    let nativeViewPage: Electron.WebContents | null = null;
     const menu = buildApplicationMenu(state, {
       command: (command, senderWindow) =>
         this.handleCommand(command, senderWindow, null),
-      tabHasFocus: (senderWindow) =>
-        senderWindow instanceof BrowserWindow &&
-        !senderWindow.isDestroyed() &&
-        !senderWindow.webContents.isDestroyed() &&
-        focusedPageIn(senderWindow.webContents) !== senderWindow.webContents,
+      reload: (item, senderWindow, byKey) => {
+        this.reload(
+          item,
+          senderWindow,
+          byKey,
+          menubarItemPage() ?? nativeViewPage,
+        );
+      },
       toggleAppDevTools: (senderWindow) => this.toggleAppDevTools(senderWindow),
       focusWindow: (windowId) => {
         this.options.windowRegistry.focusById(windowId);
@@ -217,14 +207,26 @@ export class MenuController {
         void safelyOpenExternal(url);
       },
     });
+    if (this.options.platform === "darwin") {
+      menu
+        .getMenuItemById(desktopTopLevelMenuItemId("view"))
+        ?.submenu?.on("menu-will-show", () => {
+          const window = BrowserWindow.getFocusedWindow();
+          const host = window?.webContents;
+          if (host === undefined || host.isDestroyed()) {
+            nativeViewPage = null;
+            return;
+          }
+          notePress(host);
+          nativeViewPage = menubarPage(host);
+        });
+    }
     Menu.setApplicationMenu(menu);
-    if (this.routesReloadKeys) {
-      for (const host of this.reloadKeyListeners.keys()) {
-        if (host.isDestroyed()) this.reloadKeyListeners.delete(host);
-      }
-      for (const record of this.options.windowRegistry.records()) {
-        this.routeHeldGuestReloadKeys(record.window);
-      }
+    for (const host of this.watchedPages.keys()) {
+      if (host.isDestroyed()) this.watchedPages.delete(host);
+    }
+    for (const record of this.options.windowRegistry.records()) {
+      this.watchAppPage(record.window);
     }
     if (this.options.platform !== "darwin") {
       for (const record of this.options.windowRegistry.records()) {
@@ -262,31 +264,106 @@ export class MenuController {
   }
 
   /**
-   * The View menu's reload keys whose accelerators run nothing for the app
-   * page's key (Ctrl+R off macOS, for terminals) run their item while the app
-   * page holds a guest's focus: the card over a page waiting on `prompt()`, or
-   * the key catcher. No terminal has the key then.
+   * What the person does in a window's app page that decides what a View
+   * reload acts on: where focus was as they pressed there, the menubar's
+   * page, and which page each reload key reached. Off macOS, Reload's key runs
+   * nothing for the app page's own key (a terminal or composer keeps Ctrl+R),
+   * so while the app page holds a guest's focus, the card over a page waiting
+   * on `prompt()` or the key catcher, main runs it for the guest at once.
    */
-  private routeHeldGuestReloadKeys(window: MenuManagedWindow): void {
+  private watchAppPage(window: MenuManagedWindow): void {
     if (!(window instanceof BrowserWindow) || window.isDestroyed()) return;
     const host = window.webContents;
-    if (this.reloadKeyListeners.has(host)) return;
+    if (this.watchedPages.has(host)) return;
+    const onMouse = (
+      _event: Electron.Event,
+      mouse: Electron.MouseInputEvent,
+    ): void => {
+      if (mouse.type === "mouseDown" && !isButtonless(mouse)) notePress(host);
+    };
     const onKey = (event: Electron.Event, input: Electron.Input): void => {
       if (input.type !== "keyDown") return;
-      const item = heldReloadItemFor(input, this.options.platform);
+      noteTyped(host);
       // A key agent-focus holds runs when it is sent on, after the keys
       // typed before it, and so once.
-      if (
-        item === undefined ||
-        heldGuestIn(host) === undefined ||
-        holdsAppKey(host, input)
-      )
+      if (holdsAppKey(host, input)) return;
+      noteKeySource(host);
+      if (!isFromDebugger(input)) host.setIgnoreMenuShortcuts(false);
+      const item = viewReloadItemFor(input, this.options.platform);
+      if (item === undefined) return;
+      const heldGuest = heldGuestIn(host);
+      if (!item.runsForAppPage && heldGuest !== undefined) {
+        event.preventDefault();
+        this.handleCommand(item.command, window, null);
         return;
-      event.preventDefault();
-      this.handleCommand(item.command, window, null);
+      }
+      noteReloadKey(
+        item.command,
+        item.runsForAppPage ? (heldGuest ?? host) : null,
+      );
     };
+    host.on("before-mouse-event", onMouse);
     host.on("before-input-event", onKey);
-    this.reloadKeyListeners.set(host, onKey);
+    this.watchedPages.set(host, () => {
+      host.off("before-mouse-event", onMouse);
+      host.off("before-input-event", onKey);
+    });
+  }
+
+  /**
+   * A View reload item runs. For a key, on the page the key reached, or for
+   * nothing when that is the app page and the item runs nothing there; for
+   * the person's choice in the menu, on the page they were using as they
+   * opened it.
+   */
+  private reload(
+    item: ViewReloadItem,
+    senderWindow: BaseWindow | null,
+    byKey: boolean,
+    menuPage: Electron.WebContents | null,
+  ): void {
+    const ignoreCache = item.command === "view.forceReload";
+    const requestReload = (window: BrowserWindow): boolean =>
+      this.requestWindowReload(window, ignoreCache);
+    const owner =
+      senderWindow instanceof BrowserWindow && !senderWindow.isDestroyed()
+        ? senderWindow
+        : null;
+    const page = byKey ? takeReloadKey(item.command) : menuPage;
+    if (page === undefined) {
+      // An inspector gets its own keys outside the registered app and tab
+      // listeners. Only that inspector's page can supply a reload target.
+      if (!item.runsForAppPage) return;
+      const host = (owner ?? BrowserWindow.getFocusedWindow())?.webContents;
+      if (host === undefined || host.isDestroyed()) return;
+      const inspected = host.isDevToolsFocused() ? host : inspectedPage(host);
+      if (inspected !== undefined)
+        reloadPage(owner, inspected, ignoreCache, requestReload);
+      return;
+    }
+    if (page === null) {
+      if (!byKey)
+        reloadFocusedPage(owner ?? undefined, ignoreCache, requestReload);
+      return;
+    }
+
+    reloadPage(owner, page, ignoreCache, requestReload);
+    if (!byKey && owner !== null && !page.isDestroyed()) {
+      rememberMenuReload(owner.webContents, page);
+    }
+  }
+
+  /** Asks a registered window's page to reload, as its renderer allows. */
+  private requestWindowReload(
+    window: BrowserWindow,
+    ignoreCache: boolean,
+  ): boolean {
+    const record = this.options.windowRegistry
+      .records()
+      .find((candidate) => candidate.window === window);
+    if (record === undefined) return false;
+    requestWindowReload(window, record.windowId, ignoreCache);
+    return true;
   }
 
   private buildState(): MenuState {
@@ -467,21 +544,9 @@ export class MenuController {
       return;
     }
     if (command === "view.reload" || command === "view.forceReload") {
-      reloadFocusedPage(
-        senderWindow ?? undefined,
-        command === "view.forceReload",
-        (window) => {
-          const record = this.options.windowRegistry
-            .records()
-            .find((candidate) => candidate.window === window);
-          if (record === undefined) return false;
-          requestWindowReload(
-            window,
-            record.windowId,
-            command === "view.forceReload",
-          );
-          return true;
-        },
+      const ignoreCache = command === "view.forceReload";
+      reloadFocusedPage(senderWindow ?? undefined, ignoreCache, (window) =>
+        this.requestWindowReload(window, ignoreCache),
       );
       return;
     }

@@ -20,6 +20,14 @@ import { BrowserViewPopups } from "../browser-view-popups";
 import { BrowserViewDebugSessions } from "../debug-session-for";
 import { FakeWebContents } from "../../debug/__tests__/browser-debug-session-test-support";
 import { debuggerKey, FROM_DEBUGGER, personKey } from "./input-event-fixtures";
+import { takeReloadKey } from "../../../menu/menu-reload-target";
+
+/** Pages by id, as the View menu finds the page a reload key reached. */
+const pages = vi.hoisted(() => new Map<number, unknown>());
+
+vi.mock("electron", () => ({
+  webContents: { fromId: (id: number) => pages.get(id) },
+}));
 
 function identity(registrationId: string): BrowserViewNativeIdentity {
   const lifecycle = new NativeBrowserViewLifecycle();
@@ -172,6 +180,27 @@ describe("BrowserViewEntryFactory", () => {
 
     expect(vouches).toHaveBeenCalledWith(contents, sentOn);
     expect(contents.menuShortcutsIgnored).toEqual([false]);
+  });
+
+  it("leaves the View menu to reload this tab for the person's reload key, and for no agent's", () => {
+    const { contents } = createHarness({ now: 0 }, false);
+    pages.set(contents.id, contents);
+    const mod =
+      process.platform === "darwin" ? { meta: true } : { control: true };
+
+    contents.emit(
+      "before-input-event",
+      { preventDefault: vi.fn() },
+      { ...debuggerKey("r", "KeyR"), ...mod },
+    );
+    expect(takeReloadKey("view.reload")).toBeUndefined();
+
+    contents.emit(
+      "before-input-event",
+      { preventDefault: vi.fn() },
+      { ...personKey("r", "KeyR"), ...mod },
+    );
+    expect(takeReloadKey("view.reload")).toBe(contents);
   });
 
   it("calls preventDefault exactly when handleGuestMouse drops the press", () => {
