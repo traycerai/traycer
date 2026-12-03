@@ -6,6 +6,7 @@ import {
 import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
 import type { AuthService } from "@/lib/auth/auth-service";
 import { useHostBinding } from "@/lib/host";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { sandboxFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
@@ -37,6 +38,7 @@ export function sandboxListQueryOptions(
   }
   return queryOptions<SandboxListResponse | null>({
     queryKey: sandboxQueryKeys.list(auth, userId),
+    meta: signInReadMeta(userId, null),
     queryFn: async () => {
       const sentAt = Date.now();
       const result = await auth.listSandboxes();
