@@ -1062,6 +1062,50 @@ export function createArtifactRoomTier(
     }
   }
 
+  /**
+   * A delta seed leaves out what this client already shows, so a batch the host
+   * took in without answering reaches the covered copy from the kept batch. The
+   * host's own vector and delete set alone decide which of it the host has: a
+   * deletion moves no clock. The live replica cannot stand in for the batch, it
+   * no longer holds the content of text deleted here since.
+   */
+  function coverOfferedBatches(
+    entry: ArtifactRoomReplicaEntry,
+    seedUpdate: Uint8Array,
+    deltaSeedHostVector: string | null,
+  ): void {
+    const { coveredDoc, offeredUpdate } = entry;
+    if (coveredDoc === null || offeredUpdate === null) return;
+    if (deltaSeedHostVector !== null) {
+      const offered = new Y.Doc({ gc: false });
+      const onHost = new Y.Doc();
+      try {
+        Y.applyUpdate(offered, Y.encodeStateAsUpdate(coveredDoc));
+        Y.applyUpdate(offered, offeredUpdate);
+        const hostVector = new Map<number, number>();
+        for (const [client, clock] of Y.decodeStateVector(
+          decodeBase64(deltaSeedHostVector),
+        )) {
+          const held = Math.min(clock, Y.getState(offered.store, client));
+          if (held > 0) hostVector.set(client, held);
+        }
+        Y.createDocFromSnapshot(
+          offered,
+          Y.createSnapshot(Y.decodeUpdate(seedUpdate).ds, hostVector),
+          onHost,
+        );
+        const update = Y.encodeStateAsUpdate(onHost);
+        Y.applyUpdate(coveredDoc, update);
+        if (entry.carryBaseline !== null)
+          Y.applyUpdate(entry.carryBaseline, update);
+      } finally {
+        offered.destroy();
+        onHost.destroy();
+      }
+    }
+    retireCoveredOffer(entry, coveredDoc);
+  }
+
   function coverAcknowledgedCarries(entry: ArtifactRoomReplicaEntry): void {
     if (entry.carryWaiters.size === 0 || entry.coveredDoc === null) return;
     const coverage = Y.snapshot(entry.coveredDoc);
@@ -3376,14 +3420,12 @@ export function createArtifactRoomTier(
       // local edits the host has not yet seen.
       const entry = getOrCreateReplica(artifactRoomId);
       applyAuthorityUpdate(artifactRoomId, entry, snapshotBytes);
-      // A copy that holds a batch offered before the reconnect is its answer:
-      // the reconcile below then has nothing to send, so no ack follows.
-      if (entry.coveredDoc !== null)
-        retireCoveredOffer(entry, entry.coveredDoc);
+      const deltaSeedHostVector =
+        seed === "delta-against-offer" ? hostStateVectorBase64 : null;
+      coverOfferedBatches(entry, snapshotBytes, deltaSeedHostVector);
       coverAcknowledgedReplays(artifactRoomId, entry);
       coverRendererCuts(artifactRoomId, entry, snapshotBytes, {
-        deltaSeedHostVector:
-          seed === "delta-against-offer" ? hostStateVectorBase64 : null,
+        deltaSeedHostVector,
         acknowledgement: null,
       });
       if (hostStateVectorBase64 !== null) {
