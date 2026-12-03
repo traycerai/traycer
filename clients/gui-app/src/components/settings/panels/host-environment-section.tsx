@@ -1,7 +1,8 @@
 import { useHostCredentialStatus } from "@/hooks/host/use-host-credential-status";
 import { useHostOwnership } from "@/hooks/auth/use-host-ownership";
 /** Docs: see ../SETTINGS.md (Host Overview's settings source). */
-import { useCallback, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { toast } from "sonner";
 import {
   HostOverviewSettingsCardSlot,
   type OwnershipReceipt,
@@ -10,6 +11,13 @@ import {
 import { isHostScopeUsable } from "@/components/settings/host-scope/host-scope-status";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { giveNotFinishedLine } from "@/components/settings/panels/team-give-copy";
+import {
+  useGiveAttempt,
+  type StartedGiveAttempt,
+} from "@/components/settings/panels/use-give-attempt";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostRpcRegistry } from "@/lib/host";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 
 /**
@@ -28,6 +36,7 @@ export function HostEnvironmentSection(props: {
   const local = scope.host?.isLocalMachine ?? false;
   // A computer shown from its account row starts no read the wait did not.
   const { readOwner, receipt, onReturn } = useOwnershipReceipt(
+    scope.client,
     scope.hostId,
     local && !props.shownFromRow,
   );
@@ -59,6 +68,7 @@ export function HostEnvironmentSection(props: {
  * while the owner change restarts the computer and the card is away.
  */
 function useOwnershipReceipt(
+  client: HostClient<HostRpcRegistry> | null,
   hostId: string | null,
   readsOwner: boolean,
 ): {
@@ -86,6 +96,18 @@ function useOwnershipReceipt(
     setShown({ holder, line: startedGive.line });
     setStarted(null);
   }
+  // A give that ended unfinished is over here; a dialog still open shows
+  // the end itself, and one released leaves it to this section, once.
+  const { ended, reread } = useGiveAttempt(client, startedGive);
+  const [endedReleased, setEndedReleased] = useState<HeldGive | null>(null);
+  if (ended && startedGive !== null) {
+    setStarted(null);
+    if (!startedGive.send.watched) setEndedReleased(startedGive);
+  }
+  useEffect(() => {
+    if (endedReleased !== null)
+      toast.error(giveNotFinishedLine(endedReleased.teamLabel));
+  }, [endedReleased]);
   const { refetch } = ownership;
   // When the host drops first, the dialog's ownership invalidation dies with it.
   const onReturn = useCallback(() => {
@@ -99,8 +121,28 @@ function useOwnershipReceipt(
         setShown({ holder, line });
         setStarted(null);
       },
-      giveStarted: (give) =>
-        setStarted({ ...give, holder, startedAt: Date.now() }),
+      giveSent: (give, answer) => {
+        const sent: GiveSend = { watched: true };
+        void answer.then((settled) => {
+          if (settled.kind === "started")
+            setStarted({
+              ...give,
+              holder,
+              startedAt: Date.now(),
+              attemptId: settled.attemptId,
+              answersBefore: reread(),
+              send: sent,
+            });
+          else if (
+            !sent.watched &&
+            (settled.kind === "not_finished" || settled.kind === "failed")
+          )
+            toast.error(settled.failure);
+        });
+        return () => {
+          sent.watched = false;
+        };
+      },
     },
     onReturn,
   };
@@ -111,6 +153,15 @@ interface HeldLine {
   readonly line: string;
 }
 
-interface HeldGive extends StartedGive, HeldLine {
+/**
+ * One press's give, watched by its dialog until the dialog releases it; from
+ * then on an end it would have shown is this section's to say.
+ */
+interface GiveSend {
+  watched: boolean;
+}
+
+interface HeldGive extends StartedGive, StartedGiveAttempt, HeldLine {
   readonly startedAt: number;
+  readonly send: GiveSend;
 }

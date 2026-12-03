@@ -17,21 +17,14 @@ import {
   MockHostMessenger,
   type MockHandlerMap,
 } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import type {
-  EnvironmentDescriptor,
-  EnvironmentDescriptorV11,
-  EnvironmentHostBinding,
-} from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
 import type { AuthEra } from "@traycer-clients/shared/auth/request-context-provider";
-import type {
-  EnvironmentTransportAnswer,
-  EnvironmentTransportRequest,
-} from "@traycer-clients/shared/environment/environment-cloud";
 import type { AuthService } from "@/lib/auth/auth-service";
 import { authQueryKeys } from "@/lib/query-keys";
 import { TEAM_TRANSFER_DISCLOSURE } from "@traycer/protocol/host/environment/team-transfer-disclosure";
@@ -48,19 +41,16 @@ import {
 } from "@/components/settings/host-scope/host-scope-fixture";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
-import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
 import type {
-  EnvironmentMovePlanRequestV20,
-  EnvironmentMoveStageRequest,
-  EnvironmentMoveStartRequest,
-} from "@traycer/protocol/host/environment/move-contracts";
+  EnvironmentStatusResponseV11,
+  EnvironmentStatusResponseV13,
+} from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentMoveOutcomeAnswer } from "@traycer/protocol/host/environment/move-contracts";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   mountTeamPage,
   poolSource,
   resetTeamPageHarness,
-  setTeamEnvironmentCloudOverride,
-  teamHostBoundary,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import {
   GIVE_ACCEPTANCE_ID,
@@ -68,38 +58,25 @@ import {
   GIVE_DISCLOSURE_HASH,
   GIVE_PLAN,
   GIVE_PLAN_HASH,
+  GIVE_TARGET,
   GIVE_TEAM_ID,
   giveMoveStatus,
-  giveStageFixture,
 } from "@/components/settings/panels/__tests__/team-give-test-support";
-
-const PERSONAL: EnvironmentDescriptor = {
-  environmentId: "env-personal",
-  ownerKind: "user",
-  ownerId: "user-me",
-  roomId: "room-personal",
-  label: "Personal",
-};
-
-const TEAM: EnvironmentDescriptor = {
-  environmentId: "env-team",
-  ownerKind: "organization",
-  ownerId: GIVE_TEAM_ID,
-  roomId: "room-team",
-  label: "Acme",
-};
-
-function listedEnvironment(
-  environment: EnvironmentDescriptor,
-): EnvironmentDescriptorV11 {
-  return {
-    ...environment,
-    effectiveRole: "owner",
-    kind: environment.ownerKind === "user" ? "personal" : "team",
-    hostCount: 0,
-    providerHandle: null,
-  };
-}
+import {
+  GIVE_LINE,
+  GIVE_STAGE,
+  PERSONAL,
+  PERSON_OWNER,
+  TEAM,
+  TEAM_OWNER,
+  giveCalls,
+  giveHostHandlers,
+  giveNegotiatedHostMethods,
+  installGiveAcceptanceTransport,
+  listedEnvironment,
+  ownershipResult,
+  type GiveCalls,
+} from "@/components/settings/panels/__tests__/host-environment-section-test-support";
 
 const mocks = vi.hoisted(() => ({
   state: {
@@ -128,6 +105,19 @@ const mocks = vi.hoisted(() => ({
 const noteHostMembershipChanged = vi.hoisted(() =>
   vi.fn<(hostId: string) => void>(),
 );
+const toasts = vi.hoisted(() => ({ error: vi.fn() }));
+
+vi.mock("sonner", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("sonner")>()),
+  toast: {
+    error: toasts.error,
+    success: vi.fn(),
+    info: vi.fn(),
+    warning: vi.fn(),
+    message: vi.fn(),
+    dismiss: vi.fn(),
+  },
+}));
 
 vi.mock("@/lib/host/local-admission-invalidation", () => ({
   noteHostMembershipChanged,
@@ -205,12 +195,6 @@ function makeClient(
   return spine.createRequester(localHost);
 }
 
-const PERSON_OWNER: HostOwnerPrincipal = { kind: "user", id: "user-me" };
-const TEAM_OWNER: HostOwnerPrincipal = {
-  kind: "team",
-  id: GIVE_TEAM_ID,
-  name: "Acme",
-};
 const NO_SECTION_OPTIONS = {
   owner: undefined,
   isLocalMachine: undefined,
@@ -342,114 +326,6 @@ function teamBinding(canUnbind: boolean): EnvironmentHostBinding {
   };
 }
 
-function ownershipResult(
-  owner: HostOwnerPrincipal | undefined,
-): HostOwnershipResult {
-  return owner === undefined
-    ? { kind: "network-error" }
-    : {
-        kind: "ok",
-        host: {
-          hostId: "host-a",
-          owner,
-          kind: "personal",
-          remoteAccess: false,
-        },
-      };
-}
-
-const GIVE_STAGE = giveStageFixture({
-  hostId: "host-a",
-  environmentId: TEAM.environmentId,
-  teamId: GIVE_TEAM_ID,
-});
-
-interface GiveCalls {
-  readonly plans: EnvironmentMovePlanRequestV20[];
-  readonly stages: EnvironmentMoveStageRequest[];
-  readonly starts: EnvironmentMoveStartRequest[];
-}
-
-function giveCalls(): GiveCalls {
-  return { plans: [], stages: [], starts: [] };
-}
-
-function giveHostHandlers(
-  calls: GiveCalls,
-  events: string[],
-): MockHandlerMap<HostRpcRegistry> {
-  return {
-    "environment.move.plan": (request) => {
-      events.push("plan");
-      calls.plans.push(request);
-      return GIVE_PLAN;
-    },
-    "environment.move.stage": (request) => {
-      events.push("stage");
-      calls.stages.push(request);
-      return GIVE_STAGE;
-    },
-    "environment.move.start": (request) => {
-      events.push("start");
-      calls.starts.push(request);
-      return {
-        state: "running",
-        attemptId: GIVE_ATTEMPT_ID,
-        acceptanceId: GIVE_ACCEPTANCE_ID,
-      };
-    },
-    "environment.status": () => {
-      events.push("status:done");
-      return giveMoveStatus("done", GIVE_ATTEMPT_ID);
-    },
-    "environment.previewLocalFacts": () => ({ activeTurns: 0, terminals: 0 }),
-  };
-}
-
-function giveNegotiatedHostMethods(): void {
-  recordNegotiatedHostManifest("host-a", {
-    "environment.list": { major: 1, minor: 1 },
-    "environment.status": { major: 1, minor: 3 },
-    "environment.host.read": { major: 1, minor: 1 },
-    "environment.move.plan": { major: 2, minor: 0 },
-    "environment.move.stage": { major: 1, minor: 0 },
-    "environment.move.start": { major: 1, minor: 0 },
-    "environment.previewLocalFacts": { major: 1, minor: 0 },
-    "environment.move.stopPreview": { major: 1, minor: 0 },
-    "environment.move.stop": { major: 1, minor: 0 },
-  });
-}
-
-function installGiveAcceptanceTransport(
-  isOriginSignIn: () => boolean,
-  events: string[],
-): EnvironmentTransportRequest[] {
-  const auth = teamHostBoundary.auth;
-  if (auth === null) throw new Error("The team auth fixture is unavailable");
-  const cloud = auth.environmentCloud();
-  const requests: EnvironmentTransportRequest[] = [];
-  setTeamEnvironmentCloudOverride({
-    ...cloud,
-    onOriginSignIn: isOriginSignIn,
-    transport: async (request): Promise<EnvironmentTransportAnswer> => {
-      requests.push(request);
-      if (
-        request.method === "POST" &&
-        new URL(request.url).pathname ===
-          "/api/v3/hosts/host-a/move-acceptances"
-      ) {
-        events.push("acceptance");
-        return {
-          status: 201,
-          text: JSON.stringify({ acceptanceId: GIVE_ACCEPTANCE_ID }),
-        };
-      }
-      return cloud.transport(request);
-    },
-  });
-  return requests;
-}
-
 async function openGiveDialog(
   calls: GiveCalls,
   events: string[],
@@ -477,7 +353,7 @@ async function openGive(
   const selector = screen.getByRole("combobox", { name: "Environment" });
   fireEvent.keyDown(selector, { key: "ArrowDown" });
   fireEvent.click(await screen.findByRole("option", { name: /Acme/ }));
-  const dialog = await screen.findByRole("dialog");
+  const dialog = screen.getByRole("dialog");
   await waitFor(() => {
     expect(
       within(dialog)
@@ -498,6 +374,7 @@ function giveReadbackKey(): readonly unknown[] {
 }
 
 beforeEach(() => {
+  toasts.error.mockReset();
   mocks.state.teamRole = "editor";
   mocks.state.environmentListFails = false;
   mocks.state.client = null;
@@ -1080,8 +957,6 @@ describe("HostEnvironmentSection", () => {
   });
 });
 
-const GIVE_LINE =
-  "Mac mini now belongs to Acme. Any Admin or Editor of the team can claim it as their own.";
 const CLAIM_LINE =
   "This computer is now yours. The team can no longer run work on it.";
 
@@ -1118,7 +993,7 @@ async function startGiveThenLoseHost(
     ...giveHostHandlers(calls, events),
     "environment.status": () => {
       if (calls.starts.length > 0) statusReadsAfterStart += 1;
-      return giveMoveStatus("running", GIVE_ATTEMPT_ID);
+      return giveMoveStatus("running", GIVE_ATTEMPT_ID, GIVE_TARGET);
     },
   });
   installGiveAcceptanceTransport(() => true, events);
@@ -1135,6 +1010,70 @@ async function startGiveThenLoseHost(
     await new Promise((resolve) => setTimeout(resolve, 20));
   });
   return section;
+}
+
+async function closeGiveWhileStartIsPending(
+  start: Promise<EnvironmentMoveOutcomeAnswer>,
+): Promise<{
+  readonly section: MountedSection;
+  readonly calls: GiveCalls;
+  readonly events: readonly string[];
+}> {
+  const calls = giveCalls();
+  const events: string[] = [];
+  const section = await openGive({
+    ...giveHostHandlers(calls, events),
+    "environment.move.start": (request) => {
+      events.push("start");
+      calls.starts.push(request);
+      return start;
+    },
+  });
+  installGiveAcceptanceTransport(() => true, events);
+  fireEvent.click(
+    screen.getByRole("button", { name: "Confirm at this computer" }),
+  );
+  await waitFor(() => expect(calls.starts).toHaveLength(1));
+  fireEvent.keyDown(document, { key: "Escape", code: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  return { section, calls, events };
+}
+
+async function startRunningGiveThenClose(): Promise<{
+  readonly section: MountedSection;
+  readonly calls: GiveCalls;
+  readonly setStatus: (status: EnvironmentStatusResponseV13) => void;
+}> {
+  const calls = giveCalls();
+  const events: string[] = [];
+  let status = giveMoveStatus("running", GIVE_ATTEMPT_ID, GIVE_TARGET);
+  const runningRead = Promise.withResolvers<void>();
+  const section = await openGive({
+    ...giveHostHandlers(calls, events),
+    "environment.status": () => {
+      if (calls.starts.length > 0 && status.move?.state === "running")
+        runningRead.resolve();
+      return status;
+    },
+  });
+  installGiveAcceptanceTransport(() => true, events);
+  fireEvent.click(
+    screen.getByRole("button", { name: "Confirm at this computer" }),
+  );
+  await waitFor(() => expect(calls.starts).toHaveLength(1));
+  await runningRead.promise;
+  expect(
+    await screen.findByTestId("team-computer-transfer-progress"),
+  ).toBeTruthy();
+  fireEvent.keyDown(document, { key: "Escape", code: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  return {
+    section,
+    calls,
+    setStatus: (nextStatus) => {
+      status = nextStatus;
+    },
+  };
 }
 
 /** A claim whose confirm is pressed; `finish` lets the claim answer "ok". */
@@ -1203,6 +1142,126 @@ describe("HostEnvironmentSection's give and claim receipt across the computer's 
     act(() => section.setHostUsable(true));
 
     expect(await screen.findByText(GIVE_LINE)).toBeTruthy();
+  });
+
+  it("shows the give receipt after its closed dialog's start succeeds and the owner read names the team", async () => {
+    const ownershipReadback = Promise.withResolvers<HostOwnershipResult>();
+    const readbackStarted = Promise.withResolvers<void>();
+    let ownershipReads = 0;
+    mocks.auth.readHostOwnership.mockImplementation(() => {
+      ownershipReads += 1;
+      if (ownershipReads === 1)
+        return Promise.resolve(ownershipResult(PERSON_OWNER));
+      readbackStarted.resolve();
+      return ownershipReadback.promise;
+    });
+    const start = Promise.withResolvers<EnvironmentMoveOutcomeAnswer>();
+    const { section, events } = await closeGiveWhileStartIsPending(
+      start.promise,
+    );
+
+    await act(async () => {
+      start.resolve({
+        state: "running",
+        attemptId: GIVE_ATTEMPT_ID,
+        acceptanceId: GIVE_ACCEPTANCE_ID,
+      });
+      await start.promise;
+    });
+    await waitFor(() => expect(events).toContain("status:done"));
+    const ownershipRead = section.queryClient.invalidateQueries({
+      queryKey: authQueryKeys.hostOwnership(mocks.auth, "user-me", "host-a"),
+    });
+    await readbackStarted.promise;
+    await act(async () => {
+      ownershipReadback.resolve(ownershipResult(TEAM_OWNER));
+      await ownershipRead;
+    });
+
+    expect(await screen.findByText(GIVE_LINE)).toBeTruthy();
+    expect(screen.getAllByText(GIVE_LINE)).toHaveLength(1);
+    expect(toasts.error).not.toHaveBeenCalled();
+  });
+
+  it("shows one toast when its closed dialog's give start fails", async () => {
+    const start = Promise.withResolvers<EnvironmentMoveOutcomeAnswer>();
+    await closeGiveWhileStartIsPending(start.promise);
+
+    await act(async () => {
+      start.reject(new Error("The computer could not start the transfer."));
+      await start.promise.catch(() => undefined);
+    });
+
+    await waitFor(() =>
+      expect(toasts.error).toHaveBeenCalledWith(
+        "The computer could not start the transfer.",
+      ),
+    );
+    expect(toasts.error).toHaveBeenCalledOnce();
+  });
+
+  it("shows one unfinished-give toast when its closed dialog's start needs a person", async () => {
+    const start = Promise.withResolvers<EnvironmentMoveOutcomeAnswer>();
+    await closeGiveWhileStartIsPending(start.promise);
+
+    await act(async () => {
+      start.resolve({
+        state: "needs_person",
+        reason: "consumed",
+        attemptId: GIVE_ATTEMPT_ID,
+        acceptanceId: GIVE_ACCEPTANCE_ID,
+      });
+      await start.promise;
+    });
+
+    await waitFor(() =>
+      expect(toasts.error).toHaveBeenCalledWith(
+        "Giving this computer to Acme was not finished.",
+      ),
+    );
+    expect(toasts.error).toHaveBeenCalledOnce();
+  });
+
+  it("shows one unfinished-give toast when its closed running attempt later needs a person", async () => {
+    const { section, setStatus } = await startRunningGiveThenClose();
+    setStatus(giveMoveStatus("needs_person", GIVE_ATTEMPT_ID, GIVE_TARGET));
+
+    await act(async () => {
+      await section.queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey.includes("environment.status"),
+      });
+    });
+
+    await waitFor(() =>
+      expect(toasts.error).toHaveBeenCalledWith(
+        "Giving this computer to Acme was not finished.",
+      ),
+    );
+    expect(toasts.error).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a give start failure inline while its dialog is open", async () => {
+    const calls = giveCalls();
+    const events: string[] = [];
+    await openGive({
+      ...giveHostHandlers(calls, events),
+      "environment.move.start": (request) => {
+        events.push("start");
+        calls.starts.push(request);
+        throw new Error("The computer could not start the transfer.");
+      },
+    });
+    installGiveAcceptanceTransport(() => true, events);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Confirm at this computer" }),
+    );
+
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "The computer could not start the transfer.",
+    );
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(toasts.error).not.toHaveBeenCalled();
+    expect(calls.starts).toHaveLength(1);
   });
 
   it("keeps a claim's line when the computer goes away and comes back", async () => {
@@ -1281,4 +1340,65 @@ describe("HostEnvironmentSection's give and claim receipt across the computer's 
     });
     expect(screen.queryByText(GIVE_LINE)).toBeNull();
   });
+});
+
+describe("TeamGiveDialog while its give is running", () => {
+  it.each(["Escape", "X"])(
+    "hides the plan refusal and closes by %s without cancelling the give",
+    async (closeAction) => {
+      mocks.auth.readHostOwnership.mockResolvedValue(
+        ownershipResult(PERSON_OWNER),
+      );
+      const calls = giveCalls();
+      const events: string[] = [];
+      const refused = new HostRpcError({
+        code: "E_MOVE_NOT_AWAITING",
+        message: "No move is waiting for you to accept it.",
+        requestId: "give-plan-not-awaiting",
+        method: "environment.move.plan",
+        fatalDetails: null,
+      });
+      const handlers: MockHandlerMap<HostRpcRegistry> = {
+        ...giveHostHandlers(calls, events),
+        "environment.move.plan": (request) => {
+          events.push("plan");
+          calls.plans.push(request);
+          if (calls.starts.length > 0) throw refused;
+          return GIVE_PLAN;
+        },
+        "environment.status": () => {
+          events.push("status:running");
+          return giveMoveStatus("running", GIVE_ATTEMPT_ID, GIVE_TARGET);
+        },
+      };
+      await openGive(handlers);
+      installGiveAcceptanceTransport(() => true, events);
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Confirm at this computer" }),
+      );
+      await waitFor(() => expect(calls.starts).toHaveLength(1));
+      await waitFor(() => expect(calls.plans.length).toBeGreaterThan(1));
+
+      expect(
+        screen.getByTestId("team-computer-transfer-progress"),
+      ).toBeTruthy();
+      expect(screen.queryByText(refused.message)).toBeNull();
+      expect(screen.queryByRole("status")).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "Cancel" }).hasAttribute("disabled"),
+      ).toBe(true);
+
+      if (closeAction === "Escape") {
+        fireEvent.keyDown(document, { key: "Escape", code: "Escape" });
+      } else {
+        fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      }
+
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(calls.stages).toHaveLength(1);
+      expect(calls.starts).toHaveLength(1);
+      expect(events).not.toContain("stop");
+    },
+  );
 });

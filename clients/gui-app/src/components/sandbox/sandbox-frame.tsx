@@ -32,6 +32,7 @@ import {
   type SandboxArtifactLink,
   type SandboxDisplayMode,
   type SandboxHostContext,
+  type SandboxHtmlScroll,
   type SandboxKind,
   type SandboxScrollDirection,
   type SandboxWheel,
@@ -208,6 +209,8 @@ function artifactUnavailable(
 
 export interface SandboxFrameProps {
   readonly onHtmlZoom?: (scale: number) => void;
+  /** Where the reader is on a served plain-html page, after each scroll. */
+  readonly onHtmlScroll?: (scroll: SandboxHtmlScroll) => void;
   readonly onCanvasZoom?: (gesture: CanvasZoomGesture) => void;
   readonly onCanvasPan?: (gesture: CanvasPanGesture) => void;
   readonly onDoubleClick?: (element: CanvasElement) => void;
@@ -600,6 +603,9 @@ export function SandboxFrame(props: SandboxFrameProps) {
   const onHtmlZoom = useEffectEvent((scale: number) =>
     props.onHtmlZoom?.(scale),
   );
+  const onHtmlScroll = useEffectEvent((scroll: SandboxHtmlScroll) =>
+    props.onHtmlScroll?.(scroll),
+  );
   const initialInputs = useEffectEvent(() => ({
     source,
     kind,
@@ -768,6 +774,7 @@ export function SandboxFrame(props: SandboxFrameProps) {
       post: (message) => iframe.contentWindow?.postMessage(message, "*"),
       events: {
         onHtmlZoom,
+        onHtmlScroll,
         onCanvasZoom,
         onCanvasPan,
         onDoubleClick,

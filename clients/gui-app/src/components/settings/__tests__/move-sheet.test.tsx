@@ -1146,9 +1146,10 @@ describe("<MoveSheet />", () => {
         request.url.endsWith("/move-acceptances"),
       ),
     ).toBe(false);
-    expect(screen.getByTestId("move-sheet-not-awaiting").textContent).toBe(
+    expect(screen.getByTestId("move-sheet-not-awaiting").textContent).toContain(
       "Old laptop has no move waiting to start, so nothing moved.",
     );
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(useMoveSheetStore.getState().target).not.toBeNull();
     expect(screen.queryByTestId("move-progress-dialog")).toBeNull();
   });

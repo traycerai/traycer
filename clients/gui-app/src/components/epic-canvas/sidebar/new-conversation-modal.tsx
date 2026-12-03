@@ -122,7 +122,10 @@ import { useOwnerWorkspaceInheritanceSeed } from "@/hooks/worktree/use-owner-wor
 import { useEpicStore } from "@/hooks/use-epic-store";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
-import { useEpicConversationPlacement } from "@/hooks/host/use-composer-placement";
+import {
+  useEpicConversationPlacement,
+  type ComposerPlacement,
+} from "@/hooks/host/use-composer-placement";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import {
@@ -285,6 +288,10 @@ import {
 } from "@/stores/worktree/worktree-intent-staging-store";
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
 import { useTeamSandboxHarnessGate } from "@/hooks/sandboxes/use-team-sandbox-harness-blocked";
+import {
+  useStageTaskSandboxDefault,
+  useTaskSandboxHost,
+} from "@/hooks/sandboxes/use-task-sandbox-placement";
 import { useNewConversationReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 import { TEAM_SANDBOX_HARNESS_UNAVAILABLE } from "@/lib/sandboxes/team-sandbox-harness";
 
@@ -885,6 +892,29 @@ export function NewConversationModalHeader(props: {
   );
 }
 
+function useNewConversationSandboxPlacement(
+  epicId: string,
+  requestedHostId: string | null,
+  sessionHostId: string | null,
+): ComposerPlacement {
+  // The first agent may have been created from a staged send, away from the
+  // task session host and without a modal submit to record the placement.
+  const sandboxHost = useTaskSandboxHost(epicId);
+  const placement = useEpicConversationPlacement({
+    epicId,
+    overrideHostId: requestedHostId,
+    sessionHostId: sandboxHost?.hostId ?? sessionHostId,
+  });
+  const pin = placement.pin.honoredSelection;
+  useStageTaskSandboxDefault(
+    newConversationSurfaceKey(epicId),
+    requestedHostId === null && (pin === null || pin === sandboxHost?.hostId)
+      ? sandboxHost
+      : null,
+  );
+  return placement;
+}
+
 export function NewConversationModalBody(props: {
   readonly epicId: string;
   readonly tabId: string;
@@ -1036,11 +1066,11 @@ export function NewConversationModalBody(props: {
       unbindNewChatDraftHost(epicId, sessionHostId);
     };
   }, [epicId, sessionHostId]);
-  const composerPlacement = useEpicConversationPlacement({
+  const composerPlacement = useNewConversationSandboxPlacement(
     epicId,
-    overrideHostId: hostId,
+    hostId,
     sessionHostId,
-  });
+  );
   const resolvedHostId = composerPlacement.target.resolvedHostId;
   const hostClient = composerPlacement.target.client;
   // A harness a team sandbox does not offer is refused at Send and at a
@@ -1177,6 +1207,7 @@ export function NewConversationModalBody(props: {
       stagedSurfaceKey:
         hostId === null ? newConversationSurfaceKey(epicId) : null,
       sendsToRestingSandbox: false,
+      defaultsSignedOutAccount: true,
     },
   );
   // A stage's kept pick goes to this modal's draft, as its own emit does,

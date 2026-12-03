@@ -25,6 +25,24 @@ export {
   type UnaryCallerContract,
 } from "@traycer/protocol/host-transport/remote/rpc-types";
 
+/** A local connection's open acknowledgement did not grant this capability. */
+export class HostCapabilityMissingError extends HostRpcError {
+  constructor(
+    readonly capability: string,
+    requestId: string,
+    method: string,
+  ) {
+    super({
+      code: "DOWNGRADE_UNSUPPORTED",
+      message: `The host did not advertise capability '${capability}'`,
+      requestId,
+      method,
+      fatalDetails: null,
+    });
+    this.name = "HostCapabilityMissingError";
+  }
+}
+
 /**
  * Immutable transport coordinates captured for one host-RPC job. The
  * transport owns no live endpoint or bearer providers: callers capture an
@@ -147,6 +165,8 @@ export interface HostRequestOptions {
    * handshake negotiates.
    */
   readonly requiredHostMethodVersion: RequiredHostMethodVersion | null;
+  /** An exact capability the local request socket's own openAck must include. */
+  readonly requiredLocalHostCapability?: string;
 }
 
 /**

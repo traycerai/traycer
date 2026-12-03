@@ -506,7 +506,7 @@ describe("buildHostEnsureCommand", () => {
       "acme",
       expect.objectContaining({
         preflight: { state: "signed-in", reason: null },
-        inlineSignInToken: null,
+        inlineSignIn: null,
       }),
       ctx.progress,
     );

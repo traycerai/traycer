@@ -97,17 +97,27 @@ vi.mock("@/hooks/providers/use-providers-start-login-mutation", () => {
     useProvidersStartLoginForClient: useProvidersStartLogin,
   };
 });
-vi.mock("@/hooks/providers/use-providers-await-login-mutation", () => {
-  const useProvidersAwaitLogin = () => ({
-    mutate: vi.fn(),
-    isPending: false,
-    error: null,
-  });
-  return {
-    useHostScopedProvidersAwaitLogin: useProvidersAwaitLogin,
-    useProvidersAwaitLoginForClient: useProvidersAwaitLogin,
-  };
-});
+// Only the mutations are stubbed: the panel also reads whether a sign-in wait
+// is out on its host, which stays real and reads the test's query client.
+vi.mock(
+  "@/hooks/providers/use-providers-await-login-mutation",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/providers/use-providers-await-login-mutation")
+      >();
+    const useProvidersAwaitLogin = () => ({
+      mutate: vi.fn(),
+      isPending: false,
+      error: null,
+    });
+    return {
+      ...actual,
+      useHostScopedProvidersAwaitLogin: useProvidersAwaitLogin,
+      useProvidersAwaitLoginForClient: useProvidersAwaitLogin,
+    };
+  },
+);
 vi.mock("@/hooks/providers/use-providers-cancel-login-mutation", () => {
   const useProvidersCancelLogin = () => ({
     mutate: vi.fn(),

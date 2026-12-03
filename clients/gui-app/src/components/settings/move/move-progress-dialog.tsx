@@ -1,10 +1,4 @@
-import {
-  useEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
@@ -52,7 +46,7 @@ import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-re
 import { isHostTransportFailure } from "@/lib/host-error-toast";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
-import { answerCount } from "@/components/settings/move/answered-this-opening";
+import { useAnsweredSinceMount } from "@/components/settings/move/answered-this-opening";
 import { useHostQueryEntryHash } from "@/hooks/host/use-host-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
@@ -306,25 +300,6 @@ function statusReadError(
   if (!isError) return null;
   const error = queryClient.getQueryCache().get(hash)?.state.error ?? null;
   return error instanceof HostRpcError ? error : null;
-}
-
-/** `data`, once the entry `hash` names has answered since this component first read it; null before. */
-function useAnsweredSinceMount<Data>(
-  queryClient: QueryClient,
-  hash: string,
-  data: Data | null,
-): Data | null {
-  const [start, setStart] = useState(() => ({
-    hash,
-    count: answerCount(queryClient, hash),
-  }));
-  if (start.hash !== hash)
-    setStart({ hash, count: answerCount(queryClient, hash) });
-  const count = useSyncExternalStore(
-    (onChange) => queryClient.getQueryCache().subscribe(onChange),
-    () => answerCount(queryClient, hash),
-  );
-  return start.hash === hash && count > start.count ? data : null;
 }
 
 /** Also before the status shows the move under way: the accept was taken. */

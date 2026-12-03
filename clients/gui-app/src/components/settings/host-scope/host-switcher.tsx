@@ -792,18 +792,15 @@ function HostSwitcherEmptyList(props: {
       </div>
     );
   }
+  let emptyLine = "No hosts yet";
+  if (props.isLoading) emptyLine = "Finding your hosts…";
+  else if (props.accountHasHost) emptyLine = CONFIGURATION_HOSTS_HIDDEN_LINE;
   return (
     <div
       className="flex w-full flex-col gap-2 px-3 py-2"
       data-testid="settings-host-switcher-empty"
     >
-      <span className="text-ui-xs text-muted-foreground">
-        {props.isLoading
-          ? "Finding your hosts…"
-          : props.accountHasHost
-            ? CONFIGURATION_HOSTS_HIDDEN_LINE
-            : "No hosts yet"}
-      </span>
+      <span className="text-ui-xs text-muted-foreground">{emptyLine}</span>
       {/* Genuinely zero hosts is exactly when this action matters most, and
           it used to be unreachable here — the only opener lived in a popover
           this branch returned before rendering. */}

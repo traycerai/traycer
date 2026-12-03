@@ -72,7 +72,8 @@ function stagedAsAccepted(
 
 const SIGN_IN_CHANGED = { kind: "sign_in_changed" } as const;
 
-function isNotAwaiting(error: unknown): boolean {
+/** The computer has no move waiting for a word: its attempt has moved on, or there is none. */
+export function isMoveNotAwaiting(error: unknown): boolean {
   return error instanceof HostRpcError && error.code === "E_MOVE_NOT_AWAITING";
 }
 
@@ -112,7 +113,7 @@ export async function runEnvironmentMove(
     return { kind: "started", outcome };
   } catch (error) {
     if (!cloud.onOriginSignIn()) return SIGN_IN_CHANGED;
-    if (isNotAwaiting(error)) return { kind: "not_awaiting" };
+    if (isMoveNotAwaiting(error)) return { kind: "not_awaiting" };
     throw error;
   }
 }

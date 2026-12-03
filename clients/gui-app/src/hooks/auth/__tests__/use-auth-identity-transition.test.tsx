@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import {
+  classifyAuthIdentity,
   useAuthIdentityTransition,
   type AuthIdentityTransition,
 } from "@/hooks/auth/use-auth-identity-transition";
@@ -193,5 +194,113 @@ describe("useAuthIdentityTransition", () => {
     expect(transitions).toEqual([
       { kind: "signedIn", userId: "user-a", isInitialMount: true },
     ]);
+  });
+});
+
+describe("classifyAuthIdentity", () => {
+  type Args = Parameters<typeof classifyAuthIdentity>;
+  interface Case {
+    readonly label: string;
+    readonly prior: Args[0];
+    readonly next: Args[1];
+    readonly cause: SignedOutCause | null;
+    readonly initial: boolean;
+    readonly expected: AuthIdentityTransition | null;
+  }
+  const A = { status: "signed-in", userId: "user-a" } as const;
+  const OUT = { status: "signed-out", userId: null } as const;
+
+  const cases: ReadonlyArray<Case> = [
+    {
+      label: "the first identity at mount",
+      prior: null,
+      next: A,
+      cause: null,
+      initial: true,
+      expected: { kind: "signedIn", userId: "user-a", isInitialMount: true },
+    },
+    {
+      label: "an identity reached later",
+      prior: OUT,
+      next: A,
+      cause: null,
+      initial: false,
+      expected: { kind: "signedIn", userId: "user-a", isInitialMount: false },
+    },
+    {
+      label: "a confirmed sign-out",
+      prior: A,
+      next: OUT,
+      cause: "retired",
+      initial: false,
+      expected: { kind: "signedOut" },
+    },
+    {
+      label: "another account",
+      prior: A,
+      next: { status: "signed-in", userId: "user-b" },
+      cause: null,
+      initial: false,
+      expected: { kind: "userSwitched", userId: "user-b" },
+    },
+    {
+      label: "the same account re-verified",
+      prior: A,
+      next: A,
+      cause: null,
+      initial: false,
+      expected: null,
+    },
+    {
+      label: "the same account gone unverified",
+      prior: A,
+      next: { status: "unverified", userId: "user-a" },
+      cause: null,
+      initial: false,
+      expected: null,
+    },
+    {
+      label: "a sign-in attempt in flight",
+      prior: A,
+      next: { status: "signing-in", userId: null },
+      cause: null,
+      initial: false,
+      expected: null,
+    },
+    {
+      label: "a withdrawn projection",
+      prior: A,
+      next: OUT,
+      cause: "attempt-failed",
+      initial: false,
+      expected: null,
+    },
+  ];
+
+  it.each(cases)("classifies $label", (c) => {
+    expect(
+      classifyAuthIdentity(c.prior, c.next, c.cause, c.initial).transition,
+    ).toEqual(c.expected);
+  });
+
+  it("compares the next identity against the one held through an attempt, not the attempt", () => {
+    const held = classifyAuthIdentity(
+      A,
+      { status: "signing-in", userId: null },
+      null,
+      false,
+    );
+    expect(held.compareNextAgainst).toBe(A);
+
+    const settled = classifyAuthIdentity(
+      held.compareNextAgainst,
+      { status: "signed-in", userId: "user-b" },
+      null,
+      false,
+    );
+    expect(settled.transition).toEqual({
+      kind: "userSwitched",
+      userId: "user-b",
+    });
   });
 });

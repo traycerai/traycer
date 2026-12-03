@@ -9,6 +9,7 @@ import {
   QosClass,
   resumePayloadSchema,
   unaryRequestPayloadSchema,
+  unaryResponsePayloadSchema,
 } from "../mux";
 import { encodeResumeFrame, parseResumeFrame } from "../resume-ledger";
 
@@ -35,6 +36,37 @@ describe("unaryRequestPayloadSchema caller attribution", () => {
         callerAgentId: "agent-123",
       }).callerAgentId,
     ).toBe("agent-123");
+  });
+});
+
+describe("unary response restart intent", () => {
+  const response = {
+    requestId: requestWithoutCaller.requestId,
+    method: requestWithoutCaller.method,
+    schemaVersion: requestWithoutCaller.schemaVersion,
+    result: null,
+  };
+  const refusal = {
+    code: "HOST_RESTARTING",
+    message: "The host is restarting and expects to be back shortly",
+    retryable: true,
+  };
+
+  it("preserves typed intent and accepts responses from peers that omit it", () => {
+    const restartIntent = {
+      tombstoneId: "restart-1",
+      expiresAt: null,
+      cause: "update",
+    };
+    expect(
+      unaryResponsePayloadSchema.parse({
+        ...response,
+        error: { ...refusal, restartIntent },
+      }).error,
+    ).toEqual({ ...refusal, restartIntent });
+    expect(
+      unaryResponsePayloadSchema.parse({ ...response, error: refusal }).error,
+    ).toEqual(refusal);
   });
 });
 

@@ -31,6 +31,7 @@
 // every downgrade rather than as a crash.
 
 const { spawnSync } = require("node:child_process");
+const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -69,6 +70,18 @@ function main() {
     fail(
       `${binaryPath} not found. Run \`bun run --filter @traycer-clients/traycer-cli build:sea\` first.`,
     );
+  }
+  if (process.platform === "win32") {
+    const marker = fs.readFileSync(
+      path.join(__dirname, "windows-boot-task-capability.txt"),
+    );
+    const binary = fs.readFileSync(binaryPath);
+    const offset = binary.indexOf(marker);
+    if (offset === -1 || offset !== binary.lastIndexOf(marker)) {
+      fail(
+        "The Windows CLI payload must contain exactly one boot registration capability marker.",
+      );
+    }
   }
 
   const cleanEnv = { ...process.env, PATH: buildCleanPath() };
@@ -129,7 +142,12 @@ function main() {
     }
   }
 
-  const chatDbFormat = probeChatStoreFormats(cleanEnv);
+  let chatDbFormat;
+  try {
+    chatDbFormat = probeChatStoreFormats(cleanEnv);
+  } catch (error) {
+    fail(error instanceof Error ? error.message : String(error));
+  }
 
   console.log(
     `[cli smoke] OK platform=${process.platform} arch=${process.arch} version="${out}" chatDbFormat=${chatDbFormat} path-isolation=${JSON.stringify(cleanEnv.PATH)}`,
@@ -162,12 +180,12 @@ function probeChatStoreFormats(baseEnv) {
     const discovered = runStoreFormats(env, "on an empty home");
     const hostHome = discovered.data.hostHome;
     if (typeof hostHome !== "string" || hostHome.length === 0) {
-      fail(
+      throw new Error(
         `\`host store-formats --json\` reported no hostHome; data=${JSON.stringify(discovered.data)}`,
       );
     }
     if ((discovered.data.epics || []).length > 0) {
-      fail(
+      throw new Error(
         `the smoke's throwaway home is not empty - it may be surveying a real installation at ${hostHome}`,
       );
     }
@@ -180,7 +198,7 @@ function probeChatStoreFormats(baseEnv) {
       // unable to open the file all land HERE as a failure entry rather than
       // as a non-zero exit, so a smoke that only checked the exit code would
       // pass on exactly the breakage this exists to catch.
-      fail(
+      throw new Error(
         `\`host store-formats --json\` could not read the fixture store: ${JSON.stringify(failures)}`,
       );
     }
@@ -188,19 +206,108 @@ function probeChatStoreFormats(baseEnv) {
       (row) => row.epicId === FIXTURE_EPIC_ID,
     );
     if (epic === undefined) {
-      fail(
+      throw new Error(
         `\`host store-formats --json\` did not report the fixture epic; data=${JSON.stringify(event.data)}`,
       );
     }
     if (epic.chatDbFormat !== FIXTURE_CHAT_DB_FORMAT) {
-      fail(
+      throw new Error(
         `fixture epic reported chatDbFormat=${epic.chatDbFormat}, expected ${FIXTURE_CHAT_DB_FORMAT}`,
       );
+    }
+    if (process.platform === "win32") {
+      probeWindowsBytesOnlyInstall(env, home, hostHome);
     }
     return epic.chatDbFormat;
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
+}
+
+function probeWindowsBytesOnlyInstall(env, home, hostHome) {
+  const dataHome = path.join(home, ".traycer");
+  const hostRoot = path.join(dataHome, "host");
+  const scope = path.relative(hostRoot, hostHome);
+  if (scope.startsWith("..") || path.isAbsolute(scope)) {
+    throw new Error(
+      "the Windows install smoke resolved a host outside its throwaway home",
+    );
+  }
+  const cliHome = path.join(dataHome, "cli", scope);
+  const slot = path.join(cliHome, "bin", "traycer.exe");
+  const manifestPath = path.join(cliHome, "manifest.json");
+  const stale = Buffer.from("stale CLI slot fixture");
+  const manifest = JSON.stringify({
+    version: "1.0.0",
+    installedAt: new Date(0).toISOString(),
+    binaryPath,
+    source: "manual",
+    pendingUpgrade: null,
+  });
+  fs.mkdirSync(path.dirname(slot), { recursive: true });
+  fs.writeFileSync(slot, stale);
+  fs.writeFileSync(manifestPath, manifest);
+  fs.writeFileSync(path.join(hostHome, "pid.json"), "{}");
+  const before = snapshotTree(home);
+
+  const result = spawnSync(
+    binaryPath,
+    [
+      "host",
+      "install",
+      "--from",
+      path.join(home, "unused.zip"),
+      "--no-service-register",
+      "--json",
+    ],
+    { env, encoding: "utf8" },
+  );
+  const event = parseResultEvent(result.stdout || "");
+  if (
+    result.status !== 1 ||
+    event?.status !== "error" ||
+    event.error?.code !== "E_INVALID_ARGUMENT" ||
+    event.error.details?.evidence !== "pid-record"
+  ) {
+    throw new Error(
+      `the Windows SEA did not refuse the non-empty host slot: ${result.stderr || result.stdout}`,
+    );
+  }
+  if (JSON.stringify(snapshotTree(home)) !== JSON.stringify(before)) {
+    throw new Error(
+      "the Windows SEA changed the throwaway home with install evidence already present at entry",
+    );
+  }
+}
+
+function snapshotTree(root) {
+  return fs
+    .readdirSync(root, { withFileTypes: true })
+    .sort((left, right) => left.name.localeCompare(right.name))
+    .map((dirent) => {
+      const { name } = dirent;
+      const entry = path.join(root, name);
+      if (dirent.isDirectory() || dirent.isSymbolicLink()) {
+        const contents = dirent.isDirectory()
+          ? snapshotTree(entry)
+          : fs.readlinkSync(entry);
+        const stat = fs.lstatSync(entry);
+        return [name, stat.mode, stat.size, stat.mtimeMs, contents];
+      }
+      const fd = fs.openSync(entry, "r");
+      try {
+        const stat = fs.fstatSync(fd);
+        if (!stat.isFile()) {
+          throw new Error(`Unexpected file type in smoke fixture: ${entry}`);
+        }
+        const contents = createHash("sha256")
+          .update(fs.readFileSync(fd))
+          .digest("hex");
+        return [name, stat.mode, stat.size, stat.mtimeMs, contents];
+      } finally {
+        fs.closeSync(fd);
+      }
+    });
 }
 
 function runStoreFormats(env, context) {
@@ -209,23 +316,23 @@ function runStoreFormats(env, context) {
     encoding: "utf8",
   });
   if (result.error) {
-    fail(
+    throw new Error(
       `Failed to spawn \`host store-formats\` ${context}: ${result.error.message || result.error}`,
     );
   }
   if (result.status !== 0) {
-    fail(
+    throw new Error(
       `\`host store-formats --json\` ${context} exited with status=${result.status}, stderr=${result.stderr}`,
     );
   }
   const event = parseResultEvent(result.stdout || "");
   if (event === null) {
-    fail(
+    throw new Error(
       `\`host store-formats --json\` ${context} emitted no terminal result event; stdout=${JSON.stringify(result.stdout)}`,
     );
   }
   if (event.status !== "ok") {
-    fail(
+    throw new Error(
       `\`host store-formats --json\` ${context} reported ${event.error && event.error.code}: ${event.error && event.error.message}`,
     );
   }
@@ -269,7 +376,7 @@ function writeFixtureChatDb(hostHome) {
     encoding: "utf8",
   });
   if (written.status !== 0) {
-    fail(
+    throw new Error(
       `could not write the WAL chat-store fixture with this Node (${process.version}); stderr=${written.stderr}`,
     );
   }
@@ -279,7 +386,7 @@ function writeFixtureChatDb(hostHome) {
   // to exercising a plain database and nothing would say so.
   const walPath = `${dbPath}-wal`;
   if (!fs.existsSync(walPath)) {
-    fail(
+    throw new Error(
       `the fixture store has no ${path.basename(walPath)}; this smoke is meant to exercise a read-only open over a write-ahead log`,
     );
   }
