@@ -1745,6 +1745,13 @@ interface DirtyComputerBodyRigOptions {
   }[];
   readonly mountedSourceHold?: boolean;
   readonly wrapSourceWorker?: (worker: RuntimeWorkerLike) => RuntimeWorkerLike;
+  /**
+   * The computer's connection is gone before the person types, so the edit is
+   * owed and never sent: the pool may have it. Without this the edit is sent to
+   * the computer and not answered, which the pool does not get while a computer
+   * may still hold it.
+   */
+  readonly sourceEditNeverSent?: boolean;
 }
 
 interface DirtyComputerBodyRig {
@@ -1963,11 +1970,18 @@ async function openDirtyComputerBodyRig(
     .getArtifactFragment(artifactId);
   assertTestFixture(sourceFragment, "expected the outgoing computer body");
   if (sourceEdit !== null) {
+    if (options.sourceEditNeverSent === true) {
+      loseSourceConnection(sourceLane);
+    }
     appendArtifactParagraph(sourceFragment, sourceEdit);
     await act(async () => {
       await sourceWorker.flush();
     });
-    await waitFor(() => expect(sourceLane.updates).toHaveLength(1));
+    if (options.sourceEditNeverSent === true) {
+      expect(sourceLane.updates).toHaveLength(0);
+    } else {
+      await waitFor(() => expect(sourceLane.updates).toHaveLength(1));
+    }
     expect(registry.hasUnsyncedEdits(epicId)).toBe(true);
     expect(
       registry.getUnsyncedEdits().filter((row) => row.epicId === epicId),
@@ -1989,6 +2003,31 @@ async function openDirtyComputerBodyRig(
     sourceLane,
     releaseSourceBody,
   };
+}
+
+/** What the person's window shows once their edit is made. */
+function personsTextAfterEdit(
+  edit: "outage" | "delete-only" | "replace" | "none",
+  seedParagraphs: readonly string[],
+  editedParagraphs: readonly string[] | null,
+): readonly string[] {
+  if (edit === "outage") return [...seedParagraphs, "outage word"];
+  if (edit === "delete-only") return [""];
+  return editedParagraphs ?? seedParagraphs;
+}
+
+/**
+ * The computer's connection is gone and its attachment stays usable: what the
+ * person types next is owed and never sent.
+ */
+function loseSourceConnection(lane: CapturedPoolBodyLane): void {
+  act(() =>
+    lane.callbacks.onConnectionStatus("reconnecting", null, null, "held"),
+  );
+}
+
+function loseComputerConnection(rig: DirtyComputerBodyRig): void {
+  loseSourceConnection(rig.sourceLane);
 }
 
 function assertHeldBodyAtTakeover(rig: DirtyComputerBodyRig): void {
@@ -8039,6 +8078,26 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         "expected the successor body",
       );
       const successorFragment = successorFragmentCandidate;
+      if (edit !== "none" && sourceHostId !== POOL_HOST_ID) {
+        // The edit went to the computer and was never answered, so the computer
+        // may hold it: the pool gets nothing, also when its copy shows the edit,
+        // and the window keeps showing the person's text, unsaved.
+        const personsText = personsTextAfterEdit(
+          edit,
+          sourceSeedParagraphs,
+          sourceEditedParagraphs,
+        );
+        expect(
+          successorSession.bodyLanes.flatMap((lane) => lane.updates),
+        ).toEqual([]);
+        expect(registry.bodyCarrySources(EPIC_ID)).toContain(sourceHandle);
+        expect(registry.retainedCountForTests(EPIC_ID)).toBe(1);
+        expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
+        expect(artifactParagraphTexts(sourceFragment)).toEqual(personsText);
+        releaseSuccessorBody();
+        releaseSourceBody();
+        return;
+      }
       if (successorSeedIncludesEdit) {
         await waitFor(() =>
           expect(registry.retainedCountForTests(EPIC_ID)).toBe(0),
@@ -11163,7 +11222,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     // client ID. Its comparable receipt covers that base only, not W1.
     const sourceBase = publishedBodyDoc(ARTIFACT_ID, SOURCE_CLIENT_ID, body);
     onTestFinished(() => sourceBase.destroy());
-    const sourceBaseBytes = Y.encodeStateAsUpdate(sourceBase);
     expect(sourceBase.clientID).toBe(SOURCE_CLIENT_ID);
     expect(
       artifactParagraphTexts(
@@ -11200,89 +11258,18 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       ]);
       return;
     }
-    await waitFor(() =>
-      expect(
-        successor.handle.store
-          .getState()
-          .getArtifactBodyAvailability(ARTIFACT_ID),
-      ).toBe("ready"),
-    );
-
-    await waitFor(() => {
-      expect(successor.firstLane.updates.length).toBeGreaterThan(
-        poolWritesBeforeW2,
-      );
-    });
-
-    const poolWrites = successor.firstLane.updates.filter(
-      (update) => update.docGuid === POOL_GUID,
-    );
-    expect(poolWrites.length).toBeGreaterThan(0);
-    const reconstructedPool = new Y.Doc();
-    Y.applyUpdate(reconstructedPool, sourceBaseBytes);
-    for (const write of poolWrites) {
-      Y.applyUpdate(reconstructedPool, write.update);
-    }
-    onTestFinished(() => reconstructedPool.destroy());
-    const poolParagraphs = artifactParagraphTexts(
-      reconstructedPool.getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID)),
-    );
-    expect(poolParagraphs).toEqual([PUBLISHED, W1, W2]);
-    expect(poolParagraphs.filter((text) => text === W1)).toHaveLength(1);
-    expect(poolParagraphs.filter((text) => text === W2)).toHaveLength(1);
+    // The pool's receipt covers the published base and not W1, which the
+    // computer may hold: the pool gets nothing and the window keeps holding,
+    // showing both words, unsaved.
+    expect(successor.firstLane.updates).toHaveLength(poolWritesBeforeW2);
+    expect(
+      rig.registry.heldArtifactBody(rig.epicId, ARTIFACT_ID),
+    ).toMatchObject({ source: rig.sourceHandle, artifactId: ARTIFACT_ID });
+    expect(artifactParagraphTexts(sourceFragment)).toEqual([PUBLISHED, W1, W2]);
+    expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
     if (body === "reference") {
-      expectHostReference(
-        reconstructedPool.getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID)),
-      );
-      const successorBody = successor.handle.store
-        .getState()
-        .getArtifactFragment(ARTIFACT_ID);
-      assertTestFixture(successorBody, "expected the successor body");
-      expectHostReference(successorBody);
+      expectHostReference(sourceFragment);
     }
-    expect(rig.registry.bodyCarrySources(rig.epicId)).toContain(
-      rig.sourceHandle,
-    );
-    expect(rig.registry.heldArtifactBody(rig.epicId, ARTIFACT_ID)).toBeNull();
-    expectCurrentTakeoverOwner(rig);
-    expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
-
-    // A base-only ACK cannot retire the W1/W2 source custody.
-    await act(async () => {
-      deliverArtifactDocAck(
-        successor.firstLane,
-        POOL_EPOCH,
-        POOL_GUID,
-        encodeDocStateVectorBase64(sourceBase),
-      );
-      await successor.worker.flush();
-    });
-    expect(rig.registry.bodyCarrySources(rig.epicId)).toContain(
-      rig.sourceHandle,
-    );
-    expectCurrentTakeoverOwner(rig);
-    expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
-
-    // Only the exact pool ACK that contains both ordered edits retires the hold.
-    await act(async () => {
-      deliverArtifactDocAck(
-        successor.firstLane,
-        POOL_EPOCH,
-        POOL_GUID,
-        encodeDocStateVectorBase64(reconstructedPool),
-      );
-      await successor.worker.flush();
-    });
-    await waitFor(() => {
-      expect(rig.registry.heldArtifactBody(rig.epicId, ARTIFACT_ID)).toBeNull();
-      expect(rig.registry.bodyCarrySources(rig.epicId)).not.toContain(
-        rig.sourceHandle,
-      );
-      expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
-      expect(
-        rig.registry.bodyProgressForTests(rig.epicId, ARTIFACT_ID),
-      ).toBeNull();
-    });
   }
 
   it("replays an unacknowledged source update and a later held edit from its base seed", async () => {
@@ -11707,6 +11694,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
 
   it("publishes a held prepare only on the replacement body lane", async () => {
     const rig = await openDirtyComputerBodyRig({
+      sourceEditNeverSent: true,
       epicId: "epic-carry-prepare-reset-race",
       tabId: "tab-carry-prepare-reset-race",
       artifactId: "spec-carry-prepare-reset-race",
@@ -11838,6 +11826,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
 
   it("drives a held same-GUID commit once after reset and waits for its current ACK", async () => {
     const rig = await openDirtyComputerBodyRig({
+      sourceEditNeverSent: true,
       epicId: "epic-carry-commit-reset-race",
       tabId: "tab-carry-commit-reset-race",
       artifactId: "spec-carry-commit-reset-race",
@@ -11983,6 +11972,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
 
   it("discard before replay admission fences the prepared attempt across late replies and same-GUID reseed", async () => {
     const rig = await openDirtyComputerBodyRig({
+      sourceEditNeverSent: true,
       epicId: "epic-carry-discard-before-commit",
       tabId: "tab-carry-discard-before-commit",
       artifactId: "spec-carry-discard-before-commit",
@@ -12081,6 +12071,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
 
   it("discard after replay admission leaves the authorized host write intact", async () => {
     const rig = await openDirtyComputerBodyRig({
+      sourceEditNeverSent: true,
       epicId: "epic-carry-discard-after-commit",
       tabId: "tab-carry-discard-after-commit",
       artifactId: "spec-carry-discard-after-commit",
@@ -12505,6 +12496,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const sourceDoc = sourceFragment.doc;
     assertTestFixture(sourceDoc, "expected the source Y.Doc");
     const sourceBaseUpdate = Y.encodeStateAsUpdate(sourceDoc);
+    loseComputerConnection(rig);
     appendArtifactHeading(sourceFragment, "local heading");
     const sourceWorker = rig.spy.workers.at(0);
     assertTestFixture(sourceWorker, "expected the source runtime worker");
@@ -12636,6 +12628,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
 
   it("a late cancel for an earlier reservation cannot revoke a later attempt on the same attachment", async () => {
     const rig = await openDirtyComputerBodyRig({
+      sourceEditNeverSent: true,
       epicId: "epic-carry-stale-cancel-same-attachment",
       tabId: "tab-carry-stale-cancel-same-attachment",
       artifactId: "spec-carry-stale-cancel-same-attachment",
@@ -12781,6 +12774,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
 
   it("releases the held source before synchronous carry reentry fences the old commit", async () => {
     const rig = await openDirtyComputerBodyRig({
+      sourceEditNeverSent: true,
       epicId: "epic-carry-synchronous-adoption-reentry",
       tabId: "tab-carry-synchronous-adoption-reentry",
       artifactId: "spec-carry-synchronous-adoption-reentry",
@@ -13199,6 +13193,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
 
   it("revokes a parked carry commit on a same-GUID read-only seed", async () => {
     const rig = await openDirtyComputerBodyRig({
+      sourceEditNeverSent: true,
       epicId: "epic-carry-read-only-revokes-commit",
       tabId: "tab-carry-read-only-revokes-commit",
       artifactId: "spec-carry-read-only-revokes-commit",
@@ -13282,6 +13277,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
 
   it("keeps the visible carried body when unsupported same-GUID materialize arrives during parked commit", async () => {
     const rig = await openDirtyComputerBodyRig({
+      sourceEditNeverSent: true,
       epicId: "epic-carry-unsupported-during-parked-commit",
       tabId: "tab-carry-unsupported-during-parked-commit",
       artifactId: "spec-carry-unsupported-during-parked-commit",
@@ -13392,6 +13388,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
 
   it("keeps the visible carried body when unsupported same-GUID materialize arrives before delayed coverage answer", async () => {
     const rig = await openDirtyComputerBodyRig({
+      sourceEditNeverSent: true,
       epicId: "epic-carry-unsupported-during-delayed-coverage",
       tabId: "tab-carry-unsupported-during-delayed-coverage",
       artifactId: "spec-carry-unsupported-during-delayed-coverage",
@@ -14166,6 +14163,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         assertPinnedSourceCut(at);
       };
 
+      loseComputerConnection(rig);
       recordPublicEdit("run3 word one");
       assertProgress(
         "first public edit before worker drain",
@@ -14176,7 +14174,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       const sourceWorker = rig.spy.workers.at(0);
       assertTestFixture(sourceWorker, "expected the source worker");
       await sourceWorker.flush();
-      await waitFor(() => expect(rig.sourceLane.updates).toHaveLength(1));
+      expect(rig.sourceLane.updates).toHaveLength(0);
       await pinCurrentPublicCut("first authored cut pinned");
       recordPublicEdit("run3 word two before pool proof");
       assertProgress(
@@ -14193,13 +14191,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         sourceSession,
         "progress-witness-source-epoch",
       );
-      const firstSourceUpdate = rig.sourceLane.updates.at(0);
-      assertTestFixture(firstSourceUpdate, "expected the first source write");
-      const firstSourceGuid = firstSourceUpdate.docGuid;
-      assertTestFixture(
-        firstSourceGuid,
-        "expected the first source write GUID",
-      );
+      const firstSourceGuid = "progress-witness-source-guid";
       const sourceCoverage = firstWordCoverage;
       assertTestFixture(sourceCoverage, "expected first-word coverage");
 
@@ -15128,6 +15120,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     assertTestFixture(sourceDoc, "expected the source editor Y.Doc");
     const publishedBase = Y.encodeStateAsUpdate(sourceDoc);
     const before = Y.encodeStateVector(sourceDoc);
+    loseComputerConnection(rig);
     appendArtifactParagraph(sourceFragment, "prepare-refusal word");
     const owedBytes = Y.encodeStateAsUpdate(sourceDoc, before);
     const oracle = new Y.Doc();
@@ -17001,8 +16994,11 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         firstCut.cutId,
       ]);
 
+      // The computer's connection is gone before the person types the second
+      // word, so it is owed and never sent.
+      loseComputerConnection(rig);
       const secondCut = await recordEdit(1, P2, [PUBLISHED, P1, P2]);
-      await waitFor(() => expect(rig.sourceLane.updates).toHaveLength(2));
+      expect(rig.sourceLane.updates).toHaveLength(1);
       expect(firstCut).not.toBe(secondCut);
       expect(firstCut.cutId).not.toBe(secondCut.cutId);
       expect(secondCut.sequence).toBeGreaterThan(firstCut.sequence);

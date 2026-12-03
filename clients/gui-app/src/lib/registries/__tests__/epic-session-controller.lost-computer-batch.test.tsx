@@ -199,6 +199,8 @@ interface Scenario {
   readonly returnSays?: BodySyncState;
   /** The computer's own copy lacks the confirmed word. */
   readonly confirmedLost?: boolean;
+  /** Nothing was in flight: only the confirmed word is owed to the computer. */
+  readonly noBatch?: boolean;
   /** What follows the batch is typed before the new server's copy arrives. */
   readonly typeBeforeCopy?: boolean;
   /** The server the window moves to; the pool unless a case names another computer. */
@@ -243,6 +245,22 @@ function serverReceiptFor(
   }
 }
 
+/** The window types a word, the computer takes it and answers; `sentDoc` ends up holding it. */
+async function confirmWord(
+  rig: HoldRig,
+  confirmed: Edit | undefined,
+  firstGuid: string,
+  sentDoc: Y.Doc,
+): Promise<void> {
+  if (confirmed === undefined) return;
+  rig.edit(confirmed);
+  await rig.flush();
+  await waitFor(() => expect(rig.computer.lane.updates).toHaveLength(1));
+  for (const { update } of rig.computer.lane.updates)
+    Y.applyUpdate(sentDoc, update);
+  await rig.acknowledge(rig.computer, firstGuid, sentDoc);
+}
+
 async function leaveComputerOwingBatch(scenario: Scenario): Promise<LeftOwing> {
   nextClientBase += 10;
   const { shape } = scenario;
@@ -256,21 +274,16 @@ async function leaveComputerOwingBatch(scenario: Scenario): Promise<LeftOwing> {
       : { seedParagraphs: scenario.seedParagraphs }),
   });
   const sentDoc = rig.own(copyOf(rig.seed, rig.clientIds.computer + 91));
-  if (scenario.confirmed !== undefined) {
-    rig.edit(scenario.confirmed);
-    await rig.flush();
-    await waitFor(() => expect(rig.computer.lane.updates).toHaveLength(1));
-    for (const { update } of rig.computer.lane.updates)
-      Y.applyUpdate(sentDoc, update);
-    await rig.acknowledge(rig.computer, firstGuid, sentDoc);
-  }
+  await confirmWord(rig, scenario.confirmed, firstGuid, sentDoc);
   const confirmedCount = scenario.confirmed === undefined ? 0 : 1;
-  rig.edit(shape.first);
-  await rig.flush();
-  await waitFor(() =>
-    expect(rig.computer.lane.updates).toHaveLength(confirmedCount + 1),
-  );
-  expect(rig.unsynced()).toBe(true);
+  if (scenario.noBatch !== true) {
+    rig.edit(shape.first);
+    await rig.flush();
+    await waitFor(() =>
+      expect(rig.computer.lane.updates).toHaveLength(confirmedCount + 1),
+    );
+    expect(rig.unsynced()).toBe(true);
+  }
 
   // What the window sent the computer, as the computer's old document holds it.
   for (const { update } of rig.computer.lane.updates.slice(confirmedCount))
@@ -419,6 +432,14 @@ async function computerReturns(
   await waitFor(() => expect(rig.unsynced()).toBe(false));
   await takeComputer();
   return { computer, document };
+}
+
+/** How many times `word` is a word of the document, across its paragraphs. */
+function timesIn(texts: readonly string[], word: string): number {
+  return texts
+    .join(" ")
+    .split(/\s+/u)
+    .filter((candidate) => candidate === word).length;
 }
 
 function wrapperFor(handle: OpenEpicStoreHandle) {
@@ -1252,6 +1273,207 @@ describe("a batch in flight to a lost computer stays with it", () => {
       expect(rig.shown()).toEqual([`${SEED_TEXT} vda`]);
       expect(bodyOf(rig, copy)).toEqual([`${SEED_TEXT} vda`]);
     });
+  });
+
+  describe("a confirmed word and no lost batch, document in its room", () => {
+    const inFirst = (change: (text: Y.XmlText) => void): Edit =>
+      inParagraph(0, change);
+    const mine: Edit = inFirst((text) => text.insert(text.length, " vda"));
+    const corrected: Edit = inFirst((text) => {
+      text.delete(text.length - 1, 1);
+      text.insert(text.length, "z");
+    });
+    const theirs: Edit = inFirst((text) => text.insert(0, "other "));
+    const nothing: Edit = () => undefined;
+    const typedOnMeanwhile: Edit = inFirst((text) =>
+      text.insert(text.length, " vdb"),
+    );
+    const noBatch = (then: Edit | null): Shape => ({
+      label: "no batch",
+      first: nothing,
+      then,
+    });
+
+    const present = [
+      { label: "an insertion", confirmed: mine, then: null },
+      { label: "a correction", confirmed: corrected, then: null },
+      {
+        label: "an insertion, typed on meanwhile",
+        confirmed: mine,
+        then: typedOnMeanwhile,
+      },
+    ] as const;
+    it.each(present)(
+      "$label: the computer returns with my word and somebody else's in the same paragraph, not beside it: my word is there once, nothing is sent and the window reads synced",
+      async ({ confirmed, then }) => {
+        const shape = noBatch(then);
+        const scenario: Scenario = {
+          name: `hold-confirmed-present-${present.findIndex((row) => row.then === then && row.confirmed === confirmed)}`,
+          shape,
+          tookBatch: false,
+          noBatch: true,
+          poolHasBatch: false,
+          confirmed,
+          other: theirs,
+          returnSays: "synced",
+        };
+        const owing = await leaveComputerOwingBatch(scenario);
+        const { computer, document } = await computerReturns(
+          scenario,
+          owing,
+          "no receipt",
+        );
+        const typed = typedTextsAfter(owing.rig, confirmed, shape, theirs);
+        expect(owing.rig.shown()).toEqual(typed);
+        expect(bodyOf(owing.rig, document)).toEqual(typed);
+        if (then === null) expect(computer.sentTexts).toEqual([]);
+        expect(owing.rig.held()).toBeNull();
+        expect(owing.rig.unsynced()).toBe(false);
+      },
+    );
+
+    it.each([
+      { label: "nothing typed after it", then: null },
+      { label: "the person typed on", then: typedOnMeanwhile },
+    ])(
+      "the computer returns without my word, and somebody else wrote in the same paragraph, $label: my word is placed once",
+      async ({ then }) => {
+        const shape = noBatch(then);
+        const scenario: Scenario = {
+          name: `hold-confirmed-lost-${then === null ? "alone" : "typed-on"}`,
+          shape,
+          tookBatch: false,
+          noBatch: true,
+          poolHasBatch: false,
+          confirmed: mine,
+          confirmedLost: true,
+          other: theirs,
+          returnSays: "synced",
+        };
+        const owing = await leaveComputerOwingBatch(scenario);
+        const { document } = await computerReturns(
+          scenario,
+          owing,
+          "no receipt",
+        );
+        // Two people wrote in one paragraph: how their lines combine is open,
+        // so this says only that every word is there, mine once.
+        const text = bodyOf(owing.rig, document);
+        expect(owing.rig.shown()).toEqual(text);
+        expect(timesIn(text, "vda")).toBe(1);
+        expect(timesIn(text, "other")).toBe(1);
+        expect(timesIn(text, "vdb")).toBe(then === null ? 0 : 1);
+        expect(owing.rig.held()).toBeNull();
+        expect(owing.rig.unsynced()).toBe(false);
+      },
+    );
+
+    it("a word that repeats: mine is missing from the copy and somebody typed the same word elsewhere in the paragraph; theirs does not count as mine, and mine is placed", async () => {
+      const the: Edit = inFirst((text) => text.insert(text.length, " the"));
+      const theirsThe: Edit = inFirst((text) => text.insert(0, "the "));
+      const shape = noBatch(null);
+      const scenario: Scenario = {
+        name: "hold-confirmed-repeated-word",
+        shape,
+        tookBatch: false,
+        noBatch: true,
+        poolHasBatch: false,
+        seedParagraphs: ["we see cat"],
+        confirmed: the,
+        confirmedLost: true,
+        other: theirsThe,
+        returnSays: "synced",
+      };
+      const owing = await leaveComputerOwingBatch(scenario);
+      const { document } = await computerReturns(scenario, owing, "no receipt");
+      // Theirs is one "the" and mine is another: two in all, mine placed once.
+      const text = bodyOf(owing.rig, document);
+      expect(owing.rig.shown()).toEqual(text);
+      expect(timesIn(text, "the")).toBe(2);
+      expect(owing.rig.held()).toBeNull();
+      expect(owing.rig.unsynced()).toBe(false);
+    });
+
+    it("somebody typed right beside my word: the window ends, reads synced, and nobody's words are lost; mine may be there twice", async () => {
+      const beside: Edit = inFirst((text) =>
+        text.insert(text.length, " other"),
+      );
+      const shape = noBatch(null);
+      const scenario: Scenario = {
+        name: "hold-confirmed-beside",
+        shape,
+        tookBatch: false,
+        noBatch: true,
+        poolHasBatch: false,
+        confirmed: mine,
+        other: beside,
+        returnSays: "synced",
+      };
+      const owing = await leaveComputerOwingBatch(scenario);
+      const { document } = await computerReturns(scenario, owing, "no receipt");
+      expect(owing.rig.held()).toBeNull();
+      expect(owing.rig.unsynced()).toBe(false);
+      expect(owing.rig.shown()).toEqual(bodyOf(owing.rig, document));
+      const text = bodyOf(owing.rig, document).join(" ");
+      expect(text).toContain("vda");
+      expect(text).toContain("other");
+    });
+
+    it.each([
+      { copy: "has both words", lacksMine: false },
+      { copy: "lacks the word the pool confirmed", lacksMine: true },
+    ])(
+      "a word a pool confirmed, somebody else wrote in the same paragraph, and a computer's copy that $copy: it says synced and the window $outcome",
+      async ({ lacksMine }) => {
+        nextClientBase += 10;
+        const name = `hold-pool-confirmed-${lacksMine ? "lacks" : "has"}`;
+        const rig = await openHoldRig({
+          name,
+          firstGuid: `${name}-guid`,
+          firstHostId: POOL_HOST_ID,
+          clientBase: nextClientBase,
+        });
+        rig.edit(mine);
+        await rig.flush();
+        await waitFor(() => expect(rig.computer.lane.updates).toHaveLength(1));
+        const sent = rig.own(copyOf(rig.seed, rig.clientIds.pool));
+        for (const { update } of rig.computer.lane.updates)
+          Y.applyUpdate(sent, update);
+        await rig.acknowledge(rig.computer, `${name}-guid`, sent);
+        rig.dropLane(rig.computer);
+
+        const computer = await rig.openHost(
+          COMPUTER_HOST_ID,
+          `${name}-a-epoch`,
+        );
+        const copy = rig.own(copyOf(rig.seed, rig.clientIds.returned));
+        const cloud = rig.own(copyOf(rig.seed, rig.clientIds.pool + 5));
+        const cloudBody = cloud.getXmlFragment(
+          artifactBodyFragmentName(rig.artifactId),
+        );
+        if (!lacksMine) mine(cloudBody);
+        theirs(cloudBody);
+        Y.applyUpdate(copy, Y.encodeStateAsUpdate(cloud));
+        const take = await rig.serve(computer, {
+          docGuid: `${name}-a-guid`,
+          doc: copy,
+          receipt: null,
+          bodySync: "synced",
+        });
+        await take();
+        const sentToComputer = computer.sentTexts;
+        if (lacksMine) {
+          expect(sentToComputer).toEqual([]);
+          expect(rig.unsynced()).toBe(true);
+          expect(rig.held()).not.toBeNull();
+        } else {
+          await waitFor(() => expect(rig.unsynced()).toBe(false));
+          expect(sentToComputer).toEqual([]);
+          expect(rig.held()).toBeNull();
+          expect(rig.shown()).toEqual(bodyOf(rig, copy));
+        }
+      },
+    );
   });
 
   describe("guards: nothing changes for these", () => {

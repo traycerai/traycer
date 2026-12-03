@@ -27,7 +27,7 @@ import {
   OTHER_COMPUTER_HOST_ID,
   openProofScenario,
   replaceWord,
-  setBoldFirst,
+  setBoldWord,
   textOf,
   typeAtEnd,
   type OpenedCopy,
@@ -488,9 +488,11 @@ describe("the successor holds what the old server confirmed", () => {
         { word: "vb", position: undefined },
       ]);
       const marked = bodyDoc(artifactId, [`${SEED} vb`], 7005);
-      setBoldFirst(
+      // The copy has the person's own word with other marks. Other words of
+      // the line being bold would not matter.
+      setBoldWord(
         marked.getXmlFragment(artifactBodyFragmentName(artifactId)),
-        9,
+        "vb",
         true,
       );
       const next = await scenario.moveToNext({
@@ -502,8 +504,8 @@ describe("the successor holds what the old server confirmed", () => {
       expect(scenario.shownBy()).toBe(POOL_HOST_ID);
       expect(next.received()).toHaveLength(0);
 
-      // The computer's copy loses the marks: the same content holds.
-      next.refresh((fragment) => setBoldFirst(fragment, 9, false), {});
+      // The computer's copy loses the marks on the person's word: the same content holds.
+      next.refresh((fragment) => setBoldWord(fragment, "vb", false), {});
       await scenario.settle();
 
       expect(scenario.shownBy()).toBe(COMPUTER_HOST_ID);
