@@ -274,9 +274,9 @@ export function TeamGiveDialog(props: {
 /**
  * Watches the computer's status, read again since the watch began, while a
  * give or move this dialog did not start holds it. One the status names as a
- * give to this dialog's team is `onThisGive`, once. Any other is seen running
- * and then not, and the dialog closes: the card's own read shows where the
- * computer went. A first answer with none running, or a status that cannot be
+ * give to this dialog's team is `onThisGive`, once. One seen running and then
+ * not, which `onThisGive` did not take over, closes the dialog: the card's
+ * own read shows where the computer went. A first answer with none running, or a status that cannot be
  * read, is `onNothingRunning`: the plan's refusal and its Retry are all there
  * is to show.
  */
@@ -306,15 +306,13 @@ function MoveUnderWayWatch(props: {
       return;
     }
     if (data === null) return;
+    if (running) seenRunning.current = true;
     if (thisGive !== null) {
       if (!toldThisGive.current) onThisGive(thisGive);
       toldThisGive.current = true;
       return;
     }
-    if (running) {
-      seenRunning.current = true;
-      return;
-    }
+    if (running) return;
     if (seenRunning.current) onEnded();
     else onNothingRunning();
   }, [data, unread, running, thisGive, onThisGive, onEnded, onNothingRunning]);

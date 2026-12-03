@@ -401,17 +401,20 @@ function MovedOnState(props: {
 }
 
 /**
- * The status names what its attempt is (`move.target`), so nothing about the
- * computer is read to tell a move from a give. A Personal attempt running,
- * retrying or done is this move's progress, except a stopped one, which is
- * the sheet's own stopped line with Retry that the same status read brings
- * (`planRefusal`); until then the sheet shows it loading. Nothing under way
- * moved nothing. Any other attempt under way (a team's, or one a host that
- * does not name targets reports) is not this sheet's to name.
+ * A computer that has become a team's is no longer this person's to move,
+ * whatever its attempt says: the sheet closes. Otherwise the status names
+ * what its attempt is (`move.target`), so nothing about the computer is read
+ * to tell a move from a give. A Personal attempt running, retrying or done is
+ * this move's progress, except a stopped one, which is the sheet's own
+ * stopped line with Retry that the same status read brings (`planRefusal`);
+ * until then the sheet shows it loading. Nothing under way moved nothing.
+ * Any other attempt under way (a team's, or one a host that does not name
+ * targets reports) is not this sheet's to name.
  */
 function movedOnReading(
   status: EnvironmentStatusResponseV13,
 ): "this_move" | "stopped" | "nothing" | "not_this_move" {
+  if (status.principal?.kind === "team") return "not_this_move";
   const underWay = moveAttemptUnderWay(status);
   if (status.move?.target?.kind === "personal") {
     if (moveHasStopped(status)) return "stopped";

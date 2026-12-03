@@ -83,12 +83,16 @@ const PERSONAL_DIRECTORY: EnvironmentDirectoryResult = {
 const fixtureMock = vi.hoisted(
   (): {
     client: HostClient<HostRpcRegistry> | null;
+    identity: string | null;
+    originSignIn: boolean;
     binding: {
       auth: unknown;
       directory: { refresh: () => Promise<void> };
     } | null;
   } => ({
     client: null,
+    identity: "user-me",
+    originSignIn: true,
     binding: null,
   }),
 );
@@ -367,7 +371,14 @@ function mountComputer(computer: Computer, queryClient: QueryClient): Harness {
   fixtureMock.client = client;
   fixtureMock.binding = {
     auth: {
-      environmentCloud: () => authn.cloud,
+      currentAuthEra: () => ({
+        identity: fixtureMock.identity,
+        credentialGeneration: 1,
+      }),
+      environmentCloud: () => ({
+        ...authn.cloud,
+        onOriginSignIn: () => fixtureMock.originSignIn,
+      }),
       listEnvironments: () => Promise.resolve(PERSONAL_DIRECTORY),
     },
     directory: { refresh: () => Promise.resolve() },
@@ -545,6 +556,8 @@ function planIsDrawn(): boolean {
 beforeEach(() => {
   installLegendListTestClock();
   focusManager.setFocused(true);
+  fixtureMock.identity = "user-me";
+  fixtureMock.originSignIn = true;
   useMoveSheetStore.setState({ target: null });
   useMoveProgressDialogStore.setState({ target: null });
 });
@@ -555,6 +568,8 @@ afterEach(() => {
   resetNegotiatedManifests();
   fixtureMock.client = null;
   fixtureMock.binding = null;
+  fixtureMock.identity = "user-me";
+  fixtureMock.originSignIn = true;
   useAuthStore.getState().setSignedOut();
 });
 
@@ -653,6 +668,40 @@ describe("<MoveSheet /> after a refused plan read", () => {
     expect(screen.queryByTestId("move-progress-dialog")).toBeNull();
     expect(screen.queryByTestId("move-sheet-not-awaiting")).toBeNull();
     expect(screen.queryByText("Moving Old laptop to Personal")).toBeNull();
+    expect(harness.starts).toEqual([]);
+  });
+
+  it("closes when the computer has become a team's", async () => {
+    const harness = mountSheet({
+      plan: STALE_PLAN,
+      planFailure: null,
+      status: awaitingConsentStatus(),
+      servesRetry: true,
+    });
+    await settle();
+    const statusReadsBeforeGive = harness.statusReads();
+
+    harness.computer.status = environmentStatusFixture({
+      principal: { kind: "team", teamName: "Acme" },
+      setup: { stage: "done", state: "done" },
+      move: {
+        state: "done",
+        attemptId: ATTEMPT_ID,
+        acceptanceId: ACCEPTANCE_ID,
+        target: TEAM_TARGET,
+      },
+    });
+    harness.computer.planFailure = NOT_AWAITING;
+    await rereadPlan(harness);
+    await waitFor(() =>
+      expect(harness.statusReads()).toBeGreaterThan(statusReadsBeforeGive),
+    );
+
+    expect(useMoveSheetStore.getState().target).toBeNull();
+    expect(useMoveProgressDialogStore.getState().target).toBeNull();
+    expect(screen.queryByTestId("move-progress-dialog")).toBeNull();
+    expect(screen.queryByTestId("move-sheet-not-awaiting")).toBeNull();
+    expect(screen.queryByText(NOT_AWAITING.message)).toBeNull();
     expect(harness.starts).toEqual([]);
   });
 
@@ -1206,6 +1255,58 @@ describe("<TeamGiveDialog /> after a refused plan read", () => {
       expect(harness.starts).toEqual([]);
     },
   );
+
+  it("closes when an unadopted same-team give ends", async () => {
+    fixtureMock.originSignIn = false;
+    const onClose = vi.fn();
+    const harness = mountGiveDialog(
+      {
+        plan: GIVE_PLAN,
+        planFailure: NOT_AWAITING,
+        status: environmentStatusFixture({
+          move: {
+            state: "running",
+            attemptId: ATTEMPT_ID,
+            acceptanceId: ACCEPTANCE_ID,
+            target: TEAM_TARGET,
+          },
+        }),
+        servesRetry: true,
+      },
+      onClose,
+    );
+
+    expect(
+      await screen.findByTestId("team-computer-transfer-progress"),
+    ).toBeTruthy();
+    expect(screen.queryByText(NOT_AWAITING.message)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(harness.starts).toEqual([]);
+
+    harness.computer.status = environmentStatusFixture({
+      principal: { kind: "team", teamName: "Acme" },
+      move: {
+        state: "done",
+        attemptId: ATTEMPT_ID,
+        acceptanceId: ACCEPTANCE_ID,
+        target: TEAM_TARGET,
+      },
+    });
+    const statusReadsBeforeEnd = harness.statusReads();
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey.includes("environment.status"),
+      });
+    });
+    await waitFor(() =>
+      expect(harness.statusReads()).toBeGreaterThan(statusReadsBeforeEnd),
+    );
+
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(screen.queryByText(NOT_AWAITING.message)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(harness.starts).toEqual([]);
+  });
 
   it("shows the plan refusal and Retry when the busy computer's status cannot be read", async () => {
     const harness = mountComputer(

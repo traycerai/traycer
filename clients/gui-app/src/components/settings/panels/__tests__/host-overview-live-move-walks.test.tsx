@@ -154,7 +154,7 @@ interface LiveComputer {
   status: EnvironmentStatusResponseV13;
   owner: typeof PERSON_OWNER;
   refuseTeamPlan: boolean;
-  readonly refusePersonalPlan: boolean;
+  refusePersonalPlan: boolean;
 }
 
 function moveRefusal(): HostRpcError {
@@ -443,10 +443,7 @@ describe("the live Overview status and Move dialogs", () => {
       });
     });
 
-    const progress = await within(dialog).findByTestId(
-      "team-computer-transfer-progress",
-    );
-    expect(progress).toBeTruthy();
+    await within(dialog).findByTestId("team-computer-transfer-progress");
     expect(
       within(dialog)
         .getByRole("button", { name: "Cancel" })
@@ -457,7 +454,7 @@ describe("the live Overview status and Move dialogs", () => {
     ).toBeNull();
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(computer.started).toHaveLength(0);
     expect(
       computer.messenger.calls.some(
@@ -522,10 +519,10 @@ describe("the live Overview status and Move dialogs", () => {
       });
     });
 
-    const progress = await within(dialog).findByTestId(
-      "team-computer-transfer-progress",
-    );
-    expect(progress.textContent).not.toContain("Acme");
+    await within(dialog).findByTestId("team-computer-transfer-progress");
+    const dialogText = dialog.textContent;
+    expect(dialogText).toContain("Use Mac mini for Acme?");
+    expect(dialogText.split("Acme")).toHaveLength(2);
     expect(
       within(dialog)
         .getByRole("button", { name: "Cancel" })
@@ -546,7 +543,7 @@ describe("the live Overview status and Move dialogs", () => {
         },
       }),
     );
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(computer.started).toHaveLength(0);
     expect(screen.queryByText(GIVE_LINE)).toBeNull();
   });
@@ -711,6 +708,62 @@ describe("the live Overview status and Move dialogs", () => {
       }),
     );
     expect(await screen.findByText("Mac mini is on Personal")).toBeTruthy();
+  });
+
+  it("closes an open Move sheet when a give finishes to a team", async () => {
+    const computer = mountLiveWalk(movedPersonalStatus({}), false);
+    await screen.findByRole("combobox", { name: "Environment" });
+    act(() => {
+      useMoveSheetStore.getState().openSheet({
+        hostId: HOST_ID,
+        hostName: HOST_NAME,
+      });
+    });
+    expect(await screen.findByText("Move Mac mini to Personal?")).toBeTruthy();
+
+    await updateStatus(
+      computer,
+      movedPersonalStatus({
+        move: {
+          state: "running",
+          attemptId: GIVE_ATTEMPT_ID,
+          acceptanceId: GIVE_ACCEPTANCE_ID,
+          target: GIVE_TARGET,
+        },
+      }),
+    );
+    expect(useMoveSheetStore.getState().target).not.toBeNull();
+
+    computer.refusePersonalPlan = true;
+    computer.owner = TEAM_OWNER;
+    const sheetClosed = waitForSheetClosed();
+    await updateStatus(
+      computer,
+      environmentStatusFixture({
+        principal: { kind: "team", teamName: "Acme" },
+        setup: { stage: "done", state: "done" },
+        consent: { acceptedAt: 1, planHash: MOVE_PLAN.planHash },
+        move: {
+          state: "done",
+          attemptId: GIVE_ATTEMPT_ID,
+          acceptanceId: GIVE_ACCEPTANCE_ID,
+          target: GIVE_TARGET,
+        },
+      }),
+    );
+    await act(async () => {
+      await computer.queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey.includes("environment.move.plan"),
+      });
+    });
+    await sheetClosed;
+
+    expect(useMoveProgressDialogStore.getState().target).toBeNull();
+    expect(screen.queryByTestId("move-progress-dialog")).toBeNull();
+    expect(screen.queryByTestId("move-sheet-not-awaiting")).toBeNull();
+    expect(
+      screen.queryByText("No move is waiting for you to accept it."),
+    ).toBeNull();
   });
 
   it("holds the card during a give started elsewhere and releases it when that attempt ends", async () => {
