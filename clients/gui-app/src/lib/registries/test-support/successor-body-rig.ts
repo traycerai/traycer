@@ -554,6 +554,8 @@ export interface ProofScenario {
   type(word: string): void;
   /** The person appends one letter to the window's first paragraph. */
   typeLetter(letter: string): void;
+  /** The person deletes the last letter in the window's first paragraph. */
+  backspace(): void;
   /**
    * The person types if the window shows the document and it takes a word, and
    * says whether it did. A document that is not shown, or is not writable, takes none.
@@ -886,13 +888,19 @@ export async function openProofScenario(
   );
   expect(registry.heldArtifactBody(epicId, artifactId)).toBeNull();
 
-  const tryType = (value: string): boolean => {
+  const shownFirstText = (): Y.XmlText | null => {
     followTile();
     const fragment = tile.handle?.store
       .getState()
       .getArtifactFragment(artifactId);
-    if (fragment === undefined || fragment === null) return false;
-    const text = firstParagraphText(fragment);
+    return fragment === undefined || fragment === null
+      ? null
+      : firstParagraphText(fragment);
+  };
+
+  const tryType = (value: string): boolean => {
+    const text = shownFirstText();
+    if (text === null) return false;
     text.insert(text.length, value);
     return true;
   };
@@ -917,6 +925,12 @@ export async function openProofScenario(
     },
     typeLetter: (letter) => {
       expect(tryType(letter), `the window takes ${letter}`).toBe(true);
+    },
+    backspace: () => {
+      const text = shownFirstText();
+      assertTestFixture(text, "the window shows the text to delete");
+      expect(text.length).toBeGreaterThan(0);
+      text.delete(text.length - 1, 1);
     },
     tryType: (word) => tryType(` ${word}`),
     closeTile: () => {

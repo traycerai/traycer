@@ -47,6 +47,20 @@ const POOL = {
 type LastBatch = "answered" | "answer-lost" | "dropped";
 type Rollout = "plain" | "colleague" | "reseed";
 
+interface PendingEdit {
+  readonly perform: (scenario: ProofScenario) => void;
+  readonly savedLetters: string;
+}
+
+const INSERT_B: PendingEdit = {
+  perform: (scenario) => scenario.typeLetter("B"),
+  savedLetters: "AB",
+};
+const DELETE_A: PendingEdit = {
+  perform: (scenario) => scenario.backspace(),
+  savedLetters: "",
+};
+
 function open(label: string, poolCount: number): Promise<ProofScenario> {
   return openProofScenario({
     name: label,
@@ -57,17 +71,17 @@ function open(label: string, poolCount: number): Promise<ProofScenario> {
   });
 }
 
-async function typeAndSendWithoutAnswer(
+async function sendWithoutAnswer(
   scenario: ProofScenario,
   server: ProofServer,
-  letter: string,
+  edit: (window: ProofScenario) => void,
 ): Promise<ProofBodyLane["updates"][number]> {
   const sent = server.received().length;
   server.answers = false;
-  scenario.typeLetter(letter);
+  edit(scenario);
   await scenario.settle();
   const pending = server.received().slice(sent);
-  expect(pending, `${letter} reached the pool without an answer`).toHaveLength(
+  expect(pending, "the edit reached the pool without an answer").toHaveLength(
     1,
   );
   const [batch] = pending;
@@ -79,6 +93,7 @@ async function typeAndSendWithoutAnswer(
 async function prepareLastBatch(
   scenario: ProofScenario,
   lastBatch: LastBatch,
+  edit: PendingEdit,
 ): Promise<number> {
   const { first, artifactId } = scenario;
   first.answerPosition = 11;
@@ -89,10 +104,10 @@ async function prepareLastBatch(
 
   if (lastBatch === "answered") return 11;
 
-  const batch = await typeAndSendWithoutAnswer(scenario, first, "B");
+  const batch = await sendWithoutAnswer(scenario, first, edit.perform);
   if (lastBatch === "answer-lost") Y.applyUpdate(first.doc, batch.update);
   expect(textOf(first.doc, artifactId)).toEqual([
-    `${SEED}${lastBatch === "answer-lost" ? "AB" : "A"}`,
+    `${SEED}${lastBatch === "answer-lost" ? edit.savedLetters : "A"}`,
   ]);
   expect(scenario.unsynced()).toBe(true);
   return lastBatch === "answer-lost" ? 12 : 11;
@@ -294,7 +309,7 @@ describe("continuous typing through pool rollouts", () => {
     "row $row: $lastBatch, $rollout",
     async ({ row, lastBatch, rollout, outageMs }) => {
       const scenario = await open(`paragraph-${row.replace("/", "-")}`, 2);
-      const position = await prepareLastBatch(scenario, lastBatch);
+      const position = await prepareLastBatch(scenario, lastBatch, INSERT_B);
       const next = await replacePool(scenario, scenario.first, {
         position,
         outageMs,
@@ -321,9 +336,31 @@ describe("continuous typing through pool rollouts", () => {
     },
   );
 
+  it.each(["answer-lost", "dropped"] as const)(
+    "row 2 deletion: %s",
+    async (lastBatch) => {
+      const scenario = await open(`paragraph-deletion-${lastBatch}`, 2);
+      const position = await prepareLastBatch(scenario, lastBatch, DELETE_A);
+      const next = await replacePool(scenario, scenario.first, {
+        position,
+        outageMs: 5000,
+        afterClose: "C",
+        whileReplacing: "D",
+        beforeSeed: "E",
+        seedClientId: 7101,
+        rollout: "plain",
+      });
+      next.answerPosition = position + 2;
+      scenario.typeLetter("F");
+      await scenario.settle();
+
+      expectSaved(scenario, next, "CDEF", "plain");
+    },
+  );
+
   it("row 6: two successive pools each drop a batch during drain", async () => {
     const scenario = await open("paragraph-two-rollouts", 3);
-    const position = await prepareLastBatch(scenario, "dropped");
+    const position = await prepareLastBatch(scenario, "dropped", INSERT_B);
     const middle = await replacePool(scenario, scenario.first, {
       position,
       outageMs: 0,
@@ -337,7 +374,9 @@ describe("continuous typing through pool rollouts", () => {
     middle.answerPosition = position + 2;
     scenario.typeLetter("F");
     await scenario.settle();
-    await typeAndSendWithoutAnswer(scenario, middle, "G");
+    await sendWithoutAnswer(scenario, middle, (editor) =>
+      editor.typeLetter("G"),
+    );
     const last = await replacePool(scenario, middle, {
       position: position + 2,
       outageMs: 0,
