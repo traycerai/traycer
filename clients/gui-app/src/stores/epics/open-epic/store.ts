@@ -82,6 +82,7 @@ import type {
   AdoptedCommand,
   CommandRecord,
 } from "@traycer-clients/shared/replica-runtime";
+import { commandOwesWork } from "@traycer-clients/shared/replica-runtime";
 import { basePersistOptions, openEpicKey } from "@/lib/persist";
 import {
   hasUnprovenArtifactBody,
@@ -105,12 +106,19 @@ import type {
   BodyProgressHeldContext,
   BodyProgressResult,
 } from "./artifact-body-convergence";
+import type { HeldArtifactBody } from "./session-registry";
 import { createBodyProgressDestination } from "./runtime/worker/body-progress-destination";
 import {
   captureBodyProgress,
   type ProgressCapture,
 } from "./runtime/worker/capture-body-progress";
-import { seedCoversOutgoingBody } from "./runtime/artifact-seed-coverage";
+import {
+  seedContainsShownBody,
+  seedCoversOutgoingBody,
+  proveAcknowledgedArchive,
+  type AcknowledgedArchiveProof,
+  type ArtifactSeedRequirement,
+} from "./runtime/artifact-seed-coverage";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { hasDirectTaskTitleReservation } from "@/lib/registries/task-title-admission";
 import { appLogger } from "@/lib/logger";
@@ -129,6 +137,7 @@ import { createHotBodyBudgetAdapter } from "./runtime/worker/hot-body-budget-ada
 import { createMainThreadBodyDocStore } from "./runtime/worker/main-thread-body-docs";
 import {
   assertOwedBodyCandidateCanInstall,
+  findUndeclaredBodyContent,
   stageBodyObligation,
 } from "./runtime/worker/stage-artifact-body-replay";
 import {
@@ -137,6 +146,8 @@ import {
 } from "./runtime/worker/stage-body-carries";
 import {
   createNamedBodyObligations,
+  type AcknowledgedBodyCarry,
+  type GrantEndAnswer,
   type StagedBodySettlement,
 } from "./runtime/worker/named-body-obligations";
 import type { RuntimeProjectionHandlers } from "@traycer-clients/shared/replica-runtime/worker/runtime-projection-subscription";
@@ -1334,6 +1345,34 @@ interface PlacementSettlement {
   readonly settlement: BodyProgressResult | Promise<BodyProgressResult>;
 }
 
+/**
+ * The first content this app version cannot read in any of `updates`, or
+ * null. Each update is read on its own, as the replay reads each one.
+ */
+function undeclaredBodyContentIn(
+  artifactId: string,
+  updates: Iterable<Uint8Array | null>,
+): string | null {
+  for (const update of updates) {
+    const content =
+      update === null ? null : findUndeclaredBodyContent(artifactId, update);
+    if (content !== null) return content;
+  }
+  return null;
+}
+
+function replaySourceUpdates(source: ArtifactBodyReplaySource): Uint8Array[] {
+  return [source.baseUpdate, source.localUpdate];
+}
+
+/** A worker refusal to end a named grant. `not-held` means nothing is left. */
+function grantEndRefusal(
+  reason: "not-held" | "newer-generation" | "pinned" | null,
+): GrantEndAnswer {
+  if (reason === "not-held") return "ended";
+  return reason === "pinned" ? "pinned" : "refused";
+}
+
 interface ManagedHeldBodyCarry {
   readonly stage: (resident: Y.Doc) => StagedBodyCarries | null;
   readonly commit: (
@@ -1343,15 +1382,11 @@ interface ManagedHeldBodyCarry {
   readonly onBlocked: () => void;
 }
 
-interface PendingBodyCarries {
-  readonly placements: OpenEpicBodyCarryPlacement[];
-  readonly byDocGuid: Map<string, StagedBodyCarries>;
-}
-
 export interface OpenEpicBodyCarryPlacement {
   readonly artifactId: string;
   readonly source: ArtifactBodyReplaySource;
   readonly authored?: AuthoredBodyCarry | undefined;
+  readonly acknowledged?: { readonly origin: object; readonly cutId: string };
   readonly isCurrent?: () => boolean;
   readonly covered: () => void;
 }
@@ -1408,6 +1443,10 @@ export interface OpenEpicStoreHandle {
   readonly readOwedBodyCuts?: (
     artifactId: string | undefined,
   ) => readonly RendererBodyCutRef[];
+  readonly hasAcknowledgedBodyCarry?: () => boolean;
+  readonly readAcknowledgedBodyCarry?: (
+    artifactId: string,
+  ) => readonly AcknowledgedBodyCarry[];
   readonly bodyProgressDestination?: (
     artifactId: string,
     held: BodyProgressHeldContext,
@@ -1423,7 +1462,11 @@ export interface OpenEpicStoreHandle {
   ) => () => void;
   readonly observeMountedBody?: (artifactId: string) => () => void;
   readonly mountedBodyIds?: () => readonly string[];
-  readonly mountedBodyTarget?: (artifactId: string) => BodyTarget | null;
+  readonly retainMountedBody?: (
+    artifactId: string,
+  ) => { readonly target: BodyTarget; readonly release: () => void } | null;
+  /** Whether the body this window shows for the artifact owes work. */
+  readonly mountedBodyOwesWork?: (artifactId: string) => boolean;
   readonly isBodyWriterSealed?: (artifactId: string) => boolean;
   readonly sealBodyWriter?: (artifactId: string) => () => void;
   readonly pinBodyCarry?: (
@@ -1436,23 +1479,12 @@ export interface OpenEpicStoreHandle {
   readonly readScopedBodySeedRequirements?: (
     artifactId: string,
   ) => Promise<ArtifactBodyCarryManifest["seedRequirements"]>;
-  readonly readTakeoverSeed?: (
-    artifactId: string,
-    cursor: number | null | "release",
-  ) => Promise<ArtifactBodyTakeoverSeed | null>;
   readonly placeHeldBodyCarry?: (
     artifactId: string,
     at: ArtifactBodyTakeoverSeed,
     captures: readonly OpenEpicBodyCarryPlacement[],
     adoption: HeldBodyCarryAdoption,
   ) => Promise<boolean>;
-  readonly reserveBodyCarry?: (
-    incoming: Promise<readonly OpenEpicBodyCarryPlacement[]>,
-  ) => void;
-  readonly resumeBodyCarry?: (
-    incoming: Promise<readonly OpenEpicBodyCarryPlacement[]>,
-    artifactId: string,
-  ) => void;
   readonly store: UseBoundStore<StoreApi<OpenEpicState>>;
   readonly dispose: () => void;
   /**
@@ -1825,8 +1857,6 @@ export function createOpenEpicStore(
   function endSession(reason: string): void {
     if (sessionEndedReason !== null) return;
     sessionEndedReason = reason;
-    bodyCarryBarrier = null;
-    incomingBodyCarries.clear();
     heldBodyCarryAttempts.clear();
     writeReservations.clear();
     pendingReplacementAdoptions.clear();
@@ -2153,8 +2183,6 @@ export function createOpenEpicStore(
     current: OpenEpicState,
   ): void {
     if (patch.accessLost !== true || current.accessLost) return;
-    bodyCarryBarrier = null;
-    incomingBodyCarries.clear();
     heldBodyCarryAttempts.clear();
     namedBodies.discard("revoke", sendBodyBindingFence);
   }
@@ -2176,7 +2204,6 @@ export function createOpenEpicStore(
       reconcileResidentBodies();
       retryBodiesWhoseRoomBecameReady();
     }
-    retryCarriesOnRoomsProjection(projected.artifactRooms);
   }
 
   function applyProjection(
@@ -2413,12 +2440,16 @@ export function createOpenEpicStore(
   };
 
   let nextBodyLocalSequence = 1;
-  let bodyCarryBarrier: Promise<void> | null = null;
-  const incomingBodyCarries = new Map<string, PendingBodyCarries>();
   const heldBodyCarryAttempts = new Map<string, CompletionId>();
-  const bodyProgressDestinations = new Map<string, { placed: boolean }>();
+  const bodyProgressDestinations = new Map<
+    string,
+    {
+      placed: boolean;
+      onAuthorityUpdate: () => void;
+      onCaptureReady: () => void;
+    }
+  >();
   const takeoverWatchOwners = new Map<string, object>();
-  const legacyTakeoverWatch = {};
 
   const viewedBodies = new Map<string, number>();
   const bodyWriters = new Map<string, Set<(suspended: boolean) => void>>();
@@ -2508,6 +2539,7 @@ export function createOpenEpicStore(
           });
 
     let cutoff: number | null = null;
+    let acknowledgedRevision: number | null = null;
     const pinned = scope?.cuts;
     const binding = pinned?.[0]?.binding ?? getBodyWriteBinding();
     const rendererPin = pinned?.filter(
@@ -2521,10 +2553,29 @@ export function createOpenEpicStore(
       async (): Promise<CapturedBodyCarryManifest> => {
         if (!isBindingCurrent()) return { bodies: [], complete: false };
         cutoff = lastLocalSequence();
+        acknowledgedRevision = namedBodies.acknowledgedCarryRevision(
+          scope?.artifactId,
+        );
+        function includeAcknowledged(
+          manifest: CapturedBodyCarryManifest,
+        ): CapturedBodyCarryManifest {
+          const bodies = namedBodies
+            .readAcknowledgedCarry(includes)
+            .filter((capture) => capture.binding === binding)
+            .map(({ artifactId, cutId, source }) => ({
+              artifactId,
+              cutId,
+              source,
+              acknowledged: true as const,
+            }));
+          return { ...manifest, bodies: [...bodies, ...manifest.bodies] };
+        }
         const recover = (cuts: readonly RendererBodyCutRef[]) =>
-          combineBodyCutCaptures(
-            { bodies: [], complete: false, bodyComplete: true },
-            cuts,
+          includeAcknowledged(
+            combineBodyCutCaptures(
+              { bodies: [], complete: false, bodyComplete: true },
+              cuts,
+            ),
           );
         if (sourceGone())
           return recover(
@@ -2563,13 +2614,15 @@ export function createOpenEpicStore(
         const rendererComplete =
           !namedBodies.hasUncapturedRendererWork(includes) &&
           !Array.from(refusedBodyUpdateDocKeys).some(includes);
-        return combineBodyCutCaptures(
-          {
-            ...captured,
-            complete: captured.complete && rendererComplete,
-            bodyComplete: captured.bodyComplete === true && rendererComplete,
-          },
-          rendererCuts,
+        return includeAcknowledged(
+          combineBodyCutCaptures(
+            {
+              ...captured,
+              complete: captured.complete && rendererComplete,
+              bodyComplete: captured.bodyComplete === true && rendererComplete,
+            },
+            rendererCuts,
+          ),
         );
       },
     );
@@ -2578,8 +2631,10 @@ export function createOpenEpicStore(
       isBindingCurrent,
       isCurrent: () =>
         isBindingCurrent() &&
-        (sourceGone()
-          ? rendererPin?.every((cut) => cut.isOwed()) === true
+        acknowledgedRevision ===
+          namedBodies.acknowledgedCarryRevision(scope?.artifactId) &&
+        (sourceGone() && rendererPin !== undefined
+          ? rendererPin.every((cut) => cut.isOwed())
           : cutoff === lastLocalSequence()),
       manifest,
     };
@@ -2597,44 +2652,6 @@ export function createOpenEpicStore(
       NO_TRANSFER,
     );
     return answer.seedRequirements;
-  }
-
-  function reserveBodyCarry(
-    incoming: Promise<readonly OpenEpicBodyCarryPlacement[]>,
-    resumeArtifactId: string | undefined,
-  ): void {
-    const binding = getBodyWriteBinding();
-    function install(placements: readonly OpenEpicBodyCarryPlacement[]): void {
-      if (sessionEndedReason !== null || getBodyWriteBinding() !== binding)
-        return;
-      for (const placement of placements) {
-        if (placement.isCurrent?.() === false) continue;
-        retireInactiveCarryFollower(placement.artifactId);
-        const held = incomingBodyCarries.get(placement.artifactId);
-        if (held === undefined) {
-          incomingBodyCarries.set(placement.artifactId, {
-            placements: [placement],
-            byDocGuid: new Map(),
-          });
-        } else {
-          held.placements.push(placement);
-        }
-      }
-    }
-    if (resumeArtifactId !== undefined) {
-      void incoming.then((placements) => {
-        install(placements);
-        if (incomingBodyCarries.has(resumeArtifactId))
-          namedBodies.retry(resumeArtifactId);
-      });
-      return;
-    }
-    const barrier = incoming.then((placements) => {
-      if (bodyCarryBarrier !== barrier) return;
-      bodyCarryBarrier = null;
-      install(placements);
-    });
-    bodyCarryBarrier = barrier;
   }
 
   function stageHeldCarryCandidate(
@@ -2655,7 +2672,6 @@ export function createOpenEpicStore(
               placedCarries: captures,
               unplacedCarries: [],
             };
-      if (staged.unplacedCarries.length > 0) return null;
       if (placedUpdate !== null) Y.applyUpdate(candidate, placedUpdate);
       assertOwedBodyCandidateCanInstall(artifactId, candidate);
       return staged;
@@ -2700,7 +2716,6 @@ export function createOpenEpicStore(
         bodyDocs.docGuid(artifactId) === at.docGuid &&
         rooms?.bodyGenerationByArtifactId?.[artifactId] === at.generation &&
         rooms.reconnectingByArtifactId?.[artifactId] !== true &&
-        !incomingBodyCarries.has(artifactId) &&
         ownsCut()
       );
     }
@@ -2715,7 +2730,7 @@ export function createOpenEpicStore(
       managed === undefined
         ? stageHeldCarryCandidate(artifactId, resident, captures, null)
         : managed.stage(resident);
-    if (staged === null) {
+    if (staged === null || staged.unplacedCarries.length > 0) {
       managed?.onBlocked();
       return false;
     }
@@ -2787,17 +2802,16 @@ export function createOpenEpicStore(
           attempt.committed = true;
           const commit = { ...request, admission: "commit" } as const;
           if (managed !== undefined) managed.commit(commit, staged);
-          else {
-            incomingBodyCarries.set(artifactId, {
-              placements: [...captures],
-              byDocGuid: new Map(),
-            });
-            const start = prepareBodyCarry(artifactId, at.docGuid, resident, {
+          else
+            void dispatchBodyProgressCarry(
+              commit,
               staged,
-              request: commit,
-            });
-            start?.(resident);
-          }
+              () =>
+                sessionEndedReason === null &&
+                getBodyWriteBinding() === binding &&
+                isSameCarryTarget(getBodyTarget(artifactId), target),
+              () => undefined,
+            );
           if (staged.update !== null)
             bodyDocs.applyRemote(artifactId, staged.update);
         });
@@ -2809,18 +2823,6 @@ export function createOpenEpicStore(
         }
         cancel();
       }
-    }
-  }
-
-  function retireInactiveCarryFollower(artifactId: string): void {
-    const pending = incomingBodyCarries.get(artifactId);
-    if (
-      pending !== undefined &&
-      pending.placements.every((placement) => placement.isCurrent?.() === false)
-    ) {
-      retryBodyCarryByArtifact.delete(artifactId);
-      incomingBodyCarries.delete(artifactId);
-      namedBodies.carryWorkChanged(artifactId);
     }
   }
 
@@ -2852,10 +2854,11 @@ export function createOpenEpicStore(
     BodyTarget,
     OpenEpicStoreHandle
   > | null {
-    if (storeApi?.getState().installedArm === "legacy") return null;
     let stagedCarry: {
-      readonly guid: string;
+      readonly target: BodyTarget;
+      readonly binding: WriteBinding;
       readonly captures: readonly OpenEpicBodyCarryPlacement[];
+      readonly seedSnapshot: Uint8Array;
       readonly update: Uint8Array;
     } | null = null;
     const watch = {};
@@ -2877,6 +2880,133 @@ export function createOpenEpicStore(
         return null;
       return target;
     }
+
+    interface AcknowledgedSource {
+      readonly origin: OpenEpicStoreHandle;
+      readonly archive: readonly AcknowledgedBodyCarry[];
+    }
+
+    function readAcknowledgedSources(): AcknowledgedSource[] {
+      return heldContext.readCarrySources().flatMap((origin) => {
+        const archive = origin.readAcknowledgedBodyCarry?.(artifactId) ?? [];
+        return archive.length === 0 ? [] : [{ origin, archive }];
+      });
+    }
+
+    /**
+     * Whether the seed proves the held body: a receipt for it, or a body
+     * equal to it. A display that owes nothing is also released on a seed
+     * that holds everything it shows: such a seed is not older than the
+     * display by anything it shows, and the window loses nothing by showing
+     * it. A display with work waits for a receipt or for equality.
+     */
+    function seedReleasesHeldBody(
+      held: HeldArtifactBody,
+      requirement: ArtifactSeedRequirement,
+      seed: ArtifactBodyTakeoverSeed,
+      owedCuts: number,
+    ): boolean {
+      if (seedCoversOutgoingBody(requirement, seed.receipt, seed.update))
+        return true;
+      return (
+        owedCuts === 0 &&
+        held.source.mountedBodyOwesWork?.(artifactId) === false &&
+        seedContainsShownBody(requirement, seed.update)
+      );
+    }
+
+    async function qualifyBodyProgressSeed(
+      held: HeldArtifactBody | null,
+      target: BodyTarget,
+      owedCuts: number,
+      isCurrent: () => boolean,
+    ): Promise<
+      | {
+          readonly kind: "ready";
+          readonly seed: ArtifactBodyTakeoverSeed | null;
+          readonly archives: ReadonlyMap<object, AcknowledgedArchiveProof>;
+          readonly isFresh: () => boolean;
+        }
+      | { readonly kind: "wait"; readonly for: "capture" | "proof" }
+      | { readonly kind: "unreadable"; readonly content: string }
+    > {
+      const archived = readAcknowledgedSources();
+      const archives = new Map<object, AcknowledgedArchiveProof>();
+      if (held === null && archived.length === 0)
+        return { kind: "ready", seed: null, archives, isFresh: isCurrent };
+      const reading = (seedRead ??= readBodyProgressSeed(
+        artifactId,
+        watch,
+        null,
+      ));
+      const seed = await reading;
+      if (seed === null) {
+        if (seedRead === reading) seedRead = null;
+        return { kind: "wait", for: "proof" };
+      }
+      const isFresh = () =>
+        isCurrent() &&
+        (held === null || held.ownsBinding()) &&
+        heldContext.getHeldBody() === held &&
+        seedRead === reading &&
+        seed.generation === readGeneration() &&
+        seed.docGuid === target.docGuid;
+      if (!isFresh()) return { kind: "wait", for: "proof" };
+      // A body holding content the replay schema does not declare can never
+      // be proved or placed by this app version. Said here, instead of
+      // waiting for a proof that no later seed with the same content gives.
+      const unreadableInput = undeclaredBodyContentIn(artifactId, [
+        seed.update,
+        ...archived.flatMap(({ archive }) =>
+          archive.flatMap(({ source }) => replaySourceUpdates(source)),
+        ),
+      ]);
+      if (unreadableInput !== null)
+        return { kind: "unreadable", content: unreadableInput };
+      if (held !== null) {
+        const requirement = await held.readRequirement(isFresh);
+        if (!isFresh()) return { kind: "wait", for: "proof" };
+        if (requirement === null) return { kind: "wait", for: "capture" };
+        const unreadableHeld = undeclaredBodyContentIn(artifactId, [
+          requirement.coveredUpdate,
+        ]);
+        if (unreadableHeld !== null)
+          return { kind: "unreadable", content: unreadableHeld };
+        if (!seedReleasesHeldBody(held, requirement, seed, owedCuts))
+          return { kind: "wait", for: "proof" };
+      }
+      if (!proveArchivedSources(archived, seed, archives))
+        return { kind: "wait", for: "proof" };
+      return { kind: "ready", seed, archives, isFresh };
+    }
+
+    /**
+     * Proves each acknowledged archive against the seed into `archives`, false
+     * until the seed holds every acknowledged cut. A host keeps the words it
+     * acknowledged, so one is settled when a seed holds it and never replayed
+     * onto another seed: the body waits for that seed.
+     */
+    function proveArchivedSources(
+      archived: readonly AcknowledgedSource[],
+      seed: ArtifactBodyTakeoverSeed,
+      archives: Map<object, AcknowledgedArchiveProof>,
+    ): boolean {
+      for (const { origin, archive } of archived) {
+        const proof = proveAcknowledgedArchive(
+          artifactId,
+          archive,
+          seed.update,
+          seed.receipt,
+        );
+        if (
+          proof === null ||
+          archive.some(({ cutId }) => proof.cuts.get(cutId) !== true)
+        )
+          return false;
+        archives.set(origin, proof);
+      }
+      return true;
+    }
     return createBodyProgressDestination({
       readBinding: () =>
         storeApi?.getState().installedArm === "lanes" &&
@@ -2884,24 +3014,36 @@ export function createOpenEpicStore(
           ? namedBodies.demandBinding()
           : null,
       readTarget,
+      readUnreadable: () => namedBodies.unreadable(artifactId),
       observeNamedRoom: (listener) =>
         namedBodies.observeProgress(artifactId, listener),
       observePlacement(wake) {
-        const subscription = { placed: false };
+        const onAuthorityUpdate = () => {
+          seedRead = null;
+          wake("proof");
+        };
+        const subscription = {
+          placed: false,
+          onAuthorityUpdate,
+          onCaptureReady: () => wake("capture"),
+        };
         bodyProgressDestinations.set(artifactId, subscription);
         const unsubscribe = storeApi?.subscribe((state, previous) => {
           const rooms = state.artifactRooms;
           const oldRooms = previous.artifactRooms;
-          if (state.installedArm !== previous.installedArm) wake("demand");
+          if (state.installedArm !== previous.installedArm) {
+            if (
+              state.installedArm === "lanes" &&
+              heldContext.getHeldBody() !== null
+            )
+              seedRead = readBodyProgressSeed(artifactId, watch, null);
+            wake("demand");
+          }
           if (
             rooms.bodyGenerationByArtifactId?.[artifactId] !==
             oldRooms.bodyGenerationByArtifactId?.[artifactId]
-          ) {
-            if (heldContext.getHeldBody() !== null) {
-              seedRead = readBodyProgressSeed(artifactId, watch, null);
-            }
-            wake("proof");
-          }
+          )
+            onAuthorityUpdate();
           if (
             oldRooms.readOnlyByArtifactId?.[artifactId] === true &&
             rooms.readOnlyByArtifactId?.[artifactId] !== true
@@ -2913,18 +3055,10 @@ export function createOpenEpicStore(
         }
         return () => {
           unsubscribe?.();
-          const close = () => {
-            void readBodyProgressSeed(artifactId, watch, "release");
-            if (bodyProgressDestinations.get(artifactId) !== subscription)
-              return;
+          void readBodyProgressSeed(artifactId, watch, "release");
+          if (bodyProgressDestinations.get(artifactId) === subscription) {
             bodyProgressDestinations.delete(artifactId);
             namedBodies.carryWorkChanged(artifactId);
-          };
-          if (heldContext.readCarrySources().length === 0) close();
-          else {
-            // A synchronous registry hand-back can take the existing seed
-            // watch and acquire its own room lease before this pin clears.
-            queueMicrotask(close);
           }
           seedRead = null;
         };
@@ -2942,35 +3076,15 @@ export function createOpenEpicStore(
           isSameCarryTarget(readTarget(), target);
         if (!isCurrent()) return { kind: "wait", for: "proof" };
         const held = heldContext.getHeldBody();
-        let seed: ArtifactBodyTakeoverSeed | null = null;
-        if (held !== null) {
-          const ownsHeldCut = () =>
-            isCurrent() &&
-            held.ownsBinding() &&
-            heldContext.getHeldBody() === held;
-          seed = await (seedRead ??= readBodyProgressSeed(
-            artifactId,
-            watch,
-            null,
-          ));
-          const seedIsCurrent = (
-            candidate: ArtifactBodyTakeoverSeed | null,
-          ): candidate is ArtifactBodyTakeoverSeed =>
-            ownsHeldCut() &&
-            candidate !== null &&
-            candidate.generation === readGeneration() &&
-            candidate.docGuid === target.docGuid;
-          if (!seedIsCurrent(seed)) return { kind: "wait", for: "proof" };
-          const requirement = await held.readRequirement(() =>
-            seedIsCurrent(seed),
-          );
-          if (
-            requirement === null ||
-            !seedIsCurrent(seed) ||
-            !seedCoversOutgoingBody(requirement, seed.receipt, seed.update)
-          )
-            return { kind: "wait", for: "proof" };
-        }
+        const qualified = await qualifyBodyProgressSeed(
+          held,
+          target,
+          cuts.length,
+          isCurrent,
+        );
+        if (qualified.kind !== "ready") return qualified;
+        const { seed, archives, isFresh } = qualified;
+        if (!isFresh()) return { kind: "wait", for: "proof" };
         let releaseWriter = held?.source.sealBodyWriter?.(artifactId);
         let adopted = false;
         const unseal = () => {
@@ -2998,7 +3112,7 @@ export function createOpenEpicStore(
             retireCoveredSource: (source) =>
               heldContext.retireCoveredSource(source),
           });
-          if (!isCurrent()) return { kind: "wait", for: "proof" };
+          if (!isFresh()) return { kind: "wait", for: "proof" };
           if (capture.kind !== "captured") return capture;
           if (!capture.isCurrent()) return { kind: "wait", for: "capture" };
           ({ settlement } = await placeCaptured(capture));
@@ -3011,8 +3125,7 @@ export function createOpenEpicStore(
         async function placeCaptured(
           capture: ProgressCapture,
         ): Promise<PlacementSettlement> {
-          retireInactiveCarryFollower(artifactId);
-          const ownsPlacement = () => isCurrent() && capture.isCurrent();
+          const ownsPlacement = () => isFresh() && capture.isCurrent();
           const adoption: HeldBodyCarryAdoption | null =
             held === null
               ? null
@@ -3042,16 +3155,43 @@ export function createOpenEpicStore(
             if (isCurrent()) capture.covered();
             return { settlement: { kind: "wait", for: "coverage" } };
           }
+          const unreadableCapture = undeclaredBodyContentIn(
+            artifactId,
+            capture.placements.flatMap(({ source }) =>
+              replaySourceUpdates(source),
+            ),
+          );
+          if (unreadableCapture !== null)
+            return {
+              settlement: { kind: "unreadable", content: unreadableCapture },
+            };
           const generation = writableCarryGeneration(
             artifactId,
             target.docGuid,
           );
           if (generation === undefined)
             return { settlement: { kind: "wait", for: "admission" } };
+          // The body the edits would be placed into, as this window holds it
+          // when staging. Recorded so a refusal for undeclared content is
+          // reported as that, not as a wait for a proof.
+          const residentRead: { unreadable: string | null } = {
+            unreadable: null,
+          };
           function stage(resident: Y.Doc): StagedBodyCarries | null {
+            residentRead.unreadable = findUndeclaredBodyContent(
+              artifactId,
+              Y.encodeStateAsUpdate(resident),
+            );
+            if (residentRead.unreadable !== null) return null;
             const reuse =
-              stagedCarry?.guid === target.docGuid &&
-              sameBodyCarrySources(stagedCarry.captures, capture.placements)
+              stagedCarry?.binding === binding &&
+              stagedCarry.target.docGuid === target.docGuid &&
+              sameBodyCarrySources(stagedCarry.captures, capture.placements) &&
+              (isSameCarryTarget(stagedCarry.target, target) ||
+                Y.equalSnapshots(
+                  Y.decodeSnapshot(stagedCarry.seedSnapshot),
+                  Y.snapshot(resident),
+                ))
                 ? stagedCarry.update
                 : null;
             const staged = stageHeldCarryCandidate(
@@ -3060,18 +3200,35 @@ export function createOpenEpicStore(
               capture.placements,
               reuse,
             );
-            if (staged !== null && staged.update !== null) {
+            if (
+              staged !== null &&
+              staged.update !== null &&
+              staged.unplacedCarries.length === 0
+            ) {
               stagedCarry = {
-                guid: target.docGuid,
+                target,
+                binding,
                 captures: capture.placements,
+                seedSnapshot: staged.seedSnapshot,
                 update: staged.update,
               };
             }
             return staged;
           }
-          if (adoption !== null && seed !== null)
-            return placeManagedHeld({ seed, adoption, stage, capture });
-          return placeUnheld({ generation, stage, ownsPlacement, capture });
+          const prefix = tryAcknowledgeArchivePrefix(generation, capture);
+          if (prefix !== null) return prefix;
+          const placed =
+            adoption !== null && seed !== null
+              ? await placeManagedHeld({ seed, adoption, stage, capture })
+              : placeUnheld({ generation, stage, ownsPlacement, capture });
+          return residentRead.unreadable === null
+            ? placed
+            : {
+                settlement: {
+                  kind: "unreadable",
+                  content: residentRead.unreadable,
+                },
+              };
         }
 
         async function placeManagedHeld({
@@ -3112,13 +3269,64 @@ export function createOpenEpicStore(
             },
           });
           if (state.pending !== null) return { settlement: state.pending };
-          if (state.blocked) return { settlement: { kind: "blocked" } };
+          if (state.blocked)
+            return { settlement: { kind: "wait", for: "proof" } };
           return {
             settlement: {
               kind: "wait",
               for: state.attemptedNoOp ? "coverage" : "proof",
             },
           };
+        }
+
+        function tryAcknowledgeArchivePrefix(
+          generation: number,
+          capture: ProgressCapture,
+        ): PlacementSettlement | null {
+          const covered: OpenEpicBodyCarryPlacement[] = [];
+          let seedSnapshot: Uint8Array | undefined;
+          for (const carry of capture.placements) {
+            if (carry.acknowledged === undefined) continue;
+            const { origin, cutId } = carry.acknowledged;
+            const proof = archives.get(origin);
+            // Acknowledged after this seed was proved: prove it again rather
+            // than replay it.
+            if (proof === undefined || proof.cuts.get(cutId) !== true)
+              return { settlement: { kind: "wait", for: "capture" } };
+            seedSnapshot = proof.seedSnapshot;
+            covered.push(carry);
+          }
+          if (seedSnapshot === undefined) return null;
+          // A later write can only prove its own bytes. Settle the prefix
+          // from the frozen authority seed before submitting any suffix.
+          let credited = false;
+          const settlement = dispatchBodyProgressCarry(
+            {
+              artifactId,
+              binding,
+              target,
+              docGuid: target.docGuid,
+              generation,
+              update: null,
+              seedSnapshot,
+            },
+            {
+              seedSnapshot,
+              update: null,
+              placedCarries: covered,
+              unplacedCarries: [],
+            },
+            isCurrent,
+            () => {
+              credited = true;
+              capture.covered();
+              if (isCurrent())
+                bodyProgressDestinations.get(artifactId)?.onCaptureReady();
+            },
+          ).then((result): BodyProgressResult =>
+            credited ? { kind: "wait", for: "capture" } : result,
+          );
+          return { settlement };
         }
 
         function placeUnheld({
@@ -3136,7 +3344,8 @@ export function createOpenEpicStore(
           if (resident === null || resident === undefined)
             return { settlement: { kind: "wait", for: "proof" } };
           const staged = stage(resident);
-          if (staged === null) return { settlement: { kind: "blocked" } };
+          if (staged === null || staged.placedCarries.length === 0)
+            return { settlement: { kind: "wait", for: "proof" } };
           if (!ownsPlacement())
             return { settlement: { kind: "wait", for: "capture" } };
           if (
@@ -3239,18 +3448,6 @@ export function createOpenEpicStore(
     };
   }
 
-  const retryBodyCarryByArtifact = new Map<
-    string,
-    (authorityAdvanced: boolean) => void
-  >();
-
-  function retryCarriesOnRoomsProjection(
-    rooms: OpenEpicState["artifactRooms"] | undefined,
-  ): void {
-    if (rooms === undefined) return;
-    for (const retry of retryBodyCarryByArtifact.values()) retry(false);
-  }
-
   function writableCarryGeneration(
     artifactId: string,
     docGuid: string,
@@ -3275,202 +3472,6 @@ export function createOpenEpicStore(
       target.docGuid === expected.docGuid &&
       target.hold === expected.hold
     );
-  }
-
-  function prepareBodyCarry(
-    artifactId: string,
-    docGuid: string,
-    freshDoc: Y.Doc,
-    prepared:
-      | { staged: StagedBodyCarries; request: HeldBodyCarryCommit }
-      | undefined,
-  ): ((installedDoc: Y.Doc) => void) | undefined {
-    const reserved = incomingBodyCarries.get(artifactId);
-    if (reserved === undefined) return undefined;
-    const binding = getBodyWriteBinding();
-    let pending = reserved;
-    const resumed =
-      prepared === undefined ? reserved.byDocGuid.get(docGuid) : undefined;
-    // The worker can restore pending bytes on a same-GUID reset. Bind to
-    // the same operations on every target GUID so its ACK settles the carry
-    // even if an earlier renderer or worker call is still in flight.
-    if (resumed !== undefined && resumed.update !== null) {
-      Y.applyUpdate(freshDoc, resumed.update);
-    }
-    const firstPlacement =
-      prepared?.staged ??
-      resumed ??
-      stageBodyCarries(artifactId, freshDoc, pending.placements);
-    let liveDoc: Y.Doc;
-    let placement: StagedBodyCarries | null = firstPlacement;
-    let attemptedGeneration: number | null = null;
-    let attemptedTarget: BodyTarget | null = null;
-    let commitRequest = prepared?.request;
-    let waitingForWritable = false;
-    let sending = false;
-    let authorityAdvancedWhileSending = false;
-
-    function ownsPlacement(): boolean {
-      return (
-        sessionEndedReason === null &&
-        getBodyWriteBinding() === binding &&
-        bodyDocs.isResidentDoc(artifactId, liveDoc) &&
-        incomingBodyCarries.get(artifactId) === pending
-      );
-    }
-
-    function isCurrent(): boolean {
-      return (
-        retryBodyCarryByArtifact.get(artifactId) === retry && ownsPlacement()
-      );
-    }
-
-    function rememberPlacement(staged: StagedBodyCarries): void {
-      if (staged.update !== null) pending.byDocGuid.set(docGuid, staged);
-    }
-
-    function restage(): StagedBodyCarries {
-      const seed = new Y.Doc();
-      try {
-        Y.applyUpdate(seed, Y.encodeStateAsUpdate(liveDoc));
-        const retryPlacement = stageBodyCarries(
-          artifactId,
-          seed,
-          pending.placements,
-        );
-        assertOwedBodyCandidateCanInstall(artifactId, seed);
-        if (retryPlacement.update !== null) {
-          bodyDocs.applyRemote(artifactId, retryPlacement.update);
-        }
-        return retryPlacement;
-      } finally {
-        seed.destroy();
-      }
-    }
-
-    function placementForAttempt(): StagedBodyCarries | null {
-      // Until it is acknowledged, an already staged operation is retried by
-      // its Yjs identity. After that, a later authority change can provide
-      // the anchor for a carry that was previously unplaceable.
-      if (
-        placement === null ||
-        (attemptedGeneration !== null && placement.update === null)
-      ) {
-        try {
-          placement = restage();
-        } catch (cause: unknown) {
-          appLogger.error(
-            "[open-epic] could not restage carried artifact edits",
-            { artifactId },
-            cause,
-          );
-          return null;
-        }
-        rememberPlacement(placement);
-      }
-      return placement;
-    }
-
-    function retry(authorityAdvanced: boolean): void {
-      if (!isCurrent()) return;
-      const target = getBodyTarget(artifactId);
-      const generation = writableCarryGeneration(artifactId, docGuid);
-      if (
-        target === null ||
-        target.docGuid !== docGuid ||
-        generation === undefined
-      ) {
-        waitingForWritable = true;
-        return;
-      }
-      if (sending) {
-        authorityAdvancedWhileSending ||= authorityAdvanced;
-        return;
-      }
-      if (
-        generation === attemptedGeneration &&
-        isSameCarryTarget(attemptedTarget, target) &&
-        !authorityAdvanced &&
-        !waitingForWritable
-      ) {
-        return;
-      }
-      waitingForWritable = false;
-
-      const submitted = placementForAttempt();
-      if (
-        submitted === null ||
-        submitted.placedCarries.some((carry) => carry.isCurrent?.() === false)
-      )
-        return;
-      attemptedGeneration = generation;
-      attemptedTarget = target;
-      if (submitted.placedCarries.length === 0) return;
-      sending = true;
-      const request = commitRequest ?? {
-        artifactId,
-        binding,
-        target,
-        docGuid,
-        generation,
-        update: submitted.update,
-        seedSnapshot: submitted.seedSnapshot,
-      };
-      commitRequest = undefined;
-      void callOrNullOnTeardown(() =>
-        runtime.port.call("body/accept-carry", request, NO_TRANSFER),
-      )
-        .then((answer) => {
-          if (
-            answer?.covered !== true ||
-            !isCurrent() ||
-            !isSameCarryTarget(getBodyTarget(artifactId), target) ||
-            storeApi?.getState().artifactRooms.bodyGenerationByArtifactId?.[
-              artifactId
-            ] !== generation
-          ) {
-            return;
-          }
-          if (submitted.unplacedCarries.length === 0) {
-            retryBodyCarryByArtifact.delete(artifactId);
-            incomingBodyCarries.delete(artifactId);
-            namedBodies.carryWorkChanged(artifactId);
-          } else {
-            pending = {
-              placements: submitted.unplacedCarries,
-              byDocGuid: new Map(),
-            };
-            placement = null;
-            incomingBodyCarries.set(artifactId, pending);
-          }
-          for (const carry of submitted.placedCarries) {
-            if (carry.isCurrent?.() !== false) carry.covered();
-          }
-        })
-        .catch((cause: unknown) => {
-          appLogger.error(
-            "[open-epic] carried artifact edits remain pending",
-            { artifactId },
-            cause,
-          );
-        })
-        .finally(() => {
-          sending = false;
-          const advanced = authorityAdvancedWhileSending;
-          authorityAdvancedWhileSending = false;
-          // Only changes delivered while the call was in flight can re-drive
-          // it here. A negative answer does not schedule another attempt.
-          retry(advanced);
-        });
-    }
-
-    return (installedDoc) => {
-      liveDoc = installedDoc;
-      if (!ownsPlacement()) return;
-      rememberPlacement(firstPlacement);
-      retryBodyCarryByArtifact.set(artifactId, retry);
-      retry(false);
-    };
   }
 
   function reportBodyUpdateFailure(docKey: string, cause: unknown): void {
@@ -3562,8 +3563,6 @@ export function createOpenEpicStore(
   }
 
   const bodyDocs = createMainThreadBodyDocStore({
-    prepareCarry: (artifactId, docGuid, doc) =>
-      prepareBodyCarry(artifactId, docGuid, doc, undefined),
     onResidencyChange: () => {
       // Residency is a MAIN-THREAD fact and nothing else publishes it.
       // Availability comes from the projection and says the room is `ready`;
@@ -3579,7 +3578,6 @@ export function createOpenEpicStore(
       // by the worker's demote, or after an authoritative replacement/drop.
       // Either way main is no longer the sole holder of the refused edit, so
       // this doc-local latch has reached its proof-based clearing point.
-      retryBodyCarryByArtifact.delete(docKey);
       bodySequenceByDocKey.delete(docKey);
       if (storeApi?.getState().installedArm !== "lanes") {
         retireBodyDoc(docKey);
@@ -3602,14 +3600,10 @@ export function createOpenEpicStore(
 
   const namedBodies = createNamedBodyObligations({
     readCarryWork: (key) => ({
-      incomingCarry:
-        incomingBodyCarries.has(key) ||
-        bodyProgressDestinations.get(key)?.placed === true,
+      incomingCarry: bodyProgressDestinations.get(key)?.placed === true,
       outgoingCarry: heldBodyCarryAttempts.has(key),
     }),
     retainsProgressDemand: (key) => bodyProgressDestinations.has(key),
-    needsCarryInstall: (key) =>
-      incomingBodyCarries.has(key) && !retryBodyCarryByArtifact.has(key),
     docs: bodyDocs,
     budget: bodyBudget,
     scheduler: bodyScheduler,
@@ -3629,7 +3623,6 @@ export function createOpenEpicStore(
         storeApi?.getState().artifactRooms.stateByArtifactId[key];
       return availability !== undefined && availability !== "ready";
     },
-    beforeInstall: () => bodyCarryBarrier,
     materialize: ({
       key: artifactId,
       binding,
@@ -3656,7 +3649,7 @@ export function createOpenEpicStore(
           request,
           NO_TRANSFER,
         );
-        return result.released || result.reason === "not-held";
+        return result.released ? "ended" : grantEndRefusal(result.reason);
       }
       const request = {
         docKey,
@@ -3671,7 +3664,7 @@ export function createOpenEpicStore(
         request,
         NO_TRANSFER,
       );
-      return result.accepted || result.reason === "not-held";
+      return result.accepted ? "ended" : grantEndRefusal(result.reason);
     },
     send: ({ key: docKey, binding, target, edit, completion }) => {
       const request = {
@@ -3741,7 +3734,6 @@ export function createOpenEpicStore(
             }
           : {}),
       });
-      retryBodyCarryByArtifact.get(key)?.(false);
       return staged.current;
     },
     nextSequence: () => nextBodyLocalSequence++,
@@ -3777,7 +3769,6 @@ export function createOpenEpicStore(
   }
 
   const bodyLeases = createArtifactBodyLeaseBridge({
-    beforeMaterialize: () => bodyCarryBarrier,
     bridge: runtime.port,
     docs: bodyDocs,
     budget: bodyBudget,
@@ -3918,8 +3909,6 @@ export function createOpenEpicStore(
           },
 
           discardUnsyncedEdits: () => {
-            bodyCarryBarrier = null;
-            incomingBodyCarries.clear();
             heldBodyCarryAttempts.clear();
             discardNamedBodyBinding();
           },
@@ -4849,23 +4838,25 @@ export function createOpenEpicStore(
     getBodyWriteBinding,
     observeBodyCuts: (observer) => namedBodies.observeBodyCuts(observer),
     readOwedBodyCuts: (artifactId) => namedBodies.readOwedBodyCuts(artifactId),
+    hasAcknowledgedBodyCarry: namedBodies.hasAcknowledgedCarry,
+    readAcknowledgedBodyCarry: (artifactId) =>
+      namedBodies.readAcknowledgedCarry((key) => key === artifactId),
     getBodyTarget,
     bodyProgressDestination,
     registerBodyWriter,
     observeMountedBody,
     mountedBodyIds: () => Array.from(viewedBodies.keys()),
-    mountedBodyTarget: namedBodies.displayed,
+    retainMountedBody: (artifactId) =>
+      namedBodies.retainMountedBody(artifactId),
+    mountedBodyOwesWork: (artifactId) =>
+      namedBodies.mountedBodyOwesWork(artifactId),
     isBodyWriterSealed: (artifactId) => sealedBodyWriters.has(artifactId),
     sealBodyWriter,
     pinBodyCarry,
     readBodySeedRequirements: () => readBodySeedRequirements(undefined),
     readScopedBodySeedRequirements: (artifactId) =>
       readBodySeedRequirements(artifactId),
-    readTakeoverSeed: (artifactId, cursor) =>
-      readOwnedTakeoverSeed(artifactId, cursor, legacyTakeoverWatch),
     placeHeldBodyCarry,
-    reserveBodyCarry: (incoming) => reserveBodyCarry(incoming, undefined),
-    resumeBodyCarry: reserveBodyCarry,
     body: {
       onBodyCutCoverage: (coverage) =>
         namedBodies.noteBodyCutCoverage(coverage),
@@ -4887,12 +4878,13 @@ export function createOpenEpicStore(
             kind: "update",
             bytes: update,
           });
-          retryBodyCarryByArtifact.get(docKey)?.(true);
+          const target = getBodyTarget(docKey);
+          if (target?.attachment === attachment && target.docGuid === docGuid)
+            bodyProgressDestinations.get(docKey)?.onAuthorityUpdate();
           return;
         }
         if (bodyDocs.docGuid(docKey) === docGuid) {
           bodyDocs.applyRemote(docKey, update);
-          retryBodyCarryByArtifact.get(docKey)?.(true);
         }
       },
       applyAwareness: (
@@ -4976,7 +4968,7 @@ export function createOpenEpicStore(
       return (
         state.snapshotLoaded &&
         !state.isDirty &&
-        state.writeCommands.length === 0 &&
+        !state.writeCommands.some(commandOwesWork) &&
         state.hostTransportStatus === "open" &&
         !hasUnprovenArtifactBody(
           state.artifactRooms,
