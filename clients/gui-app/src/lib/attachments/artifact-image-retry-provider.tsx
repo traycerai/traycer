@@ -2,10 +2,19 @@ import { useMemo, type ReactNode } from "react";
 import type { XmlFragment } from "yjs";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { ArtifactRoomsSlice } from "@/stores/epics/open-epic/types";
 import {
   ArtifactImageRetryContext,
   type SubscribeImageRetry,
 } from "./artifact-image-retry-context";
+
+/** Whether the host is serving this body now, not only showing its last copy. */
+function isServed(rooms: ArtifactRoomsSlice, artifactId: string): boolean {
+  return (
+    rooms.stateByArtifactId[artifactId] === "ready" &&
+    rooms.reconnectingByArtifactId?.[artifactId] !== true
+  );
+}
 
 function createRetrySubscription(
   artifactId: string,
@@ -23,12 +32,16 @@ function createRetrySubscription(
       fragment.observeDeep(retry);
       unsubscribe = handle?.store.subscribe((state, previous) => {
         if (state.installedArm === "lanes") {
-          const count =
-            state.artifactRooms.reconnectsByArtifactId?.[artifactId];
+          const rooms = state.artifactRooms;
+          const before = previous.artifactRooms;
+          const count = rooms.reconnectsByArtifactId?.[artifactId];
+          // A body that comes back keeps its fragment and its mounted images.
+          const isBack =
+            isServed(rooms, artifactId) && !isServed(before, artifactId);
           if (
-            count !== undefined &&
-            count !==
-              previous.artifactRooms.reconnectsByArtifactId?.[artifactId]
+            isBack ||
+            (count !== undefined &&
+              count !== before.reconnectsByArtifactId?.[artifactId])
           ) {
             retry();
           }

@@ -249,10 +249,7 @@ async function swapAcross(
 }
 
 /** Every sample, from before the swap until now, holds `chats`. */
-function expectNeverEmpty(
-  swapped: Swapped,
-  chats: readonly string[],
-): void {
+function expectNeverEmpty(swapped: Swapped, chats: readonly string[]): void {
   expect(swapped.samples.some((s) => s.handle === swapped.outgoing)).toBe(true);
   expect(swapped.samples.some((s) => s.handle === swapped.successor)).toBe(
     true,

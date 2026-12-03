@@ -234,6 +234,7 @@ vi.mock(
 );
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => harness.runnerHost,
+  useRunnerHostOrNull: () => harness.runnerHost,
 }));
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
