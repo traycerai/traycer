@@ -1,8 +1,8 @@
 import { useMutation, type UseMutationResult } from "@tanstack/react-query";
-import type {
+import {
   HostRpcError,
-  RequestOfMethod,
-  ResponseOfMethod,
+  type RequestOfMethod,
+  type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { useQueryClient } from "@tanstack/react-query";
@@ -24,11 +24,19 @@ import {
   type SignInRequestRecorder,
 } from "@/hooks/providers/use-provider-sign-in-recording";
 import type { SignInRecording } from "@traycer-clients/shared/host-client/provider-sign-in-request";
+import { hostRefusalOf } from "@traycer-clients/shared/host-transport/host-door-state";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { hostQueryKeys, providersMutationKeys } from "@/lib/query-keys";
-import { toastFromHostError } from "@/lib/host-error-toast";
+import {
+  isHostTransportFailure,
+  toastFromHostError,
+} from "@/lib/host-error-toast";
 import { commitAuthoritativeProvidersList } from "@/hooks/providers/commit-authoritative-providers-list";
+import {
+  selectMutationContext,
+  useMutationStateOf,
+} from "@/hooks/use-mutation-state-of";
 
 type AwaitLoginRequest = RequestOfMethod<
   HostRpcRegistry,
@@ -61,8 +69,10 @@ export type AwaitLoginAnswer = AwaitLoginResponse & {
  * login go: its request stays in flight for the seconds the host spends
  * re-probing auth after the child exits, and a sign-in started again inside
  * that window would take that request's "not signed in" for its own answer.
- * Aborting `signal` detaches this wait, so the next one is asked afresh.
- * `undefined` for a caller that only ever waits to the end.
+ * Aborting `signal` detaches this wait, so the next one is asked afresh. It is
+ * also the only end of a wait whose host has gone away: such a wait is asked
+ * again when the host is back (`askAcrossHostAway`), so a caller aborts it
+ * when it stops waiting, unmount included.
  *
  * `readsProfileOutcome` is true only for a caller that reads the answer's
  * `profileOutcome`: it alone has the list read again for an answer with no
@@ -70,7 +80,7 @@ export type AwaitLoginAnswer = AwaitLoginResponse & {
  */
 export type AwaitLoginVariables = {
   readonly request: AwaitLoginRequest;
-  readonly signal: AbortSignal | undefined;
+  readonly signal: AbortSignal;
   readonly readsProfileOutcome: boolean;
 };
 
@@ -120,6 +130,137 @@ function signInRequestToRecord(
   return data.signInRequest ?? null;
 }
 
+/**
+ * The ask ended with the host rather than by its answer: the connection
+ * dropped or never came up (`isHostTransportFailure`), or the host closed it
+ * with a fatal it marked retryable, which is how a host announces its own
+ * restart or update to a request it was still holding.
+ */
+export function lostWithHost(error: unknown): error is HostRpcError {
+  return (
+    error instanceof HostRpcError &&
+    (isHostTransportFailure(error) || hostRefusalOf(error)?.retryable === true)
+  );
+}
+
+/**
+ * Whether a sign-in wait is out on `hostId`: an await-login operation still
+ * pending, parked waits included, whose operation started against that host.
+ * A page that holds a sign-in dialog for the host keeps itself while one is.
+ */
+export function useSignInWaitingOnHost(hostId: string | null): boolean {
+  const contexts = useMutationStateOf(
+    { mutationKey: providersMutationKeys.awaitLogin(), status: "pending" },
+    selectMutationContext,
+  );
+  return (
+    hostId !== null &&
+    contexts.some((context) => waitHostId(context) === hostId)
+  );
+}
+
+/** The host an await-login operation recorded in `onMutate`, if it has yet. */
+function waitHostId(context: unknown): string | null {
+  if (typeof context !== "object" || context === null) return null;
+  if (!("hostId" in context)) return null;
+  return typeof context.hostId === "string" ? context.hostId : null;
+}
+
+// The first and the longest gap before a wait lost with its host is asked
+// again without having heard that the host is back. Not every host announces
+// its return to this window: a computer reached only through Settings' host
+// picker, or a local host with no stream bound to it, reconnects silently.
+const LOST_WAIT_FIRST_RETRY_MS = 5_000;
+const LOST_WAIT_LONGEST_RETRY_MS = 60_000;
+
+/**
+ * Asks once, and asks the same question again after an ask was lost with its
+ * host: the connection dropped or the host went away (a restart, an update)
+ * before it answered. The question names the login, not the connection, so
+ * the host answers it again from the state that login left, and the caller
+ * gets the host's verdict rather than the lost connection.
+ *
+ * A lost ask is asked again when the host announces it is back, or after a
+ * gap that doubles from {@link LOST_WAIT_FIRST_RETRY_MS} to
+ * {@link LOST_WAIT_LONGEST_RETRY_MS}, whichever comes first. A recovery
+ * announced while an ask is out counts for that ask, so a host that came back
+ * before the lost ask reported in is asked again at once.
+ *
+ * Anything the host answered and any other failure end the operation. A lost
+ * ask is never sent under another Traycer sign-in than the one it started
+ * with: a replaced request context ends it too. While a lost ask waits to be
+ * asked again, only `signal` and that replacement end it.
+ */
+async function askAcrossHostAway(
+  client: HostClient<HostRpcRegistry>,
+  signal: AbortSignal,
+  ask: () => Promise<AwaitLoginResponse>,
+): Promise<AwaitLoginResponse> {
+  const hostId = client.getActiveHostId();
+  const context = client.getRequestContext();
+  let retryMs = LOST_WAIT_FIRST_RETRY_MS;
+  for (;;) {
+    const recovery: { seen: boolean; wake: (() => void) | null } = {
+      seen: false,
+      wake: null,
+    };
+    const unsubscribe = client.onChange((event) => {
+      if (event.reason === "auth-changed") {
+        recovery.wake?.();
+        return;
+      }
+      if (event.currentHostId !== hostId) return;
+      recovery.seen = true;
+      recovery.wake?.();
+    });
+    try {
+      let lost: HostRpcError;
+      try {
+        return await ask();
+      } catch (error) {
+        if (
+          hostId === null ||
+          signal.aborted ||
+          !lostWithHost(error) ||
+          client.getRequestContext() !== context
+        ) {
+          throw error;
+        }
+        lost = error;
+      }
+      if (!recovery.seen) {
+        const gapMs = retryMs;
+        retryMs = Math.min(retryMs * 2, LOST_WAIT_LONGEST_RETRY_MS);
+        await new Promise<void>((resolve, reject) => {
+          if (signal.aborted) {
+            reject(lost);
+            return;
+          }
+          const finish = (): void => {
+            window.clearTimeout(timer);
+            signal.removeEventListener("abort", stop);
+            recovery.wake = null;
+          };
+          const stop = (): void => {
+            finish();
+            reject(lost);
+          };
+          const askAgain = (): void => {
+            finish();
+            resolve();
+          };
+          const timer = window.setTimeout(askAgain, gapMs);
+          signal.addEventListener("abort", stop, { once: true });
+          recovery.wake = askAgain;
+        });
+      }
+      if (client.getRequestContext() !== context) throw lost;
+    } finally {
+      unsubscribe();
+    }
+  }
+}
+
 async function awaitWithRecording(
   client: HostClient<HostRpcRegistry>,
   variables: AwaitLoginVariables,
@@ -127,30 +268,23 @@ async function awaitWithRecording(
   targeted: boolean,
 ): Promise<AwaitLoginAnswer> {
   const ask = (request: AwaitLoginRequest): Promise<AwaitLoginResponse> =>
-    variables.signal === undefined && !targeted
-      ? client.requestWithResponseTimeout(
-          "providers.awaitLogin",
-          request,
-          PROVIDERS_AWAIT_LOGIN_RESPONSE_BUDGET_MS,
-        )
-      : client.requestWithOptions("providers.awaitLogin", request, {
-          responseTimeoutMs: PROVIDERS_AWAIT_LOGIN_RESPONSE_BUDGET_MS,
-          idempotencyKey: null,
-          requiredHostMethodVersion: targeted
-            ? {
-                method: "providers.awaitLogin",
-                version: { major: 2, minor: 4 },
-              }
-            : null,
-          signal: variables.signal,
-        });
+    askAcrossHostAway(client, variables.signal, () =>
+      client.requestWithOptions("providers.awaitLogin", request, {
+        responseTimeoutMs: PROVIDERS_AWAIT_LOGIN_RESPONSE_BUDGET_MS,
+        idempotencyKey: null,
+        requiredHostMethodVersion: targeted
+          ? {
+              method: "providers.awaitLogin",
+              version: { major: 2, minor: 4 },
+            }
+          : null,
+        signal: variables.signal,
+      }),
+    );
   const answer = await ask(variables.request);
   const signInRequest = signInRequestToRecord(answer);
   if (signInRequest === null) return { ...answer, signInRecordingEnded: null };
-  const recording = await recordSignInRequest(
-    signInRequest,
-    variables.signal ?? new AbortController().signal,
-  );
+  const recording = await recordSignInRequest(signInRequest, variables.signal);
   if (recording.kind === "ended") {
     return { ...answer, signInRecordingEnded: recording.reason };
   }
@@ -370,7 +504,7 @@ export function useProvidersDestinationAwaitLoginForClient(
       onError: (error, variables) => {
         // A wait the caller itself dropped is not a failure to confirm
         // anything: the caller already knows how its attempt ended.
-        if (variables.signal?.aborted === true) return;
+        if (variables.signal.aborted) return;
         toastFromHostError(error, "Couldn't confirm sign-in.");
       },
     }),

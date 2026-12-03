@@ -3,6 +3,8 @@ import { z } from "zod";
 import {
   defineRpcContract,
   defineVersionedRpcRegistry,
+  HOST_RESTARTING_FATAL_CODE,
+  HOST_SHUTTING_DOWN_CODE,
   UNARY_CAPABILITY_PERSISTENT_SESSION,
 } from "@traycer/protocol/framework/index";
 import type {
@@ -422,6 +424,82 @@ describe("WsRpcClient local team session grant", () => {
     expect(auth.requiresSessionGrant(authority.endpoint.hostId)).toBe(false);
     client.releaseIdleLocalSessions();
   });
+
+  it.each([
+    [
+      HOST_RESTARTING_FATAL_CODE,
+      "The host is restarting and expects to be back shortly",
+    ],
+    [
+      HOST_SHUTTING_DOWN_CODE,
+      "The host is shutting down and cannot start new work.",
+    ],
+  ] as const)(
+    "returns %s on a session-grant OPEN without re-probing admission",
+    async (code, reason) => {
+      const { factory, sockets, nextSocket } =
+        createLocalGrantRpcSocketFactory();
+      const onAdmissionInvalidated = vi.fn();
+      const auth = new LocalOpenAuth({
+        provisionMember: null,
+        mintSessionGrant: async () => ({
+          kind: "ok",
+          token: "one-use-session-grant",
+        }),
+        onAdmissionInvalidated,
+      });
+      const client = makeClient(factory, auth);
+      const abort = new AbortController();
+      const authority = {
+        ...authorityForBearer("user-bearer"),
+        abortSignal: abort.signal,
+      };
+      auth.noteSessionGrantRequired(authority.endpoint.hostId);
+
+      try {
+        const firstSocket = nextSocket();
+        const pending = client
+          .request(
+            "host.echo",
+            { message: "test" },
+            {
+              replayMustBeKeyed: false,
+              requiredHostMethodVersion: null,
+              idempotencyKey: null,
+              authority,
+            },
+          )
+          .catch((error: unknown) => error);
+        const socket = await firstSocket;
+        socket.fireOpen();
+        expect(
+          await socket.waitForFrame(
+            (frame) => frame.kind === "open",
+            undefined,
+          ),
+        ).toHaveProperty("token", "one-use-session-grant");
+        const nextDial = nextSocket();
+        socket.fireMessage({
+          kind: "fatalError",
+          details: {
+            code,
+            reason,
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+            retryable: true,
+          },
+        });
+
+        const outcome = await Promise.race([pending, nextDial]);
+        expect(outcome).toBeInstanceOf(RetryableTransportError);
+        expect(outcome).toHaveProperty("fatalDetails.code", code);
+        expect(onAdmissionInvalidated).not.toHaveBeenCalled();
+        expect(sockets).toHaveLength(1);
+      } finally {
+        abort.abort();
+      }
+    },
+  );
 
   it("does not open again after the grant provider refuses team membership", async () => {
     const { factory, sockets, nextSocket } = createLocalGrantRpcSocketFactory();
