@@ -3,7 +3,10 @@ import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useChatPrestartRuntime } from "@/hooks/chats/use-chat-prestart-runtime";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import {
+  catalogSettledFor,
   settingsFromDerived,
+  withoutDefaultAccount,
+  type ComposerToolbarState,
   type ComposerToolbarStore,
 } from "@/stores/composer/composer-toolbar-store";
 import { readStagedWorktreeIntent } from "@/stores/worktree/worktree-intent-staging-store";
@@ -13,12 +16,16 @@ import {
   use,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ReactNode,
 } from "react";
-import { useSignedOutTerminalDefaultAccount } from "@/hooks/providers/use-signed-out-terminal-default-account";
+import {
+  ACCOUNTS_LOADING_HINT,
+  useSignedOutTerminalDefaultAccount,
+} from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { useStore } from "zustand";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -481,6 +488,22 @@ type ChatComposerToolbarInput = Pick<
   readonly resting: boolean;
 };
 
+function prestartCatalogReady(
+  toolbar: ComposerToolbarState,
+  hostId: string | null,
+): boolean {
+  const { catalog, selection } = toolbar;
+  return (
+    catalog.defaultsSignedOutAccount !== true ||
+    catalogSettledFor(toolbar, hostId) ||
+    (catalog.hostId === hostId &&
+      catalog.modelsFailed &&
+      catalog.modelsHarnessId === selection.harnessId &&
+      catalog.modelsProfileId === selection.profileId &&
+      selection.modelSlug.length > 0)
+  );
+}
+
 /**
  * Binds this chat's toolbar to its saved settings and target host. Reauth
  * consumes the same seed source; Ultracode interaction additionally requires
@@ -490,6 +513,7 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
   readonly seedSource: ComposerSeedSource;
   readonly toolbarStore: ComposerToolbarStore;
   readonly defaultAccountReady: boolean;
+  readonly prestartReady: boolean;
 } {
   const seedSource = authoritativeOrFallbackSeedSource(
     input.settingsSeed,
@@ -500,10 +524,28 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
     input.hostId,
     "epic.updateChatRunSettings",
   );
+  const { onSettingsChange } = input;
+  const accountReady = useRef(input.defaultsSignedOutAccount !== true);
+  const deferredEdit = useRef(false);
+  const handleSettingsChange = useCallback(
+    (
+      settings: ChatRunSettings,
+      accountChosen: boolean,
+      displayedProfileId: string | null,
+    ) => {
+      if (!accountReady.current && !accountChosen) {
+        deferredEdit.current = true;
+        return;
+      }
+      deferredEdit.current = false;
+      onSettingsChange?.(settings, accountChosen, displayedProfileId);
+    },
+    [onSettingsChange],
+  );
   const toolbarStore = useComposerToolbarStore(
     input.focused ? "chat-tile" : null,
     seedSource,
-    input.onSettingsChange,
+    onSettingsChange === null ? null : handleSettingsChange,
     {
       hostClient: input.hostClient,
       hostId: input.hostId,
@@ -520,8 +562,51 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
     toolbarStore,
     input.focused && input.defaultsSignedOutAccount === true,
     input.hostClient,
+    input.hostId,
   );
-  return { seedSource, toolbarStore, defaultAccountReady };
+  const confirmedSelection = useStore(toolbarStore, (state) =>
+    input.defaultsSignedOutAccount === true && state.selectionCatalogConfirmed
+      ? state.selection
+      : null,
+  );
+  const seedKey = useStore(toolbarStore, (state) => state.seedKey);
+  const previousSeedKey = useRef(seedKey);
+  // The first settings edit makes a blank chat authoritative. Wait for the
+  // account and its model catalog before turning a deferred edit into settings.
+  useLayoutEffect(() => {
+    accountReady.current = defaultAccountReady;
+    const toolbar = toolbarStore.getState();
+    if (previousSeedKey.current !== toolbar.seedKey) {
+      previousSeedKey.current = toolbar.seedKey;
+      deferredEdit.current = false;
+    }
+    if (!deferredEdit.current) return;
+    if (input.defaultsSignedOutAccount !== true) {
+      deferredEdit.current = false;
+      return;
+    }
+    if (!defaultAccountReady || confirmedSelection === null) return;
+    if (!toolbar.selectionCatalogConfirmed || toolbar.accountChosen) return;
+    deferredEdit.current = false;
+    toolbar.onSettingsChange?.(
+      withoutDefaultAccount(settingsFromDerived(toolbar), toolbar),
+    );
+  }, [
+    confirmedSelection,
+    defaultAccountReady,
+    input.defaultsSignedOutAccount,
+    seedKey,
+    toolbarStore,
+  ]);
+  const defaultCatalogReady = useStore(toolbarStore, (state) =>
+    prestartCatalogReady(state, input.hostId),
+  );
+  return {
+    seedSource,
+    toolbarStore,
+    defaultAccountReady,
+    prestartReady: defaultAccountReady && defaultCatalogReady,
+  };
 }
 
 /**
@@ -739,7 +824,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
   // Toolbar leaves own their subscriptions; this component reads only the
   // slices its editor and gates consume. The hook also returns the identical
   // seed source for reauth, so fallback defaults never become chat pins.
-  const { seedSource, toolbarStore, defaultAccountReady } =
+  const { seedSource, toolbarStore, defaultAccountReady, prestartReady } =
     useChatComposerToolbar({
       settingsSeed,
       fallbackSettingsSeed,
@@ -764,13 +849,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const deferredPrestartChatId = useRef<string | null>(null);
   const requestPrestart = useCallback(
     (settings: ChatRunSettings) => {
-      if (
-        !focused ||
-        resting ||
-        prestartSupport !== true ||
-        settings.model.length === 0
-      )
-        return;
+      if (!focused || resting || prestartSupport !== true) return;
       if (
         readStagedWorktreeIntent({
           surface: "owner",
@@ -781,11 +860,14 @@ function ChatComposerImpl(props: ChatComposerProps) {
         }) !== null
       )
         return;
-      if (!defaultAccountReady) {
+      // The account can update in layout before the catalog observer renders.
+      const toolbar = toolbarStore.getState();
+      if (!prestartReady || !prestartCatalogReady(toolbar, tabHostId)) {
         deferredPrestartChatId.current = taskId;
         return;
       }
       deferredPrestartChatId.current = null;
+      if (settings.model.length === 0) return;
       prestart({
         epicId: currentEpicId,
         chatId: taskId,
@@ -801,19 +883,19 @@ function ChatComposerImpl(props: ChatComposerProps) {
       tabHostId,
       taskId,
       prestart,
-      defaultAccountReady,
+      prestartReady,
+      toolbarStore,
     ],
   );
   useEffect(() => {
-    if (!defaultAccountReady || deferredPrestartChatId.current !== taskId)
-      return;
+    if (!prestartReady || deferredPrestartChatId.current !== taskId) return;
     if (!draftHasText && !draftHasImages) {
       deferredPrestartChatId.current = null;
       return;
     }
     requestPrestart(settingsFromDerived(toolbarStore.getState()));
   }, [
-    defaultAccountReady,
+    prestartReady,
     draftHasImages,
     draftHasText,
     requestPrestart,
@@ -877,6 +959,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     packPreparingHint: agentRunGate.hint,
     packBlocked: agentRunGate.blocked,
     profileDisabled: profileEligibility.disabled,
+    defaultAccountReady,
     sendDisabled,
     sendDisabledHint,
   });
@@ -1456,6 +1539,7 @@ function resolveSendBlock(args: {
   readonly packPreparingHint: string | null;
   readonly packBlocked: boolean;
   readonly profileDisabled: boolean;
+  readonly defaultAccountReady: boolean;
   readonly sendDisabled: boolean | undefined;
   readonly sendDisabledHint: string | null | undefined;
 }): {
@@ -1464,6 +1548,7 @@ function resolveSendBlock(args: {
 } {
   return {
     sendBlocked:
+      !args.defaultAccountReady ||
       args.sendDisabled === true ||
       args.profileDisabled ||
       args.profileMissing ||
@@ -1478,6 +1563,7 @@ function resolveSendBlockedHint(args: {
   readonly profileMissing: boolean;
   readonly profileDisabled: boolean;
   readonly packPreparingHint: string | null;
+  readonly defaultAccountReady: boolean;
   readonly sendDisabled: boolean | undefined;
   readonly sendDisabledHint: string | null | undefined;
 }): string | null {
@@ -1488,7 +1574,7 @@ function resolveSendBlockedHint(args: {
   if (args.profileMissing) return SIGNED_OUT_SEND_HINT;
   if (args.packPreparingHint !== null) return args.packPreparingHint;
   if (args.sendDisabled === true) return args.sendDisabledHint ?? null;
-  return null;
+  return args.defaultAccountReady ? null : ACCOUNTS_LOADING_HINT;
 }
 
 /**

@@ -170,7 +170,38 @@ const testState = vi.hoisted(() => ({
       }>
     | undefined,
   providerListeners: new Set<() => void>(),
-  toolbarStore: null as { readonly setState: (patch: object) => void } | null,
+  modelCatalogEnabled: false,
+  namedModels: [] as Array<ModelOption>,
+  harnessModels: [] as Array<ModelOption>,
+  modelRefetchProfiles: [] as Array<string | null>,
+  namedModelFetching: false,
+  namedModelFetchingRenders: 0,
+  namedModelRefetchGate: null as Promise<void> | null,
+  trackHarnessModelClient: false,
+  harnessModelClientBindings: [] as Array<boolean>,
+  currentHarnessModelClientBound: false,
+  refusedHarnessModelRefetches: 0,
+  modelListeners: new Set<() => void>(),
+  toolbarStore: null as {
+    readonly setState: (patch: object) => void;
+    readonly setAccountChosen: (chosen: boolean) => void;
+    readonly setDefaultAccount: (
+      account: {
+        readonly harnessId: string;
+        readonly profileId: string;
+      } | null,
+    ) => void;
+    readonly rawSelection: () => {
+      readonly harnessId: string;
+      readonly modelSlug: string;
+      readonly profileId: string | null;
+    };
+    readonly shownSelection: () => {
+      readonly harnessId: string;
+      readonly modelSlug: string;
+      readonly profileId: string | null;
+    };
+  } | null,
 }));
 
 /** The new host's Claude Code row: no profiles, no binary but its pack. */
@@ -346,13 +377,22 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", () => {
         state,
         "catalog",
       );
+      const selectionDescriptor = Object.getOwnPropertyDescriptor(
+        state,
+        "selection",
+      );
       const nextState: ToolbarMockState = { ...state, ...patch };
-      if (
-        catalogDescriptor !== undefined &&
-        (typeof catalogDescriptor.get === "function" ||
-          typeof catalogDescriptor.set === "function")
-      ) {
-        Object.defineProperty(nextState, "catalog", catalogDescriptor);
+      for (const [key, descriptor] of [
+        ["catalog", catalogDescriptor],
+        ["selection", selectionDescriptor],
+      ] as const) {
+        if (
+          descriptor !== undefined &&
+          (typeof descriptor.get === "function" ||
+            typeof descriptor.set === "function")
+        ) {
+          Object.defineProperty(nextState, key, descriptor);
+        }
       }
       set(nextState, true);
     };
@@ -436,7 +476,15 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", () => {
       agentMode: "regular",
     };
   });
-  testState.toolbarStore = toolbarStore;
+  testState.toolbarStore = {
+    setState: toolbarStore.setState,
+    setAccountChosen: (chosen) =>
+      toolbarStore.getState().setAccountChosen(chosen),
+    setDefaultAccount: (account) =>
+      toolbarStore.getState().setDefaultAccount(account),
+    rawSelection: () => toolbarStore.getState().values.selection,
+    shownSelection: () => toolbarStore.getState().selection,
+  };
   return { useComposerToolbarStore: () => toolbarStore };
 });
 
@@ -475,6 +523,152 @@ function answerProviders(
   testState.providers = providers;
   for (const listener of testState.providerListeners) listener();
 }
+
+function modelOption(
+  harnessId: ModelOption["harnessId"],
+  slug: string,
+): ModelOption {
+  return {
+    harnessId,
+    slug,
+    label: slug,
+    description: null,
+    contextWindow: null,
+    maxOutputTokens: null,
+    defaultReasoningEffort: null,
+    supportedReasoningEfforts: [
+      { id: "low", label: "Low", description: null },
+      { id: "high", label: "High", description: null },
+    ],
+    defaultServiceTier: null,
+    supportedServiceTiers: [],
+    metadata: {},
+  };
+}
+
+vi.mock("@/hooks/harnesses/use-gui-harness-catalog", async (importOriginal) => {
+  const React = await import("react");
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/harnesses/use-gui-harness-catalog")
+    >();
+  return {
+    ...actual,
+    useGuiHarnessModelsQueryForClient: (
+      client: Parameters<typeof actual.useGuiHarnessModelsQueryForClient>[0],
+      harnessId: Parameters<typeof actual.useGuiHarnessModelsQueryForClient>[1],
+      workingDirectory: Parameters<
+        typeof actual.useGuiHarnessModelsQueryForClient
+      >[2],
+      activity: Parameters<typeof actual.useGuiHarnessModelsQueryForClient>[3],
+    ) => {
+      const query = actual.useGuiHarnessModelsQueryForClient(
+        client,
+        harnessId,
+        workingDirectory,
+        { ...activity, enabled: false, subscribed: false },
+      );
+      if (activity.profileId === null) {
+        testState.currentHarnessModelClientBound = client !== null;
+        if (testState.trackHarnessModelClient) {
+          testState.harnessModelClientBindings.push(client !== null);
+        }
+      } else if (testState.namedModelFetching) {
+        testState.namedModelFetchingRenders += 1;
+      }
+      const models = React.useSyncExternalStore(
+        (listener) => {
+          testState.modelListeners.add(listener);
+          return () => testState.modelListeners.delete(listener);
+        },
+        () => {
+          if (!testState.modelCatalogEnabled) return undefined;
+          return activity.profileId === null
+            ? testState.harnessModels
+            : testState.namedModels;
+        },
+      );
+      const isFetching = React.useSyncExternalStore(
+        (listener) => {
+          testState.modelListeners.add(listener);
+          return () => testState.modelListeners.delete(listener);
+        },
+        () => activity.profileId !== null && testState.namedModelFetching,
+      );
+      const refetch: typeof query.refetch = (..._args) => {
+        testState.modelRefetchProfiles.push(activity.profileId);
+        if (activity.profileId === null) {
+          if (!testState.currentHarnessModelClientBound) {
+            testState.refusedHarnessModelRefetches += 1;
+            testState.harnessModels = [];
+          } else {
+            testState.harnessModels = [modelOption("codex", "sandbox-default")];
+          }
+        }
+        const notifyModelListeners = () => {
+          for (const listener of testState.modelListeners) listener();
+        };
+        const result = () =>
+          ({
+            ...query,
+            data: {
+              harnessId,
+              models:
+                activity.profileId === null
+                  ? testState.harnessModels
+                  : testState.namedModels,
+            },
+            error: null,
+            isError: false,
+            isPending: false,
+            isSuccess: true,
+            isLoading: false,
+            isInitialLoading: false,
+            isLoadingError: false,
+            isPlaceholderData: false,
+            isRefetching: false,
+            isRefetchError: false,
+            isFetching: false,
+            status: "success",
+            fetchStatus: "idle",
+          }) as const;
+        if (
+          activity.profileId !== null &&
+          testState.namedModelRefetchGate !== null
+        ) {
+          testState.namedModelFetching = true;
+          notifyModelListeners();
+          return testState.namedModelRefetchGate.then(() => {
+            testState.namedModelFetching = false;
+            testState.namedModelRefetchGate = null;
+            notifyModelListeners();
+            return result();
+          });
+        }
+        notifyModelListeners();
+        return Promise.resolve(result());
+      };
+      const settled = testState.modelCatalogEnabled;
+      return {
+        ...query,
+        data: settled ? { harnessId, models: models ?? [] } : undefined,
+        error: null,
+        isError: false,
+        isPending: !settled,
+        isSuccess: settled,
+        isLoading: false,
+        isInitialLoading: false,
+        isLoadingError: false,
+        isRefetching: false,
+        isRefetchError: false,
+        isFetching,
+        status: settled ? "success" : "pending",
+        fetchStatus: isFetching ? "fetching" : "idle",
+        refetch,
+      };
+    },
+  };
+});
 
 // Legacy cases supply gate answers; the held-auth cases run the real staged
 // gate against the auth-query boundary to exercise the Send continuation.
@@ -761,6 +955,9 @@ afterEach(() => {
   usePendingSandboxSendStore.setState({ sends: {} });
   testState.startTask.mockClear();
   testState.placementAdmits = true;
+  testState.toolbarStore?.setDefaultAccount(null);
+  testState.toolbarStore?.setAccountChosen(false);
+  testState.toolbarStore?.setState({ reasoning: "medium" });
   testState.pickHarness = "codex";
   testState.pickModel = "gpt-6.1-sol";
   testState.packGateCalls = [];
@@ -780,6 +977,17 @@ afterEach(() => {
   testState.displayedHarness = "claude";
   testState.catalogHostId = null;
   testState.providers = undefined;
+  testState.modelCatalogEnabled = false;
+  testState.namedModels = [];
+  testState.harnessModels = [];
+  testState.modelRefetchProfiles.length = 0;
+  testState.namedModelFetching = false;
+  testState.namedModelFetchingRenders = 0;
+  testState.namedModelRefetchGate = null;
+  testState.trackHarnessModelClient = false;
+  testState.harnessModelClientBindings.length = 0;
+  testState.currentHarnessModelClientBound = false;
+  testState.refusedHarnessModelRefetches = 0;
   testState.workspaceReady = true;
   testState.profileDisabled = false;
   testState.packBlocked = false;
@@ -893,6 +1101,15 @@ async function sendFromComposer(): Promise<{
   view: RenderResult;
   rerender: () => void;
 }> {
+  return sendFromComposerWithSetup(null);
+}
+
+async function sendFromComposerWithSetup(
+  beforeSend: (() => void) | null,
+): Promise<{
+  view: RenderResult;
+  rerender: () => void;
+}> {
   const view = render(landingComposer());
   const installEditor = testState.installEditor;
   if (installEditor === null) throw new Error("expected ComposerBody seam");
@@ -901,6 +1118,7 @@ async function sendFromComposer(): Promise<{
   if (snapshot === null) throw new Error("expected snapshot seam");
   snapshot();
   view.rerender(landingComposer());
+  if (beforeSend !== null) act(beforeSend);
   await userEvent.click(screen.getByRole("button", { name: "Submit landing" }));
   return { view, rerender: () => view.rerender(landingComposer()) };
 }
@@ -923,6 +1141,8 @@ function onlyPendingStage() {
 describe("LandingComposer direct submit gate", () => {
   it("keeps the staged draft when owner resolution is superseded", async () => {
     testState.catalogue = { providers: [], offeredAgents: ["codex"] };
+    testState.displayedHarness = "codex";
+    testState.modelSlug = "gpt-6.1-sol";
     const ownerResolution = Promise.withResolvers<LandingOwnerTeam | null>();
     testState.resolveOwnerForCreate.mockReturnValue(ownerResolution.promise);
     useStagedSandboxStore.getState().stage("landing:window-test", NEW_STAGE);
@@ -945,6 +1165,8 @@ describe("LandingComposer direct submit gate", () => {
 
   it("resolves a staged owner before balance refresh and keeps that owner for Start", async () => {
     testState.catalogue = { providers: [], offeredAgents: ["codex"] };
+    testState.displayedHarness = "codex";
+    testState.modelSlug = "gpt-6.1-sol";
     const ownerResolution = Promise.withResolvers<LandingOwnerTeam | null>();
     const refreshed =
       Promise.withResolvers<
@@ -995,6 +1217,8 @@ describe("LandingComposer direct submit gate", () => {
     "keeps a changed %s after a held auth refresh, until another Send",
     async (change) => {
       testState.catalogue = { providers: [], offeredAgents: ["codex"] };
+      testState.displayedHarness = "codex";
+      testState.modelSlug = "gpt-6.1-sol";
       const refreshed =
         Promise.withResolvers<
           Pick<
@@ -1026,7 +1250,11 @@ describe("LandingComposer direct submit gate", () => {
         if (change === "draft") {
           testState.editorContent = replacement;
           testState.editContent?.(replacement, { from: 1, to: 1 });
-        } else testState.pickHarness = "claude";
+        } else {
+          testState.pickHarness = "claude";
+          testState.displayedHarness = "claude";
+          testState.modelSlug = "claude-sonnet";
+        }
       });
       rerender();
       await act(async () => {
@@ -1253,16 +1481,16 @@ describe("LandingComposer direct submit gate", () => {
     });
   });
 
-  // The task runs on the agent the person chose, never one the sandbox's
-  // catalog would put in its place while its pack is still preparing: the
-  // toolbar shows Claude here, and the pick is Codex · GPT-6.1-Sol · High.
   it.each([
     ["a new sandbox", NEW_STAGE],
     ["a suspended sandbox", EXISTING_RESUME],
     ["a stopped sandbox", EXISTING_START],
   ] as const)(
-    "sends to %s on the model the person picked, not the one the toolbar shows",
+    "sends to %s on the displayed Codex model",
     async (_label, target) => {
+      testState.displayedHarness = "codex";
+      testState.modelSlug = "gpt-6.1-sol";
+      testState.toolbarStore?.setState({ reasoning: "high" });
       useStagedSandboxStore.getState().stage("landing:window-test", target);
 
       await sendFromComposer();
@@ -1279,6 +1507,31 @@ describe("LandingComposer direct submit gate", () => {
       });
     },
   );
+
+  it("captures the shown account at staged Send when raw and shown selections differ", async () => {
+    expect(testState.toolbarStore?.rawSelection()).toMatchObject({
+      harnessId: "codex",
+      modelSlug: "gpt-6.1-sol",
+    });
+    expect(testState.toolbarStore?.shownSelection()).toMatchObject({
+      harnessId: "claude",
+      modelSlug: "claude-sonnet",
+    });
+    useStagedSandboxStore.getState().stage("landing:window-test", NEW_STAGE);
+
+    await sendFromComposer();
+
+    expect(onlyPendingSend().settings).toEqual({
+      ultracode: false,
+      harnessId: "claude",
+      model: "claude-sonnet",
+      permissionMode: "supervised",
+      reasoningEffort: "medium",
+      serviceTier: null,
+      agentMode: "regular",
+      profileId: null,
+    });
+  });
 
   it("moves the composer's stage to the send, create key included, and keeps the composer's own empty", async () => {
     useStagedSandboxStore.getState().stage("landing:window-test", NEW_STAGE);
@@ -1338,12 +1591,25 @@ describe("LandingComposer direct submit gate", () => {
   describe("a staged send where no host here can take a task", () => {
     // No host at all, or only a resting sandbox: the placement refuses a
     // task, and the stage is the host the send needs.
-    it("keeps the draft, takes the stage for its sandbox, and sends the draft on it once it is up", async () => {
+    it("carries the shown account through staged chat submit before destination providers.list is read", async () => {
       testState.placementAdmits = false;
       testState.submit.mockReturnValueOnce(null);
+      testState.pickHarness = "codex";
+      testState.pickModel = "gpt-6.1-sol";
+      testState.displayedHarness = "codex";
+      testState.modelSlug = "gpt-6.1-sol";
       useStagedSandboxStore.getState().stage("landing:window-test", NEW_STAGE);
 
-      await sendFromComposer();
+      await sendFromComposerWithSetup(() => {
+        const sourceToolbar = testState.toolbarStore;
+        if (sourceToolbar === null) throw new Error("expected toolbar store");
+        sourceToolbar.setDefaultAccount({
+          harnessId: "codex",
+          profileId: "codex-named",
+        });
+        expect(sourceToolbar.rawSelection().profileId).toBeNull();
+        expect(sourceToolbar.shownSelection().profileId).toBe("codex-named");
+      });
 
       // Not refused for a host the stage is about to provide, and no task
       // first: the stage carries the send, and the draft keeps the message.
@@ -1354,7 +1620,14 @@ describe("LandingComposer direct submit gate", () => {
       expect(readStagedSandbox("landing:window-test")).toMatchObject({
         sendTaken: true,
         ownerId: "pending-test",
+        chatLaunch: {
+          settings: { harnessId: "codex", profileId: "codex-named" },
+        },
       });
+
+      // The destination has no selected default account yet. Phase two must
+      // use the staged request captured from the source toolbar.
+      testState.toolbarStore?.setDefaultAccount(null);
 
       // The sandbox is up and the composer's placement is on it: the draft
       // is sent there, through the composer's ordinary submit.
@@ -1366,7 +1639,20 @@ describe("LandingComposer direct submit gate", () => {
           catalog: {
             hostId: "host-test",
             harnesses: [
-              { id: "codex", available: true, modes: ["gui", "tui"] },
+              {
+                id: "codex",
+                enabled: true,
+                available: true,
+                availabilityPending: false,
+                modes: ["gui", "tui"],
+              },
+              {
+                id: "traycer",
+                enabled: true,
+                available: true,
+                availabilityPending: false,
+                modes: ["gui", "tui"],
+              },
             ],
             modelsHarnessId: "codex",
             modelsProfileId: null,
@@ -1382,6 +1668,176 @@ describe("LandingComposer direct submit gate", () => {
       });
 
       expect(testState.submit).toHaveBeenCalledTimes(1);
+      expect(testState.submit.mock.calls[0]?.[0]).toMatchObject({
+        toolbar: {
+          selection: { harnessId: "codex", profileId: "codex-named" },
+        },
+      });
+    });
+
+    it("blocks a second Send while the captured chat waits for its sandbox handoff", async () => {
+      landingDrafts.drafts = [{ id: "pending-test", closed: false }];
+      onTestFinished(() => {
+        landingDrafts.drafts = [];
+      });
+      testState.placementAdmits = false;
+      testState.submit.mockReturnValueOnce(null);
+      testState.pickHarness = "codex";
+      testState.pickModel = "gpt-6.1-sol";
+      testState.displayedHarness = "codex";
+      testState.modelSlug = "gpt-6.1-sol";
+      useStagedSandboxStore.getState().stage("landing:window-test", NEW_STAGE);
+
+      await sendFromComposerWithSetup(() => {
+        const sourceToolbar = testState.toolbarStore;
+        if (sourceToolbar === null) throw new Error("expected toolbar store");
+        sourceToolbar.setDefaultAccount({
+          harnessId: "codex",
+          profileId: "codex-named",
+        });
+      });
+
+      const captured = readStagedSandbox("landing:window-test")?.chatLaunch;
+      expect(captured?.settings).toMatchObject({
+        harnessId: "codex",
+        model: "gpt-6.1-sol",
+        profileId: "codex-named",
+      });
+      expect(testState.submit).not.toHaveBeenCalled();
+
+      // The sandbox is awake while the composer still points to the source.
+      // A second press cannot submit the source toolbar during the handoff.
+      act(() => {
+        testState.placementAdmits = true;
+        useStagedSandboxStore.getState().report("landing:window-test", {
+          phase: "handoff",
+          createdHostId: "sandbox-host",
+        });
+      });
+      await waitFor(() =>
+        expect(readStagedSandbox("landing:window-test")).toMatchObject({
+          phase: "handoff",
+          sendTaken: true,
+          chatLaunch: captured,
+        }),
+      );
+      const send = screen.getByRole("button", { name: "Submit landing" });
+      expect(send).toHaveProperty("disabled", true);
+      fireEvent.click(send);
+
+      expect(testState.submit).not.toHaveBeenCalled();
+      expect(readStagedSandbox("landing:window-test")?.chatLaunch).toEqual(
+        captured,
+      );
+    });
+
+    it("re-reads empty named and harness catalogs on Send Again and creates with the captured account", async () => {
+      landingDrafts.drafts = [{ id: "pending-test", closed: false }];
+      onTestFinished(() => {
+        landingDrafts.drafts = [];
+      });
+      testState.placementAdmits = false;
+      testState.submit.mockReturnValueOnce(null);
+      testState.pickHarness = "codex";
+      testState.pickModel = "";
+      testState.displayedHarness = "codex";
+      testState.modelSlug = "";
+      testState.modelCatalogEnabled = true;
+      useStagedSandboxStore.getState().stage("landing:window-test", NEW_STAGE);
+
+      await sendFromComposerWithSetup(() => {
+        const sourceToolbar = testState.toolbarStore;
+        if (sourceToolbar === null) throw new Error("expected toolbar store");
+        sourceToolbar.setDefaultAccount({
+          harnessId: "codex",
+          profileId: "codex-named",
+        });
+        expect(sourceToolbar.rawSelection().modelSlug).toBe("");
+        expect(sourceToolbar.shownSelection().profileId).toBe("codex-named");
+      });
+
+      const captured = readStagedSandbox("landing:window-test")?.chatLaunch;
+      expect(captured?.settings).toMatchObject({
+        harnessId: "codex",
+        model: "",
+        profileId: "codex-named",
+      });
+      expect(testState.submit).not.toHaveBeenCalled();
+
+      testState.toolbarStore?.setDefaultAccount(null);
+      act(() => {
+        testState.catalogHostId = "host-test";
+        testState.displayedHarness = "codex";
+        testState.modelSlug = "";
+        testState.toolbarStore?.setState({
+          catalog: {
+            hostId: "host-test",
+            harnesses: [
+              {
+                id: "codex",
+                enabled: true,
+                available: true,
+                availabilityPending: false,
+                modes: ["gui", "tui"],
+              },
+              {
+                id: "traycer",
+                enabled: true,
+                available: true,
+                availabilityPending: false,
+                modes: ["gui", "tui"],
+              },
+            ],
+            modelsHarnessId: "codex",
+            modelsProfileId: "codex-named",
+            models: [],
+            modelsLoaded: true,
+            modelsFailed: false,
+          },
+        });
+        useStagedSandboxStore.getState().report("landing:window-test", {
+          phase: "handoff",
+          createdHostId: "host-test",
+        });
+      });
+
+      await waitFor(() =>
+        expect(readStagedSandbox("landing:window-test")?.failure).toEqual({
+          kind: "not-sent",
+        }),
+      );
+      expect(testState.modelRefetchProfiles).toEqual([]);
+      testState.trackHarnessModelClient = true;
+      testState.harnessModelClientBindings.length = 0;
+      const namedModelRefetch = Promise.withResolvers<void>();
+      testState.namedModelRefetchGate = namedModelRefetch.promise;
+      fireEvent.click(screen.getByTestId("sandbox-refusal-send-again"));
+
+      await waitFor(() =>
+        expect(testState.namedModelFetchingRenders).toBeGreaterThan(0),
+      );
+      expect(testState.harnessModelClientBindings.length).toBeGreaterThan(0);
+      expect(testState.harnessModelClientBindings).not.toContain(false);
+      await act(async () => {
+        namedModelRefetch.resolve();
+        await namedModelRefetch.promise;
+      });
+
+      await waitFor(() => expect(testState.submit).toHaveBeenCalledTimes(1));
+      expect(testState.modelRefetchProfiles).toEqual(["codex-named", null]);
+      expect(testState.refusedHarnessModelRefetches).toBe(0);
+      expect(testState.submit.mock.calls[0]?.[0]).toMatchObject({
+        toolbar: {
+          selection: {
+            harnessId: "codex",
+            modelSlug: "sandbox-default",
+            profileId: "codex-named",
+          },
+        },
+      });
+      await waitFor(() =>
+        expect(readStagedSandbox("landing:window-test")).toBeNull(),
+      );
     });
   });
 
@@ -1558,6 +2014,8 @@ describe("LandingComposer direct submit gate", () => {
 
     it("follows the pick after a refusal at Send: another unoffered agent switches the line, an offered one clears it", async () => {
       testState.pickHarness = "codex";
+      testState.displayedHarness = "codex";
+      testState.modelSlug = "gpt-6.1-sol";
       testState.catalogue = { providers: [], offeredAgents: ["traycer"] };
       useStagedSandboxStore.getState().stage("landing:window-test", NEW_STAGE);
       const { rerender } = await sendFromComposer();
@@ -1566,6 +2024,8 @@ describe("LandingComposer direct submit gate", () => {
       );
 
       testState.pickHarness = "claude";
+      testState.displayedHarness = "claude";
+      testState.modelSlug = "claude-sonnet";
       act(() => testState.toolbarStore?.setState({}));
       rerender();
 
@@ -1574,6 +2034,8 @@ describe("LandingComposer direct submit gate", () => {
       );
 
       testState.pickHarness = "traycer";
+      testState.displayedHarness = "traycer";
+      testState.modelSlug = "traycer-default";
       act(() => testState.toolbarStore?.setState({}));
       rerender();
 

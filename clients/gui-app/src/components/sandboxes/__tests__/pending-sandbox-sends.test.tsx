@@ -72,7 +72,6 @@ import {
 
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 
 import {
   recordNegotiatedHostManifest,
@@ -135,6 +134,8 @@ import {
   returnPendingSandboxSendToSandbox,
   recoverPendingSandboxSendsAfterTaskLoss,
 } from "@/lib/sandboxes/pending-sandbox-send";
+import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
+import { createComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 import { useNewConversationReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 import { openNewChatDraftRow } from "@/lib/drafts/draft-inventory-actions";
 
@@ -507,65 +508,254 @@ describe("the empty task canvas while its first sandbox send waits", () => {
   });
 });
 
+const FOLDED_PROFILE_ID = "folded-profile";
+const CANONICAL_CODEX_PROFILE_ID = "codex-canonical";
+
+function foldedProfileAnswers(ready: boolean): HostAnswers {
+  const otherProfile = {
+    ...providerProfile({
+      profileId: "claude-canonical",
+      kind: "managed",
+      label: "Other provider",
+      authenticated: true,
+    }),
+    aliases: [FOLDED_PROFILE_ID],
+  };
+  const selectedProfile = {
+    ...providerProfile({
+      profileId: CANONICAL_CODEX_PROFILE_ID,
+      kind: "managed",
+      label: "Selected account",
+      authenticated: true,
+    }),
+    aliases: [FOLDED_PROFILE_ID],
+  };
+  return {
+    harnesses: [harnessRow("codex", { available: ready })],
+    providers: [
+      {
+        ...providerRow("claude-code", { status: "installed" }),
+        profiles: [otherProfile],
+      },
+      {
+        ...providerRow(
+          "codex",
+          ready
+            ? { status: "installed" }
+            : { status: "downloading", percent: 40 },
+        ),
+        profiles: [selectedProfile],
+      },
+    ],
+  };
+}
+
+function createNamedDefaultToolbar(hostId: string, profileId: string) {
+  const toolbar = createComposerToolbarStore({
+    purpose: "run",
+    reasoningFallback: "model-default",
+    seedKey: "staged-chat",
+    values: {
+      ultracode: false,
+      permission: "supervised",
+      selection: {
+        harnessId: "codex",
+        modelSlug: "",
+        profileId: null,
+      },
+      reasoning: "high",
+      serviceTier: "",
+    },
+    onSettingsChange: null,
+    chatLineCarriesAutoMode: null,
+    ultracodeCarried: false,
+    hostId,
+    defaultsSignedOutAccount: true,
+  });
+  toolbar.getState().setCatalog({
+    hostId,
+    chatLineCarriesAutoMode: null,
+    ultracodeCarried: false,
+    defaultsSignedOutAccount: true,
+    harnesses: [
+      harnessRow("codex", { available: true }),
+      harnessRow("traycer", { enabled: true }),
+    ],
+    modelsHarnessId: "codex",
+    modelsProfileId: null,
+    models: [],
+    modelsLoaded: false,
+    modelsFailed: false,
+    keepsUnavailablePick: false,
+  });
+  toolbar.getState().setDefaultAccount({
+    hostId,
+    harnessId: "codex",
+    profileId,
+  });
+  return toolbar;
+}
+
 describe("a send waiting for the requested agent on its sandbox", () => {
-  it("keeps the selected provider's folded account on a pending sandbox send", async () => {
-    const foldedProfileId = "folded-profile";
-    const canonicalProfileId = "codex-canonical";
-    const otherProfile: ProviderProfile = {
-      ...providerProfile({
-        profileId: "claude-canonical",
-        kind: "managed",
-        label: "Other provider",
-        authenticated: true,
-      }),
-      aliases: [foldedProfileId],
-    };
-    const selectedProfile: ProviderProfile = {
-      ...providerProfile({
-        profileId: canonicalProfileId,
-        kind: "managed",
-        label: "Selected account",
-        authenticated: true,
-      }),
-      aliases: [foldedProfileId],
-    };
-    const profilesForHost = (ready: boolean): HostAnswers => ({
-      harnesses: [harnessRow("codex", { available: ready })],
-      providers: [
-        {
-          ...providerRow("claude-code", { status: "installed" }),
-          profiles: [otherProfile],
-        },
-        {
-          ...providerRow(
-            "codex",
-            ready
-              ? { status: "installed" }
-              : { status: "downloading", percent: 40 },
-          ),
-          profiles: [selectedProfile],
-        },
+  it("captures the named default over Terminal and resolves that account's model while provider rows are unread", async () => {
+    const sourceHostId = "source-host";
+    const profileId = "codex-named";
+    const terminalModel = "terminal-account-model";
+    const namedModel = "named-account-model";
+    const toolbar = createNamedDefaultToolbar(sourceHostId, profileId);
+
+    expect(toolbar.getState().values.selection.profileId).toBeNull();
+    expect(toolbar.getState().selection.profileId).toBe(profileId);
+    const toolbarAtSend = toolbar.getState();
+    const capturedSettings = buildChatRunSettings({
+      selection: toolbarAtSend.selection,
+      permission: toolbarAtSend.permission,
+      reasoning: toolbarAtSend.reasoning,
+      serviceTier: toolbarAtSend.serviceTier,
+      ultracode: toolbarAtSend.ultracode,
+    });
+    expect(capturedSettings).toEqual({
+      ...PICKED_SETTINGS,
+      model: "",
+      profileId,
+    });
+
+    seed({ ...SEEDED, send: { settings: capturedSettings } });
+    mocks.modelsByHost.set(SANDBOX_HOST, [{ slug: terminalModel }]);
+    mocks.modelsByHostProfile.set(
+      SANDBOX_HOST,
+      new Map([[profileId, [{ slug: namedModel }]]]),
+    );
+    answerHost(SANDBOX_HOST, {
+      harnesses: [
+        harnessRow("codex", { available: true }),
+        harnessRow("traycer", { enabled: true }),
       ],
     });
+    mount();
+
+    await waitForCreateChats(1);
+    const namedSettings = { ...capturedSettings, model: namedModel };
+    expect(createChatCalls()[0]).toMatchObject({
+      clientHostId: SANDBOX_HOST,
+      input: {
+        hostId: SANDBOX_HOST,
+        settings: namedSettings,
+        initialMessage: {
+          content: MESSAGE_CONTENT,
+          settings: namedSettings,
+        },
+      },
+    });
+    expect(
+      mocks.modelReads.some(
+        (read) => read.hostId === SANDBOX_HOST && read.profileId === profileId,
+      ),
+    ).toBe(true);
+  });
+
+  it("uses the harness default when only the captured account's model read errors and keeps that account in both create settings", async () => {
+    const profileId = "codex-named";
+    const sourceHostId = "source-host-named-model-error";
+    const defaultModel = "harness-default-model";
+    const toolbar = createNamedDefaultToolbar(sourceHostId, profileId);
+    expect(toolbar.getState().values.selection.profileId).toBeNull();
+    expect(toolbar.getState().selection.profileId).toBe(profileId);
+    const toolbarAtSend = toolbar.getState();
+    const capturedSettings = buildChatRunSettings({
+      selection: toolbarAtSend.selection,
+      permission: toolbarAtSend.permission,
+      reasoning: toolbarAtSend.reasoning,
+      serviceTier: toolbarAtSend.serviceTier,
+      ultracode: toolbarAtSend.ultracode,
+    });
+    expect(capturedSettings).toMatchObject({ model: "", profileId });
+
+    seed({ ...SEEDED, send: { settings: capturedSettings } });
+    mocks.modelsByHost.set(SANDBOX_HOST, [{ slug: defaultModel }]);
+    mocks.modelReadErrorProfiles.set(SANDBOX_HOST, new Set([profileId]));
+    answerHost(SANDBOX_HOST, {
+      harnesses: [
+        harnessRow("codex", { available: true }),
+        harnessRow("traycer", { enabled: true }),
+      ],
+    });
+    mount();
+
+    await waitForCreateChats(1);
+    const defaultSettings = { ...capturedSettings, model: defaultModel };
+    expect(createChatCalls()[0]).toMatchObject({
+      clientHostId: SANDBOX_HOST,
+      input: {
+        hostId: SANDBOX_HOST,
+        settings: defaultSettings,
+        initialMessage: {
+          content: MESSAGE_CONTENT,
+          settings: defaultSettings,
+        },
+      },
+    });
+    expect(
+      mocks.modelRefetchRequests.some(
+        (request) =>
+          request.hostId === SANDBOX_HOST && request.profileId === profileId,
+      ),
+    ).toBe(true);
+    expect(
+      mocks.modelRefetchRequests.some(
+        (request) =>
+          request.hostId === SANDBOX_HOST && request.profileId === null,
+      ),
+    ).toBe(true);
+  });
+
+  it("keeps the selected provider's folded account on a pending sandbox send", async () => {
+    const foldedProfileId = FOLDED_PROFILE_ID;
     seed({
       ...SEEDED,
       send: { settings: { ...PICKED_SETTINGS, profileId: foldedProfileId } },
     });
-    answerHost(SANDBOX_HOST, profilesForHost(false));
+    answerHost(SANDBOX_HOST, foldedProfileAnswers(false));
     mount();
     expect(createChatCalls()).toEqual([]);
 
-    answerHost(SANDBOX_HOST, profilesForHost(true));
+    answerHost(SANDBOX_HOST, foldedProfileAnswers(true));
 
     await waitForCreateChats(1);
     expect(createChatCalls()[0]).toMatchObject({
       clientHostId: SANDBOX_HOST,
       input: {
         hostId: SANDBOX_HOST,
-        settings: { ...PICKED_SETTINGS, profileId: canonicalProfileId },
-        initialMessage: { content: MESSAGE_CONTENT },
+        settings: { ...PICKED_SETTINGS, profileId: foldedProfileId },
+        initialMessage: {
+          content: MESSAGE_CONTENT,
+          settings: { ...PICKED_SETTINGS, profileId: foldedProfileId },
+        },
       },
     });
+  });
+
+  it("keeps a new chat blocked when Codex is available but destination Traycer is off and provider rows are unread", async () => {
+    seed({
+      ...SEEDED,
+      send: { settings: { ...PICKED_SETTINGS, profileId: "codex-named" } },
+    });
+    answerHost(SANDBOX_HOST, {
+      harnesses: [
+        harnessRow("codex", { available: true }),
+        harnessRow("traycer", { enabled: false }),
+      ],
+    });
+    mount();
+
+    const line = await screen.findByTestId("sandbox-refusal-line");
+    expect(line.textContent).toContain(
+      "Traycer Inference is off on api-refactor, so agents can't run on it.",
+    );
+    expect(readStagedSandbox(SURFACE)?.failure).toEqual({
+      kind: "traycer-off",
+    });
+    expect(createChatCalls()).toEqual([]);
   });
 
   it.each(["chat", "fork"] as const)(
@@ -3174,6 +3364,42 @@ describe("a message for an existing chat whose sandbox rests", () => {
       expect(ids).toHaveLength(1);
       return ids.join("");
     }
+
+    it("resolves a folded account alias for a bound message before sending it through the chat session", async () => {
+      const settings = {
+        ...PICKED_SETTINGS,
+        profileId: FOLDED_PROFILE_ID,
+      };
+      seed({
+        ...SEEDED,
+        target: RESUME_TARGET,
+        send: { request: MESSAGE_REQUEST, settings },
+        phase: "handoff",
+        created: true,
+      });
+      mocks.wake.mockResolvedValue({ kind: "awake" });
+      mocks.listReadAt = FRESH;
+      mocks.sandboxes = [rowIn("awake")];
+      mocks.listSandboxes.mockResolvedValue(listAnswers([rowIn("awake")]));
+      answerHost(SANDBOX_HOST, foldedProfileAnswers(true));
+      session.openAsOwner();
+      mountInChat();
+
+      await waitFor(() => {
+        expect(sendFrames()).toHaveLength(1);
+      });
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch?.input
+          .settings.profileId,
+      ).toBe(CANONICAL_CODEX_PROFILE_ID);
+      expect(sendFrames()).toMatchObject([
+        {
+          kind: "send",
+          settings: { profileId: CANONICAL_CODEX_PROFILE_ID },
+        },
+      ]);
+      expect(createChatCalls()).toEqual([]);
+    });
 
     it("sends the one message through the chat's own session and keeps the record until the host accepts it", async () => {
       seedAwakeMessage();
