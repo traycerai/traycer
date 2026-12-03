@@ -166,9 +166,19 @@ export function useDraftOpenInNewWindowFlow(
         // than leaving them where they are.
         const wasActive =
           router.state.location.pathname === draftPathname(draftId);
+        const deviceOnly =
+          useLandingDraftStore
+            .getState()
+            .drafts.find((candidate) => candidate.id === draftId)?.intro !==
+          undefined;
         withoutTabRecovery(() =>
           tabCommandCoordinator.closeRefAfterConfirmed(ref),
         );
+        // A device-only draft (New task, New factory) has no mirror row
+        // tying the two windows' copies together: the destination's is the
+        // draft now. A close keeps typed text as a closed draft, which here
+        // would be a second, sendable copy, so it goes.
+        if (deviceOnly) useLandingDraftStore.getState().deleteDraft(draftId);
         if (wasActive) {
           void navigate(LANDING_ROUTE);
         }

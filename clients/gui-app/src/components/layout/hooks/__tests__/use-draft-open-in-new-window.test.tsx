@@ -253,6 +253,63 @@ describe("useDraftOpenInNewWindowFlow", () => {
     expect(router.state.location.pathname).toBe("/");
   });
 
+  it.each([
+    ["a New task draft leaves no copy behind", "draft-intro", true, []],
+    [
+      "an ordinary draft is kept closed, as a close keeps it",
+      "draft-plain",
+      false,
+      ["draft-plain"],
+    ],
+  ] as const)(
+    "after a move of a typed draft: %s",
+    async (_name, draftId, deviceOnly, left) => {
+      seedDraftTab(draftId);
+      useLandingDraftStore.getState().setDraftContent(
+        draftId,
+        {
+          type: "doc",
+          content: [
+            { type: "paragraph", content: [{ type: "text", text: "Typed" }] },
+          ],
+        },
+        null,
+      );
+      if (deviceOnly) {
+        useLandingDraftStore.getState().setDraftIntro(draftId, {
+          kind: "task",
+          environment: {
+            id: "personal",
+            bucket: "personal",
+            ownerId: null,
+            hostId: null,
+          },
+          badgeColor: null,
+          openedAt: 1,
+          accountId: null,
+          hostId: null,
+        });
+      }
+      const windows = buildControllableDraftMoveBridge();
+      renderFlow(windows.bridge, draftPathname(draftId));
+      await flush();
+      act(() => {
+        flowRef?.requestOpenInNewWindow({ draftId: draftId });
+      });
+      await flush();
+
+      act(() => {
+        windows.resolve({ result: "moved", windowId: "window-b" });
+      });
+      await flush();
+
+      expect(useLandingDraftStore.getState().drafts.map((d) => d.id)).toEqual(
+        left,
+      );
+      expect(useTabsStore.getState().items).toEqual([]);
+    },
+  );
+
   it("leaves the draft open when the move IPC resolves not-found, and discards the staged handoff", async () => {
     seedDraftTab("draft-c");
     const windows = buildControllableDraftMoveBridge();
