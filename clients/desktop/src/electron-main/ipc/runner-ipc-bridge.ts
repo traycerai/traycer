@@ -1434,19 +1434,19 @@ export class RunnerIpcBridge {
     );
   }
 
-  async prepareBrowserWindowClose(windowId: string): Promise<void> {
-    const manager = this.browserViewManager;
-    if (manager === null || !this.needsFinalBrowserCaptureForWindow(windowId)) {
-      return;
-    }
-    try {
-      await this.browserSessions?.captureFinalPrimaryProfiles(windowId);
-    } finally {
-      // Native teardown only. The host suspends the session to dormant on
-      // route loss and re-materializes the same durable tabs later, so a
-      // window close must never read as the user closing those tabs.
-      await manager.closeNativeSessionsForWindow(windowId);
-    }
+  /** The window's own last capture. Its close can still be called off after. */
+  async captureFinalBrowserStateForWindow(windowId: string): Promise<void> {
+    await this.browserSessions?.captureFinalPrimaryProfiles(windowId);
+  }
+
+  /**
+   * Native teardown only, once the window's close is final. The host suspends
+   * the session to dormant on route loss and re-materializes the same durable
+   * tabs later, so a window close must never read as the user closing those
+   * tabs.
+   */
+  async closeBrowserGuestsForWindow(windowId: string): Promise<void> {
+    await this.browserViewManager?.closeNativeSessionsForWindow(windowId);
   }
 
   markRendererUnavailable(windowId: string): void {

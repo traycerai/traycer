@@ -48,7 +48,8 @@ export interface WindowRegistryOptions<
   loadWindow(window: TWindow): Promise<void>;
   readonly beforeForceClose?: (
     windowId: string,
-    destroy: () => boolean,
+    authorize: () => boolean,
+    destroy: () => void,
   ) => Promise<void>;
 }
 
@@ -218,17 +219,17 @@ export class WindowRegistry<
   ): Promise<void> {
     const record = this.recordsByWindowId.get(windowId);
     if (record === undefined) return;
-    const destroy = (): boolean => {
-      if (this.recordsByWindowId.get(windowId) !== record) return false;
-      if (authorizeDestroy?.() === false) return false;
+    const authorize = (): boolean =>
+      this.recordsByWindowId.get(windowId) === record &&
+      (authorizeDestroy === undefined || authorizeDestroy());
+    const destroy = (): void => {
       this.unregister(record);
       if (!record.window.isDestroyed()) record.window.destroy();
-      return true;
     };
-    if (this.beforeForceClose === undefined) {
+    if (this.beforeForceClose !== undefined) {
+      await this.beforeForceClose(windowId, authorize, destroy);
+    } else if (authorize()) {
       destroy();
-    } else {
-      await this.beforeForceClose(windowId, destroy);
     }
   }
 

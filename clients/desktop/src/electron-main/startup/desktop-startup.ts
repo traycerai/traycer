@@ -829,13 +829,14 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   let closeToTray: CloseToTray | null = null;
   async function requestWindowClose(
     windowId: string,
-    close: (nativeClose: boolean) => boolean,
+    authorize: () => boolean,
+    close: (nativeClose: boolean) => void,
   ): Promise<void> {
     const bridge = state.bridge;
     const window = windowRegistry?.getWindowById(windowId);
     if (window == null || window.isDestroyed()) return;
     if (bridge === null || appExitAuthorized) {
-      close(false);
+      if (authorize()) close(false);
       return;
     }
     if (shellQuitState.isQuitting()) return;
@@ -883,9 +884,11 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
             { reviewOnly: false },
           );
         }
-        if (bridge.needsFinalBrowserCaptureForWindow(windowId)) {
+        const ownsBrowserGuests =
+          bridge.needsFinalBrowserCaptureForWindow(windowId);
+        if (ownsBrowserGuests) {
           await bridge
-            .prepareBrowserWindowClose(windowId)
+            .captureFinalBrowserStateForWindow(windowId)
             .catch((error: unknown) => {
               log.warn(
                 "[desktop] final browser capture failed during window close",
@@ -893,13 +896,24 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
               );
             });
         }
-        if (
+        closing =
           windowRegistry?.getWindowById(windowId) === window &&
-          !window.isDestroyed()
-        ) {
-          closeRequested = close(sealed.nativeClose);
-          closing = closeRequested;
-        }
+          !window.isDestroyed() &&
+          authorize();
+        if (!closing) return;
+        // Nothing is awaited between the decision and the close, so no work can
+        // reach the window after it was found free to go.
+        const guestsClosed = ownsBrowserGuests
+          ? bridge.closeBrowserGuestsForWindow(windowId)
+          : Promise.resolve();
+        close(sealed.nativeClose);
+        closeRequested = true;
+        await guestsClosed.catch((error: unknown) => {
+          log.warn("[desktop] closing a window's browser tabs failed", {
+            windowId,
+            error,
+          });
+        });
       } finally {
         // Native close can return before the renderer actually unloads.
         if (!closeRequested) sealed.release();
@@ -924,10 +938,10 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     const window = windowRegistry.getWindowById(windowId);
     if (window === null) return;
     event.preventDefault();
-    void requestWindowClose(windowId, (nativeClose) => {
+    const close = (nativeClose: boolean): void => {
       if (nativeClose) {
         window.destroy();
-        return true;
+        return;
       }
       approvedNativeCloses.add(windowId);
       try {
@@ -935,10 +949,12 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
       } finally {
         approvedNativeCloses.delete(windowId);
       }
-      return true;
-    }).catch((error: unknown) => {
-      log.warn("[desktop] window close failed", { windowId, error });
-    });
+    };
+    void requestWindowClose(windowId, () => true, close).catch(
+      (error: unknown) => {
+        log.warn("[desktop] window close failed", { windowId, error });
+      },
+    );
   }
   installAppIconBadgeOutput(
     appIconBadgeWindows,

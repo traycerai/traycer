@@ -43,11 +43,10 @@ const shell = vi.hoisted(() => ({
   // The host's quit policy and whether a local host is running.
   quitMode: "none",
   hostRunning: false,
-  // Windows that own embedded browser guests, and the capture that tears them
-  // down (held open while `captureHeld` is set).
+  // Windows that own embedded browser guests, and how often a close tore a
+  // window's guests down.
   nativeTabWindows: new Set<string>(),
   captureStarted: 0,
-  captureHeld: null as Promise<void> | null,
   // What a quit that goes ahead does to the world, in the order it does it: a
   // presence verdict written for the host, a stop asked of the host, the
   // "Remember" policy saved, the service definition refreshed, the soundtrack
@@ -59,7 +58,7 @@ const shell = vi.hoisted(() => ({
   serviceRefreshes: 0,
   soundtrackFinishes: 0,
   profileCaptures: [] as Array<string | null>,
-  // Holds a quit's last captures open, before the quit commits.
+  // Holds an exit's last captures open, before the exit is final.
   profileCaptureHeld: null as Promise<void> | null,
   // Runs in place of a window's page load, which fails when it rejects.
   pageLoad: null as (() => Promise<void>) | null,
@@ -500,7 +499,7 @@ vi.mock("../../ipc/browser-view-ipc", () => ({
         shell.nativeTabWindows.has(windowId),
       closeNativeSessionsForWindow: () => {
         shell.captureStarted += 1;
-        return shell.captureHeld ?? Promise.resolve();
+        return Promise.resolve();
       },
     },
     sessions: {
@@ -696,7 +695,6 @@ export function useBootHarness(): void {
     shell.hostRunning = false;
     shell.nativeTabWindows.clear();
     shell.captureStarted = 0;
-    shell.captureHeld = null;
     shell.verdicts.length = 0;
     shell.stopRequests.length = 0;
     shell.modeWrites.length = 0;
