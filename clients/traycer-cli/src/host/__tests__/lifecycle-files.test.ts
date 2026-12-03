@@ -15,6 +15,7 @@ import type { RegularFileNoFollowRead } from "@traycer/protocol/config/host-upda
 import {
   readRecordProvingAbsence,
   recordClaimPath,
+  removeStaleRecordClaims,
 } from "@traycer/protocol/config/record-claim";
 import {
   formatDarwinProcessStartIdentity,
@@ -511,6 +512,58 @@ describe("reclaimSupervisorRecords ownership", () => {
     await expect(
       fs.access(supervisorRunStatePath(ENVIRONMENT)),
     ).rejects.toMatchObject({ code: "ENOENT" });
+  });
+});
+
+describe("reclaimSupervisorRecords takes back the latest write only", () => {
+  it("takes back its latest run state, not older ones dead claimers stranded, and a racing sweep keeps it", async () => {
+    const {
+      reclaimSupervisorRecords,
+      supervisorRunStatePath,
+      writeSupervisorRecords,
+    } = await import("../lifecycle-files");
+    const { readFile, readdir, rename, stat } =
+      await import("node:fs/promises");
+    const records = buildRecords(process.pid);
+    const owned = (updatedAt: string): SupervisorRecords => ({
+      record: records.record,
+      runState: {
+        ...records.runState,
+        supervisorStartIdentity: OWNER_IDENTITY,
+        updatedAt,
+      },
+    });
+    const runPath = supervisorRunStatePath(ENVIRONMENT);
+    await writeSupervisorRecords(
+      ENVIRONMENT,
+      owned("2026-09-24T00:00:00.000Z"),
+    );
+    const older = await readFile(runPath, "utf8");
+    await writeSupervisorRecords(
+      ENVIRONMENT,
+      owned("2026-09-24T00:00:05.000Z"),
+    );
+    const latest = await readFile(runPath, "utf8");
+    const latestIno = (await stat(runPath)).ino;
+    const deadPid = await exitedPid();
+    const claimOf = (): string =>
+      recordClaimPath(runPath, "release", { pid: deadPid, fingerprint: null });
+    for (let copy = 0; copy < 3; copy += 1) writeFileSync(claimOf(), older);
+    await rename(runPath, claimOf());
+
+    await reclaimSupervisorRecords(ENVIRONMENT, {
+      pid: process.pid,
+      startIdentity: OWNER_IDENTITY,
+    });
+    await removeStaleRecordClaims(runPath);
+
+    expect(await readFile(runPath, "utf8")).toBe(latest);
+    expect((await stat(runPath)).ino).toBe(latestIno);
+    expect(
+      (await readdir(dirname(runPath))).filter((entry) =>
+        entry.startsWith(`${basename(runPath)}.`),
+      ),
+    ).toEqual([]);
   });
 });
 

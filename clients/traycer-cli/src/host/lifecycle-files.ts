@@ -711,17 +711,28 @@ export function supervisorRunAdmittedAs(
  * that process, and whether a person started it in a terminal, from the
  * public record alone.
  */
+/**
+ * The text this process last wrote to each supervisor record, by path: what
+ * `reclaimSupervisorRecords` takes back, and nothing older.
+ */
+const latestWrittenRecordText = new Map<string, string>();
+
+async function writeOwnRecord(path: string, text: string): Promise<void> {
+  await writeTextAtomically(path, text);
+  latestWrittenRecordText.set(path, text);
+}
+
 export async function writeSupervisorRecords(
   environment: Environment,
   records: SupervisorRecords,
 ): Promise<void> {
   const runStatePath = supervisorRunStatePath(environment);
   const recordPath = supervisorRecordPath(hostHomeDir(environment));
-  await writeTextAtomically(
+  await writeOwnRecord(
     runStatePath,
     `${JSON.stringify(records.runState, null, 2)}\n`,
   );
-  await writeTextAtomically(
+  await writeOwnRecord(
     recordPath,
     serializeSupervisorRecord({
       ...records.record,
@@ -736,11 +747,13 @@ export async function writeSupervisorRecords(
 
 /**
  * Take this supervisor's records back from a claim a dead claimer left them
- * under (`reclaimOwnRecord`). A record is this supervisor's when it names
- * both its pid and its start identity, so a record a killed predecessor left
- * under a recycled pid is never taken; a supervisor whose own identity could
- * not be read takes nothing. The supervisor calls it on every lifecycle
- * observer tick, so a stranded record is back within one tick. Never throws.
+ * under (`reclaimOwnRecord`). A record is taken back only when its text is
+ * exactly what this process last wrote to that path: that names its pid and
+ * its start identity, so a record a killed predecessor left under a recycled
+ * pid is never taken, and it is its latest, so an older record of its own
+ * is never published in its place. A supervisor whose own identity could not
+ * be read takes nothing. The supervisor calls it on every lifecycle observer
+ * tick, so a stranded record is back within one tick. Never throws.
  */
 export async function reclaimSupervisorRecords(
   environment: Environment,
@@ -750,25 +763,27 @@ export async function reclaimSupervisorRecords(
   },
 ): Promise<void> {
   if (owner.startIdentity === null) return;
-  await reclaimOwnRecord(supervisorRunStatePath(environment), (text) => {
+  const startIdentity = owner.startIdentity;
+  const runStatePath = supervisorRunStatePath(environment);
+  await reclaimOwnRecord(runStatePath, (text) => {
     const record = parseSupervisorRunStateText(text);
     return (
+      text === latestWrittenRecordText.get(runStatePath) &&
       record !== null &&
       record.supervisorPid === owner.pid &&
-      record.supervisorStartIdentity === owner.startIdentity
+      record.supervisorStartIdentity === startIdentity
     );
   }).catch(() => undefined);
-  await reclaimOwnRecord(
-    supervisorRecordPath(hostHomeDir(environment)),
-    (text) => {
-      const record = parseSupervisorRecordText(text);
-      return (
-        record !== null &&
-        record.pid === owner.pid &&
-        record.startIdentity === owner.startIdentity
-      );
-    },
-  ).catch(() => undefined);
+  const recordPath = supervisorRecordPath(hostHomeDir(environment));
+  await reclaimOwnRecord(recordPath, (text) => {
+    const record = parseSupervisorRecordText(text);
+    return (
+      text === latestWrittenRecordText.get(recordPath) &&
+      record !== null &&
+      record.pid === owner.pid &&
+      record.startIdentity === startIdentity
+    );
+  }).catch(() => undefined);
 }
 
 /**

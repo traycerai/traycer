@@ -158,6 +158,8 @@ export class HostLifecyclePolicyStore {
    * `supervisorRecordIsStale`.
    */
   private supervisorVerdict: SupervisorVerdictMemo | null = null;
+  /** The text of this process's latest presence write: what `reclaimOwnPresence` takes back. */
+  private latestPresenceText: string | null = null;
 
   constructor(options: HostLifecyclePolicyStoreOptions) {
     this.policyPath = hostLifecyclePolicyPath(options.hostHomeDir);
@@ -366,10 +368,9 @@ export class HostLifecyclePolicyStore {
       policyRev,
       writtenAt: this.now().toISOString(),
     };
-    await writeTextAtomically(
-      this.presencePath,
-      serializeDesktopPresence(presence),
-    );
+    const text = serializeDesktopPresence(presence);
+    await writeTextAtomically(this.presencePath, text);
+    this.latestPresenceText = text;
     // The owner's write is where a claim its claimer died holding goes.
     await removeStaleRecordClaims(this.presencePath);
     log.info("[host-lifecycle] presence written", { onExit, rev: policyRev });
@@ -379,9 +380,11 @@ export class HostLifecyclePolicyStore {
   /**
    * Take this process's presence back from a claim a dead claimer left it
    * under (`reclaimOwnRecord`): another desktop that renamed it aside on its
-   * way out and was killed before it linked it back. A record is this
-   * process's when it names both its pid and its start identity. Called on
-   * every observation, so the supervisor's stop clock never runs out on a
+   * way out and was killed before it linked it back. A record is taken back
+   * only when its text is exactly this process's latest presence write
+   * (`latestPresenceText`), which names both its pid and its start identity,
+   * so an older presence of its own is never published in its place. Called
+   * on every observation, so the supervisor's stop clock never runs out on a
    * presence stranded that way. Never throws.
    */
   async reclaimOwnPresence(): Promise<void> {
@@ -390,6 +393,7 @@ export class HostLifecyclePolicyStore {
     await reclaimOwnRecord(this.presencePath, (text) => {
       const presence = parseDesktopPresenceText(text);
       return (
+        text === this.latestPresenceText &&
         presence !== null &&
         presence.pid === this.ownPid &&
         presence.processStartIdentity === identity

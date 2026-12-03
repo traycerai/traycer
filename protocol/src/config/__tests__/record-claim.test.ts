@@ -115,6 +115,27 @@ describe("record claim absence proof", () => {
     await expect(access(claim)).resolves.toBeUndefined();
   });
 
+  it("takes nothing while another claim of the record is held", async () => {
+    const path = join(workDir, "supervisor.json");
+    const deadPid = await exitedPid();
+    const stale = recordClaimPath(path, "release", {
+      pid: deadPid,
+      fingerprint: null,
+    });
+    const held = recordClaimPath(path, "release", {
+      pid: process.pid,
+      fingerprint: await ownPidStartFingerprintAsync(),
+    });
+    writeFileSync(stale, "owner");
+    writeFileSync(held, "someone else");
+
+    await reclaimOwnRecord(path, (text) => text === "owner");
+
+    await expect(access(path)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(access(stale)).resolves.toBeUndefined();
+    await expect(access(held)).resolves.toBeUndefined();
+  });
+
   it("removes the claim when a newer record takes the name before linking", async () => {
     const path = join(workDir, "supervisor.json");
     const deadPid = await exitedPid();

@@ -237,8 +237,9 @@ export function listRecordSync(
  * the name vacant: that claim stays for its owner's {@link reclaimOwnRecord}.
  * With the name filled, every claim listed before is superseded: its claimer
  * is dead and cannot put it back, so the name was filled by a later write, by
- * a put-back of a record claimed after it, or by a reclaim's link of that
- * same file. Best-effort.
+ * a put-back of a record claimed after it, or by a reclaim's link of the
+ * owner's latest write, which is either that same file or newer than it.
+ * Best-effort.
  */
 export async function removeStaleRecordClaims(
   recordPath: string,
@@ -280,11 +281,18 @@ async function nameIsFilled(recordPath: string): Promise<boolean> {
  * when it is not its own; one that dies in between leaves that record under
  * its claim, the canonical name vacant, and every proving read answering
  * `absent` once the claim is stale. The record's owner does not write it
- * again on its own, so it calls this on its own schedule: while the name is
- * vacant, a stale claim (`holderProvablyDead`) whose text `owned` accepts is
- * linked back to the name, and that claim is removed. A record written to the
- * name meanwhile wins (`link` refuses an existing name), and the claim is
- * removed then too. Held claims are never touched. Best-effort.
+ * again on its own, so it calls this on its own schedule.
+ *
+ * While the name is vacant and no claim of it is held, a stale claim
+ * (`holderProvablyDead`) whose text `owned` accepts is linked back to the
+ * name, and that claim is removed. The owner accepts only the exact text of
+ * its latest write, so an older record of its own that another dead claimer
+ * stranded earlier is never published in its place, and a sweep that removes
+ * the other claims once the name is filled removes nothing newer. A held
+ * claim's claimer is still at work and will put its record back, so nothing
+ * is taken while one is there. A record written to the name meanwhile wins
+ * (`link` refuses an existing name), and the claim is removed then too.
+ * Best-effort.
  */
 export async function reclaimOwnRecord(
   recordPath: string,
@@ -294,9 +302,12 @@ export async function reclaimOwnRecord(
   if (current === null || current.kind !== "absent") return;
   const entries = await readEntries(recordPath);
   if (entries === null) return;
+  const claims = claimsAmong(basename(recordPath), entries);
+  for (const { holder } of claims) {
+    if (!(await holderProvablyDead(holder.pid, holder.fingerprint))) return;
+  }
   const directory = dirname(recordPath);
-  for (const { entry, holder } of claimsAmong(basename(recordPath), entries)) {
-    if (!(await holderProvablyDead(holder.pid, holder.fingerprint))) continue;
+  for (const { entry } of claims) {
     const claim = join(directory, entry);
     const read = await readRegularFileNoFollow(claim).catch(() => null);
     if (read === null || read.kind !== "text" || !owned(read.text)) continue;
