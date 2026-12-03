@@ -1066,17 +1066,18 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       identity: { userId },
     };
     const states: string[] = [];
-    const tokens = tokenSource.source ??
+    const tokens =
+      tokenSource.source ??
       createHostTokenSource({
-            persistence,
-            mint: (): Promise<HostTokenMintOutcome> =>
-              Promise.resolve({ kind: "no-sign-in" }),
-            signIn: null,
-            now: () => Date.now(),
-            ...(tokenSource.mayStore === undefined
-              ? {}
-              : { mayStore: tokenSource.mayStore }),
-          });
+        persistence,
+        mint: (): Promise<HostTokenMintOutcome> =>
+          Promise.resolve({ kind: "no-sign-in" }),
+        signIn: null,
+        now: () => Date.now(),
+        ...(tokenSource.mayStore === undefined
+          ? {}
+          : { mayStore: tokenSource.mayStore }),
+      });
     const built = createRemoteHostTransport<
       VersionedRpcRegistry,
       VersionedStreamRpcRegistry
@@ -1404,8 +1405,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       );
 
       await vi.waitFor(
-        () =>
-          expect(relay.openGrants).toEqual(["unreadable-adopt-host-token"]),
+        () => expect(relay.openGrants).toEqual(["unreadable-adopt-host-token"]),
         WAIT,
       );
 
@@ -1453,9 +1453,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
         );
         await vi.waitFor(
           () =>
-            expect(relay.openGrants).toEqual([
-              "refused-write-minted-token",
-            ]),
+            expect(relay.openGrants).toEqual(["refused-write-minted-token"]),
           WAIT,
         );
         expect(pending.tokens.current(userId, hostId)).toEqual(storedToken);
@@ -1634,15 +1632,10 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
               },
             }
           : { kind: "ack" };
-      const pending = await startPendingRelayMint(
-        hostId,
-        persistence,
-        relay,
-        {
-          source: baseTokens,
-          opensReleasedWay: () => opensReleasedWay,
-        },
-      );
+      const pending = await startPendingRelayMint(hostId, persistence, relay, {
+        source: baseTokens,
+        opensReleasedWay: () => opensReleasedWay,
+      });
 
       try {
         (await pending.request(0)).resolve(
@@ -1718,12 +1711,6 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     },
     TEST_BUDGET_MS,
   );
-
-
-
-
-
-
 
   it(
     "keeps a newer saved token when an older adoption fails late",
@@ -1977,8 +1964,6 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     TEST_BUDGET_MS,
   );
 
-
-
   it(
     "sends the new token at mint and on its successful save",
     async () => {
@@ -2133,10 +2118,6 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     TEST_BUDGET_MS,
   );
 
-
-
-
-
   it(
     "reads credentials safely when an era read synchronously drops the person",
     async () => {
@@ -2273,12 +2254,9 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       };
       const relay = new FakeRelayHost();
       relay.openAckCapabilities = [SESSION_CAPABILITY_CREDENTIAL_UPDATE];
-      const pending = await startPendingRelayMint(
-        hostId,
-        backing,
-        relay,
-        { source: tokens },
-      );
+      const pending = await startPendingRelayMint(hostId, backing, relay, {
+        source: tokens,
+      });
 
       try {
         (await pending.request(0)).resolve(
@@ -2368,9 +2346,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
         await nextGrantAfterMissingOpen;
 
         expect(pending.socketUrls).toHaveLength(2);
-        expect(relay.openGrants).toEqual([
-          "unsaved-era-one-token",
-        ]);
+        expect(relay.openGrants).toEqual(["unsaved-era-one-token"]);
         expect(pending.tokens.current(pending.userId, hostId)).toBeNull();
         expect(await persistence.load()).toEqual(new Map());
         expect(relay.errors).toEqual([]);
@@ -2440,9 +2416,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
           WAIT,
         );
 
-        expect(relay.credentialUpdates).toEqual([
-          { bearer: laterToken.token },
-        ]);
+        expect(relay.credentialUpdates).toEqual([{ bearer: laterToken.token }]);
         expect(pending.tokens.current(pending.userId, hostId)).toEqual(
           laterToken,
         );
@@ -2453,8 +2427,6 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     },
     TEST_BUDGET_MS,
   );
-
-
 
   it(
     "does not present an expired unsaved host token in OPEN",

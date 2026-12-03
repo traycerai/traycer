@@ -2557,7 +2557,6 @@ describe("a unary call whose token is answered when the credentials file cannot 
         opens: ["held token"],
       });
       expect(first).toEqual({ answered: { bots: [], mainBotIds: null } });
-
     },
     TIMEOUT,
   );
