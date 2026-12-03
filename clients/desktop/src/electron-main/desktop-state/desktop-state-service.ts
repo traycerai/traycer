@@ -8,6 +8,7 @@ import {
 import { hasLegacySendPayload } from "@traycer-clients/shared/undelivered-sends-operations";
 import {
   draftVersionAfter,
+  isSentOrEarlierDraftWrite,
   type DesktopDraftDelivery,
   mirroredDraftFingerprint,
   parseMirroredDraftRow,
@@ -26,6 +27,7 @@ import type {
 } from "@traycer-clients/shared/auth/account-retirement";
 import {
   type PreferenceEdit,
+  type PreferenceFieldEdit,
   isFieldRecord,
   type StagingCutoffs,
 } from "@traycer-clients/shared/preference-field-edits";
@@ -126,6 +128,15 @@ const CLEAR_STORE = "clear";
  */
 export type DesktopStateAdmit = (id: DesktopStateRecordId) => void;
 
+export interface MirroredDraftReplay {
+  readonly draftId: string;
+  readonly fingerprint: string;
+  readonly authoredVersion: unknown;
+  readonly mirrored: boolean;
+  readonly savedRevision: number;
+  readonly savedClearGeneration: number;
+}
+
 export interface LandingStagingRetirements {
   retiredState(draftId: string): "retired" | "live" | "unknown";
   retirementReady(): boolean;
@@ -133,6 +144,7 @@ export interface LandingStagingRetirements {
     ownerSourcesReadable: boolean,
   ): "saved" | "stage" | "owner-unread";
   mirroredRetirement?(draftId: string): MirroredDraftRetirement | undefined;
+  blocksMirroredDraftReplay?(write: MirroredDraftReplay): boolean;
   onRetirementChange(listener: () => void): () => void;
 }
 
@@ -5254,17 +5266,25 @@ export class DesktopStateService {
   mirroredDraftRevision(
     draftId: string,
     fingerprint: string,
-  ): { readonly revision: number | null; readonly clearGeneration: number } {
+  ): {
+    readonly revision: number | null;
+    readonly clearGeneration: number;
+    readonly currentRevision: number;
+  } {
+    let currentRevision = 0;
     for (const row of this.admittedMirroredRows(draftId)) {
+      currentRevision = Math.max(currentRevision, row.admittedRevision);
       if (mirroredDraftFingerprint(row) === fingerprint)
         return {
           revision: row.admittedRevision,
           clearGeneration: row.admittedClearGeneration,
+          currentRevision,
         };
     }
     return {
       revision: null,
       clearGeneration: this.ledger.cutoffs.clearGeneration,
+      currentRevision,
     };
   }
 
@@ -5359,8 +5379,8 @@ export class DesktopStateService {
     edit: PreferenceEdit,
   ): PreferenceEdit {
     const collection = mirroredDraftField(unit);
-    if (collection === null || this.landingStagingRetirements === null)
-      return edit;
+    const retirements = this.landingStagingRetirements;
+    if (collection === null || retirements === null) return edit;
     const state = asRecordValue(record?.state ?? null);
     const rows = asRecordValue(state?.[collection] ?? null);
     return {
@@ -5377,58 +5397,70 @@ export class DesktopStateService {
         const chatId = mirroredComposerChatId(unit, key);
         const row = serializedDraftRow(field.value, chatId);
         if (row === null) return [field];
-        const prior = serializedDraftRow(rows?.[key], chatId);
-        const fingerprint = mirroredDraftFingerprint(row);
-        const samePayload =
-          prior !== null && mirroredDraftFingerprint(prior) === fingerprint;
-        const base = field.draftBase;
-        const retirement = this.landingStagingRetirements?.mirroredRetirement?.(
-          row.draftId,
+        const admitted = this.admitMirroredDraftWrite(
+          field,
+          row,
+          serializedDraftRow(rows?.[key], chatId),
+          retirements,
         );
-        // A caret-only edit must leave the admitted payload alone. Explicit
-        // older host/import writers carry no renderer authorship proof.
-        if (
-          base?.fingerprint === fingerprint &&
-          (!samePayload ||
-            (base.revision > 0 &&
-              prior !== null &&
-              base.revision < prior.admittedRevision))
-        )
-          return [];
-        if (
-          retirement !== undefined &&
-          (base === undefined || base.fingerprint === fingerprint)
-        )
-          return [];
-        // A genuine edit that arrived before this window heard retirement
-        // still belongs to the same successor main would project on a read.
-        if (
-          retirement !== undefined &&
-          prior !== null &&
-          prior.draftId !== row.draftId &&
-          prior.draftId !== retirement.successorId
-        )
-          return [];
-        const admitted =
-          retirement === undefined ? row : rekeyMirroredDraft(row, retirement);
-        const before = prior?.admittedRevision ?? 0;
-        const admittedRevision = samePayload
-          ? before
-          : Math.max(before, retirement?.sentRevision ?? 0) + 1;
-        return [
-          {
-            ...field,
-            value: JSON.stringify({
-              ...admitted,
-              authoredVersion:
-                samePayload && prior?.draftId === row.draftId
-                  ? prior.authoredVersion
-                  : row.authoredVersion,
-              admittedRevision,
-              admittedClearGeneration: this.ledger.cutoffs.clearGeneration,
-            }),
-          },
-        ];
+        return admitted === null ? [] : [admitted];
+      }),
+    };
+  }
+
+  private admitMirroredDraftWrite(
+    field: Exclude<PreferenceFieldEdit, { kind: "delete" }>,
+    row: SerializedMirroredDraftRow,
+    prior: SerializedMirroredDraftRow | null,
+    retirements: LandingStagingRetirements,
+  ): PreferenceFieldEdit | null {
+    const fingerprint = mirroredDraftFingerprint(row);
+    const samePayload =
+      prior !== null && mirroredDraftFingerprint(prior) === fingerprint;
+    const base = field.draftBase;
+    const retirement = retirements.mirroredRetirement?.(row.draftId);
+    if (
+      blocksMirroredDraftWrite(
+        row,
+        prior,
+        base,
+        fingerprint,
+        samePayload,
+        retirement,
+      )
+    )
+      return null;
+    if (
+      !samePayload &&
+      prior?.draftId === row.draftId &&
+      typeof prior.authoredVersion === "string" &&
+      retirements.blocksMirroredDraftReplay?.({
+        draftId: row.draftId,
+        fingerprint,
+        authoredVersion: row.authoredVersion,
+        mirrored: base?.mirrored === true,
+        savedRevision: prior.admittedRevision,
+        savedClearGeneration: prior.admittedClearGeneration,
+      }) === true
+    )
+      return null;
+    const admitted =
+      retirement === undefined ? row : rekeyMirroredDraft(row, retirement);
+    const before = prior?.admittedRevision ?? 0;
+    const admittedRevision = samePayload
+      ? before
+      : Math.max(before, retirement?.sentRevision ?? 0) + 1;
+    const sameVersion = samePayload && prior?.draftId === row.draftId;
+    return {
+      ...field,
+      value: JSON.stringify({
+        ...admitted,
+        authoredVersion: sameVersion
+          ? prior.authoredVersion
+          : row.authoredVersion,
+        admittedFromHost: sameVersion ? prior.admittedFromHost : base?.mirrored,
+        admittedRevision,
+        admittedClearGeneration: this.ledger.cutoffs.clearGeneration,
       }),
     };
   }
@@ -5844,6 +5876,37 @@ function serializedDraftRow(
     : null;
 }
 
+function blocksMirroredDraftWrite(
+  row: SerializedMirroredDraftRow,
+  prior: SerializedMirroredDraftRow | null,
+  base: Exclude<PreferenceFieldEdit, { kind: "delete" }>["draftBase"],
+  fingerprint: string,
+  samePayload: boolean,
+  retirement: MirroredDraftRetirement | undefined,
+): boolean {
+  // A caret-only write must leave the admitted payload alone.
+  if (
+    base?.fingerprint === fingerprint &&
+    (!samePayload ||
+      (base.revision > 0 && base.revision < (prior?.admittedRevision ?? 0)))
+  )
+    return true;
+  if (retirement === undefined) return false;
+  if (
+    base === undefined ||
+    base.mirrored === true ||
+    base.fingerprint === fingerprint ||
+    isSentOrEarlierDraftWrite(fingerprint, row.authoredVersion, retirement)
+  )
+    return true;
+  // A late authored edit can join the same successor as an admitted edit.
+  return (
+    prior !== null &&
+    prior.draftId !== row.draftId &&
+    prior.draftId !== retirement.successorId
+  );
+}
+
 /** Resolve every retirement before a record can serve or persist a successor. */
 function projectMirroredDraftRetirements(
   row: SerializedMirroredDraftRow,
@@ -5865,7 +5928,8 @@ function projectMirroredDraftRetirements(
     if (
       retirement === undefined ||
       !draftVersionAfter(version, retirement) ||
-      fingerprint === retirement.fingerprint ||
+      row.admittedFromHost === true ||
+      isSentOrEarlierDraftWrite(fingerprint, row.authoredVersion, retirement) ||
       visited.has(retirement.successorId)
     )
       return null;

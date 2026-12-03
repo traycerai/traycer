@@ -35,6 +35,7 @@ export type PreferenceFieldEdit =
       readonly draftBase?: {
         readonly revision: number;
         readonly fingerprint: string | null;
+        readonly mirrored?: true;
       };
     }
   | { readonly kind: "delete"; readonly path: readonly string[] };

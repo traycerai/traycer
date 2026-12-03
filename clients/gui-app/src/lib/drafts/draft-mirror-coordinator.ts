@@ -28,6 +28,7 @@ import {
 import {
   pendingDraftAuthorship,
   preferenceStorage,
+  withMirroredDraftProjection,
 } from "@/lib/persist/preference-storage";
 import { appLogger, describeLogError } from "@/lib/logger";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -1020,7 +1021,7 @@ async function applyHostDocument(
     return convertStashDocument(document, stashImages ?? new Map(), applyOwner);
   }
   if (document.kind === "interview") {
-    applyInterviewHostDocument(document);
+    withMirroredDraftProjection(() => applyInterviewHostDocument(document));
     return true;
   }
   if (document.kind === "landing") {
@@ -1034,9 +1035,11 @@ async function applyHostDocument(
     return true;
   }
   if (document.kind === "chat-composer") {
-    return applyComposerHostDocument(document);
+    return withMirroredDraftProjection(() =>
+      applyComposerHostDocument(document),
+    );
   }
-  return applyNewChatHostDocument(document);
+  return withMirroredDraftProjection(() => applyNewChatHostDocument(document));
 }
 
 function landingComposerWrite(draft: LandingDraftTab) {
@@ -1486,11 +1489,13 @@ function captureMirroredDraftProof(
   "fingerprint" | "sentRevision" | "sentClearGeneration" | "sentAuthorship"
 > {
   const version = desktopMirroredDraftRevision(draftId, fingerprint);
+  const sentAuthorship = pendingDraftAuthorship(draftId, fingerprint);
   if (version !== null && version.revision !== null) {
     return {
       fingerprint,
       sentRevision: version.revision,
       sentClearGeneration: version.clearGeneration,
+      sentAuthorship,
     };
   }
   return {
@@ -1498,7 +1503,7 @@ function captureMirroredDraftProof(
     sentRevision: basedOn?.admittedRevision ?? 0,
     sentClearGeneration:
       basedOn?.admittedClearGeneration ?? version?.clearGeneration,
-    sentAuthorship: pendingDraftAuthorship(draftId, fingerprint),
+    sentAuthorship,
   };
 }
 

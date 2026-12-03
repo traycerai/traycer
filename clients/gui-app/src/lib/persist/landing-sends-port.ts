@@ -447,6 +447,7 @@ export function recordDesktopDraftDelivery({
   fingerprint,
   sentRevision,
   sentClearGeneration,
+  sentAuthorship,
 }: DesktopDraftDelivery): boolean {
   if (bridge === null) return false;
   const answer = callLandingRetirement({
@@ -459,6 +460,7 @@ export function recordDesktopDraftDelivery({
     fingerprint,
     sentRevision,
     sentClearGeneration,
+    sentAuthorship,
   });
   heard(answer);
   return answer.kind === "draft-retired";

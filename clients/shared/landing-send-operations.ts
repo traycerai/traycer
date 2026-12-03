@@ -35,6 +35,7 @@ export interface MirroredDraftRetirement {
   readonly fingerprint: string;
   readonly sentRevision: number;
   readonly sentClearGeneration: number;
+  readonly sentAuthorship?: string;
   readonly successorId: string;
 }
 
@@ -142,6 +143,7 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     fingerprint: fingerprintSchema.optional(),
     sentRevision: z.number().int().nonnegative().optional(),
     sentClearGeneration: z.number().int().nonnegative().optional(),
+    sentAuthorship: idSchema.optional(),
   }),
   z.strictObject({ kind: z.literal("check-draft"), draftId: idSchema }),
   z.strictObject({
@@ -336,6 +338,7 @@ export function serializeUnstampedMirroredDraft(raw: unknown): string | null {
     admittedRevision: _revision,
     admittedClearGeneration: _clear,
     authoredVersion: _authorship,
+    admittedFromHost: _hostProjection,
     ...draft
   } = row;
   return JSON.stringify(draft);
@@ -367,6 +370,23 @@ export function draftVersionAfter(
     (version.clearGeneration === earlier.sentClearGeneration &&
       version.revision > earlier.sentRevision)
   );
+}
+
+/** Discard repeated payloads and earlier writes queued by the sending editor. */
+export function isSentOrEarlierDraftWrite(
+  fingerprint: string,
+  authoredVersion: unknown,
+  sent: {
+    readonly fingerprint?: string | undefined;
+    readonly sentAuthorship?: string | undefined;
+  },
+): boolean {
+  if (typeof authoredVersion !== "string" || sent.sentAuthorship === undefined)
+    return fingerprint === sent.fingerprint;
+  if (authoredVersion === sent.sentAuthorship) return true;
+  const [author, sequence] = authoredVersion.split(":");
+  const [sender, sentSequence] = sent.sentAuthorship.split(":");
+  return author === sender && Number(sequence) <= Number(sentSequence);
 }
 
 /** A later edit belongs to a fresh lineage once the sent version is retired. */

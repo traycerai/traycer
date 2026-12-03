@@ -158,6 +158,9 @@ function readEntry(value: unknown, now: number): LandingDraftRetirement | null {
             mirrored: {
               fingerprint: value.mirrored.fingerprint,
               sentRevision: value.mirrored.sentRevision,
+              ...(typeof value.mirrored.sentAuthorship === "string"
+                ? { sentAuthorship: value.mirrored.sentAuthorship }
+                : {}),
               sentClearGeneration:
                 typeof value.mirrored.sentClearGeneration === "number"
                   ? value.mirrored.sentClearGeneration

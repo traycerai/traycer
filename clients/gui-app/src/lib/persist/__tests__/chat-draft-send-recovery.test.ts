@@ -379,3 +379,129 @@ it("writes the send association when only the primary ledger becomes writable at
   expect(restartedLedger.store.retiredState(draftId)).toBe("retired");
   expect(primaryWritesAfterRecovery).toBeGreaterThan(0);
 });
+
+it.each([
+  ["retire", "save", "mirror"],
+  ["retire", "mirror", "save"],
+  ["save", "retire", "mirror"],
+  ["save", "mirror", "retire"],
+  ["mirror", "retire", "save"],
+  ["mirror", "save", "retire"],
+] as const)(
+  "does not revive a task composer after %s, %s, %s",
+  async (...order) => {
+    const main = await DesktopStateTestMain.create();
+    harness.preferences = main;
+    const ledger = await LandingSendsTestMain.attach(
+      main.service,
+      main.directory,
+      new ManualSendsClock(),
+    );
+    harness.retirements = ledger;
+    const save = Promise.withResolvers<void>();
+    const echo = Promise.withResolvers<void>();
+    const gates = new Map([
+      ["w1", save],
+      ["w2", echo],
+    ]);
+    const parked = new Set<string>();
+    const openWindow = main.openWindow.bind(main);
+    vi.spyOn(main, "openWindow").mockImplementation((windowId) => {
+      const bridge = openWindow(windowId);
+      const setItem = bridge.setItem.bind(bridge);
+      bridge.setItem = (request) => {
+        const gate = gates.get(windowId);
+        if (
+          gate === undefined ||
+          request.id.key !== "traycer-gui-app:composer-drafts-by-task"
+        ) {
+          return setItem(request);
+        }
+        parked.add(windowId);
+        return gate.promise.then(() => setItem(request));
+      };
+      return bridge;
+    });
+
+    const sender = await openRenderer(main, ledger, "w1");
+    const composing = sender.composer.useComposerDraftStore.getState();
+    composing.replaceDraft(
+      address,
+      {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "earlier typing" }],
+          },
+        ],
+      },
+      null,
+    );
+    sender.composer.useComposerDraftStore
+      .getState()
+      .replaceDraft(address, MESSAGE_CONTENT, null);
+    const { draftId } = sender.composer.readComposerDraftSnapshot(address);
+    if (draftId === null) throw new Error("expected the submitted draft");
+    const messageId = dispatchCaptured(sender);
+    sender.composer.detachComposerDraftAfterDispatch(address);
+
+    const sibling = await openRenderer(main, ledger, "w2");
+    await sibling.mirror.applyIncomingDraftDocument({
+      draftId,
+      kind: "chat-composer",
+      target: { ...address, blockId: null },
+      revision: 1,
+      lastTouchedAt: 1,
+      workspace: null,
+      supersedes: null,
+      ownerHostId: "host-a",
+      origin: "own",
+      adoption: { state: "adopted", hostId: "host-a" },
+      publication: {
+        status: "unpublished",
+        lastPublishedAt: null,
+        publishedRevision: null,
+        halted: null,
+      },
+      portable: {
+        content: {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: "old host echo" }],
+            },
+          ],
+        },
+        selection: null,
+        runSettings: null,
+        composerMode: "chat",
+        blobHashes: [],
+        closed: false,
+      },
+    });
+    expect([...parked]).toEqual(["w1", "w2"]);
+    for (const step of order) {
+      switch (step) {
+        case "retire":
+          confirmTaskMessage(sender, messageId);
+          break;
+        case "save":
+          save.resolve();
+          await save.promise;
+          break;
+        case "mirror":
+          echo.resolve();
+          await echo.promise;
+          break;
+      }
+      await main.flush();
+    }
+    expect(ledger.store.retiredState(draftId)).toBe("retired");
+    const reopened = await openRenderer(main, ledger, "w3");
+    expect(
+      reopened.composer.readComposerDraftSnapshot(address).draftId,
+    ).toBeNull();
+  },
+);

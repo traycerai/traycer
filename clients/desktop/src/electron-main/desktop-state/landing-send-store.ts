@@ -6,6 +6,7 @@ import {
   chatDraftSendSchema,
   desktopDraftDeliverySchema,
   draftVersionAfter,
+  isSentOrEarlierDraftWrite,
 } from "@traycer-clients/shared/landing-send-operations";
 import type {
   ChatDraftSend,
@@ -25,6 +26,7 @@ import type {
   DesktopStateClock,
   DesktopStateLogger,
   DesktopStateTimer,
+  MirroredDraftReplay,
 } from "./desktop-state-service";
 import {
   DESKTOP_STATE_FAULT_LOG_EVERY,
@@ -102,6 +104,7 @@ interface PendingRetirement {
   readonly fingerprint?: string | undefined;
   readonly sentRevision?: number | undefined;
   readonly sentClearGeneration?: number | undefined;
+  readonly sentAuthorship?: string | undefined;
 }
 
 type SettleRequest = Extract<LandingSendsRequest, { kind: "settle" }>;
@@ -114,6 +117,7 @@ type RetireDraftRequest = Extract<
 const trackedDraftSchema = desktopDraftDeliverySchema.extend({
   settlementDraftId: z.string().min(1).max(256).optional(),
   settlementHostId: z.string().min(1).max(256).optional(),
+  headRevisionAtDispatch: z.number().int().nonnegative().optional(),
 });
 const trackedChatSendSchema = chatDraftSendSchema.extend({
   drafts: z.array(trackedDraftSchema).min(1),
@@ -151,7 +155,11 @@ export interface LandingSendsLedger {
   mirroredDraftRevision?(
     draftId: string,
     fingerprint: string,
-  ): { readonly revision: number | null; readonly clearGeneration: number };
+  ): {
+    readonly revision: number | null;
+    readonly clearGeneration: number;
+    readonly currentRevision?: number;
+  };
   mirroredDraftOwner?(draftId: string): string | null;
   clearedMirroredDraftOwner?(draftId: string): string | null;
   clearFence(): {
@@ -755,8 +763,44 @@ export class LandingSendStore {
     return (
       this.options.ledger.mirroredDraftRevision?.(draftId, fingerprint) ?? {
         revision: null,
+        currentRevision: 0,
         clearGeneration: this.options.ledger.clearFence()?.generation ?? 0,
       }
+    );
+  }
+
+  /** An in-flight copy cannot overwrite an edit main admitted after Send. */
+  blocksMirroredDraftReplay(write: MirroredDraftReplay): boolean {
+    const blocks = (send: TrackedChatSend) =>
+      send.drafts.some(
+        (draft) =>
+          (draft.settlementDraftId ?? draft.draftId) === write.draftId &&
+          draft.headRevisionAtDispatch !== undefined &&
+          draftVersionAfter(
+            {
+              revision: write.savedRevision,
+              clearGeneration: write.savedClearGeneration,
+            },
+            {
+              sentRevision: Math.max(
+                draft.headRevisionAtDispatch,
+                draft.sentRevision ?? 0,
+              ),
+              sentClearGeneration: draft.sentClearGeneration ?? 0,
+            },
+          ) &&
+          (write.mirrored ||
+            isSentOrEarlierDraftWrite(
+              write.fingerprint,
+              write.authoredVersion,
+              draft,
+            )),
+      );
+    return (
+      this.readyState().chatSends.some(blocks) ||
+      [...this.heldChatSends.values()].some(
+        ({ row }) => row.outcome !== "refused" && blocks(row.send),
+      )
     );
   }
 
@@ -787,6 +831,7 @@ export class LandingSendStore {
                 sentAuthorship: _authorship,
                 settlementDraftId: _settlement,
                 settlementHostId: _owner,
+                headRevisionAtDispatch: _head,
                 ...draft
               }) => draft,
             ),
@@ -812,6 +857,7 @@ export class LandingSendStore {
         const version = this.mirroredVersion(draft.draftId, draft.fingerprint);
         return {
           ...draft,
+          headRevisionAtDispatch: version.currentRevision,
           sentRevision: draft.sentRevision ?? version.revision ?? 0,
           sentClearGeneration:
             draft.sentClearGeneration ?? version.clearGeneration,
@@ -1191,6 +1237,7 @@ export class LandingSendStore {
         fingerprint,
         sentRevision,
         sentClearGeneration,
+        sentAuthorship,
       } of send.drafts) {
         const draftId = settlementDraftId ?? sourceId;
         if (this.readyState().retirements.entries.has(draftId)) continue;
@@ -1212,6 +1259,7 @@ export class LandingSendStore {
             fingerprint,
             sentRevision,
             sentClearGeneration,
+            sentAuthorship,
           },
           windowId,
           sourceId,
@@ -1421,6 +1469,7 @@ export class LandingSendStore {
         fingerprint: request.fingerprint,
         sentRevision: request.sentRevision,
         sentClearGeneration: request.sentClearGeneration,
+        sentAuthorship: request.sentAuthorship,
         delivery: hostDeleted
           ? null
           : {
@@ -1456,6 +1505,7 @@ export class LandingSendStore {
             sentRevision: pending.sentRevision ?? intent.sentRevision,
             sentClearGeneration:
               pending.sentClearGeneration ?? intent.sentClearGeneration,
+            sentAuthorship: pending.sentAuthorship ?? intent.sentAuthorship,
           };
     const before = this.readyState();
     const wasRetired = before.retirements.entries.has(draftId);
@@ -1513,6 +1563,9 @@ export class LandingSendStore {
             fingerprint: intent.fingerprint,
             sentRevision: intent.sentRevision,
             sentClearGeneration: intent.sentClearGeneration ?? 0,
+            ...(intent.sentAuthorship === undefined
+              ? {}
+              : { sentAuthorship: intent.sentAuthorship }),
             successorId: randomUUID(),
           },
     );

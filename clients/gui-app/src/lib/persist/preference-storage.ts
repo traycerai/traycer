@@ -46,6 +46,20 @@ let routeBaseline: {
 } | null = null;
 let currentOperation: PreferenceOperation | undefined;
 let currentOutcome: ((result: PreferenceSendResult) => void) | null = null;
+let mirroringDraft = false;
+let draftAuthor: string | undefined;
+let draftAuthorshipSequence = 0;
+
+/** Host projection can update a live row, but does not author a successor. */
+export function withMirroredDraftProjection<T>(project: () => T): T {
+  const previous = mirroringDraft;
+  mirroringDraft = true;
+  try {
+    return project();
+  } finally {
+    mirroringDraft = previous;
+  }
+}
 
 /**
  * Run `write`, a store `set` whose persisted change is exactly `operation`:
@@ -187,6 +201,28 @@ function policedFields(
   });
 }
 
+function basedOnDraftRevision(
+  before: Readonly<Record<string, unknown>> | null,
+  served: Readonly<Record<string, unknown>> | null,
+  fingerprint: string | null,
+): number {
+  if (
+    served !== null &&
+    typeof served.admittedRevision === "number" &&
+    mirroredDraftFingerprint(served) === fingerprint
+  )
+    return served.admittedRevision;
+  return typeof before?.admittedRevision === "number"
+    ? before.admittedRevision
+    : 0;
+}
+
+function nextDraftAuthorship(): string {
+  draftAuthor ??= newRequestId();
+  draftAuthorshipSequence += 1;
+  return `${draftAuthor}:${draftAuthorshipSequence}`;
+}
+
 function withDraftEditBases(
   edit: PreferenceEdit,
   previous: unknown,
@@ -212,25 +248,21 @@ function withDraftEditBases(
       const before = member(previous);
       const actual = member(served);
       const optimistic = member(projected);
-      const after = parseMirroredDraftRow(field.value);
       const fingerprint =
         before === null ? null : mirroredDraftFingerprint(before);
-      let revision =
-        typeof before?.admittedRevision === "number"
-          ? before.admittedRevision
-          : 0;
-      if (
-        actual !== null &&
-        typeof actual.admittedRevision === "number" &&
-        mirroredDraftFingerprint(actual) === fingerprint
-      )
-        revision = actual.admittedRevision;
+      const revision = basedOnDraftRevision(before, actual, fingerprint);
+      if (mirroringDraft)
+        return {
+          ...field,
+          draftBase: { revision, fingerprint, mirrored: true },
+        };
+      const after = parseMirroredDraftRow(field.value);
       if (after === null)
         return { ...field, draftBase: { revision, fingerprint } };
       const authoredVersion =
         after.draftId !== before?.draftId ||
         mirroredDraftFingerprint(after) !== fingerprint
-          ? newRequestId()
+          ? nextDraftAuthorship()
           : optimistic?.authoredVersion;
       return {
         ...field,

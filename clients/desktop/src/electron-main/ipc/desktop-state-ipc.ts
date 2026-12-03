@@ -149,6 +149,7 @@ const writeSchema = z.strictObject({
               .strictObject({
                 revision: revisionSchema,
                 fingerprint: z.string().max(64).nullable(),
+                mirrored: z.literal(true).optional(),
               })
               .optional(),
           }),
