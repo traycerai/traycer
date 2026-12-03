@@ -1,17 +1,25 @@
 import { create } from "zustand";
+import {
+  hostTaskReadOf,
+  newerHostTaskRead,
+  NO_HOST_TASK_READS,
+  type HostTaskRead,
+  type HostTaskReads,
+} from "@/lib/epics/host-task-reads";
 
-/**
- * What one host answered about where its open tasks live, by task id: `true`
- * kept only on that computer, `false` not. A task with no entry has no answer.
- */
-export type HostHomeAnswers = Readonly<Record<string, boolean>>;
+/** Each host's word on the tasks it serves, by host id. */
+export type HostTaskReadsByHost = Readonly<Record<string, HostTaskReads>>;
+
+export const NO_HOST_TASK_READS_BY_HOST: HostTaskReadsByHost = {};
 
 interface HostLocalTasksState {
   /**
-   * Each host's answers about the open tasks it serves, as its probe last
-   * read them, live or from the query cache. In memory only.
+   * What each host said about the open tasks it serves, by account and then
+   * by host: the newest word on each task the probes have seen, live or from
+   * the query cache, kept for this window's life so an answer the cache has
+   * since dropped still outranks an older one it holds. In memory only.
    */
-  readonly byHost: Readonly<Record<string, HostHomeAnswers>>;
+  readonly byAccount: Readonly<Record<string, HostTaskReadsByHost>>;
   /** What each mounted task list files computer-only tasks under, by list. */
   readonly localGroupHostIdsByList: Readonly<
     Record<string, ReadonlyArray<string>>
@@ -22,8 +30,12 @@ interface HostLocalTasksState {
    * teams. Empty once no list is mounted.
    */
   readonly localGroupHostIds: ReadonlyArray<string>;
-  readonly report: (hostId: string, answers: HostHomeAnswers) => void;
-  readonly forget: (hostId: string) => void;
+  /** Host `hostId` gave account `userId` `reads`; only what is newer is kept. */
+  readonly report: (
+    userId: string,
+    hostId: string,
+    reads: HostTaskReads,
+  ) => void;
   /** List `listId` files computer-only tasks under `hostIds`. */
   readonly reportLocalGroupHosts: (
     listId: string,
@@ -34,25 +46,20 @@ interface HostLocalTasksState {
 }
 
 export const useHostLocalTasksStore = create<HostLocalTasksState>()((set) => ({
-  byHost: {},
+  byAccount: {},
   localGroupHostIdsByList: {},
   localGroupHostIds: [],
-  report: (hostId, answers) => {
+  report: (userId, hostId, reads) => {
     set((state) => {
-      const held = Object.hasOwn(state.byHost, hostId)
-        ? state.byHost[hostId]
-        : undefined;
-      if (held !== undefined && sameAnswers(held, answers)) return state;
-      return { byHost: { ...state.byHost, [hostId]: answers } };
-    });
-  },
-  forget: (hostId) => {
-    set((state) => {
-      if (!Object.hasOwn(state.byHost, hostId)) return state;
+      const account = readsOfAccount(state.byAccount, userId);
+      const held = readsOfHost(account, hostId);
+      const merged = mergedReads(held, reads);
+      if (merged === held) return state;
       return {
-        byHost: Object.fromEntries(
-          Object.entries(state.byHost).filter(([id]) => id !== hostId),
-        ),
+        byAccount: {
+          ...state.byAccount,
+          [userId]: { ...account, [hostId]: merged },
+        },
       };
     });
   },
@@ -80,6 +87,40 @@ export const useHostLocalTasksStore = create<HostLocalTasksState>()((set) => ({
   },
 }));
 
+/** Account `userId`'s word from each host; none for no account. */
+export function readsOfAccount(
+  byAccount: Readonly<Record<string, HostTaskReadsByHost>>,
+  userId: string | null,
+): HostTaskReadsByHost {
+  if (userId === null || !Object.hasOwn(byAccount, userId)) {
+    return NO_HOST_TASK_READS_BY_HOST;
+  }
+  return byAccount[userId];
+}
+
+export function readsOfHost(
+  byHost: HostTaskReadsByHost,
+  hostId: string | null,
+): HostTaskReads {
+  if (hostId === null || !Object.hasOwn(byHost, hostId)) {
+    return NO_HOST_TASK_READS;
+  }
+  return byHost[hostId];
+}
+
+/** `held` with each of `next` merged in, newest first; `held` if none is newer. */
+function mergedReads(held: HostTaskReads, next: HostTaskReads): HostTaskReads {
+  let merged: Record<string, HostTaskRead> | null = null;
+  for (const [taskId, read] of Object.entries(next)) {
+    const before = hostTaskReadOf(held, taskId);
+    const after = newerHostTaskRead(before, read);
+    if (after === before) continue;
+    merged ??= { ...held };
+    merged[taskId] = after;
+  }
+  return merged ?? held;
+}
+
 /**
  * `byList` as the new reports, and the union of its hosts, keeping the held
  * union while it is unchanged so its readers do not re-render.
@@ -97,15 +138,4 @@ function withLocalGroupHosts(
     localGroupHostIdsByList: byList,
     localGroupHostIds: same ? held : union,
   };
-}
-
-function sameAnswers(left: HostHomeAnswers, right: HostHomeAnswers): boolean {
-  const keys = Object.keys(left);
-  return (
-    keys.length === Object.keys(right).length &&
-    keys.every(
-      (taskId) =>
-        Object.hasOwn(right, taskId) && right[taskId] === left[taskId],
-    )
-  );
 }

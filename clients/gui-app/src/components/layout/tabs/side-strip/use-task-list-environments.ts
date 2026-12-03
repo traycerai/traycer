@@ -1,15 +1,13 @@
-import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import { subscribeHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostBinding } from "@/lib/host";
-import {
-  hostLabelAtSentenceStart,
-  hostNameFromLabel,
-} from "@/lib/host/host-name";
+import { hostLabelAtSentenceStart } from "@/lib/host/host-name";
 import { useHostLocalTasksStore } from "@/stores/layout/host-local-tasks-store";
 import {
+  computerGroupName,
   taskListEnvironments,
   type TaskListEnvironmentOption,
   type TaskListLocalHost,
@@ -17,6 +15,8 @@ import {
 
 /** Stable while the directory has not answered, so the memo below holds. */
 const EMPTY_DIRECTORY: readonly EnvironmentDescriptorV11[] = [];
+
+const NO_LOCAL_HOSTS: readonly TaskListLocalHost[] = [];
 
 /**
  * The list's environments: Personal, each team, and a group for each computer
@@ -51,12 +51,13 @@ export function useTaskListEnvironments(): readonly TaskListEnvironmentOption[] 
 /**
  * Each of `hostIds` with its name from the host directory, which is held
  * offline too: the rows `useHostDirectoryEntry` reads, watched as it watches
- * them.
+ * them. Each name is its own entry, whatever it contains.
  */
 function useHostNames(
   hostIds: ReadonlyArray<string>,
 ): readonly TaskListLocalHost[] {
   const directory = useHostBinding()?.directory ?? null;
+  const held = useRef<readonly TaskListLocalHost[]>(NO_LOCAL_HOSTS);
   const subscribe = useCallback(
     (onChange: () => void) => {
       if (directory === null) return () => undefined;
@@ -73,22 +74,31 @@ function useHostNames(
     },
     [directory, hostIds],
   );
-  // The names, one per line in `hostIds`' order, so an unchanged directory
-  // reads as the same snapshot.
-  const names = useSyncExternalStore(subscribe, () =>
-    hostIds
-      .map((hostId) =>
-        hostLabelAtSentenceStart(
-          hostNameFromLabel(directory?.findById(hostId)?.label ?? null, hostId),
-        ),
-      )
-      .join("\n"),
-  );
-  return useMemo(() => {
-    const labels = names.split("\n");
-    return hostIds.map((hostId, index) => ({
+  // The same list while no name has changed, so an unchanged directory reads
+  // as the same snapshot.
+  const getSnapshot = useCallback(() => {
+    const next = hostIds.map((hostId) => ({
       hostId,
-      label: labels.at(index) ?? hostId,
+      label: hostLabelAtSentenceStart(
+        computerGroupName(directory?.findById(hostId)?.label ?? null, hostId),
+      ),
     }));
-  }, [hostIds, names]);
+    if (sameLocalHosts(held.current, next)) return held.current;
+    held.current = next;
+    return next;
+  }, [directory, hostIds]);
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+function sameLocalHosts(
+  left: readonly TaskListLocalHost[],
+  right: readonly TaskListLocalHost[],
+): boolean {
+  return (
+    left.length === right.length &&
+    left.every((host, index) => {
+      const other = right.at(index);
+      return host.hostId === other?.hostId && host.label === other.label;
+    })
+  );
 }

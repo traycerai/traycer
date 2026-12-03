@@ -1,17 +1,33 @@
-import { useMemo } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import type {
   TaskListBadgeColor,
   TaskListGroupInput,
 } from "@/components/layout/tabs/side-strip/task-list-grouping";
-import { useOpenTaskFacts } from "@/components/layout/tabs/side-strip/task-list-tab-rows";
+import {
+  placedOpenTask,
+  readsOnServingHost,
+  useTaskListing,
+} from "@/components/layout/tabs/side-strip/task-list-tab-rows";
+import { useCachedHostTaskReads } from "@/hooks/epic/use-cached-host-task-reads";
+import { useEpicGetTaskContextsForClient } from "@/hooks/epic/use-epic-get-task-contexts-query";
+import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { hostTaskReadOf, newerHostTaskRead } from "@/lib/epics/host-task-reads";
+import {
+  getEpicSessionHostId,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
+import {
+  authorizesCloudCapability,
+  useAuthStore,
+} from "@/stores/auth/auth-store";
+import {
+  readsOfAccount,
+  readsOfHost,
+  useHostLocalTasksStore,
+} from "@/stores/layout/host-local-tasks-store";
 import { nextFactoryBadgeColor } from "./intro-draft-list";
 
 const NO_TASK_IDS: readonly string[] = [];
-/**
- * No tab serves the task here: its home is read from the list's own host,
- * which is the host a conversion is sent to.
- */
-const NO_SERVING_HOSTS: ReadonlyMap<string, string> = new Map();
 
 /** A task as the task list reads it. */
 export interface ListedTask {
@@ -21,22 +37,72 @@ export interface ListedTask {
   readonly reading: boolean;
 }
 
-/** `taskId` as the task list reads it. */
+function subscribeTaskSessions(listener: () => void): () => void {
+  return getOpenEpicRegistry().subscribe(listener);
+}
+
+/** The host serving `taskId`'s open session; `null` while it names none. */
+function useTaskSessionHostId(taskId: string): string | null {
+  return useSyncExternalStore(
+    subscribeTaskSessions,
+    () => getEpicSessionHostId(taskId),
+    () => null,
+  );
+}
+
+/**
+ * `taskId` as the task list reads it (`placedOpenTask`), read through the
+ * host serving its session, which is the host a change of its kind is sent
+ * to; the app's host while the session names none. Another host's row of the
+ * same id never stands for it.
+ */
 export function useListedTask(taskId: string): ListedTask {
-  const taskIds = useMemo(() => [taskId], [taskId]);
-  const facts = useOpenTaskFacts(taskIds, NO_SERVING_HOSTS);
+  const sessionHostId = useTaskSessionHostId(taskId);
+  const listing = useTaskListing();
+  const viewerId = listing.viewerId;
+  const hostId = sessionHostId ?? listing.listHostId;
+  const asks = readsOnServingHost(listing, taskId, hostId);
+  const taskIds = useMemo(
+    () => (asks ? [taskId] : NO_TASK_IDS),
+    [asks, taskId],
+  );
+  const cloudAuthorized = useAuthStore((state) =>
+    authorizesCloudCapability(state.status),
+  );
+  const read = useEpicGetTaskContextsForClient(
+    useHostClientForHostId(sessionHostId),
+    taskIds,
+    viewerId,
+    { enabled: cloudAuthorized },
+  );
+  const cached = hostTaskReadOf(
+    useCachedHostTaskReads(hostId, viewerId),
+    taskId,
+  );
+  const remembered = useHostLocalTasksStore((state) =>
+    hostTaskReadOf(
+      readsOfHost(readsOfAccount(state.byAccount, viewerId), hostId),
+      taskId,
+    ),
+  );
+  const newest =
+    cached === undefined ? remembered : newerHostTaskRead(remembered, cached);
   return {
-    row: facts.byId.get(taskId) ?? null,
-    reading: facts.readingIds.has(taskId),
+    row: placedOpenTask({ id: taskId, hostId, listing, read: newest }).row,
+    reading: read.pendingTaskIds.has(taskId),
   };
 }
 
 /** The colour a task takes when it is made a factory now. */
 export function useNextFactoryBadgeColor(): TaskListBadgeColor {
-  const { byId } = useOpenTaskFacts(NO_TASK_IDS, NO_SERVING_HOSTS);
-  return nextFactoryBadgeColor(
-    [...byId.values()]
-      .filter((row) => row.kind === "factory")
-      .map((row) => row.badgeColor),
+  const { listed } = useTaskListing();
+  return useMemo(
+    () =>
+      nextFactoryBadgeColor(
+        [...listed.values()]
+          .filter((row) => row.kind === "factory")
+          .map((row) => row.badgeColor),
+      ),
+    [listed],
   );
 }

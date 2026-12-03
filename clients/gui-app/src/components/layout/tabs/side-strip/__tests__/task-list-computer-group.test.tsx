@@ -1,4 +1,4 @@
-import { createRef, useMemo, type ReactNode } from "react";
+import { createRef, useLayoutEffect, useMemo, type ReactNode } from "react";
 import {
   afterEach,
   beforeEach,
@@ -25,7 +25,12 @@ import type {
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useHostLocalTasksStore } from "@/stores/layout/host-local-tasks-store";
+import { hostTaskReadOf, type HostTaskRead } from "@/lib/epics/host-task-reads";
+import {
+  readsOfAccount,
+  readsOfHost,
+  useHostLocalTasksStore,
+} from "@/stores/layout/host-local-tasks-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { HostLocalTasksProbes } from "../host-local-tasks-probe";
 import { TaskListEnvironmentSwitcher } from "../task-list-environment-switcher";
@@ -120,6 +125,8 @@ interface FakeHost {
    * says where a task lives.
    */
   readonly mode: { older: boolean };
+  /** The tasks it names factories: its own, whatever another host keeps. */
+  readonly factories: Set<string>;
   readonly request: Mock<
     (method: string, params: unknown) => Promise<GetTaskContextsResponse>
   >;
@@ -155,8 +162,19 @@ function listTaskLight(id: string, home: ListTaskLight["home"]): ListTaskLight {
   };
 }
 
+const FACTORY_KIND = {
+  kind: "factory" as const,
+  appearance: { color: "green" as const, mascot: null },
+};
+
+/** A listed factory, as a host's listing names one. */
+function listedFactory(id: string, home: ListTaskLight["home"]): ListTaskLight {
+  return { ...listTaskLight(id, home), ...FACTORY_KIND };
+}
+
 function fakeHost(hostId: string): FakeHost {
   const keeps = new Set<string>();
+  const factories = new Set<string>();
   const mode = { older: false };
   const request = vi.fn(
     (method: string, params: unknown): Promise<GetTaskContextsResponse> => {
@@ -171,7 +189,10 @@ function fakeHost(hostId: string): FakeHost {
         tasks[id] = { status: "found", task: listTaskLight(id, undefined) };
       }
       const taskKindByTaskId = Object.fromEntries(
-        ids.map((id) => [id, { kind: "task" as const }]),
+        ids.map((id) => [
+          id,
+          factories.has(id) ? FACTORY_KIND : { kind: "task" as const },
+        ]),
       );
       return Promise.resolve(
         mode.older
@@ -187,6 +208,7 @@ function fakeHost(hostId: string): FakeHost {
   return {
     keeps,
     mode,
+    factories,
     request,
     client: {
       getActiveHostId: () => hostId,
@@ -337,6 +359,15 @@ function TaskListGroups(props: {
     environments,
     tickedIds,
   });
+  useLayoutEffect(() => {
+    commits.push({
+      viewerId: facts.viewerId,
+      keys: model.categories
+        .flatMap((category) => category.sections)
+        .filter((section) => section.rows.length > 0)
+        .map((section) => section.key),
+    });
+  });
   return (
     <>
       <TaskListEnvironmentSwitcher rowRef={ROW_REF} />
@@ -369,6 +400,32 @@ function TaskListGroups(props: {
 }
 
 let queryClient = new QueryClient();
+
+/** Every model the list committed, with the account it was for. */
+let commits: Array<{
+  readonly viewerId: string | null;
+  readonly keys: readonly string[];
+}> = [];
+
+/** What host `hostId` last said to `userId` about `taskId`, as the list holds it. */
+function heldRead(
+  userId: string,
+  hostId: string,
+  taskId: string,
+): HostTaskRead | undefined {
+  return hostTaskReadOf(
+    readsOfHost(
+      readsOfAccount(useHostLocalTasksStore.getState().byAccount, userId),
+      hostId,
+    ),
+    taskId,
+  );
+}
+
+/** Lets the clock move, so a later answer is a later one. */
+async function laterOn(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 5));
+}
 
 function renderList(
   open: readonly OpenTab[],
@@ -493,6 +550,7 @@ beforeEach(() => {
     useHostLocalTasksStore.getInitialState(),
     true,
   );
+  commits = [];
 });
 
 afterEach(() => {
@@ -507,9 +565,8 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     await answeredByA("epic-a1");
 
     expect(askedOf(HOST_A)).toContainEqual(["epic-a1"]);
-    // The app's host answered too, that it does not keep it; that does not
-    // move the task, and the app's computer gets no group.
-    expect(askedOf(HOST_B)).toContainEqual(["epic-a1"]);
+    // The app's host is never asked about a task another host serves.
+    expect(askedOf(HOST_B).flat()).not.toContain("epic-a1");
     expect(groupKeys()).toEqual([`task:${localEnvironmentId(HOST_A)}`]);
   });
 
@@ -588,12 +645,12 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     renderList([{ epicId: "epic-a1", hostId: HOST_A }]);
 
     await waitFor(() => {
-      expect(askedOf(HOST_B)).toContainEqual(["epic-a1"]);
-    });
-    await waitFor(() => {
       expect(filedGroups()).toEqual([["Personal", ["epic-a1"]]]);
     });
+    await laterOn();
+    expect(filedGroups()).toEqual([["Personal", ["epic-a1"]]]);
     expect(askedOf(HOST_A)).toEqual([]);
+    expect(askedOf(HOST_B).flat()).not.toContain("epic-a1");
   });
 
   it("is under Personal when its host is older, which says nothing about where it lives, never that it is not local", async () => {
@@ -608,13 +665,11 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     await waitFor(() => {
       expect(filedGroups()).toEqual([["Personal", ["epic-a1"]]]);
     });
-    // No answer at all, rather than "not local".
-    expect(
-      Object.hasOwn(
-        useHostLocalTasksStore.getState().byHost[HOST_A] ?? {},
-        "epic-a1",
-      ),
-    ).toBe(false);
+    // Its row, and no answer at all about home, rather than "not local".
+    await waitFor(() => {
+      expect(heldRead(USER_1, HOST_A, "epic-a1")?.row).not.toBeNull();
+    });
+    expect(heldRead(USER_1, HOST_A, "epic-a1")?.home).toBeNull();
   });
 
   it("leaves its computer's group once the cloud listing shows it promoted, over the answer its host gave before", async () => {
@@ -630,9 +685,7 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     await waitFor(() => {
       expect(filedGroups()).toEqual([["Personal", ["epic-a1"]]]);
     });
-    expect(useHostLocalTasksStore.getState().byHost[HOST_A]?.["epic-a1"]).toBe(
-      true,
-    );
+    expect(heldRead(USER_1, HOST_A, "epic-a1")?.home?.local).toBe(true);
   });
 
   it("does not use one account's cached answers for another: after a switch while its host is away, it is under Personal", async () => {
@@ -647,12 +700,87 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     await waitFor(() => {
       expect(filedGroups()).toEqual([["Personal", ["epic-a1"]]]);
     });
-    expect(
-      Object.hasOwn(
-        useHostLocalTasksStore.getState().byHost[HOST_A] ?? {},
-        "epic-a1",
-      ),
-    ).toBe(false);
+    expect(heldRead(USER_2, HOST_A, "epic-a1")).toBeUndefined();
+  });
+
+  it("never files it by another account's answer, not even in the first model committed after the switch", async () => {
+    await answeredByA("epic-a1");
+    disconnect(HOST_A);
+    commits = [];
+
+    world.change(() => {
+      world.userId = USER_2;
+    });
+    signIn(USER_2);
+
+    await waitFor(() => {
+      expect(filedGroups()).toEqual([["Personal", ["epic-a1"]]]);
+    });
+    const afterSwitch = commits.filter((commit) => commit.viewerId === USER_2);
+    expect(afterSwitch.length).toBeGreaterThan(0);
+    for (const commit of afterSwitch) {
+      expect(commit.keys).not.toContain(`task:${localEnvironmentId(HOST_A)}`);
+    }
+  });
+
+  it('keeps the newer answer when a tab closes: an older "local" the cache still holds does not bring it back', async () => {
+    const rerender = await answeredByA("epic-a1");
+    const hostA = hosts.get(HOST_A);
+    await laterOn();
+    // Promoted since: A now says it is not kept only there.
+    hostA?.keeps.delete("epic-a1");
+
+    rerender([
+      { epicId: "epic-a1", hostId: HOST_A },
+      { epicId: "epic-a2", hostId: HOST_A },
+    ]);
+    await waitFor(() => {
+      expect(groupKeys()).toEqual([`task:personal`]);
+    });
+    const asked = askedOf(HOST_A).length;
+
+    // Closing a2 mounts the [a1] read again, still fresh, still "local".
+    rerender([{ epicId: "epic-a1", hostId: HOST_A }]);
+    await laterOn();
+    expect(filedGroups()).toEqual([["Personal", ["epic-a1"]]]);
+    expect(askedOf(HOST_A)).toHaveLength(asked);
+
+    // Nor once the cache has dropped the newer answer.
+    queryClient.removeQueries({
+      predicate: (query) =>
+        JSON.stringify(query.queryKey).includes('"epic-a2"'),
+    });
+    await laterOn();
+    expect(filedGroups()).toEqual([["Personal", ["epic-a1"]]]);
+  });
+
+  it("is classified only by the host serving it: the app host's factory of the same id never moves it under Factories", async () => {
+    connect(HOST_A, "Ada's Mac").keeps.add("epic-x");
+    hosts.get(HOST_B)?.factories.add("epic-x");
+    // The app host's own listing has its own factory of that id, kept on it.
+    world.change(() => {
+      world.listing = [listedFactory("epic-x", "local")];
+    });
+    renderList([{ epicId: "epic-x", hostId: HOST_A }]);
+
+    await waitFor(() => {
+      expect(groupKeys()).toEqual([`task:${localEnvironmentId(HOST_A)}`]);
+    });
+    expect(askedOf(HOST_A)).toContainEqual(["epic-x"]);
+    expect(askedOf(HOST_B).flat()).not.toContain("epic-x");
+  });
+
+  it("goes by a cloud listing's kind, which is the same task wherever it is served", async () => {
+    connect(HOST_A, "Ada's Mac");
+    world.change(() => {
+      world.listing = [listedFactory("epic-x", "cloud")];
+    });
+    renderList([{ epicId: "epic-x", hostId: HOST_A }]);
+
+    await waitFor(() => {
+      expect(groupKeys()).toEqual(["factory:personal"]);
+    });
+    expect(askedOf(HOST_A).flat()).not.toContain("epic-x");
   });
 });
 
@@ -749,6 +877,32 @@ describe("which computers the list shows", () => {
     await waitFor(() => {
       expect(filedGroups()).toEqual([["Ada's Mac", ["epic-a1"]]]);
     });
+  });
+});
+
+describe("a computer's name", () => {
+  it("is one entry and one line, whatever it contains, and never runs into the next computer's", async () => {
+    connect(HOST_A, "Ada's Mac\nWorkstation").keeps.add("epic-a1");
+    connect(HOST_C, "Cy's Mac").keeps.add("epic-c1");
+    renderList([
+      { epicId: "epic-a1", hostId: HOST_A },
+      { epicId: "epic-c1", hostId: HOST_C },
+    ]);
+
+    await waitFor(() => {
+      expect(filedGroups()).toEqual([
+        ["Ada's Mac Workstation", ["epic-a1"]],
+        ["Cy's Mac", ["epic-c1"]],
+      ]);
+    });
+    openSwitcher();
+    expect(switcherEntries()).toEqual([
+      "Personal",
+      "acme",
+      "Bo's PC",
+      "Ada's Mac Workstation",
+      "Cy's Mac",
+    ]);
   });
 });
 

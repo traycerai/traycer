@@ -8,6 +8,7 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import { epicDisplayTitle, displayTitle } from "@/lib/display-title";
+import { hostNameFromLabel } from "@/lib/host/host-name";
 
 /** Switcher id of the person's own environment. Stable across directory ids. */
 export const TASK_LIST_PERSONAL_ID = "personal";
@@ -17,6 +18,23 @@ export const TASK_LIST_PERSONAL_ID = "personal";
  */
 export function localEnvironmentId(hostId: string): string {
   return `local:${hostId}`;
+}
+
+/**
+ * What a computer's group calls its computer, mid-sentence: the host's name
+ * as the host pickers name it, on one line (a line break a name was
+ * registered with reads as a space), or "the host" while it has none.
+ */
+export function computerGroupName(
+  label: string | null,
+  hostId: string,
+): string {
+  return hostNameFromLabel(
+    label === null
+      ? null
+      : label.replace(/\s*[\n\v\f\r\u0085\u2028\u2029]+\s*/g, " ").trim(),
+    hostId,
+  );
 }
 
 const SHARED_HEADING = "Shared with me";

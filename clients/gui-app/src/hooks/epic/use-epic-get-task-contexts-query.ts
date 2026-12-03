@@ -2,7 +2,6 @@ import { useMemo } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import {
   GET_TASK_CONTEXTS_MAX_IDS,
-  isFoundTaskContext,
   type GetTaskContextsResponse,
   type ListTaskLight,
   type TaskContextResult,
@@ -12,6 +11,10 @@ import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-m
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import { useHostQueries } from "@/hooks/host/use-host-queries";
+import {
+  foundTaskContextRows,
+  taskContextHomeAnswers,
+} from "@/lib/epics/host-task-reads";
 
 /**
  * Default stale window for the title/context readers of
@@ -188,18 +191,9 @@ function combineTaskContextResults(
     }
     for (const [taskId, resolution] of Object.entries(result.data.tasks)) {
       resolutionsById.set(taskId, resolution);
-      if (isFoundTaskContext(resolution)) {
-        // The frozen row cannot carry activity (`@1.4`) or kind and look
-        // (`@1.5`), so they come in sibling maps; put back on the row, a
-        // context row reads like a list row. A fact the host did not send is
-        // left off.
-        const recentAt = result.data.recentAtByTaskId?.[taskId];
-        tasksById.set(taskId, {
-          ...resolution.task,
-          ...(recentAt === undefined ? {} : { recentAt }),
-          ...result.data.taskKindByTaskId?.[taskId],
-        });
-      }
+    }
+    for (const [taskId, task] of foundTaskContextRows(result.data)) {
+      tasksById.set(taskId, task);
     }
     addHomeAnswers(result.data, { localHomedTaskIds, homeAnsweredTaskIds });
   }
@@ -257,23 +251,5 @@ function chunkTaskIds(
     { length: Math.ceil(ids.length / maxPerChunk) },
     (_value, index) =>
       ids.slice(index * maxPerChunk, (index + 1) * maxPerChunk),
-  );
-}
-
-/**
- * What one `epic.getTaskContexts` answer says about where its tasks live: for
- * each id in `tasks`, whether the host keeps it only on its computer. `null`
- * for an answer with no home marker (an older host or negotiation), which
- * says nothing about any id. An id the host could not decide is not in
- * `tasks`, so it has no entry.
- */
-export function taskContextHomeAnswers(
-  tasks: Readonly<Record<string, unknown>>,
-  localHomedTaskIds: ReadonlyArray<string> | undefined,
-): ReadonlyMap<string, boolean> | null {
-  if (localHomedTaskIds === undefined) return null;
-  const local = new Set(localHomedTaskIds);
-  return new Map(
-    Object.keys(tasks).map((taskId) => [taskId, local.has(taskId)]),
   );
 }

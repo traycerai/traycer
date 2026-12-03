@@ -1,26 +1,19 @@
 import { useEffect, useId, useMemo } from "react";
 import type { IntroDraft } from "@/components/task-bots/intro-drafts";
-import {
-  useEpicGetTaskContexts,
-  type EpicTaskContexts,
-} from "@/hooks/epic/use-epic-get-task-contexts-query";
-import {
-  useHostLocalTasksStore,
-  type HostHomeAnswers,
-} from "@/stores/layout/host-local-tasks-store";
 import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
 import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
+import { hostTaskReadOf, type HostTaskRead } from "@/lib/epics/host-task-reads";
 import {
-  authorizesCloudCapability,
-  useAuthStore,
-} from "@/stores/auth/auth-store";
+  readsOfAccount,
+  readsOfHost,
+  useHostLocalTasksStore,
+} from "@/stores/layout/host-local-tasks-store";
 import type { HeaderTab } from "@/stores/tabs/types";
 import type { HeaderStripItem } from "@/stores/tabs/use-header-tabs";
 import type { StripRow, StripRowGroupStart } from "../tab-strip-rows";
 import {
   groupInputFromTask,
   groupInputInEnvironment,
-  hiddenTaskId,
   localEnvironmentId,
   TASK_LIST_PERSONAL_ID,
   type TaskListEnvironmentOption,
@@ -48,46 +41,19 @@ export interface TaskListTabRow extends TaskListGroupInput {
   readonly draft: boolean;
 }
 
-export interface OpenTaskFacts {
-  /** The open tasks the facts are about, sorted. */
-  readonly openEpicIds: readonly string[];
-  /** Each open task's row as the task list reads it, where a read has one. */
-  readonly byId: ReadonlyMap<string, TaskListGroupInput>;
-  /**
-   * The computer each open task is kept only on, as its own host says (or a
-   * listing does), for a task no read has a row for yet as well.
-   */
-  readonly localHostById: ReadonlyMap<string, string>;
-  /**
-   * The open tasks whose list facts name no kind, by the host serving each:
-   * what each host's probe asks about (`HostLocalTasksProbes`).
-   */
-  readonly unkindedIdsByHost: ReadonlyMap<string, ReadonlyArray<string>>;
-  /** The open tasks whose read by id is still on its way, with no answer yet. */
-  readonly readingIds: ReadonlySet<string>;
-  readonly viewerId: string | null;
-  /** The computer the list was read from, which serves a task it opens. */
+/** The task list's loaded pages, as the app's host lists them. */
+export interface TaskListing {
+  /** Each listed task's row, archived and deleted ones left out. */
+  readonly listed: ReadonlyMap<string, TaskListGroupInput>;
+  /** The listed tasks the listing shows kept in the cloud. */
+  readonly cloudHomedIds: ReadonlySet<string>;
+  /** The computer the list was read from. */
   readonly listHostId: string | null;
+  readonly viewerId: string | null;
 }
 
-/**
- * What the reads already held say about the open tasks: the task list's
- * loaded pages, which other surfaces load too and which this never pages
- * further, and a read by id of each open task those pages do not name or
- * name without a kind. A list page's row wins over a read by id, except that
- * a kind the read names fills a listed row that has none.
- *
- * Where a task is kept, highest first: a listing that shows it in the cloud;
- * then its own host's answer (`servingHostById`, the list's host for the
- * rest), from that host's probe or, for a task the list's host serves, this
- * read and then the listing's "local", which is that host's; and with no
- * answer, Personal. Another host's answer about a task of the same id never
- * moves it.
- */
-export function useOpenTaskFacts(
-  openEpicIds: readonly string[],
-  servingHostById: ReadonlyMap<string, string>,
-): OpenTaskFacts {
+/** The task list's loaded pages, which other surfaces load too. */
+export function useTaskListing(): TaskListing {
   const tasksQuery = useCloudEpicTasksQuery(LIST_CLOUD_TASKS_REQUEST, {
     enabled: true,
   });
@@ -95,7 +61,6 @@ export function useOpenTaskFacts(
     const map = new Map<string, TaskListGroupInput>();
     const cloud = new Set<string>();
     for (const task of tasksQuery.tasks) {
-      if (hiddenTaskId(task) !== null) continue;
       const row = groupInputFromTask(task);
       if (row === null) continue;
       map.set(row.id, row);
@@ -103,125 +68,191 @@ export function useOpenTaskFacts(
     }
     return { listed: map, cloudHomedIds: cloud };
   }, [tasksQuery.tasks]);
-  const readKey = openEpicIds
-    .filter((id) => (listed.get(id)?.kind ?? null) === null)
-    .join("\n");
-  const readIds = useMemo(
-    () => (readKey.length === 0 ? [] : readKey.split("\n")),
-    [readKey],
-  );
-  const cloudAuthorized = useAuthStore((state) =>
-    authorizesCloudCapability(state.status),
-  );
-  const contexts = useEpicGetTaskContexts(readIds, tasksQuery.currentUserId, {
-    enabled: cloudAuthorized,
-  });
-  const read = useMemo(() => {
-    if (contexts.tasksById.size === 0) return listed;
-    const map = new Map(listed);
-    for (const [id, task] of contexts.tasksById) {
-      if (hiddenTaskId(task) !== null) continue;
-      const row = groupInputFromTask(task);
-      if (row === null) continue;
-      const listedRow = map.get(id);
-      if (
-        listedRow !== undefined &&
-        (listedRow.kind !== null || row.kind === null)
-      ) {
-        continue;
-      }
-      map.set(
-        id,
-        listedRow === undefined
-          ? row
-          : { ...listedRow, kind: row.kind, badgeColor: row.badgeColor },
-      );
-    }
-    return map;
-  }, [contexts.tasksById, listed]);
   const listHostId = tasksQuery.hostId;
-  const hostAnswers = useHostLocalTasksStore((state) => state.byHost);
-  const localHostById = useMemo(() => {
-    const placed = new Map<string, string>();
-    for (const id of openEpicIds) {
-      const hostId = servingHostById.get(id) ?? listHostId;
-      if (hostId === null || cloudHomedIds.has(id)) continue;
-      const answer = hostAnswerFor(id, hostId, {
-        hostAnswers,
-        listHostId,
-        contexts,
-        listedLocal: listed.get(id)?.homeLocal === true,
-      });
-      if (answer === true) placed.set(id, hostId);
-    }
-    return placed;
-  }, [
-    cloudHomedIds,
-    contexts,
-    hostAnswers,
-    listHostId,
-    listed,
-    openEpicIds,
-    servingHostById,
-  ]);
-  const byId = useMemo(() => {
-    const map = new Map(read);
-    for (const [id, row] of read) {
-      const hostId = localHostById.get(id) ?? null;
-      map.set(id, { ...row, homeLocal: hostId !== null, localHostId: hostId });
-    }
-    return map;
-  }, [localHostById, read]);
+  const viewerId = tasksQuery.currentUserId;
+  return useMemo(
+    () => ({ listed, cloudHomedIds, listHostId, viewerId }),
+    [cloudHomedIds, listHostId, listed, viewerId],
+  );
+}
+
+/**
+ * The listing's row for a task `hostId` serves, where the listing may speak
+ * for it: always for the list's own host, and for another host only when it
+ * shows the task kept in the cloud, which is the same task wherever it is
+ * served. Otherwise the listing's row is the list host's task of that id, and
+ * says nothing about this one.
+ */
+function listingRowFor(
+  listing: TaskListing,
+  id: string,
+  hostId: string | null,
+): TaskListGroupInput | undefined {
+  if (hostId !== listing.listHostId && !listing.cloudHomedIds.has(id)) {
+    return undefined;
+  }
+  return listing.listed.get(id);
+}
+
+/**
+ * Whether open task `id`, served by `hostId`, is read on that host: when no
+ * listing row that may speak for it names its kind.
+ */
+export function readsOnServingHost(
+  listing: TaskListing,
+  id: string,
+  hostId: string | null,
+): boolean {
+  return (
+    hostId !== null &&
+    (listingRowFor(listing, id, hostId)?.kind ?? null) === null
+  );
+}
+
+/**
+ * Where an open task stands, from what may speak for it and nothing else: the
+ * listing (`listingRowFor`) and the word of `hostId`, the host that serves
+ * its tab, never another host's row of the same id.
+ *
+ * Its row: the listing's, with a kind the host names filling a listed row
+ * that has none; else the host's own row. Where it is kept, highest first: a
+ * listing that shows it in the cloud; then the host's newest word; then, for
+ * the list's own host, its listing's "local"; and with none of those, not on
+ * a computer (Personal).
+ */
+export function placedOpenTask(input: {
+  readonly id: string;
+  readonly hostId: string | null;
+  readonly listing: TaskListing;
+  readonly read: HostTaskRead | undefined;
+}): {
+  readonly row: TaskListGroupInput | null;
+  readonly localHostId: string | null;
+} {
+  const { id, hostId, listing, read } = input;
+  const listedRow = listingRowFor(listing, id, hostId);
+  const hostRow =
+    read?.row === undefined || read.row === null
+      ? null
+      : groupInputFromTask(read.row.task);
+  const row =
+    listedRow === undefined ? hostRow : kindFilled(listedRow, hostRow);
+  const local =
+    hostId !== null &&
+    !listing.cloudHomedIds.has(id) &&
+    (read?.home?.local ??
+      (hostId === listing.listHostId && listedRow?.homeLocal === true));
+  const localHostId = local ? hostId : null;
+  return {
+    row: row === null ? null : { ...row, homeLocal: local, localHostId },
+    localHostId,
+  };
+}
+
+/** `listed`, with the kind and colour of `read` where it names none itself. */
+function kindFilled(
+  listed: TaskListGroupInput,
+  read: TaskListGroupInput | null,
+): TaskListGroupInput {
+  if (listed.kind !== null || read === null || read.kind === null) {
+    return listed;
+  }
+  return { ...listed, kind: read.kind, badgeColor: read.badgeColor };
+}
+
+export interface OpenTaskFacts {
+  /** The open tasks the facts are about, sorted. */
+  readonly openEpicIds: readonly string[];
+  /** Each open task's row as the task list reads it, where a read has one. */
+  readonly byId: ReadonlyMap<string, TaskListGroupInput>;
+  /**
+   * The computer each open task is kept only on, as its own host says, for a
+   * task no read has a row for yet as well.
+   */
+  readonly localHostById: ReadonlyMap<string, string>;
+  /**
+   * The open tasks to read on the host that serves each, by that host: what
+   * each host's probe asks about (`HostLocalTasksProbes`).
+   */
+  readonly unkindedIdsByHost: ReadonlyMap<string, ReadonlyArray<string>>;
+  readonly viewerId: string | null;
+  /** The computer the list was read from, which serves a task it opens. */
+  readonly listHostId: string | null;
+}
+
+/**
+ * What may speak for each open task (`placedOpenTask`): the task list's
+ * loaded pages, which this never pages further, and the word of the host
+ * serving its tab (`servingHostById`, the list's host for the rest) for the
+ * signed-in account only, as that host's probe reported it. Nothing here
+ * reads a task through any other host.
+ */
+export function useOpenTaskFacts(
+  openEpicIds: readonly string[],
+  servingHostById: ReadonlyMap<string, string>,
+): OpenTaskFacts {
+  const listing = useTaskListing();
+  const { listHostId, viewerId } = listing;
+  const reads = useHostLocalTasksStore((state) =>
+    readsOfAccount(state.byAccount, viewerId),
+  );
+  const servingHostOf = (id: string): string | null =>
+    servingHostById.get(id) ?? listHostId;
+  // Encoded so a new listing that asks the same leaves the probes alone.
+  const askKey = JSON.stringify(
+    openEpicIds.flatMap((id) => {
+      const hostId = servingHostOf(id);
+      return hostId !== null && readsOnServingHost(listing, id, hostId)
+        ? [[hostId, id]]
+        : [];
+    }),
+  );
   const unkindedIdsByHost = useMemo(() => {
     const byHost = new Map<string, string[]>();
-    for (const id of readIds) {
-      const hostId = servingHostById.get(id) ?? listHostId;
-      if (hostId === null) continue;
+    for (const [hostId, id] of askPairs(askKey)) {
       const ids = byHost.get(hostId);
       if (ids === undefined) byHost.set(hostId, [id]);
       else ids.push(id);
     }
     return byHost;
-  }, [listHostId, readIds, servingHostById]);
+  }, [askKey]);
+  const { byId, localHostById } = useMemo(() => {
+    const rows = new Map<string, TaskListGroupInput>();
+    const local = new Map<string, string>();
+    for (const id of openEpicIds) {
+      const hostId = servingHostById.get(id) ?? listHostId;
+      const placement = placedOpenTask({
+        id,
+        hostId,
+        listing,
+        read: hostTaskReadOf(readsOfHost(reads, hostId), id),
+      });
+      if (placement.row !== null) rows.set(id, placement.row);
+      if (placement.localHostId !== null) local.set(id, placement.localHostId);
+    }
+    return { byId: rows, localHostById: local };
+  }, [listHostId, listing, openEpicIds, reads, servingHostById]);
   return {
     openEpicIds,
     byId,
     localHostById,
     unkindedIdsByHost,
-    readingIds: contexts.pendingTaskIds,
-    viewerId: tasksQuery.currentUserId,
+    viewerId,
     listHostId,
   };
 }
 
-/**
- * What `hostId` says about where task `id` is kept: `true` only on it,
- * `false` not, `null` no answer. Its probe's answer, live or cached; for a
- * task the list's own host serves, where the probe has none, the list's own
- * read by id and then that host's listing, which says only "local".
- */
-function hostAnswerFor(
-  id: string,
-  hostId: string,
-  sources: {
-    readonly hostAnswers: Readonly<Record<string, HostHomeAnswers>>;
-    readonly listHostId: string | null;
-    readonly contexts: Pick<
-      EpicTaskContexts,
-      "homeAnsweredTaskIds" | "localHomedTaskIds"
-    >;
-    readonly listedLocal: boolean;
-  },
-): boolean | null {
-  const answers = Object.hasOwn(sources.hostAnswers, hostId)
-    ? sources.hostAnswers[hostId]
-    : undefined;
-  if (answers !== undefined && Object.hasOwn(answers, id)) return answers[id];
-  if (hostId !== sources.listHostId) return null;
-  if (sources.contexts.homeAnsweredTaskIds.has(id)) {
-    return sources.contexts.localHomedTaskIds.has(id);
-  }
-  return sources.listedLocal ? true : null;
+/** The `[hostId, taskId]` pairs `useOpenTaskFacts` encoded. */
+function askPairs(askKey: string): ReadonlyArray<readonly [string, string]> {
+  const parsed: unknown = JSON.parse(askKey);
+  if (!Array.isArray(parsed)) return [];
+  return parsed.flatMap((pair: unknown) =>
+    Array.isArray(pair) &&
+    typeof pair[0] === "string" &&
+    typeof pair[1] === "string"
+      ? [[pair[0], pair[1]] as const]
+      : [],
+  );
 }
 
 /**

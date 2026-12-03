@@ -1,4 +1,4 @@
-import { createElement, type ReactNode } from "react";
+import { createElement, useEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -28,9 +28,11 @@ import {
   groupTaskList,
   taskListEnvironments,
 } from "@/components/layout/tabs/side-strip/task-list-grouping";
+import { HostLocalTasksProbes } from "@/components/layout/tabs/side-strip/host-local-tasks-probe";
 import {
   taskListTabRows,
   useOpenTaskFacts,
+  type OpenTaskFacts,
 } from "@/components/layout/tabs/side-strip/task-list-tab-rows";
 import { FactoryBadge } from "@/components/task-bots/factory-badge";
 import { landFactory } from "@/components/task-bots/factory-landing";
@@ -90,6 +92,8 @@ vi.mock("@/lib/host/binding-host-client", async (importOriginal) => ({
 }));
 
 const listPage = vi.hoisted((): { tasks: ListTaskLight[] } => ({ tasks: [] }));
+/** The host each open task's session is served from. */
+const sessionHosts = vi.hoisted(() => new Map<string, string>());
 const openTask = vi.hoisted(() => ({ epicId: "", session: {} }));
 
 // The task list's loaded pages: only what a case puts on them.
@@ -117,6 +121,7 @@ vi.mock("@/lib/registries/epic-session-registry", async (importOriginal) => ({
       epicId === openTask.epicId ? openTask.session : null,
   }),
   getEpicSessionHandleHostId: () => HOST_ID,
+  getEpicSessionHostId: (epicId: string) => sessionHosts.get(epicId) ?? null,
 }));
 
 // Ready, and named by the client it is asked about, as a query's key is.
@@ -731,18 +736,51 @@ describe("a task the list reads by id", () => {
     vi.restoreAllMocks();
     vi.useRealTimers();
     useAuthStore.getState().setSignedOut();
+    sessionHosts.clear();
   });
 
-  it("puts a factory no loaded page names under Factories, in its colour", async () => {
-    const { result } = renderHook(
-      () => useOpenTaskFacts([FACTORY_ID], NO_SERVING_HOSTS),
+  /** The list's facts, with the probes that read its tasks mounted. */
+  function OpenTaskFactsProbed(props: {
+    readonly taskIds: readonly string[];
+    readonly onFacts: (facts: OpenTaskFacts) => void;
+  }): ReactNode {
+    const { onFacts } = props;
+    const facts = useOpenTaskFacts(props.taskIds, NO_SERVING_HOSTS);
+    useEffect(() => {
+      onFacts(facts);
+    }, [facts, onFacts]);
+    return (
+      <HostLocalTasksProbes
+        taskIdsByHost={facts.unkindedIdsByHost}
+        userId={facts.viewerId}
+      />
+    );
+  }
+
+  /** The latest facts the list has for `taskIds`. */
+  function renderOpenTaskFacts(
+    taskIds: readonly string[],
+  ): () => OpenTaskFacts | null {
+    let latest: OpenTaskFacts | null = null;
+    render(
+      <OpenTaskFactsProbed
+        taskIds={taskIds}
+        onFacts={(facts) => {
+          latest = facts;
+        }}
+      />,
       { wrapper },
     );
+    return () => latest;
+  }
+
+  it("puts a factory no loaded page names under Factories, in its colour", async () => {
+    const facts = renderOpenTaskFacts([FACTORY_ID]);
     await waitFor(() => {
-      expect(result.current.byId.get(FACTORY_ID)?.kind).toBe("factory");
+      expect(facts()?.byId.get(FACTORY_ID)?.kind).toBe("factory");
     });
     const model = groupTaskList({
-      rows: [...result.current.byId.values()],
+      rows: [...(facts()?.byId.values() ?? [])],
       environments: taskListEnvironments([], []),
       viewerId: USER_ID,
       tickedIds: new Set(),
@@ -759,19 +797,44 @@ describe("a task the list reads by id", () => {
       ["factory", [FACTORY_ID]],
       ["task", []],
     ]);
-    expect(result.current.byId.get(FACTORY_ID)?.badgeColor).toBe("green");
+    expect(facts()?.byId.get(FACTORY_ID)?.badgeColor).toBe("green");
   });
 
   it("takes a factory's kind from its own read when a loaded page lists it without one", async () => {
     listPage.tasks = [listTaskLight(FACTORY_ID, FACTORY_ID)];
-    const { result } = renderHook(
-      () => useOpenTaskFacts([FACTORY_ID], NO_SERVING_HOSTS),
-      { wrapper },
-    );
+    const facts = renderOpenTaskFacts([FACTORY_ID]);
     await waitFor(() => {
-      expect(result.current.byId.get(FACTORY_ID)?.kind).toBe("factory");
+      expect(facts()?.byId.get(FACTORY_ID)?.kind).toBe("factory");
     });
-    expect(result.current.byId.get(FACTORY_ID)?.badgeColor).toBe("green");
+    expect(facts()?.byId.get(FACTORY_ID)?.badgeColor).toBe("green");
+  });
+
+  it("reads a task's kind for its panel through the host serving its session, never the app's", async () => {
+    sessionHosts.set(TASK_ID, HOST_A);
+    // Host A has it as a factory; the app's host has a task of that id.
+    requestA.mockImplementation(() =>
+      Promise.resolve({
+        tasks: {
+          [TASK_ID]: {
+            status: "found",
+            task: listTaskLight(TASK_ID, TASK_ID),
+          },
+        },
+        taskKindByTaskId: { [TASK_ID]: FACTS[FACTORY_ID] },
+        localHomedTaskIds: [],
+      }),
+    );
+    renderPanelMenu(TASK_ID);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("read-kind").textContent).toBe("factory:false");
+    });
+    expect(screen.queryByRole("menuitem", { name: MAKE_FACTORY })).toBeNull();
+    expect(
+      request.mock.calls
+        .filter(([method]) => method === "epic.getTaskContexts")
+        .flatMap((call) => (call[1] as { taskIds: string[] }).taskIds),
+    ).not.toContain(TASK_ID);
   });
 
   it("offers no conversion on a tab no read has answered yet", () => {

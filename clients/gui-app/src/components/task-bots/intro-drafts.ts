@@ -4,11 +4,11 @@ import type { UseNavigateResult } from "@tanstack/react-router";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { LandingOwnerTeam } from "@/components/home/composer/landing-owner-model";
-import type {
-  TaskListBadgeColor,
-  TaskListBucket,
+import {
+  computerGroupName,
+  type TaskListBadgeColor,
+  type TaskListBucket,
 } from "@/components/layout/tabs/side-strip/task-list-grouping";
-import { hostNameFromLabel } from "@/lib/host/host-name";
 import { isMobileApp } from "@/lib/mobile-app";
 import { navigateToTabIntent } from "@/lib/tab-navigation";
 import {
@@ -223,7 +223,7 @@ function localAdmission(
   const keeper =
     groupHostId === null
       ? "this computer"
-      : hostNameFromLabel(
+      : computerGroupName(
           readHostDirectoryEntry(groupHostId)?.label ?? null,
           groupHostId,
         );
