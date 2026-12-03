@@ -6,6 +6,7 @@ import type {
   BrowserScreencastServerFrame,
 } from "@traycer/protocol/host/browser/contracts";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type {
   IStreamSession,
@@ -15,6 +16,7 @@ import type {
   StreamFrameEnvelope,
 } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { useScreencastSession } from "@/lib/browser-view/sessions/use-screencast-session";
+import { __setBrowserDocumentHiddenForTests } from "@/lib/dom/document-visibility";
 import { epicScope } from "@/lib/browser-view/sessions/__tests__/browser-session-test-kit";
 
 // `use-screencast-session.ts`'s `hostIsMac` derivation reads these two hooks
@@ -39,7 +41,7 @@ vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
  * wrote into the pre-subscribe window pass its test and state nothing in the
  * field.
  */
-function createScreencastClientHarness(id: string): {
+interface ScreencastClientHarness {
   readonly client: IHostStreamClient<HostStreamRpcRegistry>;
   readonly sentClientFrames: StreamFrameEnvelope[];
   readonly setStatus: (status: StreamConnectionStatus) => void;
@@ -48,7 +50,12 @@ function createScreencastClientHarness(id: string): {
     continuity: StreamContinuity,
   ) => void;
   readonly emitServerFrame: (frame: BrowserScreencastServerFrame) => void;
-} {
+}
+
+function createScreencastClientHarness(
+  id: string,
+  schemaVersion: SchemaVersion | null,
+): ScreencastClientHarness {
   const sentClientFrames: StreamFrameEnvelope[] = [];
   let status: StreamConnectionStatus = "connecting";
   let statusHandler: StatusChangeHandler | null = null;
@@ -70,7 +77,7 @@ function createScreencastClientHarness(id: string): {
       statusHandler = handler;
       handler(status, null, null, null);
     },
-    getNegotiatedSchemaVersion: () => null,
+    getNegotiatedSchemaVersion: () => schemaVersion,
     hasSentOpenRequest(): boolean {
       return false;
     },
@@ -221,7 +228,7 @@ describe("useScreencastSession viewport bridge", () => {
 
   it("states the measured viewport as soon as the stream opens", () => {
     vi.useFakeTimers();
-    const harnessA = createScreencastClientHarness("a");
+    const harnessA = createScreencastClientHarness("a", null);
 
     act(() => {
       render(<Harness client={harnessA.client} />);
@@ -245,7 +252,7 @@ describe("useScreencastSession viewport bridge", () => {
 
   it("releases forwarded keys on window blur and document key-up after focus leaves", () => {
     vi.useFakeTimers();
-    const harness = createScreencastClientHarness("owed-releases");
+    const harness = createScreencastClientHarness("owed-releases", null);
     const view = render(<Harness client={harness.client} />);
     const input = view.getByTestId("ime-input");
 
@@ -342,7 +349,10 @@ describe("useScreencastSession viewport bridge", () => {
 
   it("releases a key forwarded before the armed render commits", () => {
     vi.useFakeTimers();
-    const harness = createScreencastClientHarness("release-before-arm-effect");
+    const harness = createScreencastClientHarness(
+      "release-before-arm-effect",
+      null,
+    );
     const view = render(<Harness client={harness.client} />);
     const input = view.getByTestId("ime-input");
 
@@ -378,7 +388,7 @@ describe("useScreencastSession viewport bridge", () => {
 
   it("restates the measured viewport when the same stream reconnects", () => {
     vi.useFakeTimers();
-    const harnessA = createScreencastClientHarness("a");
+    const harnessA = createScreencastClientHarness("a", null);
 
     act(() => {
       render(<Harness client={harnessA.client} />);
@@ -403,8 +413,8 @@ describe("useScreencastSession viewport bridge", () => {
 
   it("restates the last measured viewport on a re-subscribe with no resize in between", () => {
     vi.useFakeTimers();
-    const harnessA = createScreencastClientHarness("a");
-    const harnessB = createScreencastClientHarness("b");
+    const harnessA = createScreencastClientHarness("a", null);
+    const harnessB = createScreencastClientHarness("b", null);
 
     function Root(): React.JSX.Element {
       const [client, setClient] = useState(harnessA.client);
@@ -446,7 +456,7 @@ describe("useScreencastSession viewport bridge", () => {
   describe("while the host holds the stream", () => {
     function mountOpen() {
       vi.useFakeTimers();
-      const harnessA = createScreencastClientHarness("a");
+      const harnessA = createScreencastClientHarness("a", null);
       const view = render(<Harness client={harnessA.client} />);
       act(() => {
         harnessA.setStatus("open");
@@ -505,7 +515,7 @@ describe("useScreencastSession wheel", () => {
   // A wheel over a tile that holds no arm is input like any other: it reaches
   // the controller, which asks the host for control.
   it("hands a wheel over a tile without control to the controller, which arms", () => {
-    const harness = createScreencastClientHarness("unarmed-wheel");
+    const harness = createScreencastClientHarness("unarmed-wheel", null);
     const view = render(<Harness client={harness.client} />);
     act(() => {
       harness.setStatus("open");
@@ -524,5 +534,375 @@ describe("useScreencastSession wheel", () => {
         (frame) => frame.kind === "arm" || frame.kind === "preArm",
       ),
     ).toEqual([{ kind: "arm", hasBinaryPayload: false, armEpoch: 1 }]);
+  });
+});
+
+function jpegFrame(sequence: number): BrowserScreencastServerFrame {
+  return {
+    kind: "frame",
+    hasBinaryPayload: true,
+    sequence,
+    metadata: {
+      offsetTop: 0,
+      pageScaleFactor: 1,
+      deviceWidth: 1272,
+      deviceHeight: 800,
+      scrollOffsetX: 0,
+      scrollOffsetY: 0,
+      timestamp: 1,
+    },
+  };
+}
+
+describe("useScreencastSession input the browser abandons", () => {
+  afterEach(() => {
+    cleanup();
+    __setBrowserDocumentHiddenForTests(false);
+  });
+
+  function openTile(): {
+    readonly harness: ScreencastClientHarness;
+    readonly input: HTMLElement;
+    readonly overlay: HTMLElement;
+    readonly grant: () => void;
+  } {
+    const harness = createScreencastClientHarness("abandoned", {
+      major: 2,
+      minor: 2,
+    });
+    const view = render(<Harness client={harness.client} />);
+    act(() => harness.setStatus("open"));
+    const input = view.getByTestId("ime-input");
+    act(() => input.focus());
+    return {
+      harness,
+      input,
+      overlay: view.getByTestId("overlay"),
+      grant: () =>
+        act(() =>
+          harness.emitServerFrame({
+            kind: "armed",
+            hasBinaryPayload: false,
+            armEpoch: 1,
+          }),
+        ),
+    };
+  }
+
+  // Android's app switch only hides the document: the input keeps focus.
+  const LEAVES = [
+    ["the document hides", () => __setBrowserDocumentHiddenForTests(true)],
+    [
+      "the window blurs",
+      () => {
+        fireEvent.blur(window);
+      },
+    ],
+  ] as const;
+
+  it.each(LEAVES)(
+    "drops a key typed on video and acks every JPEG frame when %s",
+    (_leave, leave) => {
+      const { harness, input, grant } = openTile();
+      grant();
+      act(() => {
+        harness.emitServerFrame({
+          kind: "captureMode",
+          hasBinaryPayload: false,
+          mode: "video",
+        });
+        fireEvent.keyDown(input, { code: "KeyA", key: "a" });
+        harness.emitServerFrame({
+          kind: "captureMode",
+          hasBinaryPayload: false,
+          mode: "jpeg",
+        });
+        harness.emitServerFrame(jpegFrame(1));
+        harness.emitServerFrame(jpegFrame(2));
+      });
+
+      act(() => leave());
+      expect(document.activeElement).toBe(input);
+      const acked = (): readonly unknown[] =>
+        harness.sentClientFrames.flatMap((frame) =>
+          frame.kind === "ack" ? [frame.sequence] : [],
+        );
+      expect(acked()).toEqual([1, 2]);
+      act(() => harness.emitServerFrame(jpegFrame(3)));
+      expect(acked()).toEqual([1, 2, 3]);
+      // Nor does the first key after the person returns send it.
+      act(() => {
+        fireEvent.keyDown(input, { code: "Enter", key: "Enter" });
+      });
+      expect(
+        harness.sentClientFrames.filter((frame) => frame.kind === "keyboard"),
+      ).toMatchObject([{ type: "rawKeyDown", code: "Enter" }]);
+    },
+  );
+
+  it.each([
+    ["the same keystroke has sent its text", true],
+    ["the next keystroke starts", false],
+  ] as const)(
+    "sends a dropped key's late text as typed where the key was, until %s",
+    (_until, textComes) => {
+      const { harness, input, grant } = openTile();
+      grant();
+      const commit = (): void => {
+        fireEvent(
+          input,
+          new InputEvent("input", {
+            bubbles: true,
+            inputType: "insertText",
+            data: "a",
+          }),
+        );
+      };
+      act(() => {
+        harness.emitServerFrame({
+          kind: "captureMode",
+          hasBinaryPayload: false,
+          mode: "video",
+        });
+        fireEvent.keyDown(input, { code: "KeyA", key: "a" });
+        harness.emitServerFrame({
+          kind: "captureMode",
+          hasBinaryPayload: false,
+          mode: "jpeg",
+        });
+        __setBrowserDocumentHiddenForTests(true);
+        if (textComes) commit();
+        // A soft keyboard's key: its text comes as input alone.
+        else fireEvent.keyDown(input, { keyCode: 229, key: "Unidentified" });
+        commit();
+      });
+
+      const stamps = harness.sentClientFrames.flatMap((frame) =>
+        frame.kind === "insertText"
+          ? ["castSequence" in frame ? frame.castSequence : "absent"]
+          : [],
+      );
+      expect(stamps).toEqual(textComes ? ["absent", null] : [null]);
+    },
+  );
+
+  it("releases a key the page was told is down when the document hides", () => {
+    const { harness, input, grant } = openTile();
+    grant();
+    act(() => {
+      fireEvent.keyDown(input, { code: "ArrowDown", key: "ArrowDown" });
+      __setBrowserDocumentHiddenForTests(true);
+    });
+
+    expect(
+      harness.sentClientFrames.filter((frame) => frame.kind === "keyboard"),
+    ).toMatchObject([
+      { type: "rawKeyDown", code: "ArrowDown" },
+      { type: "keyUp", code: "ArrowDown" },
+    ]);
+  });
+
+  it.each(LEAVES)(
+    "takes a key whose paste chord was still held when %s",
+    (_leave, leave) => {
+      const { harness, input, grant } = openTile();
+      grant();
+      act(() => {
+        fireEvent.keyDown(input, { code: "KeyV", key: "v", ctrlKey: true });
+        leave();
+        fireEvent.keyDown(input, { code: "KeyV", key: "v" });
+        fireEvent.keyUp(input, { code: "KeyV", key: "v" });
+      });
+
+      expect(
+        harness.sentClientFrames.filter((frame) => frame.kind === "keyboard"),
+      ).toMatchObject([
+        { type: "rawKeyDown", code: "KeyV" },
+        { type: "char", code: "KeyV" },
+        { type: "keyUp", code: "KeyV" },
+      ]);
+    },
+  );
+
+  it("keeps a key held when the document shows again", () => {
+    const { harness, input, grant } = openTile();
+    grant();
+    act(() => {
+      __setBrowserDocumentHiddenForTests(true);
+      fireEvent.keyDown(input, { code: "ArrowDown", key: "ArrowDown" });
+      __setBrowserDocumentHiddenForTests(false);
+    });
+
+    expect(
+      harness.sentClientFrames.filter((frame) => frame.kind === "keyboard"),
+    ).toMatchObject([{ type: "rawKeyDown", code: "ArrowDown" }]);
+  });
+
+  it.each(LEAVES)(
+    "releases a key held for the grant with it when %s before its keyup",
+    (_leave, leave) => {
+      const { harness, input, grant } = openTile();
+      act(() => {
+        fireEvent.keyDown(input, { code: "Enter", key: "Enter" });
+        fireEvent.keyUp(input, { code: "Enter", key: "Enter" });
+        fireEvent.keyDown(input, { code: "ArrowDown", key: "ArrowDown" });
+        leave();
+      });
+      grant();
+
+      expect(
+        harness.sentClientFrames.filter((frame) => frame.kind === "keyboard"),
+      ).toMatchObject([
+        { type: "rawKeyDown", code: "Enter" },
+        { type: "keyUp", code: "Enter" },
+        { type: "rawKeyDown", code: "ArrowDown" },
+        { type: "keyUp", code: "ArrowDown" },
+      ]);
+    },
+  );
+
+  const pointers = (harness: ScreencastClientHarness): readonly unknown[] =>
+    harness.sentClientFrames.flatMap((frame) =>
+      frame.kind === "pointer" ? [frame.type] : [],
+    );
+  const POINT = { clientX: 200, clientY: 300, button: 0 } as const;
+
+  it.each([
+    ["once the document hid under the first", true, false, ["down", "up"]],
+    [
+      "that is primary, so the first lifted unreported",
+      false,
+      true,
+      ["down", "up"],
+    ],
+    ["but not a second one beside the first", false, false, []],
+  ] as const)("takes a later finger %s", (_why, hides, isPrimary, taken) => {
+    const { harness, overlay, grant } = openTile();
+    grant();
+    const finger = { ...POINT, pointerType: "touch" };
+    act(() => {
+      fireEvent.pointerDown(overlay, {
+        ...finger,
+        pointerId: 2,
+        isPrimary: true,
+      });
+      if (hides) __setBrowserDocumentHiddenForTests(true);
+      const later = { ...finger, pointerId: 3, isPrimary };
+      fireEvent.pointerDown(overlay, later);
+      fireEvent.pointerUp(overlay, later);
+    });
+
+    expect(pointers(harness)).toEqual(taken);
+  });
+
+  const MOUSE = {
+    ...POINT,
+    pointerType: "mouse",
+    pointerId: 1,
+    isPrimary: true,
+  } as const;
+
+  const LOST_RELEASES = [
+    ["the document hides", () => __setBrowserDocumentHiddenForTests(true)],
+    [
+      "its pointer moves with no button held",
+      (overlay: HTMLElement) =>
+        fireEvent.pointerMove(overlay, { ...MOUSE, buttons: 0 }),
+    ],
+  ] as const;
+
+  it.each(LOST_RELEASES)(
+    "lets go of a button the page holds, and of the pointer, when %s",
+    (_proof, prove) => {
+      const { harness, overlay, grant } = openTile();
+      const released = vi.fn();
+      Object.assign(overlay, {
+        setPointerCapture: () => {},
+        releasePointerCapture: released,
+      });
+      grant();
+      act(() => {
+        fireEvent.pointerDown(overlay, { ...MOUSE, buttons: 1 });
+        prove(overlay);
+      });
+
+      expect(pointers(harness)).toEqual(["down", "up"]);
+      expect(released).toHaveBeenCalledExactlyOnceWith(MOUSE.pointerId);
+    },
+  );
+
+  it.each(LOST_RELEASES)(
+    "never sends a press held for the grant when %s first",
+    (_proof, prove) => {
+      const { harness, overlay, grant } = openTile();
+      act(() => {
+        fireEvent.pointerDown(overlay, { ...MOUSE, buttons: 1 });
+        prove(overlay);
+      });
+      grant();
+
+      expect(pointers(harness)).toEqual([]);
+    },
+  );
+
+  const PEN = { ...MOUSE, pointerType: "pen", pointerId: 4 } as const;
+
+  it.each([
+    ["the same mouse", MOUSE, MOUSE, true],
+    ["a pen back under a new id", PEN, { ...PEN, pointerId: 5 }, true],
+    [
+      "a pen whose lost press was held for the grant",
+      PEN,
+      { ...PEN, pointerId: 5 },
+      false,
+    ],
+  ] as const)(
+    "lets go of a lost button and takes the next press of %s",
+    (_pointer, first, next, armedFirst) => {
+      const { harness, overlay, grant } = openTile();
+      if (armedFirst) grant();
+      act(() => {
+        fireEvent.pointerDown(overlay, { ...first, buttons: 1 });
+      });
+      if (!armedFirst) grant();
+      act(() => {
+        fireEvent.pointerDown(overlay, { ...next, buttons: 1 });
+      });
+
+      expect(pointers(harness)).toEqual(["down", "up", "down"]);
+    },
+  );
+
+  it("keeps a button held while another pointer hovers or presses", () => {
+    const { harness, overlay, grant } = openTile();
+    grant();
+    act(() => {
+      fireEvent.pointerDown(overlay, { ...PEN, buttons: 1 });
+      fireEvent.pointerMove(overlay, { ...MOUSE, buttons: 0 });
+      fireEvent.pointerDown(overlay, { ...MOUSE, buttons: 1 });
+      fireEvent.pointerDown(overlay, {
+        ...PEN,
+        pointerId: 5,
+        isPrimary: false,
+        buttons: 1,
+      });
+    });
+
+    expect(pointers(harness)).toEqual(["down"]);
+  });
+
+  it("keeps a drag going when the window blurs under it", () => {
+    const { harness, overlay, grant } = openTile();
+    grant();
+    act(() => {
+      fireEvent.pointerDown(overlay, { ...MOUSE, buttons: 1 });
+      fireEvent.blur(window);
+    });
+    expect(pointers(harness)).toEqual(["down"]);
+
+    act(() => {
+      fireEvent.pointerUp(overlay, { ...MOUSE, buttons: 0 });
+    });
+    expect(pointers(harness)).toEqual(["down", "up"]);
   });
 });

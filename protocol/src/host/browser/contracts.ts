@@ -2754,8 +2754,9 @@ export const browserScreencastClientFrameV21Schema = lazySchema(() =>
 );
 
 export const browserScreencastClientFrameSchema = lazySchema(() => {
-  // Native JPEG input names what the viewer painted. Absence is legacy;
-  // explicit null means the viewer had no painted frame for the press.
+  // Input typed on a JPEG names what the viewer painted, and explicit null
+  // means it had no painted frame. Input typed on the video plane names
+  // nothing, whichever plane the viewer shows by the time it is sent.
   const castSequence = z.number().int().nonnegative().nullable().optional();
   return z.discriminatedUnion("kind", [
     ...browserScreencastOtherClientFrameSchemas(),
