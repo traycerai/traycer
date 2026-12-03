@@ -133,11 +133,14 @@ const launches: Launch[] = [];
 
 /** One process start on `directory`: the real service, then the store. */
 async function launch(): Promise<Launch> {
-  return launchAt(1_000);
+  return launchAt(1_000, UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT);
 }
 
 /** A launch whose clock reads `now`. */
-async function launchAt(now: number): Promise<Launch> {
+async function launchAt(
+  now: number,
+  staleTombstonesKept: number,
+): Promise<Launch> {
   const clock = new FakeClock(now);
   const service = new DesktopStateService({
     directory,
@@ -153,7 +156,7 @@ async function launchAt(now: number): Promise<Launch> {
     clock,
     logger: new RecordingLogger(),
     ledger: service,
-    staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
+    staleTombstonesKept,
   });
   store.load();
   service.registerLegacyFamily("sends", sendsLegacyApplier(store));
@@ -1000,14 +1003,17 @@ describe("UndeliveredSendsStore", () => {
     });
 
     it("stays bounded while an open window never lists again, and refuses that window's stale put of a reclaimed send", async () => {
-      const first = await launch();
+      // Cross the same retention boundary without syncing dozens of batches.
+      const staleTombstonesKept = 4;
+      const sendCount = staleTombstonesKept + 6;
+      const first = await launchAt(1_000, staleTombstonesKept);
       first.windows.push("w2");
       for (const windowId of ["w1", "w2"]) {
         listAs(first, windowId, SENDS);
         listAs(first, windowId, STAGES);
       }
       const outcomes: string[] = [];
-      for (let index = 0; index < 80; index += 1) {
+      for (let index = 0; index < sendCount; index += 1) {
         const id = `s${index}`;
         const pending = send(id, { createdAt: index });
         const mailbox = JSON.stringify({
@@ -1049,15 +1055,17 @@ describe("UndeliveredSendsStore", () => {
       // The tail kept for the stale window, plus the last batch's own: a
       // send and its mailbox, or a stage.
       expect(await tombstonesOnDisk(SENDS)).toBeLessThanOrEqual(
-        UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT + 2,
+        staleTombstonesKept + 2,
       );
       expect(await tombstonesOnDisk(STAGES)).toBeLessThanOrEqual(
-        UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT + 1,
+        staleTombstonesKept + 1,
       );
 
       // The window that never listed again puts the first send as new, and a
       // retry for it: neither brings it back.
       expect(read(first, sendKey("s0"))).toBeNull();
+      expect(read(first, stageKey("s0"))).toBeNull();
+      expect(read(first, mailboxKey("s0"))).toBeNull();
       expect(
         writeAs(first, "w2", [
           putWrite(sendKey("s0"), send("s0", {}), null),
@@ -1093,7 +1101,11 @@ describe("UndeliveredSendsStore", () => {
       expect(
         writeAs(first, "w2", [
           { kind: "create", key: sendKey("minted"), value: send("minted", {}) },
-          { kind: "create", key: sendKey("s79"), value: send("s79", {}) },
+          {
+            kind: "create",
+            key: sendKey(`s${sendCount - 1}`),
+            value: send(`s${sendCount - 1}`, {}),
+          },
         ]),
       ).toEqual(["written", "conflict"]);
 
@@ -1481,12 +1493,15 @@ describe("UndeliveredSendsStore", () => {
       const handoff = undeliveredSendRecordKey(HANDOFFS, "same-epic");
       const earlier = JSON.stringify({ chatId: "earlier" });
       const later = JSON.stringify({ chatId: "later" });
-      const firstHeld = await launchAt(2_000);
+      const firstHeld = await launchAt(
+        2_000,
+        UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
+      );
       expect(put(firstHeld, handoff, earlier, null)).toMatchObject({
         kind: "written",
       });
       firstHeld.store.dispose();
-      const secondHeld = await launchAt(1_000);
+      const secondHeld = await launch();
       expect(put(secondHeld, handoff, later, null)).toMatchObject({
         kind: "written",
       });
@@ -1626,7 +1641,7 @@ describe("UndeliveredSendsStore", () => {
       const handoff = undeliveredSendRecordKey(HANDOFFS, "same-epic");
       const earlier = JSON.stringify({ chatId: "earlier" });
       const later = JSON.stringify({ chatId: "later" });
-      const firstHeld = await launchAt(1_000);
+      const firstHeld = await launch();
       put(firstHeld, handoff, earlier, null);
       const [firstName] = await heldJournals();
       if (firstName === undefined) throw new Error("no journal");
@@ -1634,7 +1649,10 @@ describe("UndeliveredSendsStore", () => {
       const firstText = await readFile(firstPath, "utf8");
       firstHeld.store.dispose();
 
-      const secondHeld = await launchAt(2_000);
+      const secondHeld = await launchAt(
+        2_000,
+        UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
+      );
       put(secondHeld, handoff, later, null);
       // The merged file is proven; the folder sync after the removals is not.
       let removed = false;
