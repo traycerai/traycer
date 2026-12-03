@@ -27,6 +27,7 @@ import {
   resolveEndpoint,
 } from "../../internal/host-rpc";
 import { HostRpcError } from "../../../../shared/host-transport/host-messenger";
+import { HOST_UPDATE_COMPATIBILITY_HINT } from "../../host/compat-recovery";
 import { routeIncompatibleRecovery } from "../../doctor/engine";
 import { createCliCredentialsStore } from "../../store/credentials-store";
 import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
@@ -94,6 +95,7 @@ vi.mock("../../host/pid-metadata", async (importOriginal) => {
   return {
     ...seam,
     readHostPidMetadata: metadata,
+    publishedHostProcessGone: () => !computer.live,
     readHostPidMetadataEvidence: async () => ({
       kind: "read",
       metadata: await metadata(),
@@ -571,6 +573,54 @@ describe("traycer agent list against a computer still on 1.5.4", () => {
       store.dispose();
     }
   });
+
+  it.each([
+    { version: "1.5.4", live: true, code: CLI_ERROR_CODES.HOST_INCOMPATIBLE },
+    { version: "2.0.0", live: true, code: CLI_ERROR_CODES.AUTH_NO_CREDENTIALS },
+    {
+      version: "unreadable",
+      live: true,
+      code: CLI_ERROR_CODES.AUTH_NO_CREDENTIALS,
+    },
+    {
+      version: "1.5.4",
+      live: false,
+      code: CLI_ERROR_CODES.AUTH_NO_CREDENTIALS,
+    },
+  ])(
+    "chooses the refusal before RPC inside an agent session with no capability (host $version, live $live)",
+    async ({ version, live, code }) => {
+      computerAt(COMPUTER_1_5_4);
+      computer.version = version;
+      computer.live = live;
+      vi.stubEnv("TRAYCER_EPIC_ID", "epic-1");
+      vi.stubEnv("TRAYCER_AGENT_ID", "agent-1");
+      vi.stubEnv("TRAYCER_AGENT_SESSION_CAPABILITY", undefined);
+      try {
+        await expect(
+          buildAgentListCommand({
+            epicId: null,
+            senderAgentId: null,
+            all: false,
+            live: false,
+            compact: false,
+          })(world.ctx),
+        ).rejects.toMatchObject({
+          code,
+          exitCode: 1,
+          message: expect.stringContaining(
+            code === CLI_ERROR_CODES.HOST_INCOMPATIBLE
+              ? HOST_UPDATE_COMPATIBILITY_HINT
+              : "traycer login",
+          ),
+        });
+        expect(world.mint.requests).toEqual([]);
+        expect(door.opens).toEqual([]);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 
   it("gives traycer host doctor the computer as the side to update", async () => {
     computerAt(COMPUTER_1_5_4);

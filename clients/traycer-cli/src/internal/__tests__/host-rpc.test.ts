@@ -540,7 +540,7 @@ describe("agent command capability", () => {
     expect(JSON.stringify(loggerCalls)).not.toContain(capability);
   });
 
-  it("refuses a capabilityless agent before resolving the host or minting credentials", async () => {
+  it("refuses a capabilityless agent with no known old host before dialing or minting credentials", async () => {
     agentEnvironment.agentId = "agent-from-fake-environment";
 
     const error = await agentSendCommand().catch((caught: unknown) => caught);
@@ -554,7 +554,7 @@ describe("agent command capability", () => {
       "TRAYCER_AGENT_ID",
     ]);
     expect(resolveAuthMock).not.toHaveBeenCalled();
-    expect(pidMock).not.toHaveBeenCalled();
+    expect(pidMock).toHaveBeenCalledOnce();
     expect(rpcClientConstructorMock).not.toHaveBeenCalled();
     expect(requestMock).not.toHaveBeenCalled();
     expect(requireCliHostSessionMock).not.toHaveBeenCalled();

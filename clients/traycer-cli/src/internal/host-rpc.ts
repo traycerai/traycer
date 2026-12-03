@@ -332,6 +332,15 @@ export async function callHostRpcWithAgentCredential<
   if (credential.kind === "outside-agent-session")
     return callHostRpcWithDispatch(method, params, dispatch);
   if (credential.kind === "none") {
+    const metadata = await readHostPidMetadata(config.environment);
+    if (
+      metadata !== null &&
+      isValidLocalHostWebsocketUrl(metadata.websocketUrl) &&
+      !publishedHostProcessGone(metadata)
+    ) {
+      const floorError = hostFloorRefusal("INCOMPATIBLE", metadata.version);
+      if (floorError !== null) throw floorError;
+    }
     if (isManagedCliAuth()) throw managedSignInRefusal();
     createCliLogger(config.environment).warn(
       "Host RPC blocked: the agent session carries no capability",
