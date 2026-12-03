@@ -936,10 +936,11 @@ export function createArtifactRoomTier(
   const docGuidByRoom = new Map<string, string>();
   const attachmentByRoom = new Map<string, AttachmentId>();
   /**
-   * The last acknowledgement of a room's edits, while it has no position. One
-   * entry per room, kept until the tier is disposed: the edits are archived
-   * outside it and outlive a discarded or re-seeded room, so a position stated
-   * after that still counts for them.
+   * The last acknowledgement of a room's edits, by a `docAck` or by a whole
+   * copy that has them, while it has no position. One entry per room, kept
+   * until the tier is disposed: the edits are archived outside it and outlive
+   * a discarded or re-seeded room, so a position stated after that still
+   * counts for them.
    */
   const unpositionedAcks = new Map<
     string,
@@ -2202,6 +2203,7 @@ export function createArtifactRoomTier(
           source.entry,
           () => true,
           null,
+          null,
         );
       }
     }
@@ -2223,7 +2225,8 @@ export function createArtifactRoomTier(
   /**
    * `deltaSeedHostVector` is the host vector of a delta seed, null otherwise.
    * `acknowledgement` is the `docAck` that delivered `authorityUpdate`'s
-   * coverage, null for coverage a seed proved.
+   * coverage, null for coverage a seed proved. `wholeCopyDocGuid` is the
+   * document of a seed that is a whole copy, null for anything else.
    */
   function coverRendererCuts(
     docKey: string,
@@ -2232,9 +2235,11 @@ export function createArtifactRoomTier(
     {
       deltaSeedHostVector,
       acknowledgement,
+      wholeCopyDocGuid,
     }: {
       readonly deltaSeedHostVector: string | null;
       readonly acknowledgement: BodyCutAcknowledgement | null;
+      readonly wholeCopyDocGuid: string | null;
     },
   ): void {
     if (entry.rendererCutCoverage.size === 0 || entry.coveredDoc === null)
@@ -2261,20 +2266,25 @@ export function createArtifactRoomTier(
               : snapshotContainsBodyProof(deltaSeed, proof.offered))
           : hasReplayCoverage(covered, proof.coverage),
       acknowledgement,
+      wholeCopyDocGuid,
     );
   }
 
   /**
    * `acknowledgement` is the `docAck` that covered the cuts, with the lane's
    * document and attachment and the position it named; null for coverage a
-   * seed or a replay proved, which names no acknowledged revision.
+   * seed or a replay proved, which names no acknowledged revision. Cuts that a
+   * whole copy of `wholeCopyDocGuid` covered wait for a position of that
+   * document, as cuts acknowledged without one do.
    */
   function publishCoveredRendererCuts(
     docKey: string,
     entry: ArtifactRoomReplicaEntry,
     isCovered: (cut: RendererCutCoverage) => boolean,
     acknowledgement: BodyCutAcknowledgement | null,
+    wholeCopyDocGuid: string | null,
   ): void {
+    const coveredDoc = acknowledgement?.docGuid ?? wholeCopyDocGuid;
     const byBinding = new Map<WriteBinding, number[]>();
     for (const [sequence, cut] of entry.rendererCutCoverage) {
       if (!isCovered(cut)) continue;
@@ -2284,9 +2294,8 @@ export function createArtifactRoomTier(
       byBinding.set(cut.binding, sequences);
     }
     for (const [binding, sequences] of byBinding) {
-      const ackedDoc = acknowledgement?.docGuid ?? null;
-      if (ackedDoc !== null && acknowledgement?.publishedSeq === undefined)
-        unpositionedAcks.set(docKey, { docGuid: ackedDoc, binding });
+      if (coveredDoc !== null && acknowledgement?.publishedSeq === undefined)
+        unpositionedAcks.set(docKey, { docGuid: coveredDoc, binding });
       sources.onBodyCutCoverage?.({
         docKey,
         binding,
@@ -3427,6 +3436,7 @@ export function createArtifactRoomTier(
       coverRendererCuts(artifactRoomId, entry, snapshotBytes, {
         deltaSeedHostVector,
         acknowledgement: null,
+        wholeCopyDocGuid: seed === "delta-against-offer" ? null : docGuid,
       });
       if (hostStateVectorBase64 !== null) {
         entry.latestHostStateVectorBase64 = hostStateVectorBase64;
@@ -3554,6 +3564,7 @@ export function createArtifactRoomTier(
         coverRendererCuts(artifactRoomId, entry, batch, {
           deltaSeedHostVector: null,
           acknowledgement: docAckOf(artifactRoomId, docGuid, publishedSeq),
+          wholeCopyDocGuid: null,
         });
       }
       entry.latestHostStateVectorBase64 = coverageStateVectorBase64;
