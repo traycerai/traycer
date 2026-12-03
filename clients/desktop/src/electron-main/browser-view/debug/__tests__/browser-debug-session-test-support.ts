@@ -290,16 +290,7 @@ export class FakeWebContents
 
   close(): void {}
 
-  /** Each reload, by kind, in order. */
-  readonly reloads: Array<"reload" | "ignoringCache"> = [];
-
-  reload(): void {
-    this.reloads.push("reload");
-  }
-
-  reloadIgnoringCache(): void {
-    this.reloads.push("ignoringCache");
-  }
+  reload(): void {}
 
   stop(): void {}
 

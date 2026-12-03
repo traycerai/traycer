@@ -464,7 +464,6 @@ export class BrowserViewManager {
       send: options.send,
     });
     this.entryFactory = new BrowserViewEntryFactory({
-      hostPlatform: options.hostPlatform,
       entries: this.entries,
       annotations: this.annotations,
       find: this.find,

@@ -71,7 +71,6 @@ function buildState(platform: NodeJS.Platform): MenuState {
     canCloseTab: true,
     canCheckForUpdates: true,
     canOpenDevTools: true,
-    reloadKeysRunInMain: false,
     hostUpdateAvailableVersion: null,
     offerRestartHost: true,
   };

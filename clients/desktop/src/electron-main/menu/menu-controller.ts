@@ -6,7 +6,11 @@ import {
 } from "./reload-focused-page";
 import { holdsAppKey } from "../app/held-guest-focus";
 import { dropToolKey } from "../browser-view/manager/tool-keys";
-import { hostPlatformFromProcessPlatform } from "../browser-view/manager/browser-view-chords";
+import {
+  hostPlatformFromProcessPlatform,
+  keyTypesChord,
+  type BrowserViewKeyInput,
+} from "../browser-view/manager/browser-view-chords";
 import { BrowserWindow, Menu, app, type BaseWindow } from "electron";
 import { RunnerHostEvent } from "../../ipc-contracts/ipc-channels";
 import { canOpenDevTools, isDevBuild } from "../../config";
@@ -27,15 +31,23 @@ import type {
   IpcDesktopAuthSession,
   IpcPerWindowState,
 } from "../ipc/runner-ipc-bridge";
-import { buildApplicationMenu } from "./menu-builder";
 import {
-  reloadItemFor,
-  reloadKeysRunInMain,
+  buildApplicationMenu,
   viewReloadItems,
   type ViewReloadItem,
-} from "./view-reload-items";
+} from "./menu-builder";
 import { toMenuHostPresentation, type MenuState } from "./menu-state";
 import { log } from "../app/logger";
+
+/** Which of `items` a key is. */
+function reloadItemFor(
+  input: BrowserViewKeyInput,
+  items: readonly ViewReloadItem[],
+  platform: NodeJS.Platform,
+): ViewReloadItem | undefined {
+  const chordPlatform = hostPlatformFromProcessPlatform(platform);
+  return items.find((item) => keyTypesChord(input, item.chord, chordPlatform));
+}
 
 export interface MenuManagedWindow {
   isDestroyed(): boolean;
@@ -80,8 +92,6 @@ export interface MenuControllerOptions {
   readonly perWindowState: IpcPerWindowState;
   readonly tray: DesktopTrayController | null;
   readonly zoomController: MenuZoomController;
-  /** This run opened a DevTools port or pipe (`isRemoteDebuggingOn`). */
-  readonly remoteDebuggingOn: boolean;
   // `hostUpdateVersion` carries the exact version a `host.installUpdate` row
   // was labelled with, so the renderer can pin the update to what the user
   // saw. `null` for every other command.
@@ -109,13 +119,12 @@ export class MenuController {
   private readonly options: MenuControllerOptions;
   private readonly disposers: Array<() => void> = [];
   private hostUpdateAvailableVersion: string | null = null;
-  private readonly reloadKeysRunInMain: boolean;
   /**
-   * The View reload items main runs for the app page's key: those whose
-   * accelerators do not (Ctrl+R off macOS), while the app page holds a
-   * guest's focus; all of them, always, when they carry none.
+   * The View reload items whose accelerators do not run them for the app
+   * page's own key (Ctrl+R off macOS): main runs them while the app page
+   * holds a guest's focus.
    */
-  private readonly appPageReloadItems: readonly ViewReloadItem[];
+  private readonly heldReloadItems: readonly ViewReloadItem[];
   private readonly appKeyListeners = new Map<
     Electron.WebContents,
     (event: Electron.Event, input: Electron.Input) => void
@@ -123,12 +132,8 @@ export class MenuController {
 
   constructor(options: MenuControllerOptions) {
     this.options = options;
-    this.reloadKeysRunInMain = reloadKeysRunInMain(
-      options.platform,
-      () => options.remoteDebuggingOn,
-    );
-    this.appPageReloadItems = viewReloadItems(options.platform).filter(
-      (item) => this.reloadKeysRunInMain || !item.runsForAppPage,
+    this.heldReloadItems = viewReloadItems(options.platform).filter(
+      (item) => !item.runsForAppPage,
     );
   }
 
@@ -260,8 +265,6 @@ export class MenuController {
    * nothing for the app page's key (Ctrl+R off macOS, for terminals) run
    * their item while the app page holds a guest's focus: the card over a page
    * waiting on `prompt()`, or the key catcher. No terminal has the key then.
-   * With no accelerators (`reloadKeysRunInMain`), the reload keys run their
-   * item for the person's key whether or not a guest's focus is held.
    */
   private watchAppKeys(window: MenuManagedWindow): void {
     if (!(window instanceof BrowserWindow) || window.isDestroyed()) return;
@@ -272,14 +275,14 @@ export class MenuController {
       if (input.type !== "keyDown") return;
       const item = reloadItemFor(
         input,
-        this.appPageReloadItems,
-        hostPlatformFromProcessPlatform(this.options.platform),
+        this.heldReloadItems,
+        this.options.platform,
       );
       // A key agent-focus holds runs when it is sent on, after the keys
       // typed before it, and so once.
       if (
         item === undefined ||
-        (!this.reloadKeysRunInMain && heldGuestIn(host) === undefined) ||
+        heldGuestIn(host) === undefined ||
         holdsAppKey(host, input)
       )
         return;
@@ -306,7 +309,6 @@ export class MenuController {
       // feed (the updater is disabled there).
       canCheckForUpdates: !isDevBuild,
       canOpenDevTools,
-      reloadKeysRunInMain: this.reloadKeysRunInMain,
       hostUpdateAvailableVersion: this.hostUpdateAvailableVersion,
       offerRestartHost:
         this.options.localHostLanes.localHostLanesActive() &&

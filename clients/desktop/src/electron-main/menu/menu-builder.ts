@@ -3,6 +3,7 @@ import {
   type BaseWindow,
   type MenuItemConstructorOptions,
 } from "electron";
+import type { ChordString } from "@traycer-clients/shared/keybindings/chord-core";
 import {
   desktopTopLevelMenuItemId,
   type MenuCommandId,
@@ -12,7 +13,6 @@ import {
   TRAYCER_RELEASE_NOTES_URL,
 } from "../app/support-links";
 import type { MenuState } from "./menu-state";
-import { viewReloadItems } from "./view-reload-items";
 
 export interface MenuBuildActions {
   command(command: MenuCommandId, senderWindow: BaseWindow | null): void;
@@ -189,6 +189,42 @@ function rendererOwnedHistoryRole(
     : { role, registerAccelerator: false };
 }
 
+export interface ViewReloadItem {
+  readonly label: string;
+  readonly command: "view.reload" | "view.forceReload";
+  readonly accelerator: string;
+  /** `accelerator` as a chord, which the shared key matching reads. */
+  readonly chord: ChordString;
+  /**
+   * Whether the accelerator runs the item for a key the app page leaves
+   * unconsumed. Off macOS a terminal or composer keeps Ctrl+R, so Reload's
+   * runs for a browser tab's key only.
+   */
+  readonly runsForAppPage: boolean;
+}
+
+/** The View menu's reload items. */
+export function viewReloadItems(
+  platform: NodeJS.Platform,
+): readonly ViewReloadItem[] {
+  return [
+    {
+      label: "Reload",
+      command: "view.reload",
+      accelerator: "CmdOrCtrl+R",
+      chord: "mod+r",
+      runsForAppPage: platform === "darwin",
+    },
+    {
+      label: "Force Reload",
+      command: "view.forceReload",
+      accelerator: "Shift+CmdOrCtrl+R",
+      chord: "mod+shift+r",
+      runsForAppPage: true,
+    },
+  ];
+}
+
 function buildViewMenu(
   state: MenuState,
   actions: MenuBuildActions,
@@ -204,7 +240,7 @@ function buildViewMenu(
     ...viewReloadItems(state.platform).map(
       (item): MenuItemConstructorOptions => ({
         label: item.label,
-        ...(state.reloadKeysRunInMain ? {} : { accelerator: item.accelerator }),
+        accelerator: item.accelerator,
         click: (_item, window, event) => {
           if (
             event.triggeredByAccelerator === true &&

@@ -19,8 +19,6 @@ export interface MenuState {
   readonly canCloseTab: boolean;
   readonly canCheckForUpdates: boolean;
   readonly canOpenDevTools: boolean;
-  /** `reloadKeysRunInMain` in `view-reload-items.ts`. */
-  readonly reloadKeysRunInMain: boolean;
   // The launch-time host-registry probe surfaces an available version
   // here when an upgrade is queued (Flow 6). `null` means no update is
   // pending. The tray and macOS app menus use it to insert an update row.

@@ -214,10 +214,7 @@ import {
 } from "../app/app-protocol";
 import { installSandboxProtocolHandler } from "../app/sandbox-protocol";
 import { applyHardwareAccelerationPreference } from "../app/gpu-acceleration";
-import {
-  applyRemoteDebuggingPortPreference,
-  isRemoteDebuggingOn,
-} from "../app/remote-debugging-port";
+import { applyRemoteDebuggingPortPreference } from "../app/remote-debugging-port";
 import { configureHostResolverDoH } from "../app/host-resolver";
 import { configureUserAgent, preconnectTraycerHosts } from "../app/network";
 import {
@@ -1108,7 +1105,6 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     perWindowState,
     tray,
     zoomController: createdZoomController,
-    remoteDebuggingOn: isRemoteDebuggingOn(),
     dispatchRendererCommand: (command) =>
       bridge.dispatchMenuCommand(command) ?? false,
     checkForUpdates: () =>

@@ -256,7 +256,6 @@ export interface BrowserViewWebContents {
   isDestroyed(): boolean;
   close(): void;
   reload(): void;
-  reloadIgnoringCache(): void;
   /** Cancels any pending navigation, without touching the committed page. */
   stop(): void;
   findInPage(text: string, options: BrowserViewFindInPageOptions): number;

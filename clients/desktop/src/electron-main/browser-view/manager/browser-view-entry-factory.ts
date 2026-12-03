@@ -25,13 +25,7 @@ import {
   isBareModifierKey,
   type BrowserViewChords,
   type BrowserViewKeyInput,
-  type HostPlatform,
 } from "./browser-view-chords";
-import {
-  reloadItemFor,
-  reloadKeysRunInMain,
-  viewReloadItems,
-} from "../../menu/view-reload-items";
 import type {
   BrowserViewEntry,
   BrowserViewNativeIdentity,
@@ -96,7 +90,6 @@ interface BrowserViewEntryFactoryOptions {
   ) => void;
   /** `isRemoteDebuggingOn` in `app/remote-debugging-port.ts`. */
   readonly isRemoteDebuggingOn: () => boolean;
-  readonly hostPlatform: HostPlatform;
   /** The guest's top frame changing documents, for its captures. */
   readonly observeNavigation: (
     entry: BrowserViewEntry,
@@ -145,7 +138,6 @@ export class BrowserViewEntryFactory {
     phase: BrowserViewGuestScrollPhase,
   ) => void;
   private readonly isRemoteDebuggingOn: () => boolean;
-  private readonly hostPlatform: HostPlatform;
   private readonly observeNavigation: (
     entry: BrowserViewEntry,
     event: NativeCaptureNavigationEvent,
@@ -170,7 +162,6 @@ export class BrowserViewEntryFactory {
     this.observeGuestScroll = options.observeGuestScroll;
     this.observeNavigation = options.observeNavigation;
     this.isRemoteDebuggingOn = options.isRemoteDebuggingOn;
-    this.hostPlatform = options.hostPlatform;
     this.userActivation = options.userActivation;
   }
 
@@ -534,8 +525,9 @@ export class BrowserViewEntryFactory {
       if (!input.isAutoRepeat) this.chords.dispatch(entry.surface, reserved);
       return;
     }
-    if (this.zoomForKey(entry, input) || this.reloadForKey(entry, input)) {
+    if (this.zoomForKey(entry, input)) {
       event.preventDefault();
+      return;
     }
   }
 
@@ -568,27 +560,6 @@ export class BrowserViewEntryFactory {
     trigger: BrowserViewTakeoverTrigger,
   ): void {
     if (!this.isRemoteDebuggingOn()) this.observeDesktopInput(entry, trigger);
-  }
-
-  /**
-   * A View reload item's key, when the menu carries none for it
-   * (`reloadKeysRunInMain`): the tab reloads for the person's key alone.
-   */
-  private reloadForKey(
-    entry: BrowserViewEntry,
-    input: BrowserViewKeyInput,
-  ): boolean {
-    if (!reloadKeysRunInMain(this.hostPlatform, this.isRemoteDebuggingOn)) {
-      return false;
-    }
-    const item = reloadItemFor(input, viewReloadItems("darwin"), "darwin");
-    if (item === undefined) return false;
-    if (item.command === "view.forceReload") {
-      entry.webContents.reloadIgnoringCache();
-    } else {
-      entry.webContents.reload();
-    }
-    return true;
   }
 
   /** Zooms the guest for its zoom keys; false for any other key. */

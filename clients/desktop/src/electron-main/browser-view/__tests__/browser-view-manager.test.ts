@@ -709,8 +709,6 @@ class FakeWebContents extends EventEmitter implements BrowserViewWebContents {
     this.reloadCalls += 1;
   }
 
-  reloadIgnoringCache(): void {}
-
   stop(): void {
     this.stopCalls += 1;
   }
