@@ -90,15 +90,22 @@ const inParagraph =
   (fragment) =>
     change(paragraphTextAt(fragment, index));
 
+const TYPED_ON: Edit = inParagraph(0, (text) =>
+  text.insert(text.length, " vdb"),
+);
+
 /** The kinds of batch, each with a write by another person in a paragraph away from it. */
 const BATCH_KINDS: readonly {
   readonly label: string;
   readonly first: Edit;
+  /** What the person types on after the batch: in the new paragraph itself, for a new paragraph. */
+  readonly typedOn: Edit;
   readonly elsewhere: Edit;
 }[] = [
   {
     label: "an insertion",
     first: inParagraph(0, (text) => text.insert(text.length, " vda")),
+    typedOn: TYPED_ON,
     elsewhere: inParagraph(2, (text) => text.insert(text.length, " other")),
   },
   {
@@ -107,30 +114,41 @@ const BATCH_KINDS: readonly {
       text.delete(text.length - 1, 1);
       text.insert(text.length, "z");
     }),
+    typedOn: TYPED_ON,
     elsewhere: inParagraph(2, (text) => text.insert(text.length, " other")),
   },
   {
     label: "a deletion",
     first: inParagraph(0, (text) => text.delete(text.length - 6, 6)),
+    typedOn: TYPED_ON,
     elsewhere: inParagraph(2, (text) => text.insert(text.length, " other")),
   },
   {
     label: "a new paragraph",
     first: (fragment) => appendParagraph(fragment, "vda"),
+    typedOn: inParagraph(3, (text) => text.insert(text.length, " vdb")),
     elsewhere: inParagraph(0, (text) => text.insert(text.length, " other")),
   },
 ];
-const TYPED_ON: Edit = inParagraph(0, (text) =>
-  text.insert(text.length, " vdb"),
-);
 
 /** What the person typed, as a document that never had a server. */
 function typedTexts(rig: HoldRig, shape: Shape, other: Edit | null): string[] {
+  return typedTextsAfter(rig, null, shape, other);
+}
+
+/** The same, when a word the computer confirmed came before the batch. */
+function typedTextsAfter(
+  rig: HoldRig,
+  confirmed: Edit | null,
+  shape: Shape,
+  other: Edit | null,
+): string[] {
   const doc = copyOf(rig.seed, rig.clientIds.computer + 90);
   try {
     const fragment = doc.getXmlFragment(
       artifactBodyFragmentName(rig.artifactId),
     );
+    confirmed?.(fragment);
     other?.(fragment);
     shape.first(fragment);
     shape.then?.(fragment);
@@ -143,10 +161,12 @@ function typedTexts(rig: HoldRig, shape: Shape, other: Edit | null): string[] {
 /** The copy the computer's journal holds: the seed plus its own insertion of the batch. */
 function computerJournal(
   rig: HoldRig,
+  confirmed: Edit | null,
   shape: Shape,
   tookBatch: boolean,
 ): Y.Doc {
   const journal = rig.own(copyOf(rig.seed, rig.clientIds.computer));
+  confirmed?.(journal.getXmlFragment(artifactBodyFragmentName(rig.artifactId)));
   if (tookBatch) {
     shape.first(
       journal.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
@@ -172,6 +192,8 @@ interface Scenario {
   readonly typeBeforeCopy?: boolean;
   /** The server the window moves to; the pool unless a case names another computer. */
   readonly movesTo?: string;
+  /** A word the computer confirmed before the batch was sent. */
+  readonly confirmed?: Edit;
 }
 
 let nextClientBase = 7000;
@@ -202,16 +224,32 @@ async function leaveComputerOwingBatch(scenario: Scenario): Promise<LeftOwing> {
       ? {}
       : { seedParagraphs: scenario.seedParagraphs }),
   });
+  const sentDoc = rig.own(copyOf(rig.seed, rig.clientIds.computer + 91));
+  if (scenario.confirmed !== undefined) {
+    rig.edit(scenario.confirmed);
+    await rig.flush();
+    await waitFor(() => expect(rig.computer.lane.updates).toHaveLength(1));
+    for (const { update } of rig.computer.lane.updates)
+      Y.applyUpdate(sentDoc, update);
+    await rig.acknowledge(rig.computer, firstGuid, sentDoc);
+  }
+  const confirmedCount = scenario.confirmed === undefined ? 0 : 1;
   rig.edit(shape.first);
   await rig.flush();
-  await waitFor(() => expect(rig.computer.lane.updates).toHaveLength(1));
+  await waitFor(() =>
+    expect(rig.computer.lane.updates).toHaveLength(confirmedCount + 1),
+  );
   expect(rig.unsynced()).toBe(true);
 
   // What the window sent the computer, as the computer's old document holds it.
-  const sentDoc = rig.own(copyOf(rig.seed, rig.clientIds.computer + 91));
-  for (const { update } of rig.computer.lane.updates)
+  for (const { update } of rig.computer.lane.updates.slice(confirmedCount))
     Y.applyUpdate(sentDoc, update);
-  const journal = computerJournal(rig, shape, scenario.tookBatch);
+  const journal = computerJournal(
+    rig,
+    scenario.confirmed ?? null,
+    shape,
+    scenario.tookBatch,
+  );
   const seedOnly = rig.own(copyOf(rig.seed, rig.clientIds.computer + 92));
 
   rig.dropLane(rig.computer);
@@ -506,7 +544,7 @@ describe("column 1, hold: a batch in flight to a lost computer stays with it", (
         const shape: Shape = {
           label: kind.label,
           first: kind.first,
-          then: typedOn ? TYPED_ON : null,
+          then: typedOn ? kind.typedOn : null,
         };
         const scenario: Scenario = {
           name: `hold-no-receipt-${kind.label.replaceAll(" ", "-")}-${tookBatch ? "taken" : "never"}-${typedOn ? "on" : "off"}-${elsewhere ? "else" : "alone"}`,
@@ -558,7 +596,7 @@ describe("column 1, hold: a batch in flight to a lost computer stays with it", (
         const shape: Shape = {
           label: kind.label,
           first: kind.first,
-          then: TYPED_ON,
+          then: kind.typedOn,
         };
         const scenario: Scenario = {
           name: `hold-same-paragraph-${tookBatch ? "taken" : "never"}`,
@@ -593,7 +631,7 @@ describe("column 1, hold: a batch in flight to a lost computer stays with it", (
         const shape: Shape = {
           label: kind.label,
           first: kind.first,
-          then: TYPED_ON,
+          then: kind.typedOn,
         };
         const next = inParagraph(
           kind.label === "a new paragraph" ? 2 : 1,
@@ -741,6 +779,62 @@ describe("column 1, hold: a batch in flight to a lost computer stays with it", (
     );
   });
 
+  describe("a word the computer confirmed, then a batch lost, with no receipt", () => {
+    const [insertion] = BATCH_KINDS;
+    assertTestFixture(insertion, "expected the insertion kind");
+    const confirmed = inParagraph(0, (text) =>
+      text.insert(text.length, " vda"),
+    );
+    const batch: Shape = {
+      label: "the second word",
+      first: inParagraph(0, (text) => text.insert(text.length, " vdb")),
+      then: null,
+    };
+
+    it.each([
+      { tookBatch: true, label: "returns with both words" },
+      { tookBatch: false, label: "returns with only the confirmed word" },
+    ])(
+      "(needs proof) the computer $label, and another person wrote in a paragraph that is not next to it: each word is once, the hold ends and the window reads synced",
+      async ({ tookBatch }) => {
+        const scenario: Scenario = {
+          name: `hold-confirmed-then-batch-${tookBatch ? "both" : "confirmed-only"}`,
+          shape: batch,
+          tookBatch,
+          poolHasBatch: false,
+          seedParagraphs: THREE_PARAGRAPHS,
+          confirmed,
+          other: insertion.elsewhere,
+        };
+        const owing = await leaveComputerOwingBatch(scenario);
+        expect(whileAway(owing)).toEqual({
+          sentToPool: [],
+          atPool: owing.poolAtSeed,
+          shownBy: COMPUTER_HOST_ID,
+          held: COMPUTER_HOST_ID,
+          shown: typedTextsAfter(owing.rig, confirmed, batch, null),
+          unsynced: true,
+        });
+
+        const { document } = await computerReturns(
+          scenario,
+          owing,
+          "no receipt",
+        );
+        const eventually = typedTextsAfter(
+          owing.rig,
+          confirmed,
+          batch,
+          insertion.elsewhere,
+        );
+        expect(owing.rig.shown()).toEqual(eventually);
+        expect(bodyOf(owing.rig, document)).toEqual(eventually);
+        expect(owing.rig.held()).toBeNull();
+        expect(owing.rig.unsynced()).toBe(false);
+      },
+    );
+  });
+
   describe("guards: nothing changes for these", () => {
     it("a window with nothing in flight and nothing confirmed moves to the pool at once, and what it types there is saved there", async () => {
       nextClientBase += 10;
@@ -807,5 +901,49 @@ describe("column 1, hold: a batch in flight to a lost computer stays with it", (
       expect(rig.held()).toBeNull();
       expect(rig.unsynced()).toBe(false);
     });
+    it.each([
+      { tookBatch: true, label: "has the batch" },
+      { tookBatch: false, label: "does not have the batch" },
+    ])(
+      "a short break to the same computer, which $label, never moves the window: each word is once and nothing is held",
+      async ({ tookBatch }) => {
+        const shape = SHAPES[1];
+        assertTestFixture(shape, "expected the second shape");
+        nextClientBase += 10;
+        const name = `hold-guard-short-break-${tookBatch ? "has" : "lacks"}`;
+        const firstGuid = `${name}-guid`;
+        const rig = await openHoldRig({
+          name,
+          firstGuid,
+          clientBase: nextClientBase,
+        });
+        rig.edit(shape.first);
+        await rig.flush();
+        await waitFor(() => expect(rig.computer.lane.updates).toHaveLength(1));
+        const sentDoc = rig.own(copyOf(rig.seed, rig.clientIds.computer + 91));
+        for (const { update } of rig.computer.lane.updates)
+          Y.applyUpdate(sentDoc, update);
+        const computerDoc = rig.own(
+          tookBatch ? sentDoc : copyOf(rig.seed, rig.clientIds.returned),
+        );
+
+        rig.dropLane(rig.computer);
+        rig.edit(shape.then ?? shape.first);
+        rig.reopenLane(rig.computer);
+        const takeComputer = await rig.serve(rig.computer, {
+          docGuid: firstGuid,
+          doc: computerDoc,
+          receipt: null,
+        });
+        await takeComputer();
+        const typed = typedTexts(rig, shape, null);
+        await waitFor(() => expect(rig.unsynced()).toBe(false));
+        expect(rig.sessionCount()).toBe(1);
+        expect(rig.held()).toBeNull();
+        expect(rig.shownBy()).toBe(COMPUTER_HOST_ID);
+        expect(rig.shown()).toEqual(typed);
+        expect(bodyOf(rig, computerDoc)).toEqual(typed);
+      },
+    );
   });
 });
