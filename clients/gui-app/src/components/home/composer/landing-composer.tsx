@@ -752,6 +752,27 @@ export function LandingComposer(props: LandingComposerProps) {
       runPendingImageJob: paste.runPendingImageJob,
       draftId,
     });
+  const appliedRecoveryRevision = useRef<number | undefined>(undefined);
+  const syncRecoveredContent = useCallback(() => {
+    const snapshot = runtimeStore.getState();
+    const editor = editorRef.current;
+    if (
+      snapshot.recoveryRevision === undefined ||
+      snapshot.recoveryRevision === appliedRecoveryRevision.current ||
+      snapshot.recoveryRevision !== snapshot.contentRevision ||
+      editor?.isReady() !== true
+    )
+      return;
+    appliedRecoveryRevision.current = snapshot.recoveryRevision;
+    editor.syncContent(snapshot.content, snapshot.selection);
+  }, [runtimeStore]);
+  useLayoutEffect(() => {
+    syncRecoveredContent();
+  }, [syncRecoveredContent, runtimeState.recoveryRevision]);
+  const onEditorReady = useCallback(() => {
+    syncRecoveredContent();
+    reingestPendingImages();
+  }, [syncRecoveredContent, reingestPendingImages]);
   const attachmentPending = composerAttachmentsHoldSend(
     paste,
     containsPendingFileAttachment(runtimeState.content),
@@ -1484,7 +1505,7 @@ export function LandingComposer(props: LandingComposerProps) {
         paste={paste}
         hasPastedImageBytes={hasLandingImageBytes}
         ingestPastedComposerImages={ingestPastedComposerImages}
-        onEditorReady={reingestPendingImages}
+        onEditorReady={onEditorReady}
         // No tab yet, but a placement all the same: the composer creates on its
         // window-keyed surface pin's resolved host. `null` reaches here
         // only in the ∅ case - nothing usable to create on - which submit

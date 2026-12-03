@@ -137,6 +137,8 @@ export interface DesktopPerWindowSnapshot {
    * and changes nothing else.
    */
   readonly landingDraftsRestored?: readonly string[];
+  /** Content the existing fallback must still have for a recovery upgrade. */
+  readonly landingRecoveryUpgrades?: Readonly<Record<string, string>>;
   /** Draft IDs consumed by a confirmed Send. */
   readonly landingDraftsRemoved?: readonly string[];
   readonly epicTabs: readonly DesktopPerWindowEpicViewTab[];

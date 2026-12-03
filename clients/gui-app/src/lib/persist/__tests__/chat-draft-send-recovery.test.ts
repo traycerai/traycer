@@ -1,4 +1,5 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { ImageBytes } from "@/lib/attachments/image-bytes";
 import { createHash } from "node:crypto";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import type { DesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
@@ -1293,13 +1294,62 @@ async function checkRecoveryRestart({
   );
 }
 
-async function checkSiblingSidecarRecovery({
+const partialRecoveryScenarios = [
+  "sidecar",
+  "recover image",
+  "recover image after edit",
+] as const;
+type PartialRecoveryScenario = (typeof partialRecoveryScenarios)[number];
+
+function isPartialRecoveryScenario(
+  value: string,
+): value is PartialRecoveryScenario {
+  return partialRecoveryScenarios.some((scenario) => scenario === value);
+}
+
+const recoveryPng = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1]);
+const recoveryImageHash = createHash("sha256")
+  .update(recoveryPng)
+  .digest("hex");
+const recoveryWithImage: JsonContent = {
+  ...MESSAGE_CONTENT,
+  content: [
+    ...(MESSAGE_CONTENT.content ?? []),
+    {
+      type: "paragraph",
+      content: [
+        {
+          type: "imageAttachment",
+          attrs: {
+            id: "recoverable-attachment",
+            hash: recoveryImageHash,
+            fileName: "recovery.png",
+            mimeType: "image/png",
+            size: recoveryPng.length,
+          },
+        },
+      ],
+    },
+  ],
+};
+
+async function mockRecoveryImage(bytes: ImageBytes | null): Promise<void> {
+  const resolver = await import("@/lib/drafts/resolve-draft-image-bytes");
+  const mocked = vi
+    .spyOn(resolver, "resolveDraftImageBytes")
+    .mockResolvedValue(bytes);
+  harness.cleanup.push(() => mocked.mockRestore());
+}
+
+async function checkSiblingPartialRecovery({
+  scenario,
   main,
   ledger,
   windowId,
   actionId,
   cropHash,
 }: {
+  readonly scenario: PartialRecoveryScenario;
   readonly main: DesktopStateTestMain;
   readonly ledger: LandingSendsTestMain;
   readonly windowId: string;
@@ -1310,16 +1360,36 @@ async function checkSiblingSidecarRecovery({
   expect(rows).toHaveLength(1);
   const { restarted, reopened } = await restartImageLedger(main, ledger);
   const sibling = await openRenderer(restarted, reopened, "w4");
-  expect(
-    sibling.session.handle.store.getState().lastCopyPrompts[actionId]
-      ?.browserAnnotations,
-  ).toEqual([annotationRecord(cropHash)]);
+  const source =
+    sibling.session.handle.store.getState().lastCopyPrompts[actionId];
+  if (scenario === "sidecar") {
+    expect(source.browserAnnotations).toEqual([annotationRecord(cropHash)]);
+  } else {
+    expect(source.content).toEqual(recoveryWithImage);
+    const { installFreshIndexedDb } =
+      await import("@/lib/composer/__tests__/fake-idb");
+    installFreshIndexedDb();
+    await mockRecoveryImage(recoveryPng);
+  }
   const landing = await import("@/stores/home/landing-draft-store");
   const { createDesktopPerWindowProjectionBridge } =
     await import("@/lib/windows/per-window-projection-debounce");
+  const owner = reopened.openWindow(windowId);
+  const ownerNotices: DesktopPerWindowSnapshot[] = [];
+  owner.onSnapshot((snapshot) => ownerNotices.push(snapshot));
   const window = reopened.openWindow("w4");
+  let offeredComplete = false;
   const bridge = createDesktopPerWindowProjectionBridge({
-    update: window.updateWindowState,
+    update: (patch) => {
+      offeredComplete ||=
+        patch.landingDraftEdits?.some(
+          (edit) =>
+            edit.kind === "create" &&
+            edit.recovery?.complete === true &&
+            JSON.stringify(edit.draft.content).includes(cropHash),
+        ) === true;
+      return window.updateWindowState(patch);
+    },
   });
   harness.cleanup.push(() => bridge.dispose());
   landing.setLandingDraftDesktopProjectionBridge(bridge);
@@ -1335,12 +1405,42 @@ async function checkSiblingSidecarRecovery({
     ),
   );
   await bridge.flush();
-  expect(reopened.openWindow(windowId).firstSnapshot().landingDrafts).toEqual(
-    rows,
-  );
+  expect(offeredComplete).toBe(scenario !== "sidecar");
   expect(window.firstSnapshot().landingDrafts).toEqual([]);
-  expect(reopened.store.chatDraftRootHashes().has(cropHash)).toBe(true);
-  expect(reopened.view().deliveries).toEqual([]);
+  const saved = owner.firstSnapshot().landingDrafts;
+  if (scenario === "recover image") {
+    expect(saved.map(({ id }) => id)).toEqual(rows.map(({ id }) => id));
+    expect(JSON.stringify(saved)).toContain(cropHash);
+    expect(
+      reopened.view().deliveries.filter(({ taken }) => taken),
+    ).toHaveLength(1);
+    const notice = ownerNotices.find(
+      ({ landingRecoveryUpgrades }) => landingRecoveryUpgrades !== undefined,
+    );
+    if (notice === undefined)
+      throw new Error("expected the owner's recovery upgrade");
+    landing.setLandingDraftDesktopProjectionBridge(null);
+    landing.applyLandingDraftDesktopProjection({
+      ...owner.firstSnapshot(),
+      landingDrafts: rows,
+    });
+    const ownerDraft = rows.at(0);
+    if (ownerDraft === undefined) throw new Error("expected the owner draft");
+    const { draftRuntimeRegistry } =
+      await import("@/stores/home/draft-runtime-registry");
+    const runtime = draftRuntimeRegistry.getOrHydrate(ownerDraft.id);
+    landing.applyLandingDraftDesktopProjection(notice);
+    expect(
+      JSON.stringify(landing.useLandingDraftStore.getState().drafts),
+    ).toContain(cropHash);
+    expect(JSON.stringify(runtime?.store.getState().content)).toContain(
+      cropHash,
+    );
+  } else {
+    expect(saved).toEqual(rows);
+    expect(reopened.store.chatDraftRootHashes().has(cropHash)).toBe(true);
+    expect(reopened.view().deliveries).toEqual([]);
+  }
 }
 
 async function checkDisplacedClose({
@@ -1354,7 +1454,7 @@ async function checkDisplacedClose({
 }: {
   readonly scenario:
     | "clear"
-    | "sidecar"
+    | PartialRecoveryScenario
     | "unread on close"
     | "sibling paid"
     | "sibling paid before notice"
@@ -1407,12 +1507,8 @@ async function checkDisplacedClose({
     await main.service.clear({
       requestId: "clear-after-reading-displaced-return",
     });
-  } else if (scenario === "sidecar") {
-    expect(
-      renderer.session.handle.store.getState().lastCopyPrompts[actionId]
-        ?.browserAnnotations,
-    ).toEqual([annotationRecord(cropHash)]);
-    expect(ledger.store.chatDraftRootHashes().has(cropHash)).toBe(true);
+  } else if (isPartialRecoveryScenario(scenario) && scenario !== "sidecar") {
+    await mockRecoveryImage(null);
   }
   const file = join(main.directory, "landing-sends.json");
   const parked = join(main.directory, "landing-sends-parked-on-close.json");
@@ -1447,7 +1543,7 @@ async function checkDisplacedClose({
     ),
   );
   await bridge.flush();
-  if (scenario !== "sidecar") {
+  if (!isPartialRecoveryScenario(scenario)) {
     expect(build).not.toHaveBeenCalled();
     expect(window.firstSnapshot().landingDrafts).toEqual([]);
   } else {
@@ -1456,7 +1552,31 @@ async function checkDisplacedClose({
     );
     expect(ledger.store.chatDraftRootHashes().has(cropHash)).toBe(true);
     expect(ledger.view().deliveries).toEqual([]);
-    await checkSiblingSidecarRecovery({
+    if (scenario === "recover image after edit") {
+      const snapshot = window.firstSnapshot();
+      const draft = snapshot.landingDrafts.at(0);
+      if (draft === undefined) throw new Error("expected the partial draft");
+      landing.applyLandingDraftDesktopProjection(snapshot);
+      landing.useLandingDraftStore.getState().setDraftContent(
+        draft.id,
+        {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: "edited partial" }],
+            },
+          ],
+        },
+        null,
+      );
+      await bridge.flush();
+      expect(JSON.stringify(window.firstSnapshot().landingDrafts)).toContain(
+        "edited partial",
+      );
+    }
+    await checkSiblingPartialRecovery({
+      scenario,
       main,
       ledger,
       windowId,
@@ -1491,6 +1611,53 @@ function rejectTaskSend(renderer: Renderer, clientActionId: string): void {
   });
 }
 
+async function dispatchDraftForLateRefusal({
+  main,
+  renderer,
+  content,
+  isImage,
+  cropHash,
+  withSidecar,
+}: {
+  readonly main: DesktopStateTestMain;
+  readonly renderer: Renderer;
+  readonly content: JsonContent;
+  readonly isImage: boolean;
+  readonly cropHash: string;
+  readonly withSidecar: boolean;
+}) {
+  renderer.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, content, null);
+  if (withSidecar)
+    renderer.composer.useComposerDraftStore
+      .getState()
+      .addBrowserAnnotation(address, annotationRecord(cropHash));
+  renderer.composer.recordComposerAuthoredEdit(address);
+  await main.flush();
+  const messageId = isImage
+    ? renderer.session.handle.store.getState().sendMessage({
+        content,
+        sender: { type: "user", userId: "account-a" },
+        settings: PICKED_SETTINGS,
+        attachments: [],
+        deliveryPolicy: "auto",
+        restore: {
+          content,
+          browserAnnotations: [],
+          ...renderer.mirror.captureComposerDraftDeliveries(address, "host-a"),
+        },
+      })?.messageId
+    : dispatchCaptured(renderer);
+  const wire = renderer.session.sent.find((item) => item.kind === "send");
+  if (wire?.kind !== "send") throw new Error("expected first account's Send");
+  expect(wire.messageId).toBe(messageId);
+  renderer.composer.detachComposerDraftAfterDispatch(address);
+  await main.flush();
+
+  return wire;
+}
+
 it.each([
   "empty slot",
   "occupied slot",
@@ -1499,29 +1666,25 @@ it.each([
   "local clear",
   "sibling paid",
   "sibling paid before notice",
-  "sidecar",
+  ...partialRecoveryScenarios,
   "unread on close",
   ...recoveryProjectionRaces,
 ] as const)(
   "holds a late refusal for its originating account across a restart with %s",
   async (scenario) => {
     const { main, ledger, renderer } = await openChatWithMainAuth();
-    renderer.composer.useComposerDraftStore
-      .getState()
-      .replaceDraft(address, MESSAGE_CONTENT, null);
-    const cropHash = "a".repeat(64);
-    if (scenario === "sidecar")
-      renderer.composer.useComposerDraftStore
-        .getState()
-        .addBrowserAnnotation(address, annotationRecord(cropHash));
-    renderer.composer.recordComposerAuthoredEdit(address);
-    await main.flush();
-    const messageId = dispatchCaptured(renderer);
-    const wire = renderer.session.sent.find((item) => item.kind === "send");
-    if (wire?.kind !== "send") throw new Error("expected first account's Send");
-    expect(wire.messageId).toBe(messageId);
-    renderer.composer.detachComposerDraftAfterDispatch(address);
-    await main.flush();
+    const isImage =
+      isPartialRecoveryScenario(scenario) && scenario !== "sidecar";
+    const content = isImage ? recoveryWithImage : MESSAGE_CONTENT;
+    const cropHash = isImage ? recoveryImageHash : "a".repeat(64);
+    const wire = await dispatchDraftForLateRefusal({
+      main,
+      renderer,
+      content,
+      isImage,
+      cropHash,
+      withSidecar: scenario === "sidecar",
+    });
 
     const newer =
       scenario === "empty slot"
@@ -1636,7 +1799,7 @@ it.each([
           original.session.handle.store.getState().lastCopyPrompts[
             wire.clientActionId
           ]?.content,
-        ).toEqual(MESSAGE_CONTENT),
+        ).toEqual(content),
       );
       expect(reopened.view().deliveries).toEqual([]);
       if (

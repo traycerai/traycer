@@ -147,9 +147,10 @@ const trackedChatSendSchema = chatDraftSendSchema.extend({
     .strictObject({
       token: z.uuid(),
       complete: z.boolean(),
+      fingerprint: z.string(),
     })
     .optional(),
-  partialRecoverySaved: z.literal(true).optional(),
+  partialRecoveryFingerprint: z.string().optional(),
 });
 type TrackedDraft = z.infer<typeof trackedDraftSchema>;
 type TrackedChatSend = z.infer<typeof trackedChatSendSchema>;
@@ -644,6 +645,8 @@ export class LandingSendStore {
     recovery: DisplacedDraftRecovery,
     draftId: string,
     clearRevision: number,
+    fingerprint: string,
+    previousFingerprint: string | null,
   ): string | null {
     if (
       this.readRecoveryWrite === null ||
@@ -665,7 +668,8 @@ export class LandingSendStore {
     if (
       send === undefined ||
       send.recoveryWrite !== undefined ||
-      send.partialRecoverySaved === true ||
+      (send.partialRecoveryFingerprint ?? null) !== previousFingerprint ||
+      (previousFingerprint !== null && !recovery.complete) ||
       !state.chatSends.includes(send) ||
       !send.drafts.some(
         ({ take }) => take !== undefined && !this.chatDraftTakeWasCleared(take),
@@ -675,7 +679,7 @@ export class LandingSendStore {
     const token = randomUUID();
     const next = {
       ...send,
-      recoveryWrite: { token, complete: recovery.complete },
+      recoveryWrite: { token, complete: recovery.complete, fingerprint },
     };
     if (
       !this.commit(
@@ -705,7 +709,7 @@ export class LandingSendStore {
     let retry = false;
     const chatSends = state.chatSends.map((send): TrackedChatSend => {
       if (send.recoveryWrite === undefined) return send;
-      const { token, complete } = send.recoveryWrite;
+      const { token, complete, fingerprint } = send.recoveryWrite;
       const saved = read(token);
       if (saved === null) {
         retry = true;
@@ -716,7 +720,9 @@ export class LandingSendStore {
         ...send,
         recoveryWrite: undefined,
         returned: saved && complete ? "saved" : send.returned,
-        ...(saved && !complete ? { partialRecoverySaved: true } : {}),
+        ...(saved && !complete
+          ? { partialRecoveryFingerprint: fingerprint }
+          : {}),
       };
     });
     if (changed && !this.commit({ ...state, chatSends }, "track-chat-send")) {

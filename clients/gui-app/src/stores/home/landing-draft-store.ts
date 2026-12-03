@@ -694,6 +694,29 @@ function applyRestoredLandingDrafts(
       let changed = false;
       for (const draft of restored) {
         const current = drafts.get(draft.id);
+        const upgrade = snapshot.landingRecoveryUpgrades?.[draft.id];
+        if (upgrade !== undefined) {
+          if (
+            current === undefined ||
+            current.localContentEditId !== undefined ||
+            landingDraftContentFingerprint(current.content) !== upgrade ||
+            !draftRuntimeRegistry.applyRecoveryUpgrade(
+              draft.id,
+              upgrade,
+              draft.content,
+            )
+          )
+            continue;
+          drafts.set(draft.id, {
+            ...current,
+            content: draft.content,
+            generation: current.generation + 1,
+            localContentGeneration: current.generation + 1,
+          });
+          acceptedEdits.add(draft.id);
+          changed = true;
+          continue;
+        }
         if (
           current !== undefined &&
           (!edits.has(draft.id) ||
@@ -1346,7 +1369,6 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
 
       installLandingDraft: (input) => {
         if (!landingDraftMayRestore(input.id)) return false;
-        if (get().drafts.some((draft) => draft.id === input.id)) return false;
         const desktop = accountPreferencesServedByMainProcess();
         const initialSettings = copyChatRunSettings(input.settings);
         const next: LandingDraftTab = {
@@ -1383,6 +1405,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         };
         if (input.displacedRecovery !== undefined)
           return projectDisplacedRecovery(next, input.displacedRecovery);
+        if (get().drafts.some((draft) => draft.id === input.id)) return false;
         const before = get().drafts;
         try {
           // Partial set: `activeDraftId` is deliberately left where it is.

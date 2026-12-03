@@ -1,3 +1,4 @@
+import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { v4 as uuidv4 } from "uuid";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -61,6 +62,7 @@ export interface DraftRuntimeState {
   readonly content: JsonContent;
   readonly selection: DraftSelection | null;
   readonly contentRevision: number;
+  readonly recoveryRevision?: number;
   readonly attachmentRoots: ReadonlySet<string>;
   readonly isSubmitting: boolean;
 }
@@ -172,6 +174,26 @@ export class DraftRuntime {
         : { kind: "selection", selection };
     this.scheduleFlush();
     this.store.setState({ selection });
+  }
+
+  applyRecoveryUpgrade(
+    previousFingerprint: string,
+    content: JsonContent,
+  ): boolean {
+    const current = this.store.getState();
+    if (
+      this.pending?.kind === "document" ||
+      landingDraftContentFingerprint(current.content) !== previousFingerprint
+    )
+      return false;
+    const revision = current.contentRevision + 1;
+    this.store.setState({
+      content,
+      contentRevision: revision,
+      recoveryRevision: revision,
+      attachmentRoots: imageHashes(content),
+    });
+    return true;
   }
 
   private scheduleFlush(): void {
@@ -384,6 +406,18 @@ export class DraftRuntimeRegistry {
     if (runtime === undefined) return;
     runtime.close();
     if (runtime.canDispose()) this.runtimes.delete(draftId);
+  }
+
+  applyRecoveryUpgrade(
+    draftId: string,
+    previousFingerprint: string,
+    content: JsonContent,
+  ): boolean {
+    return (
+      this.runtimes
+        .get(draftId)
+        ?.applyRecoveryUpgrade(previousFingerprint, content) ?? true
+    );
   }
 
   reopen(draftId: string): void {
