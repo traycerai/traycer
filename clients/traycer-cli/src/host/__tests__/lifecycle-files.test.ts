@@ -1005,6 +1005,7 @@ describe("writeSupervisorRecords claim cleanup", () => {
     writeFileSync(legacy, "legacy");
     let recycled: string | null = null;
     if (process.platform !== "win32") {
+      expect(fingerprint).not.toBeNull();
       recycled = recordClaimPath(path, "release", {
         pid: process.pid,
         fingerprint: "different-process-start",
