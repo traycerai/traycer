@@ -405,7 +405,7 @@ export interface EpicRecordsReplica extends Replica<
   stampWriteCommand(command: CommandRecord<EpicWriteCommandIntent>): boolean;
 
   /** Settle in-flight attachment reads and drop the projector. */
-  detach(): void;
+  detach(keepFrozenProjection: boolean): void;
   /**
    * Bind the LANE head instead of the root `Y.Doc`, and feed it.
    *
@@ -2258,11 +2258,13 @@ export function createEpicRecordsReplica(
     beginReparentMutation,
     stampWriteCommand,
 
-    detach(): void {
+    detach(keepFrozenProjection): void {
       overlay.interruptWriteSend();
       overlay.dropLandedOnDetach();
       publishOccupiedWriteFields();
-      projector.detach();
+      // A size refusal freezes the task lanes while a unary write can still
+      // settle. Keep projecting its rollback against the last confirmed rows.
+      if (!keepFrozenProjection) projector.detach();
     },
 
     start(): void {

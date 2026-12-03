@@ -1510,6 +1510,8 @@ export function createEpicReplicaRuntime(
                   event.reason.details.code === "TASK_TOO_LARGE"
                     ? "too-large"
                     : "failed",
+                  event.reason.details.code === "TASK_TOO_LARGE" ||
+                    event.reason.details.code === "TASK_REPLICA_FULL",
                 );
               }
             });
@@ -1557,7 +1559,7 @@ export function createEpicReplicaRuntime(
               event.kind === "room-snapshot" &&
               tier.replacesDirtyBody(event.artifactRoomId, event.docGuid)
             ) {
-              fencePoolTask("replace");
+              fencePoolTask("replace", false);
               return;
             }
             delivery.batch(() => {
@@ -1588,7 +1590,10 @@ export function createEpicReplicaRuntime(
     delivery.publish({ poolTaskStatus: "status-ready" });
   }
 
-  function fencePoolTask(outcome: "replace" | "failed" | "too-large"): void {
+  function fencePoolTask(
+    outcome: "replace" | "failed" | "too-large",
+    keepFrozenProjection: boolean,
+  ): void {
     if (poolTaskFenced) return;
     poolTaskFenced = true;
     if (outcome === "replace") {
@@ -1606,7 +1611,9 @@ export function createEpicReplicaRuntime(
       records.overlay.interruptWriteSend();
       if (outcome !== "replace") abandonUnsentAdoptions();
       // A lane may be reporting this from inside its own callback.
-      environment.scheduler.scheduleMicrotask(detachTransport);
+      environment.scheduler.scheduleMicrotask(() =>
+        detachTransport(keepFrozenProjection),
+      );
       delivery.publish({
         poolTaskStatus: outcome,
         poolReplacementWriteEvidence,
@@ -1840,7 +1847,7 @@ export function createEpicReplicaRuntime(
       !poolPermissionTransition &&
       reason === "authority-epoch-changed"
     ) {
-      fencePoolTask("replace");
+      fencePoolTask("replace", false);
       return;
     }
     delivery.batch(() => {
@@ -1942,7 +1949,7 @@ export function createEpicReplicaRuntime(
         ? "legacy"
         : readEpicAdapterVerdict(laneSelection.support);
     if (onPool) {
-      if (verdict === "legacy") fencePoolTask("failed");
+      if (verdict === "legacy") fencePoolTask("failed", false);
       if (verdict === "lanes") executeTransition(verdict);
       return;
     }
@@ -1980,7 +1987,7 @@ export function createEpicReplicaRuntime(
     if (disposed) return;
     if (installedArm !== "lanes") return;
     if (onPool) {
-      fencePoolTask("failed");
+      fencePoolTask("failed", false);
       return;
     }
     executeTransition("legacy");
@@ -2106,7 +2113,7 @@ export function createEpicReplicaRuntime(
     }
   }
 
-  function detachTransport(): void {
+  function detachTransport(keepFrozenProjection: boolean): void {
     if (disposed || transportDetached) return;
     transportDetached = true;
     tier.cancelCarryWaiters();
@@ -2114,7 +2121,7 @@ export function createEpicReplicaRuntime(
     // Fence incoming frames and end subscriptions while keeping the local
     // replica and its unsynced work available for the registry to retain.
     delivery.batch(() => {
-      records.detach();
+      records.detach(keepFrozenProjection);
       detachWhateverIsOpen("transport-only");
       control.noteTransportDetached();
     });
@@ -2616,7 +2623,7 @@ export function createEpicReplicaRuntime(
     readAttachmentBytes: (hash, signal) =>
       records.readAttachmentBytes(hash, signal),
 
-    detachTransport,
+    detachTransport: () => detachTransport(false),
 
     dispose(): void {
       if (disposed) return;
