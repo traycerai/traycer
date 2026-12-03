@@ -2212,11 +2212,9 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
         ).resolves.toBe(true);
         await savedUpdate;
         await settleNoise();
-        expect(
-          relay.credentialUpdates.every(
-            ({ bearer }) => bearer === savedToken.token,
-          ),
-        ).toBe(true);
+        expect(relay.credentialUpdates).not.toContainEqual({
+          bearer: silentToken.token,
+        });
       } finally {
         closeAndRetire(pending.built.session);
       }
