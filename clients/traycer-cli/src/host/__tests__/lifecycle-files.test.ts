@@ -347,12 +347,21 @@ describe("writeSupervisorRecords / removeSupervisorRecords", () => {
     ).resolves.toBeUndefined();
   });
 
-  it.each(["supervisor-run.json", "supervisor.json"] as const)(
-    "a %s that a successor replaces in the rename window reads as claimed aside, and a writer at the put-back keeps the name",
-    async (recordName) => {
+  it.each([
+    ["supervisor-run.json", "gone"],
+    ["supervisor.json", "gone"],
+    ["supervisor-run.json", "may still run"],
+    ["supervisor.json", "may still run"],
+  ] as const)(
+    "a %s that a successor replaces in the rename window reads as claimed aside, and a writer at the put-back keeps the name (successor %s)",
+    async (recordName, successor) => {
+      // A pid that has exited is gone; this process's parent may still run,
+      // and with no start identity recorded nothing proves it gone.
+      const successorPid =
+        successor === "gone" ? await exitedPid() : process.ppid;
       const successorRunState = {
         v: 1 as const,
-        supervisorPid: process.pid + 2,
+        supervisorPid: successorPid,
         supervisorStartIdentity: null,
         admission: "foreground" as const,
         origin: null,
@@ -373,7 +382,7 @@ describe("writeSupervisorRecords / removeSupervisorRecords", () => {
       const { supervisorRecordPath, serializeSupervisorRecord } =
         await import("@traycer/protocol/config/supervisor-record");
       const successorRecordText = serializeSupervisorRecord({
-        ...buildRecords(process.pid + 2).record,
+        ...buildRecords(successorPid).record,
         startIdentity: null,
         admittedAs: "foreground",
       });
@@ -438,11 +447,17 @@ describe("writeSupervisorRecords / removeSupervisorRecords", () => {
         cause: "record-claimed-aside",
       });
       expect(await fs.readFile(target, "utf8")).toBe(thirdText);
-      expect(
-        (await fs.readdir(dirname(target))).filter((name) =>
-          name.startsWith(`${recordName}.`),
-        ),
-      ).toEqual([]);
+      const claims = (await fs.readdir(dirname(target))).filter((name) =>
+        name.startsWith(`${recordName}.`),
+      );
+      if (successor === "gone") {
+        expect(claims).toEqual([]);
+      } else {
+        expect(claims).toHaveLength(1);
+        expect(
+          await fs.readFile(join(dirname(target), claims[0] ?? ""), "utf8"),
+        ).toBe(successorText);
+      }
     },
   );
 });
@@ -511,6 +526,120 @@ describe("reclaimSupervisorRecords ownership", () => {
     await expect(
       fs.access(supervisorRunStatePath(ENVIRONMENT)),
     ).rejects.toMatchObject({ code: "ENOENT" });
+  });
+});
+
+describe("reclaimSupervisorRecords takes back the latest write only", () => {
+  it("takes back its latest run state, not older ones dead claimers stranded, and its next write sweeps the older", async () => {
+    const {
+      reclaimSupervisorRecords,
+      supervisorRunStatePath,
+      writeSupervisorRecords,
+    } = await import("../lifecycle-files");
+    const { readFile, readdir, rename, stat } =
+      await import("node:fs/promises");
+    const records = buildRecords(process.pid);
+    const owned = (updatedAt: string): SupervisorRecords => ({
+      record: records.record,
+      runState: {
+        ...records.runState,
+        supervisorStartIdentity: OWNER_IDENTITY,
+        updatedAt,
+      },
+    });
+    const runPath = supervisorRunStatePath(ENVIRONMENT);
+    await writeSupervisorRecords(
+      ENVIRONMENT,
+      owned("2026-09-24T00:00:00.000Z"),
+    );
+    const older = await readFile(runPath, "utf8");
+    await writeSupervisorRecords(
+      ENVIRONMENT,
+      owned("2026-09-24T00:00:05.000Z"),
+    );
+    const latest = await readFile(runPath, "utf8");
+    const latestIno = (await stat(runPath)).ino;
+    const deadPid = await exitedPid();
+    const claimOf = (): string =>
+      recordClaimPath(runPath, "release", { pid: deadPid, fingerprint: null });
+    for (let copy = 0; copy < 3; copy += 1) writeFileSync(claimOf(), older);
+    await rename(runPath, claimOf());
+
+    const claims = async (): Promise<number> =>
+      (await readdir(dirname(runPath))).filter((entry) =>
+        entry.startsWith(`${basename(runPath)}.`),
+      ).length;
+
+    await reclaimSupervisorRecords(ENVIRONMENT, {
+      pid: process.pid,
+      startIdentity: OWNER_IDENTITY,
+    });
+
+    expect(await readFile(runPath, "utf8")).toBe(latest);
+    expect((await stat(runPath)).ino).toBe(latestIno);
+    expect(await claims()).toBe(3);
+
+    await writeSupervisorRecords(
+      ENVIRONMENT,
+      owned("2026-09-24T00:00:10.000Z"),
+    );
+
+    expect(await claims()).toBe(0);
+  });
+});
+
+describe("a claim holding another supervisor that may still run", () => {
+  it("blocks the reclaim, and the owner's next write keeps it", async () => {
+    const {
+      reclaimSupervisorRecords,
+      supervisorRunStatePath,
+      writeSupervisorRecords,
+    } = await import("../lifecycle-files");
+    const { access, readFile, rename } = await import("node:fs/promises");
+    const records = buildRecords(process.pid);
+    const owned = (updatedAt: string): SupervisorRecords => ({
+      record: records.record,
+      runState: {
+        ...records.runState,
+        supervisorStartIdentity: OWNER_IDENTITY,
+        updatedAt,
+      },
+    });
+    const runPath = supervisorRunStatePath(ENVIRONMENT);
+    await writeSupervisorRecords(
+      ENVIRONMENT,
+      owned("2026-09-24T00:00:00.000Z"),
+    );
+    const ownLatest = await readFile(runPath, "utf8");
+    const othersLatest = `${JSON.stringify(buildRecords(process.ppid).runState, null, 2)}\n`;
+    writeFileSync(runPath, othersLatest);
+    const deadPid = await exitedPid();
+    const ownClaim = recordClaimPath(runPath, "release", {
+      pid: deadPid,
+      fingerprint: null,
+    });
+    const othersClaim = recordClaimPath(runPath, "release", {
+      pid: deadPid,
+      fingerprint: null,
+    });
+    writeFileSync(ownClaim, ownLatest);
+    await rename(runPath, othersClaim);
+
+    await reclaimSupervisorRecords(ENVIRONMENT, {
+      pid: process.pid,
+      startIdentity: OWNER_IDENTITY,
+    });
+
+    await expect(access(runPath)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(access(ownClaim)).resolves.toBeUndefined();
+
+    await writeSupervisorRecords(
+      ENVIRONMENT,
+      owned("2026-09-24T00:00:05.000Z"),
+    );
+
+    expect(await readFile(othersClaim, "utf8")).toBe(othersLatest);
+    await expect(access(ownClaim)).rejects.toMatchObject({ code: "ENOENT" });
   });
 });
 
@@ -1188,6 +1317,67 @@ describe("readInheritableRunOwnership", () => {
     );
     expect(kept).toHaveProperty("owesSuccessor", true);
     expect(await fs.stat(path).catch(() => null)).toBeNull();
+  });
+
+  it("keeps a successor that may still run under the inheritance claim, held for this process's life, when the name is taken at the put-back", async () => {
+    const successorText = `${JSON.stringify(
+      {
+        v: 1,
+        supervisorPid: process.ppid,
+        supervisorStartIdentity: null,
+        admission: "unattended",
+        origin: null,
+        adopted: false,
+        lastPresence: null,
+        updatedAt: "2026-09-24T00:05:00.000Z",
+      },
+      null,
+      2,
+    )}\n`;
+    const takenText = "taken at the put-back";
+    vi.doMock("node:fs/promises", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("node:fs/promises")>();
+      return {
+        ...actual,
+        rename: async (source: string, destination: string) => {
+          if (source === renameWindow.target && !renameWindow.intercepted) {
+            renameWindow.intercepted = true;
+            await actual.rm(source, { force: true });
+            await actual.writeFile(source, successorText);
+          }
+          await actual.rename(source, destination);
+        },
+        link: async (existingPath: string, newPath: string) => {
+          if (newPath === renameWindow.target) {
+            await actual.writeFile(newPath, takenText);
+          }
+          return actual.link(existingPath, newPath);
+        },
+      };
+    });
+    await writePredecessor({ adopted: false, identity: null });
+    const { readInheritableRunOwnership, supervisorRunStatePath } =
+      await import("../lifecycle-files");
+    const path = supervisorRunStatePath(ENVIRONMENT);
+    renameWindow.target = path;
+
+    expect(await readInheritableRunOwnership(ENVIRONMENT)).toBeNull();
+
+    const fs = await import("node:fs/promises");
+    expect(await fs.readFile(path, "utf8")).toBe(takenText);
+    const claims = (await fs.readdir(dirname(path))).filter((name) =>
+      name.startsWith("supervisor-run.json."),
+    );
+    expect(claims).toHaveLength(1);
+    expect(claims[0]?.endsWith(".inherit")).toBe(true);
+    expect(
+      await fs.readFile(join(dirname(path), claims[0] ?? ""), "utf8"),
+    ).toBe(successorText);
+    await fs.rm(path);
+    expect(await readRecordProvingAbsence(path)).toEqual({
+      kind: "unreadable",
+      cause: "record-claimed-aside",
+    });
   });
 
   it.each(["dead", "alive-different"] as const)(

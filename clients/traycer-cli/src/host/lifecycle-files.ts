@@ -7,6 +7,7 @@ import {
   reclaimOwnRecord,
   recordClaimPath,
   removeStaleRecordClaims,
+  type ClassifyClaimedRecord,
   type RecordClaimSuffix,
 } from "@traycer/protocol/config/record-claim";
 import {
@@ -40,7 +41,10 @@ import {
   type ProcessStartIdentity,
 } from "@traycer/protocol/host/lifecycle";
 import type { Environment } from "../runner/environment";
-import { verifyProcessIdentityAsync } from "../store/process-identity";
+import {
+  getPublishedProcessIdentityVerdict,
+  verifyProcessIdentityAsync,
+} from "../store/process-identity";
 import { hostHomeDir } from "../store/paths";
 import { HOST_START_ORIGINS, type HostStartOrigin } from "./lifecycle-origin";
 import { writeTextAtomically } from "./lifecycle-probe";
@@ -534,7 +538,7 @@ export async function readInheritableRunOwnership(
     inherited = null;
   }
   if (inherited === null) {
-    await restoreWhileVacant(claimed, path);
+    await restoreWhileVacant(claimed, path, runStateSupervisor);
   } else {
     await rm(claimed, { force: true }).catch(() => undefined);
   }
@@ -595,20 +599,48 @@ async function claimPath(
 
 /**
  * Put a privately claimed record back at `path` only while that name is
- * vacant: `link` fails with EEXIST when it is taken, so a record written in
- * between wins, and the claim is removed. Any other failure keeps the claim
- * under its private name rather than deleting the only copy of the record.
+ * vacant: `link` fails with EEXIST when it is taken, so a record put there in
+ * between keeps the name. That record is not proven newer - it may be an
+ * older one its owner took back (`reclaimOwnRecord`) - so the claimed record
+ * is removed then only when its own process is provably gone
+ * (`recordedProcessGone`). Otherwise, and on any other failure, it stays
+ * under its private name rather than losing the only copy. A supervisor's
+ * exit and the owed mark are on their way out, so their claim goes stale and
+ * is then its record's owner's to take back, or the sweep's once that owner
+ * is gone. Inheritance runs in a supervisor that goes on running: a live
+ * successor's run state it keeps this way stays under a claim held for that
+ * supervisor's life, which its owner cannot take back meanwhile, while the
+ * name holds the record put there in between.
  */
 async function restoreWhileVacant(
   claimed: string,
   path: string,
+  recorded: (text: string) => RecordedSupervisor | null,
 ): Promise<void> {
   try {
     await link(claimed, path);
   } catch (cause) {
     if (!isExistingFile(cause)) return;
+    const read = await readRegularFileNoFollow(claimed).catch(() => null);
+    if (read?.kind !== "text") return;
+    if (!(await recordedProcessGone(recorded(read.text)))) return;
   }
   await rm(claimed, { force: true }).catch(() => undefined);
+}
+
+/**
+ * Whether the supervisor a record names is provably gone: no record at all,
+ * or a pid that is dead or now another process.
+ */
+async function recordedProcessGone(
+  recorded: RecordedSupervisor | null,
+): Promise<boolean> {
+  if (recorded === null) return true;
+  const verdict = await getPublishedProcessIdentityVerdict(
+    recorded.pid,
+    recorded.startIdentity,
+  );
+  return verdict === "dead" || verdict === "mismatch";
 }
 
 /**
@@ -673,7 +705,7 @@ export async function markSupervisorRunOwed(
   } catch {
     // Left as it was: restored below unmarked.
   }
-  await restoreWhileVacant(claimed, path);
+  await restoreWhileVacant(claimed, path, runStateSupervisor);
 }
 
 // ---- the supervisor's own records -------------------------------------------
@@ -700,6 +732,68 @@ export function supervisorRunAdmittedAs(
 }
 
 /**
+ * The text this process last wrote to each supervisor record, by path: the
+ * one record of its own `reclaimSupervisorRecords` takes back.
+ */
+const latestWrittenRecordText = new Map<string, string>();
+
+async function writeOwnRecord(path: string, text: string): Promise<void> {
+  await writeTextAtomically(path, text);
+  latestWrittenRecordText.set(path, text);
+}
+
+/** The supervisor a record names, as the classifier reads it. */
+interface RecordedSupervisor {
+  readonly pid: number;
+  readonly startIdentity: ProcessStartIdentity | null;
+}
+
+/**
+ * What a supervisor record held under a claim is to `owner`
+ * (`ClaimedRecordVerdict`): its own latest write, `superseded` when it is
+ * an older write of its own, no record, or a record whose supervisor is
+ * provably gone (dead, or its pid another process now), and `other` for a
+ * supervisor that may still run.
+ */
+function classifySupervisorClaim(
+  path: string,
+  owner: RecordedSupervisor,
+  recordedSupervisor: (text: string) => RecordedSupervisor | null,
+): ClassifyClaimedRecord {
+  return async (text) => {
+    const recorded = recordedSupervisor(text);
+    if (recorded === null) return "superseded";
+    if (
+      owner.startIdentity !== null &&
+      recorded.pid === owner.pid &&
+      recorded.startIdentity === owner.startIdentity
+    ) {
+      return text === latestWrittenRecordText.get(path)
+        ? "own-latest"
+        : "superseded";
+    }
+    return (await recordedProcessGone(recorded)) ? "superseded" : "other";
+  };
+}
+
+function runStateSupervisor(text: string): RecordedSupervisor | null {
+  const record = parseSupervisorRunStateText(text);
+  return record === null
+    ? null
+    : {
+        pid: record.supervisorPid,
+        startIdentity: record.supervisorStartIdentity,
+      };
+}
+
+function recordSupervisor(text: string): RecordedSupervisor | null {
+  const record = parseSupervisorRecordText(text);
+  return record === null
+    ? null
+    : { pid: record.pid, startIdentity: record.startIdentity };
+}
+
+/**
  * Publish `supervisor.json` and `supervisor-run.json`. The run state first:
  * `supervisor.json` is what tells a reader a capable supervisor is running,
  * so it lands only once the facts that reader will want next are on disk.
@@ -717,11 +811,11 @@ export async function writeSupervisorRecords(
 ): Promise<void> {
   const runStatePath = supervisorRunStatePath(environment);
   const recordPath = supervisorRecordPath(hostHomeDir(environment));
-  await writeTextAtomically(
+  await writeOwnRecord(
     runStatePath,
     `${JSON.stringify(records.runState, null, 2)}\n`,
   );
-  await writeTextAtomically(
+  await writeOwnRecord(
     recordPath,
     serializeSupervisorRecord({
       ...records.record,
@@ -729,45 +823,46 @@ export async function writeSupervisorRecords(
       admittedAs: supervisorRunAdmittedAs(records.runState.admission),
     }),
   );
-  // The new owner's publish is where a claim its claimer died holding goes.
-  await removeStaleRecordClaims(runStatePath);
-  await removeStaleRecordClaims(recordPath);
+  // The owner's publish is where a claim its claimer died holding goes.
+  const owner: RecordedSupervisor = {
+    pid: records.runState.supervisorPid,
+    startIdentity: records.runState.supervisorStartIdentity,
+  };
+  await removeStaleRecordClaims(
+    runStatePath,
+    classifySupervisorClaim(runStatePath, owner, runStateSupervisor),
+  );
+  await removeStaleRecordClaims(
+    recordPath,
+    classifySupervisorClaim(recordPath, owner, recordSupervisor),
+  );
 }
 
 /**
  * Take this supervisor's records back from a claim a dead claimer left them
- * under (`reclaimOwnRecord`). A record is this supervisor's when it names
- * both its pid and its start identity, so a record a killed predecessor left
- * under a recycled pid is never taken; a supervisor whose own identity could
- * not be read takes nothing. The supervisor calls it on every lifecycle
- * observer tick, so a stranded record is back within one tick. Never throws.
+ * under (`reclaimOwnRecord`). Only exactly what this process last wrote to
+ * that path is taken back: it names the supervisor's pid and start identity,
+ * so a record a killed predecessor left under a recycled pid is never taken,
+ * and it is its latest, so an older record of its own is never published in
+ * its place. A supervisor whose own identity could not be read takes
+ * nothing. Nothing is taken while a claim holds another supervisor's record
+ * that may still run. The supervisor calls it on every lifecycle observer
+ * tick, so a stranded record is back within one tick. Never throws.
  */
 export async function reclaimSupervisorRecords(
   environment: Environment,
-  owner: {
-    readonly pid: number;
-    readonly startIdentity: ProcessStartIdentity | null;
-  },
+  owner: RecordedSupervisor,
 ): Promise<void> {
   if (owner.startIdentity === null) return;
-  await reclaimOwnRecord(supervisorRunStatePath(environment), (text) => {
-    const record = parseSupervisorRunStateText(text);
-    return (
-      record !== null &&
-      record.supervisorPid === owner.pid &&
-      record.supervisorStartIdentity === owner.startIdentity
-    );
-  }).catch(() => undefined);
+  const runStatePath = supervisorRunStatePath(environment);
   await reclaimOwnRecord(
-    supervisorRecordPath(hostHomeDir(environment)),
-    (text) => {
-      const record = parseSupervisorRecordText(text);
-      return (
-        record !== null &&
-        record.pid === owner.pid &&
-        record.startIdentity === owner.startIdentity
-      );
-    },
+    runStatePath,
+    classifySupervisorClaim(runStatePath, owner, runStateSupervisor),
+  ).catch(() => undefined);
+  const recordPath = supervisorRecordPath(hostHomeDir(environment));
+  await reclaimOwnRecord(
+    recordPath,
+    classifySupervisorClaim(recordPath, owner, recordSupervisor),
   ).catch(() => undefined);
 }
 
@@ -825,12 +920,14 @@ export async function removeSupervisorRecords(
       supervisorRunStatePath(environment),
       (text) =>
         parseSupervisorRunStateText(text)?.supervisorPid === supervisorPid,
+      runStateSupervisor,
     );
     if (runState === "left") return;
   }
   await removeIfOwned(
     supervisorRecordPath(hostHomeDir(environment)),
     (text) => parseSupervisorRecordText(text)?.pid === supervisorPid,
+    recordSupervisor,
   );
 }
 
@@ -844,6 +941,7 @@ type OwnedRecordRemoval = "cleared" | "left";
 async function removeIfOwned(
   path: string,
   owned: (text: string) => boolean,
+  recorded: (text: string) => RecordedSupervisor | null,
 ): Promise<OwnedRecordRemoval> {
   const before = await readRegularFileNoFollow(path).catch(() => null);
   if (before === null || before.kind === "unreadable") return "left";
@@ -861,7 +959,7 @@ async function removeIfOwned(
     await rm(claimed, { force: true }).catch(() => undefined);
     return "cleared";
   }
-  await restoreWhileVacant(claimed, path);
+  await restoreWhileVacant(claimed, path, recorded);
   return "cleared";
 }
 

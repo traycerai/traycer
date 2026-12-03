@@ -3,6 +3,7 @@ import { link, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import {
+  getPublishedProcessIdentityVerdict,
   probeProcessExistenceWithoutSpawn,
   verifyProcessIdentityAsync,
   type ProcessIdentityVerdict,
@@ -34,6 +35,7 @@ import {
   recordClaimPath,
   removeStaleRecordClaims,
   unreadableRecordVerdict,
+  type ClassifyClaimedRecord,
 } from "@traycer/protocol/config/record-claim";
 import {
   parseSupervisorRecordText,
@@ -163,6 +165,8 @@ export class HostLifecyclePolicyStore {
    * `supervisorRecordIsStale`.
    */
   private supervisorVerdict: SupervisorVerdictMemo | null = null;
+  /** The text of this process's latest presence write: what `reclaimOwnPresence` takes back. */
+  private latestPresenceText: string | null = null;
 
   constructor(options: HostLifecyclePolicyStoreOptions) {
     this.policyPath = hostLifecyclePolicyPath(options.hostHomeDir);
@@ -456,12 +460,14 @@ export class HostLifecyclePolicyStore {
       policyRev,
       writtenAt: this.now().toISOString(),
     };
-    await writeTextAtomically(
-      this.presencePath,
-      serializeDesktopPresence(presence),
-    );
+    const text = serializeDesktopPresence(presence);
+    await writeTextAtomically(this.presencePath, text);
+    this.latestPresenceText = text;
     // The owner's write is where a claim its claimer died holding goes.
-    await removeStaleRecordClaims(this.presencePath);
+    await removeStaleRecordClaims(
+      this.presencePath,
+      this.classifyPresenceClaim(identity),
+    );
     log.info("[host-lifecycle] presence written", { onExit, rev: policyRev });
     return "written";
   }
@@ -469,22 +475,50 @@ export class HostLifecyclePolicyStore {
   /**
    * Take this process's presence back from a claim a dead claimer left it
    * under (`reclaimOwnRecord`): another desktop that renamed it aside on its
-   * way out and was killed before it linked it back. A record is this
-   * process's when it names both its pid and its start identity. Called on
-   * every observation, so the supervisor's stop clock never runs out on a
-   * presence stranded that way. Never throws.
+   * way out and was killed before it linked it back. Only exactly this
+   * process's latest presence write (`latestPresenceText`) is taken back: it
+   * names both its pid and its start identity, and an older presence of its
+   * own is never published in its place. Nothing is taken while a claim holds
+   * another desktop's presence that may still run. Called on every
+   * observation, so the supervisor's stop clock never runs out on a presence
+   * stranded that way. Never throws.
    */
   async reclaimOwnPresence(): Promise<void> {
     const identity = await this.readOwnStartIdentity();
     if (identity === null) return;
-    await reclaimOwnRecord(this.presencePath, (text) => {
+    await reclaimOwnRecord(
+      this.presencePath,
+      this.classifyPresenceClaim(identity),
+    ).catch(() => undefined);
+  }
+
+  /**
+   * What a presence held under a claim is to this process
+   * (`ClaimedRecordVerdict`): its own latest write; `superseded` when it is
+   * an older write of its own, no record, or a desktop that is provably gone
+   * (dead, or its pid another process now); `other` for a desktop that may
+   * still run.
+   */
+  private classifyPresenceClaim(
+    identity: ProcessStartIdentity,
+  ): ClassifyClaimedRecord {
+    return async (text) => {
       const presence = parseDesktopPresenceText(text);
-      return (
-        presence !== null &&
+      if (presence === null) return "superseded";
+      if (
         presence.pid === this.ownPid &&
         presence.processStartIdentity === identity
+      ) {
+        return text === this.latestPresenceText ? "own-latest" : "superseded";
+      }
+      const verdict = await getPublishedProcessIdentityVerdict(
+        presence.pid,
+        presence.processStartIdentity,
       );
-    }).catch(() => undefined);
+      return verdict === "dead" || verdict === "mismatch"
+        ? "superseded"
+        : "other";
+    };
   }
 
   /**
@@ -496,8 +530,9 @@ export class HostLifecyclePolicyStore {
    * name, check the owner again, and put back a record that is not ours - one
    * that replaced ours between the read and the rename - only while the
    * canonical name is still vacant, so a record written in between is never
-   * overwritten. A reader that acts on `absent` counts the claim as the record
-   * while it is aside. Best-effort: a failure leaves our record, which the
+   * overwritten; when it is taken, the claimed record is kept under its claim
+   * unless its desktop is provably gone. A reader that acts on `absent` counts
+   * the claim as the record while it is aside. Best-effort: a failure leaves our record, which the
    * supervisor reads by pid + identity once this process is gone.
    */
   async removeOwnPresence(): Promise<void> {
@@ -532,7 +567,16 @@ export class HostLifecyclePolicyStore {
     try {
       await link(claimed, this.presencePath);
     } catch {
-      // The canonical name was taken in between: that newer record wins.
+      // The name was taken in between, by a record not proven newer - an
+      // older one its owner took back, perhaps. The claimed presence goes
+      // only when its desktop is provably gone; otherwise it stays under
+      // this claim, which is stale once this process has exited.
+      if (
+        text === null ||
+        (await this.classifyPresenceClaim(identity)(text)) !== "superseded"
+      ) {
+        return;
+      }
     }
     await rm(claimed, { force: true }).catch(() => undefined);
   }
