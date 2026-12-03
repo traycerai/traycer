@@ -1,0 +1,108 @@
+import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { access } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  ownPidStartFingerprintAsync,
+  queryPidStartFingerprintAsync,
+} from "../credentials-lock";
+import {
+  readRecordProvingAbsence,
+  recordClaimPath,
+  removeStaleRecordClaims,
+} from "../record-claim";
+
+let workDir: string;
+
+beforeEach(() => {
+  workDir = mkdtempSync(join(tmpdir(), "record-claim-test-"));
+});
+
+afterEach(() => {
+  rmSync(workDir, { recursive: true, force: true });
+});
+
+async function exitedPid(): Promise<number> {
+  const child = spawn(process.execPath, ["-e", "process.exit(0)"]);
+  await new Promise<void>((resolve, reject) => {
+    child.once("error", reject);
+    child.once("exit", () => resolve());
+  });
+  if (child.pid === undefined) throw new Error("child process had no pid");
+  return child.pid;
+}
+
+describe("record claim absence proof", () => {
+  it("treats a dead claimer as absent and removes only its stale claim on sweep", async () => {
+    const path = join(workDir, "supervisor.json");
+    const deadPid = await exitedPid();
+    const deadFingerprint = await queryPidStartFingerprintAsync(deadPid);
+    const stale = recordClaimPath(path, "release", {
+      pid: deadPid,
+      fingerprint: deadFingerprint,
+    });
+    const held = recordClaimPath(path, "owed", {
+      pid: process.pid,
+      fingerprint: await ownPidStartFingerprintAsync(),
+    });
+    writeFileSync(stale, "stale");
+    expect(await readRecordProvingAbsence(path)).toEqual({ kind: "absent" });
+    writeFileSync(held, "held");
+    await removeStaleRecordClaims(path);
+
+    await expect(access(stale)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(access(held)).resolves.toBeUndefined();
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "treats a live pid with a different fingerprint as stale",
+    async () => {
+      const path = join(workDir, "supervisor-run.json");
+      const claim = recordClaimPath(path, "inherit", {
+        pid: process.pid,
+        fingerprint: "different-process-start",
+      });
+      writeFileSync(claim, "stale");
+
+      expect(await readRecordProvingAbsence(path)).toEqual({ kind: "absent" });
+      await removeStaleRecordClaims(path);
+
+      await expect(access(claim)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
+  it("holds a live matching claim and a live fingerprint-less legacy claim", async () => {
+    const path = join(workDir, "desktop-presence.json");
+    const fingerprint = await ownPidStartFingerprintAsync();
+    const current = recordClaimPath(path, "release", {
+      pid: process.pid,
+      fingerprint,
+    });
+    const legacy = recordClaimPath(path, "release", {
+      pid: process.pid,
+      fingerprint: null,
+    });
+    writeFileSync(legacy, "legacy");
+
+    expect(await readRecordProvingAbsence(path)).toEqual({
+      kind: "unreadable",
+      cause: "record-claimed-aside",
+    });
+    await expect(access(legacy)).resolves.toBeUndefined();
+    await expect(access(current)).rejects.toMatchObject({ code: "ENOENT" });
+
+    writeFileSync(current, "current");
+    expect(await readRecordProvingAbsence(path)).toEqual({
+      kind: "unreadable",
+      cause: "record-claimed-aside",
+    });
+    await expect(access(current)).resolves.toBeUndefined();
+
+    await removeStaleRecordClaims(path);
+
+    await expect(access(current)).resolves.toBeUndefined();
+    await expect(access(legacy)).resolves.toBeUndefined();
+  });
+});

@@ -17,7 +17,7 @@ import {
 } from "../service/registration-owner";
 import { hostHomeDir } from "../store/paths";
 import {
-  readSupervisorRecord,
+  readSupervisorRecordProvingAbsence,
   readSupervisorRunState,
   type SupervisorRunAdmission,
 } from "./lifecycle-files";
@@ -226,8 +226,10 @@ type RecordedHostAdmission =
 async function readRecordedHostAdmission(
   environment: Environment,
 ): Promise<RecordedHostAdmission> {
+  // `none` lets the update go ahead, so a supervisor record claimed aside
+  // reads `unreadable` (`unknown`), never `absent`.
   const [supervisor, run, published] = await Promise.all([
-    readSupervisorRecord(environment),
+    readSupervisorRecordProvingAbsence(hostHomeDir(environment)),
     readSupervisorRunState(environment),
     readHostPidMetadataEvidence(environment),
   ]);

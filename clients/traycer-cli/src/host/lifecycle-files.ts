@@ -1,8 +1,13 @@
-import { randomUUID } from "node:crypto";
 import { link, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import { readRegularFileNoFollowProvingAbsence } from "@traycer/protocol/config/host-update-attempt-fs";
+import { ownPidStartFingerprintAsync } from "@traycer/protocol/config/credentials-lock";
+import {
+  readRecordProvingAbsence,
+  recordClaimPath,
+  removeStaleRecordClaims,
+  type RecordClaimSuffix,
+} from "@traycer/protocol/config/record-claim";
 import {
   readRegularFileNoFollow,
   type RegularFileNoFollowRead,
@@ -58,12 +63,12 @@ import { writeTextAtomically } from "./lifecycle-probe";
  * Most decisions treat `absent`, `invalid` and `unreadable` alike: the policy
  * as Background, a presence as not there, a supervisor record as an old
  * supervisor; `host doctor` keeps them apart to name a broken file. A decision
- * that skips a protective step on `absent` alone, with no later read before it
- * acts, reads with `readRegularFileNoFollowProvingAbsence`, so a record that
- * appears between
- * the failed open and the look after it is `unreadable`, never `absent`:
- * run-ownership inheritance (`readInheritableRunOwnership`), and the
- * teardowns that read `readSupervisorRecordProvingAbsence`.
+ * that acts on `absent` reads with `readRecordProvingAbsence`, so a record
+ * that appears between the failed open and the look after it, or one a
+ * writer has claimed aside to check whose it is, is `unreadable`, never
+ * `absent`: run-ownership inheritance (`readInheritableRunOwnership`), the
+ * teardowns that read `readSupervisorRecordProvingAbsence`, and the lifecycle
+ * observer's presence (`readDesktopPresenceProvingAbsence`).
  */
 
 export type LifecycleRecordRead<T> =
@@ -192,6 +197,22 @@ export function readDesktopPresence(
 }
 
 /**
+ * The presence for a decision that acts on `absent`: the supervisor's park
+ * rule at admission and the lifecycle observer, whose stop clock and in-lock
+ * teardown read run on it. A presence another desktop has claimed aside on
+ * its way out is `unreadable`.
+ */
+export function readDesktopPresenceProvingAbsence(
+  environment: Environment,
+): Promise<LifecycleRecordRead<DesktopPresence>> {
+  return readLifecycleRecord(
+    desktopPresencePath(hostHomeDir(environment)),
+    parseDesktopPresenceText,
+    readRecordProvingAbsence,
+  );
+}
+
+/**
  * Is the desktop that wrote a presence record still running?
  *
  * - `alive` - its pid is running AND the kernel's start identity matches the
@@ -255,10 +276,10 @@ export function readSupervisorRecordIn(
 }
 
 /**
- * The supervisor record for a teardown that leaves the supervisor out of what
- * it stops and waits for on `absent`: a record that appears between the
- * failed open and the look after it (a supervisor publishing, or one restoring
- * another's record it claimed on exit) is `unreadable`, never `absent`.
+ * The supervisor record for a decision that acts on `absent`: a record that
+ * appears between the failed open and the look after it (a supervisor
+ * publishing), or one claimed aside by an exiting supervisor checking whose
+ * it is, is `unreadable`, never `absent`.
  */
 export function readSupervisorRecordProvingAbsence(
   home: string,
@@ -266,7 +287,7 @@ export function readSupervisorRecordProvingAbsence(
   return readLifecycleRecord(
     supervisorRecordPath(home),
     parseSupervisorRecordText,
-    readRegularFileNoFollowProvingAbsence,
+    readRecordProvingAbsence,
   );
 }
 
@@ -407,6 +428,17 @@ export function readSupervisorRunState(
   );
 }
 
+/** {@link readSupervisorRunState} for a decision that acts on `absent`. */
+export function readSupervisorRunStateProvingAbsence(
+  environment: Environment,
+): Promise<LifecycleRecordRead<SupervisorRunState>> {
+  return readLifecycleRecord(
+    supervisorRunStatePath(environment),
+    parseSupervisorRunStateText,
+    readRecordProvingAbsence,
+  );
+}
+
 /** The ownership a successor supervisor continues from its predecessor's run. */
 export interface InheritedRunOwnership {
   readonly adopted: true;
@@ -453,11 +485,15 @@ export interface InheritedRunOwnership {
  *
  * The owed run state is claimed first, by renaming it to a private name - the
  * one-winner step `markSupervisorRunOwed` uses - so of two successors that
- * start together exactly one can inherit; the other finds nothing owed. Every
- * check reads the claim, and `supervisor.json` is read after all of them, so a
- * supervisor that published at any point before that read refuses. A refusal,
- * or a throw anywhere in between, puts the claim back while the name is still
- * vacant, so a refused run stays owed and a newer run state is never replaced.
+ * start together exactly one can inherit; the other finds nothing owed. Only
+ * a run state that already reads as owed is claimed, so a running
+ * supervisor's run state is never moved aside; one that replaces it between
+ * that read and the rename fails the checks on the claim and is put back.
+ * Every check reads the claim, and `supervisor.json` is read after all of
+ * them, so a supervisor that published at any point before that read refuses.
+ * A refusal, or a throw anywhere in between, puts the claim back while the
+ * name is still vacant, so a refused run stays owed and a newer run state is
+ * never replaced.
  *
  * Not closed here: a supervisor that publishes after that last read and before
  * this one publishes its own starts beside a run already taken. That is the
@@ -478,7 +514,12 @@ export async function readInheritableRunOwnership(
   environment: Environment,
 ): Promise<InheritedRunOwnership | null> {
   const path = supervisorRunStatePath(environment);
-  const claimed = claimPath(path, "inherit");
+  if (
+    (await readRecordTextOrNull(path, parseOwedSupervisorRunStateText)) === null
+  ) {
+    return null;
+  }
+  const claimed = await claimPath(path, "inherit");
   try {
     await rename(path, claimed);
   } catch {
@@ -520,18 +561,35 @@ async function inheritClaimedRunState(
     startIdentity: predecessor.supervisorStartIdentity,
   });
   if (verdict !== "dead" && verdict !== "alive-different") return null;
-  const supervisor = await readRegularFileNoFollowProvingAbsence(
+  const supervisor = await readRecordProvingAbsence(
     supervisorRecordPath(hostHomeDir(environment)),
   );
   if (supervisor.kind !== "absent") return null;
   return { adopted: true, lastPresence: predecessor.lastPresence };
 }
 
-/** The suffixes of the private names records are claimed under. */
-type ClaimSuffix = "inherit" | "owed" | "release";
+/**
+ * The record at `path` when it parses, read without claiming it; `null` for
+ * anything else. A writer asks this first and claims only a record it will
+ * act on, so a record that is not its own is never moved aside.
+ */
+async function readRecordTextOrNull<T>(
+  path: string,
+  parse: (text: string) => T | null,
+): Promise<T | null> {
+  const read = await readRegularFileNoFollow(path).catch(() => null);
+  return read !== null && read.kind === "text" ? parse(read.text) : null;
+}
 
-function claimPath(path: string, suffix: ClaimSuffix): string {
-  return `${path}.${process.pid}.${randomUUID()}.${suffix}`;
+/** This process's private name for `path`, stamped for stale-claim checks. */
+async function claimPath(
+  path: string,
+  suffix: RecordClaimSuffix,
+): Promise<string> {
+  return recordClaimPath(path, suffix, {
+    pid: process.pid,
+    fingerprint: await ownPidStartFingerprintAsync(),
+  });
 }
 
 /**
@@ -580,8 +638,9 @@ function parseOwedSupervisorRunStateText(
  * file still names `supervisorPid`: a successor that already published owns
  * the file, and its record is never touched.
  *
- * The same one-winner claim `removeSupervisorRecords` uses: rename to a
- * private name, rewrite only a record that is ours, and restore it only while
+ * The same one-winner claim `removeSupervisorRecords` uses: read first and
+ * leave a record that is not ours where it is, then rename ours to a private
+ * name, rewrite it only if the claim is still ours, and restore it only while
  * the canonical name is still vacant, so a record written in between wins.
  * Best-effort: an unmarked file is a run that is not continued, which is the
  * safe way to fail.
@@ -591,7 +650,9 @@ export async function markSupervisorRunOwed(
   supervisorPid: number,
 ): Promise<void> {
   const path = supervisorRunStatePath(environment);
-  const claimed = claimPath(path, "owed");
+  const ours = await readRecordTextOrNull(path, parseSupervisorRunStateText);
+  if (ours === null || ours.supervisorPid !== supervisorPid) return;
+  const claimed = await claimPath(path, "owed");
   try {
     await rename(path, claimed);
   } catch {
@@ -653,18 +714,23 @@ export async function writeSupervisorRecords(
   environment: Environment,
   records: SupervisorRecords,
 ): Promise<void> {
+  const runStatePath = supervisorRunStatePath(environment);
+  const recordPath = supervisorRecordPath(hostHomeDir(environment));
   await writeTextAtomically(
-    supervisorRunStatePath(environment),
+    runStatePath,
     `${JSON.stringify(records.runState, null, 2)}\n`,
   );
   await writeTextAtomically(
-    supervisorRecordPath(hostHomeDir(environment)),
+    recordPath,
     serializeSupervisorRecord({
       ...records.record,
       startIdentity: records.runState.supervisorStartIdentity,
       admittedAs: supervisorRunAdmittedAs(records.runState.admission),
     }),
   );
+  // The new owner's publish is where a claim its claimer died holding goes.
+  await removeStaleRecordClaims(runStatePath);
+  await removeStaleRecordClaims(recordPath);
 }
 
 /**
@@ -699,10 +765,14 @@ export type SupervisorRecordRemoval = "all" | "keep-run-state";
  * read "old supervisor, restart the host to apply" about a supervisor that
  * enforces the policy.
  *
- * The same one-winner claim the adoption proof uses (`host-start-adoption.ts`):
- * rename to a private name, check the owner, and restore a record that is not
- * ours only while the canonical name is still vacant, so a record written in
- * between is never overwritten. Best-effort: a failure leaves a stale record,
+ * The same one-winner claim the adoption proof uses (`host-start-adoption.ts`),
+ * after a read that leaves a record that is not ours where it is: rename ours
+ * to a private name, check the owner again, and restore a record that is not
+ * ours - one that replaced ours between the read and the rename - only while
+ * the canonical name is still vacant, so a record written in between is
+ * never overwritten. Readers that act on `absent` count the claim as the
+ * record while it is aside (`readRecordProvingAbsence`). Best-effort: a
+ * failure leaves a stale record,
  * which readers tell apart by the recorded pid and start identity. For `all`
  * a run state that could not be removed keeps `supervisor.json` beside it
  * (see `SupervisorRecordRemoval`).
@@ -737,7 +807,10 @@ async function removeIfOwned(
   path: string,
   owned: (text: string) => boolean,
 ): Promise<OwnedRecordRemoval> {
-  const claimed = claimPath(path, "release");
+  const before = await readRegularFileNoFollow(path).catch(() => null);
+  if (before === null || before.kind === "unreadable") return "left";
+  if (before.kind === "absent" || !owned(before.text)) return "cleared";
+  const claimed = await claimPath(path, "release");
   try {
     await rename(path, claimed);
   } catch (cause) {

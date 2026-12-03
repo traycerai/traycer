@@ -81,7 +81,7 @@ import {
 } from "../host/lifecycle-admission";
 import {
   probeDesktopPresenceLiveness,
-  readDesktopPresence,
+  readDesktopPresenceProvingAbsence,
   markSupervisorRunOwed,
   readHostLifecyclePolicy,
   readInheritableRunOwnership,
@@ -1046,7 +1046,10 @@ const defaultRunDeps: RunHostStartDeps = {
     ),
   lifecycle: {
     readPolicy: readHostLifecyclePolicy,
-    readPresence: readDesktopPresence,
+    // A presence claimed aside reads `unreadable`: admission parks on it as
+    // on `absent`, and the observer holds its stop clock.
+    readPresence: (environment) =>
+      readDesktopPresenceProvingAbsence(environment),
     probePresence: probeDesktopPresenceLiveness,
     // These two are resolved at call time, not at module load: `index.ts`
     // imports this module, and a suite that mocks `host/host-start-adoption`

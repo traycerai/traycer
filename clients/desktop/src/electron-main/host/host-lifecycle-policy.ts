@@ -9,6 +9,7 @@ import {
 } from "@traycer-clients/shared/host-lock/process-identity";
 import { readRegularFileNoFollow } from "@traycer-clients/shared/host-update";
 import { renameWithWindowsRetry } from "@traycer/protocol/config/credentials-fs";
+import { queryPidStartFingerprintAsync } from "@traycer/protocol/config/credentials-lock";
 import {
   desktopPresencePath,
   parseDesktopPresenceText,
@@ -24,6 +25,10 @@ import {
   type HostLifecycleMode,
   type HostLifecyclePolicy,
 } from "@traycer/protocol/config/host-lifecycle-policy";
+import {
+  recordClaimPath,
+  removeStaleRecordClaims,
+} from "@traycer/protocol/config/record-claim";
 import {
   parseSupervisorRecordText,
   SUPERVISOR_CAPABILITY_LIFECYCLE_POLICY_V1,
@@ -364,6 +369,8 @@ export class HostLifecyclePolicyStore {
       this.presencePath,
       serializeDesktopPresence(presence),
     );
+    // The owner's write is where a claim its claimer died holding goes.
+    await removeStaleRecordClaims(this.presencePath);
     log.info("[host-lifecycle] presence written", { onExit, rev: policyRev });
     return "written";
   }
@@ -372,31 +379,41 @@ export class HostLifecyclePolicyStore {
    * Remove the presence record, only while it still names THIS process.
    * A record another desktop instance wrote is its own and is left alone.
    *
-   * The one-winner claim `removeSupervisorRecords` uses: rename to a private
-   * name, check the owner, and put back a record that is not ours only while
-   * the canonical name is still vacant, so a record written in between is
-   * never overwritten. Best-effort: a failure leaves our record, which the
+   * The one-winner claim `removeSupervisorRecords` uses, after a read that
+   * leaves a record that is not ours where it is: rename ours to a private
+   * name, check the owner again, and put back a record that is not ours - one
+   * that replaced ours between the read and the rename - only while the
+   * canonical name is still vacant, so a record written in between is never
+   * overwritten. A reader that acts on `absent` counts the claim as the record
+   * while it is aside. Best-effort: a failure leaves our record, which the
    * supervisor reads by pid + identity once this process is gone.
    */
   async removeOwnPresence(): Promise<void> {
     const identity = await this.readOwnStartIdentity();
-    const claimed = `${this.presencePath}.${this.ownPid}.${randomUUID()}.release`;
+    if (identity === null) return;
+    const ours = (text: string | null): boolean => {
+      const presence = text === null ? null : parseDesktopPresenceText(text);
+      return (
+        presence !== null &&
+        presence.pid === this.ownPid &&
+        presence.processStartIdentity === identity
+      );
+    };
+    if (!ours(await readTextOrNull(this.presencePath))) return;
+    const claimed = recordClaimPath(this.presencePath, "release", {
+      pid: this.ownPid,
+      fingerprint: await queryPidStartFingerprintAsync(this.ownPid),
+    });
     try {
       await rename(this.presencePath, claimed);
     } catch {
       return;
     }
     const text = await readTextOrNull(claimed);
-    const presence = text === null ? null : parseDesktopPresenceText(text);
-    if (
-      presence !== null &&
-      presence.pid === this.ownPid &&
-      identity !== null &&
-      presence.processStartIdentity === identity
-    ) {
+    if (ours(text)) {
       await rm(claimed, { force: true }).catch(() => undefined);
       log.info("[host-lifecycle] presence removed", {
-        rev: presence.policyRev,
+        rev: text === null ? null : parseDesktopPresenceText(text)?.policyRev,
       });
       return;
     }

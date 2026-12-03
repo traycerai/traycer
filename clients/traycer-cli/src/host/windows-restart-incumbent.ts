@@ -1,5 +1,6 @@
 import { probeProcessExistenceWithoutSpawn } from "@traycer-clients/shared/host-lock/process-identity";
 import { readRegularFileBytesNoFollowSync } from "@traycer/protocol/config/host-update-attempt-fs";
+import { recordClaimedAsideSync } from "@traycer/protocol/config/record-claim";
 import {
   parseSupervisorRecordText,
   supervisorRecordPath,
@@ -18,8 +19,8 @@ import {
 import {
   parseSupervisorRunStateText,
   supervisorRunStatePath,
-  readSupervisorRecord,
-  readSupervisorRunState,
+  readSupervisorRecordProvingAbsence,
+  readSupervisorRunStateProvingAbsence,
 } from "./lifecycle-files";
 import {
   parseHostPidIdentity,
@@ -45,9 +46,11 @@ export type WindowsRestartIncumbent = z.infer<
 export async function readWindowsRestartIncumbent(
   environment: Environment,
 ): Promise<WindowsRestartIncumbent> {
+  // Both absent is an empty slot, which admits a restart: a record claimed
+  // aside reads `unreadable` (`unknown`) instead.
   const [run, supervisor, runtime] = await Promise.all([
-    readSupervisorRunState(environment),
-    readSupervisorRecord(environment),
+    readSupervisorRunStateProvingAbsence(environment),
+    readSupervisorRecordProvingAbsence(hostHomeDir(environment)),
     readHostPidMetadataEvidence(environment),
   ]);
   return {
@@ -125,6 +128,8 @@ export function windowsRestartSlotIsEmpty(
     if (record.kind === "not-regular") throw new Error();
     return record.bytes.toString("utf8");
   };
+  const claimedAside = (path: string): boolean =>
+    recordClaimedAsideSync(path, probeProcessExistenceWithoutSpawn);
   for (const record of [incumbent.runtime, incumbent.supervisor]) {
     // A converged stop accounts for unrecorded processes in its sweep.
     if (record !== "unknown" && !gone(record)) return false;
@@ -135,7 +140,9 @@ export function windowsRestartSlotIsEmpty(
       const record = parseHostPidIdentity(JSON.parse(runtime));
       if (record === null || !gone(record)) return false;
     }
-    const run = read(supervisorRunStatePath(environment));
+    const runPath = supervisorRunStatePath(environment);
+    const run = read(runPath);
+    if (run === null && claimedAside(runPath)) return false;
     const runRecord = run === null ? null : parseSupervisorRunStateText(run);
     if (run !== null && runRecord === null) return false;
     if (
@@ -146,8 +153,9 @@ export function windowsRestartSlotIsEmpty(
       })
     )
       return false;
-    const supervisor = read(supervisorRecordPath(hostHomeDir(environment)));
-    if (supervisor === null) return true;
+    const supervisorPath = supervisorRecordPath(hostHomeDir(environment));
+    const supervisor = read(supervisorPath);
+    if (supervisor === null) return !claimedAside(supervisorPath);
     const record = parseSupervisorRecordText(supervisor);
     return (
       record !== null &&
