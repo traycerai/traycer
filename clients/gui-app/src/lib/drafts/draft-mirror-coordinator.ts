@@ -176,7 +176,7 @@ type SessionEntry = {
 };
 
 const sessions = new Map<string, SessionEntry>();
-const closingWrites = new Set<Promise<void>>();
+const closingWrites = new Map<Promise<void>, string>();
 const sessionClients = new Map<
   string,
   VersionedHostRequester<HostRpcRegistry>
@@ -1457,8 +1457,12 @@ setLandingPlacementHostReader(() => landingAdoptionHostId);
 export async function drainDeliveredDraftWrites(
   draftIds: readonly string[],
 ): Promise<void> {
+  const delivered = new Set(draftIds);
+  const detached = [...closingWrites].flatMap(([write, id]) =>
+    delivered.has(id) ? [write] : [],
+  );
   await Promise.all([
-    ...closingWrites,
+    ...detached,
     ...[...sessions.values()].map(({ session }) =>
       session.drainWrites(draftIds),
     ),
@@ -1708,9 +1712,11 @@ export function releaseDraftMirrorSession(hostId: string): void {
   if (existing === undefined) return;
   existing.refCount -= 1;
   if (existing.refCount > 0) return;
-  const drained = existing.session.drainWrites(null).catch(() => undefined);
-  closingWrites.add(drained);
-  void drained.then(() => closingWrites.delete(drained));
+  for (const [id, promise] of existing.session.pendingWrites()) {
+    const write = promise.catch(() => undefined);
+    closingWrites.set(write, id);
+    void write.then(() => closingWrites.delete(write));
+  }
   existing.session.close();
   sessions.delete(hostId);
   sessionClients.delete(hostId);
@@ -1784,6 +1790,7 @@ export function resetDraftMirrorCoordinatorForTests(): void {
     entry.session.close();
   }
   sessions.clear();
+  closingWrites.clear();
   sessionClients.clear();
   knownLandingDraftIds.clear();
   cloudScopeIdByHost.clear();

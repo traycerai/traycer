@@ -713,9 +713,14 @@ export class DraftMirrorSession {
     this.schedule(draftId);
   }
 
+  /** Capture writes a host may still apply before close clears the chain. */
+  pendingWrites(): readonly (readonly [string, Promise<void>])[] {
+    return [...this.sendChain].map(([id, pending]) => [id, pending.promise]);
+  }
+
   /** A delivered id cannot queue new writes. Let a dispatched upsert finish. */
-  async drainWrites(draftIds: readonly string[] | null): Promise<void> {
-    const writes = (draftIds ?? [...this.sendChain.keys()]).flatMap((id) => {
+  async drainWrites(draftIds: readonly string[]): Promise<void> {
+    const writes = draftIds.flatMap((id) => {
       const pending = this.sendChain.get(id);
       return pending === undefined ? [] : [pending.promise];
     });

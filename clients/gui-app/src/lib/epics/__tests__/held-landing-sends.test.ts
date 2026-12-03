@@ -115,6 +115,10 @@ class FakeHost {
   /** While set, the host answers only once it settles. */
   beforeReply: Promise<void> | null = null;
   readonly epics = new Set<string>();
+  readonly chats = new Map<
+    string,
+    readonly { chatId: string; ownerUserId: string; originHostId: string }[]
+  >();
   /** The epics it was asked about, in order. */
   readonly asked: string[] = [];
   readonly rows = new Map<string, DraftDocument>();
@@ -188,7 +192,10 @@ class FakeHost {
   }
 
   client(messenger: Messenger): HeldLandingSendClient {
-    const request = ((method: string, params: { taskIds: string[] }) => {
+    const request = ((
+      method: string,
+      params: { taskIds: string[] } | { epicId: string },
+    ) => {
       if (!this.reachable) {
         return Promise.reject(
           new messenger.RetryableTransportError({
@@ -201,8 +208,15 @@ class FakeHost {
           }),
         );
       }
-      this.asked.push(...params.taskIds);
       const reply = this.beforeReply ?? Promise.resolve();
+      if ("epicId" in params) {
+        this.asked.push(params.epicId);
+        return reply.then(() => ({
+          kind: "snapshot",
+          chats: this.chats.get(params.epicId) ?? [],
+        }));
+      }
+      this.asked.push(...params.taskIds);
       return reply.then(() => ({
         tasks: Object.fromEntries(
           params.taskIds.map((id) => [
@@ -1042,22 +1056,39 @@ describe("a landing Send on the desktop", () => {
     expect(shownDrafts(after)).toEqual([]);
   });
 
-  it.each([
-    "no draft",
-    "same window",
-    "different window",
-    "already landed",
-    "landed with saved drafts",
-    "landed with version evidence",
-  ] as const)(
-    "settles an imported pending handoff from its original timestamp (%s)",
-    async (existing) => {
+  it.each<{
+    scenario: string;
+    drafts: "none" | "same window" | "different window" | "saved";
+    chat?: "matching" | "different ID" | "different owner";
+    versionEvidence?: true;
+  }>([
+    { scenario: "no draft", drafts: "none" },
+    { scenario: "same window", drafts: "same window" },
+    { scenario: "different window", drafts: "different window" },
+    { scenario: "already landed", drafts: "none", chat: "matching" },
+    {
+      scenario: "epic exists with another chat",
+      drafts: "none",
+      chat: "different ID",
+    },
+    {
+      scenario: "same chat ID under another owner",
+      drafts: "none",
+      chat: "different owner",
+    },
+    { scenario: "landed with saved drafts", drafts: "saved", chat: "matching" },
+    {
+      scenario: "landed with version evidence",
+      drafts: "saved",
+      chat: "matching",
+      versionEvidence: true,
+    },
+  ])(
+    "settles an imported pending handoff from its original timestamp ($scenario)",
+    async ({ drafts, chat, versionEvidence }) => {
       const host = new FakeHost();
       const original = await startMain(null);
-      const hasSavedDrafts =
-        existing === "landed with saved drafts" ||
-        existing === "landed with version evidence";
-      const identified = existing === "landed with version evidence";
+      const hasSavedDrafts = drafts === "saved";
       const savedDrafts = [
         [DRAFT, "still my words"],
         ["equal-content", "still my words"],
@@ -1114,7 +1145,7 @@ describe("a landing Send on the desktop", () => {
                 placement: null,
                 worktreeIntent: null,
                 failureReason: null,
-                ...(identified
+                ...(versionEvidence === true
                   ? {
                       draftDeliveries: [
                         {
@@ -1138,7 +1169,7 @@ describe("a landing Send on the desktop", () => {
         host,
         legacySends: sends,
       });
-      if (existing === "different window") {
+      if (drafts === "different window") {
         const sibling = await openWindow(main, {
           id: "w2",
           userId: ALICE,
@@ -1146,17 +1177,25 @@ describe("a landing Send on the desktop", () => {
         });
         await writeDraft(sibling, DRAFT, "still my words");
       }
-      if (existing === "same window")
+      if (drafts === "same window")
         await writeDraft(renderer, DRAFT, "still my words");
-      const hostHasEpic = hasSavedDrafts || existing === "already landed";
-      if (hostHasEpic) host.epics.add(epicId);
+      if (chat !== undefined) {
+        host.epics.add(epicId);
+        host.chats.set(epicId, [
+          {
+            chatId: chat === "different ID" ? "another-chat" : "legacy-chat",
+            ownerUserId: chat === "different owner" ? BOB : ALICE,
+            originHostId: HOST,
+          },
+        ]);
+      }
       const recordKey = `${sourceKey}:records:${encodeURIComponent(key)}`;
       expect(sends.read(recordKey)).toContain("legacy-message");
       renderer.drive();
       await elapse(createdAt + DEADLINE_MS - Date.now() - 1);
       expect(host.asked).toEqual([]);
       await elapse(1);
-      if (hostHasEpic) {
+      if (chat === "matching") {
         await vi.waitFor(() => {
           const saved = sends.read(recordKey);
           expect(saved).toContain("legacy-message");
@@ -1187,7 +1226,7 @@ describe("a landing Send on the desktop", () => {
             .landingDrafts.map(({ id, content }) => [id, content]),
         ).toEqual(expected);
         expect(shownDrafts(renderer)).toEqual(expected.map(([id]) => id));
-        if (identified) {
+        if (versionEvidence === true) {
           expect(
             main.store.mirroredRetirement("identified-mirrored-draft"),
           ).toMatchObject({
@@ -1206,45 +1245,60 @@ describe("a landing Send on the desktop", () => {
       expect(restored.map(({ content }) => content)).toEqual([
         doc("still my words"),
       ]);
-      if (existing !== "no draft") expect(restored[0]?.id).toBe(DRAFT);
+      if (drafts !== "none") expect(restored[0]?.id).toBe(DRAFT);
     },
   );
 
-  it("drains a released mirror's dispatched upsert before deleting a delivered draft", async () => {
-    const host = new FakeHost();
-    const reply = Promise.withResolvers<void>();
-    host.beforeUpsert = reply.promise;
-    const main = await startMain(null);
-    const sender = await openWindow(main, { id: "w1", userId: BOB, host });
-    sender.bindMirror();
-    sender.mirror.bindLandingAdoptionHost(HOST);
-    try {
-      await writeDraft(sender, DRAFT, "ship it");
-      await vi.waitFor(() => expect(host.upsertAttempts.has(DRAFT)).toBe(true));
-      sender.mirror.releaseDraftMirrorSession(HOST);
-      const send = await pressSend(sender, "epic-a", BOB, DRAFT);
-      if (send.kind !== "send") throw new Error(send.reason);
-      expect(await send.send.settle("landed")).toBe("settled");
-      sender.driveWithoutMirror();
-      await landed(sender.drafts.flushLandingDraftProjection());
-      await elapse(SETTLE_RETRY_MS);
-      expect(main.view().deliveries).toMatchObject([
-        {
-          draftId: DRAFT,
-          final: false,
-          deleteTarget: { hostId: HOST, accountId: BOB },
-        },
-      ]);
-      expect(host.deleteAttempts).toEqual([]);
+  it.each(["same draft", "another draft"] as const)(
+    "drains a released mirror's dispatched upsert for the delivered draft (%s)",
+    async (overlap) => {
+      const host = new FakeHost();
+      const reply = Promise.withResolvers<void>();
+      host.beforeUpsert = reply.promise;
+      const main = await startMain(null);
+      const sender = await openWindow(main, { id: "w1", userId: BOB, host });
+      sender.bindMirror();
+      sender.mirror.bindLandingAdoptionHost(HOST);
+      try {
+        await writeDraft(sender, DRAFT, "ship it");
+        await vi.waitFor(() =>
+          expect(host.upsertAttempts.has(DRAFT)).toBe(true),
+        );
+        sender.mirror.releaseDraftMirrorSession(HOST);
+        const delivered =
+          overlap === "same draft" ? DRAFT : "independent-delivery";
+        if (delivered !== DRAFT)
+          await writeDraft(sender, delivered, "a different prompt");
+        const send = await pressSend(sender, "epic-a", BOB, delivered);
+        if (send.kind !== "send") throw new Error(send.reason);
+        expect(await send.send.settle("landed")).toBe("settled");
+        sender.driveWithoutMirror();
+        await landed(sender.drafts.flushLandingDraftProjection());
+        if (overlap === "another draft") {
+          await vi.waitFor(() => expect(main.view().deliveries).toEqual([]));
+          expect(host.deleteAttempts).toEqual([delivered]);
+          expect(host.rows.has(DRAFT)).toBe(false);
+          return;
+        }
+        await elapse(SETTLE_RETRY_MS);
+        expect(main.view().deliveries).toMatchObject([
+          {
+            draftId: DRAFT,
+            final: false,
+            deleteTarget: { hostId: HOST, accountId: BOB },
+          },
+        ]);
+        expect(host.deleteAttempts).toEqual([]);
 
-      reply.resolve();
-      await vi.waitFor(() => expect(main.view().deliveries).toEqual([]));
-      expect(host.deleteAttempts).toEqual([DRAFT]);
-      expect(host.rows.has(DRAFT)).toBe(false);
-    } finally {
-      reply.resolve();
-    }
-  });
+        reply.resolve();
+        await vi.waitFor(() => expect(main.view().deliveries).toEqual([]));
+        expect(host.deleteAttempts).toEqual([DRAFT]);
+        expect(host.rows.has(DRAFT)).toBe(false);
+      } finally {
+        reply.resolve();
+      }
+    },
+  );
 
   it.each(["with a mirror", "without a mirror"] as const)(
     "confirms three saved deliveries whose host rows are gone (%s)",

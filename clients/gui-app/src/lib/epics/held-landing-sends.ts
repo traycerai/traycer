@@ -499,11 +499,13 @@ async function settleImportedHandoff(
             landed =
               handoff.hostId !== null &&
               handoff.userId !== null &&
+              handoff.chatId !== null &&
               (await decideAtDeadline(
                 {
                   accountId: handoff.userId,
                   hostId: handoff.hostId,
                   epicId: handoff.epicId,
+                  chatId: handoff.chatId,
                 },
                 deps,
                 lookupUntil,
@@ -656,8 +658,39 @@ async function settleAtDeadline(
   }
 }
 
+type DeadlineTarget = Pick<
+  LandingSendStamp,
+  "accountId" | "hostId" | "epicId"
+> & {
+  readonly chatId?: string;
+};
+
+/** An imported handoff can be a new chat inside an already existing epic. */
+async function probeImportedChat(
+  client: HeldLandingSendClient,
+  target: DeadlineTarget,
+): Promise<"exists" | "absent" | "unknown"> {
+  try {
+    const answer = await client.request("epic.listChatRecords", {
+      epicId: target.epicId,
+      hasDocReplica: false,
+      knownRevision: null,
+    });
+    if (answer.kind !== "snapshot") return "unknown";
+    const exists = answer.chats.some(
+      ({ chatId, ownerUserId, originHostId }) =>
+        chatId === target.chatId &&
+        ownerUserId === target.accountId &&
+        originHostId === target.hostId,
+    );
+    return exists ? "exists" : "absent";
+  } catch {
+    return "unknown";
+  }
+}
+
 async function decideAtDeadline(
-  stamp: Pick<LandingSendStamp, "accountId" | "hostId" | "epicId">,
+  stamp: DeadlineTarget,
   deps: HeldLandingSendsDeps,
   lookupUntil: number,
 ): Promise<Exclude<LandingSendSettlement, "given-up"> | "account-loading"> {
@@ -672,7 +705,9 @@ async function decideAtDeadline(
   const timer = new AbortController();
   try {
     const reading = await Promise.race([
-      probeEpicExistence(client, stamp.epicId),
+      stamp.chatId === undefined
+        ? probeEpicExistence(client, stamp.epicId)
+        : probeImportedChat(client, stamp),
       waitFor(remaining, timer.signal).then(() => "unknown" as const),
     ]);
     if (sendingAccount(stamp) !== "signed-in") return "deadline-given-up";
