@@ -287,6 +287,40 @@ describe("record claim absence proof", () => {
     ).toEqual(["supervisor-run.json"]);
   });
 
+  it("keeps both claims when every link into the vacant name fails", async () => {
+    const path = join(workDir, "supervisor-run.json");
+    const own = recordClaimPath(path, "release", {
+      pid: await exitedPid(),
+      fingerprint: null,
+    });
+    writeFileSync(path, "gone");
+    writeFileSync(own, "latest");
+    const refuseLink = async (): Promise<void> => {
+      listing.beforeLink = refuseLink;
+      throw Object.assign(new Error("link refused"), { code: "EIO" });
+    };
+    listing.beforeLink = refuseLink;
+
+    await reclaimOwnRecord(
+      path,
+      classifyAs({ latest: "own-latest", gone: "superseded" }),
+      "take-own",
+    );
+    listing.beforeLink = null;
+
+    await expect(access(path)).rejects.toMatchObject({ code: "ENOENT" });
+    const claims = readdirSync(workDir).filter(
+      (entry) => entry !== basename(own),
+    );
+    expect(claims).toHaveLength(1);
+    expect(readFileSync(join(workDir, claims[0] ?? ""), "utf8")).toBe("gone");
+    expect(readFileSync(own, "utf8")).toBe("latest");
+    expect(await readRecordProvingAbsence(path)).toMatchObject({
+      kind: "unreadable",
+      cause: "record-claimed-aside",
+    });
+  });
+
   it("leaves the name to a record published after the superseded one is claimed aside, and removes that one", async () => {
     const path = join(workDir, "supervisor-run.json");
     const own = recordClaimPath(path, "release", {

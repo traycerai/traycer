@@ -9,6 +9,7 @@ import {
   queryPidStartFingerprint,
 } from "./credentials-lock";
 import {
+  errorCode,
   readRegularFileNoFollow,
   readRegularFileNoFollowProvingAbsence,
   type RegularFileNoFollowRead,
@@ -414,7 +415,9 @@ export async function reclaimOwnRecord(
 /**
  * Link a record this process claimed aside back to its vacant name. When a
  * record took the name meanwhile, the claimed one is removed only when its
- * owner would call it `superseded`; otherwise it stays under the claim.
+ * owner would call it `superseded`; otherwise, and when the link fails for
+ * any other reason, it stays under the claim, which reads as in motion
+ * rather than absent.
  */
 async function putBack(
   claimed: string,
@@ -423,7 +426,8 @@ async function putBack(
 ): Promise<void> {
   try {
     await link(claimed, recordPath);
-  } catch {
+  } catch (err) {
+    if (errorCode(err) !== "EEXIST") return;
     const read = await readRegularFileNoFollow(claimed).catch(() => null);
     if (read?.kind !== "text" || (await classify(read.text)) !== "superseded") {
       return;
