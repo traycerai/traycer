@@ -935,6 +935,42 @@ describe("the wait before a pool returns to a computer", () => {
       expectEveryWordOnce(rig, []);
     });
 
+    it("moves, still without the cloud, when an open document is listed only as deleted, and sends nothing of it to the computer", async () => {
+      const rig = await openWaitRig({
+        name: "explicit-no-cloud-deleted",
+        documentCount: 2,
+        openDocumentCount: 2,
+        newOnPoolCount: 0,
+        deletedOnComputerCount: 1,
+        withUnchangedParagraph: false,
+      });
+      const [a, b] = rig.documents;
+      const word = keyWords();
+      await sendFirstBatch(rig, word);
+      const computer = await rig.beginReturn({
+        sessionIndex: 2,
+        explicit: true,
+      });
+      rig.computerLosesCloud(computer);
+      rig.computerAlreadyHolds(a.artifactId);
+      await rig.computerSeeds(computer, a.artifactId);
+      rig.type(a.artifactId, word());
+      await rig.flush();
+      expect(rig.servingHostId(), "the pool has not answered").toBe(
+        POOL_HOST_ID,
+      );
+      await rig.poolAnswers(a.artifactId);
+      await rig.poolAnswers(b.artifactId);
+      await waitFor(() => expect(rig.servingHostId()).toBe(COMPUTER));
+      await rig.computerServes(computer, a.artifactId);
+      expectKeysOnce(rig, a.artifactId);
+      for (const lane of computer.session.bodyLanes) {
+        if (lane.artifactId === b.artifactId) {
+          expect(lane.updates, "sent to the computer").toHaveLength(0);
+        }
+      }
+    });
+
     it("stays on the pool, typeable and saving, when the computer's copy lacks a confirmed word", async () => {
       const rig = await open("explicit-no-cloud-lacks", 1);
       const { artifactId } = rig.documents[0];
@@ -1210,6 +1246,53 @@ describe("the wait before a pool returns to a computer", () => {
       expect(rig.shown(artifactId)).toEqual([
         `${WAIT_RIG_BASE_TEXT}${rig.doc(artifactId).typed}`,
       ]);
+    });
+
+    it("starts a new try at once when the connection recovers after the 15 s deadline, with the next try 60 s away", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const readiness = { ready: false, listeners: new Set<() => void>() };
+      remoteReadiness.override = readiness;
+      const rig = await open("recovers-late", 1);
+      const { artifactId } = rig.documents[0];
+      const word = keyWords();
+      await sendFirstBatch(rig, word);
+      const seen = rig.presentations.length;
+      await rig.triggerReturn({ sessionIndex: 2, explicit: false });
+      // The first try dies at once; the second follows at once, and stays
+      // alive without a snapshot until well past 15 s.
+      rig.computerDies(rig.candidateAt(2));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      await waitFor(() => expect(rig.spy.sessions).toHaveLength(4));
+      rig.type(artifactId, word());
+      await rig.poolSettles(artifactId);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20_000);
+      });
+      expect(rig.spy.sessions, "the second try is alive").toHaveLength(4);
+      rig.computerDies(rig.candidateAt(3));
+      // The next try is 60 s away.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(rig.spy.sessions, "no try yet").toHaveLength(4);
+
+      readiness.ready = true;
+      act(() => {
+        for (const listener of [...readiness.listeners]) listener();
+      });
+      await waitFor(() => expect(rig.spy.sessions).toHaveLength(5));
+      rig.type(artifactId, word());
+      await rig.poolSettles(artifactId);
+      expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+      expect(rig.shown(artifactId)).toEqual([
+        `${WAIT_RIG_BASE_TEXT}${rig.doc(artifactId).typed}`,
+      ]);
+      expect(rig.hasUnsyncedEdits(), "saved by the pool").toBe(false);
+      expect(rig.presentations.slice(seen).join()).not.toMatch(
+        /^(establishing|failed):/m,
+      );
     });
 
     it("a session that had loaded and then ends is tried again after 15 s", async () => {
