@@ -133,11 +133,9 @@ export function SystemTabModalSurface(
       onEscapeKeyDown={(event) => {
         if (overlayConsumesEscape(active)) event.preventDefault();
       }}
-      onOpenAutoFocus={(event) => {
-        // Radix remounts its content when modality changes. Let the editor's
-        // own autofocus finish instead of taking focus back into Settings.
-        if (editingTheme) event.preventDefault();
-      }}
+      // Radix remounts its content when modality changes. Let the editor's own
+      // autofocus finish instead of taking focus back into Settings.
+      focusOnOpen={!editingTheme}
     >
       <SystemTabModalBody active={active} onClose={onClose} />
     </PromotableModalFrame>
