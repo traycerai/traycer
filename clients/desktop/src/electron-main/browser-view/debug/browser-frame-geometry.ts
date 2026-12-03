@@ -1,3 +1,8 @@
+/**
+ * Where a frame is drawn in its tab, and whether that held while the tab was
+ * copied, for a frame screenshot. A frame screenshot refuses when it cannot be
+ * sure of the frame's place, rather than return a picture that may be wrong.
+ */
 import { GUEST_FRAME_WATCH_GLOBAL } from "../../../ipc-contracts/guest-frame-watch";
 import type { BrowserViewCropRect } from "../browser-view-port";
 import { FRAME_FENCE_SCRIPT } from "../frame-fence";

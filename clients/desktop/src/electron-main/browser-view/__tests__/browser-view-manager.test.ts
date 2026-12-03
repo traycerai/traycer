@@ -11230,7 +11230,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       result: CROPPED_SCREENSHOT,
     },
   ])(
-    "answers a CDP screenshot of a frame when the frame watch is not in $name, as the page's listeners allow",
+    "answers a CDP screenshot of a frame when the frame watch is not in $name, as the page's listeners allow (an about:blank subframe, which Electron runs no preload in, or a document reopened first)",
     async ({ nest, missed, listener, result }) => {
       const { result: answered } = await screenshotNestedFrame((frames) => {
         if (nest === "same-site") nestInSameSiteFrame(frames);
