@@ -693,6 +693,48 @@ describe("AuthService cloudAuthorized verdict propagation on in-place transition
     subscription.dispose();
   });
 
+  it("removes each registration of the same standing listener with its own handle", () => {
+    const { service } = makeService();
+    trackedServices.push(service);
+    let calls = 0;
+    const listener = (): void => {
+      calls += 1;
+    };
+    const first = service.onVoiceCallStandingChange(listener);
+    const second = service.onVoiceCallStandingChange(listener);
+    useAuthStore.getState().setCloudVerdictLoss("session-rejected");
+    expect(calls).toBe(2);
+
+    calls = 0;
+    first.dispose();
+    useAuthStore.getState().setCloudVerdictLoss("unreachable");
+    expect(calls).toBe(1);
+
+    // Neither a store write nor the new identity generation the service's
+    // disposal starts reaches a registration that was removed.
+    calls = 0;
+    second.dispose();
+    useAuthStore.getState().setCloudVerdictLoss("session-rejected");
+    service.dispose();
+    expect(calls).toBe(0);
+  });
+
+  it("removes every registration of the same standing listener when the service is disposed", () => {
+    const { service } = makeService();
+    trackedServices.push(service);
+    let calls = 0;
+    const listener = (): void => {
+      calls += 1;
+    };
+    service.onVoiceCallStandingChange(listener);
+    service.onVoiceCallStandingChange(listener);
+    service.dispose();
+
+    calls = 0;
+    useAuthStore.getState().setCloudVerdictLoss("session-rejected");
+    expect(calls).toBe(0);
+  });
+
   it("restores the verdict when the recovery loop promotes a minted unverified context back to signed-in", async () => {
     vi.useFakeTimers();
     const { service, host } = makeService();

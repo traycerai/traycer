@@ -783,11 +783,15 @@ export class AuthService
   private suppressCloudAuthorizationRevokedFanOut = false;
   private readonly sessionSnapshotListeners =
     new Set<AuthSessionSnapshotListener>();
-  /** Each listener of the voice-call standing signal, with its auth-store unsubscribe. */
-  private readonly voiceCallStandingListeners = new Map<
-    () => void,
-    () => void
-  >();
+  /**
+   * Each registration of the voice-call standing signal, with its own
+   * auth-store unsubscribe. One entry per registration, so a listener
+   * registered twice is removed once per handle.
+   */
+  private readonly voiceCallStandingRegistrations = new Set<{
+    readonly listener: () => void;
+    readonly unsubscribe: () => void;
+  }>();
   private readonly authStoreUnsubscribe: () => void;
   private lastEmittedStatus: AuthStatus;
   /**
@@ -3672,14 +3676,18 @@ export class AuthService
    */
   onVoiceCallStandingChange(listener: () => void): Disposable {
     if (this.disposed) return { dispose: () => undefined };
-    const unsubscribe = useAuthStore.subscribe(() => {
-      AuthService.notifyVoiceCallStanding(listener);
-    });
-    this.voiceCallStandingListeners.set(listener, unsubscribe);
+    const registration = {
+      listener,
+      unsubscribe: useAuthStore.subscribe(() => {
+        AuthService.notifyVoiceCallStanding(listener);
+      }),
+    };
+    this.voiceCallStandingRegistrations.add(registration);
     return {
       dispose: () => {
-        this.voiceCallStandingListeners.get(listener)?.();
-        this.voiceCallStandingListeners.delete(listener);
+        if (this.voiceCallStandingRegistrations.delete(registration)) {
+          registration.unsubscribe();
+        }
       },
     };
   }
@@ -3701,7 +3709,9 @@ export class AuthService
    */
   private advanceIdentityGeneration(): void {
     this.identityGeneration += 1;
-    for (const listener of Array.from(this.voiceCallStandingListeners.keys())) {
+    for (const { listener } of Array.from(
+      this.voiceCallStandingRegistrations,
+    )) {
       AuthService.notifyVoiceCallStanding(listener);
     }
   }
@@ -5632,10 +5642,10 @@ export class AuthService
     this.listeners.clear();
     this.errorListeners.clear();
     this.sessionSnapshotListeners.clear();
-    for (const unsubscribe of this.voiceCallStandingListeners.values()) {
+    for (const { unsubscribe } of this.voiceCallStandingRegistrations) {
       unsubscribe();
     }
-    this.voiceCallStandingListeners.clear();
+    this.voiceCallStandingRegistrations.clear();
     this.deviceProgressListeners.clear();
     this.linkLoginProgressListeners.clear();
   }
