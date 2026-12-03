@@ -290,7 +290,10 @@ function hardenGuestPreferences(
     }
   }
   prefs.nodeIntegration = false;
-  prefs.nodeIntegrationInSubFrames = false;
+  // With Node off and the sandbox on, this only runs the session's frame
+  // preloads in a page's iframes too. The frame-screenshot watch
+  // (`guest-frame-watch.js`) is one, and must run in every frame.
+  prefs.nodeIntegrationInSubFrames = true;
   prefs.sandbox = true;
   prefs.contextIsolation = true;
   prefs.webSecurity = true;
