@@ -388,8 +388,10 @@ export class HostLifecyclePolicyStore {
    * way out and was killed before it linked it back. Only exactly this
    * process's latest presence write (`latestPresenceText`) is taken back: it
    * names both its pid and its start identity, and an older presence of its
-   * own is never published in its place. Nothing is taken while a claim holds
-   * another desktop's presence that may still run. Called on every
+   * own is never published in its place. A claim holding another desktop's
+   * presence that may still run is left for that desktop, and this one's is
+   * taken back beside it: declining for each other, two running desktops
+   * would leave the name vacant and both read as gone. Called on every
    * observation, so the supervisor's stop clock never runs out on a presence
    * stranded that way. Never throws.
    */
@@ -399,6 +401,7 @@ export class HostLifecyclePolicyStore {
     await reclaimOwnRecord(
       this.presencePath,
       this.classifyPresenceClaim(identity),
+      "take-own",
     ).catch(() => undefined);
   }
 

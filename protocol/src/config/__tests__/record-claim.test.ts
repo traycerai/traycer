@@ -1,5 +1,11 @@
 import { spawn } from "node:child_process";
-import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { access, link } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -84,7 +90,11 @@ describe("record claim absence proof", () => {
     });
     writeFileSync(claim, "latest");
 
-    await reclaimOwnRecord(path, classifyAs({ latest: "own-latest" }));
+    await reclaimOwnRecord(
+      path,
+      classifyAs({ latest: "own-latest" }),
+      "decline",
+    );
 
     await expect(access(claim)).rejects.toMatchObject({ code: "ENOENT" });
     expect(await readRecordProvingAbsence(path)).toEqual({
@@ -110,6 +120,7 @@ describe("record claim absence proof", () => {
     await reclaimOwnRecord(
       path,
       classifyAs({ latest: "own-latest", older: "superseded" }),
+      "decline",
     );
 
     expect(await readRecordProvingAbsence(path)).toEqual({
@@ -133,11 +144,43 @@ describe("record claim absence proof", () => {
     writeFileSync(own, "latest");
     writeFileSync(theirs, "theirs");
 
-    await reclaimOwnRecord(path, classifyAs({ latest: "own-latest" }));
+    await reclaimOwnRecord(
+      path,
+      classifyAs({ latest: "own-latest" }),
+      "decline",
+    );
 
     await expect(access(path)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(access(own)).resolves.toBeUndefined();
     await expect(access(theirs)).resolves.toBeUndefined();
+  });
+
+  it("takes its own back beside a stale claim holding another process's record that may still run, and leaves that claim, when told to", async () => {
+    const path = join(workDir, "desktop-presence.json");
+    const deadPid = await exitedPid();
+    const own = recordClaimPath(path, "release", {
+      pid: deadPid,
+      fingerprint: null,
+    });
+    const theirs = recordClaimPath(path, "release", {
+      pid: deadPid,
+      fingerprint: null,
+    });
+    writeFileSync(own, "latest");
+    writeFileSync(theirs, "theirs");
+
+    await reclaimOwnRecord(
+      path,
+      classifyAs({ latest: "own-latest" }),
+      "take-own",
+    );
+
+    expect(await readRecordProvingAbsence(path)).toEqual({
+      kind: "text",
+      text: "latest",
+    });
+    await expect(access(own)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(readFileSync(theirs, "utf8")).toBe("theirs");
   });
 
   it.each(["sweep-first", "reclaim-first"] as const)(
@@ -162,9 +205,9 @@ describe("record claim absence proof", () => {
 
       if (order === "sweep-first") {
         await removeStaleRecordClaims(path, classify);
-        await reclaimOwnRecord(path, classify);
+        await reclaimOwnRecord(path, classify, "decline");
       } else {
-        await reclaimOwnRecord(path, classify);
+        await reclaimOwnRecord(path, classify, "decline");
         await removeStaleRecordClaims(path, classify);
       }
 
@@ -185,7 +228,11 @@ describe("record claim absence proof", () => {
     });
     writeFileSync(claim, "latest");
 
-    await reclaimOwnRecord(path, classifyAs({ latest: "own-latest" }));
+    await reclaimOwnRecord(
+      path,
+      classifyAs({ latest: "own-latest" }),
+      "decline",
+    );
 
     await expect(access(path)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(access(claim)).resolves.toBeUndefined();
@@ -205,7 +252,11 @@ describe("record claim absence proof", () => {
     writeFileSync(stale, "latest");
     writeFileSync(held, "theirs");
 
-    await reclaimOwnRecord(path, classifyAs({ latest: "own-latest" }));
+    await reclaimOwnRecord(
+      path,
+      classifyAs({ latest: "own-latest" }),
+      "decline",
+    );
 
     await expect(access(path)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(access(stale)).resolves.toBeUndefined();
@@ -229,7 +280,11 @@ describe("record claim absence proof", () => {
       renameSync(path, othersClaim);
     };
 
-    await reclaimOwnRecord(path, classifyAs({ latest: "own-latest" }));
+    await reclaimOwnRecord(
+      path,
+      classifyAs({ latest: "own-latest" }),
+      "decline",
+    );
 
     await expect(access(path)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(access(own)).resolves.toBeUndefined();
@@ -252,7 +307,11 @@ describe("record claim absence proof", () => {
       writeFileSync(path, "written meanwhile");
     };
 
-    await reclaimOwnRecord(path, classifyAs({ latest: "own-latest" }));
+    await reclaimOwnRecord(
+      path,
+      classifyAs({ latest: "own-latest" }),
+      "decline",
+    );
 
     expect(await readRecordProvingAbsence(path)).toEqual({
       kind: "text",
@@ -331,7 +390,7 @@ describe("record claim absence proof", () => {
     await removeStaleRecordClaims(path, classify);
 
     await expect(access(claim)).resolves.toBeUndefined();
-    await reclaimOwnRecord(path, classify);
+    await reclaimOwnRecord(path, classify, "decline");
     expect(await readRecordProvingAbsence(path)).toEqual({
       kind: "text",
       text: "latest",

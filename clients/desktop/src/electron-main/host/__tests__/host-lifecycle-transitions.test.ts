@@ -937,7 +937,7 @@ describe("presence reclaim during observation", () => {
       __setAsyncProcessStartIdentityReaderForTest(null);
     });
 
-    it("takes nothing while that desktop's newer presence is under a claim, and its own next write keeps that copy", async () => {
+    it("takes its own presence back beside that desktop's newer one, which stays under its claim through its own next write", async () => {
       const harness = makeHarness("managed", POLL_MS);
       const other = new HostLifecyclePolicyStore({
         hostHomeDir: hostHome,
@@ -957,17 +957,14 @@ describe("presence reclaim during observation", () => {
 
       await harness.store.reclaimOwnPresence();
 
-      await expect(access(harness.store.presencePath)).rejects.toMatchObject({
-        code: "ENOENT",
-      });
-      expect((await presenceClaims()).sort()).toEqual(
-        [basename(ownClaim), basename(othersClaim)].sort(),
+      expect(await readFile(harness.store.presencePath, "utf8")).toBe(
+        ownLatest,
       );
+      expect(await presenceClaims()).toEqual([basename(othersClaim)]);
 
       await harness.store.writePresence("keep", 1);
 
       expect(await readFile(othersClaim, "utf8")).toBe(othersLatest);
-      await expect(access(ownClaim)).rejects.toMatchObject({ code: "ENOENT" });
     });
   });
 });

@@ -858,11 +858,13 @@ export async function reclaimSupervisorRecords(
   await reclaimOwnRecord(
     runStatePath,
     classifySupervisorClaim(runStatePath, owner, runStateSupervisor),
+    "decline",
   ).catch(() => undefined);
   const recordPath = supervisorRecordPath(hostHomeDir(environment));
   await reclaimOwnRecord(
     recordPath,
     classifySupervisorClaim(recordPath, owner, recordSupervisor),
+    "decline",
   ).catch(() => undefined);
 }
 

@@ -242,6 +242,9 @@ export type ClassifyClaimedRecord = (
   text: string,
 ) => Promise<ClaimedRecordVerdict>;
 
+/** What `reclaimOwnRecord` does when a stale claim holds another owner's record that may still run. */
+export type ContestedReclaim = "decline" | "take-own";
+
 /**
  * The claims of `recordPath`: whether any is held, and each stale one with
  * its text (`null` when it cannot be read). `null` when the directory cannot
@@ -317,10 +320,14 @@ export async function removeStaleRecordClaims(
  * - the name is vacant;
  * - no claim of the record is held - that claimer is at work and will put
  *   its record back;
- * - no stale claim holds an `other` record, or one that cannot be read. Such
- *   a record may be newer than the owner's, and nothing orders the two, so
- *   the owner takes nothing until that record's owner takes it back or is
- *   gone.
+ * - no stale claim holds a record that cannot be read;
+ * - with `contested` at `"decline"`, no stale claim holds an `other` record.
+ *   Such a record may be newer than the owner's, and nothing orders the two,
+ *   so the owner takes nothing until that record's owner takes it back or is
+ *   gone. With `"take-own"`, the owner takes its own back and leaves that
+ *   claim where it is, for its owner: an owner whose record must not read as
+ *   absent while it runs (a desktop's presence) passes it, since two owners
+ *   that each decline for the other would leave the name vacant for both.
  *
  * The claims are listed again just before the link, and a claim that
  * appeared since stops it. A record written to the name meanwhile wins:
@@ -337,6 +344,7 @@ export async function removeStaleRecordClaims(
 export async function reclaimOwnRecord(
   recordPath: string,
   classify: ClassifyClaimedRecord,
+  contested: ContestedReclaim,
 ): Promise<void> {
   const current = await readRegularFileNoFollow(recordPath).catch(() => null);
   if (current === null || current.kind !== "absent") return;
@@ -346,7 +354,7 @@ export async function reclaimOwnRecord(
   for (const claim of claims.stale) {
     if (claim.text === null) return;
     const verdict = await classify(claim.text);
-    if (verdict === "other") return;
+    if (verdict === "other" && contested === "decline") return;
     if (verdict === "own-latest") own ??= claim.path;
   }
   if (own === null) return;
