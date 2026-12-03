@@ -8,10 +8,9 @@ import {
   readsOnServingHost,
   useTaskListing,
 } from "@/components/layout/tabs/side-strip/task-list-tab-rows";
-import { useCachedHostTaskReads } from "@/hooks/epic/use-cached-host-task-reads";
 import { useEpicGetTaskContextsForClient } from "@/hooks/epic/use-epic-get-task-contexts-query";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
-import { hostTaskReadOf, laterHostTaskRead } from "@/lib/epics/host-task-reads";
+import type { HostTaskRead } from "@/lib/epics/host-task-reads";
 import {
   getEpicSessionHostId,
   getOpenEpicRegistry,
@@ -22,8 +21,6 @@ import {
 } from "@/stores/auth/auth-store";
 import {
   cloudTaskIdsForAccount,
-  readsForAccount,
-  readsOfHost,
   useHostLocalTasksStore,
 } from "@/stores/layout/host-local-tasks-store";
 import { nextFactoryBadgeColor } from "./intro-draft-list";
@@ -76,16 +73,15 @@ export function useListedTask(taskId: string): ListedTask {
     viewerId,
     { enabled: cloudAuthorized },
   );
-  const cached = hostTaskReadOf(
-    useCachedHostTaskReads(hostId, viewerId),
-    taskId,
-  );
-  const remembered = useHostLocalTasksStore((state) =>
-    hostTaskReadOf(
-      readsOfHost(readsForAccount(state, viewerId), hostId),
-      taskId,
-    ),
-  );
+  // This read's own answer, and no other read's.
+  const own: HostTaskRead | undefined = read.resolutionsById.has(taskId)
+    ? {
+        row: read.tasksById.get(taskId) ?? null,
+        local: read.homeAnsweredTaskIds.has(taskId)
+          ? read.localHomedTaskIds.has(taskId)
+          : null,
+      }
+    : undefined;
   const cloudTaskIds = useHostLocalTasksStore((state) =>
     cloudTaskIdsForAccount(state, viewerId),
   );
@@ -94,7 +90,7 @@ export function useListedTask(taskId: string): ListedTask {
       id: taskId,
       hostId,
       listing,
-      read: laterHostTaskRead(remembered, cached),
+      read: own,
       cloudTaskIds,
     }).row,
     reading: read.pendingTaskIds.has(taskId),

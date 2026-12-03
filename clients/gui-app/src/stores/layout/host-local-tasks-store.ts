@@ -1,9 +1,6 @@
 import { create } from "zustand";
 import {
-  hostTaskReadOf,
-  laterHostTaskRead,
   NO_HOST_TASK_READS,
-  type HostTaskRead,
   type HostTaskReads,
 } from "@/lib/epics/host-task-reads";
 
@@ -20,21 +17,17 @@ interface HostLocalTasksState {
   /** The account everything below is for; anything said to another is dropped. */
   readonly accountId: string | null;
   /**
-   * What each host last said about each task it serves, as its probe
-   * reported it: kept while the answer that said it may have left the query
-   * cache, so an older answer the cache still holds cannot replace it.
-   *
-   * What clears an entry: a report from that host that has the task in
-   * neither an open tab of it nor the query cache; that host's probe
-   * unmounting (no open tab is read on that host any more, as when the host
-   * is removed); and any report for another account, which starts afresh.
+   * Each host's latest answer about the open tasks it serves, as its probe
+   * shows it (`useHostTaskListRead`), replaced whole by the next one. A
+   * host's goes when its last probe does; all of it goes when another
+   * account's arrives.
    */
   readonly byHost: HostTaskReadsByHost;
   /**
-   * Tasks a trusted source has said are kept in the cloud: a listing's
-   * `home: "cloud"`, or a host that found the task and said it does not keep
-   * it only on itself. For the window's life: a cloud home never goes back
-   * to one computer (the host's home store is one-way, local to cloud:
+   * Tasks kept in the cloud, by what may say so: a listing's
+   * `home: "cloud"`, or the task's own serving host finding it and not
+   * keeping it only on itself. For the window's life: a cloud home never goes
+   * back to one computer (the host's home store is one-way, local to cloud:
    * traycer-host/src/persistence/local-room-store/owner/epic-homes-dispatcher.ts,
    * whose upsert keeps `home = 'cloud'` and whose only update sets it).
    */
@@ -49,19 +42,15 @@ interface HostLocalTasksState {
    * teams. Empty once no list is mounted.
    */
   readonly localGroupHostIds: ReadonlyArray<string>;
-  /**
-   * Host `hostId`'s probe read `reads` from the query cache for `userId`,
-   * and reads the tasks `openTaskIds` for its open tabs.
-   */
+  /** Host `hostId`'s latest answer to `userId`, as its probe shows it. */
   readonly report: (
     userId: string,
     hostId: string,
     reads: HostTaskReads,
-    openTaskIds: ReadonlyArray<string>,
   ) => void;
-  /** Host `hostId`'s probe is gone. */
+  /** Host `hostId`'s last probe is gone. */
   readonly forgetHost: (userId: string, hostId: string) => void;
-  /** A listing showed `taskIds` kept in the cloud, to `userId`. */
+  /** Something that may say so said `taskIds` are kept in the cloud. */
   readonly markCloud: (userId: string, taskIds: ReadonlyArray<string>) => void;
   /** List `listId` files computer-only tasks under `hostIds`. */
   readonly reportLocalGroupHosts: (
@@ -91,37 +80,13 @@ export const useHostLocalTasksStore = create<HostLocalTasksState>()((set) => ({
   cloudTaskIds: NO_TASK_IDS,
   localGroupHostIdsByList: {},
   localGroupHostIds: [],
-  report: (userId, hostId, reads, openTaskIds) => {
+  report: (userId, hostId, reads) => {
     set((state) => {
       const account = forAccount(state, userId);
-      const held = readsOfHost(account.byHost, hostId);
-      const open = new Set(openTaskIds);
-      const next: Record<string, HostTaskRead> = {};
-      for (const taskId of new Set([
-        ...Object.keys(held),
-        ...Object.keys(reads),
-      ])) {
-        const cached = hostTaskReadOf(reads, taskId);
-        if (cached === undefined && !open.has(taskId)) continue;
-        const read = laterHostTaskRead(hostTaskReadOf(held, taskId), cached);
-        if (read !== undefined) next[taskId] = read;
-      }
-      const cloud = Object.entries(next).flatMap(([taskId, read]) =>
-        read.row !== null && read.local === false ? [taskId] : [],
-      );
-      const cloudTaskIds = withTaskIds(account.cloudTaskIds, cloud);
-      if (
-        account === state &&
-        sameReads(held, next) &&
-        cloudTaskIds === state.cloudTaskIds
-      ) {
+      if (account === state && readsOfHost(state.byHost, hostId) === reads) {
         return state;
       }
-      return {
-        ...account,
-        byHost: { ...account.byHost, [hostId]: next },
-        cloudTaskIds,
-      };
+      return { ...account, byHost: { ...account.byHost, [hostId]: reads } };
     });
   },
   forgetHost: (userId, hostId) => {
@@ -211,14 +176,6 @@ function withTaskIds(
     ...held,
     ...Object.fromEntries(added.map((taskId) => [taskId, true as const])),
   };
-}
-
-function sameReads(left: HostTaskReads, right: HostTaskReads): boolean {
-  const keys = Object.keys(left);
-  return (
-    keys.length === Object.keys(right).length &&
-    keys.every((taskId) => hostTaskReadOf(right, taskId) === left[taskId])
-  );
 }
 
 /**

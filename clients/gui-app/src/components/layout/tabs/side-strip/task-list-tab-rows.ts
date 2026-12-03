@@ -207,7 +207,6 @@ export function useOpenTaskFacts(
   const cloudTaskIds = useHostLocalTasksStore((state) =>
     cloudTaskIdsForAccount(state, viewerId),
   );
-  useListedCloudTasks(listing, openEpicIds);
   const servingHostOf = (id: string): string | null =>
     servingHostById.get(id) ?? listHostId;
   // Encoded so a new listing that asks the same leaves the probes alone.
@@ -228,23 +227,34 @@ export function useOpenTaskFacts(
     }
     return byHost;
   }, [askKey]);
-  const { byId, localHostById } = useMemo(() => {
+  const { byId, localHostById, cloudSaid } = useMemo(() => {
     const rows = new Map<string, TaskListGroupInput>();
     const local = new Map<string, string>();
+    const cloud: string[] = [];
     for (const id of openEpicIds) {
       const hostId = servingHostById.get(id) ?? listHostId;
+      const read = hostTaskReadOf(readsOfHost(reads, hostId), id);
       const placement = placedOpenTask({
         id,
         hostId,
         listing,
-        read: hostTaskReadOf(readsOfHost(reads, hostId), id),
+        read,
         cloudTaskIds,
       });
       if (placement.row !== null) rows.set(id, placement.row);
       if (placement.localHostId !== null) local.set(id, placement.localHostId);
+      // What may say it is in the cloud: the listing, or its own serving
+      // host finding it and not keeping it only there. Never another host.
+      if (
+        listing.cloudHomedIds.has(id) ||
+        (read !== undefined && read.row !== null && read.local === false)
+      ) {
+        cloud.push(id);
+      }
     }
-    return { byId: rows, localHostById: local };
+    return { byId: rows, localHostById: local, cloudSaid: cloud };
   }, [cloudTaskIds, listHostId, listing, openEpicIds, reads, servingHostById]);
+  useKeptInCloud(viewerId, cloudSaid);
   return {
     openEpicIds,
     byId,
@@ -256,23 +266,18 @@ export function useOpenTaskFacts(
 }
 
 /**
- * Keeps, for the window's life, that the listing showed open tasks kept in
- * the cloud, so one that later drops out of the listing is not filed under a
- * computer again on an older word (`cloudTaskIds`).
+ * Keeps, for the window's life, that open tasks were said to be kept in the
+ * cloud, so one whose listing row or host answer later goes is not filed
+ * under a computer again on an older word (`cloudTaskIds`).
  */
-function useListedCloudTasks(
-  listing: TaskListing,
-  openEpicIds: readonly string[],
+function useKeptInCloud(
+  viewerId: string | null,
+  taskIds: ReadonlyArray<string>,
 ): void {
   const markCloud = useHostLocalTasksStore((state) => state.markCloud);
-  const { cloudHomedIds, viewerId } = listing;
   useEffect(() => {
-    if (viewerId === null) return;
-    markCloud(
-      viewerId,
-      openEpicIds.filter((id) => cloudHomedIds.has(id)),
-    );
-  }, [cloudHomedIds, markCloud, openEpicIds, viewerId]);
+    if (viewerId !== null && taskIds.length > 0) markCloud(viewerId, taskIds);
+  }, [markCloud, taskIds, viewerId]);
 }
 
 /** The `[hostId, taskId]` pairs `useOpenTaskFacts` encoded. */

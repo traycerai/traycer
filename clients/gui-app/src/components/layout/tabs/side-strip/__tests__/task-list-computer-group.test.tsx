@@ -23,7 +23,10 @@ import type {
   ListTaskLight,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
-import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
+import {
+  hostQueryKeys,
+  taskListReadKey,
+} from "@/lib/query-keys/host-query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { hostTaskReadOf, type HostTaskRead } from "@/lib/epics/host-task-reads";
 import {
@@ -428,6 +431,31 @@ function heldRead(
   );
 }
 
+/**
+ * An answer host `hostId` gave about `taskIds` to another read (a History
+ * page, a task chip), as the query cache holds it: found, kept only there
+ * for the ids in `local`, denied for those in `denied`.
+ */
+function cacheAnotherRead(
+  hostId: string,
+  taskIds: readonly string[],
+  answer: {
+    readonly local: readonly string[];
+    readonly denied: readonly string[];
+  },
+): void {
+  const tasks: GetTaskContextsResponse["tasks"] = {};
+  for (const id of taskIds) {
+    tasks[id] = answer.denied.includes(id)
+      ? { status: "unknown", reason: "denied" }
+      : { status: "found", task: listTaskLight(id, undefined) };
+  }
+  queryClient.setQueryData(
+    hostQueryKeys.epicTaskContexts(hostId, world.userId, taskIds),
+    { tasks, localHomedTaskIds: [...answer.local] },
+  );
+}
+
 /** Lets the clock move, so a later answer is a later one. */
 async function laterOn(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 5));
@@ -610,15 +638,11 @@ describe("a task kept only on one computer, seen from the app on another", () =>
 
     disconnect(HOST_A);
 
-    // The probe now reads with no client: its own query has no host and no
-    // data.
-    await waitFor(() => {
-      expect(
-        queryClient.getQueryCache().findAll({
-          queryKey: hostQueryKeys.methodScope(null, "epic.getTaskContexts"),
-        }),
-      ).toHaveLength(1);
-    });
+    await laterOn();
+    // The list's read of A keeps its last answer while A has no client.
+    expect(
+      queryClient.getQueryData(taskListReadKey(HOST_A, USER_1)),
+    ).toBeDefined();
     expect(filedGroups()).toEqual([["Ada's Mac", ["epic-a1"]]]);
     expect(askedOf(HOST_A)).toHaveLength(askedBefore);
   });
@@ -640,6 +664,17 @@ describe("a task kept only on one computer, seen from the app on another", () =>
       ]);
     });
     expect(askedOf(HOST_A).flat()).not.toContain("epic-a2");
+  });
+
+  it("asks no host anything without a cloud verdict, and files its tasks under Personal", async () => {
+    connect(HOST_A, "Ada's Mac").keeps.add("epic-a1");
+    useAuthStore.getState().setSignedOut();
+
+    renderList([{ epicId: "epic-a1", hostId: HOST_A }]);
+
+    await laterOn();
+    expect(askedOf(HOST_A)).toEqual([]);
+    expect(groupKeys()).not.toContain(`task:${localEnvironmentId(HOST_A)}`);
   });
 
   it("is under Personal while its host has been away since the start", async () => {
@@ -734,11 +769,10 @@ describe("a task kept only on one computer, seen from the app on another", () =>
 
   it('keeps the newer answer when a tab closes: an older "local" the cache still holds does not bring it back', async () => {
     const rerender = await answeredByA("epic-a1");
-    const hostA = hosts.get(HOST_A);
-    await laterOn();
+    // An older "local" about a1 alone, still fresh in the cache.
+    cacheAnotherRead(HOST_A, ["epic-a1"], { local: ["epic-a1"], denied: [] });
     // Promoted since: A now says it is not kept only there.
-    hostA?.keeps.delete("epic-a1");
-
+    hosts.get(HOST_A)?.keeps.delete("epic-a1");
     rerender([
       { epicId: "epic-a1", hostId: HOST_A },
       { epicId: "epic-a2", hostId: HOST_A },
@@ -746,21 +780,52 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     await waitFor(() => {
       expect(groupKeys()).toEqual([`task:personal`]);
     });
-    const asked = askedOf(HOST_A).length;
+    disconnect(HOST_A);
+    commits = [];
 
-    // Closing a2 mounts the [a1] read again, still fresh, still "local".
+    // a2 closes while A is away: nothing can ask again.
     rerender([{ epicId: "epic-a1", hostId: HOST_A }]);
-    await laterOn();
-    expect(filedGroups()).toEqual([["Personal", ["epic-a1"]]]);
-    expect(askedOf(HOST_A)).toHaveLength(asked);
 
-    // Nor once the cache has dropped the newer answer.
-    queryClient.removeQueries({
-      predicate: (query) =>
-        JSON.stringify(query.queryKey).includes('"epic-a2"'),
-    });
     await laterOn();
     expect(filedGroups()).toEqual([["Personal", ["epic-a1"]]]);
+    for (const commit of commits) {
+      expect(commit.keys).not.toContain(`task:${localEnvironmentId(HOST_A)}`);
+    }
+  });
+
+  it("is never moved by another host's lookup of it: B finding it in the cloud leaves A's own task under A", async () => {
+    connect(HOST_A, "Ada's Mac").keeps.add("epic-x");
+    connect(HOST_B, "Bo's PC");
+    // B found the cloud row of X for some other read, and does not keep it.
+    cacheAnotherRead(HOST_B, ["epic-x"], { local: [], denied: [] });
+    // B's own probe reads B's task, which has nothing to do with X.
+    renderList([
+      { epicId: "epic-x", hostId: HOST_A },
+      { epicId: "epic-y", hostId: HOST_B },
+    ]);
+
+    await waitFor(() => {
+      expect(groupKeys()).toEqual([
+        "task:personal",
+        `task:${localEnvironmentId(HOST_A)}`,
+      ]);
+    });
+    expect(filedGroups()).toContainEqual(["Ada's Mac", ["epic-x"]]);
+    expect(
+      Object.hasOwn(useHostLocalTasksStore.getState().cloudTaskIds, "epic-x"),
+    ).toBe(false);
+  });
+
+  it("is never placed by an answer other reads left in the cache before the list mounted: an older denial does not beat the host's own answer", async () => {
+    connect(HOST_A, "Ada's Mac").keeps.add("epic-a1");
+    // A History page read a1 earlier and was denied.
+    cacheAnotherRead(HOST_A, ["epic-a1"], { local: [], denied: ["epic-a1"] });
+
+    renderList([{ epicId: "epic-a1", hostId: HOST_A }]);
+
+    await waitFor(() => {
+      expect(filedGroups()).toEqual([["Ada's Mac", ["epic-a1"]]]);
+    });
   });
 
   it("is classified only by the host serving it: the app host's factory of the same id never moves it under Factories", async () => {
@@ -854,26 +919,18 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     });
   });
 
-  it("lets go of a host's word once no open tab needs it and the cache no longer holds it, and of all of it when the host's last tab goes", async () => {
+  it("holds only each host's latest answer: a closed tab's task goes when the host answers again, and all of the host when its last tab goes", async () => {
     const rerender = await answeredByA("epic-a1");
-    const both = [
+    rerender([
       { epicId: "epic-a1", hostId: HOST_A },
       { epicId: "epic-a2", hostId: HOST_A },
-    ];
-    rerender(both);
+    ]);
     await waitFor(() => {
       expect(heldRead(USER_1, HOST_A, "epic-a2")).toBeDefined();
     });
 
-    // a2 closes; the cache still holds the answer that named it.
     rerender([{ epicId: "epic-a1", hostId: HOST_A }]);
-    await laterOn();
-    expect(heldRead(USER_1, HOST_A, "epic-a2")).toBeDefined();
 
-    queryClient.removeQueries({
-      predicate: (query) =>
-        JSON.stringify(query.queryKey).includes('"epic-a2"'),
-    });
     await waitFor(() => {
       expect(heldRead(USER_1, HOST_A, "epic-a2")).toBeUndefined();
     });

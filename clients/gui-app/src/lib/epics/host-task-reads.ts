@@ -1,22 +1,12 @@
-import type { Query, QueryCache } from "@tanstack/react-query";
 import {
-  getTaskContextsResponseSchema,
   isFoundTaskContext,
   type GetTaskContextsResponse,
   type ListTaskLight,
 } from "@traycer/protocol/host/epic/unary-schemas";
-import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
+import type { TaskKindFacts } from "@traycer/protocol/host/epic/task-kind";
 
-const TASK_CONTEXTS_METHOD = "epic.getTaskContexts";
-
-/**
- * One host's whole word on one task, for one account: what the last answer
- * this window received about the task said. A later answer replaces all of
- * it, row and home together.
- */
+/** What a host's last answer said about one task it serves. */
 export interface HostTaskRead {
-  /** When this window received the answer: a later one has a larger number. */
-  readonly seq: number;
   /**
    * The task's row, when that answer found it; `null` when it named the task
    * but would not or could not give its row (denied, not found).
@@ -26,7 +16,7 @@ export interface HostTaskRead {
   readonly local: boolean | null;
 }
 
-/** One host's word on each task, by task id. */
+/** One host's last answer, by task id. */
 export type HostTaskReads = Readonly<Record<string, HostTaskRead>>;
 
 export const NO_HOST_TASK_READS: HostTaskReads = {};
@@ -36,16 +26,6 @@ export function hostTaskReadOf(
   taskId: string,
 ): HostTaskRead | undefined {
   return Object.hasOwn(reads, taskId) ? reads[taskId] : undefined;
-}
-
-/** The later-received of two words on a task. */
-export function laterHostTaskRead(
-  held: HostTaskRead | undefined,
-  next: HostTaskRead | undefined,
-): HostTaskRead | undefined {
-  if (held === undefined) return next;
-  if (next === undefined) return held;
-  return next.seq > held.seq ? next : held;
 }
 
 /**
@@ -88,129 +68,53 @@ export function taskContextHomeAnswers(
   );
 }
 
-/** Whether `queryKey` is a task-contexts read on `hostId`'s own scope. */
-export function isHostTaskContextsKey(
-  queryKey: unknown,
-  hostId: string,
-): boolean {
-  if (!Array.isArray(queryKey)) return false;
-  const key: readonly unknown[] = queryKey;
-  return hostQueryKeys
-    .methodScope(hostId, TASK_CONTEXTS_METHOD)
-    .every((part, index) => key[index] === part);
-}
-
-// Receipt order, one counter for the window: never the answers' wall-clock
-// stamps, which can tie within a millisecond or run backwards.
-const answerSeqs = new WeakMap<
-  Query,
-  { readonly count: number; readonly seq: number }
->();
-let lastAnswerSeq = 0;
-const sequencedCaches = new WeakSet<QueryCache>();
-
-/** `query`'s current answer's place in receipt order, numbering it on first sight. */
-function answerSeqOf(query: Query): number {
-  const held = answerSeqs.get(query);
-  if (held?.count === query.state.dataUpdateCount) return held.seq;
-  lastAnswerSeq += 1;
-  answerSeqs.set(query, {
-    count: query.state.dataUpdateCount,
-    seq: lastAnswerSeq,
-  });
-  return lastAnswerSeq;
-}
-
 /**
- * Numbers every task-contexts answer `cache` receives, as it receives it, so
- * receipt order holds even for answers no reader looked at in between. One
- * listener per cache; an answer that arrived before it is numbered when
- * first read.
+ * What `answer` says of each task it names (every id in its `tasks`, found or
+ * not); an id it left out (undecided) it says nothing of.
  */
-export function sequenceTaskContextAnswers(cache: QueryCache): void {
-  if (sequencedCaches.has(cache)) return;
-  sequencedCaches.add(cache);
-  cache.subscribe((event) => {
-    if (event.type !== "updated" || event.action.type !== "success") return;
-    const queryKey: unknown = event.query.queryKey;
-    if (
-      !Array.isArray(queryKey) ||
-      !hostQueryKeys.matchesMethodOnAnyHost(queryKey, TASK_CONTEXTS_METHOD)
-    ) {
-      return;
-    }
-    const query = cache.get(event.query.queryHash);
-    if (query !== undefined) answerSeqOf(query);
-  });
-}
-
-/**
- * The cached task-contexts answers of `hostId` for `userId`: entries under
- * the host's own scope (never a client's, which a host with no client does
- * not have), keyed last by the account, with data.
- */
-function answersInCache(
-  cache: QueryCache,
-  hostId: string,
-  userId: string,
-): readonly Query[] {
-  return cache
-    .findAll({
-      queryKey: hostQueryKeys.methodScope(hostId, TASK_CONTEXTS_METHOD),
-    })
-    .filter(
-      (query) =>
-        query.queryKey.at(-1) === userId && query.state.data !== undefined,
-    );
-}
-
-/** Changes whenever what {@link hostTaskReadsFromCache} reads does. */
-export function hostTaskReadsCacheKey(
-  cache: QueryCache,
-  hostId: string | null,
-  userId: string | null,
-): string {
-  if (hostId === null || userId === null) return "";
-  return JSON.stringify([
-    hostId,
-    userId,
-    ...answersInCache(cache, hostId, userId).map((query) => [
-      query.queryHash,
-      answerSeqOf(query),
-    ]),
-  ]);
-}
-
-/**
- * The word `hostId` last gave `userId` on each task, across every answer the
- * query cache still holds, the mounted read's included: the answer received
- * last wins, whichever batch is mounted. An answer speaks for each id in its
- * `tasks` (found or not); an id it left out (undecided) it says nothing of.
- */
-export function hostTaskReadsFromCache(
-  cache: QueryCache,
-  hostId: string | null,
-  userId: string | null,
+export function hostTaskReadsOf(
+  answer: GetTaskContextsResponse | undefined,
 ): HostTaskReads {
-  if (hostId === null || userId === null) return NO_HOST_TASK_READS;
-  const reads: Record<string, HostTaskRead> = {};
-  for (const query of answersInCache(cache, hostId, userId)) {
-    const parsed = getTaskContextsResponseSchema.safeParse(query.state.data);
-    if (!parsed.success) continue;
-    const seq = answerSeqOf(query);
-    const rows = foundTaskContextRows(parsed.data);
-    const homes = taskContextHomeAnswers(
-      parsed.data.tasks,
-      parsed.data.localHomedTaskIds,
-    );
-    for (const taskId of Object.keys(parsed.data.tasks)) {
-      const read = laterHostTaskRead(hostTaskReadOf(reads, taskId), {
-        seq,
-        row: rows.get(taskId) ?? null,
-        local: homes?.get(taskId) ?? null,
-      });
-      if (read !== undefined) reads[taskId] = read;
-    }
+  if (answer === undefined) return NO_HOST_TASK_READS;
+  const rows = foundTaskContextRows(answer);
+  const homes = taskContextHomeAnswers(answer.tasks, answer.localHomedTaskIds);
+  return Object.fromEntries(
+    Object.keys(answer.tasks).map((taskId) => [
+      taskId,
+      { row: rows.get(taskId) ?? null, local: homes?.get(taskId) ?? null },
+    ]),
+  );
+}
+
+/**
+ * The batches of one read as one answer. It marks home only when every batch
+ * did: a batch without the marker says nothing about home, and one answer
+ * cannot say that of only some of its ids.
+ */
+export function mergedTaskContexts(
+  answers: ReadonlyArray<GetTaskContextsResponse>,
+): GetTaskContextsResponse {
+  const tasks: GetTaskContextsResponse["tasks"] = {};
+  const recentAt: Record<string, number> = {};
+  const kinds: Record<string, TaskKindFacts> = {};
+  const localHomed: string[] = [];
+  for (const answer of answers) {
+    Object.assign(tasks, answer.tasks);
+    Object.assign(recentAt, answer.recentAtByTaskId);
+    Object.assign(kinds, answer.taskKindByTaskId);
+    localHomed.push(...(answer.localHomedTaskIds ?? []));
   }
-  return reads;
+  const marked = answers.every(
+    (answer) => answer.localHomedTaskIds !== undefined,
+  );
+  return {
+    tasks,
+    ...(answers.some((answer) => answer.recentAtByTaskId !== undefined)
+      ? { recentAtByTaskId: recentAt }
+      : {}),
+    ...(answers.some((answer) => answer.taskKindByTaskId !== undefined)
+      ? { taskKindByTaskId: kinds }
+      : {}),
+    ...(marked ? { localHomedTaskIds: localHomed } : {}),
+  };
 }
