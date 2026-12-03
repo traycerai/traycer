@@ -110,10 +110,12 @@ export interface PerWindowLandingDraft {
   readonly namedHostId?: string;
   readonly sandboxSetupFixFile?: JsonValue;
   /**
-   * The task list's New task or New factory marker, as opaque JSON the
-   * renderer parses. Present only on such a draft.
+   * A device-only draft (the task list's New task or New factory): its text
+   * and marker, `{ content, intro }`, as opaque JSON the renderer parses. Its
+   * `content` above is null, so a build that predates it drops the row and
+   * never shows or mirrors the draft.
    */
-  readonly intro?: JsonValue;
+  readonly deviceOnly?: JsonValue;
 }
 
 export interface PerWindowSnapshot {

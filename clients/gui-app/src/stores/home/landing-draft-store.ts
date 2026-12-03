@@ -51,7 +51,12 @@ import type {
   DesktopPerWindowSnapshot,
 } from "@/lib/windows/types";
 import type { DesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
-import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
+import {
+  basePersistOptions,
+  CURRENT_PERSIST_VERSION,
+  persistKey,
+  STORE_KEYS,
+} from "@/lib/persist";
 import {
   completeLandingDraftDelete,
   isLandingDraftRetirementKey,
@@ -257,6 +262,8 @@ export interface InstallLandingDraftInput {
   readonly namedHostId: string | null;
   readonly sandboxSetupOrigin?: SandboxSetupDraftOrigin;
   readonly sandboxSetupFixFile?: SandboxSetupFixFile;
+  /** As {@link LandingDraftTab.intro}: a message given back keeps its draft's marker. */
+  readonly intro?: LandingDraftIntro;
   readonly durability: LandingDraftDurability;
 }
 
@@ -436,14 +443,92 @@ function parseIntroField(value: unknown): Pick<LandingDraftTab, "intro"> {
   return intro === null ? {} : { intro };
 }
 
+/**
+ * Where this device keeps its device-only drafts: a key of their own beside
+ * the drafts' key, which no build that predates them reads or rewrites. Such
+ * a build shows none of them and can hand none to the mirror; this build
+ * finds them there again.
+ */
+function deviceOnlyDraftsKey(name: string): string {
+  return `${name}:device-only`;
+}
+
+/**
+ * The persisted payload `value` split in two: its rows with a marker
+ * (`intro`) go under {@link deviceOnlyDraftsKey}, the rest stay. `null` for
+ * the device-only half when there are none. A payload that does not read as
+ * one is left whole.
+ */
+function splitDeviceOnlyDrafts(value: string): {
+  readonly shared: string;
+  readonly deviceOnly: string | null;
+} {
+  const parsed: unknown = JSON.parse(value);
+  if (
+    !isRecord(parsed) ||
+    !isRecord(parsed.state) ||
+    !Array.isArray(parsed.state.drafts)
+  ) {
+    return { shared: value, deviceOnly: null };
+  }
+  const rows: readonly unknown[] = parsed.state.drafts;
+  const deviceOnly = rows.filter(
+    (row) => isRecord(row) && row.intro !== undefined,
+  );
+  return {
+    shared: JSON.stringify({
+      ...parsed,
+      state: {
+        ...parsed.state,
+        drafts: rows.filter((row) => !deviceOnly.includes(row)),
+      },
+    }),
+    deviceOnly: deviceOnly.length === 0 ? null : JSON.stringify(deviceOnly),
+  };
+}
+
+/** The drafts' payload with the device-only rows put back in its list. */
+function joinDeviceOnlyDrafts(
+  shared: string | null,
+  deviceOnly: string | null,
+): string | null {
+  if (deviceOnly === null) return shared;
+  const parsedRows: unknown = JSON.parse(deviceOnly);
+  if (!Array.isArray(parsedRows)) return shared;
+  const rows: readonly unknown[] = parsedRows;
+  const parsed: unknown = shared === null ? null : JSON.parse(shared);
+  const payload = isRecord(parsed)
+    ? parsed
+    : { state: {}, version: CURRENT_PERSIST_VERSION };
+  const state = isRecord(payload.state) ? payload.state : {};
+  const held: readonly unknown[] = Array.isArray(state.drafts)
+    ? state.drafts
+    : [];
+  return JSON.stringify({
+    ...payload,
+    state: { ...state, drafts: [...held, ...rows] },
+  });
+}
+
 const landingDraftStorage: StateStorage = {
-  getItem: (name) => window.localStorage.getItem(name),
+  getItem: (name) =>
+    joinDeviceOnlyDrafts(
+      window.localStorage.getItem(name),
+      window.localStorage.getItem(deviceOnlyDraftsKey(name)),
+    ),
   setItem: (name, value) => {
     if (!localPersistenceEnabled) return;
-    window.localStorage.setItem(name, value);
+    const { shared, deviceOnly } = splitDeviceOnlyDrafts(value);
+    window.localStorage.setItem(name, shared);
+    if (deviceOnly === null) {
+      window.localStorage.removeItem(deviceOnlyDraftsKey(name));
+    } else {
+      window.localStorage.setItem(deviceOnlyDraftsKey(name), deviceOnly);
+    }
   },
   removeItem: (name) => {
     window.localStorage.removeItem(name);
+    window.localStorage.removeItem(deviceOnlyDraftsKey(name));
   },
 };
 function setLandingDraftLocalPersistenceEnabled(enabled: boolean): void {
@@ -542,7 +627,13 @@ function readProjectedDrafts(
     // T6: the desktop payload now carries real rich content (hash-only image
     // nodes, mentions, marks). A draft whose `content` fails the doc-shape
     // guard is dropped - strict, no fallback (no back-compat; dev feature).
-    const content = parseLandingDraftContent(draft.content);
+    // A device-only draft's text and marker ride in `deviceOnly`, its
+    // `content` null (`projectLandingDraftForDesktop`).
+    const deviceOnly = isRecord(draft.deviceOnly) ? draft.deviceOnly : null;
+    const content =
+      draft.content === null && deviceOnly !== null
+        ? parseLandingDraftContent(deviceOnly.content ?? null)
+        : parseLandingDraftContent(draft.content);
     if (content === null) return [];
     return [
       {
@@ -559,7 +650,9 @@ function readProjectedDrafts(
         accountFollowsDefault: draft.accountFollowsDefault === true,
         namedHostId: parseNamedHostId(draft.namedHostId),
         ...parseSetupFixFileField(draft.sandboxSetupFixFile),
-        ...parseIntroField(draft.intro),
+        ...(draft.content === null && deviceOnly !== null
+          ? parseIntroField(deviceOnly.intro)
+          : {}),
       },
     ];
   });
@@ -961,6 +1054,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           ...(input.sandboxSetupFixFile === undefined
             ? {}
             : { sandboxSetupFixFile: input.sandboxSetupFixFile }),
+          ...(input.intro === undefined ? {} : { intro: input.intro }),
         };
         const before = get().drafts;
         try {
@@ -1543,12 +1637,18 @@ function projectLandingDraftForDesktop(
     draft.content,
     draft.selection,
   );
+  const content = landingDraftContentToDesktopValue(stripped.content);
   return {
     id: draft.id,
     // `content` is plain JSON already; the walker reproduces it as a
     // `DesktopJsonValue` without a cast (`JsonContent`'s `unknown`-valued attrs
     // are not structurally assignable to `DesktopJsonValue`).
-    content: landingDraftContentToDesktopValue(stripped.content),
+    //
+    // A device-only draft's goes in `deviceOnly` with its marker, and its
+    // `content` is null: every reader that predates it (the window store in
+    // main, an older renderer) drops a row with no content, so it neither
+    // shows the draft nor hands it to the mirror.
+    content: draft.intro === undefined ? content : null,
     // `DraftSelection` lacks an index signature, so rebuild it as a fresh
     // record literal (numbers) to satisfy `DesktopJsonValue` without a cast.
     selection:
@@ -1570,7 +1670,12 @@ function projectLandingDraftForDesktop(
       : { sandboxSetupFixFile: { ...draft.sandboxSetupFixFile } }),
     ...(draft.intro === undefined
       ? {}
-      : { intro: landingDraftIntroToDesktopValue(draft.intro) }),
+      : {
+          deviceOnly: {
+            content,
+            intro: landingDraftIntroToDesktopValue(draft.intro),
+          },
+        }),
   };
 }
 

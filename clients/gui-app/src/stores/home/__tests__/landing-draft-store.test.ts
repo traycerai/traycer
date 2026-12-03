@@ -340,25 +340,40 @@ describe("useLandingDraftStore", () => {
         .drafts.find((draft) => draft.id === draftId)?.intro;
     }
 
-    it("is persisted, with its marker, but never adopted by the mirror", () => {
+    function storedIds(key: string): unknown {
+      const stored: unknown = JSON.parse(
+        window.localStorage.getItem(key) ?? "null",
+      );
+      const rows: unknown =
+        isRecord(stored) && isRecord(stored.state)
+          ? stored.state.drafts
+          : stored;
+      return Array.isArray(rows)
+        ? rows.map((row: unknown) => (isRecord(row) ? row.id : null))
+        : null;
+    }
+
+    it("is persisted under a key of its own, which an older build never reads, and never adopted by the mirror", () => {
       const marked = useLandingDraftStore.getState().createDraft(null);
       useLandingDraftStore.getState().setDraftContent(marked, TYPED, null);
       useLandingDraftStore.getState().setDraftIntro(marked, INTRO);
       const plain = useLandingDraftStore.getState().createDraft(null);
       useLandingDraftStore.getState().setDraftContent(plain, TYPED, null);
 
-      const persisted: unknown = JSON.parse(
-        window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY) ?? "null",
+      // The drafts' own key, all an older build reads: no sign of it.
+      expect(storedIds(LANDING_DRAFT_PERSIST_KEY)).toEqual([plain]);
+      expect(
+        window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY),
+      ).not.toContain(marked);
+      // Its own key holds it, with its marker.
+      const deviceOnly: unknown = JSON.parse(
+        window.localStorage.getItem(
+          `${LANDING_DRAFT_PERSIST_KEY}:device-only`,
+        ) ?? "null",
       );
-      const persistedDrafts: unknown =
-        isRecord(persisted) && isRecord(persisted.state)
-          ? persisted.state.drafts
-          : null;
-      expect(persistedDrafts).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ id: marked, intro: INTRO }),
-        ]),
-      );
+      expect(deviceOnly).toEqual([
+        expect.objectContaining({ id: marked, intro: INTRO }),
+      ]);
       const unadopted = collectUnadoptedLandingDrafts().map(
         (draft) => draft.id,
       );
@@ -381,7 +396,12 @@ describe("useLandingDraftStore", () => {
         useLandingDraftStore.getState().setDraftContent(id, TYPED, null);
         useLandingDraftStore.getState().setDraftIntro(id, INTRO);
         const outbound = patches.at(-1)?.landingDrafts ?? [];
-        expect(outbound.find((draft) => draft.id === id)?.intro).toEqual(INTRO);
+        // No content of its own: a reader that predates it (main's window
+        // store, an older renderer) drops the row whole.
+        expect(outbound.find((draft) => draft.id === id)).toMatchObject({
+          content: null,
+          deviceOnly: { content: TYPED, intro: INTRO },
+        });
 
         useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
         applyLandingDraftDesktopProjection({
@@ -396,6 +416,35 @@ describe("useLandingDraftStore", () => {
       } finally {
         setLandingDraftDesktopProjectionBridge(null);
       }
+    });
+
+    it("comes back from its own key after a reload, beside the drafts an older build kept", async () => {
+      const marked = useLandingDraftStore.getState().createDraft(null);
+      useLandingDraftStore.getState().setDraftContent(marked, TYPED, null);
+      useLandingDraftStore.getState().setDraftIntro(marked, INTRO);
+      const plain = useLandingDraftStore.getState().createDraft(null);
+      useLandingDraftStore.getState().setDraftContent(plain, TYPED, null);
+      const shared = window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY);
+      const deviceOnly = window.localStorage.getItem(
+        `${LANDING_DRAFT_PERSIST_KEY}:device-only`,
+      );
+      useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+      if (shared === null || deviceOnly === null) {
+        throw new Error("expected both keys stored");
+      }
+      // An older build ran meanwhile and wrote its own drafts' key back.
+      window.localStorage.setItem(LANDING_DRAFT_PERSIST_KEY, shared);
+      window.localStorage.setItem(
+        `${LANDING_DRAFT_PERSIST_KEY}:device-only`,
+        deviceOnly,
+      );
+
+      await useLandingDraftStore.persist.rehydrate();
+
+      expect(introOf(marked)).toEqual(INTRO);
+      expect(
+        useLandingDraftStore.getState().drafts.map((draft) => draft.id),
+      ).toEqual(expect.arrayContaining([plain, marked]));
     });
 
     it("comes back after a reload with its marker; a marker that does not read as one is dropped and its draft kept", async () => {

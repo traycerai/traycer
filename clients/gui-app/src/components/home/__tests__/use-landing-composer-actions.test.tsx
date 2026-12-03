@@ -3667,13 +3667,20 @@ describe("useLandingComposerActions", () => {
         .drafts.some((draft) => draft.id === draftId);
     }
 
-    /** A new window reads the drafts this one stored. */
+    /** A new window reads the drafts this one stored, under both their keys. */
     async function reloadDrafts(): Promise<void> {
-      const persisted = window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY);
-      if (persisted === null) throw new Error("expected stored drafts");
+      const keys = [
+        LANDING_DRAFT_PERSIST_KEY,
+        `${LANDING_DRAFT_PERSIST_KEY}:device-only`,
+      ];
+      const stored = keys.flatMap((key) => {
+        const value = window.localStorage.getItem(key);
+        return value === null ? [] : [[key, value] as const];
+      });
       draftRuntimeRegistry.resetForTesting();
       useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
-      window.localStorage.setItem(LANDING_DRAFT_PERSIST_KEY, persisted);
+      for (const [key, value] of stored)
+        window.localStorage.setItem(key, value);
       await useLandingDraftStore.persist.rehydrate();
     }
 
