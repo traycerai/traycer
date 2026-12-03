@@ -81,7 +81,7 @@ import {
   GIVE_PLAN,
   GIVE_PLAN_HASH,
   GIVE_TEAM_ID,
-  giveMoveStatus,
+  giveMoveStatus as sharedGiveMoveStatus,
   giveStageFixture,
 } from "@/components/settings/panels/__tests__/team-give-test-support";
 
@@ -224,6 +224,17 @@ const TEAM_BINDING: EnvironmentHostBinding = {
 const CURRENT_USER: HostOwnerPrincipal = { kind: "user", id: "user-a" };
 const GIVE_HOST_ID = "8f0c2a4e-5b1d-4c3e-9a7f-1e2d3c4b5a60";
 const GIVE_ENVIRONMENT_ID = "team-admin";
+function giveMoveStatus(
+  state: "running" | "needs_person" | "done",
+  attemptId: string,
+): EnvironmentStatusResponseV13 {
+  return sharedGiveMoveStatus(state, attemptId, {
+    kind: "team",
+    environmentId: GIVE_ENVIRONMENT_ID,
+    teamId: GIVE_TEAM_ID,
+  });
+}
+
 const GIVE_DIRECTORY_ROW: EnvironmentDescriptor = {
   environmentId: GIVE_ENVIRONMENT_ID,
   ownerKind: "organization",
@@ -364,6 +375,11 @@ interface CardRenderOptions {
   readonly isLocalMachine: boolean;
   readonly hostId?: string;
   readonly previewLocalFactsSupported?: boolean;
+  readonly statusController?: CardStatusController;
+}
+
+interface CardStatusController {
+  update: (status: EnvironmentStatusResponseV13) => void;
 }
 
 function setEnvironmentDirectory(
@@ -441,7 +457,7 @@ function renderCardWithBinding(
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   const railFollowRef: RefObject<RailFollowOwner | null> = { current: null };
-  render(
+  const cardTree = (cardStatus: EnvironmentStatusResponseV13) => (
     <QueryClientProvider client={queryClient}>
       <WithReceipt>
         {(receipt) => (
@@ -449,7 +465,7 @@ function renderCardWithBinding(
             client={client}
             hostId={hostId}
             hostName="Old laptop"
-            status={status}
+            status={cardStatus}
             binding={
               options.binding.hostId === hostId
                 ? options.binding
@@ -462,8 +478,13 @@ function renderCardWithBinding(
           />
         )}
       </WithReceipt>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const view = render(cardTree(status));
+  if (options.statusController !== undefined) {
+    options.statusController.update = (nextStatus) =>
+      view.rerender(cardTree(nextStatus));
+  }
   return queryClient;
 }
 
@@ -1031,6 +1052,95 @@ describe("<HostOverviewSettingsCard />", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Details" }));
     expect(screen.getByTestId("overview-stop-sharing")).toBeTruthy();
+  });
+
+  it("holds the Environment source during a give and offers Personal again when it ends", async () => {
+    const statusController: CardStatusController = {
+      update: () => undefined,
+    };
+    const giveStatus = giveMoveStatus("running", GIVE_ATTEMPT_ID);
+    renderCardWithBinding(
+      {
+        ...giveStatus,
+        planes: { records: "local", broker: "local", room: "local" },
+      },
+      {},
+      {
+        binding: PERSONAL_BINDING,
+        retrySupported: true,
+        owner: null,
+        isLocalMachine: false,
+        statusController,
+      },
+    );
+
+    const heldSource = screen.getByRole("combobox", { name: "Environment" });
+    expect(heldSource.hasAttribute("disabled")).toBe(true);
+    expect(heldSource.textContent).toBe("Old laptop");
+    fireEvent.keyDown(heldSource, { key: "ArrowDown" });
+    expect(screen.queryByRole("option", { name: /^Personal/ })).toBeNull();
+
+    statusController.update({
+      ...giveStatus,
+      move: null,
+      planes: { records: "local", broker: "local", room: "local" },
+    });
+
+    const source = screen.getByRole("combobox", { name: "Environment" });
+    expect(source.hasAttribute("disabled")).toBe(false);
+    fireEvent.keyDown(source, { key: "ArrowDown" });
+    expect(
+      await screen.findByRole("option", { name: /^Personal/ }),
+    ).toBeTruthy();
+  });
+
+  it("holds the select during a give on Personal", async () => {
+    setEnvironmentDirectory(
+      [GIVE_DIRECTORY_ROW],
+      [[GIVE_ENVIRONMENT_ID, "admin"]],
+    );
+    const statusController: CardStatusController = {
+      update: () => undefined,
+    };
+    const activeGiveStatus: EnvironmentStatusResponseV13 = {
+      ...giveMoveStatus("running", GIVE_ATTEMPT_ID),
+      principal: { kind: "personal" },
+      planes: { records: "moved", broker: "moved", room: "moved" },
+      consent: { acceptedAt: ACCEPTED_AT, planHash: GIVE_PLAN_HASH },
+      setup: { stage: "done", state: "done" },
+    };
+    renderCardWithBinding(
+      activeGiveStatus,
+      {},
+      {
+        binding: PERSONAL_BINDING,
+        retrySupported: true,
+        owner: CURRENT_USER,
+        isLocalMachine: false,
+        statusController,
+      },
+    );
+
+    const heldSource = screen.getByRole("combobox", {
+      name: "Environment",
+    });
+    expect(heldSource.hasAttribute("disabled")).toBe(true);
+    expect(heldSource.textContent).toBe("Personal");
+    fireEvent.keyDown(heldSource, { key: "ArrowDown" });
+    expect(screen.queryByRole("option", { name: /Admin team/ })).toBeNull();
+    expect(screen.queryByRole("option", { name: /Old laptop/ })).toBeNull();
+
+    statusController.update({ ...activeGiveStatus, move: null });
+
+    const source = screen.getByRole("combobox", { name: "Environment" });
+    expect(source.hasAttribute("disabled")).toBe(false);
+    fireEvent.keyDown(source, { key: "ArrowDown" });
+    expect(
+      await screen.findByRole("option", { name: /Admin team/ }),
+    ).toBeTruthy();
+    expect(
+      await screen.findByRole("option", { name: /Old laptop/ }),
+    ).toBeTruthy();
   });
 
   it("shows no count while the move has registered no item", () => {

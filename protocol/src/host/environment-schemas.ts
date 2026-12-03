@@ -385,12 +385,44 @@ export type EnvironmentMoveAttemptOutcome = z.infer<
 >;
 
 /**
+ * Where a started attempt takes the computer: Personal (a Move) or a team (a
+ * give). The host names it from the attempt's own record, never from what
+ * the computer looks like.
+ */
+export const environmentMoveTargetSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("personal") }),
+    z.object({
+      kind: z.literal("team"),
+      environmentId: z.string().min(1),
+      teamId: z.string().min(1),
+    }),
+  ]),
+);
+export type EnvironmentMoveTarget = z.infer<typeof environmentMoveTargetSchema>;
+
+/**
+ * The attempt `environment.status` reports: its outcome and its `target`.
+ * `target` is null when the attempt's record does not say (it has ended and
+ * its record is gone) and from a host that does not report it.
+ */
+export const environmentStatusMoveSchema = lazySchema(() =>
+  z.intersection(
+    environmentMoveAttemptOutcomeSchema,
+    z.object({
+      target: environmentMoveTargetSchema.nullable().default(null),
+    }),
+  ),
+);
+export type EnvironmentStatusMove = z.infer<typeof environmentStatusMoveSchema>;
+
+/**
  * Null until a start, never `not_found`; an attempt staged and never started
  * leaves it null. A `@1.2` answer upgrades with null.
  */
 export const environmentStatusResponseSchemaV13 = lazySchema(() =>
   environmentStatusResponseSchemaV12.extend({
-    move: environmentMoveAttemptOutcomeSchema.nullable().default(null),
+    move: environmentStatusMoveSchema.nullable().default(null),
   }),
 );
 export type EnvironmentStatusResponseV13 = z.infer<
