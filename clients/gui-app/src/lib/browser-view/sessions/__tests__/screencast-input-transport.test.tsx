@@ -7,7 +7,7 @@ import {
 import {
   armViaGesture,
   firePointerDown,
-  firePointerMove,
+  fireDragMove,
   firePointerUp,
   mountController,
   presentedAt,
@@ -83,7 +83,7 @@ function armedOnChannels(): MountedController & {
 const CLICK_POINT = { clientX: 200, clientY: 300 } as const;
 
 function pointerMove(overlay: HTMLElement, clientY: number): void {
-  firePointerMove(overlay, { clientX: 200, clientY });
+  fireDragMove(overlay, { clientX: 200, clientY });
 }
 
 function pointerDown(overlay: HTMLElement): void {
@@ -379,6 +379,48 @@ describe("screencast input transport", () => {
       channelKeys.map((send) => send.frame),
     );
   });
+
+  it.each([
+    [
+      "a key still held",
+      (mounted: MountedController) => {
+        armViaGesture(mounted, 1);
+        fireEvent.keyDown(mounted.imeInput, { key: "a", code: "KeyA" });
+      },
+      (mounted: MountedController) => {
+        fireEvent.keyUp(mounted.imeInput, { key: "a", code: "KeyA" });
+      },
+      [
+        { kind: "keyboard", type: "rawKeyDown", castSequence: 7 },
+        { kind: "keyboard", type: "char", castSequence: 7 },
+        { kind: "keyboard", type: "keyUp" },
+      ],
+    ],
+    [
+      "text held for the grant",
+      (mounted: MountedController) => {
+        fireEvent(mounted.imeInput, insertTextEvent("x"));
+      },
+      (mounted: MountedController) => mounted.controller.noteArmed(1),
+      [{ kind: "insertText", text: "x", castSequence: 7 }],
+    ],
+  ] as const)(
+    "sends %s from a JPEG on the mux with its stamp once the plane is video",
+    (_input, type, settle, expected) => {
+      const mounted = mountController(undefined);
+      const channels = channelRecorder();
+      mounted.controller.notePresentedFrame(presentedAt(7));
+      mounted.controller.setInputTransport(channels.transport);
+      type(mounted);
+      paintVideo(mounted, 4);
+      const before = mounted.sent.length;
+
+      settle(mounted);
+
+      expect(mounted.sent.slice(before)).toMatchObject(expected);
+      expect(channels.sends).toEqual([]);
+    },
+  );
 
   it("flushes the pending move on the lossy channel before the discrete", () => {
     const { overlay, channels } = armedOnChannels();

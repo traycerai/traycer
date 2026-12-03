@@ -9,7 +9,6 @@ import type {
   RefObject,
 } from "react";
 import {
-  projectBrowserScreencastClientFrameToV21,
   type BrowserScreencastCaptureMode,
   type BrowserScreencastClientFrame,
   type BrowserScreencastMetadata,
@@ -214,9 +213,9 @@ export interface ScreencastController {
   /**
    * Frame arrived over the wire: freshness clock + the ack the host gates the
    * next capture on. Fires before paint - a tile acks on arrival, same as
-   * PiP, except while a key typed on video is still held, when the ack
-   * waits for that key to settle (see `heldAcks`). Answers the frame's run,
-   * which the painted frame carries back as `ScreencastPresentedFrame.run`.
+   * PiP, and nothing holds the ack back: the host sends only so many frames
+   * ahead of it. Answers the frame's run, which the painted frame carries
+   * back as `ScreencastPresentedFrame.run`.
    */
   readonly noteFrameArrived: (
     sequence: number,
@@ -277,7 +276,8 @@ export interface ScreencastController {
   readonly handleBeforeInput: (event: InputEvent) => void;
   /** The host's report of the tab's page, from every `navState` frame. */
   readonly noteNavState: (url: string, loading: boolean) => void;
-  readonly clearClaimedLocalCodes: () => void;
+  readonly abandonKeystrokes: () => void;
+  readonly abandonPointers: () => void;
   readonly handleWheel: (event: WheelEvent, surface: HTMLElement) => void;
   readonly overlayHandlers: ScreencastOverlayHandlers;
   readonly imeHandlers: ScreencastImeHandlers;
@@ -487,15 +487,23 @@ function foldHeldWheels(held: readonly PendingInput[]): PendingInput[] {
  * What typed input names, taken when it is typed: held text or a held key can
  * leave after the plane has changed. On JPEG it is the painted frame, or
  * `null` with none painted, which the host refuses. On video it names
- * nothing, as a live video key does; the host cannot tell a `null` from a
- * JPEG viewer's.
+ * nothing, as a live video key does, and the host takes it as typed there
+ * however late it arrives.
  */
 type TypedStamp = Pick<ScreencastKeyboardInput, "castSequence">;
+
+/** The mouse or pen a press is made with. */
+interface PressPointer {
+  readonly pointerId: number;
+  readonly pointerType: string;
+}
 
 interface PendingKey {
   readonly identity: string;
   readonly down: ForwardedKeyDown;
   readonly char: ScreencastKeyboardInput;
+  /** The stamp its frames carry. */
+  readonly stamp: TypedStamp;
 }
 
 /**
@@ -667,17 +675,16 @@ export function createScreencastController(options: {
    * leaving, a lost text target, a press, a paste or a nav drops it unsent, so
    * the page never holds a key it was not told was released.
    *
-   * Written only through `setPendingKey`.
+   * Written only through `setPendingKey`, and by `abandonKeystrokes`.
    */
   let pendingKey: PendingKey | null = null;
   /**
-   * JPEG frames received while a key typed on video is still held, not yet
-   * acked. The host judges unstamped input as video only until this viewer's
-   * first JPEG ack, so the key has to reach it first, whenever its keystroke
-   * settles. Sending the key early instead could put a key on the page that
-   * its keystroke then turns into a composition.
+   * The held key dropped when the window left (`abandonKeystrokes`), until
+   * its keyup or the next keystroke. Its input may keep focus, so its text can
+   * still come, and goes as typed where the key was, not on what is painted by
+   * then.
    */
-  const heldAcks: number[] = [];
+  let abandonedKey: PendingKey | null = null;
   /**
    * The page the host last reported on this stream, to tell a new page from a
    * repeat; `null` before its first report.
@@ -687,12 +694,11 @@ export function createScreencastController(options: {
   let suppressPointerId: number | null = null;
   // Only the pointer whose down entered the buffer can finish that click.
   // Once the matching up arrives the buffered pair is complete.
-  let bufferedMousePointerId: number | null = null;
+  let bufferedMousePointer: PressPointer | null = null;
   let pointerClickCount: PointerClickCount | null = null;
   const acceptedPointerDowns = new Map<
     ScreencastPointerInput["button"],
-    {
-      readonly pointerId: number;
+    PressPointer & {
       readonly frame: ScreencastPointerInput;
       /**
        * A press the page moved under before the grant, or aimed at no
@@ -723,24 +729,9 @@ export function createScreencastController(options: {
   const typedStamp = (): TypedStamp =>
     captureMode === "video" ? {} : { castSequence: presentedCastSequence() };
 
-  /** Only a video stamp leaves `castSequence` out (see `TypedStamp`). */
-  const holdsAcks = (): boolean =>
-    captureMode === "jpeg" &&
-    pendingKey !== null &&
-    pendingKey.char.castSequence === undefined;
-
-  const sendAck = (sequence: number): void => {
-    sendFrame({ kind: "ack", hasBinaryPayload: false, sequence });
-  };
-
-  const releaseHeldAcks = (): void => {
-    if (heldAcks.length === 0 || holdsAcks()) return;
-    for (const sequence of heldAcks.splice(0)) sendAck(sequence);
-  };
-
   const setPendingKey = (next: PendingKey | null): void => {
     pendingKey = next;
-    releaseHeldAcks();
+    abandonedKey = null;
   };
 
   /** An epoch can only address the decoded video that the viewer sees. */
@@ -822,9 +813,9 @@ export function createScreencastController(options: {
       pendingInput = pendingInput.map((entry) =>
         entry.kind === "click" ? { kind: "lostPress" } : entry,
       );
-      if (bufferedMousePointerId === null) return;
-      suppressPointerId = bufferedMousePointerId;
-      bufferedMousePointerId = null;
+      if (bufferedMousePointer === null) return;
+      suppressPointerId = bufferedMousePointer.pointerId;
+      bufferedMousePointer = null;
     },
     () =>
       streamOpen
@@ -854,12 +845,6 @@ export function createScreencastController(options: {
       seq: inputSequence,
     };
     inputSequence += 1;
-    // The video channel has no JPEG document to correlate, and older video
-    // peers parse these same frames without negotiated JPEG input fields.
-    const onWire =
-      captureMode === "video"
-        ? projectBrowserScreencastClientFrameToV21(wire)
-        : wire;
     const transport = inputTransport;
     const preferred =
       transport === null || captureMode !== "video" ? null : channel;
@@ -874,7 +859,7 @@ export function createScreencastController(options: {
     if (
       label !== null &&
       transport !== null &&
-      transport(label, JSON.stringify(onWire))
+      transport(label, JSON.stringify(wire))
     ) {
       if (preferred === "input-reliable") {
         // The host acks only what arrives on the mux, so the same frame goes
@@ -884,7 +869,7 @@ export function createScreencastController(options: {
         // copy earns is what says this frame has been consumed.
         unconsumedReliableSeq = wire.seq;
         lastMuxInputSeq = wire.seq;
-        sendFrame(onWire);
+        sendFrame(wire);
       }
       return;
     }
@@ -896,7 +881,7 @@ export function createScreencastController(options: {
     // ack does.
     if (transport !== null) inputTransport = null;
     lastMuxInputSeq = wire.seq;
-    sendFrame(onWire);
+    sendFrame(wire);
   };
 
   /**
@@ -1125,24 +1110,24 @@ export function createScreencastController(options: {
    * the rest of the gesture follows it live. `false` with no gesture held.
    */
   const deliverArmBuffer = (press: PointerPress): boolean => {
-    const pointerId = bufferedMousePointerId;
+    const pointer = bufferedMousePointer;
     const gesture = armBuffer.take();
     if (gesture === null) return false;
     const aimed = pressStillAimed(gesture.surface);
     if (dropsStalePress(aimed)) {
       // A press still held goes no further either. A gesture that already
       // ended holds no pointer, and a later press may own the suppression.
-      if (pointerId !== null) suppressPointerId = pointerId;
-      bufferedMousePointerId = null;
+      if (pointer !== null) suppressPointerId = pointer.pointerId;
+      bufferedMousePointer = null;
       return false;
     }
     const down = sendPointerDown(gesture.down, press);
     for (const move of gesture.moves) sendInput(onFrameOf(down, move));
     if (gesture.up === null) {
-      bufferedMousePointerId = null;
-      if (pointerId !== null) {
+      bufferedMousePointer = null;
+      if (pointer !== null) {
         acceptedPointerDowns.set(down.button, {
-          pointerId,
+          ...pointer,
           frame: down,
           pinned: !aimed,
         });
@@ -1337,8 +1322,7 @@ export function createScreencastController(options: {
    * re-arm it. A refused or lost arm drops the held text with the rest of
    * the transient input.
    */
-  const commitText = (text: string): void => {
-    const stamp = typedStamp();
+  const commitText = (text: string, stamp: TypedStamp): void => {
     if (activeArmEpoch !== null) {
       if (!textTargetLost) sendInput({ kind: "insertText", text, ...stamp });
       return;
@@ -1399,7 +1383,7 @@ export function createScreencastController(options: {
     setPendingKey(null);
     const composed = refs.imeInputRef.current?.value ?? "";
     const added = addedToComposition(composed);
-    if (added !== "") commitText(added);
+    if (added !== "") commitText(added, typedStamp());
     compositionCommitted = composed;
   };
 
@@ -1467,6 +1451,16 @@ export function createScreencastController(options: {
     pendingInput.push({ kind: "key", identity, down });
   };
 
+  /** The keys held for the grant whose release is not held with them. */
+  const keysHeldForGrant = (): ReadonlyMap<string, ForwardedKeyDown> => {
+    const held = new Map<string, ForwardedKeyDown>();
+    for (const entry of pendingInput) {
+      if (entry.kind === "key") held.set(entry.identity, entry.down);
+      else if (entry.kind === "keyUp") held.delete(entry.identity);
+    }
+    return held;
+  };
+
   /**
    * The release of a key still held for the grant goes with it, so the page
    * is never left holding a key it was not told was released. `false` when
@@ -1475,16 +1469,8 @@ export function createScreencastController(options: {
   const holdKeyUp = (event: KeyReleaseEvent): boolean => {
     const code = screencastKeyCode(event);
     const identity = keyReleaseIdentity(code, event.key);
-    let held: Extract<PendingInput, { kind: "key" }> | null = null;
-    for (let index = pendingInput.length - 1; index >= 0; index -= 1) {
-      const entry = pendingInput[index];
-      if (entry.kind === "keyUp" && entry.identity === identity) return false;
-      if (entry.kind === "key" && entry.identity === identity) {
-        held = entry;
-        break;
-      }
-    }
-    if (held === null) return false;
+    const held = keysHeldForGrant().get(identity);
+    if (held === undefined) return false;
     pendingInput.push({
       kind: "keyUp",
       identity,
@@ -1492,7 +1478,7 @@ export function createScreencastController(options: {
         kind: "keyboard",
         type: "keyUp",
         code,
-        ...screencastHistoryKey(event, isMac(), held.down.hostIsMac),
+        ...screencastHistoryKey(event, isMac(), held.hostIsMac),
         autoRepeat: event.repeat,
       },
     });
@@ -1513,18 +1499,70 @@ export function createScreencastController(options: {
     for (const [identity, { frame }] of forwardedKeyDowns) {
       if (codeLessOnly && frame.code !== "") continue;
       forwardedKeyDowns.delete(identity);
-      sendInput({
-        kind: "keyboard",
-        type: "keyUp",
-        code: frame.code,
-        key: frame.key,
-        modifiers: frame.modifiers,
-        autoRepeat: false,
-      });
+      sendInput(releaseOf(frame));
     }
   };
 
   const releaseForwardedPageKeys = (): void => releaseForwardedKeys(false);
+
+  /**
+   * The window left, so the rest of a keystroke may never come: it blurred,
+   * or its document hid, which is all Android's WebView reports of an app
+   * switch, and which leaves focus where it was. A key the page has not been
+   * sent is dropped. One it was told is down, or will be at the grant, gets
+   * its release.
+   */
+  const abandonKeystrokes = (): void => {
+    claimedLocalCodes.clear();
+    abandonedKey = pendingKey ?? abandonedKey;
+    pendingKey = null;
+    for (const [identity, { frame }] of keysHeldForGrant()) {
+      pendingInput.push({ kind: "keyUp", identity, frame: releaseOf(frame) });
+    }
+    releaseForwardedPageKeys();
+  };
+
+  /**
+   * Ends each press whose own release will not come: drops one still held for
+   * the grant, and lets go, on the page, of each button it was sent.
+   */
+  const endLostPresses = (
+    lost: (pointer: PressPointer) => boolean,
+    modifiers: number,
+  ): void => {
+    if (bufferedMousePointer !== null && lost(bufferedMousePointer)) {
+      armBuffer.drop();
+    }
+    if (activeArmEpoch === null) return;
+    for (const [button, accepted] of acceptedPointerDowns) {
+      if (!lost(accepted)) continue;
+      acceptedPointerDowns.delete(button);
+      sendInput({ ...accepted.frame, type: "up", buttons: 0, modifiers });
+    }
+  };
+
+  /** Ends every press of one mouse or pen, or of all of them for `null`. */
+  const endPresses = (pointerId: number | null, modifiers: number): void => {
+    const ends = (id: number): boolean =>
+      pointerId === null || id === pointerId;
+    endLostPresses((pointer) => ends(pointer.pointerId), modifiers);
+    // Dropping a press suppresses the rest of it, which is not coming either.
+    if (suppressPointerId !== null && ends(suppressPointerId)) {
+      suppressPointerId = null;
+    }
+    if (capturedPointer !== null && ends(capturedPointer.pointerId)) {
+      releaseCapturedPointer();
+    }
+  };
+
+  /**
+   * The document hid, so the release of a press under way may never come. A
+   * window blur ends none: a captured pointer still reports its release.
+   */
+  const abandonPointers = (): void => {
+    activeTouch = null;
+    endPresses(null, 0);
+  };
 
   const buildPointerFrame = (request: {
     readonly event: PointerLike;
@@ -1624,6 +1662,14 @@ export function createScreencastController(options: {
   const onPointerDown = (event: ReactPointerEvent<HTMLButtonElement>): void => {
     event.preventDefault();
     commitCompositionForPress();
+    // A primary press begins only with no other press of its pointer type
+    // under way, so one still held here lost its release.
+    if (event.isPrimary) {
+      endLostPresses(
+        ({ pointerType }) => pointerType === event.pointerType,
+        inputModifiers(event),
+      );
+    }
     if (suppressPointerId === event.pointerId) suppressPointerId = null;
     if (activeArmEpoch === null) armForGesture();
     else engageControl();
@@ -1642,6 +1688,7 @@ export function createScreencastController(options: {
       const unaimed = namesNoSurface(frame);
       acceptedPointerDowns.set(frame.button, {
         pointerId: event.pointerId,
+        pointerType: event.pointerType,
         frame: down,
         pinned: unaimed,
       });
@@ -1651,7 +1698,10 @@ export function createScreencastController(options: {
       noteLostPress();
     } else {
       capturePointer(event);
-      bufferedMousePointerId = event.pointerId;
+      bufferedMousePointer = {
+        pointerId: event.pointerId,
+        pointerType: event.pointerType,
+      };
       armBuffer.storeDown({
         payload: frame,
         surface: namesNoSurface(frame) ? unaimedSurface() : currentSurface(),
@@ -1663,8 +1713,12 @@ export function createScreencastController(options: {
   };
 
   const onPointerMove = (event: ReactPointerEvent<HTMLButtonElement>): void => {
+    // A pointer holding no button has let go of any it pressed.
+    if (event.buttons === 0) {
+      endPresses(event.pointerId, inputModifiers(event));
+    }
     if (suppressPointerId === event.pointerId) return;
-    if (bufferedMousePointerId === event.pointerId) {
+    if (bufferedMousePointer?.pointerId === event.pointerId) {
       const move = buildPointerFrame({
         event,
         type: "move",
@@ -1706,8 +1760,8 @@ export function createScreencastController(options: {
 
   const onPointerUp = (event: ReactPointerEvent<HTMLButtonElement>): void => {
     if (releaseSuppressedPointer(event.pointerId)) return;
-    if (bufferedMousePointerId === event.pointerId) {
-      bufferedMousePointerId = null;
+    if (bufferedMousePointer?.pointerId === event.pointerId) {
+      bufferedMousePointer = null;
       const frame = pressFrame(event, "up", true);
       if (capturedPointer?.pointerId === event.pointerId) {
         releaseCapturedPointer();
@@ -1762,25 +1816,9 @@ export function createScreencastController(options: {
     event: ReactPointerEvent<HTMLButtonElement>,
   ): void => {
     if (releaseSuppressedPointer(event.pointerId)) return;
-    if (activeArmEpoch !== null) {
-      for (const [button, accepted] of acceptedPointerDowns) {
-        if (accepted.pointerId !== event.pointerId) continue;
-        acceptedPointerDowns.delete(button);
-        sendInput({
-          ...accepted.frame,
-          type: "up",
-          buttons: 0,
-          modifiers: inputModifiers(event),
-        });
-      }
-    }
-    if (bufferedMousePointerId === event.pointerId) armBuffer.drop();
-    if (suppressPointerId === event.pointerId) suppressPointerId = null;
+    endPresses(event.pointerId, inputModifiers(event));
     moveInput.cancel();
     wheelInput.cancel();
-    if (capturedPointer?.pointerId === event.pointerId) {
-      releaseCapturedPointer();
-    }
   };
 
   /**
@@ -1810,8 +1848,10 @@ export function createScreencastController(options: {
     event.preventDefault();
     // A second finger is a pinch or a stray palm, neither of which this
     // translation represents; leaving the first one in charge keeps the
-    // in-flight scroll coherent instead of tearing between two origins.
-    if (activeTouch !== null) return;
+    // in-flight scroll coherent instead of tearing between two origins. A
+    // primary touch is no second finger: it begins only with no other finger
+    // down, so the one in charge lifted unreported.
+    if (activeTouch !== null && !event.isPrimary) return;
     capturePointer(event);
     const downFrame = pressFrame(touchPointerLike(event, 1), "down", true);
     activeTouch = {
@@ -2036,17 +2076,16 @@ export function createScreencastController(options: {
 
   const flushPendingKey = (): void => {
     const key = pendingKey;
+    setPendingKey(null);
     if (key === null) return;
     forwardKeyDown(key.identity, key.down);
     sendInput(key.char);
-    // Settled after its own frames, so the acks it held follow them.
-    setPendingKey(null);
   };
 
   const prepareKeyDown = (
     event: KeyReleaseEvent,
     stamp: TypedStamp,
-  ): Omit<PendingKey, "char"> => {
+  ): Pick<PendingKey, "identity" | "down"> => {
     const code = screencastKeyCode(event);
     const identity = event.repeat
       ? heldKeyIdentity(code, event, false)
@@ -2071,6 +2110,8 @@ export function createScreencastController(options: {
   };
 
   const onImeKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
+    // A new keystroke: the text of the one before it has come or never will.
+    abandonedKey = null;
     if (activeDialog !== null) return;
     const key = event.key;
     if (composing || isInputMethodKey(event.nativeEvent, key)) return;
@@ -2114,6 +2155,7 @@ export function createScreencastController(options: {
     setPendingKey({
       identity,
       down,
+      stamp,
       char: {
         kind: "keyboard",
         type: "char",
@@ -2160,6 +2202,12 @@ export function createScreencastController(options: {
   };
 
   const onImeKeyUp = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
+    // A key's text comes before its keyup. One with no code is known by its
+    // letter, whose case Shift may have changed since.
+    const released = keyReleaseIdentity(screencastKeyCode(event), event.key);
+    if (abandonedKey?.identity.toLowerCase() === released.toLowerCase()) {
+      abandonedKey = null;
+    }
     const claimed = claimedLocalCodes.delete(event.code);
     const pressesRefused =
       claimed ||
@@ -2205,8 +2253,6 @@ export function createScreencastController(options: {
     setCaptureMode: (mode) => {
       if (mode === captureMode) return;
       captureMode = mode;
-      // Back on video, a key typed there is judged as video again.
-      releaseHeldAcks();
       // The frame painted before the switch belongs to a cast that stopped or
       // has not restarted.
       retirePresentation();
@@ -2225,8 +2271,7 @@ export function createScreencastController(options: {
       else adoptPendingTransport();
     },
     noteFrameArrived: (sequence, metadata) => {
-      if (holdsAcks()) heldAcks.push(sequence);
-      else sendAck(sequence);
+      sendFrame({ kind: "ack", hasBinaryPayload: false, sequence });
       if (receivedView === null || !sameFrameView(receivedView, metadata)) {
         receivedRun += 1;
       }
@@ -2396,9 +2441,8 @@ export function createScreencastController(options: {
       navUrl = url;
       navLoading = loading;
     },
-    clearClaimedLocalCodes: () => {
-      claimedLocalCodes.clear();
-    },
+    abandonKeystrokes,
+    abandonPointers,
     handleWheel: (event, surface) => {
       // A tile without control that is not showing asks for nothing.
       if (activeArmEpoch === null && !visible) return;
@@ -2502,7 +2546,7 @@ export function createScreencastController(options: {
         if (text === "" || activeDialog !== null) return;
         // Typed text's path: sent when armed, otherwise it asks for control
         // and is held for the grant.
-        commitText(text);
+        commitText(text, typedStamp());
       },
       onCompositionStart: () => {
         // The key that started it is part of the composition, not a key.
@@ -2535,7 +2579,7 @@ export function createScreencastController(options: {
         if (!ownComposition) return;
         const added = addedToComposition(event.data);
         if (added === "") return;
-        if (compositionVoidedBy === null) commitText(added);
+        if (compositionVoidedBy === null) commitText(added, typedStamp());
         else if (compositionVoidedBy === "navigated") claimControl();
       },
       onInput: (event) => {
@@ -2561,12 +2605,16 @@ export function createScreencastController(options: {
           flushPendingKey();
           return;
         }
+        const stamp =
+          abandonedKey?.down.key === native.data
+            ? abandonedKey.stamp
+            : typedStamp();
         setPendingKey(null);
         // A soft keyboard commits some text outside any composition: a space
         // or punctuation after a word, an emoji. Its keydown is `keyCode` 229
         // or `Unidentified`, so no key is held for it.
         if (native.data === null || native.data === "") return;
-        commitText(native.data);
+        commitText(native.data, stamp);
       },
     },
   };
@@ -2580,6 +2628,18 @@ interface RafCoalescer {
   readonly take: () => ScreencastPointerInput | null;
   /** Drops whatever is pending without emitting it (teardown, pointer cancel). */
   readonly cancel: () => void;
+}
+
+/** The release of a key the page was told is down, when its own never comes. */
+function releaseOf(down: ScreencastKeyboardInput): ScreencastKeyboardInput {
+  return {
+    kind: "keyboard",
+    type: "keyUp",
+    code: down.code,
+    key: down.key,
+    modifiers: down.modifiers,
+    autoRepeat: false,
+  };
 }
 
 /**
@@ -2657,8 +2717,11 @@ function rafCoalescer(
 function inputTransportLabel(
   frame: ScreencastInputFrame,
 ): BrowserInputChannelLabel | null {
+  // The host reads the channels in the 2.1 shape, which has no stamp. Input
+  // typed on a JPEG keeps its stamp, so it goes on the mux even when the
+  // plane has turned to video since.
   if (frame.kind === "keyboard" || frame.kind === "insertText") {
-    return "input-reliable";
+    return frame.castSequence === undefined ? "input-reliable" : null;
   }
   if (frame.kind !== "pointer") return null;
   return frame.type === "move" || frame.type === "wheel"
