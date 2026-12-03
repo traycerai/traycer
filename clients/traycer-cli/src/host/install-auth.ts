@@ -59,7 +59,10 @@ import {
   readHostPidMetadata,
 } from "./pid-metadata";
 import { resolveHostAuth, type HostAuth } from "../internal/host-auth";
-import { openCliHostSession } from "../internal/cli-host-tokens";
+import {
+  forgetCliHostToken,
+  openCliHostSession,
+} from "../internal/cli-host-tokens";
 import { readRunningChatCount, runningChatsLine } from "./running-chat-count";
 import {
   adviceForRefusedSend,
@@ -375,6 +378,16 @@ export async function confirmClaimedHostCredential(
   ctx: CommandContext,
   handoff: ClaimedHostHandoff,
 ): Promise<HostCredentialProvisionOutcome> {
+  // The release advanced this computer's ownership, so it refuses the token
+  // saved before it, whether or not the confirmation below succeeds.
+  await forgetCliHostToken(
+    handoff.claimantUserId,
+    handoff.endpoint.hostId,
+  ).catch((error: unknown) => {
+    ctx.runtime.logger.debug("Claim could not discard the saved host token", {
+      errorName: errorFromUnknown(error).name,
+    });
+  });
   const outcome = await provisionWithStoredAuth(
     ctx,
     "authorizing the running host...",
@@ -417,7 +430,7 @@ async function provisionWithStoredAuth(
     outcome = await provisionInstalledHostCredential({
       environment: ctx.runtime.environment,
       auth,
-      deadlineMs: Math.max(0, deadlineAt - Date.now()),
+      deadlineMs: CREDENTIAL_PROVISION_DEADLINE_MS,
       progress,
       logger: ctx.runtime.logger,
       ...(afterClaim === undefined ? {} : { afterClaim }),

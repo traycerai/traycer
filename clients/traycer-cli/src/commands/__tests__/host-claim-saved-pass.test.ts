@@ -1,0 +1,611 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
+import { NO_HOST_TOKEN_PROBE } from "@traycer/protocol/framework/door-reason";
+import { createHostTokenFilePersistence } from "@traycer-clients/shared/auth/host-token-file";
+import type { HostTokenTable } from "@traycer-clients/shared/auth/host-token-store";
+import type { StreamWebSocketMessageEvent } from "@traycer/protocol/host-transport/stream-websocket";
+import type {
+  WebSocketCloseEvent,
+  WebSocketErrorEvent,
+  WebSocketOpenEvent,
+} from "@traycer/protocol/host-transport/websocket";
+import { config } from "../../config";
+import { buildConfigEnvSetCommand } from "../config-env-set";
+import { buildHostClaimCommand } from "../host-claim";
+import type { CommandContext } from "../../runner/runner";
+import { hostPidMetadataPath } from "../../store/paths";
+import { nextCasePerson } from "../../internal/__tests__/case-person-test-support";
+import {
+  removeStoredSignIn,
+  seedStoredSignIn,
+} from "../../__tests__/support/stored-sign-in";
+
+const HOST_ID = "11111111-1111-4111-8111-111111111111";
+const OTHER_HOST_ID = "22222222-2222-4222-8222-222222222222";
+const TEAM_ID = "team-claim";
+const ENVIRONMENT_ID = "environment-claim";
+const AUTHN_URL = "https://authn.test";
+const HOST_URL = "ws://127.0.0.1:19001/rpc";
+const REPLACEMENT_URL = "ws://127.0.0.1:19002/rpc";
+const OLD_PASS = "saved-pass-before-claim";
+const OTHER_PASS = "saved-pass-for-other-computer";
+const NEW_PASS = "saved-pass-after-claim";
+const WAIT = { timeout: 2_000, interval: 10 };
+
+type ClaimMode = "confirmed" | "not-confirmed";
+
+const harness = vi.hoisted(() => {
+  class ScriptSocket {
+    onopen: ((event: WebSocketOpenEvent) => void) | null = null;
+    onmessage: ((event: StreamWebSocketMessageEvent) => void) | null = null;
+    onerror: ((event: WebSocketErrorEvent) => void) | null = null;
+    onclose: ((event: WebSocketCloseEvent) => void) | null = null;
+    readonly textSent: string[] = [];
+    readonly kind: "unary" | "stream";
+    private readonly waiters: Array<{
+      readonly matches: (frame: Record<string, unknown>) => boolean;
+      readonly resolve: (frame: Record<string, unknown>) => void;
+    }> = [];
+
+    constructor(kind: "unary" | "stream") {
+      this.kind = kind;
+      queueMicrotask(() => this.onopen?.({ type: "open" }));
+    }
+
+    send(data: string | Uint8Array): void {
+      if (typeof data !== "string") return;
+      this.textSent.push(data);
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(data);
+      } catch {
+        return;
+      }
+      if (typeof parsed !== "object" || parsed === null) return;
+      const frame = parsed as Record<string, unknown>;
+      const waiting = this.waiters.splice(0);
+      for (const waiter of waiting) {
+        if (waiter.matches(frame)) waiter.resolve(frame);
+        else this.waiters.push(waiter);
+      }
+      queueMicrotask(() => harness.respond(this, frame));
+    }
+
+    close(_code: number, _reason: string): void {}
+
+    fireFrame(frame: unknown): void {
+      this.onmessage?.({ type: "text", data: JSON.stringify(frame) });
+    }
+
+    waitForFrame(
+      matches: (frame: Record<string, unknown>) => boolean,
+    ): Promise<Record<string, unknown>> {
+      for (const raw of this.textSent) {
+        const parsed: unknown = JSON.parse(raw);
+        if (typeof parsed !== "object" || parsed === null) continue;
+        const frame = parsed as Record<string, unknown>;
+        if (matches(frame)) return Promise.resolve(frame);
+      }
+      return new Promise((resolve) => {
+        this.waiters.push({ matches, resolve });
+      });
+    }
+  }
+
+  const sockets: ScriptSocket[] = [];
+  const state: {
+    mode: ClaimMode;
+    released: boolean;
+    offline: boolean;
+    signIn: string;
+    userId: string;
+    readonly opened: Array<{ readonly kind: string; readonly token: unknown }>;
+    readonly requestedMethods: string[];
+    rejectedPredatingPass: boolean;
+  } = {
+    mode: "confirmed",
+    released: false,
+    offline: false,
+    signIn: "",
+    userId: "",
+    opened: [],
+    requestedMethods: [],
+    rejectedPredatingPass: false,
+  };
+
+  return {
+    ScriptSocket,
+    sockets,
+    state,
+    respond(socket: ScriptSocket, frame: Record<string, unknown>): void {
+      if (frame.kind === "open") {
+        state.opened.push({ kind: socket.kind, token: frame.token });
+        if (socket.kind === "stream" && state.released) {
+          if (frame.token === NO_HOST_TOKEN_PROBE) {
+            socket.fireFrame(
+              doorRefusal(
+                "owner_sign_in",
+                "The computer invites its owner's sign-in.",
+              ),
+            );
+            return;
+          }
+          if (frame.token === OLD_PASS) {
+            state.rejectedPredatingPass = true;
+            socket.fireFrame(
+              doorRefusal(
+                "not_admitted",
+                "Host-only token predates this host's current ownership",
+              ),
+            );
+            return;
+          }
+          if (frame.token === state.signIn) {
+            socket.fireFrame({
+              kind: "openAck",
+              manifest: frame.manifest,
+              capabilities: [],
+              hostCredentialState:
+                state.mode === "confirmed" ? "active" : "missing",
+            });
+            return;
+          }
+        }
+        if (
+          socket.kind === "unary" &&
+          state.released &&
+          state.offline &&
+          frame.token === NO_HOST_TOKEN_PROBE
+        ) {
+          socket.fireFrame({
+            details: {
+              code: "UNAUTHORIZED",
+              doorReason: "not_provisioned",
+              reason:
+                "Host is not provisioned - run `traycer login` on the host machine to authorize it",
+              retryable: false,
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+            kind: "fatalError",
+          });
+          return;
+        }
+        if (
+          socket.kind === "unary" &&
+          state.released &&
+          frame.token === OLD_PASS
+        ) {
+          state.rejectedPredatingPass = true;
+          socket.fireFrame(
+            doorRefusal(
+              "not_admitted",
+              "Host-only token predates this host's current ownership",
+            ),
+          );
+          return;
+        }
+        socket.fireFrame({
+          kind: "openAck",
+          manifest: frame.manifest,
+          optionalManifest: frame.optionalManifest,
+          capabilities: [],
+        });
+        return;
+      }
+      if (frame.kind !== "request") return;
+      const method = frame.method;
+      if (typeof method !== "string") return;
+      state.requestedMethods.push(method);
+      const result = rpcResult(method);
+      socket.fireFrame({
+        kind: "response",
+        requestId: frame.requestId,
+        method,
+        schemaVersion: frame.schemaVersion,
+        result,
+        error: null,
+      });
+    },
+  };
+});
+
+vi.mock(
+  "../../../../shared/host-transport/whatwg-ws-factory",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("../../../../shared/host-transport/whatwg-ws-factory")
+      >();
+    return {
+      ...actual,
+      createWhatwgWebSocketFactory: () => ({
+        create: () => {
+          const socket = new harness.ScriptSocket("unary");
+          harness.sockets.push(socket);
+          return socket;
+        },
+      }),
+    };
+  },
+);
+
+vi.mock(
+  "../../../../shared/host-transport/whatwg-stream-ws-factory",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("../../../../shared/host-transport/whatwg-stream-ws-factory")
+      >();
+    return {
+      ...actual,
+      createWhatwgStreamWebSocketFactory: () => ({
+        create: () => {
+          const socket = new harness.ScriptSocket("stream");
+          harness.sockets.push(socket);
+          return socket;
+        },
+      }),
+    };
+  },
+);
+
+function doorRefusal(
+  doorReason: "owner_sign_in" | "not_admitted",
+  reason: string,
+): Record<string, unknown> {
+  return {
+    kind: "fatalError",
+    details: {
+      code: "UNAUTHORIZED",
+      reason,
+      doorReason,
+      retryable: false,
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+    },
+  };
+}
+
+function rpcResult(method: string): unknown {
+  switch (method) {
+    case "environment.host.read":
+      return {
+        hostId: HOST_ID,
+        environment: {
+          environmentId: ENVIRONMENT_ID,
+          ownerKind: "organization",
+          ownerId: TEAM_ID,
+          roomId: "room-claim",
+          label: "Claim",
+        },
+        explicit: true,
+        enrolledByUserId: "",
+        canUnbind: true,
+        sharingGeneration: null,
+      };
+    case "environment.previewLocalFacts":
+      return { activeTurns: 0, terminals: 0 };
+    case "config.env.set":
+      return { key: "CLAIM_REGRESSION", value: "works" };
+    case "host.status":
+      return {
+        ready: true,
+        hostVersion: "1.5.4",
+        protocolVersion: { major: 1, minor: 0 },
+      };
+    default:
+      throw new Error(`Unexpected host RPC method ${method}`);
+  }
+}
+
+function requestUrl(input: RequestInfo | URL): string {
+  if (typeof input === "string") return input;
+  if (input instanceof URL) return input.toString();
+  return input.url;
+}
+
+function jsonResponse(body: unknown, status: number): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "content-type": "application/json",
+      "x-traycer-user-record-version": "2.0",
+    },
+  });
+}
+
+function acceptedIdentity(): Response {
+  return jsonResponse(
+    {
+      user: {
+        id: harness.state.userId,
+        name: "Test User",
+        providerId: "provider-test",
+        providerHandle: "test-user",
+        providerType: "GITHUB",
+        email: "test@example.test",
+        avatarUrl: null,
+        activatedAt: null,
+        createdAt: "2024-01-01T00:00:00.000Z",
+        updatedAt: "2024-01-01T00:00:00.000Z",
+        lastSeenAt: null,
+        privacyMode: false,
+        isLearningEnabled: true,
+      },
+      userSubscription: {
+        id: "sub-test",
+        userID: harness.state.userId,
+        orgID: null,
+        teamID: null,
+        customerId: "customer-test",
+        createdAt: "2024-01-01T00:00:00.000Z",
+        updatedAt: "2024-01-01T00:00:00.000Z",
+        subscriptionExpiry: null,
+        trialEndsAt: null,
+        subscriptionStatus: "FREE",
+        hasPaymentMethod: false,
+        isInTrial: false,
+        rechargeRateSeconds: 0,
+      },
+      teamSubscriptions: [],
+      payAsYouGoUsage: { allowPayAsYouGo: false },
+    },
+    200,
+  );
+}
+
+async function publishHost(
+  websocketUrl: string,
+  startedAt: string,
+): Promise<void> {
+  const path = hostPidMetadataPath(config.environment);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(
+    path,
+    JSON.stringify({
+      pid: process.pid,
+      hostId: HOST_ID,
+      version: "1.0.0",
+      websocketUrl,
+      startedAt,
+      processStartIdentity: null,
+    }),
+  );
+}
+
+function installFetch(): void {
+  vi.stubGlobal(
+    "fetch",
+    async (input: RequestInfo | URL): Promise<Response> => {
+      const url = new URL(requestUrl(input));
+      if (harness.state.offline) throw new TypeError("fetch failed");
+      if (url.pathname === "/api/v3/user/negotiated") {
+        return acceptedIdentity();
+      }
+      if (url.pathname === "/api/v3/hosts") {
+        return jsonResponse(
+          {
+            hosts: [
+              {
+                hostId: HOST_ID,
+                owner: { kind: "team", id: TEAM_ID, name: "Acme" },
+                kind: "personal",
+                remoteAccess: true,
+              },
+            ],
+          },
+          200,
+        );
+      }
+      if (url.pathname === `/api/v3/hosts/${HOST_ID}/team-release`) {
+        harness.state.released = true;
+        await publishHost(REPLACEMENT_URL, "2026-12-03T00:00:01.000Z");
+        if (harness.state.mode === "not-confirmed") {
+          vi.useFakeTimers({
+            toFake: [
+              "setTimeout",
+              "clearTimeout",
+              "setInterval",
+              "clearInterval",
+              "Date",
+            ],
+          });
+        }
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === `/api/v3/hosts/${HOST_ID}/session-grant`) {
+        return jsonResponse(
+          {
+            session_grant: NEW_PASS,
+            session_grant_expires_in: 3_600,
+          },
+          200,
+        );
+      }
+      return jsonResponse({ url: url.toString() }, 404);
+    },
+  );
+}
+
+function commandContext(): CommandContext {
+  return {
+    runtime: {
+      json: false,
+      quiet: false,
+      noProgress: false,
+      noBootstrap: false,
+      nonInteractive: false,
+      environment: config.environment,
+      logger: {
+        debug: vi.fn(),
+        info: vi.fn(),
+        warn: vi.fn(),
+        error: vi.fn(),
+      },
+    },
+    output: {
+      progress: vi.fn(),
+      human: vi.fn(),
+      humanRequired: vi.fn(),
+      emitResult: vi.fn(),
+      emitError: vi.fn(),
+    },
+    progress: vi.fn(),
+  };
+}
+
+async function tokenTable(): Promise<HostTokenTable> {
+  return await createHostTokenFilePersistence({
+    environment: config.environment,
+    lockWaitMs: 1_000,
+    lockPollIntervalMs: 10,
+  }).load();
+}
+
+async function waitForSocket(
+  index: number,
+): Promise<InstanceType<typeof harness.ScriptSocket>> {
+  await vi.waitFor(
+    () => expect(harness.sockets.length).toBeGreaterThan(index),
+    WAIT,
+  );
+  const socket = harness.sockets[index];
+  if (socket === undefined) throw new Error("host socket was not created");
+  return socket;
+}
+
+beforeEach(async () => {
+  vi.stubEnv("TRAYCER_AGENT_ID", "");
+  const person = nextCasePerson();
+  harness.sockets.splice(0);
+  harness.state.mode = "confirmed";
+  harness.state.released = false;
+  harness.state.offline = false;
+  harness.state.signIn = person.signIn;
+  harness.state.userId = person.userId;
+  harness.state.opened.length = 0;
+  harness.state.requestedMethods.length = 0;
+  harness.state.rejectedPredatingPass = false;
+  await seedStoredSignIn(person.signIn, person.userId);
+  const secondComputerTokens = new Map([
+    [HOST_ID, { token: OLD_PASS, expiresAtMs: Date.now() + 3_600_000 }],
+    [OTHER_HOST_ID, { token: OTHER_PASS, expiresAtMs: Date.now() + 3_600_000 }],
+  ]);
+  await createHostTokenFilePersistence({
+    environment: config.environment,
+    lockWaitMs: 1_000,
+    lockPollIntervalMs: 10,
+  }).update(
+    (latest) => new Map([...latest, [person.userId, secondComputerTokens]]),
+  );
+  await publishHost(HOST_URL, "2026-12-03T00:00:00.000Z");
+  installFetch();
+});
+
+afterEach(async () => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  await removeStoredSignIn();
+});
+
+describe("buildHostClaimCommand saved host pass", () => {
+  it("replaces the claimed computer's pass and uses it when authn is unreachable", async () => {
+    const ctx = commandContext();
+    const claiming = buildHostClaimCommand({ yes: true })(ctx);
+    const hostRead = await waitForSocket(0);
+    expect(
+      await hostRead.waitForFrame((frame) => frame.kind === "open"),
+    ).toMatchObject({
+      token: OLD_PASS,
+    });
+    await hostRead.waitForFrame((frame) => frame.kind === "request");
+    const preview = await waitForSocket(1);
+    await preview.waitForFrame((frame) => frame.kind === "request");
+
+    const probe = await waitForSocket(2);
+    await probe.waitForFrame((frame) => frame.kind === "open");
+    const invited = await waitForSocket(3);
+    await invited.waitForFrame((frame) => frame.kind === "open");
+    await expect(claiming).resolves.toMatchObject({
+      human: "This computer is yours.",
+      data: { claimed: true, credentialProvision: { kind: "active" } },
+    });
+
+    const currentTokens = await tokenTable();
+    expect(currentTokens.get(harness.state.userId)?.get(HOST_ID)).toMatchObject(
+      {
+        token: NEW_PASS,
+      },
+    );
+    expect(
+      harness.state.opened.filter(({ kind }) => kind === "stream")[0]?.token,
+    ).toBe(NO_HOST_TOKEN_PROBE);
+
+    harness.state.offline = true;
+    const savedTokenCall = buildConfigEnvSetCommand({
+      key: "CLAIM_REGRESSION",
+      value: "works",
+    })(commandContext());
+    const secondCommandSocket = await waitForSocket(4);
+    await secondCommandSocket.waitForFrame((frame) => frame.kind === "request");
+    await expect(savedTokenCall).resolves.toMatchObject({
+      human: "CLAIM_REGRESSION=works",
+    });
+    expect(
+      harness.state.opened.findLast(({ kind }) => kind === "unary")?.token,
+    ).toBe(NEW_PASS);
+    expect(harness.state.requestedMethods).toContain("config.env.set");
+  });
+
+  it("forgets only the claimed computer's pass when confirmation times out", async () => {
+    harness.state.mode = "not-confirmed";
+    const ctx = commandContext();
+    const claiming = buildHostClaimCommand({ yes: true })(ctx);
+    const hostRead = await waitForSocket(0);
+    await hostRead.waitForFrame((frame) => frame.kind === "request");
+    const preview = await waitForSocket(1);
+    await preview.waitForFrame((frame) => frame.kind === "request");
+    const probe = await waitForSocket(2);
+    await probe.waitForFrame((frame) => frame.kind === "open");
+    await waitForSocket(3);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(claiming).resolves.toMatchObject({
+      human:
+        "This computer is yours.\nhost authorization not confirmed (the authorization did not complete) - run `traycer host doctor` to see how to fix it",
+    });
+
+    const currentTokens = await tokenTable();
+    expect(currentTokens.get(harness.state.userId)?.has(HOST_ID)).toBe(false);
+    expect(
+      currentTokens.get(harness.state.userId)?.get(OTHER_HOST_ID),
+    ).toMatchObject({
+      token: OTHER_PASS,
+    });
+
+    harness.state.offline = true;
+    const secondCall = buildConfigEnvSetCommand({
+      key: "CLAIM_REGRESSION",
+      value: "works",
+    })(commandContext());
+    const secondResult = secondCall.then(
+      (result) => ({ kind: "resolved" as const, result }),
+      (error: unknown) => ({ kind: "rejected" as const, error }),
+    );
+    const noTokenSocket = await waitForSocket(harness.sockets.length);
+    await noTokenSocket.waitForFrame((frame) => frame.kind === "open");
+    expect(await secondResult).toMatchObject({
+      kind: "rejected",
+      error: {
+        message:
+          "Host is not provisioned - run `traycer login` on the host machine to authorize it",
+      },
+    });
+    expect(
+      harness.state.opened.findLast(({ kind }) => kind === "unary")?.token,
+    ).toBe(NO_HOST_TOKEN_PROBE);
+    expect(harness.state.rejectedPredatingPass).toBe(false);
+  });
+});

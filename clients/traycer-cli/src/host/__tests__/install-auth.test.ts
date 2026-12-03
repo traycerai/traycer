@@ -61,6 +61,7 @@ const mocks = vi.hoisted(() => ({
   resolveHostAuthMock: vi.fn(),
   provisionInstalledHostCredentialMock: vi.fn(),
   openCliHostSessionMock: vi.fn(),
+  forgetCliHostTokenMock: vi.fn(),
   callHostRpcMock: vi.fn(),
   callHostRpcAtResolvedEndpointMock: vi.fn(),
   resolveEndpointMock: vi.fn(),
@@ -108,6 +109,9 @@ vi.mock("../../internal/cli-host-tokens", async (importOriginal) => {
     openCliHostSession: (
       ...callArgs: Parameters<typeof actual.openCliHostSession>
     ) => mocks.openCliHostSessionMock(...callArgs),
+    forgetCliHostToken: (
+      ...callArgs: Parameters<typeof actual.forgetCliHostToken>
+    ) => mocks.forgetCliHostTokenMock(...callArgs),
   };
 });
 
@@ -618,6 +622,7 @@ describe("install auth helpers", () => {
 
   beforeEach(async () => {
     vi.resetAllMocks();
+    mocks.forgetCliHostTokenMock.mockResolvedValue(undefined);
     mocks.legacyHost = null;
     mocks.refreshOutcome = "rotated";
     mocks.refreshedToken = "refreshed-bearer";
@@ -2175,6 +2180,35 @@ describe("install auth helpers", () => {
       );
     },
   );
+
+  it("continues claim confirmation when the saved host token cannot be discarded", async () => {
+    const auth = storedAuth();
+    const handoff = {
+      endpoint: {
+        hostId: TEST_HOST_ID,
+        websocketUrl: "ws://127.0.0.1:1/rpc",
+      },
+      beforeRelease: hostPidMetadata({ pid: 4100 }),
+      claimantUserId: auth.userId,
+    };
+    const outcome: HostCredentialProvisionOutcome = {
+      kind: "active",
+      minted: false,
+    };
+    mocks.resolveHostAuthMock.mockResolvedValue(auth);
+    mocks.forgetCliHostTokenMock.mockRejectedValue(
+      new Error("token file busy"),
+    );
+    mocks.provisionInstalledHostCredentialMock.mockResolvedValue(outcome);
+
+    await expect(
+      confirmClaimedHostCredential(fakeCtx(), handoff),
+    ).resolves.toEqual(outcome);
+    expect(mocks.forgetCliHostTokenMock).toHaveBeenCalledWith(
+      auth.userId,
+      TEST_HOST_ID,
+    );
+  });
 
   it("returns invited claim confirmation by the shared deadline while a grant stays held", async () => {
     vi.useFakeTimers();

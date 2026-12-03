@@ -2020,6 +2020,24 @@ export async function forgetOtherCliHostTokens(
   await source.forgetOtherUsers(() => currentUserId);
 }
 
+/**
+ * One computer's saved token, discarded under the lock a sign-out's removal
+ * takes; the person's other computers keep theirs. `traycer host claim`'s: no
+ * session of the command is open by then, so no copy is held in memory.
+ */
+export async function forgetCliHostToken(
+  userId: string,
+  hostId: string,
+): Promise<void> {
+  await hostTokenFile(undefined).update((latest) => {
+    const held = latest.get(userId);
+    if (held === undefined || !held.has(hostId)) return latest;
+    const kept = new Map(held);
+    kept.delete(hostId);
+    return new Map(latest).set(userId, kept);
+  });
+}
+
 function tokenCleanupSource(
   beforeChange: (() => Promise<void>) | undefined,
 ): IdentifyingHostTokenSource {
