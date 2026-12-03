@@ -95,10 +95,14 @@ export interface MountedController {
   readonly sent: BrowserScreencastClientFrame[];
   /** Arm epochs the controller reported as CONTROL, not a bare pre-arm. */
   readonly engaged: number[];
+  /** What the controller reported for "Composing text…", in order. */
+  readonly composingReports: boolean[];
   readonly overlay: HTMLElement;
   readonly image: HTMLImageElement;
   readonly video: HTMLVideoElement;
   readonly imeInput: HTMLInputElement;
+  /** The second hidden input, where a press during a composition moves focus. */
+  readonly imeSpareInput: HTMLInputElement;
   /**
    * What `readVideoPainting` answers: whether the video plane has DECODED a
    * frame. Both surfaces are mounted here, so this is what decides which one
@@ -150,6 +154,7 @@ export function mountController(
   let requestNewTab: (() => void) | null = null;
   let requestCloseTab: (() => void) | null = null;
   const engaged: number[] = [];
+  const composingReports: boolean[] = [];
   const captured: { current: ScreencastController | null } = { current: null };
 
   function Harness(): React.JSX.Element {
@@ -159,6 +164,7 @@ export function mountController(
     const imageRef = useRef<HTMLImageElement | null>(null);
     const videoRef = useRef<HTMLVideoElement | null>(null);
     const imeInputRef = useRef<HTMLInputElement | null>(null);
+    const imeSpareInputRef = useRef<HTMLInputElement | null>(null);
     const controllerRef = useRef<ScreencastController | null>(null);
     controllerRef.current ??= createScreencastController({
       readHostIsMac: options?.readHostIsMac ?? (() => null),
@@ -173,12 +179,13 @@ export function mountController(
         imageRef,
         videoRef,
         imeInputRef,
+        imeSpareInputRef,
       },
       sendFrame: (frame) => sent.push(frame),
       listeners: {
         onControlEngaged: (epoch) => engaged.push(epoch),
         onLocalArmCleared: () => {},
-        onComposingChange: () => {},
+        onComposingChange: (composing) => composingReports.push(composing),
         onDialogSettled: () => {},
       },
     });
@@ -195,6 +202,10 @@ export function mountController(
             {...controllerRef.current.overlayHandlers}
           />
           <input ref={imeInputRef} {...controllerRef.current.imeHandlers} />
+          <input
+            ref={imeSpareInputRef}
+            {...controllerRef.current.imeHandlers}
+          />
         </div>
       </div>
     );
@@ -215,16 +226,20 @@ export function mountController(
   if (video === null) throw new Error("no video surface");
   video.getBoundingClientRect = () =>
     new DOMRect(0, 0, FRAME_SIZE.width, FRAME_SIZE.height);
-  const imeInput = view.container.querySelector("input");
-  if (imeInput === null) throw new Error("no IME input");
+  const imeInputs = view.container.querySelectorAll("input");
+  if (imeInputs.length !== 2) throw new Error("no IME inputs");
+  const imeInput = imeInputs[0];
+  const imeSpareInput = imeInputs[1];
   return {
     controller,
     sent,
     engaged,
+    composingReports,
     overlay,
     image,
     video,
     imeInput,
+    imeSpareInput,
     setVideoPainting: (value) => {
       videoPainting = value;
     },

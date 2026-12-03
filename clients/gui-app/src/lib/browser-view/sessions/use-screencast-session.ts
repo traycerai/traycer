@@ -415,6 +415,7 @@ export function useScreencastSession(
   const imageRef = useRef<HTMLImageElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const imeInputRef = useRef<HTMLInputElement | null>(null);
+  const imeSpareInputRef = useRef<HTMLInputElement | null>(null);
   /**
    * The painted JPEG frame, as a latest-value ref: a new one lands ~25x/s
    * while the plane runs, and keying the visibility listener on the state
@@ -479,6 +480,7 @@ export function useScreencastSession(
       imageRef,
       videoRef,
       imeInputRef,
+      imeSpareInputRef,
     }),
     [],
   );
