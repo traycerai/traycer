@@ -604,9 +604,13 @@ async function claimPath(
  * older one its owner took back (`reclaimOwnRecord`) - so the claimed record
  * is removed then only when its own process is provably gone
  * (`recordedProcessGone`). Otherwise, and on any other failure, it stays
- * under its private name rather than losing the only copy: this claimer is
- * on its way out, and the claim, once stale, is its record's owner's to take
- * back or the sweep's once that owner is gone.
+ * under its private name rather than losing the only copy. A supervisor's
+ * exit and the owed mark are on their way out, so their claim goes stale and
+ * is then its record's owner's to take back, or the sweep's once that owner
+ * is gone. Inheritance runs in a supervisor that goes on running: a live
+ * successor's run state it keeps this way stays under a claim held for that
+ * supervisor's life, which its owner cannot take back meanwhile, while the
+ * name holds the record put there in between.
  */
 async function restoreWhileVacant(
   claimed: string,

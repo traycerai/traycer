@@ -1319,6 +1319,67 @@ describe("readInheritableRunOwnership", () => {
     expect(await fs.stat(path).catch(() => null)).toBeNull();
   });
 
+  it("keeps a successor that may still run under the inheritance claim, held for this process's life, when the name is taken at the put-back", async () => {
+    const successorText = `${JSON.stringify(
+      {
+        v: 1,
+        supervisorPid: process.ppid,
+        supervisorStartIdentity: null,
+        admission: "unattended",
+        origin: null,
+        adopted: false,
+        lastPresence: null,
+        updatedAt: "2026-09-24T00:05:00.000Z",
+      },
+      null,
+      2,
+    )}\n`;
+    const takenText = "taken at the put-back";
+    vi.doMock("node:fs/promises", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("node:fs/promises")>();
+      return {
+        ...actual,
+        rename: async (source: string, destination: string) => {
+          if (source === renameWindow.target && !renameWindow.intercepted) {
+            renameWindow.intercepted = true;
+            await actual.rm(source, { force: true });
+            await actual.writeFile(source, successorText);
+          }
+          await actual.rename(source, destination);
+        },
+        link: async (existingPath: string, newPath: string) => {
+          if (newPath === renameWindow.target) {
+            await actual.writeFile(newPath, takenText);
+          }
+          return actual.link(existingPath, newPath);
+        },
+      };
+    });
+    await writePredecessor({ adopted: false, identity: null });
+    const { readInheritableRunOwnership, supervisorRunStatePath } =
+      await import("../lifecycle-files");
+    const path = supervisorRunStatePath(ENVIRONMENT);
+    renameWindow.target = path;
+
+    expect(await readInheritableRunOwnership(ENVIRONMENT)).toBeNull();
+
+    const fs = await import("node:fs/promises");
+    expect(await fs.readFile(path, "utf8")).toBe(takenText);
+    const claims = (await fs.readdir(dirname(path))).filter((name) =>
+      name.startsWith("supervisor-run.json."),
+    );
+    expect(claims).toHaveLength(1);
+    expect(claims[0]?.endsWith(".inherit")).toBe(true);
+    expect(
+      await fs.readFile(join(dirname(path), claims[0] ?? ""), "utf8"),
+    ).toBe(successorText);
+    await fs.rm(path);
+    expect(await readRecordProvingAbsence(path)).toEqual({
+      kind: "unreadable",
+      cause: "record-claimed-aside",
+    });
+  });
+
   it.each(["dead", "alive-different"] as const)(
     "inherits ownership when the predecessor is %s, probing its pid and start identity",
     async (verdict) => {

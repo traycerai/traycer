@@ -330,8 +330,9 @@ export async function removeStaleRecordClaims(
  * record aside between that second listing and the link. The claimer's
  * put-back then finds the name taken by the owner's record and keeps the
  * other record under its claim: nothing is lost, but the name holds the
- * owner's record rather than that one until its owner writes again.
- * Best-effort.
+ * owner's record rather than that one until its owner writes again. A 1.5.4
+ * claimer's put-back removes its claim when the name is taken, so against
+ * 1.5.4 that record is lost. Best-effort.
  */
 export async function reclaimOwnRecord(
   recordPath: string,
