@@ -108,9 +108,11 @@ const cloudChatListTestState = vi.hoisted(() => ({
 const harnessCatalogTestState = vi.hoisted<{
   harnesses: ReadonlyArray<GuiHarnessCatalogEntry>;
   toolbarModelsReady: boolean;
+  pendingModelsProfileId: string | null;
 }>(() => ({
   harnesses: [],
   toolbarModelsReady: false,
+  pendingModelsProfileId: null,
 }));
 // The one host this suite runs on. The mocked binding/directory, the tile
 // fixtures, and the per-host run-settings buckets all key off it, so they
@@ -696,6 +698,18 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", async (importOriginal) => {
         activity,
       );
       if (!harnessCatalogTestState.toolbarModelsReady) return query;
+      if (
+        harnessCatalogTestState.pendingModelsProfileId !== null &&
+        harnessCatalogTestState.pendingModelsProfileId === activity.profileId
+      ) {
+        return {
+          ...query,
+          data: undefined,
+          isPending: true,
+          isError: false,
+          error: null,
+        };
+      }
       const modelCatalog = harnessCatalogTestState.harnesses.find(
         (row) => row.id === harnessId,
       );
@@ -1430,6 +1444,35 @@ function modelCatalogRow(
     })),
     metadata: {},
   });
+}
+
+function codexModelWithRunOptions(
+  slug: string,
+  effortIds: ReadonlyArray<string>,
+  defaultReasoningEffort: string,
+  serviceTierIds: ReadonlyArray<string>,
+): GuiHarnessCatalogEntry["models"][number] {
+  return {
+    ...modelCatalogRow("codex", slug),
+    defaultReasoningEffort,
+    supportedReasoningEfforts: effortIds.map((id) => ({
+      id,
+      label: id,
+      description: null,
+    })),
+    defaultServiceTier: serviceTierIds[0] ?? null,
+    supportedServiceTiers: serviceTierIds.map((id) => ({
+      id,
+      label: id,
+      description: null,
+    })),
+  };
+}
+
+function replaceCodexModels(models: GuiHarnessCatalogEntry["models"]): void {
+  harnessCatalogTestState.harnesses = harnessCatalogTestState.harnesses.map(
+    (row) => (row.id === "codex" ? { ...row, models } : row),
+  );
 }
 
 function installResolvedToolbarCatalog(): void {
@@ -2326,6 +2369,7 @@ describe("<ChatTile />", () => {
     teamDirectoryPeople.clear();
     harnessCatalogTestState.harnesses = [];
     harnessCatalogTestState.toolbarModelsReady = false;
+    harnessCatalogTestState.pendingModelsProfileId = null;
     composerProvidersTestState.providers = null;
     resetNegotiatedManifests();
   });
@@ -2991,25 +3035,47 @@ describe("<ChatTile />", () => {
   it("typing into a blank chat before the account list answers pre-starts once, on the account it then shows", async () => {
     installSignedOutCodexAccounts();
     const accounts = composerProvidersTestState.providers ?? [];
+    const workModel = codexModelWithRunOptions(
+      "shared-model",
+      ["medium", "high"],
+      "high",
+      ["priority"],
+    );
+    replaceCodexModels([workModel]);
+    const homeModel = codexModelWithRunOptions("shared-model", ["low"], "low", [
+      "fast",
+    ]);
     // The real query, which this suite's host never answers.
     composerProvidersTestState.providers = null;
     recordNegotiatedHostMethods(HOST_ID, [
       "chat.prestartRuntime",
       "epic.updateChatRunSettings",
     ]);
-    useComposerRunSettingsStore
-      .getState()
-      .setEpicRunSettings(
-        EPIC_ID,
-        HOST_ID,
-        { ...QUEUED_SETTINGS, profileId: "profile-work" },
-        1,
-      );
+    useComposerRunSettingsStore.getState().setEpicRunSettings(
+      EPIC_ID,
+      HOST_ID,
+      {
+        ...QUEUED_SETTINGS,
+        model: "shared-model",
+        reasoningEffort: "high",
+        serviceTier: "priority",
+        profileId: "profile-work",
+      },
+      1,
+    );
     useComposerHarnessMemoryStore
       .getState()
       .recordExplicitProfilePick("codex", "profile-home");
     useComposerDraftStore.setState({ drafts: {} });
     await openHydratedChat(BLANK_CHAT);
+    await waitFor(() =>
+      expect(getFocusedComposerControls()?.catalogSelection.profileId).toBe(
+        "profile-work",
+      ),
+    );
+    expect(
+      await screen.findByRole("button", { name: /shared-model/ }),
+    ).not.toBeNull();
     const editor = screen.getByTestId("composer-editor");
 
     // The editor reports an edit as the person's only while it is focused.
@@ -3032,23 +3098,40 @@ describe("<ChatTile />", () => {
     await advanceLegendListTime(50);
     expect(workspaceRpcTestState.prestartSettings).toEqual([]);
 
-    act(() => composerProvidersTestState.publish(accounts));
+    harnessCatalogTestState.pendingModelsProfileId = "profile-home";
+    act(() => composerProvidersTestState.publish([...accounts]));
 
     await waitFor(() =>
-      expect(
-        workspaceRpcTestState.prestartSettings.map((sent) => sent.profileId),
-      ).toEqual(["profile-home"]),
+      expect(getFocusedComposerControls()?.catalogSelection.profileId).toBe(
+        "profile-home",
+      ),
     );
+    expect(workspaceRpcTestState.writtenRunSettings).toEqual([]);
+    expect(workspaceRpcTestState.prestartSettings).toEqual([]);
+    expect(
+      screen.getByRole("button", { name: /Select model, profile-home/ }),
+    ).not.toBeNull();
+    harnessCatalogTestState.pendingModelsProfileId = null;
+    replaceCodexModels([homeModel]);
+    act(() => composerProvidersTestState.publish([...accounts]));
+    const homeSettings = {
+      model: "shared-model",
+      reasoningEffort: "low",
+      serviceTier: null,
+      profileId: "profile-home",
+    };
     await waitFor(() =>
       expect(workspaceRpcTestState.writtenRunSettings[0]).toMatchObject({
-        reasoningEffort: "medium",
-        profileId: "profile-home",
+        ...homeSettings,
       }),
     );
+    await waitFor(() =>
+      expect(workspaceRpcTestState.prestartSettings.at(-1)).toMatchObject(
+        homeSettings,
+      ),
+    );
     expect(await sendDraft()).toMatchObject({
-      model: "queued-model",
-      reasoningEffort: "medium",
-      profileId: "profile-home",
+      ...homeSettings,
     });
     expect(workspaceRpcTestState.prestartSettings).toHaveLength(1);
   });

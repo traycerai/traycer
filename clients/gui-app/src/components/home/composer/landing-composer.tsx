@@ -146,7 +146,10 @@ import {
   stagedTerminalLaunchOnHost,
 } from "@/components/composer/staged-terminal-launch";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
-import { useSignedOutTerminalDefaultAccount } from "@/hooks/providers/use-signed-out-terminal-default-account";
+import {
+  ACCOUNTS_LOADING_HINT,
+  useSignedOutTerminalDefaultAccount,
+} from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { composerDisplayPlainText } from "@/lib/composer/composer-clipboard";
 import { buildSubmittedChatJSONContent } from "@/lib/composer/tiptap-json-content";
 import { pickedRunSettings } from "@/lib/sandboxes/pending-sandbox-send";
@@ -1486,7 +1489,10 @@ function resolveLandingSubmitBlock(args: {
       args.profileDisabled ||
       args.signedOut ||
       args.packBlocked,
-    submitBlockedHint: args.workspaceDisabledHint ?? reasonHint,
+    submitBlockedHint:
+      args.workspaceDisabledHint ??
+      reasonHint ??
+      (args.defaultAccountReady ? null : ACCOUNTS_LOADING_HINT),
   };
 }
 

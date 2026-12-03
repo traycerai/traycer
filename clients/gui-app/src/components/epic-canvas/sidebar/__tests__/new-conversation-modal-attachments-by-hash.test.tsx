@@ -231,6 +231,12 @@ interface RecordedCreateChatRequest {
   readonly initialMessage?: RecordedInitialMessage | null;
 }
 
+interface TestToolbarSelection {
+  readonly harnessId: string;
+  readonly modelSlug: string;
+  readonly profileId: string | null;
+}
+
 function sentInitialMessage(
   request: RecordedCreateChatRequest,
 ): RecordedInitialMessage {
@@ -246,6 +252,11 @@ const testState = vi.hoisted(() => ({
   createRequests: [] as RecordedCreateChatRequest[],
   bodySubmit: null as (() => void) | null,
   installEditor: null as ((content: JsonContent) => void) | null,
+  selectionAtSend: null as TestToolbarSelection | null,
+  readToolbarSelection: null as (() => TestToolbarSelection) | null,
+  resetToolbar: null as (() => void) | null,
+  setNamedSelection: null as ((profileId: string) => void) | null,
+  preparationSettled: null as (() => void) | null,
   // Held open by `putBlobResponse` below so a test can drive exactly when the
   // upload settles relative to a mid-await edit.
   putBlobCalls: [] as Array<{
@@ -266,7 +277,12 @@ vi.mock("@/components/home/composer/composer-body", async () => {
   const React = await import("react");
   return {
     ComposerBody: (props: ComposerBodyProps) => {
-      testState.bodySubmit = props.onSubmit;
+      testState.bodySubmit = () => {
+        const selection = testState.readToolbarSelection?.();
+        testState.selectionAtSend =
+          selection === undefined ? null : { ...selection };
+        props.onSubmit();
+      };
       testState.installEditor = (content) => {
         props.editorRef.current = editorHandle(content);
       };
@@ -553,8 +569,64 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", async () => {
     agentMode: "regular",
     catalog: { harnesses: [] },
   }));
+  testState.readToolbarSelection = () => store.getState().selection;
+  testState.resetToolbar = () => {
+    const state = store.getState();
+    const selection = {
+      harnessId: "claude",
+      modelSlug: "sonnet",
+      profileId: null,
+    };
+    store.setState({
+      accountChosen: false,
+      defaultAccount: null,
+      selection,
+      values: { ...state.values, selection },
+    });
+  };
+  testState.setNamedSelection = (profileId) => {
+    const state = store.getState();
+    const selection = {
+      harnessId: "codex",
+      modelSlug: "shared-model",
+      profileId,
+    };
+    store.setState({
+      accountChosen: true,
+      defaultAccount: null,
+      selection,
+      values: { ...state.values, selection },
+    });
+  };
   return { useComposerToolbarStore: () => store };
 });
+
+vi.mock(
+  "@/lib/composer/composer-content-image-roots",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/lib/composer/composer-content-image-roots")
+      >();
+    return {
+      ...actual,
+      withHeldComposerContentImageRoots: (
+        ...args: Parameters<typeof actual.withHeldComposerContentImageRoots>
+      ) => {
+        const [label, content, run, onSettled] = args;
+        return actual.withHeldComposerContentImageRoots(
+          label,
+          content,
+          run,
+          () => {
+            onSettled();
+            testState.preparationSettled?.();
+          },
+        );
+      },
+    };
+  },
+);
 
 // A full-replacement factory, so it has to carry every export the rendered
 // modal reaches - `useEpicTitle` arrived on `new-conversation-modal.tsx` from
@@ -789,6 +861,7 @@ beforeEach(() => {
   useNewConversationModalStore.getState().resetForTests();
   useNewConversationModalStore.getState().setContent(EPIC_ID, DIRTY_CONTENT);
   useNewConversationModalStore.getState().setComposerMode(EPIC_ID, "chat");
+  testState.resetToolbar?.();
   useInitialChatHandoffStore.getState().resetForTests();
   testState.createRequests.length = 0;
   testState.createChat.mockReset();
@@ -810,6 +883,8 @@ afterEach(() => {
   useAuthStore.setState({ profile: null, contextMetadata: null });
   testState.bodySubmit = null;
   testState.installEditor = null;
+  testState.selectionAtSend = null;
+  testState.preparationSettled = null;
   useNewConversationModalStore.getState().resetForTests();
   useInitialChatHandoffStore.getState().resetForTests();
   resetNegotiatedManifests();
@@ -948,6 +1023,52 @@ describe("new-conversation modal: attachments-by-hash submit gate", () => {
     // Re-entered from scratch, and the re-derived plan finds the hash already
     // confirmed - it does not re-upload it.
     expect(testState.putBlobCalls).toHaveLength(1);
+  });
+
+  it("keeps the edited draft when its named account changes during by-hash preparation", async () => {
+    recordNegotiatedHostManifest(HOST_ID, {
+      "epic.createChat": { major: 1, minor: 2 },
+    });
+    testState.setNamedSelection?.("profile-work");
+    imageStoreMocks.getImageBytes.mockResolvedValue(IMAGE_BYTES);
+    renderModal(byHashImageDoc("send on work"));
+
+    act(() => {
+      testState.bodySubmit?.();
+    });
+    await waitFor(() => {
+      expect(testState.putBlobCalls).toHaveLength(1);
+    });
+    expect(testState.selectionAtSend).toEqual({
+      harnessId: "codex",
+      modelSlug: "shared-model",
+      profileId: "profile-work",
+    });
+    expect(testState.createRequests).toHaveLength(0);
+
+    const updatedDraft = byHashImageDoc("keep this after the account changes");
+    act(() => {
+      testState.setNamedSelection?.("profile-home");
+      useNewConversationModalStore.getState().setContent(EPIC_ID, updatedDraft);
+      testState.installEditor?.(updatedDraft);
+    });
+
+    const preparationSettled = new Promise<void>((resolve) => {
+      testState.preparationSettled = () => resolve();
+    });
+    await act(async () => {
+      releaseOldestPutBlob(true);
+      await preparationSettled;
+    });
+
+    expect(testState.createRequests).toHaveLength(0);
+    expect(testState.putBlobCalls).toHaveLength(1);
+    expect(testState.onSubmitted).not.toHaveBeenCalled();
+    expect(testState.readToolbarSelection?.().profileId).toBe("profile-home");
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID]
+        ?.content,
+    ).toEqual(updatedDraft);
   });
 
   // G-new-2: a second submit while the upload is in flight is a no-op.

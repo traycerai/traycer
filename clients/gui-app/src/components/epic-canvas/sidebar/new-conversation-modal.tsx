@@ -220,7 +220,11 @@ import {
   stagedTerminalLaunchOnHost,
 } from "@/components/composer/staged-terminal-launch";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
-import { useSignedOutTerminalDefaultAccount } from "@/hooks/providers/use-signed-out-terminal-default-account";
+import {
+  ACCOUNTS_LOADING_HINT,
+  useSignedOutTerminalDefaultAccount,
+} from "@/hooks/providers/use-signed-out-terminal-default-account";
+import { useProfilePinRemoved } from "@/hooks/providers/use-profile-pin-removed";
 import { useSurfaceActivity } from "@/components/home/composer/surface-activity-hooks";
 import { useProviderPackGateForClient } from "@/hooks/providers/use-provider-pack-gate";
 import { ComposerStagedSurfaceKeyProvider } from "@/components/composer/composer-staged-sandbox-context";
@@ -247,7 +251,6 @@ import {
   catalogSettledFor,
   chipModelName,
   withoutDefaultAccount,
-  type ComposerToolbarStoreState,
 } from "@/stores/composer/composer-toolbar-store";
 import { fallbackSeedSource } from "@/lib/composer/composer-seed-source";
 import type { TerminalAgentLaunch } from "@/components/home/hooks/use-landing-composer-actions";
@@ -916,6 +919,23 @@ function useNewConversationSandboxPlacement(
   return placement;
 }
 
+interface SubmitAccount {
+  readonly hostId: string | null;
+  readonly harnessId: GuiHarnessId;
+  readonly profileId: string | null;
+}
+
+function submitAccountChanged(
+  submitted: SubmitAccount,
+  current: SubmitAccount,
+): boolean {
+  return (
+    submitted.hostId === current.hostId &&
+    (submitted.harnessId !== current.harnessId ||
+      submitted.profileId !== current.profileId)
+  );
+}
+
 export function NewConversationModalBody(props: {
   readonly epicId: string;
   readonly tabId: string;
@@ -986,12 +1006,6 @@ export function NewConversationModalBody(props: {
   const submitReentryRequested = useRef(false);
   const submitReentryAttempt = useRef(0);
   /**
-   * Whether the invocation about to run IS the re-entry, rather than a fresh
-   * press of Send. Only that distinction can reset `attempt` correctly, because
-   * a re-entry must inherit the count and a new submit must not.
-   */
-  const submitReentryInProgress = useRef(false);
-  /**
    * The re-entry's trigger, as STATE rather than a ref holding `handleSubmit`.
    *
    * The latch owner cannot call `handleSubmit` directly - it lives inside it -
@@ -1016,13 +1030,8 @@ export function NewConversationModalBody(props: {
    */
   const [submitReentryTick, setSubmitReentryTick] = useState(0);
   const handledSubmitReentryTick = useRef(0);
-  /**
-   * Whether a re-entry is queued but has not run - raised with the tick and
-   * lowered by the effect before it calls. The composer's equivalent is
-   * `submitReentrySource !== null`, which carries a payload; this surface's
-   * re-entry takes no argument, so the marker is the whole of it.
-   */
-  const submitReentryQueued = useRef(false);
+  const submitReentryAccount = useRef<SubmitAccount | null>(null);
+  const startingReentry = useRef<SubmitAccount | null>(null);
   // The picker store is lifted onto the always-mounted dialog so it survives
   // this body's focus-driven unmount (see the transient context); the hook falls
   // back to a local store when rendered outside the dialog.
@@ -1252,6 +1261,12 @@ export function NewConversationModalBody(props: {
     toolbarStore,
     (state) => state.selection.profileId,
   );
+  const profileRemoved = useProfilePinRemoved(
+    hostClient,
+    harnessId,
+    profileId,
+    surfaceActive,
+  );
   const mentionIntent = useMemo(
     () =>
       effectiveWorktreeIntent({
@@ -1433,6 +1448,7 @@ export function NewConversationModalBody(props: {
     active: chatComposerActive,
     stagedAhead: workspaceGate.stagedAhead,
     defaultAccountReady,
+    profileRemoved,
     stagedSurfaceKey: stagingSurfaceKey(sandboxStaging),
     onOpenTerminalInstead: openTerminalInstead,
     onChooseAnotherHost: () => {
@@ -1691,13 +1707,13 @@ export function NewConversationModalBody(props: {
        * unresolved, and the two look identical from inside this function.
        */
       attachmentsByHash: boolean,
-      toolbar: ComposerToolbarStoreState,
     ) => {
       if (!canSubmit) return;
       // The document arrives as an argument now, but a surface with no editor
       // still has nothing to create from - and `cleanupAfterSubmit` below
       // reaches for the handle to clear it.
       if (editorRef.current === null) return;
+      const toolbar = toolbarStore.getState();
       if (toolbar.selection.modelSlug.length === 0) return;
       const settings = buildChatRunSettings({
         selection: toolbar.selection,
@@ -1972,6 +1988,7 @@ export function NewConversationModalBody(props: {
       rememberEpicIntent,
       setEpicRunSettings,
       setGlobalRunSettings,
+      toolbarStore,
       worktreeIntentForSubmit,
     ],
   );
@@ -2144,9 +2161,9 @@ export function NewConversationModalBody(props: {
     // the next early return is added beside rather than into. ("The modal
     // unmounts between uses" would also bound it, but that is a fact about a
     // Dialog someone can make persistent without ever reading this file.)
-    const isReentry = submitReentryInProgress.current;
-    submitReentryInProgress.current = false;
-    if (!isReentry) submitReentryAttempt.current = 0;
+    const reentryAccount = startingReentry.current;
+    startingReentry.current = null;
+    if (reentryAccount === null) submitReentryAttempt.current = 0;
     // The ENTRY gate, restored. `submitPreparedDraft` re-checks `canSubmit`
     // live at the end, which is the check that matters for a condition that
     // arrives DURING the read - but without one here, a Cmd/Ctrl+Enter pressed
@@ -2232,9 +2249,16 @@ export function NewConversationModalBody(props: {
       submitTargetRef.current.resolvedHostId === flightHostId
         ? hostHeldRef.current
         : NO_CONFIRMED_HASHES;
-    // Preparing attachments can wait through a provider-list update. Keep
-    // the settings from Send while the create still targets the same host.
-    const submittedToolbar = toolbarStore.getState();
+    const submittedAccount: SubmitAccount = {
+      ...toolbarStore.getState().selection,
+      hostId: flightHostId,
+    };
+    if (
+      reentryAccount !== null &&
+      submitAccountChanged(reentryAccount, submittedAccount)
+    ) {
+      return;
+    }
     const pending = draftImageInliningNeeded(captured, NO_HOST_HELD_HASHES);
     const readRequiredHashes = (): ReadonlyArray<string> => {
       const live = editorRef.current;
@@ -2242,7 +2266,7 @@ export function NewConversationModalBody(props: {
       return draftImageInliningNeeded(live.getJSON(), liveHostHeld());
     };
     if (pending.length === 0) {
-      submitPreparedDraft(editorContent, false, submittedToolbar);
+      submitPreparedDraft(editorContent, false);
       return;
     }
     // One preparation at a time. A second Enter during resolution would
@@ -2421,13 +2445,16 @@ export function NewConversationModalBody(props: {
             // means "this request carries hash-only nodes the host must
             // resolve", and reading it off `inlined` makes it impossible to
             // claim that of a document a late paste left fully inline.
-            submitPreparedDraftRef.current(
-              inlined,
-              wireHashes.length > 0,
-              submitTargetRef.current.resolvedHostId === flightHostId
-                ? submittedToolbar
-                : toolbarStore.getState(),
-            );
+            // Keep the draft if a provider update changed this host's account
+            // while its attachments were being prepared.
+            if (
+              submitAccountChanged(submittedAccount, {
+                ...toolbarStore.getState().selection,
+                hostId: submitTargetRef.current.resolvedHostId,
+              })
+            )
+              return;
+            submitPreparedDraftRef.current(inlined, wireHashes.length > 0);
           },
         });
       },
@@ -2449,25 +2476,15 @@ export function NewConversationModalBody(props: {
           // holds by ARGUMENT about today's control flow, not by construction,
           // and the argument dies the day someone adds an await to the fast
           // path.
-          if (!submitReentryQueued.current) submitReentryAttempt.current = 0;
+          if (submitReentryAccount.current === null)
+            submitReentryAttempt.current = 0;
           return;
         }
         submitReentryRequested.current = false;
         submitReentryAttempt.current += 1;
-        submitReentryInProgress.current = true;
-        // THE GAP IS A MACROTASK, NOT A COMMIT. This runs in a promise
-        // continuation, so React schedules the render through the Scheduler's
-        // MessageChannel instead of flushing inline, and the browser can
-        // dispatch queued input before the layout effect runs. The latch was
-        // released four lines up, so a keystroke landing in that window starts
-        // its OWN flight and the queued re-entry is then turned away by
-        // `draftImagePrepFlight` and silently dropped.
-        //
-        // That costs nothing: the user's own submit re-reads the live document
-        // and sends it, which is the same outcome the re-entry existed to
-        // produce - one send, current text. Recorded because the direct call
-        // this replaced could not be dropped, so the property is new.
-        submitReentryQueued.current = true;
+        // The scheduled render can yield to another explicit Send. Only the
+        // layout effect consumes this automatic retry's account.
+        submitReentryAccount.current = submittedAccount;
         setSubmitReentryTick((tick) => tick + 1);
       },
     ).catch((error: unknown) => {
@@ -2531,9 +2548,16 @@ export function NewConversationModalBody(props: {
   useLayoutEffect(() => {
     if (submitReentryTick === handledSubmitReentryTick.current) return;
     handledSubmitReentryTick.current = submitReentryTick;
-    submitReentryQueued.current = false;
+    const account = submitReentryAccount.current;
+    submitReentryAccount.current = null;
+    if (account === null) return;
+    startingReentry.current = account;
     handleSubmit();
   }, [submitReentryTick, handleSubmit]);
+  const submitFromComposer = useCallback(() => {
+    submitReentryAccount.current = null;
+    handleSubmit();
+  }, [handleSubmit]);
   // Whether the create was sent: false on a refusal, which says why inline.
   const dispatchStartTerminal = useCallback(
     (launch: TerminalAgentLaunch): boolean => {
@@ -2650,7 +2674,7 @@ export function NewConversationModalBody(props: {
     stagedTerminalLaunch,
     toolbarStore,
   ]);
-  usePrimaryActionShortcut(chatComposerActive, handleSubmit);
+  usePrimaryActionShortcut(chatComposerActive, submitFromComposer);
   const handleDocumentChange = useCallback(
     (content: JsonContent, selection: { from: number; to: number }) => {
       setContent(epicId, content);
@@ -2742,7 +2766,7 @@ export function NewConversationModalBody(props: {
         // launcher's pickers offer this host's harnesses/models/profiles and
         // create profiles on it.
         hostId={resolvedHostId}
-        onSubmit={handleSubmit}
+        onSubmit={submitFromComposer}
         onStartTerminal={handleStartTerminal}
         onDocumentChange={handleDocumentChange}
         onSelectionChange={handleSelectionChange}
@@ -2965,6 +2989,7 @@ function usePlacementAgentGates(input: {
   readonly active: boolean;
   readonly stagedAhead: boolean;
   readonly defaultAccountReady: boolean;
+  readonly profileRemoved: boolean;
   readonly stagedSurfaceKey: string | null;
   readonly onOpenTerminalInstead: () => void;
   readonly onChooseAnotherHost: () => void;
@@ -3010,8 +3035,11 @@ function usePlacementAgentGates(input: {
     };
   }
   return {
-    hint: packGate.hint,
-    blocked: packGate.blocked || !input.defaultAccountReady,
+    hint:
+      packGate.hint ??
+      (input.defaultAccountReady ? null : ACCOUNTS_LOADING_HINT),
+    blocked:
+      packGate.blocked || !input.defaultAccountReady || input.profileRemoved,
     refusal: sandboxAgentGate.notice,
     sendRefusal: sandboxAgentGate.notice,
     stagedSignInCheck,

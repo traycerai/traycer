@@ -1,4 +1,4 @@
-import { act, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { commitProfileSelection } from "@/stores/composer/commit-selection";
 import {
@@ -11,6 +11,7 @@ import {
   selectCodexHarness,
   setCodexProviderQuery,
   typeComposerContent,
+  updateProvidersQuery,
   toolbar,
 } from "./landing-composer-real-actions-harness";
 
@@ -86,6 +87,39 @@ describe("a signed-out Terminal login submitted from the landing composer", () =
     await waitFor(() =>
       expect(toolbar().getState().selection.profileId).toBe("codex-one"),
     );
+    const request = await submitShownProfile("codex-one");
+    expect(
+      payloadProfileId(request, [
+        "chat",
+        "initialMessage",
+        "settings",
+        "profileId",
+      ]),
+    ).toBe("codex-one");
+  });
+
+  it("keeps Send blocked after an uncached provider-list error until retry returns the named account", async () => {
+    updateProvidersQuery({
+      providers: undefined,
+      status: "error",
+      fetching: false,
+      stale: false,
+    });
+    mountComposer(null, null);
+    selectCodexHarness();
+    typeComposerContent();
+
+    const send = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Submit landing",
+    });
+    expect(send.disabled).toBe(true);
+
+    act(() => setCodexProviderQuery("success", false));
+    await waitFor(() =>
+      expect(toolbar().getState().selection.profileId).toBe("codex-one"),
+    );
+    await waitFor(() => expect(send.disabled).toBe(false));
+
     const request = await submitShownProfile("codex-one");
     expect(
       payloadProfileId(request, [

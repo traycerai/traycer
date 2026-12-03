@@ -40,6 +40,8 @@ import {
   commitSelection,
 } from "@/stores/composer/commit-selection";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
+import { useRememberedDefaultProfileId } from "@/hooks/providers/use-signed-out-terminal-default-account";
+import { defaultProfileForSignedOutTerminal } from "@traycer-clients/shared/providers/provider-ambient-auth";
 import {
   harnessCatalogEntryNeedsRefresh,
   useGuiHarnessCatalogForClient,
@@ -470,6 +472,11 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   const activityEnabled = useSurfaceActivity();
   const paneActivationFocusIntent = usePaneActivationFocusIntent();
   const selection = useStore(store, (s) => s.selection);
+  const defaultsAccount = useStore(
+    store,
+    (s) => s.catalog.defaultsSignedOutAccount === true,
+  );
+  const catalogHostId = useStore(store, (s) => s.catalog.hostId);
   const selectedModel = useStore(store, (s) => s.selectedModel);
   const reasoning = useStore(store, (s) => s.reasoning);
   const serviceTier = useStore(store, (s) => s.serviceTier);
@@ -964,40 +971,54 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     createProfileHostIsLocal,
     createProfileStateByHarnessId.get(resolvedActiveProviderId),
   );
-  // The profile browsed/selected within the active provider: prefer the
-  // reducer's `activeProfileId` (a strip click or ⌘-digit rail switch) if it
-  // belongs to this harness, else the committed selection's profile if it
-  // belongs to this harness, else the harness's first selectable profile.
-  // `null` (and no dropdown) when the provider has no account row and no
-  // removed pin (`profileDropdownShown`).
-  const activePanelProfileId = useMemo(
-    () =>
-      resolveActiveProfileForHarness({
-        harnessId: resolvedActiveProviderId,
-        profiles: profilesByHarnessId.get(resolvedActiveProviderId) ?? [],
-        removedProfiles: removedProfilesForHarness(
-          removedProfilesByHarnessId,
-          resolvedActiveProviderId,
-        ),
-        browsedProfileId:
-          activeProviderId === resolvedActiveProviderId
-            ? activeProfileId
-            : undefined,
-        selectedProfileId:
-          selection.harnessId === resolvedActiveProviderId
-            ? selection.profileId
-            : undefined,
-      }),
-    [
-      activeProfileId,
-      activeProviderId,
-      profilesByHarnessId,
-      removedProfilesByHarnessId,
-      resolvedActiveProviderId,
-      selection.harnessId,
-      selection.profileId,
-    ],
+  const rememberedDefaultProfile = useRememberedDefaultProfileId(
+    catalogHostId,
+    resolvedActiveProviderId,
   );
+  const activePanelProfileId = useMemo(() => {
+    if (defaultsAccount) {
+      if (selection.harnessId === resolvedActiveProviderId) {
+        return selection.profileId;
+      }
+      const providerId = guiHarnessIdToProviderId(resolvedActiveProviderId);
+      const provider = providersQuery.data?.providers.find(
+        (row) => row.providerId === providerId,
+      );
+      return provider === undefined
+        ? null
+        : defaultProfileForSignedOutTerminal(
+            provider,
+            rememberedDefaultProfile,
+          );
+    }
+    return resolveActiveProfileForHarness({
+      harnessId: resolvedActiveProviderId,
+      profiles: profilesByHarnessId.get(resolvedActiveProviderId) ?? [],
+      removedProfiles: removedProfilesForHarness(
+        removedProfilesByHarnessId,
+        resolvedActiveProviderId,
+      ),
+      browsedProfileId:
+        activeProviderId === resolvedActiveProviderId
+          ? activeProfileId
+          : undefined,
+      selectedProfileId:
+        selection.harnessId === resolvedActiveProviderId
+          ? selection.profileId
+          : undefined,
+    });
+  }, [
+    activeProfileId,
+    activeProviderId,
+    defaultsAccount,
+    profilesByHarnessId,
+    providersQuery.data,
+    rememberedDefaultProfile,
+    removedProfilesByHarnessId,
+    resolvedActiveProviderId,
+    selection.harnessId,
+    selection.profileId,
+  ]);
   const activeProvider = useBrowsedProviderCatalogEntry({
     runTargetClient,
     browsedProviderId: resolvedActiveProviderId,
@@ -1224,16 +1245,14 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       // (provider, model)'s remembered effort/tier, or the model's defaults).
       // Selecting a model keeps the picker open; it only closes on an outside
       // click / escape (handled by Popover's onOpenChange -> closeOnly).
-      commitSelection(
-        store,
+      const state = store.getState();
+      const profileId = profileForModelCommit(
+        state,
         row.harnessId,
-        row.value,
-        profileForModelCommit(
-          store.getState(),
-          row.harnessId,
-          activePanelProfileId,
-        ),
+        activePanelProfileId,
       );
+      if (profileId !== undefined && profileId !== activePanelProfileId) return;
+      commitSelection(store, row.harnessId, row.value, profileId);
     },
     [
       activePanelProfileId,

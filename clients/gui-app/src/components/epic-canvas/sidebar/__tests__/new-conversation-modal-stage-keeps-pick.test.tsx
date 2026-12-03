@@ -1016,29 +1016,47 @@ describe("a new conversation seeded on a signed-out Terminal login", () => {
 
     host.providersFetchStatus = "fetching";
     view.rerender(<Harness />);
-    await waitFor(() =>
-      expect(toolbar().getState().selection.profileId).toBe("codex-one"),
-    );
+    const selectionAtSend = { ...toolbar().getState().selection };
 
     act(() => host.installEditor?.());
     await userEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => expect(host.createChat).toHaveBeenCalledTimes(1));
     const request = host.createChat.mock.calls[0]?.[0];
-    expect(payloadAt(request, ["settings", "harnessId"])).toBe("codex");
-    expect(payloadAt(request, ["settings", "model"])).toBe("gpt-6-astra");
-    expect(payloadAt(request, ["settings", "profileId"])).toBe("codex-one");
-    expect(
-      payloadAt(request, ["initialMessage", "settings", "harnessId"]),
-    ).toBe("codex");
-    expect(payloadAt(request, ["initialMessage", "settings", "model"])).toBe(
-      "gpt-6-astra",
-    );
-    expect(
-      payloadAt(request, ["initialMessage", "settings", "profileId"]),
-    ).toBe("codex-one");
-    expect(payloadAt(request, ["initialMessage", "content"])).toEqual(
-      DIRTY_CONTENT,
-    );
+    expect({
+      selectedProfile: selectionAtSend.profileId,
+      settings: {
+        harnessId: payloadAt(request, ["settings", "harnessId"]),
+        model: payloadAt(request, ["settings", "model"]),
+        profileId: payloadAt(request, ["settings", "profileId"]),
+      },
+      initialMessageSettings: {
+        harnessId: payloadAt(request, [
+          "initialMessage",
+          "settings",
+          "harnessId",
+        ]),
+        model: payloadAt(request, ["initialMessage", "settings", "model"]),
+        profileId: payloadAt(request, [
+          "initialMessage",
+          "settings",
+          "profileId",
+        ]),
+      },
+      initialMessageContent: payloadAt(request, ["initialMessage", "content"]),
+    }).toEqual({
+      selectedProfile: "codex-one",
+      settings: {
+        harnessId: "codex",
+        model: "gpt-6-astra",
+        profileId: "codex-one",
+      },
+      initialMessageSettings: {
+        harnessId: "codex",
+        model: "gpt-6-astra",
+        profileId: "codex-one",
+      },
+      initialMessageContent: DIRTY_CONTENT,
+    });
   });
 
   it("creates the chat on Terminal after another writer keeps the same Terminal account", async () => {
