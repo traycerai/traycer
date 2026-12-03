@@ -128,10 +128,11 @@ export function creditSentBatches(input: SentBatchesInput): Uint8Array | null {
  *
  * A receipt that covers a batch settles it from any server. One that does not
  * says "never taken" only in the lost computer's own copy: a pool can serve an
- * older copy of that computer. Without one, a computer's copy is compared with
- * the batch, and a pool's says nothing. Another computer's copy that does not
- * show a batch says nothing either until it is reconciled: the lost computer
- * may have saved the batch to the cloud.
+ * older copy of that computer. Without one, the copy is compared with the batch.
+ * One that shows it has it from the lost computer, so a pool's settles it too.
+ * A pool's that does not says nothing, and neither does another computer's
+ * until it is reconciled: the lost computer may have saved the batch to the
+ * cloud.
  */
 export function judgeSentBatches(input: SentBatchesInput): SentBatchesVerdict {
   const { source, successor, confirmedUpdate, sentBatches } = input;
@@ -146,12 +147,12 @@ export function judgeSentBatches(input: SentBatchesInput): SentBatchesVerdict {
     certain,
   });
   if (open.length === 0) return settled(covered, true);
-  if (successor.hostId === POOL_HOST_ID) return { kind: "hold" };
   if (successor.hostId === source.hostId && receiptSnapshot(input) !== null)
     return settled(covered, true);
   const base = [confirmedUpdate, ...editsOf(covered)];
   const shown = batchesShown(input, base, open);
   if (shown === open.length) return settled([...covered, ...open], true);
+  if (successor.hostId === POOL_HOST_ID) return { kind: "hold" };
   if (successor.hostId !== source.hostId && !successor.reconciled)
     return { kind: "hold" };
   return settled([...covered, ...open.slice(0, shown)], false);
