@@ -1,3 +1,4 @@
+import { GUEST_FRAME_WATCH_GLOBAL } from "../../../ipc-contracts/guest-frame-watch";
 import type { BrowserViewCropRect } from "../browser-view-port";
 import { FRAME_FENCE_SCRIPT } from "../frame-fence";
 import {
@@ -298,8 +299,14 @@ export const WATCH_LIMIT_MS = 30_000;
  * animation that may move a box (anything but opacity and colours) running or
  * about to on any of those elements, or a view transition running on any of
  * them, the root included, is a move. `end()` answers whether none was seen.
+ *
+ * Scrolls are `scroll` and `scroll-end` events. Run `counted`, in the world
+ * the guests' preloads run in, it reads the guest frame-watch preload's count,
+ * whose listeners came before any page script's and so heard every one (a
+ * document without it is a move). Otherwise it listens from the call on, after
+ * the page's own listeners, which {@link refuseHiddenListeners} checks.
  */
-const WATCH_OWNER = `function () {
+const WATCH_OWNER = `function (counted) {
   const readClips = ${READ_CLIPS};
   const owner = this;
   const started = performance.now();
@@ -330,17 +337,20 @@ const WATCH_OWNER = `function () {
   };
   const first = read();
   let firstShown = null;
-  let moved = first === null;
+  const counts = counted ? (globalThis[${JSON.stringify(GUEST_FRAME_WATCH_GLOBAL)}] ?? null) : null;
+  const since = counts === null ? 0 : counts.sequence();
+  let moved = first === null || (counted && counts === null);
   let watching = true;
   // A scroll of the document or of an element the owner is in.
-  const held = new Set();
+  const held = new Set([document]);
   for (let node = owner; node !== null; node = parentOf(node)) held.add(node);
   const listening = { capture: true, passive: true };
+  const scrollTypes = counted ? [] : ["scroll", "scrollend"];
   const scrolled = (event) => {
-    if (event.target === document || held.has(event.target)) moved = true;
+    if (held.has(event.target)) moved = true;
     if (moved) stop();
   };
-  addEventListener("scroll", scrolled, listening);
+  for (const type of scrollTypes) addEventListener(type, scrolled, listening);
   const check = () => {
     if (!watching) return;
     if (performance.now() - started > ${String(WATCH_LIMIT_MS)}) moved = true;
@@ -362,7 +372,7 @@ const WATCH_OWNER = `function () {
   const shown = new IntersectionObserver(compare, { root: document });
   const stop = () => {
     watching = false;
-    removeEventListener("scroll", scrolled, listening);
+    for (const type of scrollTypes) removeEventListener(type, scrolled, listening);
     laidOut.disconnect();
     shown.disconnect();
   };
@@ -381,6 +391,10 @@ const WATCH_OWNER = `function () {
     end: () => {
       if (watching) compare(shown.takeRecords());
       check();
+      if (counts !== null && !moved &&
+        (!counts.alive() || [...held].some((target) => counts.scrolledSince(target, since)))) {
+        moved = true;
+      }
       stop();
       return !moved;
     },
@@ -451,6 +465,12 @@ const HIDDEN_INPUT_TYPES = new Set([
   "pointerdown",
 ]);
 
+/** A scroll, seen from a document that holds the frame. */
+const HIDDEN_SCROLL_TYPES = new Set(["scroll", "scrollend"]);
+
+const HIDDEN_SCROLL_MESSAGE =
+  "The frame cannot be captured: a page holding it can keep its scrolls from the desktop.";
+
 const HIDDEN_INPUT_MESSAGE =
   "The frame cannot be captured: a page in the cross-site frame that holds it can keep its input from the desktop.";
 
@@ -475,6 +495,14 @@ export interface FrameGeometryPort {
   readonly parentsAttachedSince: (count: number) => readonly string[] | null;
   /** A document's main world in a session, null until one is reported. */
   readonly mainWorldOf: (
+    frameId: string,
+    sessionId: string | undefined,
+  ) => number | null;
+  /**
+   * The world the guests' preloads ran in for a document, null for one they
+   * did not run in: Electron runs them in a tab's main frame only.
+   */
+  readonly preloadWorldOf: (
     frameId: string,
     sessionId: string | undefined,
   ) => number | null;
@@ -1027,11 +1055,13 @@ async function watchOwner(
   { frameId, parentFrameId }: { frameId: string; parentFrameId: string },
 ): Promise<InPageEnd> {
   const sessionId = (await port.resolve(parentFrameId)).sessionId ?? undefined;
+  const preloadWorld = port.preloadWorldOf(parentFrameId, sessionId);
   const [node, contextId] = await Promise.all([
     port.send("DOM.getFrameOwner", { frameId }, sessionId),
-    isolatedWorld(port, parentFrameId, sessionId),
+    preloadWorld ?? isolatedWorld(port, parentFrameId, sessionId),
   ]);
   const watch = new InPageWatch(port, sessionId);
+  let started: InPageEnd;
   try {
     const ownerId = await resolveOwner(
       port,
@@ -1043,10 +1073,11 @@ async function watchOwner(
       watch.objectGroup,
       sessionId,
     );
-    return watch.started(
+    started = watch.started(
       await watch.call("Runtime.callFunctionOn", {
         objectId: ownerId,
         functionDeclaration: WATCH_OWNER,
+        arguments: [{ value: preloadWorld !== null }],
       }),
       true,
     );
@@ -1054,6 +1085,17 @@ async function watchOwner(
     watch.release();
     throw error;
   }
+  if (preloadWorld !== null) return started;
+  try {
+    await refuseHiddenListeners(port, parentFrameId, sessionId, watch, {
+      types: HIDDEN_SCROLL_TYPES,
+      message: HIDDEN_SCROLL_MESSAGE,
+    });
+  } catch (error) {
+    await started.end().catch(() => false);
+    throw error;
+  }
+  return started;
 }
 
 async function watchInput(
@@ -1079,7 +1121,10 @@ async function watchInput(
     throw error;
   }
   try {
-    await refuseHiddenInput(port, documentId, sessionId, watch);
+    await refuseHiddenListeners(port, documentId, sessionId, watch, {
+      types: HIDDEN_INPUT_TYPES,
+      message: HIDDEN_INPUT_MESSAGE,
+    });
   } catch (error) {
     await started.end().catch(() => false);
     throw error;
@@ -1090,20 +1135,20 @@ async function watchInput(
 /**
  * Listeners on one target run in the order they were added, and one may stop
  * the rest. So a document whose page listens on its window, in the capture
- * phase, for input the compositor scrolls on without waiting for the page,
- * with a listener added before the watch's, can keep that input from it:
- * that throws {@link HIDDEN_INPUT_MESSAGE}. The page's listeners are read on
- * its main world's `window`, which a page cannot redefine; one it adds later
- * runs after the watch's.
+ * phase, for one of `types`, with a listener added before the watch's, can
+ * keep those events from it: that throws `message`. The page's listeners are
+ * read on its main world's `window`, which a page cannot redefine; one it
+ * adds later runs after the watch's.
  */
-async function refuseHiddenInput(
+async function refuseHiddenListeners(
   port: FrameGeometryPort,
   documentId: string,
-  sessionId: string,
+  sessionId: string | undefined,
   watch: InPageWatch,
+  { types, message }: { types: ReadonlySet<string>; message: string },
 ): Promise<void> {
   const contextId = port.mainWorldOf(documentId, sessionId);
-  if (contextId === null) throw new Error(HIDDEN_INPUT_MESSAGE);
+  if (contextId === null) throw new Error(message);
   const window = requireString(
     (
       await watch.call("Runtime.evaluate", {
@@ -1126,14 +1171,10 @@ async function refuseHiddenInput(
   if (
     listeners.some((listener: unknown) => {
       const { type, useCapture } = requireRecord(listener, "listeners[]");
-      return (
-        useCapture === true &&
-        typeof type === "string" &&
-        HIDDEN_INPUT_TYPES.has(type)
-      );
+      return useCapture === true && typeof type === "string" && types.has(type);
     })
   ) {
-    throw new Error(HIDDEN_INPUT_MESSAGE);
+    throw new Error(message);
   }
 }
 

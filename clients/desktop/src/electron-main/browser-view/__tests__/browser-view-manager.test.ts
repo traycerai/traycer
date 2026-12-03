@@ -25,6 +25,10 @@ import {
 } from "../browser-view-manager";
 import { WATCH_LIMIT_MS, type CssRect } from "../debug/browser-frame-geometry";
 import { FRAME_ATTACH_LOG_SIZE } from "../debug/browser-frame-routes";
+import {
+  ELECTRON_ISOLATED_WORLD_NAME,
+  GUEST_FRAME_WATCH_GLOBAL,
+} from "../../../ipc-contracts/guest-frame-watch";
 import type { BrowserViewNativeDialogEvent } from "../manager/browser-view-native-capture";
 import { BrowserSessionsRegistry } from "../../browser-sessions/browser-sessions-owner";
 import { createRegistryHarness } from "../../browser-sessions/__tests__/browser-sessions-stream-fixture";
@@ -8008,11 +8012,31 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     /** The input listeners in each document, by `session:frameId`. */
     inputListeners: Map<string, Map<string, () => void>>;
     /**
-     * Raises a scroll event in an owner's document, on the document, on the
-     * nearest of `ownerAncestors`, or on an element the owner is not in; by
-     * owner.
+     * The desktop's own scroll and scroll-end listeners in an owner's
+     * document, by `<owner> <type>`. A target is the document, the nearest of
+     * `ownerAncestors`, or an element the owner is not in.
      */
-    scrolls: Map<string, (target: "document" | "holder" | "elsewhere") => void>;
+    scrolls: Map<string, (target: ScrollTarget) => void>;
+    /**
+     * Each scroll or scroll-end event an owner's document had, in order, as
+     * the guest's frame-watch preload counts them; by owner. Only the tab's
+     * main frame has the preload.
+     */
+    scrollEvents: { key: string; target: ScrollTarget }[];
+    /** `document.open()` dropped the preload's listeners. */
+    preloadDropped: boolean;
+    /** The tab's main frame has the preloads' world but not this preload. */
+    preloadMissing: boolean;
+    /**
+     * Raises a scroll or scroll-end event in an owner's document. The page's
+     * own capture listener, added first, may stop it before the desktop's.
+     */
+    scroll: (
+      key: string,
+      target: ScrollTarget,
+      type: "scroll" | "scrollend",
+      stoppedByPage: boolean,
+    ) => void;
     /** Input a renderer holds back until the first frame at or after `at`. */
     heldInput: { world: string; type: string; at: number } | null;
     /** Documents, by `session:frameId`, that navigated away from their reads. */
@@ -8300,10 +8324,17 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
    * is kept for `Runtime.getProperties` and its elements for the box model
    * and node reads that follow.
    */
+  type ScrollTarget = "document" | "holder" | "elsewhere";
+
+  /** The context of the world the guests' preloads run in, in the main frame. */
+  const PRELOAD_WORLD = 700;
+
   function runOwnerRead(
     frames: FrameFixture,
     key: string,
     functionDeclaration: string,
+    args: readonly unknown[],
+    preloaded: boolean,
     objects: Map<string, unknown>,
   ): unknown {
     const still = {
@@ -8390,6 +8421,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       "performance",
       "addEventListener",
       "removeEventListener",
+      "globalThis",
       `return ${functionDeclaration};`,
     )(
       (node: FakeNode, pseudo: string | undefined) => ({
@@ -8409,8 +8441,8 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       observerOf(frames, "intersection"),
       { now: () => frames.clock },
       (type: string, listener: (event: { target: unknown }) => void) => {
-        if (type !== "scroll") return;
-        frames.scrolls.set(key, (target) => {
+        if (type !== "scroll" && type !== "scrollend") return;
+        frames.scrolls.set(`${key} ${type}`, (target) => {
           listener({
             target:
               target === "document"
@@ -8422,11 +8454,33 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
         });
       },
       (type: string) => {
-        if (type === "scroll") frames.scrolls.delete(key);
+        frames.scrolls.delete(`${key} ${type}`);
+      },
+      {
+        ...(preloaded
+          ? {
+              [GUEST_FRAME_WATCH_GLOBAL]: {
+                sequence: () => frames.scrollEvents.length,
+                scrolledSince: (target: unknown, since: number) =>
+                  frames.scrollEvents
+                    .slice(since)
+                    .some(
+                      (event) =>
+                        event.key === key &&
+                        (event.target === "document"
+                          ? document
+                          : event.target === "holder"
+                            ? holder
+                            : null) === target,
+                    ),
+                alive: () => !frames.preloadDropped,
+              },
+            }
+          : {}),
       },
     );
     if (typeof read !== "function") throw new Error("Not a function.");
-    const answer: unknown = Reflect.apply(read, owner, []);
+    const answer: unknown = Reflect.apply(read, owner, args);
     const id = `answer:${String(objects.size)}`;
     objects.set(id, answer);
     return { result: { type: "object", objectId: id } };
@@ -8558,6 +8612,13 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       },
       inputListeners: new Map(),
       scrolls: new Map(),
+      scrollEvents: [],
+      preloadDropped: false,
+      preloadMissing: false,
+      scroll: (key, target, type, stoppedByPage) => {
+        frames.scrollEvents.push({ key, target });
+        if (!stoppedByPage) frames.scrolls.get(`${key} ${type}`)?.(target);
+      },
       heldInput: null,
       navigated: [],
       pageListeners: {},
@@ -8666,6 +8727,24 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
             for (const frameId of sessionDocuments(rootId)) {
               frames.announceMainWorld(frameId, sessionId);
             }
+            // The guests' preloads run in the tab's main frame only.
+            if (sessionId === undefined) {
+              frames.emit(
+                "Runtime.executionContextCreated",
+                {
+                  context: {
+                    id: PRELOAD_WORLD,
+                    name: ELECTRON_ISOLATED_WORLD_NAME,
+                    auxData: {
+                      frameId: "FRAME-1",
+                      isDefault: false,
+                      type: "isolated",
+                    },
+                  },
+                },
+                sessionId,
+              );
+            }
             return sent;
           }
           case "DOMDebugger.getEventListeners": {
@@ -8711,7 +8790,12 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
               {
                 context: {
                   id: contextId,
-                  auxData: { frameId: params.frameId, isDefault: false },
+                  name: params.worldName,
+                  auxData: {
+                    frameId: params.frameId,
+                    isDefault: false,
+                    type: "isolated",
+                  },
                 },
               },
               sessionId,
@@ -8785,8 +8869,11 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
             return Promise.resolve({ model: ownerBoxModel(owner) });
           }
           case "DOM.resolveNode":
+            // A node is wrapped in the world it is resolved in.
             return Promise.resolve({
-              object: { objectId: `node:${String(params.backendNodeId)}` },
+              object: {
+                objectId: `node:${String(params.backendNodeId)}:${String(params.executionContextId)}`,
+              },
             });
           case "Runtime.getProperties": {
             if (!Array.isArray(object)) {
@@ -8856,9 +8943,10 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
                 return { result: answer ?? { value: null } };
               })();
             }
-            const backendNodeId = Number(
-              String(params.objectId).slice("node:".length),
+            const [, backendNode, nodeWorld] = String(params.objectId).split(
+              ":",
             );
+            const backendNodeId = Number(backendNode);
             const key = owners[backendNodeId - 1];
             if (key === undefined) {
               return Promise.reject(new Error("Could not find node."));
@@ -8868,8 +8956,20 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
                 frames.steps.push("watch");
                 if (stalls("watch")) return new Promise<never>(() => undefined);
               }
+              const args: unknown[] = Array.isArray(params.arguments)
+                ? params.arguments.map((argument: unknown) =>
+                    Reflect.get(Object(argument), "value"),
+                  )
+                : [];
               return Promise.resolve(
-                runOwnerRead(frames, key, declaration, objects),
+                runOwnerRead(
+                  frames,
+                  key,
+                  declaration,
+                  args,
+                  nodeWorld === String(PRELOAD_WORLD) && !frames.preloadMissing,
+                  objects,
+                ),
               );
             }
             const owner = ownerAt(backendNodeId);
@@ -10204,7 +10304,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
           frames.ownerAncestors["root:FRAME-2"] = [ANCESTOR];
           frames.onFence = () => {
             frames.onFence = null;
-            frames.scrolls.get("root:FRAME-2")?.(target);
+            frames.scroll("root:FRAME-2", target, "scroll", false);
           };
         },
       );
@@ -10212,6 +10312,40 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       expect(answered).toEqual(result);
     },
   );
+
+  it.each([
+    { target: "document", type: "scroll", result: MOVED },
+    { target: "holder", type: "scroll", result: MOVED },
+    { target: "document", type: "scrollend", result: MOVED },
+    { target: "elsewhere", type: "scroll", result: CROPPED_SCREENSHOT },
+  ] as const)(
+    "answers a CDP screenshot of a frame whose page stops a $type event on the $target before the desktop's listener while it is copied",
+    async ({ target, type, result }) => {
+      const { result: answered } = await screenshotCutFrame(
+        WIDE_FRAME,
+        (frames) => {
+          frames.ownerAncestors["root:FRAME-2"] = [ANCESTOR];
+          frames.onFence = () => {
+            frames.onFence = null;
+            frames.scroll("root:FRAME-2", target, type, true);
+          };
+        },
+      );
+
+      expect(answered).toEqual(result);
+    },
+  );
+
+  it("refuses a CDP screenshot of a frame whose document is reopened while it is copied", async () => {
+    const { result } = await screenshotCutFrame(WIDE_FRAME, (frames) => {
+      frames.onFence = () => {
+        frames.onFence = null;
+        frames.preloadDropped = true;
+      };
+    });
+
+    expect(result).toEqual(MOVED);
+  });
 
   it.each([
     {
@@ -10609,6 +10743,108 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
 
   const NESTED_PARENT = { x: 20, y: 10, width: 100, height: 50 };
 
+  /** FRAME-3, in same-site FRAME-2, both in the tab's renderer, shown whole. */
+  function nestInSameSiteFrame(frames: FrameFixture): void {
+    frames.ownerBoxes["root:FRAME-2"] = NESTED_PARENT;
+    frames.ownerBoxes["root:FRAME-3"] = { x: 0, y: 0, width: 40, height: 20 };
+  }
+
+  const HIDDEN_SCROLL = {
+    kind: "cdpCaptureScreenshot",
+    ok: false,
+    error: {
+      kind: "cdp_error",
+      message:
+        "The frame cannot be captured: a page holding it can keep its scrolls from the desktop.",
+      code: null,
+    },
+  } as const;
+
+  it.each([
+    {
+      name: "a capture listener for scroll on the window of the frame holding it",
+      world: "root:FRAME-2",
+      listener: { type: "scroll", useCapture: true },
+      result: HIDDEN_SCROLL,
+    },
+    {
+      name: "a capture listener for scrollend on the window of the frame holding it",
+      world: "root:FRAME-2",
+      listener: { type: "scrollend", useCapture: true },
+      result: HIDDEN_SCROLL,
+    },
+    {
+      name: "a bubbling listener for scroll on the window of the frame holding it",
+      world: "root:FRAME-2",
+      listener: { type: "scroll", useCapture: false },
+      result: CROPPED_SCREENSHOT,
+    },
+    {
+      name: "a capture listener for scroll on the tab's own window",
+      world: "root:FRAME-1",
+      listener: { type: "scroll", useCapture: true },
+      result: CROPPED_SCREENSHOT,
+    },
+  ])(
+    "answers a CDP screenshot of a frame in a same-site frame whose page has $name",
+    async ({ world, listener, result }) => {
+      const { result: answered } = await screenshotNestedFrame((frames) => {
+        nestInSameSiteFrame(frames);
+        frames.pageListeners[world] = [listener];
+      });
+
+      expect(answered).toEqual(result);
+    },
+  );
+
+  it("crops a CDP screenshot of a frame in a same-site frame that has an isolated world the preloads did not make", async () => {
+    const { result } = await screenshotNestedFrameOnceRead(
+      nestInSameSiteFrame,
+      (frames) => {
+        frames.emit(
+          "Runtime.executionContextCreated",
+          {
+            context: {
+              id: 800,
+              name: "An extension",
+              auxData: {
+                frameId: "FRAME-2",
+                isDefault: false,
+                type: "isolated",
+              },
+            },
+          },
+          undefined,
+        );
+      },
+    );
+
+    expect(result).toEqual(CROPPED_SCREENSHOT);
+  });
+
+  it("refuses a CDP screenshot of a frame whose document has the preloads' world without the frame watch", async () => {
+    const { result } = await screenshotCutFrame(WIDE_FRAME, (frames) => {
+      frames.preloadMissing = true;
+    });
+
+    expect(result).toEqual(MOVED);
+  });
+
+  it.each(["scroll", "scrollend"] as const)(
+    "refuses a CDP screenshot of a frame in a same-site frame whose document gets a %s event while it is copied",
+    async (type) => {
+      const { result } = await screenshotNestedFrame((frames) => {
+        nestInSameSiteFrame(frames);
+        frames.onFence = () => {
+          frames.onFence = null;
+          frames.scroll("root:FRAME-3", "document", type, false);
+        };
+      });
+
+      expect(result).toEqual(MOVED);
+    },
+  );
+
   /** FRAME-3, in-process in out-of-process FRAME-2, both shown whole. */
   function nestInCrossSiteFrame(frames: FrameFixture): void {
     frames.outOfProcess = ["FRAME-2"];
@@ -10866,7 +11102,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
         forget,
       );
 
-      expect(result).toEqual(HIDDEN);
+      expect(result).toEqual(HIDDEN_SCROLL);
     },
   );
 
@@ -10880,7 +11116,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       },
     );
 
-    expect(result).toEqual(HIDDEN);
+    expect(result).toEqual(HIDDEN_SCROLL);
   });
 
   it("refuses a CDP screenshot of a frame in a cross-site frame that adds a frame and removes it while its documents are being found", async () => {
