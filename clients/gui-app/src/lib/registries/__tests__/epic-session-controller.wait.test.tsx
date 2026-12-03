@@ -800,6 +800,9 @@ describe("the wait before a pool returns to a computer", () => {
         const rig = await open(`given-up-${name.replaceAll(" ", "-")}`, 2);
         const [a, b] = rig.documents;
         const word = keyWords();
+        // Both servers state positions on the chain. The computer's position
+        // of A stays below the one the pool confirmed.
+        rig.statePositions();
         await sendFirstBatch(rig, word);
         const computer = await rig.beginReturn({
           sessionIndex: 2,
@@ -818,6 +821,8 @@ describe("the wait before a pool returns to a computer", () => {
           rig.type(b.artifactId, word());
           await rig.flush();
           if (rig.poolTakes(b.artifactId) > 0) {
+            // A word is waiting behind the batch the pool took.
+            rig.type(b.artifactId, word());
             await rig.poolAnswers(b.artifactId);
           }
           if (rig.servingHostId() === POOL_HOST_ID) {
@@ -1062,40 +1067,50 @@ describe("the wait before a pool returns to a computer", () => {
       const word = keyWords();
       await sendFirstBatch(rig, word);
       await rig.poolAnswers(artifactId);
-      const start = Date.now();
       await rig.triggerReturn({ sessionIndex: 2, explicit: false });
-      const { opened, tick } = failingTries(rig, start);
       rig.computerDies(rig.candidateAt(2));
+      let diedAt = Date.now();
 
-      // 15 minutes at the cap, twice over, with the pool busy all the while.
+      // The pool is busy in every wait: a key, its answer, a change of state.
+      const poolIsBusy = async (): Promise<void> => {
+        rig.type(artifactId, word());
+        await rig.poolSettles(artifactId);
+        await rig.poolTaskStateChanges(artifactId);
+        expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+        expect(rig.presentation().kind).toBe("ready");
+      };
+      const advanceTo = async (atMs: number): Promise<void> => {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(Math.max(0, atMs - Date.now()));
+        });
+      };
+      // Each try ends before its snapshot. The wait before the next one is
+      // none, then 60 s, then twice as long, up to 15 minutes.
       const waits = [0, 60, 120, 240, 480, 900, 900];
-      const total = waits.reduce((sum, wait) => sum + wait, 0) + 30;
-      await advanceUntil(total * 1000, async (second) => {
-        tick();
-        if (second % 150 === 0) {
-          rig.type(artifactId, word());
-          await rig.poolSettles(artifactId);
-          await rig.poolTaskStateChanges(artifactId);
-          expect(rig.servingHostId()).toBe(POOL_HOST_ID);
-          expect(rig.presentation().kind).toBe("ready");
-        }
-      });
-      const gaps = opened
-        .slice(1)
-        .map((at, index) => at - (opened[index] ?? 0));
-      expect(gaps).toHaveLength(waits.length);
       for (const [index, wait] of waits.entries()) {
-        const gap = gaps[index] ?? -1;
-        expect(gap, `gap ${String(index + 1)}`).toBeGreaterThanOrEqual(
-          wait * 1000,
-        );
-        expect(gap, `gap ${String(index + 1)}`).toBeLessThan(
-          wait * 1000 + 5000,
-        );
+        const opened = rig.spy.sessions.length;
+        if (wait > 0) {
+          await advanceTo(diedAt + wait * 1000 - 2000);
+          await poolIsBusy();
+          expect(
+            rig.spy.sessions,
+            `no try in wait ${String(index + 1)}`,
+          ).toHaveLength(opened);
+        }
+        await advanceTo(diedAt + wait * 1000 + 3000);
+        await waitFor(() => expect(rig.spy.sessions).toHaveLength(opened + 1));
+        await rig.flush();
+        expect(
+          rig.spy.sessions,
+          `one try in wait ${String(index + 1)}`,
+        ).toHaveLength(opened + 1);
+        if (index < waits.length - 1) {
+          rig.computerDies(rig.candidateAt(opened));
+          diedAt = Date.now();
+        }
       }
 
-      // The next try is left alone: it loads and serves.
-      await advanceUntil(905_000, null);
+      // The last try is left alone: it loads and serves.
       const lastIndex = rig.spy.sessions.length - 1;
       const last = rig.candidateAt(lastIndex);
       await rig.openCandidate(lastIndex);
