@@ -68,7 +68,7 @@ function setup() {
     }),
     drawSignal: { current: () => "drawing", subscribe: () => () => undefined },
     presentDialog: async () => ({ accepted: false, userInput: "" }),
-    remoteDialogHeldChanged: () => undefined,
+    dialogInputHeldChanged: () => undefined,
     devicePixelRatio: () => 1,
     now: () => Date.now(),
   });

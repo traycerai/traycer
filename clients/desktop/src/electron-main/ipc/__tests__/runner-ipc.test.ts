@@ -6299,7 +6299,7 @@ describe("RunnerIpcBridge", () => {
         opened: () => undefined,
         closed: () => undefined,
         present: () => new Promise(() => undefined),
-        remoteHeldChanged: () => undefined,
+        inputHeldChanged: () => undefined,
       },
       () => "",
     );
