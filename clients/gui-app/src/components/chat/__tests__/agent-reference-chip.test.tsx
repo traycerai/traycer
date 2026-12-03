@@ -10,6 +10,7 @@ import {
   StrictMode,
   startTransition,
   useLayoutEffect,
+  useState,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
@@ -205,16 +206,13 @@ function Providers(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
-function renderMarkdown(
-  handle: OpenEpicStoreHandle,
-  markdown: string,
-): RenderResult {
+function messageIn(handle: OpenEpicStoreHandle, markdown: string): ReactNode {
   // The role claims the test names are the store's, which the chip's draw and
   // the legacy lookup at the click both read.
   handle.store.setState({
     agentRoles: { byAgentId: mocks.roleClaims.current },
   });
-  return render(
+  return (
     <EpicSessionContext value={handle}>
       <TextSegment
         findUnitId={null}
@@ -222,9 +220,15 @@ function renderMarkdown(
         isStreaming={false}
         nextStepActions={null}
       />
-    </EpicSessionContext>,
-    { wrapper: Providers },
+    </EpicSessionContext>
   );
+}
+
+function renderMarkdown(
+  handle: OpenEpicStoreHandle,
+  markdown: string,
+): RenderResult {
+  return render(messageIn(handle, markdown), { wrapper: Providers });
 }
 
 /** The list states these public ids and no others, as a snapshot does. */
@@ -1291,7 +1295,10 @@ const PAST_ANY_RE_CHECK_BUDGET_MS = 60_000;
  * `releaseAndSettle` answers it and runs a fake clock well past the click's
  * budget, so what has not happened by then does not happen.
  */
-function holdReCheck(): { readonly releaseAndSettle: () => Promise<void> } {
+function holdReCheck(): {
+  readonly release: () => void;
+  readonly releaseAndSettle: () => Promise<void>;
+} {
   const answer = mocks.request.getMockImplementation();
   if (answer === undefined) throw new Error("the host answers nothing");
   const gate = Promise.withResolvers<void>();
@@ -1301,6 +1308,9 @@ function holdReCheck(): { readonly releaseAndSettle: () => Promise<void> } {
     return answer(method, params);
   });
   return {
+    release: () => {
+      gate.resolve();
+    },
     releaseAndSettle: async () => {
       vi.useFakeTimers();
       try {
@@ -1355,6 +1365,31 @@ function reCheckSignal(): AbortSignal {
   const signal = call?.[2];
   if (signal === undefined) throw new Error("the re-check carried no signal");
   return signal;
+}
+
+/**
+ * Agent roles on, until the setter it hands out turns them off: a setting a
+ * transition can change, which the shared mock's external store cannot be.
+ * Reports from the layout pass of the commit that turned them off.
+ */
+function RoleSetting(props: {
+  readonly onSetter: (setEnabled: (enabled: boolean) => void) => void;
+  readonly onOffCommitted: () => void;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { onSetter, onOffCommitted } = props;
+  const [enabled, setEnabled] = useState(true);
+  useLayoutEffect(() => {
+    onSetter(setEnabled);
+  }, [onSetter]);
+  useLayoutEffect(() => {
+    if (!enabled) onOffCommitted();
+  }, [enabled, onOffCommitted]);
+  return (
+    <AgentRolesEnabledContext value={enabled}>
+      {props.children}
+    </AgentRolesEnabledContext>
+  );
 }
 
 describe("a click when the serving host's chat.subscribe is below the open expectation", () => {
@@ -1422,6 +1457,53 @@ describe("a click when the serving host's chat.subscribe is below the open expec
       expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
     });
     expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+  });
+
+  it("opens nothing when the reply lands after the commit that turned agent roles off and before that commit's passive effects", async () => {
+    const handle = openEpicListing({ chats: [CHAT_A] });
+    servingChatSubscribe(BELOW_EXPECTATION);
+    answerWithPublicId();
+    const held = holdReCheck();
+    const setters: Array<(enabled: boolean) => void> = [];
+    render(
+      <RoleSetting
+        onSetter={(setEnabled) => setters.push(setEnabled)}
+        onOffCommitted={held.release}
+      >
+        {messageIn(handle, `Ask ${CHAT_A_ID} now.`)}
+      </RoleSetting>,
+      { wrapper: Providers },
+    );
+    fireEvent.click(await chipOfChatA());
+    await waitFor(() => {
+      expect(resolveCalls(mocks.request)).toBe(1);
+    });
+    const turnRoles = setters.at(-1);
+    if (turnRoles === undefined) throw new Error("no role setting mounted");
+
+    // Outside `act`, which would run the commit's passive effects before any
+    // continuation of the reply: React leaves them to a later task.
+    const actEnvironment: unknown = Reflect.get(
+      globalThis,
+      "IS_REACT_ACT_ENVIRONMENT",
+    );
+    Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", false);
+    try {
+      startTransition(() => {
+        turnRoles(false);
+      });
+      await waitFor(() => {
+        expect(
+          toastError.mock.calls.length + mocks.openTile.mock.calls.length,
+        ).toBe(1);
+      });
+    } finally {
+      Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", actEnvironment);
+    }
+
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
     expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
   });
 

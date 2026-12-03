@@ -165,6 +165,12 @@ interface TestState {
    * `computeIsRemoteDeleted` can fire (snapshot loaded + no live projection).
    */
   readonly missingArtifactIds: Set<string>;
+  /** Projection rows `useEpicArtifact` answers for an id, over both the
+   * default row and `missingArtifactIds`. */
+  readonly artifactRows: Map<
+    string,
+    { readonly userId: string; readonly hostId: string }
+  >;
   /**
    * Controllable stand-in for `STABLE_TILE_SURFACE_HOST_ENABLED`. A getter
    * mock keeps the live ESM binding fresh on every `surfaceOwnerFor` call
@@ -217,6 +223,7 @@ const testState = vi.hoisted((): TestState => ({
   deferredRemovalClicks: new Map(),
   closeAutoFocusGuards: new Map(),
   missingArtifactIds: new Set(),
+  artifactRows: new Map(),
   stableTileSurfaceHostEnabled: false,
   unreachableHostIds: new Set(),
   sessionHostId: null,
@@ -311,8 +318,13 @@ vi.mock("@/hooks/notifications/use-host-notification-indicators-query", () => ({
 vi.mock("@/lib/epic-selectors", () => ({
   // `userId` present so the published-copy fallback can derive the chat's
   // owner from the projection, the way the live store shape provides it.
-  useEpicArtifact: (id: string) =>
-    testState.missingArtifactIds.has(id) ? null : { id, userId: "user-1" },
+  useEpicArtifact: (id: string) => {
+    const row = testState.artifactRows.get(id);
+    if (row !== undefined) return { id, ...row };
+    return testState.missingArtifactIds.has(id)
+      ? null
+      : { id, userId: "user-1" };
+  },
   useEpicChatRetraction: (chatId: string | null) =>
     chatId === null
       ? null
@@ -1806,6 +1818,20 @@ describe("<TabGroupView /> published-copy fallback for a chat opened by address"
     ].map((tile) => tile.getAttribute("data-testid"));
   }
 
+  /** The host answers nothing asked from here on until the release is called. */
+  function holdAnswers(): () => void {
+    const answer = request.getMockImplementation();
+    if (answer === undefined) throw new Error("the host answers nothing");
+    const gate = Promise.withResolvers<void>();
+    request.mockImplementation(async (method, params) => {
+      await gate.promise;
+      return answer(method, params);
+    });
+    return () => {
+      gate.resolve();
+    };
+  }
+
   beforeEach(() => {
     // The host serving the canvas has refused the chat, and the task's
     // projection holds no record of it.
@@ -1859,13 +1885,7 @@ describe("<TabGroupView /> published-copy fallback for a chat opened by address"
   it("does not read the viewer's own row under that chat id: it asks again, and reads the copy of the owner the open names", async () => {
     testState.cloudKnownChatIds.add(CHAT.id);
     answerReference(agentOfOwnerB, {});
-    const answer = request.getMockImplementation();
-    if (answer === undefined) throw new Error("the host answers nothing");
-    const gate = Promise.withResolvers<void>();
-    request.mockImplementation(async (method, params) => {
-      await gate.promise;
-      return answer(method, params);
-    });
+    const release = holdAnswers();
 
     const { container } = render(groupView([CHAT], CHAT.instanceId, true));
 
@@ -1877,9 +1897,7 @@ describe("<TabGroupView /> published-copy fallback for a chat opened by address"
     });
     expect(publishedTiles(container)).toEqual([]);
 
-    act(() => {
-      gate.resolve();
-    });
+    act(release);
 
     await waitFor(() => {
       expect(publishedTiles(container)).toEqual([OWNER_B_COPY]);
@@ -1922,6 +1940,103 @@ describe("<TabGroupView /> published-copy fallback for a chat opened by address"
       expect(routingMenuQueryClient.isFetching()).toBe(0);
     });
     expect(publishedTiles(container)).toEqual([]);
+  });
+
+  describe("once a projection row for the chat id arrives on the open tab, and the tab's host, not the canvas's, goes unreachable", () => {
+    const CANVAS_HOST = "host-B";
+
+    beforeEach(() => {
+      testState.sessionHostId = CANVAS_HOST;
+      testState.fatalCloseCodeByChatId.clear();
+      testState.sessionHostClient = createReferenceHostClient(
+        request,
+        CANVAS_HOST,
+      );
+      recordNegotiatedHostMethods(CANVAS_HOST, ["agent.resolveReference"]);
+    });
+
+    afterEach(() => {
+      testState.artifactRows.clear();
+      testState.unreachableHostIds.clear();
+    });
+
+    /** Opens the tab with no row and its host up, then lands `row` as it drops. */
+    function openThenLoseItsHost(row: {
+      readonly userId: string;
+      readonly hostId: string;
+    }): HTMLElement {
+      const { container, rerender } = render(
+        groupView([CHAT], CHAT.instanceId, true),
+      );
+      expect(publishedTiles(container)).toEqual([]);
+      testState.artifactRows.set(CHAT.id, row);
+      testState.unreachableHostIds.add(CHAT.hostId);
+      rerender(groupView([CHAT], CHAT.instanceId, true));
+      return container;
+    }
+
+    const OTHER_ROWS = [
+      ["another owner at the tab's host", "owner-a", CHAT.hostId],
+      ["the address's owner on another host", OWNER_B, "host-C"],
+    ] as const;
+
+    it.each(OTHER_ROWS)(
+      "builds no copy from a row of %s: the owner is asked again, and the copy is that answer's",
+      async (_row, userId, hostId) => {
+        answerReference(agentOfOwnerB, {});
+        const release = holdAnswers();
+
+        const container = openThenLoseItsHost({ userId, hostId });
+
+        expect(publishedTiles(container)).toEqual([]);
+        await waitFor(() => {
+          expect(request).toHaveBeenCalledWith("agent.resolveReference", {
+            taskId: ADDRESS.epicId,
+            text: PUBLIC_ID,
+          });
+        });
+
+        act(release);
+
+        await waitFor(() => {
+          expect(publishedTiles(container)).toEqual([OWNER_B_COPY]);
+        });
+        expect([...testState.mounts.keys()]).not.toContain(
+          "published-chat:epic-1:owner-a:chat-1",
+        );
+      },
+    );
+
+    it.each(OTHER_ROWS)(
+      "draws no copy at all beside a row of %s when asking again names no one",
+      async (_row, userId, hostId) => {
+        answerReference("none", {});
+
+        const container = openThenLoseItsHost({ userId, hostId });
+
+        await waitFor(() => {
+          expect(request).toHaveBeenCalledTimes(1);
+        });
+        await waitFor(() => {
+          expect(routingMenuQueryClient.isFetching()).toBe(0);
+        });
+        expect(publishedTiles(container)).toEqual([]);
+      },
+    );
+
+    it("takes a row at the address's own owner and host, asking nothing", async () => {
+      answerReference("none", {});
+
+      const container = openThenLoseItsHost({
+        userId: OWNER_B,
+        hostId: CHAT.hostId,
+      });
+
+      await waitFor(() => {
+        expect(publishedTiles(container)).toEqual([OWNER_B_COPY]);
+      });
+      expect(request).not.toHaveBeenCalled();
+    });
   });
 });
 

@@ -39,19 +39,39 @@ const ADDRESS = {
 
 const mocks = vi.hoisted(() => ({
   request: vi.fn<(method: string, params: unknown) => Promise<unknown>>(),
+  readiness: { canExecute: true, listeners: new Set<() => void>() },
 }));
 
-vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({
-  useReactiveHostReadiness: () => ({
-    hostId: "host-test",
-    isReady: true,
-    hasRpcEndpoint: true,
-    canExecute: true,
-    requestContextUserId: "user-test",
-  }),
-}));
+function setHostCanExecute(canExecute: boolean): void {
+  mocks.readiness.canExecute = canExecute;
+  for (const listener of mocks.readiness.listeners) listener();
+}
 
-const { answerReference } = createReferenceHost(mocks.request);
+vi.mock("@/hooks/host/use-reactive-host-readiness", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    useReactiveHostReadiness: () => {
+      const canExecute = useSyncExternalStore(
+        (listener) => {
+          mocks.readiness.listeners.add(listener);
+          return () => {
+            mocks.readiness.listeners.delete(listener);
+          };
+        },
+        () => mocks.readiness.canExecute,
+      );
+      return {
+        hostId: "host-test",
+        isReady: canExecute,
+        hasRpcEndpoint: true,
+        canExecute,
+        requestContextUserId: "user-test",
+      };
+    },
+  };
+});
+
+const { reference, answerReference } = createReferenceHost(mocks.request);
 
 const client = createReferenceHostClient(mocks.request, HOST_ID);
 let queryClient: QueryClient;
@@ -68,6 +88,7 @@ beforeEach(() => {
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
+  mocks.readiness.canExecute = true;
   recordNegotiatedHostMethods(HOST_ID, ["agent.resolveReference"]);
   __resetChatOpenExpectationsForTests();
   useAuthStore
@@ -136,20 +157,8 @@ describe("the owner a copy opened by address takes once the re-check still names
 });
 
 describe("an owner already answered, once the question is no longer to be asked", () => {
-  it.each([
-    [
-      "the caller no longer wants it",
-      (rerender: (props: { readonly enabled: boolean }) => void): void => {
-        rerender({ enabled: false });
-      },
-    ],
-    [
-      "the host no longer has the method",
-      (): void => {
-        recordNegotiatedHostMethods(HOST_ID, []);
-      },
-    ],
-  ])("is none once %s, with the answer still cached", async (_when, stop) => {
+  /** Renders the hook, enabled, and returns once it has answered the owner. */
+  async function renderAnswered() {
     setChatOpenExpectation(
       ADDRESS,
       { ownerUserId: OWNER_KEY, publicId: PUBLIC_ID },
@@ -164,7 +173,7 @@ describe("an owner already answered, once the question is no longer to be asked"
       }),
       {},
     );
-    const { result, rerender } = renderHook(
+    const view = renderHook(
       (props: { readonly enabled: boolean }) =>
         useReconfirmedAddressOwner({
           client,
@@ -176,20 +185,61 @@ describe("an owner already answered, once the question is no longer to be asked"
       { wrapper: Providers, initialProps: { enabled: true } },
     );
     await waitFor(() => {
-      expect(result.current).toBe(OWNER_KEY);
+      expect(view.result.current).toBe(OWNER_KEY);
     });
+    return view;
+  }
+
+  /** The status of each answer the client still holds. */
+  function cachedAnswers(): ReadonlyArray<string> {
+    return queryClient
+      .getQueryCache()
+      .getAll()
+      .filter((query) => query.state.data !== undefined)
+      .map((query) => query.state.status);
+  }
+
+  it.each([
+    [
+      "the caller no longer wants it",
+      (rerender: (props: { readonly enabled: boolean }) => void): void => {
+        rerender({ enabled: false });
+      },
+    ],
+    [
+      "the host no longer has the method",
+      (): void => {
+        recordNegotiatedHostMethods(HOST_ID, []);
+      },
+    ],
+    [
+      "the same host can no longer run it",
+      (): void => {
+        setHostCanExecute(false);
+      },
+    ],
+  ])("is none once %s, with the answer still cached", async (_when, stop) => {
+    const { result, rerender } = await renderAnswered();
 
     act(() => {
       stop(rerender);
     });
 
     expect(result.current).toBeNull();
-    expect(
-      queryClient
-        .getQueryCache()
-        .getAll()
-        .filter((query) => query.state.data !== undefined),
-    ).toHaveLength(1);
+    expect(cachedAnswers()).toEqual(["success"]);
     expect(mocks.request).toHaveBeenCalledTimes(1);
+  });
+
+  it("is none once a later read of it fails, with the answer still cached", async () => {
+    const { result } = await renderAnswered();
+    reference.current = "unchecked";
+
+    await act(() => queryClient.refetchQueries());
+
+    await waitFor(() => {
+      expect(result.current).toBeNull();
+    });
+    expect(cachedAnswers()).toEqual(["error"]);
+    expect(mocks.request).toHaveBeenCalledTimes(2);
   });
 });

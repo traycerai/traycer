@@ -1364,6 +1364,21 @@ describe("a bare agent public id in a message", () => {
       expect(cachedAgentAnswers()).toEqual(["error"]);
     });
 
+    it("goes back to the text as written once the session loses its cloud verdict, over the answer still cached under the same viewer", async () => {
+      answerReference(referencedAgent({}), {});
+      const container = renderAsked(`Ask ${AGENT_ID} now.`);
+      await screen.findByRole("button", { name: "Fix the build" });
+
+      act(() => {
+        useAuthStore.setState({ status: "unverified" });
+      });
+
+      expect(useAuthStore.getState().contextMetadata?.userId).toBe(USER_ID);
+      expect(cachedAgentAnswers()).toEqual(["success"]);
+      expect(container.textContent).toBe(`Ask ${AGENT_ID} now.`);
+      expect(screen.queryByRole("button")).toBeNull();
+    });
+
     it("stays as written when no agent holds the id", async () => {
       answerReference("none", {});
       const container = renderAsked(`Ask ${AGENT_ID} now.`);
