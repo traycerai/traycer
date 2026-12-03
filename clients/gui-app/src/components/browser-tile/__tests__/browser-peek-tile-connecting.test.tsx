@@ -97,15 +97,18 @@ function imeInput(): HTMLElement {
   return screen.getByRole("textbox", { name: "Browser IME input" });
 }
 
-function focusKeyInput(): void {
+function focusKeyInput(): HTMLElement {
+  const input = imeInput();
   act(() => {
-    imeInput().focus();
+    input.focus();
   });
+  return input;
 }
 
 function mouseClick(): void {
-  fireEvent.pointerDown(overlay(), { ...MOUSE, buttons: 1 });
-  fireEvent.pointerUp(overlay(), { ...MOUSE, buttons: 0 });
+  const controls = overlay();
+  fireEvent.pointerDown(controls, { ...MOUSE, buttons: 1 });
+  fireEvent.pointerUp(controls, { ...MOUSE, buttons: 0 });
 }
 
 /** One thing a person does; `finish` is the part that follows the grant. */
@@ -129,50 +132,50 @@ const ACTIONS: Readonly<Record<string, Action>> = {
     },
   },
   "a tap": whole(() => {
-    fireEvent.pointerDown(overlay(), { ...FINGER, buttons: 1 });
-    fireEvent.pointerUp(overlay(), { ...FINGER, buttons: 0 });
+    const controls = overlay();
+    fireEvent.pointerDown(controls, { ...FINGER, buttons: 1 });
+    fireEvent.pointerUp(controls, { ...FINGER, buttons: 0 });
   }),
   "a swipe": whole(() => {
-    fireEvent.pointerDown(overlay(), { ...FINGER, buttons: 1 });
-    fireEvent.pointerMove(overlay(), { ...FINGER, clientY: 200, buttons: 1 });
-    fireEvent.pointerUp(overlay(), { ...FINGER, clientY: 200, buttons: 0 });
+    const controls = overlay();
+    fireEvent.pointerDown(controls, { ...FINGER, buttons: 1 });
+    fireEvent.pointerMove(controls, { ...FINGER, clientY: 200, buttons: 1 });
+    fireEvent.pointerUp(controls, { ...FINGER, clientY: 200, buttons: 0 });
   }),
   "a wheel": whole(() => {
     fireEvent.wheel(overlay(), { ...POINT, deltaY: 40 });
   }),
   "an Enter": whole(() => {
-    focusKeyInput();
-    fireEvent.keyDown(imeInput(), { key: "Enter", code: "Enter" });
-    fireEvent.keyUp(imeInput(), { key: "Enter", code: "Enter" });
+    const input = focusKeyInput();
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    fireEvent.keyUp(input, { key: "Enter", code: "Enter" });
   }),
   "typed text": whole(() => {
-    focusKeyInput();
-    fireEvent.keyDown(imeInput(), { key: "a", code: "KeyA" });
+    const input = focusKeyInput();
+    fireEvent.keyDown(input, { key: "a", code: "KeyA" });
     fireEvent(
-      imeInput(),
+      input,
       new InputEvent("input", {
         bubbles: true,
         inputType: "insertText",
         data: "a",
       }),
     );
-    fireEvent.keyUp(imeInput(), { key: "a", code: "KeyA" });
+    fireEvent.keyUp(input, { key: "a", code: "KeyA" });
   }),
   "a paste": whole(() => {
-    focusKeyInput();
-    fireEvent.paste(imeInput(), {
+    fireEvent.paste(focusKeyInput(), {
       clipboardData: { getData: () => "pasted" },
     });
   }),
   "a composition": whole(() => {
-    focusKeyInput();
-    fireEvent.compositionStart(imeInput());
-    fireEvent.compositionEnd(imeInput(), { data: "composed" });
+    const input = focusKeyInput();
+    fireEvent.compositionStart(input);
+    fireEvent.compositionEnd(input, { data: "composed" });
   }),
   "a composition still under way at the grant": {
     begin: () => {
-      focusKeyInput();
-      fireEvent.compositionStart(imeInput());
+      fireEvent.compositionStart(focusKeyInput());
     },
     finish: () => {
       fireEvent.compositionEnd(imeInput(), { data: "composed" });
