@@ -3231,7 +3231,7 @@ export function createOpenEpicStore(
       return [...sources].map((source) => ({
         source,
         artifactId,
-        successorDocGuid,
+        successor: { hostId, docGuid: successorDocGuid },
       }));
     }
 
@@ -3265,7 +3265,7 @@ export function createOpenEpicStore(
               source: origin,
               artifactId,
               sourceDocGuid,
-              successorDocGuid: copy.docGuid,
+              successor: { hostId, docGuid: copy.docGuid },
             };
       const ruling = ruleOnOutgoingBody({
         artifactId,
@@ -3449,7 +3449,7 @@ export function createOpenEpicStore(
           source: origin,
           artifactId,
           sourceDocGuid,
-          successorDocGuid: seed.docGuid,
+          successor: { hostId, docGuid: seed.docGuid },
         }) !== null;
       if (!proveArchivedSources(archived, seed, archives, isRuled)) {
         await ruleOnArchivedSources(archived, seed, held);
@@ -4012,7 +4012,19 @@ export function createOpenEpicStore(
               const requirement = requirements.findLast(
                 ({ sourceDocGuid }) => sourceDocGuid === docGuid,
               );
-              if (requirement === undefined) continue;
+              if (requirement === undefined) {
+                // What a computer may hold is given to nobody on a failed read.
+                if (
+                  openBodyWrite({
+                    source: origin,
+                    artifactId,
+                    sourceDocGuid: docGuid,
+                    successor: { hostId, docGuid: copy.docGuid },
+                  }) !== null
+                )
+                  known.set(docGuid, { kind: "withheld" });
+                continue;
+              }
               const outgoing = withUnansweredEdits(requirement, requirements);
               known.set(docGuid, ruleOnSource(origin, outgoing, copy));
             }
@@ -4039,7 +4051,10 @@ export function createOpenEpicStore(
               return heldRuling.ruling;
             // A document the display's computer replaced before it was lost:
             // that computer may hold a batch of it too.
-            return held.source.hostId === POOL_HOST_ID ? "none" : "unknown";
+            return held.source.hostId === POOL_HOST_ID &&
+              openBodyWrite(succession) === null
+              ? "none"
+              : "unknown";
           }
           const proved = provedBodySource(succession);
           return proved === null ? "unknown" : { kind: "proved", ...proved };
@@ -4083,22 +4098,20 @@ export function createOpenEpicStore(
           const carries = joinPlacedAgain(placements).map((carry) => {
             const ruling = readRuling(carry);
             const succession = successionOf(carry);
-            if (
-              ruling === null ||
-              ruling.kind === "unanswered" ||
-              succession === null
-            )
-              return carry;
+            if (succession === null) return carry;
+            const covered = () => {
+              carry.covered();
+              noteSettledBodyEdits(succession, carry.source.localUpdate);
+            };
+            if (ruling === null || ruling.kind === "unanswered")
+              return { ...carry, covered };
             const unplaced = readUnplacedBodyEdits(succession, carry.source);
             if (unplaced.written !== null) written.push(unplaced.written);
             return {
               ...carry,
               source: unplaced.source,
               ...(ruling.kind === "proved" ? { proved: ruling.placement } : {}),
-              covered: () => {
-                carry.covered();
-                noteSettledBodyEdits(succession, carry.source.localUpdate);
-              },
+              covered,
             };
           });
           return { carries, written };
@@ -4156,16 +4169,15 @@ export function createOpenEpicStore(
                 source: origin,
                 artifactId,
                 sourceDocGuid: source.sourceDocGuid,
-                successorDocGuid: target.docGuid,
+                successor: { hostId, docGuid: target.docGuid },
               };
         }
 
         function notePlaced(staged: StagedBodyCarries): void {
           for (const carry of staged.placedCarries) {
             const succession = successionOf(carry);
-            if (carry.proved === undefined || succession === null) continue;
+            if (succession === null) continue;
             notePlacedBodyEdits(succession, {
-              hostId,
               localUpdate: carry.source.localUpdate,
               update: staged.update,
               seedSnapshot: staged.seedSnapshot,

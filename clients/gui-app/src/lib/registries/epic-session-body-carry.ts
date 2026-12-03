@@ -117,7 +117,7 @@ function awaitsAnswer(
   return registry
     .bodyCarrySources(epicId)
     .some((source) =>
-      hasOpenBodyWrite({ source, artifactId, successorDocGuid: null }),
+      hasOpenBodyWrite({ source, artifactId, successor: null }),
     );
 }
 

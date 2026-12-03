@@ -11,9 +11,15 @@ export interface BodySource {
   readonly sourceDocGuid: string;
 }
 
+/** A server's document. The same id on another server is another document. */
+export interface ServedDocument {
+  readonly hostId: string;
+  readonly docGuid: string;
+}
+
 /** The same, and the document of the new session that replaces it. */
 export interface BodySuccession extends BodySource {
-  readonly successorDocGuid: string;
+  readonly successor: ServedDocument;
 }
 
 /**
@@ -35,7 +41,6 @@ interface ProvedSource {
 }
 
 interface PlacedEdits {
-  readonly hostId: string;
   /** The source's whole state, with every edit placed so far. */
   readonly localUpdate: Uint8Array;
   /** What was written to the successor's document for them, if anything. */
@@ -44,16 +49,27 @@ interface PlacedEdits {
   readonly seedSnapshot: Uint8Array;
 }
 
+interface PlacedRecord extends PlacedEdits {
+  readonly server: ServedDocument;
+  /** The window's copy was built anew without it: the server's copy decides. */
+  readonly isDetached: boolean;
+}
+
 interface SourceRecord {
   /** By successor document: how an edit of this source is placed on it. */
   readonly proved: Map<string, ProvedSource>;
-  readonly placed: Map<string, PlacedEdits>;
+  /** Every write of its edits, by successor document, the newest last. */
+  readonly placed: Map<string, PlacedRecord>;
   /** The source's state whose edits a later server has confirmed. */
   settledUpdate: Uint8Array | null;
 }
 
 /** By source, then by artifact and by the source's document. */
 const records = new WeakMap<object, Map<string, Map<string, SourceRecord>>>();
+
+function keyOf({ hostId, docGuid }: ServedDocument): string {
+  return JSON.stringify([hostId, docGuid]);
+}
 
 function recordOf({
   source,
@@ -87,19 +103,19 @@ export function noteProvedBodySource(
   source: ProvedSource,
 ): void {
   const { proved } = recordOf(succession);
-  const known = proved.get(succession.successorDocGuid);
+  const known = proved.get(keyOf(succession.successor));
   // "by-word" is the stronger proof, so it is never taken back.
   if (
     known === undefined ||
     (known.placement === "by-block" && source.placement === "by-word")
   )
-    proved.set(succession.successorDocGuid, source);
+    proved.set(keyOf(succession.successor), source);
 }
 
 export function provedBodySource(
   succession: BodySuccession,
 ): ProvedSource | null {
-  return recordOf(succession).proved.get(succession.successorDocGuid) ?? null;
+  return recordOf(succession).proved.get(keyOf(succession.successor)) ?? null;
 }
 
 /**
@@ -110,32 +126,29 @@ export function provedBodySource(
  * Edits that were written stay recorded while `resident` still has the copy
  * they were written to: the worker then has them too, and sends them however
  * often the document is served again. Where it was built anew without that
- * copy, they can no longer be applied to it.
+ * copy, a computer can have them all the same, and its copy is asked.
  */
 export function forgetOtherCopies(
-  {
-    source,
-    artifactId,
-    successorDocGuid,
-  }: Omit<BodySuccession, "sourceDocGuid">,
+  { source, artifactId, successor }: Omit<BodySuccession, "sourceDocGuid">,
   resident: Y.Doc | null,
 ): boolean {
+  const key = keyOf(successor);
   let forgotten = false;
   for (const record of records.get(source)?.get(artifactId)?.values() ?? []) {
-    const base = record.proved.get(successorDocGuid)?.base;
-    if (base === undefined) continue;
-    // A computer was given more since. That is settled first.
-    if (openWriteOf(record, successorDocGuid) === null) {
-      if (base.kind === "confirmed") continue;
-      const here = record.placed.get(successorDocGuid);
-      if (
-        here !== undefined &&
-        (resident === null || hasCopy(resident, here.seedSnapshot))
-      )
-        continue;
+    const here = record.placed.get(key);
+    const isKept =
+      here !== undefined &&
+      (resident === null || hasCopy(resident, here.seedSnapshot));
+    if (here !== undefined && !isKept && !here.isDetached) {
+      record.placed.set(key, { ...here, isDetached: true });
+      forgotten = true;
     }
-    record.placed.delete(successorDocGuid);
-    record.proved.delete(successorDocGuid);
+    const kind = record.proved.get(key)?.base.kind;
+    // What a computer was given since, and never answered, is settled first.
+    const isOpen = openWriteOf(record, successor) !== null;
+    if (kind === undefined || (!isOpen && (isKept || kind === "confirmed")))
+      continue;
+    record.proved.delete(key);
     forgotten = true;
   }
   return forgotten;
@@ -152,46 +165,57 @@ export function notePlacedBodyEdits(
   succession: BodySuccession,
   placed: PlacedEdits,
 ): void {
+  const { successor } = succession;
   const record = recordOf(succession);
+  const key = keyOf(successor);
+  const written = [
+    record.placed.get(key)?.update ?? null,
+    placed.update,
+  ].filter((update) => update !== null);
   // The last entry is the newest write.
-  record.placed.delete(succession.successorDocGuid);
-  record.placed.set(succession.successorDocGuid, placed);
+  record.placed.delete(key);
+  record.placed.set(key, {
+    ...placed,
+    update: written.length === 0 ? null : Y.mergeUpdates(written),
+    server: successor,
+    isDetached: false,
+  });
 }
 
-/** Edits of a source that a lost computer was given, and never answered. */
+/** Edits of a source that a computer was given, and may hold unanswered. */
 export interface OpenBodyWrite {
-  readonly hostId: string;
-  readonly docGuid: string;
+  readonly server: ServedDocument;
   /** What that computer was sent for them. */
   readonly update: Uint8Array;
-  /** The source's whole state with them, and what it was without them. */
+  /** The source's whole state with them, and what is settled of it. */
   readonly localUpdate: Uint8Array;
   readonly settledUpdate: Uint8Array | null;
 }
 
 /**
  * The edits of a source that were last written to a computer's document, where
- * it never answered and the successor serves another document.
+ * that computer never answered and this window's copy is not the one they were
+ * written to.
  */
 export function openBodyWrite(
   succession: BodySuccession,
 ): OpenBodyWrite | null {
-  return openWriteOf(recordOf(succession), succession.successorDocGuid);
+  return openWriteOf(recordOf(succession), succession.successor);
 }
 
 function openWriteOf(
   { placed, settledUpdate }: SourceRecord,
-  successorDocGuid: string | null,
+  successor: ServedDocument | null,
 ): OpenBodyWrite | null {
-  const last = [...placed].at(-1);
-  if (last === undefined) return null;
-  const [docGuid, { hostId, update, localUpdate }] = last;
-  return docGuid === successorDocGuid ||
-    hostId === POOL_HOST_ID ||
-    update === null ||
+  const last = [...placed.values()].at(-1);
+  if (last === undefined || last.update === null) return null;
+  const { server, update, localUpdate, isDetached } = last;
+  const isHere = successor !== null && keyOf(server) === keyOf(successor);
+  return (isHere && !isDetached) ||
+    server.hostId === POOL_HOST_ID ||
     (settledUpdate !== null && hasUpdate(settledUpdate, localUpdate))
     ? null
-    : { hostId, docGuid, update, localUpdate, settledUpdate };
+    : { server, update, localUpdate, settledUpdate };
 }
 
 function hasUpdate(state: Uint8Array, update: Uint8Array): boolean {
@@ -211,14 +235,14 @@ function hasUpdate(state: Uint8Array, update: Uint8Array): boolean {
 export function hasOpenBodyWrite({
   source,
   artifactId,
-  successorDocGuid,
+  successor,
 }: {
   readonly source: object;
   readonly artifactId: string;
-  readonly successorDocGuid: string | null;
+  readonly successor: ServedDocument | null;
 }): boolean {
   return [...(records.get(source)?.get(artifactId)?.values() ?? [])].some(
-    (record) => openWriteOf(record, successorDocGuid) !== null,
+    (record) => openWriteOf(record, successor) !== null,
   );
 }
 
@@ -249,8 +273,10 @@ export function readUnplacedBodyEdits(
   readonly written: Uint8Array | null;
 } {
   const { placed, settledUpdate, proved } = recordOf(succession);
-  const here = placed.get(succession.successorDocGuid);
-  const base = proved.get(succession.successorDocGuid)?.base;
+  const key = keyOf(succession.successor);
+  const last = placed.get(key);
+  const here = last?.isDetached === true ? undefined : last;
+  const base = proved.get(key)?.base;
   const handled = [
     here?.localUpdate ?? settledUpdate,
     base?.kind === "credited" ? base.update : null,

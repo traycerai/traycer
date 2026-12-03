@@ -305,11 +305,11 @@ function ruleOnUnshownEdits(
 }
 
 function readWritten(
-  { hostId, docGuid, update, localUpdate, settledUpdate }: OpenBodyWrite,
+  { server, update, localUpdate, settledUpdate }: OpenBodyWrite,
   coveredUpdate: Uint8Array,
 ): LostBatches {
   return {
-    source: { hostId, docGuid },
+    source: server,
     confirmedUpdate:
       settledUpdate === null
         ? coveredUpdate
@@ -328,11 +328,10 @@ export function ruleOnOutgoingBody(
   const { outgoing } = input;
   const { hostId, requirement } = outgoing;
   const { coveredUpdate, sourceDocGuid } = requirement;
-  if (outgoing.written !== null && coveredUpdate !== null)
-    return ruleOnSentBatches(
-      input,
-      readWritten(outgoing.written, coveredUpdate),
-    );
+  if (outgoing.written !== null)
+    return coveredUpdate === null
+      ? { kind: "withheld" }
+      : ruleOnSentBatches(input, readWritten(outgoing.written, coveredUpdate));
   if (requirement.offered) {
     if (coveredUpdate === null || sourceDocGuid === null)
       return { kind: "unanswered", covered: receiptCovers(input) };
