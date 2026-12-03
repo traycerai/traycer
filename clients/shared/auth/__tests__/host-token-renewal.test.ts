@@ -1345,22 +1345,15 @@ describe("a minted token's write, ordered by the second authn issued it", () => 
       description:
         "does not overwrite a token of a later ownership with one authn read before the change and signed after it",
       held: AFTER_CLAIM,
-      writing: beforeClaimSignedAt(1_010),
+      writing: beforeClaimSignedAt(2_000),
       expected: AFTER_CLAIM,
     },
     {
       description:
         "overwrites a token of an earlier ownership that authn signed after the change",
-      held: beforeClaimSignedAt(1_010),
+      held: beforeClaimSignedAt(2_000),
       writing: AFTER_CLAIM,
       expected: AFTER_CLAIM,
-    },
-    {
-      description:
-        "overwrites an earlier-issued token whatever ownership it names, once no mint can span the two",
-      held: AFTER_CLAIM,
-      writing: beforeClaimSignedAt(1_012),
-      expected: beforeClaimSignedAt(1_012),
     },
   ])("$description", async ({ held, writing, expected }) => {
     let writeForeignToken: () => Promise<void> | null = () => null;
@@ -1456,6 +1449,33 @@ describe("a minted token's write, ordered by the second authn issued it", () => 
     await expect(retry).resolves.toEqual({ kind: "ok", token: EARLIER });
     expect(mints).toHaveLength(1);
     expect(source.current(USER_ID, HOST_ID)).toEqual(EARLIER);
+  });
+
+  it("writes and returns an earlier ownership's pass when a fresh obtain replaces the refused later ownership", async () => {
+    const rig = sourceOverSharedFile(NO_FILE_WRITER);
+    await rig.source.adopt(
+      USER_ID,
+      HOST_ID,
+      AFTER_CLAIM,
+      rig.source.era(USER_ID),
+      () => true,
+    );
+    const fresh = rig.source.obtain(USER_ID, HOST_ID, true, {
+      signal: null,
+      owner: null,
+    });
+    await vi.waitFor(() => expect(rig.mints).toHaveLength(1));
+    const earlierOwnership = beforeClaimSignedAt(2_000);
+    rig.mints[0].answer({ kind: "ok", token: earlierOwnership });
+
+    await expect(fresh).resolves.toEqual({
+      kind: "ok",
+      token: earlierOwnership,
+    });
+    expect(rig.source.current(USER_ID, HOST_ID)).toEqual(earlierOwnership);
+    expect((await rig.persistence.load()).get(USER_ID)?.get(HOST_ID)).toEqual(
+      earlierOwnership,
+    );
   });
 
   it("starts no mint for a host process that is no longer the one observed", async () => {

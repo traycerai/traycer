@@ -133,43 +133,33 @@ type TableWriteResult =
   | { readonly kind: "older"; readonly held: HostToken };
 
 /**
- * How far apart authn's issue seconds can be for a mint that read the host's
- * owner before a change of it and a token bought after: a mint is abandoned 10
- * seconds after it is sent (`mintHostTokenViaHttp`), and `iat` drops the
- * fraction.
- */
-const OWNER_CHANGE_OVERLAP_SECONDS = 11;
-
-/**
- * Whether `held` was issued after `writing`, by authn's issue second (`iat`,
- * read unverified). Every write of a token orders by it: none replaces a held
- * token issued later (in this source, unless it is the very token the writer
- * asked to replace). Equal may replace, and a token with no readable `iat` on
- * either side is written as before. Two tokens issued within authn's clock skew
- * of each other may be written in either order.
+ * Whether `held` was issued after `writing`, read unverified. Every write of a
+ * token orders by it: none replaces a held token issued later (in this source,
+ * unless it is the very token the writer asked to replace).
  *
- * Within {@link OWNER_CHANGE_OVERLAP_SECONDS} a token of a later ownership of
- * the host counts as the later one: the host refuses the other, which authn can
- * still sign with the later second. Further apart the second decides, because a
- * host that enrolls afresh can start its ownership count again.
+ * A token of a later ownership of the host is the later one whatever its issue
+ * second. The host refuses the other, and that one can carry the later second:
+ * authn reads the owner before it signs, and each of its instances signs by its
+ * own clock. Within one ownership authn's issue second (`iat`) decides. Equal
+ * may replace, and a token with no readable `iat` on either side is written as
+ * before. Two tokens issued within authn's clock skew of each other may be
+ * written in either order; both are valid for the same person and host.
  */
 export function hostTokenIssuedLater(
   held: HostToken,
   writing: HostToken,
 ): boolean {
-  const heldAt = readTokenIssuedAtSeconds(held.token);
-  const writingAt = readTokenIssuedAtSeconds(writing.token);
-  if (heldAt === null || writingAt === null) return false;
   const heldGeneration = readHostTokenGeneration(held.token);
   const writingGeneration = readHostTokenGeneration(writing.token);
   if (
     heldGeneration !== null &&
     writingGeneration !== null &&
-    heldGeneration !== writingGeneration &&
-    Math.abs(heldAt - writingAt) <= OWNER_CHANGE_OVERLAP_SECONDS
+    heldGeneration !== writingGeneration
   )
     return heldGeneration > writingGeneration;
-  return heldAt > writingAt;
+  const heldAt = readTokenIssuedAtSeconds(held.token);
+  const writingAt = readTokenIssuedAtSeconds(writing.token);
+  return heldAt !== null && writingAt !== null && heldAt > writingAt;
 }
 
 // An observed process's own flight key: the pair's flight key and that process.
@@ -903,7 +893,7 @@ export function createHostTokenSource(deps: {
             purchase: null,
           };
     // The token this ask was sent to replace, refused or unusable: a mint
-    // for it replaces it whatever its issue second.
+    // for it replaces it whatever its ownership and issue second.
     const { sentWith, outcome: minting } = mintOnce(userId, hostId, era, {
       signal,
       asker,
