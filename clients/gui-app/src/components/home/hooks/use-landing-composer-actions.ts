@@ -159,7 +159,6 @@ import {
   introDraftMarker,
   landIntroDraft,
   landIntroDraftWithoutChat,
-  moveIntroDraft,
   type IntroAdmissionSandbox,
   type IntroHostOwner,
 } from "@/components/task-bots/intro-drafts";
@@ -1937,8 +1936,8 @@ export function useLandingComposerActions(
         if (!sameAccount() || !handed.isCurrent()) return null;
         const returned = handed.giveBack();
         if (returned === null) return null;
+        // The returned draft already holds the marker the send carried.
         const { draftId } = returned;
-        moveIntroDraft(intro, draftId);
         if (returned.kind === "opened") {
           openLandingDraft(navigate, draftId);
           return returned;

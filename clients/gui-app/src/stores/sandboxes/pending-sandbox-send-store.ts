@@ -6,6 +6,7 @@ import {
   type PendingSandboxPresence,
 } from "@/lib/sandboxes/pending-sandbox-observation";
 import { create } from "zustand";
+import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
 import { createJSONStorage, persist } from "zustand/middleware";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
@@ -130,6 +131,13 @@ export interface PendingSandboxSend {
   readonly request: PendingSandboxSendRequest;
   readonly content: JsonContent;
   readonly sandboxSetupFixFile?: SandboxSetupFixFile;
+  /**
+   * The marker of the New task or New factory draft the message came from,
+   * so whoever gives the message back puts it in a draft of the same kind,
+   * environment and account. Read with `parseLandingDraftIntro`: a stored
+   * record is not trusted.
+   */
+  readonly intro?: LandingDraftIntro;
   /** The message as plain text, for the pending bubble and the fallback name. */
   readonly text: string;
   readonly settings: ChatRunSettings;

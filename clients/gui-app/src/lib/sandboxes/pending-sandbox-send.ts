@@ -64,6 +64,7 @@ import {
   emptyLandingDraftWorkspaceSnapshot,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
+import { parseLandingDraftIntro } from "@/stores/home/landing-draft-intro";
 import { mintDraftId } from "@/lib/drafts/draft-ids";
 import type { ReturnedSandbox } from "@/lib/sandboxes/returned-sandbox";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
@@ -197,6 +198,8 @@ export interface PendingSandboxSendInput {
   readonly request: PendingSandboxSendRequest;
   readonly content: JsonContent;
   readonly sandboxSetupFixFile?: PendingSandboxSend["sandboxSetupFixFile"];
+  /** As {@link PendingSandboxSend.intro}. */
+  readonly intro?: PendingSandboxSend["intro"];
   readonly text: string;
   /** The person's pick, captured as it stands: never re-resolved on the sandbox. */
   readonly settings: ChatRunSettings;
@@ -242,6 +245,7 @@ export function handPendingSandboxSend(
     ...(input.sandboxSetupFixFile === undefined
       ? {}
       : { sandboxSetupFixFile: input.sandboxSetupFixFile }),
+    ...(input.intro === undefined ? {} : { intro: input.intro }),
     text: input.text,
     settings: input.settings,
     createdAt: input.now,
@@ -858,12 +862,16 @@ function restoreSavedPendingMessage(
   return { kind: "landing-draft", draftId };
 }
 
-/** A closed start-task draft holding the message, on its sandbox when it has one. */
+/**
+ * A closed start-task draft holding the message, on its sandbox when it has
+ * one, and the New task or New factory it was when it came from one.
+ */
 function installReturnedLandingDraft(
   draftId: string,
   send: PendingSandboxSend,
   destination: ReturnedSandbox | null,
 ): void {
+  const intro = parseLandingDraftIntro(send.intro);
   useLandingDraftStore.getState().installLandingDraft({
     id: draftId,
     content: send.content,
@@ -879,6 +887,7 @@ function installReturnedLandingDraft(
     ...(send.sandboxSetupFixFile === undefined
       ? {}
       : { sandboxSetupFixFile: send.sandboxSetupFixFile }),
+    ...(intro === null ? {} : { intro }),
     durability: "saved",
   });
 }

@@ -21,7 +21,6 @@ import {
   introDraftMarker,
   landIntroDraft,
   landIntroDraftWithoutChat,
-  moveIntroDraft,
   openIntroDraft,
   type IntroAdmissionHost,
   type IntroAdmissionSandbox,
@@ -301,19 +300,6 @@ describe("the list's New task and New factory draft", () => {
       script: "task",
       at: intro?.openedAt,
     });
-  });
-
-  it("goes whole, account and host included, with a message given back into another draft", () => {
-    signIn("user-1");
-    const draftId = openPersonal("factory");
-    const intro = introDraftMarker(draftId);
-    const given = useLandingDraftStore.getState().createDraft(null);
-
-    moveIntroDraft(intro, given);
-
-    expect(rowOf(given)?.intro).toEqual(intro);
-    expect(rowOf(given)?.intro?.accountId).toBe("user-1");
-    expect(rowOf(given)?.intro?.hostId).toBe("host-a");
   });
 });
 

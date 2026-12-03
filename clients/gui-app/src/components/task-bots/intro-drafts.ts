@@ -430,19 +430,6 @@ export function landIntroDraftWithoutChat(input: {
 }
 
 /**
- * A marked draft's text is now held by draft `to` (a message given back after
- * its send could not go ahead): `to` takes the whole marker, account and host
- * included, so it keeps its kind and owner.
- */
-export function moveIntroDraft(
-  intro: LandingDraftIntro | null,
-  to: string,
-): void {
-  if (intro === null) return;
-  useLandingDraftStore.getState().setDraftIntro(to, intro);
-}
-
-/**
  * The factory's colour, chosen as it is created so a factory made since the
  * draft opened, here or elsewhere, is counted.
  */

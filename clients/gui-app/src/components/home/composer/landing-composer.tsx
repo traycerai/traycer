@@ -162,7 +162,9 @@ import {
 import { LandingTeamChatLine } from "@/components/home/composer/landing-team-chat-line";
 import { useLandingOwner } from "@/hooks/home/use-landing-owner";
 import { useIntroChoiceSubmit } from "@/components/task-bots/intro-choices";
+import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
 import {
+  introDraftMarker,
   introDraftPinsOwner,
   useIntroDraft,
   useIntroDraftOwner,
@@ -1116,6 +1118,9 @@ export function LandingComposer(props: LandingComposerProps) {
                   .getState()
                   .drafts.find((draft) => draft.id === draftId)
                   ?.sandboxSetupFixFile,
+                // The send carries its draft's marker, so whoever gives the
+                // message back makes the same New task or factory of it.
+                ...markerField(introDraftMarker(draftId)),
                 text,
                 settings,
                 now: Date.now(),
@@ -1620,4 +1625,11 @@ export function LandingComposerAttachmentStrip(props: {
       sessionObjectUrl={sessionObjectUrl}
     />
   );
+}
+
+/** `intro`, as an optional field: absent for a draft with no marker. */
+function markerField(intro: LandingDraftIntro | null): {
+  readonly intro?: LandingDraftIntro;
+} {
+  return intro === null ? {} : { intro };
 }
