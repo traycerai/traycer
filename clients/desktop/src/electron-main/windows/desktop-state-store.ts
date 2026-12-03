@@ -578,6 +578,15 @@ export class DesktopStateStore {
     return this.payload.windows;
   }
 
+  durableWindowSnapshots(): Readonly<Record<string, PerWindowSnapshot>> | null {
+    return this.loadedAuthoritatively() &&
+      !this.indexUnread() &&
+      !this.dirty &&
+      this.inFlight === null
+      ? this.payload.windows
+      : null;
+  }
+
   getRestorableWindowEntries(): readonly RestorableWindowEntry[] {
     return Object.entries(this.payload.windows)
       .sort(([left], [right]) => left.localeCompare(right))

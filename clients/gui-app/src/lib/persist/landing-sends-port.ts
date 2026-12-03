@@ -1,6 +1,9 @@
 import { v4 as uuidv4 } from "uuid";
 import { create } from "zustand";
-import { desktopDraftDeliverySchema } from "@traycer-clients/shared/landing-send-operations";
+import {
+  desktopDraftDeliverySchema,
+  landingDraftContentFingerprint,
+} from "@traycer-clients/shared/landing-send-operations";
 import type {
   ChatDraftSendScope,
   DesktopDraftDelivery,
@@ -170,6 +173,18 @@ function callLandingRetirement(
 
 export function desktopLandingDraftIsDelivered(draftId: string): boolean {
   return desktopLandingDraftAdmission(draftId) === "retired";
+}
+
+export function hasSavedLandingRecovery(
+  draftId: string,
+  content: unknown,
+): boolean | null {
+  const answer = callLandingRetirement({
+    kind: "check-recovery-draft",
+    draftId,
+    fingerprint: landingDraftContentFingerprint(content),
+  });
+  return answer.kind === "recovery-draft-checked" ? answer.saved : null;
 }
 
 export type LandingDraftAdmission = "allowed" | "retired" | "unavailable";
@@ -432,21 +447,21 @@ export function recordDesktopDraftDelivery({
   fingerprint,
   sentRevision,
   sentClearGeneration,
-}: DesktopDraftDelivery): void {
-  if (bridge === null) return;
-  heard(
-    callLandingRetirement({
-      kind: "retire-draft",
-      draftId,
-      clearRevision: appliedDraftClear,
-      deleteTarget: target,
-      hostDeleted: false,
-      hostDelivered: true,
-      fingerprint,
-      sentRevision,
-      sentClearGeneration,
-    }),
-  );
+}: DesktopDraftDelivery): boolean {
+  if (bridge === null) return false;
+  const answer = callLandingRetirement({
+    kind: "retire-draft",
+    draftId,
+    clearRevision: appliedDraftClear,
+    deleteTarget: target,
+    hostDeleted: false,
+    hostDelivered: true,
+    fingerprint,
+    sentRevision,
+    sentClearGeneration,
+  });
+  heard(answer);
+  return answer.kind === "draft-retired";
 }
 
 export function recordDesktopDraftDeliveries(
@@ -501,11 +516,7 @@ export function stampLandingSend(
     : "unavailable";
 }
 
-export type LandingSendSettleResult =
-  | "settled"
-  | "stale"
-  | "held-after-clear"
-  | "unavailable";
+export type LandingSendSettleResult = "settled" | "stale" | "unavailable";
 
 /**
  * The outcome of the Send `stamp` names. `stale` when the draft's stamp is
@@ -524,9 +535,7 @@ export function settleLandingSend(input: {
     outcome: input.outcome,
   });
   heard(answer);
-  return answer.kind === "settled" ||
-    answer.kind === "stale" ||
-    answer.kind === "held-after-clear"
+  return answer.kind === "settled" || answer.kind === "stale"
     ? answer.kind
     : "unavailable";
 }

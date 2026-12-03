@@ -42,6 +42,57 @@ export function undeliveredSendStoreOf(
   return null;
 }
 
+const [INITIAL_HANDOFFS, STAGED_SENDS, PENDING_SENDS] =
+  UNDELIVERED_SEND_STORE_NAMES;
+const legacySendFields = {
+  [INITIAL_HANDOFFS]: "handoffs",
+  [STAGED_SENDS]: "bySurface",
+  [PENDING_SENDS]: "sends",
+};
+const legacyHeaderSchema = z.object({
+  state: z.record(z.string(), z.unknown()),
+  version: z.unknown().optional(),
+  recordStorage: z.unknown().optional(),
+});
+const legacyRecordMap = z.record(z.string(), z.unknown());
+
+interface LegacySendHeader {
+  readonly field: string;
+  readonly version: number;
+  readonly records: Record<string, unknown>;
+  readonly recordStorage: boolean;
+}
+
+/** Earlier builds could keep a whole record map in the header itself. */
+export function legacySendHeader(
+  key: string,
+  value: string | null,
+): LegacySendHeader | null {
+  const name = undeliveredSendStoreOf(key);
+  if (name === null || key !== name || value === null) return null;
+  try {
+    const header = legacyHeaderSchema.parse(JSON.parse(value));
+    const field = legacySendFields[name];
+    return {
+      field,
+      version: typeof header.version === "number" ? header.version : 1,
+      records: legacyRecordMap.parse(header.state[field]),
+      recordStorage: header.recordStorage === true,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function hasLegacySendPayload(
+  entries: Readonly<Record<string, string>>,
+): boolean {
+  return Object.entries(entries).some(([key, value]) => {
+    const header = legacySendHeader(key, value);
+    return header === null || Object.keys(header.records).length > 0;
+  });
+}
+
 const keySchema = z
   .string()
   .max(1024)

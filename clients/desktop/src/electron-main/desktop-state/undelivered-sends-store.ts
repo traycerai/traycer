@@ -42,6 +42,7 @@ import {
   accountSendKeys,
   addSurvivingSendParents,
   failedHandoffExpiresAt,
+  markImportedInitialChatDeadline,
   normalizeLegacySendHeaders,
   orphanedSendKeys,
   sendEntryOwnedBy,
@@ -824,6 +825,12 @@ export class UndeliveredSendsStore {
       return;
     }
     const next = new Map(ready.entries);
+    normalizeLegacySendHeaders(next);
+    const storesWithRecords = new Set(
+      [...next.keys()]
+        .filter((key) => undeliveredSendStoreOf(key) !== key)
+        .map(undeliveredSendStoreOf),
+    );
     const changed: string[] = [];
     // Publication and scoped retirement check ownerless stages against all
     // copies. Evidence can be outside the batch this replay reads.
@@ -832,11 +839,11 @@ export class UndeliveredSendsStore {
       if (
         store === null ||
         ready.wipedBeforeImport.has(store) ||
-        next.has(key)
+        (next.has(key) && (key !== store || storesWithRecords.has(store)))
       ) {
         continue;
       }
-      next.set(key, value);
+      next.set(key, markImportedInitialChatDeadline(key, value));
       changed.push(key);
     }
     this.commitProven(

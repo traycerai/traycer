@@ -234,6 +234,8 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
                     <ReportIssueDialogHost />
                     <Toaster />
                     <ThemeEditorHost />
+                    {/* A blocked host may leave the runtime on its boot fallback. */}
+                    <HeldLandingSendsDriver />
                     <HostRuntimeProvider
                       registry={props.registry}
                       messengerFactory={props.messengerFactory ?? null}
@@ -304,7 +306,6 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
                       <EpicTabExistenceReconciler />
                       <PoolSessionMount />
                       <PendingSandboxSendsDriver />
-                      <HeldLandingSendsDriver />
                       <ViewReplicaLifecycleMount />
                       <HistoryLocalContributionMount />
                       <HostStreamProvider>
