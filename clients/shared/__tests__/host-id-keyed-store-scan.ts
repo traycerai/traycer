@@ -632,6 +632,22 @@ function collectionOf(
 }
 
 /**
+ * The elements of an array literal that `step` may take: every one for each
+ * item, else the one at the position; past a spread, any spread at or before
+ * the position and any element from the first spread up to it, since a
+ * spread hides how many items come before what follows it.
+ */
+function elementsAt(
+  literal: ts.ArrayLiteralExpression,
+  step: Step,
+): readonly ts.Expression[] {
+  if (step === "item") return literal.elements;
+  const upTo = literal.elements.slice(0, step + 1);
+  const firstSpread = upTo.findIndex(ts.isSpreadElement);
+  return firstSpread === -1 ? upTo.slice(step) : upTo.slice(firstSpread);
+}
+
+/**
  * What a Map or a Set holds at the start of `path`, as written to it: a
  * Set's items, and the keys (position 0) or values (1) of a Map's
  * [key, value] items, with the steps left after them; null for a whole Map
@@ -891,6 +907,15 @@ function firstVisit(
   return true;
 }
 
+/** A `new Map` or `new Set`: its entries are counted where the store is held. */
+function isStoreConstruction(expression: ts.Expression): boolean {
+  const built = withoutWrappers(expression);
+  return (
+    ts.isNewExpression(built) &&
+    STORE_CONSTRUCTORS.has(built.expression.getText())
+  );
+}
+
 /**
  * Follows a key (`whole`) or a name it reads, with `path` into its value, to
  * each value its variable or field is declared, destructured or assigned
@@ -899,9 +924,13 @@ function firstVisit(
  * parameter. Into an array literal a path takes the element at a position
  * and each item of its spreads; into `Array.from(x)` or a keys(), values() or
  * entries() chain, `x`'s items; into a Map or a Set, the items written to it
- * ({@link heldAt}). What a path cannot enter, a Map or a Set itself among
- * it, is only read, for the names it reads. A parameter another file can
- * pass, or a field another file can write, keeps its own name as a value.
+ * ({@link heldAt}) beside the collection's own sources. What a path cannot
+ * enter is read for the names it reads.
+ *
+ * A key the scan finds no value for is its own, and one that a caller the
+ * scan does not show can pass (a parameter another file can pass, a field
+ * another file can write) keeps its own beside the rest, so no position or
+ * value the scan cannot see passes as an owner key.
  */
 function follow(
   expression: ts.Expression,
@@ -912,36 +941,40 @@ function follow(
   whole: boolean,
 ): void {
   const read = withoutWrappers(expression);
+  const before = key.values.length;
+  const open = enter(read, path, index, seen, key, whole);
+  if (whole && (open || key.values.length === before)) {
+    key.values.push(read.getText());
+  }
+}
+
+/** {@link follow}'s step for one expression; true when a caller the scan does not show can give it another value. */
+function enter(
+  read: ts.Expression,
+  path: readonly Step[],
+  index: KeyIndex,
+  seen: Map<ts.Node, Set<string>>,
+  key: WrittenKey,
+  whole: boolean,
+): boolean {
   if (path.length > MAX_PATH) {
     follow(read, [], index, seen, key, false);
-    return;
+    return false;
   }
   const [step, ...rest] = path;
   if (step !== undefined && ts.isArrayLiteralExpression(read)) {
-    if (step === "item") {
-      for (const element of read.elements) {
-        if (ts.isSpreadElement(element)) {
-          follow(element.expression, path, index, seen, key, whole);
-        } else if (!ts.isOmittedExpression(element)) {
-          follow(element, rest, index, seen, key, whole);
-        }
+    for (const element of elementsAt(read, step)) {
+      if (ts.isSpreadElement(element)) {
+        follow(element.expression, ["item", ...rest], index, seen, key, whole);
+      } else if (!ts.isOmittedExpression(element)) {
+        follow(element, rest, index, seen, key, whole);
       }
-      return;
     }
-    // A spread at or before the position hides which element it is.
-    const upTo = read.elements.slice(0, step + 1);
-    const element = upTo[step];
-    if (
-      element !== undefined &&
-      !upTo.some(ts.isSpreadElement) &&
-      !ts.isOmittedExpression(element)
-    ) {
-      follow(element, rest, index, seen, key, whole);
-    }
-    return;
+    return false;
   }
+  // An element at a position of a copy or an iterator is one of its items.
   if (
-    step === "item" &&
+    step !== undefined &&
     ts.isCallExpression(read) &&
     ts.isPropertyAccessExpression(read.expression)
   ) {
@@ -950,12 +983,8 @@ function follow(
     const target = read.expression.expression;
     const [source] = read.arguments;
     if (callee === "Array.from" && read.arguments.length === 1) {
-      follow(source, path, index, seen, key, whole);
-      return;
-    }
-    if (OBJECT_ITERATORS.has(callee) && source !== undefined) {
-      follow(source, [], index, seen, key, false);
-      return;
+      follow(source, ["item", ...rest], index, seen, key, whole);
+      return false;
     }
     if (ITERATOR_METHODS.has(method) && read.arguments.length === 0) {
       const into = iteratedPath(
@@ -964,20 +993,11 @@ function follow(
         rest,
       );
       follow(target, into ?? [], index, seen, key, whole && into !== null);
-      return;
+      return false;
     }
-  }
-  if (step !== undefined) {
-    const held = collectionOf(read, index);
-    if (held !== null) {
-      const picked = heldAt(held, path);
-      if (picked !== null) {
-        for (const item of picked.items) {
-          follow(item, picked.rest, index, seen, key, whole);
-        }
-      }
-      follow(read, [], index, seen, key, false);
-      return;
+    if (OBJECT_ITERATORS.has(callee) && source !== undefined) {
+      follow(source, [], index, seen, key, false);
+      return false;
     }
   }
   if (
@@ -985,7 +1005,6 @@ function follow(
     ts.isNumericLiteral(read.argumentExpression)
   ) {
     key.reached.push(read.getText());
-    const valuesBefore = key.values.length;
     follow(
       read.expression,
       [Number(read.argumentExpression.text), ...path],
@@ -994,10 +1013,14 @@ function follow(
       key,
       whole,
     );
-    if (whole && step === undefined && key.values.length === valuesBefore) {
-      key.values.push(read.getText());
+    return false;
+  }
+  const held = step === undefined ? null : collectionOf(read, index);
+  const picked = held === null ? null : heldAt(held, path);
+  if (picked !== null) {
+    for (const item of picked.items) {
+      follow(item, picked.rest, index, seen, key, whole);
     }
-    return;
   }
   // An object is its own identity, whatever its fields read.
   if (
@@ -1006,65 +1029,55 @@ function follow(
     ts.isNewExpression(read) ||
     ts.isFunctionLike(read)
   ) {
-    if (whole && step === undefined) key.values.push(read.getText());
-    return;
+    return false;
   }
   key.reached.push(read.getText());
   const name = nameReadBy(read);
   if (name === null) {
-    if (whole && step === undefined) key.values.push(read.getText());
     for (const inner of readsIn(read)) {
       follow(inner, [], index, seen, key, false);
     }
-    return;
+    return false;
   }
-  const valuesBefore = key.values.length;
-  let open = false;
   const declaration = declarationAt(name, index.checker);
-  if (declaration !== undefined && firstVisit(seen, declaration, path)) {
-    const sources: Source[] = [];
-    const root = valueRoot(declaration);
-    if (root !== null) {
-      const found = valueSources(root.root, [...root.path, ...path], index);
-      sources.push(...found.sources);
-      open = found.open;
+  if (declaration === undefined || !firstVisit(seen, declaration, path)) {
+    return false;
+  }
+  let open = false;
+  const sources: Source[] = [];
+  const root = valueRoot(declaration);
+  if (root !== null) {
+    const found = valueSources(root.root, [...root.path, ...path], index);
+    sources.push(...found.sources);
+    open = found.open;
+  }
+  if (ts.isPropertyDeclaration(declaration)) {
+    if (declaration.initializer !== undefined) {
+      sources.push({ expression: declaration.initializer, path });
     }
-    if (ts.isPropertyDeclaration(declaration)) {
-      if (declaration.initializer !== undefined) {
-        sources.push({ expression: declaration.initializer, path });
-      }
-      open =
-        !ts.isPrivateIdentifier(declaration.name) &&
-        (flagsOf(declaration) &
-          (ts.ModifierFlags.Private | ts.ModifierFlags.Readonly)) ===
-          0;
+    open =
+      !ts.isPrivateIdentifier(declaration.name) &&
+      (flagsOf(declaration) &
+        (ts.ModifierFlags.Private | ts.ModifierFlags.Readonly)) ===
+        0;
+  }
+  if (
+    ts.isBindingElement(declaration) &&
+    ts.isObjectBindingPattern(declaration.parent)
+  ) {
+    key.reached.push((declaration.propertyName ?? declaration.name).getText());
+  }
+  for (const assigned of index.assignments.get(name.text) ?? []) {
+    if (declarationAt(assigned.name, index.checker) === declaration) {
+      sources.push({ expression: assigned.value, path });
     }
-    if (
-      ts.isBindingElement(declaration) &&
-      ts.isObjectBindingPattern(declaration.parent)
-    ) {
-      key.reached.push(
-        (declaration.propertyName ?? declaration.name).getText(),
-      );
-    }
-    for (const assigned of index.assignments.get(name.text) ?? []) {
-      if (declarationAt(assigned.name, index.checker) === declaration) {
-        sources.push({ expression: assigned.value, path });
-      }
-    }
-    for (const source of sources) {
+  }
+  for (const source of sources) {
+    if (held === null || !isStoreConstruction(source.expression)) {
       follow(source.expression, source.path, index, seen, key, whole);
     }
   }
-  // A name the scan gives no value is its own. One that a caller the scan
-  // does not show can pass keeps its own beside the rest, and so does a
-  // collection among its items' values, so no owner key can stand for it.
-  if (
-    whole &&
-    (open || (step === undefined && key.values.length === valuesBefore))
-  ) {
-    key.values.push(read.getText());
-  }
+  return open;
 }
 
 function followKey(written: ts.Expression, index: KeyIndex): WrittenKey {

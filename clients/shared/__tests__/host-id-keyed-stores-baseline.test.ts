@@ -1027,6 +1027,65 @@ describe("host-id-keyed stores of host and mint answers", () => {
       ).toEqual(["entryValues", "indexed", "nested", "passed", "unpacked"]);
     });
 
+    it("follows a position through a spread or an Array.from, and a collection parameter's iterator to its callers", () => {
+      expect(
+        scan(`
+          const viaSpread = new Set<string>();
+          const viaFrom = new Set<string>();
+          function s(row: Row) {
+            const ids = [row.hostId];
+            const [a] = [...ids];
+            const [b] = Array.from(ids);
+            viaSpread.add(a);
+            viaFrom.add(b);
+          }
+          const copied = new Set<string>();
+          function copy(entries: Map<string, number>) { for (const id of entries.keys()) copied.add(id); }
+          function fill(row: Row) {
+            const counts = new Map<string, number>();
+            counts.set(row.hostId, 1);
+            copy(counts);
+          }
+          const fieldCopied = new Set<string>();
+          class F {
+            private readonly entries: Map<string, number>;
+            constructor(given: Map<string, number>) { this.entries = given; }
+            copy() { for (const id of this.entries.keys()) fieldCopied.add(id); }
+          }
+          function build(row: Row) {
+            const visits = new Map<string, number>();
+            visits.set(row.hostId, 1);
+            return new F(visits);
+          }
+        `).sort(),
+      ).toEqual([
+        "copied",
+        "counts",
+        "fieldCopied",
+        "viaFrom",
+        "viaSpread",
+        "visits",
+      ]);
+    });
+
+    it("lists a store whose owner-key position another caller gives a host id or a value the scan cannot see", () => {
+      expect(
+        scan(`
+          const flights = new Map<string, Promise<HostTokenMintOutcome>>();
+          function keep([key]: string[]) { flights.set(key, p); }
+          function a(owner: HostInstance) { keep([ownerKey(owner)]); }
+          function b(row: Row) { keep(Array.from([row.hostId])); }
+          const mints = new Map<string, Promise<HostTokenMintOutcome>>();
+          function hold([key]: string[]) { mints.set(key, p); }
+          function c(owner: HostInstance) { hold([ownerKey(owner)]); }
+          function d(row: Row) { hold(lookup(row)); }
+          const pinned = new Map<string, Promise<HostTokenMintOutcome>>();
+          function pin([, key]: string[]) { pinned.set(key, p); }
+          function e(owner: HostInstance) { pin([ownerKey(owner)]); }
+        `).sort(),
+      ).toEqual(["flights", "mints", "pinned"]);
+    });
+
     it("finds a store keyed by the items of a spread, an Array.from or a keys(), values() or entries() chain", () => {
       expect(
         scan(`
