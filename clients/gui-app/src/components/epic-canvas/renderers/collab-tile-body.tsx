@@ -79,6 +79,7 @@ import {
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { observeArtifactBodyEditorMount } from "@/lib/registries/epic-session-body-carry";
+import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import { cn } from "@/lib/utils";
 import {
   useArrangementValue,
@@ -91,6 +92,7 @@ import type { Transaction } from "@tiptap/pm/state";
 import { ySyncPluginKey } from "@tiptap/y-tiptap";
 import { EditorContent } from "@tiptap/react";
 import {
+  use,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -786,6 +788,15 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     placeholderText: bodyPlaceholderText(node.type, hasChildren),
     titlePlaceholderText: ARTIFACT_TITLE_PLACEHOLDER,
   });
+  // The shell makes the whole canvas inert while the task has no session that
+  // serves, and the browser then takes the focus out of it.
+  const presentation = use(EpicSessionPresentationContext);
+  const canvasInert = presentation !== null && presentation.kind !== "ready";
+  useLayoutEffect(() => {
+    if (editor === null) return;
+    if (canvasInert) focusHandover.capture(editor);
+    else focusHandover.restore(editor);
+  }, [canvasInert, editor, focusHandover]);
   useLayoutEffect(() => {
     if (editor === null) return undefined;
     return observeArtifactBodyEditorMount(node.id, activeHandle, heldSource);

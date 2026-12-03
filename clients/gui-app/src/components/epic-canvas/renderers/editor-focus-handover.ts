@@ -6,15 +6,18 @@ import { mountedEditorView } from "@/editor-core/observe-mounted-editor-view";
 
 /**
  * Keeps the person's focus and selection in one document while its editor is
- * replaced, or cannot be written to for a moment. A document that moves to
- * another server, and several smaller changes, come with a new editor.
+ * replaced, or cannot be used for a moment. A document that moves to another
+ * server, and several smaller changes, come with a new editor.
  */
 export interface EditorFocusHandover {
-  /** Before `editor` goes or is sealed. Kept only if it has the focus. */
+  /**
+   * Before `editor` goes, is sealed, or loses its focus to an inert canvas.
+   * Kept only if it has the focus.
+   */
   readonly capture: (editor: Editor) => void;
   /**
    * Gives what was kept to `editor`, in the same turn. An editor that cannot be
-   * written to leaves it for the next one.
+   * used yet leaves it for the next call.
    */
   readonly restore: (editor: Editor) => void;
   readonly drop: () => void;
@@ -42,7 +45,13 @@ export function createEditorFocusHandover(): EditorFocusHandover {
     },
     restore: (editor) => {
       const view = mountedEditorView(editor);
-      if (kept === null || view === null || !view.editable) return;
+      if (
+        kept === null ||
+        view === null ||
+        !view.editable ||
+        view.dom.closest("[inert]") !== null
+      )
+        return;
       const { doc, selection } = kept;
       drop();
       const focused = document.activeElement;
