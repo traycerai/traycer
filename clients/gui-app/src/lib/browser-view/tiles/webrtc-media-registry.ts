@@ -18,14 +18,9 @@ import { compositeKey } from "./browser-view-keys";
  * Module-scoped registry of the video plane's peer connections, keyed host +
  * session + tab and refcounted like `visible-tile-registry`.
  *
- * It exists because the React tree tears the tile down far more often than the
- * media should die: `browser-tab-tile.tsx` keys the peek tile on
- * `session.runtime.revision`, so every revision bump is a full unmount +
- * remount, and `use-screencast-session`'s subscription effect re-runs on every
- * visibility toggle and client-identity change. A peer connection owned by the
- * component would renegotiate from scratch each time. Owned here, one PC
- * outlives all of it, and the tile and the PiP share the single track (two
- * acquires, one connection).
+ * A peer connection survives moving the tile to another pane or window and
+ * restarting its subscription. The tile and PiP share one track through
+ * separate acquires of the same connection.
  *
  * The registry knows nothing about React, about the screencast subscription,
  * or about `<video>`. Signaling reaches it through {@link WebrtcSignalPort}

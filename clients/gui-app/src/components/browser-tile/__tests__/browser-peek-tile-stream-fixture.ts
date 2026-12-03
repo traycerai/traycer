@@ -60,6 +60,7 @@ export const PEEK_NODE: BrowserPeekNode = {
   sessionId: "headless-1",
   tabId: "headless-tab-1",
   initialUrl: "http://localhost:3000",
+  runtimeRevision: 1,
 };
 
 /**
@@ -79,6 +80,7 @@ export function makeFreshPeekNode(
       sessionId: `${sessionPrefix}-${counter}`,
       tabId: "headless-tab-1",
       initialUrl: "http://localhost:3000",
+      runtimeRevision: 1,
     };
   };
 }

@@ -16,11 +16,9 @@ interface BrowserPeekFrame {
  * keyed the same way the screencast session is (host+session+tab+tile
  * instance).
  *
- * NOT freed on a tile's own unmount: the same key remounts on every
- * `runtime.revision` bump and again whenever the placeholder hands back to the
- * tile. Freed instead by {@link clearLastBrowserPeekFrame}, called from the one
- * place that knows the tab is genuinely gone rather than merely swapping
- * surfaces.
+ * The cache survives the viewer unmounting, including a restart after a
+ * runtime change. The caller that knows the tab is gone frees it through
+ * {@link clearLastBrowserPeekFrame}.
  */
 const lastFrameCache = new Map<string, BrowserPeekFrame>();
 

@@ -115,11 +115,6 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // came, and macOS's standard key bindings are looked up by that character,
   // as Cocoa does. A replay of the typed key, not a registered chord.
   "desktop/src/electron-main/browser-view/manager/held-key-events.ts": 6,
-  // A guest page's trusted Ctrl or Cmd key-down is reported once, with its
-  // `key` and `code` and whether the page prevented it, so the tab can tell a
-  // key the page used from one it left to the browser (Ctrl+R reloads unless
-  // the page uses it). It skips a bare modifier by its `key`. A report of the
-  // event as it came, not a registered chord.
   // The Threads page reads a key to tell the person's own native scrolling and
   // activation (Page Up/Down, arrows, Home, End and Space) from other keys,
   // so a pending unread landing yields to a page the person scrolled by

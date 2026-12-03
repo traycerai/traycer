@@ -1,7 +1,7 @@
 import { useBrowserViewport } from "./use-browser-viewport";
 import { BrowserViewportToolbar } from "./browser-viewport-toolbar";
 import { BrowserViewportFrame } from "./browser-viewport-frame";
-import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Monitor, Pause, Radio, WifiOff } from "lucide-react";
 import type { HostResourceScope } from "@traycer/protocol/host/resource-scope";
 import { BROWSER_DIALOG_MESSAGE_MAX_CHARS } from "@traycer/protocol/host/browser/contracts";
@@ -76,6 +76,7 @@ export type BrowserPeekNode = Pick<
   "instanceId" | "hostId" | "sessionId" | "tabId"
 > & {
   readonly initialUrl: string;
+  readonly runtimeRevision: number;
 };
 
 /**
@@ -134,6 +135,53 @@ interface BrowserPeekTileProps {
 }
 
 /**
+ * A wake can change the revision while the host is still serving this viewer.
+ * Remount only after both a revision change and the end of the stream, in
+ * either order, so a replacement starts with fresh tile state.
+ */
+export function BrowserPeekTile(props: BrowserPeekTileProps) {
+  const { runtimeRevision } = props.node;
+  const [viewer, setViewer] = useState({
+    generation: 0,
+    revision: runtimeRevision,
+    stopped: false,
+  });
+  if (viewer.stopped && viewer.revision !== runtimeRevision) {
+    setViewer({
+      generation: viewer.generation + 1,
+      revision: runtimeRevision,
+      stopped: false,
+    });
+  }
+  const onStreamStarted = (): void => {
+    // Subscribing again to a replacement client can report the same revision.
+    setViewer((current) =>
+      !current.stopped && current.revision === runtimeRevision
+        ? current
+        : { ...current, revision: runtimeRevision, stopped: false },
+    );
+  };
+  const onStreamStopped = (): void => {
+    setViewer((current) =>
+      current.stopped ? current : { ...current, stopped: true },
+    );
+  };
+  return (
+    <BrowserPeekViewer
+      key={viewer.generation}
+      {...props}
+      onStreamStarted={onStreamStarted}
+      onStreamStopped={onStreamStopped}
+    />
+  );
+}
+
+interface BrowserPeekViewerProps extends BrowserPeekTileProps {
+  readonly onStreamStarted: () => void;
+  readonly onStreamStopped: () => void;
+}
+
+/**
  * The streamed browser viewer, for both pointer grades.
  *
  * The transport, arm/epoch protocol, viewport bridge and nav-state derivation
@@ -142,7 +190,7 @@ interface BrowserPeekTileProps {
  * `useCoarsePointer()` picks is the chrome and the dialog containers a finger
  * can actually reach.
  */
-export function BrowserPeekTile(props: BrowserPeekTileProps) {
+function BrowserPeekViewer(props: BrowserPeekViewerProps) {
   const { node, visible } = props;
   const coarsePointer = useCoarsePointer();
   const hostEntry = useHostDirectoryEntry(node.hostId);
@@ -167,6 +215,8 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
     captureDormantSnapshot: (video, wasActivePlane) => {
       snapshotVideoFrameIntoPeekCache(frameCacheKey, video, wasActivePlane);
     },
+    onStreamStarted: props.onStreamStarted,
+    onStreamStopped: props.onStreamStopped,
   });
   // A peeked session can be isolated too; the toolbar has to say so rather
   // than describe saved logins that this session never had.

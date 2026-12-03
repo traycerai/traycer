@@ -153,6 +153,8 @@ function Harness(props: {
     onRequestNewTab: null,
     onRequestCloseTab: null,
     captureDormantSnapshot: () => {},
+    onStreamStarted: () => {},
+    onStreamStopped: () => {},
   });
   // Destructured to locals before any JSX use: `react-hooks/refs` rejects a
   // `session.refs.x` member expression as a `ref=` prop (reading a ref during
