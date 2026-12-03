@@ -225,6 +225,7 @@ const VIEWER_CANNOT_ACT = {
   isCopy: false,
   canAct: false,
   readOnlyNotice: null,
+  messageInput: true,
 } as const;
 
 function evictedAccess(parksEvictedSend: boolean) {
@@ -262,6 +263,7 @@ describe("the composer of an evicted chat the pool serves", () => {
           isCopy: false,
           canAct: false,
           readOnlyNotice: null,
+          messageInput: true,
           parksEvictedSend: true,
         })}
       />,
@@ -276,6 +278,7 @@ describe("the composer of an evicted chat the pool serves", () => {
       isCopy: false,
       canAct: false,
       readOnlyNotice: null,
+      messageInput: true,
       parksEvictedSend: true,
     });
     render(

@@ -685,6 +685,13 @@ import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-sett
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { chatRow } from "@/components/task-bots/chat-rows";
+import {
+  censusOf,
+  classifiableChat,
+  classifyTaskChat,
+  taskArtifactIds,
+} from "@/lib/bots-in-tasks/classify-task-chat";
 import {
   __getChatSessionRegistryForTests,
   __setChatStreamClientFactoryForTests,
@@ -720,8 +727,10 @@ import type {
 import type { ChatMessageDeliveryV142 } from "@traycer/protocol/host/agent/gui/message-delivery";
 import type { UserMessageSender } from "@traycer/protocol/persistence/epic/senders";
 import type {
+  ChatKind,
   ChatRecordSummaryV12,
   ChatRecordSummaryV15,
+  ChatRecordSummaryV17,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   readStagedWorktreeIntent,
@@ -4675,6 +4684,82 @@ describe("<ChatTile />", () => {
     }
     expect(frame.approvalId).toBe("file-approval-1");
     expect(frame.decision).toEqual({ approved: true });
+  });
+
+  describe("a chat whose stated kind is agent", () => {
+    const AGENT_NOTICE =
+      "Agents take their work from their bot. Message the bot instead.";
+    const BOT_ID = "bot-of-chat-1";
+
+    /** A chat record as the store takes it, with the kind it may state. */
+    type KindedRecord = ChatRecordSummaryV12 &
+      Pick<ChatRecordSummaryV15, "starterUserId"> &
+      Pick<ChatRecordSummaryV17, "chatKind">;
+
+    /** The tile's chat as a child of a bot, with `chatKind` as stated. */
+    function publishRows(chatKind: ChatKind | null, revision: number): void {
+      const bot: KindedRecord = {
+        ...chatStarterRecord(null),
+        chatId: BOT_ID,
+        title: "The bot",
+        chatKind: "bot",
+      };
+      const child: KindedRecord = {
+        ...chatStarterRecord(null),
+        parentChatId: BOT_ID,
+        revision,
+        ...(chatKind === null ? {} : { chatKind }),
+      };
+      const handle = __getOpenEpicRegistryForTests().get(EPIC_ID);
+      if (handle === null) throw new Error("expected live epic handle");
+      act(() => {
+        handle.store.getState().applyChatRecords([bot, child], null);
+      });
+    }
+
+    function positionRole(): string {
+      const handle = __getOpenEpicRegistryForTests().get(EPIC_ID);
+      if (handle === null) throw new Error("expected live epic handle");
+      const state = handle.store.getState();
+      const row = chatRow(state.chats.byId, CHAT_ARTIFACT.id);
+      if (row === null) throw new Error("expected the chat's row");
+      return classifyTaskChat(
+        classifiableChat(row),
+        censusOf({
+          chatIds: Object.keys(state.chats.byId),
+          terminalAgentIds: [],
+          artifactIds: taskArtifactIds(state),
+        }),
+      );
+    }
+
+    it("keeps the message box of a bot's child with no stated kind, an agent only by position", async () => {
+      renderChatTile();
+      await waitForChatTileLoaded();
+
+      publishRows(null, 2);
+
+      expect(positionRole()).toBe("agent");
+      expect(screen.getByRole("button", { name: "Send" })).not.toBeNull();
+      expect(screen.queryByText(AGENT_NOTICE)).toBeNull();
+    });
+
+    it("swaps the message box for the notice in place once the record says agent", async () => {
+      renderChatTile();
+      await waitForChatTileLoaded();
+      publishRows(null, 2);
+      expect(screen.getByRole("button", { name: "Send" })).not.toBeNull();
+      const tile = screen.getByTestId("chat-tile");
+
+      publishRows("agent", 3);
+
+      await waitFor(() => {
+        expect(screen.getByText(AGENT_NOTICE)).not.toBeNull();
+      });
+      expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+      // The same tile, not one opened anew.
+      expect(screen.getByTestId("chat-tile")).toBe(tile);
+    });
   });
 
   describe("a bot's chat answers approvals in the classic queue", () => {

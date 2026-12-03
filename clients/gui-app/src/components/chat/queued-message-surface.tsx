@@ -38,6 +38,7 @@ import {
   type ReactNode,
 } from "react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { QueueMessageInputContext } from "./queue-message-input-context";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -2073,27 +2074,31 @@ function QueuedMessageRowActions(props: {
   readonly onCancel: () => void;
   readonly onSteerNow: () => void;
 }) {
+  // A chat that takes no person's message keeps Delete, not Edit or Steer.
+  const messageInput = use(QueueMessageInputContext);
   return (
     <div className="ml-auto flex shrink-0 items-center justify-end gap-0.5">
       <span className="flex shrink-0 items-center gap-0.5">
-        <TooltipWrapper
-          label={props.editTitle}
-          side="top"
-          sideOffset={6}
-          align={undefined}
-        >
-          <Button
-            type="button"
-            size="icon-xs"
-            variant="muted"
-            className="shrink-0"
-            disabled={props.actionsDisabled}
-            aria-label={props.editLabel}
-            onClick={props.onEdit}
+        {messageInput ? (
+          <TooltipWrapper
+            label={props.editTitle}
+            side="top"
+            sideOffset={6}
+            align={undefined}
           >
-            <Pencil className="size-3.5" />
-          </Button>
-        </TooltipWrapper>
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="muted"
+              className="shrink-0"
+              disabled={props.actionsDisabled}
+              aria-label={props.editLabel}
+              onClick={props.onEdit}
+            >
+              <Pencil className="size-3.5" />
+            </Button>
+          </TooltipWrapper>
+        ) : null}
         <TooltipWrapper
           label="Delete queued message"
           side="top"
@@ -2113,24 +2118,28 @@ function QueuedMessageRowActions(props: {
           </Button>
         </TooltipWrapper>
       </span>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <span className="inline-flex shrink-0">
-            <Button
-              type="button"
-              size="icon-xs"
-              variant="muted"
-              className="shrink-0"
-              disabled={props.steerNowDisabled}
-              aria-label="Steer queued message now"
-              onClick={props.onSteerNow}
-            >
-              <SendHorizontal className="size-3.5" />
-            </Button>
-          </span>
-        </TooltipTrigger>
-        <TooltipContent sideOffset={6}>Steer queued message now</TooltipContent>
-      </Tooltip>
+      {messageInput ? (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <span className="inline-flex shrink-0">
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="muted"
+                className="shrink-0"
+                disabled={props.steerNowDisabled}
+                aria-label="Steer queued message now"
+                onClick={props.onSteerNow}
+              >
+                <SendHorizontal className="size-3.5" />
+              </Button>
+            </span>
+          </TooltipTrigger>
+          <TooltipContent sideOffset={6}>
+            Steer queued message now
+          </TooltipContent>
+        </Tooltip>
+      ) : null}
     </div>
   );
 }

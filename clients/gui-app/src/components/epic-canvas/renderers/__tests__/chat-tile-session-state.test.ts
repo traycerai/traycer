@@ -1153,27 +1153,37 @@ describe("canModifyChatMessages", () => {
   }
 
   it("allows edit/delete on a fully idle chat", () => {
-    expect(canModifyChatMessages({ canAct: true, state: gateState({}) })).toBe(
-      true,
-    );
+    expect(
+      canModifyChatMessages({
+        canAct: true,
+        messageInput: true,
+        state: gateState({}),
+      }),
+    ).toBe(true);
   });
 
   it("denies when the viewer cannot act", () => {
-    expect(canModifyChatMessages({ canAct: false, state: gateState({}) })).toBe(
-      false,
-    );
+    expect(
+      canModifyChatMessages({
+        canAct: false,
+        messageInput: true,
+        state: gateState({}),
+      }),
+    ).toBe(false);
   });
 
   it("denies while the host reports a turn genuinely in progress (pre-turn activating window included)", () => {
     expect(
       canModifyChatMessages({
         canAct: true,
+        messageInput: true,
         state: gateState({ runStatus: "running", turnInProgress: true }),
       }),
     ).toBe(false);
     expect(
       canModifyChatMessages({
         canAct: true,
+        messageInput: true,
         state: gateState({ runStatus: "stopping", turnInProgress: true }),
       }),
     ).toBe(false);
@@ -1183,6 +1193,7 @@ describe("canModifyChatMessages", () => {
     expect(
       canModifyChatMessages({
         canAct: true,
+        messageInput: true,
         state: gateState({
           runStatus: "running",
           turnInProgress: false,
@@ -1206,6 +1217,7 @@ describe("canModifyChatMessages", () => {
     expect(
       canModifyChatMessages({
         canAct: true,
+        messageInput: true,
         state: gateState({
           runStatus: "running",
           turnInProgress: undefined,
@@ -1228,6 +1240,7 @@ describe("canModifyChatMessages", () => {
     expect(
       canModifyChatMessages({
         canAct: true,
+        messageInput: true,
         state: gateState({ runStatus: "running", turnInProgress: undefined }),
       }),
     ).toBe(false);
@@ -1237,6 +1250,7 @@ describe("canModifyChatMessages", () => {
     expect(
       canModifyChatMessages({
         canAct: true,
+        messageInput: true,
         state: gateState({
           runStatus: "running",
           turnInProgress: false,
@@ -1250,6 +1264,7 @@ describe("canModifyChatMessages", () => {
     expect(
       canModifyChatMessages({
         canAct: true,
+        messageInput: true,
         state: gateState({
           queue: { status: "paused", items: runnableQueue(1).items },
         }),
@@ -1261,6 +1276,7 @@ describe("canModifyChatMessages", () => {
     expect(
       canModifyChatMessages({
         canAct: true,
+        messageInput: true,
         state: gateState({
           pendingUserMessages: [PENDING_USER_MESSAGE],
         }),
@@ -1272,6 +1288,7 @@ describe("canModifyChatMessages", () => {
     expect(
       canModifyChatMessages({
         canAct: true,
+        messageInput: true,
         state: gateState({
           runStatus: "running",
           turnInProgress: false,
@@ -1289,6 +1306,7 @@ describe("canModifyChatMessages", () => {
     expect(
       canModifyChatMessages({
         canAct: true,
+        messageInput: true,
         state: gateState({
           runStatus: "running",
           turnInProgress: false,
@@ -1306,6 +1324,7 @@ describe("canModifyChatMessages", () => {
     expect(
       canModifyChatMessages({
         canAct: true,
+        messageInput: true,
         state: gateState({
           runStatus: "idle",
           pendingTurn: null,
@@ -1321,6 +1340,7 @@ describe("canModifyChatMessages", () => {
     expect(
       canModifyChatMessages({
         canAct: true,
+        messageInput: true,
         state: gateState({
           runStatus: "running",
           turnInProgress: false,
@@ -1336,6 +1356,7 @@ describe("canModifyChatMessages", () => {
     expect(
       canModifyChatMessages({
         canAct: true,
+        messageInput: true,
         state: gateState({
           runStatus: "running",
           turnInProgress: false,

@@ -1,3 +1,5 @@
+import { chatRow } from "@/components/task-bots/chat-rows";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { SandboxSetupTaskTranscript } from "@/components/sandbox-setup/sandbox-setup-task-transcript";
 import type { ChatServingKey } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { ChatCatchingUpReason } from "@traycer/protocol/host/chat-serving/index";
@@ -2420,6 +2422,13 @@ function useChatTileSessionViewModel(
 ) {
   const { handle, node, viewTabId, tileId, isActive, currentEpicId } = props;
   const isCopy = !props.isLiveSession;
+  // A chat whose STATED kind is agent takes no person's message, from anyone
+  // (its record's kind, never its position under a bot). It switches in place
+  // when the record is labelled.
+  const statedAgent = useMaybeEpicStore(
+    (state) => chatRow(state.chats.byId, node.id)?.chatKind === "agent",
+    false,
+  );
   const viewModelHostId = useTabHostId();
   const projectedChatTitle = useEpicLiveArtifactTitle(node.id);
   // Surface visibility for the stream-flush coordinator's tiered flush rate:
@@ -3313,7 +3322,11 @@ function useChatTileSessionViewModel(
       slashCommandsError,
     ],
   );
-  const canModifyMessages = canModifyChatMessages({ canAct, state });
+  const canModifyMessages = canModifyChatMessages({
+    canAct,
+    messageInput: !statedAgent,
+    state,
+  });
   const activeInlineEdit = normalizeInlineEditForSession(
     uiState.inlineEdit,
     state,
@@ -4641,6 +4654,7 @@ function useChatTileSessionViewModel(
       isViewer: accessFlags.isViewer && !canParkCreatorMessage,
       canAct,
       readOnlyNotice: props.readOnlyNotice,
+      messageInput: !statedAgent,
       restingSandbox: props.restingSandbox,
       parksEvictedSend: evictedSend?.parks,
     }),
@@ -4650,6 +4664,7 @@ function useChatTileSessionViewModel(
       canParkCreatorMessage,
       canAct,
       props.readOnlyNotice,
+      statedAgent,
       props.restingSandbox,
       evictedSend?.parks,
     ],

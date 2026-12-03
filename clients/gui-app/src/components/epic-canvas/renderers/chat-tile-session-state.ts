@@ -348,6 +348,8 @@ export function normalizeInlineEditForSession(
 
 export function canModifyChatMessages(input: {
   readonly canAct: boolean;
+  /** False in a chat that takes no person's message (an agent's). */
+  readonly messageInput: boolean;
   readonly state: Pick<
     ChatSessionState,
     | "runStatus"
@@ -363,7 +365,7 @@ export function canModifyChatMessages(input: {
     | "pendingActions"
   >;
 }): boolean {
-  if (!input.canAct) return false;
+  if (!input.canAct || !input.messageInput) return false;
   // A removed prompt has already left queue custody to start its turn. A
   // later prompt still parked behind it cannot make this a queue-only chat.
   if (hasDrainingQueueItems(input.state)) return false;

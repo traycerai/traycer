@@ -565,6 +565,7 @@ function viewerSurfacesProps(): ChatLowerInteractionSurfacesProps {
     isViewer: true,
     canAct: false,
     readOnlyNotice: null,
+    messageInput: true,
   };
   const turn: ChatLowerTurnState = {
     activeTurnStatus: null,

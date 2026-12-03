@@ -38,6 +38,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { ChatProviderFallbackState } from "@/components/chat/fallback/fallback-state";
 import { ChatLowerDock } from "@/components/chat/chat-lower-dock";
+import { QueueMessageInputContext } from "@/components/chat/queue-message-input-context";
 import { ChatDockCompactStripProvider } from "@/components/chat/chat-dock-compact-strip";
 import { useShortLandscape } from "@/hooks/ui/use-short-landscape";
 import {
@@ -190,7 +191,18 @@ export interface ChatLowerAccessState {
    * sends them looking for a permission to ask for.
    */
   readonly readOnlyNotice: string | null;
+  /**
+   * Whether a person may write to this chat at all: false for a chat whose
+   * stated kind is `agent`, which takes its work from its bot. No message
+   * box, no queued edit or steer; Stop, approvals and a pending question keep
+   * their own gates.
+   */
+  readonly messageInput: boolean;
 }
+
+/** What stands where an agent's message box would be. */
+const AGENT_CHAT_NOTICE =
+  "Agents take their work from their bot. Message the bot instead.";
 
 /**
  * Why the composer's send is blocked, for the send button's tooltip. `canAct`
@@ -710,46 +722,54 @@ export function ChatLowerInteractionSurfaces(
             )}
             inert={!dockShown}
           >
-            <ChatLowerDock
-              snapshotLoaded={props.runtime.snapshotLoaded}
-              epicId={props.epicId}
-              chatId={props.chatId}
-              viewTabId={props.viewTabId}
-              selfAgent={stopControls.self}
-              activeAgents={activeAgents}
-              todo={props.todo}
-              restore={props.restoreContext}
-              queue={props.queue.value}
-              folded={chrome.folded}
-              dockOrder={chrome.dockOrder}
-              hotspots={chrome.hotspots}
-              backgroundItems={props.backgroundItems}
-              runningManagedCommandCount={runningManagedCommandCount}
-              heldManagedCommandCount={heldManagedCommandCount}
-              portForwardCount={portForwardCount}
-              backgroundStopPendingTaskIds={props.backgroundStopPendingTaskIds}
-              backgroundStopAllPending={props.backgroundStopAllPending}
-              backgroundSessionStopPending={props.backgroundSessionStopPending}
-              activeTurnStatus={props.turn.activeTurnStatus}
-              canAct={props.access.canAct}
-              queueResumeRequested={props.queue.resumeRequested}
-              queueKeepPausedRequested={props.queue.keepPausedRequested}
-              readOnly={props.access.isViewer}
-              editingQueueItemId={props.queue.editingItemId}
-              topSpacing={pinnedStackTopSpacing}
-              scrollRegionMaxHeightClass={scrollRegionMaxHeightClass}
-              onQueuePause={props.queue.onPause}
-              onQueueResume={props.queue.onResume}
-              onQueueEdit={props.queue.onEdit}
-              onQueueCancel={props.queue.onCancel}
-              onQueueAbortSteer={props.queue.onAbortSteer}
-              onQueueReorder={props.queue.onReorder}
-              onQueueSteerNow={props.queue.onSteerNow}
-              onBackgroundItemClick={props.onBackgroundItemClick}
-              onBackgroundItemStop={props.queue.onStopBackgroundItem}
-              onBackgroundItemsStopAll={props.queue.onStopAllBackgroundItems}
-              onBackgroundSessionStop={props.queue.onStopBackgroundSession}
-            />
+            <QueueMessageInputContext.Provider
+              value={props.access.messageInput}
+            >
+              <ChatLowerDock
+                snapshotLoaded={props.runtime.snapshotLoaded}
+                epicId={props.epicId}
+                chatId={props.chatId}
+                viewTabId={props.viewTabId}
+                selfAgent={stopControls.self}
+                activeAgents={activeAgents}
+                todo={props.todo}
+                restore={props.restoreContext}
+                queue={props.queue.value}
+                folded={chrome.folded}
+                dockOrder={chrome.dockOrder}
+                hotspots={chrome.hotspots}
+                backgroundItems={props.backgroundItems}
+                runningManagedCommandCount={runningManagedCommandCount}
+                heldManagedCommandCount={heldManagedCommandCount}
+                portForwardCount={portForwardCount}
+                backgroundStopPendingTaskIds={
+                  props.backgroundStopPendingTaskIds
+                }
+                backgroundStopAllPending={props.backgroundStopAllPending}
+                backgroundSessionStopPending={
+                  props.backgroundSessionStopPending
+                }
+                activeTurnStatus={props.turn.activeTurnStatus}
+                canAct={props.access.canAct}
+                queueResumeRequested={props.queue.resumeRequested}
+                queueKeepPausedRequested={props.queue.keepPausedRequested}
+                readOnly={props.access.isViewer}
+                editingQueueItemId={props.queue.editingItemId}
+                topSpacing={pinnedStackTopSpacing}
+                scrollRegionMaxHeightClass={scrollRegionMaxHeightClass}
+                onQueuePause={props.queue.onPause}
+                onQueueResume={props.queue.onResume}
+                onQueueEdit={props.queue.onEdit}
+                onQueueCancel={props.queue.onCancel}
+                onQueueAbortSteer={props.queue.onAbortSteer}
+                onQueueReorder={props.queue.onReorder}
+                onQueueSteerNow={props.queue.onSteerNow}
+                onBackgroundItemClick={props.onBackgroundItemClick}
+                onBackgroundItemStop={props.queue.onStopBackgroundItem}
+                onBackgroundItemsStopAll={props.queue.onStopAllBackgroundItems}
+                onBackgroundSessionStop={props.queue.onStopBackgroundSession}
+              />
+            </QueueMessageInputContext.Provider>
           </div>
           <CourierWorkingSlot
             epicId={props.epicId}
@@ -1040,11 +1060,15 @@ function ComposerSurface(props: {
         <ComposerSlotShell topSpacing={belowSpacing} bottomSpacing="normal">
           {courierQuestion}
         </ComposerSlotShell>
-        <LiveChatComposer
-          model={model}
-          topSpacing="connected"
-          hasPendingApprovals={model.hasPendingApprovals}
-        />
+        {model.access.messageInput ? (
+          <LiveChatComposer
+            model={model}
+            topSpacing="connected"
+            hasPendingApprovals={model.hasPendingApprovals}
+          />
+        ) : (
+          <AgentChatNotice topSpacing="connected" turn={model.turn} />
+        )}
       </>
     );
   }
@@ -1090,6 +1114,16 @@ function ComposerSurface(props: {
       </>
     );
   }
+  // Unmounted, not hidden, as under a subagent's conversation: its drop
+  // target, chords and palette commands go with it.
+  if (!model.access.messageInput) {
+    return (
+      <>
+        {escapeHatch}
+        <AgentChatNotice topSpacing={belowSpacing} turn={model.turn} />
+      </>
+    );
+  }
   return (
     <>
       {escapeHatch}
@@ -1102,12 +1136,54 @@ function ComposerSurface(props: {
   );
 }
 
+/**
+ * An agent's chat's composer slot: the notice in place of a message box. The
+ * composer's Stop goes with the composer, so while a turn runs the notice
+ * carries it: the same stop, behind the same confirmation and gate. `turn` is
+ * null for a viewer, who has no Stop.
+ */
+function AgentChatNotice(props: {
+  readonly topSpacing: ChatLowerSurfaceTopSpacing;
+  readonly turn: ChatLowerTurnState | null;
+}): ReactNode {
+  const { turn } = props;
+  const status = turn?.activeTurnStatus ?? null;
+  return (
+    <ComposerSlotShell topSpacing={props.topSpacing} bottomSpacing="normal">
+      <ReadOnlyComposerNotice
+        notice={AGENT_CHAT_NOTICE}
+        actions={
+          turn === null || status === null ? null : (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              disabled={turn.stopDisabled}
+              onClick={() => {
+                turn.onStopTurn();
+              }}
+              data-testid="chat-stop-button"
+            >
+              {status === "stopping" ? "Stopping" : "Stop"}
+            </Button>
+          )
+        }
+      />
+    </ComposerSlotShell>
+  );
+}
+
 /** What stands in the composer's slot for someone who cannot send. */
 function ViewerComposerSurface(props: {
   readonly model: ComposerSurfaceModel;
   readonly layout: ComposerSurfaceLayout;
 }): ReactNode {
   const { model, layout } = props;
+  // An agent's chat has no message box for anyone, its owner included: a
+  // viewer gets the same notice, not the viewer's.
+  if (!model.access.messageInput) {
+    return <AgentChatNotice topSpacing={layout.topSpacing} turn={null} />;
+  }
   if (model.subagentView !== null) {
     return (
       <ComposerSlotShell topSpacing={layout.topSpacing} bottomSpacing="normal">
