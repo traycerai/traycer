@@ -182,7 +182,8 @@ export function useEpicRouteSynchronization(
     return {
       chat: landingCloudChat(uniteTaskChats(poolRows, armRows)),
       answered:
-        intent.poolChats != null &&
+        intent.poolChats !== null &&
+        intent.poolChats !== undefined &&
         (armChatsSettled ||
           records.some((record) => record.type === "chat") ||
           landingCloudChat(poolRows) !== null),

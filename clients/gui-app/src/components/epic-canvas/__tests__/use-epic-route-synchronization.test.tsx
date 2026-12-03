@@ -231,6 +231,7 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
   useOpenEpicHandle: () => ({
     store: {
       getState: () => testState.openEpicState,
+      subscribe: () => () => undefined,
     },
   }),
 }));
