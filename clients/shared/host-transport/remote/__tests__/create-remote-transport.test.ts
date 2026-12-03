@@ -991,7 +991,13 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     });
     const tokens: HostTokenSource = {
       ...source,
-      adopt: async (adoptingUserId, adoptingHostId, token, era, stillWanted) => {
+      adopt: async (
+        adoptingUserId,
+        adoptingHostId,
+        token,
+        era,
+        stillWanted,
+      ) => {
         try {
           return await source.adopt(
             adoptingUserId,
@@ -1803,10 +1809,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
             3_600,
           ),
         );
-        await vi.waitFor(
-          () => expect(relay.openBearers).toHaveLength(2),
-          WAIT,
-        );
+        await vi.waitFor(() => expect(relay.openBearers).toHaveLength(2), WAIT);
         await vi.waitFor(
           () => expect(pending.built.session.isReady()).toBe(true),
           WAIT,
@@ -1888,7 +1891,13 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       const reauthAdoptionSettled = deferred<void>();
       const source: HostTokenSource = {
         ...baseSource,
-        adopt: async (adoptingUserId, adoptingHostId, token, era, stillWanted) => {
+        adopt: async (
+          adoptingUserId,
+          adoptingHostId,
+          token,
+          era,
+          stillWanted,
+        ) => {
           const kept = await baseSource.adopt(
             adoptingUserId,
             adoptingHostId,
