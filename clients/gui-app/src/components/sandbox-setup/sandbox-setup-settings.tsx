@@ -69,6 +69,7 @@ interface PlatformSetupSettings {
   readonly target: SandboxSetupTarget;
   readonly settings: SandboxSetupSettings;
   readonly builds: readonly SandboxSetupBuild[];
+  readonly runningBuild: SandboxSetupBuild | undefined;
 }
 
 export function SandboxSetupSettingsSection(props: SetupSettingsProps) {
@@ -81,13 +82,15 @@ export function SandboxSetupSettingsSection(props: SetupSettingsProps) {
     (data): PlatformSetupSettings[] => {
       const answer = shownSandboxSetupAnswer(data);
       if (answer === null) return [];
+      const builds = answer.builds.filter(
+        (build) => build.os === answer.target.os,
+      );
       return [
         {
           target: answer.target,
           settings: answer.settings,
-          builds: answer.builds.filter(
-            (build) => build.os === answer.target.os,
-          ),
+          builds,
+          runningBuild: findRunningBuild(answer.settings, builds),
         },
       ];
     },
@@ -116,7 +119,7 @@ function SetupSettingsBody(
     <section className="grid min-w-0 gap-3">
       <h2 className="font-semibold">Setup</h2>
       {props.failed ? <SandboxSetupError operation="load" /> : null}
-      {platforms.map(({ target, settings, builds }) => {
+      {platforms.map(({ target, settings, runningBuild }) => {
         const { os } = target;
         const { turnOnCount } = settings.setup;
         const rebuilding = rebuild.isPending && rebuild.variables.os === os;
@@ -124,7 +127,7 @@ function SetupSettingsBody(
           <SetupSettingsHeader
             key={os}
             os={os}
-            runningBuild={findRunningBuild(settings, builds)}
+            runningBuild={runningBuild}
             now={now}
             approvalNumber={
               settings.canEdit ? settings.approved?.approvalNumber : undefined
@@ -311,8 +314,8 @@ function SettingsBuildHistory(props: {
   readonly usingBuildId: string | undefined;
 }) {
   const entries = props.platforms
-    .flatMap(({ target, settings, builds }) => {
-      const runningBuildId = findRunningBuild(settings, builds)?.buildId;
+    .flatMap(({ target, settings, builds, runningBuild }) => {
+      const runningBuildId = runningBuild?.buildId;
       const approvedBuildId =
         settings.approved === null
           ? undefined
@@ -431,16 +434,26 @@ function SetupSettingsHeader(props: {
 function findRunningBuild(
   settings: SandboxSetupSettings,
   builds: readonly SandboxSetupBuild[],
-) {
+): SandboxSetupBuild | undefined {
   const running = settings.running;
   if (running === null) return undefined;
-  return builds.find(
-    (build) =>
-      build.state === "built" &&
-      build.versionId === running.versionId &&
+  let previous: SandboxSetupBuild | undefined;
+  for (const build of builds) {
+    if (build.state !== "built" || build.buildNumber === null) continue;
+    if (
       build.buildNumber === running.buildNumber &&
-      build.approvalNumber === running.approvalNumber,
-  );
+      build.versionId === running.versionId &&
+      build.approvalNumber === running.approvalNumber
+    )
+      return build;
+    if (
+      build.buildNumber < running.buildNumber &&
+      build.buildNumber > (previous?.buildNumber ?? 0)
+    )
+      previous = build;
+  }
+  // The account can advance before the list shows that build as built.
+  return previous;
 }
 
 function failedSetupRepositories({

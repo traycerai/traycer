@@ -123,6 +123,36 @@ describe("republishOwnRecord", () => {
     expectNoTemporaryFiles();
   });
 
+  it("does not publish when a listed claimer puts the record back and exits and another claims it before the claimer is judged", async () => {
+    const path = join(workDir, "record.json");
+    const departed = claim(path, await exitedPid());
+    const next = recordClaimPath(path, "owed", {
+      pid: process.pid,
+      fingerprint: await ownPidStartFingerprintAsync(),
+    });
+    writeFileSync(departed, "successor");
+    hooks.afterRead = async () => {
+      const actual =
+        await vi.importActual<typeof import("node:fs/promises")>(
+          "node:fs/promises",
+        );
+      await actual.link(departed, path);
+      await actual.rm(departed);
+      await actual.rename(path, next);
+    };
+
+    expect(
+      await republishOwnRecord({
+        path,
+        latest: "latest",
+        isSuperseded: async () => false,
+        replace: async (target, text) => writeFileSync(target, text),
+      }),
+    ).toBe(false);
+    await expect(access(path)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(readFileSync(next, "utf8")).toBe("successor");
+  });
+
   it("replaces a superseded record at the name", async () => {
     const path = join(workDir, "record.json");
     writeFileSync(path, "gone");
@@ -313,6 +343,7 @@ describe("record absence proof", () => {
     expect(
       await readRecordProvingAbsence(path, async () => true),
     ).toMatchObject({ kind: "unreadable", cause: "record-claimed-aside" });
+    rmSync(legacy);
     writeFileSync(current, "current");
     expect(
       await readRecordProvingAbsence(path, async () => true),

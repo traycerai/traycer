@@ -843,7 +843,7 @@ describe("presence republish during observation", () => {
     return other;
   }
 
-  /** Change the record, then one observation, awaited to its republish. */
+  /** Change the record, then one observation, awaited to its end. */
   async function observeAfter(
     harness: Harness,
     change: () => Promise<void>,
@@ -855,7 +855,9 @@ describe("presence republish during observation", () => {
     await vi.waitFor(() => {
       expect(republish).toHaveBeenCalled();
     });
-    await republish.mock.results.at(-1)?.value;
+    // With no quit verdict held this does nothing, after the observation it
+    // is queued behind.
+    await harness.service.releaseQuitVerdict();
   }
 
   it.each(["removed its presence", "was killed with it at the name"] as const)(

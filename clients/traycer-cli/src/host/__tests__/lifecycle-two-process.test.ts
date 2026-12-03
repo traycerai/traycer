@@ -451,6 +451,12 @@ async function startSupervisorWorker(
     child.once("error", reject);
   });
   if (child.pid === undefined) throw new Error("supervisor worker has no pid");
+  const kill = async (): Promise<void> => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    child.kill("SIGKILL");
+    await exited;
+  };
+  cleanups.push(kill);
   const command = async (value: string): Promise<string> => {
     child.stdin.write(`${value}\n`);
     const next = await lines.next();
@@ -466,12 +472,6 @@ async function startSupervisorWorker(
     await command("exit");
     await exited;
   };
-  const kill = async (): Promise<void> => {
-    if (child.exitCode !== null || child.signalCode !== null) return;
-    child.kill("SIGKILL");
-    await exited;
-  };
-  cleanups.push(async () => kill());
   return { pid: child.pid, paths, command, exited, stop, kill };
 }
 
