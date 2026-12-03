@@ -1,15 +1,20 @@
 /**
- * The rig for column 1's `proof` piece: one document that moves from the pool
- * to a computer, with each server's stream at the document-stream minor the
- * test names.
+ * The rig for column 1's `proof` piece: one document that moves from server to
+ * server while the window is open on it, each server's document stream at the
+ * minor the test names.
  *
- * The app side is the real one: controller, registry, runtime workers, stores
- * and the real `ArtifactStreamClient`. Only the servers are scripted, and the
- * scripted boundary is the stream session under that client. A frame is
- * parsed by the schema of the minor its session negotiated, so a server "at
- * minor 1" cannot send a position, and the session says which minor it
- * negotiated (`getNegotiatedSchemaVersion`, `getMethodSchemaVersion`) to
- * whatever in the app asks.
+ * The app side is the real one: controller, registry, runtime workers, stores,
+ * selection authority and the real `ArtifactStreamClient`. Only the servers are
+ * scripted, and the scripted boundary is the stream session under that client.
+ * A frame is parsed by the schema of the minor its session negotiated, so a
+ * server "at minor 1" cannot send a position. The minor is also answered
+ * before any document stream is open: the connection the main thread opened
+ * for a host (`openTransport`) answers `getMethodSchemaVersion` with it, as the
+ * handshake does in production.
+ *
+ * A server is a session the app opened. Whether the app opens a document
+ * stream on it is the app's choice: `stream()` is null until it does, and the
+ * server's seed goes out only on a stream that is open.
  */
 import { act, waitFor } from "@testing-library/react";
 import { expect, onTestFinished } from "vitest";
@@ -22,6 +27,7 @@ import type { IStreamClient } from "@traycer-clients/shared/host-transport/i-str
 import type {
   IStreamSession,
   ServerFrameHandler,
+  StatusChangeHandler,
 } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
@@ -29,8 +35,13 @@ import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/art
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { __setEpicRuntimeWorkerFactoryForTests } from "@/lib/registries/epic-runtime-worker-factory-slot";
-import { openTestEpicTab } from "@/lib/registries/test-support/epic-session-controller-test-support";
+import {
+  defaultTestEpicSessionEnvironment,
+  installTestEpicSessionEnvironment,
+  openTestEpicTab,
+} from "@/lib/registries/test-support/epic-session-controller-test-support";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { fakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
 import {
   assertTestFixture,
   poolStatusLaneSnapshot,
@@ -47,6 +58,9 @@ import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 export const COMPUTER_HOST_ID = "host-a";
+export const OTHER_COMPUTER_HOST_ID = "host-b";
+
+export type ConnectionStatus = "open" | "reconnecting";
 
 /** What a scripted server sends on one document's stream. */
 export interface ProofBodyLane {
@@ -54,13 +68,13 @@ export interface ProofBodyLane {
   readonly authorityEpoch: string;
   /** The minor this stream negotiated. */
   readonly minor: number;
-  /** Every batch the app sent on this stream, in order. */
+  /** Every batch the app sent on this stream while it was open. */
   readonly updates: Array<{
     readonly docGuid: string;
     readonly update: Uint8Array;
   }>;
   closed: boolean;
-  /** The seed. `publishedSeq` and `seedCoverage` reach the app only at a minor that has them. */
+  /** The seed. `publishedSeq` reaches the app only at a minor that has it. */
   doc(
     docGuid: string,
     doc: Y.Doc,
@@ -77,6 +91,8 @@ export interface ProofBodyLane {
     doc: Y.Doc,
     extras: { readonly publishedSeq?: number },
   ): void;
+  /** The stream loses its connection, or gets it back. */
+  setStatus(status: ConnectionStatus): void;
 }
 
 export interface ProofTaskSession {
@@ -100,32 +116,44 @@ type FrameSender = (
 /**
  * The stream client of one connection, at the minor it negotiated. The session
  * it opens hands the frames a test sends to the app's own `ArtifactStreamClient`,
- * and records the batches that client sends back.
+ * and records the batches that client sends back while the stream is open.
  */
 function scriptedStreams(
   minor: number,
   wire: {
     readonly sent: ProofBodyLane["updates"];
-    readonly onOpen: (send: FrameSender) => void;
+    readonly onOpen: (
+      send: FrameSender,
+      setStatus: (status: ConnectionStatus) => void,
+    ) => void;
     readonly onClose: () => void;
   },
 ): IStreamClient<HostStreamRpcRegistry> {
   const version = { major: 1, minor };
   const session = (): IStreamSession => {
     let handler: ServerFrameHandler | null = null;
-    wire.onOpen((frame, bytes) => {
-      if (handler === null) throw new Error("the stream has no handler yet");
-      handler(
-        {
-          ...frame,
-          kind: String(frame["kind"]),
-          hasBinaryPayload: bytes !== null,
-        },
-        bytes,
-      );
-    });
+    let statusHandler: StatusChangeHandler | null = null;
+    let reconnecting = false;
+    wire.onOpen(
+      (frame, bytes) => {
+        if (handler === null) throw new Error("the stream has no handler yet");
+        handler(
+          {
+            ...frame,
+            kind: String(frame["kind"]),
+            hasBinaryPayload: bytes !== null,
+          },
+          bytes,
+        );
+      },
+      (status) => {
+        reconnecting = status === "reconnecting";
+        statusHandler?.(status, null, null, null);
+      },
+    );
     return {
       sendClientFrame: (envelope, payload) => {
+        if (reconnecting) return;
         if (envelope.kind === "applyUpdate" && payload !== null)
           wire.sent.push({
             docGuid: String(envelope["docGuid"]),
@@ -135,7 +163,9 @@ function scriptedStreams(
       onServerFrame: (next) => {
         handler = next;
       },
-      onStatusChange: () => undefined,
+      onStatusChange: (next) => {
+        statusHandler = next;
+      },
       getNegotiatedSchemaVersion: () => version,
       hasSentOpenRequest: () => true,
       requestReconnect: () => undefined,
@@ -154,11 +184,9 @@ function scriptedStreams(
 /**
  * Installs the worker factory the app opens its runtimes through. Each task
  * session is one server; `minorOf` gives the document-stream minor of the
- * session at that index (0 is the first server the window opens on).
+ * session at that index.
  */
-export function installProofSpy(
-  minorOf: (sessionIndex: number) => number,
-): ProofSpy {
+function installProofSpy(minorOf: (sessionIndex: number) => number): ProofSpy {
   const spy: ProofSpy = { sessions: [], workers: [] };
   __setEpicRuntimeWorkerFactoryForTests(() => {
     const own: { current: ProofTaskSession | null } = { current: null };
@@ -174,16 +202,10 @@ export function installProofSpy(
       spy.sessions.push(session);
       return session;
     };
-    const laneSelection: Pick<
-      EpicLaneSelectionSources,
-      "support" | "subscribeSupport" | "unaries"
-    > = {
+    const workerLaneSelection: EpicLaneSelectionSources = {
       support: () => "supported",
       subscribeSupport: () => () => undefined,
       unaries: absentLaneUnaries(),
-    };
-    const workerLaneSelection: EpicLaneSelectionSources = {
-      ...laneSelection,
       stateStreamClientFactory: (_epicId, callbacks) => {
         ensureSession().state = callbacks;
         return { close: () => undefined };
@@ -194,7 +216,10 @@ export function installProofSpy(
       },
       artifactStreamClientFactory: (request) => {
         const session = ensureSession();
-        const wire: { send: FrameSender | null } = { send: null };
+        const wire: {
+          send: FrameSender | null;
+          setStatus: ((status: ConnectionStatus) => void) | null;
+        } = { send: null, setStatus: null };
         const send: FrameSender = (frame, bytes) => {
           if (wire.send === null) throw new Error("the stream has not opened");
           wire.send(frame, bytes);
@@ -243,13 +268,15 @@ export function installProofSpy(
               },
               null,
             ),
+          setStatus: (status) => wire.setStatus?.(status),
         };
         const client = new ArtifactStreamClient({
           ...request,
           wsStreamClient: scriptedStreams(session.minor, {
             sent: lane.updates,
-            onOpen: (next) => {
+            onOpen: (next, setStatus) => {
               wire.send = next;
+              wire.setStatus = setStatus;
             },
             onClose: () => {
               lane.closed = true;
@@ -278,7 +305,31 @@ export function installProofSpy(
   return spy;
 }
 
-function paragraphBodyDoc(
+/**
+ * Connections the main thread opens: each answers the minor its host agreed
+ * for `artifact.subscribe`, before any document stream is open.
+ */
+function installProofTransports(minorOfHost: (hostId: string) => number): void {
+  installTestEpicSessionEnvironment({
+    ...defaultTestEpicSessionEnvironment(),
+    openTransport: (hostId) => {
+      const transport = fakeDurableStreamTransports().opener(hostId);
+      return {
+        ...transport,
+        wsStreamClient: {
+          ...transport.wsStreamClient,
+          getMethodSchemaVersion: (method) =>
+            method === "artifact.subscribe"
+              ? { major: 1, minor: minorOfHost(hostId) }
+              : null,
+        },
+      };
+    },
+  });
+}
+
+/** A body of plain paragraphs, destroyed when the test ends. */
+export function bodyDoc(
   artifactId: string,
   paragraphs: readonly string[],
   clientId: number,
@@ -293,16 +344,6 @@ function paragraphBodyDoc(
       return paragraph;
     }),
   );
-  return doc;
-}
-
-/** A body of plain paragraphs, destroyed when the test ends. */
-export function bodyDoc(
-  artifactId: string,
-  paragraphs: readonly string[],
-  clientId: number,
-): Y.Doc {
-  const doc = paragraphBodyDoc(artifactId, paragraphs, clientId);
   onTestFinished(() => doc.destroy());
   return doc;
 }
@@ -346,6 +387,25 @@ export function setBoldFirst(
   firstParagraphText(fragment).format(0, length, { bold: on ? true : null });
 }
 
+/** Replaces a word of the first paragraph with another. */
+export function replaceWord(
+  fragment: Y.XmlFragment,
+  oldWord: string,
+  newWord: string,
+): void {
+  const text = firstParagraphText(fragment);
+  const at = String(text.toJSON()).lastIndexOf(` ${oldWord}`);
+  if (at < 0) throw new Error(`expected ${oldWord} in the paragraph`);
+  text.delete(at, oldWord.length + 1);
+  text.insert(at, ` ${newWord}`);
+}
+
+export function textOf(doc: Y.Doc, artifactId: string): string[] {
+  return paragraphTexts(
+    doc.getXmlFragment(artifactBodyFragmentName(artifactId)),
+  );
+}
+
 function stateSnapshot(authorityEpoch: string, artifactId: string) {
   const frame = epicStateSubscribeServerFrameSchemaV11.parse({
     kind: "snapshot",
@@ -379,62 +439,81 @@ function stateSnapshot(authorityEpoch: string, artifactId: string) {
 /** A server the window talks to: its copy, and what it does with a batch. */
 export interface ProofServer {
   readonly hostId: string;
-  readonly handle: OpenEpicStoreHandle;
-  readonly lane: ProofBodyLane;
-  readonly epoch: string;
-  readonly guid: string;
+  readonly minor: number;
   /** The server's own copy of the document. */
   readonly doc: Y.Doc;
   /** Whether the server takes and answers every batch it is sent. */
   answers: boolean;
   /** The position the server states on its next answer. */
   answerPosition: number | undefined;
-  /** The position the server states on its seed. */
-  readonly seedPosition: number | undefined;
+  /** The document stream the app has open on this server, or null. */
+  stream(): ProofBodyLane | null;
+  /** Every batch the app sent this server, on any stream, while it was open. */
+  received(): ProofBodyLane["updates"];
+  /** The server's copy changes by `edit`, and it sends the change as a refresh. */
+  refresh(
+    edit: (fragment: Y.XmlFragment) => void,
+    extras: { readonly publishedSeq?: number },
+  ): void;
+}
+
+/** One server the window will meet, in order. A host may come more than once. */
+export interface ProofHost {
+  readonly hostId: string;
+  /** The minor its document streams agree on. */
+  readonly minor: number;
 }
 
 export interface ProofScenarioOptions {
   readonly name: string;
-  readonly poolMinor: number;
-  readonly computerMinor: number;
-  /** Paragraphs of the pool's seed. */
-  readonly poolSeed: readonly string[];
-  /** The position the pool states on its seed, or none. */
-  readonly poolSeedPosition: number | undefined;
+  readonly hosts: readonly ProofHost[];
+  /** Paragraphs of the first server's seed. */
+  readonly seed: readonly string[];
+  /** The position the first server states on its seed, or none. */
+  readonly seedPosition: number | undefined;
+}
+
+export interface MoveOptions {
+  /** The server's copy: its seed once the app opens a stream. */
+  readonly seed: Y.Doc;
+  readonly seedPosition: number | undefined;
+  /** A server that comes back keeps its document guid and its epoch. */
+  readonly sameAs?: ProofServer;
 }
 
 export interface ProofScenario {
-  readonly epicId: string;
   readonly artifactId: string;
-  readonly pool: ProofServer;
-  readonly spy: ProofSpy;
+  /** The first server: the one the window opened on. */
+  readonly first: ProofServer;
   /** What the window shows, or null while it shows nothing. */
   shown(): string[] | null;
   /** The host of the handle the window shows the document from. */
   shownBy(): string | null;
   unsynced(): boolean;
-  /** The host of the handle holding the display through a move, or none. */
-  heldBy(): string | null;
   /** The person types a word at the end of the window's first paragraph. */
   type(word: string): void;
-  /** Delivers the pool's batches to its copy and answers them. */
+  /** Drives the app and every server until nothing moves between two rounds. */
   settle(): Promise<void>;
-  /** The task moves to the computer, which serves this copy. */
-  openComputer(
-    seed: Y.Doc,
-    seedPosition: number | undefined,
-  ): Promise<ProofServer>;
+  /**
+   * The next server's session is open and ready, with nothing waited for after
+   * it: the app may or may not mount a handle or open a document stream on it.
+   */
+  moveToNext(options: MoveOptions): Promise<ProofServer>;
+  /** The server's connection drops: its task lanes and document streams. */
+  lose(server: ProofServer): void;
 }
 
 /**
- * The window opens a document on the pool. The pool's seed, its answers and
- * the computer that follows are driven by the test through the returned
- * scenario; a server answers every batch while `answers` is true.
+ * The window opens a document on the first server. Later servers and their
+ * copies are driven by the test; a server answers every batch while `answers`
+ * is true.
  */
-export async function openOnPool(
+export async function openProofScenario(
   options: ProofScenarioOptions,
 ): Promise<ProofScenario> {
-  const name = options.name;
+  const { name, hosts } = options;
+  const first = hosts.at(0);
+  assertTestFixture(first, "expected a first host");
   const epicId = `epic-${name}`;
   const tabId = `tab-${name}`;
   const artifactId = `spec-${name}`;
@@ -448,21 +527,25 @@ export async function openOnPool(
     contextMetadata: { userId: "synthetic-user", username: "synthetic-user" },
   });
   const registry = __getOpenEpicRegistryForTests();
-  const spy = installProofSpy((index) =>
-    index === 0 ? options.poolMinor : options.computerMinor,
+  const spy = installProofSpy((index) => hosts[index]?.minor ?? 5);
+  installProofTransports(
+    (hostId) =>
+      hosts.find((host) => host.hostId === hostId)?.minor ?? first.minor,
   );
-  // The computer is in the fleet and not yet connected: the pool serves.
+  const computers = [
+    ...new Set(
+      hosts.map((host) => host.hostId).filter((id) => id !== POOL_HOST_ID),
+    ),
+  ];
   const authority = mountTestSelectionAuthority({
-    hosts: [
-      {
-        hostId: COMPUTER_HOST_ID,
-        kind: "remote",
-        teamOwned: false,
-        route: "relay",
-      },
-    ],
-    savedPick: COMPUTER_HOST_ID,
-    readyComputers: [],
+    hosts: computers.map((hostId) => ({
+      hostId,
+      kind: "remote" as const,
+      teamOwned: false,
+      route: "relay" as const,
+    })),
+    savedPick: computers.at(0) ?? null,
+    readyComputers: first.hostId === POOL_HOST_ID ? [] : [first.hostId],
   });
   openTestEpicTab(tabId, epicId, "Proof task");
   getEpicSessionController().attachSurface(epicId, tabId);
@@ -496,14 +579,26 @@ export async function openOnPool(
     releasePrevious();
   };
   onTestFinished(() => tile.release());
-  const shownFragment = (): Y.XmlFragment | null => {
+  const shownTexts = (): string[] | null => {
     followTile();
-    return (
-      tile.handle?.store.getState().getArtifactFragment(artifactId) ?? null
-    );
+    const fragment = tile.handle?.store
+      .getState()
+      .getArtifactFragment(artifactId);
+    return fragment === undefined || fragment === null
+      ? null
+      : paragraphTexts(fragment);
   };
 
-  const servers: ProofServer[] = [];
+  interface ServerRecord {
+    readonly server: ProofServer;
+    readonly sessionIndex: number;
+    readonly epoch: string;
+    readonly guid: string;
+    readonly seedPosition: number | undefined;
+    seeded: boolean;
+    taken: number;
+  }
+  const records: ServerRecord[] = [];
   const flushAll = async (): Promise<void> => {
     for (let pass = 0; pass < 6; pass += 1)
       await act(async () => {
@@ -511,37 +606,53 @@ export async function openOnPool(
       });
     followTile();
   };
-  // Each server takes the batches it was sent, once, and answers them.
-  const taken = new Map<ProofServer, number>();
+  const streamOf = (record: ServerRecord): ProofBodyLane | null =>
+    spy.sessions
+      .at(record.sessionIndex)
+      ?.bodyLanes.find(
+        (lane) => lane.authorityEpoch === record.epoch && !lane.closed,
+      ) ?? null;
+  // A server seeds a stream once the app opens one, takes the batches it is
+  // sent, once, and answers them.
   const serve = async (): Promise<void> => {
-    for (const server of servers) {
-      const from = taken.get(server) ?? 0;
-      const writes = server.lane.updates.slice(from);
+    for (const record of records) {
+      const { server } = record;
+      const lane = streamOf(record);
+      if (lane === null) continue;
+      if (!record.seeded) {
+        record.seeded = true;
+        await act(async () => {
+          lane.doc(record.guid, server.doc, {
+            publishedSeq: record.seedPosition,
+          });
+          await spy.workers[record.sessionIndex]?.flush();
+        });
+      }
+      const writes = server.received().slice(record.taken);
       if (writes.length === 0 || !server.answers) continue;
-      taken.set(server, server.lane.updates.length);
+      record.taken += writes.length;
       for (const { update } of writes) Y.applyUpdate(server.doc, update);
       await act(async () => {
-        server.lane.docAck(server.guid, server.doc, {
+        lane.docAck(record.guid, server.doc, {
           publishedSeq: server.answerPosition,
         });
-        await spy.workers[servers.indexOf(server)]?.flush();
+        await spy.workers[record.sessionIndex]?.flush();
       });
     }
   };
   const fingerprint = (): string =>
     JSON.stringify({
-      shown: shownFragmentTexts(),
+      shown: shownTexts(),
       by: tile.handle?.hostId ?? null,
       held:
         registry.heldArtifactBody(epicId, artifactId)?.source.hostId ?? null,
       unsynced: registry.hasUnsyncedEdits(epicId),
-      sent: servers.map((server) => server.lane.updates.length),
+      sessions: spy.sessions.map((session) => session.bodyLanes.length),
+      servers: records.map((record) => [
+        record.seeded,
+        record.server.received().length,
+      ]),
     });
-  const shownFragmentTexts = (): string[] | null => {
-    const fragment = shownFragment();
-    return fragment === null ? null : paragraphTexts(fragment);
-  };
-  // Drives the app and the servers until nothing moves between two rounds.
   const settle = async (): Promise<void> => {
     let previous = "";
     for (let round = 0; round < 24; round += 1) {
@@ -555,24 +666,19 @@ export async function openOnPool(
     throw new Error("the window and the servers never came to rest");
   };
 
-  const openHost = async ({
-    hostId,
-    sessionIndex,
-    epoch,
-    seed,
-    seedPosition,
-    serverClientId,
-  }: {
-    readonly hostId: string;
-    readonly sessionIndex: number;
-    readonly epoch: string;
-    readonly seed: Y.Doc;
-    readonly seedPosition: number | undefined;
-    readonly serverClientId: number;
-  }): Promise<ProofServer> => {
-    const previous = registry.peek(epicId);
-    await waitFor(() => expect(spy.sessions).toHaveLength(sessionIndex + 1));
-    const session = spy.sessions.at(sessionIndex);
+  // The session for the next server is open and has had its snapshots.
+  const openSession = async (
+    index: number,
+    seed: Y.Doc,
+    seedPosition: number | undefined,
+    sameAs: ProofServer | undefined,
+  ): Promise<ServerRecord> => {
+    const host = hosts[index];
+    assertTestFixture(host, "expected a host for this server");
+    const earlier = records.find((record) => record.server === sameAs);
+    const epoch = earlier?.epoch ?? `${name}-${String(index)}`;
+    await waitFor(() => expect(spy.sessions).toHaveLength(index + 1));
+    const session = spy.sessions.at(index);
     assertTestFixture(session, "expected the next host's session");
     await waitFor(() => {
       expect(session.status).not.toBeNull();
@@ -587,130 +693,110 @@ export async function openOnPool(
       status.onSnapshot(poolStatusLaneSnapshot(epoch), true);
       state.onSnapshot(stateSnapshot(epoch, artifactId));
     });
-    await waitFor(() => {
-      const current = registry.peek(epicId);
-      expect(current).not.toBeNull();
-      expect(current).not.toBe(previous);
-    });
-    const handle = registry.peek(epicId);
-    assertTestFixture(handle, "expected the next host's handle");
-    followTile();
-    const liveLane = (): ProofBodyLane | undefined =>
-      session.bodyLanes.find(
-        (lane) => lane.authorityEpoch === epoch && !lane.closed,
-      );
-    await waitFor(() => expect(liveLane()).toBeDefined());
-    const lane = liveLane();
-    assertTestFixture(lane, "expected the next host's body lane");
-    const guid = `${epoch}-guid`;
     const doc = new Y.Doc();
-    doc.clientID = serverClientId;
+    doc.clientID = 6002 + index * 10;
     onTestFinished(() => doc.destroy());
     Y.applyUpdate(doc, Y.encodeStateAsUpdate(seed));
-    const server: ProofServer = {
-      hostId,
-      handle,
-      lane,
+    const record: ServerRecord = {
+      sessionIndex: index,
       epoch,
-      guid,
-      doc,
-      answers: true,
-      answerPosition: undefined,
+      guid: earlier?.guid ?? `${epoch}-guid`,
       seedPosition,
+      seeded: false,
+      taken: 0,
+      server: {
+        hostId: host.hostId,
+        minor: host.minor,
+        doc,
+        answers: true,
+        answerPosition: undefined,
+        stream: () => streamOf(record),
+        received: () => session.bodyLanes.flatMap((lane) => lane.updates),
+        refresh: (edit, extras) => {
+          const lane = streamOf(record);
+          assertTestFixture(lane, "expected an open document stream");
+          const before = Y.encodeStateVector(doc);
+          edit(doc.getXmlFragment(artifactBodyFragmentName(artifactId)));
+          lane.docUpdate(
+            record.guid,
+            Y.encodeStateAsUpdate(doc, before),
+            extras,
+          );
+        },
+      },
     };
-    servers.push(server);
-    await act(async () => {
-      lane.doc(guid, doc, { publishedSeq: seedPosition });
-      await spy.workers[sessionIndex]?.flush();
-    });
-    await waitFor(() =>
-      expect(
-        handle.store.getState().getArtifactBodyAvailability(artifactId),
-      ).toBe("ready"),
-    );
-    await flushAll();
-    return server;
+    records.push(record);
+    return record;
   };
 
-  const poolSeed = bodyDoc(artifactId, options.poolSeed, 6001);
-  const pool = await openHost({
-    hostId: POOL_HOST_ID,
-    sessionIndex: 0,
-    epoch: `${name}-pool`,
-    seed: poolSeed,
-    seedPosition: options.poolSeedPosition,
-    serverClientId: 6002,
-  });
+  const firstRecord = await openSession(
+    0,
+    bodyDoc(artifactId, options.seed, 6001),
+    options.seedPosition,
+    undefined,
+  );
+  await waitFor(() => expect(registry.peek(epicId)).not.toBeNull());
+  followTile();
+  await waitFor(() => expect(streamOf(firstRecord)).not.toBeNull());
+  await settle();
+  await waitFor(() =>
+    expect(
+      registry
+        .peek(epicId)
+        ?.store.getState()
+        .getArtifactBodyAvailability(artifactId),
+    ).toBe("ready"),
+  );
   expect(registry.heldArtifactBody(epicId, artifactId)).toBeNull();
 
   return {
-    epicId,
     artifactId,
-    pool,
-    spy,
-    shown: shownFragmentTexts,
+    first: firstRecord.server,
+    shown: shownTexts,
     shownBy: () => {
       followTile();
       return tile.handle?.hostId ?? null;
     },
     unsynced: () => registry.hasUnsyncedEdits(epicId),
-    heldBy: () =>
-      registry.heldArtifactBody(epicId, artifactId)?.source.hostId ?? null,
     type: (word) => {
-      const fragment = shownFragment();
+      followTile();
+      const fragment = tile.handle?.store
+        .getState()
+        .getArtifactFragment(artifactId);
       assertTestFixture(fragment, "expected the window's body");
       typeAtEnd(fragment, word);
     },
     settle,
-    openComputer: async (seed, seedPosition) => {
-      authority.connectComputer(COMPUTER_HOST_ID);
-      authority.finishReturnDamping();
-      return openHost({
-        hostId: COMPUTER_HOST_ID,
-        sessionIndex: 1,
-        epoch: `${name}-computer`,
-        seed,
-        seedPosition,
-        serverClientId: 6003,
+    moveToNext: async (move) => {
+      const index = records.length;
+      const target = hosts[index];
+      const previous = hosts[index - 1];
+      assertTestFixture(target, "expected a host for the next server");
+      assertTestFixture(previous, "expected a previous host");
+      if (target.hostId === POOL_HOST_ID) {
+        authority.goCold(previous.hostId);
+      } else {
+        authority.connectComputer(target.hostId);
+        authority.finishReturnDamping();
+      }
+      const record = await openSession(
+        index,
+        move.seed,
+        move.seedPosition,
+        move.sameAs,
+      );
+      return record.server;
+    },
+    lose: (server) => {
+      const record = records.find((entry) => entry.server === server);
+      assertTestFixture(record, "expected a server of this scenario");
+      const session = spy.sessions.at(record.sessionIndex);
+      assertTestFixture(session, "expected the server's session");
+      act(() => {
+        session.status?.onConnectionStatus("reconnecting", null, null, null);
+        session.state?.onConnectionStatus("reconnecting", null, null, null);
+        for (const lane of session.bodyLanes) lane.setStatus("reconnecting");
       });
     },
   };
-}
-
-/**
- * A server's copy changes, and it sends the change to the window as a refresh:
- * `edit` runs on its copy's body.
- */
-export function serverRefresh(
-  server: ProofServer,
-  artifactId: string,
-  edit: (fragment: Y.XmlFragment) => void,
-  extras: { readonly publishedSeq?: number },
-): void {
-  const before = Y.encodeStateVector(server.doc);
-  edit(server.doc.getXmlFragment(artifactBodyFragmentName(artifactId)));
-  server.lane.docUpdate(
-    server.guid,
-    Y.encodeStateAsUpdate(server.doc, before),
-    extras,
-  );
-}
-
-/** Replaces the last word of the first paragraph with another. */
-export function replaceLastWord(
-  fragment: Y.XmlFragment,
-  oldWord: string,
-  newWord: string,
-): void {
-  const text = firstParagraphText(fragment);
-  const at = String(text.toJSON()).lastIndexOf(` ${oldWord}`);
-  if (at < 0) throw new Error(`expected ${oldWord} in the paragraph`);
-  text.delete(at, oldWord.length + 1);
-  text.insert(at, ` ${newWord}`);
-}
-
-export function textOf(doc: Y.Doc, artifactId: string): string[] {
-  return paragraphTexts(
-    doc.getXmlFragment(artifactBodyFragmentName(artifactId)),
-  );
 }
