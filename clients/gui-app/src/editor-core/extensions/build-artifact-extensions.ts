@@ -1,5 +1,10 @@
 import { Extension, type AnyExtension, type Editor } from "@tiptap/core";
-import Collaboration from "@tiptap/extension-collaboration";
+import { Plugin } from "@tiptap/pm/state";
+import {
+  canApplyBodyEdit,
+  isUnsyncedExitFenceHeld,
+} from "@/lib/windows/unsynced-exit-fence";
+import Collaboration, { isChangeOrigin } from "@tiptap/extension-collaboration";
 import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import { Placeholder } from "@tiptap/extensions";
 import * as Y from "yjs";
@@ -15,6 +20,31 @@ import { CommentDecorationsExtension } from "./comment-decorations-extension";
 import { CommentShortcutExtension } from "./comment-shortcut-extension";
 import { MarkdownClipboard } from "./markdown-clipboard-extension";
 import { ArtifactFindExtension } from "./artifact-find-extension";
+
+const ArtifactCollaboration = Collaboration.extend({
+  addCommands() {
+    const commands = this.parent?.();
+    // Collaborative history mutates Yjs directly, before a PM transaction.
+    return {
+      ...commands,
+      undo: () => (props) =>
+        !isUnsyncedExitFenceHeld() && (commands?.undo?.()(props) ?? false),
+      redo: () => (props) =>
+        !isUnsyncedExitFenceHeld() && (commands?.redo?.()(props) ?? false),
+    };
+  },
+  addProseMirrorPlugins() {
+    return [
+      ...(this.parent?.() ?? []),
+      new Plugin({
+        filterTransaction: (transaction) =>
+          !transaction.docChanged ||
+          isChangeOrigin(transaction) ||
+          canApplyBodyEdit(),
+      }),
+    ];
+  },
+});
 
 /**
  * `@tiptap/extension-collaboration-caret` only reads `provider.awareness` off
@@ -121,7 +151,7 @@ export function buildArtifactExtensions(
     // and double-spaces every block. Registered right after `Markdown` so the
     // manager its serializer reads is already in storage.
     MarkdownClipboard,
-    Collaboration.configure({ document: doc, fragment }),
+    ArtifactCollaboration.configure({ document: doc, fragment }),
     CollaborationCaret.configure({
       provider,
       user: { name: user.name, color: user.color },

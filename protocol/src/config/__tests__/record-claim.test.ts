@@ -206,15 +206,17 @@ describe("republishOwnRecord", () => {
     const path = join(workDir, "record.json");
     writeFileSync(path, "latest");
     const before = statSync(path).ino;
+    const replace = vi.fn(async () => undefined);
     expect(
       await republishOwnRecord({
         path,
         latest: "latest",
         isSuperseded: async () => false,
-        replace: async (target, text) => writeFileSync(target, text),
+        replace,
       }),
     ).toBe(true);
     expect(statSync(path).ino).toBe(before);
+    expect(replace).not.toHaveBeenCalled();
     expectNoTemporaryFiles();
   });
 

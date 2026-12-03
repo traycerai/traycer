@@ -26,6 +26,11 @@ import { useEpicArtifactRecords, useOpenEpicId } from "@/lib/epic-selectors";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { cn } from "@/lib/utils";
 import { epicMutationKeys } from "@/lib/query-keys";
+import {
+  isUnsyncedExitFenceHeld,
+  rollbackAdmittedBodyWrite,
+  runEpicWrite,
+} from "@/lib/windows/unsynced-exit-fence";
 
 export type AddToArtifactImageSource =
   | { readonly kind: "client"; readonly url: string }
@@ -50,7 +55,6 @@ export function AddImageToArtifactButton(props: {
     mutationKey: epicMutationKeys.addImageToArtifact(),
     mutationFn: async (artifactId) => {
       let operationId: string | null = null;
-      let rollback: (() => void) | null = null;
       try {
         const prepared =
           props.source.kind === "remote"
@@ -79,23 +83,30 @@ export function AddImageToArtifactButton(props: {
           throw cause;
         });
         try {
-          rollback = appendArtifactImage(body.fragment, {
-            src: prepared.src,
-            alt: props.alt,
-            attachmentHash: prepared.attachmentHash,
-            mediaType: prepared.mediaType,
+          if (isUnsyncedExitFenceHeld()) throw new Error("Please try again.");
+          await runEpicWrite(async () => {
+            const rollback = appendArtifactImage(body.fragment, {
+              src: prepared.src,
+              alt: props.alt,
+              attachmentHash: prepared.attachmentHash,
+              mediaType: prepared.mediaType,
+            });
+            try {
+              await commitArtifactImageWithRetry(
+                operations.commit,
+                artifactId,
+                prepared.operationId,
+              );
+            } catch (error) {
+              rollbackAdmittedBodyWrite(rollback);
+              throw error;
+            }
           });
-          await commitArtifactImageWithRetry(
-            operations.commit,
-            artifactId,
-            prepared.operationId,
-          );
           operationId = null;
         } finally {
           body.release();
         }
       } catch (reason) {
-        rollback?.();
         if (operationId !== null) {
           await operations.abort(artifactId, operationId).catch(() => {});
         }

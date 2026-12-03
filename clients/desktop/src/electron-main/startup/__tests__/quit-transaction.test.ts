@@ -538,11 +538,15 @@ function buildRigWithForegroundReader(
             : `state:${event.phase}:${String(event.requestId)}`,
         );
       },
-      unsyncedEditsGate: () => {
-        counts.gate += 1;
-        events.push("gate");
-        return Promise.resolve(scenario.gate);
-      },
+      createUnsyncedEditsGate: () => ({
+        check: () => {
+          counts.gate += 1;
+          events.push("gate");
+          return Promise.resolve(scenario.gate === "proceed");
+        },
+        seal: async () => () => undefined,
+        restorePresentation: () => undefined,
+      }),
       runUpdateInstallSequence: (received) => {
         hooks = received;
         events.push("updateSeq");
@@ -550,10 +554,12 @@ function buildRigWithForegroundReader(
           updateSequenceWaiters.push(resolve);
         });
       },
-      authorizeQuitAfterFlush: () => {
+      authorizeQuitAfterFlush: async (commit) => {
+        if (!commit()) return false;
         counts.authorize += 1;
         indicatorAtAuthorize.push([...indicator]);
         events.push("authorize");
+        return true;
       },
       authorizeQuitNow: () => {
         counts.authorizeNow += 1;
@@ -857,8 +863,8 @@ describe("user quit: ask", () => {
       ...USER_START,
       ASK_PROMPT,
       "verdict:keep",
-      "quiesce",
       "setMode:background:null",
+      "quiesce",
       "holdRelease",
       "state:quitting:req-1",
       "authorize",
@@ -890,9 +896,9 @@ describe("user quit: ask", () => {
       "verdict:stop",
       "state:stopping:req-1:idleOnly=false",
       "stop:force:detached",
-      "quiesce",
       "setMode:linked:null",
       "refresh:detached",
+      "quiesce",
       "holdRelease",
       "state:quitting:req-1",
       "authorize",
@@ -969,10 +975,6 @@ describe("user quit: ask", () => {
     expect(rig.events).toEqual([
       ...USER_START,
       ASK_PROMPT,
-      // The FIRST round is idle-only (force:false) - it writes `keep`,
-      // never `stop`, since it may not end anything. Only the busy-retry
-      // round's forced stop commits `stop`.
-      "verdict:keep",
       "state:stopping:req-1:idleOnly=true",
       "stop:if-idle:detached",
       "state:prompting:req-1",
@@ -986,7 +988,7 @@ describe("user quit: ask", () => {
     ]);
   });
 
-  it("stop then busy then Keep on the retry: verdicts keep then keep, one if-idle stop only", async () => {
+  it("stop then busy then Keep on the retry: writes keep only for the committed choice", async () => {
     const rig = buildRig(
       scenario({
         mode: "ask",
@@ -1002,9 +1004,7 @@ describe("user quit: ask", () => {
     );
     await quit(rig);
     const verdicts = rig.events.filter((event) => event.startsWith("verdict:"));
-    // The idle-only Stop round writes `keep`, not `stop` - it never
-    // finished anything before the busy-retry round Cancel/Keep took over.
-    expect(verdicts).toEqual(["verdict:keep", "verdict:keep"]);
+    expect(verdicts).toEqual(["verdict:keep"]);
     expect(rig.stopRequests.map((r) => r.mode)).toEqual(["if-idle"]);
     expect(rig.counts.authorize).toBe(1);
     expect(rig.counts.stayOpen).toBe(0);
@@ -1128,7 +1128,6 @@ describe("user quit: stop-if-idle", () => {
   const unknown: ReadonlyArray<readonly [string, StopHostOutcome]> = [
     ["lock-busy", { kind: "lock-busy", message: "cli lock held" }],
     ["update-active", { kind: "update-active", message: "updating" }],
-    ["failed", { kind: "failed", message: "boom" }],
   ];
   for (const [label, outcome] of unknown) {
     it(`auto ${label}: prompts round initial (idleness unknown)`, async () => {
@@ -1146,6 +1145,21 @@ describe("user quit: stop-if-idle", () => {
       expect(rig.counts.authorize).toBe(1);
     });
   }
+
+  it("auto stop failure: finishes the authorized quit with a keep verdict", async () => {
+    const rig = buildRig(
+      scenario({
+        mode: "stop-if-idle",
+        stops: [{ kind: "failed", message: "boom" }],
+      }),
+    );
+    await quit(rig);
+    expect(rig.prompts).toEqual([]);
+    expect(rig.events.filter((event) => event.startsWith("verdict:"))).toEqual([
+      "verdict:keep",
+    ]);
+    expect(rig.counts.authorize).toBe(1);
+  });
 
   it("auto stop outliving the deadline: withdrawn, verdict keep, authorize, no prompt", async () => {
     const rig = buildRig(
@@ -1809,7 +1823,7 @@ describe("an idle-only Stop never leaves presence stop", () => {
   // tree that outlives the stop can be adopted by a later indeterminate
   // start under a stale `keep`.
   describe("a genuinely successful stop still writes verdict:stop, after it settles", () => {
-    it("ask, stop{force:false}, idle stop stopped: verdict:keep then verdict:stop, straddling the stop; verdict:stop is last before authorize", async () => {
+    it("ask, stop{force:false}: records the stop verdict after the stop succeeds", async () => {
       const rig = buildRig(
         scenario({
           mode: "ask",
@@ -1823,13 +1837,11 @@ describe("an idle-only Stop never leaves presence stop", () => {
         }),
       );
       await quit(rig);
-      const keepIndex = rig.events.indexOf("verdict:keep");
       const stopRequestIndex = rig.events.indexOf("stop:if-idle:detached");
       const stopVerdictIndex = rig.events.indexOf("verdict:stop");
-      expect(keepIndex).toBeGreaterThan(-1);
+      expect(rig.events).not.toContain("verdict:keep");
       expect(stopRequestIndex).toBeGreaterThan(-1);
       expect(stopVerdictIndex).toBeGreaterThan(-1);
-      expect(keepIndex).toBeLessThan(stopRequestIndex);
       expect(stopRequestIndex).toBeLessThan(stopVerdictIndex);
       expect(lastVerdictBeforeAuthorize(rig.events)).toBe("verdict:stop");
     });
@@ -1848,7 +1860,7 @@ describe("an idle-only Stop never leaves presence stop", () => {
       expect(lastVerdictBeforeAuthorize(rig.events)).toBe("verdict:stop");
     });
 
-    it("named case: stop-if-idle initial round after update-active, answered stop{force:false}, second stop stopped: verdict:keep precedes the second stop, verdict:stop is last before authorize", async () => {
+    it("stop-if-idle after update-active: writes stop only after the second stop succeeds", async () => {
       const rig = buildRig(
         scenario({
           mode: "stop-if-idle",
@@ -1863,17 +1875,18 @@ describe("an idle-only Stop never leaves presence stop", () => {
       );
       await quit(rig);
       expect(rig.prompts).toEqual([{ mode: "stop-if-idle", round: "initial" }]);
-      const keepIndex = rig.events.indexOf("verdict:keep");
+      const stopRequestIndex = rig.events.lastIndexOf("stop:if-idle:detached");
       const stopVerdictIndex = rig.events.indexOf("verdict:stop");
-      expect(keepIndex).toBeGreaterThan(-1);
+      expect(rig.events).not.toContain("verdict:keep");
+      expect(stopRequestIndex).toBeGreaterThan(-1);
       expect(stopVerdictIndex).toBeGreaterThan(-1);
-      expect(keepIndex).toBeLessThan(stopVerdictIndex);
+      expect(stopRequestIndex).toBeLessThan(stopVerdictIndex);
       expect(lastVerdictBeforeAuthorize(rig.events)).toBe("verdict:stop");
     });
   });
 
   describe("crash window: a pending busy-retry prompt must not be preceded by verdict:stop", () => {
-    it("stop{force:false} then BUSY: the latest verdict:* before prompt:ask:busy-retry is verdict:keep, and no verdict:stop exists", async () => {
+    it("stop{force:false} then BUSY: no quit verdict before the busy-retry answer", async () => {
       const rig = buildRig(
         scenario({
           mode: "ask",
@@ -1892,11 +1905,10 @@ describe("an idle-only Stop never leaves presence stop", () => {
       expect(rig.events).toContain("prompt:ask:busy-retry");
       const retryIndex = rig.events.indexOf("prompt:ask:busy-retry");
       const before = rig.events.slice(0, retryIndex);
-      expect(before).not.toContain("verdict:stop");
       const verdictsBefore = before.filter((event) =>
         event.startsWith("verdict:"),
       );
-      expect(verdictsBefore.at(-1)).toBe("verdict:keep");
+      expect(verdictsBefore).toEqual([]);
     });
   });
 
@@ -2843,7 +2855,7 @@ describe("stop-if-idle with terminals in use", () => {
       expect(rig.events).toEqual([...USER_START, TERMINALS_PROMPT_EVENT]);
     });
 
-    it("Stop (force:false): an if-idle stop, never a force; keep before it, stop once it stopped", async () => {
+    it("Stop (force:false): records stop after the idle-only stop succeeds", async () => {
       const rig = buildRig(
         scenario({
           mode: "stop-if-idle",
@@ -2858,7 +2870,6 @@ describe("stop-if-idle with terminals in use", () => {
       expect(rig.events).toEqual([
         ...USER_START,
         TERMINALS_PROMPT_EVENT,
-        "verdict:keep",
         "state:stopping:req-1:idleOnly=true",
         "stop:if-idle:detached",
         "verdict:stop",
@@ -2871,7 +2882,7 @@ describe("stop-if-idle with terminals in use", () => {
       expect(rig.counts.stayOpen).toBe(0);
     });
 
-    it("Stop, but the if-idle stop is refused host-busy: asks busy-retry, and the verdict stays keep until then", async () => {
+    it("Stop refused as busy: asks again before writing a verdict", async () => {
       const rig = buildRig(
         scenario({
           mode: "stop-if-idle",
@@ -2889,13 +2900,11 @@ describe("stop-if-idle with terminals in use", () => {
       expect(rig.stopRequests.map((r) => r.mode)).toEqual(["if-idle"]);
       const retryIndex = rig.events.indexOf("prompt:stop-if-idle:busy-retry");
       expect(retryIndex).toBeGreaterThan(-1);
-      expect(rig.events.slice(0, retryIndex)).not.toContain("verdict:stop");
       expect(
         rig.events
           .slice(0, retryIndex)
-          .filter((event) => event.startsWith("verdict:"))
-          .at(-1),
-      ).toBe("verdict:keep");
+          .filter((event) => event.startsWith("verdict:")),
+      ).toEqual([]);
       expect(rig.counts.authorize).toBe(0);
     });
 

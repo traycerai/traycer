@@ -613,6 +613,8 @@ function createDirtyEpicHandle(
       chunksTotal: 0,
     },
     isDirty: true,
+    localRootEditRevision: 0,
+    localBodyEditRevision: 0,
     dirtyWatermarkStateVectorBase64: null,
     latestHostStateVectorBase64: null,
     unsyncedQueueSize,
