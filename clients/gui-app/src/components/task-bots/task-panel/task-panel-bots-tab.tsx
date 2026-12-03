@@ -52,6 +52,7 @@ import {
   unreadFirst,
 } from "./task-thread-state";
 import { usePanelNodeReveal } from "./use-panel-node-reveal";
+import { stopRowDrag, useTaskPanelChatDrag } from "./use-task-panel-chat-drag";
 import { useArchivedTaskBots, useInFrontOnCanvas } from "./use-task-bots";
 import { useThreadDisplayTitle } from "./use-thread-display-title";
 
@@ -61,6 +62,8 @@ import { useThreadDisplayTitle } from "./use-thread-display-title";
  */
 export function TaskPanelBotsTab(props: {
   readonly epicId: string;
+  /** The panel's view tab: a row dragged to a message box mentions in it. */
+  readonly tabId: string;
   readonly sessionHostId: string;
   readonly bots: ReadonlyArray<TaskBotSummary>;
   readonly frontBotId: string | null;
@@ -96,6 +99,7 @@ export function TaskPanelBotsTab(props: {
           <TaskBotBlock
             key={bot.chat.id}
             epicId={epicId}
+            tabId={props.tabId}
             sessionHostId={props.sessionHostId}
             bot={bot}
             front={bot.chat.id === props.frontBotId}
@@ -259,6 +263,7 @@ function botControlsInset(startsThreads: boolean, revealed: boolean): string {
 
 function TaskBotBlock(props: {
   readonly epicId: string;
+  readonly tabId: string;
   readonly sessionHostId: string;
   readonly bot: TaskBotSummary;
   readonly front: boolean;
@@ -296,6 +301,7 @@ function TaskBotBlock(props: {
       >
         <TaskBotRow
           epicId={epicId}
+          tabId={props.tabId}
           sessionHostId={props.sessionHostId}
           bot={bot}
           filled={botRowFilled}
@@ -309,6 +315,7 @@ function TaskBotBlock(props: {
               <TaskThreadRow
                 key={thread.chat.id}
                 epicId={epicId}
+                tabId={props.tabId}
                 sessionHostId={props.sessionHostId}
                 bot={bot.chat}
                 thread={thread}
@@ -335,9 +342,13 @@ function TaskBotBlock(props: {
  * whole row, so a press anywhere that is not another control opens the bot.
  * Every other control comes after the name and is positioned, so it paints
  * above that overlay and keeps its own press.
+ *
+ * The row drags to a message box to mention the bot. The gear, the + and the
+ * state link keep their press from starting it.
  */
 function TaskBotRow(props: {
   readonly epicId: string;
+  readonly tabId: string;
   readonly sessionHostId: string;
   readonly bot: TaskBotSummary;
   /** Whether the row draws the in-front fill itself, outside a filled block. */
@@ -347,8 +358,24 @@ function TaskBotRow(props: {
   readonly revealed: boolean;
 }): ReactNode {
   const { epicId, bot, line, startsThreads, revealed } = props;
+  const title = displayTitle(bot.chat.title, "bot");
+  const {
+    setNodeRef: dragRef,
+    onPointerDown,
+    isDragging,
+    cursorClass,
+  } = useTaskPanelChatDrag({
+    epicId,
+    viewTabId: props.tabId,
+    sessionHostId: props.sessionHostId,
+    chat: bot.chat,
+    rowKind: "bot",
+    label: title,
+  });
   return (
     <div
+      ref={dragRef}
+      onPointerDown={onPointerDown}
       data-testid="task-panel-bot-row"
       data-chat-id={bot.chat.id}
       data-sidebar-node-id={bot.chat.id}
@@ -356,6 +383,8 @@ function TaskBotRow(props: {
         "group/bot relative flex min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5 hover:bg-foreground/6",
         SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
         props.filled && "bg-foreground/6",
+        cursorClass,
+        isDragging && "opacity-60",
       )}
     >
       <BotMascot
@@ -372,12 +401,15 @@ function TaskBotRow(props: {
         <div className="flex min-w-0 items-center gap-1.5">
           <button
             type="button"
-            className="min-w-0 truncate text-start text-ui-sm text-foreground outline-none before:absolute before:inset-0 before:rounded-lg before:content-[''] focus-visible:before:ring-3 focus-visible:before:ring-ring/50"
+            className={cn(
+              "min-w-0 truncate text-start text-ui-sm text-foreground outline-none before:absolute before:inset-0 before:rounded-lg before:content-[''] focus-visible:before:ring-3 focus-visible:before:ring-ring/50",
+              cursorClass,
+            )}
             onClick={() => {
               openBotTab(epicId, bot.chat, props.sessionHostId);
             }}
           >
-            {displayTitle(bot.chat.title, "bot")}
+            {title}
           </button>
         </div>
         {bot.state.kind === "working" ? (
@@ -391,6 +423,7 @@ function TaskBotRow(props: {
               type="button"
               aria-label={`${line}: show these agents`}
               className="relative -mx-1 flex w-fit max-w-full min-w-0 items-center gap-1.5 truncate rounded-sm px-1 text-start text-ui-xs text-muted-foreground outline-none hover:bg-foreground/8 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+              onPointerDown={stopRowDrag}
               onClick={() => {
                 openBotAgents(epicId, bot.chat, props.sessionHostId);
               }}
@@ -423,6 +456,7 @@ function TaskBotRow(props: {
             ? "opacity-100"
             : "opacity-0 group-focus-within/bot:opacity-100 group-hover/bot:opacity-100",
         )}
+        onPointerDown={stopRowDrag}
       >
         <PanelIconButton
           label="Bot settings"
@@ -520,6 +554,7 @@ function ArchivedThreadsRow(props: {
 
 function TaskThreadRow(props: {
   readonly epicId: string;
+  readonly tabId: string;
   readonly sessionHostId: string;
   readonly bot: TaskChatRow;
   readonly thread: TaskThreadSummary;
@@ -533,8 +568,23 @@ function TaskThreadRow(props: {
     sessionHostId: props.sessionHostId,
   });
   const inFront = useInFrontOnCanvas([thread.chat.id]);
+  const {
+    setNodeRef: dragRef,
+    onPointerDown,
+    isDragging,
+    cursorClass,
+  } = useTaskPanelChatDrag({
+    epicId: props.epicId,
+    viewTabId: props.tabId,
+    sessionHostId: props.sessionHostId,
+    chat: thread.chat,
+    rowKind: "thread",
+    label: title,
+  });
   return (
     <button
+      ref={dragRef}
+      onPointerDown={onPointerDown}
       type="button"
       data-testid="task-panel-thread-row"
       className={cn(
@@ -544,6 +594,8 @@ function TaskThreadRow(props: {
         "before:pointer-events-none before:absolute before:-start-3 before:-top-4 before:h-[calc(50%+1rem)] before:w-2.25 before:rounded-es-md before:border-s-[1.5px] before:border-b-[1.5px] before:border-border first:before:-top-0.75 first:before:h-[calc(50%+0.1875rem)]",
         props.unread ? "font-semibold text-foreground" : "text-foreground/75",
         inFront && "bg-foreground/6",
+        cursorClass,
+        isDragging && "opacity-60",
       )}
       onClick={() => {
         openThread(props.epicId, thread.chat.id);

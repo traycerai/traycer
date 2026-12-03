@@ -17,12 +17,14 @@ import {
   COMPOSER_ATTACHMENT_DROP_TARGET_TYPE,
   LEFT_PANEL_RAIL_ITEM_DND_TYPE,
   SIDEBAR_NODE_DND_TYPE,
+  TASK_PANEL_CHAT_DND_TYPE,
   WORKSPACE_FOLDER_DND_TYPE,
   isRecord,
   readComposerAttachmentDropTargetData,
   readEpicCanvasDragSourceData,
   type EpicCanvasDragSourceData,
   type EpicCanvasDropTargetData,
+  type EpicCanvasTaskPanelChatDragData,
   type PointLike,
 } from "@/components/epic-canvas/dnd/dnd";
 import {
@@ -36,10 +38,41 @@ import {
 import { TOP_LEVEL_FILLABLE_TARGET } from "@/components/layout/tabs/top-level-tab-dnd";
 
 /**
+ * The task-panel row payload of the drag in flight, under its active id
+ * (which embeds the row's occurrence). Written only by the root provider at
+ * drag start, and cleared by it at drag end, at drag cancel and when it
+ * unmounts, so a later drag never reads an earlier one's payload.
+ */
+let keptTaskPanelChatDrag: {
+  readonly activeId: string;
+  readonly source: EpicCanvasTaskPanelChatDragData;
+} | null = null;
+
+export function keepTaskPanelChatDragSource(
+  activeId: string,
+  source: EpicCanvasTaskPanelChatDragData,
+): void {
+  keptTaskPanelChatDrag = { activeId, source };
+}
+
+export function keptTaskPanelChatDragSource(): EpicCanvasTaskPanelChatDragData | null {
+  return keptTaskPanelChatDrag?.source ?? null;
+}
+
+export function clearKeptTaskPanelChatDragSource(): void {
+  keptTaskPanelChatDrag = null;
+}
+
+/**
  * Resolves the typed canvas source from the active draggable: Pierre hosts
  * carry a stable marker as `data` and their per-press payload in the module
  * registry (resolved by the sensor at pointer-down); every other source
  * attaches its payload directly.
+ *
+ * A task-panel row can unmount during its own drag (archiving it moves it to
+ * another list), and dnd-kit then answers the active draggable with empty
+ * default data. Its payload, kept at drag start under the same active id, is
+ * read in that case alone.
  */
 export function readActiveDragSource(
   active: Active,
@@ -48,7 +81,12 @@ export function readActiveDragSource(
   if (isPierreHostData(data)) {
     return getPierreDragHost(String(active.id))?.payload ?? null;
   }
-  return readEpicCanvasDragSourceData(data);
+  const source = readEpicCanvasDragSourceData(data);
+  if (source !== null) return source;
+  const kept = keptTaskPanelChatDrag;
+  return kept !== null && kept.activeId === String(active.id)
+    ? kept.source
+    : null;
 }
 
 function readDndDataKind(value: unknown): string | null {
@@ -107,7 +145,10 @@ function targetKindsForSourceKind(
   if (EPIC_CANVAS_DND_SOURCE_TYPES.includes(sourceKind)) {
     return [...CANVAS_TARGET_KINDS, COMPOSER_ATTACHMENT_DROP_TARGET_TYPE];
   }
-  if (sourceKind === WORKSPACE_FOLDER_DND_TYPE) {
+  if (
+    sourceKind === WORKSPACE_FOLDER_DND_TYPE ||
+    sourceKind === TASK_PANEL_CHAT_DND_TYPE
+  ) {
     return [COMPOSER_ATTACHMENT_DROP_TARGET_TYPE];
   }
   return [];

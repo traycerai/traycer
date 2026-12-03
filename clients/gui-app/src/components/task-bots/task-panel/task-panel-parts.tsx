@@ -6,6 +6,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
 import { cn } from "@/lib/utils";
+import type { TaskPanelChatDrag } from "./use-task-panel-chat-drag";
 
 /**
  * A section's uppercase label and its count, with the section's add button
@@ -99,9 +100,14 @@ export function PanelRow(props: {
   readonly testId: string | undefined;
   /** The node a tile's "Reveal in Sidebar" names this row by, if any. */
   readonly nodeId: string | null;
+  /** The row as a drag source, for a bot's or a thread's row. */
+  readonly drag: TaskPanelChatDrag | null;
 }): ReactNode {
+  const { drag } = props;
   return (
     <button
+      ref={drag === null ? undefined : drag.setNodeRef}
+      onPointerDown={drag === null ? undefined : drag.onPointerDown}
       type="button"
       data-testid={props.testId}
       data-sidebar-node-id={props.nodeId ?? undefined}
@@ -109,6 +115,8 @@ export function PanelRow(props: {
         "flex w-full min-w-0 items-start gap-2.5 rounded-lg px-2 py-1.5 text-start outline-none hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50",
         SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
         props.active && "bg-foreground/6",
+        drag?.cursorClass,
+        drag?.isDragging === true && "opacity-60",
       )}
       onClick={props.onClick}
     >

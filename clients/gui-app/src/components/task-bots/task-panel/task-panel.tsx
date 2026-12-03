@@ -232,6 +232,7 @@ export function TaskPanel(props: {
           <ScrollContent value="bots">
             <TaskPanelBotsTab
               epicId={epicId}
+              tabId={tabId}
               sessionHostId={handle.hostId}
               bots={bots}
               frontBotId={frontBotId}

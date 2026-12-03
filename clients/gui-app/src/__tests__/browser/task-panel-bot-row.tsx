@@ -68,6 +68,7 @@ declare global {
 
 const EPIC_ID = "bot-row-epic";
 const HOST_ID = "bot-row-host";
+const VIEW_TAB_ID = "bot-row-tab";
 const IDLE_BOT_ID = "bot-row-idle";
 const WORKING_BOT_ID = "bot-row-working";
 const NOW = Date.now();
@@ -261,6 +262,7 @@ export function BotRowFixture(): ReactNode {
             <div className="w-80">
               <TaskPanelBotsTab
                 epicId={EPIC_ID}
+                tabId={VIEW_TAB_ID}
                 sessionHostId={HOST_ID}
                 bots={BOTS}
                 frontBotId={null}

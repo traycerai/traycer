@@ -312,6 +312,7 @@ function TaskTerminalAgents(props: { readonly tabId: string }): ReactNode {
           const name = displayTitle(agent.title, "agent");
           return (
             <PanelRow
+              drag={null}
               key={agent.id}
               testId="task-panel-terminal-agent-row"
               nodeId={agent.id}

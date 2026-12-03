@@ -28,6 +28,7 @@ import {
   unreadFirst,
 } from "./task-thread-state";
 import { usePanelNodeReveal } from "./use-panel-node-reveal";
+import { useTaskPanelChatDrag } from "./use-task-panel-chat-drag";
 import { useInFrontOnCanvas } from "./use-task-bots";
 import { useThreadDisplayTitle } from "./use-thread-display-title";
 
@@ -110,6 +111,7 @@ export function TaskPanelThreadsTab(props: {
                 <ThreadRow
                   key={thread.chat.id}
                   epicId={props.epicId}
+                  tabId={props.tabId}
                   bot={bot}
                   thread={thread}
                   unread={threadUnread(readState, thread)}
@@ -126,6 +128,7 @@ export function TaskPanelThreadsTab(props: {
 
 function ThreadRow(props: {
   readonly epicId: string;
+  readonly tabId: string;
   readonly bot: TaskBotSummary;
   readonly thread: TaskThreadSummary;
   readonly unread: boolean;
@@ -147,8 +150,17 @@ function ThreadRow(props: {
       chatId: thread.chat.id,
     })?.newest ?? null;
   const inFront = useInFrontOnCanvas([thread.chat.id]);
+  const drag = useTaskPanelChatDrag({
+    epicId: props.epicId,
+    viewTabId: props.tabId,
+    sessionHostId,
+    chat: thread.chat,
+    rowKind: "thread",
+    label: title,
+  });
   return (
     <PanelRow
+      drag={drag}
       testId="task-panel-threads-row"
       nodeId={thread.chat.id}
       lead={null}

@@ -312,6 +312,7 @@ function TaskArtifactRowView(props: {
   const inFront = useInFrontOnCanvas([artifact.id]);
   return (
     <PanelRow
+      drag={null}
       testId="task-panel-artifact-row"
       nodeId={artifact.id}
       lead={<TaskArtifactIcon artifact={artifact} />}

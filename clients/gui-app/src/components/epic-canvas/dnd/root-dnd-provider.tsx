@@ -17,6 +17,7 @@ import { SheetJoinScope } from "@/components/layout/tabs/sheet-join";
 import {
   ARTIFACT_TAB_DND_TYPE,
   SIDEBAR_NODE_DND_TYPE,
+  TASK_PANEL_CHAT_DND_TYPE,
   readComposerAttachmentDropTargetData,
   readEpicCanvasDropTargetData,
   type ComposerAttachmentDropTargetData,
@@ -36,9 +37,11 @@ import {
   EpicCanvasPointerSensor,
 } from "@/components/epic-canvas/dnd/epic-canvas-pointer-sensor";
 import {
+  clearKeptTaskPanelChatDragSource,
   clearLastCollisionPointerPoint,
   epicRootCollisionDetection,
   getLastCollisionPointerPoint,
+  keepTaskPanelChatDragSource,
   readActiveDragSource,
 } from "@/components/epic-canvas/dnd/root-dnd-collision";
 import {
@@ -1674,9 +1677,15 @@ export function RootDndProvider(props: RootDndProviderProps) {
       lastResolvedDropRef.current = null;
       lastReparentDropRef.current = null;
       clearSpringLoad(springLoadRef);
+      clearKeptTaskPanelChatDragSource();
       const dndStore = useEpicDndStore.getState();
       const source = readActiveDragSource(event.active);
       if (source !== null) {
+        // Kept for a row that unmounts mid-gesture: `readActiveDragSource`
+        // falls back to it when dnd-kit loses the row's data.
+        if (source.kind === TASK_PANEL_CHAT_DND_TYPE) {
+          keepTaskPanelChatDragSource(String(event.active.id), source);
+        }
         dndStore.canvasDragStarted(source, resolveOverlayTileForSource(source));
         if (source.kind === ARTIFACT_TAB_DND_TYPE) {
           if (source.isPreview) {
@@ -1818,6 +1827,7 @@ export function RootDndProvider(props: RootDndProviderProps) {
     lastResolvedDropRef.current = null;
     lastReparentDropRef.current = null;
     clearLastCollisionPointerPoint();
+    clearKeptTaskPanelChatDragSource();
     activeHeaderStripSession = null;
     activeTileDrag = null;
     promotedPreviewOnDrag = null;
