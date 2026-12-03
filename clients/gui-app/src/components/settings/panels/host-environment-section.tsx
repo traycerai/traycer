@@ -165,4 +165,3 @@ interface HeldGive extends StartedGive, StartedGiveAttempt, HeldLine {
   readonly startedAt: number;
   readonly send: GiveSend;
 }
-

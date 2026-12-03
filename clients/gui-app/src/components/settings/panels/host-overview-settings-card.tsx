@@ -39,7 +39,7 @@ import type {
   EnvironmentStatusResponseV11,
   EnvironmentStatusResponseV13,
 } from "@traycer/protocol/host/environment-schemas";
-import { attemptUnderWayElsewhere } from "@/lib/environment/move-in-progress";
+import { moveAttemptUnderWay } from "@/lib/environment/move-in-progress";
 import { OverviewCardDetailsLine } from "@/components/settings/details/overview-card-details-line";
 import {
   isStaleLocalPick,
@@ -252,7 +252,7 @@ export function HostOverviewSettingsCard(props: {
               receipt={props.receipt}
               value={model.value}
               options={model.options}
-              held={attemptUnderWayElsewhere(props.status)}
+              held={moveAttemptUnderWay(props.status)}
               onChoose={(option) => {
                 if (option.action === "move") {
                   openMoveSheet({
@@ -445,9 +445,9 @@ interface EnvironmentSourceSelectProps {
   readonly value: HostSettingsRowOption["value"];
   readonly options: readonly HostSettingsRowOption[];
   /**
-   * An attempt the card cannot name (a give to a team) holds the choice, as a
-   * running move does: nothing it could offer can work. Only the select is
-   * held; a give dialog open beside it stays.
+   * An attempt under way, whatever it is, holds the choice: nothing it could
+   * offer can work until it ends. Only the select is held; a give dialog open
+   * beside it stays.
    */
   readonly held: boolean;
   readonly onChoose: (option: HostSettingsRowOption) => void;

@@ -90,30 +90,3 @@ export function moveAttemptUnderWay(
   const state = status.move?.state;
   return state === "running" || state === "retry";
 }
-
-/**
- * The setup shows a move to Personal: past the person's word at
- * `moving_settings` (running, held or stopped), which only a Personal
- * acceptance reaches, or applying or done with that move's consent on
- * record. A give to a team never moves the setup, so a setup the first start
- * left done says nothing by itself.
- */
-export function setupShowsMove(status: EnvironmentStatusResponseV11): boolean {
-  const setup = status.setup;
-  if (setup === null) return false;
-  if (moveIsPastTheAccept(status)) return true;
-  return (
-    status.consent !== null &&
-    (setup.stage === "applying" || setup.state === "done")
-  );
-}
-
-/**
- * An attempt under way that the setup does not show as a move to Personal:
- * a give to a team, which the status does not name.
- */
-export function attemptUnderWayElsewhere(
-  status: EnvironmentStatusResponseV13,
-): boolean {
-  return moveAttemptUnderWay(status) && !setupShowsMove(status);
-}

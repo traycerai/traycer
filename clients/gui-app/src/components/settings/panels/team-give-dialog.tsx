@@ -1,9 +1,4 @@
-import {
-  useEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   queryOptions,
   useQuery,
@@ -12,6 +7,7 @@ import {
 } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentMoveTarget } from "@traycer/protocol/host/environment-schemas";
 import {
   TEAM_TRANSFER_DISCLOSURE,
   TEAM_TRANSFER_DISCLOSURE_VERSION,
@@ -21,9 +17,7 @@ import {
   giveNotFinishedLine,
   TEAM_TRANSFER_NOT_CONFIRMED,
 } from "@/components/settings/panels/team-give-copy";
-import {
-  answeredThisOpening,
-} from "@/components/settings/move/answered-this-opening";
+import { answeredThisOpening } from "@/components/settings/move/answered-this-opening";
 import { useStatusReadFromNow } from "@/components/settings/move/use-status-read-from-now";
 import { ClaimRunningWork } from "@/components/settings/team/claim-running-work";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -36,9 +30,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useEnvironmentMoveStartMutation } from "@/hooks/environment/use-environment-move-start-mutation";
-import {
-  useHostQuery,
-} from "@/hooks/host/use-host-query";
+import { useHostQuery } from "@/hooks/host/use-host-query";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { ignoreError } from "@/lib/browser-view/ignore-error";
@@ -126,12 +118,12 @@ export function TeamGiveDialog(props: {
         return;
     }
   };
-  const confirm = (planHash: string): void => {
-    if (runtime === null) return;
+  const givePress = (): GivePress | null => {
+    if (runtime === null) return null;
     const userId = runtime.auth.currentAuthEra().identity;
     const operation = runtime.auth.environmentCloud();
-    if (userId === null || !operation.onOriginSignIn()) return;
-    const press: GivePress = {
+    if (userId === null || !operation.onOriginSignIn()) return null;
+    return {
       runtime,
       operation,
       userId,
@@ -140,6 +132,21 @@ export function TeamGiveDialog(props: {
       team,
       onGiven: props.onGiven,
     };
+  };
+  // A give to this dialog's team already under way, started before this
+  // dialog opened, is this dialog's give and is followed as one.
+  const adoptGive = (attemptId: string): void => {
+    const press = givePress();
+    if (press === null) return;
+    const started: GiveAnswer = { kind: "started", attemptId };
+    releaseSent.current?.();
+    releaseSent.current = props.onSent(team, Promise.resolve(started));
+    settle(started, press);
+  };
+  const confirm = (planHash: string): void => {
+    const press = givePress();
+    if (press === null) return;
+    const { operation } = press;
     setAttempt(null);
     setNotFinished(false);
     const answer = start
@@ -208,6 +215,8 @@ export function TeamGiveDialog(props: {
           <MoveUnderWayWatch
             client={props.client}
             hostId={props.hostId}
+            team={team}
+            onThisGive={adoptGive}
             onEnded={props.onClose}
             onNothingRunning={() => setNothingRunning(true)}
           />
@@ -264,8 +273,9 @@ export function TeamGiveDialog(props: {
 
 /**
  * Watches the computer's status, read again since the watch began, while a
- * give or move this dialog did not start holds it. Once that is seen running
- * and then not, the dialog closes: the card's own read shows where the
+ * give or move this dialog did not start holds it. One the status names as a
+ * give to this dialog's team is `onThisGive`, once. Any other is seen running
+ * and then not, and the dialog closes: the card's own read shows where the
  * computer went. A first answer with none running, or a status that cannot be
  * read, is `onNothingRunning`: the plan's refusal and its Retry are all there
  * is to show.
@@ -273,27 +283,53 @@ export function TeamGiveDialog(props: {
 function MoveUnderWayWatch(props: {
   readonly client: HostClient<HostRpcRegistry>;
   readonly hostId: string;
+  readonly team: EnvironmentDescriptorV11;
+  readonly onThisGive: (attemptId: string) => void;
   readonly onEnded: () => void;
   readonly onNothingRunning: () => void;
 }): ReactNode {
-  const { onEnded, onNothingRunning } = props;
+  const { team, onThisGive, onEnded, onNothingRunning } = props;
   const { data, unread } = useStatusReadFromNow(props.client, props.hostId);
   const running = data !== null && moveAttemptUnderWay(data);
+  const thisGive =
+    data !== null &&
+    running &&
+    data.move !== null &&
+    givesToTeam(data.move.target, team)
+      ? data.move.attemptId
+      : null;
   const seenRunning = useRef(false);
+  const toldThisGive = useRef(false);
   useEffect(() => {
     if (unread) {
       onNothingRunning();
       return;
     }
     if (data === null) return;
+    if (thisGive !== null) {
+      if (!toldThisGive.current) onThisGive(thisGive);
+      toldThisGive.current = true;
+      return;
+    }
     if (running) {
       seenRunning.current = true;
       return;
     }
     if (seenRunning.current) onEnded();
     else onNothingRunning();
-  }, [data, unread, running, onEnded, onNothingRunning]);
+  }, [data, unread, running, thisGive, onThisGive, onEnded, onNothingRunning]);
   return null;
+}
+
+function givesToTeam(
+  target: EnvironmentMoveTarget | null,
+  team: EnvironmentDescriptorV11,
+): boolean {
+  return (
+    target?.kind === "team" &&
+    target.environmentId === team.environmentId &&
+    target.teamId === team.ownerId
+  );
 }
 
 /** This opening's give runs until it is given or ended, and its owner is read. */

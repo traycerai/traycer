@@ -798,7 +798,9 @@ async function closeStopSheetWhilePending(): Promise<{
 
   const sheet = screen.getByTestId("stop-sharing-sheet");
   fireEvent.click(within(sheet).getByRole("button", { name: "Close" }));
-  await waitFor(() => expect(screen.queryByTestId("stop-sharing-sheet")).toBeNull());
+  await waitFor(() =>
+    expect(screen.queryByTestId("stop-sharing-sheet")).toBeNull(),
+  );
   return { answer };
 }
 

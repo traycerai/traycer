@@ -47,7 +47,6 @@ import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/enviro
 import {
   moveAttemptUnderWay,
   moveHasStopped,
-  setupShowsMove,
 } from "@/lib/environment/move-in-progress";
 import {
   useMoveRerun,
@@ -367,13 +366,10 @@ function MoveSheetBody(props: {
 }
 
 /**
- * What the computer's own status says once it has no move waiting for a word.
- * A move the setup shows, on a computer that is not a team's, is this move's
- * progress, exactly as after Accept. A computer with no attempt under way and
- * no move shown moved nothing, and says so; an ended attempt's outcome stays
- * in the status and is not one under way. Anything else (an attempt the setup does not
- * show, such as a give to a team, or a team's computer) is not this sheet's
- * to name: the sheet closes, and the card shows the computer's state.
+ * What the computer's own status says once it has no move waiting for a word
+ * (`movedOnReading`): this move's progress, exactly as after Accept; the
+ * existing nothing-moved line; or, for an attempt that is not this move, a
+ * closed sheet that claims nothing, leaving the card to show the computer.
  */
 function MovedOnState(props: {
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -405,16 +401,23 @@ function MovedOnState(props: {
 }
 
 /**
- * A stopped move is the sheet's own stopped line with Retry, which the same
- * status read brings (`planRefusal`); until then the sheet shows it loading.
+ * The status names what its attempt is (`move.target`), so nothing about the
+ * computer is read to tell a move from a give. A Personal attempt running,
+ * retrying or done is this move's progress, except a stopped one, which is
+ * the sheet's own stopped line with Retry that the same status read brings
+ * (`planRefusal`); until then the sheet shows it loading. Nothing under way
+ * moved nothing. Any other attempt under way (a team's, or one a host that
+ * does not name targets reports) is not this sheet's to name.
  */
 function movedOnReading(
   status: EnvironmentStatusResponseV13,
 ): "this_move" | "stopped" | "nothing" | "not_this_move" {
-  if (status.principal?.kind === "team") return "not_this_move";
-  if (setupShowsMove(status))
-    return moveHasStopped(status) ? "stopped" : "this_move";
-  return moveAttemptUnderWay(status) ? "not_this_move" : "nothing";
+  const underWay = moveAttemptUnderWay(status);
+  if (status.move?.target?.kind === "personal") {
+    if (moveHasStopped(status)) return "stopped";
+    if (underWay || status.move.state === "done") return "this_move";
+  }
+  return underWay ? "not_this_move" : "nothing";
 }
 
 /** A plan whose disclosure is another version than {@link MOVE_DISCLOSURE}'s. */

@@ -20,6 +20,7 @@ import {
   GIVE_ACCEPTANCE_ID,
   GIVE_ATTEMPT_ID,
   GIVE_PLAN,
+  GIVE_TARGET,
   GIVE_TEAM_ID,
   giveMoveStatus,
   giveStageFixture,
@@ -71,7 +72,12 @@ export function ownershipResult(
     ? { kind: "network-error" }
     : {
         kind: "ok",
-        host: { hostId: "host-a", owner, kind: "personal", remoteAccess: false },
+        host: {
+          hostId: "host-a",
+          owner,
+          kind: "personal",
+          remoteAccess: false,
+        },
       };
 }
 
@@ -117,7 +123,7 @@ export function giveHostHandlers(
     },
     "environment.status": () => {
       events.push("status:done");
-      return giveMoveStatus("done", GIVE_ATTEMPT_ID);
+      return giveMoveStatus("done", GIVE_ATTEMPT_ID, GIVE_TARGET);
     },
     "environment.previewLocalFacts": () => ({ activeTurns: 0, terminals: 0 }),
   };

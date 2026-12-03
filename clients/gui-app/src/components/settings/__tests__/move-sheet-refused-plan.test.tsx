@@ -59,6 +59,12 @@ const ENVIRONMENT_ID = "env-personal";
 const ATTEMPT_ID = "a7b8c9d0-e1f2-4a3b-8c5d-6e7f8091a2b3";
 const ACCEPTANCE_ID = "c3d4e5f6-0718-4a29-8b3c-4d5e6f708192";
 const MANIFEST_HASH = "c".repeat(64);
+const PERSONAL_TARGET = { kind: "personal" } as const;
+const TEAM_TARGET = {
+  kind: "team",
+  environmentId: "env-team",
+  teamId: GIVE_TEAM_ID,
+} as const;
 const PERSONAL_DIRECTORY: EnvironmentDirectoryResult = {
   kind: "ok",
   list: {
@@ -187,6 +193,7 @@ function stoppedStatus(): EnvironmentStatusResponseV13 {
       cause: "unavailable",
       attemptId: ATTEMPT_ID,
       acceptanceId: ACCEPTANCE_ID,
+      target: PERSONAL_TARGET,
     },
   });
 }
@@ -207,6 +214,7 @@ const RESUMED_STATUSES: readonly [string, EnvironmentStatusResponseV13][] = [
         state: "running",
         attemptId: ATTEMPT_ID,
         acceptanceId: ACCEPTANCE_ID,
+        target: PERSONAL_TARGET,
       },
     }),
   ],
@@ -218,6 +226,7 @@ const RESUMED_STATUSES: readonly [string, EnvironmentStatusResponseV13][] = [
         state: "running",
         attemptId: ATTEMPT_ID,
         acceptanceId: ACCEPTANCE_ID,
+        target: PERSONAL_TARGET,
       },
     }),
   ],
@@ -229,6 +238,7 @@ const RESUMED_STATUSES: readonly [string, EnvironmentStatusResponseV13][] = [
         state: "done",
         attemptId: ATTEMPT_ID,
         acceptanceId: ACCEPTANCE_ID,
+        target: PERSONAL_TARGET,
       },
     }),
   ],
@@ -549,7 +559,7 @@ afterEach(() => {
 });
 
 describe("<MoveSheet /> after a refused plan read", () => {
-  it("draws no plan and holds Move to Personal when the re-read is refused as not awaiting", async () => {
+  it("shows nothing moved for an ended attempt", async () => {
     const harness = mountSheet({
       plan: STALE_PLAN,
       planFailure: null,
@@ -560,6 +570,15 @@ describe("<MoveSheet /> after a refused plan read", () => {
     expect(summaryText()).toBe("2 variables");
     expect(acceptIsDisabled()).toBe(false);
 
+    harness.computer.status = environmentStatusFixture({
+      move: {
+        state: "needs_person",
+        reason: "consumed",
+        attemptId: ATTEMPT_ID,
+        acceptanceId: ACCEPTANCE_ID,
+        target: PERSONAL_TARGET,
+      },
+    });
     harness.computer.planFailure = NOT_AWAITING;
     await rereadPlan(harness);
 
@@ -571,18 +590,18 @@ describe("<MoveSheet /> after a refused plan read", () => {
     expect(acceptIsDisabled()).toBe(true);
   });
 
-  it("closes when a refused plan belongs to a give still registering", async () => {
+  it("closes when a refused plan finds a running give", async () => {
     const harness = mountSheet({
       plan: STALE_PLAN,
       planFailure: NOT_AWAITING,
       status: environmentStatusFixture({
         planes: { records: "local", broker: "local", room: "local" },
-        setup: { stage: "registering", state: "running" },
+        setup: { stage: "moving_settings", state: "running" },
         move: {
-          state: "retry",
-          cause: "unavailable",
+          state: "running",
           attemptId: ATTEMPT_ID,
           acceptanceId: ACCEPTANCE_ID,
+          target: TEAM_TARGET,
         },
       }),
       servesRetry: true,
@@ -605,44 +624,17 @@ describe("<MoveSheet /> after a refused plan read", () => {
     expect(harness.starts).toEqual([]);
   });
 
-  it("closes instead of handing a team-owned computer to move progress", async () => {
+  it("closes on an unnamed running attempt", async () => {
     const harness = mountSheet({
       plan: STALE_PLAN,
       planFailure: NOT_AWAITING,
       status: environmentStatusFixture({
-        principal: { kind: "team", teamName: "Acme" },
-        setup: { stage: "done", state: "done" },
-      }),
-      servesRetry: true,
-    });
-
-    await settle();
-    await harness.firstPlanAnswer;
-    await act(async () => {
-      await harness.queryClient.invalidateQueries({
-        predicate: (query) => query.queryKey.includes("environment.status"),
-      });
-    });
-
-    expect(useMoveSheetStore.getState().target).toBeNull();
-    expect(useMoveProgressDialogStore.getState().target).toBeNull();
-    expect(screen.queryByTestId("move-progress-dialog")).toBeNull();
-    expect(screen.queryByTestId("move-sheet-not-awaiting")).toBeNull();
-    expect(screen.queryByText("Moving Old laptop to Personal")).toBeNull();
-    expect(harness.starts).toEqual([]);
-  });
-
-  it("does not hand setup done without consent to progress during a give", async () => {
-    const harness = mountSheet({
-      plan: STALE_PLAN,
-      planFailure: NOT_AWAITING,
-      status: environmentStatusFixture({
-        planes: { records: "local", broker: "local", room: "local" },
-        setup: { stage: "done", state: "done" },
+        setup: { stage: "moving_settings", state: "running" },
         move: {
           state: "running",
           attemptId: ATTEMPT_ID,
           acceptanceId: ACCEPTANCE_ID,
+          target: null,
         },
       }),
       servesRetry: true,
@@ -677,7 +669,12 @@ describe("<MoveSheet /> after a refused plan read", () => {
     harness.computer.status = environmentStatusFixture({
       setup: { stage: "done", state: "done" },
       consent: { acceptedAt: 1, planHash: "finished-plan" },
-      move: { state: "done", attemptId: ATTEMPT_ID, acceptanceId: ACCEPTANCE_ID },
+      move: {
+        state: "done",
+        attemptId: ATTEMPT_ID,
+        acceptanceId: ACCEPTANCE_ID,
+        target: PERSONAL_TARGET,
+      },
     });
     harness.computer.planFailure = NOT_AWAITING;
     await rereadPlan(harness);
@@ -848,7 +845,9 @@ describe("<MoveSheet /> after a refused plan read", () => {
     releaseStatusRead();
     await settle();
 
-    expect(screen.getByText("Moving stopped: it couldn't finish. 0 items left.")).toBeTruthy();
+    expect(
+      screen.getByText("Moving stopped: it couldn't finish. 0 items left."),
+    ).toBeTruthy();
     expect(screen.queryByTestId("move-sheet-loading")).toBeNull();
     expect(planIsDrawn()).toBe(false);
     expect(acceptIsDisabled()).toBe(true);
@@ -930,6 +929,7 @@ describe("<MoveSheet /> after a refused plan read", () => {
         attemptId: ATTEMPT_ID,
         acceptanceId: ACCEPTANCE_ID,
         reason: "acceptance_missing",
+        target: PERSONAL_TARGET,
       },
     });
     await deliverNextStatusRead();
@@ -994,6 +994,7 @@ describe("<MoveSheet /> after a refused plan read", () => {
         cause: "unavailable",
         attemptId: ATTEMPT_ID,
         acceptanceId: ACCEPTANCE_ID,
+        target: PERSONAL_TARGET,
       },
     });
     await deliverNextStatusRead();
@@ -1057,7 +1058,9 @@ describe("<MoveSheet /> after a refused plan read", () => {
     await rereadPlan(harness);
     await deliverNextStatusRead();
     const readsBeforeRetry = harness.planReads();
-    expect(screen.getByText("Moving stopped: it couldn't finish. 0 items left.")).toBeTruthy();
+    expect(
+      screen.getByText("Moving stopped: it couldn't finish. 0 items left."),
+    ).toBeTruthy();
 
     harness.computer.planFailure = null;
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
@@ -1100,12 +1103,15 @@ describe("<MoveSheet /> after a refused plan read", () => {
 
 describe("<TeamGiveDialog /> after a refused plan read", () => {
   it("holds Confirm at this computer when the re-read is refused", async () => {
-    const harness = mountGiveDialog({
-      plan: GIVE_PLAN,
-      planFailure: null,
-      status: awaitingConsentStatus(),
-      servesRetry: true,
-    }, undefined);
+    const harness = mountGiveDialog(
+      {
+        plan: GIVE_PLAN,
+        planFailure: null,
+        status: awaitingConsentStatus(),
+        servesRetry: true,
+      },
+      undefined,
+    );
     await settle();
     const confirm = (): HTMLElement =>
       screen.getByRole("button", { name: "Confirm at this computer" });
@@ -1140,6 +1146,7 @@ describe("<TeamGiveDialog /> after a refused plan read", () => {
                 cause: "unavailable",
                 attemptId: ATTEMPT_ID,
                 acceptanceId: ACCEPTANCE_ID,
+                target: PERSONAL_TARGET,
               },
             })
           : environmentStatusFixture({
@@ -1147,6 +1154,7 @@ describe("<TeamGiveDialog /> after a refused plan read", () => {
                 state: "running",
                 attemptId: ATTEMPT_ID,
                 acceptanceId: ACCEPTANCE_ID,
+                target: PERSONAL_TARGET,
               },
             });
       const harness = mountGiveDialog(
@@ -1181,6 +1189,7 @@ describe("<TeamGiveDialog /> after a refused plan read", () => {
           state: "done",
           attemptId: ATTEMPT_ID,
           acceptanceId: ACCEPTANCE_ID,
+          target: PERSONAL_TARGET,
         },
       });
       const readsBeforeFinished = harness.statusReads();
@@ -1208,6 +1217,7 @@ describe("<TeamGiveDialog /> after a refused plan read", () => {
             state: "running",
             attemptId: ATTEMPT_ID,
             acceptanceId: ACCEPTANCE_ID,
+            target: PERSONAL_TARGET,
           },
         }),
         servesRetry: true,
@@ -1378,7 +1388,9 @@ describe("<MoveSheet /> reopened over an earlier opening's answer", () => {
 
     answerStatus();
     await settle();
-    expect(screen.getByText("Moving stopped: it couldn't finish. 0 items left.")).toBeTruthy();
+    expect(
+      screen.getByText("Moving stopped: it couldn't finish. 0 items left."),
+    ).toBeTruthy();
     const readsAfterReopen = harness.planReads();
     expect(readsAfterReopen).toBe(readsBeforeReopen + 1);
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));

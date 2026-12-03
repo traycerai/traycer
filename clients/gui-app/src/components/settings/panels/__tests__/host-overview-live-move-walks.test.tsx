@@ -10,10 +10,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import {
-  recordNegotiatedHostManifest,
-  resetNegotiatedManifests,
-} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
   EnvironmentDescriptorV11,
@@ -60,6 +57,7 @@ import {
   GIVE_ACCEPTANCE_ID,
   GIVE_ATTEMPT_ID,
   GIVE_PLAN,
+  GIVE_TARGET,
   GIVE_TEAM_ID,
 } from "@/components/settings/panels/__tests__/team-give-test-support";
 import {
@@ -69,8 +67,7 @@ import {
   PERSON_OWNER,
   TEAM,
   TEAM_OWNER,
-  giveCalls,
-  giveHostHandlers,
+  giveNegotiatedHostMethods,
   installGiveAcceptanceTransport,
   listedEnvironment,
   ownershipResult,
@@ -142,20 +139,21 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
 });
 
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/hooks/chats/use-cloud-chat-queries")>()),
+  ...(await importOriginal<
+    typeof import("@/hooks/chats/use-cloud-chat-queries")
+  >()),
   useCloudChatViewerId: () => "user-me",
 }));
 
 interface LiveComputer {
-  readonly client: HostClient<HostRpcRegistry>;
   readonly queryClient: QueryClient;
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
   readonly started: EnvironmentMoveStartRequest[];
-  readonly statusAnswers: EnvironmentStatusResponseV13[];
   readonly startAnswer: PromiseWithResolvers<EnvironmentMoveOutcomeAnswer>;
   planReads: number;
   status: EnvironmentStatusResponseV13;
   owner: typeof PERSON_OWNER;
+  refuseTeamPlan: boolean;
   readonly refusePersonalPlan: boolean;
 }
 
@@ -179,6 +177,18 @@ function localStatus(
   });
 }
 
+function movedPersonalStatus(
+  overrides: Partial<EnvironmentStatusResponseV13>,
+): EnvironmentStatusResponseV13 {
+  return environmentStatusFixture({
+    principal: { kind: "personal" },
+    planes: { records: "moved", broker: "moved", room: "moved" },
+    consent: { acceptedAt: 1, planHash: MOVE_PLAN.planHash },
+    setup: { stage: "done", state: "done" },
+    ...overrides,
+  });
+}
+
 function teamBinding(): EnvironmentHostBinding {
   return {
     hostId: HOST_ID,
@@ -190,24 +200,18 @@ function teamBinding(): EnvironmentHostBinding {
 }
 
 function listedEnvironments(): {
-  readonly environments: readonly EnvironmentDescriptorV11[];
+  environments: EnvironmentDescriptorV11[];
 } {
   return { environments: [PERSONAL_LISTED, TEAM_LISTED] };
 }
 
 function handlersFor(computer: LiveComputer): MockHandlerMap<HostRpcRegistry> {
-  const calls = giveCalls();
-  const baseGive = giveHostHandlers(calls, []);
   return {
-    ...baseGive,
     "environment.list": listedEnvironments,
     "environment.host.list": () => ({ hosts: [] }),
-    "environment.status": () => {
-      computer.statusAnswers.push(computer.status);
-      return computer.status;
-    },
-    "environment.host.read": () =>
-      computer.status.principal?.kind === "team"
+    "environment.status": () => computer.status,
+    "environment.host.read": () => ({
+      ...(computer.status.principal?.kind === "team"
         ? teamBinding()
         : {
             hostId: HOST_ID,
@@ -215,10 +219,14 @@ function handlersFor(computer: LiveComputer): MockHandlerMap<HostRpcRegistry> {
             explicit: false,
             enrolledByUserId: null,
             canUnbind: false,
-          },
+          }),
+      sharingGeneration: null,
+    }),
     "environment.move.plan": (request) => {
       computer.planReads += 1;
       if (computer.started.length > 0 && request.target.kind === "team")
+        throw moveRefusal();
+      if (computer.refuseTeamPlan && request.target.kind === "team")
         throw moveRefusal();
       if (computer.refusePersonalPlan && request.target.kind === "personal")
         throw moveRefusal();
@@ -276,23 +284,20 @@ function mountLiveWalk(
   });
   let clientFixture: EnvironmentClientFixture | null = null;
   const computer: LiveComputer = {
-    get client() {
-      if (clientFixture === null) throw new Error("The computer client is unavailable");
-      return clientFixture.client;
-    },
     get queryClient() {
       return teamPage.queryClient;
     },
     get messenger() {
-      if (clientFixture === null) throw new Error("The computer messenger is unavailable");
+      if (clientFixture === null)
+        throw new Error("The computer messenger is unavailable");
       return clientFixture.messenger;
     },
     started: [],
-    statusAnswers: [],
     startAnswer: Promise.withResolvers<EnvironmentMoveOutcomeAnswer>(),
     planReads: 0,
     status,
     owner: PERSON_OWNER,
+    refuseTeamPlan: false,
     refusePersonalPlan,
   };
   vi.spyOn(teamPage.auth, "currentAuthEra").mockReturnValue({
@@ -308,17 +313,7 @@ function mountLiveWalk(
   });
   live.binding = teamHostBoundary.binding;
   live.client = clientFixture.client;
-  recordNegotiatedHostManifest(HOST_ID, {
-    "environment.list": { major: 1, minor: 1 },
-    "environment.status": { major: 1, minor: 3 },
-    "environment.host.read": { major: 1, minor: 1 },
-    "environment.move.plan": { major: 2, minor: 0 },
-    "environment.move.stage": { major: 1, minor: 0 },
-    "environment.move.start": { major: 1, minor: 0 },
-    "environment.move.stopPreview": { major: 1, minor: 0 },
-    "environment.move.stop": { major: 1, minor: 0 },
-    "environment.previewLocalFacts": { major: 1, minor: 0 },
-  });
+  giveNegotiatedHostMethods();
   const scope = hostScopeFixture({
     status: "following",
     host: hostScopeOptionFixture({
@@ -366,7 +361,6 @@ async function updateStatus(
       hostQueryKeys.method(HOST_ID, "environment.status", {}),
     ),
   ).toEqual(status);
-  expect(computer.statusAnswers.at(-1)).toEqual(status);
 }
 
 function waitForSheetClosed(): Promise<void> {
@@ -381,7 +375,10 @@ function waitForSheetClosed(): Promise<void> {
 function resetStores(): void {
   useMoveSheetStore.setState({ target: null });
   useMoveProgressDialogStore.setState({ target: null });
-  useSettingsEnvironmentPickStore.setState({ pick: null, defaultPick: PERSONAL_PICK });
+  useSettingsEnvironmentPickStore.setState({
+    pick: null,
+    defaultPick: PERSONAL_PICK,
+  });
   useAuthStore.setState({
     status: "signed-out",
     profile: null,
@@ -420,8 +417,142 @@ afterEach(() => {
 });
 
 describe("the live Overview status and Move dialogs", () => {
+  it("adopts a same-team give and keeps its receipt after close", async () => {
+    const computer = mountLiveWalk(movedPersonalStatus({}), false);
+    const select = await screen.findByRole("combobox", {
+      name: "Environment",
+    });
+    fireEvent.keyDown(select, { key: "ArrowDown" });
+    fireEvent.click(await screen.findByRole("option", { name: /^Acme/ }));
+    const dialog = await screen.findByRole("dialog");
+    computer.refuseTeamPlan = true;
+    await updateStatus(
+      computer,
+      movedPersonalStatus({
+        move: {
+          state: "running",
+          attemptId: GIVE_ATTEMPT_ID,
+          acceptanceId: GIVE_ACCEPTANCE_ID,
+          target: GIVE_TARGET,
+        },
+      }),
+    );
+    await act(async () => {
+      await computer.queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey.includes("environment.move.plan"),
+      });
+    });
+
+    const progress = await within(dialog).findByTestId(
+      "team-computer-transfer-progress",
+    );
+    expect(progress).toBeTruthy();
+    expect(
+      within(dialog)
+        .getByRole("button", { name: "Cancel" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    expect(
+      within(dialog).queryByText("No move is waiting for you to accept it."),
+    ).toBeNull();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(computer.started).toHaveLength(0);
+    expect(
+      computer.messenger.calls.some(
+        (call) => call.method === "environment.move.stop",
+      ),
+    ).toBe(false);
+
+    computer.owner = TEAM_OWNER;
+    await updateStatus(
+      computer,
+      environmentStatusFixture({
+        principal: { kind: "team", teamName: "Acme" },
+        setup: { stage: "done", state: "done" },
+        consent: { acceptedAt: 1, planHash: MOVE_PLAN.planHash },
+        move: {
+          state: "done",
+          attemptId: GIVE_ATTEMPT_ID,
+          acceptanceId: GIVE_ACCEPTANCE_ID,
+          target: GIVE_TARGET,
+        },
+      }),
+    );
+    const auth = teamHostBoundary.auth;
+    if (auth === null) throw new Error("The team auth fixture is unavailable");
+    await act(async () => {
+      await computer.queryClient.invalidateQueries({
+        queryKey: authQueryKeys.hostOwnership(auth, "user-me", HOST_ID),
+      });
+    });
+    expect(await screen.findByText(GIVE_LINE)).toBeTruthy();
+    expect(screen.getAllByText(GIVE_LINE)).toHaveLength(1);
+  });
+
+  it("keeps another team's give generic, then closes it", async () => {
+    const computer = mountLiveWalk(movedPersonalStatus({}), false);
+    const select = await screen.findByRole("combobox", {
+      name: "Environment",
+    });
+    fireEvent.keyDown(select, { key: "ArrowDown" });
+    fireEvent.click(await screen.findByRole("option", { name: /^Acme/ }));
+    const dialog = await screen.findByRole("dialog");
+    computer.refuseTeamPlan = true;
+    const otherTarget = {
+      kind: "team",
+      environmentId: "env-other",
+      teamId: "team-other",
+    } as const;
+    await updateStatus(
+      computer,
+      movedPersonalStatus({
+        move: {
+          state: "running",
+          attemptId: GIVE_ATTEMPT_ID,
+          acceptanceId: GIVE_ACCEPTANCE_ID,
+          target: otherTarget,
+        },
+      }),
+    );
+    await act(async () => {
+      await computer.queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey.includes("environment.move.plan"),
+      });
+    });
+
+    const progress = await within(dialog).findByTestId(
+      "team-computer-transfer-progress",
+    );
+    expect(progress.textContent).not.toContain("Acme");
+    expect(
+      within(dialog)
+        .getByRole("button", { name: "Cancel" })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+    expect(
+      within(dialog).queryByText("No move is waiting for you to accept it."),
+    ).toBeNull();
+
+    await updateStatus(
+      computer,
+      movedPersonalStatus({
+        move: {
+          state: "done",
+          attemptId: GIVE_ATTEMPT_ID,
+          acceptanceId: GIVE_ACCEPTANCE_ID,
+          target: otherTarget,
+        },
+      }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(computer.started).toHaveLength(0);
+    expect(screen.queryByText(GIVE_LINE)).toBeNull();
+  });
+
   it("keeps a card-started give dialog through running, then shows its receipt after close", async () => {
-    const computer = mountLiveWalk(localStatus({}), false);
+    const computer = mountLiveWalk(movedPersonalStatus({}), false);
     await screen.findByRole("combobox", { name: "Environment" });
     const select = screen.getByRole("combobox", { name: "Environment" });
     fireEvent.keyDown(select, { key: "ArrowDown" });
@@ -437,12 +568,12 @@ describe("the live Overview status and Move dialogs", () => {
       within(dialog).getByRole("button", { name: "Confirm at this computer" }),
     );
     await waitFor(() => expect(computer.started).toHaveLength(1));
-    computer.status = localStatus({
-      setup: { stage: "registering", state: "running" },
+    computer.status = movedPersonalStatus({
       move: {
         state: "running",
         attemptId: GIVE_ATTEMPT_ID,
         acceptanceId: GIVE_ACCEPTANCE_ID,
+        target: GIVE_TARGET,
       },
     });
     await act(async () => {
@@ -456,22 +587,24 @@ describe("the live Overview status and Move dialogs", () => {
     await waitFor(() => expect(computer.planReads).toBeGreaterThan(1));
     await updateStatus(
       computer,
-      localStatus({
-        setup: { stage: "registering", state: "running" },
+      movedPersonalStatus({
         move: {
           state: "running",
           attemptId: GIVE_ATTEMPT_ID,
           acceptanceId: GIVE_ACCEPTANCE_ID,
+          target: GIVE_TARGET,
         },
       }),
     );
-    expect(computer.statusAnswers.at(-1)?.move?.attemptId).toBe(GIVE_ATTEMPT_ID);
-    expect(await screen.findByTestId("team-computer-transfer-progress")).toBeTruthy();
-    expect(screen.queryByText("No move is waiting for you to accept it.")).toBeNull();
-    const heldSelect = within(screen.getByTestId("host-settings-source")).getByRole(
-      "combobox",
-      { hidden: true },
-    );
+    expect(
+      await screen.findByTestId("team-computer-transfer-progress"),
+    ).toBeTruthy();
+    expect(
+      screen.queryByText("No move is waiting for you to accept it."),
+    ).toBeNull();
+    const heldSelect = within(
+      screen.getByTestId("host-settings-source"),
+    ).getByRole("combobox", { hidden: true });
     expect(heldSelect.hasAttribute("disabled")).toBe(true);
 
     fireEvent.click(
@@ -479,7 +612,9 @@ describe("the live Overview status and Move dialogs", () => {
     );
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(
-      computer.messenger.calls.filter((call) => call.method === "environment.move.stop"),
+      computer.messenger.calls.filter(
+        (call) => call.method === "environment.move.stop",
+      ),
     ).toHaveLength(0);
 
     computer.owner = TEAM_OWNER;
@@ -487,8 +622,15 @@ describe("the live Overview status and Move dialogs", () => {
       computer,
       environmentStatusFixture({
         principal: { kind: "team", teamName: "Acme" },
-        move: { state: "done", attemptId: GIVE_ATTEMPT_ID },
         setup: { stage: "done", state: "done" },
+        planes: { records: "moved", broker: "moved", room: "moved" },
+        consent: { acceptedAt: 1, planHash: MOVE_PLAN.planHash },
+        move: {
+          state: "done",
+          attemptId: GIVE_ATTEMPT_ID,
+          acceptanceId: GIVE_ACCEPTANCE_ID,
+          target: GIVE_TARGET,
+        },
       }),
     );
     const auth = teamHostBoundary.auth;
@@ -521,6 +663,7 @@ describe("the live Overview status and Move dialogs", () => {
         state: "running",
         attemptId: GIVE_ATTEMPT_ID,
         acceptanceId: GIVE_ACCEPTANCE_ID,
+        target: { kind: "personal" },
       },
     });
     await act(async () => {
@@ -540,10 +683,10 @@ describe("the live Overview status and Move dialogs", () => {
           state: "running",
           attemptId: GIVE_ATTEMPT_ID,
           acceptanceId: GIVE_ACCEPTANCE_ID,
+          target: { kind: "personal" },
         },
       }),
     );
-    expect(computer.statusAnswers.at(-1)?.setup?.stage).toBe("moving_settings");
     expect(await screen.findByTestId("move-progress-dialog")).toBeTruthy();
     expect(useMoveSheetStore.getState().target).toBeNull();
     expect(useMoveProgressDialogStore.getState().target).toEqual({
@@ -554,9 +697,17 @@ describe("the live Overview status and Move dialogs", () => {
     await updateStatus(
       computer,
       environmentStatusFixture({
-        consent: { acceptedAt: Date.UTC(2026, 10, 1), planHash: MOVE_PLAN.planHash },
+        consent: {
+          acceptedAt: Date.UTC(2026, 10, 1),
+          planHash: MOVE_PLAN.planHash,
+        },
         setup: { stage: "done", state: "done" },
-        move: { state: "done", attemptId: GIVE_ATTEMPT_ID },
+        move: {
+          state: "done",
+          attemptId: GIVE_ATTEMPT_ID,
+          acceptanceId: GIVE_ACCEPTANCE_ID,
+          target: { kind: "personal" },
+        },
       }),
     );
     expect(await screen.findByText("Mac mini is on Personal")).toBeTruthy();
@@ -564,12 +715,12 @@ describe("the live Overview status and Move dialogs", () => {
 
   it("holds the card during a give started elsewhere and releases it when that attempt ends", async () => {
     const computer = mountLiveWalk(
-      localStatus({
-        setup: { stage: "registering", state: "running" },
+      movedPersonalStatus({
         move: {
           state: "running",
           attemptId: GIVE_ATTEMPT_ID,
           acceptanceId: GIVE_ACCEPTANCE_ID,
+          target: GIVE_TARGET,
         },
       }),
       true,
@@ -580,7 +731,9 @@ describe("the live Overview status and Move dialogs", () => {
     expect(screen.queryByRole("option", { name: /^Personal/ })).toBeNull();
 
     act(() => {
-      useMoveSheetStore.getState().openSheet({ hostId: HOST_ID, hostName: HOST_NAME });
+      useMoveSheetStore
+        .getState()
+        .openSheet({ hostId: HOST_ID, hostName: HOST_NAME });
     });
     await waitForSheetClosed();
     expect(useMoveProgressDialogStore.getState().target).toBeNull();
@@ -589,48 +742,62 @@ describe("the live Overview status and Move dialogs", () => {
 
     await updateStatus(
       computer,
-      localStatus({
+      movedPersonalStatus({
         setup: { stage: "moving_settings", state: "awaiting_consent" },
         move: {
           state: "needs_person",
           reason: "consumed",
           attemptId: GIVE_ATTEMPT_ID,
           acceptanceId: GIVE_ACCEPTANCE_ID,
+          target: GIVE_TARGET,
         },
       }),
     );
     const released = screen.getByRole("combobox", { name: "Environment" });
     expect(released.hasAttribute("disabled")).toBe(false);
     fireEvent.keyDown(released, { key: "ArrowDown" });
-    expect(await screen.findByRole("option", { name: /^Personal/ })).toBeTruthy();
+    expect(
+      await screen.findByRole("option", { name: /^Personal/ }),
+    ).toBeTruthy();
   });
 
-  it("keeps an ended attempt's not-awaiting line and Retry in the sheet", async () => {
+  it("shows an ended-attempt line on an already-Personal host", async () => {
     const computer = mountLiveWalk(
-      localStatus({
-        setup: { stage: "moving_settings", state: "awaiting_consent" },
+      movedPersonalStatus({
         move: {
           state: "needs_person",
           reason: "consumed",
           attemptId: GIVE_ATTEMPT_ID,
           acceptanceId: GIVE_ACCEPTANCE_ID,
+          target: GIVE_TARGET,
         },
       }),
       true,
     );
     await screen.findByRole("combobox", { name: "Environment" });
-    const select = screen.getByRole("combobox", { name: "Environment" });
-    fireEvent.keyDown(select, { key: "ArrowDown" });
-    fireEvent.click(await screen.findByRole("option", { name: /^Personal/ }));
+    act(() => {
+      useMoveSheetStore.getState().openSheet({
+        hostId: HOST_ID,
+        hostName: HOST_NAME,
+      });
+    });
 
     const line = await screen.findByTestId("move-sheet-not-awaiting");
     expect(
-      within(line).getByText("Mac mini has no move waiting to start, so nothing moved."),
+      within(line).getByText(
+        "Mac mini has no move waiting to start, so nothing moved.",
+      ),
     ).toBeTruthy();
     expect(within(line).getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(useMoveSheetStore.getState().target).not.toBeNull();
     expect(useMoveProgressDialogStore.getState().target).toBeNull();
-    expect(screen.queryByText("No move is waiting for you to accept it.")).toBeNull();
-    expect(computer.statusAnswers.length).toBeGreaterThan(0);
+    expect(
+      screen.queryByText("No move is waiting for you to accept it."),
+    ).toBeNull();
+    expect(
+      computer.messenger.calls.some(
+        (call) => call.method === "environment.status",
+      ),
+    ).toBe(true);
   });
 });

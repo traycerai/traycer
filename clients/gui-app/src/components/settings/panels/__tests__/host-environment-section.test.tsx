@@ -58,6 +58,7 @@ import {
   GIVE_DISCLOSURE_HASH,
   GIVE_PLAN,
   GIVE_PLAN_HASH,
+  GIVE_TARGET,
   GIVE_TEAM_ID,
   giveMoveStatus,
 } from "@/components/settings/panels/__tests__/team-give-test-support";
@@ -352,7 +353,7 @@ async function openGive(
   const selector = screen.getByRole("combobox", { name: "Environment" });
   fireEvent.keyDown(selector, { key: "ArrowDown" });
   fireEvent.click(await screen.findByRole("option", { name: /Acme/ }));
-  const dialog = await screen.findByRole("dialog");
+  const dialog = screen.getByRole("dialog");
   await waitFor(() => {
     expect(
       within(dialog)
@@ -992,7 +993,7 @@ async function startGiveThenLoseHost(
     ...giveHostHandlers(calls, events),
     "environment.status": () => {
       if (calls.starts.length > 0) statusReadsAfterStart += 1;
-      return giveMoveStatus("running", GIVE_ATTEMPT_ID);
+      return giveMoveStatus("running", GIVE_ATTEMPT_ID, GIVE_TARGET);
     },
   });
   installGiveAcceptanceTransport(() => true, events);
@@ -1045,7 +1046,7 @@ async function startRunningGiveThenClose(): Promise<{
 }> {
   const calls = giveCalls();
   const events: string[] = [];
-  let status = giveMoveStatus("running", GIVE_ATTEMPT_ID);
+  let status = giveMoveStatus("running", GIVE_ATTEMPT_ID, GIVE_TARGET);
   const runningRead = Promise.withResolvers<void>();
   const section = await openGive({
     ...giveHostHandlers(calls, events),
@@ -1061,7 +1062,9 @@ async function startRunningGiveThenClose(): Promise<{
   );
   await waitFor(() => expect(calls.starts).toHaveLength(1));
   await runningRead.promise;
-  expect(await screen.findByTestId("team-computer-transfer-progress")).toBeTruthy();
+  expect(
+    await screen.findByTestId("team-computer-transfer-progress"),
+  ).toBeTruthy();
   fireEvent.keyDown(document, { key: "Escape", code: "Escape" });
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   return {
@@ -1153,7 +1156,9 @@ describe("HostEnvironmentSection's give and claim receipt across the computer's 
       return ownershipReadback.promise;
     });
     const start = Promise.withResolvers<EnvironmentMoveOutcomeAnswer>();
-    const { section, events } = await closeGiveWhileStartIsPending(start.promise);
+    const { section, events } = await closeGiveWhileStartIsPending(
+      start.promise,
+    );
 
     await act(async () => {
       start.resolve({
@@ -1219,7 +1224,7 @@ describe("HostEnvironmentSection's give and claim receipt across the computer's 
 
   it("shows one unfinished-give toast when its closed running attempt later needs a person", async () => {
     const { section, setStatus } = await startRunningGiveThenClose();
-    setStatus(giveMoveStatus("needs_person", GIVE_ATTEMPT_ID));
+    setStatus(giveMoveStatus("needs_person", GIVE_ATTEMPT_ID, GIVE_TARGET));
 
     await act(async () => {
       await section.queryClient.invalidateQueries({
@@ -1363,7 +1368,7 @@ describe("TeamGiveDialog while its give is running", () => {
         },
         "environment.status": () => {
           events.push("status:running");
-          return giveMoveStatus("running", GIVE_ATTEMPT_ID);
+          return giveMoveStatus("running", GIVE_ATTEMPT_ID, GIVE_TARGET);
         },
       };
       await openGive(handlers);
@@ -1375,7 +1380,9 @@ describe("TeamGiveDialog while its give is running", () => {
       await waitFor(() => expect(calls.starts).toHaveLength(1));
       await waitFor(() => expect(calls.plans.length).toBeGreaterThan(1));
 
-      expect(screen.getByTestId("team-computer-transfer-progress")).toBeTruthy();
+      expect(
+        screen.getByTestId("team-computer-transfer-progress"),
+      ).toBeTruthy();
       expect(screen.queryByText(refused.message)).toBeNull();
       expect(screen.queryByRole("status")).toBeNull();
       expect(
