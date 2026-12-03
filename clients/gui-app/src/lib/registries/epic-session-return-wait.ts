@@ -43,6 +43,8 @@ interface OpenDocument {
 interface MissedTarget {
   readonly publishedSeq: number | null;
   readonly stamp: string;
+  /** How often other people's words had changed the pool's copy. */
+  readonly poolUpdates: number;
 }
 
 /** What the last try that ended short of a move was still waiting for. */
@@ -498,6 +500,7 @@ export function createEpicSessionReturnWait({
       behind.set(artifactId, {
         publishedSeq: requiredCopy(artifactId)?.publishedSeq ?? null,
         stamp: copyStamp(artifactId, document),
+        poolUpdates: document.onPool.updates,
       });
     }
     const unanswered = new Map(
@@ -520,6 +523,22 @@ export function createEpicSessionReturnWait({
     noteChange();
   }
 
+  function reachedTarget(
+    artifactId: string,
+    document: OpenDocument,
+    copy: Y.Doc,
+    { publishedSeq, stamp, poolUpdates }: MissedTarget,
+  ): boolean {
+    const seq = readSeq(successor, artifactId);
+    if (publishedSeq !== null && seq !== null) return seq >= publishedSeq;
+    // By text the pool's copy can be the one that had to catch up.
+    return (
+      copyStamp(artifactId, document) !== stamp ||
+      (document.onPool.updates !== poolUpdates &&
+        computerHolds(artifactId, copy, requiredCopy(artifactId)))
+    );
+  }
+
   /**
    * Whether both servers have reached what the last try waited for. One that
    * is stuck never does, and the pool's sending is not paused for it again.
@@ -533,22 +552,14 @@ export function createEpicSessionReturnWait({
       )
         return false;
     }
-    for (const [artifactId, { publishedSeq, stamp }] of missed.behind) {
+    for (const [artifactId, target] of missed.behind) {
       const document = documents.get(artifactId);
+      const copy = computerCopy(artifactId);
       // Closed since, or one the window no longer waits for: every document
       // without a copy has been refused for good by now.
-      if (
-        document === undefined ||
-        computerCopy(artifactId) === null ||
-        servesReadOnly(artifactId)
-      )
+      if (document === undefined || copy === null || servesReadOnly(artifactId))
         continue;
-      const seq = readSeq(successor, artifactId);
-      const reached =
-        publishedSeq === null || seq === null
-          ? copyStamp(artifactId, document) !== stamp
-          : seq >= publishedSeq;
-      if (!reached) return false;
+      if (!reachedTarget(artifactId, document, copy, target)) return false;
     }
     return true;
   }
