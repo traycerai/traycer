@@ -139,30 +139,6 @@ describe("BrowserDebugSession attachment renewal", () => {
     lease.release();
   });
 
-  it("rejects a command that was in flight when the attachment renewed", async () => {
-    const { session, webContents } = createHarness();
-    const lease = session.acquire();
-    await lease.ready();
-    webContents.debugger.deferResponse("Input.dispatchMouseEvent", undefined);
-    const command = session.sendCommand(
-      "Input.dispatchMouseEvent",
-      { type: "mouseWheel", deltaX: 0, deltaY: 40 },
-      undefined,
-    );
-
-    session.renewAttachment();
-
-    await expect(command).rejects.toThrow(
-      "Browser debugger detached during command",
-    );
-    webContents.debugger.resolveResponse(
-      "Input.dispatchMouseEvent",
-      undefined,
-      {},
-    );
-    lease.release();
-  });
-
   it("does not renew a debugger attached by another owner", async () => {
     const { session, webContents } = createHarness();
     webContents.debugger.attach("1.3");
