@@ -2662,11 +2662,16 @@ function createEpicSessionController(): EpicSessionController {
       cancelRun(entry);
       forgetSession(entry);
       suspend(entry);
-      present(entry, {
-        kind: "establishing",
-        targetHostId: readTargetHostId(entry),
-        originalHostId: entry.originalHostId,
-      });
+      if (
+        entry.presentation.kind !== "failed" ||
+        !entry.presentation.tooLarge
+      ) {
+        present(entry, {
+          kind: "establishing",
+          targetHostId: readTargetHostId(entry),
+          originalHostId: entry.originalHostId,
+        });
+      }
       publishSnapshots(entry);
       return;
     }
@@ -2700,11 +2705,16 @@ function createEpicSessionController(): EpicSessionController {
       cancelRun(entry);
       forgetSession(entry);
       suspend(entry);
-      present(entry, {
-        kind: "establishing",
-        targetHostId: readTargetHostId(entry),
-        originalHostId: entry.originalHostId,
-      });
+      if (
+        entry.presentation.kind !== "failed" ||
+        !entry.presentation.tooLarge
+      ) {
+        present(entry, {
+          kind: "establishing",
+          targetHostId: readTargetHostId(entry),
+          originalHostId: entry.originalHostId,
+        });
+      }
       publishSnapshots(entry);
     }
   }
