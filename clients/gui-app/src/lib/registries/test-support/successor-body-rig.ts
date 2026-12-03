@@ -567,6 +567,14 @@ export interface ProofScenario {
   /** The server's connection drops: its task lanes and document streams. */
   lose(server: ProofServer): void;
   /**
+   * A server that lost its connection is back on the same session, with the
+   * document it had: the connection and the streams open again and the server
+   * seeds the same document.
+   */
+  reconnect(server: ProofServer): void;
+  /** The server's task status fails for good: its status lane closes with a fatal that is not retryable. */
+  fail(server: ProofServer): void;
+  /**
    * A server that lost its connection is back on the same session, maybe at
    * another minor and with another copy: the connection and the streams open
    * again and the app asks for the document again.
@@ -965,6 +973,48 @@ export async function openProofScenario(
         session.status?.onConnectionStatus("reconnecting", null, null, null);
         session.state?.onConnectionStatus("reconnecting", null, null, null);
         for (const lane of session.bodyLanes) lane.setStatus("reconnecting");
+      });
+    },
+    reconnect: (server) => {
+      const record = records.find((entry) => entry.server === server);
+      assertTestFixture(record, "expected a server of this scenario");
+      const session = spy.sessions.at(record.sessionIndex);
+      assertTestFixture(session, "expected the server's session");
+      const { status, state } = session;
+      assertTestFixture(status, "expected the status lane");
+      assertTestFixture(state, "expected the state lane");
+      record.seeded = false;
+      act(() => {
+        status.onConnectionStatus("open", null, null, null);
+        state.onConnectionStatus("open", null, null, null);
+        status.onSnapshot(poolStatusLaneSnapshot(record.epoch), true);
+        state.onSnapshot(stateSnapshot(record.epoch, artifactId));
+        for (const lane of session.bodyLanes) lane.setStatus("open");
+      });
+    },
+    fail: (server) => {
+      const record = records.find((entry) => entry.server === server);
+      assertTestFixture(record, "expected a server of this scenario");
+      const session = spy.sessions.at(record.sessionIndex);
+      assertTestFixture(session?.status, "expected the status lane");
+      const { status } = session;
+      act(() => {
+        status.onConnectionStatus(
+          "closed",
+          {
+            kind: "fatalError",
+            details: {
+              code: "POOL_TASK_UNAVAILABLE",
+              reason: "The pool cannot serve this task",
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+              retryable: false,
+            },
+            signInVerdict: null,
+          },
+          null,
+          null,
+        );
       });
     },
   };
