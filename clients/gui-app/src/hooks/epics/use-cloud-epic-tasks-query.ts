@@ -62,6 +62,7 @@ import {
   type LocalFirstRevalidationLease,
 } from "@/lib/cloud-epic-tasks-query/local-first-revalidation-coordinator";
 import { queryKeys, uiQueryKeys } from "@/lib/query-keys";
+import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";
 import { useHistoryReplicaPage } from "@/lib/view-replica/history-replica";
 
 /**
@@ -869,14 +870,12 @@ function useFetchingPendingLocalFirstPage(
     readonly request: ListCloudTasksRequest;
   },
 ): boolean {
-  const hash =
+  const queryKey =
     leg.dispatchable && leg.hostId !== null && leg.userId !== null
-      ? hashKey(cloudEpicTasksQueryKey(leg.hostId, leg.userId, leg.request))
+      ? cloudEpicTasksQueryKey(leg.hostId, leg.userId, leg.request)
       : null;
-  const subscribe = useCallback(
-    (onChange: () => void) => queryClient.getQueryCache().subscribe(onChange),
-    [queryClient],
-  );
+  const hash = queryKey === null ? null : hashKey(queryKey);
+  const subscribe = useQueryEntrySubscribe(queryKey);
   const read = (): boolean => {
     if (hash === null) return false;
     const cached = queryClient.getQueryCache().get<ListTasksResponse>(hash);

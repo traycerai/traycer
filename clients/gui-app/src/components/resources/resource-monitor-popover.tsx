@@ -4314,6 +4314,8 @@ function filterOwnerProcessRowsForSearch(
   };
 }
 
+const PLAIN_TERMINAL_LIST_METHOD = "terminal.plain.list";
+
 /**
  * Retained-tombstone evidence that `buildCanvasResourceIndex` consults through
  * `retainedPlainTerminalTombstoneBlocksClosedRestore`. It lives in Query, not
@@ -4329,7 +4331,7 @@ function plainTerminalTombstoneEvidence(): string {
   for (const [queryKey, collection] of queryClient.getQueriesData<
     PlainTerminalCollection | undefined
   >({
-    predicate: (query) => query.queryKey[2] === "terminal.plain.list",
+    predicate: (query) => query.queryKey[2] === PLAIN_TERMINAL_LIST_METHOD,
   })) {
     if (collection === undefined) continue;
     for (const [identityKey, revision] of Object.entries(
@@ -4348,7 +4350,13 @@ function plainTerminalTombstoneEvidence(): string {
 function subscribeToPlainTerminalTombstones(
   onStoreChange: () => void,
 ): () => void {
-  return queryClient.getQueryCache().subscribe(onStoreChange);
+  // Only the lists the evidence reads: the cache tells every listener when
+  // any query is built, which happens while other components render.
+  return queryClient.getQueryCache().subscribe((event) => {
+    const queryKey: unknown = event.query.queryKey;
+    if (Array.isArray(queryKey) && queryKey[2] === PLAIN_TERMINAL_LIST_METHOD)
+      onStoreChange();
+  });
 }
 
 function usePlainTerminalTombstoneEvidence(): string {
