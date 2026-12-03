@@ -136,9 +136,7 @@ function ProjectionSelectionProbe() {
       Object.keys(tree.nodeById).filter((id) => {
         if (peerHidden && id === PEER_ID) return false;
         const type = tree.nodeById[id].type;
-        return (
-          (type === "chat" || type === "terminal-agent") && !hiddenIds.has(id)
-        );
+        return type === "chat" && !hiddenIds.has(id);
       }),
     [hiddenIds, peerHidden, tree],
   );

@@ -60,7 +60,6 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   useEpicAgentRoleClaimsByAgentId: () => epic.roleClaimsByAgentId,
   useOpenEpicId: () => "epic-1",
   useEpicChatHarnessId: () => null,
-  useMaybeEpicTuiAgentHarnessId: () => null,
 }));
 
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
@@ -106,7 +105,6 @@ afterEach(() => {
 function handle(): OpenEpicStoreHandle {
   const value = openEpicListing({
     chats: [chatProjection(AGENT_ID, "Planner")],
-    tuiAgents: [],
   });
   handleHostIds.set(value, "host-1");
   answerListWith(value, [

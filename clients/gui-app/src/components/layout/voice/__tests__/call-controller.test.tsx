@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -55,7 +56,10 @@ import {
   type CallTarget,
 } from "@/stores/voice/voice-session-store";
 import { voiceSessionsMintViaHttp } from "@traycer-clients/shared/host-client/voice-sessions";
+import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { CallController } from "../call-controller";
+import { VoiceSessionChrome } from "../voice-session-chrome";
+import { VoiceOutcomeLine } from "../voice-ended-line";
 
 interface ChatState {
   readonly snapshotLoaded: boolean;
@@ -227,12 +231,15 @@ vi.mock("@/lib/host", async (importOriginal) => ({
         voiceSelection: null,
       }),
     isVoiceCallAuthorityLive: () => true,
+    voiceCallStanding: () => "live" as const,
+    onVoiceCallStandingChange: () => ({ dispose: () => undefined }),
     mintVoiceSession: fake.mint,
     endVoiceSession: fake.endVoiceSession,
   }),
   useHostClient: () => null,
 }));
 vi.mock("@/hooks/bots/use-bot-mutations", () => ({
+  isCallSendSuspended: () => false,
   useBotConversationSendMutation: () => ({ mutateAsync: fake.sendMock }),
   // A call's send names its host; the host each went to is kept in order.
   useBotCallSendMutation: () => ({
@@ -3247,5 +3254,193 @@ describe("a call dialled from a message box", () => {
     // The bar is the channel's: the thread this send opened is not the box's.
     expect(useVoiceSessionStore.getState().placedFrom).toEqual(CHANNEL_CALL);
     expect(screen.getByTestId("bot-channel-composer-call-bar")).toBeTruthy();
+  });
+});
+
+describe("the last call's line, under the sign-in it belongs to", () => {
+  /** The line is drawn by whoever is signed in; nothing else is mounted for the sign-in. */
+  function mountLine(): void {
+    const client = new QueryClient();
+    render(
+      <QueryClientProvider client={client}>
+        <VoiceOutcomeLine surface="composer" />
+      </QueryClientProvider>,
+    );
+  }
+
+  function drawnLine(): string | null {
+    return screen.queryByTestId("voice-outcome-line")?.textContent ?? null;
+  }
+
+  /** A microphone request that stays out until the test answers it. */
+  function holdMicrophone(): { readonly refuse: () => void } {
+    let refuse: () => void = () => undefined;
+    fake.requestMicrophoneAccess.mockImplementationOnce(
+      () =>
+        new Promise<string>((_resolve, reject) => {
+          refuse = () => reject(new Error("microphone unavailable"));
+        }),
+    );
+    return { refuse: () => refuse() };
+  }
+
+  afterEach(() => {
+    cleanup();
+    setPhoneLayoutOnly(false);
+    act(() => useAuthStore.setState(useAuthStore.getInitialState(), true));
+  });
+
+  it.each([
+    ["the same person signing back in", "user-alice"],
+    ["another person signing in", "user-bob"],
+  ])(
+    "draws no refusal of a dial that a confirmed sign-out ended, nor the microphone answer that lands after it, with %s",
+    async (_label, next) => {
+      signIn("user-alice");
+      mountLine();
+      const microphone = holdMicrophone();
+      act(() => driverOf().start(CHANNEL_CALL));
+      await settle();
+      expect(useVoiceSessionStore.getState().phase).toBe("connecting");
+
+      act(() => useAuthStore.getState().setSignedOut());
+      await settle();
+      // The sign-out ended the dial itself: nothing is left for the microphone to refuse.
+      expect(useVoiceSessionStore.getState()).toMatchObject({
+        phase: "idle",
+        refusal: "session-changed",
+      });
+      microphone.refuse();
+      await settle();
+      expect(useVoiceSessionStore.getState().refusal).toBe("session-changed");
+
+      signIn(next);
+      await settle();
+
+      expect(drawnLine()).toBeNull();
+    },
+  );
+
+  it("draws nothing of account A's call for account B when A's controller is unmounted before the switch and B's is mounted after it", async () => {
+    setPhoneLayoutOnly(true);
+    useTracySurfaceStore.getState().openSurface(HOST_ID);
+    useTracySurfaceStore.getState().selectChannel(BOT_ID);
+    signIn("user-alice");
+    const chrome = (): ReactNode => (
+      <QueryClientProvider client={new QueryClient()}>
+        <VoiceSessionChrome />
+      </QueryClientProvider>
+    );
+    const aChrome = render(chrome());
+    await dialLive(CHANNEL_CALL);
+    // The operating system takes the microphone: a call that leaves a line.
+    act(() => {
+      fake.track.dispatchEvent(new Event("ended"));
+    });
+    await settle();
+    expect(screen.getByTestId("voice-phone-view").dataset["view"]).toBe(
+      "ended",
+    );
+    expect(screen.getByTestId("voice-outcome-line").textContent).toBe(
+      "Call ended: a call or another app took the microphone.",
+    );
+
+    // A's controller and everything it drew are gone before the switch.
+    cleanup();
+    expect(screen.queryByTestId("voice-phone-view")).toBeNull();
+    signIn("user-bob");
+    await settle();
+
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <CallController />
+        <VoiceSessionChrome />
+      </QueryClientProvider>,
+    );
+    await settle();
+
+    expect(aChrome.container.isConnected).toBe(false);
+    expect(screen.queryByTestId("voice-outcome")).toBeNull();
+    expect(screen.queryByTestId("voice-phone-view")).toBeNull();
+    expect(screen.queryByTestId("voice-phone-bar")).toBeNull();
+  });
+
+  it("shows account B only the line of its own switch, and shows account A nothing of B's session on the way back", async () => {
+    setPhoneLayoutOnly(true);
+    useTracySurfaceStore.getState().openSurface(HOST_ID);
+    useTracySurfaceStore.getState().selectChannel(BOT_ID);
+    signIn("user-alice");
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <VoiceSessionChrome />
+      </QueryClientProvider>,
+    );
+    await dialLive(CHANNEL_CALL);
+
+    signIn("user-bob");
+    await settle();
+    expect(screen.getByTestId("voice-outcome-line").textContent).toBe(
+      "Call ended when you switched accounts.",
+    );
+    expect(screen.queryByText(new RegExp(BOT_TITLE))).toBeNull();
+
+    signIn("user-alice");
+    await settle();
+
+    expect(screen.queryByTestId("voice-outcome")).toBeNull();
+    expect(screen.queryByTestId("voice-phone-view")).toBeNull();
+    expect(screen.queryByTestId("voice-phone-bar")).toBeNull();
+  });
+
+  it("tells the person now signed in that a live call ended because the account switched", async () => {
+    signIn("user-alice");
+    mountLine();
+    await dialLive(CHANNEL_CALL);
+
+    signIn("user-bob");
+    await settle();
+
+    expect(useVoiceSessionStore.getState().endReason).toBe("account");
+    expect(drawnLine()).toBe("Call ended when you switched accounts.");
+  });
+
+  it("tells the person now signed in that a call still being dialled did not start when the account switched", async () => {
+    signIn("user-alice");
+    mountLine();
+    holdMicrophone();
+    act(() => driverOf().start(CHANNEL_CALL));
+    await settle();
+
+    signIn("user-bob");
+    await settle();
+
+    expect(useVoiceSessionStore.getState().refusal).toBe("unavailable");
+    expect(drawnLine()).toBe("Call did not start. Try again in a moment.");
+  });
+
+  it("keeps the line when the call controller is mounted again with nobody else signing in", async () => {
+    signIn("user-alice");
+    mountLine();
+    const microphone = holdMicrophone();
+    act(() => driverOf().start(CHANNEL_CALL));
+    await settle();
+    microphone.refuse();
+    await settle();
+    expect(drawnLine()).toBe(
+      "Call did not start: the microphone is not available.",
+    );
+
+    cleanup();
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <CallController />
+        <VoiceOutcomeLine surface="composer" />
+      </QueryClientProvider>,
+    );
+    await settle();
+
+    expect(drawnLine()).toBe(
+      "Call did not start: the microphone is not available.",
+    );
   });
 });

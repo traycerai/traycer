@@ -42,8 +42,8 @@ export function sameAgentAddress(
 /**
  * How the open task's list relates to an agent at an address: nothing listed
  * under its chat id, the one row listed there is this very agent, or a record
- * collides with it - a terminal agent or an artifact under the id, or a chat
- * row under the id with another owner or host, beside it or instead of it.
+ * collides with it - an artifact under the id, or a chat row under the id
+ * with another owner or host, beside it or instead of it.
  * Every owner's row counts (`listedOwnersOf`), since tiles and sessions are
  * keyed by the bare chat id. A string, so a store selector can return it.
  */
@@ -56,12 +56,7 @@ export function listedAgentMatch(
   fallbackHostId: string,
 ): ListedAgentMatch {
   const { chatId, ownerUserId } = agent.identity;
-  if (
-    Object.hasOwn(state.tuiAgents.byId, chatId) ||
-    Object.hasOwn(state.artifacts.byId, chatId)
-  ) {
-    return "collides";
-  }
+  if (Object.hasOwn(state.artifacts.byId, chatId)) return "collides";
   const rows = listedOwnersOf(state, chatId);
   if (rows.length === 0) return "absent";
   return rows.every(

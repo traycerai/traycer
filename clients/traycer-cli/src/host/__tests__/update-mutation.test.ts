@@ -12,8 +12,12 @@ import {
   vi,
 } from "vitest";
 import {
+  acquireUpdateAttemptLock,
+  commitAttemptMutation,
+  readUpdateAttemptRecord,
   updateAttemptLockPath,
   updateAttemptRecordPath,
+  withLifecycleTeardownContender,
   withUpdateContender,
   type UpdateMutationCapability,
 } from "@traycer-clients/shared/host-update";
@@ -35,6 +39,33 @@ vi.mock("node:os", async (importOriginal) => {
     );
   }
   return { ...actual, homedir: () => osHome.current };
+});
+
+const supervisorOpenGap = vi.hoisted(() => ({
+  path: null as string | null,
+  step: null as (() => Promise<void>) | null,
+}));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    open: async (...args: Parameters<typeof actual.open>) => {
+      try {
+        return await actual.open(...args);
+      } catch (error) {
+        if (
+          String(args[0]) === supervisorOpenGap.path &&
+          (error as NodeJS.ErrnoException).code === "ENOENT"
+        ) {
+          const step = supervisorOpenGap.step;
+          supervisorOpenGap.path = null;
+          supervisorOpenGap.step = null;
+          await step?.();
+        }
+        throw error;
+      }
+    },
+  };
 });
 
 beforeAll(async () => {
@@ -59,9 +90,14 @@ const commitMock = vi.hoisted(() => ({
 const adoptionMock = vi.hoisted(() => ({
   publish: vi.fn(),
 }));
-vi.mock("../../store/paths", () => ({
-  hostHomeDir: () => homeRef.current,
-}));
+vi.mock("../../store/paths", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../store/paths")>();
+  return {
+    ...actual,
+    hostHomeDir: () => homeRef.current,
+    hostPidMetadataPath: () => join(homeRef.current, "pid.json"),
+  };
+});
 vi.mock("../../installer/apply", () => ({
   applyHost: vi.fn(),
 }));
@@ -84,14 +120,16 @@ import {
   refreshHostServiceDefinitionWithAttempt,
   stopHostForRestartWithAttempt,
   stopHostServiceWithAttempt,
+  withParkPreservingServiceTeardown,
 } from "../update-mutation";
+import {
+  writeParkedAttempt,
+  writeSupervisorFixture,
+} from "./fixtures/parked-attempt-and-supervisor";
+import { supervisorRecordPath } from "@traycer/protocol/config/supervisor-record";
 import type { ServiceDefinitionRefresh } from "../../service/service-definition";
 import { withCliUpdateExecutionSegment } from "../update-contender";
-import type {
-  InstallServiceOptions,
-  RestartStop,
-  ServiceController,
-} from "../../service";
+import type { InstallServiceOptions, ServiceController } from "../../service";
 import type {
   CommitHostInstallSourceOptions,
   StagedHostInstallSource,
@@ -118,6 +156,7 @@ const contenderOptions = {
 };
 
 const serviceOptions: InstallServiceOptions = {
+  windowsBootRunLevel: null,
   label: {
     id: "ai.traycer.host",
     displayName: "Traycer Host",
@@ -145,6 +184,8 @@ const stagedSource: StagedHostInstallSource = {
 
 afterEach(async () => {
   homeRef.current = "";
+  supervisorOpenGap.path = null;
+  supervisorOpenGap.step = null;
   adoptionMock.publish.mockReset();
   await Promise.all(
     roots.splice(0).map((root) => rm(root, { recursive: true, force: true })),
@@ -568,6 +609,7 @@ describe("CLI capability-consuming mutation facades", () => {
             contenderOptions,
             "desktop",
             {
+              freshWindowsSlot: false,
               environment: "production",
               staged: stagedSource,
               onProgress: () => undefined,
@@ -647,7 +689,7 @@ describe("CLI capability-consuming mutation facades", () => {
     const hostHomeDir = await freshHome();
     homeRef.current = hostHomeDir;
     const stopForRestart = vi
-      .fn<() => Promise<RestartStop>>()
+      .fn<ServiceController["stopForRestart"]>()
       .mockResolvedValue({ forcedRecycle: false });
     const onAuthorityVerified = vi.fn<() => void>();
     const forged = { hostHomeDir } as UpdateMutationCapability;
@@ -671,7 +713,7 @@ describe("CLI capability-consuming mutation facades", () => {
     homeRef.current = hostHomeDir;
     const order: string[] = [];
     const stopForRestart = vi
-      .fn<() => Promise<RestartStop>>()
+      .fn<ServiceController["stopForRestart"]>()
       .mockImplementation(async () => {
         order.push("actuator");
         throw new Error("stop failed");
@@ -707,6 +749,39 @@ describe("CLI capability-consuming mutation facades", () => {
     expect(order).toEqual(["boundary", "actuator"]);
     expect(onAuthorityVerified).toHaveBeenCalledTimes(1);
     expect(stopForRestart).toHaveBeenCalledTimes(1);
+  });
+
+  it("forwards strict cooperative shutdown mode to the stop actuator under the live capability", async () => {
+    const hostHomeDir = await freshHome();
+    homeRef.current = hostHomeDir;
+    const stopForRestart = vi
+      .fn<ServiceController["stopForRestart"]>()
+      .mockResolvedValue({ forcedRecycle: false });
+
+    const outcome = await withUpdateContender(
+      {
+        hostHomeDir,
+        reason: contenderOptions.reason,
+        waitMs: 0,
+        pollIntervalMs: 10,
+        admission: contenderOptions.admission,
+      },
+      (capability) =>
+        stopHostForRestartWithAttempt(
+          capability,
+          contenderOptions,
+          { stopForRestart },
+          serviceOptions.label,
+          { force: false, shutdownMode: "require-cooperative" },
+          null,
+        ),
+    );
+
+    expect(outcome.kind).toBe("ran");
+    expect(stopForRestart).toHaveBeenCalledWith(serviceOptions.label, {
+      force: false,
+      shutdownMode: "require-cooperative",
+    });
   });
 
   // `refreshHostServiceDefinitionWithAttempt`: the definition-only
@@ -965,4 +1040,52 @@ describe("stopHostServiceWithAttempt busy gate", () => {
     ).rejects.toBeDefined();
     expect(busyMock.assertIdle).not.toHaveBeenCalled();
   });
+});
+
+describe("withParkPreservingServiceTeardown supervisor open gap", () => {
+  // Windows has no open gap: without O_NOFOLLOW the reader looks first and
+  // answers absent before it opens.
+  it.skipIf(process.platform === "win32")(
+    "refuses before teardown or park advancement when a supervisor record lands after ENOENT",
+    async () => {
+      const hostHomeDir = await freshHome();
+      homeRef.current = hostHomeDir;
+      await writeParkedAttempt(hostHomeDir);
+      const parkedBefore = await readUpdateAttemptRecord(hostHomeDir);
+      const teardown = vi.fn(async () => undefined);
+      supervisorOpenGap.path = supervisorRecordPath(hostHomeDir);
+      supervisorOpenGap.step = () => writeSupervisorFixture("production");
+
+      await expect(
+        withLifecycleTeardownContender(
+          {
+            hostHomeDir,
+            reason: contenderOptions.reason,
+            waitMs: 0,
+            pollIntervalMs: 10,
+            readInstalledIdentity: async () => null,
+          },
+          (capability) =>
+            withParkPreservingServiceTeardown(
+              capability,
+              contenderOptions,
+              serviceOptions.label,
+              "disable",
+              null,
+              "unconditional",
+              false,
+              teardown,
+            ),
+        ),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+      });
+
+      expect(supervisorOpenGap.path).toBeNull();
+      expect(teardown).not.toHaveBeenCalled();
+      await expect(readUpdateAttemptRecord(hostHomeDir)).resolves.toEqual(
+        parkedBefore,
+      );
+    },
+  );
 });

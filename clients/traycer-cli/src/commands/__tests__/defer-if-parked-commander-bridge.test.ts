@@ -95,7 +95,14 @@ vi.mock("../host-free-port-and-restart", () => ({
   },
 }));
 
-// Only `runCommand` is replaced - it owns `process.exit`, so without this
+// Run the same Commander bridge inside or outside a Linux host cgroup.
+vi.mock("../../host/cgroup-relocation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../host/cgroup-relocation")>()),
+  relocateOutOfHostCgroupIfNeeded: async () => ({ kind: "not-needed" }),
+  acknowledgeRelocationEntry: () => undefined,
+}));
+
+// `runCommand` owns `process.exit`, so without this
 // `parseAsync` would tear down the test process instead of returning. The
 // command tree, the option definitions and the callbacks under test are all
 // the real ones.

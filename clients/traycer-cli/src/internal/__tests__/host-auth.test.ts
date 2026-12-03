@@ -1,3 +1,7 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import * as paths from "../../store/paths";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveHostAuth } from "../host-auth";
 import { config } from "../../config";
@@ -52,9 +56,23 @@ afterEach(() => {
 });
 
 describe("resolveHostAuth", () => {
+  it("reaches the personal credential reader in the same turn when the mode marker is absent", async () => {
+    const home = await mkdtemp(join(tmpdir(), "traycer-personal-auth-"));
+    const hostHome = vi.spyOn(paths, "hostHomeDir").mockReturnValue(home);
+    readMock.mockResolvedValue(storedCreds);
+    const auth = resolveHostAuth("required");
+    try {
+      expect(readMock).toHaveBeenCalledOnce();
+    } finally {
+      await auth;
+      hostHome.mockRestore();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it("returns token, the configured authnBaseUrl, and userId from the stored credentials during a dev-desktop run", async () => {
     readMock.mockResolvedValue(storedCreds);
-    expect(await resolveHostAuth()).toEqual({
+    expect(await resolveHostAuth("required")).toEqual({
       token: "stored-token",
       authnBaseUrl: config.authnBaseUrl,
       userId: "u1",
@@ -64,7 +82,7 @@ describe("resolveHostAuth", () => {
   it("uses the configured authnBaseUrl outside a dev-desktop run slot too (the file carries no URL)", async () => {
     delete process.env[DEV_DESKTOP_SLOT_ENV];
     readMock.mockResolvedValue(storedCreds);
-    expect(await resolveHostAuth()).toEqual({
+    expect(await resolveHostAuth("required")).toEqual({
       token: "stored-token",
       authnBaseUrl: config.authnBaseUrl,
       userId: "u1",
@@ -73,17 +91,17 @@ describe("resolveHostAuth", () => {
 
   it("returns null when no credentials are stored", async () => {
     readMock.mockResolvedValue(null);
-    expect(await resolveHostAuth()).toBeNull();
+    expect(await resolveHostAuth("required")).toBeNull();
   });
 
   it("returns null when the stored token is empty", async () => {
     readMock.mockResolvedValue({ ...storedCreds, token: "" });
-    expect(await resolveHostAuth()).toBeNull();
+    expect(await resolveHostAuth("required")).toBeNull();
   });
 
   it("regression: returns null instead of throwing when DEV_DESKTOP_SLOT sanitizes to an unusable slot", async () => {
     process.env[DEV_DESKTOP_SLOT_ENV] = "!!!";
     readMock.mockResolvedValue(storedCreds);
-    expect(await resolveHostAuth()).toBeNull();
+    expect(await resolveHostAuth("required")).toBeNull();
   });
 });

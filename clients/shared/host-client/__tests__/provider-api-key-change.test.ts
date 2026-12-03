@@ -23,7 +23,11 @@ import {
   type MockHandlerMap,
 } from "../mock/mock-host-messenger";
 import { mockLocalHostEntry } from "../mock/mock-host-directory";
-import { HostRpcError } from "../../host-transport/host-messenger";
+import {
+  HostRpcError,
+  HostTransportFailureError,
+  RetryableTransportError,
+} from "../../host-transport/host-messenger";
 import {
   changeProviderApiKey,
   changeProviderKeyRecordViaHttp,
@@ -33,6 +37,12 @@ import {
   type ProviderKeyRecordClient,
 } from "../provider-api-key-change";
 import { createAuthenticatedUserFixture } from "../../test-fixtures/authenticated-user";
+import {
+  HOST_RESTARTING_FATAL_CODE,
+  RPC_REQUEST_TIMEOUT_FATAL_CODE,
+} from "@traycer/protocol/framework/ws-protocol";
+import { SESSION_CLOSE_REQUEST_ID } from "@traycer/protocol/host-transport/remote/rpc-types";
+import { hostFatalError } from "../../host-transport/ws-rpc-client";
 import { hostV115MutationV20Fixtures } from "@traycer/protocol/host/__tests__/__fixtures__/host-v1.1.5-mutation-v20";
 
 const AUTHN_BASE = "https://auth.example.test";
@@ -68,6 +78,8 @@ const settleResponse = providersSettleApiKeyChangeResponseSchema.parse({
 });
 
 interface Rig {
+  /** This window's host directory; deleting the entry is the host leaving it. */
+  readonly directory: Map<string, typeof mockLocalHostEntry>;
   readonly client: HostClient<typeof hostRpcRegistry>;
   readonly host: HostClient<typeof hostRpcRegistry>;
   readonly messenger: MockHostMessenger<typeof hostRpcRegistry>;
@@ -94,7 +106,8 @@ function makeRig(
   begin: ProvidersBeginApiKeyChangeResponse | HostRpcError,
   settle:
     | Promise<ProvidersSettleApiKeyChangeResponse>
-    | ProvidersSettleApiKeyChangeResponse,
+    | ProvidersSettleApiKeyChangeResponse
+    | HostRpcError,
 ): Rig {
   const handlers: MockHandlerMap<typeof hostRpcRegistry> = {
     "providers.beginApiKeyChange": () => {
@@ -103,7 +116,10 @@ function makeRig(
     },
     "providers.setApiKey": () => legacyResponse,
     "providers.clearApiKey": () => legacyResponse,
-    "providers.settleApiKeyChange": () => settle,
+    "providers.settleApiKeyChange": () => {
+      if (settle instanceof HostRpcError) throw settle;
+      return settle;
+    },
   };
   const messenger = new MockHostMessenger({
     registry: hostRpcRegistry,
@@ -124,6 +140,7 @@ function makeRig(
   const context = requestContext(true);
   client.setRequestContext(context);
   const rig = {
+    directory,
     client,
     host: client.createRequesterForHostId(mockLocalHostEntry.hostId),
     messenger,
@@ -174,6 +191,17 @@ function recordBody(
     recordRevision: "4",
     personIntentNumber: "9",
   };
+}
+
+/** A settle the host never answered: the connection dropped after it was sent. */
+function hostWentAway(): HostTransportFailureError {
+  return new HostTransportFailureError({
+    code: "RPC_ERROR",
+    message: "synthetic connection lost",
+    requestId: "request-synthetic",
+    method: "providers.settleApiKeyChange",
+    fatalDetails: null,
+  });
 }
 
 function callParams(rig: Rig, method: string): unknown {
@@ -967,7 +995,7 @@ describe("changeProviderApiKey shared flow", () => {
     ).toBe(true);
   });
 
-  it("refuses a changed request context before settlement after the broker returns", async () => {
+  it("answers a record change whose request context was replaced before settlement as unconfirmed, never as a failure", async () => {
     const rig = makeRig(
       {
         mode: "record",
@@ -1011,13 +1039,364 @@ describe("changeProviderApiKey shared flow", () => {
       ),
     );
 
-    await expect(pending).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    expect(await pending).toEqual({ response: null, result: "unavailable" });
     expect(
       !rig.messenger.calls.some(
         (call) => call.method === "providers.settleApiKeyChange",
       ),
     ).toBe(true);
     replacement.release();
+  });
+
+  it.each([
+    { action: "set", apiKey: API_KEY },
+    { action: "clear" },
+  ] satisfies ProviderApiKeyChange[])(
+    "answers a $action whose record changed and whose settle got no answer from the host as unconfirmed",
+    async (change) => {
+      const rig = makeRig(
+        {
+          mode: "record",
+          changeToken: "opaque-change-token",
+          environmentId: ENVIRONMENT_FROM_HOST,
+        },
+        hostWentAway(),
+      );
+      installFetch(
+        async () =>
+          new Response(JSON.stringify(recordBody("cursor", change)), {
+            status: 200,
+          }),
+      );
+
+      const outcome = await changeProviderApiKey(
+        rig.host,
+        recordClient([]),
+        "cursor",
+        change,
+        null,
+      );
+
+      expect(outcome).toEqual({ response: null, result: "unavailable" });
+    },
+  );
+
+  it("answers a Set whose host left this window's directory after the record changed as unconfirmed", async () => {
+    const rig = makeRig(
+      {
+        mode: "record",
+        changeToken: "opaque-change-token",
+        environmentId: ENVIRONMENT_FROM_HOST,
+      },
+      settleResponse,
+    );
+    installFetch(async () => {
+      rig.directory.delete(mockLocalHostEntry.hostId);
+      return new Response(
+        JSON.stringify(
+          recordBody("cursor", { action: "set", apiKey: API_KEY }),
+        ),
+        { status: 200 },
+      );
+    });
+
+    const outcome = await changeProviderApiKey(
+      rig.host,
+      recordClient([]),
+      "cursor",
+      { action: "set", apiKey: API_KEY },
+      null,
+    );
+
+    expect(outcome).toEqual({ response: null, result: "unavailable" });
+    expect(callParams(rig, "providers.settleApiKeyChange")).toBeNull();
+  });
+
+  it("keeps a settle the host refused at its door a failure", async () => {
+    const refusal = {
+      code: "UNAUTHORIZED",
+      reason: "synthetic keys unavailable",
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+      retryable: true,
+      doorReason: "keys_unavailable",
+    } as const;
+    const rig = makeRig(
+      {
+        mode: "record",
+        changeToken: "opaque-change-token",
+        environmentId: ENVIRONMENT_FROM_HOST,
+      },
+      new RetryableTransportError({
+        code: "UNAUTHORIZED",
+        message: refusal.reason,
+        requestId: "request-synthetic",
+        method: "providers.settleApiKeyChange",
+        fatalDetails: refusal,
+        doorRefusal: refusal,
+        replaySafetyFromKey: false,
+      }),
+    );
+    installFetch(
+      async () =>
+        new Response(
+          JSON.stringify(
+            recordBody("cursor", { action: "set", apiKey: API_KEY }),
+          ),
+          { status: 200 },
+        ),
+    );
+
+    const failure = await failureInfo(
+      changeProviderApiKey(
+        rig.host,
+        recordClient([]),
+        "cursor",
+        { action: "set", apiKey: API_KEY },
+        null,
+      ),
+    );
+
+    expect(failure.code).toBe("UNAUTHORIZED");
+  });
+
+  function remoteRig(
+    details: Parameters<typeof hostFatalError>[0]["details"],
+    phase: "beforeRequest" | "afterRequest",
+  ): Rig {
+    const rig = makeRig(
+      {
+        mode: "record",
+        changeToken: "opaque-change-token",
+        environmentId: ENVIRONMENT_FROM_HOST,
+      },
+      hostFatalError(
+        { kind: "fatalError", details },
+        "request-synthetic",
+        "providers.settleApiKeyChange",
+        phase,
+      ),
+    );
+    installFetch(
+      async () =>
+        new Response(
+          JSON.stringify(
+            recordBody("cursor", { action: "set", apiKey: API_KEY }),
+          ),
+          { status: 200 },
+        ),
+    );
+    return rig;
+  }
+
+  it("keeps a settle a remote host refused at its door a failure", async () => {
+    const rig = remoteRig(
+      {
+        code: "UNAUTHORIZED",
+        reason: "synthetic not admitted",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+        retryable: true,
+        doorReason: "not_admitted",
+      },
+      "beforeRequest",
+    );
+
+    const failure = await failureInfo(
+      changeProviderApiKey(
+        rig.host,
+        recordClient([]),
+        "cursor",
+        { action: "set", apiKey: API_KEY },
+        null,
+      ),
+    );
+
+    expect(failure.code).toBe("RPC_ERROR");
+  });
+
+  it("keeps a settle a remote host refused without a door reason a failure", async () => {
+    const rig = remoteRig(
+      {
+        code: "TEAM_HOST_RECONNECTING",
+        reason: "synthetic membership changed",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+        retryable: true,
+      },
+      "beforeRequest",
+    );
+
+    const failure = await failureInfo(
+      changeProviderApiKey(
+        rig.host,
+        recordClient([]),
+        "cursor",
+        { action: "set", apiKey: API_KEY },
+        null,
+      ),
+    );
+
+    expect(failure.code).toBe("RPC_ERROR");
+  });
+
+  it("answers a settle cut off by the host's restart as unconfirmed", async () => {
+    const rig = remoteRig(
+      {
+        code: HOST_RESTARTING_FATAL_CODE,
+        reason: "synthetic restart",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+        retryable: true,
+      },
+      "afterRequest",
+    );
+
+    const outcome = await changeProviderApiKey(
+      rig.host,
+      recordClient([]),
+      "cursor",
+      { action: "set", apiKey: API_KEY },
+      null,
+    );
+
+    expect(outcome).toEqual({ response: null, result: "unavailable" });
+  });
+
+  it("answers a settle a remote host attests it never ran as unconfirmed", async () => {
+    const rig = remoteRig(
+      {
+        code: RPC_REQUEST_TIMEOUT_FATAL_CODE,
+        reason: "synthetic request timeout",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      },
+      "afterRequest",
+    );
+
+    const outcome = await changeProviderApiKey(
+      rig.host,
+      recordClient([]),
+      "cursor",
+      { action: "set", apiKey: API_KEY },
+      null,
+    );
+
+    expect(outcome).toEqual({ response: null, result: "unavailable" });
+  });
+
+  it("answers a settle whose remote session the caller closed as unconfirmed", async () => {
+    const rig = makeRig(
+      {
+        mode: "record",
+        changeToken: "opaque-change-token",
+        environmentId: ENVIRONMENT_FROM_HOST,
+      },
+      settleResponse,
+    );
+    installFetch(
+      async () =>
+        new Response(
+          JSON.stringify(
+            recordBody("cursor", { action: "set", apiKey: API_KEY }),
+          ),
+          { status: 200 },
+        ),
+    );
+    // As the remote session rejects a pending call when its caller closes it;
+    // the mock messenger would re-stamp the request id.
+    const closedHost: Pick<typeof rig.host, "request" | "getRequestContext"> = {
+      getRequestContext: () => rig.host.getRequestContext(),
+      request: (method, params) =>
+        method === "providers.settleApiKeyChange"
+          ? Promise.reject(
+              new HostRpcError({
+                code: "RPC_ERROR",
+                message: "Remote session closed",
+                requestId: SESSION_CLOSE_REQUEST_ID,
+                method: "",
+                fatalDetails: null,
+              }),
+            )
+          : rig.host.request(method, params),
+    };
+
+    const outcome = await changeProviderApiKey(
+      closedHost,
+      recordClient([]),
+      "cursor",
+      { action: "set", apiKey: API_KEY },
+      null,
+    );
+
+    expect(outcome).toEqual({ response: null, result: "unavailable" });
+  });
+
+  it("keeps a settle the host refused a failure", async () => {
+    const rig = makeRig(
+      {
+        mode: "record",
+        changeToken: "opaque-change-token",
+        environmentId: ENVIRONMENT_FROM_HOST,
+      },
+      new HostRpcError({
+        code: "RPC_ERROR",
+        message: "synthetic host refusal",
+        requestId: "request-synthetic",
+        method: "providers.settleApiKeyChange",
+        fatalDetails: null,
+      }),
+    );
+    installFetch(
+      async () =>
+        new Response(
+          JSON.stringify(
+            recordBody("cursor", { action: "set", apiKey: API_KEY }),
+          ),
+          { status: 200 },
+        ),
+    );
+
+    const failure = await failureInfo(
+      changeProviderApiKey(
+        rig.host,
+        recordClient([]),
+        "cursor",
+        { action: "set", apiKey: API_KEY },
+        null,
+      ),
+    );
+
+    expect(failure.code).toBe("RPC_ERROR");
+  });
+
+  it("keeps a Clear with no record a failure when its settle gets no answer: nothing changed in the environment", async () => {
+    const rig = makeRig(
+      {
+        mode: "record",
+        changeToken: "opaque-change-token",
+        environmentId: ENVIRONMENT_FROM_HOST,
+      },
+      hostWentAway(),
+    );
+    installFetch(
+      async () =>
+        new Response(JSON.stringify({ code: "profile_record_not_found" }), {
+          status: 404,
+        }),
+    );
+
+    const failure = await failureInfo(
+      changeProviderApiKey(
+        rig.host,
+        recordClient([]),
+        "cursor",
+        { action: "clear" },
+        null,
+      ),
+    );
+
+    expect(failure.code).toBe("RPC_ERROR");
   });
 
   it("declares JSON on the set and on the clear, whose body is an empty object", async () => {

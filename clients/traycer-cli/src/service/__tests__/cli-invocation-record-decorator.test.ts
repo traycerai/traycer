@@ -113,6 +113,7 @@ function baseController(
     restart: unimplemented,
     stopForRestart: unimplemented,
     relaunchAfterRestart: unimplemented,
+    relaunchRegistration: unimplemented,
     hostStartAdoptionLabel: unimplemented,
     retireCompetingRegistration: unimplemented,
     takeoverDesktopRegistration: unimplemented,
@@ -142,6 +143,7 @@ describe("withCliInvocationRecord", () => {
       }),
     );
     await controller.install({
+      windowsBootRunLevel: null,
       label,
       cli: { command: "/abs/traycer", args: [] },
       enableLinger: false,
@@ -173,6 +175,7 @@ describe("withCliInvocationRecord", () => {
     );
     await expect(
       controller.install({
+        windowsBootRunLevel: null,
         label,
         cli: { command: "/abs/traycer", args: [] },
         enableLinger: false,
@@ -384,6 +387,7 @@ describe("createServiceController wiring", () => {
     mocks.callRegister = false;
     const controller = createServiceController();
     await controller.install({
+      windowsBootRunLevel: null,
       label,
       cli: { command: "/abs/traycer", args: [] },
       enableLinger: false,
@@ -409,6 +413,7 @@ describe("createServiceController wiring", () => {
     mocks.callUninstall = false;
     const controller = createServiceController();
     await controller.install({
+      windowsBootRunLevel: null,
       label,
       cli: { command: "/abs/traycer", args: [] },
       enableLinger: false,

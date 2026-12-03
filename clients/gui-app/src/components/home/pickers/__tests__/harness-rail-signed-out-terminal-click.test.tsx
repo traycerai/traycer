@@ -394,7 +394,6 @@ function renderPicker(): RenderedPicker {
       serviceTier: "",
     },
     onSettingsChange: null,
-    tuiOnly: false,
     chatLineCarriesAutoMode: null,
     ultracodeCarried: false,
     hostId: HOST_ID,
@@ -415,8 +414,6 @@ function renderPicker(): RenderedPicker {
           maxModeContext={{ kind: "none" }}
           withServiceTier={false}
           withReasoning
-          tuiOnly={false}
-          lockedHarnessId={null}
           disabled={false}
           registerActivation={false}
           createProfileHostId={null}
@@ -460,6 +457,10 @@ describe("a click on a rail tab whose Terminal login is signed out", () => {
 
     expect(store.getState().selection.harnessId).toBe("claude");
     expect(store.getState().selection.profileId).toBe("work-uuid");
+    // The rail adopted the only account there was: not an account pick.
+    expect(
+      useComposerHarnessMemoryStore.getState().lastExplicitProfileByHarness,
+    ).toEqual({});
   });
 
   it("commits nothing for two signed-in managed profiles: the person picks", async () => {
@@ -480,6 +481,37 @@ describe("a click on a rail tab whose Terminal login is signed out", () => {
       modelSlug: "codex-main",
       profileId: null,
     });
+  });
+
+  it("a model row after a browse-only click leaves a new composer's account to the default", async () => {
+    mocks.providers = [
+      claudeWithSignedOutTerminal([
+        { profileId: "work-uuid", signedIn: true },
+        { profileId: "side-uuid", signedIn: true },
+      ]),
+    ];
+    useComposerHarnessMemoryStore
+      .getState()
+      .recordProfileSelection(HOST_ID, "claude", "side-uuid");
+    const { store } = renderPicker();
+    store.getState().setCatalog({
+      ...store.getState().catalog,
+      defaultsSignedOutAccount: true,
+    });
+    await openPicker();
+    fireEvent.click(screen.getByRole("tab", { name: "Claude" }));
+
+    fireEvent.click(screen.getByRole("option", { name: /claude-main/ }));
+
+    expect(store.getState().selection).toMatchObject({
+      harnessId: "claude",
+      modelSlug: "claude-main",
+      profileId: null,
+    });
+    expect(store.getState().accountChosen).toBe(false);
+    const memory = useComposerHarnessMemoryStore.getState();
+    expect(memory.resolveLastProfile(HOST_ID, "claude")).toBe("side-uuid");
+    expect(memory.lastExplicitProfileByHarness).toEqual({});
   });
 
   it("commits nothing while no managed profile is signed in: the tab is dimmed", async () => {

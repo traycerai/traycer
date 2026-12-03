@@ -1176,7 +1176,6 @@ function TaskAgentRow(props: {
     epicId: taskId,
     nodeId: node.id,
     nodeName: node.title,
-    openableType: live?.kind ?? "chat",
     ownerHostId: live?.hostId ?? null,
     ownerUserId: live?.userId ?? null,
     sessionHostId,

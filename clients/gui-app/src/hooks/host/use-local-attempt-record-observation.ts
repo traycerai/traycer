@@ -33,7 +33,9 @@ import { useRunnerHostOrNull } from "@/providers/use-runner-host";
  */
 export function useLocalAttemptRecordObservation(
   hostId: string | null,
-): FleetUpdateRecordObservation | null {
+):
+  | (FleetUpdateRecordObservation & { readonly activationPollArmed: boolean })
+  | null {
   const management = useRunnerHostOrNull()?.hostManagement ?? null;
   const options = hostControllerStatusQueryOptions(management);
   const query = useQuery({
@@ -41,9 +43,18 @@ export function useLocalAttemptRecordObservation(
     enabled: options.enabled && hostId !== null,
   });
   if (hostId === null) return null;
-  return recordObservationFromLocalAttempt({
+  const observation = recordObservationFromLocalAttempt({
     hostId,
     localAttempt: query.data?.localAttempt ?? null,
     observedAtMs: query.dataUpdatedAt,
   });
+  return observation === null
+    ? null
+    : {
+        ...observation,
+        activationPollArmed:
+          observation.phase === "waiting-to-activate" &&
+          query.data?.localAttempt?.activationInstallGeneration !== undefined &&
+          query.data.activationPollGeneration !== undefined,
+      };
 }

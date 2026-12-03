@@ -1,4 +1,5 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useHostBinding } from "@/lib/host";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { authQueryKeys } from "@/lib/query-keys";
@@ -10,6 +11,7 @@ export function useHostOwnership(hostId: string | null, enabled: boolean) {
   return useQuery(
     queryOptions({
       queryKey: authQueryKeys.hostOwnership(auth, userId, hostId),
+      meta: signInReadMeta(userId, null),
       enabled: enabled && auth !== null && userId !== null && hostId !== null,
       retry: false,
       queryFn: async () => {

@@ -2620,6 +2620,28 @@ describe("an expanded canvas is the same editor the tile rendered", () => {
       expect(within(dialog).getByText("Grace")).toBeTruthy();
     });
 
+    it("announces the reader for as long as the canvas is open, wherever the pointer is", () => {
+      const awareness = new Awareness(new Y.Doc());
+      mountExpandable({ awareness });
+      const pane = screen.getByRole("group", { name: "Canvas pane" });
+
+      expect(awareness.getLocalState()).toMatchObject({
+        user: { name: "Ada", color: "#112233" },
+      });
+
+      fireEvent.pointerMove(pane, { clientX: 40, clientY: 50 });
+      fireEvent.pointerLeave(pane);
+
+      expect(awareness.getLocalState()).toMatchObject({
+        canvasCursor: null,
+        user: { name: "Ada", color: "#112233" },
+      });
+
+      cleanup();
+
+      expect(awareness.getLocalState()).toMatchObject({ user: null });
+    });
+
     it("publishes the reader's own pointer from the expanded canvas", () => {
       const awareness = new Awareness(new Y.Doc());
       mountExpandable({ awareness });

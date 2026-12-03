@@ -55,15 +55,17 @@ function resolveGui(
   });
 }
 
+/** The legacy side: a role claim `cafe0001-term` held by a chat no listed row names. */
 function resolveAcrossBoundary(
   referenceId: string,
   chats: ReadonlyArray<ListedChatRow>,
-  terminals: ReadonlyArray<AgentTreeRecord>,
 ): AgentReferenceResolution {
   return resolveAgentReference({
     referenceId,
-    records: terminals,
-    roleClaimsByAgentId: NO_CLAIMS,
+    records: [agentRecord("holder-chat", "chat", "Holder")],
+    roleClaimsByAgentId: {
+      "holder-chat": [roleClaim("cafe0001-term", "holder-chat")],
+    },
     chats,
   });
 }
@@ -201,18 +203,7 @@ describe("resolveAgentReference: a row with no owner on record", () => {
   });
 });
 
-describe("resolveAgentReference: the boundary with role claims and terminal agents", () => {
-  const terminal = agentRecord("cafe0001-term", "terminal-agent", "Terminal");
-
-  it("draws a terminal agent's chip with no listed chat in play", () => {
-    expect(resolveAcrossBoundary("cafe0001", [], [terminal])).toMatchObject({
-      kind: "legacy",
-      label: "Terminal",
-      agent: { id: "cafe0001-term" },
-      roleClaim: null,
-    });
-  });
-
+describe("resolveAgentReference: the boundary with role claims", () => {
   it("draws a role claim's chip with the claim's role as its label", () => {
     const holder = agentRecord("holder-chat", "chat", "Holder");
     const claim = roleClaim(
@@ -237,20 +228,17 @@ describe("resolveAgentReference: the boundary with role claims and terminal agen
   it("gives an exact legacy match beside a GUI prefix to the legacy chip", () => {
     const longer = chatRow("storage-1", "cafe0001-term-longer", "owner-1");
 
-    expect(
-      resolveAcrossBoundary("cafe0001-term", [longer], [terminal]),
-    ).toMatchObject({
+    expect(resolveAcrossBoundary("cafe0001-term", [longer])).toMatchObject({
       kind: "legacy",
-      agent: { id: "cafe0001-term" },
+      agent: { id: "holder-chat" },
+      roleClaim: { claimId: "cafe0001-term" },
     });
   });
 
   it("gives a GUI whole match beside a legacy prefix to the listed chat", () => {
     const whole = chatRow("storage-1", "cafe0001", "owner-1");
 
-    expect(
-      resolveAcrossBoundary("cafe0001", [whole], [terminal]),
-    ).toMatchObject({
+    expect(resolveAcrossBoundary("cafe0001", [whole])).toMatchObject({
       kind: "listed-chat",
       chat: { record: { id: "storage-1" } },
     });
@@ -259,7 +247,7 @@ describe("resolveAgentReference: the boundary with role claims and terminal agen
   it("ties a GUI whole match with a legacy exact match", () => {
     const same = chatRow("storage-1", "cafe0001-term", "owner-1");
 
-    expect(resolveAcrossBoundary("cafe0001-term", [same], [terminal])).toEqual({
+    expect(resolveAcrossBoundary("cafe0001-term", [same])).toEqual({
       kind: "tie",
     });
   });
@@ -267,7 +255,7 @@ describe("resolveAgentReference: the boundary with role claims and terminal agen
   it("ties a GUI prefix and a legacy prefix that name different targets", () => {
     const gui = chatRow("storage-1", "cafe0001-gui", "owner-1");
 
-    expect(resolveAcrossBoundary("cafe0001", [gui], [terminal])).toEqual({
+    expect(resolveAcrossBoundary("cafe0001", [gui])).toEqual({
       kind: "tie",
     });
   });
@@ -351,11 +339,9 @@ describe("resolveAgentReference: the boundary with role claims and terminal agen
 
   it("resolves nothing when neither side matches", () => {
     expect(
-      resolveAcrossBoundary(
-        "00000000",
-        [chatRow("storage-1", null, "owner-1")],
-        [terminal],
-      ),
+      resolveAcrossBoundary("00000000", [
+        chatRow("storage-1", null, "owner-1"),
+      ]),
     ).toEqual({ kind: "none" });
   });
 });
@@ -363,7 +349,7 @@ describe("resolveAgentReference: the boundary with role claims and terminal agen
 describe("resolveLegacyAgentReference", () => {
   const chatA = agentRecord("AbCd1234-aaaa", "chat", "Chat A");
   const chatB = agentRecord("abcd1234-aaaa-bbbb", "chat", "Chat B");
-  const terminal = agentRecord("77777777-term", "terminal-agent", "Terminal");
+  const chatT = agentRecord("77777777-term", "chat", "Chat T");
 
   function legacy(
     referenceId: string,
@@ -398,8 +384,8 @@ describe("resolveLegacyAgentReference", () => {
     expect(legacy("abcd1234", [chatA, chatB], NO_CLAIMS)).toBeNull();
   });
 
-  it("takes a unique prefix over chats, terminal agents and role claims alike", () => {
-    expect(legacy("77777777", [chatA, terminal], NO_CLAIMS)).toMatchObject({
+  it("takes a unique prefix over chats and role claims alike", () => {
+    expect(legacy("77777777", [chatA, chatT], NO_CLAIMS)).toMatchObject({
       agent: { id: "77777777-term" },
     });
     const claim = roleClaim("55555555-0000-4000-8000-000000000001", chatA.id);
@@ -410,13 +396,10 @@ describe("resolveLegacyAgentReference", () => {
   });
 
   it("does not single out a chat that a role claim's id also begins with", () => {
-    const claim = roleClaim(
-      "abcd1234-0000-4000-8000-000000000001",
-      terminal.id,
-    );
+    const claim = roleClaim("abcd1234-0000-4000-8000-000000000001", chatT.id);
 
     expect(
-      legacy("abcd1234", [chatA, terminal], { [terminal.id]: [claim] }),
+      legacy("abcd1234", [chatA, chatT], { [chatT.id]: [claim] }),
     ).toBeNull();
   });
 });

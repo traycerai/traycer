@@ -9,6 +9,7 @@ import {
   type AuthService,
 } from "@/lib/auth/auth-service";
 import { useHostBinding } from "@/lib/host";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { SANDBOX_COST_REFRESH_MS } from "@/hooks/sandboxes/refresh-sandbox-cost-queries";
@@ -92,6 +93,7 @@ function sandboxCostsQueryOptions(
   }
   return queryOptions<UserSandboxCost | null>({
     queryKey: sandboxQueryKeys.costs(auth, userId),
+    meta: signInReadMeta(userId, null),
     queryFn: () => readSandboxCosts(auth, userId),
     enabled,
     retry: false,

@@ -60,11 +60,11 @@ describe("openSource", () => {
     }
   });
 
-  it("keeps legacy chat/tui vocabulary reaching the Agent category", () => {
+  it("keeps legacy chat vocabulary reaching the Agent category", () => {
     const items = readSyncItems(openSource.getItems(ctx("group-1")));
     const agents = items.find((item) => item.label === "Agents");
     expect(agents).toBeDefined();
-    for (const legacy of ["chat", "chats", "tui", "terminal", "agent"]) {
+    for (const legacy of ["chat", "chats", "agent"]) {
       expect(agents?.keywords).toContain(legacy);
     }
   });

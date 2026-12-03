@@ -45,7 +45,6 @@ import {
   answerListWith,
   artifactProjection,
   listedRefRow,
-  listedTuiAgent,
   openEpicListing,
   referencedAgent,
   resolveCalls,
@@ -74,7 +73,6 @@ const PUBLIC_A = AGENT_ID;
 const CHAT_A_ID = "b1c2d3e4-1111-4222-8333-444455556666";
 const CHAT_B_ID = "c7d8e9f0-aaaa-4bbb-8ccc-ddddeeeeffff";
 const CHAT_C_ID = "d3e4f5a6-1111-4222-8333-444455556666";
-const TERMINAL_ID = "e5f6a7b8-1234-4abc-8def-0123456789ab";
 const CLAIM_SUFFIX = "-aaaa-4bbb-8ccc-ddddeeeeffff";
 const NOTHING_ID = "9f9f9f9f-8888-4777-8666-555544443333";
 
@@ -181,11 +179,10 @@ vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
 }));
 
 vi.mock("@/hooks/epic/use-epic-agent-open-ref", () => ({
-  useEpicAgentOpenRef:
-    (args: { readonly nodeId: string; readonly type: string }) => () => ({
-      id: args.nodeId,
-      type: args.type,
-    }),
+  useEpicAgentOpenRef: (args: { readonly nodeId: string }) => () => ({
+    id: args.nodeId,
+    type: "chat",
+  }),
 }));
 
 const { reference, answerReference } = createReferenceHost(mocks.request);
@@ -325,7 +322,7 @@ afterEach(() => {
 
 describe("a listed chat named by its public id", () => {
   function listedByPublicId(): OpenEpicStoreHandle {
-    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    const handle = openEpicListing({ chats: [CHAT_A] });
     statePublicIds(handle, [{ chatId: CHAT_A_ID, publicId: PUBLIC_A }]);
     return handle;
   }
@@ -403,7 +400,7 @@ describe("a listed chat named by its public id", () => {
 
 describe("a listed chat's chip gestures", () => {
   function listedByPublicId(): OpenEpicStoreHandle {
-    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    const handle = openEpicListing({ chats: [CHAT_A] });
     statePublicIds(handle, [{ chatId: CHAT_A_ID, publicId: PUBLIC_A }]);
     return handle;
   }
@@ -459,7 +456,7 @@ describe("a listed chat's chip gestures", () => {
   });
 });
 
-describe("a role claim or terminal agent chip", () => {
+describe("a role claim chip", () => {
   const ROLE_CLAIM_ID = `7c1d2e3f${CLAIM_SUFFIX}`;
   const cases = [
     {
@@ -472,19 +469,8 @@ describe("a role claim or terminal agent chip", () => {
         };
         return openEpicListing({
           chats: [chatProjection(CHAT_B_ID, "Planner"), CHAT_A],
-          tuiAgents: [],
         });
       },
-    },
-    {
-      name: "a terminal agent",
-      prefix: TERMINAL_ID.slice(0, 8),
-      openedId: TERMINAL_ID,
-      install: (): OpenEpicStoreHandle =>
-        openEpicListing({
-          chats: [CHAT_A],
-          tuiAgents: [listedTuiAgent(TERMINAL_ID)],
-        }),
     },
   ];
 
@@ -587,7 +573,6 @@ describe("a tie between a listed chat and a role claim", () => {
     };
     const handle = openEpicListing({
       chats: [chatProjection(CHAT_B_ID, "Planner"), CHAT_A],
-      tuiAgents: [],
     });
     statePublicIds(handle, [{ chatId: CHAT_A_ID, publicId: claimedId }]);
     const { container } = renderMarkdown(
@@ -613,7 +598,6 @@ describe("a tie between a listed chat and a role claim", () => {
     };
     const handle = openEpicListing({
       chats: [chatProjection(CHAT_B_ID, "Planner"), CHAT_A],
-      tuiAgents: [],
     });
     statePublicIds(handle, [{ chatId: CHAT_A_ID, publicId: claimedId }]);
     holdThreads(queryClient, [threadSummary(claimedId, "A held thread")], {
@@ -643,7 +627,6 @@ describe("a role claim on a storage id the list holds under one owner", () => {
     };
     const handle = openEpicListing({
       chats: [{ ...CHAT_A, userId: owner }],
-      tuiAgents: [],
     });
     answerListWith(handle, [
       listedRefRow({
@@ -697,7 +680,7 @@ describe("two owners' chats under one storage id", () => {
   const SECOND_OWNER = "owner-key-2";
 
   function listedUnderTwoOwners(): OpenEpicStoreHandle {
-    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    const handle = openEpicListing({ chats: [CHAT_A] });
     answerListWith(handle, [
       listedRefRow({
         chatId: CHAT_A_ID,
@@ -755,7 +738,7 @@ describe.each([
   }
 
   it("opens a chat that is the old lookup's winner, with no expectation and no request", async () => {
-    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    const handle = openEpicListing({ chats: [CHAT_A] });
     renderMarkdown(handle, `Ask ${CHAT_A_ID} now.`);
 
     clickOffline(await chipOfChatA());
@@ -769,7 +752,7 @@ describe.each([
   });
 
   it("opens nothing for a chat drawn only by its listed public id", async () => {
-    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    const handle = openEpicListing({ chats: [CHAT_A] });
     statePublicIds(handle, [{ chatId: CHAT_A_ID, publicId: PUBLIC_A }]);
     renderMarkdown(handle, `Ask ${PUBLIC_A} now.`);
 
@@ -786,7 +769,7 @@ describe.each([
     mocks.roleClaims.current = {
       [CHAT_A_ID]: [roleClaim(`${prefix}${CLAIM_SUFFIX}`, CHAT_A_ID)],
     };
-    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    const handle = openEpicListing({ chats: [CHAT_A] });
     renderMarkdown(handle, `Ask ${prefix} now.`);
 
     clickOffline(await chipOfChatA());
@@ -798,8 +781,8 @@ describe.each([
 });
 
 // A host without the method draws no such chip: `task-reference-chip.test.tsx`.
-describe("a click on a chip the host answered, once the host is not connected", () => {
-  it("opens nothing, asking nothing more", async () => {
+describe("a chip the host answered, once the host is not connected", () => {
+  it("is drawn as the text as written, so nothing opens and nothing more is asked", async () => {
     answerReference(
       referencedAgent({
         taskId: OPEN_TASK_ID,
@@ -808,19 +791,18 @@ describe("a click on a chip the host answered, once the host is not connected", 
       }),
       {},
     );
-    renderMarkdown(
-      openEpicListing({ chats: [], tuiAgents: [] }),
-      `Ask ${PUBLIC_A} now.`,
-    );
+    renderMarkdown(openEpicListing({ chats: [] }), `Ask ${PUBLIC_A} now.`);
     const chip = await chipOfChatA();
     const askedAtDraw = resolveCalls(mocks.request);
 
     act(() => {
       setHostReady(false);
     });
+    // The answer is kept only while the lookup can run: the chip is gone.
+    expect(chip.isConnected).toBe(false);
+    expect(screen.queryByRole("button")).toBeNull();
     fireEvent.click(chip);
 
-    expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
     expect(mocks.openTile).not.toHaveBeenCalled();
     expect(resolveCalls(mocks.request)).toBe(askedAtDraw);
   });
@@ -833,7 +815,7 @@ describe("a re-check that cannot answer", () => {
   ] as const)(
     "opens nothing and asks no second time after %s",
     async (_name, failure) => {
-      const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+      const handle = openEpicListing({ chats: [CHAT_A] });
       statePublicIds(handle, [{ chatId: CHAT_A_ID, publicId: PUBLIC_A }]);
       renderMarkdown(handle, `Ask ${PUBLIC_A} now.`);
       const chip = await chipOfChatA();
@@ -855,7 +837,6 @@ describe("a click reads the listed chat as it stands then", () => {
   it("opens a chat with no owner on record directly: no request and no expectation", async () => {
     const handle = openEpicListing({
       chats: [{ ...CHAT_A, userId: null }],
-      tuiAgents: [],
     });
     renderMarkdown(handle, `Ask ${CHAT_A_ID} now.`);
 
@@ -881,7 +862,6 @@ describe("a click reads the listed chat as it stands then", () => {
     );
     const handle = openEpicListing({
       chats: [{ ...CHAT_A, userId: null }],
-      tuiAgents: [],
     });
     renderMarkdown(handle, `Ask ${CHAT_A_ID} now.`);
     const chip = await chipOfChatA();
@@ -906,7 +886,7 @@ describe("a click reads the listed chat as it stands then", () => {
   });
 
   it("opens nothing, and says the agent could not be identified, for a row removed after the chip was drawn", async () => {
-    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    const handle = openEpicListing({ chats: [CHAT_A] });
     renderMarkdown(handle, `Ask ${CHAT_A_ID} now.`);
     const chip = await chipOfChatA();
 
@@ -925,7 +905,7 @@ describe("a click reads the listed chat as it stands then", () => {
 
 describe("a click reads the list's rows as they stand then", () => {
   function listedByPublicId(): OpenEpicStoreHandle {
-    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    const handle = openEpicListing({ chats: [CHAT_A] });
     statePublicIds(handle, [{ chatId: CHAT_A_ID, publicId: PUBLIC_A }]);
     return handle;
   }
@@ -982,7 +962,7 @@ describe("a click reads the list's rows as they stand then", () => {
   );
 
   it("does not open a chip drawn from an owned row directly, or ask the host, once the chat lost its owner", async () => {
-    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    const handle = openEpicListing({ chats: [CHAT_A] });
     renderMarkdown(handle, `Ask ${CHAT_A_ID} now.`);
     const chip = await chipOfChatA();
 
@@ -1006,7 +986,7 @@ describe("a click reads the list's rows as they stand then", () => {
 
 describe("an offline click on the old lookup's winner", () => {
   it("opens nothing when an artifact of the task has the chat's id", async () => {
-    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    const handle = openEpicListing({ chats: [CHAT_A] });
     handle.store.setState({
       artifacts: {
         allIds: [CHAT_A_ID],
@@ -1024,29 +1004,8 @@ describe("an offline click on the old lookup's winner", () => {
     expect(mocks.request).not.toHaveBeenCalled();
   });
 
-  it("opens nothing when a terminal agent took the chat's id after the chip was drawn", async () => {
-    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
-    renderMarkdown(handle, `Ask ${CHAT_A_ID} now.`);
-    const chip = await chipOfChatA();
-    act(() => setHostReady(false));
-
-    act(() => {
-      handle.store.setState({
-        tuiAgents: {
-          allIds: [CHAT_A_ID],
-          byId: { [CHAT_A_ID]: listedTuiAgent(CHAT_A_ID) },
-        },
-      });
-      fireEvent.click(chip);
-    });
-
-    expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
-    expect(mocks.openTile).not.toHaveBeenCalled();
-    expect(mocks.request).not.toHaveBeenCalled();
-  });
-
   it("opens nothing when another owner's chat is listed under the chat's id after the chip was drawn", async () => {
-    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    const handle = openEpicListing({ chats: [CHAT_A] });
     renderMarkdown(handle, `Ask ${CHAT_A_ID} now.`);
     const chip = await chipOfChatA();
     act(() => setHostReady(false));
@@ -1072,7 +1031,7 @@ describe("an offline click on the old lookup's winner", () => {
 describe("whether the host can be asked is decided before the click", () => {
   it("opens nothing when the host's support for the method is not known yet, even for the old lookup's winner", async () => {
     resetNegotiatedManifests();
-    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    const handle = openEpicListing({ chats: [CHAT_A] });
     renderMarkdown(handle, `Ask ${CHAT_A_ID} now.`);
 
     fireEvent.click(await chipOfChatA());
@@ -1086,7 +1045,7 @@ describe("whether the host can be asked is decided before the click", () => {
     it.each(["connecting", "reconnecting", "closed"] as const)(
       "takes the offline rule on a %s link: the old lookup's winner opens unpinned, with no request",
       async (status) => {
-        const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+        const handle = openEpicListing({ chats: [CHAT_A] });
         renderMarkdown(handle, `Ask ${CHAT_A_ID} now.`);
         const chip = await chipOfChatA();
 
@@ -1100,7 +1059,7 @@ describe("whether the host can be asked is decided before the click", () => {
     );
 
     it("refuses a chip drawn only by its public id, with no request", async () => {
-      const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+      const handle = openEpicListing({ chats: [CHAT_A] });
       statePublicIds(handle, [{ chatId: CHAT_A_ID, publicId: PUBLIC_A }]);
       renderMarkdown(handle, `Ask ${PUBLIC_A} now.`);
       const chip = await chipOfChatA();
@@ -1122,7 +1081,7 @@ describe("whether the host can be asked is decided before the click", () => {
         }),
         {},
       );
-      const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+      const handle = openEpicListing({ chats: [CHAT_A] });
       statePublicIds(handle, [{ chatId: CHAT_A_ID, publicId: PUBLIC_A }]);
       renderMarkdown(handle, `Ask ${PUBLIC_A} now.`);
       const chip = await chipOfChatA();
@@ -1145,7 +1104,7 @@ describe("whether the host can be asked is decided before the click", () => {
   ] as const)(
     "has no fallback for the old lookup's winner once a re-check started and ended in %s",
     async (_name, failure) => {
-      const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+      const handle = openEpicListing({ chats: [CHAT_A] });
       renderMarkdown(handle, `Ask ${CHAT_A_ID} now.`);
       const chip = await chipOfChatA();
       reference.current = failure;
@@ -1163,7 +1122,7 @@ describe("whether the host can be asked is decided before the click", () => {
 
 describe("a listed chat's tooltip", () => {
   it("is its label only, naming neither the storage id nor the public id", async () => {
-    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    const handle = openEpicListing({ chats: [CHAT_A] });
     statePublicIds(handle, [{ chatId: CHAT_A_ID, publicId: PUBLIC_A }]);
     renderMarkdown(handle, `Ask ${PUBLIC_A} now.`);
 
@@ -1189,7 +1148,7 @@ describe("a chip after the signed-in viewer changed", () => {
 
   it("draws the previous viewer's chat as written, by public id and by storage id, and a late snapshot asked for that viewer does not bring it back", async () => {
     const previousViewer = signedInViewerId();
-    const handle = openEpicListing({ chats: [], tuiAgents: [] });
+    const handle = openEpicListing({ chats: [] });
     const previousViewersRow = listedRefRow({
       chatId: CHAT_A_ID,
       ownerUserId: previousViewer,
@@ -1203,6 +1162,7 @@ describe("a chip after the signed-in viewer changed", () => {
         {
           ...streamedChatRecord(CHAT_A_ID, previousViewer, "Fix the build"),
           docResident: false,
+          evicted: false,
         },
       ],
       null,
@@ -1253,7 +1213,7 @@ describe("a chat recreated under another owner while the list was in flight", ()
   const SECOND_OWNER = "owner-key-2";
 
   it("is one chip for the new owner's row, not a tie with the previous owner's row the older snapshot still lists, and opens that owner's chat", async () => {
-    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    const handle = openEpicListing({ chats: [CHAT_A] });
     const issuedAt = handle.store.getState().chatRecordRefs.seq;
 
     // The list request has left; its snapshot will hold (OWNER_KEY, chat).
@@ -1407,7 +1367,6 @@ describe("a click when the serving host's chat.subscribe is below the open expec
     };
     const handle = openEpicListing({
       chats: [CHAT_A, chatProjection(CHAT_B_ID, "Review it")],
-      tuiAgents: [],
     });
     const held = await clickAndHold(handle, PREFIX, BELOW_EXPECTATION);
 
@@ -1424,7 +1383,7 @@ describe("a click when the serving host's chat.subscribe is below the open expec
   });
 
   it("opens nothing when the chat was removed and listed again with a public id while the re-check was pending", async () => {
-    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    const handle = openEpicListing({ chats: [CHAT_A] });
     const held = await clickAndHold(handle, CHAT_A_ID, BELOW_EXPECTATION);
     act(() => {
       handle.store.setState({ chats: { allIds: [], byId: {} } });
@@ -1451,7 +1410,7 @@ describe("a click when the serving host's chat.subscribe is below the open expec
   });
 
   it("opens nothing when agent roles were turned off while the re-check was pending", async () => {
-    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    const handle = openEpicListing({ chats: [CHAT_A] });
     const held = await clickAndHold(handle, CHAT_A_ID, BELOW_EXPECTATION);
     act(() => {
       setAgentRolesEnabled(false);
@@ -1468,7 +1427,7 @@ describe("a click when the serving host's chat.subscribe is below the open expec
 
   it("opens unpinned for a click made with agent roles off that nothing changes while the re-check is pending", async () => {
     mocks.agentRoles.enabled = false;
-    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    const handle = openEpicListing({ chats: [CHAT_A] });
     const held = await clickAndHold(handle, CHAT_A_ID, BELOW_EXPECTATION);
 
     await held.releaseAndSettle();
@@ -1480,7 +1439,7 @@ describe("a click when the serving host's chat.subscribe is below the open expec
 
   it("opens nothing when agent roles were turned on and off again while the re-check was pending", async () => {
     mocks.agentRoles.enabled = false;
-    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    const handle = openEpicListing({ chats: [CHAT_A] });
     const held = await clickAndHold(handle, CHAT_A_ID, BELOW_EXPECTATION);
     act(() => {
       setAgentRolesEnabled(true);
@@ -1503,7 +1462,7 @@ describe("a click when the serving host's chat.subscribe is below the open expec
     "opens nothing when agent roles changed %s and the chip was pressed again while the re-check was pending",
     async (_changes, settings) => {
       mocks.agentRoles.enabled = false;
-      const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+      const handle = openEpicListing({ chats: [CHAT_A] });
       const held = await clickAndHold(handle, CHAT_A_ID, BELOW_EXPECTATION);
       for (const enabled of settings) {
         act(() => {
@@ -1523,7 +1482,7 @@ describe("a click when the serving host's chat.subscribe is below the open expec
   );
 
   it("opens nothing, and says nothing, when a second chat sharing the typed prefix turns the chip into a tie while the re-check is pending", async () => {
-    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    const handle = openEpicListing({ chats: [CHAT_A] });
     const held = await clickAndHold(handle, PREFIX, BELOW_EXPECTATION);
     act(() => {
       const second = chatProjection(
@@ -1564,7 +1523,7 @@ describe("a pending re-check and the chip that asked it", () => {
   it.each(SERVING)(
     "opens once the answer lands while the chip is still drawn (chat.subscribe 1.$minor, expectation $expectation)",
     async ({ minor, expectation }) => {
-      const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+      const handle = openEpicListing({ chats: [CHAT_A] });
       const held = await clickAndHold(handle, CHAT_A_ID, minor);
 
       await held.releaseAndSettle();
@@ -1581,7 +1540,7 @@ describe("a pending re-check and the chip that asked it", () => {
   it.each(SERVING)(
     "cancels the request and opens nothing once the chip is unmounted (chat.subscribe 1.$minor)",
     async ({ minor }) => {
-      const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+      const handle = openEpicListing({ chats: [CHAT_A] });
       const held = await clickAndHold(handle, CHAT_A_ID, minor);
       const signal = reCheckSignal();
       expect(signal.aborted).toBe(false);
@@ -1597,7 +1556,7 @@ describe("a pending re-check and the chip that asked it", () => {
   );
 
   it("has aborted the click by the time a non-discrete commit that replaces the chip lands, before any passive cleanup", async () => {
-    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    const handle = openEpicListing({ chats: [CHAT_A] });
     const held = await clickAndHold(
       handle,
       CHAT_A_ID,
@@ -1624,7 +1583,7 @@ describe("a pending re-check and the chip that asked it", () => {
   });
 
   it("says nothing for a host refusal that lands after the chip is unmounted", async () => {
-    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    const handle = openEpicListing({ chats: [CHAT_A] });
     const held = await clickAndHold(
       handle,
       CHAT_A_ID,
@@ -1640,7 +1599,7 @@ describe("a pending re-check and the chip that asked it", () => {
   });
 
   it("opens nothing, and says nothing, once the chat's row is removed while the re-check is pending", async () => {
-    const handle = openEpicListing({ chats: [CHAT_A], tuiAgents: [] });
+    const handle = openEpicListing({ chats: [CHAT_A] });
     const held = await clickAndHold(
       handle,
       CHAT_A_ID,

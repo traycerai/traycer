@@ -40,7 +40,7 @@ const METHOD = "agent.resolveReference";
 /** The tile a focus request by public id opens, by its address. */
 export interface AgentFocusTarget {
   readonly id: string;
-  readonly type: "chat" | "terminal-agent";
+  readonly type: "chat";
   readonly name: string;
   readonly hostId: string;
 }
@@ -58,9 +58,8 @@ export type AgentFocusRequest =
       readonly kind: "open";
       readonly target: AgentFocusTarget;
       /**
-       * What the chat tile tells the serving host. `null` for a terminal agent,
-       * and for a listed agent whose tile is already open, which is focused as
-       * it is.
+       * What the chat tile tells the serving host. `null` for a listed agent
+       * whose tile is already open, which is focused as it is.
        */
       readonly expected: ChatOpenExpectation | null;
     }

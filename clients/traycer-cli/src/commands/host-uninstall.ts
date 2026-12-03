@@ -23,14 +23,34 @@ import {
   type WithCliUpdateContenderOptions,
 } from "../host/update-contender";
 import {
+  forceStopRecordedTeardownProcesses,
   stopHostServiceWithAttempt,
   uninstallHostServiceWithAttempt,
+  serviceTeardownSettled,
 } from "../host/update-mutation";
 import {
   discardAttemptRecordWithCapability,
+  isParkedPhase,
+  readUpdateAttemptRecord,
   type UpdateMutationCapability,
 } from "@traycer-clients/shared/host-update";
+import {
+  clearHostTeardownProcesses,
+  HostTeardownProcessEvidenceError,
+  readHostTeardownProcesses,
+  rememberHostTeardownProcesses,
+  type HostTeardownProcess,
+} from "@traycer-clients/shared/host-lifecycle";
 import { readHostPidMetadataEvidence } from "../host/pid-metadata";
+import { readSupervisorRecordProvingAbsence } from "../host/lifecycle-files";
+import {
+  earlierTeardownEvidenceUnavailable,
+  exactTeardownProcess,
+  incompleteTeardownEvidence,
+  rememberTeardownSuccessor,
+  requireRecordedTeardownExit,
+  TeardownSuccessorEvidenceError,
+} from "../host/teardown-process-evidence";
 import {
   readServiceRegistrationOwnership,
   serviceTaskLeftInPlaceWarning,
@@ -132,6 +152,13 @@ interface StopServiceBeforeRuntimePurgeArgs {
   readonly environment: Environment;
   readonly label: ServiceLabel;
   readonly logger: ILogger;
+}
+
+interface UninstallTeardownReceiptAuthority {
+  readonly hostHome: string;
+  readonly forceRecordedProcesses: (
+    processes: readonly HostTeardownProcess[],
+  ) => Promise<void>;
 }
 
 export interface HostUninstallActuators {
@@ -241,7 +268,7 @@ export async function runHostUninstall(
   deps: RunHostUninstallDeps,
   actuators: HostUninstallActuators,
 ): Promise<CommandResult> {
-  return runHostUninstallWithActuators(args, ctx, deps, actuators);
+  return runHostUninstallWithActuators(args, ctx, deps, actuators, null);
 }
 
 export async function runHostUninstallWithAttempt(
@@ -264,35 +291,78 @@ export async function runHostUninstallWithAttempt(
   };
   const verifyMutationCapability = (): Promise<void> =>
     requireCliUpdateMutationCapability(capability, contenderOptions);
-  return runHostUninstallWithActuators(args, ctx, deps, {
-    uninstall: (controller, options) =>
-      uninstallHostServiceWithAttempt(
-        capability,
-        contenderOptions,
-        controller,
-        options,
-      ),
-    stop: (controller, label, options) =>
-      stopHostServiceWithAttempt(
-        capability,
-        contenderOptions,
-        controller,
-        label,
-        options,
-        "unconditional",
-      ),
-    verifyMutationCapability,
-    discardAttemptRecord: async () => {
-      const outcome = await discardAttemptRecordWithCapability(
-        capability,
-        capability.hostHomeDir,
-      );
-      if (outcome.kind !== "discarded") {
-        throw new Error(
-          `update attempt record discard was refused (${outcome.reason})`,
-        );
-      }
+  try {
+    return await runHostUninstallWithActuators(
+      args,
+      ctx,
+      deps,
+      {
+        uninstall: (controller, options) =>
+          uninstallHostServiceWithAttempt(
+            capability,
+            contenderOptions,
+            controller,
+            options,
+          ),
+        stop: (controller, label, options) =>
+          stopHostServiceWithAttempt(
+            capability,
+            contenderOptions,
+            controller,
+            label,
+            options,
+            "unconditional",
+          ),
+        verifyMutationCapability,
+        discardAttemptRecord: async () => {
+          const outcome = await discardAttemptRecordWithCapability(
+            capability,
+            capability.hostHomeDir,
+          );
+          if (outcome.kind !== "discarded") {
+            throw new Error(
+              `update attempt record discard was refused (${outcome.reason})`,
+            );
+          }
+        },
+      },
+      {
+        hostHome: capability.hostHomeDir,
+        forceRecordedProcesses: (processes) =>
+          forceStopRecordedTeardownProcesses(
+            capability,
+            contenderOptions,
+            processes,
+          ),
+      },
+    );
+  } catch (cause) {
+    if (cause instanceof TeardownSuccessorEvidenceError) {
+      throw earlierTeardownEvidenceUnavailable();
+    }
+    if (cause instanceof HostTeardownProcessEvidenceError) {
+      throw incompleteTeardownEvidence();
+    }
+    throw cause;
+  }
+}
+
+function hostUninstallDidNotStop(
+  args: HostUninstallArgs,
+  ctx: RunHostUninstallContext,
+  liveness: LivenessObservation,
+  serviceUninstalled: boolean,
+): CliError {
+  return cliError({
+    code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+    message: `host uninstall: the host did not stop, so its install was kept. If it is not responding, run ${args.all ? "'traycer host uninstall --all --force'" : "'traycer host uninstall --force'"} to stop it and remove the install (running terminal sessions and in-flight agent work will be killed).`,
+    details: {
+      environment: ctx.environment,
+      hostStillRunning: liveness === "live" ? true : null,
+      removedInstallDir: false,
+      serviceDeregistrationRequested: serviceUninstalled,
     },
+    exitCode: 1,
   });
 }
 
@@ -301,11 +371,13 @@ async function runHostUninstallWithActuators(
   ctx: RunHostUninstallContext,
   deps: RunHostUninstallDeps,
   actuators: HostUninstallActuators,
+  receiptAuthority: UninstallTeardownReceiptAuthority | null,
 ): Promise<CommandResult> {
   let serviceUninstalled = false;
   let purgeChannelRuntime = false;
   let retainedAfterAll: ServiceStatus | null = null;
   let registrationClear = false;
+  let verifyRemovalPublication: (() => Promise<void>) | null = null;
   // Captured FIRST, before anything is torn down. The teardown destroys this
   // evidence: on Windows `uninstallService` removes pid metadata once its
   // confirming process scan finds the slot empty, so a probe that runs
@@ -316,6 +388,61 @@ async function runHostUninstallWithActuators(
   // when the boundary read later finds nothing.
   const entryRead = await readPublishedHostReadOutcome(deps, ctx);
   const published = entryRead.host;
+  const receiptHome = receiptAuthority?.hostHome ?? null;
+  let overPark = false;
+  const unconfirmedStop = (observed: LivenessObservation): Error =>
+    args.force
+      ? incompleteTeardownEvidence()
+      : hostUninstallDidNotStop(args, ctx, observed, serviceUninstalled);
+  let retirement: {
+    readonly home: string;
+    readonly processes: readonly HostTeardownProcess[];
+  } | null = null;
+  if (receiptHome !== null) {
+    const attempt = await readUpdateAttemptRecord(receiptHome);
+    overPark = attempt.kind === "valid" && isParkedPhase(attempt.value.phase);
+    if (overPark) {
+      const prior = await readHostTeardownProcesses(receiptHome).catch(
+        (cause: unknown) => {
+          if (cause instanceof HostTeardownProcessEvidenceError) return null;
+          throw cause;
+        },
+      );
+      if (prior !== null) {
+        if (!entryRead.answered) throw unconfirmedStop("unknown");
+        const supervisor =
+          await readSupervisorRecordProvingAbsence(receiptHome);
+        if (supervisor.kind === "invalid" || supervisor.kind === "unreadable") {
+          throw unconfirmedStop("unknown");
+        }
+        const addressed: HostTeardownProcess[] = [];
+        if (published !== null) {
+          const exact = await exactTeardownProcess(
+            published,
+            deps.probeProcessExited,
+            () => unconfirmedStop("unknown"),
+          );
+          if (exact !== null) addressed.push(exact);
+        }
+        if (supervisor.kind === "valid") {
+          const exact = await exactTeardownProcess(
+            supervisor.record,
+            deps.probeProcessExited,
+            () => unconfirmedStop("unknown"),
+          );
+          if (exact !== null) addressed.push(exact);
+        }
+        retirement = {
+          home: receiptHome,
+          processes: await rememberHostTeardownProcesses(
+            receiptHome,
+            addressed,
+            actuators.verifyMutationCapability,
+          ),
+        };
+      }
+    }
+  }
   let liveness: LivenessObservation = "unknown";
   // Observed BEFORE anything is removed, on the default path: it is the only
   // way this command can say what it is about to leave behind. `--all` reads
@@ -446,7 +573,53 @@ async function runHostUninstallWithActuators(
     liveness = successorRead.answered
       ? foldObservedLiveness(observed.values())
       : "unknown";
-    registrationClear = retainedAfterAll?.state === "not-installed";
+    const guardedRemove = args.all && overPark;
+    if (
+      (guardedRemove || retirement !== null) &&
+      (!successorRead.answered ||
+        (successor !== null &&
+          observed.get(publishedProcessKey(successor)) !== "gone"))
+    ) {
+      if (successor !== null && receiptHome !== null) {
+        await rememberTeardownSuccessor(
+          ctx.environment,
+          receiptHome,
+          successor,
+          actuators.verifyMutationCapability,
+        );
+      }
+      throw unconfirmedStop(liveness);
+    }
+    if (guardedRemove) {
+      if (!(await serviceTeardownSettled(label, "disable"))) {
+        throw incompleteTeardownEvidence();
+      }
+      const provedPublication =
+        successor !== null && successor.startIdentity !== null
+          ? publishedProcessKey(successor)
+          : null;
+      verifyRemovalPublication = async () => {
+        const current = await readPublishedHostReadOutcome(deps, ctx);
+        if (
+          !current.answered ||
+          (current.host !== null &&
+            publishedProcessKey(current.host) !== provedPublication)
+        ) {
+          if (current.host !== null && receiptHome !== null) {
+            await rememberTeardownSuccessor(
+              ctx.environment,
+              receiptHome,
+              current.host,
+              actuators.verifyMutationCapability,
+            );
+          }
+          throw unconfirmedStop("unknown");
+        }
+      };
+      registrationClear = true;
+    } else {
+      registrationClear = retainedAfterAll?.state === "not-installed";
+    }
     // THE RUNTIME PURGE IS WITHHELD UNCONDITIONALLY, and that is a deliberate
     // retreat from what this command used to do.
     //
@@ -517,17 +690,7 @@ async function runHostUninstallWithActuators(
       ) {
         throw stopError;
       }
-      throw cliError({
-        code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
-        message: `host uninstall: the host did not stop, so its install was kept. If it is not responding, run ${args.all ? "'traycer host uninstall --all --force'" : "'traycer host uninstall --force'"} to stop it and remove the install (running terminal sessions and in-flight agent work will be killed).`,
-        details: {
-          environment: ctx.environment,
-          hostStillRunning: liveness === "live" ? true : null,
-          removedInstallDir: false,
-          serviceDeregistrationRequested: serviceUninstalled,
-        },
-        exitCode: 1,
-      });
+      throw hostUninstallDidNotStop(args, ctx, liveness, serviceUninstalled);
     }
   }
   // The boundary re-read, on BOTH paths now: `published` describes the child
@@ -540,13 +703,36 @@ async function runHostUninstallWithActuators(
     totalBytes: null,
     workUnits: null,
   });
-  await actuators.verifyMutationCapability();
+  if (retirement !== null) {
+    if (args.all && args.force && receiptAuthority !== null) {
+      await receiptAuthority.forceRecordedProcesses(retirement.processes);
+    }
+    await requireRecordedTeardownExit(
+      retirement.processes,
+      deps.probeProcessExited,
+      () => unconfirmedStop("unknown"),
+    );
+  }
+  const verifyRemoval = async (): Promise<void> => {
+    await actuators.verifyMutationCapability();
+    // A publisher may have appeared during deregistration or the kernel
+    // exit probes. Re-read last, at each destructive installer edge.
+    if (verifyRemovalPublication !== null) await verifyRemovalPublication();
+  };
+  await verifyRemoval();
   const result = await deps.uninstallHost({
     environment: ctx.environment,
     purgeChannelRuntime,
-    verifyMutationCapability: actuators.verifyMutationCapability,
+    verifyMutationCapability: verifyRemoval,
     discardAttemptRecord: actuators.discardAttemptRecord,
   });
+  if (retirement !== null) {
+    await clearHostTeardownProcesses(
+      retirement.home,
+      retirement.processes,
+      verifyRemoval,
+    );
+  }
   if (!args.all) {
     // AFTER the removal, deliberately. The default path keeps the service
     // registered, so it or a foreground supervisor can publish a successor

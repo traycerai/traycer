@@ -14,7 +14,7 @@ import {
   type ReactNode,
 } from "react";
 import { useCommandState } from "cmdk";
-import { Bot, Folder, FolderOpen, MessageSquare } from "lucide-react";
+import { Folder, FolderOpen, MessageSquare } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { StatusGlyph } from "@/components/notifications/status-glyph";
@@ -112,12 +112,9 @@ function AgentTreeItemLabel(props: {
   const row = props.item.agentTreeRow;
   if (row === undefined) return <SubpageItemLabel label={props.item.label} />;
   let statusLabel = "Agent idle";
-  let icon =
-    row.interface === "chat" ? (
-      <MessageSquare aria-hidden className="size-3.5 text-muted-foreground" />
-    ) : (
-      <Bot aria-hidden className="size-3.5 text-muted-foreground" />
-    );
+  let icon = (
+    <MessageSquare aria-hidden className="size-3.5 text-muted-foreground" />
+  );
   if (row.activity === "turn") {
     statusLabel = "Agent in progress";
     icon = (

@@ -10,7 +10,6 @@ import {
 export interface AgentRow {
   readonly id: string;
   readonly title: string;
-  readonly surface: "gui" | "tui";
   readonly activity: AgentActivityTier | false;
   /** The host this agent runs on - the stop action routes here. */
   readonly hostId: string;
@@ -29,16 +28,9 @@ export interface AgentStopControls {
 
 const EMPTY: ReadonlyArray<AgentRow> = Object.freeze([]);
 
-function surfaceOf(type: string): "gui" | "tui" | null {
-  if (type === "chat") return "gui";
-  if (type === "terminal-agent") return "tui";
-  return null;
-}
-
 /**
- * Drives the Active Agents panel (chat) and the TUI tile's sub-agents
- * dropdown with one shape, so both surfaces behave identically: the current
- * agent on top with Stop all, its active descendants beneath.
+ * Drives the Active agents panel: the current agent on top with Stop all, its
+ * active descendants beneath.
  *
  * Structure + titles come from the reactive epic tree (instant on spawn); the
  * live activity tier comes from the global activity awareness source
@@ -59,15 +51,12 @@ export function useAgentStopControls(input: {
     const recordById = new Map(records.map((record) => [record.id, record]));
 
     const selfRecord = recordById.get(input.rootAgentId);
-    const selfSurface =
-      selfRecord === undefined ? null : surfaceOf(selfRecord.type);
     const self: AgentRow | null =
-      selfRecord === undefined || selfSurface === null
+      selfRecord === undefined || selfRecord.type !== "chat"
         ? null
         : {
             id: input.rootAgentId,
             title: selfRecord.name,
-            surface: selfSurface,
             activity: activityTiers.get(input.rootAgentId) ?? false,
             hostId: selfRecord.hostId,
           };
@@ -79,13 +68,10 @@ export function useAgentStopControls(input: {
       const activity = activityTiers.get(id);
       if (activity === undefined) continue;
       const record = recordById.get(id);
-      if (record === undefined) continue;
-      const surface = surfaceOf(record.type);
-      if (surface === null) continue;
+      if (record === undefined || record.type !== "chat") continue;
       descendants.push({
         id,
         title: record.name,
-        surface,
         activity,
         hostId: record.hostId,
       });

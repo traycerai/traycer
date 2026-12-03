@@ -66,6 +66,7 @@ type HostMethodScheduling<Method extends keyof HostRpcRegistry & string> = {
     | RpcSchedulingMode
     | ((params: RequestOfMethod<HostRpcRegistry, Method>) => RpcSchedulingMode);
   readonly joinResponseTimeoutMs: number | null;
+  readonly releaseCancelledLatestRead?: true;
   readonly latestScope?: (
     params: RequestOfMethod<HostRpcRegistry, Method>,
   ) => ReadonlyArray<unknown>;
@@ -941,47 +942,6 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "agent.gui.getPlan": { ...LATEST_SCHEDULING, poll: null },
-  "agent.tui.listHarnesses": { ...LATEST_SCHEDULING, poll: null },
-  // Preparing a launch creates or updates host-side harness launch state.
-  "agent.tui.prepareLaunch": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  // Read-only cross-profile fork-admission preflight; no host-side state
-  // changes, but each call answers a specific candidate profile so requests
-  // are not superseded by one another.
-  "agent.tui.validateForkProfile": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  // Generating a title writes the result to the terminal-agent record.
-  "agent.tui.generateTitle": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  // A turn-ended hook updates broker activity and notifications.
-  "agent.tui.turnEnded": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  // Activity hooks update the host's terminal-agent activity oracle.
-  "agent.tui.recordActivity": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  // Optional replacement for the recordActivity start edge: records the
-  // activity edge and pulls the role-registry digest cursor forward when
-  // behind (roles-snapshot-delivery). Same scheduling as its sibling hooks.
-  "agent.tui.promptSubmitted": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
   // Creating an agent persists a new collaboration record.
   "agent.create": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   "agent.selectionGuide": { ...LATEST_SCHEDULING, poll: null },
@@ -1038,11 +998,6 @@ export const HOST_METHOD_POLL_TABLE = {
   },
   "agent.getTranscript": { ...LATEST_SCHEDULING, poll: null },
   "agent.inbox.read": { ...LATEST_SCHEDULING, poll: null },
-  "agent.inbox.ack": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
   // Claiming a role persists responsibility and broadcasts awareness.
   "agent.roles.claim": {
     mode: "fifo",
@@ -1451,24 +1406,6 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Creating a TUI agent persists its terminal-agent record.
-  "epic.createTuiAgent": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  // Deleting a TUI agent permanently removes its record.
-  "epic.deleteTuiAgent": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  // Renaming a TUI agent persists its title.
-  "epic.renameTuiAgent": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
   // Updating the epic title persists user intent.
   "epic.updateTitle": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   // Re-running an interrupted major migration. `fifo`, not `latest`, because it
@@ -1617,7 +1554,12 @@ export const HOST_METHOD_POLL_TABLE = {
   // Like the chat attachment read, artifact attachment bytes are addressed by
   // their content hash and the image cache owns retry after a transient miss.
   // Polling this unary method would only re-fetch immutable bytes.
-  "epic.fetchArtifactAttachment": { ...LATEST_SCHEDULING, poll: null },
+  "epic.fetchArtifactAttachment": {
+    ...LATEST_SCHEDULING,
+    // A body edit or reconnect can supersede a read already on the wire.
+    releaseCancelledLatestRead: true,
+    poll: null,
+  },
   // An MCP App's reads answer from the harness's live server, on demand; the
   // app asks again when it wants a fresher answer, so nothing polls.
   "chat.mcpApp.describeTool": { ...LATEST_SCHEDULING, poll: null },
@@ -1706,17 +1648,6 @@ export const HOST_METHOD_POLL_TABLE = {
   "epic.getChatRunSettingsBatch": {
     ...LATEST_SCHEDULING,
     poll: null,
-  },
-  // The terminal-agent RECORD read (TUI eviction), the sibling of
-  // `epic.listChatRecords` above and polled at its exact cadence for its
-  // exact reasons: the facts it serves are committed to the host's registry
-  // and written nowhere the renderer already listens per-epic, there is no
-  // response field a condition policy could classify "about to change" from,
-  // and the client's own mutations invalidate the key on success so nothing
-  // user-initiated waits on the interval.
-  "epic.listTuiAgents": {
-    ...LATEST_SCHEDULING,
-    poll: { kind: "fixed", intervalMs: 20 * SECOND_MS },
   },
   // The publisher's own convergence sweep is 30s, so a 45s local read is
   // responsive without asking faster than the underlying state can change.
@@ -2218,12 +2149,6 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "providers.clearProfileApiKey": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  // Updating terminal args changes persisted provider configuration.
-  "providers.setTerminalAgentArgs": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
@@ -3100,6 +3025,9 @@ export const hostRpcSchedulingPolicy: RpcSchedulingPolicy<HostRpcRegistry> = {
   },
   latestScopeFor(method, params) {
     return hostMethodPolicyTable[method]?.latestScope?.(params);
+  },
+  releaseCancelledLatestRead(method) {
+    return hostMethodPolicyTable[method]?.releaseCancelledLatestRead === true;
   },
   joinResponseTimeoutMs(method) {
     return hostMethodPolicyTable[method]?.joinResponseTimeoutMs ?? null;

@@ -15,6 +15,7 @@ import {
 } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { resolveUnavailableMethodDegrade } from "./unavailable-method-degrade";
 import {
+  HostCapabilityMissingError,
   HostMethodVersionUnsatisfiedError,
   HostRequestAbortedError,
   HostRpcError,
@@ -28,6 +29,7 @@ import {
   type ResponseOfMethod,
 } from "./host-messenger";
 import { asHostAnswer } from "./host-door-state";
+import { localShutdownResponseRefusal } from "./local-shutdown-refusal";
 import type { TimerHandle } from "./timer-handle";
 import {
   decodeResponsePayloadWithContext,
@@ -72,6 +74,7 @@ export interface AttachedPersistentSocket {
   readonly clientManifest: ConnectionManifest;
   readonly hostManifest: ConnectionManifest;
   readonly idempotency: boolean;
+  readonly capabilities?: readonly string[];
   readonly usesSessionGrant?: boolean;
 }
 
@@ -82,6 +85,7 @@ export interface LocalUnarySessionOptions<
   readonly registry: Registry;
   readonly hostId: string;
   readonly directory: LocalUnarySessionDirectory<Registry>;
+  readonly registrationDeadlineExpired?: (signal: AbortSignal) => boolean;
 }
 
 interface QueuedCall {
@@ -166,11 +170,15 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
   private readonly registry: Registry;
   private readonly hostId: string;
   private readonly directory: LocalUnarySessionDirectory<Registry>;
+  private readonly registrationDeadlineExpired:
+    | ((signal: AbortSignal) => boolean)
+    | undefined;
 
   private connection: MultiplexSocket | null = null;
   private clientManifest: ConnectionManifest | null = null;
   private hostManifest: ConnectionManifest | null = null;
   private idempotency = false;
+  private capabilities: readonly string[] = [];
   private readonly queue: QueuedCall[] = [];
   private readonly inFlight = new Map<string, InFlightCall>();
   private retired = false;
@@ -196,6 +204,7 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
   private admissionFatal: HostFatalErrorFrame | null = null;
 
   constructor(options: LocalUnarySessionOptions<Registry>) {
+    this.registrationDeadlineExpired = options.registrationDeadlineExpired;
     this.key = options.key;
     this.registry = options.registry;
     this.hostId = options.hostId;
@@ -228,6 +237,7 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
     this.clientManifest = attached.clientManifest;
     this.hostManifest = attached.hostManifest;
     this.idempotency = attached.idempotency;
+    this.capabilities = attached.capabilities ?? [];
     this.usesSessionGrant = attached.usesSessionGrant === true;
     this.suppressClose = false;
   }
@@ -331,6 +341,18 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
           call.requestId,
           call.method,
           "Persistent session has no negotiated manifest",
+        ),
+      });
+      return;
+    }
+    const capability = call.options.requiredLocalHostCapability;
+    if (capability !== undefined && !this.capabilities.includes(capability)) {
+      this.settle(call, {
+        ok: false,
+        error: new HostCapabilityMissingError(
+          capability,
+          call.requestId,
+          call.method,
         ),
       });
       return;
@@ -532,7 +554,11 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
       };
     }
     const abortListener = (): void => {
-      this.cancelSent(call.requestId);
+      if (
+        this.registrationDeadlineExpired?.(call.options.authority.abortSignal)
+      )
+        this.timeoutSent(call.requestId);
+      else this.cancelSent(call.requestId);
     };
     return {
       accepted: true,
@@ -620,6 +646,11 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
       return;
     }
     if (frame.error !== null) {
+      const shutdown = localShutdownResponseRefusal(frame, entry.method);
+      if (shutdown !== null) {
+        this.rejectInFlight(entry, shutdown);
+        return;
+      }
       // A transient bearer check is this call's no-dispatch attestation.
       // It must not read as a host answer that might have run, and it must
       // not send the caller through credential recovery.

@@ -7,7 +7,10 @@ import type {
   WebSocketMessageEvent,
   WebSocketOpenEvent,
 } from "@traycer/protocol/host-transport/websocket";
-import type { ConnectionManifest } from "@traycer/protocol/framework/ws-protocol";
+import type {
+  ConnectionManifest,
+  HostResponseFrame,
+} from "@traycer/protocol/framework/ws-protocol";
 import {
   ANSWERS_AT_ONCE,
   FRESH_HOST_TOKEN,
@@ -94,6 +97,8 @@ export class UnaryDoor {
   serve: (method: string, params: unknown) => unknown = () => {
     throw new Error("no unary read was expected");
   };
+  responseError: HostResponseFrame["error"] = null;
+  closeBeforeOpen: (index: number) => string | null = () => null;
   /** Every frame the host read, on any connection, as it came off the wire. */
   readonly frames: string[] = [];
   /** The manifest the host's `openAck` serves, from the one the open asked. */
@@ -128,7 +133,11 @@ export class UnaryDoor {
     const socket = new UnarySocket(this.made, this);
     this.sockets.push(socket);
     this.made += 1;
-    queueMicrotask(() => socket.fireOpen());
+    const closeReason = this.closeBeforeOpen(socket.index);
+    queueMicrotask(() => {
+      if (closeReason === null) socket.fireOpen();
+      else socket.fireClose(1006, closeReason);
+    });
     return socket;
   }
 
@@ -207,8 +216,11 @@ export class UnaryDoor {
           requestId: frame.requestId,
           method: frame.method,
           schemaVersion: frame.schemaVersion,
-          result: this.serve(method, frame.params),
-          error: null,
+          result:
+            this.responseError === null
+              ? this.serve(method, frame.params)
+              : null,
+          error: this.responseError,
         });
       })();
     }

@@ -30,7 +30,6 @@ import { ReviewTile } from "./review-tile";
 import { SpecTile } from "./spec-tile";
 import { StoryTile } from "./story-tile";
 import { TerminalTile } from "./terminal-tile";
-import { TuiAgentTile } from "./tui-agent-tile";
 import { TicketTile } from "./ticket-tile";
 import { WorkspaceFileTile } from "./workspace-file-tile";
 import { GitDiffTile } from "./git-diff-tile";
@@ -65,14 +64,6 @@ type TileRendererRegistry = {
 const TILE_RENDERERS: TileRendererRegistry = {
   chat: ({ node, viewTabId, tileId, isActive }) => (
     <ChatTile
-      node={node}
-      viewTabId={viewTabId}
-      tileId={tileId}
-      isActive={isActive}
-    />
-  ),
-  "terminal-agent": ({ node, viewTabId, tileId, isActive }) => (
-    <TuiAgentTile
       node={node}
       viewTabId={viewTabId}
       tileId={tileId}

@@ -4,7 +4,7 @@ import type { StoreApi } from "zustand";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import {
   CHAT_RECORD_PUBLIC_ID_LIST_MINOR,
-  type ChatRecordSummaryV17,
+  type ChatRecordSummaryV18,
 } from "@traycer/protocol/host/epic/chat-records";
 import type {
   RecordListRecencyPatch,
@@ -111,7 +111,7 @@ interface ChatRecordListAnswer {
   readonly publicationRedirectRevisionSupported: boolean;
   readonly answerSequence: number;
   /**
-   * The `@1.5` row, NOT the base one and not an older minor's. A narrower row
+   * The `@1.8` row, NOT the base one and not an older minor's. A narrower row
    * is assignable to this in the wrong direction, so typing it down is a
    * silent narrowing rather than a type error, and each dropped field fails
    * somewhere different:
@@ -129,16 +129,16 @@ interface ChatRecordListAnswer {
    *    instead of on the server pool.
    *  - without `starterUserId` (the `@1.5` field), a chat on a team's
    *    computer never says who started it.
-   *
-   * A host on an older minor upgrades with `head` absent, which the head
-   * plane treats as "nothing to say about the head" rather than as a
-   * retraction.
+   *  - without `pendingMove` (the `@1.7` field), a terminal agent the host is
+   *    still converting into a chat opens as one before it can be.
+   *  - without `publicId` (the `@1.8` field), an agent chip cannot match the
+   *    chat by the id an agent was given.
    *
    * `null` means the answer carried NO rows to apply - the `@1.3`
    * `unchanged` arm. Distinct from `[]`, which is the positive claim that
    * this epic has no chats and retracts everything the fence allows.
    */
-  readonly chats: readonly ChatRecordSummaryV17[] | null;
+  readonly chats: readonly ChatRecordSummaryV18[] | null;
   /**
    * What the `unchanged` arm carried instead of rows: the recency facts a
    * QUIET write moved since the stamp this request sent. Empty on the

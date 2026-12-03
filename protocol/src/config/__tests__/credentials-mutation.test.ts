@@ -17,6 +17,7 @@ import {
 import {
   createCredentialsMutationStore,
   CredentialsStoreUnavailableError,
+  type MutationResult,
   quarantinePath,
   spentBaseMarkerPath,
   type CredentialsMutationStore,
@@ -25,7 +26,7 @@ import {
 } from "../credentials-mutation";
 import { queryPidStartFingerprint } from "../credentials-lock";
 import { credentialsSignOutGenerationPath } from "../credentials-sign-out";
-import { writeSidecarState } from "../credentials-wal";
+import { readSidecar, writeSidecarState } from "../credentials-wal";
 import { createCaseWorkDir, endCaseWorkDir } from "./credentials-run-root";
 
 // Reload shared-worker modules so the lock path binds this file’s fs/promises mock.
@@ -36,6 +37,10 @@ vi.hoisted(() => {
 const lockContention = vi.hoisted(() => ({
   lockPath: "",
   onLockBusy: null as (() => void) | null,
+}));
+const markerRenameFault = vi.hoisted(() => ({
+  path: "",
+  active: false,
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -56,6 +61,17 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         throw error;
       }),
     ),
+    rename: vi.fn((...args: Parameters<typeof actual.rename>) => {
+      if (
+        markerRenameFault.active &&
+        String(args[1]) === markerRenameFault.path
+      ) {
+        throw Object.assign(new Error("simulated marker replacement denial"), {
+          code: "EACCES",
+        });
+      }
+      return actual.rename(...args);
+    }),
   };
 });
 
@@ -200,6 +216,8 @@ describe("credentials mutation store", () => {
     lockPath = join(workDir, "lock", "credentials.lock");
     lockContention.lockPath = lockPath;
     lockContention.onLockBusy = null;
+    markerRenameFault.path = "";
+    markerRenameFault.active = false;
   });
 
   afterEach(() => {
@@ -419,6 +437,96 @@ describe("credentials mutation store", () => {
   });
 
   describe("signIn / signOut", () => {
+    it.each([
+      ["fresh sign-out", "directory"],
+      ["fresh sign-out", "stale marker with EACCES"],
+      ["pending sign-out recovery", "directory"],
+      ["pending sign-out recovery", "stale marker with EACCES"],
+    ] as const)(
+      "%s remains usable with a %s marker path",
+      async (transition, obstruction) => {
+        const refresh = refreshStub(rotateOk);
+        const store = makeStore(refresh.fn);
+        await seedSignedIn(store);
+        const markerPath = credentialsSignOutGenerationPath(credentialsPath);
+        const staleMarker = "37\n";
+        if (obstruction === "directory") {
+          mkdirSync(markerPath);
+        } else {
+          writeFileSync(markerPath, staleMarker);
+          markerRenameFault.path = markerPath;
+          markerRenameFault.active = true;
+        }
+
+        if (transition === "pending sign-out recovery") {
+          const read = await readSidecar(metaPath);
+          if (read.kind !== "present") {
+            throw new Error("the signed-in WAL state was not present");
+          }
+          if (obstruction === "stale marker with EACCES") {
+            rmSync(credentialsPath, { force: true });
+          }
+          await writeSidecarState(metaPath, {
+            ...read.state,
+            pending: {
+              op: "signOut",
+              nextEpoch: read.state.epoch + 1,
+              targetDigest: null,
+              floorCandidate: read.state.mtimeFloorMs,
+            },
+          });
+        }
+
+        let transitionResult: MutationResult | null = null;
+        let transitionError: unknown = null;
+        try {
+          transitionResult =
+            transition === "fresh sign-out"
+              ? await store.signOut(null)
+              : await store.rotate({
+                  expectedUserId: CREDS.user.id,
+                  expectedToken: CREDS.token,
+                  refreshTokenOverride: null,
+                  signal: null,
+                });
+        } catch (error) {
+          transitionError = error;
+        }
+        if (transition === "pending sign-out recovery") {
+          expect(await readCredentialsFile(credentialsPath)).toBeNull();
+        }
+        let signedIn: MutationResult | null = null;
+        let signInError: unknown = null;
+        try {
+          signedIn = await store.signIn(
+            { ...CREDS, token: "tok-after-marker-block" },
+            false,
+            null,
+          );
+        } catch (error) {
+          signInError = error;
+        }
+        markerRenameFault.active = false;
+
+        expect(transitionResult).not.toBeNull();
+        expect(transitionError).toBeNull();
+        expect(signInError).toBeNull();
+        if (transition === "fresh sign-out") {
+          expect(transitionResult?.outcome).toBe("deleted");
+        } else {
+          expect(transitionResult?.outcome).toBe("deleted");
+          expect(refresh.calls()).toBe(0);
+        }
+        expect(signedIn?.outcome).toBe("applied");
+        expect((await readCredentialsFile(credentialsPath))?.token).toBe(
+          "tok-after-marker-block",
+        );
+        if (obstruction === "stale marker with EACCES") {
+          expect(readFileSync(markerPath, "utf8")).toBe(staleMarker);
+        }
+      },
+    );
+
     it.each([null, "{", "null"])(
       "records sign-out and preserves the marker on sign-in (prior contents %j)",
       async (priorContents) => {

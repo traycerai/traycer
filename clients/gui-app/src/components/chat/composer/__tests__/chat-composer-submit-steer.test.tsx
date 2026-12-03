@@ -695,7 +695,6 @@ function mountSubmit(input: MountSubmitInput): {
       serviceTier: "",
     },
     onSettingsChange: null,
-    tuiOnly: false,
     chatLineCarriesAutoMode: null,
     ultracodeCarried: false,
     hostId: null,

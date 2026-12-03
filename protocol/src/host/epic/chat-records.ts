@@ -10,11 +10,6 @@ import {
   recordListRevisionSchema,
   recordListStampSchema,
 } from "@traycer/protocol/host/epic/record-list-revision";
-import {
-  tuiAgentRecordSummarySchema,
-  tuiAgentRecordSummaryV12Schema,
-  tuiAgentRecordSummaryV13Schema,
-} from "@traycer/protocol/host/epic/tui-agent-records";
 // The PERSISTED variant, with its `.default(...)` backstops, and not the
 // wire-strict one: this is a read of a record that may have been written before
 // `serviceTier` or `profileId` existed, and the strict schema exists to stop a
@@ -25,6 +20,7 @@ import {
   chatRunSettingsSchemaPreUltracode,
   chatRunSettingsSchemaPreCommandCode,
   guiHarnessIdSchema,
+  permissionModeSchema,
   permissionModeSchemaPreAuto,
 } from "@traycer/protocol/persistence/epic/foundation";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
@@ -237,23 +233,7 @@ export const chatRecordSummarySchema = lazySchema(() =>
 );
 export type ChatRecordSummary = z.infer<typeof chatRecordSummarySchema>;
 
-/** FROZEN. `epic.listChatRecords@1.0` serves exactly this response. */
-export const listChatRecordsResponseSchema = lazySchema(() =>
-  z.object({
-    chats: z.array(chatRecordSummarySchema),
-  }),
-);
-export type ListChatRecordsResponse = z.infer<
-  typeof listChatRecordsResponseSchema
->;
-
 // ─── `epic.listChatRecords@1.1` - the doc-remainder union ──────────────────
-//
-// The chat half of the eviction `epic.listTuiAgents@1.1` already made for
-// terminal agents, and it is that minor's shape field-for-field, deliberately:
-// the two methods answer the same question about two record populations, and
-// two different answers to "where did this row come from" would be a seam
-// nobody could keep straight.
 //
 // ## The failure it prevents
 //
@@ -273,8 +253,7 @@ export type ListChatRecordsResponse = z.infer<
 //      writing it. So a serving host's doc map legitimately holds entries bound
 //      to un-upgraded PEER hosts, and no registry read can produce them.
 //
-// The TUI resolver's own comment names the symptom exactly: they do not error,
-// they are simply absent.
+// They do not error; they are simply absent.
 //
 // ## The gate is the CALLER'S DECLARATION, not its version
 //
@@ -291,8 +270,7 @@ export type ListChatRecordsResponse = z.infer<
 //
 // So `@1.1` grows its REQUEST. The client is the only party that knows, and a
 // fact it declares cannot drift out of step with a version it negotiated
-// elsewhere. Both `hasDocReplica` declarations - this one and
-// `epic.listTuiAgents`' - flip at the same cutover, for the same reason.
+// elsewhere.
 
 /**
  * The `@1.1` row: the `@1.0` summary plus its ORIGIN PLANE.
@@ -324,15 +302,6 @@ export const chatRecordSummaryV11Schema = lazySchema(() =>
   }),
 );
 export type ChatRecordSummaryV11 = z.infer<typeof chatRecordSummaryV11Schema>;
-
-export const listChatRecordsResponseV11Schema = lazySchema(() =>
-  z.object({
-    chats: z.array(chatRecordSummaryV11Schema),
-  }),
-);
-export type ListChatRecordsResponseV11 = z.infer<
-  typeof listChatRecordsResponseV11Schema
->;
 
 /**
  * The `@1.1` request: the `@1.0` request plus the caller's own answer to the
@@ -447,25 +416,11 @@ export const chatRecordSummaryV12Schema = lazySchema(() =>
 );
 export type ChatRecordSummaryV12 = z.infer<typeof chatRecordSummaryV12Schema>;
 
-export const listChatRecordsResponseV12Schema = lazySchema(() =>
-  z.object({
-    chats: z.array(chatRecordSummaryV12Schema),
-  }),
-);
-export type ListChatRecordsResponseV12 = z.infer<
-  typeof listChatRecordsResponseV12Schema
->;
-
 // ─── `epic.listChatRecords@1.3` - revision gating ───────────────────────────
-//
-// The chat half of the record-list revision gating, and it is
-// `epic.listTuiAgents@1.3`'s shape field for field - the two methods answer
-// the same question about two record populations, and two different gating
-// grammars would be a seam nobody could keep straight.
 //
 // ## What it costs today
 //
-// Both lists are polled on a fixed 20s cadence per open epic tab, and neither
+// The list is polled on a fixed 20s cadence per open epic tab, and neither
 // request carries anything but `{ epicId, hasDocReplica }`. The host
 // re-assembles every row, re-parses it, JSON-encodes the body and ships it -
 // on a large epic a multi-MB answer that is almost always identical to the
@@ -478,47 +433,9 @@ export type ListChatRecordsResponseV12 = z.infer<
 // The client sends the stamp it holds; the host answers `snapshot` (the `@1.2`
 // body plus the new keys) or `unchanged` (the stamp plus recency patches).
 // `record-list-revision.ts` carries the vocabulary - why the epoch is
-// load-bearing, why quiet writes get a second counter - and
-// `listTuiAgentsResponseV13Schema` carries the argument for the arm shapes,
-// the nullable snapshot stamp and the emission gate. Restating either here
-// would be two copies of one rule.
+// load-bearing, why quiet writes get a second counter.
 //
-// The row is UNCHANGED from `@1.2`. The session facet this minor adds to the
-// terminal-agent list has no chat counterpart: a chat has no PTY session to
-// be asleep.
-
-/**
- * The `@1.3` response: a snapshot, or the statement that the client's rows are
- * still current.
- *
- * The `snapshot` arm's `chats` is the `@1.2` row - `head` included - so a
- * `@1.2` payload projects onto this arm with the two new keys stripped, which
- * is what admits the widening as a minor. The `unchanged` arm is a new ROOT
- * arm an older peer cannot parse, emitted only when the negotiated version is
- * at this minor and the client's `knownRevision` matched; the registry entry's
- * `responseGrowthProjectionGated: true` is the reviewed claim that it is.
- *
- * `listStamp` is nullable on the `snapshot` arm alone, so the `@1.2 -> @1.3`
- * upgrade path can say "that host issued no stamp" instead of inventing an
- * epoch a client would send back. See {@link listTuiAgentsResponseV13Schema}.
- */
-export const listChatRecordsResponseV13Schema = lazySchema(() =>
-  z.discriminatedUnion("kind", [
-    z.object({
-      kind: z.literal("snapshot"),
-      listStamp: recordListStampSchema.nullable(),
-      chats: z.array(chatRecordSummaryV12Schema),
-    }),
-    z.object({
-      kind: z.literal("unchanged"),
-      listStamp: recordListStampSchema,
-      touched: z.array(recordListRecencyPatchSchema),
-    }),
-  ]),
-);
-export type ListChatRecordsResponseV13 = z.infer<
-  typeof listChatRecordsResponseV13Schema
->;
+// The row is UNCHANGED from `@1.2`.
 
 /**
  * The `@1.2` request plus the stamp the caller holds.
@@ -576,25 +493,6 @@ export const chatRecordSummaryV14Schema = lazySchema(() =>
 );
 export type ChatRecordSummaryV14 = z.infer<typeof chatRecordSummaryV14Schema>;
 
-/** The `@1.3` response with `@1.4` rows on the `snapshot` arm. */
-export const listChatRecordsResponseV14Schema = lazySchema(() =>
-  z.discriminatedUnion("kind", [
-    z.object({
-      kind: z.literal("snapshot"),
-      listStamp: recordListStampSchema.nullable(),
-      chats: z.array(chatRecordSummaryV14Schema),
-    }),
-    z.object({
-      kind: z.literal("unchanged"),
-      listStamp: recordListStampSchema,
-      touched: z.array(recordListRecencyPatchSchema),
-    }),
-  ]),
-);
-export type ListChatRecordsResponseV14 = z.infer<
-  typeof listChatRecordsResponseV14Schema
->;
-
 // `epic.listChatRecords@1.5`: request unchanged from `@1.3`; the row gains one
 // optional key, which an older peer's schema strips.
 
@@ -615,76 +513,38 @@ export const chatRecordSummaryV15Schema = lazySchema(() =>
 );
 export type ChatRecordSummaryV15 = z.infer<typeof chatRecordSummaryV15Schema>;
 
-/** The `@1.4` response with `@1.5` rows on the `snapshot` arm. */
-export const listChatRecordsResponseV15Schema = lazySchema(() =>
-  z.discriminatedUnion("kind", [
-    z.object({
-      kind: z.literal("snapshot"),
-      listStamp: recordListStampSchema.nullable(),
-      chats: z.array(chatRecordSummaryV15Schema),
-    }),
-    z.object({
-      kind: z.literal("unchanged"),
-      listStamp: recordListStampSchema,
-      touched: z.array(recordListRecencyPatchSchema),
-    }),
-  ]),
-);
-export type ListChatRecordsResponseV15 = z.infer<
-  typeof listChatRecordsResponseV15Schema
->;
-
 /**
- * `epic.listChatRecords@1.6`: the `@1.5` response plus the session host's
- * persisted redirect revision, which rides every record-list poll, even when
- * the chat rows are unchanged. It changes on every redirect write, including
- * re-decisions, and does not repeat across restarts. Null means the host could
- * not read the revision for this answer, not that it has no redirects.
- */
-export const listChatRecordsResponseV16Schema = lazySchema(() =>
-  z.discriminatedUnion("kind", [
-    z.object({
-      kind: z.literal("snapshot"),
-      listStamp: recordListStampSchema.nullable(),
-      chats: z.array(chatRecordSummaryV15Schema),
-      publicationRedirectRevision: z.string().nullable(),
-    }),
-    z.object({
-      kind: z.literal("unchanged"),
-      listStamp: recordListStampSchema,
-      touched: z.array(recordListRecencyPatchSchema),
-      publicationRedirectRevision: z.string().nullable(),
-    }),
-  ]),
-);
-export type ListChatRecordsResponseV16 = z.infer<
-  typeof listChatRecordsResponseV16Schema
->;
-
-/**
- * The chat's public id as the host knows it, so the app can match typed text
- * against its own list without asking. Filled only on a row the viewer may
- * see, from the host's confirmed binding for its own row or the authenticated
- * list for a held copy; never the storage id echoed back (compared with letter
- * case folded), never a sender's, and null on a document-projection row. A
- * change to it moves the viewer's list stamp for that task, so an `unchanged`
- * answer never hides one.
+ * Whether the serving host is still converting this row from a terminal agent
+ * into a chat. A pending row renders under its title and cannot be opened:
+ * nothing may start a session on it until the conversion completes, and the
+ * host then sends the row again with `false`, which turns it into the chat in
+ * place (same id, same row).
  *
- * Required at this minor: null when the host knows no public id for the row.
- * A host before it sends no key; the list's upgrade path fills null for it, so
- * a client that must tell "an older host" from "no known public id" reads the
- * negotiated minor ({@link CHAT_RECORD_PUBLIC_ID_LIST_MINOR}), not the value.
- * A stream frame below the minor parses at its own minor and keeps no key.
+ * Only an own row can be `true`. A replica or a doc-resident entry is never
+ * one this host is converting, and reads `false`.
  */
-const chatRecordPublicIdSchema = lazySchema(() => z.string().min(1).nullable());
+const chatRecordPendingMoveSchema = lazySchema(() => z.boolean());
 
-/** The first `epic.listChatRecords` minor whose rows state `publicId`. */
-export const CHAT_RECORD_PUBLIC_ID_LIST_MINOR = 7;
+/**
+ * The permission mode a chat with no committed settings starts in, or `null`
+ * (absent from a replica or doc-resident row, which never has one). The
+ * composer seeds a settings-less chat from it ahead of its own last-used and
+ * default modes; the host clears it once the first send commits settings.
+ */
+const chatRecordInitialPermissionModeSchema = lazySchema(() =>
+  permissionModeSchema.nullable().optional(),
+);
 
-/** The `@1.7` row: the `@1.5` row plus `publicId`. */
+// `epic.listChatRecords@1.7`: the `@1.5` row plus `pendingMove`. Every client
+// at compatibility epoch 4 speaks this minor, so every older one is retired:
+// a client below epoch 4 is refused before it reaches this method, and an
+// older minor would serve a terminal agent's pending row as an openable chat.
+
+/** The `@1.7` row: the `@1.5` row plus `pendingMove` and `initialPermissionMode`. */
 export const chatRecordSummaryV17Schema = lazySchema(() =>
   chatRecordSummaryV15Schema.extend({
-    publicId: chatRecordPublicIdSchema,
+    pendingMove: chatRecordPendingMoveSchema,
+    initialPermissionMode: chatRecordInitialPermissionModeSchema,
   }),
 );
 export type ChatRecordSummaryV17 = z.infer<typeof chatRecordSummaryV17Schema>;
@@ -708,6 +568,55 @@ export const listChatRecordsResponseV17Schema = lazySchema(() =>
 );
 export type ListChatRecordsResponseV17 = z.infer<
   typeof listChatRecordsResponseV17Schema
+>;
+
+/**
+ * The chat's public id as the host knows it, so the app can match typed text
+ * against its own list without asking. Filled only on a row the viewer may
+ * see, from the host's confirmed binding for its own row or the authenticated
+ * list for a held copy; never the storage id echoed back (compared with letter
+ * case folded), never a sender's, and null on a document-projection row. A
+ * change to it moves the viewer's list stamp for that task, so an `unchanged`
+ * answer never hides one.
+ *
+ * Required at this minor: null when the host knows no public id for the row.
+ * A host before it sends no key; the list's upgrade path fills null for it, so
+ * a client that must tell "an older host" from "no known public id" reads the
+ * negotiated minor ({@link CHAT_RECORD_PUBLIC_ID_LIST_MINOR}), not the value.
+ * A stream frame below the minor parses at its own minor and keeps no key.
+ */
+const chatRecordPublicIdSchema = lazySchema(() => z.string().min(1).nullable());
+
+/** The first `epic.listChatRecords` minor whose rows state `publicId`. */
+export const CHAT_RECORD_PUBLIC_ID_LIST_MINOR = 8;
+
+/** The `@1.8` row: the `@1.7` row plus `publicId`. */
+export const chatRecordSummaryV18Schema = lazySchema(() =>
+  chatRecordSummaryV17Schema.extend({
+    publicId: chatRecordPublicIdSchema,
+  }),
+);
+export type ChatRecordSummaryV18 = z.infer<typeof chatRecordSummaryV18Schema>;
+
+/** The `@1.7` response with `@1.8` rows on the `snapshot` arm. */
+export const listChatRecordsResponseV18Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("snapshot"),
+      listStamp: recordListStampSchema.nullable(),
+      chats: z.array(chatRecordSummaryV18Schema),
+      publicationRedirectRevision: z.string().nullable(),
+    }),
+    z.object({
+      kind: z.literal("unchanged"),
+      listStamp: recordListStampSchema,
+      touched: z.array(recordListRecencyPatchSchema),
+      publicationRedirectRevision: z.string().nullable(),
+    }),
+  ]),
+);
+export type ListChatRecordsResponseV18 = z.infer<
+  typeof listChatRecordsResponseV18Schema
 >;
 
 /**
@@ -754,14 +663,28 @@ export type ChatRecordSummaryStreamV15 = z.infer<
   typeof chatRecordSummaryStreamV15Schema
 >;
 
-/** The `@1.5` stream row plus `publicId`, as on the `@1.7` list row. */
+/**
+ * The `@1.5` stream row plus `pendingMove` and `initialPermissionMode`, as on
+ * the `@1.7` list row.
+ */
 export const chatRecordSummaryStreamV16Schema = lazySchema(() =>
   chatRecordSummaryStreamV15Schema.extend({
-    publicId: chatRecordPublicIdSchema,
+    pendingMove: chatRecordPendingMoveSchema,
+    initialPermissionMode: chatRecordInitialPermissionModeSchema,
   }),
 );
 export type ChatRecordSummaryStreamV16 = z.infer<
   typeof chatRecordSummaryStreamV16Schema
+>;
+
+/** The `@1.6` stream row plus `publicId`, as on the `@1.8` list row. */
+export const chatRecordSummaryStreamV17Schema = lazySchema(() =>
+  chatRecordSummaryStreamV16Schema.extend({
+    publicId: chatRecordPublicIdSchema,
+  }),
+);
+export type ChatRecordSummaryStreamV17 = z.infer<
+  typeof chatRecordSummaryStreamV17Schema
 >;
 
 /**
@@ -1173,46 +1096,6 @@ export type ChatRecordRemovalReason = z.infer<
  * corrupts - so the contract refuses the combination outright (the
  * `resolveCloudChatHeadResponseSchema` pattern).
  */
-// ─── Frozen `host.chatRecords.subscribe@1.0` server-frame set (as shipped) ──
-//
-// IMMUTABLE, on the `epic.subscribe` precedent: a client that negotiated @1.0
-// agreed to exactly these frame kinds. New frames go on a new minor's union
-// below, and the host gates their emission on the NEGOTIATED version.
-const hostChatRecordsSubscribeSharedServerFrameSchemasV10 = [
-  lazySchema(() =>
-    z.object({
-      kind: z.literal("upsert"),
-      ...textFrameFields,
-      epicId: z.string().min(1),
-      chatId: z.string().min(1),
-      revision: z.number().int().nonnegative(),
-      record: chatRecordSummarySchema,
-    }),
-  ),
-  lazySchema(() =>
-    z.object({
-      kind: z.literal("remove"),
-      ...textFrameFields,
-      epicId: z.string().min(1),
-      chatId: z.string().min(1),
-      reason: chatRecordRemovalReasonSchema,
-    }),
-  ),
-  lazySchema(() =>
-    z.object({
-      kind: z.literal("pong"),
-      ...textFrameFields,
-    }),
-  ),
-] as const;
-
-/**
- * The minimal SUPERTYPE of both minors' frame unions that the envelope
- * invariants read - declared by hand rather than inferred so the refine
- * functions can be shared between the schemas without a circular
- * const/type reference (each schema's inferred type would name the refine
- * that builds it).
- */
 type EnvelopeCheckedFrame =
   | {
       readonly kind: "upsert";
@@ -1220,20 +1103,9 @@ type EnvelopeCheckedFrame =
       readonly revision: number;
       readonly record: { readonly chatId: string; readonly revision: number };
     }
-  | {
-      readonly kind: "tuiUpsert";
-      readonly tuiAgentId: string;
-      readonly revision: number;
-      readonly record: {
-        readonly tuiAgentId: string;
-        readonly revision: number;
-      };
-    }
   | { readonly kind: "remove" }
-  | { readonly kind: "tuiRemove" }
   | { readonly kind: "pong" };
 
-/** The @1.0 envelope invariant, verbatim from the original inline refine. */
 function refineChatUpsertEnvelope(
   frame: EnvelopeCheckedFrame,
   ctx: z.RefinementCtx,
@@ -1258,327 +1130,21 @@ function refineChatUpsertEnvelope(
   }
 }
 
-/** The @1.1 addition: the same invariant for the terminal-agent upsert. */
-function refineTuiUpsertEnvelope(
-  frame: EnvelopeCheckedFrame,
-  ctx: z.RefinementCtx,
-): void {
-  if (frame.kind !== "tuiUpsert") return;
-  const upsert = frame;
-  if (upsert.tuiAgentId !== upsert.record.tuiAgentId) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ["tuiAgentId"],
-      message:
-        "A tuiUpsert's envelope must address the row it carries - `tuiAgentId` must equal `record.tuiAgentId`.",
-    });
-  }
-  if (upsert.revision !== upsert.record.revision) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ["revision"],
-      message:
-        "A tuiUpsert's envelope must order by the row it carries - `revision` must equal `record.revision`.",
-    });
-  }
-}
-
-export const hostChatRecordsSubscribeServerFrameSchemaV10 = lazySchema(() =>
-  z
-    .discriminatedUnion(
-      "kind",
-      hostChatRecordsSubscribeSharedServerFrameSchemasV10,
-    )
-    .superRefine(refineChatUpsertEnvelope),
-);
-export type HostChatRecordsSubscribeServerFrameV10 = z.infer<
-  typeof hostChatRecordsSubscribeServerFrameSchemaV10
->;
-
-// ─── `host.chatRecords.subscribe@1.1` - additive: terminal-agent deltas ─────
+// Every record delta carries the list revision the write produced, so a
+// client that applies the delta advances its own stamp and the next poll
+// answers `unchanged`; a snapshot ships only on a genuine gap. The client's
+// rule is `epoch` equal AND `revision === held + 1`. Anything else is a gap -
+// it invalidates and re-reads the list - which is why the stamp must be the
+// composite AFTER the write and why one registry change must produce exactly
+// one delta. `pong` carries NO `listRevision`: it is a liveness frame, not a
+// record change.
 //
-// The TUI eviction's freshness half: terminal-agent records live in the same
-// registry the chat rows do, and their deltas ride the SAME host-scoped
-// stream rather than a socket of their own. Additive minor on the
-// `epic.subscribe@1.1` precedent - a client that negotiated @1.0 never
-// receives the new kinds; the host gates emission on the negotiated version.
-//
-// `tuiRemove` reuses the chat removal-reason vocabulary: `deleted` is a tombstone,
-// and `revoked` withdraws a replica this viewer no longer sees and says nothing
-// about whether the agent still exists. The enum is shared rather than narrowed
-// so a future sharing surface cannot fork the vocabulary.
-export const hostChatRecordsSubscribeServerFrameSchemaV11 = lazySchema(() =>
-  z
-    .discriminatedUnion("kind", [
-      ...hostChatRecordsSubscribeSharedServerFrameSchemasV10,
-      z.object({
-        kind: z.literal("tuiUpsert"),
-        ...textFrameFields,
-        epicId: z.string().min(1),
-        tuiAgentId: z.string().min(1),
-        revision: z.number().int().nonnegative(),
-        record: tuiAgentRecordSummarySchema,
-      }),
-      z.object({
-        kind: z.literal("tuiRemove"),
-        ...textFrameFields,
-        epicId: z.string().min(1),
-        tuiAgentId: z.string().min(1),
-        reason: chatRecordRemovalReasonSchema,
-      }),
-    ])
-    .superRefine(refineChatUpsertEnvelope)
-    .superRefine(refineTuiUpsertEnvelope),
-);
-export type HostChatRecordsSubscribeServerFrameV11 = z.infer<
-  typeof hostChatRecordsSubscribeServerFrameSchemaV11
->;
-
-// ─── `host.chatRecords.subscribe@1.2` - cross-host terminal-agent replicas ──
-//
-// The TUI roster's phase-2 freshness half. The frame KINDS are unchanged from
-// `@1.1`; what grows is the row `tuiUpsert` carries, from the single registry
-// shape to the three-arm `origin` union - so a delta about a terminal agent
-// owned by ANOTHER of the viewer's hosts can be pushed at all.
-//
-// `@1.1` stays installed and FROZEN, and the gate is the negotiated version as
-// before: a `@1.1` subscriber agreed to a `tuiUpsert` carrying the full
-// registry row, so the host must never hand it a narrow `cloud` arm it cannot
-// parse. It keeps receiving its own host's rows exactly as it did.
-export const hostChatRecordsSubscribeServerFrameSchemaV12 = lazySchema(() =>
-  z
-    .discriminatedUnion("kind", [
-      ...hostChatRecordsSubscribeSharedServerFrameSchemasV10,
-      z.object({
-        kind: z.literal("tuiUpsert"),
-        ...textFrameFields,
-        epicId: z.string().min(1),
-        tuiAgentId: z.string().min(1),
-        revision: z.number().int().nonnegative(),
-        record: tuiAgentRecordSummaryV12Schema,
-      }),
-      // Unchanged from `@1.1`, restated rather than shared: the frozen `@1.1`
-      // union is declared above this point and must not take a reference to a
-      // const introduced below it.
-      z.object({
-        kind: z.literal("tuiRemove"),
-        ...textFrameFields,
-        epicId: z.string().min(1),
-        tuiAgentId: z.string().min(1),
-        reason: chatRecordRemovalReasonSchema,
-      }),
-    ])
-    .superRefine(refineChatUpsertEnvelope)
-    .superRefine(refineTuiUpsertEnvelope),
-);
-export type HostChatRecordsSubscribeServerFrameV12 = z.infer<
-  typeof hostChatRecordsSubscribeServerFrameSchemaV12
->;
-
-// ─── `host.chatRecords.subscribe@1.3` - the publication head on the row ─────
-//
-// The live-sync half of the published-copy tile: a foreign row's `upsert` now
-// carries the chat's cloud head stamp, so a viewer holding a published COPY
-// learns that a new turn was published instead of reading the cloud once per
-// tile mount. Frame KINDS are unchanged from `@1.2`; what grows is the row the
-// chat `upsert` carries.
-//
-// `@1.0`-`@1.2` stay installed and FROZEN on the pre-`head` row, and the gate
-// is the negotiated version exactly as it is for the `@1.1` kinds and the
-// `@1.2` cloud arm. An older subscriber's schema would strip `head` anyway -
-// this is an added key on a non-strict object, not a new frame kind - so the
-// freeze here is about what the CONTRACT promised, not about a parse that
-// would fail.
-//
-// The row is {@link chatRecordSummaryStreamV13Schema} - the base row plus
-// `head`, NOT the list's `@1.2` row. `docResident` stays off the wire here on
-// purpose; that schema's note carries the argument.
-//
-// Every arm is restated rather than spread from the frozen `@1.0` set: that
-// set embeds the pre-`head` `chatRecordSummarySchema` in its `upsert`, which
-// is precisely the arm this minor grows.
-export const hostChatRecordsSubscribeServerFrameSchemaV13 = lazySchema(() =>
-  z
-    .discriminatedUnion("kind", [
-      z.object({
-        kind: z.literal("upsert"),
-        ...textFrameFields,
-        epicId: z.string().min(1),
-        chatId: z.string().min(1),
-        revision: z.number().int().nonnegative(),
-        record: chatRecordSummaryStreamV13Schema,
-      }),
-      z.object({
-        kind: z.literal("remove"),
-        ...textFrameFields,
-        epicId: z.string().min(1),
-        chatId: z.string().min(1),
-        reason: chatRecordRemovalReasonSchema,
-      }),
-      z.object({
-        kind: z.literal("pong"),
-        ...textFrameFields,
-      }),
-      // Unchanged from `@1.2`, restated for the same reason its own `tuiRemove`
-      // was: a frozen union declared above must not take a reference to a const
-      // introduced below it.
-      z.object({
-        kind: z.literal("tuiUpsert"),
-        ...textFrameFields,
-        epicId: z.string().min(1),
-        tuiAgentId: z.string().min(1),
-        revision: z.number().int().nonnegative(),
-        record: tuiAgentRecordSummaryV12Schema,
-      }),
-      z.object({
-        kind: z.literal("tuiRemove"),
-        ...textFrameFields,
-        epicId: z.string().min(1),
-        tuiAgentId: z.string().min(1),
-        reason: chatRecordRemovalReasonSchema,
-      }),
-    ])
-    .superRefine(refineChatUpsertEnvelope)
-    .superRefine(refineTuiUpsertEnvelope),
-);
-export type HostChatRecordsSubscribeServerFrameV13 = z.infer<
-  typeof hostChatRecordsSubscribeServerFrameSchemaV13
->;
-
-// ─── `host.chatRecords.subscribe@1.4` - the list revision on every delta ────
-//
-// Stage 2 of the record-list revision gating. Stage 1 makes the 20s poll cheap
-// when nothing changed; what it cannot do is make a CHANGE cheap - any
-// registry fact moving invalidates the client's stamp, so the next tick ships
-// a full snapshot per open tab. This minor closes that: every record delta
-// carries the list revision the write produced, so a client that applies the
-// delta advances its own stamp and the next poll answers `unchanged` again.
-// After it, a snapshot ships only on a genuine gap.
-//
-// The client's rule is `epoch` equal AND `revision === held + 1`. Anything
-// else is a gap - it invalidates and re-reads the list - which is why the
-// stamp must be the composite AFTER the write and why one registry change
-// must produce exactly one delta. `+ 1` rather than `>` deliberately: a
-// consumer that accepted any forward jump would silently skip the changes in
-// between, and those are precisely what it has no other way to learn.
-//
-// `pong` carries NO `listRevision`, and that is not an omission: it is a
-// liveness frame, not a record change, and stamping it would either repeat a
-// revision (inviting a consumer to treat a keepalive as progress) or claim one
-// no write produced.
-//
-// The `tuiUpsert` row grows to {@link tuiAgentRecordSummaryV13Schema} - the
-// session facet - for the reason the list minor ships the two together: the
-// facet is a registry fact, so without a delta carrying it every spawn and
-// every reap would cost a snapshot, which is the cost this minor exists to
-// remove.
-//
-// A NEW FROZEN SET beside `@1.3`, not an edit of it: streams freeze rather
-// than upgrade (there is no per-frame upgrade path to run), so a client that
-// negotiated `@1.3` must keep receiving exactly the frames `@1.3` promised.
-// Every arm is restated rather than spread from an older set for the same
-// reason `@1.3` restated `@1.0`'s: those sets embed the pre-stamp frames this
-// minor grows.
-export const hostChatRecordsSubscribeServerFrameSchemaV14 = lazySchema(() =>
-  z
-    .discriminatedUnion("kind", [
-      z.object({
-        kind: z.literal("upsert"),
-        ...textFrameFields,
-        epicId: z.string().min(1),
-        chatId: z.string().min(1),
-        revision: z.number().int().nonnegative(),
-        listRevision: recordListRevisionSchema,
-        record: chatRecordSummaryStreamV13Schema,
-      }),
-      z.object({
-        kind: z.literal("remove"),
-        ...textFrameFields,
-        epicId: z.string().min(1),
-        chatId: z.string().min(1),
-        listRevision: recordListRevisionSchema,
-        reason: chatRecordRemovalReasonSchema,
-      }),
-      z.object({
-        kind: z.literal("pong"),
-        ...textFrameFields,
-      }),
-      z.object({
-        kind: z.literal("tuiUpsert"),
-        ...textFrameFields,
-        epicId: z.string().min(1),
-        tuiAgentId: z.string().min(1),
-        revision: z.number().int().nonnegative(),
-        listRevision: recordListRevisionSchema,
-        record: tuiAgentRecordSummaryV13Schema,
-      }),
-      z.object({
-        kind: z.literal("tuiRemove"),
-        ...textFrameFields,
-        epicId: z.string().min(1),
-        tuiAgentId: z.string().min(1),
-        listRevision: recordListRevisionSchema,
-        reason: chatRecordRemovalReasonSchema,
-      }),
-    ])
-    .superRefine(refineChatUpsertEnvelope)
-    .superRefine(refineTuiUpsertEnvelope),
-);
-export type HostChatRecordsSubscribeServerFrameV14 = z.infer<
-  typeof hostChatRecordsSubscribeServerFrameSchemaV14
->;
-
-// `host.chatRecords.subscribe@1.5`: every arm restated beside `@1.4`, for `@1.4`'s reason.
-export const hostChatRecordsSubscribeServerFrameSchemaV15 = lazySchema(() =>
-  z
-    .discriminatedUnion("kind", [
-      z.object({
-        kind: z.literal("upsert"),
-        ...textFrameFields,
-        epicId: z.string().min(1),
-        chatId: z.string().min(1),
-        revision: z.number().int().nonnegative(),
-        listRevision: recordListRevisionSchema,
-        record: chatRecordSummaryStreamV15Schema,
-      }),
-      z.object({
-        kind: z.literal("remove"),
-        ...textFrameFields,
-        epicId: z.string().min(1),
-        chatId: z.string().min(1),
-        listRevision: recordListRevisionSchema,
-        reason: chatRecordRemovalReasonSchema,
-      }),
-      z.object({
-        kind: z.literal("pong"),
-        ...textFrameFields,
-      }),
-      z.object({
-        kind: z.literal("tuiUpsert"),
-        ...textFrameFields,
-        epicId: z.string().min(1),
-        tuiAgentId: z.string().min(1),
-        revision: z.number().int().nonnegative(),
-        listRevision: recordListRevisionSchema,
-        record: tuiAgentRecordSummaryV13Schema,
-      }),
-      z.object({
-        kind: z.literal("tuiRemove"),
-        ...textFrameFields,
-        epicId: z.string().min(1),
-        tuiAgentId: z.string().min(1),
-        listRevision: recordListRevisionSchema,
-        reason: chatRecordRemovalReasonSchema,
-      }),
-    ])
-    .superRefine(refineChatUpsertEnvelope)
-    .superRefine(refineTuiUpsertEnvelope),
-);
-export type HostChatRecordsSubscribeServerFrameV15 = z.infer<
-  typeof hostChatRecordsSubscribeServerFrameSchemaV15
->;
-
-// `host.chatRecords.subscribe@1.6`: every arm restated beside `@1.5`, for `@1.4`'s reason.
+// `host.chatRecords.subscribe@1.6`: the chat row carries `pendingMove`, and the
+// terminal-agent arms are gone. A terminal agent the host has not converted yet
+// is a pending chat row on `upsert`, and its removal is a `remove`. Dropping
+// arms is not additive, so every older minor is retired with `@1.6`: every
+// client at compatibility epoch 4 speaks it, and an older client is refused
+// before it subscribes.
 export const hostChatRecordsSubscribeServerFrameSchemaV16 = lazySchema(() =>
   z
     .discriminatedUnion("kind", [
@@ -1603,29 +1169,44 @@ export const hostChatRecordsSubscribeServerFrameSchemaV16 = lazySchema(() =>
         kind: z.literal("pong"),
         ...textFrameFields,
       }),
-      z.object({
-        kind: z.literal("tuiUpsert"),
-        ...textFrameFields,
-        epicId: z.string().min(1),
-        tuiAgentId: z.string().min(1),
-        revision: z.number().int().nonnegative(),
-        listRevision: recordListRevisionSchema,
-        record: tuiAgentRecordSummaryV13Schema,
-      }),
-      z.object({
-        kind: z.literal("tuiRemove"),
-        ...textFrameFields,
-        epicId: z.string().min(1),
-        tuiAgentId: z.string().min(1),
-        listRevision: recordListRevisionSchema,
-        reason: chatRecordRemovalReasonSchema,
-      }),
     ])
-    .superRefine(refineChatUpsertEnvelope)
-    .superRefine(refineTuiUpsertEnvelope),
+    .superRefine(refineChatUpsertEnvelope),
 );
 export type HostChatRecordsSubscribeServerFrameV16 = z.infer<
   typeof hostChatRecordsSubscribeServerFrameSchemaV16
+>;
+
+// `host.chatRecords.subscribe@1.7`: the `@1.6` frames, the chat row stating
+// its `publicId`.
+export const hostChatRecordsSubscribeServerFrameSchemaV17 = lazySchema(() =>
+  z
+    .discriminatedUnion("kind", [
+      z.object({
+        kind: z.literal("upsert"),
+        ...textFrameFields,
+        epicId: z.string().min(1),
+        chatId: z.string().min(1),
+        revision: z.number().int().nonnegative(),
+        listRevision: recordListRevisionSchema,
+        record: chatRecordSummaryStreamV17Schema,
+      }),
+      z.object({
+        kind: z.literal("remove"),
+        ...textFrameFields,
+        epicId: z.string().min(1),
+        chatId: z.string().min(1),
+        listRevision: recordListRevisionSchema,
+        reason: chatRecordRemovalReasonSchema,
+      }),
+      z.object({
+        kind: z.literal("pong"),
+        ...textFrameFields,
+      }),
+    ])
+    .superRefine(refineChatUpsertEnvelope),
+);
+export type HostChatRecordsSubscribeServerFrameV17 = z.infer<
+  typeof hostChatRecordsSubscribeServerFrameSchemaV17
 >;
 
 export const hostChatRecordsSubscribeClientFrameSchemaV10 = lazySchema(() =>
@@ -1640,64 +1221,19 @@ export type HostChatRecordsSubscribeClientFrameV10 = z.infer<
   typeof hostChatRecordsSubscribeClientFrameSchemaV10
 >;
 
-export const hostChatRecordsSubscribeV10 = defineStreamRpcContract({
-  method: "host.chatRecords.subscribe",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  openRequestSchema: hostChatRecordsSubscribeOpenRequestSchemaV10,
-  serverFrameSchema: hostChatRecordsSubscribeServerFrameSchemaV10,
-  clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
-});
-
-export const hostChatRecordsSubscribeV11 = defineStreamRpcContract({
-  method: "host.chatRecords.subscribe",
-  schemaVersion: { major: 1, minor: 1 } as const,
-  openRequestSchema: hostChatRecordsSubscribeOpenRequestSchemaV10,
-  serverFrameSchema: hostChatRecordsSubscribeServerFrameSchemaV11,
-  clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
-});
-
-export const hostChatRecordsSubscribeV12 = defineStreamRpcContract({
-  method: "host.chatRecords.subscribe",
-  schemaVersion: { major: 1, minor: 2 } as const,
-  openRequestSchema: hostChatRecordsSubscribeOpenRequestSchemaV10,
-  serverFrameSchema: hostChatRecordsSubscribeServerFrameSchemaV12,
-  clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
-});
-
-export const hostChatRecordsSubscribeV13 = defineStreamRpcContract({
-  method: "host.chatRecords.subscribe",
-  schemaVersion: { major: 1, minor: 3 } as const,
-  openRequestSchema: hostChatRecordsSubscribeOpenRequestSchemaV10,
-  serverFrameSchema: hostChatRecordsSubscribeServerFrameSchemaV13,
-  clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
-});
-
-// The OPEN REQUEST is unchanged, and stays `@1.0`'s empty object: the stamp a
-// client holds is per (viewer, epic) and this stream is HOST-scoped, so there
-// is nothing one subscription could send that would mean anything for every
-// epic it covers. Resume is still the poll's job - see `@1.0`'s note on why
-// the list IS the snapshot.
-export const hostChatRecordsSubscribeV14 = defineStreamRpcContract({
-  method: "host.chatRecords.subscribe",
-  schemaVersion: { major: 1, minor: 4 } as const,
-  openRequestSchema: hostChatRecordsSubscribeOpenRequestSchemaV10,
-  serverFrameSchema: hostChatRecordsSubscribeServerFrameSchemaV14,
-  clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
-});
-
-export const hostChatRecordsSubscribeV15 = defineStreamRpcContract({
-  method: "host.chatRecords.subscribe",
-  schemaVersion: { major: 1, minor: 5 } as const,
-  openRequestSchema: hostChatRecordsSubscribeOpenRequestSchemaV10,
-  serverFrameSchema: hostChatRecordsSubscribeServerFrameSchemaV15,
-  clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
-});
-
 export const hostChatRecordsSubscribeV16 = defineStreamRpcContract({
   method: "host.chatRecords.subscribe",
   schemaVersion: { major: 1, minor: 6 } as const,
   openRequestSchema: hostChatRecordsSubscribeOpenRequestSchemaV10,
   serverFrameSchema: hostChatRecordsSubscribeServerFrameSchemaV16,
+  clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
+});
+
+export const hostChatRecordsSubscribeV17 = defineStreamRpcContract({
+  method: "host.chatRecords.subscribe",
+  schemaVersion: { major: 1, minor: 7 } as const,
+  openRequestSchema: hostChatRecordsSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: hostChatRecordsSubscribeServerFrameSchemaV17,
   clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
 });
 

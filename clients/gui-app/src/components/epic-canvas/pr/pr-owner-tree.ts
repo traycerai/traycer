@@ -2,29 +2,17 @@ import type { PrOwnerRef } from "@traycer/protocol/host/pr-schemas";
 import type { EpicTreeIndex } from "@/lib/epic-selectors";
 
 /**
- * What to call a SET of owners.
- *
- * `ownerKind` is not always `chat` - a PR can be derived entirely from terminal
- * agents, and calling those "chats" in a list's accessible name announces the
- * wrong thing to a screen reader. A uniform set gets its own noun; a mixed one
- * has no single true noun, so it falls back to the kind-neutral word rather
- * than picking a side.
+ * What to call a SET of owners. Every owner is a chat, including a
+ * `terminal-agent` owner recorded before terminal agents became chats.
  *
  * Lives beside the tree helpers rather than in `pr-owner-label.tsx` because
  * both owner surfaces (the `+N` popover and the row's hover card) need it, and
  * a component module that also exports a plain function breaks fast refresh.
  */
-export function prOwnerCollectionNouns(owners: readonly PrOwnerRef[]): {
+export const PR_OWNER_COLLECTION_NOUNS: {
   readonly plural: string;
   readonly capitalized: string;
-} {
-  const kinds = new Set(owners.map((owner) => owner.ownerKind));
-  if (kinds.size === 1) {
-    if (kinds.has("chat")) return { plural: "chats", capitalized: "Chats" };
-    return { plural: "terminal agents", capitalized: "Terminal agents" };
-  }
-  return { plural: "owners", capitalized: "Owners" };
-}
+} = { plural: "chats", capitalized: "Chats" };
 
 /**
  * One owner in the overflow popover, with the owners nested UNDER it.

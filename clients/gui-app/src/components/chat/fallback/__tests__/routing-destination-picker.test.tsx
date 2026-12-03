@@ -2926,7 +2926,6 @@ describe("RoutingDestinationPicker", () => {
           serviceTier: "",
         },
         onSettingsChange: null,
-        tuiOnly: false,
         chatLineCarriesAutoMode: null,
         ultracodeCarried: false,
         hostId: null,
@@ -2953,8 +2952,6 @@ describe("RoutingDestinationPicker", () => {
               maxModeContext={{ kind: "none" }}
               withServiceTier={false}
               withReasoning
-              tuiOnly={false}
-              lockedHarnessId={null}
               disabled={false}
               registerActivation={false}
               createProfileHostId={TAB_HOST_ID}

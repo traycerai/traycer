@@ -574,14 +574,16 @@ async function startOverUpdateAttempt(
             }
             if (
               !state.installed ||
-              !state.registered ||
               state.running ||
               !(await versionSatisfied(
                 state,
                 opts.satisfaction,
                 yankLookup,
                 opts.recordVersionOverride,
-              ))
+              )) ||
+              // The start's own question, not `status`: the manager may hold
+              // a registration loaded whose file is gone.
+              (await controller.relaunchRegistration(label)).kind === "none"
             ) {
               throw yielded;
             }
@@ -735,7 +737,10 @@ async function restartServiceOverStalledSupervisor(
           ) {
             return { kind: "result", result: noopResult(state) };
           }
-          if (!state.installed || !state.registered) {
+          if (
+            !state.installed ||
+            (await controller.relaunchRegistration(label)).kind === "none"
+          ) {
             throw supervisorRelaunchingError(
               opts,
               stalledSupervisorPid,
@@ -1386,6 +1391,7 @@ async function commitInstall(
     contenderOptions,
     opts.lifecycleOrigin,
     {
+      freshWindowsSlot: false,
       environment: opts.runtime.environment,
       staged,
       onProgress: progress,
@@ -1497,6 +1503,7 @@ async function runServiceRegister(
       label,
       cli,
       enableLinger: opts.enableLinger,
+      windowsBootRunLevel: null,
     },
   );
   const post = await readProvisionState(controller, label, opts.runtime);
@@ -1587,6 +1594,7 @@ async function runStart(
       opts.lifecycleOrigin,
       controller,
       label,
+      undefined,
     );
     // The service's supervisor is alive and relaunching its host: nothing was
     // started, and nothing is wrong with the definition, so there is nothing
@@ -1674,6 +1682,7 @@ async function runStart(
             label,
             cli,
             enableLinger: opts.enableLinger,
+            windowsBootRunLevel: null,
           },
         ),
       );
@@ -1722,6 +1731,7 @@ async function runStart(
           opts.lifecycleOrigin,
           controller,
           label,
+          undefined,
         );
         // The rewrite's own launch reported failure, yet a supervisor it
         // started is alive now: that one brings the host up, so wait for it

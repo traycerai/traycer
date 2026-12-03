@@ -144,8 +144,8 @@ export function listedChatAtClick(input: {
 }
 
 /**
- * Whether the app's old combined lookup (chats by storage id, terminal agents
- * and role claims in one pool) names this chat for the text, read from the
+ * Whether the app's old combined lookup (chats by storage id and role claims
+ * in one pool) names this chat for the text, read from the
  * store as it stands now. The unpinned open stands on it, so it is asked at
  * the open, never kept from the draw.
  */
@@ -168,17 +168,6 @@ export function legacyWinnerAt(input: {
       hostId: chat.hostId ?? "",
     });
   }
-  for (const id of state.tuiAgents.allIds) {
-    const agent = state.tuiAgents.byId[id];
-    records.push({
-      id,
-      parentId: agent.parentId,
-      name: agent.title,
-      type: "terminal-agent",
-      status: null,
-      hostId: agent.hostId,
-    });
-  }
   const legacy = resolveLegacyAgentReference({
     referenceId: input.text,
     records,
@@ -189,7 +178,6 @@ export function legacyWinnerAt(input: {
   return (
     legacy !== null &&
     legacy.roleClaim === null &&
-    legacy.agent.type === "chat" &&
     legacy.agent.id === input.chatId
   );
 }

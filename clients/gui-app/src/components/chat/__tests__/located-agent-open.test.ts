@@ -21,7 +21,6 @@ import {
   answerListWith,
   artifactProjection,
   listedRefRow,
-  listedTuiAgent,
   noopStreamClientFactory,
 } from "@/components/chat/__tests__/agent-reference-chip-support";
 import type { ChatRecordRefRow } from "@/stores/epics/open-epic/chat-record-refs";
@@ -529,20 +528,6 @@ describe("listedAgentMatch", () => {
     ).toBe("collides");
   });
 
-  it("collides with a terminal agent under the chat id, though the chat row is this agent's", () => {
-    const handle = listing([row("owner-1")]);
-    handle.store.setState({
-      tuiAgents: {
-        allIds: ["chat-1"],
-        byId: { "chat-1": listedTuiAgent("chat-1") },
-      },
-    });
-
-    expect(
-      listedAgentMatch(handle.store.getState(), served, "fallback-host"),
-    ).toBe("collides");
-  });
-
   it("collides with an artifact under the chat id, though the chat row is this agent's", () => {
     const handle = listing([row("owner-1")]);
     handle.store.setState({
@@ -571,6 +556,7 @@ describe("listedAgentMatch", () => {
       docResident: false,
       archivedAt: null,
       settings: null,
+      pendingMove: false,
     } satisfies ChatProjection;
 
     it("is served from the fallback host when it has none of its own", () => {

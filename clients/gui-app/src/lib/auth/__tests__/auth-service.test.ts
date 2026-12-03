@@ -8,6 +8,10 @@ import {
   vi,
 } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
+import {
+  ownsLastCall,
+  useVoiceSessionStore,
+} from "@/stores/voice/voice-session-store";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { putConfigurationMcpServer } from "@traycer-clients/shared/environment/configuration-settings";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -55,6 +59,7 @@ import {
   AUTH_ERROR_SIGN_IN_FAILED,
   AUTH_ERROR_STORE_UNAVAILABLE,
 } from "@/lib/auth/auth-service";
+import { createAuthServiceTestFixture } from "@/lib/auth/__tests__/auth-service-test-support";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { composerSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import {
@@ -120,17 +125,8 @@ function collapseConsecutiveCalls(calls: readonly string[]): string[] {
 const trackedServices: AuthService[] = [];
 
 function makeService(): { service: AuthService; host: MockRunnerHost } {
-  const host = new MockRunnerHost({
-    signInUrl:
-      "https://auth.traycer.ai/sign-in?redirect_uri=traycer%3A%2F%2Fauth",
-    authnBaseUrl: "http://localhost:5005",
-    localHost: null,
-    hosts: [],
-    workspaceFolderPickerPaths: undefined,
-    hasLocalHost: undefined,
-    traycerCli: undefined,
-  });
-  const service = trackService(new AuthService({ runnerHost: host }));
+  const { service: fixtureService, host } = createAuthServiceTestFixture();
+  const service = trackService(fixtureService);
   return { service, host };
 }
 
@@ -3898,6 +3894,77 @@ describe("AuthService", () => {
       expect(await host.tokenStore.get()).toEqual(
         expectedStored("sticky-token", "sticky-token-refresh"),
       );
+    });
+
+    describe("the last call's outcome, under the real service's sign-in", () => {
+      function anEndedCall(): void {
+        useVoiceSessionStore.setState(
+          useVoiceSessionStore.getInitialState(),
+          true,
+        );
+        useVoiceSessionStore
+          .getState()
+          .sessionConnecting(
+            { botId: "bot-1", hostId: "host-1", threadId: null },
+            "Tracy",
+          );
+        useVoiceSessionStore.getState().sessionEnded("connection");
+      }
+
+      afterEach(() => {
+        useVoiceSessionStore.setState(
+          useVoiceSessionStore.getInitialState(),
+          true,
+        );
+      });
+
+      it("keeps the line when sign-out's delete rejects and the person stays signed in", async () => {
+        const { service, host } = makeService();
+        await service.start();
+        await deviceSignIn(service, host, "sticky-token");
+        anEndedCall();
+        host.tokenStore.delete = (): Promise<void> =>
+          Promise.reject(new Error("EACCES: credentials locked"));
+
+        await expect(service.signOut()).resolves.toBe(false);
+
+        expect(useAuthStore.getState().status).toBe("signed-in");
+        expect(useVoiceSessionStore.getState().endReason).toBe("connection");
+        expect(ownsLastCall(useVoiceSessionStore.getState())).toBe(true);
+      });
+
+      it("forgets the line when sign-out is confirmed", async () => {
+        const { service, host } = makeService();
+        await service.start();
+        await deviceSignIn(service, host, "sticky-token");
+        anEndedCall();
+
+        await expect(service.signOut()).resolves.toBe(true);
+
+        expect(useAuthStore.getState().status).toBe("signed-out");
+        expect(useVoiceSessionStore.getState().endReason).toBeNull();
+        // One listener moves the sign-in once, after the module resets above.
+        expect(useVoiceSessionStore.getState().signIn).toBe(1);
+      });
+
+      it("keeps the line when the same account's session is replaced, and forgets it for another account's", async () => {
+        const { service, host } = makeService();
+        await service.start();
+        await deviceSignIn(service, host, "sticky-token");
+        anEndedCall();
+
+        service.applyExternalSession(
+          externalSessionForUser("user-1", "rotated-token"),
+        );
+        expect(useVoiceSessionStore.getState().endReason).toBe("connection");
+
+        service.applyExternalSession(
+          externalSessionForUser("user-2", "account-b-token"),
+        );
+        expect(useAuthStore.getState().contextMetadata?.userId).toBe("user-2");
+        expect(useVoiceSessionStore.getState().endReason).toBeNull();
+        expect(useVoiceSessionStore.getState().signIn).toBe(1);
+      });
     });
 
     it("reactive 401 rotates the live session and updates the file", async () => {

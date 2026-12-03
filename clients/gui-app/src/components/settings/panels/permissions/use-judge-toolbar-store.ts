@@ -168,7 +168,6 @@ export function useJudgeToolbarStore(input: {
       seedKey,
       values: judgeToolbarValues(seed, seedReasoning),
       onSettingsChange: null,
-      tuiOnly: false,
       chatLineCarriesAutoMode: null,
       ultracodeCarried: false,
       hostId: null,
@@ -224,7 +223,6 @@ export function useJudgeToolbarStore(input: {
       models: models ?? EMPTY_JUDGE_MODELS,
       modelsLoaded,
       modelsFailed,
-      tuiOnly: false,
       // A setting, not a run: nothing is swapped here in the first place.
       keepsUnavailablePick: false,
     });

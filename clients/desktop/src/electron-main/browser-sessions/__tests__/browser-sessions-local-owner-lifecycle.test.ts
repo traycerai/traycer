@@ -119,7 +119,7 @@ function createLocalOwnerHarness(): LocalOwnerHarness {
     localHost: () => ({
       hostId: LOCAL_HOST_ID,
       websocketUrl: "ws://127.0.0.1:4455/ws",
-      version: "1.5.0",
+      version: "2.0.0",
     }),
     bearerToken: () => "bearer-token",
     listRegisteredHosts,

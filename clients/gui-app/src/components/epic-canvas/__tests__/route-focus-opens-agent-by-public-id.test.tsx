@@ -160,8 +160,6 @@ vi.mock("@/lib/epic-selectors", () => ({
   useEpicArtifactRecords: (): ReadonlyArray<TestRecord> =>
     useSyncExternalStore(recordsStore.subscribe, recordsStore.get),
   useEpicChatRecordListAuthoritative: () => true,
-  useEpicTuiAgentRecordListAuthoritative: () => true,
-  useEpicTuiAgentRecordListFailed: () => false,
   useEpicLastFocusedArtifactId: () => null,
   useEpicSnapshotLoaded: () => true,
 }));

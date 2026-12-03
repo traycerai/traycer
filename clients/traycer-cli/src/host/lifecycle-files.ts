@@ -55,13 +55,17 @@ import { writeTextAtomically } from "./lifecycle-probe";
 /**
  * One read of one record.
  *
- * `invalid` and `unreadable` are kept apart from `absent` ONLY so `host
- * doctor` can name a broken file. Every decision treats all three alike: the
- * policy as Background, a presence as not there, a supervisor record as an
- * old supervisor. The one exception is run-ownership inheritance
- * (`readInheritableRunOwnership`), which inherits only on an `absent`
- * `supervisor.json`.
+ * Most decisions treat `absent`, `invalid` and `unreadable` alike: the policy
+ * as Background, a presence as not there, a supervisor record as an old
+ * supervisor; `host doctor` keeps them apart to name a broken file. A decision
+ * that skips a protective step on `absent` alone, with no later read before it
+ * acts, reads with `readRegularFileNoFollowProvingAbsence`, so a record that
+ * appears between
+ * the failed open and the look after it is `unreadable`, never `absent`:
+ * run-ownership inheritance (`readInheritableRunOwnership`), and the
+ * teardowns that read `readSupervisorRecordProvingAbsence`.
  */
+
 export type LifecycleRecordRead<T> =
   | { readonly kind: "absent" }
   | { readonly kind: "valid"; readonly record: T }
@@ -73,10 +77,11 @@ export type LifecycleRecordRead<T> =
 async function readLifecycleRecord<T>(
   path: string,
   parse: (text: string) => T | null,
+  readRecord: (path: string) => Promise<RegularFileNoFollowRead>,
 ): Promise<LifecycleRecordRead<T>> {
   let read: RegularFileNoFollowRead;
   try {
-    read = await readRegularFileNoFollow(path);
+    read = await readRecord(path);
   } catch (cause) {
     return {
       kind: "unreadable",
@@ -107,6 +112,7 @@ export function readHostLifecyclePolicy(
   return readLifecycleRecord(
     hostLifecyclePolicyFilePath(environment),
     parseHostLifecyclePolicyText,
+    readRegularFileNoFollow,
   );
 }
 
@@ -153,7 +159,11 @@ export async function writeHostLifecyclePolicyFromCli(
 }
 
 async function readPreviousPolicyRev(path: string): Promise<number> {
-  const read = await readLifecycleRecord(path, (text) => text);
+  const read = await readLifecycleRecord(
+    path,
+    (text) => text,
+    readRegularFileNoFollow,
+  );
   if (read.kind !== "valid") return 0;
   const parsed = parseHostLifecyclePolicyText(read.record);
   if (parsed !== null) return parsed.rev;
@@ -177,6 +187,7 @@ export function readDesktopPresence(
   return readLifecycleRecord(
     desktopPresencePath(hostHomeDir(environment)),
     parseDesktopPresenceText,
+    readRegularFileNoFollow,
   );
 }
 
@@ -230,9 +241,32 @@ export async function probeDesktopPresenceLiveness(
 export function readSupervisorRecord(
   environment: Environment,
 ): Promise<LifecycleRecordRead<SupervisorRecord>> {
+  return readSupervisorRecordIn(hostHomeDir(environment));
+}
+
+export function readSupervisorRecordIn(
+  home: string,
+): Promise<LifecycleRecordRead<SupervisorRecord>> {
   return readLifecycleRecord(
-    supervisorRecordPath(hostHomeDir(environment)),
+    supervisorRecordPath(home),
     parseSupervisorRecordText,
+    readRegularFileNoFollow,
+  );
+}
+
+/**
+ * The supervisor record for a teardown that leaves the supervisor out of what
+ * it stops and waits for on `absent`: a record that appears between the
+ * failed open and the look after it (a supervisor publishing, or one restoring
+ * another's record it claimed on exit) is `unreadable`, never `absent`.
+ */
+export function readSupervisorRecordProvingAbsence(
+  home: string,
+): Promise<LifecycleRecordRead<SupervisorRecord>> {
+  return readLifecycleRecord(
+    supervisorRecordPath(home),
+    parseSupervisorRecordText,
+    readRegularFileNoFollowProvingAbsence,
   );
 }
 
@@ -369,6 +403,7 @@ export function readSupervisorRunState(
   return readLifecycleRecord(
     supervisorRunStatePath(environment),
     parseSupervisorRunStateText,
+    readRegularFileNoFollow,
   );
 }
 
@@ -472,6 +507,7 @@ async function inheritClaimedRunState(
   const read = await readLifecycleRecord(
     claimed,
     parseOwedSupervisorRunStateText,
+    readRegularFileNoFollow,
   );
   if (read.kind !== "valid") return null;
   const predecessor = read.record;

@@ -310,7 +310,7 @@ export async function reconcileCli(
       // Stage it into the Desktop-owned slot - a COPY on every platform, see
       // `installBundledCli` - so the bundle-blind host has a deterministic,
       // space-free `~/.traycer/cli[/<slot>]/bin/traycer` to put on PATH for
-      // the monitor / title hooks / terminal agents. Nothing else self-heals
+      // the host's CLI hooks. Nothing else self-heals
       // this slot.
       //
       // Said "a symlink on POSIX" until now, which is what it was before the
@@ -355,8 +355,7 @@ export async function reconcileCli(
   // can remove the slot symlink while `manifest.json` lingers - its recorded
   // version still "trusts equal/newer" in the compare below, so without this
   // guard reconcile hands back a dead `binaryPath` and the bundle-blind host
-  // never gets a `traycer` on PATH (monitor / title hooks / terminal agents
-  // all exit 127). When the manifest points at our own slot symlink and that
+  // never gets a `traycer` on PATH (the host's CLI hooks all exit 127). When the manifest points at our own slot symlink and that
   // symlink is gone, re-stage the bundled CLI to recreate it before trusting
   // the manifest. PATH / package-manager manifests point outside our slot, so
   // they never match here and keep their existing semantics.
@@ -561,15 +560,8 @@ export async function reconcileCli(
     };
   } catch (err) {
     const errorMessage = err instanceof Error ? err.message : String(err);
-    // Platform-gated lock detection (review item 8). On Windows, EBUSY,
-    // EACCES, and EPERM are all routinely produced when a process holds
-    // the live binary open and we try to rename onto it - they all map
-    // to `binary-locked` so the renderer surfaces the "restart service
-    // to finalize upgrade" recovery. On POSIX, EACCES/EPERM mean
-    // permission denied (not a transient lock), so they should route to
-    // `manifest-rewrite-failed` and surface as a real error; only EBUSY
-    // (and the human-readable "locked" suffix some node errors carry)
-    // remain `binary-locked`.
+    // Windows can report EBUSY, EACCES, or EPERM for an open image.
+    // POSIX treats permission errors as a failed rewrite.
     const isLocked =
       process.platform === "win32"
         ? WINDOWS_LOCK_RE.test(errorMessage)
@@ -579,6 +571,17 @@ export async function reconcileCli(
       reason,
       errorMessage,
     });
+    // Windows bundles can retry the guarded publisher on next launch.
+    // Desktop has no signed release envelope for a deferred bundle copy.
+    if (process.platform === "win32") {
+      return {
+        kind: "upgrade-blocked",
+        reason,
+        stagedVersion: bundledVersion,
+        installedVersion,
+        errorMessage,
+      };
+    }
     // Stage the bundled CLI into a writable Desktop-owned path before
     // recording `pendingUpgrade`. The staged copy is the artifact that
     // `traycer cli upgrade` will rename onto the live binary path once the

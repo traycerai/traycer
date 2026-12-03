@@ -97,10 +97,6 @@ const REFUSAL_COPY: ReadonlyMap<string, string> = new Map([
     "Sandboxes aren't available right now. Try again later.",
   ],
   [
-    SANDBOX_REFUSAL_CODE_PROVIDER_FAILED,
-    "Couldn't complete the sandbox action.",
-  ],
-  [
     SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
     "This sandbox is changing state. Try again in a moment.",
   ],
@@ -115,7 +111,19 @@ const REFUSAL_COPY: ReadonlyMap<string, string> = new Map([
   [SANDBOX_REFUSAL_CODE_NOT_FOUND, "This sandbox no longer exists."],
   [SANDBOX_REFUSAL_CODE_VERB_NOT_AVAILABLE, "This action isn't available yet."],
   [SANDBOX_REFUSAL_CODE_TEAM_HOST_EXISTS, "The team already has a host."],
+  // A 503 from the Auto-update write: the outcome is unknown, so the
+  // sentence must not say nothing changed.
+  ["update_policy_unavailable", "Couldn't confirm that change."],
 ]);
+
+export function sandboxCapacityFailureMessage(
+  failureCode: string | null | undefined,
+): string | null {
+  return failureCode === "firecracker-no-capacity" ||
+    failureCode === "no_capacity"
+    ? "No room for a new sandbox right now. Try again in a few minutes."
+    : null;
+}
 
 /**
  * The user-facing sentence for a control-plane failure. Every known code gets
@@ -133,6 +141,11 @@ export function sandboxFailureMessage(failure: SandboxControlFailure): string {
     return "Couldn't reach Traycer. Try again in a moment.";
   }
   switch (failure.code) {
+    case SANDBOX_REFUSAL_CODE_PROVIDER_FAILED:
+      return (
+        sandboxCapacityFailureMessage(failure.failureCode) ??
+        "Couldn't complete the sandbox action."
+      );
     case SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT:
       return insufficientCreditCopy(failure);
     case SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED:

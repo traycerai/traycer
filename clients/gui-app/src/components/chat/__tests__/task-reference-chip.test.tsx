@@ -95,7 +95,6 @@ import {
   createReferenceHost,
   disposeOpenEpicListings,
   listTaskLight,
-  listedTuiAgent,
   lookupAnswer,
   noopStreamClientFactory,
   openEpicListing,
@@ -226,7 +225,6 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   useEpicAgentRoleClaimsByAgentId: () => ({}),
   useOpenEpicId: () => "epic-1",
   useEpicChatHarnessId: () => null,
-  useMaybeEpicTuiAgentHarnessId: () => null,
 }));
 
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
@@ -319,7 +317,6 @@ function renderInOpenEpic(markdown: string): HTMLElement {
     chats: mocks.records.map((record) =>
       chatProjection(record.id, record.name),
     ),
-    tuiAgents: [],
   });
   return render(
     <EpicSessionContext value={handle}>
@@ -1286,10 +1283,7 @@ describe("a bare agent public id in a message", () => {
 
   /** The markdown in an open task that lists no agent. */
   function renderAsked(markdown: string): HTMLElement {
-    return renderMarkdownInEpic(
-      openEpicListing({ chats: [], tuiAgents: [] }),
-      markdown,
-    );
+    return renderMarkdownInEpic(openEpicListing({ chats: [] }), markdown);
   }
 
   describe("drawn", () => {
@@ -1543,7 +1537,7 @@ describe("a bare agent public id in a message", () => {
 
     it("opens the tile by its address ref and files the expectation: owner and stored public id", async () => {
       answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
-      renderInEpic(openEpicListing({ chats: [], tuiAgents: [] }));
+      renderInEpic(openEpicListing({ chats: [] }));
       const chip = await screen.findByRole("button", { name: "Fix the build" });
       const askedBeforeClick = resolveCalls(mocks.request);
 
@@ -1571,7 +1565,7 @@ describe("a bare agent public id in a message", () => {
       "opens nothing and says not identified when the re-ask names %s",
       async (_name, changed) => {
         answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
-        renderInEpic(openEpicListing({ chats: [], tuiAgents: [] }));
+        renderInEpic(openEpicListing({ chats: [] }));
         const chip = await screen.findByRole("button", {
           name: "Fix the build",
         });
@@ -1595,7 +1589,7 @@ describe("a bare agent public id in a message", () => {
 
     it("opens nothing and says it could not check when the re-ask raises AGENT_REFERENCE_UNCHECKED", async () => {
       answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
-      renderInEpic(openEpicListing({ chats: [], tuiAgents: [] }));
+      renderInEpic(openEpicListing({ chats: [] }));
       const chip = await screen.findByRole("button", { name: "Fix the build" });
       reference.current = "unchecked";
 
@@ -1612,15 +1606,11 @@ describe("a bare agent public id in a message", () => {
     it.each([
       [
         "a chat of another owner",
-        { chats: [{ ...LISTED_CHAT, userId: "another-owner" }], tuiAgents: [] },
+        { chats: [{ ...LISTED_CHAT, userId: "another-owner" }] },
       ],
       [
         "a chat served from another host",
-        { chats: [{ ...LISTED_CHAT, hostId: "host-sibling" }], tuiAgents: [] },
-      ],
-      [
-        "a terminal agent record",
-        { chats: [], tuiAgents: [listedTuiAgent(STORAGE_CHAT_ID)] },
+        { chats: [{ ...LISTED_CHAT, hostId: "host-sibling" }] },
       ],
     ])(
       "opens nothing and says not identified when the open task lists %s under that id",
@@ -1655,7 +1645,7 @@ describe("a bare agent public id in a message", () => {
         }),
       );
       answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
-      renderInEpic(openEpicListing({ chats: [LISTED_CHAT], tuiAgents: [] }));
+      renderInEpic(openEpicListing({ chats: [LISTED_CHAT] }));
 
       await clickChip();
 
@@ -1686,7 +1676,7 @@ describe("a bare agent public id in a message", () => {
       );
       const held = readChatOpenExpectation(ADDRESS);
       answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
-      renderInEpic(openEpicListing({ chats: [LISTED_CHAT], tuiAgents: [] }));
+      renderInEpic(openEpicListing({ chats: [LISTED_CHAT] }));
 
       await clickChip();
 
@@ -1700,7 +1690,7 @@ describe("a bare agent public id in a message", () => {
 
     it("opens nothing and says not identified when the re-check loses the public id the chip was drawn with, for an agent the task lists at that address", async () => {
       answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
-      renderInEpic(openEpicListing({ chats: [LISTED_CHAT], tuiAgents: [] }));
+      renderInEpic(openEpicListing({ chats: [LISTED_CHAT] }));
       const chip = await screen.findByRole("button", { name: "Fix the build" });
       reference.current = referencedAgent({
         taskId: OPEN_TASK_ID,
@@ -1723,7 +1713,7 @@ describe("a bare agent public id in a message", () => {
         referencedAgent({ taskId: OPEN_TASK_ID, publicId: null }),
         {},
       );
-      renderInEpic(openEpicListing({ chats: [LISTED_CHAT], tuiAgents: [] }));
+      renderInEpic(openEpicListing({ chats: [LISTED_CHAT] }));
       const chip = await screen.findByRole("button", { name: "Fix the build" });
 
       fireEvent.click(chip);
@@ -1740,7 +1730,7 @@ describe("a bare agent public id in a message", () => {
         referencedAgent({ taskId: OPEN_TASK_ID, publicId: null }),
         {},
       );
-      renderInEpic(openEpicListing({ chats: [], tuiAgents: [] }));
+      renderInEpic(openEpicListing({ chats: [] }));
       const chip = await screen.findByRole("button", { name: "Fix the build" });
 
       fireEvent.click(chip);
@@ -1762,7 +1752,7 @@ describe("a bare agent public id in a message", () => {
     it("says it could not check when the serving host's chat.subscribe line is known below the expectation's", async () => {
       servingChatSubscribe(BELOW_EXPECTATION_MINOR);
       answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
-      renderInEpic(openEpicListing({ chats: [], tuiAgents: [] }));
+      renderInEpic(openEpicListing({ chats: [] }));
 
       await clickChip();
 
@@ -1777,7 +1767,7 @@ describe("a bare agent public id in a message", () => {
     it("opens and files the expectation when the serving host's chat.subscribe is negotiated at the expectation's line", async () => {
       servingChatSubscribe(CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR);
       answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
-      renderInEpic(openEpicListing({ chats: [], tuiAgents: [] }));
+      renderInEpic(openEpicListing({ chats: [] }));
 
       await clickChip();
 

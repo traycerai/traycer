@@ -92,7 +92,6 @@ describe("createEpicReplicaBudgetBook", () => {
       projectionCounts: () => ({
         artifacts: 3,
         chats: 1,
-        tuiAgents: 0,
         deletedArtifacts: 0,
         roleClaims: 2,
         treeNodes: 4,
@@ -164,7 +163,6 @@ describe("createEpicReplicaBudgetBook", () => {
       projectionCounts: () => ({
         artifacts: 0,
         chats: 0,
-        tuiAgents: 0,
         deletedArtifacts: 0,
         roleClaims: 0,
         treeNodes: 0,
@@ -181,7 +179,6 @@ describe("createEpicReplicaBudgetBook", () => {
       projectionCounts: () => ({
         artifacts: 1,
         chats: 0,
-        tuiAgents: 0,
         deletedArtifacts: 0,
         roleClaims: 0,
         treeNodes: 0,

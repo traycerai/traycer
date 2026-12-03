@@ -41,7 +41,7 @@ type HostStatusResponse = ResponseOfMethod<HostRpcRegistry, "host.status">;
 
 const HOST_STATUS: HostStatusResponse = {
   ready: true,
-  hostVersion: "1.2.3",
+  hostVersion: "2.0.0",
   protocolVersion: { major: 1, minor: 0 },
   busy: false,
   busySessionCount: 0,
@@ -76,7 +76,7 @@ interface Boundary {
 
 const boundary = vi.hoisted((): Boundary => ({
   clients: {},
-  sourceVersion: "0.0.0-mock",
+  sourceVersion: "2.0.0",
 }));
 
 // Only host resolution is faked; the support registry and the probe run for
@@ -202,7 +202,7 @@ beforeEach(() => {
   requests.preview.length = 0;
   advertisesFeedback = true;
   statusFails = false;
-  boundary.sourceVersion = "0.0.0-mock";
+  boundary.sourceVersion = "2.0.0";
   boundary.clients = {
     [SOURCE_HOST_ID]: hostClient(mockLocalHostEntry, () => {
       requests.sourceStatus += 1;
@@ -252,7 +252,7 @@ describe("<BotFeedbackDraftCard /> source capability", () => {
     // The host was updated under the same id: a new version, and its next
     // handshake has the methods.
     advertisesFeedback = true;
-    boundary.sourceVersion = "0.0.1-mock";
+    boundary.sourceVersion = "2.0.1";
     view.rerender();
     await until(() => expect(sendDisabled()).toBe(false));
 

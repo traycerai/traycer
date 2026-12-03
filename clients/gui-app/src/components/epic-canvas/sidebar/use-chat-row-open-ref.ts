@@ -1,14 +1,10 @@
 import { useCallback } from "react";
-import { v4 as uuidv4 } from "uuid";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { useHostRefusesEpicStore } from "@/hooks/chats/use-host-refuses-epic-store";
 import { useOwnerSandboxOpensLive } from "@/hooks/chats/use-owner-sandbox-opens-live";
 import { makeChatOpenTileRef } from "@/lib/chats/chat-open-tile-ref";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
-import type {
-  EpicCanvasTileRef,
-  OpenableEpicNodeKind,
-} from "@/stores/epics/canvas/types";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 
 /**
  * The tile ref an agent row opens: the Agents tree's rows and the strip's live
@@ -28,21 +24,12 @@ export function useChatRowOpenRef(args: {
   readonly epicId: string;
   readonly nodeId: string;
   readonly nodeName: string;
-  readonly openableType: OpenableEpicNodeKind | null;
   readonly ownerHostId: string | null;
   readonly ownerUserId: string | null;
   readonly sessionHostId: string | null;
 }): () => EpicCanvasTileRef {
-  const {
-    epicId,
-    nodeId,
-    nodeName,
-    openableType,
-    ownerHostId,
-    ownerUserId,
-    sessionHostId,
-  } = args;
-  const openHostId = ownerHostId ?? sessionHostId ?? UNKNOWN_HOST_PLACEHOLDER;
+  const { epicId, nodeId, nodeName, ownerHostId, ownerUserId, sessionHostId } =
+    args;
   // The host that SERVES a published copy's read (the owner is unreachable by
   // construction there) - the session's, for the reason above.
   const readingHostId = sessionHostId ?? UNKNOWN_HOST_PLACEHOLDER;
@@ -66,26 +53,17 @@ export function useChatRowOpenRef(args: {
     ownerReachability.status === "unreachable" && !ownerSandboxOpensLive;
   return useCallback(
     () =>
-      openableType === "chat"
-        ? makeChatOpenTileRef({
-            taskId: epicId,
-            chatId: nodeId,
-            ownerHostId,
-            ownerUserId,
-            ownerIsUnreachable,
-            ownerRefusesStore,
-            name: nodeName,
-            sessionHostId: readingHostId,
-          })
-        : {
-            id: nodeId,
-            instanceId: uuidv4(),
-            type: openableType ?? "terminal-agent",
-            name: nodeName,
-            hostId: openHostId,
-          },
+      makeChatOpenTileRef({
+        taskId: epicId,
+        chatId: nodeId,
+        ownerHostId,
+        ownerUserId,
+        ownerIsUnreachable,
+        ownerRefusesStore,
+        name: nodeName,
+        sessionHostId: readingHostId,
+      }),
     [
-      openableType,
       ownerHostId,
       ownerUserId,
       ownerIsUnreachable,
@@ -94,7 +72,6 @@ export function useChatRowOpenRef(args: {
       nodeId,
       nodeName,
       readingHostId,
-      openHostId,
     ],
   );
 }

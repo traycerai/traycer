@@ -12,6 +12,7 @@ import { DndContext } from "@dnd-kit/core";
 import * as Y from "yjs";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { ChatTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-tree";
 import { CHAT_TREE_MESSAGE_HITS_NONE } from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits-state";
@@ -88,7 +89,6 @@ function seedDoc(chats: readonly SeedChat[]): Uint8Array {
   for (const chat of chats) chatMap.set(chat.id, chatEntry(chat));
   epic.set("title", "Chat tree");
   epic.set("artifacts", new Y.Map<unknown>());
-  epic.set("tuiAgents", new Y.Map<unknown>());
   epic.set("chats", chatMap);
   return Y.encodeStateAsUpdate(donor);
 }
@@ -117,6 +117,33 @@ export function openChatSession(
   if (captured.value === null) throw new Error("factory not invoked");
   captured.value.onSnapshot(makeMeta(), seedDoc(chats));
   return handle;
+}
+
+/** Publishes the current host row that keeps a conversion pending. */
+export function applyPendingChatRecord(
+  session: OpenedStoreForTest,
+  chatId: string,
+): void {
+  const record: ChatRecordSummaryV17 = {
+    chatId,
+    ownerUserId: USER_ID,
+    originHostId: OWNER_HOST,
+    title: `Title ${chatId}`,
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    createdAt: 1,
+    updatedAt: 2,
+    archived: false,
+    archivedAt: null,
+    runSettingsSummary: null,
+    revision: 1,
+    visibility: "private",
+    origin: "own",
+    docResident: false,
+    evicted: false,
+    pendingMove: true,
+  };
+  session.store.getState().applyChatRecords([record], null);
 }
 
 /** Writes `chat` into the live doc, the way a remote edit reaches the tree. */

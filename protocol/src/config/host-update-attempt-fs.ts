@@ -5,6 +5,7 @@ import {
   lstatSync,
   openSync,
   readFileSync,
+  readSync,
 } from "node:fs";
 import { lstat, open } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
@@ -316,7 +317,9 @@ function closeQuietlySync(fd: number): void {
 
 // `openNoFollow` for synchronous callers, edge for edge; the comments there
 // say why each one is there. It has no swap seam.
-function openNoFollowSync(path: string): NoFollowOpen<number> {
+function openNoFollowSync(
+  path: string,
+): NoFollowOpen<{ fd: number; size: number }> {
   const { safe, flags } = openFlags();
 
   let priorStats: Stats | null = null;
@@ -353,7 +356,8 @@ function openNoFollowSync(path: string): NoFollowOpen<number> {
     const after =
       opened.isFile() && priorStats !== null ? lstatKindSync(path) : null;
     const refused = openedVerdict(opened, priorStats, after);
-    if (refused === null) return { kind: "opened", handle: fd };
+    if (refused === null)
+      return { kind: "opened", handle: { fd, size: opened.size } };
     closeQuietlySync(fd);
     return refused;
   } catch (err) {
@@ -421,7 +425,7 @@ async function readTextNoFollow(
 export function readRegularFileBytesNoFollow(
   path: string,
 ): Promise<RegularFileBytesRead> {
-  return readBytesNoFollow(path, "not-there-yet");
+  return readBytesNoFollow(path, "not-there-yet", undefined);
 }
 
 /**
@@ -432,34 +436,78 @@ export function readRegularFileBytesNoFollow(
 export function readRegularFileBytesNoFollowProvingAbsence(
   path: string,
 ): Promise<RegularFileBytesRead> {
-  return readBytesNoFollow(path, "present");
+  return readBytesNoFollow(path, "present", undefined);
+}
+
+/** Read a regular file without following links, allocating at most one byte above the limit. */
+export async function readBoundedRegularFileBytesNoFollow(
+  path: string,
+  maxBytes: number,
+): Promise<RegularFileBytesRead> {
+  return readBytesNoFollow(path, "not-there-yet", maxBytes);
 }
 
 async function readBytesNoFollow(
   path: string,
   appeared: AppearedAtOpen,
+  maxBytes: number | undefined,
 ): Promise<RegularFileBytesRead> {
   const opened = await openNoFollow(path, appeared);
   if (opened.kind === "absent") return opened;
-  if (opened.kind === "not-regular") return { kind: "not-regular" };
+  if (opened.kind === "not-regular") {
+    return { kind: "not-regular" };
+  }
   try {
-    return { kind: "bytes", bytes: await opened.handle.readFile() };
+    if (maxBytes === undefined) {
+      return { kind: "bytes", bytes: await opened.handle.readFile() };
+    }
+    const bytes = Buffer.alloc(maxBytes + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await opened.handle.read(
+        bytes,
+        offset,
+        bytes.length - offset,
+        null,
+      );
+      if (bytesRead === 0) {
+        return { kind: "bytes", bytes: bytes.subarray(0, offset) };
+      }
+      offset += bytesRead;
+    }
+    throw new Error("Record exceeds its byte limit");
   } finally {
     await opened.handle.close().catch(() => undefined);
   }
 }
 
-/** `readRegularFileBytesNoFollow` for synchronous callers. */
+/** `readRegularFileBytesNoFollow` for synchronous callers, with a byte limit when supplied. */
 export function readRegularFileBytesNoFollowSync(
   path: string,
+  maxBytes: number | undefined,
 ): RegularFileBytesRead {
   const opened = openNoFollowSync(path);
   if (opened.kind === "absent") return opened;
   if (opened.kind === "not-regular") return { kind: "not-regular" };
+  const { fd, size } = opened.handle;
   try {
-    return { kind: "bytes", bytes: readFileSync(opened.handle) };
+    if (maxBytes === undefined)
+      return { kind: "bytes", bytes: readFileSync(fd) };
+    if (size > maxBytes) throw new Error("Record exceeds its byte limit");
+
+    // The file may grow after fstat. Read at most one byte past the limit
+    // so a truncated prefix cannot be mistaken for the complete record.
+    const bytes = Buffer.alloc(maxBytes + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const count = readSync(fd, bytes, offset, bytes.length - offset, null);
+      if (count === 0)
+        return { kind: "bytes", bytes: bytes.subarray(0, offset) };
+      offset += count;
+    }
+    throw new Error("Record exceeds its byte limit");
   } finally {
-    closeQuietlySync(opened.handle);
+    closeQuietlySync(fd);
   }
 }
 
@@ -513,7 +561,27 @@ export async function readUpdateAttemptRecord(
 export async function readUpdateAttemptRecordAtPath(
   recordPath: string,
 ): Promise<HostUpdateAttemptRead> {
-  const opened = await readRegularFileNoFollow(recordPath);
+  return decodeRecordRead(await readRegularFileNoFollow(recordPath));
+}
+
+/**
+ * {@link readUpdateAttemptRecord} for a decision that needs the record proven
+ * absent: a record that appears between the failed open and the look after it
+ * reads `unreadable`, never `absent`.
+ */
+export async function readUpdateAttemptRecordProvingAbsence(
+  hostHomeDir: string,
+): Promise<HostUpdateAttemptRead> {
+  return decodeRecordRead(
+    await readRegularFileNoFollowProvingAbsence(
+      updateAttemptRecordPath(resolve(hostHomeDir)),
+    ),
+  );
+}
+
+function decodeRecordRead(
+  opened: RegularFileNoFollowRead,
+): HostUpdateAttemptRead {
   if (opened.kind === "absent") {
     return decodeHostUpdateAttempt({ kind: "missing" });
   }

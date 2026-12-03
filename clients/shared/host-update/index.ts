@@ -63,6 +63,7 @@ export type {
   AttemptPruneOutcome,
   AttemptPruneRejection,
   CommitAttemptMutationOptions,
+  ParkSequenceAdvanceOutcome,
   PruneTerminalAttemptRecordOptions,
 } from "./store";
 export {
@@ -72,6 +73,7 @@ export {
   pruneTerminalAttemptRecord,
   readRegularFileNoFollow,
   readUpdateAttemptRecord,
+  readUpdateAttemptRecordProvingAbsence,
 } from "./store";
 export type { RegularFileNoFollowRead } from "./store";
 
@@ -157,7 +159,9 @@ export {
   supervisorRelaunchInstalledIdentityOf,
   readSupervisorRelaunchInstalledIdentityAt,
   parkedActivationMatchesInstall,
+  hostActionOverParkDisposition,
   commitAttemptMutationWithCapability,
+  advanceParkSequenceWithCapability,
   discardAttemptRecordWithCapability,
   withUpdateContenderAdoption,
 } from "./contender";

@@ -24,12 +24,11 @@ import {
 } from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
 import type {
-  ChatRecordSummary,
-  ChatRecordSummaryV11,
+  ChatRecordSummaryStreamV16,
+  ChatRecordSummaryV17,
 } from "@traycer/protocol/host/epic/chat-records";
-import type { TuiAgentRecordSummaryV12 } from "@traycer/protocol/host/epic/tui-agent-records";
 import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list-revision";
-import type { ChatRecordsStreamDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
+import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import type { StreamMethodSupport } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import type {
   StreamCloseReason,
@@ -58,8 +57,8 @@ import { subscribeRecordListDeltaStamps } from "@/lib/records/record-list-delta-
 
 interface OpenedStream {
   readonly emit: (
-    delta: ChatRecordsStreamDelta,
-    listRevision: RecordListRevision | null,
+    delta: ChatRecordDelta,
+    listRevision: RecordListRevision,
   ) => void;
   readonly emitStatus: (
     status: StreamConnectionStatus,
@@ -98,8 +97,8 @@ vi.mock(
       constructor(options: {
         readonly callbacks: {
           readonly onDelta: (
-            d: ChatRecordsStreamDelta,
-            listRevision: RecordListRevision | null,
+            d: ChatRecordDelta,
+            listRevision: RecordListRevision,
           ) => void;
           readonly onConnectionStatus: (
             status: StreamConnectionStatus,
@@ -151,7 +150,9 @@ vi.mock(
   },
 );
 
-function record(overrides: Partial<ChatRecordSummary>): ChatRecordSummary {
+function record(
+  overrides: Partial<ChatRecordSummaryStreamV16>,
+): ChatRecordSummaryStreamV16 {
   return {
     chatId: "chat-1",
     ownerUserId: "user-a",
@@ -167,51 +168,23 @@ function record(overrides: Partial<ChatRecordSummary>): ChatRecordSummary {
     revision: 1,
     visibility: "private",
     origin: "own",
+    pendingMove: false,
     ...overrides,
   };
 }
 
 /**
- * The `epic.listChatRecords@1.1` poll's row - what `applyChatRecords` (as
+ * The `epic.listChatRecords@1.7` poll's row - what `applyChatRecords` (as
  * opposed to a stream delta, which carries the BASE `record()` shape above)
  * takes. `docResident: false` by default: a registry answer.
  */
 function pollRecord(
-  overrides: Partial<ChatRecordSummaryV11>,
-): ChatRecordSummaryV11 {
-  return { ...record(overrides), docResident: false, ...overrides };
-}
-
-function tuiRecord(
-  overrides: Partial<Extract<TuiAgentRecordSummaryV12, { origin: "registry" }>>,
-): Extract<TuiAgentRecordSummaryV12, { origin: "registry" }> {
+  overrides: Partial<ChatRecordSummaryV17>,
+): ChatRecordSummaryV17 {
   return {
-    tuiAgentId: "tui-1",
-    ownerUserId: "user-a",
-    hostId: "host-A",
-    harnessId: "claude",
-    harnessSessionId: null,
-    parentId: null,
-    title: "An agent",
-    isTitleEditedByUser: false,
-    createdAt: 1,
-    updatedAt: 2,
-    archived: false,
-    archivedAt: null,
-    workspaceFolders: [],
-    workspaceMode: null,
-    model: null,
-    reasoningEffort: null,
-    agentMode: "regular",
-    profileId: null,
-    terminalAgentArgs: null,
-    terminalShellCommand: null,
-    terminalShellArgs: null,
-    revision: 1,
-    // This suite tests the mount's host-stamp routing gate, not doc
-    // residency - an ordinary registry row exercises it.
+    ...record({}),
     docResident: false,
-    origin: "registry",
+    evicted: false,
     ...overrides,
   };
 }
@@ -256,10 +229,9 @@ function openEpic(epicId: string, hostId: string | null): OpenEpicStoreHandle {
   return handle;
 }
 
-function emit(
-  delta: ChatRecordsStreamDelta,
-  listRevision: RecordListRevision | null,
-): void {
+const STAMP: RecordListRevision = { epoch: "E", revision: 1 };
+
+function emit(delta: ChatRecordDelta, listRevision: RecordListRevision): void {
   const stream = streamState.opened.at(-1);
   if (stream === undefined) throw new Error("no stream opened");
   act(() => {
@@ -350,7 +322,7 @@ describe("<ChatRecordsStreamMount />", () => {
         epicId: "epic-1",
         record: record({ chatId: "pushed", title: "Pushed" }),
       },
-      null,
+      STAMP,
     );
 
     expect(one.store.getState().chats.byId.pushed.title).toBe("Pushed");
@@ -374,7 +346,7 @@ describe("<ChatRecordsStreamMount />", () => {
         chatId: "gone",
         reason: "revoked",
       },
-      null,
+      STAMP,
     );
 
     expect(handle.store.getState().chats.allIds).toEqual([]);
@@ -390,8 +362,8 @@ describe("<ChatRecordsStreamMount />", () => {
     // rows: the record does not exist on B's plane, and every affordance the
     // row renders would address the wrong host.
     //
-    // Ablation: drop the stamp comparison in the mount and both assertions
-    // below flip - the row lands, and the terminal agent with it.
+    // Ablation: drop the stamp comparison in the mount and the assertion
+    // below flips - the row lands.
     const foreign = openEpic("epic-1", "host-B");
     render(<ChatRecordsStreamMount />);
 
@@ -401,23 +373,10 @@ describe("<ChatRecordsStreamMount />", () => {
         epicId: "epic-1",
         record: record({ chatId: "from-host-a" }),
       },
-      null,
-    );
-    // The terminal-agent frame too, so the assertion on its table is about
-    // the GATE and not about a table nothing ever wrote to.
-    emit(
-      {
-        kind: "tuiUpsert",
-        sessionFacet: null,
-        epicId: "epic-1",
-        record: tuiRecord({ tuiAgentId: "tui-from-host-a" }),
-      },
-      null,
+      STAMP,
     );
 
     expect(foreign.store.getState().chats.allIds).toEqual([]);
-    // Same gate for both tables, not just the terminal-agent arm.
-    expect(foreign.store.getState().tuiAgentRecords.allIds).toEqual([]);
   });
 
   it("routes a delta once the session's stamp matches the stream's host", () => {
@@ -433,22 +392,10 @@ describe("<ChatRecordsStreamMount />", () => {
         epicId: "epic-1",
         record: record({ chatId: "from-host-a" }),
       },
-      null,
-    );
-    emit(
-      {
-        kind: "tuiUpsert",
-        sessionFacet: null,
-        epicId: "epic-1",
-        record: tuiRecord({ tuiAgentId: "tui-from-host-a" }),
-      },
-      null,
+      STAMP,
     );
 
     expect(bound.store.getState().chats.allIds).toEqual(["from-host-a"]);
-    expect(bound.store.getState().tuiAgentRecords.allIds).toEqual([
-      "tui-from-host-a",
-    ]);
   });
 
   it("drops a delta for an epic with no live session rather than acquiring one", () => {
@@ -460,7 +407,7 @@ describe("<ChatRecordsStreamMount />", () => {
         epicId: "epic-closed",
         record: record({ chatId: "chat-x" }),
       },
-      null,
+      STAMP,
     );
 
     // Constructing a session (Y.Doc replica + stream) because a record changed
@@ -531,13 +478,13 @@ describe("<ChatRecordsStreamMount />", () => {
 });
 
 /**
- * The `@1.4` list-revision announcement (`publishRecordListDeltaStamp`) - the
+ * The list-revision announcement (`publishRecordListDeltaStamp`) - the
  * seam that lets the two record-list hooks stop re-reading a list on every
  * unrelated change. Announced AFTER the rows are routed, and ONLY on the paths
  * that routed them - see `chat-records-stream-mount.tsx`'s doc for why the two
  * early-return drops (no session, wrong host) must never announce.
  */
-describe("<ChatRecordsStreamMount /> the @1.4 list revision announcement", () => {
+describe("<ChatRecordsStreamMount /> the list revision announcement", () => {
   function stampSpy(epicId: string): {
     readonly calls: RecordListRevision[];
     readonly unsubscribe: () => void;
@@ -597,24 +544,6 @@ describe("<ChatRecordsStreamMount /> the @1.4 list revision announcement", () =>
         record: record({ chatId: "from-host-a" }),
       },
       { epoch: "E", revision: 5 },
-    );
-
-    expect(spy.calls).toEqual([]);
-    spy.unsubscribe();
-  });
-
-  it("announces nothing for a delta whose listRevision is null - a host below @1.4", () => {
-    openEpic("epic-1", "host-A");
-    render(<ChatRecordsStreamMount />);
-    const spy = stampSpy("epic-1");
-
-    emit(
-      {
-        kind: "upsert",
-        epicId: "epic-1",
-        record: record({ chatId: "pushed" }),
-      },
-      null,
     );
 
     expect(spy.calls).toEqual([]);
@@ -772,7 +701,7 @@ describe("<ChatRecordsStreamMount /> reopen lane", () => {
 describe("<ChatRecordsStreamMount /> the chat references of the viewer its stream client was built for", () => {
   const STAMP: RecordListRevision = { epoch: "E", revision: 5 };
 
-  function upsert(chatId: string): ChatRecordsStreamDelta {
+  function upsert(chatId: string): ChatRecordDelta {
     return {
       kind: "upsert",
       epicId: "epic-1",
@@ -790,7 +719,7 @@ describe("<ChatRecordsStreamMount /> the chat references of the viewer its strea
     return announced;
   }
 
-  /** One frame of each kind a stamp can ride on, each announcing its own revision. */
+  /** Upsert and remove frames, each announcing its own revision. */
   function emitEveryFrameKind(): readonly RecordListRevision[] {
     const stamps: readonly RecordListRevision[] = [
       { epoch: "E", revision: 5 },
@@ -798,20 +727,12 @@ describe("<ChatRecordsStreamMount /> the chat references of the viewer its strea
       { epoch: "E", revision: 7 },
     ];
     emit(upsert("chat-pushed"), stamps[0]);
+    emit(upsert("chat-second"), stamps[1]);
     emit(
       {
-        kind: "tuiUpsert",
-        sessionFacet: null,
+        kind: "remove",
         epicId: "epic-1",
-        record: tuiRecord({ tuiAgentId: "tui-pushed" }),
-      },
-      stamps[1],
-    );
-    emit(
-      {
-        kind: "tuiRemove",
-        epicId: "epic-1",
-        tuiAgentId: "tui-pushed",
+        chatId: "chat-second",
         reason: "deleted",
       },
       stamps[2],
@@ -819,7 +740,7 @@ describe("<ChatRecordsStreamMount /> the chat references of the viewer its strea
     return stamps;
   }
 
-  it("announces the stamp of a chat, a terminal-agent and a terminal-removal frame from a client built for the signed-in viewer", () => {
+  it("announces the stamp of upsert and remove frames from a client built for the signed-in viewer", () => {
     openEpic("epic-1", "host-A");
     const announced = announcedStamps();
     render(<ChatRecordsStreamMount />);
@@ -892,7 +813,7 @@ describe("<ChatRecordsStreamMount /> the History edge of a team host's chat", ()
           updatedAt: 77,
         }),
       },
-      null,
+      STAMP,
     );
 
     expect(observeOwnHistoryRecordChange).toHaveBeenCalledWith(
@@ -917,7 +838,7 @@ describe("<ChatRecordsStreamMount /> the History edge of a team host's chat", ()
           updatedAt: 77,
         }),
       },
-      null,
+      STAMP,
     );
     expect(observeOwnHistoryRecordChange).toHaveBeenCalledTimes(1);
     expect(observeOwnHistoryRecordChange).toHaveBeenCalledWith(
@@ -939,7 +860,7 @@ describe("<ChatRecordsStreamMount /> the History edge of a team host's chat", ()
           updatedAt: 88,
         }),
       },
-      null,
+      STAMP,
     );
 
     expect(observeOwnHistoryRecordChange).not.toHaveBeenCalledWith(
@@ -963,40 +884,9 @@ describe("<ChatRecordsStreamMount /> the History edge of a team host's chat", ()
           origin: "foreign",
         }),
       },
-      null,
+      STAMP,
     );
 
     expect(observeOwnHistoryRecordChange).not.toHaveBeenCalled();
-  });
-
-  it("still bumps by owner equality for a terminal agent, never by an `own` word", () => {
-    signedInOnOwnStream("user-b");
-    render(<ChatRecordsStreamMount />);
-
-    emit(
-      {
-        kind: "tuiUpsert",
-        sessionFacet: null,
-        epicId: "epic-1",
-        record: tuiRecord({ ownerUserId: "env_team" }),
-      },
-      null,
-    );
-    expect(observeOwnHistoryRecordChange).not.toHaveBeenCalled();
-
-    emit(
-      {
-        kind: "tuiUpsert",
-        sessionFacet: null,
-        epicId: "epic-1",
-        record: tuiRecord({ ownerUserId: "user-b", updatedAt: 9 }),
-      },
-      null,
-    );
-    expect(observeOwnHistoryRecordChange).toHaveBeenCalledWith(
-      "user-b",
-      "epic-1",
-      9,
-    );
   });
 });

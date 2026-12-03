@@ -81,7 +81,6 @@ export interface DesktopPerWindowLandingDraft {
   /** Last content/selection edit time; drives LRU eviction on the renderer. */
   readonly lastTouchedAt: number;
   readonly settings: DesktopJsonValue | null;
-  readonly composerMode: string | null;
   readonly workspace: DesktopJsonValue | null;
   /**
    * Tab-strip membership. Older snapshots omit it (`null` = open).

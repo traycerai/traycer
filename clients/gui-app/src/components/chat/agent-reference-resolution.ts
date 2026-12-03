@@ -2,7 +2,7 @@ import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
 import type { EpicTreeRecord } from "@/lib/epic-selectors";
 
 export type AgentTreeRecord = EpicTreeRecord & {
-  readonly type: "chat" | "terminal-agent";
+  readonly type: "chat";
 };
 
 /** A chat of the open task, as the GUI order reads it. */
@@ -243,11 +243,10 @@ function legacyCandidates(
   includeChats: boolean,
 ): LegacyCandidate[] {
   const agents = records.filter(
-    (record): record is AgentTreeRecord =>
-      record.type === "chat" || record.type === "terminal-agent",
+    (record): record is AgentTreeRecord => record.type === "chat",
   );
   return agents.flatMap((agent): LegacyCandidate[] => [
-    ...(agent.type === "terminal-agent" || includeChats
+    ...(includeChats
       ? [{ kind: "agent" as const, agent, referenceId: agent.id }]
       : []),
     ...(Object.hasOwn(roleClaimsByAgentId, agent.id)

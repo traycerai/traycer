@@ -21,8 +21,6 @@ export function ComposerModelPicker(
       maxModeContext={maxModeContext}
       withServiceTier
       withReasoning
-      tuiOnly={false}
-      lockedHarnessId={null}
       disabled={props.settingsLocked}
       registerActivation={!props.presentation}
       presentation={props.presentation}

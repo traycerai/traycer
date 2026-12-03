@@ -3,13 +3,13 @@
  *
  * ORIGIN REFS ARE RECEIVER-SIDE. The sender's block id is its harness's own
  * tool_use id and never reaches the host, so an A2A row anchors on the
- * RECEIVER's transcript (`gui_message` + receiving chat + delivered message) or
- * on the receiving terminal agent's session. A jump therefore lands where the
- * message was DELIVERED, which is also the only place a durable record of it
- * exists for a TUI receiver.
+ * RECEIVER's transcript (`gui_message` + receiving chat + delivered message).
+ * Rows recorded before terminal agents became chats may anchor on the
+ * receiver's terminal session (`tui_session`) instead. A jump therefore lands
+ * where the message was DELIVERED.
  *
- * `origin: null` IS LEGITIMATE AND COMMON - some TUI rows carry no anchor at
- * all. That is not an error state: the row still names an agent, so the jump
+ * `origin: null` IS LEGITIMATE AND COMMON - some old terminal-session rows
+ * carry no anchor at all. That is not an error state: the row still names an agent, so the jump
  * degrades to opening that agent's tile with no scroll. Nothing here ever
  * returns "failed"; it returns the best target the row supports.
  */
@@ -29,9 +29,8 @@ export type CommGraphJumpTarget =
       readonly messageId: string;
     }
   /**
-   * Open the agent's tile, no scroll. Covers `tui_session` (opening the session
-   * IS the whole behavior - a terminal has no in-transcript anchor) and every
-   * row with no origin ref.
+   * Open the agent's chat, no scroll. Covers `tui_session` (the session has no
+   * in-transcript anchor) and every row with no origin ref.
    */
   | { readonly kind: "agent"; readonly agentId: string };
 
@@ -56,10 +55,10 @@ export function commGraphJumpTarget(
 ): CommGraphJumpTarget | null {
   if (event.originKind === null) return agentTarget(event);
   if (event.originKind === "tui_session") {
-    // `originChatId` is the terminal agent; `originRefId` is its harness
-    // session id, which is null when the agent was never launched. Neither
-    // changes the behavior - opening the agent is all there is - so a missing
-    // session id is not a degraded jump.
+    // `originChatId` names the agent, which is a chat with the same id now;
+    // `originRefId` is its old harness session id, which no transcript
+    // anchors on. Opening the chat is the whole jump, so a missing session id
+    // is not a degraded one.
     if (event.originChatId !== null) {
       return { kind: "agent", agentId: event.originChatId };
     }

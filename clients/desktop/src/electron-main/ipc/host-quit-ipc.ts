@@ -90,7 +90,7 @@ export function registerHostQuitIpc(
         });
         return;
       }
-      const waiter = bridge.hostQuitDecisions.take(windowId, requestId, false);
+      const waiter = bridge.hostQuitDecisions.take(windowId, requestId);
       if (waiter === null) {
         // Unknown or stale (a superseded request, or one main already gave up
         // on): ignored, never applied to the quit in progress.

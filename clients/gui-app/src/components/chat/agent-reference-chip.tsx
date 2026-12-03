@@ -26,7 +26,6 @@ import {
   useEpicAgentRoleClaimsByAgentId,
   useEpicArtifactRecords,
   useEpicChatHarnessId,
-  useMaybeEpicTuiAgentHarnessId,
   useOpenEpicId,
 } from "@/lib/epic-selectors";
 import { useOptionalHostClient } from "@/lib/host/runtime";
@@ -118,7 +117,6 @@ function useDirectAgentOpen(
     epicId,
     nodeId: agent.id,
     name: agent.name,
-    type: agent.type,
   });
   return useCallback(
     (event: MouseEvent<HTMLButtonElement>) => {
@@ -263,9 +261,7 @@ function AgentReferenceButton(props: {
   readonly roleClaimId: string | null;
   readonly onOpen: (event: MouseEvent<HTMLButtonElement>) => void;
 }) {
-  const chatHarnessId = useEpicChatHarnessId(props.agent.id);
-  const tuiHarnessId = useMaybeEpicTuiAgentHarnessId(props.agent.id);
-  const harnessId = chatHarnessId ?? tuiHarnessId;
+  const harnessId = useEpicChatHarnessId(props.agent.id);
   return (
     <TooltipWrapper
       label={props.tooltip}

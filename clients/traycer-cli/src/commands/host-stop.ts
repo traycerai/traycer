@@ -13,9 +13,12 @@ import {
 } from "../host/foreground-host-run";
 import type { HostStartOrigin } from "../host/lifecycle-origin";
 import { clearStopIntent } from "../host/stop-intent";
-import { withCliUpdateContender } from "../host/update-contender";
+import { withCliLifecycleTeardownSegment } from "../host/update-contender";
 import type { WithCliUpdateContenderOptions } from "../host/update-contender";
-import { stopHostServiceWithAttempt } from "../host/update-mutation";
+import {
+  stopHostServiceWithAttempt,
+  withParkPreservingServiceTeardown,
+} from "../host/update-mutation";
 
 // `traycer host stop` - asks the OS service manager to stop the
 // host. Idempotent: a not-running host resolves cleanly.
@@ -27,23 +30,21 @@ import { stopHostServiceWithAttempt } from "../host/update-mutation";
 // host to free resources" has no supported path. Force is that consent:
 // running sessions and in-flight agent work are killed.
 //
-// `--if-idle` (hidden, internal - the desktop's automatic quit-time stop in
-// Linked and Stop-if-idle modes): after acquiring the lock, probe the host's
-// busy state immediately before `controller.stop()`; busy (or not provably
-// idle) -> `E_HOST_BUSY` with nothing touched, the stop intent included.
-// Plain stop keeps the per-platform semantics, which are NOT an idle-only
-// stop: Linux `systemctl stop` and a CLI-owned macOS `launchctl kill` reach
-// the host without asking it. Windows and a Desktop-managed macOS host ask it
-// to stand down first, and a host that answers busy refuses the stop with
-// `E_HOST_BUSY`, but only at the moment of the ask and with no probe of its
-// own. Mutually exclusive with `--force` - one flag widens the busy gate, the
-// other removes it, the same pairing `host restart` refuses.
+// `--if-idle` is the desktop's automatic quit-time stop in Linked and
+// Stop-if-idle modes. Under the lock it checks for idle before actuation;
+// a busy or unprovably idle host is refused before announcing a stop.
+// A plain stop skips that probe. Linux and CLI-owned macOS ask a reachable
+// host for a shutdown claim before using the OS fallback. A busy answer
+// refuses with `E_HOST_BUSY`. Stops over a waiting update require a claim
+// from the identified host, or an authenticated preflight for `--force`.
+// `--if-idle` and `--force` are mutually exclusive.
 //
 // `cli-lock` coverage (Host Update Layer Redesign Tech Plan, "Lifecycle
 // lock coverage"): a terminal stop must not enter another actor's
 // apply/install/activation critical section and kill the process it
 // just started - the stop itself executes inside the lock, short-held,
-// and linearizes after a foreign holder releases.
+// and linearizes after a foreign holder releases. Over a park, the stop
+// confirms exit and advances the sequence before releasing either lock.
 //
 // A host started by `traycer host start` in a terminal (a `foreground` run)
 // is not the service's, and this command leaves it alone unless a person at
@@ -116,10 +117,10 @@ export function buildHostStopCommand(args: HostStopArgs): CommandFn {
       reason: "host-stop",
       waitMs: 30_000,
       pollIntervalMs: 100,
-      admission: "service-maintenance",
+      admission: "lifecycle-teardown-maintenance",
     };
     const controller = createServiceController();
-    const jobId = await withCliUpdateContender(
+    const jobId = await withCliLifecycleTeardownSegment(
       contenderOptions,
       async (capability) => {
         if (!args.force || args.lifecycleOrigin === "desktop") {
@@ -129,20 +130,31 @@ export function buildHostStopCommand(args: HostStopArgs): CommandFn {
             args.lifecycleOrigin,
           );
         }
-        await stopHostServiceWithAttempt(
+        await withParkPreservingServiceTeardown(
           capability,
           contenderOptions,
-          controller,
           label,
-          { force: args.force },
+          "stop",
+          null,
           args.ifIdle ? "if-idle" : "unconditional",
+          args.force,
+          async () => {
+            await stopHostServiceWithAttempt(
+              capability,
+              contenderOptions,
+              controller,
+              label,
+              { force: args.force },
+              "unconditional",
+            );
+            if (!args.force) {
+              await refuseIfForegroundHostSurvived(
+                ctx.runtime.environment,
+                args.lifecycleOrigin,
+              );
+            }
+          },
         );
-        if (!args.force) {
-          await refuseIfForegroundHostSurvived(
-            ctx.runtime.environment,
-            args.lifecycleOrigin,
-          );
-        }
         return serviceJobIdFor(controller, label);
       },
     );

@@ -38,12 +38,12 @@ function terminal(
     : { ...base, titleSource: "manual", cwd: "/repo" };
 }
 
-function agent(instanceId: string): EpicCanvasTileRef {
+function chat(instanceId: string): EpicCanvasTileRef {
   return {
-    id: `agent-${instanceId}`,
+    id: `chat-${instanceId}`,
     instanceId,
-    type: "terminal-agent",
-    name: "Agent",
+    type: "chat",
+    name: "Chat",
     hostId: "host-1",
   };
 }
@@ -324,8 +324,8 @@ describe("epic terminal close coordination", () => {
       const keep = spec("keep");
       const durable = terminal("durable", "durable-1", "host", "host-1");
       const legacy = terminal("legacy", "legacy-1", "legacy", "host-1");
-      const terminalAgent = agent("agent-1");
-      seed([keep, durable, legacy, terminalAgent], terminalAgent.instanceId);
+      const chatTile = chat("chat-1");
+      seed([keep, durable, legacy, chatTile], chatTile.instanceId);
 
       const store = useEpicCanvasStore.getState();
       if (gesture === "others") {

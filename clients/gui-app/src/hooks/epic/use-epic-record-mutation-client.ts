@@ -88,7 +88,7 @@ export function useEpicRecordMutationClient(): (
 
 /**
  * Archive and delete of an agent record (`epic.setChatArchived`,
- * `epic.deleteChat`, `epic.deleteTuiAgent`, and the archive's read-back).
+ * `epic.deleteChat`, and the archive's read-back).
  *
  * Sent to the record's owner, like every record write, while the owner's
  * session can serve. When it cannot, the same call goes to a live host - the

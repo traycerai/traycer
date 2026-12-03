@@ -100,7 +100,6 @@ vi.mock("@/lib/epic-selectors", () => ({
   // Read by the archive rule the Show facet brings with it.
   useEpicArchivedNodeIds: (): ReadonlyArray<string> => [],
   useEpicChatHarnessId: () => null,
-  useMaybeEpicTuiAgentHarnessId: () => null,
   // `type` matters here and not in the sibling list suite: the fuzzy title
   // search reads it to decide which nodes are searchable at all.
   useEpicTreeIndex: () => ({

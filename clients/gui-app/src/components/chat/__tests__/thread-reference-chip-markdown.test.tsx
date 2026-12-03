@@ -53,7 +53,6 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   useEpicAgentRoleClaimsByAgentId: () => ({}),
   useOpenEpicId: () => "epic-1",
   useEpicChatHarnessId: () => null,
-  useMaybeEpicTuiAgentHarnessId: () => null,
 }));
 
 let queryClient: QueryClient;
@@ -91,7 +90,7 @@ function renderMarkdown(markdown: string): HTMLElement {
 
 /** An open epic behind the markdown, none of whose agents the token names. */
 function renderInOpenEpic(markdown: string): HTMLElement {
-  const handle = openEpicListing({ chats: [], tuiAgents: [] });
+  const handle = openEpicListing({ chats: [] });
   return render(
     <EpicSessionContext value={handle}>
       <TextSegment

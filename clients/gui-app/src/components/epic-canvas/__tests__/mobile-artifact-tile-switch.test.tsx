@@ -54,15 +54,12 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   useEpicArtifactBodyLease: () => undefined,
   useEpicTitle: () => "Epic 1",
   useEpicChatRecordListAuthoritative: () => true,
-  useEpicTuiAgentRecordListAuthoritative: () => true,
   useEpicChatRetraction: () => null,
-  useEpicTuiAgentRetraction: () => null,
   useEpicTabDisplayTitle: (node: { readonly name: string }) => node.name,
   useEpicLiveArtifactTitleGenerating: () => false,
   useEpicPermissionRole: () => "owner",
   useEpicSnapshotLoaded: () => true,
   useEpicHostTransportStatus: () => "open",
-  useMaybeEpicTuiAgentHarnessId: () => null,
 }));
 vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: <T,>(

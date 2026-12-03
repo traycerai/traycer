@@ -26,17 +26,7 @@ import { useDragSourceDisabled } from "@/components/epic-canvas/dnd/use-drag-sou
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
-import { useMaybeEpicTuiAgentHarnessId } from "@/lib/epic-selectors";
 import { cn } from "@/lib/utils";
-
-/**
- * A row's `surface` is UI copy ("gui"/"tui"); opening a tile needs the
- * record-backed node kind. The two map 1:1 (the inverse of `surfaceOf` in
- * `use-agent-stop-controls`).
- */
-function nodeKindForSurface(surface: "gui" | "tui"): "chat" | "terminal-agent" {
-  return surface === "gui" ? "chat" : "terminal-agent";
-}
 
 function ActivityDot(props: {
   readonly activity: AgentRow["activity"];
@@ -74,14 +64,9 @@ function ActivityDot(props: {
  * On-hover reveal wrapper for a row's stop button, mirroring the per-file Undo
  * affordance in the accumulated-changes panel: the button stays mounted (so
  * keyboard focus still reaches it) but is invisible until the row is hovered or
- * a descendant gains focus. When `revealOnHover` is false the button renders
- * inline and always visible (the TUI popover surface).
+ * a descendant gains focus.
  */
-function StopAffordance(props: {
-  readonly revealOnHover: boolean;
-  readonly children: ReactNode;
-}) {
-  if (!props.revealOnHover) return <>{props.children}</>;
+function StopAffordance(props: { readonly children: ReactNode }) {
   return (
     <span className="inline-flex opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
       {props.children}
@@ -104,15 +89,13 @@ function AgentStopRow(props: {
   readonly viewTabId: string;
   readonly agent: AgentRow;
   readonly self: boolean;
-  readonly compact: boolean;
   readonly onOpen: (
     agent: AgentRow,
     event: MouseEvent<HTMLButtonElement>,
   ) => void;
 }) {
-  const { epicId, viewTabId, agent, self, compact, onOpen } = props;
+  const { epicId, viewTabId, agent, self, onOpen } = props;
   const occurrenceId = useId();
-  const harnessId = useMaybeEpicTuiAgentHarnessId(agent.id);
   const dragData = useMemo<EpicCanvasActiveAgentDragData>(
     () => ({
       kind: ACTIVE_AGENT_DND_TYPE,
@@ -120,21 +103,12 @@ function AgentStopRow(props: {
       viewTabId,
       agent: {
         id: agent.id,
-        type: nodeKindForSurface(agent.surface),
+        type: "chat",
         name: agent.title,
         hostId: agent.hostId,
-        harnessId,
       },
     }),
-    [
-      agent.hostId,
-      agent.id,
-      agent.surface,
-      agent.title,
-      epicId,
-      harnessId,
-      viewTabId,
-    ],
+    [agent.hostId, agent.id, agent.title, epicId, viewTabId],
   );
   const dragDisabled = useDragSourceDisabled();
   const {
@@ -199,17 +173,17 @@ function AgentStopRow(props: {
           agentId={agent.id}
           hostId={agent.hostId}
           label="Stop all"
-          iconOnly={compact}
+          iconOnly
           testId="agent-stop-all"
         />
       ) : (
-        <StopAffordance revealOnHover={compact}>
+        <StopAffordance>
           <AgentStopButton
             epicId={epicId}
             agentId={agent.id}
             hostId={agent.hostId}
             label="Stop"
-            iconOnly={compact}
+            iconOnly
             testId={undefined}
           />
         </StopAffordance>
@@ -219,30 +193,21 @@ function AgentStopRow(props: {
 }
 
 /**
- * Shared row list for both agent-stop surfaces. The current agent is the
- * topmost row; its active descendants follow, indented, each individually
- * stoppable. Keeping this in one place is what guarantees the two surfaces stay
- * consistent.
+ * The Active agents panel's rows. The current agent is the topmost row; its
+ * active descendants follow, indented, each individually stoppable.
  *
- * Every row carries a trailing stop control occupying the same slot, so the
- * titles truncate at the same column regardless of which stops are visible.
- * A row shows no GUI/TUI badge: the surface decides which tile opens, and
- * which one that is does not help the reader choose what to stop. The single
- * `surface` prop drives the only presentation difference:
- *   - `composer-panel` uses compact icon-only stops; the current agent's
- *     "Stop all" stays visible (so the parent row never looks stop-less) while
- *     each descendant's stop reveals on hover (matching the accumulated-changes
- *     per-file Undo).
- *   - `tui-popover` uses labelled, always-visible stops on every row.
+ * Every row carries a trailing icon-only stop occupying the same slot, so the
+ * titles truncate at the same column regardless of which stops are visible. The
+ * current agent's "Stop all" stays visible (so the parent row never looks
+ * stop-less) while each descendant's stop reveals on hover (matching the
+ * accumulated-changes per-file Undo).
  */
 export function AgentStopList(props: {
   readonly epicId: string;
   readonly viewTabId: string;
   readonly self: AgentRow;
   readonly descendants: ReadonlyArray<AgentRow>;
-  readonly surface: "composer-panel" | "tui-popover";
 }) {
-  const compact = props.surface === "composer-panel";
   const { openTile } = useEpicTileNavigation();
   const openAgent = useCallback(
     (agent: AgentRow, event: MouseEvent<HTMLButtonElement>) => {
@@ -251,7 +216,7 @@ export function AgentStopList(props: {
           node: {
             id: agent.id,
             instanceId: uuidv4(),
-            type: nodeKindForSurface(agent.surface),
+            type: "chat",
             name: agent.title,
             hostId: agent.hostId,
           },
@@ -274,7 +239,6 @@ export function AgentStopList(props: {
         viewTabId={props.viewTabId}
         agent={props.self}
         self
-        compact={compact}
         onOpen={openAgent}
       />
       {props.descendants.map((agent) => (
@@ -284,7 +248,6 @@ export function AgentStopList(props: {
           viewTabId={props.viewTabId}
           agent={agent}
           self={false}
-          compact={compact}
           onOpen={openAgent}
         />
       ))}

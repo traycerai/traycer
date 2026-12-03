@@ -30,7 +30,6 @@ import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-sto
 import type {
   ArtifactProjection,
   ChatProjection,
-  TuiAgentProjection,
 } from "@/stores/epics/open-epic/types";
 
 /**
@@ -243,38 +242,11 @@ export function chatProjection(id: string, title: string): ChatProjection {
     docResident: false,
     archivedAt: null,
     settings: null,
+    pendingMove: false,
   };
 }
 
 export const LISTED_CHAT = chatProjection(STORAGE_CHAT_ID, "Fix the build");
-
-export function listedTuiAgent(id: string): TuiAgentProjection {
-  return {
-    id,
-    docResident: false,
-    origin: "registry",
-    harnessId: "claude",
-    title: id,
-    parentId: null,
-    createdAt: 0,
-    updatedAt: 0,
-    userId: OWNER_KEY,
-    hostId: HOST_ID,
-    harnessSessionId: null,
-    terminalAgentArgs: null,
-    terminalShellCommand: "claude",
-    terminalShellArgs: [],
-    sessionState: null,
-    lastExit: null,
-    workspaceFolders: [],
-    workspaceMode: undefined,
-    archivedAt: null,
-    model: null,
-    reasoningEffort: null,
-    agentMode: "regular",
-    profileId: null,
-  };
-}
 
 /** A real client of `hostId` whose `agent.resolveReference` is `request`'s answer. */
 export function createReferenceHostClient(
@@ -310,10 +282,9 @@ export function disposeOpenEpicListings(): void {
   for (const handle of openedListings.splice(0)) handle.dispose();
 }
 
-/** An open epic on the agent's task, listing `chats` and `tuiAgents` as given. */
+/** An open epic on the agent's task, listing `chats` as given. */
 export function openEpicListing(listing: {
   readonly chats: ReadonlyArray<ChatProjection>;
-  readonly tuiAgents: ReadonlyArray<TuiAgentProjection>;
 }): OpenEpicStoreHandle {
   const handle = openStoreForTest({
     epicId: OPEN_TASK_ID,
@@ -331,10 +302,6 @@ export function openEpicListing(listing: {
     chats: {
       allIds: listing.chats.map((chat) => chat.id),
       byId: Object.fromEntries(listing.chats.map((c) => [c.id, c])),
-    },
-    tuiAgents: {
-      allIds: listing.tuiAgents.map((agent) => agent.id),
-      byId: Object.fromEntries(listing.tuiAgents.map((a) => [a.id, a])),
     },
   });
   return handle;
@@ -408,5 +375,6 @@ export function streamedChatRecord(
     revision: 1,
     visibility: "private",
     origin: "own",
+    pendingMove: false,
   };
 }

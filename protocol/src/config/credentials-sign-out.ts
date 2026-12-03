@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { writeJsonFileAtomic } from "./credentials-fs";
+import { withCredentialsWrites, writeJsonFileAtomic } from "./credentials-fs";
 
-/** Separate from the WAL so a released writer cannot erase the marker. */
+/** Legacy sign-out signal retained for hosts that read the separate marker. */
 export function credentialsSignOutGenerationPath(
   credentialsPath: string,
 ): string {
@@ -9,16 +9,21 @@ export function credentialsSignOutGenerationPath(
 }
 
 /**
- * Publish a fresh identity after deletion, under the same lock as the WAL.
- * Replacing the marker without reading it keeps sign-out recoverable even
- * when its previous contents are corrupt.
+ * Publish for marker-only hosts once the WAL has committed the sign-out.
+ * This write cannot defer recovery or consume the required WAL's disk reserve.
  */
 export async function recordCredentialsSignOut(
   credentialsPath: string,
 ): Promise<void> {
-  await writeJsonFileAtomic(
-    credentialsSignOutGenerationPath(credentialsPath),
-    randomUUID(),
-    0o600,
-  );
+  try {
+    await withCredentialsWrites(undefined, () =>
+      writeJsonFileAtomic(
+        credentialsSignOutGenerationPath(credentialsPath),
+        randomUUID(),
+        0o600,
+      ),
+    );
+  } catch {
+    // The WAL already holds the sign-out even if this name cannot be replaced.
+  }
 }
