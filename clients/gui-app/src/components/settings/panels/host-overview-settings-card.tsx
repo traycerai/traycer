@@ -241,12 +241,7 @@ export function HostOverviewSettingsCard(props: {
             </div>
           }
           control={
-            <HeldOrSourceControl
-              status={props.status}
-              value={model.value}
-              hostName={props.hostName}
-            >
-              <EnvironmentSourceControl
+            <EnvironmentSourceControl
               client={props.client}
               hostId={props.hostId}
               hostName={props.hostName}
@@ -257,6 +252,7 @@ export function HostOverviewSettingsCard(props: {
               receipt={props.receipt}
               value={model.value}
               options={model.options}
+              held={attemptUnderWayElsewhere(props.status)}
               onChoose={(option) => {
                 if (option.action === "move") {
                   openMoveSheet({
@@ -268,7 +264,6 @@ export function HostOverviewSettingsCard(props: {
                 }
               }}
             />
-            </HeldOrSourceControl>
           }
         />
       </div>
@@ -418,25 +413,6 @@ function ClaimLocalTeamComputer(props: {
 }
 
 /** Keep the settings value in the same control while it cannot be changed. */
-/**
- * An attempt the card cannot name (a give to a team) holds the choice, as a
- * running move does: nothing it could offer can work.
- */
-function HeldOrSourceControl(props: {
-  readonly status: EnvironmentStatusResponseV13;
-  readonly value: "personal" | "local";
-  readonly hostName: string;
-  readonly children: ReactNode;
-}): ReactNode {
-  return attemptUnderWayElsewhere(props.status) ? (
-    <FixedSettingsSource
-      value={props.value === "personal" ? "Personal" : props.hostName}
-    />
-  ) : (
-    props.children
-  );
-}
-
 function FixedSettingsSource(props: { readonly value: string }): ReactNode {
   return (
     <Select value={props.value} disabled>
@@ -468,6 +444,12 @@ function FixedSettingsSource(props: { readonly value: string }): ReactNode {
 interface EnvironmentSourceSelectProps {
   readonly value: HostSettingsRowOption["value"];
   readonly options: readonly HostSettingsRowOption[];
+  /**
+   * An attempt the card cannot name (a give to a team) holds the choice, as a
+   * running move does: nothing it could offer can work. Only the select is
+   * held; a give dialog open beside it stays.
+   */
+  readonly held: boolean;
   readonly onChoose: (option: HostSettingsRowOption) => void;
 }
 
@@ -568,6 +550,8 @@ function EnvironmentSourceSelect(
   },
 ): ReactNode {
   const current = props.options.find((option) => option.value === props.value);
+  if (props.held)
+    return <FixedSettingsSource value={current?.label ?? props.value} />;
   return (
     <Select
       value={props.value}

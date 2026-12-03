@@ -45,6 +45,7 @@ import { answeredThisOpening } from "@/components/settings/move/answered-this-op
 import { useStatusReadFromNow } from "@/components/settings/move/use-status-read-from-now";
 import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
 import {
+  moveAttemptUnderWay,
   moveHasStopped,
   setupShowsMove,
 } from "@/lib/environment/move-in-progress";
@@ -368,8 +369,9 @@ function MoveSheetBody(props: {
 /**
  * What the computer's own status says once it has no move waiting for a word.
  * A move the setup shows, on a computer that is not a team's, is this move's
- * progress, exactly as after Accept. A computer with no attempt and no move
- * moved nothing, and says so. Anything else (an attempt the setup does not
+ * progress, exactly as after Accept. A computer with no attempt under way and
+ * no move shown moved nothing, and says so; an ended attempt's outcome stays
+ * in the status and is not one under way. Anything else (an attempt the setup does not
  * show, such as a give to a team, or a team's computer) is not this sheet's
  * to name: the sheet closes, and the card shows the computer's state.
  */
@@ -412,7 +414,7 @@ function movedOnReading(
   if (status.principal?.kind === "team") return "not_this_move";
   if (setupShowsMove(status))
     return moveHasStopped(status) ? "stopped" : "this_move";
-  return status.move === null ? "nothing" : "not_this_move";
+  return moveAttemptUnderWay(status) ? "not_this_move" : "nothing";
 }
 
 /** A plan whose disclosure is another version than {@link MOVE_DISCLOSURE}'s. */
