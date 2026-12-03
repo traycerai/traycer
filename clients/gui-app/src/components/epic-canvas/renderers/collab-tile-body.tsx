@@ -1060,6 +1060,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
         ref={setScrollContainerRef}
         data-testid={testId}
         data-node-id={node.id}
+        data-artifact-editor-scroll=""
         className="flex h-full min-h-0 flex-col overflow-y-auto px-6 py-8"
         onScroll={onScroll}
       >

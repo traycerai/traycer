@@ -320,15 +320,21 @@ describe("focus in a collaborative document tile", () => {
     },
   );
 
-  it("keeps the caret through the canvas fallback and into the next writable view", async () => {
+  it.each([
+    { input: "no scroll input", discardScroll: false, scrollTop: 160 },
+    { input: "wheel input", discardScroll: true, scrollTop: 0 },
+  ])("keeps the caret through the canvas fallback with $input", async (row) => {
     const { update } = await mountTile("focus-fallback");
     const oldEditor = placeCaret();
+    screen.getByTestId("focus-tile").scrollTop = 160;
     update(true);
     expect(oldEditor.isConnected).toBe(false);
+    if (row.discardScroll) fireEvent.wheel(screen.getByTestId("outside"));
 
     update(false);
     await waitFor(() => expect(editorRoot()).not.toBe(oldEditor));
     expectCaret();
+    expect(screen.getByTestId("focus-tile").scrollTop).toBe(row.scrollTop);
   });
 
   it("gives the next key to the recovered document after the canvas was inert", async () => {
