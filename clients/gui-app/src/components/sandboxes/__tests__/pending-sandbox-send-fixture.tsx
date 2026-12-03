@@ -432,6 +432,11 @@ const mocks = vi.hoisted(() => ({
    * until its returned `refetch` is called.
    */
   modelsByHost: new Map<string, ReadonlyArray<{ readonly slug: string }>>(),
+  /** Account-specific model catalogs for destinations with named profiles. */
+  modelsByHostProfile: new Map<
+    string,
+    Map<string, ReadonlyArray<{ readonly slug: string }>>
+  >(),
   /** Hosts whose model observer reports a failed refresh (cached data may remain). */
   modelReadErrorHosts: new Set<string>(),
   /** The catalog each host's query holds: its last answer, kept until a refetch. */
@@ -449,6 +454,7 @@ const mocks = vi.hoisted(() => ({
   /** Every model read made, with the activity it asked for. */
   modelReads: [] as Array<{
     readonly hostId: string | null;
+    readonly profileId: string | null;
     readonly enabled: boolean;
     readonly subscribed: boolean;
   }>,
@@ -574,46 +580,62 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
     client: FakeClient | null,
     _harnessId: string,
     _workingDirectory: string | null,
-    activity: { readonly enabled: boolean; readonly subscribed: boolean },
+    activity: {
+      readonly enabled: boolean;
+      readonly subscribed: boolean;
+      readonly profileId: string | null;
+    },
   ) => {
     useAnswerVersion();
+    const hostId = client === null ? null : client.hostId;
+    const cacheKey =
+      hostId === null || activity.profileId === null
+        ? hostId
+        : `${hostId}::${activity.profileId}`;
     mocks.modelReads.push({
-      hostId: client === null ? null : client.hostId,
+      hostId,
+      profileId: activity.profileId,
       enabled: activity.enabled,
       subscribed: activity.subscribed,
     });
-    const hostId = client === null ? null : client.hostId;
     // The backend's answer now; a failed refresh keeps the previous data.
     const answer = (
       previous: ReadonlyArray<{ readonly slug: string }> | undefined,
-    ) => ({
-      data:
-        hostId === null
+    ) => {
+      const accountModels =
+        hostId === null || activity.profileId === null
           ? undefined
-          : (mocks.modelsByHost.get(hostId) ?? previous),
-      isError: hostId !== null && mocks.modelReadErrorHosts.has(hostId),
-    });
+          : mocks.modelsByHostProfile.get(hostId)?.get(activity.profileId);
+      return {
+        data:
+          hostId === null
+            ? undefined
+            : (accountModels ?? mocks.modelsByHost.get(hostId) ?? previous),
+        isError: hostId !== null && mocks.modelReadErrorHosts.has(hostId),
+      };
+    };
     if (
-      hostId !== null &&
+      cacheKey !== null &&
       activity.enabled &&
       activity.subscribed &&
-      !mocks.modelCache.has(hostId)
+      !mocks.modelCache.has(cacheKey)
     )
-      mocks.modelCache.set(hostId, answer(undefined));
+      mocks.modelCache.set(cacheKey, answer(undefined));
     // An observer reads what the cache holds while it is subscribed, enabled or not.
     const held =
-      hostId === null || !activity.subscribed
+      cacheKey === null || !activity.subscribed
         ? undefined
-        : mocks.modelCache.get(hostId);
+        : mocks.modelCache.get(cacheKey);
     return {
       data: held?.data === undefined ? undefined : { models: held.data },
       isError: held?.isError ?? false,
       refetch: () => {
-        if (hostId === null) return Promise.resolve(undefined);
+        if (hostId === null || cacheKey === null)
+          return Promise.resolve(undefined);
         mocks.modelRefetches.push(hostId);
         mocks.modelCache.set(
-          hostId,
-          answer(mocks.modelCache.get(hostId)?.data),
+          cacheKey,
+          answer(mocks.modelCache.get(cacheKey)?.data),
         );
         // A query tells its observers when the read lands, never inside the
         // effect that asked for it.
@@ -1585,6 +1607,7 @@ beforeEach(() => {
   mocks.readSetupLog.mockReset();
   mocks.nullClientHosts.clear();
   mocks.modelsByHost.clear();
+  mocks.modelsByHostProfile.clear();
   mocks.modelReadErrorHosts.clear();
   mocks.modelReads.length = 0;
   mocks.modelCache.clear();

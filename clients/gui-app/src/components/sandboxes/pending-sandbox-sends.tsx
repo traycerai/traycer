@@ -907,8 +907,7 @@ function usePendingDeliveryReadiness(
   const needsModel = send.settings.model.length === 0;
   const model = useDefaultModelOnHost(
     active && needsModel ? client : null,
-    send.settings.harnessId,
-    send.id,
+    send,
     stage?.createdHostId ?? null,
   );
   const environment = useMemo<PendingSendFacts>(
@@ -984,19 +983,21 @@ function useRequestedAgentOnHost(
 }
 
 /**
- * The model a send that named none goes with: the host's default for the
- * agent. `null` while it is not read yet, and always while `client` is
- * `null`, which is how a send that named its model reads nothing.
+ * Resolve a missing model on the destination. A new chat reads the default
+ * for the account captured at Send. Sends that already name a model skip the
+ * read.
  */
 function useDefaultModelOnHost(
   client: HostClient<HostRpcRegistry> | null,
-  harnessId: GuiHarnessId,
-  sendId: string,
+  send: PendingSandboxSend,
   hostId: string | null,
 ): PendingDefaultModel {
+  const { harnessId } = send.settings;
+  const profileId =
+    send.request.kind === "chat" ? send.settings.profileId : null;
   const opencodeLine = useChatOpencodeLine();
   const models = useGuiHarnessModelsQueryForClient(client, harnessId, null, {
-    profileId: null,
+    profileId,
     // Observe the shared cache; only the kernel's fetch-model effect reads it.
     enabled: false,
     subscribed: client !== null,
@@ -1005,7 +1006,13 @@ function useDefaultModelOnHost(
     client === null
       ? null
       : (findDefaultModel(models.data?.models ?? [])?.slug ?? null);
-  const identity = `${sendId}:${hostId ?? ""}:${harnessId}:${opencodeLine ?? ""}`;
+  const identity = JSON.stringify([
+    send.id,
+    hostId,
+    harnessId,
+    profileId,
+    opencodeLine,
+  ]);
   const [completed, setCompleted] = useState<string | null>(null);
   const reading = useRef<string | null>(null);
   const refetchModels = models.refetch;

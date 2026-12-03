@@ -551,9 +551,11 @@ function foldedProfileAnswers(ready: boolean): HostAnswers {
 }
 
 describe("a send waiting for the requested agent on its sandbox", () => {
-  it("captures the named default shown over Terminal and delivers it while provider rows are unread", async () => {
+  it("captures the named default over Terminal and resolves that account's model while provider rows are unread", async () => {
     const sourceHostId = "source-host";
     const profileId = "codex-named";
+    const terminalModel = "terminal-account-model";
+    const namedModel = "named-account-model";
     const toolbar = createComposerToolbarStore({
       purpose: "run",
       reasoningFallback: "model-default",
@@ -563,7 +565,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
         permission: "supervised",
         selection: {
           harnessId: "codex",
-          modelSlug: PICKED_SETTINGS.model,
+          modelSlug: "",
           profileId: null,
         },
         reasoning: "high",
@@ -600,9 +602,18 @@ describe("a send waiting for the requested agent on its sandbox", () => {
     expect(toolbar.getState().values.selection.profileId).toBeNull();
     expect(toolbar.getState().selection.profileId).toBe(profileId);
     const capturedSettings = stagedChatRunSettings(toolbar.getState());
-    expect(capturedSettings).toEqual({ ...PICKED_SETTINGS, profileId });
+    expect(capturedSettings).toEqual({
+      ...PICKED_SETTINGS,
+      model: "",
+      profileId,
+    });
 
     seed({ ...SEEDED, send: { settings: capturedSettings } });
+    mocks.modelsByHost.set(SANDBOX_HOST, [{ slug: terminalModel }]);
+    mocks.modelsByHostProfile.set(
+      SANDBOX_HOST,
+      new Map([[profileId, [{ slug: namedModel }]]]),
+    );
     answerHost(SANDBOX_HOST, {
       harnesses: [
         harnessRow("codex", { available: true }),
@@ -612,17 +623,23 @@ describe("a send waiting for the requested agent on its sandbox", () => {
     mount();
 
     await waitForCreateChats(1);
+    const namedSettings = { ...capturedSettings, model: namedModel };
     expect(createChatCalls()[0]).toMatchObject({
       clientHostId: SANDBOX_HOST,
       input: {
         hostId: SANDBOX_HOST,
-        settings: { ...PICKED_SETTINGS, profileId },
+        settings: namedSettings,
         initialMessage: {
           content: MESSAGE_CONTENT,
-          settings: { ...PICKED_SETTINGS, profileId },
+          settings: namedSettings,
         },
       },
     });
+    expect(
+      mocks.modelReads.some(
+        (read) => read.hostId === SANDBOX_HOST && read.profileId === profileId,
+      ),
+    ).toBe(true);
   });
 
   it("keeps the selected provider's folded account on a pending sandbox send", async () => {

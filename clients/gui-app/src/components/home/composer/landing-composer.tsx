@@ -255,7 +255,11 @@ function useStagedLandingChatReadiness(input: {
     needsModel ? client : null,
     launch?.settings.harnessId ?? "traycer",
     null,
-    { profileId: null, enabled: needsModel, subscribed: needsModel },
+    {
+      profileId: launch === null ? null : launch.settings.profileId,
+      enabled: needsModel,
+      subscribed: needsModel,
+    },
   );
   if (readiness !== "ready" || launch === null) {
     return { settled: readiness !== "waiting", model: null };
