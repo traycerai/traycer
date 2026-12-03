@@ -2,6 +2,10 @@
 // editor shows its values from carries it through this file, and so does the
 // receipt of a save, so the two are compared as the same thing.
 import { z } from "zod";
+import {
+  environmentOsSchema,
+  type EnvironmentOs,
+} from "../environment-schemas";
 
 /**
  * The computer's copy of the configuration that a read answered from: the
@@ -57,4 +61,31 @@ export function withNoShownCopy<Response extends object>(
   response: Response,
 ): Response & { readonly shownCopy: null } {
   return { ...response, shownCopy: null };
+}
+
+/**
+ * For a read that shows per-OS items whose save names no OS: the OS of the row
+ * the shown copy holds for each item, by item key. An item the copy holds no
+ * row for is absent. Null whenever `shownCopy` is.
+ */
+export function settingsShownRowsSchema() {
+  return z.record(z.string(), environmentOsSchema).nullable();
+}
+
+export type SettingsShownRows = Readonly<Record<string, EnvironmentOs>> | null;
+
+/** A read of per-OS items at its next minor: the copy, and the row each item came from. */
+export function withSettingsShownRows<Shape extends z.ZodRawShape>(
+  response: z.ZodObject<Shape>,
+) {
+  return withSettingsShownCopy(response).extend({
+    shownRows: settingsShownRowsSchema(),
+  });
+}
+
+/** An older computer's answer names no copy, so no rows. */
+export function withNoShownRows<Response extends object>(
+  response: Response,
+): Response & { readonly shownCopy: null; readonly shownRows: null } {
+  return { ...response, shownCopy: null, shownRows: null };
 }

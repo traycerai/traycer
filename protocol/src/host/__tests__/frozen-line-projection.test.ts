@@ -172,7 +172,11 @@ function strictlyNarrowerEnumPaths(row: z.ZodType): string[] {
 }
 
 function latestProvidersListResponse(input: unknown) {
-  return { ...providersListResponseSchema.parse(input), shownCopy: null };
+  return {
+    ...providersListResponseSchema.parse(input),
+    shownCopy: null,
+    shownRows: null,
+  };
 }
 
 describe("projectOntoFrozenLine", () => {
@@ -602,6 +606,8 @@ describe("providers.list downgrade keeps what a frozen line CAN represent", () =
         providers: [providerState("claude-code"), providerState("antigravity")],
         native: null,
         shownCopy: null,
+
+        shownRows: null,
       }),
     );
     expect(downgraded.ok).toBe(true);

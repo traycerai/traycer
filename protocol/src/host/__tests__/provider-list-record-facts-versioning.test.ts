@@ -9,7 +9,11 @@ import {
 import { hostV115MutationV20Fixtures } from "./__fixtures__/host-v1.1.5-mutation-v20";
 
 function latestProvidersListResponse(input: unknown) {
-  return { ...providersListResponseSchema.parse(input), shownCopy: null };
+  return {
+    ...providersListResponseSchema.parse(input),
+    shownCopy: null,
+    shownRows: null,
+  };
 }
 
 const PROVIDERS_LIST = hostRpcRegistry["providers.list"];
@@ -47,6 +51,8 @@ function latestListResponse(recordEnvironmentId: string | null) {
     ],
     native: null,
     shownCopy: null,
+
+    shownRows: null,
     offersSignIns: true,
   });
 }

@@ -150,6 +150,8 @@ describe("cliBinaryResolved additive field (binary-absent explanation)", () => {
           providers: [state],
           native: null,
           shownCopy: null,
+
+          shownRows: null,
         }),
       );
       expect(downgraded.ok).toBe(true);
@@ -347,6 +349,8 @@ describe("old-client behavior on the error arm", () => {
           providers: [erroredState],
           native: null,
           shownCopy: null,
+
+          shownRows: null,
         }),
       );
       expect(downgraded.ok).toBe(true);
@@ -513,7 +517,11 @@ describe("provider-pack-registry fields downgrade to v1.0", () => {
 });
 
 function latestProvidersListResponse(input: unknown) {
-  return { ...providersListResponseSchema.parse(input), shownCopy: null };
+  return {
+    ...providersListResponseSchema.parse(input),
+    shownCopy: null,
+    shownRows: null,
+  };
 }
 
 const stateWithRegistryFields = providerCliStateSchema.parse({
@@ -547,6 +555,8 @@ describe("providers.list latest -> v2.0/v3.0 downgrade strips the new fields", (
         providers: [stateWithRegistryFields],
         native: null,
         shownCopy: null,
+
+        shownRows: null,
       }),
     );
     expect(downgraded.ok).toBe(true);
@@ -567,6 +577,8 @@ describe("providers.list latest -> v2.0/v3.0 downgrade strips the new fields", (
         providers: [stateWithRegistryFields],
         native: null,
         shownCopy: null,
+
+        shownRows: null,
       }),
     );
     expect(downgraded.ok).toBe(true);
@@ -680,6 +692,8 @@ describe("providers.list v6.0 is frozen against the registry fields", () => {
         providers: [stateWithRegistryFields],
         native: null,
         shownCopy: null,
+
+        shownRows: null,
       }),
     );
     expect(downgraded.ok).toBe(true);
@@ -722,6 +736,8 @@ describe("providers.list v5.0 is frozen against the registry fields", () => {
         providers: [stateWithRegistryFields],
         native: null,
         shownCopy: null,
+
+        shownRows: null,
       }),
     );
     expect(downgraded.ok).toBe(true);

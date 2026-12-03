@@ -73,8 +73,8 @@ import {
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { withSettingsSaveProposalId } from "@traycer/protocol/host/environment/settings-save-proposal-id";
 import {
-  withNoShownCopy,
-  withSettingsShownCopy,
+  withNoShownRows,
+  withSettingsShownRows,
 } from "@traycer/protocol/host/environment/settings-shown-copy";
 import {
   defineVersionedStreamRpcRegistry,
@@ -3472,13 +3472,13 @@ export const providersListUpgradeV1013ToV1014 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
-/** Names the copy its values came from (`settings-shown-copy.ts`). */
+/** Names the copy its values came from, and the row each item came from (`settings-shown-copy.ts`). */
 export const providersListV1015 = defineRpcContract({
   method: "providers.list",
   schemaVersion: { major: 10, minor: 15 } as const,
   requestSchema: providersListRequestSchema,
   responseSchema: lazySchema(() =>
-    withSettingsShownCopy(providersListResponseSchema),
+    withSettingsShownRows(providersListResponseSchema),
   ),
 });
 export const providersListUpgradeV1014ToV1015 = defineUpgradePath<
@@ -3488,7 +3488,7 @@ export const providersListUpgradeV1014ToV1015 = defineUpgradePath<
   from: providersListV1014.schemaVersion,
   to: providersListV1015.schemaVersion,
   upgradeRequest: (request) => request,
-  upgradeResponse: withNoShownCopy,
+  upgradeResponse: withNoShownRows,
 });
 
 export const providersListUpgradeV102ToV103 = defineUpgradePath<

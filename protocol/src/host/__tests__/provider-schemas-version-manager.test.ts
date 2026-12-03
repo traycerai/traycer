@@ -57,7 +57,11 @@ function providerState(providerId: string) {
 }
 
 function latestProvidersListResponse(input: unknown) {
-  return { ...providersListResponseSchema.parse(input), shownCopy: null };
+  return {
+    ...providersListResponseSchema.parse(input),
+    shownCopy: null,
+    shownRows: null,
+  };
 }
 
 const MANAGED_VERSIONS = {
@@ -107,6 +111,8 @@ describe("providers.list@7.0 carries the version manager and bridges older lines
       providers: [versionManagerProviderState("claude-code")],
       native: null,
       shownCopy: null,
+
+      shownRows: null,
     });
     expect(response.providers[0]).toMatchObject({
       packId: "pack-shared",
@@ -259,6 +265,8 @@ describe("providers.list@6.0 -> @7.0 upgrades", () => {
         ],
         native: null,
         shownCopy: null,
+
+        shownRows: null,
       });
       expect(response.providers[0].managedInstallState).toHaveProperty(
         "version",

@@ -110,7 +110,11 @@ function unwrapSchema(schema: z.ZodType): z.ZodType {
 }
 
 function latestProvidersListResponse(input: unknown) {
-  return { ...providersListResponseSchema.parse(input), shownCopy: null };
+  return {
+    ...providersListResponseSchema.parse(input),
+    shownCopy: null,
+    shownRows: null,
+  };
 }
 
 const MCP_CAPABILITIES = {
@@ -202,6 +206,8 @@ const liveResponse = latestProvidersListResponse({
   providers: [opencodeState, claudeState],
   native: null,
   shownCopy: null,
+
+  shownRows: null,
 });
 
 describe("modelProviders tab id and capability block", () => {
@@ -1981,6 +1987,8 @@ describe("no downgrade hop fails a whole response over one unsupported provider"
           providers: [newestProvider, claudeState],
           native: null,
           shownCopy: null,
+
+          shownRows: null,
         },
       );
       // `ok`, not a thrown error. This is the whole assertion.

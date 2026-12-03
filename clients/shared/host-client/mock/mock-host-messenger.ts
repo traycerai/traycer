@@ -7,6 +7,10 @@ import type {
   RequestOfMethodVersion,
   ResponseOfMethodVersion,
 } from "@traycer/protocol/host-transport/remote/rpc-types";
+import type {
+  SettingsShownCopy,
+  SettingsShownRows,
+} from "@traycer/protocol/host/environment/settings-shown-copy";
 import {
   HostRpcError,
   HostRequestAbortedError,
@@ -30,17 +34,24 @@ import {
 export type MockFixtureResponse<
   Method extends string,
   Response,
-> = Response extends { readonly shownCopy: number | null }
-  ? Omit<Response, "shownCopy"> & { readonly shownCopy?: number | null }
+> = Method extends "config.env.list" | "config.shell.get" | "providers.list"
+  ? Omit<Response, "shownCopy" | "shownRows"> & {
+      readonly shownCopy?: SettingsShownCopy;
+      readonly shownRows?: SettingsShownRows;
+    }
   : Method extends "environment.proposals"
     ? Response extends { readonly proposals: readonly (infer Proposal)[] }
       ? Omit<Response, "proposals"> & {
-          readonly proposals: readonly (Omit<Proposal, "copyRevision"> & {
-            readonly copyRevision?: number | null;
+          readonly proposals: readonly (Omit<Proposal, "copy"> & {
+            readonly copy?: SettingsShownCopy;
           })[];
         }
       : Response
-    : Response;
+    : Response extends { readonly shownCopy: SettingsShownCopy }
+      ? Omit<Response, "shownCopy"> & {
+          readonly shownCopy?: SettingsShownCopy;
+        }
+      : Response;
 
 export type MockMethodHandler<
   Registry extends VersionedRpcRegistry,

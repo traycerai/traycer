@@ -31,7 +31,11 @@ import {
 import type { NativeListQuery } from "@traycer/protocol/host/provider-native-schemas";
 
 function latestProvidersListResponse(input: unknown) {
-  return { ...providersListResponseSchema.parse(input), shownCopy: null };
+  return {
+    ...providersListResponseSchema.parse(input),
+    shownCopy: null,
+    shownRows: null,
+  };
 }
 
 const createTuiRegistry = hostRpcRegistry["epic.createTuiAgent"];
@@ -256,6 +260,8 @@ describe("providers.list request lines 1.0..6.0 <-> 7.0", () => {
       providers: [],
       native: null,
       shownCopy: null,
+
+      shownRows: null,
     });
     const down = downgradeResponseAcrossMajors(
       providersListRegistry,

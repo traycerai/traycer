@@ -363,6 +363,7 @@ describe("<ErrorSegment /> a provider whose command-line tool is out of date", (
       providers: [grokRow()],
       native: null,
       shownCopy: null,
+      shownRows: null,
       offersSignIns: true,
       removedProfiles: [
         {

@@ -1375,7 +1375,9 @@ const HELD_KIND_CASES: readonly HeldKindCase[] = [
 ];
 
 type HeldPath =
-  "personal from the sign-in service" | "personal through a computer" | "team";
+  | "personal from the sign-in service"
+  | "personal through a computer"
+  | "team";
 
 /** Two holds of one kind on one page: the first is approved, the second discarded. */
 function pairOf(held: HeldKindCase): Record<string, unknown>[] {

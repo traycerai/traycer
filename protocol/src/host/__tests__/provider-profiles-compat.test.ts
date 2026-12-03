@@ -75,7 +75,11 @@ function providerState(providerId: string) {
 }
 
 function latestProvidersListResponse(input: unknown) {
-  return { ...providersListResponseSchema.parse(input), shownCopy: null };
+  return {
+    ...providersListResponseSchema.parse(input),
+    shownCopy: null,
+    shownRows: null,
+  };
 }
 
 const sessionWorkspaceSnapshot = {
@@ -365,6 +369,8 @@ describe("providers.list latest -> v2.0 downgrade strips profiles[]", () => {
         providers: [stateWithProfile],
         native: null,
         shownCopy: null,
+
+        shownRows: null,
       }),
     );
     expect(downgraded.ok).toBe(true);
@@ -426,6 +432,8 @@ describe("providers.list v3.0 line predates profiles[]", () => {
         providers: [stateWithProfile],
         native: null,
         shownCopy: null,
+
+        shownRows: null,
       }),
     );
     expect(downgraded.ok).toBe(true);

@@ -42,6 +42,7 @@ describe("MCP list/mutate mappers keep host notices", () => {
         response: {
           providers: [],
           shownCopy: null,
+          shownRows: null,
           native: { ok: true, kind: "mcp", servers: [], notices: [BLOCKING] },
         },
       }),
@@ -60,6 +61,7 @@ describe("MCP list/mutate mappers keep host notices", () => {
         response: {
           providers: [],
           shownCopy: null,
+          shownRows: null,
           native: { ok: true, kind: "mcp", servers: [ROW] },
         },
       }),
@@ -75,7 +77,12 @@ describe("MCP list/mutate mappers keep host notices", () => {
   it("yields no notices when the host answered another kind or null", () => {
     expect(
       mapProvidersListToMcpServers({
-        response: { providers: [], native: null, shownCopy: null },
+        response: {
+          providers: [],
+          native: null,
+          shownCopy: null,
+          shownRows: null,
+        },
       }),
     ).toEqual({
       servers: [],
@@ -136,6 +143,7 @@ describe("MCP list/mutate mappers keep host notices", () => {
         response: {
           providers: [],
           shownCopy: null,
+          shownRows: null,
           native: { ok: true, kind: "mcp", servers: [ROW], coverage },
         },
       }).coverage,
@@ -152,6 +160,7 @@ describe("MCP list/mutate mappers keep host notices", () => {
         response: {
           providers: [],
           shownCopy: null,
+          shownRows: null,
           native: { ok: true, kind: "mcp", servers: [ROW], coverage: null },
         },
       }).coverage,

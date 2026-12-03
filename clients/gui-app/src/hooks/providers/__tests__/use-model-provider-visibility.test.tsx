@@ -219,6 +219,7 @@ describe("useModelProviderVisibility", () => {
         providers: [providerState(["provider-a"])],
         native: null,
         shownCopy: null,
+        shownRows: null,
       });
       await readBack.promise;
     });

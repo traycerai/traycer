@@ -95,6 +95,7 @@ describe("useRefreshProviders", () => {
             providers: [pendingProvider()],
             native: null,
             shownCopy: null,
+            shownRows: null,
           }),
         },
       }),
@@ -186,6 +187,7 @@ describe("useRefreshProviders", () => {
             providers: [pendingProvider()],
             native: null,
             shownCopy: null,
+            shownRows: null,
           }),
         },
       }),
@@ -244,6 +246,7 @@ describe("useRefreshProviders", () => {
       providers: [pendingProvider()],
       native: null,
       shownCopy: null,
+      shownRows: null,
       offersSignIns: true,
       removedProfiles: [
         {
@@ -285,6 +288,7 @@ describe("useRefreshProviders", () => {
       providers: [pendingProvider()],
       native: null,
       shownCopy: null,
+      shownRows: null,
       offersSignIns: false,
     });
     const Wrapper = (props: { readonly children: ReactNode }): ReactNode => (

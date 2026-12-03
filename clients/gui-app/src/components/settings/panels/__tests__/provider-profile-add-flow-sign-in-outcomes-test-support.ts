@@ -338,6 +338,7 @@ export function listBody(
     ],
     native: null,
     shownCopy: null,
+    shownRows: null,
   };
   if (offers === "absent" || offers === "10.11") return body;
   return {

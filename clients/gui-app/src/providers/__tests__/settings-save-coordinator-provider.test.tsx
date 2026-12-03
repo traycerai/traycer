@@ -29,6 +29,7 @@ import {
   canonicalSettingValue,
   type SettingsSaveMapping,
 } from "@traycer/protocol/host/environment/settings-save-mapping";
+import { settingValueDigest } from "@traycer-clients/shared/environment/environment-review";
 import {
   buildEnvironmentClient,
   hostEntryFixture,
@@ -62,7 +63,7 @@ const ACCOUNT_B = "account-b";
 const ENVIRONMENT_ID = "environment-a";
 const HOST_ID = "host-a";
 const SHARING_GENERATION = 3;
-function shownCopy(revision: number): SettingsShownCopy {
+function shownCopy(revision: number): NonNullable<SettingsShownCopy> {
   return {
     environmentId: ENVIRONMENT_ID,
     bindingGeneration: 1,
@@ -70,6 +71,24 @@ function shownCopy(revision: number): SettingsShownCopy {
     revision,
   };
 }
+
+const SHOWN_COPY_IDENTITY_CASES: readonly {
+  readonly identityPart: string;
+  readonly receiptCopy: NonNullable<SettingsShownCopy>;
+}[] = [
+  {
+    identityPart: "environment",
+    receiptCopy: { ...shownCopy(7), environmentId: "environment-other" },
+  },
+  {
+    identityPart: "binding",
+    receiptCopy: { ...shownCopy(7), bindingGeneration: 2 },
+  },
+  {
+    identityPart: "sharing",
+    receiptCopy: { ...shownCopy(7), sharingGeneration: 4 },
+  },
+];
 const EMPTY_PROPOSALS: EnvironmentProposalsResponse = { proposals: [] };
 const START_MS = 1_000_000;
 const SECOND = 1_000;
@@ -173,6 +192,7 @@ function proposedReceiptWith(
     readonly kind?: EnvironmentProposal["proposal"]["kind"];
     readonly key?: string;
     readonly os?: EnvironmentProposal["proposal"]["os"];
+    readonly sharingGeneration?: number;
   },
 ): EnvironmentProposalsResponse {
   const listed = proposedReceipt(proposalId).proposals[0];
@@ -511,6 +531,71 @@ describe("SettingsSaveCoordinatorProvider", () => {
     expect(applied).toHaveBeenCalledTimes(1);
   });
 
+  it("applies the person's value when the stamped copy hides the live row", async () => {
+    const service = serviceDown();
+    const address = { kind: "variable", key: "API_URL", os: "linux" } as const;
+    service.writeLive(address, { value: "row-not-shown-to-editor" });
+    const probe = coordinatorProbe();
+    const harness = bindingHarness(
+      true,
+      signedInServiceCloud(service),
+      EMPTY_PROPOSALS,
+    );
+    render(tree(harness.binding, probe));
+    await memoryOf(ACCOUNT_A);
+    const applied = vi.fn<() => void>();
+    const saved = await probe.held().beginUnread(
+      VARIABLE_PUT,
+      {
+        accountId: ACCOUNT_A,
+        environmentId: ENVIRONMENT_ID,
+        hostId: HOST_ID,
+        shownCopy: shownCopy(7),
+        statedOs: "linux",
+      },
+      applied,
+    );
+    if (saved.kind !== "remembered") {
+      throw new Error("Expected the save to be remembered at intent");
+    }
+    const hiddenLive = service.live(address);
+    if (hiddenLive === null) throw new Error("Expected the hidden live row");
+    const hold = proposeHold(service, ownProposal(saved.ticket.id, undefined));
+    harness.setProposals(
+      proposedReceiptWith(
+        saved.ticket.id,
+        shownCopy(7),
+        hiddenLive.revision,
+        {},
+      ),
+    );
+    service.reachable = true;
+    await probe.held().reconcile(HOST_ID);
+
+    expect(service.applyAttempts).toEqual([
+      {
+        userId: ACCOUNT_A,
+        heldId: hold.heldId,
+        status: 200,
+        replayed: false,
+      },
+    ]);
+    expect(service.applyProposals).toEqual([
+      {
+        proposalId: saved.ticket.id,
+        hostId: HOST_ID,
+        sharingGeneration: SHARING_GENERATION,
+        kind: "variable",
+        key: "API_URL",
+        os: "linux",
+        op: "put",
+        valueDigest: await settingValueDigest(VARIABLE_VALUE),
+      },
+    ]);
+    expect(service.live(address)?.value).toEqual(VARIABLE_VALUE);
+    expect(applied).toHaveBeenCalledTimes(1);
+  });
+
   it("leaves another device's deletion in Review after an offline save", async () => {
     const service = serviceDown();
     const address = { kind: "variable", key: "API_URL", os: "linux" } as const;
@@ -562,13 +647,95 @@ describe("SettingsSaveCoordinatorProvider", () => {
     expect(useSettingsSaveMemoryStore.getState().records).toEqual({});
   });
 
-  it.each([
-    ["environment", { ...shownCopy(7), environmentId: "environment-other" }],
-    ["binding", { ...shownCopy(7), bindingGeneration: 2 }],
-    ["sharing", { ...shownCopy(7), sharingGeneration: 4 }],
-  ] as const)(
-    "leaves a save in Review when the receipt's %s identity differs from the editor",
-    async (_identityPart, receiptCopy) => {
+  it("leaves a per-OS save in Review when its receipt names another row", async () => {
+    const service = serviceDown();
+    const probe = coordinatorProbe();
+    const harness = bindingHarness(
+      true,
+      signedInServiceCloud(service),
+      EMPTY_PROPOSALS,
+    );
+    render(tree(harness.binding, probe));
+    await memoryOf(ACCOUNT_A);
+    const saved = await probe.held().beginUnread(
+      VARIABLE_PUT,
+      {
+        accountId: ACCOUNT_A,
+        environmentId: ENVIRONMENT_ID,
+        hostId: HOST_ID,
+        shownCopy: shownCopy(7),
+        statedOs: "macos",
+      },
+      vi.fn<() => void>(),
+    );
+    if (saved.kind !== "remembered") {
+      throw new Error("Expected the save to be remembered at intent");
+    }
+    const hold = proposeHold(
+      service,
+      ownProposal(saved.ticket.id, { os: "linux" }),
+    );
+    harness.setProposals(
+      proposedReceiptWith(saved.ticket.id, shownCopy(7), null, { os: "linux" }),
+    );
+    service.reachable = true;
+    await probe.held().reconcile(HOST_ID);
+
+    expect(service.applyAttempts).toEqual([]);
+    expect(service.holds()).toEqual([hold]);
+    expect(useSettingsSaveMemoryStore.getState().records).toEqual({});
+  });
+
+  it("applies an unstamped row choice of any when the hold is on any", async () => {
+    const service = serviceDown();
+    const probe = coordinatorProbe();
+    const harness = bindingHarness(
+      true,
+      signedInServiceCloud(service),
+      EMPTY_PROPOSALS,
+    );
+    render(tree(harness.binding, probe));
+    await memoryOf(ACCOUNT_A);
+    const saved = await probe.held().beginUnread(
+      VARIABLE_PUT,
+      {
+        accountId: ACCOUNT_A,
+        environmentId: ENVIRONMENT_ID,
+        hostId: HOST_ID,
+        shownCopy: shownCopy(7),
+        statedOs: "any",
+      },
+      vi.fn<() => void>(),
+    );
+    if (saved.kind !== "remembered") {
+      throw new Error("Expected the save to be remembered at intent");
+    }
+    const hold = proposeHold(
+      service,
+      ownProposal(saved.ticket.id, { os: "any" }),
+    );
+    harness.setProposals(
+      proposedReceiptWith(saved.ticket.id, shownCopy(7), null, { os: "any" }),
+    );
+    service.reachable = true;
+    await probe.held().reconcile(HOST_ID);
+
+    expect(service.applyAttempts).toEqual([
+      {
+        userId: ACCOUNT_A,
+        heldId: hold.heldId,
+        status: 200,
+        replayed: false,
+      },
+    ]);
+    expect(
+      service.live({ kind: "variable", key: "API_URL", os: "any" })?.value,
+    ).toEqual(VARIABLE_VALUE);
+  });
+
+  it.each(SHOWN_COPY_IDENTITY_CASES)(
+    "leaves a save in Review when the receipt's $identityPart identity differs from the editor",
+    async ({ receiptCopy }) => {
       const service = serviceDown();
       const probe = coordinatorProbe();
       const harness = bindingHarness(
@@ -607,6 +774,84 @@ describe("SettingsSaveCoordinatorProvider", () => {
       expect(useSettingsSaveMemoryStore.getState().records).toEqual({});
     },
   );
+
+  it("leaves a save in Review when the matching stamp names another environment", async () => {
+    const service = serviceDown();
+    const probe = coordinatorProbe();
+    const harness = bindingHarness(
+      true,
+      signedInServiceCloud(service),
+      EMPTY_PROPOSALS,
+    );
+    render(tree(harness.binding, probe));
+    await memoryOf(ACCOUNT_A);
+    const copy = { ...shownCopy(7), environmentId: "environment-other" };
+    const saved = await probe.held().beginUnread(
+      VARIABLE_PUT,
+      {
+        accountId: ACCOUNT_A,
+        environmentId: ENVIRONMENT_ID,
+        hostId: HOST_ID,
+        shownCopy: copy,
+        statedOs: "linux",
+      },
+      vi.fn<() => void>(),
+    );
+    if (saved.kind !== "remembered") {
+      throw new Error("Expected the save to be remembered at intent");
+    }
+    const hold = proposeHold(service, ownProposal(saved.ticket.id, undefined));
+    harness.setProposals(proposedReceiptWith(saved.ticket.id, copy, null, {}));
+    service.reachable = true;
+    await probe.held().reconcile(HOST_ID);
+
+    expect(service.applyAttempts).toEqual([]);
+    expect(service.holds()).toEqual([hold]);
+    expect(useSettingsSaveMemoryStore.getState().records).toEqual({});
+  });
+
+  it("leaves a save in Review when the receipt generation differs from its stamp", async () => {
+    const service = serviceDown();
+    const probe = coordinatorProbe();
+    const harness = bindingHarness(
+      true,
+      signedInServiceCloud(service),
+      EMPTY_PROPOSALS,
+    );
+    render(tree(harness.binding, probe));
+    await memoryOf(ACCOUNT_A);
+    const saved = await probe.held().beginUnread(
+      VARIABLE_PUT,
+      {
+        accountId: ACCOUNT_A,
+        environmentId: ENVIRONMENT_ID,
+        hostId: HOST_ID,
+        shownCopy: shownCopy(7),
+        statedOs: "linux",
+      },
+      vi.fn<() => void>(),
+    );
+    if (saved.kind !== "remembered") {
+      throw new Error("Expected the save to be remembered at intent");
+    }
+    const hold = proposeHold(
+      service,
+      ownProposal(saved.ticket.id, {
+        sharingGeneration: SHARING_GENERATION + 1,
+      }),
+    );
+    harness.setProposals(
+      proposedReceiptWith(saved.ticket.id, shownCopy(7), null, {
+        sharingGeneration: SHARING_GENERATION + 1,
+      }),
+    );
+    service.reachable = true;
+    await probe.held().reconcile(HOST_ID);
+
+    expect(service.applyAttempts).toEqual([]);
+    expect(service.holds()).toEqual([hold]);
+    expect(useSettingsSaveMemoryStore.getState().records).toEqual({});
+  });
 
   it("forgets setup saves when the receipt OS differs from the stated OS", async () => {
     const service = serviceDown();

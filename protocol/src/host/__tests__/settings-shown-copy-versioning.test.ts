@@ -21,6 +21,7 @@ interface CopyVersionCase {
   readonly name: string;
   readonly upgraded: () => object;
   readonly previousMinor: { parse(value: unknown): object };
+  readonly shownRows: boolean;
 }
 
 function shownCopyCases(): readonly CopyVersionCase[] {
@@ -37,6 +38,7 @@ function shownCopyCases(): readonly CopyVersionCase[] {
   return [
     {
       name: "config.shell.get",
+      shownRows: true,
       upgraded: () =>
         upgradeResponseToVersion(
           hostRpcRegistry["config.shell.get"],
@@ -52,6 +54,7 @@ function shownCopyCases(): readonly CopyVersionCase[] {
     },
     {
       name: "config.env.list",
+      shownRows: true,
       upgraded: () =>
         upgradeResponseToVersion(
           hostRpcRegistry["config.env.list"],
@@ -63,6 +66,7 @@ function shownCopyCases(): readonly CopyVersionCase[] {
     },
     {
       name: "config.browser.get",
+      shownRows: false,
       upgraded: () =>
         upgradeResponseToVersion(
           hostRpcRegistry["config.browser.get"],
@@ -74,6 +78,7 @@ function shownCopyCases(): readonly CopyVersionCase[] {
     },
     {
       name: "config.agentMemories.get",
+      shownRows: false,
       upgraded: () =>
         upgradeResponseToVersion(
           hostRpcRegistry["config.agentMemories.get"],
@@ -89,6 +94,7 @@ function shownCopyCases(): readonly CopyVersionCase[] {
     },
     {
       name: "providers.list",
+      shownRows: true,
       upgraded: () =>
         upgradeResponseToVersion(
           hostRpcRegistry["providers.list"],
@@ -100,6 +106,7 @@ function shownCopyCases(): readonly CopyVersionCase[] {
     },
     {
       name: "providers.fallbackPolicy.get",
+      shownRows: false,
       upgraded: () =>
         upgradeResponseToVersion(
           hostRpcRegistry["providers.fallbackPolicy.get"],
@@ -118,6 +125,7 @@ function shownCopyCases(): readonly CopyVersionCase[] {
     },
     {
       name: "environment.setup.get",
+      shownRows: false,
       upgraded: () =>
         upgradeResponseToVersion(
           hostRpcRegistry["environment.setup.get"],
@@ -129,6 +137,7 @@ function shownCopyCases(): readonly CopyVersionCase[] {
     },
     {
       name: "environment.agentDefinitions.list",
+      shownRows: false,
       upgraded: () =>
         upgradeResponseToVersion(
           hostRpcRegistry["environment.agentDefinitions.list"],
@@ -148,10 +157,19 @@ describe("settings shown-copy response minors", () => {
     for (const versionCase of shownCopyCases()) {
       const upgraded = versionCase.upgraded();
       expect(upgraded, versionCase.name).toHaveProperty("shownCopy", null);
+      if (versionCase.shownRows) {
+        expect(upgraded, versionCase.name).toHaveProperty("shownRows", null);
+      }
       expect(
         versionCase.previousMinor.parse(upgraded),
         versionCase.name,
       ).not.toHaveProperty("shownCopy");
+      if (versionCase.shownRows) {
+        expect(
+          versionCase.previousMinor.parse(upgraded),
+          versionCase.name,
+        ).not.toHaveProperty("shownRows");
+      }
     }
   });
 
@@ -168,6 +186,7 @@ describe("settings shown-copy response minors", () => {
       providers: [],
       native: null,
       shownCopy: copy,
+      shownRows: null,
     });
     const providersDowngrade = downgradeResponseAcrossMajors(
       hostRpcRegistry["providers.list"],
@@ -180,6 +199,7 @@ describe("settings shown-copy response minors", () => {
       throw new Error("providers.list@10.15 did not downgrade to major 9");
     }
     expect(providersDowngrade.value).not.toHaveProperty("shownCopy");
+    expect(providersDowngrade.value).not.toHaveProperty("shownRows");
 
     const fallbackResponse = hostRpcRegistry[
       "providers.fallbackPolicy.get"

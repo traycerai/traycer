@@ -948,6 +948,7 @@ describe("…ForClient catalog hooks are scoped to the client argument, not the 
       providers: [] as ProviderCliState[],
       native: null,
       shownCopy: null,
+      shownRows: null,
     };
   }
 
@@ -1056,6 +1057,7 @@ describe("…ForClient catalog hooks are scoped to the client argument, not the 
       providers: [markerProvider("committed-from-host-b")],
       native: null,
       shownCopy: null,
+      shownRows: null,
     };
     const clientA = buildHostClient(
       queryClient,
@@ -1137,6 +1139,7 @@ describe("…ForClient catalog hooks are scoped to the client argument, not the 
       providers: [markerProvider("seeded-sentinel")],
       native: null,
       shownCopy: null,
+      shownRows: null,
     };
     const hostAClassicKey = providersListQueryKey("host-a");
     const hostBClassicKey = providersListQueryKey("host-b");

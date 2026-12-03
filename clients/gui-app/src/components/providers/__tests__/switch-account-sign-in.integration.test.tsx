@@ -215,6 +215,7 @@ function listBody(
     providers: [provider("claude-code", [...profiles])],
     native: null,
     shownCopy: null,
+    shownRows: null,
   };
   if (offers === "absent") return body;
   return { ...body, offersSignIns: offers };

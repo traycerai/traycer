@@ -168,6 +168,7 @@ function listBody(
     providers: [provider(PROVIDER_ID, [...profiles])],
     native: null,
     shownCopy: null,
+    shownRows: null,
   };
   if (offers === "absent") return body;
   return { ...body, offersSignIns: offers };

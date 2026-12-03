@@ -23,8 +23,11 @@ import {
 import type { EnvironmentOs } from "@traycer/protocol/host/environment-schemas";
 import { settingValueSchema } from "@traycer/protocol/host/environment/settings-proposals";
 import {
+  sameShownCopy,
   settingsShownCopySchema,
+  settingsShownRowsSchema,
   type SettingsShownCopy,
+  type SettingsShownRows,
 } from "@traycer/protocol/host/environment/settings-shown-copy";
 import {
   canonicalSettingValue,
@@ -157,6 +160,8 @@ interface ShownRead {
   readonly method: keyof HostRpcRegistry & string;
   /** Whether a cached answer of that read is the kind the editor shows: a read can cache more than one. */
   readonly shows: (answer: object) => boolean;
+  /** Whether the save names no OS and takes it from the row the read showed (`shownRows`). */
+  readonly rowOs: boolean;
 }
 
 const EVERY_ANSWER = (): boolean => true;
@@ -164,56 +169,111 @@ const PROVIDER_ROWS = (answer: object): boolean => "providers" in answer;
 const MCP_SERVERS = (answer: object): boolean => "servers" in answer;
 
 const SHOWN_READS: Record<SettingsSaveMethod, ShownRead> = {
-  "config.shell.set": { method: "config.shell.get", shows: EVERY_ANSWER },
-  "config.shell.reset": { method: "config.shell.get", shows: EVERY_ANSWER },
-  "config.shell.add": { method: "config.shell.get", shows: EVERY_ANSWER },
-  "config.shell.remove": { method: "config.shell.get", shows: EVERY_ANSWER },
+  "config.shell.set": {
+    method: "config.shell.get",
+    shows: EVERY_ANSWER,
+    rowOs: true,
+  },
+  "config.shell.reset": {
+    method: "config.shell.get",
+    shows: EVERY_ANSWER,
+    rowOs: true,
+  },
+  "config.shell.add": {
+    method: "config.shell.get",
+    shows: EVERY_ANSWER,
+    rowOs: true,
+  },
+  "config.shell.remove": {
+    method: "config.shell.get",
+    shows: EVERY_ANSWER,
+    rowOs: true,
+  },
   "config.shell.revertArgs": {
     method: "config.shell.get",
     shows: EVERY_ANSWER,
+    rowOs: true,
   },
-  "config.env.set": { method: "config.env.list", shows: EVERY_ANSWER },
-  "config.env.delete": { method: "config.env.list", shows: EVERY_ANSWER },
-  "config.browser.set": { method: "config.browser.get", shows: EVERY_ANSWER },
+  "config.env.set": {
+    method: "config.env.list",
+    shows: EVERY_ANSWER,
+    rowOs: true,
+  },
+  "config.env.delete": {
+    method: "config.env.list",
+    shows: EVERY_ANSWER,
+    rowOs: true,
+  },
+  "config.browser.set": {
+    method: "config.browser.get",
+    shows: EVERY_ANSWER,
+    rowOs: false,
+  },
   "config.agentMemories.set": {
     method: "config.agentMemories.get",
     shows: EVERY_ANSWER,
+    rowOs: false,
   },
   "providers.setEnvOverride": {
     method: "providers.list",
     shows: PROVIDER_ROWS,
+    rowOs: true,
   },
   "providers.deleteEnvOverride": {
     method: "providers.list",
     shows: PROVIDER_ROWS,
+    rowOs: true,
   },
   "providers.usePackVersion": {
     method: "providers.list",
     shows: PROVIDER_ROWS,
+    rowOs: false,
   },
-  "providers.setPackPolicy": { method: "providers.list", shows: PROVIDER_ROWS },
-  "providers.setEnabled": { method: "providers.list", shows: PROVIDER_ROWS },
+  "providers.setPackPolicy": {
+    method: "providers.list",
+    shows: PROVIDER_ROWS,
+    rowOs: false,
+  },
+  "providers.setEnabled": {
+    method: "providers.list",
+    shows: PROVIDER_ROWS,
+    rowOs: false,
+  },
   "providers.fallbackPolicy.set": {
     method: "providers.fallbackPolicy.get",
     shows: EVERY_ANSWER,
+    rowOs: false,
   },
-  "providers.nativeMutate": { method: "providers.list", shows: MCP_SERVERS },
+  "providers.nativeMutate": {
+    method: "providers.list",
+    shows: MCP_SERVERS,
+    rowOs: false,
+  },
   "environment.setup.put": {
     method: "environment.setup.get",
     shows: EVERY_ANSWER,
+    rowOs: false,
   },
   "environment.agentDefinitions.put": {
     method: "environment.agentDefinitions.list",
     shows: EVERY_ANSWER,
+    rowOs: false,
   },
   "environment.agentDefinitions.delete": {
     method: "environment.agentDefinitions.list",
     shows: EVERY_ANSWER,
+    rowOs: false,
   },
 };
 
-/** The copies each save's display read named on one computer, keyed by their spelling. */
-type SeenCopies = Map<string, Map<string, SettingsShownCopy>>;
+/** One answer of a save's display read as the save takes it: the copy it named, and that copy's rows. */
+interface ShownAnswer {
+  readonly copy: SettingsShownCopy;
+  readonly rows: SettingsShownRows;
+}
+
+/** What each save's display read named on one computer, keyed by its spelling. */
+type SeenCopies = Map<string, Map<string, ShownAnswer>>;
 
 function noteShownCopy(
   seen: SeenCopies,
@@ -237,9 +297,15 @@ function noteShownCopy(
         ? settingsShownCopySchema().safeParse(answer.shownCopy)
         : null;
     const copy: SettingsShownCopy = named?.success === true ? named.data : null;
-    const copies = seen.get(method) ?? new Map<string, SettingsShownCopy>();
-    copies.set(JSON.stringify(copy), copy);
-    seen.set(method, copies);
+    const listed =
+      "shownRows" in answer
+        ? settingsShownRowsSchema().safeParse(answer.shownRows)
+        : null;
+    const rows: SettingsShownRows =
+      copy !== null && listed?.success === true ? listed.data : null;
+    const shown = seen.get(method) ?? new Map<string, ShownAnswer>();
+    shown.set(JSON.stringify({ copy, rows }), { copy, rows });
+    seen.set(method, shown);
   }
 }
 
@@ -272,21 +338,49 @@ function useSeenCopies(
 }
 
 /**
- * The copy the editor showed when its save was pressed: the one every answer
- * of the read it shows named while it was open, any of which its draft may be
- * built on. Null when one named none (an older computer's), or two differ.
+ * Every answer the read an editor shows gave while it was open, as the press
+ * found them: its draft may be built on any of them, and keeps its values
+ * through a later one.
  */
-function shownCopyAtPress(
+function shownAtPress(
   queryClient: QueryClient,
   hostId: string,
   method: SettingsSaveMethod,
   seen: SeenCopies,
-): NonNullable<SettingsShownCopy> | null {
+): readonly ShownAnswer[] {
   for (const query of queryClient.getQueryCache().getAll()) {
     noteShownCopy(seen, hostId, query.queryKey, query.state.data);
   }
-  const copies = [...(seen.get(method)?.values() ?? [])];
-  return copies.length === 1 ? copies[0] : null;
+  return [...(seen.get(method)?.values() ?? [])];
+}
+
+/** The one copy every answer named; null when one named none (an older computer's), or two differ. */
+function copyShown(
+  shown: readonly ShownAnswer[],
+): NonNullable<SettingsShownCopy> | null {
+  const copy = shown.at(0)?.copy ?? null;
+  return copy !== null &&
+    shown.every((answer) => sameShownCopy(answer.copy, copy))
+    ? copy
+    : null;
+}
+
+/**
+ * The OS row a save that names none writes, as every answer showed it: the
+ * row the shown copy holds for the item. With none, the computer proposes
+ * `any` (`ItemUploads`), and the service refuses a hold on any other row.
+ * Null when an answer named no rows, or two answers differ.
+ */
+function rowOsShown(
+  shown: readonly ShownAnswer[],
+  key: string,
+): EnvironmentOs | null {
+  const oses = shown.map(({ rows }) => {
+    if (rows === null) return null;
+    return Object.hasOwn(rows, key) ? rows[key] : "any";
+  });
+  const first = oses.at(0) ?? null;
+  return first !== null && oses.every((os) => os === first) ? first : null;
 }
 
 /**
@@ -416,7 +510,7 @@ interface SaveOperation {
   readonly cloud: EnvironmentCloud;
   readonly order: number;
   readonly opening: OpeningReads;
-  readonly shownCopy: NonNullable<SettingsShownCopy> | null;
+  readonly shown: readonly ShownAnswer[];
 }
 
 /** The service's base as the editor's opening read it: null when it holds none for this host. */
@@ -501,13 +595,21 @@ async function followUnread(
   accountId: string,
 ): Promise<PendingSettingsSave> {
   const { coordinator, environmentId, hostId } = scope;
-  const { shownCopy } = operation;
+  const shownCopy = copyShown(operation.shown);
   if (shownCopy === null) return NOTHING_TO_FOLLOW;
   // Nothing is remembered for a press whose sign-in has ended.
   if (!operation.cloud.onOriginSignIn()) {
     return { kind: "abandoned", method: save.method };
   }
   const mapping = settingsSaveItemEditUnread(save);
+  if (mapping.kind !== "proposal") return NOTHING_TO_FOLLOW;
+  // A save that names no OS lands on the row its editor showed, or is not remembered.
+  const statedOs = SHOWN_READS[save.method].rowOs
+    ? rowOsShown(operation.shown, mapping.edit.key)
+    : settingsSaveStatedOs(save);
+  if (SHOWN_READS[save.method].rowOs && statedOs === null) {
+    return NOTHING_TO_FOLLOW;
+  }
   const beginning = await coordinator.beginUnread(
     mapping,
     {
@@ -515,10 +617,9 @@ async function followUnread(
       environmentId,
       hostId,
       shownCopy,
-      statedOs: settingsSaveStatedOs(save),
+      statedOs,
     },
     () => {
-      if (mapping.kind !== "proposal") return;
       void keepOwnWrite(scope, operation, mapping.edit).catch(() => undefined);
     },
   );
@@ -695,7 +796,7 @@ export function useSettingsSave(
         cloud: pressedOn,
         order: scope.ledger.take(),
         opening: openingReads(scope.queryClient, scope.session),
-        shownCopy: shownCopyAtPress(
+        shown: shownAtPress(
           scope.queryClient,
           scope.hostId,
           save.method,

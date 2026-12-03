@@ -480,9 +480,8 @@ describe("<HostSettingsPanel /> Overview identity card — window binding", () =
     };
     renderPanel(undefined);
 
-    const remoteActivate = await screen.findByTestId<HTMLButtonElement>(
-      "host-make-active",
-    );
+    const remoteActivate =
+      await screen.findByTestId<HTMLButtonElement>("host-make-active");
     expect(remoteActivate.disabled).toBe(true);
     const remoteTooltipTrigger = remoteActivate.parentElement;
     if (remoteTooltipTrigger === null)
@@ -508,7 +507,8 @@ describe("<HostSettingsPanel /> Overview identity card — window binding", () =
     renderPanel(undefined);
 
     expect(
-      (await screen.findByTestId<HTMLButtonElement>("host-make-active")).disabled,
+      (await screen.findByTestId<HTMLButtonElement>("host-make-active"))
+        .disabled,
     ).toBe(false);
   });
 

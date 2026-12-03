@@ -30,6 +30,7 @@ function listAnswer(): ExtendedProvidersList {
     providers: [provider("claude-code", [row])],
     native: null,
     shownCopy: null,
+    shownRows: null,
     offersSignIns: true,
     removedProfiles: [
       {

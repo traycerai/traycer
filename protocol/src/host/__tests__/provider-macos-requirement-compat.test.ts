@@ -54,7 +54,11 @@ function providerState(providerId: string) {
 }
 
 function latestProvidersListResponse(input: unknown) {
-  return { ...providersListResponseSchema.parse(input), shownCopy: null };
+  return {
+    ...providersListResponseSchema.parse(input),
+    shownCopy: null,
+    shownRows: null,
+  };
 }
 
 const REQUIREMENT = {
@@ -137,6 +141,8 @@ describe("providers.list@10.2 carries macosRequirement", () => {
       providers: [row],
       native: null,
       shownCopy: null,
+
+      shownRows: null,
     });
     expect(head.providers[0]).toHaveProperty("macosRequirement");
 
@@ -197,6 +203,8 @@ describe("providers.list@10.2 carries macosRequirement", () => {
       providers: [providerState("antigravity"), providerState("codex")],
       native: null,
       shownCopy: null,
+
+      shownRows: null,
     });
     const upgraded = upgradeResponseToVersion(
       hostRpcRegistry["providers.list"],
@@ -219,6 +227,8 @@ describe("providers.list@10.2 carries macosRequirement", () => {
       ],
       native: null,
       shownCopy: null,
+
+      shownRows: null,
     });
     const downgraded = downgradeResponseAcrossMajors(
       hostRpcRegistry["providers.list"],

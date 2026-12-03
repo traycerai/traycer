@@ -65,7 +65,10 @@ function mappingAtKey(value: Value, key: string): SettingsSaveMapping {
   };
 }
 
-function variableMappingAtOs(value: Value, os: "linux" | null): SettingsSaveMapping {
+function variableMappingAtOs(
+  value: Value,
+  os: "linux" | null,
+): SettingsSaveMapping {
   return {
     kind: "proposal",
     edit: {
@@ -232,7 +235,7 @@ describe("settings save edit fence", () => {
     const coordinator = createSettingsSaveCoordinator({
       accountId: () => ACCOUNT_ID,
       cloud: () => null,
-      readProposals: async () => ({ proposals: [] }),
+      readProposals: () => Promise.resolve({ proposals: [] }),
       now: () => 100,
       schedule: noFollowUp,
     });
@@ -263,7 +266,7 @@ describe("settings save edit fence", () => {
     const coordinator = createSettingsSaveCoordinator({
       accountId: () => ACCOUNT_ID,
       cloud: () => null,
-      readProposals: async () => ({ proposals: [] }),
+      readProposals: () => Promise.resolve({ proposals: [] }),
       now: () => 100,
       schedule: noFollowUp,
     });
@@ -289,7 +292,9 @@ describe("settings save edit fence", () => {
     const result = await newer;
 
     expect(result.kind).toBe("remembered");
-    const records = Object.values(useSettingsSaveMemoryStore.getState().records);
+    const records = Object.values(
+      useSettingsSaveMemoryStore.getState().records,
+    );
     expect(records).toHaveLength(1);
     expect(records[0]).toMatchObject({
       os: null,
@@ -345,7 +350,7 @@ describe("settings save edit fence", () => {
     const coordinator = createSettingsSaveCoordinator({
       accountId: () => ACCOUNT_ID,
       cloud: () => null,
-      readProposals: async () => ({ proposals: [] }),
+      readProposals: () => Promise.resolve({ proposals: [] }),
       now: () => 100,
       schedule: noFollowUp,
     });
@@ -713,12 +718,14 @@ describe("settings save edit fence", () => {
     const coordinator = createSettingsSaveCoordinator({
       accountId: () => ACCOUNT_ID,
       cloud: () =>
-        makeCloud(async (request) => {
-          if (request.method === "GET") return review({ enabled: true }, [id]);
+        makeCloud((request) => {
+          if (request.method === "GET") {
+            return Promise.resolve(review({ enabled: true }, [id]));
+          }
           applyBodies.push(request.body);
-          return { status: 200, text: "" };
+          return Promise.resolve({ status: 200, text: "" });
         }),
-      readProposals: async () => proposals(id),
+      readProposals: () => Promise.resolve(proposals(id)),
       now: () => 100,
       schedule: noFollowUp,
     });

@@ -199,6 +199,7 @@ function seededProvidersList(): ProvidersListResponse {
   return {
     native: null,
     shownCopy: null,
+    shownRows: null,
     providers: [
       {
         providerId: "copilot",

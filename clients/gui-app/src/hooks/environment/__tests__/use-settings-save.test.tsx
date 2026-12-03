@@ -28,7 +28,10 @@ import type {
 } from "@traycer-clients/shared/environment/environment-cloud";
 import type { AuthnItemRow } from "@traycer-clients/shared/environment/authn-environment-schemas";
 import type { EnvironmentProposalsResponse } from "@traycer/protocol/host/environment/settings-proposals";
-import type { SettingsShownCopy } from "@traycer/protocol/host/environment/settings-shown-copy";
+import type {
+  SettingsShownCopy,
+  SettingsShownRows,
+} from "@traycer/protocol/host/environment/settings-shown-copy";
 import type { SetupScript } from "@traycer/protocol/host/environment-schemas";
 import type { ConfigShellGetResponseV11 } from "@traycer/protocol/host/config/index";
 import { hostRpcRegistry } from "@traycer/protocol/host";
@@ -144,7 +147,7 @@ const SHARING_GENERATION = 4;
 function shownCopyFor(
   sharingGeneration: number,
   revision: number,
-): SettingsShownCopy {
+): NonNullable<SettingsShownCopy> {
   return {
     environmentId: ENVIRONMENT_ID,
     bindingGeneration: 1,
@@ -327,7 +330,10 @@ interface MutableAuthnState {
   itemsGate: Deferred<EnvironmentTransportAnswer> | null;
   failSave: boolean;
   localHostId: string | null;
-  readonly shellConfig: ConfigShellGetResponseV11;
+  readonly shellConfig: ConfigShellGetResponseV11 & {
+    readonly shownCopy: SettingsShownCopy;
+    readonly shownRows: SettingsShownRows;
+  };
   proposals: EnvironmentProposalsResponse;
   reviewAnswer: EnvironmentTransportAnswer;
   reviewPostAnswer: EnvironmentTransportAnswer;
@@ -396,8 +402,8 @@ async function itemListAnswer(
   if (kind === "env_override") {
     state.itemsStarted.resolve(undefined);
     if (state.itemsGate !== null) return state.itemsGate.promise;
-    if (state.failItems) return { status: 503, text: "" };
   }
+  if (state.failItems) return { status: 503, text: "" };
   const readGate = state.itemReadGates.shift();
   if (readGate !== undefined) {
     const answer = await readGate.promise;
@@ -437,6 +443,9 @@ function makeSaveHarness(overrides: {
   readonly proposals?: EnvironmentProposalsResponse;
   readonly reviewAnswer?: EnvironmentTransportAnswer;
   readonly shellConfig?: ConfigShellGetResponseV11;
+  readonly shownRows?: SettingsShownRows;
+  readonly shownRowsByAnswer?: readonly SettingsShownRows[];
+  readonly omitShownRowsByAnswer?: readonly boolean[];
 }): SaveHarness {
   const listeners = new Set<() => void>();
   const state: MutableAuthnState = {
@@ -451,11 +460,15 @@ function makeSaveHarness(overrides: {
     itemsGate: overrides.itemsGate ?? null,
     failSave: false,
     localHostId: overrides.localHostId ?? null,
-    shellConfig: overrides.shellConfig ?? {
-      path: "/bin/zsh",
-      args: ["-l"],
-      synthesised: false,
-      entries: [{ path: "/bin/bash", args: ["-x"] }],
+    shellConfig: {
+      ...(overrides.shellConfig ?? {
+        path: "/bin/zsh",
+        args: ["-l"],
+        synthesised: false,
+        entries: [{ path: "/bin/bash", args: ["-x"] }],
+      }),
+      shownCopy: SHOWN_COPY,
+      shownRows: { shell: "macos" },
     },
     proposals: overrides.proposals ?? { proposals: [] },
     reviewAnswer: overrides.reviewAnswer ?? {
@@ -635,7 +648,13 @@ function makeSaveHarness(overrides: {
       },
       "config.env.list": () => {
         hostRequests.push("config.env.list");
-        return { entries: [] };
+        return {
+          entries: [],
+          shownCopy: SHOWN_COPY,
+          shownRows: overrides.shownRows ?? {
+            [ROW_ORDER_KEY]: "macos",
+          },
+        };
       },
       "config.env.set": (request) => {
         captureSave("config.env.set", request);
@@ -686,9 +705,9 @@ function makeSaveHarness(overrides: {
     "environment.proposals": { major: 1, minor: 1 },
     "environment.setup.get": { major: 1, minor: 0 },
     "environment.setup.put": { major: 1, minor: 2 },
-    "config.shell.get": { major: 1, minor: 1 },
+    "config.shell.get": { major: 1, minor: 2 },
     "config.shell.listDetected": { major: 1, minor: 0 },
-    "config.env.list": { major: 1, minor: 0 },
+    "config.env.list": { major: 1, minor: 1 },
     "config.env.set": { major: 1, minor: 1 },
     "config.env.delete": { major: 1, minor: 0 },
     "config.shell.set": { major: 1, minor: 2 },
@@ -719,9 +738,59 @@ function makeSaveHarness(overrides: {
       mutations: { retry: false },
     },
   });
+  const shellShownRows: SettingsShownRows = { shell: "macos" };
+  const shellAnswer = {
+    ...state.shellConfig,
+    shownCopy: SHOWN_COPY,
+    shownRows: shellShownRows,
+  };
+  queryClient.getQueryCache().build(
+    queryClient,
+    queryOptions({
+      queryKey: [
+        ...hostQueryKeys.methodScope(HOST_ID, "config.shell.get"),
+        "settings-save-test-answer",
+        shellAnswer,
+      ],
+      queryFn: () => Promise.resolve(shellAnswer),
+      initialData: shellAnswer,
+    }),
+  );
+  const envShownRows = overrides.shownRows ?? { [ROW_ORDER_KEY]: "macos" };
+  const envAnswer = {
+    entries: [],
+    shownCopy: SHOWN_COPY,
+    shownRows: envShownRows,
+  };
+  queryClient.getQueryCache().build(
+    queryClient,
+    queryOptions({
+      queryKey: [
+        ...hostQueryKeys.methodScope(HOST_ID, "config.env.list"),
+        "settings-save-test-answer",
+        envAnswer,
+      ],
+      queryFn: () => Promise.resolve(envAnswer),
+      initialData: envAnswer,
+    }),
+  );
   const shownCopies = overrides.shownCopies ?? [SHOWN_COPY];
   shownCopies.forEach((shownCopy, index) => {
-    const answer = { providers: [], native: null, shownCopy };
+    const rowsForAnswer = overrides.shownRowsByAnswer?.[index];
+    let shownRows: SettingsShownRows;
+    if (rowsForAnswer !== undefined) {
+      shownRows = rowsForAnswer;
+    } else if ("shownRows" in overrides) {
+      shownRows = overrides.shownRows ?? null;
+    } else {
+      shownRows = { [ITEM_KEY]: "macos", [EDITOR_ITEM_KEY]: "macos" };
+    }
+    const answer = {
+      providers: [],
+      native: null,
+      shownCopy,
+      ...(overrides.omitShownRowsByAnswer?.[index] ? {} : { shownRows }),
+    };
     const options = queryOptions({
       queryKey: [
         ...hostQueryKeys.methodScope(HOST_ID, "providers.list"),
@@ -734,7 +803,15 @@ function makeSaveHarness(overrides: {
     queryClient.getQueryCache().build(queryClient, options);
   });
   const refetchShownCopy = async (copy: SettingsShownCopy): Promise<void> => {
-    const answer = { providers: [], native: null, shownCopy: copy };
+    const answer = {
+      providers: [],
+      native: null,
+      shownCopy: copy,
+      shownRows: overrides.shownRows ?? {
+        [ITEM_KEY]: "macos",
+        [EDITOR_ITEM_KEY]: "macos",
+      },
+    };
     await queryClient.fetchQuery(
       queryOptions({
         queryKey: [
@@ -948,13 +1025,14 @@ function proposalForEdit(
   };
 }
 
-function proposalForEditor(copy: SettingsShownCopy): EnvironmentProposalsResponse {
+function proposalForEditor(
+  copy: NonNullable<SettingsShownCopy>,
+): EnvironmentProposalsResponse {
   const receipt = proposalForEdit(
     "receipt-placeholder",
     3,
     copy.sharingGeneration,
   ).proposals[0];
-  if (receipt === undefined) throw new Error("Expected a proposal receipt");
   return {
     proposals: [
       {
@@ -1438,7 +1516,11 @@ describe("settings-save callers", () => {
     const saved = deferred<void>();
     render(
       harness.wrapper({
-        children: <SettingsSaveEnvOverrideEditor onSaved={() => saved.resolve(undefined)} />,
+        children: (
+          <SettingsSaveEnvOverrideEditor
+            onSaved={() => saved.resolve(undefined)}
+          />
+        ),
       }),
     );
     await waitForPreparedReads(harness, "env_override");
@@ -1477,7 +1559,11 @@ describe("settings-save callers", () => {
     const saved = deferred<void>();
     render(
       harness.wrapper({
-        children: <SettingsSaveEnvOverrideEditor onSaved={() => saved.resolve(undefined)} />,
+        children: (
+          <SettingsSaveEnvOverrideEditor
+            onSaved={() => saved.resolve(undefined)}
+          />
+        ),
       }),
     );
     await waitForPreparedReads(harness, "env_override");
@@ -1550,6 +1636,86 @@ describe("settings-save callers", () => {
     });
 
     expect(harness.savePayloads).toHaveLength(1);
+    expect(records()).toEqual([]);
+    expect(reviewApplyRequests(harness)).toEqual([]);
+  });
+
+  it("uses the shown row OS for a cold environment-override save", async () => {
+    const harness = makeSaveHarness({
+      failHosts: true,
+      failItems: true,
+      shownRows: { [ITEM_KEY]: "macos" },
+    });
+    const { result } = renderHook(() => useEnvOverrideEditor(), {
+      wrapper: harness.wrapper,
+    });
+    await waitForPreparedReads(harness, "env_override");
+
+    await act(async () => {
+      await result.current.mutateAsync(setTarget("saved-macos-value"));
+    });
+
+    expect(records()).toMatchObject([{ os: "macos" }]);
+    expect(harness.saveRequests).toEqual(["providers.setEnvOverride"]);
+  });
+
+  it("states any when the shown copy has no row for the cold save", async () => {
+    const harness = makeSaveHarness({
+      failHosts: true,
+      failItems: true,
+      shownRows: {},
+    });
+    const { result } = renderHook(() => useEnvOverrideEditor(), {
+      wrapper: harness.wrapper,
+    });
+    await waitForPreparedReads(harness, "env_override");
+
+    await act(async () => {
+      await result.current.mutateAsync(setTarget("saved-any-value"));
+    });
+
+    expect(records()).toMatchObject([{ os: "any" }]);
+    expect(harness.saveRequests).toEqual(["providers.setEnvOverride"]);
+  });
+
+  it("does not remember a cold save when shown answers disagree on its row OS", async () => {
+    const harness = makeSaveHarness({
+      failHosts: true,
+      failItems: true,
+      shownCopies: [SHOWN_COPY, SHOWN_COPY],
+      shownRowsByAnswer: [{ [ITEM_KEY]: "macos" }, { [ITEM_KEY]: "linux" }],
+    });
+    const { result } = renderHook(() => useEnvOverrideEditor(), {
+      wrapper: harness.wrapper,
+    });
+    await waitForPreparedReads(harness, "env_override");
+
+    await act(async () => {
+      await result.current.mutateAsync(setTarget("saved-disagreeing-value"));
+    });
+
+    expect(harness.saveRequests).toEqual(["providers.setEnvOverride"]);
+    expect(records()).toEqual([]);
+    expect(reviewApplyRequests(harness)).toEqual([]);
+  });
+
+  it("does not remember a cold per-OS save from an older answer without rows", async () => {
+    const harness = makeSaveHarness({
+      failHosts: true,
+      failItems: true,
+      shownCopies: [SHOWN_COPY],
+      omitShownRowsByAnswer: [true],
+    });
+    const { result } = renderHook(() => useEnvOverrideEditor(), {
+      wrapper: harness.wrapper,
+    });
+    await waitForPreparedReads(harness, "env_override");
+
+    await act(async () => {
+      await result.current.mutateAsync(setTarget("saved-older-computer-value"));
+    });
+
+    expect(harness.saveRequests).toEqual(["providers.setEnvOverride"]);
     expect(records()).toEqual([]);
     expect(reviewApplyRequests(harness)).toEqual([]);
   });
@@ -3019,6 +3185,51 @@ describe("settings-save callers", () => {
       { revision: 9, expectedLiveRevision: 3 },
       { revision: 9, expectedLiveRevision: 4 },
     ]);
+  });
+
+  it("uses the shown shell row OS for a cold shell save", async () => {
+    const harness = makeSaveHarness({
+      failHosts: true,
+      failItems: true,
+    });
+    const { result } = renderHook(
+      () =>
+        useRpcShellConfigController({ enabled: true, pickProgramFile: null }),
+      { wrapper: harness.wrapper },
+    );
+    await waitFor(() => expect(result.current.config?.path).toBe("/bin/zsh"));
+
+    await runShellCommand((callbacks) =>
+      result.current.setShell({ path: "/bin/bash", args: ["-x"] }, callbacks),
+    );
+
+    expect(records()).toMatchObject([{ kind: "shell", os: "macos" }]);
+    expect(harness.saveRequests).toEqual(["config.shell.set"]);
+  });
+
+  it("uses the shown row OS for a cold variable save", async () => {
+    const harness = makeSaveHarness({
+      failHosts: true,
+      failItems: true,
+    });
+    const { result } = renderHook(
+      () =>
+        useRpcShellConfigController({ enabled: true, pickProgramFile: null }),
+      { wrapper: harness.wrapper },
+    );
+    await waitFor(() => expect(result.current.config?.path).toBe("/bin/zsh"));
+
+    await runShellCommand((callbacks) =>
+      result.current.setEnv(
+        { key: ROW_ORDER_KEY, value: "from-editor" },
+        callbacks,
+      ),
+    );
+
+    expect(records()).toMatchObject([
+      { kind: "variable", key: ROW_ORDER_KEY, os: "macos" },
+    ]);
+    expect(harness.saveRequests).toEqual(["config.env.set"]);
   });
 
   it("keeps the opened base when a teammate changes the row before our own-row read", async () => {

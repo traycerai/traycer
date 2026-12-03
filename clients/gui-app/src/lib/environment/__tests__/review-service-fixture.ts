@@ -93,6 +93,7 @@ export interface ReviewServiceFixture {
   readonly applies: readonly ReviewServiceApply[];
   /** Every Apply that reached the service, with its answer. */
   readonly applyAttempts: readonly ReviewServiceApplyAttempt[];
+  readonly applyProposals: readonly (HeldApplyProposedAs | null)[];
   /** Every request sent to the service, answered or not. */
   readonly requestCount: () => number;
   /** Settles once that many Applies have written. */
@@ -131,29 +132,51 @@ function refusal(
   return json(status, { statusCode: status, error, code });
 }
 
-function readApplyBody(body: unknown): {
+type ProposedAsRead =
+  | { readonly kind: "valid"; readonly value: HeldApplyProposedAs | null }
+  | { readonly kind: "invalid" };
+
+interface ReadApplyBody {
   readonly revision: number;
   readonly expectedLiveRevision: number | null;
   readonly proposedAs: HeldApplyProposedAs | null;
-} | null {
-  if (typeof body !== "object" || body === null) return null;
-  const revision: unknown = Reflect.get(body, "revision");
-  const expected: unknown = Reflect.get(body, "expectedLiveRevision");
-  const proposed: unknown = Reflect.get(body, "proposedAs");
-  if (typeof revision !== "number") return null;
-  if (typeof expected !== "number" && expected !== null) return null;
-  if (proposed === undefined || proposed === null) {
-    return { revision, expectedLiveRevision: expected, proposedAs: null };
+}
+
+interface ApplyAttemptInput {
+  readonly userId: string;
+  readonly heldId: string;
+  readonly status: number;
+  readonly replayed: boolean;
+  readonly answer: EnvironmentTransportAnswer;
+}
+
+type ApplyRespond = (
+  status: number,
+  replayed: boolean,
+  answer: EnvironmentTransportAnswer,
+) => EnvironmentTransportAnswer;
+
+interface ApplyCurrentHoldInput {
+  readonly userId: string;
+  readonly heldId: string;
+  readonly hold: ReviewServiceHold;
+  readonly sent: ReadApplyBody;
+  readonly respond: ApplyRespond;
+}
+
+function readProposedAs(value: unknown): ProposedAsRead {
+  if (value === undefined || value === null) {
+    return { kind: "valid", value: null };
   }
-  if (typeof proposed !== "object") return null;
-  const proposalId: unknown = Reflect.get(proposed, "proposalId");
-  const hostId: unknown = Reflect.get(proposed, "hostId");
-  const sharingGeneration: unknown = Reflect.get(proposed, "sharingGeneration");
-  const kind: unknown = Reflect.get(proposed, "kind");
-  const key: unknown = Reflect.get(proposed, "key");
-  const os: unknown = Reflect.get(proposed, "os");
-  const op: unknown = Reflect.get(proposed, "op");
-  const valueDigest: unknown = Reflect.get(proposed, "valueDigest");
+  if (typeof value !== "object") return { kind: "invalid" };
+  const proposalId: unknown = Reflect.get(value, "proposalId");
+  const hostId: unknown = Reflect.get(value, "hostId");
+  const sharingGeneration: unknown = Reflect.get(value, "sharingGeneration");
+  const kind: unknown = Reflect.get(value, "kind");
+  const key: unknown = Reflect.get(value, "key");
+  const os: unknown = Reflect.get(value, "os");
+  const op: unknown = Reflect.get(value, "op");
+  const valueDigest: unknown = Reflect.get(value, "valueDigest");
   if (
     typeof proposalId !== "string" ||
     typeof hostId !== "string" ||
@@ -164,12 +187,11 @@ function readApplyBody(body: unknown): {
     (op !== "put" && op !== "delete") ||
     (typeof valueDigest !== "string" && valueDigest !== null)
   ) {
-    return null;
+    return { kind: "invalid" };
   }
   return {
-    revision,
-    expectedLiveRevision: expected,
-    proposedAs: {
+    kind: "valid",
+    value: {
       proposalId,
       hostId,
       sharingGeneration,
@@ -179,6 +201,22 @@ function readApplyBody(body: unknown): {
       op,
       valueDigest,
     },
+  };
+}
+
+function readApplyBody(body: unknown): ReadApplyBody | null {
+  if (typeof body !== "object" || body === null) return null;
+  const revision: unknown = Reflect.get(body, "revision");
+  const expected: unknown = Reflect.get(body, "expectedLiveRevision");
+  const proposed: unknown = Reflect.get(body, "proposedAs");
+  if (typeof revision !== "number") return null;
+  if (typeof expected !== "number" && expected !== null) return null;
+  const parsedProposedAs = readProposedAs(proposed);
+  if (parsedProposedAs.kind === "invalid") return null;
+  return {
+    revision,
+    expectedLiveRevision: expected,
+    proposedAs: parsedProposedAs.value,
   };
 }
 
@@ -198,6 +236,7 @@ export function createReviewServiceFixture(
   >();
   const applies: ReviewServiceApply[] = [];
   const applyAttempts: ReviewServiceApplyAttempt[] = [];
+  const applyProposals: (HeldApplyProposedAs | null)[] = [];
   const waiters: { readonly count: number; readonly resolve: () => void }[] =
     [];
   const arrivalWaiters: {
@@ -273,71 +312,69 @@ export function createReviewServiceFixture(
     });
   };
 
-  const apply = async (
-    userId: string,
+  const attempted = (input: ApplyAttemptInput): EnvironmentTransportAnswer => {
+    applyAttempts.push({
+      userId: input.userId,
+      heldId: input.heldId,
+      status: input.status,
+      replayed: input.replayed,
+    });
+    return input.answer;
+  };
+
+  const answerConsumed = (
     heldId: string,
-    body: unknown,
-  ): Promise<EnvironmentTransportAnswer> => {
-    if (!fixture.members.has(userId)) {
-      return refusal(404, "Not Found", "environment_not_found");
+    sent: ReadApplyBody,
+    respond: ApplyRespond,
+  ): EnvironmentTransportAnswer => {
+    const replay = consumed.get(heldId);
+    if (
+      sent.proposedAs !== null &&
+      replay?.proposalIds.includes(sent.proposedAs.proposalId) !== true
+    ) {
+      return respond(409, false, json(409, { code: "superseded" }));
     }
-    const attempted = (
-      status: number,
-      replayed: boolean,
-      answer: EnvironmentTransportAnswer,
-    ): EnvironmentTransportAnswer => {
-      applyAttempts.push({ userId, heldId, status, replayed });
-      return answer;
-    };
-    if (!fixture.mayChange.has(userId)) {
-      return attempted(
-        403,
-        false,
-        refusal(403, "Forbidden", "environment_action_forbidden"),
+    if (replay !== undefined && replay.holdRevision === sent.revision) {
+      return respond(
+        200,
+        true,
+        json(200, { ...replay.answer, replayed: true }),
       );
     }
-    const sent = readApplyBody(body);
-    if (!UUID.test(heldId) || sent === null) {
-      return attempted(400, false, refusal(400, "Bad Request", "bad_request"));
-    }
-    const hold = held.get(heldId);
-    if (hold === undefined) {
-      const replay = consumed.get(heldId);
-      if (
-        sent.proposedAs !== null &&
-        replay?.proposalIds.includes(sent.proposedAs.proposalId) !== true
-      ) {
-        return attempted(409, false, json(409, { code: "superseded" }));
-      }
-      return replay !== undefined && replay.holdRevision === sent.revision
-        ? attempted(200, true, json(200, { ...replay.answer, replayed: true }))
-        : attempted(
-            404,
-            false,
-            refusal(404, "Not Found", "held_entry_not_found"),
-          );
-    }
-    if (sent.proposedAs !== null) {
-      const proposedAs = sent.proposedAs;
-      const valueDigest =
-        hold.op === "delete" || hold.value === null
-          ? null
-          : await settingValueDigest(hold.value);
-      if (
-        !hold.proposalIds.includes(proposedAs.proposalId) ||
-        proposedAs.hostId !== hold.hostId ||
-        proposedAs.sharingGeneration !== hold.sharingGeneration ||
-        proposedAs.kind !== hold.kind ||
-        proposedAs.key !== hold.key ||
-        proposedAs.os !== hold.os ||
-        proposedAs.op !== hold.op ||
-        proposedAs.valueDigest !== valueDigest
-      ) {
-        return attempted(409, false, json(409, { code: "superseded" }));
-      }
-    }
+    return respond(
+      404,
+      false,
+      refusal(404, "Not Found", "held_entry_not_found"),
+    );
+  };
+
+  const proposalMatchesHold = async (
+    hold: ReviewServiceHold,
+    proposedAs: HeldApplyProposedAs | null,
+  ): Promise<boolean> => {
+    if (proposedAs === null) return true;
+    const valueDigest =
+      hold.op === "delete" || hold.value === null
+        ? null
+        : await settingValueDigest(hold.value);
+    return (
+      hold.proposalIds.includes(proposedAs.proposalId) &&
+      proposedAs.hostId === hold.hostId &&
+      proposedAs.sharingGeneration === hold.sharingGeneration &&
+      proposedAs.kind === hold.kind &&
+      proposedAs.key === hold.key &&
+      proposedAs.os === hold.os &&
+      proposedAs.op === hold.op &&
+      proposedAs.valueDigest === valueDigest
+    );
+  };
+
+  const applyCurrentHold = (
+    input: ApplyCurrentHoldInput,
+  ): EnvironmentTransportAnswer => {
+    const { userId, heldId, hold, sent, respond } = input;
     const refused = applyConflict(hold, sent);
-    if (refused !== null) return attempted(409, false, json(409, refused));
+    if (refused !== null) return respond(409, false, json(409, refused));
     const address = addressKey(hold);
     held.delete(heldId);
     environmentRevision += 1;
@@ -359,7 +396,42 @@ export function createReviewServiceFixture(
     for (const waiter of waiters) {
       if (applies.length >= waiter.count) waiter.resolve();
     }
-    return attempted(200, false, json(200, { ...answer, replayed: false }));
+    return respond(200, false, json(200, { ...answer, replayed: false }));
+  };
+
+  const apply = async (
+    userId: string,
+    heldId: string,
+    body: unknown,
+  ): Promise<EnvironmentTransportAnswer> => {
+    if (!fixture.members.has(userId)) {
+      return refusal(404, "Not Found", "environment_not_found");
+    }
+    const respond = (
+      status: number,
+      replayed: boolean,
+      answer: EnvironmentTransportAnswer,
+    ): EnvironmentTransportAnswer => {
+      return attempted({ userId, heldId, status, replayed, answer });
+    };
+    if (!fixture.mayChange.has(userId)) {
+      return respond(
+        403,
+        false,
+        refusal(403, "Forbidden", "environment_action_forbidden"),
+      );
+    }
+    const sent = readApplyBody(body);
+    applyProposals.push(sent?.proposedAs ?? null);
+    if (!UUID.test(heldId) || sent === null) {
+      return respond(400, false, refusal(400, "Bad Request", "bad_request"));
+    }
+    const hold = held.get(heldId);
+    if (hold === undefined) return answerConsumed(heldId, sent, respond);
+    if (!(await proposalMatchesHold(hold, sent.proposedAs))) {
+      return respond(409, false, json(409, { code: "superseded" }));
+    }
+    return applyCurrentHold({ userId, heldId, hold, sent, respond });
   };
 
   const discard = (userId: string, heldId: string): boolean =>
@@ -463,6 +535,7 @@ export function createReviewServiceFixture(
     live: (address) => liveItems.get(addressKey(address)) ?? null,
     applies,
     applyAttempts,
+    applyProposals,
     requestCount: () => requests,
     whenApplied: (count) => {
       if (applies.length >= count) return Promise.resolve();

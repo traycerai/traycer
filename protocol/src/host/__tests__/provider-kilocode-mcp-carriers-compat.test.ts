@@ -351,6 +351,8 @@ describe("list@10.3 -> 9.2 / 8.0 / 7.0 bridges map the new codes (A38)", () => {
       {
         ...providersListResponseSchema.parse({ providers: [], native }),
         shownCopy: null,
+
+        shownRows: null,
       },
     );
     expect(downgraded.ok).toBe(true);

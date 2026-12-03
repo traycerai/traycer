@@ -1669,6 +1669,7 @@ function renderAccountEnablementPage(options: AccountEnablementPageOptions) {
           providers: [scopedProvider],
           native: null,
           shownCopy: null,
+          shownRows: null,
           ...(options.providersListMinor >= 14
             ? { profileRecordsEnvironmentId: "record-environment" }
             : {}),
@@ -2559,6 +2560,7 @@ describe("<ProvidersSettingsPanel />", () => {
           ],
           native: null,
           shownCopy: null,
+          shownRows: null,
         };
       const answer =
         offersSignIns === "absent"
@@ -2677,6 +2679,7 @@ describe("<ProvidersSettingsPanel />", () => {
       ],
       native: null,
       shownCopy: null,
+      shownRows: null,
       offersSignIns: true,
     };
     const { client, messenger } = buildEnvironmentClient({
@@ -2933,6 +2936,7 @@ describe("<ProvidersSettingsPanel />", () => {
         ],
         native: null,
         shownCopy: null,
+        shownRows: null,
         offersSignIns: true,
         profileRecordsEnvironmentId: "record-environment",
       };
@@ -3097,6 +3101,7 @@ describe("<ProvidersSettingsPanel />", () => {
       ],
       native: null,
       shownCopy: null,
+      shownRows: null,
       offersSignIns: true,
       profileRecordsEnvironmentId: "record-environment",
     });

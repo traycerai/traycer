@@ -68,7 +68,11 @@ function profileRow(
 }
 
 function latestProvidersListResponse(input: unknown) {
-  return { ...providersListResponseSchema.parse(input), shownCopy: null };
+  return {
+    ...providersListResponseSchema.parse(input),
+    shownCopy: null,
+    shownRows: null,
+  };
 }
 
 describe("profile eligibility protocol compatibility", () => {
@@ -97,6 +101,8 @@ describe("profile eligibility protocol compatibility", () => {
       ],
       native: null,
       shownCopy: null,
+
+      shownRows: null,
     });
 
     const upgraded = upgradeResponseToVersion(
@@ -126,6 +132,8 @@ describe("profile eligibility protocol compatibility", () => {
       ],
       native: null,
       shownCopy: null,
+
+      shownRows: null,
     });
 
     const downgraded = downgradeResponseAcrossMajors(

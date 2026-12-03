@@ -371,6 +371,8 @@ describe("providers.list@10.7 chatsFollow", () => {
     const response = {
       ...listContract[7]().responseSchema.parse({ providers: [row] }),
       shownCopy: null,
+
+      shownRows: null,
     };
     expect(response.providers[0]).toHaveProperty("chatsFollow", true);
     const result =

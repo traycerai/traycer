@@ -152,6 +152,7 @@ function listBody(offers: Offers): ListResponse {
     providers: [provider("claude-code", [workProfile()])],
     native: null,
     shownCopy: null,
+    shownRows: null,
   };
   if (offers === "absent") return body;
   return {

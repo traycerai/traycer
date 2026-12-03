@@ -92,6 +92,7 @@ function listBody(offers: Offers, onHostOnly: boolean): ListResponse {
     providers: [provider("opencode", [])],
     native: null,
     shownCopy: null,
+    shownRows: null,
     ...(onHostOnly
       ? { onHostOnly: [{ providerId: "opencode", profileId: PROFILE_ID }] }
       : {}),

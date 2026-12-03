@@ -6,7 +6,9 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { withSettingsSaveProposalId } from "@traycer/protocol/host/environment/settings-save-proposal-id";
 import {
   withNoShownCopy,
+  withNoShownRows,
   withSettingsShownCopy,
+  withSettingsShownRows,
 } from "@traycer/protocol/host/environment/settings-shown-copy";
 import {
   configAgentMemoriesGetRequestSchema,
@@ -176,13 +178,13 @@ export const configEnvListV10 = defineRpcContract({
   responseSchema: configEnvListResponseSchema,
 });
 
-/** Names the copy its values came from (`settings-shown-copy.ts`). */
+/** Names the copy its values came from, and the row each item came from (`settings-shown-copy.ts`). */
 export const configEnvListV11 = defineRpcContract({
   method: "config.env.list",
   schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: configEnvListV10.requestSchema,
   responseSchema: lazySchema(() =>
-    withSettingsShownCopy(configEnvListV10.responseSchema),
+    withSettingsShownRows(configEnvListV10.responseSchema),
   ),
 });
 
@@ -193,7 +195,7 @@ export const configEnvListUpgradeV10ToV11 = defineUpgradePath<
   from: configEnvListV10.schemaVersion,
   to: configEnvListV11.schemaVersion,
   upgradeRequest: (request) => request,
-  upgradeResponse: withNoShownCopy,
+  upgradeResponse: withNoShownRows,
 });
 
 export const configEnvSetV10 = defineRpcContract({
@@ -702,13 +704,13 @@ export const configShellGetUpgradeV10ToV11 = defineUpgradePath<
   upgradeResponse: (response) => ({ ...response, entries: [] }),
 });
 
-/** Names the copy its values came from (`settings-shown-copy.ts`). */
+/** Names the copy its values came from, and the row each item came from (`settings-shown-copy.ts`). */
 export const configShellGetV12 = defineRpcContract({
   method: "config.shell.get",
   schemaVersion: { major: 1, minor: 2 } as const,
   requestSchema: configShellGetV11.requestSchema,
   responseSchema: lazySchema(() =>
-    withSettingsShownCopy(configShellGetV11.responseSchema),
+    withSettingsShownRows(configShellGetV11.responseSchema),
   ),
 });
 
@@ -719,7 +721,7 @@ export const configShellGetUpgradeV11ToV12 = defineUpgradePath<
   from: configShellGetV11.schemaVersion,
   to: configShellGetV12.schemaVersion,
   upgradeRequest: (request) => request,
-  upgradeResponse: withNoShownCopy,
+  upgradeResponse: withNoShownRows,
 });
 
 export const configShellSetV12 = defineRpcContract({

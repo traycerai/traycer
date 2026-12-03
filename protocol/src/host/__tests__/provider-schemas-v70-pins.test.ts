@@ -68,7 +68,11 @@ function providerState(providerId: string) {
 // leak it is supposed to detect.
 
 function latestProvidersListResponse(input: unknown) {
-  return { ...providersListResponseSchema.parse(input), shownCopy: null };
+  return {
+    ...providersListResponseSchema.parse(input),
+    shownCopy: null,
+    shownRows: null,
+  };
 }
 
 const EXPECTED_PROVIDER_CLI_STATE_V70_KEYS = [
@@ -206,7 +210,7 @@ describe("the v7-era schemas are distinct objects from the canonical live ones",
     const stateLine = majorTen.versions[14].contract;
 
     // The head names live, whichever minor the head happens to be: 10.15 adds
-    // only the shown copy to the 10.14 response, which names live.
+    // the shown copy and row OSes to the 10.14 response, which names live.
     expect(stateLine.responseSchema).toBe(providersListResponseSchema);
     expect(
       head.responseSchema.parse({
@@ -218,6 +222,7 @@ describe("the v7-era schemas are distinct objects from the canonical live ones",
           sharingGeneration: 2,
           revision: 3,
         },
+        shownRows: null,
       }),
     ).toEqual({
       ...providersListResponseSchema.parse({ providers: [], native: null }),
@@ -227,6 +232,7 @@ describe("the v7-era schemas are distinct objects from the canonical live ones",
         sharingGeneration: 2,
         revision: 3,
       },
+      shownRows: null,
     });
     // ...and nothing below it does, on any major. 9.1 is listed explicitly
     // because it is the line this guard was written too late for: it held the
@@ -604,6 +610,8 @@ describe("downgrade bridges v7.0 -> v6.0..v1.0 still work through the real regis
           providers: [state],
           native: null,
           shownCopy: null,
+
+          shownRows: null,
         }),
       );
       expect(downgraded.ok).toBe(true);
@@ -642,6 +650,8 @@ describe("downgrade bridges v7.0 -> v6.0..v1.0 still work through the real regis
           providers: [huggingfaceState],
           native: null,
           shownCopy: null,
+
+          shownRows: null,
         }),
       );
       expect(downgraded.ok).toBe(true);
@@ -670,6 +680,8 @@ describe("downgrade bridge v9.0 -> v8.0 works through the real registry", () => 
         providers: [antigravityState],
         native: null,
         shownCopy: null,
+
+        shownRows: null,
       }),
     );
     expect(downgraded.ok).toBe(true);

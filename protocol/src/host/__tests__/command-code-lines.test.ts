@@ -90,7 +90,11 @@ import { guiHarnessIdSchemaPreCommandCode } from "@traycer/protocol/persistence/
  */
 
 function latestProvidersListResponse(input: unknown) {
-  return { ...providersListResponseSchema.parse(input), shownCopy: null };
+  return {
+    ...providersListResponseSchema.parse(input),
+    shownCopy: null,
+    shownRows: null,
+  };
 }
 
 const NEW_ID = "commandcode";
@@ -393,6 +397,8 @@ describe("row-dropping catalog bridges (10 -> every lower major)", () => {
       providers: [providerState("codex"), providerState(NEW_ID)],
       native: null,
       shownCopy: null,
+
+      shownRows: null,
     });
     expect(response.providers.map((row) => row.providerId)).toEqual([
       "codex",

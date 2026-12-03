@@ -64,7 +64,11 @@ function providerState(providerId: string) {
 // omitting a key from a live capability - the premise is a payload that
 // predates the field.
 function latestProvidersListResponse(input: unknown) {
-  return { ...providersListResponseSchema.parse(input), shownCopy: null };
+  return {
+    ...providersListResponseSchema.parse(input),
+    shownCopy: null,
+    shownRows: null,
+  };
 }
 
 const OLD_HOST_CAPABILITY = {
@@ -125,6 +129,8 @@ describe("remoteSafe is a major-9 login capability", () => {
       ],
       native: null,
       shownCopy: null,
+
+      shownRows: null,
     };
     const capabilities = [
       providersListResponseSchemaV70.parse(payload).providers[0]
@@ -160,6 +166,8 @@ describe("remoteSafe is a major-9 login capability", () => {
       ],
       native: null,
       shownCopy: null,
+
+      shownRows: null,
     });
     expect(parsed.providers[0].loginCapability?.remoteSafe).toEqual({});
     expect(parsed.providers[0].loginCapability?.selfOpensBrowser).toEqual({});
@@ -181,6 +189,8 @@ describe("providers.list 9.1->9.2 fills remoteSafe for a pre-marker host", () =>
       ],
       native: null,
       shownCopy: null,
+
+      shownRows: null,
     });
   }
 
@@ -255,6 +265,8 @@ describe("providers.list 9.1->9.2 fills remoteSafe for a pre-marker host", () =>
         ],
         native: null,
         shownCopy: null,
+
+        shownRows: null,
       }),
     );
     const capability = upgraded.providers[0].loginCapability;
@@ -282,6 +294,8 @@ describe("providers.list 9.1->9.2 fills remoteSafe for a pre-marker host", () =>
         ],
         native: null,
         shownCopy: null,
+
+        shownRows: null,
       }),
     );
     const capability = upgraded.providers[0].loginCapability;
@@ -300,6 +314,8 @@ describe("providers.list 9.1->9.2 fills remoteSafe for a pre-marker host", () =>
         providers: [providerState("cursor")],
         native: null,
         shownCopy: null,
+
+        shownRows: null,
       }),
     );
     expect(upgraded.providers[0].loginCapability).toBeNull();
@@ -322,6 +338,8 @@ describe("remoteSafe never reaches a released providers.list line", () => {
           ],
           native: null,
           shownCopy: null,
+
+          shownRows: null,
         }),
       );
       expect(downgraded.ok).toBe(true);
