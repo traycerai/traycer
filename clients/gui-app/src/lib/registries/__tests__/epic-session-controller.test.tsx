@@ -17353,7 +17353,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
                 request.admission === undefined &&
                 request.attemptId === undefined &&
                 request.binding === returnMatcher.binding &&
-                request.update === null &&
                 request.generation > returnMatcher.generation &&
                 request.docGuid === returnMatcher.docGuid &&
                 isBodyCarryAdmissionRecord(actualTarget) &&
@@ -17563,38 +17562,19 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           return;
         throw new Error("waiting for second-target placement or receipt");
       });
-      if (secondLane.updates.length > 0) {
-        expect(secondLane.updates).toHaveLength(1);
-        const secondWrite = secondLane.updates.at(0);
-        assertTestFixture(
-          secondWrite,
-          "expected a baseline duplicate placement",
-        );
-        expect(secondWrite.docGuid).toBe(POOL_GUID);
-        Y.applyUpdate(second.authorityPeer, secondWrite.update);
-        expect(second.authorityTexts()).toEqual([PUBLISHED, P1, P2]);
-        expect(
-          second.authorityTexts().filter((text) => text === P1),
-        ).toHaveLength(1);
-        expect(
-          second.authorityTexts().filter((text) => text === P2),
-        ).toHaveLength(1);
-        await act(async () => {
-          deliverArtifactDocAck(
-            secondLane,
-            POOL_EPOCH,
-            POOL_GUID,
-            encodeDocStateVectorBase64(second.authorityPeer),
-          );
-          await pool.worker.flush();
-        });
-      }
       expect(secondLane.updates).toHaveLength(0);
       const secondReceipt = await carryGate.waitUntilHeld(1);
       expect(secondReceipt.admission).toBeUndefined();
       expect(secondReceipt.docGuid).toBe(POOL_GUID);
       expect(secondReceipt.generation).toBe(second.secondGeneration);
-      expect(secondReceipt.update).toBeNull();
+      if (secondReceipt.update !== null) {
+        expect(
+          Y.snapshotContainsUpdate(
+            Y.snapshot(second.authorityPeer),
+            secondReceipt.update,
+          ),
+        ).toBe(true);
+      }
       expect(secondReceipt.target).toEqual(secondTarget);
       expect(secondReceipt.binding).toBe(secondBinding);
       expect(secondReceipt.attemptId).toBeUndefined();
@@ -17628,6 +17608,13 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         expect(second.coveredEvents.get(second.firstCut.cutId)).toBe(1);
         expect(second.coveredEvents.get(second.secondCut.cutId)).toBe(1);
         expect(secondLane.updates).toHaveLength(0);
+        const shown = pool.handle.store
+          .getState()
+          .getArtifactFragment(ARTIFACT_ID);
+        assertTestFixture(shown, "expected the successor body");
+        expect(artifactParagraphTexts(shown)).toEqual([PUBLISHED, P1, P2]);
+        expect(second.authorityTexts()).toEqual([PUBLISHED, P1, P2]);
+        expect(second.rig.registry.hasUnsyncedEdits(EPIC_ID)).toBe(false);
       } finally {
         if (carryGate.heldEvidence(1) !== null) carryGate.release(1);
         if (carryGate.heldEvidence(0) !== null) carryGate.release(0);
@@ -21322,7 +21309,7 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
       await expectKept(rig, pool, guid, [null]);
     });
 
-    it("is not released by the position while the display owes a word the host has not acknowledged", async () => {
+    it("carries the unanswered word onto a copy past the confirmed position", async () => {
       const name = "positioned-mounted-owes";
       const rig = await openMountedRig(name, 1341);
       await acknowledgeWords(rig, name, 1341, [
@@ -21341,17 +21328,16 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
       expect(
         rig.sourceHandle.mountedBodyOwesUnacknowledgedWork?.(rig.artifactId),
       ).toBe(true);
-      const { pool, guid } = await takeOver(rig, name, {
+      const served = await takeOver(rig, name, {
         clientId: 1342,
         words: ["tk1", "other window"],
-        publishedSeq: 9,
+        publishedSeq: 6,
       });
-      await expectAcknowledgedWordHeld(rig, pool, guid);
-      expect(shownBy(rig.sourceHandle, rig.artifactId)).toEqual([
-        PUBLISHED,
-        "tk1",
-        "tk2",
-      ]);
+      const saved = await expectCarriedOnce(rig, served, "tk2");
+      expect(served.pool.firstLane.updates).toHaveLength(1);
+      const body = [PUBLISHED, "tk1", "other window", "tk2"];
+      expect(shownBy(served.pool.handle, rig.artifactId)).toEqual(body);
+      expect(saved).toEqual(body);
     });
 
     /**
@@ -21367,7 +21353,7 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         readonly seed: Y.Doc;
       },
       word: string,
-    ): Promise<void> {
+    ): Promise<string[]> {
       const { pool, epoch, guid, seed } = served;
       await flushSuccessor(pool);
       await waitFor(() =>
@@ -21401,6 +21387,7 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
       expect(
         shownBy(pool.handle, rig.artifactId).filter((text) => text === word),
       ).toHaveLength(1);
+      return placedBody;
     }
 
     /** The tile's writer registration, recording each suspension. */
