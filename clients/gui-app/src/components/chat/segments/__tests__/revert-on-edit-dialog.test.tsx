@@ -6,7 +6,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RevertOnEditDialog } from "@/components/chat/segments/revert-on-edit-dialog";
 import {
   expectFocusRingInset,
@@ -131,6 +131,93 @@ describe("<RevertOnEditDialog /> as the chat tile holds it", () => {
       key: "Enter",
     });
     expect(onRevert).toHaveBeenCalledWith(false);
+  });
+});
+
+describe("<RevertOnEditDialog /> while its exit plays out", () => {
+  /**
+   * jsdom computes no animation, so the dialog would leave the moment it
+   * closes. Its content and overlay report an animation that changes on close
+   * instead, which Radix plays out (keeping them mounted) until the content's
+   * `animationend`: the window in which a closed question is still there.
+   */
+  let animation = "enter";
+  beforeEach(() => {
+    animation = "enter";
+    const computed = window.getComputedStyle.bind(window);
+    vi.spyOn(window, "getComputedStyle").mockImplementation(
+      (element, pseudo) => {
+        const real = computed(element, pseudo);
+        const slot = element.getAttribute("data-slot");
+        if (slot !== "dialog-content" && slot !== "dialog-overlay") return real;
+        return new Proxy(real, {
+          get: (target, property) => {
+            if (property === "animationName") return animation;
+            const value: unknown = Reflect.get(target, property);
+            if (typeof value !== "function") return value;
+            return (...args: ReadonlyArray<unknown>): unknown =>
+              Reflect.apply(value, target, args);
+          },
+        });
+      },
+    );
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    onRevert.mockClear();
+    onDontRevert.mockClear();
+  });
+
+  function endExit(): void {
+    const content = screen.queryByTestId("revert-on-edit-dialog");
+    if (content === null) return;
+    const done = new Event("animationend", { bubbles: true });
+    Object.defineProperty(done, "animationName", { value: "exit" });
+    act(() => {
+      content.dispatchEvent(done);
+    });
+  }
+
+  it.each([
+    ["Cancel", "cancel"],
+    ["Escape", "escape"],
+  ] as const)(
+    "does nothing on Enter, Shift+Enter or a press of its buttons once closed with %s",
+    (_how, how) => {
+      render(<TileQuestion shown />);
+      openQuestion();
+      animation = "exit";
+      if (how === "cancel") {
+        fireEvent.click(screen.getByRole("button", { name: /Cancel/ }));
+      } else {
+        fireEvent.keyDown(screen.getByTestId("revert-on-edit-dialog"), {
+          key: "Escape",
+        });
+      }
+
+      // Closed, and still in the document while its exit plays out.
+      const content = screen.getByTestId("revert-on-edit-dialog");
+      fireEvent.keyDown(content, { key: "Enter" });
+      fireEvent.keyDown(content, { key: "Enter", shiftKey: true });
+      fireEvent.click(screen.getByTestId("revert-on-edit-confirm"));
+      fireEvent.click(screen.getByTestId("revert-on-edit-keep"));
+      expect(onRevert).not.toHaveBeenCalled();
+      expect(onDontRevert).not.toHaveBeenCalled();
+
+      endExit();
+      expect(screen.queryByTestId("revert-on-edit-dialog")).toBeNull();
+    },
+  );
+
+  it("still confirms with Enter while it is open", () => {
+    render(<TileQuestion shown />);
+    openQuestion();
+    fireEvent.keyDown(screen.getByTestId("revert-on-edit-dialog"), {
+      key: "Enter",
+    });
+    expect(onRevert).toHaveBeenCalledWith(true);
   });
 });
 

@@ -67,6 +67,11 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
     revertArtifacts,
   } = props;
   if (!props.shown) return null;
+  // A closed question plays out its exit animation still mounted, focus and
+  // keys included: nothing in it may confirm or keep anything once it closed.
+  const whileOpen = (act: () => void): void => {
+    if (open) act();
+  };
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -78,11 +83,13 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
         onKeyDown={(event) => {
           if (event.key !== "Enter") return;
           event.preventDefault();
-          if (event.shiftKey) {
-            onDontRevert();
-            return;
-          }
-          onRevert(revertArtifacts);
+          whileOpen(() => {
+            if (event.shiftKey) {
+              onDontRevert();
+              return;
+            }
+            onRevert(revertArtifacts);
+          });
         }}
       >
         <DialogHeader className="space-y-1">
@@ -122,7 +129,9 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
             type="button"
             variant="outline"
             size="sm"
-            onClick={onDontRevert}
+            onClick={() => {
+              whileOpen(onDontRevert);
+            }}
             data-testid="revert-on-edit-keep"
           >
             Don't revert
@@ -130,7 +139,11 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
           <Button
             type="button"
             size="sm"
-            onClick={() => onRevert(revertArtifacts)}
+            onClick={() => {
+              whileOpen(() => {
+                onRevert(revertArtifacts);
+              });
+            }}
             data-testid="revert-on-edit-confirm"
           >
             Revert

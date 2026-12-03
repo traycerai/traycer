@@ -193,3 +193,27 @@ test("an edit's revert question is not on the page while the bubble view hides i
   await dialog.press("Enter");
   await expect.poll(revertCalls).toEqual([false]);
 });
+
+for (const how of ["Cancel", "Escape"] as const) {
+  test(`a revert question closed with ${how} does nothing on an Enter pressed at once`, async ({
+    page,
+  }) => {
+    await open(page);
+    await page.evaluate(() => window.__botChatApprovals?.openRevertQuestion());
+    const dialog = page.getByTestId("revert-on-edit-dialog");
+    await expect(dialog).toBeVisible();
+    if (how === "Cancel") {
+      await dialog.getByRole("button", { name: /Cancel/ }).click();
+    } else {
+      await page.keyboard.press("Escape");
+    }
+    // At once, while the closed question plays out its exit.
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Shift+Enter");
+    await expect(dialog).toHaveCount(0);
+    await nextFrames(page, 2);
+    expect(
+      await page.evaluate(() => window.__botChatApprovals?.revertCalls() ?? []),
+    ).toEqual([]);
+  });
+}
