@@ -572,6 +572,14 @@ export async function provisionInstalledHostCredential(
     ): Promise<HostCredentialProvisionOutcome> => {
       const ended = await endingOutcomeNow();
       if (ended !== null) return ended;
+      if (
+        endpoint !== null &&
+        releasedSignOn.hosts
+          .currentInstance(endpoint.hostId)
+          .registrationFor?.(lease.identity.userId)?.pending === true
+      ) {
+        return { kind: "mint-unavailable" };
+      }
       const deferred = deferredNotAdmitted();
       if (deferred !== null) return mintRefusalOutcome(deferred);
       if (
@@ -947,6 +955,12 @@ function observeNextAck(
       finish({ kind: "token-refused" }, true);
     });
     session.onStatusChange((status, reason, retryCause) => {
+      if (
+        retryCause?.doorReason === "registering" ||
+        (reason?.kind === "fatalError" &&
+          reason.details.doorReason === "registering")
+      )
+        return;
       if (retryCause && retryCause.doorReason !== undefined) onDoorRetry();
       // A retryable refusal that carries the door's reason (a claimed host
       // that has not read its owner yet answers `not_admitted`) is retried

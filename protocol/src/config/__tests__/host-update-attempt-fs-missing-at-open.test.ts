@@ -202,7 +202,7 @@ describe("record readers when the open sees ENOENT", () => {
       await writeFile(staged, "record text");
       openGap.async = { path, step: () => rename(staged, path) };
 
-      const read = await readRecordProvingAbsence(path);
+      const read = await readRecordProvingAbsence(path, async () => true);
 
       expect(openGap.async).toBeNull();
       expect(read).toEqual({

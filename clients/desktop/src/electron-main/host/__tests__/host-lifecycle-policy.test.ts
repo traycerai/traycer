@@ -727,6 +727,63 @@ describe("HostLifecyclePolicyStore proving reads and terminal hold", () => {
     expect(await store.terminalRunHolds(process.pid)).toBe(true);
   });
 
+  it("keeps a running terminal run whose record a dead claimer left aside in motion until that run ends", async () => {
+    const start = async (): Promise<{
+      readonly pid: number;
+      readonly stop: () => Promise<void>;
+    }> => {
+      const child = spawn(process.execPath, ["-e", "process.stdin.resume()"]);
+      const exited = new Promise<void>((resolve) => {
+        child.once("exit", () => resolve());
+      });
+      await new Promise<void>((resolve, reject) => {
+        child.once("error", reject);
+        child.once("spawn", resolve);
+      });
+      if (child.pid === undefined)
+        throw new Error("test fixture: child had no pid");
+      return {
+        pid: child.pid,
+        stop: async () => {
+          child.kill("SIGTERM");
+          await exited;
+        },
+      };
+    };
+    const claimer = await start();
+    await claimer.stop();
+    const supervisor = await start();
+    try {
+      const store = makeStore(OWN_IDENTITY);
+      await mkdir(hostHome, { recursive: true });
+      await writeFile(
+        recordClaimPath(store.supervisorPath, "release", {
+          pid: claimer.pid,
+          fingerprint: null,
+        }),
+        JSON.stringify({
+          v: 1,
+          pid: supervisor.pid,
+          cliVersion: "1.0.0",
+          capabilities: [SUPERVISOR_CAPABILITY_LIFECYCLE_POLICY_V1],
+          startedAt: "2026-09-24T09:00:00.000Z",
+          startIdentity: null,
+          admittedAs: "foreground",
+        }),
+        "utf8",
+      );
+
+      expect(await store.readSupervisorRunProvingAbsence()).toBe("in-motion");
+      await supervisor.stop();
+      expect(await store.readSupervisorRunProvingAbsence()).toMatchObject({
+        state: "not-running",
+        supervisorPid: null,
+      });
+    } finally {
+      await supervisor.stop();
+    }
+  });
+
   it("treats a lasting symlink as no run while retaining the hold for a live pid", async () => {
     const store = makeStore(OWN_IDENTITY);
     await mkdir(hostHome, { recursive: true });

@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -51,6 +52,48 @@ function restoreWrite(
   Object.defineProperty(stream, "write", original);
 }
 
+async function withWindowsPlatform(work: () => Promise<void>): Promise<void> {
+  const original = Object.getOwnPropertyDescriptor(process, "platform");
+  if (
+    original === undefined ||
+    (!original.configurable && original.value !== "win32")
+  ) {
+    throw new Error("process.platform cannot be scoped for this fixture");
+  }
+  const changed = original.value !== "win32";
+  if (changed) {
+    Object.defineProperty(process, "platform", { ...original, value: "win32" });
+  }
+  try {
+    await work();
+  } finally {
+    if (changed) Object.defineProperty(process, "platform", original);
+  }
+}
+
+function imageLocationPaths(
+  home: string,
+  useNativeWindows: boolean,
+): {
+  readonly profile: string;
+  readonly selectedRoot: string;
+  readonly cleanupPaths: readonly string[];
+} {
+  const id = randomUUID();
+  if (useNativeWindows) {
+    const profile = join(home, `traycer-image-profile-${id}`);
+    const selectedRoot = join(home, `traycer-selected-root-${id}`);
+    return { profile, selectedRoot, cleanupPaths: [profile, selectedRoot] };
+  }
+  const profile = `C:\\traycer-image-profile-${id}`;
+  const selectedRoot = `D:\\traycer-selected-root-${id}`;
+  return { profile, selectedRoot, cleanupPaths: [profile, selectedRoot] };
+}
+
+function removePaths(paths: readonly string[]): void {
+  for (const path of paths) rmSync(path, { recursive: true, force: true });
+}
+
 describe("runDataControlEntry when the stdout reader closed first", () => {
   let home = "";
   let previousHome: string | undefined;
@@ -59,6 +102,24 @@ describe("runDataControlEntry when the stdout reader closed first", () => {
   let stderrWrite: PropertyDescriptor | undefined;
   let stderrText = "";
   const listenerCounts = new Map<FatalEvent, number>();
+
+  function captureStdout(): () => string {
+    restoreWrite(process.stdout, stdoutWrite);
+    let text = "";
+    stdoutWrite = replaceWrite(
+      process.stdout,
+      (chunk, encodingOrCallback, callback) => {
+        text += String(chunk);
+        const done =
+          typeof encodingOrCallback === "function"
+            ? encodingOrCallback
+            : callback;
+        if (typeof done === "function") done(null);
+        return true;
+      },
+    );
+    return () => text;
+  }
 
   beforeEach(() => {
     home = mkdtempSync(join(tmpdir(), "traycer-data-stdio-"));
@@ -127,5 +188,70 @@ describe("runDataControlEntry when the stdout reader closed first", () => {
 
     expect(exitMock.codes, stderrText).toEqual([0]);
     expect(stderrText).not.toContain("unexpected failure");
+  });
+
+  it("resolves the image location from the supplied Windows profile", async () => {
+    const useNativeWindows = process.platform === "win32";
+    const paths = imageLocationPaths(home, useNativeWindows);
+    const bootstrapDir = join(paths.profile, ".traycer-bootstrap");
+    const stdoutText = captureStdout();
+
+    await withWindowsPlatform(async () => {
+      try {
+        mkdirSync(bootstrapDir, { recursive: true });
+        mkdirSync(paths.selectedRoot);
+        writeFileSync(
+          join(bootstrapDir, "location.json"),
+          `${JSON.stringify({
+            version: 1,
+            generation: 2,
+            root: paths.selectedRoot,
+            migrationId: null,
+          })}\n`,
+        );
+
+        await runDataControlEntry([
+          "node",
+          "traycer",
+          "data",
+          "--inspect-image-location",
+          paths.profile,
+        ]);
+
+        expect(exitMock.codes).toEqual([0]);
+        expect(JSON.parse(stdoutText())).toEqual({
+          root: paths.selectedRoot,
+          startup: "open",
+        });
+      } finally {
+        removePaths(paths.cleanupPaths);
+      }
+    });
+  });
+
+  it("refuses a malformed Windows location instead of selecting the default root", async () => {
+    const paths = imageLocationPaths(home, process.platform === "win32");
+    const bootstrapDir = join(paths.profile, ".traycer-bootstrap");
+    const stdoutText = captureStdout();
+
+    await withWindowsPlatform(async () => {
+      try {
+        mkdirSync(bootstrapDir, { recursive: true });
+        writeFileSync(join(bootstrapDir, "location.json"), "{ malformed");
+
+        await runDataControlEntry([
+          "node",
+          "traycer",
+          "data",
+          "--inspect-image-location",
+          paths.profile,
+        ]);
+
+        expect(exitMock.codes).toEqual([1]);
+        expect(stdoutText()).toBe("");
+      } finally {
+        removePaths(paths.cleanupPaths);
+      }
+    });
   });
 });

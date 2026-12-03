@@ -101,15 +101,29 @@ export async function readWindowsRestartSlot(
   return supervisorState === "current" ? "supervisor-current" : "empty";
 }
 
+type RecordedIncarnation = z.infer<typeof incarnation>;
+
+function runStateIncarnation(text: string): RecordedIncarnation | null {
+  const record = parseSupervisorRunStateText(text);
+  return record === null
+    ? null
+    : { pid: record.supervisorPid, identity: record.supervisorStartIdentity };
+}
+
+function supervisorIncarnation(text: string): RecordedIncarnation | null {
+  const record = parseSupervisorRecordText(text);
+  return record === null
+    ? null
+    : { pid: record.pid, identity: record.startIdentity };
+}
+
 // This read is deliberately synchronous at the Scheduler actuator. An
 // earlier asynchronous observation can no longer authorize the launch.
 export function windowsRestartSlotIsEmpty(
   environment: Environment,
   incumbent: WindowsRestartIncumbent,
 ): boolean {
-  const gone = (
-    record: Exclude<WindowsRestartIncumbent["runtime"], "unknown">,
-  ): boolean => {
+  const gone = (record: RecordedIncarnation | null): boolean => {
     if (record === null) return true;
     const exists = probeProcessExistenceWithoutSpawn(record.pid);
     if (exists === "gone") return true;
@@ -129,13 +143,24 @@ export function windowsRestartSlotIsEmpty(
     return record.bytes.toString("utf8");
   };
   // A lifecycle record absent here is read as `readRecordProvingAbsence`
-  // reads it: a held claim is presence; otherwise it is read once more, and
-  // a record the listing showed but that read did not is presence too. Each
-  // presence throws into the catch below: not empty.
-  const readLifecycleRecord = (path: string): string | null => {
+  // reads it: a claim that is held, or whose record's process is not provably
+  // gone, is presence; otherwise it is read once more, and a record the
+  // listing showed but that read did not is presence too. Each presence
+  // throws into the catch below: not empty.
+  const readLifecycleRecord = (
+    path: string,
+    recorded: (text: string) => RecordedIncarnation | null,
+  ): string | null => {
     const first = read(path);
     if (first !== null) return first;
-    const listing = listRecordSync(path, probeProcessExistenceWithoutSpawn);
+    const listing = listRecordSync(
+      path,
+      probeProcessExistenceWithoutSpawn,
+      (claim) => {
+        const text = read(claim);
+        return text === null || gone(recorded(text));
+      },
+    );
     if (listing === "claim-held") throw new Error();
     const again = read(path);
     if (again === null && listing === "record-listed") throw new Error();
@@ -152,25 +177,17 @@ export function windowsRestartSlotIsEmpty(
       if (record === null || !gone(record)) return false;
     }
     const runPath = supervisorRunStatePath(environment);
-    const run = readLifecycleRecord(runPath);
-    const runRecord = run === null ? null : parseSupervisorRunStateText(run);
-    if (run !== null && runRecord === null) return false;
-    if (
-      runRecord !== null &&
-      !gone({
-        pid: runRecord.supervisorPid,
-        identity: runRecord.supervisorStartIdentity,
-      })
-    )
-      return false;
+    const run = readLifecycleRecord(runPath, runStateIncarnation);
+    const runRecord = run === null ? null : runStateIncarnation(run);
+    if (run !== null && (runRecord === null || !gone(runRecord))) return false;
     const supervisorPath = supervisorRecordPath(hostHomeDir(environment));
-    const supervisor = readLifecycleRecord(supervisorPath);
-    if (supervisor === null) return true;
-    const record = parseSupervisorRecordText(supervisor);
-    return (
-      record !== null &&
-      gone({ pid: record.pid, identity: record.startIdentity })
+    const supervisor = readLifecycleRecord(
+      supervisorPath,
+      supervisorIncarnation,
     );
+    if (supervisor === null) return true;
+    const record = supervisorIncarnation(supervisor);
+    return record !== null && gone(record);
   } catch {
     return false;
   }

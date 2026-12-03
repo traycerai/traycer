@@ -402,10 +402,10 @@ export interface LifecycleObserverInput {
     readonly lastPresence: ObservedDesktopPresence | null;
   }) => Promise<void>;
   /**
-   * Take this run's records back from a claim a dead claimer left them under
-   * (`reclaimSupervisorRecords`), before each tick reads. Never throws.
+   * Put this run's records back when its names no longer hold them
+   * (`republishSupervisorRecords`), before each tick reads. Never throws.
    */
-  readonly reclaimOwnRecords: () => Promise<void>;
+  readonly republishOwnRecords: () => Promise<void>;
   readonly teardown: LifecycleTeardown;
   /**
    * Called once, after the tick that completed the teardown has returned and
@@ -637,7 +637,7 @@ export function startLifecycleObserver(
 
   const tickOnce = async (): Promise<void> => {
     armWatcher();
-    await input.reclaimOwnRecords();
+    await input.republishOwnRecords();
     // Committed: the host has been told to stop and the supervisor owes the
     // rest of the sequence whatever the records now say.
     if (input.teardown.committed()) {

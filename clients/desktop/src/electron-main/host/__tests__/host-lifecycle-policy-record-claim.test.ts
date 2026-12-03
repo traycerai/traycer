@@ -32,7 +32,10 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         await actual.rm(source, { force: true });
         await actual.writeFile(source, renameWindow.replacement);
         await actual.rename(source, destination);
-        renameWindow.proof = await readRecordProvingAbsence(source);
+        renameWindow.proof = await readRecordProvingAbsence(
+          source,
+          async () => false,
+        );
         return;
       }
       await actual.rename(source, destination);
@@ -108,7 +111,7 @@ it("restores a successor claimed in the presence removal window", async () => {
   expect(await readdir(root)).toEqual(["desktop-presence.json"]);
 });
 
-it("keeps a successor that may still run under its claim when a record takes the name at the put-back", async () => {
+it("removes its claim when a record takes the name at the put-back", async () => {
   root = mkdtempSync(join(tmpdir(), "presence-claim-test-"));
   const { mkdir, readFile, writeFile, readdir } =
     await import("node:fs/promises");
@@ -165,8 +168,5 @@ it("keeps a successor that may still run under its claim when a record takes the
   const claims = (await readdir(root)).filter((entry) =>
     entry.startsWith("desktop-presence.json."),
   );
-  expect(claims).toHaveLength(1);
-  expect(await readFile(join(root, claims[0] ?? ""), "utf8")).toBe(
-    successorText,
-  );
+  expect(claims).toEqual([]);
 });
