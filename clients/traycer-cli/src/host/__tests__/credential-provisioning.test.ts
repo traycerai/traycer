@@ -1532,6 +1532,7 @@ describe("provisionInstalledHostCredential", () => {
           endpoint: releasedEndpoint,
           beforeRelease: releasedTeamProcess,
           claimantUserId: caseUserId,
+          endedGeneration: 1,
         },
       }),
     );

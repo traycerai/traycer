@@ -49,6 +49,12 @@ const OTHER_PASS = unsignedHostPass({
   sharingGeneration: 1,
   iat: 1_700_000_000,
 });
+const LATER_TEAM_PASS = unsignedHostPass({
+  hostId: HOST_ID,
+  team: { id: TEAM_ID, role: "editor", accessRevision: 1 },
+  sharingGeneration: 3,
+  iat: 1_700_000_003,
+});
 const NEW_PASS = unsignedHostPass({
   hostId: HOST_ID,
   sharingGeneration: 2,
@@ -124,6 +130,7 @@ const harness = vi.hoisted(() => {
     holdSignInAck: boolean;
     signIn: string;
     userId: string;
+    sharingGeneration: number | null;
     releaseSavedPass: {
       readonly userId: string;
       readonly token: string;
@@ -138,6 +145,7 @@ const harness = vi.hoisted(() => {
     holdSignInAck: false,
     signIn: "",
     userId: "",
+    sharingGeneration: 1,
     releaseSavedPass: null,
     opened: [],
     requestedMethods: [],
@@ -314,7 +322,7 @@ function rpcResult(method: string): unknown {
         explicit: true,
         enrolledByUserId: "",
         canUnbind: true,
-        sharingGeneration: null,
+        sharingGeneration: harness.state.sharingGeneration,
       };
     case "environment.previewLocalFacts":
       return { activeTurns: 0, terminals: 0 };
@@ -555,6 +563,7 @@ beforeEach(async () => {
   harness.state.holdSignInAck = false;
   harness.state.signIn = person.signIn;
   harness.state.userId = person.userId;
+  harness.state.sharingGeneration = 1;
   harness.state.releaseSavedPass = null;
   harness.state.opened.length = 0;
   harness.state.requestedMethods.length = 0;
@@ -702,9 +711,29 @@ describe("buildHostClaimCommand saved host pass", () => {
     ).toMatchObject({ token: newerPass });
   });
 
-  it("discards a team pass saved after the first claim cleanup", async () => {
+  it.each([
+    {
+      description: "discards a pass for the ownership the claim ended",
+      sharingGeneration: 1,
+      savedPass: OLD_PASS,
+      retained: false,
+    },
+    {
+      description: "discards team passes when the host reports no generation",
+      sharingGeneration: null,
+      savedPass: OLD_PASS,
+      retained: false,
+    },
+    {
+      description: "keeps a team pass for a later ownership of the computer",
+      sharingGeneration: 1,
+      savedPass: LATER_TEAM_PASS,
+      retained: true,
+    },
+  ])("$description", async ({ sharingGeneration, savedPass, retained }) => {
     harness.state.mode = "not-confirmed";
     harness.state.holdSignInAck = true;
+    harness.state.sharingGeneration = sharingGeneration;
     const claiming = buildHostClaimCommand({ yes: true })(commandContext());
     const invited = await waitForSocket(3);
     const open = await invited.waitForFrame((frame) => frame.kind === "open");
@@ -716,7 +745,7 @@ describe("buildHostClaimCommand saved host pass", () => {
     }, WAIT);
     // Small steps: the claim's own waits must not run out while this saves.
     await untilSettled(
-      saveHostPass(harness.state.userId, HOST_ID, OLD_PASS),
+      saveHostPass(harness.state.userId, HOST_ID, savedPass),
       2,
     );
     invited.fireFrame({
@@ -731,7 +760,14 @@ describe("buildHostClaimCommand saved host pass", () => {
     });
 
     const currentTokens = await tokenTable();
-    expect(currentTokens.get(harness.state.userId)?.has(HOST_ID)).toBe(false);
+    const claimedComputerPass = currentTokens
+      .get(harness.state.userId)
+      ?.get(HOST_ID);
+    if (retained) {
+      expect(claimedComputerPass).toMatchObject({ token: savedPass });
+    } else {
+      expect(claimedComputerPass).toBeUndefined();
+    }
     expect(
       currentTokens.get(harness.state.userId)?.get(OTHER_HOST_ID),
     ).toMatchObject({ token: OTHER_PASS });

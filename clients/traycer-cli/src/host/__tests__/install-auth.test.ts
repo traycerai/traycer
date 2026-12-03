@@ -2150,6 +2150,7 @@ describe("install auth helpers", () => {
         },
         beforeRelease: hostPidMetadata({ pid: 4100 }),
         claimantUserId: auth.userId,
+        endedGeneration: 1,
       };
       const outcome: HostCredentialProvisionOutcome = {
         kind: "active",
@@ -2190,6 +2191,7 @@ describe("install auth helpers", () => {
       },
       beforeRelease: hostPidMetadata({ pid: 4100 }),
       claimantUserId: auth.userId,
+      endedGeneration: 1,
     };
     const outcome: HostCredentialProvisionOutcome = {
       kind: "active",
@@ -2209,12 +2211,14 @@ describe("install auth helpers", () => {
       1,
       auth.userId,
       TEST_HOST_ID,
+      1,
       2_000,
     );
     expect(mocks.forgetCliTeamHostTokenMock).toHaveBeenNthCalledWith(
       2,
       auth.userId,
       TEST_HOST_ID,
+      1,
       2_000,
     );
   });
@@ -2228,6 +2232,7 @@ describe("install auth helpers", () => {
       },
       beforeRelease: hostPidMetadata({ pid: 4100 }),
       claimantUserId: auth.userId,
+      endedGeneration: 1,
     };
     const outcome: HostCredentialProvisionOutcome = {
       kind: "active",
@@ -2268,12 +2273,14 @@ describe("install auth helpers", () => {
       1,
       auth.userId,
       TEST_HOST_ID,
+      1,
       2_000,
     );
     expect(mocks.forgetCliTeamHostTokenMock).toHaveBeenNthCalledWith(
       2,
       auth.userId,
       TEST_HOST_ID,
+      1,
       2_000,
     );
   });
@@ -2289,6 +2296,7 @@ describe("install auth helpers", () => {
       },
       beforeRelease: hostPidMetadata({ pid: 4100 }),
       claimantUserId: auth.userId,
+      endedGeneration: 1,
     };
     const outcome: HostCredentialProvisionOutcome = {
       kind: "active",
