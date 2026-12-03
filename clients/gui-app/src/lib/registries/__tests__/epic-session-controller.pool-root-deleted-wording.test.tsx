@@ -3,7 +3,10 @@
  * lane the deletion, with who deleted it, and then ends every lane as a lost
  * access. The tab closes with the deletion's wording, not the access one. The
  * controller, the registry, the lane runtime and the access coordinator are
- * the real ones; only the lane transport is driven.
+ * the real ones; only the lane transport is driven. The cases that open on a
+ * deleted snapshot receive each message of the runtime worker in a turn of its
+ * own, as the app's worker delivers them: the window acts between two
+ * messages, and messages handed over in one turn hide what it does between.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, waitFor } from "@testing-library/react";
@@ -31,6 +34,7 @@ import { useTabsStore } from "@/stores/tabs/store";
 import {
   closeDenied,
   openPoolTab,
+  openPoolTabWithWorkerTurns,
   permissionLost,
   recordPresentations,
   seedLanes,
@@ -128,6 +132,7 @@ function closedWith(notice: string) {
 
 const DELETED_BY_NAME = `Epic "${TAB_NAME}" was deleted by Synthetic Deleter`;
 const DELETED = `Epic "${TAB_NAME}" was deleted`;
+const ACCESS_LOST = `You no longer have access to "${TAB_NAME}"`;
 
 describe("a pool task ended because its root room was deleted, with who deleted it", () => {
   let previousWorkerFactory: (() => RuntimeWorkerLike) | null = null;
@@ -232,20 +237,57 @@ describe("a pool task ended because its root room was deleted, with who deleted 
     });
   }
 
+  /** A first status snapshot with no role, and what became of the task. */
+  function firstSnapshot(
+    deletion:
+      | { readonly state: "deleted"; readonly attribution: Attribution }
+      | { readonly state: "none" },
+  ) {
+    const snapshot = epicStatusSubscribeServerFrameSchemaV11.parse({
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      authorityEpoch: FIRST_EPOCH,
+      securityEpoch: 2,
+      permissionRole: null,
+      cloudSyncStatus: "connected",
+      dirty: null,
+      migration: null,
+      deletion,
+      durability: "cloud",
+    });
+    if (snapshot.kind !== "snapshot") throw new Error("expected a snapshot");
+    return snapshot;
+  }
+
+  /** Opens a pool tab whose worker's messages then reach the window one per turn. */
+  async function openWithTurns() {
+    const { controller, spy, turns } = openPoolTabWithWorkerTurns(TAB);
+    await waitFor(() => expect(spy.sessions).toHaveLength(1));
+    const session = spy.sessions.at(0);
+    assertPoolTaskLanes(session, "expected the pool lanes");
+    // Nothing is mounted before the verdict, so the observer is attached
+    // before any frame; the candidate mounts carrying it.
+    const presented = recordPresentations(controller, TAB, stopObserving);
+    turns.begin();
+    return { session, turns, presented };
+  }
+
   it("closes the tab with the deletion's wording when a reconnected status lane opens on the deleted snapshot", async () => {
     const registry = __getOpenEpicRegistryForTests();
-    const { controller, spy } = openPoolTab(TAB);
+    const { controller, spy, turns } = openPoolTabWithWorkerTurns(TAB);
     await waitFor(() => expect(spy.sessions).toHaveLength(1));
     const session = spy.sessions.at(0);
     seedLanes(session, FIRST_EPOCH, TAB_NAME);
     await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBeNull());
     const presented = recordPresentations(controller, TAB, stopObserving);
+    turns.begin();
 
     // The pool then ends both lanes.
     reconnectOnDeleted(session, FIRST_EPOCH);
     closeDenied(session, "status");
     closeDenied(session, "state");
     await settled(presented, TAB_ID);
+    await turns.idle();
 
     expect(outcome(presented)).toEqual(closedWith(DELETED_BY_NAME));
   });
@@ -253,26 +295,7 @@ describe("a pool task ended because its root room was deleted, with who deleted 
   it.each<"status-first" | "state-first">(["status-first", "state-first"])(
     "closes the tab with the deletion's wording when a first open finds the task deleted, %s",
     async (order) => {
-      const { controller, spy } = openPoolTab(TAB);
-      await waitFor(() => expect(spy.sessions).toHaveLength(1));
-      const session = spy.sessions.at(0);
-      assertPoolTaskLanes(session, "expected the pool lanes");
-      // Nothing is mounted before the verdict, so the observer is attached
-      // before any frame; the candidate mounts carrying it.
-      const presented = recordPresentations(controller, TAB, stopObserving);
-      const snapshot = epicStatusSubscribeServerFrameSchemaV11.parse({
-        kind: "snapshot",
-        hasBinaryPayload: false,
-        authorityEpoch: FIRST_EPOCH,
-        securityEpoch: 2,
-        permissionRole: null,
-        cloudSyncStatus: "connected",
-        dirty: null,
-        migration: null,
-        deletion: { state: "deleted", attribution: DELETER },
-        durability: "cloud",
-      });
-      if (snapshot.kind !== "snapshot") throw new Error("expected a snapshot");
+      const { session, turns, presented } = await openWithTurns();
 
       act(() => {
         session.status.onConnectionStatus("open", null, null, null);
@@ -281,26 +304,66 @@ describe("a pool task ended because its root room was deleted, with who deleted 
       // The pool ends an unseeded state lane at once.
       if (order === "state-first") closeDenied(session, "state");
       act(() => {
-        session.status.onSnapshot(snapshot, true);
+        session.status.onSnapshot(
+          firstSnapshot({ state: "deleted", attribution: DELETER }),
+          true,
+        );
       });
       // The snapshot already carries the null role, so the pool sends this
       // lane no permissionChanged before ending it.
       closeDenied(session, "status");
       if (order === "status-first") closeDenied(session, "state");
       await settled(presented, TAB_ID);
+      await turns.idle();
 
       expect(outcome(presented)).toEqual(closedWith(DELETED_BY_NAME));
     },
   );
 
+  it("closes the tab saying only that it was deleted when a first open finds the task deleted by nobody named", async () => {
+    const { session, turns, presented } = await openWithTurns();
+
+    act(() => {
+      session.status.onConnectionStatus("open", null, null, null);
+      session.state.onConnectionStatus("open", null, null, null);
+      session.status.onSnapshot(
+        firstSnapshot({ state: "deleted", attribution: UNNAMED }),
+        true,
+      );
+    });
+    closeDenied(session, "status");
+    closeDenied(session, "state");
+    await settled(presented, TAB_ID);
+    await turns.idle();
+
+    expect(outcome(presented)).toEqual(closedWith(DELETED));
+  });
+
+  it("closes the tab with the access wording when a first open finds the role gone and the task not deleted", async () => {
+    const { session, turns, presented } = await openWithTurns();
+
+    act(() => {
+      session.status.onConnectionStatus("open", null, null, null);
+      session.state.onConnectionStatus("open", null, null, null);
+      session.status.onSnapshot(firstSnapshot({ state: "none" }), true);
+    });
+    closeDenied(session, "status");
+    closeDenied(session, "state");
+    await settled(presented, TAB_ID);
+    await turns.idle();
+
+    expect(outcome(presented)).toEqual(closedWith(ACCESS_LOST));
+  });
+
   it("closes the tab with the deletion's wording when the reconnect's deleted snapshot carries a fresh authority epoch", async () => {
     const registry = __getOpenEpicRegistryForTests();
-    const { controller, spy } = openPoolTab(TAB);
+    const { controller, spy, turns } = openPoolTabWithWorkerTurns(TAB);
     await waitFor(() => expect(spy.sessions).toHaveLength(1));
     const mounted = spy.sessions.at(0);
     seedLanes(mounted, FIRST_EPOCH, TAB_NAME);
     await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBeNull());
     const presented = recordPresentations(controller, TAB, stopObserving);
+    turns.begin();
 
     // A new authority epoch on a ready pool session fences it and opens a
     // replacement, whose own lanes then open on the deleted snapshot.
@@ -311,6 +374,7 @@ describe("a pool task ended because its root room was deleted, with who deleted 
     closeDenied(replacement, "status");
     closeDenied(replacement, "state");
     await settled(presented, TAB_ID);
+    await turns.idle();
 
     expect(outcome(presented)).toEqual(closedWith(DELETED_BY_NAME));
   });
