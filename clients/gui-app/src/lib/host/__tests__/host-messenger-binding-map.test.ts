@@ -96,14 +96,14 @@ function remoteEntry(
     label: hostId,
     kind: "remote",
     websocketUrl: "wss://relay.invalid/attach",
-    version: "1.0.0",
+    version: "2.0.0",
     transportDialability: "dialable",
     remoteStatus: {
       connectivity: "connectable",
       viewerReachability: "ok",
       clientCloud: "ok",
       updateState: "current",
-      appVersion: null,
+      appVersion: "2.0.0",
       lastSeenAt: null,
     },
     publicKey,
@@ -124,7 +124,7 @@ const localEntry: HostDirectoryEntry = {
   label: "This machine",
   kind: "local",
   websocketUrl: "ws://127.0.0.1:1/",
-  version: "1.0.0",
+  version: "2.0.0",
   transportDialability: "dialable",
 };
 

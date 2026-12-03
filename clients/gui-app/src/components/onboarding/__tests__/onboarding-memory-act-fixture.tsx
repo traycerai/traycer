@@ -78,8 +78,13 @@ import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 
 export const HOST_ID = "memory-act-host";
+const otherHost = remoteEntry("memory-act-other-host", null);
 /** A second machine, which the host picker offers as a remote host. */
-export const OTHER_HOST = remoteEntry("memory-act-other-host", null);
+export const OTHER_HOST = {
+  ...otherHost,
+  version: "2.0.0",
+  remoteStatus: { ...otherHost.remoteStatus, appVersion: "2.0.0" },
+};
 export const ENVIRONMENT_ID = "env-personal";
 
 type SetAnswer = "applied" | "saved" | "queued" | "fail";
@@ -288,7 +293,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) => {
     handlers: {
       "host.status": () => ({
         ready: true,
-        hostVersion: "1.2.3",
+        hostVersion: "2.0.0",
         protocolVersion: { major: 1, minor: 2 },
         busy: false,
         busySessionCount: 0,
@@ -472,7 +477,7 @@ export function methodsInOrder(): string[] {
 const localHost = {
   hostId: HOST_ID,
   websocketUrl: "ws://127.0.0.1:9/rpc",
-  version: "1.2.3",
+  version: "2.0.0",
   pid: 4547,
   systemHostName: "tanveer-mbp",
   displayName: "MacBook Pro",

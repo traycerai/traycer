@@ -774,6 +774,7 @@ afterEach(() => {
   vi.mocked(toast).mockClear();
   vi.mocked(toast.info).mockClear();
   vi.mocked(toast.error).mockClear();
+  vi.mocked(toast.success).mockClear();
   vi.useRealTimers();
 });
 
@@ -5486,7 +5487,7 @@ describe("Settings update restart answers", () => {
     ["install", "closed without a reply"],
     ["install", "non-restart fatal"],
   ] as const)(
-    "shows the released outcome for a written %s with %s",
+    "reports the outcome of a written %s with %s",
     async (action, outcome) => {
       const hostId = "host-a";
       const method = "host.update." + action;
@@ -5604,35 +5605,19 @@ describe("Settings update restart answers", () => {
           ]);
         });
         expect(toast).not.toHaveBeenCalled();
-      } else if (outcome === "closed without a reply") {
+      } else {
         await waitFor(() => {
-          expect(vi.mocked(toast).mock.calls).toEqual([
+          expect(vi.mocked(toast.info).mock.calls).toEqual([
             [
-              "No reply came back from the Traycer host, so this may or may not have gone through.",
-              { id: "host-transport-notice-unknown", description: undefined },
+              "Couldn't confirm the update started on host-a. Watching for progress.",
             ],
           ]);
         });
-        expect(toast.info).not.toHaveBeenCalled();
-      } else {
-        await waitFor(() => {
-          expect(vi.mocked(toast.error).mock.calls[0]?.[0]).toBe(
-            "host could not finish the request",
-          );
-        });
-        expect(vi.mocked(toast.error).mock.calls[0]?.[1]?.cancel).toMatchObject(
-          {
-            label: "Report issue",
-          },
-        );
-        expect(
-          useAppLocalNotificationsStore.getState().orderedIds,
-        ).toHaveLength(1);
+        expect(toast).not.toHaveBeenCalled();
       }
-      if (outcome !== "non-restart fatal") {
-        expect(toast.error).not.toHaveBeenCalled();
-        expect(useAppLocalNotificationsStore.getState().orderedIds).toEqual([]);
-      }
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(useAppLocalNotificationsStore.getState().orderedIds).toEqual([]);
       expect(retryPolicy.sleep).not.toHaveBeenCalled();
     },
   );
@@ -5752,19 +5737,20 @@ describe("Settings local shutdown response refusals", () => {
       );
       await expect(status).resolves.toEqual(REPLACEMENT_STATUS_RESPONSE);
 
-      const noticeToast = vi.mocked(toast);
-      const successToast = vi.mocked(toast.success);
       await waitFor(() => {
         if (order === "response-first") {
           expectSettingsErrorToast("host-a is already installing an update.");
+          expect(toast).toHaveBeenCalledOnce();
+          expect(toast.info).not.toHaveBeenCalled();
         } else {
-          expect(noticeToast).toHaveBeenCalledWith(
-            "No reply came back from the Traycer host, so this may or may not have gone through.",
-            { id: "host-transport-notice-unknown", description: undefined },
-          );
+          expect(vi.mocked(toast.info).mock.calls).toEqual([
+            [
+              "Couldn't confirm the update started on host-a. Watching for progress.",
+            ],
+          ]);
+          expect(toast).not.toHaveBeenCalled();
         }
-        expect(noticeToast).toHaveBeenCalledOnce();
-        expect(successToast).not.toHaveBeenCalled();
+        expect(toast.success).not.toHaveBeenCalled();
       });
       expect(dial.createdCount()).toBe(2);
       expect(
